@@ -353,6 +353,7 @@ async def test_success_preserves_claim_metadata_team_send_kvc_order() -> None:
         "workMode": "work",
         "persist_session": True,
         "moa_enabled": False,
+        "moa_model_enabled": True,
         "prewarm_hit": True,
         "prewarm_status": "ready",
     }

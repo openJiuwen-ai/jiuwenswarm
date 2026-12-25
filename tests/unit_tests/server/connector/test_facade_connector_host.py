@@ -35,41 +35,7 @@ async def test_ensure_adapter_injects_same_connector_manager(monkeypatch):
     fake_adapter.set_connector_source_manager.assert_called_once_with(manager)
 
 
-@pytest.mark.asyncio
-async def test_load_enterprise_config_applies_connector_sources_on_injected_manager(
-    monkeypatch,
-):
-    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
-        JiuWenSwarmDeepAdapter,
-    )
-
-    adapter = JiuWenSwarmDeepAdapter()
-    host = ConnectorSourceManager()
-    adapter.set_connector_source_manager(host)
-
-    applied = AsyncMock(return_value={"applied": True, "source_count": 1})
-    monkeypatch.setattr(host, "apply_connector_source_configs", applied)
-
-    extension_config = [
-        {
-            "custom_config": {
-                "connector_sources": [
-                    {
-                        "source_id": "openjiuwen-hub",
-                        "provider_type": "openjiuwen_hub",
-                        "enabled": True,
-                    }
-                ]
-            }
-        }
-    ]
-    loaded = SimpleNamespace(
-        extension_config=extension_config,
-        models=None,
-        embedding=None,
-        mcp=None,
-        resource_id="bot-1",
-    )
+def _patch_enterprise_resolve(monkeypatch, loaded):
     result = SimpleNamespace(policy=loaded, config={})
 
     async def fake_resolve(*_a, **_k):
@@ -84,9 +50,113 @@ async def test_load_enterprise_config_applies_connector_sources_on_injected_mana
         lambda: True,
     )
 
+
+@pytest.mark.asyncio
+async def test_load_enterprise_config_ignores_extension_connector_sources(monkeypatch):
+    """扩展配置里的 connector_sources 不应用，也不清空已有注册表。"""
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
+
+    adapter = JiuWenSwarmDeepAdapter()
+    host = ConnectorSourceManager()
+    adapter.set_connector_source_manager(host)
+
+    applied = AsyncMock(return_value={"applied": True, "source_count": 1})
+    monkeypatch.setattr(host, "apply_connector_source_configs", applied)
+
+    loaded = SimpleNamespace(
+        extension_config=[
+            {
+                "custom_config": {
+                    "connector_sources": [
+                        {
+                            "source_id": "corp-connector-hub",
+                            "provider_type": "corp-connector-hub",
+                            "enabled": True,
+                        }
+                    ]
+                }
+            }
+        ],
+        source_config=[{"kind": "skill", "enabled": True, "source_entry": {"source_id": "corp-hub"}}],
+        models=None,
+        embedding=None,
+        mcp=None,
+        resource_id="bot-1",
+    )
+    _patch_enterprise_resolve(monkeypatch, loaded)
+
     await adapter._load_enterprise_config(None, base={})
-    applied.assert_awaited_once()
-    assert applied.await_args.args[0] is extension_config
+    applied.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_load_enterprise_config_applies_connector_source_slot(monkeypatch):
+    """有 kind=connector 槽位时，只应用槽位条目。"""
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
+
+    adapter = JiuWenSwarmDeepAdapter()
+    host = ConnectorSourceManager()
+    adapter.set_connector_source_manager(host)
+
+    applied = AsyncMock(return_value={"applied": True, "source_count": 1})
+    monkeypatch.setattr(host, "apply_connector_source_configs", applied)
+
+    entry = {
+        "source_id": "corp-connector-hub",
+        "provider_type": "corp-connector-hub",
+        "enabled": True,
+    }
+    loaded = SimpleNamespace(
+        extension_config=[{"custom_config": {"connector_sources": [{"source_id": "ignored"}]}}],
+        source_config=[{"kind": "connector", "enabled": True, "source_entry": entry}],
+        models=None,
+        embedding=None,
+        mcp=None,
+        resource_id="bot-1",
+    )
+    _patch_enterprise_resolve(monkeypatch, loaded)
+
+    await adapter._load_enterprise_config(None, base={})
+    applied.assert_awaited_once_with([{"custom_config": {"connector_sources": [entry]}}])
+
+
+@pytest.mark.asyncio
+async def test_load_enterprise_config_ignores_extension_skill_sources(monkeypatch):
+    """扩展配置里的 skill_sources 不应用，也不清空已有注册表。"""
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
+
+    adapter = JiuWenSwarmDeepAdapter()
+    skill_manager = MagicMock()
+    skill_manager.apply_skill_source_configs = AsyncMock()
+    adapter.set_skill_manager(skill_manager)
+    adapter.set_connector_source_manager(ConnectorSourceManager())
+
+    entry = {"source_id": "corp-hub", "provider_type": "corp-hub"}
+    loaded = SimpleNamespace(
+        extension_config=[{"custom_config": {"skill_sources": [{"source_id": "from-extension"}]}}],
+        source_config=[{"kind": "skill", "enabled": True, "source_entry": entry}],
+        models=None,
+        embedding=None,
+        mcp=None,
+        resource_id="bot-1",
+    )
+    _patch_enterprise_resolve(monkeypatch, loaded)
+
+    await adapter._load_enterprise_config(None, base={})
+    skill_manager.apply_skill_source_configs.assert_awaited_once_with(
+        [{"custom_config": {"skill_sources": [entry]}}]
+    )
+
+    skill_manager.apply_skill_source_configs.reset_mock()
+    loaded.source_config = None
+    await adapter._load_enterprise_config(None, base={})
+    skill_manager.apply_skill_source_configs.assert_not_awaited()
 
 
 @pytest.mark.asyncio

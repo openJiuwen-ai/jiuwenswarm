@@ -1,3 +1,11 @@
+import type { AskUserQuestionPayload } from '../types/websocket';
+
+type PendingQuestions = readonly Pick<AskUserQuestionPayload, 'planApprovalKind'>[];
+
+export function hasPendingPlanApproval(questions?: PendingQuestions): boolean {
+  return questions?.some((question) => question.planApprovalKind === 'plan_approval') ?? false;
+}
+
 /** Coalesce recovery notifications without replacing a live turn or history load. */
 export class HistoryRefreshQueue {
   private pending = new Set<string>();
@@ -10,8 +18,13 @@ export class HistoryRefreshQueue {
     return this.pending.has(sessionId);
   }
 
-  take(sessionId: string, busy: boolean): boolean {
-    if (busy || !this.pending.has(sessionId)) return false;
+  shouldRetryAfterApproval(sessionId: string, before?: PendingQuestions, after?: PendingQuestions): boolean {
+    if (before === after || !this.pending.has(sessionId)) return false;
+    return hasPendingPlanApproval(before) && !hasPendingPlanApproval(after);
+  }
+
+  take(sessionId: string, busy: boolean, questions?: PendingQuestions): boolean {
+    if (busy || !this.pending.has(sessionId) || hasPendingPlanApproval(questions)) return false;
     this.pending.delete(sessionId);
     return true;
   }

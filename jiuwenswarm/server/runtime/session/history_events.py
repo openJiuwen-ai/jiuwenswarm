@@ -5,20 +5,24 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
-from contextvars import ContextVar
 import copy
-from dataclasses import dataclass, replace
 import hashlib
 import math
-from typing import Any
 import uuid
-
-from openjiuwen.core.events import Event, ExtensionEventBus, SessionContext
+from collections.abc import Mapping
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from typing import Any
 
 from agent_gateway.common.mode_matrix import is_team_mode
+from openjiuwen.core.events import Event, ExtensionEventBus, SessionContext
+
 from jiuwenswarm.extensions_v2.event_types.session_history import (
-    SESSION_APPEND_EVENT, SessionAppendInput, SessionAppendMessage, SessionAppendRejection, SessionAppendResult,
+    SESSION_APPEND_EVENT,
+    SessionAppendInput,
+    SessionAppendMessage,
+    SessionAppendRejection,
+    SessionAppendResult,
 )
 from jiuwenswarm.server.runtime.session.history_message import (
     classify_record,
@@ -111,7 +115,9 @@ async def try_append_platform_history(
 ) -> tuple[bool, SessionAppendResult | None]:
     """Bridge supported awaitable main-history entrances to Worker EventBus."""
     from jiuwenswarm.extensions_v2.assembly import get_extension_bus
-    from jiuwenswarm.server.runtime.session.history_context import platform_history_context
+    from jiuwenswarm.server.runtime.session.history_context import (
+        platform_history_context,
+    )
 
     bus = get_extension_bus()
     if bus is None or record_kwargs.get("subagent_id"):
@@ -126,13 +132,15 @@ async def try_append_platform_history(
         raise SessionHistoryError("INVALID_MESSAGE")
     # 企业版主会话写入走 EventBus，不再进入 append_history_record；须在此对齐
     # 同步路径的配额预检，否则满额后旧会话 chat.send 仍能继续对话。
-    from jiuwenswarm.server.runtime.session.session_history import (
-        _precheck_workspace_quota_for_history_append,
+    from jiuwenswarm.enterprise.capabilities.workspace.quota import (
+        is_workspace_quota_enabled,
     )
+    if is_workspace_quota_enabled():
+        from jiuwenswarm.server.runtime.session.session_history import (
+            _precheck_workspace_quota_for_history_append,
+        )
 
-    await asyncio.to_thread(
-        _precheck_workspace_quota_for_history_append, prepared.record
-    )
+        await asyncio.to_thread(_precheck_workspace_quota_for_history_append, prepared.record)
     append_key = "platform:" + hashlib.sha256((idempotency_key or uuid.uuid4().hex).encode("utf-8")).hexdigest()
     context = await platform_history_context(prepared.session_id)
     result = await dispatch_session_append(

@@ -26,7 +26,16 @@ def test_defaults_ignore_archival_configuration():
     })
     assert flat == {
         "multi_model_collaboration_enabled": "false", "moa_jev_enabled": "false",
-        "moa_verifier_interval": "3",
+        "moa_verifier_interval": "10", "moa_execution_score_threshold": "0.5",
+        "moa_reference_timeout": "600.0",
+        "moa_reference_first_output_timeout": "300.0",
+        "moa_reference_idle_timeout": "60.0",
+        "moa_reference_transport": "auto",
+        "moa_reference_max_tokens": "64000", "moa_transient_max_attempts": "3",
+        "moa_reference_context_policy": "conversation",
+        "moa_reference_context_window_fallback": "256000",
+        "moa_reference_context_budget_ratio": "0.9",
+        "moa_proposal_score_threshold": "0.7", "moa_persist_reference_proposals": "true",
     }
 
 
@@ -43,7 +52,9 @@ def test_invalid_intervals_rejected(interval):
         build_moa_config_from_frontend({"moa_verifier_interval": interval}, {})
 
 
-@pytest.mark.parametrize("field", ["multi_model_collaboration_enabled", "moa_jev_enabled"])
+@pytest.mark.parametrize("field", [
+    "multi_model_collaboration_enabled", "moa_jev_enabled", "moa_persist_reference_proposals",
+])
 @pytest.mark.parametrize("value", [1, 0, "yes", {}, None])
 def test_boolean_fields_require_explicit_bool(field, value):
     with pytest.raises(ValueError, match="boolean"):
@@ -175,3 +186,132 @@ def test_disabling_collaboration_preserves_invalid_jev_without_requiring_credent
     assert saved["multi_model_collaboration"]["jev"]["api_key"] == "obsolete"
     with pytest.raises(ValueError, match="Jev"):
         build_moa_config_from_frontend({"multi_model_collaboration_enabled": True}, {"experimental": saved})
+
+
+@pytest.mark.parametrize("field", ["execution_score_threshold", "proposal_score_threshold"])
+@pytest.mark.parametrize("value", [0, 1, "0.49", "0.50", "0.51", "0.69", "0.70", "0.71"])
+def test_score_thresholds_accept_inclusive_finite_range(field, value):
+    result = build_moa_config_from_frontend({f"moa_{field}": value}, {})
+    assert result["multi_model_collaboration"][field] == float(value)
+
+
+@pytest.mark.parametrize("field", ["execution_score_threshold", "proposal_score_threshold"])
+@pytest.mark.parametrize("value", [None, True, False, "", "nan", "inf", float("nan"), -0.01, 1.01, {}, 10**400])
+def test_invalid_threshold_does_not_write_configuration(monkeypatch, field, value):
+    raw = {"unrelated": 42}
+    _install_config_boundary(monkeypatch, raw)
+    with pytest.raises(ValueError, match="finite number"):
+        save_moa_config_from_frontend({f"moa_{field}": value})
+    assert raw == {"unrelated": 42}
+
+
+def test_explicit_settings_override_new_defaults():
+    raw = {"experimental": {"multi_model_collaboration": {
+        "jev_enabled": False, "verifier_interval": 3, "execution_score_threshold": 0,
+        "proposal_score_threshold": 1, "persist_reference_proposals": False,
+        "reference_timeout": 45.0,
+    }}}
+    result = build_moa_config_from_frontend({}, raw)["multi_model_collaboration"]
+    assert all(result[key] == value for key, value in raw["experimental"]["multi_model_collaboration"].items())
+    assert result["reference_max_tokens"] == 64_000
+    assert result["reference_context_policy"] == "conversation"
+    flat = flatten_moa_for_config_panel(raw)
+    assert flat["moa_jev_enabled"] == flat["moa_persist_reference_proposals"] == "false"
+
+
+@pytest.mark.parametrize("field,value,expected", [
+    ("reference_max_tokens", "64000", 64000),
+    ("reference_first_output_timeout", "12.5", 12.5),
+    ("reference_idle_timeout", 0.01, 0.01),
+    ("transient_max_attempts", "2", 2),
+    ("reference_transport", " Stream ", "stream"),
+    ("reference_transport", "invoke", "invoke"),
+    ("reference_transport", "AUTO", "auto"),
+    ("reference_context_window_fallback", "256000", 256000),
+    ("reference_context_budget_ratio", "0.8", .8),
+    ("reference_context_policy", " Legacy ", "legacy"),
+])
+def test_reference_context_controls_parse_and_round_trip(field, value, expected):
+    result = build_moa_config_from_frontend({f"moa_{field}": value}, {})
+    assert result["multi_model_collaboration"][field] == expected
+    flat = flatten_moa_for_config_panel({"experimental": result})
+    assert flat[f"moa_{field}"] == str(expected)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("reference_max_tokens", 0), ("reference_max_tokens", True), ("reference_max_tokens", 1.5),
+    ("transient_max_attempts", 4), ("transient_max_attempts", False),
+    ("reference_transport", None), ("reference_transport", True),
+    ("reference_transport", ""), ("reference_transport", "unknown"),
+    ("reference_first_output_timeout", None), ("reference_idle_timeout", False),
+    ("reference_first_output_timeout", "nan"), ("reference_idle_timeout", 0),
+    ("reference_context_window_fallback", -1), ("reference_context_window_fallback", None),
+    ("reference_context_budget_ratio", 0), ("reference_context_budget_ratio", 1.1),
+    ("reference_context_budget_ratio", "nan"), ("reference_context_policy", "unknown"),
+])
+def test_invalid_reference_controls_do_not_write(monkeypatch, field, value):
+    raw = {"unrelated": 42}
+    _install_config_boundary(monkeypatch, raw)
+    with pytest.raises(ValueError):
+        save_moa_config_from_frontend({f"moa_{field}": value})
+    assert raw == {"unrelated": 42}
+
+
+@pytest.mark.parametrize("field", ["execution_score_threshold", "proposal_score_threshold"])
+def test_explicit_null_is_invalid_instead_of_defaulted(field):
+    with pytest.raises(ValueError, match="finite number"):
+        build_moa_config_from_frontend({}, {"experimental": {"multi_model_collaboration": {field: None}}})
+
+
+@pytest.mark.parametrize("value", [0.01, 1, 120.0, "45.5"])
+def test_reference_timeout_accepts_finite_positive_numbers(value):
+    settings = build_moa_config_from_frontend({"moa_reference_timeout": value}, {})
+    assert settings["multi_model_collaboration"]["reference_timeout"] == float(value)
+
+
+@pytest.mark.parametrize("value", [None, True, False, 0, -1, "", "nan", "inf", float("nan"), float("inf"), {}, 10**400])
+def test_reference_timeout_rejects_invalid_values_without_writing(monkeypatch, value):
+    raw = {"unrelated": 42}
+    _install_config_boundary(monkeypatch, raw)
+    with pytest.raises(ValueError, match="finite positive number"):
+        save_moa_config_from_frontend({"moa_reference_timeout": value})
+    assert raw == {"unrelated": 42}
+
+
+def test_reference_timeout_from_saved_config_is_validated():
+    with pytest.raises(ValueError, match="finite positive number"):
+        build_moa_config_from_frontend({}, {"experimental": {"multi_model_collaboration": {"reference_timeout": 0}}})
+
+
+def test_explicit_old_total_budget_is_preserved_with_new_stream_defaults():
+    saved = {"experimental": {"multi_model_collaboration": {"reference_timeout": 180.0}}}
+    result = build_moa_config_from_frontend({}, saved)["multi_model_collaboration"]
+    assert result["reference_timeout"] == 180.0
+    assert result["reference_first_output_timeout"] == 300.0
+    assert result["reference_idle_timeout"] == 60.0
+    assert saved["experimental"]["multi_model_collaboration"] == {"reference_timeout": 180.0}
+
+
+@pytest.mark.parametrize("field", ["reference_first_output_timeout", "reference_idle_timeout"])
+@pytest.mark.parametrize("value", [None, True, 0, -1, "", "nan", "inf", {}, 10**400])
+def test_stream_watchdog_controls_require_finite_positive_values(monkeypatch, field, value):
+    current = {"unrelated": 42}
+    _install_config_boundary(monkeypatch, current)
+    with pytest.raises(ValueError, match="finite positive number"):
+        save_moa_config_from_frontend({f"moa_{field}": value})
+    assert current == {"unrelated": 42}
+
+
+
+def test_persisted_nulls_keep_release_defaults():
+    raw = {"experimental": {
+        "multi_model_collaboration_enabled": None,
+        "multi_model_collaboration": {"jev_enabled": None, "verifier_interval": None},
+    }}
+    flat = flatten_moa_for_config_panel(raw)
+    assert flat["multi_model_collaboration_enabled"] == flat["moa_jev_enabled"] == "false"
+    assert flat["moa_verifier_interval"] == "10"
+    saved = build_moa_config_from_frontend({}, raw)
+    assert saved["multi_model_collaboration_enabled"] is False
+    assert saved["multi_model_collaboration"]["jev_enabled"] is False
+    assert saved["multi_model_collaboration"]["verifier_interval"] == 10

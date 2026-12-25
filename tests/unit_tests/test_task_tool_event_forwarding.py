@@ -176,6 +176,23 @@ async def test_forwarding_emits_roster_and_activity_frames() -> None:
     assert activity["seq"] == 1
 
 
+async def test_final_todo_result_follows_stream_and_precedes_completed_roster() -> None:
+    session = _RecordingSession()
+    todos = [{"id": "report", "content": "Report", "status": "completed"}]
+    task_tool = SimpleNamespace(final_todo_snapshot=todos)
+    subagent = _FakeSubagent([_tool_call_chunk()])
+    await _invoke_with_event_forwarding(task_tool, _consuming_original, subagent, _kwargs(session))
+
+    first, final = _activity_payloads(session)
+    assert final["seq"] == first["seq"] + 1
+    assert final["subagent_id"] == first["subagent_id"]
+    assert final["task_id"] == first["task_id"]
+    assert final["kind"] == "tool_result" and final["tool_name"] == "todo_write"
+    assert final["ok"] and final["todo_snapshot"] == todos
+    assert session.frames[-2].type == SUBAGENT_ACTIVITY_EVENT_TYPE
+    assert session.frames[-1].payload["subagent_updated"]["turn_outcome"] == "completed"
+
+
 async def test_forwarding_passes_chunks_through_unchanged() -> None:
     session = _RecordingSession()
     chunks = [_tool_call_chunk(), {"type": "answer", "payload": {}}]

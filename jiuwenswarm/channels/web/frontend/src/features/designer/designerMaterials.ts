@@ -10,6 +10,7 @@ import type {
   DesignerGraphNode,
   DesignerNodeState,
 } from './executionGraphTypes';
+import { DESIGNER_NODE_TYPE_AUDIO } from './executionGraphTypes';
 import { isUploadedMediaNode, readMediaConfig } from './mediaNodeConfig';
 
 export type DesignerPreviewKind = 'video' | 'image' | 'audio' | 'text' | 'file' | 'placeholder';
@@ -124,6 +125,24 @@ function refsFromState(state: DesignerNodeState | undefined): AssetRef[] {
   return [primary, ...list];
 }
 
+/**
+ * Generated audio/BGM outputs are listed under the current canvas node name.
+ * Older runs stored the internal designer_music_* file name (or an older node
+ * name) as output_ref.label; the live canvas label wins, the stored label is
+ * only a fallback (e.g. when the node has no label yet).
+ */
+function prefersCanvasNodeLabel(
+  node: Pick<DesignerGraphNode, 'type'>,
+  ref: AssetRef,
+  source: 'uploaded' | 'generated',
+): boolean {
+  return (
+    source === 'generated' &&
+    node.type === DESIGNER_NODE_TYPE_AUDIO &&
+    String(ref.kind || node.type || '').toLowerCase() === DESIGNER_NODE_TYPE_AUDIO
+  );
+}
+
 export function materialsFromRefs(
   node: Pick<DesignerGraphNode, 'id' | 'label' | 'type' | 'config'>,
   refs: AssetRef[],
@@ -131,11 +150,16 @@ export function materialsFromRefs(
 ): DesignerMaterial[] {
   const role = typeof node.config?.role === 'string' ? node.config.role : '';
   const source = isUploadedMediaNode(node) ? 'uploaded' : 'generated';
+  const nodeLabel = String(node.label || '').trim();
   return refs.flatMap((ref, index) => {
     if (!ref?.uri) return [];
     const textUrl = designerAssetTextUrl(ref.uri);
     const placeholder = isPlaceholderAsset(ref.uri);
-    const label = ref.label || (refs.length > 1 ? `${node.label} ${index + 1}` : node.label);
+    const label = prefersCanvasNodeLabel(node, ref, source) && nodeLabel
+      ? refs.length > 1
+        ? `${nodeLabel} ${index + 1}`
+        : nodeLabel
+      : ref.label || (refs.length > 1 ? `${node.label} ${index + 1}` : node.label);
     const mimeType = ref.mime_type;
     // Prefer media extension over node.type so markdown sidecars are not "image".
     const classified = classifyDesignerOutput({

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.common._build_config import PACKAGE_NAME
-from jiuwenswarm.common.config import get_config_raw
+from jiuwenswarm.common.config import get_config_raw, get_updater_config_raw
 from jiuwenswarm.common.version import get_runtime_build_date, get_runtime_version
 from jiuwenswarm.common.upgrade_executor import create_executor
 from jiuwenswarm.common.version_source import (
@@ -27,7 +27,11 @@ from jiuwenswarm.common.version_source import (
     release_timestamp_key,
     strip_build_suffix,
 )
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
+
+# Snapshot the default loader so unit tests monkeypatching updater.get_config_raw
+# keep intercepting _load_config() instead of reading config-gateway.yaml on disk.
+_DEFAULT_GET_CONFIG_RAW = get_config_raw
 
 DEFAULT_RELEASE_API_GITCODE = "https://api.gitcode.com/api/v5/repos/{owner}/{repo}/releases/latest"
 DEFAULT_RELEASE_API_GITHUB = "https://api.github.com/repos/{owner}/{repo}/releases/latest"
@@ -525,7 +529,11 @@ class UpdaterService:
 
     @staticmethod
     def _load_config() -> dict[str, Any]:
-        raw = get_config_raw() or {}
+        raw = (
+            get_updater_config_raw()
+            if get_config_raw is _DEFAULT_GET_CONFIG_RAW
+            else get_config_raw()
+        ) or {}
         updater = raw.get("updater") or {}
 
         api_type = str(updater.get("desktop_release_api_type") or "gitcode").strip().lower()

@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from prompt_toolkit import PromptSession
 
-from agent_gateway.common.mode_matrix import deprecate_mode
+from agent_gateway.common.mode_matrix import deprecate_mode, is_code_profile_mode
 from jiuwenswarm.channels.process_cli.commands import (
     ParsedSlashCommand,
     parse_slash_command,
@@ -498,9 +498,12 @@ def _handle_mode_command(
     if not arguments:
         ui.notice(f"当前模式：{display_mode}")
         return display_mode
-    next_mode = resolve_mode_target(arguments)
+    next_mode = resolve_mode_target(arguments, args.mode or display_mode)
     if next_mode is None:
         ui.notice("用法：/mode <agent.work|agent.code|team.work|team.code>")
+        return display_mode
+    if is_code_profile_mode(next_mode) != is_code_profile_mode(display_mode):
+        ui.notice("请新建对应工作／编码环境的会话后再切换。")
         return display_mode
     args.mode = next_mode
     args.work_mode = _resolve_cli_work_mode(next_mode, args.work_mode)

@@ -33,13 +33,14 @@ _METADATA_FIELDS = {
 
 
 class _JSONStream:
-    def __init__(self, source: BinaryIO, end: int, *, deadline: float):
+    def __init__(self, source: BinaryIO, end: int, *, deadline: float, track_first_line: bool = False):
         self.source = source
         self.end = end
         self.deadline = deadline
         self.buffer = b""
         self.index = 0
         self.position = source.tell()
+        self.in_first_line = track_first_line
 
     def fill(self) -> bool:
         if self.index < len(self.buffer):
@@ -65,10 +66,12 @@ class _JSONStream:
     def white(self) -> None:
         while self.fill():
             match = _WHITE.search(self.buffer, self.index)
+            stop = match.start() if match is not None else len(self.buffer)
+            if self.in_first_line and self.buffer.find(b"\n", self.index, stop) != -1:
+                self.in_first_line = False
+            self.advance(stop - self.index)
             if match is not None:
-                self.advance(match.start() - self.index)
                 return
-            self.advance(len(self.buffer) - self.index)
 
     def string(self) -> None:
         self.expect(34)
@@ -164,6 +167,7 @@ class HistoryRow:
     end: int
     value_end: int
     has_later_activity: Callable | None = field(default=None, repr=False, compare=False)
+    value_on_first_line: bool = field(default=False, repr=False, compare=False)
 
 
 def _read_value(source: BinaryIO, span: tuple[int, int], *, max_bytes: int) -> Any:
@@ -247,7 +251,10 @@ def iter_history_rows(path: Path, *, session_id: str, start: int = 0, end: int |
                        for _, call_id in owned_calls)
 
         source.seek(start)
-        reader = _JSONStream(source, end, deadline=time.monotonic() + max_seconds)
+        reader = _JSONStream(
+            source, end, deadline=time.monotonic() + max_seconds,
+            track_first_line=metadata_only and start == 0,
+        )
         if start == 0 and reader.peek() == 239:
             reader.expect(239)
             reader.expect(187)
@@ -282,6 +289,7 @@ def iter_history_rows(path: Path, *, session_id: str, start: int = 0, end: int |
                     reader.white()
             reader.expect(125)
             value_end = reader.position
+            value_on_first_line = reader.in_first_line
             row_end = reader.position
             record = {key: _read_value(values, span, max_bytes=65536)
                       for key, span in spans.items() if key in _METADATA_FIELDS}
@@ -335,11 +343,12 @@ def iter_history_rows(path: Path, *, session_id: str, start: int = 0, end: int |
                     raise HistoryReplayError("Multiple JSON values on a history line")
                 if reader.peek() == 10:
                     reader.advance()
+                    reader.in_first_line = False
                 row_end = reader.position
                 reader.white()
             paused_at = time.monotonic()
             try:
-                yield HistoryRow(record, row_start, row_end, value_end, has_later_activity)
+                yield HistoryRow(record, row_start, row_end, value_end, has_later_activity, value_on_first_line)
             finally:
                 reader.deadline += time.monotonic() - paused_at
         if legacy:

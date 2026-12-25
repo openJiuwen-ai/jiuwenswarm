@@ -1,6 +1,11 @@
 # WebUI 渲染节点组件开发模板
 
-本文面向给 WebUI 渲染协议新增节点组件的开发者。组件契约以 [S_17 Props 权威规约](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md) 为准；规则、适配器与测试负责实现和验证。示例中的 `Meter` 只用于演示新增流程，不是现有组件。本文只覆盖"新增一个渲染节点组件"；新增事件类型、槽位和 Ops 不在本文范围，分别见[内置事件开发模板](../../../../../../../../extensions_v2/docs/designs/builtin-event-development-guide.md)与[F_07 界面项与交互](../../../../../../../../extensions_v2/docs/features/F_07_ui-contributions.md)。本文与扩展 V2 的《内置事件开发模板》同级，放在前端子系统的 `docs/designs/` 下。最近修订：2026-11-04。
+最近修订于 2026-12-16。本文面向新增 WebUI 渲染节点组件的开发者。示例中的 `Meter` 仅用于演示接入流程。
+新增事件类型、槽位和 Ops 分别见[内置事件开发模板](../../../../../../../../extensions_v2/docs/designs/builtin-event-development-guide.md)与[F_07 界面项与交互](../../../../../../../../extensions_v2/docs/features/F_07_ui-contributions.md)。
+
+设计、开发、测试和检视都应先按 [S_17 的职责边界](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#宿主与插件的职责边界)判断问题归属。
+例如，插件需要在选择菜单项后关闭气泡并打开编辑窗，就由插件在同一次重绘中更新两者的 `open`。
+适配器只上报已绑定的事件，不根据菜单项名称推断下一步操作。
 
 ## 1. 先看整体流程
 
@@ -106,7 +111,7 @@ jiuwenswarm/extensions_v2/webui/
 
 规则约束：
 
-- 事件白名单固定为 `WEBUI_COMPONENT_EVENTS` 的 6 个：`ui.click`、`ui.change`、`ui.press_enter`、`ui.search`、`ui.clear`、`ui.select`；新增事件名不在本文范围。
+- 事件名以 [`WEBUI_COMPONENT_EVENTS`](../../contracts/wire.ts) 为准，每个组件只声明自己支持的事件。
 - `defaults` 的每个键必须已在 `props` 声明，否则 `createCatalog` 抛错。
 - `validate` 只做跨字段约束，类型与必填由协议统一处理；`validateEvent` 在通用 payload 形状检查之后执行。
 - 组件特有的规模限制（如 Tabs 的 8 层/512 项、Image 尺寸）放 `protocol/limits.ts`，并同步后端 `webui/constants.py`。
@@ -162,7 +167,7 @@ export const componentCatalog = createCatalog({
 | `children` | 已渲染的子节点 |
 | `contentGroups` | 受限内容区（键到已渲染节点列表），目前只有 Tabs 使用 |
 | `emit` | 上报交互，返回 `WebUIInteractionResult`（`status`/`receipt`/`error`） |
-| `appearance` | 宿主注入的外观（`className`/`style` 等），优先于组件默认样式 |
+| `hostStyle` | 宿主注入的外观（`className`/`style` 等），优先于组件默认样式 |
 
 实现约束：
 
@@ -170,7 +175,7 @@ export const componentCatalog = createCatalog({
 - 只有 `node.events[...]` 存在时才派发对应事件，`data` 必须符合规则；`context.connected` 为 false 或组件禁用时不要派发。
 - 合法 replace 默认按 `renderGeneration` 整树重建；需要跨帧保留的交互值用 `context.componentState`（参考 FileTree）。
   `rerender: 'keep-mounted'` 保留实例的整树挂载键，React 按节点协调新帧。启用此策略的槽位见 [slots.ts](../../catalog/slots.ts)。组件仍可按自身标识重置状态，如 `MediaSurface` 的媒体源随 `src` 变化。需要由服务端决定跨帧值时，使用相应的受控属性。
-- 内置文案走 `react-i18next`（参考 FileTree、FilePreview、Iframe）；不要硬编码颜色，使用宿主语义 token；插件不能传 `className`/`style`，外观只从 `appearance` 取。
+- 内置文案走 `react-i18next`（参考 FileTree、FilePreview、Iframe）。颜色使用宿主语义 token。插件样式仅限组件白名单，宿主通过 `hostStyle` 覆盖外观。
 - 交互元素和承载语义的元素加 `data-testid="webui-xxx"`；渲染失败交给实例错误边界，不要自行吞掉异常继续渲染半棵树。
 
 示例（示例代码）：
@@ -180,7 +185,7 @@ export const componentCatalog = createCatalog({
 import { Progress } from 'antd';
 import type { WebUIAdapterProps } from '../../types.ts';
 
-export function WebUIMeter({ node, context, emit, appearance }: WebUIAdapterProps) {
+export function WebUIMeter({ node, context, emit, hostStyle }: WebUIAdapterProps) {
   const props = node.props as { value: number; tone?: string };
   const disabled = !context.connected;
   const status = props.tone === 'danger' ? 'exception' : props.tone === 'success' ? 'success' : 'normal';
@@ -193,8 +198,8 @@ export function WebUIMeter({ node, context, emit, appearance }: WebUIAdapterProp
       type="circle"
       percent={props.value}
       status={status}
-      className={appearance?.className}
-      style={appearance?.style}
+      className={hostStyle?.className}
+      style={hostStyle?.style}
       onClick={onClick}
     />
   );
@@ -249,7 +254,7 @@ export function createComponentRendererRegistry() {
 - `tests/webuiContracts.test.mjs`：目录组件清单是硬编码数组，新增组件要加入。
 - `tests/webuiComponents.test.mjs`：注册表适配器断言清单是硬编码数组，新增组件要加入。
 - `tests/webuiComponentsReact.test.mjs`：用 JSDOM 渲染真实适配器并断言交互，新增组件补一段。
-- 后端 `tests/unit_tests/extensions_v2/webui/test_webui_events.py`：包含组件数量与清单断言（当前 `len(COMPONENT_RULES) == 21`），新增时同步更新并补专项用例。
+- 后端 `tests/unit_tests/extensions_v2/webui/test_webui_events.py` 包含组件数量与清单断言，新增时同步更新并补专项用例。
 - 如需在组件测试里导出额外符号，更新 `tests/fixtures/webuiComponents.ts`（esbuild 入口）。
 
 ### 3.7 更新文档
@@ -263,12 +268,14 @@ export function createComponentRendererRegistry() {
 
 ### 3.8 完成后检查清单
 
+- [ ] 已按照 [S_17 验收要求](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#72-验证入口与完成条件)核对正常操作和原生行为。修改宿主时能指出具体的契约偏差或已确认的通用需求。
+- [ ] 业务状态和组件联动由插件管理。对插件误用，已修正插件写法并检查相关示例，宿主没有新增专用补偿逻辑。
 - [ ] 前后端组件名、props 名、默认值和必填项完全一致。
-- [ ] `events` 只使用 6 个白名单事件，事件数据规则前后端一致。
+- [ ] `events` 只使用白名单内的事件，事件数据规则前后端一致。
 - [ ] `createCatalog` 不抛错，`assertCatalogMatchesRegistry` 通过。
 - [ ] 后端 `COMPONENT_RULES` 已登记，未知 props 会被拒。
 - [ ] 共享 JSON 有正常与失败用例；前端 contracts/components/events 与后端 pytest 通过。
-- [ ] 适配器不访问网络或 runtime，没有硬编码颜色，插件无法控制 `className`/`style`。
+- [ ] 适配器不直接访问网络或 runtime，没有硬编码颜色，插件无法注入 `className` 或白名单外的样式。
 - [ ] 交互元素有 `data-testid`，内置文案中英文都补齐。
 - [ ] 深度、节点数、文本量和帧大小预算未超；组件特有上限已同步 `protocol/limits.ts` 与 `webui/constants.py`。
 - [ ] S_01、F_01、`webui/README.md` 已更新，链接可点。
@@ -282,7 +289,7 @@ export function createComponentRendererRegistry() {
 5. 后端漏改：插件 `ops.ui.render` 收到 `component not allowed` 或 `invalid <component>.<prop>`，前端表现为"组件没出现"。
 6. 事件数据与规则不一致：后端 `validate_event_data` 返回 false，交互被拒为 `invalid_action`，业务 Handler 不会执行。
 7. 在适配器里直接发请求：违反渲染层契约，并绕过 revision、实例和连接校验。
-8. 插件可控样式：`className`/`style` 只来自宿主 `appearance`，插件只能使用协议允许的语义 props。
+8. 插件样式只能使用组件已开放的字段。存在同名样式时，宿主 `hostStyle` 优先。
 9. 误升协议版本：新增组件通常不需要改 `schema_version`；当前组件协议固定为 1，只有破坏性协议变化才调整。
 
 ## 5. 验证命令与参考

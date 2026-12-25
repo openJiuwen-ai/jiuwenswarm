@@ -285,6 +285,36 @@ test('displays rendered_result instead of the compatibility result string', () =
   assert.equal(rawOutputFirst.result, 'Sunny');
 });
 
+test('preserves MoA receipt text and distinguishes normal empty results from service failures', () => {
+  const cases = [
+    {
+      success: true,
+      text: 'Reference consultation completed successfully.\nNo reference content was returned.\nThis is a normal outcome.',
+    },
+    {
+      success: true,
+      text: 'Reference consultation completed successfully.\nReceived 1 proposal(s); none passed the quality filter.',
+    },
+    {
+      success: false,
+      text: 'Reference consultation is unavailable.\nFailed stage(s): proposal scoring.',
+    },
+  ];
+  for (const { success, text } of cases) {
+    const normalized = normalizeToolResultPayload({
+      tool_result: {
+        tool_name: 'consult_reference_models',
+        tool_call_id: 'consult-1',
+        success,
+        result: "data={'success_count': 1, 'retained_count': 0}",
+        rendered_result: text,
+      },
+    });
+    assert.equal(normalized.result, text);
+    assert.equal(normalized.success, success);
+  }
+});
+
 test('normalizeToolCallPayload reads call_goal and callGoal without inventing from display_name', () => {
   const snake = normalizeToolCallPayload({
     tool_call: {

@@ -279,7 +279,7 @@ async def test_stop_handles_collect_task_that_was_already_cancelled() -> None:
 async def test_get_team_snapshot_filters_leader_member() -> None:
     handler = TeamMonitorHandler(
         _FakeMonitor(
-            members=[_FakeMember("team_leader"), _FakeMember("worker-1")],
+            members=[_FakeMember("team_leader", execution_status="running"), _FakeMember("worker-1")],
             leader_member_name="team_leader",
             tasks=[_FakeTask(task_id="task-1", title="research", status="created", assignee="worker-1")],
         ),
@@ -300,6 +300,13 @@ async def test_get_team_snapshot_filters_leader_member() -> None:
                 "cli_agent": None,
             }
         ],
+        # The roster leaves the leader out; its state is reported separately.
+        "leader": {
+            "member_id": "team_leader",
+            "name": "",
+            "status": "ready",
+            "execution_status": "running",
+        },
         "departed_members": [],
         "tasks": [
             {
@@ -371,10 +378,35 @@ async def test_get_team_snapshot_keeps_members_when_team_info_unavailable() -> N
                 "cli_agent": None,
             },
         ],
+        # Without a team row the leader is unknown.
+        "leader": None,
         "departed_members": [],
         "tasks": [],
         "team_id": "team-1",
     }
+
+
+@pytest.mark.anyio
+async def test_member_execution_preserves_monitor_time_and_filters_pause_events() -> None:
+    events = [
+        MonitorEvent(event_type=kind, team_name="team-1", member_name="advisor", timestamp=123)
+        for kind in MonitorEventType if kind.name in {"MEMBER_PAUSED", "MEMBER_RESUMED"}
+    ]
+    events.append(MonitorEvent(
+        event_type=MonitorEventType.MEMBER_EXECUTION_CHANGED,
+        team_name="team-1",
+        member_name="advisor",
+        new_status="cancelled",
+        timestamp=456,
+    ))
+    handler = TeamMonitorHandler(_FakeMonitor(members=[], leader_member_name=None, events=events), "sess-monitor")
+    await handler.start()
+    try:
+        converted = await asyncio.wait_for(anext(handler.events()), timeout=2)
+        assert converted["event"]["type"] == "team.member.execution_changed"
+        assert converted["event"]["timestamp"] == 456
+    finally:
+        await handler.stop()
 
 
 @pytest.mark.anyio
@@ -1328,6 +1360,9 @@ async def test_get_team_snapshot_from_db_reads_tasks_with_truncation() -> None:
     shared.create_cur_session_tables.assert_awaited()
     assert snapshot["team_id"] == "team-sess-1"
     assert [m["member_id"] for m in snapshot["members"]] == ["worker-1", "sleeper"]
+    # The leader is not in the roster; its state is reported separately.
+    assert snapshot["leader"]["member_id"] == "team-leader"
+    assert snapshot["leader"]["execution_status"] == leader.execution_status
     assert [m["member_id"] for m in snapshot["departed_members"]] == ["retired"]
     assert len(snapshot["tasks"]) == 1
     out = snapshot["tasks"][0]

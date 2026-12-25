@@ -19,7 +19,7 @@ import {
   type DropdownMenuAlign,
   type DropdownMenuSide,
 } from '../../../components/ui/DropdownMenu/DropdownMenu.tsx';
-import type { PresentationDeclaration } from './hostContext.ts';
+import { surfaceAvailable, type PresentationDeclaration } from './hostContext.ts';
 import {
   clampLauncherPosition,
   getLauncherAvoidBottom,
@@ -301,8 +301,9 @@ export function PresentationLauncher({
   if (hidden) return null;
 
   const hasDesktopCandidate = candidates.some((item) => item.mode !== 'overlay');
-  const hasOverlayCandidate = candidates.some((item) => item.mode === 'overlay');
-  const openDisabled = !connected || opening || (!desktopAvailable && !hasOverlayCandidate);
+  const canOpen = (item: PresentationDeclaration) =>
+    surfaceAvailable(item, connected) && (desktopAvailable || item.mode === 'overlay');
+  const openDisabled = opening || !candidates.some(canOpen);
 
   const style: CSSProperties | undefined = position
     ? { left: position.x, top: position.y, right: 'auto', bottom: 'auto' }
@@ -338,7 +339,7 @@ export function PresentationLauncher({
                 key={declaration.key}
                 testId="webui-presentation-launcher-item"
                 data-variant={declaration.key}
-                disabled={declaration.mode !== 'overlay' && !desktopAvailable}
+                disabled={!canOpen(declaration)}
                 onSelect={() => onActivate(declaration)}
               >
                 {declaration.title}

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
+import secrets
 import sys
 from pathlib import Path
 import uuid
@@ -164,6 +166,10 @@ class MarketService:
                 # republish/update; _sorted_apps orders by "registered at",
                 # not by the latest update.
                 manifest.pinned = existing.pinned
+                manifest.access_tenant = existing.access_tenant
+                manifest.allow_app_list = existing.allow_app_list
+                manifest.allow_mcp_access = existing.allow_mcp_access
+                manifest.selected_mcp = list(existing.selected_mcp)
                 if existing.created_at:
                     manifest.created_at = existing.created_at
             if not manifest.source:
@@ -248,6 +254,7 @@ class MarketService:
                 self._logger.error("端口分配失败: %s", app_id)
                 return None
 
+            instance_token = secrets.token_urlsafe(32)
             status_token = uuid.uuid4().hex
             now = datetime.now(timezone.utc).isoformat()
 
@@ -259,6 +266,7 @@ class MarketService:
                 work_dir=manifest.work_dir,
                 created_at=now,
                 started_at=now,
+                instance_token_digest=hashlib.sha256(instance_token.encode()).hexdigest(),
                 status_token=status_token,
                 owner_id=owner_id,
             )
@@ -281,6 +289,7 @@ class MarketService:
             env["WORKSWARM_INSTANCE_CONTEXT"] = os.path.join(
                 self._data_dir, "instances", f"{instance_id}.json"
             )
+            env["WORKSWARM_INSTANCE_TOKEN"] = instance_token
             env["WORKSWARM_STATUS_TOKEN"] = status_token
             env["WORKSWARM_PYTHON"] = sys.executable
             env["WORKSWARM_STATIC_SERVER"] = str(Path(__file__).with_name("static_server.py").resolve())
@@ -551,6 +560,7 @@ class MarketService:
         env["PORT"] = str(instance.port)
         env["WORKSWARM_APP_URL"] = f"http://{self._app_host}:{instance.port}"
         env["WORKSWARM_INSTANCE_CONTEXT"] = os.path.join(self._data_dir, "instances", f"{instance.instance_id}.json")
+        env.pop("WORKSWARM_INSTANCE_TOKEN", None)
         env["WORKSWARM_STATUS_TOKEN"] = instance.status_token
         return env
 

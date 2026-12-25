@@ -44,11 +44,9 @@ logger = logging.getLogger(__name__)
 
 
 def _t(message_id: str, **params) -> str:
-    from jiuwenswarm.enterprise.config.preferred_language import (
-        resolve_preferred_language,
-    )
+    from jiuwenswarm.common.i18n import resolved_runtime_language
 
-    return t(message_id, language=resolve_preferred_language(), **params)
+    return t(message_id, language=resolved_runtime_language(), **params)
 
 
 class Status(str, Enum):

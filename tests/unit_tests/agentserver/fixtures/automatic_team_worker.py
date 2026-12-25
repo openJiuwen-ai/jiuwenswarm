@@ -23,7 +23,7 @@ def configure() -> None:
         from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
         from openjiuwen.harness.schema.deep_agent_spec import register_tool_provider
         from openjiuwen.core.foundation.tool import LocalFunction, ToolCard
-        from jiuwenswarm.common.utils import get_agent_root_dir
+        from jiuwenswarm.common.paths import get_agent_root_dir
         from jiuwenswarm.runtime.checkpointer import ensure_persistent_checkpointer
         from jiuwenswarm.server.runtime.agent_adapter import team_helpers as helpers
         from jiuwenswarm.server.runtime.session.session_metadata import init_session_metadata
@@ -97,6 +97,7 @@ def configure() -> None:
                 self.runtime._started = True
                 self.runtime._session_coordinator = RuntimeSessionCoordinator()
                 self.runtime._team_recovery_consumers = set()
+                self.runtime._pending_session_registrations = set()
                 self.runtime._session_runtime_locks = {}
                 self.runtime._session_run_end_tasks = {}
                 async def resolve_manager():

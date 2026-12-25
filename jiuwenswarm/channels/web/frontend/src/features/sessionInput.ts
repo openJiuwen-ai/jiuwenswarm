@@ -67,6 +67,10 @@ export async function sendQueuedTaskInput(
     // delivery-less settle would insert user-steer-* before the stream boundary.
   } catch (error) {
     const failure: WebError = error instanceof Error ? error : new Error(String(error));
+    const payload = failure.payload;
+    const details = payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? { code: failure.code, ...payload }
+      : failure;
     useChatStore
       .getState()
       .settleTaskInput(
@@ -74,7 +78,7 @@ export async function sendQueuedTaskInput(
         taskId,
         requestId,
         deliveryFailedStatus(failure, Boolean(requestId)),
-        describeChatError(failure, failure.message, (key) => i18n.t(key)),
+        describeChatError(details, failure.message, (key, params) => i18n.t(key, params)),
         failure.code,
       );
     // Restore an idle send failure only if no actual execution has arrived in the meantime.
@@ -117,7 +121,7 @@ export function handleTaskInputReceipt(event: string, payload: Record<string, un
     }
   } else if (event === 'chat.error') {
     const rawError = typeof payload.error === 'string' ? payload.error : i18n.t('network.supplementFailed');
-    const error = new Error(describeChatError(payload, rawError, (key) => i18n.t(key))) as WebError;
+    const error = new Error(describeChatError(payload, rawError, (key, params) => i18n.t(key, params))) as WebError;
     error.payload = payload;
     error.code = typeof payload.code === 'string' ? payload.code : undefined;
     store.settleTaskInput(sessionId, taskId, requestId, deliveryFailedStatus(error, true), error.message, error.code);

@@ -62,7 +62,14 @@ class ControlInputExecutionService:
         try:
             if not ports.is_interrupt_resume_payload(request.params):
                 raise ValueError("control input must answer an active interaction")
-            adapter = facade._ensure_adapter(mode=facade._adapter_mode_for_request(request))
+            adapter_kwargs = getattr(facade, "_adapter_kwargs_for_request", None)
+            adapter = facade._ensure_adapter(
+                **(
+                    adapter_kwargs(request)
+                    if callable(adapter_kwargs)
+                    else {"mode": facade._adapter_mode_for_request(request)}
+                )
+            )
             self.session_id = facade._session_manager.get_session_id(request.session_id)
             params = request.params if isinstance(request.params, dict) else {}
             await ports.restore_equipment(self.session_id, params)
@@ -79,6 +86,7 @@ class ControlInputExecutionService:
                 execution_request=request, retain_moa_snapshot=True,
                 **({"model_selection": params["model_selection"]} if params.get("model_selection") is not None else {}),
                 **({"moa_enabled": params["moa_enabled"]} if "moa_enabled" in params else {}),
+                **({"moa_model_enabled": params["moa_model_enabled"]} if "moa_model_enabled" in params else {}),
                 **(adapter.moa_access_kwargs(request) if callable(getattr(adapter, "moa_access_kwargs", None)) else {}),
             )
             refresh_enterprise_a2ui(adapter)

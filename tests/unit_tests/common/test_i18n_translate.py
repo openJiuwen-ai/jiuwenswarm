@@ -202,3 +202,33 @@ def test_detect_query_language_technical_identifiers_stay_english():
     text = "Please run the 客户分析流程 workflow and report the result."
     assert any("\u4e00" <= ch <= "\u9fff" for ch in text)
     assert detect_query_language(text) == "en"
+
+
+# 56 letters: long enough, and at least five times a 4-character CJK instruction.
+_LONG_LATIN = "Please summarize the attached weather report in full detail today"
+_EN_INSTRUCTION_ZH_MATERIAL = "analysis this text" + ("雨" * 116)
+
+
+def test_instruction_span_ignores_pasted_material():
+    """长中文材料整段仍判 zh；切出的英文指令才判 en。"""
+    from jiuwenswarm.common.i18n import detect_query_language, instruction_span_for_detection
+
+    assert detect_query_language(_EN_INSTRUCTION_ZH_MATERIAL) == "zh"
+    assert instruction_span_for_detection(_EN_INSTRUCTION_ZH_MATERIAL) == "analysis this text"
+    assert detect_query_language("analysis this text") == "en"
+
+
+@pytest.mark.parametrize(
+    ("text", "span"),
+    [
+        ("分析一下 " + _LONG_LATIN, "分析一下"),
+        ("explain 国际化", "explain"),
+        ("请立即使用 Swarmflow 执行演示", "请立即使用 Swarmflow 执行演示"),
+        ("OK 好", "OK 好"),
+        ("好 " + _LONG_LATIN, "好 " + _LONG_LATIN),
+    ],
+)
+def test_instruction_span_for_detection(text, span):
+    from jiuwenswarm.common.i18n import instruction_span_for_detection
+
+    assert instruction_span_for_detection(text) == span

@@ -27,36 +27,11 @@ from jiuwenswarm.server.runtime.marketplace.asset_publish_models import (
 )
 from jiuwenswarm.server.runtime.marketplace.hub_asset_port import hub_tls_verification_enabled
 from jiuwenswarm.server.runtime.marketplace.hub_client import HttpHubTransport
+from jiuwenswarm.server.runtime.marketplace.hub_publish_errors import HUB_ERRORS, upload_guidance
 from jiuwenswarm.server.runtime.marketplace.hub_publish_port import parse_publish_result
 
 _CHUNK_BYTES = 64 * 1024
 _MAX_RESPONSE_BYTES = 1024 * 1024
-_KNOWN_ERRORS = frozenset(
-    {
-        "checksum_required",
-        "checksum_mismatch",
-        "invalid_file_format",
-        "invalid_version",
-        "invalid_plugin_structure",
-        "invalid_plugin_config",
-        "invalid_agent_plugin_manifest",
-        "invalid_agent_plugin_capability",
-        "invalid_agent_mcp",
-        "invalid_manifest_json",
-        "missing_persona",
-        "dangerous_content",
-        "invalid_visibility",
-        "unauthorized",
-        "permission_denied",
-        "plugin_not_found",
-        "version_conflict",
-        "version_exists",
-        "plugin_name_exists",
-        "plugin_type_immutable",
-        "file_too_large",
-        "rate_limited",
-    }
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +120,8 @@ class PublishUploadError(RuntimeError):
         outcome_unknown: bool = False,
         retry_after: int | None = None,
         message: str = "",
+        detail_key: str = "",
+        detail_params: dict[str, str] | None = None,
     ) -> None:
         super().__init__(code)
         self.code = code
@@ -152,6 +129,8 @@ class PublishUploadError(RuntimeError):
         self.outcome_unknown = outcome_unknown
         self.retry_after = retry_after
         self.message = message
+        self.detail_key = detail_key
+        self.detail_params = detail_params or {}
 
 
 class HubPublishClient:
@@ -353,22 +332,31 @@ class HubPublishClient:
     ) -> PublishResult:
         status = response.status_code
         if status != 200:
-            code = "hub_request_failed"
             message = ""
-            try:
-                detail = json.loads(raw).get("detail", {})
-                candidate = detail.get("error")
-                if isinstance(candidate, str) and candidate in _KNOWN_ERRORS:
-                    code = candidate
-                elif not keycloak:
-                    # Only an unrecognized rejection name needs the Hub's own guidance:
-                    # known codes already have curated local text, and their message may
-                    # carry user-specific data that must not be retained.
-                    message = _safe_error_message(detail.get("message"))
-            except (ValueError, AttributeError, TypeError, RecursionError):
-                pass
-            if keycloak:
-                code = {401: "auth_required", 403: "publish_forbidden"}.get(status, code)
+            detail_key = ""
+            detail_params = None
+            if status == 401:
+                code = "auth_required" if keycloak else "unauthorized"
+            else:
+                code = "hub_request_failed"
+                if status == 403:
+                    # SkillHub also uses 403 for business rules such as disabled asset types.
+                    code = "publish_forbidden" if keycloak else "permission_denied"
+                try:
+                    payload = json.loads(raw)
+                    detail = payload.get("detail", payload)
+                    candidate = detail.get("error")
+                    reported = detail.get("message") or detail.get("error_message") or payload.get("error_message")
+                    if isinstance(candidate, str) and candidate in HUB_ERRORS:
+                        if status != 403 or candidate not in ("unauthorized", "permission_denied"):
+                            code = candidate
+                    if 400 <= status < 500:
+                        detail_key, detail_params = upload_guidance(code, reported)
+                        if not keycloak and code == "hub_request_failed" and not detail_key:
+                            # Compatibility with custom OAuth Hubs that supply their own guidance.
+                            message = _safe_error_message(detail.get("message"))
+                except (ValueError, AttributeError, TypeError, RecursionError):
+                    pass
             retry = response.headers.get("Retry-After", "")
             retry_after = (
                 int(retry)
@@ -381,6 +369,8 @@ class HubPublishClient:
                 outcome_unknown=status == 408 or not 400 <= status < 500,
                 retry_after=retry_after,
                 message=message,
+                detail_key=detail_key,
+                detail_params=detail_params,
             ) from None
         try:
             payload = json.loads(raw)

@@ -607,6 +607,8 @@ def _recover_operation(operation: dict[str, Any], storage: Any) -> None:
                 previous_manifest = AppManifest(**operation["old_manifest"])
                 if manifest != previous_manifest:
                     storage.save_manifest(app_id, previous_manifest)
+                if "old_env_state" in operation and storage.env_check_state(app_id) != operation["old_env_state"]:
+                    storage.save_env_check(app_id, operation["old_env_state"])
                 if installed != operation["old_record"]:
                     storage.save_install_record(app_id, operation["old_record"])
             else:
@@ -706,6 +708,15 @@ def _ensure_install_destination_available(storage: MarketStorage, destination: P
         )
 
 
+def _initial_env_state(root: Path) -> str | None:
+    from .instructions import read_instructions
+
+    try:
+        return "pending" if read_instructions(root, "INSTALL.md") else None
+    except (OSError, ValueError) as exc:
+        raise AppInstallError("install_instructions_invalid", "Invalid INSTALL.md") from exc
+
+
 async def install_hub_app(
     *,
     manager: Any,
@@ -788,6 +799,7 @@ async def install_hub_app(
             raise AppInstallCancelled()
         if result.destination.name != package_name:
             raise AppInstallError("app_artifact_changed", "Application package name changed")
+        env_state = _initial_env_state(result.destination)
         record = {
             "schema_version": INSTALL_RECORD_SCHEMA_VERSION,
             "install_id": uuid.uuid4().hex,
@@ -822,6 +834,7 @@ async def install_hub_app(
             artifact_sha256=result.record.checksum_sha256,
             owner_id=owner_id,
         )
+        manager.storage.save_env_check(app_id, env_state)
         manager.storage.save_install_record(app_id, record)
     except (Exception, asyncio.CancelledError) as exc:
         _recover_after_failure(operation, manager.storage, operation_dir)
@@ -1016,6 +1029,7 @@ async def update_hub_app(
         )
         if cancel():
             raise AppInstallCancelled()
+        env_state = _initial_env_state(staged.destination)
         meta = read_entry_metadata(staged.destination, detail.version)
         icon_url = package_icon or read_local_app_icon(staged.destination, meta["icon_href"] or "icon.png")
         current = manager.service.get_app(app_id)
@@ -1050,6 +1064,7 @@ async def update_hub_app(
             old_identity=old_identity,
             old_manifest=asdict(current),
             old_record=record,
+            old_env_state=manager.storage.env_check_state(app_id),
         )
         _write_operation(operation_dir, operation)
         destination.rename(backup)
@@ -1082,12 +1097,17 @@ async def update_hub_app(
         # Updating replaces the package, not the market registration: keep the
         # pinned flag, creation time and editor bindings owned by this copy.
         new_manifest.pinned = current.pinned
+        new_manifest.access_tenant = current.access_tenant
+        new_manifest.allow_app_list = current.allow_app_list
+        new_manifest.allow_mcp_access = current.allow_mcp_access
+        new_manifest.selected_mcp = list(current.selected_mcp)
         new_manifest.created_at = current.created_at
         new_manifest.editor_session_id = current.editor_session_id
         new_manifest.editor_create_token = current.editor_create_token
         new_manifest.editor_create_pending = current.editor_create_pending
         new_manifest.editor_session_ids = list(current.editor_session_ids)
         manager.storage.save_manifest(app_id, new_manifest)
+        manager.storage.save_env_check(app_id, env_state)
         manager.storage.save_install_record(app_id, new_record)
     except (Exception, asyncio.CancelledError) as exc:
         _recover_after_failure(operation, manager.storage, operation_dir)
@@ -1241,7 +1261,7 @@ def _protected_directory_reason(path: Path) -> str:
         return "The application directory could not be verified and was kept"
     if os.path.dirname(target) == target:
         return "A filesystem root cannot be removed"
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
 
     protected = [Path.home(), get_user_workspace_dir()]
     try:

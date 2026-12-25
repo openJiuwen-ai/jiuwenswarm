@@ -1,5 +1,5 @@
+import { DuplexFailureState, ApplicationFailureError, type DuplexFailure } from './duplexFailure';
 import { useCallback, useEffect, useRef } from "react";
-import { describeDuplexError, duplexErrorDetail } from "./duplexErrorMessage";
 
 import type { ApplicationPluginTaskRuntimeProps } from "../../../channels/web/frontend/src/applicationPlugins/types";
 import { useTaskFullDuplexEnabled } from "../../../channels/web/frontend/src/features/taskFullDuplex/featureFlag";
@@ -8,6 +8,7 @@ import {
   webRequest,
 } from "../../../channels/web/frontend/src/services/webClient";
 import {
+  ApplicationTaskControlError,
   registerApplicationTaskController,
   useApplicationTaskStore,
 } from "../../../channels/web/frontend/src/applicationPlugins/taskProgressStore";
@@ -28,9 +29,11 @@ import { getFileIdentityKey } from "../../../channels/web/frontend/src/utils/fil
 import { TaskDuplexJobs } from "./taskDuplexJobs";
 import { applyDuplexSubagentEvent } from "./duplexSubagentEvents";
 import {
+  getTaskFullDuplexRuntimeSnapshot,
+  getTaskFullDuplexRun,
   registerTaskFullDuplexController,
   ensureTaskFullDuplexConversation,
-  setTaskFullDuplexRuntimeError,
+  setTaskFullDuplexRuntimeFailure,
   setTaskFullDuplexRuntimeState,
   setTaskDuplexScreenSharing,
   stopTaskFullDuplex,
@@ -80,6 +83,7 @@ function describeWaitingOn(
 // Exiting full duplex ends this conversation's unfinished Core tasks. Queued
 // ones are cancelled first so a freed slot is not handed to them.
 const cancelSessionTasks = async (targetSessionId: string) => {
+  const run = getTaskFullDuplexRun();
   const tasks = (
     useApplicationTaskStore.getState().sessions[targetSessionId] || []
   ).filter(
@@ -98,12 +102,29 @@ const cancelSessionTasks = async (targetSessionId: string) => {
       // Core owns the control operation lifetime.
       { timeoutMs: 0 },
     );
-  const results = await Promise.allSettled([
-    ...tasks.filter((task) => task.status === "queued").map(cancel),
-    ...tasks.filter((task) => task.status === "running").map(cancel),
-  ]);
-  if (results.some((result) => result.status === "rejected"))
-    throw new Error("部分任务未能停止，请在任务面板中重试。");
+  const ordered = [...tasks.filter(task=>task.status==='queued'),...tasks.filter(task=>task.status==='running')];
+  const results = await Promise.allSettled(ordered.map(cancel));
+  if (run !== getTaskFullDuplexRun()) return;
+  let firstFailure: DuplexFailure | undefined;
+  for (let i=0;i<results.length;i++) {
+    const result=results[i]; if (result.status !== 'rejected') continue;
+    const task=ordered[i], key=`${targetSessionId}:${task.id}`;
+    const state = new DuplexFailureState({run,sessionId:targetSessionId},updated=>{
+      if (taskControlFailureStates.get(key) !== state) return;
+      setTaskFullDuplexRuntimeFailure(updated); taskControlFailureStates.delete(key);
+    });
+    state.transition('task',task.failureContext?.state || task.status);
+    const failure=state.failure('task','cancel',result.reason,undefined,undefined,task.id);
+    if (!firstFailure) {firstFailure=failure;setTaskFullDuplexRuntimeFailure(failure);}
+    if (failure.resolution==='waiting') {
+      taskControlFailureStates.set(key,state);
+      void webRequest<SearchJobPayload>('video.search.status',{job_id:task.id,search_session_id:task.searchSessionId},
+        {timeoutMs:5_000}).then(receipt=>{
+          if (receipt.job_id===task.id && receipt.status) state.transition('task',receipt.status,task.id);
+        }).catch(()=>undefined);
+    }
+  }
+  if (firstFailure) throw new ApplicationFailureError(firstFailure);
 };
 
 type PersistedTimelineEvent = Record<string, unknown> & {
@@ -119,21 +140,32 @@ type HistoryQueue = {
 };
 const historyQueues = new Map<string, HistoryQueue>();
 
+const historyFailureStates = new Map<string, DuplexFailureState>();
+const taskControlFailureStates = new Map<string, DuplexFailureState>();
+
 function removeHistoryEvent(sessionId: string, queue: HistoryQueue, event: Record<string, unknown>): void {
+  const failureKey = `${sessionId}:${String(event.event_id)}`;
+  historyFailureStates.get(failureKey)?.transition('history','ready',String(event.event_id));
+  historyFailureStates.delete(failureKey);
   queue.events = queue.events.filter((item) => item !== event);
   queue.accepted.delete(event.event_id);
   if (!queue.events.length && historyQueues.get(sessionId) === queue) historyQueues.delete(sessionId);
 }
 
-function historySyncFailed(error: unknown): void {
+function historySyncFailed(error: unknown, state = 'accepting', sessionId?: string, eventId?: string): void {
+  const key = `${sessionId}:${eventId}`;
+  const historyFailureState = historyFailureStates.get(key) || new DuplexFailureState({ sessionId },setTaskFullDuplexRuntimeFailure);
+  historyFailureStates.set(key,historyFailureState);
+  if (historyFailureStates.size > 128) historyFailureStates.delete(historyFailureStates.keys().next().value!);
+  historyFailureState.transition('history', state);
   console.warn("Failed to persist Full-duplex timeline event:", error);
-  setTaskFullDuplexRuntimeError(describeDuplexError(
-    `历史同步失败：${duplexErrorDetail(error, { method: "video.conversation.append" })}`, "history",
-  ));
+  const failure = historyFailureState.failure('history', 'persist_history', error,undefined,undefined,eventId);
+  setTaskFullDuplexRuntimeFailure(failure);
 }
 
 function writeHistory(sessionId: string, queue: HistoryQueue): Promise<void> {
   if (queue.writing) return queue.writing;
+  let attemptedEventId: string | undefined;
   const writing = Promise.resolve().then(async () => {
     // Wait only for acceptance before sending the next event. Disk confirmation
     // runs independently and never gates starting media or sending typed input.
@@ -142,6 +174,7 @@ function writeHistory(sessionId: string, queue: HistoryQueue): Promise<void> {
       const event = queue.events.find((item) => !queue.accepted.has(item.event_id) && !attempted.has(item.event_id));
       if (!event) break;
       attempted.add(event.event_id);
+      attemptedEventId = String(event.event_id);
       const response = await webRequest<{ accepted?: boolean; persisted?: boolean }>(
         "video.conversation.append", event, { timeoutMs: 0 },
       );
@@ -158,14 +191,14 @@ function writeHistory(sessionId: string, queue: HistoryQueue): Promise<void> {
         removeHistoryEvent(sessionId, queue, event);
       }).catch((error) => {
         queue.accepted.delete(event.event_id);
-        historySyncFailed(error);
+        historySyncFailed(error, 'persisting', sessionId,String(event.event_id));
       });
     }
   });
   queue.writing = writing;
   void writing.then(() => { queue.writing = undefined; }, (error) => {
     queue.writing = undefined;
-    historySyncFailed(error);
+    historySyncFailed(error, 'accepting', sessionId,attemptedEventId);
   });
   return writing;
 }
@@ -372,6 +405,10 @@ export function TaskFullDuplexRuntime({
       const previousTask = useApplicationTaskStore
         .getState()
         .sessions[targetSessionId]?.find((task) => task.id === jobId);
+      const taskFailureState = new DuplexFailureState({ sessionId: targetSessionId });
+      taskFailureState.transition('task', previousTask?.failureContext?.state || previousTask?.status || 'unknown');
+      const taskFailure = payload.error || status === 'failed'
+        ? taskFailureState.failure('task', 'execute_task', payload.error || 'Task failed without diagnostics', status) : null;
       useApplicationTaskStore.getState().upsert(targetSessionId, {
         id: jobId,
         pluginId: "video-duplex",
@@ -383,11 +420,13 @@ export function TaskFullDuplexRuntime({
           "Jiuwen Core Agent",
         status: status === "waiting_user" ? "running" : status,
         sequence: payload.sequence ?? latest?.sequence ?? 0,
+        failure: taskFailure || undefined,
+        failureContext: { namespace: 'videoLive.failure', state: status },
         detail:
+          taskFailure ? '' :
           (status === "waiting_user" ? "等待回答：" + (payload.interaction?.questions.map(q => q.question).join("；") || "") : "") ||
           describeWaitingOn(payload, targetSessionId) ||
           WAIT_REASON_LABELS[payload.wait_reason || ""] ||
-          (payload.error ? describeDuplexError(payload.error, "task") : "") ||
           payload.display_result || payload.result ||
           [latest?.title, latest?.detail].filter(Boolean).join("\n"),
         createdAt: (entries[0]?.timestamp || Date.now() / 1000) * 1000,
@@ -396,6 +435,9 @@ export function TaskFullDuplexRuntime({
         queuePosition: payload.queue_position ?? previousTask?.queuePosition,
         queueVersion: payload.queue_version ?? previousTask?.queueVersion,
       });
+      const controlKey = `${targetSessionId}:${jobId}`;
+      taskControlFailureStates.get(controlKey)?.transition('task',status,jobId);
+      panelRef.current?.observeTaskReceipt({...payload,status});
       const stored = useApplicationTaskStore.getState().sessions[targetSessionId]
         ?.find((task) => task.id === jobId);
       traceTaskUi("progress_store_observed", {
@@ -638,7 +680,29 @@ export function TaskFullDuplexRuntime({
             job_id: task.id, action, search_session_id: task.searchSessionId,
             message: error instanceof Error ? error.message : String(error),
           });
-          throw error;
+          const entry = Object.entries(useApplicationTaskStore.getState().sessions)
+            .find(([,tasks])=>tasks.some(item=>item.id===task.id && item.pluginId===task.pluginId));
+          const key = `${entry?.[0] || ''}:${task.id}`;
+          const failureState = new DuplexFailureState({sessionId:entry?.[0]}, updated => {
+            if (taskControlFailureStates.get(key) !== failureState) return;
+            const current = entry && useApplicationTaskStore.getState().sessions[entry[0]]
+              ?.find(item=>item.id===task.id && item.pluginId===task.pluginId);
+            if (current) useApplicationTaskStore.getState().upsert(entry![0],{...current,controlFailure:updated});
+            taskControlFailureStates.delete(key);
+          });
+          failureState.transition('task', task.failureContext?.state || task.status);
+          const failure = failureState.failure('task', action, error,undefined,undefined,task.id);
+          if (failure.resolution === 'waiting') {
+            taskControlFailureStates.set(key,failureState);
+            if (taskControlFailureStates.size > 128) taskControlFailureStates.delete(taskControlFailureStates.keys().next().value!);
+            // Query only: never replay the failed mutation to discover its result.
+            void webRequest<SearchJobPayload>('video.search.status',{
+              job_id:task.id,search_session_id:task.searchSessionId,
+            },{timeoutMs:5_000}).then(payload=>{
+              if (taskControlFailureStates.get(key) === failureState) handleCoreAgentProgress('progress',payload);
+            }).catch(()=>undefined);
+          }
+          throw new ApplicationTaskControlError(failure);
         }
       },
     );
@@ -646,7 +710,7 @@ export function TaskFullDuplexRuntime({
       off();
       unregister();
     };
-  }, [acceptQueue]);
+  }, [acceptQueue, handleCoreAgentProgress]);
 
   // Subscribe and recover both progress and final answers independently of media lifetime.
   useEffect(() => {
@@ -752,11 +816,12 @@ export function TaskFullDuplexRuntime({
         return target ? conversationJobsRef.current.bind(target) : undefined;
       }}
       onConversationItem={async (role, text, presentation) => {
+        const run = getTaskFullDuplexRun();
         let targetSessionId = runtimeSessionIdRef.current || sessionId;
         if (!targetSessionId || targetSessionId === "new")
           targetSessionId = await ensureTaskFullDuplexConversation(role === "user" ? text : undefined)
-            .catch((error) => { setTaskFullDuplexRuntimeError(duplexErrorDetail(error)); return null; });
-        if (!targetSessionId || targetSessionId === "new") return;
+            .catch((error) => { const state = new DuplexFailureState({run}); state.transition('runtime',getTaskFullDuplexRuntimeSnapshot().state); setTaskFullDuplexRuntimeFailure(state.failure('runtime','create_conversation',error)); return null; });
+        if (run !== getTaskFullDuplexRun() || !targetSessionId || targetSessionId === "new") return;
         onConversationItem(targetSessionId, role, text, presentation);
         persistTimelineEvent(targetSessionId, {
           kind: role,
@@ -766,11 +831,12 @@ export function TaskFullDuplexRuntime({
         });
       }}
       onAssistantStream={async (update) => {
+        const run = getTaskFullDuplexRun();
         let targetSessionId = runtimeSessionIdRef.current || sessionId;
         if (!targetSessionId || targetSessionId === "new")
           targetSessionId = await ensureTaskFullDuplexConversation()
-            .catch((error) => { setTaskFullDuplexRuntimeError(duplexErrorDetail(error)); return null; });
-        if (!targetSessionId || targetSessionId === "new") return;
+            .catch((error) => { const state = new DuplexFailureState({run}); state.transition('runtime',getTaskFullDuplexRuntimeSnapshot().state); setTaskFullDuplexRuntimeFailure(state.failure('runtime','create_conversation',error)); return null; });
+        if (run !== getTaskFullDuplexRun() || !targetSessionId || targetSessionId === "new") return;
         onAssistantStream(targetSessionId, update);
         if (!update.final || !update.content.trim()) return;
         const persistenceKey = `${targetSessionId}:${update.streamId}`;
@@ -797,7 +863,7 @@ export function TaskFullDuplexRuntime({
         setTaskFullDuplexRuntimeState(state);
       }}
       onScreenSharingChange={setTaskDuplexScreenSharing}
-      onError={setTaskFullDuplexRuntimeError}
+      onFailure={setTaskFullDuplexRuntimeFailure}
       onCoreAgentProgress={handleCoreAgentProgress}
     />
     </>

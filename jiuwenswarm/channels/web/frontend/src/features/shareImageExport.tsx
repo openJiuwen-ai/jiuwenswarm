@@ -868,6 +868,7 @@ export const ShareImageDocument = forwardRef<HTMLDivElement, ShareImageDocumentP
               incrementalStaticRendering
               mode={data.mode}
               disableA2UIInteraction={true}
+              disableCollapse={true}
             />
           ) : (
             <div className="share-image-empty">{t('share.noMainConversation')}</div>

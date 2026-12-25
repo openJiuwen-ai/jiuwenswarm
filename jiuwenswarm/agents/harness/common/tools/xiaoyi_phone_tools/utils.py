@@ -14,7 +14,7 @@ import asyncio
 import json
 from typing import Any, Dict, Optional
 
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.host_services import get_runtime_xiaoyi_channel
 

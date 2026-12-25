@@ -712,7 +712,7 @@ Parsed **locally by the TUI**, this command sends a dedicated RPC `command.simpl
 
 - **Scope**: reuse / quality / efficiency **only**. Security vulnerabilities (injection, XSS, hard-coded secrets, auth flaws, etc.) are **out of scope** — do not fix or report them here. Use `/security-review` for a read-only security report.
 - **Alias**: None.
-- **Applicable modes**: **`code.*` only**. Non-code mode shows an error prompting `Run /mode code first`.
+- **Applicable modes**: **Coding environments only**. In a non-coding TUI session, use `/new --code [directory]` to create a coding session before `/simplify`. The original session remains available through `/resume`.
 - **Parsing location**: TUI local (not a Gateway controlled channel); unavailable in IM.
 
 #### Usage
@@ -777,7 +777,7 @@ Enter / leave jiuwenbox sandbox mode and tune its runtime policy. Calls `command
 - **Nested paths**: Supported: parent allow + child deny (e.g. allow `/tmp`, deny `/tmp/secret`). Not supported: child allow + parent deny (parent deny wins); the server rejects such configs.
 - **Effective write policy**: `files.allow_write` / `files.deny_write` in the status panel show the merged view of auto-managed and user-configured entries, each labeled `(rw)` or `(ro)`.
 - **preserve_file_sharing_mode**: Controlled by jiuwenswarm config, not by `/sandbox`. Only `mount` is supported: intrinsic files and `project_dir` are bind-mounted into the sandbox and `project_dir/config/config.yaml` is explicitly added to `deny_write`. Writing any other value into config.yaml is rejected by the server.
-- **excluded_commands**: `fnmatch` per simple-command leaf (full leaf text or command name). All matches → whole command on host; none → whole command in sandbox; mixed leaves → local bash orchestrates and wraps remote leaves with `jiuwenbox sandbox exec` (CLI required).
+- **excluded_commands** applies `fnmatch` to Bash simple-command leaves (full leaf text or command name). If every leaf matches, the command runs on the host. If none matches, it runs in the sandbox. For mixed matches, local Bash uses `jiuwenbox sandbox exec` for sandbox leaves. This requires the host CLI. Explicit PowerShell commands in a managed Windows sandbox stay in the sandbox.
 - **Add / remove are strict**: `exclude add` rejects a pattern that is already in the list; `exclude remove` rejects a pattern that is not in the list. `files allow|deny` rejects a path that is already in the same bucket, and rejects a path that exists in the opposite bucket (allow vs deny conflict) — run `files remove` first if you want to flip it. `files remove` rejects paths that have no matching user-configured entry.
 - **enable / disable**: Triggers an agent rebuild. The response lists `rebuilt_modes` (typically `agent.*` / `code.*`) and the jiuwenbox endpoint.
 

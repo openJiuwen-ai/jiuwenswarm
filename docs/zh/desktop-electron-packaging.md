@@ -53,6 +53,12 @@ Electron 启动时 `findAvailablePorts()` 按组扫描（最多 20 组），整�
 入口：`scripts/build-electron-exe.ps1`（macOS 对应 `build-electron-exe.sh`）。
 快捷方式：`jiuwenswarm/channels/desktop/electron/package.json` 的 `electron:build*` 脚本。
 
+Windows EXE 和 macOS DMG 的内置后端使用 `pyproject.toml` 和 `uv.lock` 锁定的 `openjiuwen` Git 提交。
+本次验证的提交与 PyPI 发行件都标为 `0.1.22`。使用 PyPI 的 `openjiuwen==0.1.22` 时，默认创建的两个浏览器成员会注册相同的工具 ID。[已验证的 SDK 提交](https://gitcode.com/openJiuwen/agent-core/commit/388467b6cfdb6e358ecae7240b78cb87220b58b2)
+
+改用 PyPI 出包时，选择包含成员工具隔离修复的确切发行版本，用该发行件验证两个成员的工具 ID 各自独立，再更新依赖声明和锁文件并重建后端。
+Windows 使用 `-ReuseBackend` 时，确认复用的后端也由已验证的 SDK 构建。[上游修复与回归用例](https://github.com/openJiuwen-ai/agent-core/pull/3487)
+
 三种构建模式：
 - 正式：`.\scripts\build-electron-exe.ps1`
 - 测试：`-Test`（写入 `.test` 标记 → 打包版开放 F12 DevTools）
@@ -60,7 +66,7 @@ Electron 启动时 `findAvailablePorts()` 按组扫描（最多 20 组），整�
 
 流程：
 
-1. `uv sync --extra dev --extra claude --extra codex`（FrontendOnly 跳过）
+1. `uv sync --locked --extra dev --extra cua --python-platform x86_64-pc-windows-msvc`（FrontendOnly 跳过）
 2. 前端 `vite build`（`ELECTRON=true` → `base: './'`；`$env:ELECTRON` 用 try/finally 恢复避免污染 shell）
 3. electron 目录 `npm install`（Electron runtime 来自 `node_modules/electron/dist`）
 4. `build_config.py --sync --emit-json` 读取 **dist 目录名 / exe 名 / 版本号**（当前 `workswarm` / `workswarm.exe` / pyproject 版本，单一来源，不写死；`--sync` 对齐 build-exe.ps1，否则 pyproject 改版本后 spec 漂移守卫会硬失败）→ PyInstaller 打后端 → 冻结 exe 自检 A2UI bundle（同 build-exe.ps1）
@@ -149,7 +155,7 @@ Python 侧配合（均已实现并有测试）：
 - Windows 关闭：`taskkill /pid <pid> /t /f`（强杀进程树）——与 Python 桌面的 `_psutil_terminate`（`TerminateProcess`）行为**对齐**，不是缺陷
 - POSIX：`detached` 进程组，SIGTERM → 5s → SIGKILL
 - 单实例锁：`app.requestSingleInstanceLock()`，二次启动聚焦已有窗口
-- 日志：packaged 模式各服务写 `~/.jiuwenswarm/logs/electron-<name>.log`；**主进程 console 同步 tee 到 `electron-main.log`**（双击启动无控制台，主进程日志——含启动失败完整原因——otherwise 全部丢失；对应 Python 桌面的 desktop.log）
+- 打包版默认在 `~/.jiuwenswarm/logs/channel/desktop/` 下保存各服务的 `electron-<name>.log`。Electron 主进程将控制台输出写入 `electron-main.log`，其中包含启动失败详情。
 - 启动失败行为（对齐 Python 桌面）：`showStartupFailure` 在**窗口内渲染失败页**（错误详情可选中复制 + 日志路径 + 退出按钮 + 首启杀软提示），残余服务树立即清理但**应用不自动退出**，由用户自行退出；仅当窗口不可用/失败页加载失败时回退原生错误框 + 退出
 - 成对退出：agent/gateway 任一退出立即终止另一个（防止端口/单例锁泄漏），与 Python 桌面同逻辑
 - 应用内更新（Windows 打包版）：spawn `workswarm.exe --desktop-install-update`（detached，不持 AppMutex），由后端 helper 等主进程退出 + 端口释放后再启安装器——与 Python 桌面 `_launch_windows_install_helper` 同契约；dev / FrontendOnly / helper 拉起失败时回退 `shell.openPath` 直开安装器
@@ -211,6 +217,8 @@ CDP 端点仅回环但**无认证**，本机任意进程理论上可连接并控
   - 或本会话点开过 .html/.md 聊天文件（`openFileInDesktopBrowser`，按会话持久化于 localStorage）；页签右上 close.svg 显式关闭后隐藏（`closeDesktopBrowserTab`）
   - 信号实现在 `src/features/browserAgentActivity.ts` 与 `src/features/desktopBrowserFile.ts`；web 端短路，走原逻辑
 - **每会话隔离**：browser.* IPC 携带会话或成员 panelId，主进程维护独立 WebContentsView；使用共享 `persist:jiuwenswarm-browser` partition 保留登录态，页面导航和显示独立
+- **忙闲状态**：成员页签和当前工具栏都消费对应面板的状态事件；后台成员结束也会停止自己的忙碌指示，不切换用户选中的页面。初始 getState 不回写页签列表，避免晚到响应覆盖新快照。现有 10 秒端点心跳检查失效租约，仅 busy 变化时广播面板快照；仍存活的连接继续显示 busy，不能仅凭聊天结束强行清零。
+- English: Member tabs and the current toolbar consume state events for their own panels. A background member becoming idle updates its tab without changing the selection. Initial getState replies do not rewrite the tab list. The existing 10-second endpoint heartbeat reconciles dead MCP leases and broadcasts panels only when busy changes. Live connections remain busy; chat completion alone does not force them idle.
 - **关闭与新任务**：关闭只隐藏页签和原生视图，不关闭页面或 MCP。新的 MCP 任务绑定使面板从 idle 变为 busy 时，`useDesktopBrowserAutoOpen` 清除当前会话的 `closed`，并展开、选中 Browser 页签（单 Agent 和团队模式均适用）。同一 busy 状态的重复通知、导航和历史恢复不会反复弹出；后台会话不抢当前会话的面板
 - **初始化与异常**：按会话读取一次 busy 基线；IPC 返回前仅暂存不同的忙闲状态，再与基线对照，其他会话的事件不会使本会话基线失效。晚到响应不能覆盖用户刚执行的关闭；期间已完成的新任务不展开。活动基线读取失败时，首次观察仅作基线，后续新任务仍可触发展开；面板自身列表读取失败则告警并回退到默认会话页面，不永久留白，也不覆盖较新事件选中的成员页面
 - **无头模式**：不展示页签、也不自动展开。无头启动且仍在运行的任务切回前台后可以显示；已经结束的隐藏任务不会事后弹出
@@ -290,8 +298,8 @@ build_config.py --sync（同步 _build_config.py 防漂移）
 
 | 要看什么 | 位置 |
 |---|---|
-| **主进程日志**（启动失败的完整原因/退出码/堆栈） | `~/.jiuwenswarm/logs/electron-main.log` |
-| 各后端服务日志 | `~/.jiuwenswarm/logs/electron-{web,agent,gateway,workspace-prepare}.log` |
+| **主进程日志**（启动失败的完整原因/退出码/堆栈） | `~/.jiuwenswarm/logs/channel/desktop/electron-main.log` |
+| 各后端服务日志 | `~/.jiuwenswarm/logs/channel/desktop/electron-{web,agent,gateway,workspace-prepare}.log` |
 | Python 子进程未捕获异常 | `~/.jiuwenswarm/logs/workswarm_exe_error.log` |
 | 启动计时 | spawn exe + 逐行时间戳 stdout；关键日志行：`web ready, navigating early`（首屏起点）、`services ready`（后端就绪） |
 
@@ -327,7 +335,7 @@ uv run pytest tests/unit/deep_agent/test_browser_subagent_integration.py -q  # i
 
 ## 9. 已知遗留（按优先级）
 
-1. **macOS 构建与更新**：沿用 `build-electron-exe.sh` 入口。本地构建使用 `NOSIGN=1 bash scripts/build-electron-exe.sh`，正式签名、公证使用 `NOTARIZE=1 bash scripts/build-electron-exe.sh`。构建前解析 Node ≥22.12.0 并统一工具链；`NODE_DIR` 可指定运行时，否则自动下载。正式产物沿用 `build_config.py` 定义的 `<显示名>-<版本>-macos.dmg`，测试模式使用 `electron-test` / `electron-frontend-test` 专用名称。当前 macOS 仅提供 ARM64 Electron DMG，不支持 Intel（x86_64）Mac 包，也不提供 Universal 包；构建和验收使用 Apple Silicon Mac 的原生 arm64 环境。保留后端原有选包策略，不阻止 pywebview 客户端选择首版 Electron。Electron 安装 helper 校验新包架构、签名和 Gatekeeper，暂存后退出 Electron、等待后端及端口释放、替换并重启；替换或启动命令失败回滚旧包。挂载卷内启动或测试包不支持自动更新，应先安装至可写目录。日志位于 `<数据目录>/logs/electron-update.log`。公共打包不包含信息收集协议及日活接入。
+1. **macOS 构建与更新**：沿用 `build-electron-exe.sh` 入口。本地构建使用 `NOSIGN=1 bash scripts/build-electron-exe.sh`，正式签名、公证使用 `NOTARIZE=1 bash scripts/build-electron-exe.sh`。构建前解析 Node ≥22.12.0 并统一工具链；`NODE_DIR` 可指定运行时，否则自动下载。正式产物沿用 `build_config.py` 定义的 `<显示名>-<版本>-macos.dmg`，测试模式使用 `electron-test` / `electron-frontend-test` 专用名称。当前 macOS 仅提供 ARM64 Electron DMG，不支持 Intel（x86_64）Mac 包，也不提供 Universal 包；构建和验收使用 Apple Silicon Mac 的原生 arm64 环境。保留后端原有选包策略，不阻止 pywebview 客户端选择首版 Electron。Electron 安装 helper 校验新包架构、签名和 Gatekeeper，暂存后退出 Electron、等待后端及端口释放、替换并重启；替换或启动命令失败回滚旧包。挂载卷内启动或测试包不支持自动更新，应先安装至可写目录。日志位于 `<数据目录>/logs/channel/desktop/electron-update.log`。公共打包不包含信息收集协议及日活接入。
    旧 pywebview 的 macOS helper 整体替换 App，不依赖新 App 的 UI 框架。需分别用实际支持的旧客户端验收 pywebview → Electron，以及 Electron → Electron；签名、公证、ARM64、BrowserAgent 和完整升级仍需产物验收。
 2. **CDP 无认证**：已声明为已接受风险（§5）。
 3. **Windows 强杀关闭**：与 Python 桌面一致；gateway 单例锁需依赖 PID 存活检查自愈。

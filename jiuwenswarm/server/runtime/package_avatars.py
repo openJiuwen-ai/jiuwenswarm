@@ -14,7 +14,10 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from jiuwenswarm.common.file_download_token import build_file_download_info
-from jiuwenswarm.common.utils import get_agent_workspace_dir, get_package_avatar_cache_dir
+from jiuwenswarm.common.paths import (
+    get_agent_workspace_dir,
+    get_package_avatar_cache_dir,
+)
 
 logger = logging.getLogger(__name__)
 

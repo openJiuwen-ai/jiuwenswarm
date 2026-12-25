@@ -56,7 +56,7 @@ def resolve_examples_dir(config: Mapping[str, Any] | None = None) -> Path:
     if isinstance(raw, str) and raw.strip():
         path = Path(raw.strip()).expanduser()
         if not path.is_absolute():
-            from jiuwenswarm.common.utils import get_user_workspace_dir
+            from jiuwenswarm.common.paths import get_user_workspace_dir
 
             path = get_user_workspace_dir() / path
         return path.resolve()

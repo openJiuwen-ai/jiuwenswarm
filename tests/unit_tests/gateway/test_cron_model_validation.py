@@ -14,7 +14,7 @@ import pytest
 
 from agent_gateway.auth import model_catalog as _model_catalog
 from agent_gateway.auth.model_catalog import LoginModel
-from agent_gateway.cron.models import (
+from agent_gateway.runtime.cron.models import (
     CronJob,
     normalize_cron_job_mcp,
     resolve_cron_model,

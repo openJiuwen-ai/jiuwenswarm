@@ -22,8 +22,12 @@ from jiuwenswarm.server.runtime.session.model_selection_store import (
 )
 
 
-def _command_session_context(adapter: Any, session_id: str) -> SessionContext:
-    """Collect already-bound facts without resolving models or process cwd."""
+def _command_session_context(adapter: Any, session_id: str, mode: str | None) -> SessionContext:
+    """Collect already-bound facts without resolving models or process cwd.
+
+    A projectless session's task root is bound here, as the chat stage would,
+    so commands before and after the first chat share one cwd.
+    """
     scoped = getattr(adapter, "_is_session_scoped_adapter", False)
     owner = getattr(adapter, "_parent_session_id", None)
     normalize = getattr(adapter, "_session_adapter_key", None)
@@ -50,6 +54,16 @@ def _command_session_context(adapter: Any, session_id: str) -> SessionContext:
             if cwd is None:
                 cwd = str(paths.cwd)
             project_root = None if paths.is_projectless else str(paths.project_root)
+        if cwd is None and not directory:
+            classifier = getattr(adapter, "_is_projectless_agent_mode", None)
+            if callable(classifier) and classifier(mode):
+                # Bind the same task root the first chat will use, so commands
+                # resolve against one cwd before and after that chat.
+                from jiuwenswarm.common.projectless_workspace import (
+                    get_projectless_task_workspace,
+                )
+
+                cwd = str(get_projectless_task_workspace(session_id).work_dir)
         config = getattr(getattr(adapter, "_instance", None), "deep_config", None)
         if cwd is None:
             cwd = _absolute_command_path(getattr(config, "cwd", None))
@@ -114,7 +128,7 @@ async def run_adapter_slash_command(
         and args.strip()
     ):
         return await native(query, session_id, mode, channel_id=channel_id)
-    context = _command_session_context(adapter, session_id)
+    context = _command_session_context(adapter, session_id, mode)
     session_id = context.session_id
 
     async def execute(rewritten_args: str) -> NativeCommandResult:

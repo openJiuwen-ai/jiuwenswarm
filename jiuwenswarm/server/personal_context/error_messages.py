@@ -9,7 +9,103 @@ import re
 from collections.abc import Mapping
 
 _LOGGER = logging.getLogger(__name__)
+_ORGANIZATION_MESSAGES = {
+    "PCS_ORGANIZATION_TIMEOUT": (
+        "整理请求超时，此错误不会触发降级。",
+        "The organization request timed out. This error does not trigger a downgrade.",
+    ),
+    "PCS_ORGANIZATION_REQUEST_FAILED": (
+        "整理模型请求失败，不会因此降低整理档位。请确认所选模型可用后重试。",
+        (
+            "The organization model request failed. This error does not trigger a profile downgrade. "
+            "Check model availability and retry."
+        ),
+    ),
+    "PCS_ORGANIZATION_NO_BODY_CHANGE": (
+        "整理结果没有新增或实质修改正文。",
+        "The organization result did not add or materially edit a knowledge page.",
+    ),
+    "PCS_ORGANIZATION_EMPTY_BODY": ("整理后的正文为空。", "The organized knowledge page is empty."),
+    "PCS_ORGANIZATION_BODY_HEADING": ("整理后的正文一级标题不符合要求。", "The organized page has an invalid top-level heading count."),
+    "PCS_ORGANIZATION_INVALID_REFERENCE": (
+        "整理结果有无效引用，本轮没有发布。",
+        "The organized result contains an invalid reference and was not published.",
+    ),
+    "PCS_ORGANIZATION_INVALID_SOURCE_REFERENCE": (
+        "正文引用无效，请修正或移除该引用后重新采集。",
+        "The source text contains an invalid reference. Correct or remove it and collect again.",
+    ),
+    "PCS_ORGANIZATION_DIRECTORY_DESCRIPTION": (
+        "整理结果缺少有效的目录说明。",
+        "The organization result lacks a valid directory description.",
+    ),
+    "PCS_ORGANIZATION_DIRECTORY_NAVIGATION": ("整理后的目录导航不完整。", "The organized directory navigation is incomplete."),
+    "PCS_ORGANIZATION_DIRECTORY_CAPACITY": ("整理后的目录子项数量超出上限。", "The organized directory exceeds its child-item limit."),
+    "PCS_ORGANIZATION_MISSING_PAGE_TARGET": (
+        "正文引用的页面未生成，本轮未发布该正文。",
+        "A linked page was not generated. The referring page was not published.",
+    ),
+    "PCS_ORGANIZATION_BALANCED_RESPONSE": (
+        "补问后的整理结果仍有缺项或无效字段。",
+        "The corrected organization response still has missing or invalid entries.",
+    ),
+    "PCS_ORGANIZATION_UNASSIGNED_RESULT": (
+        "无法确认该资料对应的整理成果，本轮未发布。",
+        "The result could not be reliably assigned to this source and was not published.",
+    ),
+    "PCS_ORGANIZATION_FAILED": (
+        "整理失败，该项留待下轮重试。",
+        "Organization failed. This item remains eligible for the next collection.",
+    ),
+    "PCS_ORGANIZATION_CONFIG_INVALID": ("整理模型配置无效。", "The organization model configuration is invalid."),
+    "PCS_ORGANIZATION_AUTHORIZATION_FAILED": ("整理模型鉴权失败。", "Authentication for the organization model failed."),
+    "PCS_ORGANIZATION_RATE_LIMITED": ("整理模型请求受到限流。", "The organization model request was rate limited."),
+    "PCS_ORGANIZATION_IO_FAILED": ("整理时读写文件失败。", "A file could not be read or written during organization."),
+    "PCS_ORGANIZATION_PUBLICATION_FAILED": ("整理成果发布失败。", "The organized result could not be published."),
+}
+_FILE_CONVERSION_MESSAGE = (
+    "文件转换后未通过大小或格式校验，请另存为支持的格式后重试。",
+    "The converted file failed size or format validation. Save it in a supported format and retry.",
+)
 _MESSAGES = {
+    "PCS_LOCAL_FILE_CONVERSION_INVALID": _FILE_CONVERSION_MESSAGE,
+    "PCS_LOCAL_FILE_RUN_CONVERSION_INVALID": _FILE_CONVERSION_MESSAGE,
+    "PCS_LOCAL_FILE_RUN_READ_FAILED": (
+        "本轮未能读取或解析该文件，请检查格式、大小和访问权限。",
+        "This file could not be read or parsed in this run. Check its format, size and permissions.",
+    ),
+    "vision_model_invalid": (
+        "视觉模型不可用，请从已配置的模型中重新选择。",
+        "The vision model is unavailable. Select a configured model again.",
+    ),
+    "vision_protocol_unsupported": (
+        "当前辅助读图支持 OpenAI 兼容接口，请选择对应配置的模型。",
+        "Auxiliary image reading supports OpenAI-compatible endpoints. Select a model with that configuration.",
+    ),
+    "vision_unsupported": (
+        "该模型不支持图片输入，原设置保持不变。",
+        "This model does not support image input. The previous setting is unchanged.",
+    ),
+    "vision_connection_failed": (
+        "视觉模型连接或鉴权失败，原设置保持不变，可重新选择后重试。",
+        "Vision connection or authentication failed. The previous setting is unchanged. Select again to retry.",
+    ),
+    "vision_timeout": (
+        "视觉校验超时，原设置保持不变，可重新选择后重试。",
+        "Vision validation timed out. The previous setting is unchanged. Select again to retry.",
+    ),
+    "vision_unconfirmed": (
+        "未能确认模型可以理解图片，原设置保持不变，可重新选择后重试。",
+        "Image understanding could not be confirmed. The previous setting is unchanged. Select again to retry.",
+    ),
+    "vision_model_changed": (
+        "校验期间模型配置已改变，请重新选择并校验。",
+        "The model configuration changed during validation. Select it again to validate.",
+    ),
+    "vision_selection_superseded": (
+        "已忽略较早的视觉模型选择。",
+        "An older vision model selection was ignored.",
+    ),
     "config_invalid": (
         "PersonalContext 配置无效，请检查来源、时间范围和采集参数。",
         "Invalid PersonalContext configuration. Check the source, time range and collection settings.",
@@ -22,13 +118,21 @@ _MESSAGES = {
         "无法读取或解析文件，请检查文件格式、大小和访问权限。",
         "Could not read or parse the file. Check its format, size and access permissions.",
     ),
+    "audio_error": (
+        "音频转写失败，请检查语音识别配置与音频文件后重试。",
+        "Audio transcription failed. Check the speech recognition configuration and the audio file, then retry.",
+    ),
+    "video_error": (
+        "视频转写失败，请检查语音识别配置与视频文件后重试。",
+        "Video transcription failed. Check the speech recognition configuration and the video file, then retry.",
+    ),
     "fetch_error": (
         "数据来源采集失败，请检查来源地址、网络和授权后重试。",
         "Could not collect from the source. Check its address, network and authorization, then retry.",
     ),
     "pipeline_error": (
-        "内容处理失败，请检查模型配置和可用性后重试。",
-        "Content processing failed. Check the model configuration and availability, then retry.",
+        "内容处理失败，请重新采集。若仍失败，请查看运行日志。",
+        "Content processing failed. Retry or check the run log if it fails again.",
     ),
     "publish_error": (
         "内容写入失败，请检查磁盘空间和目录写入权限后重试。",
@@ -98,6 +202,7 @@ _MESSAGES = {
         "配置文件读写失败，请检查文件格式、磁盘空间和访问权限。",
         "Could not read or write the configuration file. Check its format, disk space and access permissions.",
     ),
+    **_ORGANIZATION_MESSAGES,
 }
 _CODE_REASONS = {
     "154000": "config_invalid",
@@ -131,6 +236,9 @@ _STATUS_REASONS = dict(
         ),
     )
 )
+_FILE_ITEM_REASONS = frozenset({
+    "PCS_LOCAL_FILE_CONVERSION_INVALID", "PCS_LOCAL_FILE_RUN_CONVERSION_INVALID", "PCS_LOCAL_FILE_RUN_READ_FAILED",
+})
 # Collection run failures collapse into one of the Core stages below.  The Web
 # channel renders the stage with its own translations, so only the stable
 # identifier travels on the wire.
@@ -139,13 +247,34 @@ _STAGE_BY_REASON = {
     "parameter_invalid": "config",
     "state_invalid": "state",
     "file_error": "scan",
+    "audio_error": "scan",
+    "video_error": "scan",
     "fetch_error": "fetch",
     "pipeline_error": "pipeline",
     "publish_error": "publish",
     "timeout": "timeout",
     "unknown": "unknown",
+    **dict.fromkeys(_FILE_ITEM_REASONS, "scan"),
+    **dict.fromkeys(_ORGANIZATION_MESSAGES, "pipeline"),
+    "PCS_ORGANIZATION_INVALID_REFERENCE": "validation",
+    "PCS_ORGANIZATION_INVALID_SOURCE_REFERENCE": "validation",
+    "PCS_ORGANIZATION_TIMEOUT": "timeout",
+    "PCS_ORGANIZATION_CONFIG_INVALID": "config",
+    "PCS_ORGANIZATION_PUBLICATION_FAILED": "publish",
 }
 _EMPTY_DIAGNOSTICS = {"code": "", "stage": ""}
+_ITEM_KINDS = {
+    "PCS_ORGANIZATION_INVALID_SOURCE_REFERENCE": "source_reference",
+    # Only RUN reasons identify observations from this aborted run; the unqualified
+    # conversion reason can be a persisted retry entry from a previous run.
+    "PCS_LOCAL_FILE_RUN_CONVERSION_INVALID": "current_file",
+    "PCS_LOCAL_FILE_RUN_READ_FAILED": "current_file",
+    "PCS_ORGANIZATION_CONFIG_INVALID": "request",
+    "PCS_ORGANIZATION_AUTHORIZATION_FAILED": "request",
+    "PCS_ORGANIZATION_RATE_LIMITED": "request",
+    "PCS_ORGANIZATION_REQUEST_FAILED": "request",
+    "PCS_ORGANIZATION_TIMEOUT": "request",
+}
 
 
 def _resolve_error_key(error: object, reason: str | None = None) -> str:
@@ -153,15 +282,26 @@ def _resolve_error_key(error: object, reason: str | None = None) -> str:
     if isinstance(error, Mapping):
         code = error.get("code")
         status = error.get("status")
+        message = error.get("message")
     else:
         code = getattr(error, "code", None)
         status = getattr(getattr(error, "status", None), "name", None)
         reason = reason or getattr(error, "pcs_reason", None)
+        message = error if isinstance(error, str) else getattr(error, "message", None)
     if isinstance(error, str):
-        # BaseError.__str__ uses this exact wire-independent numeric prefix.
+        # Allow only an exact known, bounded reason after the numeric prefix.
         match = re.match(r"^\[(\d+)\] ", error)
         code = match.group(1) if match else None
+        message = error[match.end():] if match is not None else error
+    if isinstance(message, str) and message in _ORGANIZATION_MESSAGES:
+        return message
+    if isinstance(message, str) and message in _FILE_ITEM_REASONS and str(code) == "154002":
+        return message
     key = reason or _CODE_REASONS.get(str(code)) or _STATUS_REASONS.get(str(status))
+    if isinstance(message, str) and message.startswith("音频转写失败"):
+        return "audio_error"
+    if isinstance(message, str) and message.startswith("视频转写失败"):
+        return "video_error"
     return key if key in _MESSAGES else "unknown"
 
 
@@ -219,6 +359,10 @@ def localize_payload(value: object, language: str) -> object:
         diagnostics = describe_error(value.get("last_error"))
         result["last_error_code"] = diagnostics["code"]
         result["last_error_stage"] = diagnostics["stage"]
+    if isinstance(value.get("item_ref"), str):
+        item_kind = _ITEM_KINDS.get(_resolve_error_key(value))
+        if item_kind is not None:
+            result["kind"] = item_kind
     return result
 
 

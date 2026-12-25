@@ -4,12 +4,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from jiuwenswarm.agents.harness.common.a4p.token_expiry import token_expired
 
@@ -133,8 +134,55 @@ class SQLiteCronIntentTokenStore:
         return removed
 
 
+class CronIntentTokenStore(Protocol):
+    """Async store used by A4P runtime for one cron job's intent token."""
+
+    async def put(self, cron_job_id: str, token: dict[str, Any]) -> None:
+        """Persist or replace the token bound to one cron job."""
+
+    async def get(self, cron_job_id: str) -> dict[str, Any] | None:
+        """Return a still-valid token, or ``None`` when missing or expired."""
+
+
+class AsyncSQLiteCronIntentTokenStore:
+    """Async facade over the personal-edition SQLite token file."""
+
+    def __init__(self, path: str | Path, *, timeout_seconds: float = 5.0) -> None:
+        self._store = SQLiteCronIntentTokenStore(path, timeout_seconds=timeout_seconds)
+        self._store.prune_expired()
+
+    @property
+    def path(self) -> Path:
+        return self._store.path
+
+    async def put(self, cron_job_id: str, token: dict[str, Any]) -> None:
+        await asyncio.to_thread(self._store.put, cron_job_id, token)
+
+    async def get(self, cron_job_id: str) -> dict[str, Any] | None:
+        return await asyncio.to_thread(self._store.get, cron_job_id)
+
+    async def prune_expired(self) -> int:
+        return await asyncio.to_thread(self._store.prune_expired)
+
+
+def build_cron_intent_token_store(sqlite_path: str | Path) -> CronIntentTokenStore:
+    """Personal edition keeps the local SQLite file; enterprise uses Gateway DB."""
+    from jiuwenswarm.common.edition import is_enterprise
+
+    if is_enterprise():
+        from jiuwenswarm.agents.harness.common.a4p.gateway_cron_token_store import (
+            GatewayCronIntentTokenStore,
+        )
+
+        return GatewayCronIntentTokenStore()
+    return AsyncSQLiteCronIntentTokenStore(sqlite_path)
+
+
 __all__ = [
+    "AsyncSQLiteCronIntentTokenStore",
     "CRON_INTENT_TOKENS_DB_FILENAME",
     "CRON_INTENT_TOKENS_VERSION",
+    "CronIntentTokenStore",
     "SQLiteCronIntentTokenStore",
+    "build_cron_intent_token_store",
 ]

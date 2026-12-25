@@ -1,11 +1,18 @@
-/** Team 会话不提供 Web 内置斜杠指令；单 Agent 支持完整的内置指令集。 */
-export function supportsWebSlashCommands(mode: string): boolean {
-  return mode !== 'team';
+/**
+ * 个人版 Team 会话不提供 Web 内置斜杠指令；企业版 Team 与普通会话共用同一份
+ * 命令目录，是否可用由目录勾选决定。单 Agent 支持完整内置指令集。
+ */
+export function supportsWebSlashCommands(mode: string, enterprise = false): boolean {
+  return mode !== 'team' || enterprise;
 }
 
 /** 统一给快捷面板做模式过滤。 */
-export function getWebSlashCommandsForMode<T extends { name: string }>(commands: T[], mode: string): T[] {
-  return supportsWebSlashCommands(mode) ? commands : [];
+export function getWebSlashCommandsForMode<T extends { name: string }>(
+  commands: T[],
+  mode: string,
+  enterprise = false,
+): T[] {
+  return supportsWebSlashCommands(mode, enterprise) ? commands : [];
 }
 
 /** 菜单和执行入口共用：命令默认需要真实会话，显式声明 false 才允许在欢迎页使用。 */
@@ -52,13 +59,41 @@ export function isSlashCommandDisabledByGoal(name: string, unfinishedGoal: boole
 }
 
 /**
+ * 命令目录返回的已勾选参数：
+ * undefined 表示不受参数管控（个人版 / 旧服务端）；空数组表示不允许任何参数；
+ * 非空时输入的首个词必须是已勾选参数，否则按普通文本发送。
+ */
+export function isSlashCommandArgsAllowed(args: string, allowedArgs: string[] | undefined): boolean {
+  if (allowedArgs === undefined) return true;
+  const trimmed = args.trim();
+  if (allowedArgs.length === 0) return trimmed.length === 0;
+  const firstToken = trimmed.split(/\s+/)[0]?.toLowerCase() ?? '';
+  return allowedArgs.some((allowed) => allowed.toLowerCase() === firstToken);
+}
+
+export interface SlashCommandExecutionOptions {
+  /** 企业版 Team 开放已勾选命令；个人版 Team 仍全部关闭。 */
+  enterprise?: boolean;
+  /** 命令目录里该命令的已勾选参数；null 表示命令未勾选（企业版按普通文本发送）。 */
+  allowedArgs?: string[] | null;
+}
+
+/**
  * `/fork` 和 `/plan` 是输入面板上的即时操作。只有独立命令才执行；
  * 带有其他文本时（如 `/fork title`）应保留原文并按普通消息发送。
+ * 企业版下未勾选的命令或参数同样不执行，按普通文本发送。
  *
  * 调用方已先确认 name 存在于命令注册表中。
  */
-export function shouldExecuteRegisteredSlashCommand(name: string, args: string, mode: string): boolean {
+export function shouldExecuteRegisteredSlashCommand(
+  name: string,
+  args: string,
+  mode: string,
+  options: SlashCommandExecutionOptions = {},
+): boolean {
   const normalizedName = name.toLowerCase();
-  if (!supportsWebSlashCommands(mode)) return false;
+  if (!supportsWebSlashCommands(mode, options.enterprise ?? false)) return false;
+  if (options.allowedArgs === null) return false;
+  if (!isSlashCommandArgsAllowed(args, options.allowedArgs ?? undefined)) return false;
   return !['fork', 'plan'].includes(normalizedName) || args.trim().length === 0;
 }

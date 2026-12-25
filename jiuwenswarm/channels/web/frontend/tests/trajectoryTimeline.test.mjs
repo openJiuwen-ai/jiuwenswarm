@@ -8,6 +8,7 @@ import {
   deriveTrajectoryTimeline,
   panTrajectoryTimelineViewport,
   resolveTimelineMode,
+  trajectoryAffinityLaneVisibility,
   trajectoryTimelineFocusIndexes,
   withSharedWallClockDomain,
   zoomTrajectoryTimelineViewport,
@@ -24,6 +25,50 @@ function turn(number, cells) {
 function tokenTimeline(turns) {
   return deriveTrajectoryTimeline(turns, 'tokens');
 }
+
+test('provider dispatch and KVC lifecycle records use dedicated lanes', () => {
+  const model = deriveTrajectoryTimeline([
+    turn(1, [
+      cell(0, 'user'),
+      cell(1, 'message'),
+      cell(2, 'tool'),
+      cell(3, 'agent_hint', { agentHintManagement: false }),
+    ]),
+    turn(null, [
+      cell(4, 'agent_hint', { agentHintManagement: true }),
+    ]),
+  ]);
+
+  assert.deepEqual(model.spans.map(span => span.lane), [0, 1, 2, 3, 4]);
+});
+
+test('affinity lane visibility follows loaded historical records', () => {
+  assert.deepEqual(
+    trajectoryAffinityLaneVisibility([turn(1, [cell(0, 'message')])]),
+    { providerDispatch: false, kvcLifecycle: false },
+  );
+  assert.deepEqual(
+    trajectoryAffinityLaneVisibility([
+      turn(1, [cell(0, 'agent_hint', { agentHintManagement: false })]),
+    ]),
+    { providerDispatch: true, kvcLifecycle: false },
+  );
+  assert.deepEqual(
+    trajectoryAffinityLaneVisibility([
+      turn(null, [cell(0, 'agent_hint', { agentHintManagement: true })]),
+    ]),
+    { providerDispatch: false, kvcLifecycle: true },
+  );
+});
+
+test('a KVC-only history uses the next visible lane without a provider gap', () => {
+  const model = deriveTrajectoryTimeline([
+    turn(1, [cell(0, 'user'), cell(1, 'message'), cell(2, 'tool')]),
+    turn(null, [cell(3, 'agent_hint', { agentHintManagement: true })]),
+  ]);
+
+  assert.deepEqual(model.spans.map(span => span.lane), [0, 1, 2, 3]);
+});
 
 test('token blocks lay input and output head to tail across the full spend', () => {
   const model = tokenTimeline([

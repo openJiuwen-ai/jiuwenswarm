@@ -39,5 +39,5 @@ async def session_query_builtin(event: Event, ops: EventHandlerOps | None, next_
 
 def register_session_query_handlers(bus: ExtensionEventBus) -> None:
     """Attach the same real BUILTIN observer to each registered query event."""
-    for event_type in SESSION_QUERY_EVENTS:
+    for event_type in (*SESSION_QUERY_EVENTS, "session.state"):
         bus.register_event_handler(event_type, session_query_builtin, {}, HandlerLevel.BUILTIN)

@@ -1,4 +1,5 @@
 import asyncio
+import zipfile
 from unittest.mock import patch
 
 import pytest
@@ -117,7 +118,12 @@ def test_send_file_skips_duplicate_after_success(tmp_path):
 
 def test_send_file_resends_when_content_changes(tmp_path):
     file_path = tmp_path / "demo.skill"
-    file_path.write_bytes(b"version-1")
+
+    def write_skill(version):
+        with zipfile.ZipFile(file_path, "w") as archive:
+            archive.writestr("SKILL.md", f"---\nname: demo\ndescription: Demo\n---\n{version}")
+
+    write_skill("version-1")
     toolkit = sfu.SendFileToolkit(
         request_id="r-digest",
         session_id="sess-digest",
@@ -133,13 +139,14 @@ def test_send_file_resends_when_content_changes(tmp_path):
         "jiuwenswarm.server.runtime.session.session_history.append_history_record",
     ):
         first = asyncio.run(toolkit.send_file(str(file_path)))
-        file_path.write_bytes(b"version-2")
+        write_skill("version-2")
         second = asyncio.run(toolkit.send_file(str(file_path)))
 
     assert "成功发送" in first
     assert "成功发送" in second
     assert "跳过重复投递" not in second
     assert len(pushed) == 2
+    assert all(message["payload"]["files"][0]["is_skill_package"] for message in pushed)
     first_token = pushed[0]["payload"]["files"][0]["download_token"]
     second_token = pushed[1]["payload"]["files"][0]["download_token"]
     assert first_token != second_token

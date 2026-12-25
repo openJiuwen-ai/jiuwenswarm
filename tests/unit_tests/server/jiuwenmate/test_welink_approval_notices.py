@@ -54,8 +54,8 @@ def test_private_notice_keeps_original_reply_task_open():
     from agent_gateway.channel_manager.im_platforms.welink.welink_assistant_link import AssistantLink, _QaSlot
 
     link = AssistantLink("ak", "sk")
-    slot = _QaSlot(message_id="original", group_id="p2p:user", tool_session_id="task",
-                   trace_id="trace", reply_message_id="reply", part_id="part", created_at=0, text="question", opened=True)
+    slot = _QaSlot(message_id="original", group_id="p2p:user", match_key=None, tool_session_id="task",
+                   trace_id="trace", reply_message_id="reply", part_id="part", opened=True, created_at=0)
     link._slots["original"] = slot
     frames = []
     prepared = []

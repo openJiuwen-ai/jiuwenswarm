@@ -159,6 +159,29 @@ def test_vllm_omni_slot_needs_only_the_url(monkeypatch: pytest.MonkeyPatch) -> N
     assert mg.generation_problem("video") is None
 
 
+@pytest.mark.parametrize(("protocol", "seconds"), [("dashscope", 1800), ("vllm-omni", 7200)])
+async def test_polling_uses_the_video_tool_timeout(
+    monkeypatch: pytest.MonkeyPatch, dashscope_video_slot: None, protocol: str, seconds: int
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setenv("VIDEO_GEN_PROTOCOL", protocol)
+    pending = "Video job test is still running."
+    monkeypatch.setattr(mg.gen_toolkits, "submit_video", AsyncMock(return_value=pending))
+    check = AsyncMock(return_value=pending)
+    monkeypatch.setattr(mg.gen_toolkits, "check_video", check)
+    monkeypatch.setattr(mg, "_VIDEO_POLL_SECONDS", 0)
+    clock = iter([0, seconds - 1, seconds])
+    monkeypatch.setattr(mg, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+
+    request = mg.DesignerVideoRequest(prompt="shot", aspect_ratio="16:9", resolution="720P")
+    result = await mg.generate_video(request)
+    assert mg.video_tool_timeout_seconds() == seconds
+    assert f"did not finish within {seconds}s" in result["error"]
+    check.assert_awaited_once()
+
+
 def test_generate_video_waits_for_the_job(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, dashscope_video_slot: None
 ) -> None:

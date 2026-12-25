@@ -135,8 +135,11 @@ async def test_owner_cancellation_returns_pending_to_observer(monkeypatch, throu
         if through_router:
             assert len(replies) == 1
             result = replies[0]["body"]["result"]
-            assert result["is_processing"] is True
-            assert result["status"] == "processing"
+            # A cancelled snapshot transport leaves recovery pending: the
+            # unreliable stored facts are withheld and the client keeps its
+            # own state until the recovery publishes versioned ones.
+            assert "is_processing" not in result
+            assert "status" not in result
             result = result["runtime"]
         assert result["recovery_pending"] is True
         assert result["recovery_reason"] == "snapshot_transport_cancelled"

@@ -274,13 +274,20 @@ class ManagementFacade:
         )
 
     async def _build_org_snapshot(
-        self, *, session_id: str, team_id: str, organization_id: str, backend: Any
+        self,
+        *,
+        session_id: str,
+        team_id: str,
+        organization_id: str,
+        backend: Any,
+        db: Any = None,
     ) -> dict[str, Any]:
         return await self.management.provider("teams")._build_org_snapshot(
             session_id=session_id,
             team_id=team_id,
             organization_id=organization_id,
             backend=backend,
+            db=db,
         )
 
     @staticmethod
@@ -522,6 +529,13 @@ class ManagementFacade:
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
         return await self.management.provider("mcp")._handle_mcp_uninstall(
+            ws, request, send_lock
+        )
+
+    async def _handle_mcp_import_local(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
+    ) -> None:
+        return await self.management.provider("mcp")._handle_mcp_import_local(
             ws, request, send_lock
         )
 

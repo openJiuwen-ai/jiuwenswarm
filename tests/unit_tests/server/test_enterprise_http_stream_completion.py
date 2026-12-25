@@ -36,6 +36,7 @@ async def test_invalid_skill_approval_is_reported_as_bad_request(streaming):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_tenant_plane")
 @pytest.mark.parametrize("enterprise", [True, False])
 async def test_http_eof_waits_for_chat_cleanup(monkeypatch, enterprise):
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise" if enterprise else "personal")

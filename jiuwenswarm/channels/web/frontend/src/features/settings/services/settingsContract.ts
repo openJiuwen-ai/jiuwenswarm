@@ -32,6 +32,8 @@ export type ModelValidationPayload = {
   model: string;
   model_provider: string;
   reasoning_level: string | undefined;
+  /** Stable persisted model ID so sg:// references can be binding-checked. */
+  model_id?: string;
   /** Output limit from the unsaved draft; null explicitly tests the unlimited setting. */
   max_tokens?: number | null;
   endpoint_profile?: string;
@@ -73,6 +75,7 @@ const yamlField = (
  */
 export const SETTINGS_CONFIG_FIELDS: readonly ConfigFieldContract[] = [
   yamlField('memory_portal_enabled', 'memory', 'boolean', 'memory.builtin.jiuwen.portal.enabled'),
+  envField('embed_enabled', 'models', 'boolean', 'EMBED_ENABLED'),
   envField('embed_api_base', 'models', 'text', 'EMBED_API_BASE'),
   envField('embed_api_key', 'models', 'text', 'EMBED_API_KEY'),
   envField('embed_model', 'models', 'text', 'EMBED_MODEL'),
@@ -148,12 +151,17 @@ export const SETTINGS_CONFIG_FIELDS: readonly ConfigFieldContract[] = [
   yamlField('permissions_enabled', 'security', 'boolean', 'permissions.enabled'),
 
   yamlField(
-    'multi_model_collaboration_enabled',
-    'experimental',
-    'boolean',
-    'experimental.multi_model_collaboration_enabled',
+    'moa_execution_score_threshold', 'experimental', 'text',
+    'experimental.multi_model_collaboration.execution_score_threshold',
   ),
-  yamlField('moa_jev_enabled', 'experimental', 'boolean', 'experimental.multi_model_collaboration.jev_enabled'),
+  yamlField(
+    'moa_proposal_score_threshold', 'experimental', 'text',
+    'experimental.multi_model_collaboration.proposal_score_threshold',
+  ),
+  yamlField(
+    'moa_persist_reference_proposals', 'experimental', 'boolean',
+    'experimental.multi_model_collaboration.persist_reference_proposals',
+  ),
   yamlField(
     'moa_verifier_interval',
     'experimental',
@@ -169,10 +177,25 @@ export const SETTINGS_CONFIG_FIELDS: readonly ConfigFieldContract[] = [
   yamlField('progressive_tool_optimize', 'experimental', 'boolean', 'progressive_tool_optimize'),
   yamlField('trajectory_ui_diagnosis_enabled', 'experimental', 'boolean', 'trajectory_ui.diagnosis_enabled'),
   yamlField('team_message_delivery_enabled', 'experimental', 'boolean', 'experimental.team_message_delivery_enabled'),
+  yamlField('acp_session_sidebar_enabled', 'experimental', 'boolean', 'experimental.acp_session_sidebar_enabled'),
   yamlField('team_organization_ui_enabled', 'experimental', 'boolean', 'experimental.team_organization_ui_enabled'),
   yamlField('comfyui_workflow_enabled', 'experimental', 'boolean', 'experimental.comfyui_workflow_enabled'),
   yamlField('team_leader_goal_enabled', 'experimental', 'boolean', 'modes.team.jiuwen_team.leader.goal'),
   yamlField('team_scheduled_dispatch_enabled', 'experimental', 'boolean', 'modes.team.jiuwen_team.dispatch_mode'),
+  yamlField('team_session_control_enabled', 'experimental', 'boolean', 'experimental.team_session_control_enabled'),
+  yamlField(
+    'team_session_git_identity_enabled',
+    'experimental',
+    'boolean',
+    'experimental.team_session_git_identity_enabled',
+  ),
+  yamlField(
+    'team_session_leader_harness_enabled',
+    'experimental',
+    'boolean',
+    'experimental.team_session_leader_harness_enabled',
+  ),
+  yamlField('team_session_hitt_enabled', 'experimental', 'boolean', 'experimental.team_session_hitt_enabled'),
   yamlField(
     'team_task_verification_enabled',
     'experimental',
@@ -256,6 +279,12 @@ export const SETTINGS_CONFIG_FIELD_BY_KEY = new Map(SETTINGS_CONFIG_FIELDS.map((
 export const SETTINGS_OTHER_PERSISTENCE = [
   // 个人版：写 config.yaml；企业版：Gateway 写 user_preference[user_id]（不写 yaml）。
   { id: 'language', method: 'locale.set_conf', persistence: 'config.yaml | gateway.user_preference', path: 'preferred_language' },
+  {
+    id: 'model-response-language',
+    method: 'locale.set_conf',
+    persistence: 'gateway.model_response_language_preference',
+    path: 'model_response_language',
+  },
   { id: 'models', method: 'models.replace_all', persistence: 'config.yaml', path: 'models.defaults' },
   {
     id: 'browser',
@@ -282,6 +311,8 @@ export const OPENAI_ACCOUNT_RPC = {
 
 export const OPEN_SOURCE_SETTINGS_REQUEST_METHODS = [
   'memory.portal.open',
+  'personal_context.runtime.get_config',
+  'personal_context.runtime.patch_config',
   'multimodal.models.list',
   'multimodal.models.get',
   'multimodal.models.upsert',
@@ -381,6 +412,7 @@ export function buildModelValidationPayload(model: ModelEntry): ModelValidationP
     model_provider: model.model_provider,
     reasoning_level: model.reasoning_level,
   };
+  if (model.model_id) payload.model_id = model.model_id;
   if (model.max_tokens !== undefined) payload.max_tokens = model.max_tokens;
   if (model.endpoint_profile) payload.endpoint_profile = model.endpoint_profile;
   if (model.vendor_key) payload.vendor_key = model.vendor_key;

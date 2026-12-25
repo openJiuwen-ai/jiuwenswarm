@@ -14,10 +14,7 @@ import {
 const CACHE_NOTICE_TOAST_ID = 'marketplace-cache-notice';
 let cacheNoticeToastSeq = 0;
 
-/**
- * 目录缓存状态提示:stale/刷新失败时在右上角挂一条常驻 info toast(不自动消失,可手动关闭),
- * 缓存恢复 fresh 时自动收起;同 App.tsx 的连接状态 toast 模式。
- */
+/** Keep stale data visible without a toast unless the catalog refresh fails. */
 export function CatalogCacheNotice({ cache }: { cache?: CatalogCacheMetadata }) {
   const { t, i18n } = useTranslation();
   const notice = catalogCacheNotice(cache);
@@ -29,23 +26,20 @@ export function CatalogCacheNotice({ cache }: { cache?: CatalogCacheMetadata }) 
   const toastIdRef = useRef(`${CACHE_NOTICE_TOAST_ID}:${++cacheNoticeToastSeq}`);
 
   useEffect(() => {
-    if (!kind) {
+    if (kind !== 'error') {
       if (toastKeyRef.current !== null) {
         toast.close(toastKeyRef.current);
         toastKeyRef.current = null;
       }
       return;
     }
-    const text = kind === 'error'
-      ? t('marketplace.cache.refreshFailed')
-      : t('marketplace.cache.stale');
     const updatedText = formatCatalogCacheUpdatedAt(updatedAt, language);
     const updatedTimestamp = catalogCacheTimestamp(updatedAt);
     toastKeyRef.current = toast.open({
       id: toastIdRef.current,
       content: (
         <>
-          {text}
+          {t('marketplace.cache.refreshFailed')}
           {updatedText && updatedTimestamp !== null && (
             <time data-testid="marketplace-cache-updated" dateTime={new Date(updatedTimestamp).toISOString()}>
               {' '}
@@ -58,8 +52,6 @@ export function CatalogCacheNotice({ cache }: { cache?: CatalogCacheMetadata }) 
       position: 'right',
       duration: 0,
       testId: CACHE_NOTICE_TOAST_ID,
-      // 恢复迁移到 toast 前内联 div 上的 data-variant={kind} 语义（stale/error），
-      // 让外部自动化能按状态收窄该常驻提示；其它 toast 不传则仍取内部数字 key。
       dataVariant: kind,
     });
   }, [kind, updatedAt, language]);

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { humanMemberDeliveries, withArtifactReferences } from '../node_modules/.cache/human-deliveries.mjs';
+import { buildArtifacts } from '../node_modules/.cache/artifact-collection/artifactCollection.mjs';
 const humans = [{ member_id: 'reader', role: 'human_agent' }];
 const call = { member_id: 'writer', kind: 'tool_call', timestamp: 1, tool_name: 'send_message', tool_call_id: 'delivery', tool_arguments: { to: 'reader', content: 'Full deliverable' } };
 const result = { member_id: 'writer', kind: 'tool_result', timestamp: 2, tool_call_id: 'delivery', tool_success: true };
@@ -126,5 +127,127 @@ test('personal edition preserves existing ordinary downloadable file cards', () 
       fileItems: [{ name: 'report.md', path: '/home/app/team-workspace/artifacts/report.md', download_url: '/file-api/download?token=real', download_token: 'real' }] };
     assert.equal(withArtifactReferences(message), message);
     assert.equal(message.fileItems[0].download_url, '/file-api/download?token=real');
+  });
+});
+
+test('truncated and abbreviated artifact paths stay as text', () => {
+  inEdition('enterprise', () => {
+    for (const content of [
+      '9a67e_session/team-workspace/artifacts/day/outputs/test_1.txt`',
+      'uwenswarm/profile/team-workspace/artifacts/day/outputs/test_2.txt`',
+      '残缺目录/team-workspace/artifacts/day/outputs/test_2.txt`',
+      '`.../team-workspace/artifacts/day/outputs/test_1.txt`',
+      '`.../home/app/team-workspace/artifacts/day/outputs/test_1.txt`',
+      'https://example.test/team-workspace/artifacts/day/outputs/test_1.txt',
+    ]) {
+      const message = { id: 'fragment', role: 'assistant', timestamp: '', content };
+      assert.equal(withArtifactReferences(message), message, content);
+      assert.equal(message.fileItems, undefined);
+    }
+  });
+});
+
+test('complete artifact paths retain surrounding text and markdown boundaries', () => {
+  inEdition('enterprise', () => {
+    const path = '/home/app/team-workspace/artifacts/day/outputs/test_1.txt';
+    for (const [content, expected] of [
+      [path, 'test_1.txt'],
+      [`File: ${path}`, 'File: test_1.txt'],
+      [`Path: **${path}**`, 'Path: test_1.txt'],
+      [`Path: \`${path}\``, 'Path: test_1.txt'],
+      [`[file](${path})`, '[file](test_1.txt)'],
+      [`路径：${path}`, '路径：test_1.txt'],
+    ]) {
+      const result = withArtifactReferences({ id: 'full', role: 'assistant', timestamp: '', content });
+      assert.equal(result.content, expected);
+      assert.equal(result.fileItems[0].path, path);
+    }
+  });
+});
+
+test('historical path fragments do not add duplicate artifacts after restore', () => {
+  inEdition('enterprise', () => {
+    const root = '/home/app/.jiuwenswarm/profile/team-workspace/artifacts/day/outputs';
+    const messages = [
+      '9a67e_session/team-workspace/artifacts/day/outputs/test_1.txt`',
+      'uwenswarm/profile/team-workspace/artifacts/day/outputs/test_2.txt`',
+      `File: \`${root}/test_1.txt\``,
+      `File: \`${root}/test_2.txt\``,
+      `Read: \`${root}/test_1.txt\``,
+    ].map((content, index) => withArtifactReferences({
+      id: String(index), role: 'assistant', timestamp: '2026-12-08T08:00:00Z', content,
+    }));
+    const artifacts = buildArtifacts(messages);
+    assert.equal(artifacts.length, 2);
+    assert.deepEqual(artifacts.map(item => item.path).sort(), [`${root}/test_1.txt`, `${root}/test_2.txt`]);
+  });
+});
+
+test('valid same-name artifacts in different directories stay distinct', () => {
+  inEdition('enterprise', () => {
+    const messages = ['/home/a', '/home/b'].map((root, index) => withArtifactReferences({
+      id: String(index), role: 'assistant', timestamp: '',
+      content: `${root}/team-workspace/artifacts/day/outputs/test_1.txt`,
+    }));
+    const artifacts = buildArtifacts(messages);
+    assert.equal(artifacts.length, 2);
+    assert.ok(artifacts.every(item => item.name === 'test_1.txt'));
+  });
+});
+
+test('complete artifact paths accept prose punctuation without accepting path fragments', () => {
+  inEdition('enterprise', () => {
+    const path = '/home/app/team-workspace/artifacts/day/outputs/test_1.txt';
+    for (const prefix of ['、', '。', '！', '？', '（', '）', '【', '】', '「', '」', '『', '』', ')', ']', '}', '!', '?', '=']) {
+      const result = withArtifactReferences({ id: 'punctuation', role: 'assistant', timestamp: '', content: `${prefix}${path}` });
+      assert.equal(result.content, `${prefix}test_1.txt`, prefix);
+      assert.deepEqual(result.fileItems.map(file => file.path), [path], prefix);
+    }
+    for (const prefix of ['...', '..', '.', 'https:/', '//example.test', 'partial', '残缺目录', 'partial-']) {
+      const message = { id: 'fragment', role: 'assistant', timestamp: '', content: `${prefix}${path}` };
+      assert.equal(withArtifactReferences(message), message, prefix);
+    }
+  });
+});
+
+test('punctuation-separated artifact references retain two complete paths', () => {
+  inEdition('enterprise', () => {
+    const root = '/home/app/team-workspace/artifacts/day/outputs';
+    for (const separator of ['、', '。', '！', '？']) {
+      const result = withArtifactReferences({
+        id: 'enumeration', role: 'assistant', timestamp: '',
+        content: `已生成 ${root}/test_1.txt${separator}${root}/test_2.txt`,
+      });
+      assert.equal(result.content, `已生成 test_1.txt${separator}test_2.txt`, separator);
+      assert.deepEqual(buildArtifacts([result]).map(file => file.path).sort(), [`${root}/test_1.txt`, `${root}/test_2.txt`], separator);
+    }
+  });
+});
+
+test('apostrophes in artifact filenames survive quoted and team event references', () => {
+  inEdition('enterprise', () => {
+    const path = "/home/app/team-workspace/artifacts/day/outputs/it's.txt";
+    const content = `文件：'${path}'`;
+    const result = withArtifactReferences({ id: 'apostrophe', role: 'assistant', timestamp: '', content });
+    assert.equal(result.content, "文件：'it's.txt'");
+    assert.equal(result.fileItems[0].path, path);
+    const wrapped = withArtifactReferences({
+      id: 'team-apostrophe', role: 'system', timestamp: '',
+      content: `team.event:${JSON.stringify({ event: { type: 'team.message.p2p', content } })}`,
+    });
+    assert.equal(eventPayload(wrapped).content, result.content);
+    assert.equal(wrapped.fileItems[0].path, path);
+  });
+});
+
+
+test('punctuation inside artifact filenames and directories stays in the path', () => {
+  inEdition('enterprise', () => {
+    for (const name of ['report.v1。final.txt', '报告、终稿.txt']) {
+      const path = `/home/报告。目录/team-workspace/artifacts/day/outputs/${name}`;
+      const result = withArtifactReferences({ id: 'filename', role: 'assistant', timestamp: '', content: `文件：${path}` });
+      assert.equal(result.content, `文件：${name}`);
+      assert.equal(result.fileItems[0].path, path);
+    }
   });
 });

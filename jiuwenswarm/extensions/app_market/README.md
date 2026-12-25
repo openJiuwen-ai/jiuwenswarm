@@ -61,6 +61,14 @@ Choose **Convert to Local App** on an installed Hub app to edit, run, or publish
 
 The publish drawer previews the app icon, name, version, and description. App Market reports actions such as stopping or deleting an app in the upper-right corner, keeping the card list in place.
 
+个人版发布本地应用时，若根目录有 `PACK.md`，用户确认后使用临时项目和全放行权限在独立输出目录打包。打包会话不请求审批，需要人工输入时任务停止。结束后隐藏临时项目。每个应用同时只能执行一个打包任务。检查制品清单后再确认发布。聊天 MCP 选择器只显示本机无登录身份、已共享且正在运行的应用。
+
+In the personal edition, confirming `PACK.md` runs one packaging job per app in a temporary project with full-access permissions and a separate output directory. The session never asks for approval; the job stops if it needs human input. The project is hidden afterward. Review the files before publishing. The chat MCP picker lists running, shared apps owned by the anonymous local user.
+
+从 Hub 安装应用后，可在「我的应用」中找到它。原生应用可直接运行。含 `INSTALL.md` 的应用会显示「含安装说明，需检测」。信任来源后，点击「运行前检测」进入应用项目的普通会话。根据提示准备依赖或完成登录，随时可以从历史会话继续。验证通过并保存状态后，返回应用市场点击「运行」。更新或重装仍含说明的应用需要重新检测。
+
+After installing an app from Hub, open My Apps. Native apps are ready to run. For apps with `INSTALL.md`, select **Check environment** if you trust the source. Follow the prompts in the project chat to prepare dependencies or sign in. You can resume the conversation from history. Once the agent verifies the requirements and saves the result, return to the market and select **Run**. Check again after updating or reinstalling an app that still includes setup instructions.
+
 从 Hub 安装或更新后，「我的应用」使用安装包里的图标，离线也能显示。旧应用的安装目录里已有可用图标时，刷新列表即可恢复。
 
 After installing or updating a Hub app, **My Apps** uses the packaged icon and can display it offline. Refreshing the list restores icons for older installations that already contain a usable image.
@@ -76,6 +84,26 @@ All editor sessions linked to the app must be idle before updating. Updates repl
 **下架并保留文件**停止实例并移除市场登记，保留程序目录和数据。**删除并清理文件**先下架，再将 `data/` 和 `.git` 归档到 `.app-archive/`，随后尝试清理应用目录。本地应用的客户端须在 `confirm_work_dir` 中回显该目录。Project 和编辑会话记录保留。市场保留文件系统根、用户主目录、JiuwenSwarm 数据目录、当前工作目录、安装根及其上级、归档目录，以及其他应用登记正在使用的目录。目录被占用或清理失败时，应用保持下架，右上角提示显示目录和原因。已有归档时，提示也会显示归档位置。
 
 **Remove and keep files** stops the app and removes its market registration while keeping the program directory and data. **Delete and clean files** removes the registration, archives `data/` and `.git` under `.app-archive/`, and then attempts to remove the application directory. For local apps, the caller must echo the directory in `confirm_work_dir`. Project and editor session records are retained. The market keeps filesystem roots, the user's home, the JiuwenSwarm data directory, the current working directory, the installation root and its parents, archive directories, and directories still used by another registration. If the filesystem reports that the directory is in use or cleanup fails for another reason, the app stays unlisted. The top-right notification shows the directory, the reason, and the archive location when available.
+
+## 应用间服务调用 / Calling another app
+
+提供方在入口 HTML 的 `<head>` 中声明 `<meta name="application-mcp" content="/mcp">`，在应用自身端口提供 Streamable HTTP MCP 服务。在「我的应用」详情里，调用方可开启查询，提供方可开启共享。两个开关默认关闭。查询包含已开放但未运行的服务，不启动应用。知道服务 ID 后无需查询权限，调用时仍需提供方正在运行且共享已开启。
+
+Declare `<meta name="application-mcp" content="/mcp">` in the entry page’s `<head>` and serve Streamable HTTP MCP on the app’s own port. In **My Apps**, enable discovery on the caller or sharing on the provider. Both are off by default. Discovery can include stopped providers and never starts one. A known ID works without discovery if the provider is running and sharing.
+
+应用服务端从 `WORKSWARM_INSTANCE_CONTEXT` 指向的 JSON 读取 `instance_id`，从环境变量 `WORKSWARM_INSTANCE_TOKEN` 读取 `instance_token`。仅在服务端使用，不要发给浏览器。升级前已启动的实例需重启以获取新凭据。
+
+On the app server, read `instance_id` from the JSON file at `WORKSWARM_INSTANCE_CONTEXT` and `instance_token` from `WORKSWARM_INSTANCE_TOKEN`. Keep both on the server. Restart apps launched before the upgrade to obtain a credential.
+
+| RPC | 附加参数 / Extra parameters | 结果 / Result |
+|---|---|---|
+| `app_market.discover` | 无 / None | `services[]` with `service_id`, `name`, `description` |
+| `app_market.mcp_tools` | `service_id` | `tools[]` |
+| `app_market.mcp_call` | `service_id`, `tool`, `arguments` | `content`, `structuredContent`, `isError` when present |
+
+上述 RPC 将两个凭据字段放在参数顶层。角色会话使用 `session.create`，传入 `execution_profile: "app_role"`、`role_instructions`、`mcp: ["app:ledger"]` 和包含两个凭据字段的 `app_instance`。用实际服务 ID 替换示例值。未绑定实例的角色仍按普通 MCP 配置解析 `app:` 开头的名称。平台在派发前复查调用方是否仍在运行及提供方是否仍允许共享。关闭共享后平台拒绝下一次调用。提供方自行暴露的 HTTP 端点需自行鉴权。
+
+Send both credential fields at the top level of each RPC’s parameters. For a role, use `session.create` with `execution_profile: "app_role"`, `role_instructions`, `mcp: ["app:ledger"]` and both fields inside `app_instance`. Replace the example with the actual service ID. Roles without an instance binding resolve names starting with `app:` through the regular MCP configuration. Before dispatch, the platform checks that the caller is still running and the provider still allows sharing. Disabling sharing blocks the next platform call. Providers must independently protect any HTTP endpoint they expose.
 
 ## 打开应用：Web 与桌面分开
 
@@ -134,3 +162,9 @@ The **AI Roles** section on local and installed app details reads the app's `app
 Web 和桌面端都可在应用市场翻页选择 Hub 应用，并在安装前确认目录。更新应用需要连接首次安装时使用的 Hub。本地开发应用目录缺失时，恢复原路径即可继续使用。
 
 In the web and desktop clients, browse the market pages and confirm the installation directory. Connect to the original Hub to update an installed app. For a local development app with a missing directory, restore its original path to use its existing registration.
+
+### 个人版 MCP 选择 / Personal MCP selection
+
+运行中且已共享的应用会出现在聊天的 MCP 选择器中，用户按会话勾选。应用详情中的 MCP 多选用于新建单角色会话。服务端传入 `app_instance` 并省略 `mcp` 即可继承。显式列表覆盖默认项，空列表禁用。停止应用不会触发自动启动。
+
+Running shared apps appear in the regular chat MCP picker. For a new single-role session, send `app_instance` and omit `mcp` to inherit the services selected in the installed app’s details. An explicit list overrides defaults, including an empty list. Selecting a service never starts its provider.

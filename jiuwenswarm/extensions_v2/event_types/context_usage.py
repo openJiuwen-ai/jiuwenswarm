@@ -88,7 +88,7 @@ def notify_context_usage(
 
     if not update.session_id:
         return None
-    from jiuwenswarm.extensions_v2.assembly import get_extension_bus
+    from jiuwenswarm.extensions_v2.assembly import get_extension_bus, get_measurement_service
 
     bus = get_extension_bus()
     if bus is None:
@@ -97,7 +97,25 @@ def notify_context_usage(
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return None
-    metadata: dict[str, object] = {"project_root": project_root} if project_root is not None else {}
+    from jiuwenswarm.server.runtime.session.history_context import bound_history_context
+
+    try:
+        bound = bound_history_context(update.session_id)
+        bound_metadata = getattr(bound, "metadata", None)
+        if bound_metadata is None:
+            bound_metadata = {}
+        if not isinstance(bound_metadata, Mapping):
+            logger.debug("[ExtensionsV2] invalid usage identity metadata")
+            return None
+        metadata: dict[str, object] = {
+            name: bound_metadata[name] for name in ("channel_id", "user_id")
+            if name in bound_metadata
+        }
+    except Exception:  # noqa: BLE001 - failed observation must not break a completed round
+        logger.debug("[ExtensionsV2] usage identity capture failed", exc_info=True)
+        return None
+    if project_root is not None:
+        metadata["project_root"] = project_root
     if model_info is not None:
         metadata[SESSION_MODEL_INFO_KEY] = sanitize_model_info(model_info)
     turn_usage = {
@@ -131,6 +149,9 @@ def notify_context_usage(
         cwd=cwd,
         metadata=metadata,
     )
+    measurement = get_measurement_service()
+    if measurement is not None and metadata.get(SESSION_USAGE_INFO_KEY) is not None:
+        measurement.publish(context, update)
     task = loop.create_task(_dispatch(bus, update, context))
     _PENDING.add(task)
     task.add_done_callback(_PENDING.discard)

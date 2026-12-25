@@ -8,6 +8,14 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 
+class MoARequestPreparationError(RuntimeError):
+    """A failure from native MoA admission before the first model call."""
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 @dataclass(slots=True)
 class RuntimeEvent:
     """One event in the Runtime stream before any output/wire rendering."""
@@ -27,6 +35,14 @@ class RuntimeEvent:
         if not isinstance(self.payload, dict):
             return ""
         return str(self.payload.get("event_type") or "")
+
+    @property
+    def waits_for_user_input(self) -> bool:
+        """Only explicit plan approvals opt in to idle user waits."""
+        return (
+            self.event_type == "chat.ask_user_question"
+            and (self.payload or {}).get("plan_approval_kind") == "plan_approval"
+        )
 
     def to_dict(self) -> dict[str, Any]:
         value = asdict(self)
@@ -101,9 +117,15 @@ class RuntimeEvent:
         error: BaseException,
         metadata: dict[str, Any] | None = None,
     ) -> RuntimeEvent:
-        payload = {"event_type": "runtime.error", "error": str(error)}
+        event_type = "chat.error" if isinstance(error, MoARequestPreparationError) else "runtime.error"
+        payload = {"event_type": event_type, "error": str(error)}
+        wire_fields = getattr(error, "wire_fields", None)
+        if callable(wire_fields):
+            extra = wire_fields()
+            if isinstance(extra, dict):
+                payload.update(extra)
         code = getattr(error, "code", None)
-        if isinstance(code, str) and code:
+        if isinstance(code, str) and code and "code" not in payload:
             payload["code"] = code
         return cls(
             request_id=request_id,

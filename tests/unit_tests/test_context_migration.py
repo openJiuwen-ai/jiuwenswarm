@@ -555,5 +555,5 @@ async def test_native_migration_installs_a_complete_checkpoint_and_preserves_aud
         ] * 2050
     assert "EXCLUDED_CURRENT" not in str(messages)
     reference = stored.session.disk[snapshots.SNAPSHOT_KEY]
-    assert snapshots.load_checkpoint_snapshot(stored.sid, reference) is not None
+    assert snapshots.load_checkpoint_snapshot(stored.sid, reference, stored.session.disk["context"]) is not None
     assert stored.path.read_bytes() == original

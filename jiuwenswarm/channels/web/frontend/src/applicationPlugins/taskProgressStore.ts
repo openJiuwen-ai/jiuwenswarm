@@ -1,3 +1,4 @@
+import { ApplicationFailureError, type ApplicationFailure } from './applicationFailure';
 import { create } from 'zustand';
 import type { TeamTask } from '../stores/sessionStore';
 import type { UserAnswer } from '../types';
@@ -17,6 +18,9 @@ export function answerApplicationQuestion(sessionId: string, requestId: string, 
 
 export type ApplicationTaskStatus = 'unknown' | 'queued' | 'running' | 'cancelling' | 'cancelled' | 'completed' | 'failed';
 export type ApplicationTaskAction = 'cancel' | 'next' | 'before' | 'preempt';
+/** A plugin may provide a localized summary and separate diagnostic details. */
+export class ApplicationTaskControlError extends ApplicationFailureError {}
+
 type TaskController = (
   task: ApplicationTaskProgress,
   action: ApplicationTaskAction,
@@ -35,7 +39,15 @@ export async function controlApplicationTask(
   beforeId?: string,
 ): Promise<void> {
   const controller = controllers.get(task.pluginId);
-  if (!controller) throw new Error('任务控制尚未就绪');
+  if (!controller) {
+    if (task.failureContext) throw new ApplicationTaskControlError({
+      kind: 'application_failure', version: 1, namespace: task.failureContext.namespace,
+      domain: 'task', from: task.failureContext.state, to: task.failureContext.state, operation: action,
+      code: 'not_ready', detail: 'Application task controller is not registered',
+      result: 'not_ready', transitionConfirmed: true,
+    });
+    throw new Error('任务控制尚未就绪');
+  }
   await controller(task, action, beforeId);
 }
 export interface ApplicationTaskProgress {
@@ -45,6 +57,9 @@ export interface ApplicationTaskProgress {
   status: ApplicationTaskStatus;
   sequence: number;
   detail: string;
+  failure?: ApplicationFailure;
+  controlFailure?: ApplicationFailure;
+  failureContext?: { namespace: string; state: string };
   createdAt: number;
   finishedAt?: number;
   steps?: Array<{ id: string; content: string; status: string }>;
@@ -105,6 +120,7 @@ export function applicationTasksToTeamTasks(
     .map((task) => ({
       task_id: `application:${task.pluginId}:${task.id}`,
       title: `${labels[task.status]}${task.status === 'queued' && task.queuePosition ? ` ${task.queuePosition}` : ''} · ${task.title}`,
+      failure: task.failure,
       content: [
         task.detail,
         ...(task.steps || []).map(

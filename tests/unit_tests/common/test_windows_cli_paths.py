@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from jiuwenswarm.common import windows_cli_paths as paths
+from jiuwenswarm.common import config, windows_upgrade_config
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -377,7 +378,6 @@ def test_frozen_restore_skips_app_bootstrap_and_log_directories(tmp_path):
 
 @pytest.mark.parametrize("concurrent_change", [False, True])
 def test_legacy_uninstaller_config_reset_is_recovered_without_overwriting_changes(tmp_path, preservation_runner, monkeypatch, concurrent_change):
-    from jiuwenswarm.common import config, utils, windows_upgrade_config
 
     app = tmp_path / "old admin app"
     _, _, npm, _ = preservation_runner(app)
@@ -388,7 +388,7 @@ def test_legacy_uninstaller_config_reset_is_recovered_without_overwriting_change
         "# preserve user comments\nmodel:\n  api_key: fixture-secret-do-not-print\nmodes:\n  team:\n    jiuwen_team:\n      external_cli_agents:\n        claude:\n          enabled: true\n          cli_path: ''\n      external_transport:\n        port: 8765\n", encoding="utf-8",
     )
     monkeypatch.setattr(config, "CONFIG_YAML_PATH", config_file)
-    monkeypatch.setattr(utils, "get_user_workspace_dir", lambda: data)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_user_workspace_dir", lambda: data)
     original = config.load_yaml_round_trip(config_file)
     preserved, report, _, _ = preservation_runner(app, mode="PreserveConfig")
     assert preserved.returncode == 0, report.read_text(encoding="utf-8")
@@ -626,6 +626,34 @@ def test_recovery_root_replaced_by_a_junction_is_not_accepted(tmp_path, preserva
     assert again.returncode != 0
     assert "Linked path" in report.read_text(encoding="utf-8")
     assert (source / "unknown-user-file").read_text() == "must not be dropped"
+
+
+def test_data_root_junction_is_resolved_to_its_real_directory(tmp_path, preservation_runner):
+    import _winapi
+
+    app = tmp_path / "app"
+    _prefix(app)
+    real_data = tmp_path / "real-data"
+    real_data.mkdir()
+    linked_data = tmp_path / "linked-data"
+    _winapi.CreateJunction(str(real_data), str(linked_data))
+    result, report, _, _ = preservation_runner(app, data_dir=linked_data)
+    assert result.returncode == 0, report.read_text(encoding="utf-8") + result.stderr
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert data["mappings"][0]["target"].startswith(str(linked_data))
+    assert (real_data / "runtime" / "npm" / "preserved").is_dir()
+
+
+def test_data_root_junction_into_install_dir_is_still_rejected(tmp_path, preservation_runner):
+    import _winapi
+
+    app = tmp_path / "app"
+    _prefix(app)
+    linked_data = tmp_path / "linked-app-data"
+    _winapi.CreateJunction(str(app), str(linked_data))
+    result, report, _, _ = preservation_runner(app, data_dir=linked_data)
+    assert result.returncode != 0
+    assert "manual preservation" in report.read_text(encoding="utf-8")
 
 
 def test_later_source_installs_get_their_own_working_copy_and_path_priority(tmp_path, preservation_runner):

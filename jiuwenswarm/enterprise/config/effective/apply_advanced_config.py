@@ -26,7 +26,11 @@ DEFAULT_ADVANCED_CONFIG_SWITCHES: dict[str, bool] = {
 
 
 def resolve_advanced_config_row(enterprise: Any | None) -> dict[str, Any] | None:
-    """取出企业生效快照上首个启用的高级配置模板行。"""
+    """取出高级配置单值槽位的唯一模板行。
+
+    管理面 ``template_ref.advanced_config`` 至多一条引用；加载侧也会截断多余 id。
+    若快照仍出现多行，只认第 0 行；该行 ``enabled=False`` 则视为无模板。
+    """
     entities = (
         getattr(enterprise, "advanced_config", None) if enterprise is not None else None
     )
@@ -35,8 +39,8 @@ def resolve_advanced_config_row(enterprise: Any | None) -> dict[str, Any] | None
 
     if isinstance(entities, (list, tuple)) and len(entities) > 1:
         logger.warning(
-            "[enterprise_advanced_config] multiple advanced config templates "
-            "configured, only the first one takes effect: ids=%s",
+            "[enterprise_advanced_config] single-value advanced_config slot has "
+            "multiple templates, only the first one takes effect: ids=%s",
             [
                 entity.get("template_id")
                 for entity in entities

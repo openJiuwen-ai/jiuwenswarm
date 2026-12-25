@@ -8,12 +8,29 @@ import {
 import { getViewedSessionId } from '../node_modules/.cache/sidebar-model/multi-session/sidebar/sidebarModel.js';
 import {
   formatSessionTime,
+  getSessionIndicator,
+  isSessionProcessing,
   getSessionActivityAt,
   sortSessionsForSidebar,
 } from '../node_modules/.cache/sidebar-model/multi-session/sidebar/sidebarModel.js';
 
 const t = (key) => key;
 const findItem = (items, key) => items.find((item) => item.key === key);
+
+test('row decorations share processing with native indicators without changing question or error priority', () => {
+  for (const local of [undefined, true, false]) {
+    for (const remote of [true, false]) {
+      const runtime = local === undefined ? undefined : { isProcessing: local };
+      const expected = remote || local === true;
+      assert.equal(isSessionProcessing(runtime, remote), expected);
+      assert.equal(getSessionIndicator(runtime, false, remote), expected ? 'processing' : 'time');
+    }
+  }
+  const waiting = { pendingQuestions: [{}], isProcessing: true };
+  assert.equal(isSessionProcessing(waiting, false), true);
+  assert.equal(getSessionIndicator(waiting, false), 'waiting');
+  assert.equal(getSessionIndicator(waiting, false, false, true), 'error');
+});
 
 test('ordinary project menu shows pin, rename, delete and archive-sessions', () => {
   const items = getProjectMenuItems(false, t);

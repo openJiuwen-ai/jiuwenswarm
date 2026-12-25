@@ -11,8 +11,9 @@ from __future__ import annotations
 import pytest
 
 from jiuwenswarm.common import config as config_mod
+from jiuwenswarm.common.auth.model_catalog import LoginModel
 from jiuwenswarm.common.config import get_model_config
-from jiuwenswarm.runtime.cron.models import validate_cron_model
+from jiuwenswarm.runtime.cron.models import resolve_cron_model, validate_cron_model
 
 
 def _entry(model_name: str, **extra) -> dict:
@@ -75,3 +76,27 @@ def test_agentos_fallback_is_disabled_outside_agentos(
     )
 
     assert get_model_config("GLM-5.2") is None
+
+
+@pytest.mark.parametrize(
+    "configured,requested,expected",
+    [
+        (_entry("glm-5"), "glm-5", ("glm-5", "config")),
+        (_entry("glm-5"), "glm-5#login", ("glm-5#login", "login")),
+        (_entry("z-ai/glm-5", alias="glm-5"), "glm-5#login", ("glm-5#login", "login")),
+        # Without a namesake models.list only publishes the bare name.
+        (_entry("my-gpt"), "glm-5#login", ("glm-5", "login")),
+        (_entry("my-gpt"), "glm-5", ("glm-5", "login")),
+    ],
+)
+def test_login_model_keeps_its_qualified_name_only_beside_a_namesake(
+    monkeypatch: pytest.MonkeyPatch, configured: dict, requested: str, expected: tuple[str, str],
+) -> None:
+    _patch_config(monkeypatch, {"defaults": [configured]})
+    monkeypatch.setattr(config_mod, "get_config", lambda: {"models": {"defaults": [configured]}})
+    monkeypatch.setattr(
+        "jiuwenswarm.common.auth.model_catalog.get_models",
+        lambda *args, **kwargs: [LoginModel(model_name="glm-5", display_name="GLM-5")],
+    )
+
+    assert resolve_cron_model(requested) == expected

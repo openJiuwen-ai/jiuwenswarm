@@ -175,6 +175,205 @@ const BOOTSTRAP_JS: &str = r#"
 })()
 "#;
 
+const STORE_BOOTSTRAP_JS: &str = r#"
+(function () {
+  Object.defineProperty(globalThis, 'store', {
+    value: globalThis.__ptc_native_store,
+    writable: false,
+    enumerable: true,
+    configurable: false,
+  });
+  Object.defineProperty(globalThis, 'load', {
+    value: globalThis.__ptc_native_load,
+    writable: false,
+    enumerable: true,
+    configurable: false,
+  });
+  delete globalThis.__ptc_native_store;
+  delete globalThis.__ptc_native_load;
+})()
+"#;
+
+const HELPERS_BOOTSTRAP_JS: &str = r#"
+(function () {
+  const clamp = (value, fallback, maximum) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? Math.max(1, Math.min(maximum, Math.floor(parsed))) : fallback;
+  };
+  const compactError = (error) => {
+    const code = error && error.code !== undefined ? `${String(error.code)}: ` : '';
+    const message = String(error && error.message || error);
+    return `${code}${message}`;
+  };
+  const validateMapInputs = (items, fn) => {
+    if (!Array.isArray(items)) throw new TypeError('PTC_HELPERS_INVALID_ITEMS');
+    if (typeof fn !== 'function') throw new TypeError('PTC_HELPERS_INVALID_FN');
+  };
+  const mapLimit = concurrency => clamp(concurrency, 8, 8);
+  const mapConcurrent = async (items, fn, concurrency = 8) => {
+    validateMapInputs(items, fn);
+    const limit = mapLimit(concurrency);
+    const ok = [];
+    const failed = [];
+    let next = 0;
+    const worker = async () => {
+      while (true) {
+        const index = next++;
+        if (index >= items.length) return;
+        try {
+          ok.push({index, value: await fn(items[index], index)});
+        } catch (error) {
+          failed.push({index, item: items[index], error});
+        }
+      }
+    };
+    await Promise.all(Array.from({length: Math.min(limit, items.length)}, worker));
+    ok.sort((left, right) => left.index - right.index);
+    failed.sort((left, right) => left.index - right.index);
+    return {
+      ok: ok.map(entry => ({index: entry.index, item: items[entry.index], value: entry.value})),
+      failed: failed.map(entry => ({...entry, error: compactError(entry.error)})),
+    };
+  };
+  const mapConcurrentStream = async function* (items, fn, concurrency = 8) {
+    validateMapInputs(items, fn);
+    const limit = mapLimit(concurrency);
+    const active = new Map();
+    let next = 0;
+    const start = () => {
+      while (active.size < limit && next < items.length) {
+        const index = next++;
+        const pending = Promise.resolve()
+          .then(() => fn(items[index], index))
+          .then(
+            value => ({ok: true, index, item: items[index], value}),
+            error => ({ok: false, index, item: items[index], error: compactError(error)})
+          );
+        active.set(index, pending);
+      }
+    };
+    start();
+    try {
+      while (active.size > 0) {
+        const completed = await Promise.race(
+          Array.from(active, ([index, pending]) => pending.then(result => ({index, result})))
+        );
+        active.delete(completed.index);
+        start();
+        yield completed.result;
+      }
+    } finally {
+      active.clear();
+    }
+  };
+  const firstSuccess = async (fns) => {
+    if (!Array.isArray(fns) || fns.length === 0) {
+      throw new TypeError('PTC_HELPERS_INVALID_CANDIDATES');
+    }
+    const errors = [];
+    for (let index = 0; index < fns.length; index += 1) {
+      if (typeof fns[index] !== 'function') {
+        errors.push({index, error: {name: 'TypeError', message: 'Candidate is not a function'}});
+        continue;
+      }
+      try {
+        return {ok: true, index, value: await fns[index]()};
+      } catch (error) {
+        errors.push({index, error: compactError(error)});
+      }
+    }
+    return {ok: false, errors};
+  };
+  const parseResult = (raw) => {
+    let current = raw;
+    for (let depth = 0; depth < 4; depth += 1) {
+      if (typeof current === 'string') {
+        try {
+          current = JSON.parse(current);
+          continue;
+        } catch (_) {
+          return current;
+        }
+      }
+      if (current && typeof current === 'object' && typeof current.result === 'string') {
+        current = current.result;
+        continue;
+      }
+      return current;
+    }
+    return current;
+  };
+  const paginate = async (fetchPage, maxPages = 50) => {
+    if (typeof fetchPage !== 'function') throw new TypeError('PTC_HELPERS_INVALID_FETCH_PAGE');
+    const limit = Math.max(1, Math.min(50, Math.floor(Number(maxPages) || 50)));
+    const items = [];
+    let cursor;
+    let pages = 0;
+    let hasNext = true;
+    while (hasNext && pages < limit) {
+      const page = await fetchPage(cursor, pages);
+      pages += 1;
+      if (page && Array.isArray(page.items)) items.push(...page.items);
+      hasNext = Boolean(page && page.next !== undefined && page.next !== null && page.done !== true);
+      cursor = hasNext ? page.next : undefined;
+    }
+    return {items, pages, truncated: hasNext};
+  };
+  const extractUrls = (raw, limit = 10) => {
+    const maximum = Math.max(0, Math.min(1000, Math.floor(Number(limit) || 10)));
+    if (maximum === 0) return [];
+    let text;
+    if (typeof raw === 'string') text = raw;
+    else {
+      try { text = JSON.stringify(raw); } catch (_) { text = String(raw); }
+    }
+    const found = [];
+    const seen = new Set();
+    const matches = String(text || '').match(/https?:\/\/[^\s"'<>]+/g) || [];
+    for (const match of matches) {
+      const url = match.replace(/[),.;!?]+$/g, '');
+      if (!seen.has(url)) {
+        seen.add(url);
+        found.push(url);
+        if (found.length >= maximum) break;
+      }
+    }
+    return found;
+  };
+  const preview = (value, maxChars = 1200) => {
+    const limit = Math.max(64, Math.min(12000, Math.floor(Number(maxChars) || 1200)));
+    const seen = new WeakSet();
+    const compact = (item, depth) => {
+      if (depth > 3) return '[PTC_HELPERS_DEPTH_TRUNCATED]';
+      if (typeof item === 'string') return item.length > limit ? `${item.slice(0, limit - 1)}…` : item;
+      if (item === null || typeof item !== 'object') return item;
+      if (seen.has(item)) return '[PTC_HELPERS_CIRCULAR]';
+      seen.add(item);
+      if (Array.isArray(item)) {
+        return {length: item.length, sample: item.slice(0, 3).map(entry => compact(entry, depth + 1))};
+      }
+      const keys = Object.keys(item);
+      const result = {};
+      for (const key of keys.slice(0, 20)) result[key] = compact(item[key], depth + 1);
+      if (keys.length > 20) result.__truncated_keys = keys.length - 20;
+      return result;
+    };
+    const result = compact(value, 0);
+    let encoded;
+    try { encoded = JSON.stringify(result); } catch (_) { return '[PTC_HELPERS_UNSERIALIZABLE]'; }
+    if (encoded.length <= limit) return result;
+    return {preview: encoded.slice(0, limit - 1), truncated: true};
+  };
+  const helpers = Object.freeze({mapConcurrent, mapConcurrentStream, firstSuccess, parseResult, paginate, extractUrls, preview});
+  Object.defineProperty(globalThis, 'helpers', {
+    value: helpers,
+    writable: false,
+    enumerable: true,
+    configurable: false,
+  });
+})()
+"#;
+
 fn throw_type_error<'s>(scope: &mut v8::PinScope<'s, '_>, msg: &str) {
     if let Some(text) = v8::String::new(scope, msg) {
         let err = v8::Exception::type_error(scope, text);
@@ -257,6 +456,180 @@ fn tool_invoke_callback(
         });
     }
 
+    retval.set(promise.into());
+}
+
+fn reject_store_promise(
+    scope: &mut v8::PinScope<'_, '_>,
+    retval: &mut v8::ReturnValue<'_>,
+    message: &str,
+    error_name: &str,
+    error_code: &str,
+) {
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        throw_type_error(scope, message);
+        return;
+    };
+    let text = v8::String::new(scope, message).unwrap();
+    let error = match error_name {
+        "RangeError" => v8::Exception::range_error(scope, text),
+        _ => v8::Exception::type_error(scope, text),
+    };
+    if let Ok(obj) = v8::Local::<v8::Object>::try_from(error) {
+        if let Some(code_key) = v8::String::new(scope, "code") {
+            if let Some(code_value) = v8::String::new(scope, error_code) {
+                let _ = obj.set(scope, code_key.into(), code_value.into());
+            }
+        }
+        let _ = obj.set_integrity_level(scope, v8::IntegrityLevel::Frozen);
+    }
+    let promise = resolver.get_promise(scope);
+    resolver.reject(scope, error);
+    retval.set(promise.into());
+}
+
+fn store_key_from_args(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: &v8::FunctionCallbackArguments<'_>,
+) -> Result<String, String> {
+    if !args.get(0).is_string() {
+        return Err("Store key must be a non-empty string".to_string());
+    }
+    let key = args.get(0).to_rust_string_lossy(scope);
+    let state = scope.get_slot::<BridgeState>().expect("BridgeState missing");
+    if key.is_empty()
+        || key.chars().count() > state.store_max_key_length
+        || key.contains(['\r', '\n', '\0'])
+    {
+        return Err(format!(
+            "Store key must contain 1-{} characters without control characters",
+            state.store_max_key_length
+        ));
+    }
+    Ok(key)
+}
+
+fn store_callback(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut retval: v8::ReturnValue<'_>,
+) {
+    let key = match store_key_from_args(scope, &args) {
+        Ok(key) => key,
+        Err(message) => {
+            reject_store_promise(
+                scope,
+                &mut retval,
+                &message,
+                "TypeError",
+                "PTC_STORE_INVALID_INPUT",
+            );
+            return;
+        }
+    };
+    if args.length() < 2 || args.get(1).is_undefined() {
+        reject_store_promise(
+            scope,
+            &mut retval,
+            "Store value must not be undefined",
+            "TypeError",
+            "PTC_STORE_INVALID_INPUT",
+        );
+        return;
+    }
+    let value = args.get(1);
+    let max_value_bytes = scope
+        .get_slot::<BridgeState>()
+        .expect("BridgeState missing")
+        .store_max_value_bytes;
+    let value_json = {
+        let tc = pin!(v8::TryCatch::new(scope));
+        let mut tc = tc.init();
+        match v8::json::stringify(&mut tc, value) {
+            Some(serialized) => serialized.to_rust_string_lossy(&tc),
+            None => {
+                reject_store_promise(
+                    &mut tc,
+                    &mut retval,
+                    "Store value is not standard JSON",
+                    "TypeError",
+                    "PTC_STORE_INVALID_INPUT",
+                );
+                return;
+            }
+        }
+    };
+    if value_json.len() > max_value_bytes {
+        reject_store_promise(
+            scope,
+            &mut retval,
+            "Store value exceeds the configured quota",
+            "RangeError",
+            "PTC_STORE_QUOTA_EXCEEDED",
+        );
+        return;
+    }
+    let desc = if args.length() >= 3 && !args.get(2).is_undefined() {
+        if !args.get(2).is_string() {
+            reject_store_promise(
+                scope,
+                &mut retval,
+                "Store description must be a string",
+                "TypeError",
+                "PTC_STORE_INVALID_INPUT",
+            );
+            return;
+        }
+        Some(args.get(2).to_rust_string_lossy(scope))
+    } else {
+        None
+    };
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        throw_type_error(scope, "Failed to allocate PromiseResolver");
+        return;
+    };
+    let promise = resolver.get_promise(scope);
+    let global_resolver = v8::Global::new(scope, resolver);
+    let state = scope.get_slot_mut::<BridgeState>().expect("BridgeState missing");
+    let call_id = state.alloc_store_call_id();
+    state.resolvers.insert(call_id.clone(), global_resolver);
+    state.outgoing.push(EngineEvent::StoreWrite {
+        call_id,
+        key,
+        value_json,
+        desc,
+    });
+    retval.set(promise.into());
+}
+
+fn load_callback(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut retval: v8::ReturnValue<'_>,
+) {
+    let key = match store_key_from_args(scope, &args) {
+        Ok(key) => key,
+        Err(message) => {
+            reject_store_promise(
+                scope,
+                &mut retval,
+                &message,
+                "TypeError",
+                "PTC_STORE_INVALID_INPUT",
+            );
+            return;
+        }
+    };
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        throw_type_error(scope, "Failed to allocate PromiseResolver");
+        return;
+    };
+    let promise = resolver.get_promise(scope);
+    let global_resolver = v8::Global::new(scope, resolver);
+    let state = scope.get_slot_mut::<BridgeState>().expect("BridgeState missing");
+    let call_id = state.alloc_store_call_id();
+    state.resolvers.insert(call_id.clone(), global_resolver);
+    state.outgoing.push(EngineEvent::StoreLoad { call_id, key });
     retval.set(promise.into());
 }
 
@@ -453,6 +826,77 @@ fn settle_tool_result(
     }
 }
 
+fn settle_store_result(
+    scope: &mut v8::PinScope<'_, '_>,
+    call_id: &str,
+    ok: bool,
+    found: bool,
+    value_json: Option<String>,
+    error_code: Option<String>,
+    error_name: Option<String>,
+    error_message: Option<String>,
+) {
+    let resolver_global = {
+        let state = scope.get_slot_mut::<BridgeState>().expect("BridgeState missing");
+        state.resolvers.remove(call_id)
+    };
+    let Some(resolver_global) = resolver_global else {
+        return;
+    };
+    let resolver = v8::Local::new(scope, &resolver_global);
+    if ok {
+        if !found {
+            let undef = v8::undefined(scope);
+            resolver.resolve(scope, undef.into());
+            return;
+        }
+        let parsed = value_json
+            .as_deref()
+            .and_then(|raw| v8::String::new(scope, raw))
+            .and_then(|text| v8::json::parse(scope, text));
+        if let Some(parsed) = parsed {
+            resolver.resolve(scope, parsed);
+        } else {
+            let message = v8::String::new(scope, "Stored value is not valid JSON").unwrap();
+            let error = v8::Exception::error(scope, message);
+            if let Ok(obj) = v8::Local::<v8::Object>::try_from(error) {
+                if let (Some(key), Some(code)) = (
+                    v8::String::new(scope, "code"),
+                    v8::String::new(scope, "PTC_STORE_STORAGE_FAILED"),
+                ) {
+                    let _ = obj.set(scope, key.into(), code.into());
+                }
+                let _ = obj.set_integrity_level(scope, v8::IntegrityLevel::Frozen);
+            }
+            resolver.reject(scope, error);
+        }
+        return;
+    }
+    let message = v8::String::new(
+        scope,
+        error_message.as_deref().unwrap_or("PTC store operation failed"),
+    )
+    .unwrap();
+    let error = match error_name.as_deref() {
+        Some("RangeError") => v8::Exception::range_error(scope, message),
+        Some("TypeError") => v8::Exception::type_error(scope, message),
+        _ => v8::Exception::error(scope, message),
+    };
+    if let Ok(obj) = v8::Local::<v8::Object>::try_from(error) {
+        if let (Some(key), Some(code)) = (
+            v8::String::new(scope, "code"),
+            v8::String::new(
+                scope,
+                error_code.as_deref().unwrap_or("PTC_STORE_STORAGE_FAILED"),
+            ),
+        ) {
+            let _ = obj.set(scope, key.into(), code.into());
+        }
+        let _ = obj.set_integrity_level(scope, v8::IntegrityLevel::Frozen);
+    }
+    resolver.reject(scope, error);
+}
+
 pub struct RunV8Params {
     pub code: String,
     pub tool_names: Vec<String>,
@@ -460,6 +904,9 @@ pub struct RunV8Params {
     pub memory_limit_bytes: usize,
     pub oom_headroom_bytes: usize,
     pub max_array_buffer_bytes: usize,
+    pub store_enabled: bool,
+    pub store_max_key_length: usize,
+    pub store_max_value_bytes: usize,
     pub control: Arc<SessionControl>,
     pub cmd_rx: Receiver<HostCommand>,
 }
@@ -508,7 +955,11 @@ where
         }
     }
 
-    isolate.set_slot(BridgeState::new(params.tool_names.clone()));
+    let mut bridge_state = BridgeState::new(params.tool_names.clone());
+    bridge_state.store_enabled = params.store_enabled;
+    bridge_state.store_max_key_length = params.store_max_key_length;
+    bridge_state.store_max_value_bytes = params.store_max_value_bytes;
+    isolate.set_slot(bridge_state);
 
     let outcome = execute_in_isolate(
         &mut isolate,
@@ -597,6 +1048,29 @@ where
         }
     }
 
+    // 2a. Install the two frozen asynchronous cross-run store primitives only
+    // when the host explicitly enables them for this Script Run.
+    if scope
+        .get_slot::<BridgeState>()
+        .map(|state| state.store_enabled)
+        .unwrap_or(false)
+    {
+        let store_template = v8::FunctionTemplate::builder(store_callback).build(scope);
+        let load_template = v8::FunctionTemplate::builder(load_callback).build(scope);
+        if let (Some(store_fn), Some(load_fn), Some(store_key), Some(load_key)) = (
+            store_template.get_function(scope),
+            load_template.get_function(scope),
+            v8::String::new(scope, "__ptc_native_store"),
+            v8::String::new(scope, "__ptc_native_load"),
+        ) {
+            global.set(scope, store_key.into(), store_fn.into());
+            global.set(scope, load_key.into(), load_fn.into());
+            let source = v8::String::new(scope, STORE_BOOTSTRAP_JS).unwrap();
+            let script = v8::Script::compile(scope, source, None).unwrap();
+            let _ = script.run(scope);
+        }
+    }
+
     // 3. Install frozen `ALL_TOOLS` snapshot.
     {
         let parsed = v8::String::new(scope, all_tools_json)
@@ -610,7 +1084,14 @@ where
         }
     }
 
-    // 4. Install frozen `console.{log,info,warn,error}`.
+    // 4. Install the frozen pure-JS helper namespace.
+    {
+        let source = v8::String::new(scope, HELPERS_BOOTSTRAP_JS).unwrap();
+        let script = v8::Script::compile(scope, source, None).unwrap();
+        let _ = script.run(scope);
+    }
+
+    // 5. Install frozen `console.{log,info,warn,error}`.
     {
         let console_obj = v8::Object::new(scope);
         for (idx, method) in [(0i32, "log"), (0i32, "info"), (1i32, "warn"), (2i32, "error")] {
@@ -630,7 +1111,7 @@ where
         }
     }
 
-    // 5. Install `yield_control()`.
+    // 6. Install `yield_control()`.
     {
         let tmpl = v8::FunctionTemplate::builder(yield_control_callback).build(scope);
         if let (Some(func), Some(key)) = (
@@ -644,7 +1125,7 @@ where
     let v8_init_ms = init_started.elapsed().as_secs_f64() * 1000.0;
     control.set_v8_init_ms(v8_init_ms);
 
-    // 6. Compile and evaluate the user body in the runtime-owned async wrapper.
+    // 7. Compile and evaluate the user body in the runtime-owned async wrapper.
     // If a model supplied another async IIFE, await it so its sub-calls remain
     // live until the returned promise settles.
     let wrapped = build_wrapped_script(code);
@@ -662,6 +1143,7 @@ where
                 oom_terminated: control.oom_terminated.load(Ordering::SeqCst),
                 v8_init_ms,
                 v8_heap_peak_bytes: peak,
+                unawaited_store_ops: false,
             };
         };
         let compiled = v8::Script::compile(&mut tc, src, None);
@@ -681,6 +1163,7 @@ where
                 oom_terminated: control.oom_terminated.load(Ordering::SeqCst),
                 v8_init_ms,
                 v8_heap_peak_bytes: peak,
+                unawaited_store_ops: false,
             };
         };
 
@@ -706,6 +1189,7 @@ where
                 oom_terminated: false,
                 v8_init_ms,
                 v8_heap_peak_bytes: peak,
+                unawaited_store_ops: false,
             };
         };
         tc.perform_microtask_checkpoint();
@@ -725,6 +1209,7 @@ where
                 oom_terminated: false,
                 v8_init_ms,
                 v8_heap_peak_bytes: peak,
+                unawaited_store_ops: false,
             };
         };
         v8::Global::new(&tc, promise)
@@ -754,6 +1239,25 @@ where
         let promise_local = v8::Local::new(scope, &top_promise_global);
         match promise_local.state() {
             v8::PromiseState::Fulfilled => {
+                let has_unawaited_store_ops = scope
+                    .get_slot::<BridgeState>()
+                    .map(|state| state.resolvers.keys().any(|key| key.starts_with("kv_")))
+                    .unwrap_or(false);
+                if has_unawaited_store_ops {
+                    return SessionOutcome {
+                        ok: false,
+                        return_value_json: None,
+                        error_name: Some("TypeError".to_string()),
+                        error_message: Some(
+                            "[PTC_STORE_INVALID_INPUT] Script returned with pending unawaited store()/load() promise(s); always await store() and load() before returning.".to_string(),
+                        ),
+                        error_stack: None,
+                        oom_terminated: false,
+                        v8_init_ms,
+                        v8_heap_peak_bytes: peak,
+                        unawaited_store_ops: true,
+                    };
+                }
                 let res = promise_local.result(scope);
                 let return_value_json = if res.is_undefined() {
                     None
@@ -773,6 +1277,7 @@ where
                     oom_terminated: false,
                     v8_init_ms,
                     v8_heap_peak_bytes: peak,
+                    unawaited_store_ops: false,
                 };
             }
             v8::PromiseState::Rejected => {
@@ -787,6 +1292,7 @@ where
                     oom_terminated: false,
                     v8_init_ms,
                     v8_heap_peak_bytes: peak,
+                    unawaited_store_ops: false,
                 };
             }
             v8::PromiseState::Pending => {
@@ -807,6 +1313,7 @@ where
                         oom_terminated: false,
                         v8_init_ms,
                         v8_heap_peak_bytes: peak,
+                        unawaited_store_ops: false,
                     };
                 }
             }
@@ -823,6 +1330,34 @@ where
                 let tc = pin!(v8::TryCatch::new(scope));
                 let mut tc = tc.init();
                 settle_tool_result(&mut tc, &call_id, ok, result_json, error);
+                tc.perform_microtask_checkpoint();
+                if tc.has_terminated() || control.oom_terminated.load(Ordering::SeqCst) {
+                    let oom = control.oom_terminated.load(Ordering::SeqCst);
+                    let peak = sample_heap_peak(&mut tc, control);
+                    return terminated_outcome(oom, memory_limit_bytes, control, v8_init_ms, peak);
+                }
+            }
+            Ok(HostCommand::StoreResult {
+                call_id,
+                ok,
+                found,
+                value_json,
+                error_code,
+                error_name,
+                error_message,
+            }) => {
+                let tc = pin!(v8::TryCatch::new(scope));
+                let mut tc = tc.init();
+                settle_store_result(
+                    &mut tc,
+                    &call_id,
+                    ok,
+                    found,
+                    value_json,
+                    error_code,
+                    error_name,
+                    error_message,
+                );
                 tc.perform_microtask_checkpoint();
                 if tc.has_terminated() || control.oom_terminated.load(Ordering::SeqCst) {
                     let oom = control.oom_terminated.load(Ordering::SeqCst);
@@ -861,6 +1396,7 @@ fn terminated_outcome(
             oom_terminated: true,
             v8_init_ms,
             v8_heap_peak_bytes: peak,
+            unawaited_store_ops: false,
         };
     }
     let reason = control
@@ -878,5 +1414,6 @@ fn terminated_outcome(
         oom_terminated: false,
         v8_init_ms,
         v8_heap_peak_bytes: peak,
+        unawaited_store_ops: false,
     }
 }

@@ -4,10 +4,11 @@
 
 Stable environment rules stay in the system prompt. Runtime facts and the
 Code conversation-start git snapshot are managed as prompt attachments.
-Request date/time remains in the real user message's envelope.
+Ordinary external user message time is exposed in the runtime attachment.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -17,17 +18,21 @@ from collections.abc import Mapping
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape
 
 import yaml
-
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.core.sys_operation.cwd import get_cwd, init_cwd
 from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.prompts.prompt_attachment_manager import (
     PromptAttachmentKind,
 )
-
 from openjiuwen.harness.rails.base import DeepAgentRail
+
+from jiuwenswarm.agents.harness.common.prompt.deferred_tool_catalog import (
+    RUNTIME_ENVIRONMENT_SECTION,
+    register_deferred_tool_catalog_prefix,
+)
 from jiuwenswarm.agents.harness.common.prompt.priority_registry import (
     SystemPromptPriority,
 )
@@ -36,19 +41,22 @@ from jiuwenswarm.agents.harness.common.prompt.shell_environment import (
     shell_capability_facts,
 )
 from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
+    USER_ORIGIN_ATTACHMENT_SECTION,
+    external_user_request_timestamp,
+    latest_external_user_envelope,
     multimodal_image_files_for_context,
+    user_origin_attachment_content,
+)
+from jiuwenswarm.agents.harness.common.rails.agents_md_prompt_rail import (
+    AgentsMdPromptRail,
 )
 from jiuwenswarm.common.paths import (
     get_agent_teams_dir,
-    get_config_dir,
-)
-from jiuwenswarm.common.utils import (
     get_agent_workspace_dir,
+    get_config_dir,
     get_runtime_state_path,
     logger,
 )
-
-
 
 A4P_PROMPT_VERSION = "2026-10-19.1"
 # The model name a Team model-group pool gives every member; the router picks
@@ -94,6 +102,7 @@ class RuntimePromptRail(DeepAgentRail):
         self._agent = None
         self.system_prompt_builder = None
         self.attachment_manager = None
+        self._agents_md = AgentsMdPromptRail()
         self._language = language
         self._channel = channel
         self._trusted_dirs: list[str] | None = None
@@ -128,6 +137,7 @@ class RuntimePromptRail(DeepAgentRail):
         self._agent = agent
         self.system_prompt_builder = getattr(agent, "system_prompt_builder", None)
         self.attachment_manager = getattr(agent, "prompt_attachment_manager", None)
+        self._agents_md.init(agent)
 
     async def after_model_call(self, ctx: AgentCallbackContext) -> None:
         if self.system_prompt_builder is not None:
@@ -136,7 +146,9 @@ class RuntimePromptRail(DeepAgentRail):
     def _apply_voice_summary_policy(self, ctx: AgentCallbackContext) -> None:
         """Apply voice receipt policy only when the optional module is present."""
         try:
-            from jiuwenswarm.server.runtime.session.session_receipts import apply_summary_policy
+            from jiuwenswarm.server.runtime.session.session_receipts import (
+                apply_summary_policy,
+            )
         except ModuleNotFoundError as exc:
             if exc.name != "jiuwenswarm.server.runtime.session.session_receipts":
                 raise
@@ -207,6 +219,14 @@ class RuntimePromptRail(DeepAgentRail):
         """per-request 更新语言。"""
         self._language = language
 
+    def _prompt_runtime_language(self) -> str:
+        """Rail vocabulary is ``cn`` / ``en``. ``zh`` stays on the Chinese branch."""
+        if self._force_english:
+            return "en"
+        from jiuwenswarm.common.i18n import to_runtime_language
+
+        return "cn" if to_runtime_language(self._language) == "cn" else "en"
+
     def set_channel(self, channel: str) -> None:
         """per-request 更新频道。"""
         self._channel = channel
@@ -229,8 +249,12 @@ class RuntimePromptRail(DeepAgentRail):
         if not self._trusted_dirs or not callable(find_rails):
             return []
 
-        from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import merge_permission_trusted_dirs
-        from jiuwenswarm.agents.harness.common.rails.permissions.auto_permission_rail import AutoPermissionInterruptRail
+        from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+            merge_permission_trusted_dirs,
+        )
+        from jiuwenswarm.agents.harness.common.rails.permissions.auto_permission_rail import (
+            AutoPermissionInterruptRail,
+        )
         from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_rail import (
             JiuwenSwarmPermissionInterruptRail,
         )
@@ -502,7 +526,7 @@ class RuntimePromptRail(DeepAgentRail):
         if group_id not in self._model_group_names:
             self._model_group_names[group_id] = self._lookup_model_group_name(group_id)
         name = self._model_group_names[group_id]
-        if not self._force_english and self._language == "cn":
+        if self._prompt_runtime_language() == "cn":
             return f"模型组 {name}"
         return f"model group {name}"
 
@@ -573,14 +597,22 @@ class RuntimePromptRail(DeepAgentRail):
         # rather than the Agent's internal data workspace captured at startup.
         if self._uses_round_execution_paths():
             self._bind_execution_paths()
+        self._agents_md.bind_workspace(
+            cwd=self._execution_cwd or self._cwd,
+            project_dir=self._project_dir,
+        )
+        await self._agents_md.before_model_call(ctx)
         if getattr(self.attachment_manager, "group_after_user_message", False) is True:
+            await self._sync_user_origin_attachment(ctx)
+            engine = getattr(getattr(ctx, "agent", None), "context_engine", None)
+            register_deferred_tool_catalog_prefix(engine)
             from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
                 ensure_multimodal_image_window_mutator,
             )
 
             ensure_multimodal_image_window_mutator(
                 ctx.context, multimodal_image_files_for_context(ctx),
-                context_engine=getattr(getattr(ctx, "agent", None), "context_engine", None),
+                context_engine=engine,
                 render_user_xml=True,
             )
         runtime_state = await self._refresh_dynamic_attachments(ctx)
@@ -618,7 +650,7 @@ class RuntimePromptRail(DeepAgentRail):
         self._inject_runtime_sections()
 
     def _inject_runtime_sections(self) -> None:
-        chinese = not self._force_english and self._language == "cn"
+        chinese = self._prompt_runtime_language() == "cn"
         windows = sys.platform.startswith("win")
         if chinese:
             shell = (
@@ -660,6 +692,10 @@ class RuntimePromptRail(DeepAgentRail):
                 "internal data and startup configuration directories. Write internal assets only when the user "
                 "requests their management. Verify the target and scope before changing an existing asset."
             )
+        if windows:
+            from jiuwenswarm.agents.harness.common.tools.windows_elevation import elevation_guidance
+
+            shell += "\n" + elevation_guidance(chinese)
         builder = self.system_prompt_builder
         language = "cn" if chinese else "en"
         builder.add_section(PromptSection(
@@ -700,7 +736,10 @@ class RuntimePromptRail(DeepAgentRail):
     def _ensure_code_context_prompt(self, mode: str) -> None:
         """Keep Code's continuation guidance when no processor rail is mounted."""
         from agent_gateway.common.mode_matrix import is_code_profile_mode
-        from openjiuwen.harness.prompts.sections.reload import CONTEXT_RELOAD_SECTION, build_reload_section
+        from openjiuwen.harness.prompts.sections.reload import (
+            CONTEXT_RELOAD_SECTION,
+            build_reload_section,
+        )
 
         builder = self.system_prompt_builder
         if is_code_profile_mode(mode) and not builder.has_section(CONTEXT_RELOAD_SECTION):
@@ -736,22 +775,54 @@ class RuntimePromptRail(DeepAgentRail):
             "has_distinct_cwd": bool(has_project and not self._same_path(project_dir or "", runtime_cwd)),
         }
 
+    def _has_web_project_roots(self) -> bool:
+        return self._channel == "web" and bool(self._project_dir) and self._trusted_dirs is not None
+
+    def _workspace_environment(self, cwd: str) -> str:
+        primary = self._project_dir
+        roots = dict.fromkeys([primary, *(self._trusted_dirs or [])])
+        entries = "\n".join(f"    <root>{escape(path)}</root>" for path in roots if path)
+        return (
+            f"\n\n<environment_context>\n  <cwd>{escape(cwd)}</cwd>\n"
+            f"  <filesystem><workspace_roots>\n{entries}\n"
+            "  </workspace_roots></filesystem>\n</environment_context>"
+        )
+
+    def _read_web_project_instructions(self) -> str:
+        path = Path(self._project_dir) / "AGENTS.md"
+        try:
+            if not path.is_file() or path.resolve().parent != Path(self._project_dir).resolve():
+                return ""
+            from jiuwenswarm.agents.harness.common.rails.project_memory.files import (
+                MAX_MEMORY_CHARACTER_COUNT,
+            )
+
+            with path.open(encoding="utf-8-sig") as handle:
+                return handle.read(MAX_MEMORY_CHARACTER_COUNT).strip()
+        except (OSError, UnicodeError):
+            return ""
+
     async def _refresh_dynamic_attachments(
         self,
         ctx: AgentCallbackContext,
     ) -> dict[str, Any]:
         """Refresh runtime and git sections without touching the system prefix."""
-        runtime_state: dict[str, Any] = {}
-        state_path = get_runtime_state_path(self._session_id)
-        try:
-            with open(state_path, encoding="utf-8") as f:
-                loaded_state = yaml.safe_load(f) or {}
-                if isinstance(loaded_state, dict):
-                    runtime_state = loaded_state
-        except FileNotFoundError:
-            pass
-        except Exception as exc:
-            logger.warning("Failed to read runtime state file %s: %s", state_path, exc)
+        from jiuwenswarm.common import eval_sessions
+
+        runtime_state = eval_sessions.runtime(self._session_id)
+        if runtime_state is None:
+            runtime_state = {}
+            state_path = get_runtime_state_path(self._session_id)
+            try:
+                # Blocking read kept intentional: tiny YAML file, unchanged baseline path.
+                with open(state_path, encoding="utf-8") as f:  # noqa: ASYNC230
+                    loaded_state = yaml.safe_load(f) or {}
+                    if isinstance(loaded_state, dict):
+                        runtime_state = loaded_state
+            except FileNotFoundError:
+                pass
+            except Exception as exc:  # noqa: BLE001 - degrade to defaults, never fail the prompt
+                logger.warning("Failed to read runtime state file %s: %s", state_path, exc)
 
         configured_models: list[str] = []
         raw_available_models = runtime_state.get("available_models") or []
@@ -802,31 +873,75 @@ class RuntimePromptRail(DeepAgentRail):
 
         channel = (runtime_state.get("channel") or self._channel or "unknown").strip()
 
-        chinese = not self._force_english and self._language == "cn"
+        chinese = self._prompt_runtime_language() == "cn"
+        context = getattr(ctx, "context", None)
+        get_messages = getattr(context, "get_messages", None)
+        request_timestamp = external_user_request_timestamp(
+            get_messages() if callable(get_messages) else None
+        )
         if chinese:
             runtime_content = (
                 "# 运行时状态\n\n"
                 f"- 当前模型：{model}\n"
                 f"- 可用模型：{available_models_str}\n"
                 f"- 当前模式：{mode}\n"
-                f"- 当前语言：{language_val}\n"
+                f"- 框架语言（仅界面与文案；回复语言以 preferred_response_language 和本轮指令为准）：{language_val}\n"
                 f"- 当前渠道：{channel}"
             )
+            if request_timestamp:
+                runtime_content += f"\n- 当前请求时间：{request_timestamp}"
         else:
             runtime_content = (
                 "# Runtime State\n\n"
                 f"- Current model: {model}\n"
                 f"- Available models: {available_models_str}\n"
                 f"- Current mode: {mode}\n"
-                f"- Current language: {language_val}\n"
+                "- Framework language (UI and copy only; the reply language follows "
+                f"preferred_response_language and this turn's instruction): {language_val}\n"
                 f"- Current channel: {channel}"
             )
+            if request_timestamp:
+                runtime_content += f"\n- Current request time: {request_timestamp}"
+        if self._request_metadata.get("cron"):
+            cron_policy = (
+                "本轮是已创建的定时任务到点执行。立即完成任务描述中的动作。"
+                "如果描述是发出提醒，直接输出本次提醒正文。"
+                "定时任务执行期间无法创建新的定时任务。若收到此类请求，不要调用 ask_user 弹出澄清卡片，"
+                "也不要尝试通过其他工具创建。如果描述还包含其他独立动作，继续完成这些动作，"
+                "并在正文中说明创建限制和其余动作的结果。"
+                if chinese else
+                "This turn is a scheduled run of an existing task. Perform the action described now. "
+                "For a reminder, send the reminder text for this occurrence. "
+                "A scheduled task cannot create another scheduled task during its run. "
+                "If asked to create one, do not call ask_user or try to create it with other tools. "
+                "Continue with any other independent actions in the task, then explain the restriction "
+                "and report the results of those actions in the final text reply."
+            )
+            runtime_content += f"\n\n{cron_policy}"
         caps = await get_shell_capabilities(sys.platform)
         shell_facts = shell_capability_facts("cn" if chinese else "en", sys.platform, caps)
         platform_label = "当前平台" if chinese else "Platform"
-        runtime_content += (
-            f"\n- {platform_label}: {sys.platform} ({platform.system()} {platform.release()})\n{shell_facts}"
+        environment_facts = (
+            f"- {platform_label}: {sys.platform} ({platform.system()} {platform.release()})\n"
+            f"{shell_facts}"
         )
+        if getattr(self.attachment_manager, "group_after_user_message", False) is True:
+            environment_heading = "# 运行环境信息" if chinese else "# Runtime Environment Facts"
+            published = await self._upsert_prompt_attachment(
+                ctx,
+                section=RUNTIME_ENVIRONMENT_SECTION,
+                content=f"{environment_heading}\n\n{environment_facts}",
+                kind=PromptAttachmentKind.RUNTIME,
+                priority=95,
+            )
+            if not published:
+                runtime_content += f"\n{environment_facts}"
+        else:
+            runtime_content += f"\n{environment_facts}"
+        if self._has_web_project_roots():
+            instructions = await asyncio.to_thread(self._read_web_project_instructions)
+            if instructions:
+                runtime_content += f"\n\n# Project instructions (AGENTS.md)\n\n{instructions}"
         await self._upsert_prompt_attachment(
             ctx,
             section="runtime.setting",
@@ -842,7 +957,9 @@ class RuntimePromptRail(DeepAgentRail):
             installed_workspace = Path(get_agent_workspace_dir())
             internal_workspace = self._existing_dir(self._workspace_dir) or str(installed_workspace)
             path_lines = [f"- cwd: `{cwd}`"]
-            if dirs["has_project"]:
+            if self._has_web_project_roots():
+                path_lines = [self._workspace_environment(cwd).strip()]
+            elif dirs["has_project"]:
                 project_root = dirs["prompt_project_dir"]
                 if self._same_path(cwd, project_root):
                     path_lines[0] = f"- cwd / project_root: `{cwd}`"
@@ -889,7 +1006,7 @@ class RuntimePromptRail(DeepAgentRail):
         if multimodal_image_files_for_context(ctx):
             await self._clear_prompt_attachment(ctx, section="runtime.current_media")
         else:
-            if self._force_english or self._language != "cn":
+            if self._prompt_runtime_language() != "cn":
                 media_content = (
                     "No current screen/camera image attached; say you cannot see it. "
                     "Do not infer the current view from old images, "
@@ -938,7 +1055,7 @@ class RuntimePromptRail(DeepAgentRail):
             "request_id": execution.request_id if execution else extra.get("request_id", ""),
             "model": self._model_name,
             "channel": self._channel,
-            "language": "en" if self._force_english or self._language != "cn" else "cn",
+            "language": "en" if self._prompt_runtime_language() != "cn" else "cn",
             "injected": injected,
             "reason": reason,
             "content_chars": len(content),
@@ -964,7 +1081,9 @@ class RuntimePromptRail(DeepAgentRail):
             return
         resolution_error = False
         try:
-            from jiuwenswarm.agents.harness.common.a4p.runtime import is_a4p_preauthorization_active
+            from jiuwenswarm.agents.harness.common.a4p.runtime import (
+                is_a4p_preauthorization_active,
+            )
             from jiuwenswarm.agents.harness.common.tools.a4p_tools import (
                 get_a4p_supported_action_names,
             )
@@ -989,7 +1108,7 @@ class RuntimePromptRail(DeepAgentRail):
             return
 
         actions = "、".join(f"`{name}`" for name in action_names)
-        if self._force_english or self._language != "cn":
+        if self._prompt_runtime_language() != "cn":
             actions = ", ".join(f"`{name}`" for name in action_names)
             content = (
                 "# A4P Intent Authorization\n\n"
@@ -1104,12 +1223,12 @@ class RuntimePromptRail(DeepAgentRail):
             if not cron_a4p_active:
                 await self._clear_prompt_attachment(ctx, section=section)
                 return
-            summary = get_a4p_runtime().cron_intent_authorization_summary(job_id)
+            summary = await get_a4p_runtime().cron_intent_authorization_summary(job_id)
         except Exception as exc:
             logger.warning("Failed to resolve A4P cron authorization scope: %s", exc)
             summary = None
 
-        english = self._force_english or self._language != "cn"
+        english = self._prompt_runtime_language() != "cn"
         if summary is None:
             content = (
                 f"# A4P Cron Authorization Scope\n\n- Current cron job: `{job_id}`.\n"
@@ -1178,6 +1297,22 @@ class RuntimePromptRail(DeepAgentRail):
         await self._upsert_prompt_attachment(
             ctx, section="git_status", content="\n\n".join(git_lines),
             kind=PromptAttachmentKind.RUNTIME, priority=91,
+        )
+
+    async def _sync_user_origin_attachment(self, ctx: AgentCallbackContext) -> None:
+        if getattr(ctx, "session", None) is None:
+            return
+        get_messages = getattr(getattr(ctx, "context", None), "get_messages", None)
+        envelope = latest_external_user_envelope(get_messages() if callable(get_messages) else None)
+        if envelope is None:
+            await self._clear_prompt_attachment(ctx, section=USER_ORIGIN_ATTACHMENT_SECTION)
+            return
+        await self._upsert_prompt_attachment(
+            ctx,
+            section=USER_ORIGIN_ATTACHMENT_SECTION,
+            content=user_origin_attachment_content(chinese=not self._force_english and self._language == "cn"),
+            kind=PromptAttachmentKind.RUNTIME,
+            priority=96,
         )
 
     async def _upsert_prompt_attachment(

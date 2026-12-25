@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from jiuwenswarm.agents.harness.team.team_manager import TeamManager
 from jiuwenswarm.agents.swarm import assembly
 from openjiuwen.agent_teams.experts import load_agent_group_package_bundle
 from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
@@ -59,6 +60,64 @@ def _multilingual_group(tmp_path: Path) -> Path:
 
 def _base(language: str | None) -> DeepAgentSpec:
     return DeepAgentSpec(language=language, skills=["base-a", "write"], workspace=WorkspaceSpec(root_path=f"/ws/{language}"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["team.work.normal", "team.work.plan", "team.code.plan"])
+@pytest.mark.parametrize("dispatch_mode", ["autonomous", "scheduled"])
+async def test_expert_team_model_selection_preserves_plan_and_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, dispatch_mode: str,
+) -> None:
+    from openjiuwen.agent_teams.agent.team_agent import requested_session_model
+
+    group = _multilingual_group(tmp_path)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.extension_package_manager.resolve_agent_group_dir",
+        lambda _name: group,
+    )
+    monkeypatch.setattr("jiuwenswarm.agents.harness.team.team_manager.get_session_metadata", lambda *_a, **_kw: {})
+
+    def entry(name: str) -> dict:
+        return {
+            "model_id": name,
+            "model_client_config": {
+                "model_name": name,
+                "client_provider": "OpenAI",
+                "api_base": f"https://{name}.example.invalid/v1",
+                "api_key": "test-key",
+            },
+            "model_config_obj": {},
+        }
+
+    def role_model(name: str) -> dict:
+        return {
+            "model_client_config": entry(name)["model_client_config"],
+            "model_request_config": {"model": name},
+        }
+
+    config = {
+        "models": {"defaults": [entry(name) for name in ("old", "new", "custom")]},
+        "modes": {"team": {"team": {
+            "agents": {"leader": {"model": role_model("old")}, "teammate": {"model": role_model("custom")}},
+        }}},
+    }
+    manager = TeamManager()
+    spec = await manager.get_swarm_enriched_team_spec(
+        "expert-session", mode=mode, request_metadata={"mode": mode}, agent_group_name="mlgroup",
+        dispatch_mode=dispatch_mode, model_selection={"type": "model", "id": "new"}, config_base=config,
+    )
+
+    selected = requested_session_model(spec)
+    assert selected.model_request_config.model_name == "new"
+    assert selected.model_client_config.api_base == "https://new.example.invalid/v1"
+    assert spec.agent_group_name == "mlgroup"
+    assert spec.enable_team_plan is mode.endswith(".plan")
+    assert spec.dispatch_mode == dispatch_mode
+    assert spec.agents["teammate"].model.model_request_config.model_name == "custom"
+    if dispatch_mode == "scheduled":
+        assert not spec.predefined_members
+    else:
+        assert spec.agents["writer"].model.model_request_config.model_name == "custom"
 
 
 @pytest.mark.parametrize("language", ["cn", "en", None])

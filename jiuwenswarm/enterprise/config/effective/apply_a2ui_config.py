@@ -4,6 +4,7 @@
 
 有启用模板时，用 ``a2ui_enabled`` 覆盖 ``config.a2ui.enabled``；没有启用模板时
 fail closed：强制 ``a2ui.enabled=false``，不回落 yaml 残留 true。
+``stream_validation_enabled`` 固定为 true，``dev_smoke_tools_enabled`` 固定为 false。
 ``data`` 仅合并非保留键，避免冲掉独立列。
 """
 
@@ -42,14 +43,18 @@ _A2UI_DATA_BLOCKLIST = frozenset(
 
 
 def resolve_a2ui_config_row(enterprise: Any | None) -> dict[str, Any] | None:
-    """取出企业生效快照上首个启用的 A2UI 模板行。"""
+    """取出 A2UI 单值槽位的唯一模板行。
+
+    管理面 ``template_ref.a2ui`` 至多一条引用；加载侧也会截断多余 id。
+    若快照仍出现多行，只认第 0 行；该行 ``enabled=False`` 则视为无模板。
+    """
     entities = getattr(enterprise, "a2ui", None) if enterprise is not None else None
     if not entities:
         return None
     if isinstance(entities, (list, tuple)) and len(entities) > 1:
         logger.warning(
-            "[enterprise_a2ui_config] multiple a2ui templates configured, "
-            "only the first one takes effect: ids=%s",
+            "[enterprise_a2ui_config] single-value a2ui slot has multiple "
+            "templates, only the first one takes effect: ids=%s",
             [
                 entity.get("template_id")
                 for entity in entities
@@ -102,6 +107,12 @@ def _ensure_a2ui_section(merged: dict[str, Any]) -> dict[str, Any]:
     return a2ui_cfg
 
 
+def _pin_internal_switches(a2ui_cfg: dict[str, Any]) -> None:
+    """企业版流式校验固定开、调试工具固定关。"""
+    a2ui_cfg["stream_validation_enabled"] = True
+    a2ui_cfg["dev_smoke_tools_enabled"] = False
+
+
 def apply_enterprise_a2ui_config_to_config(
     config_base: dict[str, Any],
     enterprise: Any | None,
@@ -122,8 +133,7 @@ def apply_enterprise_a2ui_config_to_config(
         a2ui_cfg["protocol_version"] = _normalize_protocol_version(
             a2ui_cfg.get("protocol_version")
         )
-        a2ui_cfg.setdefault("stream_validation_enabled", True)
-        a2ui_cfg.setdefault("dev_smoke_tools_enabled", False)
+        _pin_internal_switches(a2ui_cfg)
         logger.info(
             "[enterprise_a2ui_config] fail-closed: no enabled a2ui template, enabled=false"
         )
@@ -133,12 +143,7 @@ def apply_enterprise_a2ui_config_to_config(
     a2ui_cfg["protocol_version"] = _normalize_protocol_version(
         row.get("protocol_version")
     )
-    a2ui_cfg["stream_validation_enabled"] = _coerce_bool(
-        row.get("stream_validation_enabled"), True
-    )
-    a2ui_cfg["dev_smoke_tools_enabled"] = _coerce_bool(
-        row.get("dev_smoke_tools_enabled"), False
-    )
+    _pin_internal_switches(a2ui_cfg)
     _merge_a2ui_data(a2ui_cfg, row.get("data"))
 
     logger.info(

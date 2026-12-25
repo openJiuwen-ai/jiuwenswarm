@@ -224,22 +224,35 @@ test('shortcut notice remains while a write waits and clears when that write sta
   assert.equal(store.getSnapshot().notice, null);
 });
 
+const t = (key) => key;
+
 test('the multimodal list labels a vLLM-Omni row by protocol, not the stored OpenAI provider', () => {
   assert.equal(
-    multimodalProviderLabel({ provider: 'OpenAI', protocol: 'vllm-omni' }),
+    multimodalProviderLabel({ provider: 'OpenAI', protocol: 'vllm-omni', purpose: 'generation' }, t),
     'vLLM-Omni',
   );
   assert.equal(
-    multimodalProviderLabel({ provider: 'OpenAI', protocol: ' vllm-omni ' }),
+    multimodalProviderLabel({ provider: 'OpenAI', protocol: ' vllm-omni ', purpose: 'generation' }, t),
     'vLLM-Omni',
   );
   assert.equal(
-    multimodalProviderLabel({ provider: 'MiniMax', protocol: 'minimax' }),
+    multimodalProviderLabel({ provider: 'MiniMax', protocol: 'minimax', purpose: 'generation' }, t),
     'MiniMax',
   );
   assert.equal(
-    multimodalProviderLabel({ provider: 'OpenAI', protocol: 'openai' }),
+    multimodalProviderLabel({ provider: 'OpenAI', protocol: 'openai', purpose: 'understanding' }, t),
     'OpenAI',
+  );
+});
+
+test('the multimodal list labels a custom generation model as custom, not the stored OpenAI connector', () => {
+  assert.equal(
+    multimodalProviderLabel({ provider: 'OpenAI', protocol: 'openai', purpose: 'generation' }, t),
+    'settingsPanel.models.customVendor',
+  );
+  assert.equal(
+    multimodalProviderLabel({ provider: 'DashScope', protocol: 'openai', purpose: 'generation' }, t),
+    'DashScope',
   );
 });
 

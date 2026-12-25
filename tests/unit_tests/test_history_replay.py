@@ -300,3 +300,19 @@ async def test_voice_import_failure_rolls_back_context_snapshot_and_cursor(store
     assert [message.content for message in context.get_messages()] == ["typed input", "My project is Cedar"]
     await sync.sync_conversation_context(agent, sid)
     assert len(context.get_messages()) == 2
+
+
+def test_only_current_user_hint_checks_boundary_and_file_identity(tmp_path):
+    path = tmp_path / "history.jsonl"
+    record = {"role": "user", "request_id": "now", "content": "中\n文"}
+    history._append_record_unfenced(path, record)
+    assert json.loads(path.read_bytes()) == record
+    assert replay.is_only_user_turn(path, path.stat(), "now")
+    assert not replay.is_only_user_turn(path, path.stat(), "previous")
+
+    # External writes are not required to call the cache invalidator.
+    with path.open("ab") as stream:
+        stream.write(b'{"role":"assistant"}\n')
+    assert not replay.is_only_user_turn(path, path.stat(), "now")
+    history._append_record_unfenced(path, record)
+    assert not replay.is_only_user_turn(path, path.stat(), "now")

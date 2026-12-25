@@ -1,9 +1,13 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 import asyncio
+import logging
+import re
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
 
+from jiuwenswarm.server.runtime.marketplace.asset_publish_context import reset_publish_trace, set_publish_trace
 from jiuwenswarm.server.runtime.marketplace.asset_publish_models import (
     PublishIdentity,
     PublishResult,
@@ -85,6 +89,84 @@ async def test_prepare_commit_status_records_no_zip_or_token_in_response(setup):
     assert publisher.calls[0][1].access_token == token
     assert token.encode() not in (tmp_path / "publish.db").read_bytes()
     assert not list((tmp_path / "packages").rglob("artifact.zip"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error_code", "http_status", "outcome"),
+    [("", None, "completed"), ("publish_forbidden", 403, "failed"), ("upload_outcome_unknown", None, "unknown")],
+)
+async def test_upload_logs_publish_stages_without_sensitive_details(
+    setup, caplog, monkeypatch, error_code, http_status, outcome,
+):
+    from types import SimpleNamespace
+
+    from jiuwenswarm.server.runtime.marketplace import asset_publish_store
+
+    service, _, publisher, _ = setup
+    token = "synthetic-private-token"
+    hub_message = "synthetic-private-hub-message"
+    if error_code:
+        publisher.error = PublishUploadError(
+            error_code, http_status=http_status, message=hub_message, outcome_unknown=outcome == "unknown",
+        )
+    draft = await prepare(service)
+    # Keep the generated ID out of the phone-number masking rule without disabling log masking.
+    fixed_id = UUID("abcdefab-cdef-4abc-8def-abcdefabcdef")
+    monkeypatch.setattr(asset_publish_store, "uuid", SimpleNamespace(uuid4=lambda: fixed_id))
+    logger_name = AssetPublishService.__module__
+    caplog.set_level(logging.INFO, logger=logger_name)
+
+    trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
+    context_token = set_publish_trace({"traceparent": f"00-{trace_id}-00f067aa0ba902b7-01"})
+    try:
+        operation = await service.commit(
+            "trusted-user-workspace-hub", draft["draft_id"], "request-1", auth=PublishAuth(token),
+        )
+    finally:
+        reset_publish_trace(context_token)
+    await service.wait_idle()
+
+    commit, started, finished = [
+        record.getMessage() for record in caplog.records
+        if record.name == logger_name and record.getMessage().startswith("asset_publish_")
+    ]
+    operation_id = operation["operation_id"]
+    for message in (commit, started, finished):
+        match = re.search(r"\boperation_id=([A-Za-z0-9_*-]+)", message)
+        assert match is not None
+        logged_operation_id = match.group(1)
+        if "*" not in logged_operation_id:
+            assert logged_operation_id == operation_id
+            continue
+        parts = logged_operation_id.split("*")
+        cursor = 0
+        for index, part in enumerate(parts):
+            if not part:
+                continue
+            position = operation_id.find(part, cursor)
+            assert position >= 0
+            if index == 0:
+                assert position == 0
+            if index == len(parts) - 1:
+                assert position + len(part) == len(operation_id)
+            cursor = position + len(part)
+
+    reference_prefix = f"trace_id={trace_id} operation_id="
+    assert commit.startswith(f"asset_publish_commit {reference_prefix}")
+    assert commit.endswith(" queued=True")
+    assert started.startswith(f"asset_publish_upload_started {reference_prefix}")
+    assert started.endswith(" kind=skill")
+    finished_prefix = f"asset_publish_upload_finished {reference_prefix}"
+    assert finished.startswith(finished_prefix)
+    finished_suffix = (
+        f" outcome={outcome} error_code={error_code} "
+        f"http_status={http_status or ''} duration_ms="
+    )
+    assert finished_suffix in finished
+    assert finished.rsplit("duration_ms=", 1)[1].isdigit()
+    assert token not in caplog.text
+    assert hub_message not in caplog.text
 
 
 @pytest.mark.asyncio

@@ -47,8 +47,8 @@ async def test_run_options_are_not_reused_by_later_sessions(
     monkeypatch.setattr(
         parent, "_get_session_adapter_for_request", AsyncMock(side_effect=children)
     )
-    evict = AsyncMock()
-    monkeypatch.setattr(parent, "_evict_idle_session_adapters", evict)
+    evict = MagicMock()
+    monkeypatch.setattr(parent, "_schedule_idle_session_eviction", evict)
 
     async def run(session_id):
         request = AgentRequest(
@@ -87,7 +87,7 @@ async def test_run_options_are_not_reused_by_later_sessions(
     )
     for child, session_id in zip(children, ("first", "second", "third"), strict=True):
         child._unregister_session_agent_task.assert_called_once_with(session_id)
-    assert evict.await_count == 3
+    assert evict.call_count == 3
 
 
 @pytest.mark.asyncio

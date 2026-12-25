@@ -54,7 +54,7 @@ def test_fault_file_is_closed_after_handlers_or_failed_enable(monkeypatch, tmp_p
     from jiuwenswarm.common import paths
     from jiuwenswarm.server.worker import diagnostics
 
-    monkeypatch.setattr(paths, "get_agent_logs_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "get_worker_logs_dir", lambda: tmp_path / "worker")
     monkeypatch.setattr(diagnostics, "_enabled", False)
     monkeypatch.setattr(diagnostics, "_fault_output", None)
     monkeypatch.setattr(diagnostics, "_fault_resources", ExitStack())
@@ -62,7 +62,7 @@ def test_fault_file_is_closed_after_handlers_or_failed_enable(monkeypatch, tmp_p
     opened = []
     events = []
     original_open = Path.open
-    fault_directory = tmp_path / "runtime_diagnostics"
+    fault_directory = tmp_path / "worker"
 
     def open_file(path, *args, **kwargs):
         output = original_open(path, *args, **kwargs)
@@ -101,7 +101,7 @@ def test_fault_file_is_closed_after_handlers_or_failed_enable(monkeypatch, tmp_p
 def test_native_process_abort_leaves_its_own_fault_file(tmp_path):
     env = dict(os.environ)
     env["JIUWENSWARM_DATA_DIR"] = str(tmp_path / "data")
-    old_directory = tmp_path / "data" / "logs" / "agent" / "runtime_diagnostics"
+    old_directory = tmp_path / "data" / "logs" / "worker"
     old_directory.mkdir(parents=True)
     for index in range(10):
         (old_directory / f"worker-old-{index}.fault.log").write_text("old", encoding="utf-8")

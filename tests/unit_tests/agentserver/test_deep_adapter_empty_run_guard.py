@@ -12,10 +12,11 @@ import asyncio
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 
+from jiuwenswarm.common.moa_config import DEFAULT_REFERENCE_MAX_TOKENS
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
@@ -238,12 +239,14 @@ async def test_moa_output_consumer_owns_and_closes_progress(monkeypatch, close_e
 
     adapter = _adapter_ready(monkeypatch)
     progress = MoaProgress()
-    adapter._moa_runtime = SimpleNamespace(progress=progress)
+    adapter._moa_runtime = SimpleNamespace(progress=progress, aggregator=SimpleNamespace())
     release = asyncio.Event()
     reader_stopped = asyncio.Event()
     close_output = AsyncMock()
 
-    async def respond(messages, tools):
+    async def respond(messages, *, tools, max_tokens, tracer_record_data):
+        assert max_tokens == DEFAULT_REFERENCE_MAX_TOKENS
+        assert callable(tracer_record_data)
         await release.wait()
         return "answer"
 
@@ -280,7 +283,9 @@ async def test_moa_output_consumer_owns_and_closes_progress(monkeypatch, close_e
         events = _payload_events([chunk async for chunk in stream])
         assert any(event.get("event_type") == "chat.final" and event.get("content") == "answer" for event in events)
         assert not any(event.get("event_type") == "chat.error" for event in events)
-    original.invoke.assert_awaited_once_with(messages=[], tools=None)
+    original.invoke.assert_awaited_once_with(
+        messages=[], tools=None, max_tokens=DEFAULT_REFERENCE_MAX_TOKENS, tracer_record_data=ANY,
+    )
     close_output.assert_awaited_once()
     assert reader_stopped.is_set()
     assert mailbox.closed and progress.mailbox is None
@@ -302,7 +307,7 @@ async def test_moa_close_failure_preserves_owner_cleanup(
 
     adapter = _adapter_ready(monkeypatch)
     progress = MoaProgress()
-    adapter._moa_runtime = SimpleNamespace(progress=progress)
+    adapter._moa_runtime = SimpleNamespace(progress=progress, aggregator=SimpleNamespace())
     output = _FakeInteractionStream([
         SimpleNamespace(type="llm_output", payload={"content": "answer"}),
         SimpleNamespace(type="answer", payload={"output": "answer", "result_type": "answer"}),
@@ -396,7 +401,7 @@ async def test_moa_mailbox_close_failure_preserves_dispatch_error(monkeypatch: p
 
     adapter = _adapter_ready(monkeypatch)
     progress = MoaProgress()
-    adapter._moa_runtime = SimpleNamespace(progress=progress)
+    adapter._moa_runtime = SimpleNamespace(progress=progress, aggregator=SimpleNamespace())
     adapter._instance.has_output_stream = lambda: False
     monkeypatch.setattr(adapter, "_attach_and_send_inputs", AsyncMock(side_effect=ValueError("dispatch failed")))
     native_close = progress.close
@@ -427,7 +432,7 @@ async def test_moa_dispatch_cleanup_preserves_only_existing_output_owner(monkeyp
 
     adapter = _adapter_ready(monkeypatch)
     progress = MoaProgress()
-    adapter._moa_runtime = SimpleNamespace(progress=progress)
+    adapter._moa_runtime = SimpleNamespace(progress=progress, aggregator=SimpleNamespace())
     adapter._instance.has_output_stream = lambda: existing_owner
     mailbox = progress.open()
     if existing_owner:
@@ -598,3 +603,27 @@ async def test_tool_only_zero_token_round_does_not_trigger_guard(monkeypatch):
     assert any(event.get("event_type") == "chat.tool_result" for event in events)
     assert not any(event.get("error_type") == "EmptyLLMRun" for event in events)
     assert any(event.get("event_type") == "chat.final" for event in events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["auto", "noninteractive", "missing_checkpoint"])
+async def test_expired_web_approval_is_refused_before_dispatch(monkeypatch, reason):
+    from jiuwenswarm.runtime.session.model import PermissionCardExpiredError
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import InteractiveInput
+
+    request = _chat_request()
+    request.params.update(query="", source="permission_interrupt", request_id="tool", interrupt_id="pause",
+                          answers=[{"selected_options": ["allow"]}])
+    request.approval_handoff = ()
+    adapter = _adapter_ready(monkeypatch)
+    monkeypatch.setattr(adapter, "_parent_session_id", request.session_id)
+    monkeypatch.setattr(adapter, "_enable_auto_permission", reason == "auto")
+    monkeypatch.setattr(adapter, "paused_interaction_events", lambda: [])
+    monkeypatch.setattr(adapter, "_loop_session_of_instance", lambda: Mock())
+    dispatch = AsyncMock()
+    monkeypatch.setattr(adapter, "_attach_and_send_inputs", dispatch)
+    query = "stale" if reason == "noninteractive" else InteractiveInput()
+    with pytest.raises(PermissionCardExpiredError, match="permission_card_expired"):
+        async for chunk in adapter.process_message_stream_impl(request, {"query": query}):
+            assert (chunk.payload or {}).get("event_type") != "chat.error"
+    dispatch.assert_not_awaited()

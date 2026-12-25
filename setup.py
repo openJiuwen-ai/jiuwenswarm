@@ -26,9 +26,11 @@ class BuildPy(build_py):
     def run(self) -> None:
         super().run()
         helper = runpy.run_path(str(Path(__file__).parent / "scripts" / "build_config.py"))
+        builtin_dir = Path(__file__).resolve().parent / "jiuwenswarm" / "resources" / "builtin_extension_pks"
         helper["write_build_metadata"](
             Path(self.build_lib) / "jiuwenswarm" / "resources" / "build-metadata.json",
             self.distribution.get_version(),
+            builtin_dir=builtin_dir if builtin_dir.is_dir() else None,
         )
         # Controlled wheels validate backend contents at build time. Runtime
         # only reads this manifest and observes the installed dependencies.

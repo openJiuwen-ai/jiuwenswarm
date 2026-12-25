@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import stat
 import zipfile
 from pathlib import Path
 
+import httpx
 import pytest
 
 from jiuwenswarm.server.runtime.marketplace.hub_models import HubArtifact
@@ -182,3 +184,114 @@ async def test_streaming_download_aborts_when_size_limit_is_exceeded() -> None:
 
     with pytest.raises(HubDownloadError, match="大小超过限制"):
         await HubPackageDownloader._read_bounded_response(response)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["disconnect", "read_timeout", 408, 429, 500, 502, 503, 504])
+async def test_http_download_recovers_from_transient_failure(monkeypatch, failure) -> None:
+    calls = []
+
+    async def handle(request):
+        calls.append(request)
+        if len(calls) == 1:
+            if failure == "disconnect":
+                raise httpx.RemoteProtocolError("", request=request)
+            if failure == "read_timeout":
+                raise httpx.ReadTimeout("", request=request)
+            return httpx.Response(failure)
+        return httpx.Response(200, content=b"archive")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    assert await HubPackageDownloader(retry_transient_errors=True)._http_fetch_bytes("https://localhost/file.zip") == b"archive"
+    assert len(calls) == 2
+    assert client.is_closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, attempts, retry_enabled",
+    [(400, 1, True), (401, 1, True), (403, 1, True), (404, 1, True), (503, 3, True), (503, 1, False)],
+)
+async def test_http_download_limits_retries_and_reports_failure(
+    monkeypatch, status, attempts, retry_enabled
+) -> None:
+    calls = []
+
+    async def handle(request):
+        calls.append(request)
+        return httpx.Response(status)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    with pytest.raises(HubDownloadError) as error:
+        await HubPackageDownloader(retry_transient_errors=retry_enabled)._http_fetch_bytes("https://localhost/file.zip?token=secret")
+    assert error.value.code == "hub_unavailable"
+    assert "HTTPStatusError" in str(error.value)
+    assert "secret" not in str(error.value)
+    assert len(calls) == attempts
+    assert client.is_closed
+
+
+@pytest.mark.asyncio
+async def test_http_download_keeps_total_timeout_budget(monkeypatch) -> None:
+    calls = []
+
+    async def handle(request):
+        calls.append(request)
+        await asyncio.sleep(0.6)
+        raise httpx.ReadTimeout("", request=request)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    started = asyncio.get_running_loop().time()
+    with pytest.raises(HubDownloadError, match="TimeoutError"):
+        await HubPackageDownloader(timeout=1, retry_transient_errors=True)._http_fetch_bytes("https://localhost/file.zip")
+    assert asyncio.get_running_loop().time() - started < 1.5
+    assert len(calls) == 2
+    assert client.is_closed
+
+
+@pytest.mark.asyncio
+async def test_http_download_propagates_cancellation(monkeypatch) -> None:
+    async def handle(request):
+        raise asyncio.CancelledError()
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    with pytest.raises(asyncio.CancelledError):
+        await HubPackageDownloader(retry_transient_errors=True)._http_fetch_bytes("https://localhost/file.zip")
+    assert client.is_closed
+
+
+@pytest.mark.asyncio
+async def test_http_download_does_not_retry_oversized_response(monkeypatch) -> None:
+    calls = []
+
+    async def handle(request):
+        calls.append(request)
+        return httpx.Response(200, content=b"oversized")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    with pytest.raises(HubDownloadError) as error:
+        await HubPackageDownloader(max_download_bytes=1, retry_transient_errors=True)._http_fetch_bytes("https://localhost/file.zip")
+    assert error.value.code == "file_too_large"
+    assert len(calls) == 1
+    assert client.is_closed
+
+
+@pytest.mark.asyncio
+async def test_default_http_download_allows_continuous_reads_beyond_total_timeout(monkeypatch) -> None:
+    class SlowStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(3):
+                await asyncio.sleep(0.4)
+                yield b"x"
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=SlowStream()))
+    )
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    assert await HubPackageDownloader(timeout=1)._http_fetch_bytes("https://localhost/file.zip") == b"xxx"
+    assert client.is_closed

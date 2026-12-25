@@ -730,7 +730,10 @@ for number in range(8):
     assert rotation.path.stat().st_size < rotation.max_bytes
 rotation.stop()
 os.write(2, b'completed after Front exit\\n')
-Path(sys.argv[1]).write_text('done', encoding='utf-8')
+done = Path(sys.argv[1])
+pending = done.with_suffix('.tmp')
+pending.write_text('done', encoding='utf-8')
+pending.replace(done)
 """
     info = tmp_path / "worker.json"
     done = tmp_path / "done.txt"

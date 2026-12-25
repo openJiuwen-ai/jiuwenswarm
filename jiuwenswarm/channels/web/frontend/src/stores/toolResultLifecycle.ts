@@ -74,16 +74,20 @@ function hasSameResultData(existing: ToolResult, incoming: ToolResult): boolean 
   );
 }
 
+export function resolveExecutionStatus(result: ToolResult): ToolExecutionStatus {
+  if (result.pending) {
+    return 'pending';
+  }
+  if (result.timedOut) {
+    return 'timeout';
+  }
+  return result.success ? 'completed' : 'error';
+}
+
 export function shouldDropToolResult(currentStatus: ToolExecutionStatus, existing: ToolResult | undefined, incoming: ToolResult): boolean {
   if (incoming.pending && (currentStatus === 'completed' || currentStatus === 'error' || currentStatus === 'timeout')) {
     return true;
   }
-  const finalStatus: ToolExecutionStatus = incoming.pending
-    ? 'pending'
-    : incoming.timedOut
-      ? 'timeout'
-      : incoming.success
-        ? 'completed'
-        : 'error';
+  const finalStatus = resolveExecutionStatus(incoming);
   return currentStatus === finalStatus && existing !== undefined && hasSameResultData(existing, incoming);
 }

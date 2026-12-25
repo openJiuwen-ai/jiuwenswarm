@@ -196,7 +196,7 @@ def test_export_asset_skill_end_to_end(skill_dirs, monkeypatch, tmp_path):
     monkeypatch.setattr(service_module, "prune_stale_entries", lambda root: None)
     monkeypatch.setattr(
         service_module,
-        "build_file_download_info",
+        "_build_export_download_info",
         lambda *a, **k: {"download_url": "/file-api/download?token=stub"},
     )
     result = service.export_asset(

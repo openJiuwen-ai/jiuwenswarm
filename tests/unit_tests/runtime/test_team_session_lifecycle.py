@@ -244,7 +244,7 @@ async def test_pause_completion_pushes_member_and_session_states_when_gateway_ca
     finally:
         host_services.restore_runtime_push_handler(deliver_push, previous)
 
-    read_members.assert_awaited_once_with("team-a", exclude_leader=True)
+    read_members.assert_awaited_once_with("team-a")
     assert gateway_observer.cancelled()
     assert observer.empty()
     assert sent_messages.await_count == 6
@@ -257,6 +257,7 @@ async def test_pause_completion_pushes_member_and_session_states_when_gateway_ca
     for message, member_id in zip(messages[:-1], member_ids, strict=True):
         assert message.channel_id == "web"
         assert message.session_id == "session-a"
+        assert message.agent_ref == {"mode": "team", "id": "team-a"}
         assert message.payload == {
             "event_type": "team.member",
             "session_id": "session-a",
@@ -267,6 +268,7 @@ async def test_pause_completion_pushes_member_and_session_states_when_gateway_ca
                 "new_status": "paused",
             },
         }
+    assert messages[-1].agent_ref is None
     assert messages[-1].payload == {
         "event_type": "chat.processing_status",
         "session_id": "session-a",
@@ -411,3 +413,196 @@ async def test_pause_completion_pushes_terminal_without_waiters(
     if not delivered:
         assert "Team pause completion push not delivered: session_id=session-a" in caplog.text
     test_logger.info("Pause completion server push delivered=%s", delivered)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enterprise", [False, True])
+async def test_pause_completion_push_is_scoped_to_session_live_in_enterprise(
+    monkeypatch: pytest.MonkeyPatch,
+    enterprise: bool,
+) -> None:
+    from jiuwenswarm.agents.harness.team import TeamManager
+
+    if enterprise:
+        monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    else:
+        monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr(lifecycle_module, "get_session_metadata_async", AsyncMock(return_value={}))
+    adapter = TeamSessionLifecycleAdapter(coordinator=_RecordingCoordinator(), team_manager=TeamManager())
+
+    previous = host_services.install_runtime_push_handler(push)
+    try:
+        await adapter.publish_pause_completed("session-a", generation=None, channel_id="web")
+    finally:
+        host_services.restore_runtime_push_handler(push, previous)
+
+    message = push.await_args.args[0]
+    if enterprise:
+        assert message["metadata"] == {"delivery_scope": "session_live"}
+    else:
+        assert "metadata" not in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("event_type", "new_status"),
+    [
+        ("team.member.status_changed", "paused"),
+        ("team.member.execution_changed", "idle"),
+    ],
+)
+async def test_pause_event_push_attaches_team_agent_ref_for_member_closeout(
+    monkeypatch: pytest.MonkeyPatch,
+    event_type: str,
+    new_status: str,
+) -> None:
+    from jiuwenswarm.agents.harness.team import TeamManager
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    push = AsyncMock(return_value=True)
+    adapter = TeamSessionLifecycleAdapter(
+        coordinator=_RecordingCoordinator(),
+        team_manager=TeamManager(),
+    )
+    event = {
+        "event_type": "team.member",
+        "session_id": "session-a",
+        "event": {
+            "type": event_type,
+            "team_id": "team-a",
+            "member_id": "writer",
+            "new_status": new_status,
+        },
+    }
+
+    previous = host_services.install_runtime_push_handler(push)
+    try:
+        delivered = await adapter._push_pause_event("session-a", event, channel_id="web")
+    finally:
+        host_services.restore_runtime_push_handler(push, previous)
+
+    assert delivered is True
+    message = push.await_args.args[0]
+    assert message["agent_ref"] == {"mode": "team", "id": "team-a"}
+    assert message["payload"] == event
+    assert message["metadata"] == {"delivery_scope": "session_live"}
+
+
+@pytest.mark.asyncio
+async def test_pause_completion_replays_leader_cancelled_to_idle_chain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = TeamSessionLifecycleAdapter(
+        coordinator=_RecordingCoordinator(),
+        team_manager=_RecordingTeamManager(),
+    )
+    push_event = AsyncMock(return_value=True)
+    monkeypatch.setattr(adapter, "_push_pause_event", push_event)
+    monkeypatch.setattr(lifecycle_module, "run_history_io", AsyncMock())
+    monkeypatch.setattr(
+        lifecycle_module,
+        "get_session_metadata_async",
+        AsyncMock(return_value={"team_name": "team-a"}),
+    )
+    monkeypatch.setattr(
+        TeamMonitorHandler,
+        "get_member_list_from_db",
+        AsyncMock(return_value=[
+            {"member_id": "team-leader", "status": "busy", "execution_status": "idle"},
+        ]),
+    )
+
+    await adapter.publish_pause_completed("session-a", generation=2, channel_id="web")
+
+    events = [call.args[1] for call in push_event.await_args_list]
+    assert [
+        event["event"]["new_status"]
+        for event in events
+        if event["event_type"] == "team.member"
+    ] == ["cancelled", "idle"]
+    assert events[-1]["event_type"] == "chat.processing_status"
+
+
+@pytest.mark.asyncio
+async def test_pause_event_push_preserves_permission_card_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.agents.harness.team import TeamManager
+
+    push = AsyncMock(return_value=True)
+    adapter = TeamSessionLifecycleAdapter(
+        coordinator=_RecordingCoordinator(),
+        team_manager=TeamManager(),
+    )
+    permission_card = {"scope": "writer", "key": "approve-1"}
+    event = {
+        "event_type": "team.member",
+        "session_id": "session-a",
+        "event": {
+            "type": "team.member.status_changed",
+            "team_id": "team-a",
+            "member_id": "writer",
+            "new_status": "paused",
+        },
+        "_team_permission_card": permission_card,
+    }
+
+    previous = host_services.install_runtime_push_handler(push)
+    try:
+        delivered = await adapter._push_pause_event("session-a", event, channel_id="web")
+    finally:
+        host_services.restore_runtime_push_handler(push, previous)
+
+    assert delivered is True
+    message = push.await_args.args[0]
+    assert message["agent_ref"] == {"mode": "team", "id": "team-a"}
+    assert message["payload"]["_team_permission_card"] == permission_card
+    assert event["_team_permission_card"] == permission_card
+
+
+@pytest.mark.asyncio
+async def test_pause_event_push_returns_false_when_metadata_build_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from jiuwenswarm.agents.harness.team import TeamManager
+
+    push = AsyncMock(return_value=True)
+    adapter = TeamSessionLifecycleAdapter(
+        coordinator=_RecordingCoordinator(),
+        team_manager=TeamManager(),
+    )
+
+    def failing_meta(_event: dict[str, Any]) -> tuple[dict | None, dict]:
+        raise RuntimeError("metadata unavailable")
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.team_helpers._build_team_event_chunk_meta",
+        failing_meta,
+    )
+    event = {
+        "event_type": "team.member",
+        "session_id": "session-a",
+        "event": {
+            "type": "team.member.execution_changed",
+            "team_id": "team-a",
+            "member_id": "writer",
+            "new_status": "idle",
+        },
+    }
+
+    previous = host_services.install_runtime_push_handler(push)
+    try:
+        with caplog.at_level(
+            logging.WARNING, logger="jiuwenswarm.runtime.team_session_lifecycle",
+        ):
+            delivered = await adapter._push_pause_event(
+                "session-a", event, channel_id="web",
+            )
+    finally:
+        host_services.restore_runtime_push_handler(push, previous)
+
+    assert delivered is False
+    push.assert_not_awaited()
+    assert "Failed to push Team pause event" in caplog.text

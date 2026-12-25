@@ -25,13 +25,14 @@ interface ConversationRuntimeSettings {
   mode: AgentMode;
   selectedModelName: string | null;
   selectedModelSelection?: ModelSelection | null;
+  moaModelEnabled?: boolean;
   projectDir?: string | null;
   persistSession?: boolean;
 }
 
 export type NewConversationEntrySettings = Pick<
   ConversationRuntimeSettings,
-  'mode' | 'selectedModelName' | 'selectedModelSelection'
+  'mode' | 'selectedModelName' | 'selectedModelSelection' | 'moaModelEnabled'
 >;
 
 export function resolveNewConversationEntrySettings(
@@ -55,7 +56,7 @@ export function createConversationTitle(content: string): string {
 
 function applyRuntimeSettings(
   sessionId: string,
-  { mode, selectedModelName, selectedModelSelection, projectDir, persistSession = false }: ConversationRuntimeSettings,
+  { mode, selectedModelName, selectedModelSelection, moaModelEnabled, projectDir, persistSession = false }: ConversationRuntimeSettings,
 ): void {
   ensureSessionRuntimes(sessionId);
   useSessionStore.getState().setMode(sessionId, mode);
@@ -66,6 +67,9 @@ function applyRuntimeSettings(
   }
   if (selectedModelSelection !== undefined) {
     useSessionStore.getState().setSelectedModelSelection(sessionId, selectedModelSelection);
+  }
+  if (moaModelEnabled !== undefined) {
+    useSessionStore.getState().setMoaModelEnabled(sessionId, moaModelEnabled);
   }
   if (projectDir) {
     useSessionStore.getState().setProjectDirectory(sessionId, projectDir);
@@ -114,7 +118,7 @@ export function registerCreatedConversation(
   settings: ConversationRuntimeSettings,
   createdAt = Date.now(),
   initialContent = '',
-  workContext: Partial<Pick<Session, 'project_id' | 'project_dir' | 'work_mode' | 'persist_session'>> = {},
+  workContext: Partial<Pick<Session, 'project_id' | 'project_dir' | 'work_mode' | 'persist_session' | 'permission_selection'>> = {},
 ): Session {
   applyRuntimeSettings(sessionId, settings);
   useChatStore.getState().setProcessing(sessionId, true);
@@ -127,8 +131,10 @@ export function registerCreatedConversation(
     project_dir: workContext.project_dir || settings.projectDir || '',
     persist_session: workContext.persist_session === true,
     work_mode: workContext.work_mode,
+    permission_selection: workContext.permission_selection,
     mode: settings.mode,
     model_selection: useSessionStore.getState().getRuntime(sessionId)?.selectedModelSelection ?? null,
+    moa_model_enabled: settings.moaModelEnabled !== false,
     status: 'active',
     message_count: 0,
     created_at: timestamp,
@@ -138,6 +144,9 @@ export function registerCreatedConversation(
     is_processing: true,
   };
   locallyCreatedConversations.set(sessionId, session);
+  if (settings.mode === 'team' && session.permission_selection) {
+    useSessionStore.getState().setSessionPermissionSelection(sessionId, session.permission_selection);
+  }
   useSessionStore.getState().addSession(session);
   return session;
 }

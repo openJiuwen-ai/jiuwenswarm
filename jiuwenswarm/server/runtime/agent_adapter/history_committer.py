@@ -289,11 +289,19 @@ class HistoryCommitter:
             self.saw_goal_stream_output = True
 
     async def persist_pending_final_text(
-        self, *, completed_at: float | None = None
+        self,
+        *,
+        completed_at: float | None = None,
+        partial: bool = False,
     ) -> None:
         await self.retry_pending_writes()
         text = "".join(self.pending_final_chunks)
-        if not text or (not self.pending_team_segment_id and text == self.final_content):
+        # AG-UI has already reconciled native finals into deltas. Equal text
+        # on opposite sides of a tool call belongs to two distinct segments.
+        duplicate_final = (
+            self.channel_id != "ag-ui" and not self.pending_team_segment_id and text == self.final_content
+        )
+        if not text or duplicate_final:
             self.reset_durable_pending_final()
             return
         extra = {
@@ -305,6 +313,8 @@ class HistoryCommitter:
                 else {}
             ),
             **({"completed_at": completed_at} if completed_at is not None else {}),
+            # Cancelled streams keep already-shown body for history restore.
+            **({"partial": True} if partial else {}),
         }
         if self._inherit_request_source:
             extra.update({

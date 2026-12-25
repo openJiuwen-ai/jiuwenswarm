@@ -23,7 +23,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.utils import get_workspace_dir  # re-export for test patches
+from jiuwenswarm.common.paths import get_workspace_dir  # re-export for test patches
+from jiuwenswarm.server.runtime.mcp.paths import resolve_mcp_workspace_dir
 
 from jiuwenswarm.server.runtime.mcp.paths import has_skill_file as _has_skill_file
 from jiuwenswarm.server.runtime.mcp.package_manifest import (
@@ -35,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 
 def _mcp_root() -> Path:
-    return get_workspace_dir() / "mcp"
+    return resolve_mcp_workspace_dir(get_workspace_dir) / "mcp"
 
 
 def _packages_dir() -> Path:

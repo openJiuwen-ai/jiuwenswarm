@@ -60,15 +60,24 @@ def source_digest(root: Path) -> str:
     """Describe backend inputs without embedding checkout-specific paths."""
     paths = []
     excluded = {"node_modules", "__pycache__", ".venv", "dist", "build", ".git"}
+    plugin_excluded = (excluded - {"dist", "build"}) | {".pytest_cache"}
+    plugins = root / "jiuwenswarm" / "resources" / "builtin_extension_pks"
     for name in ("jiuwenswarm", "gateway", "jiuwenbox/src"):
         directory = root / name
         for current, children, files in os.walk(directory):
-            children[:] = [child for child in children if child not in excluded]
+            # Built-in WebUI plugins may ship entirely as JS, CSS and static assets under dist/.
+            inside_plugins = Path(current).is_relative_to(plugins)
+            ignored = plugin_excluded if inside_plugins else excluded
+            children[:] = [child for child in children if child not in ignored]
             for filename in files:
                 if filename == IDENTITY_FILENAME:
                     continue
-                if Path(filename).suffix in {".py", ".yaml", ".yml", ".json", ".toml"}:
-                    paths.append(Path(current) / filename)
+                if inside_plugins:
+                    if filename == ".env" or filename.startswith(".env.") or filename.endswith((".pyc", ".pyo")):
+                        continue
+                elif Path(filename).suffix not in {".py", ".yaml", ".yml", ".json", ".toml"}:
+                    continue
+                paths.append(Path(current) / filename)
     return _digest_files(root, paths)
 
 

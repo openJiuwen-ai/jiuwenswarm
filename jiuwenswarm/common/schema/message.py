@@ -49,6 +49,7 @@ class ReqMethod(Enum):
     COMMAND_CHROME = "command.chrome"
     COMMAND_COMPACT = "command.compact"
     COMMAND_COMPACT_PARTIAL = "command.compact_partial"
+    COMMAND_COMPACT_STATUS = "command.compact.status"
     COMMAND_CONTEXT = "command.context"
     COMMAND_RECAP = "command.recap"
     COMMAND_DIFF = "command.diff"
@@ -67,6 +68,8 @@ class ReqMethod(Enum):
     CONFIG_GET = "config.get"
     MODE_SET = "mode.set"
     MODE_GET = "mode.get"
+    SESSION_PERMISSION_SET = "session.permission.set"
+    SESSION_PERMISSION_GET = "session.permission.get"
     CONFIG_MOA_STATUS = "config.moa_status"
     CONFIG_SET = "config.set"
     CONFIG_SAVE_ALL = "config.save_all"
@@ -116,6 +119,11 @@ class ReqMethod(Enum):
     SESSION_RESTORE_FILES = "session.restore_files"
     HISTORY_LIST_TURNS = "history.list_turns"
     HISTORY_APPEND_RECORD = "history.append_record"
+    # Tool revert of a web session (agent-core harness.revert, JIUWENSWARM_TOOL_REVERT=1).
+    REVERT_ROUNDS = "revert.rounds"
+    REVERT_PLAN = "revert.plan"
+    REVERT_APPLY = "revert.apply"
+    REVERT_DECLINE = "revert.decline"
     TEAM_TEMPLATES_LIST = "team.templates.list"
     TEAM_BINDINGS_LIST = "team.bindings.list"
     TEAM_BINDING_CREATE = "team.binding.create"
@@ -278,6 +286,7 @@ class ReqMethod(Enum):
     MCP_DISCONNECT = "mcp.disconnect"
     MCP_REGISTER_CUSTOM = "mcp.register_custom"
     MCP_DELETE_CUSTOM = "mcp.delete_custom"
+    MCP_IMPORT_LOCAL = "mcp.import_local"
     MCP_SAVE_CREDENTIALS = "mcp.save_credentials"
 
     SKILLS_MARKETPLACE_LIST = "skills.marketplace.list"
@@ -444,12 +453,10 @@ class ReqMethod(Enum):
     WEBUI_RESOURCE_READ = "webui.resource.read"
     WEBUI_CONNECTION_CLOSED = "webui.connection.closed"
 
-    # Management-only Hub candidates for allowlist configuration: agent_template
-    # and agent_group packages, without local packages or user allowlist filtering.
-    # Excludes plugin/MCP packages and requires no user session.
-    # The existing package catalog/lifecycle family below also covers templates
-    # and plugins. The boundary is management authorization vs user-facing package
-    # discovery/lifecycle, not mutually exclusive package types.
+    # Retired: no sender or handler remains. Kept only because the pinned
+    # openjiuwen-e2a still declares it and local ReqMethod must stay a superset
+    # (tests/unit_tests/common/test_local_req_method.py). Remove together with
+    # the openjiuwen-e2a pin bump that drops it from the protocol.
     HUB_EXPERT_PACKAGES_CATALOG = "hub.expert_packages.catalog"
 
     # AgentGroup selection + agent_template / plugin package catalog RPCs.
@@ -477,6 +484,7 @@ class ReqMethod(Enum):
     PLUGIN_PACKAGES_IMPORT_LOCAL = "plugin_packages.import_local"
     PLUGIN_PACKAGES_INSTALL = "plugin_packages.install"
     PLUGIN_PACKAGES_UNINSTALL = "plugin_packages.uninstall"
+    PLUGIN_PACKAGES_UPDATE = "plugin_packages.update"
 
     HOOKS_LIST = "hooks.list"
 
@@ -504,6 +512,8 @@ class ReqMethod(Enum):
     PERMISSIONS_APPROVAL_OVERRIDES_DELETE = "permissions.approval_overrides.delete"
     PERMISSIONS_OWNER_SCOPES_GET = "permissions.owner_scopes.get"
     PERMISSIONS_OWNER_SCOPES_SET = "permissions.owner_scopes.set"
+    PERMISSIONS_POLICY_GET = "permissions.policy.get"
+    PERMISSIONS_POLICY_SET = "permissions.policy.set"
 
     MEMORY_FORBIDDEN_GET = "memory.forbidden.get"
     MEMORY_FORBIDDEN_SET = "memory.forbidden.set"
@@ -689,11 +699,6 @@ class ReqMethod(Enum):
     SKILLS_SOURCE_INSTALL = "skills.source.install"
     SKILLS_UPDATES_CHECK = "skills.updates.check"
     SKILLS_UPDATE = "skills.update"
-    SKILLS_ENTERPRISE_LIST = "skills.enterprise.list"
-    SKILLS_ENTERPRISE_INSTALL = "skills.enterprise.install"
-    SKILLS_ENTERPRISE_UNINSTALL = "skills.enterprise.uninstall"
-    SKILLS_ENTERPRISE_SOURCE_PROVIDERS = "skills.enterprise.source.providers"
-    SKILLS_ENTERPRISE_SOURCE_SEARCH = "skills.enterprise.source.search"
     SKILLDEV_START = "skilldev.start"
     SKILLDEV_RESPOND = "skilldev.respond"
     SKILLDEV_STATUS = "skilldev.status"

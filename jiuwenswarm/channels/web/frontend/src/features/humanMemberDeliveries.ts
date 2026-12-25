@@ -1,4 +1,4 @@
-import type { Message, FileDownloadItem } from '../types';
+import type { Message, FileDownloadItem, ToolResult } from '../types';
 import { isEnterprise } from '../edition';
 
 interface Execution {
@@ -9,6 +9,7 @@ interface Execution {
   tool_call_id?: string;
   tool_arguments?: unknown;
   tool_success?: boolean;
+  tool_result?: Pick<ToolResult, 'success' | 'pending'>;
   tool_output?: unknown;
 }
 interface Member { member_id: string; mode?: string; role?: string }
@@ -33,11 +34,13 @@ function humanRecipients(
     ? args.targets.filter((target): target is string => typeof target === 'string').map((target) => target.trim())
     : undefined;
   const requested = targets ?? (to === '*' ? [...humans].filter((member) => member !== result.member_id) : [to]);
+  if (result.tool_result?.pending) return [];
+  const success = result.tool_result?.success ?? result.tool_success;
   let recipients = requested;
-  if (result.tool_success !== true) {
+  if (success !== true) {
     const output = asRecord(result.tool_output);
     const data = asRecord(output?.data) ?? output;
-    if (!targets || result.tool_success !== false || data?.type !== 'multicast' || !Array.isArray(data.delivered)) {
+    if (!targets || success !== false || data?.type !== 'multicast' || !Array.isArray(data.delivered)) {
       return [];
     }
     // A failed multicast can still have confirmed deliveries. Never infer them from the requested targets.
@@ -85,7 +88,9 @@ export function withArtifactReferences(message: Message): Message {
     try { event = JSON.parse(content.slice(11)); content = event?.event?.content || ''; } catch { return message; }
   }
   const files: FileDownloadItem[] = [...(message.fileItems || [])];
-  const next = content.replace(/(?:\*\*|`)?(\/(?:[^\s`*<>"]+\/)?team-workspace\/artifacts\/[^\s`*<>"]+\.[a-zA-Z0-9]+)(?:\*\*|`)?/g, (_match, path: string) => {
+  // Keep prose boundaries and list separators out of paths without rejecting punctuation in filenames.
+  // Truncated paths, relative paths and URL suffixes must still stay as text.
+  const next = content.replace(/(?:\*\*|`)?(?<![^\s`*<>"'\[({：:，,；;、。！？（）【】「」『』!?=)\]}])(\/(?!\/)(?:(?:(?![、。！？]\/)[^\s`*<>"])+\/)?team-workspace\/artifacts\/(?:(?![、。！？]\/)[^\s`*<>"])+\.[a-zA-Z0-9]+)(?:\*\*|`)?/g, (_match, path: string) => {
     const name = path.split('/').pop()!;
     if (!files.some(f => f.path === path)) files.push({ name, path, size: 0, mime_type: '', download_url: '', download_token: '' });
     return name;

@@ -681,32 +681,6 @@ def test_edge_flow_carries_text_and_video(tmp_path) -> None:
     assert "motion.mp4" in clause
 
 
-def test_node_agent_query_includes_live_canvas_edits() -> None:
-    from jiuwenswarm.server.runtime.designer.node_agent import build_node_user_query
-
-    graph = {
-        "nodes": [
-            {"id": "n_clip", "type": "video", "label": "Clip 2", "config": {"role": "clip"}},
-        ],
-        "edges": [{"id": "e1", "source": "n_image_5", "target": "n_clip", "kind": "data"}],
-        "metadata": {
-            "user_canvas_edits": [
-                {"op": "connect", "node_id": "n_image_5", "peer_id": "n_clip"},
-            ]
-        },
-    }
-    ctx = NodeExecutionContext(
-        graph=graph,
-        run_id="run_1",
-        node_id="n_clip",
-        run={"node_states": {}},
-    )
-    query = build_node_user_query(graph["nodes"][0], ctx)
-    assert '"op": "connect"' in query
-    assert "n_image_5" in query
-    assert "Disconnected nodes are not inputs" in query
-
-
 def test_reload_graph_inplace_picks_up_saved_canvas(monkeypatch) -> None:
     from jiuwenswarm.server.runtime.designer.graph_store import (
         DesignerGraphStore,

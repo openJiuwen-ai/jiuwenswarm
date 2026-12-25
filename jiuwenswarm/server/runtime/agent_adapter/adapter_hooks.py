@@ -75,7 +75,7 @@ class ExtensionAdapterHookServices:
 
     @staticmethod
     def _context(request: Any, *, assistant_message: str | None = None):
-        from jiuwenswarm.common.utils import get_agent_home_dir
+        from jiuwenswarm.common.paths import get_agent_home_dir
         from e2a.hooks import MemoryHookContext
 
         fields = dict(

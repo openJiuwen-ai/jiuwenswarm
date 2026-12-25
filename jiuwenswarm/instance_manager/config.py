@@ -408,10 +408,15 @@ def collect_all_ports(exclude_name: Optional[str] = None) -> List[int]:
 
     ports: List[int] = []
 
-    # Default instance ports
+    # Default instance ports: the base formula plus the ports persisted in
+    # the workspace .env. A launch that fell back binds the persisted group,
+    # not the base — fallback group selection and sibling-init port choice
+    # must avoid both, or they can collide with the running default.
     if exclude_name != "default":
-        for port_type in PORT_TYPES:
-            ports.append(compute_auto_port(port_type, 0))
+        ports.extend(
+            port for port in default_instance_ports().values()
+            if isinstance(port, int) and port > 0
+        )
 
     # Named instance ports from instances.yaml
     try:
@@ -473,6 +478,69 @@ PORT_ENV_NAMES = {
     "frontend": "FRONTEND_PORT",
     "office_tls": "OFFICE_TLS_PORT",
 }
+
+
+def load_persisted_env_ports(env_path: Path) -> Dict[str, int]:
+    """Read the port assignments persisted by ``_upsert_env_ports``.
+
+    Parses the same unprefixed ``<TYPE>_PORT`` keys that ``_upsert_env_ports``
+    writes (the default instance's launch record in
+    ``~/.jiuwenswarm/config/.env``). Lines that are malformed, out of range, or
+    for unknown keys are skipped, so a hand-edited .env never breaks startup;
+    keys that are absent simply stay at their base-formula value. Kept next to
+    ``PORT_ENV_NAMES`` so write and read sides stay in sync.
+    """
+    ports: Dict[str, int] = {}
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        # Missing file, unreadable location, or non-UTF-8 bytes: treat the
+        # launch record as absent rather than breaking --status/--stop/--list.
+        return ports
+    # .env keys are the env-var names (PORT_ENV_NAMES values); map them back
+    # to port types for the caller.
+    env_to_type = {env_name: pt for pt, env_name in PORT_ENV_NAMES.items()}
+    for line in lines:
+        stripped = line.strip()
+        if "=" not in stripped or stripped.startswith("#"):
+            continue
+        key, _, raw = stripped.partition("=")
+        port_type = env_to_type.get(key.strip())
+        if port_type is None:
+            continue
+        try:
+            value = int(raw.strip())
+        except ValueError:
+            continue
+        if 1 <= value <= 65535:
+            ports[port_type] = value
+    return ports
+
+
+def default_instance_ports(env_path: Optional[Path] = None) -> Dict[str, int]:
+    """Return the default instance's ports: base formula, then .env overrides.
+
+    ``_sync_default_env_ports`` records the ports every default-instance
+    launch actually used into ``~/.jiuwenswarm/config/.env`` (unprefixed
+    ``PORT_ENV_NAMES`` keys). Consumers of the default instance outside a real
+    launch (``--status``, ``--stop``, synthetic configs) must probe those
+    persisted ports, not just the index-0 base formula: when the launch fell
+    back to an alternative group, the base ports are idle and a formula-only
+    probe reports a live instance as stopped (and stop as a no-op success).
+
+    Args:
+        env_path: Override the .env location. Callers that already resolve it
+            (e.g. start_services via its own ``get_env_file`` binding, which
+            tests patch) pass it explicitly; when omitted, the standard
+            ``common.paths.get_env_file()`` is used.
+    """
+    if env_path is None:
+        from jiuwenswarm.common.paths import get_env_file
+
+        env_path = get_env_file()
+    ports: Dict[str, int] = {pt: compute_auto_port(pt, 0) for pt in PORT_TYPES}
+    ports.update(load_persisted_env_ports(env_path))
+    return ports
 
 
 def find_available_ports(

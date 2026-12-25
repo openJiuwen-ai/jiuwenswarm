@@ -238,3 +238,78 @@ for (const scenario of [
     }
   });
 }
+
+async function withApprovalSubscription(sid, metadata, run) {
+  const store = useChatStore.getState();
+  store.ensureRuntime(sid);
+  const fixture = { peers: new Set(), connections: 0, reads: 0, metadata };
+  fixtures.set(sid, fixture);
+  const root = createRoot(document.createElement('div'));
+  function Probe() { useWebSocket({ activeSessionId: sid }); return null; }
+  try {
+    await webClient.connect();
+    await act(async () => root.render(h(Probe)));
+    await run(store, fixture);
+  } finally {
+    await act(async () => root.unmount());
+    await webClient.disconnect();
+    for (const peer of fixture.peers) peer.end();
+    fixtures.delete(sid);
+    store.removeRuntime(sid);
+  }
+}
+
+test('suspended permission frees the ordinary session subscription until an answer succeeds', async () => {
+  const sid = 'permission-suspended';
+  const card = {
+    source: 'permission_interrupt', request_id: 'tool', interruptId: 'p1', questions: [{ question: 'Allow?' }],
+  };
+  await withApprovalSubscription(sid, () => ({}), async (store, fixture) => {
+    await until(() => fixture.peers.size === 1, 'subscribed');
+    await act(async () => store.enqueuePendingQuestion(sid, card));
+    await until(() => fixture.peers.size === 0, 'parked');
+    assert.equal(store.getRuntime(sid).pendingQuestions[0].interruptId, 'p1');
+    await act(async () => store.consumePendingQuestion(sid, card));
+    await until(() => fixture.peers.size === 1, 'resubscribed');
+  });
+});
+
+test('HTTP recovery restores only the current unanswered permission after reload', async () => {
+  const sid = 'permission-reload';
+  const current = {
+    event_type: 'chat.ask_user_question', source: 'permission_interrupt', execution_id: 'current',
+    request_id: 'call', interrupt_id: 'approval', questions: [{ question: 'Allow?' }],
+  };
+  const pending = [{ ...current, execution_id: 'previous', request_id: 'stale' }, current];
+  const runtime = {
+    execution_state: 'waiting_for_control', execution_id: 'current', is_processing: true,
+    dispatches: [{ pending_interactions: pending }],
+  };
+  await withApprovalSubscription(sid, () => ({ runtime }), async (store, fixture) => {
+    await until(() => store.getRuntime(sid).pendingQuestions.length > 0, 'recovered permission');
+    assert.deepEqual(store.getRuntime(sid).pendingQuestions.map(card => card.request_id), ['call']);
+    await until(() => fixture.peers.size === 0, 'parked after reload');
+  });
+});
+
+test('only idle HTTP tabs yield their live subscription for a queued send and reconnect', async () => {
+  const sid = 'permission-pressure';
+  const channel = new BroadcastChannel(WebHttpClient.slotChannel);
+  window.BroadcastChannel = BroadcastChannel;
+  try {
+    await withApprovalSubscription(sid, () => ({}), async (store, fixture) => {
+      await until(() => fixture.peers.size === 1, 'subscription');
+      await act(async () => store.setProcessing(sid, true));
+      channel.postMessage('yield');
+      await act(async () => pause(80));
+      assert.equal(fixture.peers.size, 1);
+      await act(async () => store.setProcessing(sid, false));
+      channel.postMessage('yield');
+      await until(() => fixture.peers.size === 0, 'yielded');
+      await until(() => fixture.peers.size === 1, 'resubscribed');
+    });
+  } finally {
+    channel.close();
+    delete window.BroadcastChannel;
+  }
+});

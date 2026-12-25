@@ -67,10 +67,6 @@ SolidCompression=yes
 WizardStyle=modern
 ; per-user 安装（LOCALAPPDATA\Programs），无需 UAC 提权
 PrivilegesRequired=lowest
-; 与 installer.iss 一致：冻结后端子进程终身持有这些命名互斥体
-; （jiuwenswarm_exe_entry.py），Setup/Uninstall 在应用运行时直接拒绝，
-; 而不是靠 CloseApplications 强杀丢掉未保存的界面状态。
-AppMutex=JiuwenSwarm.App,Global\JiuwenSwarm.App,WorkSwarm.App,Global\WorkSwarm.App
 SetupMutex=Global\WorkSwarm.Setup
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -164,6 +160,128 @@ end;
 
 function IsExistingPerUserInstallDir(): Boolean; forward;
 #include "windows-cli-preservation.iss"
+
+// AppMutex also applies to uninstall and is shared by unrelated installations.
+// Keep the legacy machine-wide guard for setup only.
+function InitializeSetup(): Boolean;
+begin
+  Result := False;
+  while CheckForMutexes('JiuwenSwarm.App,Global\JiuwenSwarm.App,WorkSwarm.App,Global\WorkSwarm.App') do
+  begin
+    if WizardSilent then
+    begin
+      Log('Setup blocked by an active application mutex.');
+      Exit;
+    end;
+    if SuppressibleMsgBox(FmtMessage(SetupMessage(msgSetupAppRunningError), ['{#MyAppName}']),
+        mbError, MB_OKCANCEL, IDCANCEL) <> IDOK then Exit;
+  end;
+  Result := True;
+end;
+
+function InstallationRunning(Services: Variant; var WorkerPid: Integer): Boolean;
+var
+  Processes, Process: Variant;
+  I: Integer;
+  Image, Desktop, Backend: String;
+begin
+  Desktop := ExpandConstant('{app}\{#MyAppExeName}');
+  Backend := ExpandConstant('{app}\resources\backend\{#BackendExecutableName}');
+  Processes := Services.ExecQuery('SELECT ExecutablePath, ProcessId, CommandLine FROM Win32_Process ' +
+    'WHERE Name="{#MyAppExeName}" OR Name="{#BackendExecutableName}"');
+  WorkerPid := 0;
+  Result := True;
+  for I := 0 to Processes.Count - 1 do
+  begin
+    Process := Processes.ItemIndex(I);
+    if VarIsNull(Process.ExecutablePath) then
+    begin
+      // A name alone cannot establish ownership across Windows sessions.
+      Log(Format('Skipping PID %d with an unknown executable path.', [Integer(Process.ProcessId)]));
+      Continue;
+    end;
+    Image := Process.ExecutablePath;
+    if (CompareText(Image, Desktop) <> 0) and (CompareText(Image, Backend) <> 0) then Continue;
+    if (WorkerPid <> 0) or (CompareText(Image, Backend) <> 0) or VarIsNull(Process.CommandLine) or
+       (Pos(' -m jiuwenswarm.server.worker.main ', Process.CommandLine) = 0) then
+    begin
+      WorkerPid := 0;
+      Exit;
+    end;
+    WorkerPid := Process.ProcessId;
+  end;
+  Result := WorkerPid <> 0;
+end;
+
+function UninstallTicks(): Int64;
+  external 'GetTickCount64@kernel32.dll stdcall uninstallonly';
+
+function InitializeUninstall(): Boolean;
+var
+  Services: Variant;
+  Deadline: Int64;
+  Requested: Boolean;
+  WorkerPid, Code: Integer;
+  Backend, ShutdownWarning: String;
+begin
+  Result := False;
+  try
+    Services := CreateOleObject('WbemScripting.SWbemLocator');
+    Services := Services.ConnectServer('.', 'root\CIMV2');
+    // The desktop may already be hidden while its 30-second shutdown is in progress.
+    Deadline := UninstallTicks() + 30000;
+    Requested := False;
+    ShutdownWarning := '';
+    while InstallationRunning(Services, WorkerPid) do
+    begin
+      if UninstallTicks() < Deadline then
+      begin
+        Sleep(500);
+        Continue;
+      end;
+      // Only the lifecycle helper can verify the deployment, data scope and PID.
+      if (WorkerPid <> 0) and not Requested then
+      begin
+        // InitializeUninstall runs before Inno's confirmation dialog.
+        if not UninstallSilent then
+          if MsgBox('Stop the remaining {#MyAppName} background worker to continue uninstalling?',
+              mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Exit;
+        Requested := True;
+        Backend := ExpandConstant('{app}\resources\backend\{#BackendExecutableName}');
+        Log(Format('Requesting shutdown of Worker PID %d.', [WorkerPid]));
+        if not Exec(Backend, '--desktop-run-worker-lifecycle --shutdown-worker --legacy-worker-pid ' +
+            IntToStr(WorkerPid) + ' --timeout 30', ExtractFileDir(Backend), SW_HIDE, ewWaitUntilTerminated, Code)
+            or (Code <> 0) then
+        begin
+          Log(Format('Worker %d shutdown failed (code %d).', [WorkerPid, Code]));
+          ShutdownWarning := '{#MyAppName} could not confirm a clean shutdown. Some recent changes may not have been saved.';
+        end
+        else
+          // WMI may still list the worker briefly after a successful shutdown.
+          Deadline := UninstallTicks() + 30000;
+        Continue;
+      end;
+      if UninstallSilent then
+      begin
+        Log('Uninstall blocked by a running process in this installation.');
+        Exit;
+      end;
+      if SuppressibleMsgBox(FmtMessage(SetupMessage(msgUninstallAppRunningError), ['{#MyAppName}']),
+          mbError, MB_OKCANCEL, IDCANCEL) <> IDOK then Exit;
+      Requested := False;
+    end;
+    // A failed shutdown acknowledgement does not mean the executable is still in use.
+    if ShutdownWarning <> '' then
+    begin
+      Log(ShutdownWarning);
+      SuppressibleMsgBox(ShutdownWarning, mbInformation, MB_OK, IDOK);
+    end;
+    Result := True;
+  except
+    Log('Could not verify installed processes: ' + GetExceptionMessage);
+    SuppressibleMsgBox(GetExceptionMessage, mbError, MB_OK, IDOK);
+  end;
+end;
 
 function IsExistingPerUserInstallDir(): Boolean;
 begin

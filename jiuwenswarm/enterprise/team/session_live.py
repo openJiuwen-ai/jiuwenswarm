@@ -218,14 +218,49 @@ async def _forward_session_live(
 
 
 @dataclass
+class _PendingLiveText:
+    """Text and attribution owned by one member, round and output segment."""
+
+    event: dict[str, Any]
+    chunks: list[str] = field(default_factory=list)
+    started_at: float = field(default_factory=time.time)
+
+
+@dataclass
 class _LiveHistory:
-    """按 chat.final / chat.file 的既有规则，把直播帧补进会话历史。"""
+    """Persist live history without mixing concurrent member outputs."""
 
     session_id: str
     channel_id: str | None
-    pending: list[str] = field(default_factory=list)
-    started_at: float | None = None
+    pending: dict[tuple[str, str, str, str], _PendingLiveText] = field(default_factory=dict)
     _seq: int = 0
+
+    @staticmethod
+    def _stream_key(event: dict[str, Any]) -> tuple[str, str, str, str]:
+        role = str(event.get("role") or "").strip().lower()
+        member = str(event.get("member_name") or "").strip()
+        # Leader frames may spell the same speaker with or without its member name.
+        if role == "leader":
+            member = ""
+        segment = str(event.get("team_output_segment_id") or "")
+        if not segment:
+            segment = str(event.get("segment_id") or event.get("output_phase_id") or "")
+            if role == "leader":
+                # The wire aliases prefix the canonical Leader segment ID.
+                segment = segment.removeprefix("team-leader-segment-")
+        return role, member, str(event.get("rid") or ""), segment
+
+    def _take_pending(self, event: dict[str, Any] | None) -> list[_PendingLiveText]:
+        if event is None:
+            keys = list(self.pending)
+        else:
+            scope = self._stream_key(event)
+            # Tool boundaries have no segment id but only close their own speaker's text.
+            keys = [
+                key for key in self.pending
+                if key[:3] == scope[:3] and (not scope[3] or key[3] == scope[3])
+            ]
+        return [self.pending.pop(key) for key in keys]
 
     def observe(self, event: dict[str, Any]) -> None:
         event_type = event.get("event_type")
@@ -236,23 +271,23 @@ class _LiveHistory:
         if event_type == "chat.delta":
             content = str(event.get("content") or "")
             if content:
-                if self.started_at is None:
-                    self.started_at = time.time()
-                self.pending.append(content)
+                key = self._stream_key(event)
+                if key not in self.pending:
+                    self.pending[key] = _PendingLiveText(event=dict(event))
+                self.pending[key].chunks.append(content)
             return
         if event_type == "chat.reasoning":
             return
         if event_type in _FLUSH_PENDING_EVENT_TYPES:
-            self.flush()
+            self.flush(event)
         if event_type == "chat.final":
             content = str(event.get("content") or "")
             if content:
-                started_at = self.started_at
-                self.pending.clear()
-                self.started_at = None
+                pending = self._take_pending(event)
+                started_at = min((item.started_at for item in pending), default=None)
                 self._write(event, event_type="chat.final", content=content, started_at=started_at)
             else:
-                self.flush()
+                self.flush(event)
             return
         if event_type.startswith("chat.") or event_type == "context.usage":
             self._write(
@@ -262,21 +297,16 @@ class _LiveHistory:
                 started_at=None,
             )
 
-    def flush(self) -> None:
-        if not self.pending:
-            return
-        content = "".join(self.pending)
-        started_at = self.started_at
-        self.pending.clear()
-        self.started_at = None
-        if not content:
-            return
-        self._write(
-            {},
-            event_type="chat.final",
-            content=content,
-            started_at=started_at,
-        )
+    def flush(self, event: dict[str, Any] | None = None) -> None:
+        for pending in self._take_pending(event):
+            content = "".join(pending.chunks)
+            if content:
+                self._write(
+                    pending.event,
+                    event_type="chat.final",
+                    content=content,
+                    started_at=pending.started_at,
+                )
 
     def _write(
         self,

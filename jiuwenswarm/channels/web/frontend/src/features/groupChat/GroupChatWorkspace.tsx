@@ -18,7 +18,7 @@ import { Dialog } from '../../components/ui/Dialog/Dialog';
 import type { GroupDirectory } from './useGroupDirectory';
 import { FileDownloadList } from '../../components/ChatPanel/MessageItem';
 import { getFileIdentityKey } from '../../utils/fileDownloadDedup';
-import { groupChatClient, type GroupAutoReply, type GroupExecution, type GroupInfo, type GroupMember, type GroupMessage, type GroupQuestion } from './client';
+import { groupChatClient, type GroupAutoReply, type GroupExecution, type GroupInfo, type GroupMember, type GroupMessage, type GroupQuestion, type GroupTaskControlAction } from './client';
 import { AutoReplySettings } from './AutoReplySettings';
 import { MemberPicker } from './MemberPicker';
 import { createAgentGroupManagementClient } from '../agentManagement/groupClient';
@@ -29,7 +29,7 @@ import { webUIPluginPanelIcon } from '../webui/react/webuiPanelIcon';
 import { GroupFilePreviewPanel, GroupFileRow, groupFileTarget, type GroupFile } from './GroupFileRow';
 import { InteractionPrompt } from '../../components/InteractionSlot/InteractionPrompt';
 import '../../components/InteractionSlot/InteractionSlot.css';
-import { FINISHED_EXECUTIONS, autoReplyNotice, filterGroupMembers, groupModelLocked, groupSessionSentIds, executionResult, groupTimeline, matchesMemberQuery, memberHasActiveWork, mentionExecutionPhase, pendingMentionReplies, type PendingMentionReply, renameAttachment, updateAttachments, isBackgroundRefreshTimeout, mergeExecutions, mergeMessages, selectedMentions } from './state';
+import { FINISHED_EXECUTIONS, autoReplyNotice, filterGroupMembers, groupModelLocked, groupSessionSentIds, executionResult, groupTimeline, matchesMemberQuery, memberHasActiveWork, mentionExecutionPhase, pendingMentionReplies, type PendingMentionReply, renameAttachment, updateAttachments, isBackgroundRefreshTimeout, isGroupNotFoundError, mergeExecutions, mergeMessages, selectedMentions } from './state';
 import './groupChat.css';
 
 function Attachment({ file, onPreview }: { file: GroupFile; onPreview: (file: GroupFile) => void }) {
@@ -61,7 +61,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
     let active = true;
     setExpertTeams([]);
     if (expertTeamIds === '[]') return;
-    void createAgentGroupManagementClient().listGroups({ filter: 'all' }).then((teams) => {
+    void createAgentGroupManagementClient().listGroups({ filter: 'local' }).then((teams) => {
       if (active) setExpertTeams(teams);
     }).catch(() => {
       // Keep the original member description if the optional catalog cannot be loaded.
@@ -70,6 +70,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
   }, [expertTeamIds, i18n.language]);
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [executions, setExecutions] = useState<GroupExecution[]>([]);
+  const [pendingControls, setPendingControls] = useState<Map<string, GroupTaskControlAction>>(() => new Map());
   const [questions, setQuestions] = useState<GroupQuestion[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -159,6 +160,8 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
   const request = useRef<{ signature: string; token: string } | null>(null);
   const alive = useRef(true);
   const refreshing = useRef(false);
+  const pendingReconnectRefresh = useRef(false);
+  const missingGroupId = useRef<string | null>(null);
   const historyStart = useRef<number | null>(null);
   const historyTotal = useRef<number | null>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -182,10 +185,11 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
     if (alive.current) setError(reason instanceof Error ? reason.message : String(reason));
   }, []);
 
+  const loadedGroupId = group?.group_id ?? '';
   useEffect(() => {
     let cancelled = false;
     setModelReady(false);
-    if (!connected) return;
+    if (!connected || loadedGroupId !== groupId) return;
     const store = useSessionStore.getState();
     const runtime = store.ensureRuntime(groupId);
     if (runtime.mode !== 'team') store.setMode(groupId, 'team');
@@ -221,62 +225,96 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
       if (!cancelled) report(reason);
     });
     return () => { cancelled = true; };
-  }, [groupId, connected, report]);
+  }, [groupId, connected, loadedGroupId, report]);
+
+  const attachVerifiedGroup = useCallback(async () => {
+    if (!groupId || missingGroupId.current === groupId) return;
+    try {
+      await groupChatClient.get(groupId);
+      if (!alive.current) return;
+      missingGroupId.current = null;
+      await attachTeamSession(groupId, 'team');
+    } catch (reason) {
+      if (isGroupNotFoundError(reason)) {
+        missingGroupId.current = groupId;
+        pendingReconnectRefresh.current = false;
+        if (alive.current) {
+          setGroup(null);
+          setRefreshError(reason instanceof Error ? reason.message : String(reason));
+        }
+        return;
+      }
+      report(reason);
+    }
+  }, [groupId, report]);
 
   const refresh = useCallback(async () => {
     if (!groupId || refreshing.current) return;
     refreshing.current = true;
     try {
-      const info = await groupChatClient.get(groupId);
-      const head = await groupChatClient.history(groupId, { limit: 1 });
-      const offset = historyTotal.current === null ? Math.max(0, head.total - 50) : Math.max(0, historyTotal.current - 1);
-      const history: GroupMessage[] = [];
-      let messageOffset = offset;
-      while (messageOffset < head.total) {
-        const page = await groupChatClient.history(groupId, { limit: 200, offset: messageOffset });
-        history.push(...page.messages);
-        messageOffset += page.messages.length;
-        if (!page.messages.length) break;
-      }
-      let executionOffset = 0;
-      const snapshots: GroupExecution[] = [];
-      while (true) {
-        const page = await groupChatClient.executions(groupId, { limit: 200, offset: executionOffset });
-        snapshots.push(...page.executions);
-        executionOffset += page.executions.length;
-        if (!page.executions.length || executionOffset >= page.total) break;
-      }
-      if (!alive.current) return;
-      trackMessages(history, historyTotal.current !== null);
-      historyTotal.current = head.total;
-      setRefreshError('');
-      setGroup(info);
-      // Every history page carries the whole decision map; the head page is the freshest read.
-      // A decision pushed while this request was in flight is newer than its pending snapshot.
-      setAutoReplies((current) => Object.fromEntries(Object.entries(head.auto_replies ?? {}).map(([id, item]) =>
-        [id, item.status === 'pending' && current[id] && current[id].status !== 'pending' ? current[id] : item])));
-      setQuestions((info.pending_questions ?? []).filter((item) => !answeredQuestions.current.has(item.request_id)));
-      setMessages((current) => mergeMessages(current, history));
-      setExecutions((current) => mergeExecutions(current, snapshots));
-      if (historyStart.current === null) {
-        historyStart.current = offset;
-        setOlderOffset(offset);
-      }
-    } catch (reason) {
-      const backgroundTimeout = isBackgroundRefreshTimeout(reason, historyTotal.current !== null);
-      if (!backgroundTimeout && alive.current) {
-        setRefreshError(reason instanceof Error ? reason.message : String(reason));
-      }
+      do {
+        pendingReconnectRefresh.current = false;
+        try {
+          const info = await groupChatClient.get(groupId);
+          if (!alive.current) return;
+          missingGroupId.current = null;
+          void attachTeamSession(groupId, 'team').catch(report);
+          const head = await groupChatClient.history(groupId, { limit: 1 });
+          const offset = historyTotal.current === null ? Math.max(0, head.total - 50) : Math.max(0, historyTotal.current - 1);
+          const history: GroupMessage[] = [];
+          let messageOffset = offset;
+          while (messageOffset < head.total) {
+            const page = await groupChatClient.history(groupId, { limit: 200, offset: messageOffset });
+            history.push(...page.messages);
+            messageOffset += page.messages.length;
+            if (!page.messages.length) break;
+          }
+          let executionOffset = 0;
+          const snapshots: GroupExecution[] = [];
+          while (true) {
+            const page = await groupChatClient.executions(groupId, { limit: 200, offset: executionOffset });
+            snapshots.push(...page.executions);
+            executionOffset += page.executions.length;
+            if (!page.executions.length || executionOffset >= page.total) break;
+          }
+          if (!alive.current) return;
+          trackMessages(history, historyTotal.current !== null);
+          historyTotal.current = head.total;
+          setRefreshError('');
+          setGroup(info);
+          // Every history page carries the whole decision map; the head page is the freshest read.
+          // A decision pushed while this request was in flight is newer than its pending snapshot.
+          setAutoReplies((current) => Object.fromEntries(Object.entries(head.auto_replies ?? {}).map(([id, item]) =>
+            [id, item.status === 'pending' && current[id] && current[id].status !== 'pending' ? current[id] : item])));
+          setQuestions((info.pending_questions ?? []).filter((item) => !answeredQuestions.current.has(item.request_id)));
+          setMessages((current) => mergeMessages(current, history));
+          setExecutions((current) => mergeExecutions(current, snapshots));
+          if (historyStart.current === null) {
+            historyStart.current = offset;
+            setOlderOffset(offset);
+          }
+        } catch (reason) {
+          if (isGroupNotFoundError(reason)) {
+            missingGroupId.current = groupId;
+            pendingReconnectRefresh.current = false;
+            if (alive.current) setGroup(null);
+          }
+          const backgroundTimeout = isBackgroundRefreshTimeout(reason, historyTotal.current !== null);
+          if (!backgroundTimeout && alive.current) {
+            setRefreshError(reason instanceof Error ? reason.message : String(reason));
+          }
+        }
+      } while (alive.current && pendingReconnectRefresh.current && missingGroupId.current !== groupId);
     } finally {
       refreshing.current = false;
+      pendingReconnectRefresh.current = false;
       if (alive.current) setLoading(false);
     }
   }, [groupId, report, trackMessages]);
 
   useEffect(() => {
     alive.current = true;
-    void refresh();
-    void attachTeamSession(groupId, 'team').catch(report);
+    if (missingGroupId.current !== groupId) void refresh();
     const onEvent = (event: WsEvent) => {
       const payload = event.payload;
       if ((payload.group_id ?? payload.session_id) !== groupId || !groupId) return;
@@ -341,12 +379,18 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
       'chat.ask_user_question', 'chat.ask_user_answer', 'group.member.added', 'group.member.removed', 'team.runtime_ready', 'team.group_message.accepted', 'chat.final', 'chat.error', 'team.error', 'team.interact.failed'].map((name) => webClient.on(name, onEvent));
     const stopState = webClient.onStateChange((state) => {
       setConnected(state === 'ready');
-      if (state !== 'ready') return;
-      void attachTeamSession(groupId, 'team').catch(report);
+      if (state !== 'ready' || missingGroupId.current === groupId) return;
+      if (refreshing.current) {
+        pendingReconnectRefresh.current = true;
+        void attachVerifiedGroup();
+        return;
+      }
       void refresh();
     });
     const timer = window.setInterval(() => {
-      if (webClient.getState() === 'ready' && document.visibilityState === 'visible') void refresh();
+      if (missingGroupId.current !== groupId && webClient.getState() === 'ready' && document.visibilityState === 'visible') {
+        void refresh();
+      }
     }, 10_000);
     return () => {
       alive.current = false;
@@ -354,7 +398,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
       stopState();
       window.clearInterval(timer);
     };
-  }, [groupId, refresh, report, t, trackMessages]);
+  }, [attachVerifiedGroup, groupId, refresh, report, t, trackMessages]);
 
   useEffect(() => {
     if (directory.lastUpdated?.group_id === groupId) setGroup(directory.lastUpdated);
@@ -446,6 +490,37 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
     setMentions((value) => [...new Set([...value, member.member_name])]);
     setMentionMenu(false);
     textarea.current?.focus();
+  }
+
+  async function handleControlTask(executionId: string, action: GroupTaskControlAction) {
+    if (pendingControls.has(executionId)) return;
+    setError('');
+    setPendingControls((current) => {
+      const next = new Map(current);
+      next.set(executionId, action);
+      return next;
+    });
+    try {
+      const response = await groupChatClient.controlTask(groupId, {
+        execution_id: executionId,
+        action,
+      });
+      if (alive.current && response?.execution) {
+        setExecutions((current) => mergeExecutions(current, [response.execution]));
+      }
+    } catch (reason) {
+      if (alive.current) {
+        setError(reason instanceof Error && reason.message ? reason.message : t('groupChat.taskActions.failed'));
+      }
+    } finally {
+      if (alive.current) {
+        setPendingControls((current) => {
+          const next = new Map(current);
+          next.delete(executionId);
+          return next;
+        });
+      }
+    }
   }
 
   function quoteFile(reference: string) {
@@ -630,7 +705,9 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
             <h2>{t('groupChat.start')}</h2><p>{t('groupChat.startHint')}</p>
           </div>}
           {timeline.map((item) => item.execution ? <ExecutionCard key={item.id} execution={item.execution}
-            result={executionResult(item.execution, messages)} renderAvatar={memberAvatar} /> : item.message && (
+            result={executionResult(item.execution, messages)} renderAvatar={memberAvatar}
+            onControlTask={(executionId, action) => { void handleControlTask(executionId, action); }}
+            pendingControls={pendingControls} /> : item.message && (
             <Fragment key={item.id}>
               <article id={`group-chat-message-${item.id}`} className={`group-chat-message${item.message.sender === 'user' ? ' is-user' : ''}`}
                 data-testid="group-chat-message" data-variant={item.id}>

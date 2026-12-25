@@ -107,7 +107,10 @@ def resolve_bound_runtime_workspace_paths(
     Keep the original binding immutable. Only an explicit project's existing
     in-root cwd can vary; projectless requests retain their bound work cwd.
     """
-    for declared in (project_dir, workspace_dir):
+    # Collapse identical declarations only within this validation. Symlinks
+    # may have changed since initial binding, so always recheck the first path.
+    declarations = (project_dir,) if project_dir == workspace_dir else (project_dir, workspace_dir)
+    for declared in declarations:
         root = _optional_path(declared)
         if root is not None and root != binding.runtime_workspace_root:
             raise ValueError("runtime_workspace_changed:new_session_required")

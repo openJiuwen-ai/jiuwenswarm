@@ -1,6 +1,13 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Bridge native Shell evidence across the SDK dependency upgrade."""
+"""Bridge native Shell evidence across the SDK dependency upgrade.
+
+P3-2：证据通道切到 manager 架构的宿主侧上下文
+``openjiuwen.harness.security.shell_path_context``（core rail 的
+``_native_access_binding`` 只消费该 ContextVar；旧
+``permission_engine.shell_path_context`` 的绑定对新判定链不可见）。
+路径证据模型来自 agent_shield 的 ``ShellPathAnalysis``。
+"""
 
 from __future__ import annotations
 
@@ -9,22 +16,13 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Protocol
 
-try:
-    from openjiuwen.harness.security.permission_engine.shell_path_context import (
-        current_shell_path_analysis as _core_current_shell_paths,
-        shell_path_call as _core_shell_path_call,
-    )
-except ModuleNotFoundError as exc:
-    if exc.name != "openjiuwen.harness.security.permission_engine.shell_path_context":
-        raise
-    _core_current_shell_paths = None
-    _core_shell_path_call = None
-else:
-    if not callable(_core_current_shell_paths) or not callable(_core_shell_path_call):
-        raise ImportError("Core shell path capability requires two callable entry points")
+from openjiuwen.harness.security.shell_path_context import (
+    current_shell_path_analysis as _core_current_shell_paths,
+    shell_path_call as _core_shell_path_call,
+)
 
 if TYPE_CHECKING:
-    from openjiuwen.harness.security.permission_engine.fileguard.shell_paths import ShellPathAnalysis
+    from agent_shield.tool_permission.fileguard.shell_paths import ShellPathAnalysis
 
 
 class ShellPathScope(Protocol):
@@ -36,6 +34,8 @@ class ShellPathScope(Protocol):
 def shell_path_call() -> Iterator[ShellPathScope | None]:
     """Enter the SDK evidence scope when the capability is available."""
     if _core_shell_path_call is None:
+        # SDK downgrade: the core bridge is absent, so callers proceed
+        # without executor evidence instead of failing the tool call.
         yield None
         return
     with _core_shell_path_call() as scope:

@@ -68,6 +68,74 @@ def test_resolver_new_session_falls_back_to_yaml_without_policy_default(monkeypa
     assert result["enable_swarmflow"] is True
 
 
+@pytest.mark.parametrize("value", ["false", "0", "no", "off"])
+def test_resolver_config_yaml_string_false_disables(monkeypatch, value) -> None:
+    """A quoted YAML ``"false"`` must switch swarmflow off, not on."""
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    monkeypatch.setattr(
+        team_helpers, "restore_session_swarmflow_config", lambda sid: None
+    )
+    config = {"modes": {"team": {"jiuwen_team": {"enable_swarmflow": value}}}}
+    result = team_helpers._resolve_session_swarmflow_config({}, config, session_id="s1")
+    assert result["enable_swarmflow"] is False
+    assert result["swarmflow_user_enable"] is False
+
+
+@pytest.mark.parametrize("value", ["false", "0", "no", "off"])
+def test_resolver_request_params_string_false_disables(monkeypatch, value) -> None:
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    monkeypatch.setattr(
+        team_helpers, "restore_session_swarmflow_config", lambda sid: None
+    )
+    result = team_helpers._resolve_session_swarmflow_config(
+        {"enable_swarmflow": value}, _config_base(), session_id="s1",
+    )
+    assert result["enable_swarmflow"] is False
+    assert result["swarmflow_user_enable"] is False
+
+
+@pytest.mark.parametrize("value", ["false", "0", "no", "off"])
+def test_resolver_persisted_string_false_disables(monkeypatch, value) -> None:
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    monkeypatch.setattr(
+        team_helpers,
+        "restore_session_swarmflow_config",
+        lambda sid: {"enable_swarmflow": value},
+    )
+    result = team_helpers._resolve_session_swarmflow_config(
+        {}, _config_base(enable_swarmflow=True), session_id="s1",
+    )
+    assert result["enable_swarmflow"] is False
+    assert result["swarmflow_user_enable"] is False
+
+
+def test_gate_snapshot_parses_string_booleans(monkeypatch) -> None:
+    """The persisted mirror must not turn ``"false"`` into an enabled toggle."""
+    monkeypatch.setattr(
+        team_helpers, "restore_session_swarmflow_config",
+        lambda sid: {"enable_swarmflow": "false"},
+    )
+    captured = {}
+    monkeypatch.setattr(
+        team_helpers, "persist_session_swarmflow_config",
+        lambda sid, cfg: captured.update(cfg),
+    )
+    team_helpers._persist_swarmflow_gate_snapshot("s1", {
+        "enable_swarmflow": "false",
+        "swarmflow_user_enable": "false",
+        "swarmflow_allowed": True,
+    })
+    assert captured["enable_swarmflow"] is False
+    assert captured["swarmflow_default_enabled"] is False
+
+    team_helpers._persist_swarmflow_gate_snapshot("s1", {
+        "enable_swarmflow": "true",
+        "swarmflow_user_enable": "false",
+        "swarmflow_allowed": True,
+    })
+    assert captured["swarmflow_default_enabled"] is True
+
+
 def test_resolver_gate_forces_disable_when_forbidden(monkeypatch) -> None:
     """企业 allowed=false 时,即使请求要求开启也强制关闭,但保留用户意图。"""
     monkeypatch.setattr(
@@ -449,6 +517,64 @@ async def test_resolve_enterprise_swarmflow_without_request_uses_empty_identity(
         "",
         "",
     )
+
+
+@pytest.mark.asyncio
+async def test_resolve_enterprise_swarmflow_falls_back_to_envelope_user_id(
+    monkeypatch,
+) -> None:
+    """metadata 无 user_id 时回退 envelope 独立 user_id 字段（issue #8769）。
+
+    gateway 对 config.get 等代理请求不写 routing metadata，身份承载在
+    envelope.user_id；缺回退时条件策略（user_id in ('test')）全部判空，
+    欢迎页门禁恒 fail-closed。
+    """
+    from types import SimpleNamespace as _NS
+
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    seen: dict = {}
+
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            seen["identity"] = identity
+            return {"allowed": True, "default_enabled": True} if identity.user_id == "test" else None
+
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    matched = await swarmflow_policy.resolve_enterprise_swarmflow(
+        _NS(metadata={}, params={}, user_id="test")
+    )
+    assert matched == {"allowed": True, "default_enabled": True}
+    assert seen["identity"].user_id == "test"
+    unmatched = await swarmflow_policy.resolve_enterprise_swarmflow(
+        _NS(metadata={}, params={}, user_id="other")
+    )
+    assert unmatched is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_enterprise_swarmflow_metadata_user_id_precedence(monkeypatch) -> None:
+    """metadata 已携带 user_id 时仍优先，envelope 回退不改变会话请求语义。"""
+    from types import SimpleNamespace as _NS
+
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    seen: dict = {}
+
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            seen["identity"] = identity
+            return {"allowed": True}
+
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    await swarmflow_policy.resolve_enterprise_swarmflow(
+        _NS(metadata={"user_id": "meta-user"}, params={}, user_id="envelope-user")
+    )
+    assert seen["identity"].user_id == "meta-user"
 
 
 @pytest.mark.asyncio

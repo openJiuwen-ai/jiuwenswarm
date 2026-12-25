@@ -19,6 +19,7 @@ import os
 import shutil
 import time
 import zipfile
+import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,6 +43,24 @@ if TYPE_CHECKING:
     )
 
 logger = logging.getLogger(__name__)
+
+
+def _audit_send_file(envelope: Any, *, success: bool, message: str) -> None:
+    """UA/EVT for the enterprise object-store delivery back to the user."""
+    try:
+        from jiuwenswarm.telemetry.audit import audit_claw_log
+
+        audit_claw_log(
+            submdl="file",
+            proc="send_file_to_user",
+            success=success,
+            uid=getattr(envelope, "user_id", None) or None,
+            session_id=getattr(envelope, "session_id", None) or None,
+            request_id=getattr(envelope, "routing_request_id", None) or None,
+            message=message or "send_file_to_user",
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("send_file_to_user audit skipped", exc_info=True)
 
 
 def looks_like_skill_package(path: str | Path) -> bool:
@@ -167,20 +186,24 @@ def clear_sent_files_for_session(session_id: str | None) -> None:
 
 
 def _resolve_send_file_language(language: object | None = None) -> str:
-    """Resolve UI language for send_file copy (``zh`` / ``en``)."""
-    from jiuwenswarm.common.i18n import (
-        normalize_preferred_language,
-        try_normalize_preferred_language,
-    )
+    """Resolve send_file copy to harness ``cn`` / ``en``.
+
+    Explicit language, then the locked session language, then preference.
+    """
+    from jiuwenswarm.common.i18n import to_runtime_language
     from jiuwenswarm.enterprise.config.preferred_language import (
         resolve_preferred_language,
+        session_turn_language,
     )
 
-    mapped = try_normalize_preferred_language(language)
+    mapped = to_runtime_language(language)
+    if mapped is not None:
+        return mapped
+    mapped = to_runtime_language(session_turn_language())
     if mapped is not None:
         return mapped
     try:
-        return normalize_preferred_language(resolve_preferred_language())
+        return to_runtime_language(resolve_preferred_language()) or "en"
     except Exception:  # noqa: BLE001 - toolkit init must not fail on language lookup
         return "en"
 
@@ -214,7 +237,8 @@ class SendFileToolkit:
             team_workspace_root: Optional exact team workspace root.
             require_execution_authorization: Require an exact host capability.
             asset_owner: Optional injected durable verified-asset owner.
-            language: UI language for result copy (``zh`` / ``en``).
+            language: Result-copy language. ``zh`` / ``cn`` are Chinese; ``en`` is
+                English. Omitted values follow the session lock, then preference.
         """
         self.routing_request_id = request_id
         self.session_id = session_id
@@ -600,6 +624,7 @@ class SendFileToolkit:
         owned_assets: list[VerifiedDownloadAsset] = []
         assets_by_path: dict[str, VerifiedDownloadAsset] = {}
         exposure_started = False
+        enterprise_delivery = False
         try:
             from jiuwenswarm.server.runtime.session.session_history import (
                 append_history_record,
@@ -607,7 +632,8 @@ class SendFileToolkit:
 
             from jiuwenswarm.enterprise import is_enterprise
 
-            if envelope.require_execution_authorization and not is_enterprise():
+            enterprise_delivery = is_enterprise()
+            if envelope.require_execution_authorization and not enterprise_delivery:
                 if envelope.asset_owner is None:
                     raise RuntimeError("send_file_asset_owner_missing")
                 for file_path in valid_files:
@@ -647,7 +673,7 @@ class SendFileToolkit:
             # and fall back to the host push unchanged.
             delivered = False
             push_needed = True
-            if is_enterprise():
+            if enterprise_delivery:
                 from jiuwenswarm.enterprise.team.session_live import (
                     publish_team_session_file,
                 )
@@ -686,6 +712,10 @@ class SendFileToolkit:
                 exposure_started = False
                 raise RuntimeError(
                     "send_file_to_user requires an active Runtime push host"
+                )
+            if enterprise_delivery:
+                _audit_send_file(
+                    envelope, success=True, message="send_file_to_user",
                 )
             if envelope.asset_owner is not None:
                 for asset in owned_assets:
@@ -733,6 +763,10 @@ class SendFileToolkit:
                 for mf in missing_files:
                     result_parts.append(f"  - {mf}")
             return "\n".join(result_parts)
+        except Exception as exc:
+            if enterprise_delivery:
+                _audit_send_file(envelope, success=False, message=str(exc))
+            raise
         finally:
             if (
                 owned_assets
@@ -765,8 +799,30 @@ class SendFileToolkit:
             target_channels=target_channels,
         )
 
-    @staticmethod
+    def _validated_skill_packages(self, paths: list[str]) -> set[str]:
+        """Check the entire batch before uploading files or issuing download links."""
+        packages = [path for path in paths if looks_like_skill_package(path)]
+        if not packages:
+            return set()
+
+        from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager, SkillRpcError
+
+        for path in packages:
+            try:
+                SkillManager.validate_skill_archive_metadata(Path(path))
+            except SkillRpcError as exc:
+                key = (
+                    "tools.send_file.invalid_skill_header"
+                    if exc.detail_key.startswith("skills.errors.frontmatter")
+                    else "tools.send_file.invalid_skill_metadata"
+                )
+                raise ValueError(self._t(key, file=Path(path).name)) from None
+            except (EOFError, OSError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error):
+                raise ValueError(self._t("tools.send_file.invalid_skill_package", file=Path(path).name)) from None
+        return set(packages)
+
     def _build_files_payload(
+        self,
         envelope: _SendFileRuntimeEnvelope,
         *,
         valid_files: list[str],
@@ -775,6 +831,7 @@ class SendFileToolkit:
         files_payload: list[dict[str, Any]] = []
         from jiuwenswarm.enterprise import is_enterprise
 
+        skill_packages = self._validated_skill_packages(valid_files)
         if is_enterprise():
             from jiuwenswarm.agents.harness.common.tools.obs_file_delivery import (
                 build_object_file_download_info,
@@ -785,7 +842,7 @@ class SendFileToolkit:
                  **build_object_file_download_info(
                      Path(file_path), envelope.session_id, envelope.user_id, metadata=envelope.metadata
                  ),
-                 "is_skill_package": looks_like_skill_package(file_path)}
+                 "is_skill_package": file_path in skill_packages}
                 for file_path in valid_files
             ]
 
@@ -802,11 +859,6 @@ class SendFileToolkit:
                     envelope.session_id,
                     envelope.user_id,
                 )
-                probe_path = (
-                    file_path
-                    if Path(file_path).is_file()
-                    else str(asset.sealed_path)
-                )
                 files_payload.append(
                     {
                         "path": asset.sealed_path.as_posix(),
@@ -815,7 +867,7 @@ class SendFileToolkit:
                         "mime_type": download_info["mime_type"],
                         "download_url": download_info["download_url"],
                         "download_token": download_info["download_token"],
-                        "is_skill_package": looks_like_skill_package(probe_path),
+                        "is_skill_package": file_path in skill_packages,
                     }
                 )
             return files_payload
@@ -841,7 +893,7 @@ class SendFileToolkit:
                         "mime_type": download_info["mime_type"],
                         "download_url": download_info["download_url"],
                         "download_token": download_info["download_token"],
-                        "is_skill_package": looks_like_skill_package(file_path),
+                        "is_skill_package": file_path in skill_packages,
                     }
                 )
         except Exception as download_err:
@@ -853,7 +905,7 @@ class SendFileToolkit:
                 {
                     "path": file_path,
                     "name": os.path.basename(file_path),
-                    "is_skill_package": looks_like_skill_package(file_path),
+                    "is_skill_package": file_path in skill_packages,
                 }
                 for file_path in valid_files
             ]
@@ -883,12 +935,15 @@ class SendFileToolkit:
             msg["metadata"] = merged_meta
         return msg
 
-    def get_tools(self, language: str = "cn") -> list[Tool]:
+    def get_tools(self, language: str | None = None) -> list[Tool]:
         """Return tools for registration in Runner.
 
         Returns:
             List of tools for sending files.
         """
+        from jiuwenswarm.common.i18n import resolved_runtime_language, to_runtime_language
+
+        language = to_runtime_language(language) or resolved_runtime_language()
 
         def make_tool(
             name: str,

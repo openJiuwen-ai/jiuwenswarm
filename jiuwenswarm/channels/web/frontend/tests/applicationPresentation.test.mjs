@@ -11,7 +11,8 @@ import { createPresentationRequests, parsePresentationRequest, conversationActiv
   createRendererRegistry, createWebUIRuntime, createMockTransport, createPresentationReplyReader, lastPresentationReply, lastPresentationUserMessage, selectConversationModel, webClient,
   WebUIApplicationSurface, clampLauncherPosition, getLauncherMenuPlacement, LAUNCHER_POSITION_STORAGE_KEY,
   readStoredLauncherPosition, reconcileDismissedKeys, writeStoredLauncherPosition, getLauncherAvoidBottom,
-  launcherRectsOverlap, PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE, PRESENTATION_LAUNCHER_OBSTACLE_EVENT,
+  launcherRectsOverlap, PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE,
+  usePresentationLauncherObstacle,
 } from '../node_modules/.cache/application-presentation/protocol.mjs';
 
 const request = (id, action = 'send', params = { conversationKey: 'session::team', text: 'hello' }) => ({
@@ -1179,7 +1180,7 @@ test('launcher supports manual dragging with viewport clamp, localStorage persis
   } finally { await host.dispose(); }
 });
 
-test('launcher moves above an opted-in composer on resize and restores its corner afterwards', async () => {
+test('launcher clears a mounted composer and recovers its corner after React unmounts it', async () => {
   const host = await mountHost(undefined, undefined, {}, false, true, true);
   try {
     window.innerWidth = 1200;
@@ -1192,21 +1193,34 @@ test('launcher moves above an opted-in composer on resize and restores its corne
       ...box, right: box.left + box.width, bottom: box.top + box.height, x: box.left, y: box.top,
       toJSON: () => box,
     });
-    const obstacle = document.createElement('div');
-    obstacle.setAttribute(PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE, '');
-    obstacle.getBoundingClientRect = () => ({
-      left: 160, top: 640, width: 1016, height: 142, right: 1176, bottom: 782, x: 160, y: 640,
-      toJSON: () => ({}),
-    });
-    document.body.appendChild(obstacle);
-
-    await act(async () => { window.dispatchEvent(new window.Event('resize')); });
-    assert.equal(launcher.style.left, '');
-    assert.equal(launcher.style.bottom, '172px');
-
-    obstacle.remove();
-    await act(async () => { window.dispatchEvent(new window.Event(PRESENTATION_LAUNCHER_OBSTACLE_EVENT)); });
-    assert.equal(launcher.style.bottom, '');
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    function Composer({ top }) {
+      const ref = React.useRef(null);
+      usePresentationLauncherObstacle(ref);
+      return React.createElement('div', {
+        [PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE]: '',
+        ref: (node) => {
+          ref.current = node;
+          if (node) node.getBoundingClientRect = () => ({
+            left: 160, top, width: 1016, height: 782 - top, right: 1176, bottom: 782, x: 160, y: top,
+          });
+        },
+      });
+    }
+    try {
+      await act(async () => root.render(React.createElement(Composer, { top: 640 })));
+      assert.equal(launcher.style.left, '');
+      assert.equal(launcher.style.bottom, '172px');
+      await act(async () => root.render(null));
+      assert.equal(launcher.style.bottom, '');
+      await act(async () => root.render(React.createElement(Composer, { top: 20 })));
+      assert.equal(launcher.style.bottom, '', 'too little space above the composer keeps the default corner');
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
   } finally { await host.dispose(); }
 });
 

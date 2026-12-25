@@ -22,6 +22,7 @@ from e2a.gateway_normalize import (
     E2A_LEGACY_AGENT_REQUEST_KEY,
 )
 from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
+from jiuwenswarm.common.log_context import log_request_scope
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.edition_gate import enterprise_only_denial
@@ -113,11 +114,19 @@ def parse_raw_message(raw: str | bytes) -> AgentRequest | dict[str, Any]:
     """
     try:
         data = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         return encode_json_parse_error_wire(
             request_id="",
             channel_id="",
             message=f"JSON 解析失败: {exc}",
+        )
+    if not isinstance(data, dict):
+        # Non-object payloads have no legacy fields to read; continuing would raise
+        # AttributeError (list/int/str) or UnboundLocalError (null) at ``data.get``.
+        return encode_json_parse_error_wire(
+            request_id="",
+            channel_id="",
+            message=f"JSON 解析失败: 顶层必须是 JSON 对象，实际为 {type(data).__name__}",
         )
     try:
         env = E2AEnvelope.from_dict(data)
@@ -148,13 +157,15 @@ def parse_raw_message(raw: str | bytes) -> AgentRequest | dict[str, Any]:
 
     if legacy is not None:
         return payload_to_request(legacy)
-    logger.info(
-        "[E2A][in] request_id=%s channel=%s method=%s is_stream=%s",
-        env.request_id,
-        env.channel,
-        env.method,
-        env.is_stream,
-    )
+    # Logs written from here on belong to the request being parsed.
+    with log_request_scope(env.session_id, env.request_id):
+        logger.info(
+            "[E2A][in] request_id=%s channel=%s method=%s is_stream=%s",
+            env.request_id,
+            env.channel,
+            env.method,
+            env.is_stream,
+        )
     return e2a_to_agent_request(env)
 
 

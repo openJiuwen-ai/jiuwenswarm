@@ -1,0 +1,17 @@
+{
+  "package_type": "extension",
+  "schemaVersion": 1,
+  "package": {
+    "id": "example.session-state",
+    "domain": "agentserver",
+    "version": "1.0.0"
+  },
+  "display": {
+    "name": {"zh": "会话状态查询示例", "en": "Session state query example"},
+    "description": {
+      "zh": "通过 /session_state 查询当前宿主持有的会话运行状态。",
+      "en": "Query the current host's Session runtime state with /session_state."
+    }
+  },
+  "extensions": [{"id": "main", "runtime": "backend", "module": "extension.py"}]
+}

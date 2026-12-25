@@ -236,14 +236,14 @@ def test_version_detail_reads_preview_url() -> None:
     assert detail.preview_url == "https://example.com/preview.png"
 
 
-def test_local_package_detail_is_marked_as_local(tmp_path: Path) -> None:
+def test_preset_package_detail_is_marked_as_builtin(tmp_path: Path) -> None:
     root = write_package(tmp_path / "examples", package_id="local.pkg")
     entry = entry_from_root(root)
     assert entry is not None
 
     detail = project_detail(entry, SimpleNamespace(active=[], installed=[]))
 
-    assert detail["source"] == "local"
+    assert detail["source"] == "builtin"
 
 
 def test_find_entry_uses_the_installed_version_when_a_preset_exists(tmp_path: Path) -> None:

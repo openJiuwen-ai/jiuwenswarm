@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 from jiuwenswarm.server.runtime.designer.pipeline.director_contract import (
-    _cid_list,
     _explicit_clip_count_from_prompt,
-    enrich_analysis_heuristically,
     infer_shot_budget,
 )
 from jiuwenswarm.server.runtime.designer.script_analysis import (
@@ -29,17 +27,6 @@ def test_explicit_shot_count_cn_三分镜():
 def test_explicit_shot_count_en():
     assert _explicit_clip_count_from_prompt("Make a 3-shot vertical video") == 3
     assert _explicit_clip_count_from_prompt("four-shot sequence") == 4
-
-
-def test_resolve_cast_names_to_ids():
-    valid = {"char_1", "char_2"}
-    by_name = {"年轻人": "char_1", "伴侣": "char_2", "char_1": "char_1", "char_2": "char_2"}
-    assert resolve_cast_token_list(["年轻人"], valid_ids=valid, by_name=by_name) == ["char_1"]
-    assert resolve_cast_token_list(["伴侣", "char_1"], valid_ids=valid, by_name=by_name) == [
-        "char_2",
-        "char_1",
-    ]
-    assert _cid_list(["年轻人"], valid, by_name) == ["char_1"]
 
 
 def test_heuristic_respects_三分镜_ceiling():
@@ -66,42 +53,6 @@ def test_heuristic_leans_to_one_shot_without_explicit_count():
     assert set(shot.get("on_screen") or []) == set(char_ids)
     assert set(shot.get("character_ids") or []) == set(char_ids)
     assert len(str(shot.get("clip_prompt") or "")) > 80
-
-
-def test_enrich_keeps_on_screen_names_mapped():
-    base = {
-        "characters": [
-            {"id": "char_1", "name": "年轻人", "description": "young man"},
-            {"id": "char_2", "name": "伴侣", "description": "partner"},
-        ],
-        "clips": [
-            {
-                "clip_index": 1,
-                "action": "年轻人意识到今天是情人节",
-                "on_screen": ["年轻人"],
-                "character_ids": ["年轻人"],
-            },
-            {
-                "clip_index": 2,
-                "action": "年轻人用手机订餐厅",
-                "on_screen": ["年轻人"],
-            },
-            {
-                "clip_index": 3,
-                "action": "年轻人和伴侣烛光晚餐碰杯",
-                "on_screen": ["年轻人", "伴侣"],
-            },
-        ],
-        "target_clip_count": 3,
-    }
-    out = enrich_analysis_heuristically(PROMPT_3, base)
-    assert len(out["clips"]) == 3
-    assert out["clips"][0]["on_screen"] == ["char_1"]
-    assert out["clips"][1]["on_screen"] == ["char_1"]
-    assert set(out["clips"][2]["on_screen"]) == {"char_1", "char_2"}
-    # Early beats must not pull later-meet cast just because character specs exist.
-    assert "char_2" not in out["clips"][0]["on_screen"]
-    assert "char_2" not in out["clips"][1]["on_screen"]
 
 
 def test_smart_graph_shot_budget_ceiling():

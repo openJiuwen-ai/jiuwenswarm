@@ -41,7 +41,6 @@ interface ModelPickerProps extends ModelPickerPresentation {
   excludeFreeModels?: boolean;
   testIdPrefix?: string;
   /** Explain a saved selection that is unavailable without replacing it. */
-  unavailableSelectionLabel?: string;
 }
 
 const MENU_GAP = 10;
@@ -82,7 +81,6 @@ export default function ModelPicker({
   onAddModel,
   excludeFreeModels = false,
   testIdPrefix = 'model-picker',
-  unavailableSelectionLabel,
   triggerPrefix,
   renderMenu,
   menuClassName,
@@ -140,12 +138,11 @@ export default function ModelPicker({
   }, [configuredModels, t]);
   const activePlanGroup = planModelGroups.find((group) => group.key === activePlanKey) ?? null;
   const displayLabel =
-    unavailableSelectionLabel ||
-    (selection?.type === 'model_group'
+    selection?.type === 'model_group'
       ? selectionLabel || t('chat.modelSelector.placeholder')
       : selected
         ? getModelDisplayName(selected)
-        : selectionLabel || value || t('chat.modelSelector.placeholder'));
+        : selectionLabel || value || t('chat.modelSelector.placeholder');
   const groups = [
     {
       id: 'free',

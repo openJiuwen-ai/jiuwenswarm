@@ -26,7 +26,8 @@
  * 使用位置：
  * - TaskPlanningPanel.tsx compact 模式（team 集群模式 / 规划·性能模式复用）
  */
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
+import { ApplicationFailureNotice } from '../../applicationPlugins/ApplicationFailureNotice';
 import { useTranslation } from 'react-i18next';
 import { ApplicationTaskControls } from '../../applicationPlugins/ApplicationTaskControls';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
@@ -35,9 +36,11 @@ import { Pause } from 'lucide-react';
 import { LoadingSpinner } from '../ui/LoadingSpinner/LoadingSpinner';
 import StatusSuccessIcon from '../../assets/work-mode/status-success.svg?react';
 import FrameTimeIcon from '../../assets/work-mode/frame-time.svg?react';
+import WarningCircleIcon from '../../assets/work-mode/warning-circle.svg?react';
 import CancelledIcon from '../../assets/work-mode/已取消.svg?react';
 import { UnassignedTeamAvatar } from './UnassignedTeamAvatar';
 import { getBoardTaskTitle, getMemberDisplayName, getTaskColumnKey, isKnownTaskAssignee, type TeamMember } from './shared';
+import { resolveBoardTaskColumn } from './taskProgress';
 import { workflowAgentAvatarName, workflowAgentDisplayName, workflowAgentIdentity, workflowPhaseForTask, workflowPhaseWorkers, type WorkflowAgent, type WorkflowRun } from './workflowTypes';
 import { useEnsurePhaseAgents } from './useEnsurePhaseAgents';
 
@@ -97,7 +100,7 @@ export function CompactTaskList({
         const assigneeExists = isKnownTaskAssignee(task.assignee, members);
         const assigneeName = getMemberDisplayName(task.assignee || '');
         const title = getBoardTaskTitle(task);
-        const columnKey = getTaskColumnKey(task);
+        const columnKey = resolveBoardTaskColumn(task, workflowRuns ?? [], getTaskColumnKey);
         // 镜像的 workflow phase 任务无 assignee：按 run 的 phase agents 渲染色块头像栈。
         const workers = task.workflow_run_id ? workflowPhaseWorkers(task, workflowRuns ?? []) : [];
         const phase = workflowPhaseForTask(task, workflowRuns ?? [])?.phase;
@@ -132,6 +135,13 @@ export function CompactTaskList({
           >
             <FrameTimeIcon className="h-4 w-4 shrink-0 text-text-meta" aria-hidden="true" />
           </span>
+        ) : columnKey === 'failed' ? (
+          <span
+            className="flex h-4 w-4 shrink-0 items-center justify-center overflow-hidden"
+            data-testid="team-area-task-planning-task-status-icon"
+          >
+            <WarningCircleIcon className="h-4 w-4 shrink-0 text-danger" aria-hidden="true" />
+          </span>
         ) : columnKey === 'cancelled' ? (
           <span
             className="flex h-4 w-4 shrink-0 items-center justify-center overflow-hidden"
@@ -155,57 +165,59 @@ export function CompactTaskList({
           </span>
         );
         return (
-          <div
-            key={task.task_id}
-            data-testid="team-area-task-planning-task-row"
-            data-variant={task.task_id}
-            className={`flex h-[38px] items-center gap-2 rounded-md ${onTaskClick ? 'cursor-pointer' : ''}`}
-            onClick={onTaskClick ? () => onTaskClick(task.task_id) : undefined}
-            role={onTaskClick ? 'button' : undefined}
-            tabIndex={onTaskClick ? 0 : undefined}
-            onKeyDown={
-              onTaskClick
-                ? e => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onTaskClick(task.task_id);
+          <Fragment key={task.task_id}>
+            <div
+              data-testid="team-area-task-planning-task-row"
+              data-variant={task.task_id}
+              className={`flex h-[38px] items-center gap-2 rounded-md ${onTaskClick ? 'cursor-pointer' : ''}`}
+              onClick={onTaskClick ? () => onTaskClick(task.task_id) : undefined}
+              role={onTaskClick ? 'button' : undefined}
+              tabIndex={onTaskClick ? 0 : undefined}
+              onKeyDown={
+                onTaskClick
+                  ? e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onTaskClick(task.task_id);
+                      }
                     }
-                  }
-                : undefined
-            }
-          >
-            {!statusIconAtEnd && statusIcon}
-            {renderTaskIcon
-              ? renderTaskIcon(task)
-              : !hideAssignee &&
-                (workers.length > 0 ? (
-                  <CompactWorkerStack workers={workers} />
-                ) : assigneeExists ? (
-                  <TeamMemberAvatar member={task.assignee} alt={assigneeName} className="h-4 w-4 rounded-full shrink-0" imageClassName="rounded-full" />
-                ) : (
-                  <UnassignedTeamAvatar className="h-4 w-4 rounded-full shrink-0" />
-                ))}
-            <ApplicationTaskControls taskId={task.task_id}>
-              <span
-                className="min-w-0 flex-1 text-sm leading-[22px] text-text truncate"
-                data-testid="team-area-task-planning-task-title"
-                title={title}
-              >
-                {title}
-              </span>
-            </ApplicationTaskControls>
-            {phase && typeof phase.agent_count === 'number' && typeof phase.completed_agent_count === 'number' && (
-              <span
-                className="shrink-0 text-xs text-text-muted"
-                data-testid="team-area-task-agent-progress"
-                title={t('team.planning.phaseAgentProgress', { ended: phase.completed_agent_count, total: phase.agent_count })}
-                aria-label={t('team.planning.phaseAgentProgress', { ended: phase.completed_agent_count, total: phase.agent_count })}
-              >
-                {phase.completed_agent_count}/{phase.agent_count}
-              </span>
-            )}
-            {statusIconAtEnd && statusIcon}
-          </div>
+                  : undefined
+              }
+            >
+              {!statusIconAtEnd && statusIcon}
+              {renderTaskIcon
+                ? renderTaskIcon(task)
+                : !hideAssignee &&
+                  (workers.length > 0 ? (
+                    <CompactWorkerStack workers={workers} />
+                  ) : assigneeExists ? (
+                    <TeamMemberAvatar member={task.assignee} alt={assigneeName} className="h-4 w-4 rounded-full shrink-0" imageClassName="rounded-full" />
+                  ) : (
+                    <UnassignedTeamAvatar className="h-4 w-4 rounded-full shrink-0" />
+                  ))}
+              <ApplicationTaskControls taskId={task.task_id}>
+                <span
+                  className="min-w-0 flex-1 text-sm leading-[22px] text-text truncate"
+                  data-testid="team-area-task-planning-task-title"
+                  title={title}
+                >
+                  {title}
+                </span>
+              </ApplicationTaskControls>
+              {phase && typeof phase.agent_count === 'number' && typeof phase.completed_agent_count === 'number' && (
+                <span
+                  className="shrink-0 text-xs text-text-muted"
+                  data-testid="team-area-task-agent-progress"
+                  title={t('team.planning.phaseAgentProgress', { ended: phase.completed_agent_count, total: phase.agent_count })}
+                  aria-label={t('team.planning.phaseAgentProgress', { ended: phase.completed_agent_count, total: phase.agent_count })}
+                >
+                  {phase.completed_agent_count}/{phase.agent_count}
+                </span>
+              )}
+              {statusIconAtEnd && statusIcon}
+            </div>
+            {task.failure && <ApplicationFailureNotice failure={task.failure} />}
+          </Fragment>
         );
       })}
     </div>

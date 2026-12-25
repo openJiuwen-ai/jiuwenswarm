@@ -81,12 +81,43 @@ def get_multi_tenant_user_workspace_dir(tenant_key: str | None = None) -> Path:
     agent/ 子树（sessions/workspace/skills/teams...）整体落在工作空间根——
     会话与工作区是跨 Pod 业务态，随共享卷持久化。
     """
-    from jiuwenswarm.common.paths import _enterprise_tenant_dir_prefix, get_profile_data_dir
+    from jiuwenswarm.common.paths import _ENTERPRISE_TENANT_DIR_PREFIX, get_profile_data_dir
 
     if is_enterprise():
         tk = _effective_tenant_key(tenant_key)
-        return get_profile_data_dir() / (_enterprise_tenant_dir_prefix() + tk)
+        return get_profile_data_dir() / (_ENTERPRISE_TENANT_DIR_PREFIX + tk)
     return get_profile_data_dir()
+
+
+def _seed_tenant_mcp_builtins(workspace: Path, template_workspace: Path) -> None:
+    """Install a tenant-local copy of the bundled MCP packages.
+
+    Runtime MCP lookup follows the bound tenant workspace, so each tenant
+    needs its own ``mcp/mcp_builtins`` tree. ``_ensure_mcp_builtins`` is
+    idempotent: missing directories are extracted, matching versions are
+    skipped, and seed upgrades replace the tenant copy.
+    """
+    import portalocker
+
+    from jiuwenswarm.common.utils import CopyDiffResult, _ensure_mcp_builtins
+
+    mcp_dir = Path(workspace) / "mcp"
+    mcp_builtins_dir = mcp_dir / "mcp_builtins"
+    mcp_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = mcp_dir / ".mcp_builtins.lock"
+    try:
+        with portalocker.Lock(str(lock_path), timeout=30):
+            _ensure_mcp_builtins(
+                template_agent_workspace=template_workspace,
+                mcp_builtins_dir=mcp_builtins_dir,
+                overwrite=False,
+                cumulative_diff=CopyDiffResult([], [], []),
+            )
+    except (OSError, portalocker.exceptions.LockException) as exc:
+        logger.warning(
+            "seed_tenant_agent_workspace: mcp_builtins install failed: %s",
+            exc,
+        )
 
 
 def seed_tenant_agent_workspace(tenant_root: Path) -> None:
@@ -94,15 +125,18 @@ def seed_tenant_agent_workspace(tenant_root: Path) -> None:
 
     ``prepare_workspace`` 只初始化默认工作区（个人版 ``~/.jiuwenswarm``），
     企业版各租户目录（``workspace_{tenant_key}``）由 ``TenantAgentPool`` 懒创建，
-    此前从未播种 AGENT/SOUL/IDENTITY/HEARTBEAT/USER/MEMORY.md 等模板。
+    此前从未播种 AGENT/SOUL/IDENTITY/USER/MEMORY.md 等模板。
     首次进入某租户请求时调用本函数补齐，使 write_memory/read_memory 等记忆工具
-    有完整的工作区骨架。
+    有完整的工作区骨架。同时把预置 MCP 包解压到该租户自己的
+    ``mcp/mcp_builtins``，与技能一样按租户各留一份副本。
     """
+    from jiuwenswarm.common.paths import (
+        find_package_root,
+        get_config_file,
+    )
     from jiuwenswarm.common.utils import (
-        _find_package_root,
         _resolve_preferred_language,
         _uses_jiuwen_memory,
-        get_config_file,
     )
 
 
@@ -110,7 +144,7 @@ def seed_tenant_agent_workspace(tenant_root: Path) -> None:
     memory_dir = workspace / "memory"
     memory_dir.mkdir(parents=True, exist_ok=True)
 
-    package_root = _find_package_root()
+    package_root = find_package_root()
     if package_root is None:
         logger.warning("seed_tenant_agent_workspace: package root not found, skip seeding")
         return
@@ -129,7 +163,6 @@ def seed_tenant_agent_workspace(tenant_root: Path) -> None:
     # (模板内相对路径, 落盘相对路径)，多语言文件去掉 _ZH/_EN 后缀
     entries: list[tuple[str, str]] = [
         (f"AGENT{suffix}.md", "AGENT.md"),
-        (f"HEARTBEAT{suffix}.md", "HEARTBEAT.md"),
         (f"IDENTITY{suffix}.md", "IDENTITY.md"),
         (f"SOUL{suffix}.md", "SOUL.md"),
         ("USER.md", "USER.md"),
@@ -151,3 +184,4 @@ def seed_tenant_agent_workspace(tenant_root: Path) -> None:
             logger.warning("seed_tenant_agent_workspace: copy %s failed: %s", dst_rel, e)
     if added:
         logger.info("seed_tenant_agent_workspace: %s -> %s", ", ".join(added), workspace)
+    _seed_tenant_mcp_builtins(workspace, template_workspace)

@@ -28,6 +28,7 @@ from agent_gateway.common.mode_matrix import (
 
 from e2a.acp.protocol import build_acp_initialize_result
 from jiuwenswarm.common.config import get_available_models, get_config
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 from jiuwenswarm.common.runtime_workspace import RuntimeWorkspacePaths
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import (
@@ -65,6 +66,8 @@ def _normalize_channel_id(channel_id: str | None) -> str:
 
 
 def _normalize_mode(mode: str | None) -> str:
+    if is_normal_mode(mode):
+        return NORMAL_MODE
     return str(mode or "agent").strip() or "agent"
 
 
@@ -87,12 +90,10 @@ def _auto_permission_request_workspace(request: Any) -> str | None:
 
     params = getattr(request, "params", {})
     params = params if isinstance(params, dict) else {}
+    if not supports_phase_auto_root(params):
+        return None
     permission_config = get_config().get("permissions", {})
-    if (
-        not isinstance(permission_config, dict)
-        or not is_auto_permission_enabled(permission_config)
-        or not supports_phase_auto_root(params)
-    ):
+    if not isinstance(permission_config, dict) or not is_auto_permission_enabled(permission_config):
         return None
     metadata = getattr(request, "metadata", {})
     metadata = metadata if isinstance(metadata, dict) else {}
@@ -178,12 +179,17 @@ def _matches_single_agent_owner(cache_key: str, mode: str | None) -> bool:
     if mode is None:
         return True
     parts = str(cache_key).split(":", 2)
-    if len(parts) < 2 or parts[0] != _normalize_mode(mode):
+    if len(parts) < 2:
+        return False
+    # Cache keys written before the minimal->normal normalization still use the
+    # legacy "minimal" prefix; accept both the normalized and the requested form.
+    requested = {str(mode or "").strip(), _normalize_mode(mode)} - {""}
+    if parts[0] not in requested:
         return False
     if parts[0] == "ptc":
         return parts[1] in {"", "work", "code", "work.plan", "code.plan"}
     allowed = {"", "normal", "plan", "fast"} if parts[0] == "agent" else {"", "normal", "plan"}
-    return parts[0] in {"agent", "code", "minimal"} and parts[1] in allowed
+    return parts[0] in {"agent", "code", NORMAL_MODE, "minimal"} and parts[1] in allowed
 
 
 def _make_defined_agent_cache_key(
@@ -201,23 +207,18 @@ def _make_defined_agent_cache_key(
     return f"{_make_agent_cache_key(mode, sub_mode, project_dir)}:agent:{fingerprint}"
 
 
-def _build_acp_agent_config(extra_config: dict[str, Any] | None = None) -> dict[str, Any]:
+def _build_acp_agent_config() -> dict[str, Any]:
     """Return the dedicated ACP agent profile config.
 
     ACP sessions should use ACP-native filesystem/terminal tools instead of the
     default openjiuwen filesystem/bash toolchain.
     """
-    config: dict[str, Any] = {
+    return {
         "agent_name": "acp_agent",
         "channel_id": "acp",
         "tool_profile": "acp",
         "enable_filesystem_rail": True,
     }
-    if isinstance(extra_config, dict):
-        config.update(extra_config)
-    config["channel_id"] = "acp"
-    config["tool_profile"] = "acp"
-    return config
 
 
 class AgentManager:
@@ -272,7 +273,11 @@ class AgentManager:
 
         from jiuwenswarm.enterprise.edition import is_enterprise
 
-        self.warm_pool = AgentWarmPool(self, default_web_work=not is_enterprise())
+        personal = not is_enterprise()
+        self.warm_pool = AgentWarmPool(
+            self, full_sessions=personal,
+            max_ready_slots=4 if personal else 1,
+        )
 
     def set_heartbeat_service(self, service: Any | None) -> None:
         """Inject the process-owned Heartbeat service into single and Team agents."""
@@ -730,7 +735,7 @@ class AgentManager:
             await asyncio.to_thread(
                 importlib.import_module,
                 "jiuwenswarm.server.runtime.agent_adapter.interface_minimal"
-                if mode_key == "minimal"
+                if is_normal_mode(mode_key)
                 else "jiuwenswarm.server.runtime.agent_adapter.interface_code"
                 if use_code_adapter
                 else "jiuwenswarm.server.runtime.agent_adapter.interface_deep",
@@ -850,16 +855,14 @@ class AgentManager:
     async def initialize(
         self, channel_id: str = "", extra_config: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
-        """初始化 AgentManager.
-
-        对于 ACP 通道，创建 agent 并返回 capabilities。
+        """Negotiate channel capabilities and ensure the default ACP agent exists.
 
         Args:
-            channel_id: 通道 ID
-            extra_config: 额外配置（如 protocol_version, client_capabilities）
+            channel_id: Channel being initialized.
+            extra_config: Handshake metadata, including client capabilities.
 
         Returns:
-            对于 ACP 通道，返回 capabilities；对于其他通道，返回 None
+            Server capabilities for ACP, or None for another channel.
         """
         channel_key = _normalize_channel_id(channel_id)
         if channel_key == "acp":
@@ -869,18 +872,9 @@ class AgentManager:
                 if isinstance(client_capabilities, dict):
                     self._client_capabilities_by_channel["acp"] = dict(client_capabilities)
 
-            if "acp" in self.agents:
-                logger.info("[AgentManager] Resetting ACP agent")
-                for agent in self.agents.get("acp", {}).values():
-                    if hasattr(agent, "cleanup"):
-                        try:
-                            await agent.cleanup()
-                        except Exception as e:
-                            logger.warning("[AgentManager] ACP agent cleanup failed: %s", e)
-                del self.agents["acp"]
-
-            config = _build_acp_agent_config(extra_config)
-            await self._create_agent("acp", "code", config)
+            # ACP clients can initialize again to load an existing session.
+            # Session agents belong to the runtime, not to the connection.
+            await self.get_agent("acp", "code")
 
             return ACP_DEFAULT_CAPABILITIES.copy()
         return None
@@ -1315,6 +1309,9 @@ class AgentManager:
             f"{channel_key}_{int(time.time() * 1000):x}_"
             f"{uuid.uuid4().hex[:12]}"
         )
+        from jiuwenswarm.common.projectless_workspace import note_new_session
+
+        note_new_session(session_id)
         logger.info(
             "[AgentManager] session id allocated: channel_id=%s session_id=%s",
             channel_key,
@@ -1351,10 +1348,13 @@ class AgentManager:
         prewarm_eligible: bool = True,
         moa_enabled: bool = False,
         create_token: str | None = None,
+        permission_create_intent: tuple[str, str | None] | None = None,
         execution_profile: str = "default",
         role_instructions: str = "",
         npc_team: dict | None = None,
+        role_selection: dict[str, list[str]] | None = None,
         npc_session: bool = False,
+        mode: str | None = None,
     ):
         token = str(create_token or "").strip()
         key = self.warm_pool.make_key(
@@ -1363,15 +1363,20 @@ class AgentManager:
             project_dir=project_dir,
             work_mode=work_mode,
             is_swarm=is_swarm,
+            **({"mode": mode} if mode is not None else {}),
         )
         # persist_session 不属于 WarmKey：同一预热 Agent 可服务开启或关闭的
         # Session，避免为布尔开关复制预热槽。但它属于 session.create 的幂等
         # 身份，同一 create_token 不允许用不同值重试。
-        create_signature = (key, bool(prewarm_eligible), bool(persist_session), bool(moa_enabled))
+        create_signature = (key, bool(persist_session), bool(moa_enabled))
+        if permission_create_intent is not None:
+            create_signature += (permission_create_intent,)
         if npc_session:
             create_signature += ("npc_session",)
         if execution_profile != "default":
             create_signature += (execution_profile, role_instructions)
+            if role_selection:
+                create_signature += (tuple((key, tuple(names)) for key, names in sorted(role_selection.items())),)
             # The roster definition is part of the same
             # idempotent identity; bindings are host-internal and excluded.
             create_signature += (
@@ -1553,6 +1558,16 @@ class AgentManager:
             if callable(checker) and checker(session_id):
                 return True
         return False
+
+    def get_session_permission_status(self, channel_id: str, session_id: str) -> dict[str, Any] | None:
+        """Inspect the installed session graph without allocating or borrowing an executor."""
+        for facade in self.agents.get(_normalize_channel_id(channel_id), {}).values():
+            adapter = getattr(facade, "_adapter", None)
+            inspect = getattr(adapter, "session_permission_status", None)
+            status = inspect(session_id) if callable(inspect) else None
+            if status is not None:
+                return status
+        return None
 
     def get_agent_for_session_nowait(
         self,
@@ -1894,6 +1909,7 @@ class AgentManager:
         target_session_id: str | None = None,
         reload_scopes: set[str] | None = None,
         permission_notification: bool = False,
+        force: bool = False,
     ) -> None:
         """reload agent config.
 
@@ -1947,6 +1963,23 @@ class AgentManager:
                     effective_config = get_config()
                 except Exception:
                     effective_config = None
+            # The KVC participant is process-owned rather than agent-owned, so
+            # rebuilding agent adapters does not update its publication state.
+            # Synchronize it explicitly on every config reload. This must run
+            # before fingerprint deduplication: a persisted affinity switch can
+            # change while the cached agent topology remains identical.
+            from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_owner import (
+                get_kv_cache_application_owner,
+            )
+            from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider import (
+                is_kv_cache_affinity_enabled,
+            )
+
+            await get_kv_cache_application_owner().set_enabled(
+                is_kv_cache_affinity_enabled(
+                    effective_config if isinstance(effective_config, dict) else None
+                )
+            )
             if not scope_set or "model" in scope_set:
                 from jiuwenswarm.server.runtime.managed_memory_http import (
                     managed_memory_http,
@@ -1967,7 +2000,7 @@ class AgentManager:
                 target_session_id=target_session,
                 reload_scopes=sorted(scope_set) if scope_set else None,
             )
-            if fingerprint == self._last_reload_fingerprint:
+            if not force and fingerprint == self._last_reload_fingerprint:
                 logger.info(
                     "[AgentManager] reload agent config skipped: unchanged scope/config/env "
                     "(channel=%s session=%s)",
@@ -2416,6 +2449,23 @@ class AgentManager:
         except Exception as e:
             logger.error(f"[AgentManager] Error in process_message_stream: {e}", exc_info=True)
             raise
+
+    def managed_session_ids(self) -> set[str]:
+        """Union of session ids hosted by this manager's facades.
+
+        Consulted by the tenant-pool keepalive scan (B_20261221_2120, defect
+        B) against the live-run session set: a manager whose sessions hold
+        swarmflow runs waiting on human approval must not age out of the
+        pool's sliding TTL, because the eviction callback disposes every
+        agent under it and kills the run's execution context in process.
+        """
+        managed: set[str] = set()
+        for channel_agents in self.agents.values():
+            for facade in channel_agents.values():
+                getter = getattr(facade, "managed_session_ids", None)
+                if callable(getter):
+                    managed |= getter()
+        return managed
 
     async def cleanup(self) -> None:
         """清理所有 agent 实例."""

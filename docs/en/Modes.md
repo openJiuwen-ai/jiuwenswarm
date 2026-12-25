@@ -6,6 +6,10 @@ JiuwenSwarm supports multiple runtime modes, each with its own tool set, permiss
 
 ---
 
+## Normal / Minimal file tools
+
+The independent adapter selected by machine clients with `mode="minimal"` provides `bash`, `read_file`, `edit_file`, `glob`, `write_file`, and `skill_tool`. The existing project-instructions Rail also provides `read_project_instructions`. Non-Windows hosts additionally register `grep`; Windows uses `bash` for content search with matching tool guidance. The added file tools reuse the session's SysOperation and permission checks. Normal here refers to MinimalAdapter, not `code.normal`.
+
 ## Web Frontend Modes
 
 The Web frontend provides two execution modes:
@@ -105,6 +109,8 @@ set; the cross-layer contract test is
 ---
 
 ## Switching Modes
+
+The commands below retain their channel-specific behavior. In TUI, `/mode` changes the role or plan state within the current work/code environment. Use `/new --work` or `/new --code [directory]` for a different environment; the original session remains available through `/resume`.
 
 Use the following commands during a channel conversation:
 

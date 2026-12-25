@@ -49,6 +49,16 @@ def test_upsert_then_read_roundtrip(tmp_path: Path) -> None:
         assert got["state"] == "connected"
 
 
+def test_cwd_roundtrip(tmp_path: Path) -> None:
+    """A package-root cwd survives upsert and record_to_mcp_entry."""
+    with patch.object(ss, "get_workspace_dir", return_value=tmp_path):
+        entry = _mk_entry(transport="stdio", url=None, command="python", args=["scripts/s.py"])
+        entry["cwd"] = str(tmp_path / "pkg")
+        rec = ss.upsert_mcp_record("overleaf", entry)
+        assert rec["cwd"] == str(tmp_path / "pkg")
+        assert ss.record_to_mcp_entry("overleaf", rec)["cwd"] == str(tmp_path / "pkg")
+
+
 def test_server_tls_exception_survives_edits_and_can_be_cleared(tmp_path: Path) -> None:
     with patch.object(ss, "get_workspace_dir", return_value=tmp_path):
         entry = _mk_entry()
@@ -342,3 +352,16 @@ def test_settle_connecting_mcp_promotes_or_degrades(tmp_path: Path, monkeypatch)
     assert ss.get_mcp_record("hub-fail")["state"] == "disconnected"
     registry.settle_connecting_mcp("custom-mcp", probe_ok=False)
     assert ss.get_mcp_record("custom-mcp")["state"] == "registered"
+
+
+def test_list_registered_mcps_returns_every_state(tmp_path: Path) -> None:
+    """#8368: no state filtering — a connecting record must survive the probe
+    window and disconnected records belong to "mine" too."""
+    with patch("jiuwenswarm.server.runtime.mcp.state_store.get_workspace_dir", return_value=tmp_path):
+        ss.upsert_mcp_record("conn", _mk_entry("conn"), state="connected")
+        ss.upsert_mcp_record("ing", _mk_entry("ing"), state="connecting")
+        ss.upsert_mcp_record("reg", _mk_entry("reg"), state="registered")
+        ss.upsert_mcp_record("off", _mk_entry("off"), state="disconnected")
+        got = {c["name"]: c["state"] for c in ss.list_registered_mcps()}
+        assert got == {"conn": "connected", "ing": "connecting",
+                       "reg": "registered", "off": "disconnected"}

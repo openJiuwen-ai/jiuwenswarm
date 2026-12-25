@@ -15,7 +15,7 @@ from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 
 
 @pytest.fixture
-def app(monkeypatch, tmp_path):
+def app(monkeypatch, tmp_path, isolated_tenant_plane):
     from jiuwenswarm.common import paths, utils
 
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")

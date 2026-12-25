@@ -17,7 +17,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from e2a.message import ReqMethod
-from agent_gateway.channel_manager.web.diagnosis_http import attach_diagnosis_routes, error_status
+from agent_gateway.channel_manager.web.diagnosis_http import attach_diagnosis_routes
 from agent_gateway.channel_manager.web.trajectory_http import TRAJECTORY_API_PREFIX
 
 from jiuwenswarm.common.schema.agent import AgentRequest
@@ -358,28 +358,41 @@ async def test_proxy_maps_error_codes_to_http_status(payload: dict[str, Any], st
     assert response.json() == {"error": "boom", "code": payload["code"]}
 
 
-def test_missing_status_is_logged_and_transport_codes_are_not() -> None:
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "status"),
+    [
+        ({"code": "SOMETHING_NEW"}, 500),
+        ({"code": "FEATURE_DISABLED", "status": "403"}, 500),
+        ({"code": "SERVICE_UNAVAILABLE"}, 503),
+        ({"code": "AGENT_SERVER_TIMEOUT"}, 504),
+    ],
+)
+async def test_missing_status_is_logged_and_transport_codes_are_not(payload: dict[str, Any], status: int) -> None:
+    async def fetch(method: ReqMethod, session_id: str, params: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        return False, payload
+
     records: list[logging.LogRecord] = []
 
     class _Capture(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
             records.append(record)
 
-    handler = _Capture()
+    handler = _Capture(level=logging.WARNING)
     target = logging.getLogger("agent_gateway.channel_manager.web.diagnosis_http")
     target.addHandler(handler)
     try:
-        assert error_status("SOMETHING_NEW") == 500
-        assert error_status("FEATURE_DISABLED", "403") == 500
-        assert error_status("SERVICE_UNAVAILABLE") == 503
-        assert error_status("AGENT_SERVER_TIMEOUT") == 504
+        transport = httpx.ASGITransport(app=_app(fetch))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            response = await http.get(_BASE)
     finally:
         target.removeHandler(handler)
 
-    assert [record.message for record in records] == [
-        "[diagnosis] error payload has no usable status, using 500: code=SOMETHING_NEW",
-        "[diagnosis] error payload has no usable status, using 500: code=FEATURE_DISABLED",
-    ]
+    assert response.status_code == status
+    expected = []
+    if status == 500:
+        expected.append(f"[diagnosis] error payload has no usable status, using 500: code={payload['code']}")
+    assert [record.getMessage() for record in records] == expected
 
 
 @pytest.mark.asyncio

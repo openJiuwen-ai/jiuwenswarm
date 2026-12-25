@@ -23,7 +23,13 @@ const assetStubPlugin = {
 };
 
 await build({
-  entryPoints: ['src/components/AgentManagementPanel/index.tsx'],
+  stdin: {
+    contents: `
+      export { AgentManagementPanel } from './src/components/AgentManagementPanel/index.tsx';
+      export { webClient } from './src/services/webClient';
+    `,
+    resolveDir: process.cwd(),
+  },
   bundle: true,
   packages: 'external',
   platform: 'node',

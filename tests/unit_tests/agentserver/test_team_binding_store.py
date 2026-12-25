@@ -118,6 +118,29 @@ def test_team_binding_store_persists_team_model_selection(tmp_path) -> None:
     }
 
 
+def test_team_binding_store_clears_only_the_model_selection(tmp_path) -> None:
+    path = tmp_path / "bindings.json"
+    store = TeamBindingStore(path)
+    store.create(team_name="research_team", template_id="default", template_snapshot={"k": "v"})
+    store.bind_session(team_name="research_team", session_id="sess-a")
+    store.set_team_selection(team_name="research_team", selection={"type": "model", "id": "mdl-a"})
+    before = store.get("research_team").to_dict()
+
+    store.clear_team_selection("research_team")
+
+    after = TeamBindingStore(path).get("research_team").to_dict()
+    assert "model_selection" not in after
+    ignored = {"model_selection", "updated_at"}
+    assert {k: v for k, v in after.items() if k not in ignored} == {
+        k: v for k, v in before.items() if k not in ignored
+    }
+    # Nothing to clear, and an unknown Team, are both no-ops.
+    store.clear_team_selection("research_team")
+    store.clear_team_selection("missing")
+    assert store.get("research_team").to_dict() == after
+    assert store.get("missing") is None
+
+
 def test_team_binding_store_rejects_invalid_model_selection(tmp_path) -> None:
     store = TeamBindingStore(tmp_path / "bindings.json")
     store.create(team_name="research_team", template_id="default")

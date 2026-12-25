@@ -35,6 +35,26 @@ test('cross-session messages have stable user and assistant identities', () => {
   );
 });
 
+test('background completion restores only the separately grouped assistant reply', () => {
+  const origin = { message_origin: 'background_tool_notification', request_id: 'bg-turn-1' };
+  const messages = parseHistoryJsonFileToPreviewMessages(
+    [
+      { role: 'user', content: 'previous user input', timestamp: 1 },
+      { role: 'user', content: '<system-reminder>internal</system-reminder>', timestamp: 2, ...origin },
+      {
+        role: 'assistant', content: 'Job finished', timestamp: 3, event_type: 'chat.final',
+        output_phase_id: 'background:bg-turn-1', ...origin,
+      },
+    ],
+    'background-session'
+  );
+  assert.deepEqual(messages.map((message) => [message.role, message.content]), [
+    ['user', 'previous user input'],
+    ['assistant', 'Job finished'],
+  ]);
+  assert.equal(messages[1].outputPhaseId, 'background:bg-turn-1');
+});
+
 test('history restore keeps prior conversation and marks the appended external turn', () => {
   const messages = parseHistoryJsonFileToPreviewMessages(
     [

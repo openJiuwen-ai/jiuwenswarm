@@ -3,6 +3,9 @@ export function projectCreateErrorKey(error: unknown): string | null {
   const code = error && typeof error === 'object' && 'code' in error
     ? String((error as { code?: unknown }).code || '')
     : '';
+  if (code === 'PROJECT_REVISION_CONFLICT' || message.includes('project has changed since editing began')) {
+    return 'multiSession.project.errors.editConflict';
+  }
   if (message.includes('project_dir already exists')) {
     return 'multiSession.project.errors.pathExists';
   }

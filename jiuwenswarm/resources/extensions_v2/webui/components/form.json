@@ -1,0 +1,147 @@
+{
+  "name": "Form",
+  "allowChildren": true,
+  "props": {
+    "name": { "kind": "string", "maxBytes": 200 },
+    "id": { "kind": "string", "maxBytes": 200 },
+    "initialValues": {
+      "kind": "record",
+      "value": {
+        "kind": "union",
+        "choices": [
+          { "kind": "string" },
+          { "kind": "number" },
+          { "kind": "boolean" },
+          { "kind": "null" },
+          { "kind": "array", "item": { "kind": "union", "choices": [{ "kind": "string" }, { "kind": "number" }] } }
+        ]
+      }
+    },
+    "layout": { "kind": "token", "values": ["horizontal", "vertical", "inline"] },
+    "colon": { "kind": "boolean" },
+    "labelAlign": { "kind": "token", "values": ["start", "end"] },
+    "labelCol": {
+      "kind": "object",
+      "fields": {
+        "span": { "kind": "number", "integer": true, "min": 0, "max": 24 },
+        "offset": { "kind": "number", "integer": true, "min": 0, "max": 24 }
+      },
+      "required": []
+    },
+    "wrapperCol": {
+      "kind": "object",
+      "fields": {
+        "span": { "kind": "number", "integer": true, "min": 0, "max": 24 },
+        "offset": { "kind": "number", "integer": true, "min": 0, "max": 24 }
+      },
+      "required": []
+    },
+    "validateTrigger": {
+      "kind": "union",
+      "choices": [
+        { "kind": "token", "values": ["onBlur", "onChange"] },
+        { "kind": "array", "item": { "kind": "token", "values": ["onBlur", "onChange"] } },
+        { "kind": "boolean" }
+      ]
+    },
+    "className": { "kind": "string" },
+    "style": {
+      "kind": "record",
+      "value": { "kind": "union", "choices": [{ "kind": "string" }, { "kind": "number" }] }
+    },
+    "labelWrap": { "kind": "boolean" },
+    "requiredMark": {
+      "kind": "union",
+      "choices": [{ "kind": "boolean" }, { "kind": "token", "values": ["optional"] }]
+    },
+    "size": { "kind": "token", "values": ["small", "medium", "large", "middle"] },
+    "variant": { "kind": "token", "values": ["outlined", "borderless", "filled", "underlined"] },
+    "disabled": { "kind": "boolean" },
+    "scrollToFirstError": {
+      "kind": "union",
+      "choices": [
+        { "kind": "boolean" },
+        { "kind": "object", "fields": { "focus": { "kind": "boolean" } }, "required": [] }
+      ]
+    },
+    "autoComplete": { "kind": "string" },
+    "aria-label": { "kind": "string" },
+    "classNames": {
+      "kind": "object",
+      "fields": {
+        "root": { "kind": "string" },
+        "label": { "kind": "string" },
+        "content": { "kind": "string" },
+        "help": { "kind": "string" },
+        "helpItem": { "kind": "string" },
+        "extra": { "kind": "string" }
+      },
+      "required": []
+    },
+    "styles": {
+      "kind": "object",
+      "fields": {
+        "root": {
+          "kind": "record",
+          "value": { "kind": "union", "choices": [{ "kind": "string" }, { "kind": "number" }] }
+        },
+        "label": {
+          "kind": "record",
+          "value": { "kind": "union", "choices": [{ "kind": "string" }, { "kind": "number" }] }
+        },
+        "content": {
+          "kind": "record",
+          "value": { "kind": "union", "choices": [{ "kind": "string" }, { "kind": "number" }] }
+        },
+        "help": {
+          "kind": "record",
+          "value": { "kind": "union", "choices": [{ "kind": "string" }, { "kind": "number" }] }
+        },
+        "helpItem": {
+          "kind": "record",
+          "value": { "kind": "union", "choices": [{ "kind": "string" }, { "kind": "number" }] }
+        },
+        "extra": {
+          "kind": "record",
+          "value": { "kind": "union", "choices": [{ "kind": "string" }, { "kind": "number" }] }
+        }
+      },
+      "required": []
+    }
+  },
+  "defaults": { "layout": "vertical", "validateTrigger": "onBlur" },
+  "events": {
+    "ui.values_change": {
+      "kind": "object",
+      "fields": {
+        "changedValues": {
+          "kind": "record",
+          "value": {
+            "kind": "union",
+            "choices": [
+              { "kind": "string" },
+              { "kind": "number" },
+              { "kind": "boolean" },
+              { "kind": "null" },
+              { "kind": "array", "item": { "kind": "union", "choices": [{ "kind": "string" }, { "kind": "number" }] } }
+            ]
+          }
+        },
+        "allValues": {
+          "kind": "record",
+          "value": {
+            "kind": "union",
+            "choices": [
+              { "kind": "string" },
+              { "kind": "number" },
+              { "kind": "boolean" },
+              { "kind": "null" },
+              { "kind": "array", "item": { "kind": "union", "choices": [{ "kind": "string" }, { "kind": "number" }] } }
+            ]
+          }
+        }
+      },
+      "required": ["changedValues", "allValues"]
+    }
+  }
+}

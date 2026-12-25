@@ -4,14 +4,15 @@
 from pathlib import Path
 
 from pydantic import TypeAdapter
+
+from agent_shield.tool_permission.fileguard.file_tool_specs import (
+    FileToolSpec, lookup_file_tool_specs, register_file_tool,
+)
 from openjiuwen.harness.rails.lsp_rail import LspRail
 from openjiuwen.harness.rails.agent_mode_rail import AgentModeRail
 from openjiuwen.harness.tools.agent_mode_tools import EnterPlanModeTool, ExitPlanModeTool, SwitchModeTool
 from openjiuwen.harness.tools.lsp_tool._tool import LspTool
 from openjiuwen.harness.tools.lsp_tool._schemas import LspToolInput
-from openjiuwen.harness.security.permission_engine.fileguard.file_tool_specs import (
-    FileToolSpec, lookup_file_tool_specs, register_file_tool,
-)
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_binding import resolve_tool_binding, matches_bound_method
 from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.readonly_tool_bindings import (
     _invoke_matches, _closure,

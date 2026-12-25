@@ -9,10 +9,16 @@ import { build } from 'esbuild';
 
 // AddContentDrawer 自定义日期缺陷（B-M1）行为测试：
 // 手输自由文本（如 "abc"）过去会走到 toISOString() 抛 RangeError（提交静默失败）；
-// 修复后 submitBlocked 门禁收紧，非法日期按钮禁用并在提交尝试后就近显示字段错误。
+// 日期错误在首次输入时可见，并同步拦截保存。
 
 const frontend = fileURLToPath(new URL('../', import.meta.url));
 const output = new URL('../node_modules/.cache/personal-context-daterange/', import.meta.url);
+
+// fixture 的 fixed 日期是 RFC 3339 UTC 时间戳（2026-12-01T00:00:00Z），经
+// rfc3339ToLocalDate 转本地日期后才成为日历初始月；负 UTC 偏移时区会把它转成
+// 2026-11-30，回位断言的「12月」就不再成立。pin 住时区让用例在任何机器一致
+//（同文件其余用例只用手输本地日期，不受时区影响）。
+process.env.TZ = 'Asia/Shanghai';
 
 await build({
   entryPoints: ['src/components/PersonalContext/AddContentDrawer.tsx'],
@@ -95,10 +101,13 @@ async function withDrawer(run) {
 }
 
 // 通过日历弹窗把手输起始日期改成给定值并确认关闭（advanced 区须先展开一次）。
-async function retypeStartDate(document, change, value) {
+async function retypeStartDate(document, change, value, errorKey) {
   await act(async () => document.querySelector('[data-testid="personal-context-date-range"]').click());
   const startInput = document.querySelector('[data-testid="personal-context-calendar-start-input"]');
   await change(startInput, value);
+  const error = document.getElementById('personal-context-calendar-range-error');
+  assert.equal(error?.textContent, errorKey);
+  if (errorKey) assert.equal(startInput.getAttribute('aria-describedby'), error.id);
   await act(async () => document.querySelector('.pc-drawer__calendar-confirm').click());
 }
 
@@ -111,36 +120,38 @@ test('a hand-typed invalid date disables submit before toISOString can throw', a
 
     // "abc" 在修复前的基线上会进入 handleSubmit 并在 dateToStartRFC3339 的
     // toISOString() 处抛 RangeError（unhandled rejection、提交无反应）。
-    await retypeStartDate(document, change, 'abc');
+    await retypeStartDate(document, change, 'abc', 'personalContext.addContent.dateRangeInvalid');
     assert.equal(submit.disabled, true, 'non-date text must block submit');
     assert.equal(submissions.length, 0);
   });
 });
 
-test('after a submit attempt, an invalid date range shows a linked field error until corrected', async () => {
+test('a reversed date range shows a linked field error before any submit and recovers on correction', async () => {
   await withDrawer(async ({ document, change, submissions }) => {
     const submit = document.querySelector('.pc-drawer__foot-btn--primary');
     const rangeButton = () => document.querySelector('[data-testid="personal-context-date-range"]');
 
-    // 先在合法状态下点一次提交让 submitAttempted 置位（后续错误可见的前提）。
     await act(async () => document.querySelector('.pc-drawer__advanced-toggle').click());
-    await act(async () => submit.click());
-    assert.equal(submissions.length, 1, 'a well-formed edit reaches the store stub');
 
-    await retypeStartDate(document, change, 'abc');
+    await retypeStartDate(document, change, '2027-01-01', 'personalContext.addContent.dateRangeReversed');
     const hint = document.getElementById('personal-context-date-range-error');
     assert.ok(hint, 'invalid custom range must render the field error');
     assert.ok(hint.classList.contains('pc-drawer__field-error'));
     assert.equal(hint.getAttribute('data-testid'), 'personal-context-date-range-error');
-    assert.equal(hint.textContent, 'personalContext.addContent.dateRangeInvalid');
+    assert.equal(hint.textContent, 'personalContext.addContent.dateRangeReversed');
     assert.equal(rangeButton().getAttribute('aria-invalid'), 'true');
     assert.equal(rangeButton().getAttribute('aria-describedby'), 'personal-context-date-range-error');
+    assert.equal(submit.disabled, true);
+    await act(async () => submit.click());
+    assert.equal(submissions.length, 0);
 
     // 改回合法日期后错误消除、提交恢复可用。
     await retypeStartDate(document, change, '2026-12-08');
     assert.equal(document.getElementById('personal-context-date-range-error'), null);
     assert.notEqual(rangeButton().getAttribute('aria-invalid'), 'true');
     assert.equal(submit.disabled, false);
+    await act(async () => submit.click());
+    assert.equal(submissions.length, 1);
   });
 });
 
@@ -151,4 +162,30 @@ test('isValidDateInput accepts real YYYY-MM-DD dates only', () => {
   for (const bad of ['abc', '', '2026-02-30', '2026-13-01', '2026-00-10', '2026-1-5', '2026-12-08 ', ' 2026-12-08', '2026/12/08', '2026-12']) {
     assert.equal(isValidDateInput(bad), false, bad);
   }
+});
+
+test('closing the calendar after paging months reopens back on the selected month (B-L9④)', async () => {
+  await withDrawer(async ({ document }) => {
+    await act(async () => document.querySelector('.pc-drawer__advanced-toggle').click());
+    // 编辑态 fixed 日期 = 2026-12：打开日历初始停在 2026年 12月
+    await act(async () => document.querySelector('[data-testid="personal-context-date-range"]').click());
+    const modal = () => document.querySelector('.pc-drawer__calendar-modal');
+    const monthTitleText = () => document.querySelector('.pc-cal__month-title').textContent;
+    const openedMonth = monthTitleText();
+    assert.ok(openedMonth.includes('12月'), `calendar opens on the fixed date month, got: ${openedMonth}`);
+
+    // 翻 2 个月（第一次点击 = 上一月 <）
+    await act(async () => document.querySelector('.pc-cal__nav-btn').click());
+    await act(async () => document.querySelector('.pc-cal__nav-btn').click());
+    assert.notEqual(monthTitleText(), openedMonth, 'month view actually paged');
+
+    // 关闭再打开：旧实现组件常驻（open=false 仅 return null），leftMonth 保留翻后月份；
+    // 修复 = 调用方条件渲染，挂载即 useState 初始化回位
+    // 注意 .pc-drawer__close 有两个（抽屉头部 + 日历弹窗头部），须限定日历内的那个。
+    await act(async () => document.querySelector('.pc-drawer__calendar-modal .pc-drawer__close').click());
+    assert.equal(modal(), null, 'modal unmounts on close');
+    await act(async () => document.querySelector('[data-testid="personal-context-date-range"]').click());
+    assert.ok(modal(), 'modal remounts on reopen');
+    assert.equal(monthTitleText(), openedMonth, 'reopening must reset the paged month back');
+  });
 });

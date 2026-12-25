@@ -10,17 +10,20 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Iterable, Iterator
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
-from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Optional
 from urllib.parse import urlsplit
 
+import portalocker
+import yaml
 from ruamel.yaml import YAML
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString, PlainScalarString
-import yaml
-import portalocker
 
 from jiuwenswarm.common.context_window import parse_positive_int
 from jiuwenswarm.common.cua_config import is_cua_agent_enabled
@@ -28,11 +31,14 @@ from jiuwenswarm.common.kv_cache_affinity_config import (
     APPLICATION_KV_CACHE_CONFIG_KEY,
     KV_CACHE_AFFINITY_ENABLED_KEY,
     get_kv_cache_affinity_application_config,
-    get_default_model_provider as resolve_default_model_provider,
-    set_default_model_provider_in_entries,
-    validate_affinity_invariant,
+    has_kv_cache_affinity_capability,
     prepare_model_affinity_update,
     set_affinity_enabled,
+    set_default_model_provider_in_entries,
+    validate_affinity_invariant,
+)
+from jiuwenswarm.common.kv_cache_affinity_config import (
+    get_default_model_provider as resolve_default_model_provider,
 )
 from jiuwenswarm.common.model_config_validation import (
     MODEL_TIMEOUT_FIELDS,
@@ -41,13 +47,22 @@ from jiuwenswarm.common.model_config_validation import (
     parse_model_bool,
 )
 from jiuwenswarm.common.observability_config import migrate_legacy_observability_config
-from jiuwenswarm.common.security.base_crypto import get_crypto_provider
-from jiuwenswarm.common.runtime_model_config import apply_runtime_model_config
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.security.security_gateway import (
+    MEDIA_MODEL_SECTIONS,
+    encrypt_model_api_key,
+    get_security_gateway_crypto_provider,
+    is_media_model_api_key_reference,
+    is_secret_reference,
+    resolve_secret_reference,
+)
+from jiuwenswarm.common.paths import (
     get_config_dir,
     get_config_file,
-    refresh_external_cli_state_sidecar,
+    get_gateway_config_file,
 )
+from jiuwenswarm.common.runtime_model_config import apply_runtime_model_config
+from jiuwenswarm.common.security.base_crypto import get_crypto_provider
+from jiuwenswarm.common.utils import refresh_external_cli_state_sidecar
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +71,143 @@ logger = logging.getLogger(__name__)
 # import to test the prefix; registry/resolver are imported lazily only after
 # the prefix matches.
 EXEC_PREFIX = "exec:"
+
+
+def _model_crypto_provider():
+    """Provider for model api_key values.
+
+    A security-gateway-backed provider wins when the feature is enabled; the
+    legacy extension bridge stays in place for every other field and for
+    deployments that have not opted in.
+    """
+    provider = get_security_gateway_crypto_provider()
+    if provider is not None:
+        return provider
+    return get_crypto_provider()
+
+
+def _is_model_api_key_leaf(path: str) -> bool:
+    return path.endswith(".model_client_config.api_key") or path.endswith(".model_config.api_key")
+
+
+def _media_model_section_for_path(field_path: str | tuple) -> str:
+    path = ".".join(field_path) if isinstance(field_path, tuple) else str(field_path or "")
+    if not _is_model_api_key_leaf(path):
+        return ""
+    for section in MEDIA_MODEL_SECTIONS:
+        if path.startswith(f"models.{section}."):
+            return section
+    return ""
+
+
+def _is_model_api_key_field_path(field_path: str | tuple) -> bool:
+    """Whether a leaf belongs to a bound model section's api_key field.
+
+    ``image_gen`` uses its fixed section name as the binding id because the
+    entry has no ``model_id``; callers decrypt it through
+    ``_decrypt_media_model_sections`` after ``resolve_env_vars`` defers the
+    reference.  The ``model_config`` alias is only recognized for that media
+    section; defaults/agentos decrypt only ``model_client_config``.
+    """
+    path = ".".join(field_path) if isinstance(field_path, tuple) else str(field_path or "")
+    if any(path.startswith(f"models.{section}.") for section in ("defaults", "default", "agentos")):
+        return path.endswith(".model_client_config.api_key")
+    if any(path.startswith(f"models.{section}.") for section in MEDIA_MODEL_SECTIONS):
+        return _is_model_api_key_leaf(path)
+    return False
+
+
+def _decrypt_model_api_key(
+    value: str,
+    *,
+    field_path: str = "",
+    model_id: str = "",
+    api_base: str = "",
+    media_section: str = "",
+) -> str:
+    """Decrypt a stored model api_key without ever returning its reference."""
+    if is_secret_reference(value):
+        if media_section:
+            if not is_media_model_api_key_reference(value, media_section):
+                # Older hand-written references in media sections follow the
+                # generic sg:// path instead of this section's binding.
+                return resolve_secret_reference(value, field_path=field_path)
+            resolved_api_base = resolve_env_vars(str(api_base or "")) if api_base else ""
+            return resolve_secret_reference(
+                value,
+                field_path=field_path,
+                media_section=media_section,
+                expected_api_base=str(resolved_api_base or ""),
+            )
+        if not model_id:
+            logger.warning(
+                "Refusing to resolve a model api_key reference without model_id; "
+                "the vault binding cannot be verified"
+            )
+            return ""
+        resolved_api_base = resolve_env_vars(str(api_base or "")) if api_base else ""
+        return resolve_secret_reference(
+            value,
+            field_path=field_path,
+            expected_model_id=str(model_id or ""),
+            expected_api_base=str(resolved_api_base or ""),
+        )
+    # Non-reference values may be legacy ciphertext; the security-gateway
+    # provider only owns sg:// records and must not intercept that path.
+    crypto = get_crypto_provider()
+    if crypto is None:
+        return value
+    try:
+        return crypto.decrypt(value)
+    except Exception:
+        logger.warning(
+            "Failed to decrypt api_key for model entry; using raw value",
+            exc_info=True,
+        )
+        return value
+
+
+def _decrypt_media_model_sections(config: dict[str, Any]) -> None:
+    """Decrypt bound ``sg://`` references in the media model sections."""
+    models = config.get("models")
+    if not isinstance(models, dict):
+        return
+    for section in MEDIA_MODEL_SECTIONS:
+        entry = models.get(section)
+        if not isinstance(entry, dict):
+            continue
+        primary_client = entry.get("model_config")
+        if not isinstance(primary_client, dict):
+            primary_client = entry.get("model_client_config")
+        if not isinstance(primary_client, dict):
+            continue
+        primary_api_base = str(primary_client.get("api_base") or "")
+        for client_key in ("model_config", "model_client_config"):
+            client = entry.get(client_key)
+            if not isinstance(client, dict):
+                continue
+            key = client.get("api_key")
+            if isinstance(key, str) and is_secret_reference(key):
+                client["api_key"] = _decrypt_model_api_key(
+                    key,
+                    field_path=f"models.{section}.{client_key}.api_key",
+                    media_section=section,
+                    api_base=primary_api_base,
+                )
+
+
+def _encrypt_model_api_key(
+    value: str, *, model_id: str = "", api_base: str = "", field_path: str = ""
+) -> str:
+    """Encrypt a plaintext model api_key via the shared security-gateway helper."""
+    return encrypt_model_api_key(
+        value,
+        crypto=_model_crypto_provider(),
+        model_id=model_id,
+        api_base=api_base,
+        field_path=field_path,
+    )
+
 
 _CONFIG_MODULE_DIR = Path(__file__).parent
 CONFIG_YAML_PATH = get_config_file()
@@ -84,7 +236,7 @@ EXTERNAL_TRANSPORT_CONFIG_PATH = ("modes", "team", "jiuwen_team", "external_tran
 _BUILTIN_EXTERNAL_CLI_AGENTS = ("claude", "codex")
 # Keep progressive tool search enabled by default for existing user workspaces
 # whose config.yaml predates this switch.
-DEFAULT_PROGRESSIVE_TOOL_ENABLED = False
+DEFAULT_PROGRESSIVE_TOOL_ENABLED = True
 # Opt-in gate for the tool_search retrieval layer: the layer mounts only when
 # progressive_tool_enabled (AbilityManager deferred assignment) and this switch
 # are both true.
@@ -118,6 +270,24 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
         解析后的值
     """
     if isinstance(value, str):
+        # A security-gateway reference is self-describing, so it resolves on
+        # any field path — that is what makes the same mechanism usable for
+        # future credential fields without a new whitelist.  Model api_keys
+        # are the exception: their record is bound to model_id/api_base, so
+        # decryption waits for _decrypt_model_entries to supply that context.
+        if is_secret_reference(value):
+            path = ".".join(field_path) if isinstance(field_path, tuple) else field_path
+            # Model api_keys are resolved by _decrypt_model_entries (or
+            # _decrypt_media_model_sections for the media sections), which
+            # have the model_id/api_base needed to verify the record binding.
+            if _is_model_api_key_field_path(path):
+                media_section = _media_model_section_for_path(path)
+                if media_section and not is_media_model_api_key_reference(value, media_section):
+                    # Existing hand-written non-bound references in a media
+                    # section keep the old generic resolution behavior.
+                    return resolve_secret_reference(value, field_path=path)
+                return value
+            return resolve_secret_reference(value, field_path=path)
         # Credential exec: references on registered fields resolve via the
         # in-memory store (prewarmed at startup / filled by the save path /
         # the background queue). This branch never runs a subprocess; a miss
@@ -127,9 +297,17 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
             from jiuwenswarm.common.credentials.registry import is_credential_field
 
             if is_credential_field(path):
-                from jiuwenswarm.common.credentials.resolver import resolve_credential_ref
+                from jiuwenswarm.common.credentials.resolver import (
+                    resolve_credential_ref,
+                )
 
+                # A background resolver can fill a missing secret without a file edit.
+                scope = _TURN_CONFIG.get()
+                if scope is not None:
+                    scope.cacheable = False
                 return resolve_credential_ref(value, field_path=path)
+        if "${" not in value:
+            return value
         # 匹配 ${VAR:-default} 格式
         pattern = r'\$\{([^:}]+)(?::-([^}]*))?\}'
 
@@ -137,18 +315,28 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
             var_name = match.group(1)
             default = match.group(2)
             current = os.getenv(var_name)
-            is_need_decrypt = ("api_key" in var_name.lower() or "token" in var_name.lower()) and current
-            if is_need_decrypt:
-                try:
-                    crypto = get_crypto_provider()
-                    if crypto:
-                        current = crypto.decrypt(current)
-                except Exception:
-                    logger.debug(
-                        "Crypto provider unavailable while resolving env var %s; using raw value",
-                        var_name,
-                        exc_info=True,
-                    )
+            dependencies = _CONFIG_ENV_READS.get()
+            if dependencies is not None:
+                dependencies[var_name] = current
+            if current and is_secret_reference(current):
+                path = ".".join(field_path) if isinstance(field_path, tuple) else field_path
+                if not _is_model_api_key_field_path(path):
+                    current = resolve_secret_reference(current, field_path=var_name)
+                # A model api_key reference from an env var stays a reference
+                # so _decrypt_model_entries can verify its binding first.
+            else:
+                is_need_decrypt = ("api_key" in var_name.lower() or "token" in var_name.lower()) and current
+                if is_need_decrypt:
+                    try:
+                        crypto = get_crypto_provider()
+                        if crypto:
+                            current = crypto.decrypt(current)
+                    except Exception:
+                        logger.debug(
+                            "Crypto provider unavailable while resolving env var %s; using raw value",
+                            var_name,
+                            exc_info=True,
+                        )
             # Bash: ${VAR:-default} uses default when VAR is unset OR empty.
             # ${VAR} (no :-) keeps getenv behavior; unset -> "".
             if default is not None:
@@ -177,7 +365,7 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
         ) or "server_id_scope" in value
         if is_mcp_server_entry:
             return {
-                k: (v if k in mcp_credential_keys else resolve_env_vars(v, field_path=(*path, str(k))))
+                k: (deepcopy(v) if k in mcp_credential_keys else resolve_env_vars(v, field_path=(*path, str(k))))
                 for k, v in value.items()
             }
         if path in (("sandbox",), ("gateway", "adx", "builtin_launch")) and "image_env" in value:
@@ -197,8 +385,19 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
         # segment matches both bare and indexed forms). The path is carried
         # as a tuple and joined only at the exec: leaf (see str branch), so
         # non-credential walks pay no per-key string concatenation.
+        # Plain scalar leaves cannot contain credentials or substitutions.
+        # Avoid building a field path and recursing for every literal on a
+        # parsed-YAML cache hit. Containers still get a fresh caller-owned copy.
         return {
-            k: resolve_env_vars(v, field_path=(*path, str(k)))
+            k: v if (
+                type(v) in (int, float, bool, bytes, type(None))
+                or (
+                    isinstance(v, str)
+                    and "${" not in v
+                    and not v.startswith(EXEC_PREFIX)
+                    and not is_secret_reference(v)
+                )
+            ) else resolve_env_vars(v, field_path=(*path, str(k)))
             for k, v in value.items()
         }
     elif isinstance(value, list):
@@ -208,8 +407,10 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
         # registry glob already matches — and existing callers that never
         # pass field_path are unaffected (empty default).
         return [resolve_env_vars(item, field_path=field_path) for item in value]
-    else:
+    elif type(value) in (int, float, bool, bytes, type(None)):
         return value
+    else:
+        return deepcopy(value)
 
 
 def _normalize_config(config: dict[str, Any] | None) -> None:
@@ -279,13 +480,14 @@ def _normalize_config(config: dict[str, Any] | None) -> None:
 # the values of referenced environment variables and crypto-provider identity.
 # Runtime model overrides and AgentOS deployment defaults are applied afresh
 # after that cache, and callers always receive independent mutable snapshots.
-_YAML_PARSE_CACHE: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+_FileStamp = tuple[int, int, int, int, int]
+_YAML_PARSE_CACHE: dict[str, tuple[_FileStamp, dict[str, Any]]] = {}
 _YAML_PARSE_CACHE_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
 class _ResolvedConfig:
-    stamp: tuple[int, int]
+    stamp: _FileStamp
     names: tuple[str, ...]
     values: tuple[str | None, ...]
     crypto_provider: Any
@@ -323,14 +525,30 @@ def _contains_exec_reference(value: Any) -> bool:
     return False
 
 
+def _contains_secret_reference(value: Any) -> bool:
+    """Keep vault-resolved values out of normalized snapshots."""
+    if isinstance(value, str):
+        return is_secret_reference(value)
+    if isinstance(value, dict):
+        return any(_contains_secret_reference(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_contains_secret_reference(item) for item in value)
+    return False
+
+
 def _has_credential_env_refs(names: Iterable[str]) -> bool:
     """Keep decryption live when a crypto extension changes behind its bridge."""
-    return any("api_key" in name.lower() or "token" in name.lower() for name in names)
+    return any(
+        "api_key" in name.lower()
+        or "token" in name.lower()
+        or is_secret_reference(os.getenv(name))
+        for name in names
+    )
 
 
-def _resolved_config() -> dict[str, Any]:
-    """Cache normalization, while every caller retains its own mutable snapshot."""
-    path = Path(get_config_file())
+def _resolved_config(path: Path | None = None, *, read_only: bool = False) -> dict[str, Any]:
+    """Return a private copy unless a scalar reader borrows the snapshot without mutating or exposing it."""
+    path = path or Path(get_config_file())
     key, stamp = str(path), _yaml_file_stamp(path)
     provider = get_crypto_provider()
     reader = _read_with_retry
@@ -344,15 +562,25 @@ def _resolved_config() -> dict[str, Any]:
             current_file and current_readers and not _has_credential_env_refs(cached.names)
         )
         if reusable_snapshot and cached.values == tuple(os.getenv(name) for name in cached.names):
-            return deepcopy(cached.config)
+            dependencies = _CONFIG_ENV_READS.get()
+            if dependencies is not None:
+                dependencies.update(zip(cached.names, cached.values))
+            return cached.config if read_only else deepcopy(cached.config)
     base = reader(path)
     names = tuple(sorted(_config_env_names(base)))
     values = tuple(os.getenv(name) for name in names)
     resolved = resolve_env_vars(base)
     _normalize_config(resolved)
+    _decrypt_media_model_sections(resolved)
     # Credential resolvers and crypto extensions can recover without any YAML,
     # environment or bridge identity change. Reuse only their parsed YAML.
-    live_credentials = _contains_exec_reference(base) or _has_credential_env_refs(names)
+    live_credentials = (
+        _contains_exec_reference(base)
+        or _contains_secret_reference(base)
+        or _has_credential_env_refs(names)
+    )
+    if live_credentials and _TURN_CONFIG.get() is not None:
+        _TURN_CONFIG.get().cacheable = False
     if stamp is not None and not live_credentials and _yaml_file_stamp(path) == stamp:
         if (values == tuple(os.getenv(name) for name in names)
                 and get_crypto_provider() is provider and _read_with_retry is reader):
@@ -365,33 +593,38 @@ def _resolved_config() -> dict[str, Any]:
     return resolved
 
 
-def _yaml_file_stamp(filepath: Path) -> tuple[int, int] | None:
+def _yaml_file_stamp(filepath: Path) -> _FileStamp | None:
     """Return the identity a cached parse of this file is keyed on.
 
     Args:
         filepath: YAML file to stamp.
 
     Returns:
-        ``(mtime_ns, size)``, or None when the file cannot be stat'd — in which
+        File identity, size and timestamps, or None when the file cannot be stat'd — in which
         case the caller must not use or populate the cache.
     """
     try:
         stat_result = filepath.stat()
     except OSError:
         return None
-    return stat_result.st_mtime_ns, stat_result.st_size
+    return (
+        stat_result.st_dev, stat_result.st_ino, stat_result.st_size,
+        stat_result.st_mtime_ns, stat_result.st_ctime_ns,
+    )
 
 
-def _read_with_retry(filepath: Path, max_attempts: int = 3) -> dict[str, Any]:
+def _read_with_retry(
+    filepath: Path, max_attempts: int = 3, *, resolve_environment: bool = False,
+) -> dict[str, Any]:
     """读取 YAML，遇解析错误重试（应对跨进程写竞态）。
 
     解析结果按文件身份（mtime + size）缓存；调用方会就地修改返回值
-    （``_normalize_config`` 即是），故命中与写入缓存时都做深拷贝，
-    保证各调用方拿到互不影响的副本。
+    （``_normalize_config`` 即是）。环境变量解析会新建返回树，原始读取则返回深拷贝。
 
     Args:
         filepath: 待读取的 YAML 文件路径。
         max_attempts: 解析失败时的最大尝试次数。
+        resolve_environment: 在创建调用方副本的过程中解析环境变量。
 
     Returns:
         解析后的字典；文件为空时返回空字典。
@@ -402,7 +635,7 @@ def _read_with_retry(filepath: Path, max_attempts: int = 3) -> dict[str, Any]:
         with _YAML_PARSE_CACHE_LOCK:
             cached = _YAML_PARSE_CACHE.get(cache_key)
         if cached is not None and cached[0] == stamp:
-            return deepcopy(cached[1])
+            return resolve_env_vars(cached[1]) if resolve_environment else deepcopy(cached[1])
 
     for attempt in range(max_attempts):
         try:
@@ -413,7 +646,7 @@ def _read_with_retry(filepath: Path, max_attempts: int = 3) -> dict[str, Any]:
             if stamp is not None:
                 with _YAML_PARSE_CACHE_LOCK:
                     _YAML_PARSE_CACHE[cache_key] = (stamp, deepcopy(parsed))
-            return parsed
+            return resolve_env_vars(parsed) if resolve_environment else parsed
         except yaml.YAMLError:
             if attempt < max_attempts - 1:
                 time.sleep(0.05 * (attempt + 1))
@@ -503,11 +736,140 @@ def _bind_sandbox_connection(sandbox: dict, ingress: str, context_file: str, man
     return result
 
 
-def get_config():
+@dataclass
+class TurnConfigSnapshot:
+    """Own validated YAML until the stream closes, independent of the consuming task."""
+
+    cacheable: bool = field(default=True, init=False)
+    snapshot: tuple[Path, _FileStamp, dict[str, str | None], dict[str, Any]] | None = field(
+        default=None, init=False, repr=False,
+    )
+
+    @classmethod
+    def for_stream(cls) -> "TurnConfigSnapshot":
+        """Seed a separate stream lifetime from the current admission read."""
+        parent = _TURN_CONFIG.get()
+        child = cls()
+        if parent is not None and parent.cacheable:
+            # The snapshot is private. get_config copies its tree and checks
+            # the path, stamp and environment before applying model overrides.
+            child.snapshot = parent.snapshot
+        return child
+
+    @contextmanager
+    def bind(self) -> Iterator[None]:
+        """Bind only while advancing the stream, never across a yield."""
+        token = _TURN_CONFIG.set(self)
+        try:
+            yield
+        finally:
+            _TURN_CONFIG.reset(token)
+
+    def close(self) -> None:
+        """Revoke the snapshot even for detached tasks inheriting this context."""
+        self.cacheable = False
+        self.snapshot = None
+
+
+_TURN_CONFIG: ContextVar[TurnConfigSnapshot | None] = ContextVar("turn_config", default=None)
+_CONFIG_ENV_READS: ContextVar[dict[str, str | None] | None] = ContextVar("config_env_reads", default=None)
+
+
+@contextmanager
+def turn_config_scope() -> Iterator[None]:
+    """Share validated YAML during assembly or a stream advance, including awaited I/O."""
+    current = _TURN_CONFIG.get()
+    if current is not None and current.cacheable:
+        yield
+        return
+    with closing(TurnConfigSnapshot()) as scope, scope.bind():
+        yield
+
+
+def _validated_turn_config(scope: TurnConfigSnapshot, path: Path, stamp: _FileStamp) -> dict[str, Any] | None:
+    """Borrow the private snapshot for a scalar read or a defensive copy."""
+    previous = scope.snapshot
+    if previous is not None and previous[:2] == (path, stamp) and all(
+        os.getenv(key) == value for key, value in previous[2].items()
+    ):
+        return previous[3]
+    return None
+
+
+def configured_language() -> str | None:
+    """Read only the language without duplicating the whole model and tool tree."""
+    from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+
+    scope = _TURN_CONFIG.get()
+    has_cache_scope = scope is not None and scope.cacheable and scope.snapshot is not None
+    if has_cache_scope and not is_agentos_runtime():
+        path = get_config_file()
+        stamp = _yaml_file_stamp(path)
+        if stamp is not None:
+            config = _validated_turn_config(scope, path, stamp)
+            if config is not None:
+                return config.get("preferred_language")
+    return (get_config() or {}).get("preferred_language")
+
+
+def get_config() -> dict[str, Any]:
+    """Return a private configuration with this caller's model overrides."""
+    from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+
+    path = get_config_file()
+    scope = _TURN_CONFIG.get()
+    # Managed sandbox connectivity can change via an external context file.
+    if scope is None or not scope.cacheable or is_agentos_runtime():
+        return apply_runtime_model_config(_load_config(path))
+
+    stamp = _yaml_file_stamp(path)
+    if stamp is None:
+        return apply_runtime_model_config(_load_config(path))
+    previous = _validated_turn_config(scope, path, stamp)
+    if previous is not None:
+        return apply_runtime_model_config(deepcopy(previous))
+
+    environment: dict[str, str | None] = {}
+    token = _CONFIG_ENV_READS.set(environment)
+    try:
+        config = _load_config(path)
+    finally:
+        _CONFIG_ENV_READS.reset(token)
+    if scope.cacheable:
+        scope.snapshot = (path, stamp, environment, deepcopy(config))
+    return apply_runtime_model_config(config)
+
+
+_validated_symphony: tuple[Path, str] | None = None
+
+
+def _validate_symphony(config: dict[str, Any]) -> None:
+    """Memoize successful validation only. Runtime consumers still resolve live paths."""
+    from jiuwenswarm.common.paths import get_agent_workspace_dir
+    from jiuwenswarm.common.symphony_config import load_symphony_config
+
+    global _validated_symphony
+    raw = config["symphony"]
+    try:
+        encoded = json.dumps(raw, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError):
+        load_symphony_config(config)
+        return
+    # Nested expansion and relative paths may depend on the ambient process.
+    if any(marker in encoded for marker in ("$", "%", "~")):
+        load_symphony_config(config)
+        return
+    key = (get_agent_workspace_dir(), encoded)
+    if _validated_symphony != key:
+        load_symphony_config(config)
+        _validated_symphony = key
+
+
+def _load_config(path: Path) -> dict[str, Any]:
     """读取并解析 config.yaml（锁保护 + 跨进程降级重试）。"""
     from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 
-    config_base = _resolved_config()
+    config_base = _resolved_config(path)
 
     if is_agentos_runtime():
         for section, env_key in (
@@ -529,11 +891,11 @@ def get_config():
                     config_base[section] = {**defaults, **local} if isinstance(local, dict) else defaults
 
     if "symphony" in config_base:
-        from jiuwenswarm.common.symphony_config import load_symphony_config, migrate_legacy_symphony_config
+        from jiuwenswarm.common.symphony_config import migrate_legacy_symphony_config
         if isinstance(config_base["symphony"], dict):
             config_base["symphony"] = migrate_legacy_symphony_config(config_base["symphony"])
-        load_symphony_config(config_base)
-    return apply_runtime_model_config(config_base)
+        _validate_symphony(config_base)
+    return config_base
 
 
 def get_config_without_symphony() -> dict[str, Any]:
@@ -565,6 +927,40 @@ def get_configured_read_image_multimodal(
 def get_config_raw():
     """读 config.yaml 原始内容（不解析环境变量），供局部更新后写回。"""
     return _read_with_retry(CONFIG_YAML_PATH)
+
+
+def _resolve_updater_config_path() -> Path:
+    """Resolve the active updater config file, preferring Gateway's config-gateway.yaml."""
+    gateway_config = get_gateway_config_file()
+    if gateway_config.is_file():
+        return gateway_config
+    return CONFIG_YAML_PATH
+
+
+def get_updater_config_raw() -> dict[str, Any]:
+    """Read raw config for updater settings from config-gateway.yaml when present.
+
+    Falls back to ``config/config.yaml`` if ``config-gateway.yaml`` exists but
+    omits or empties its ``updater`` mapping.
+    """
+    target = _resolve_updater_config_path()
+    if target == CONFIG_YAML_PATH:
+        return get_config_raw()
+    gateway_raw = _read_with_retry(target)
+    if (
+        isinstance(gateway_raw, dict)
+        and isinstance(gateway_raw.get("updater"), dict)
+        and gateway_raw["updater"]
+    ):
+        return gateway_raw
+    legacy_raw = get_config_raw()
+    if (
+        isinstance(legacy_raw, dict)
+        and isinstance(legacy_raw.get("updater"), dict)
+        and legacy_raw["updater"]
+    ):
+        return legacy_raw
+    return gateway_raw
 
 
 def get_default_model_provider(config: dict[str, Any] | None) -> str:
@@ -675,7 +1071,9 @@ def is_subagent_runtime_enabled(config: dict[str, Any] | None = None) -> bool:
     cfg = config or get_config()
     react = cfg.get("react") if isinstance(cfg, dict) else None
     runtime_cfg = react.get("subagent_runtime") if isinstance(react, dict) else None
-    return bool(runtime_cfg.get("enabled")) if isinstance(runtime_cfg, dict) else False
+    if not isinstance(runtime_cfg, dict):
+        return False
+    return coerce_config_bool(runtime_cfg.get("enabled"), False)
 
 
 def get_progressive_tool_enabled(config: dict[str, Any] | None = None) -> bool:
@@ -904,7 +1302,9 @@ def config_write_lock(*, lock_timeout: float = 10.0, config_path: Path | None = 
         with portalocker.Lock(
             str(_config_lock_path(config_path or CONFIG_YAML_PATH)), timeout=lock_timeout
         ):
-            from jiuwenswarm.common.config_persistence import recover_multimodal_transaction
+            from jiuwenswarm.common.config_persistence import (
+                recover_multimodal_transaction,
+            )
 
             recover_multimodal_transaction(config_path or CONFIG_YAML_PATH)
             yield
@@ -1338,13 +1738,10 @@ def update_permissions_enabled_in_config(value: bool) -> None:
 
 def update_permissions_profile_in_config(profile: str) -> None:
     """Atomically persist permissions and the derived evolution auto-save value."""
-    runtime_values = {
-        "default": (True, "manual"),
-        "automatic": (True, "auto"),
-        "full_access": (False, "manual"),
-    }
+    from jiuwenswarm.common.permission_mode import PERMISSION_PROFILES
+
     try:
-        enabled, mode = runtime_values[profile]
+        enabled, mode = PERMISSION_PROFILES[profile]
     except KeyError as exc:
         raise ValueError(f"invalid permissions_profile: {profile}") from exc
 
@@ -1504,6 +1901,37 @@ def update_team_organization_ui_in_config(enabled: bool) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+def update_acp_session_sidebar_enabled_in_config(enabled: bool) -> None:
+    """Persist the experimental ACP session sidebar switch."""
+    def mutate(data: dict[str, Any]) -> dict[str, Any]:
+        experimental = data.get("experimental")
+        if not isinstance(experimental, dict):
+            experimental = {}
+            data["experimental"] = experimental
+        experimental["acp_session_sidebar_enabled"] = enabled
+        return data
+
+    update_config(mutate)
+
+
+def update_team_session_control_in_config(key: str, enabled: bool) -> None:
+    """Persist one session control switch under ``experimental``.
+
+    Args:
+        key: A key of ``TEAM_SESSION_CONTROL_DEFAULTS``.
+        enabled: New switch value.
+    """
+    from jiuwenswarm.common.team_session_control import TEAM_SESSION_CONTROL_DEFAULTS
+
+    if key not in TEAM_SESSION_CONTROL_DEFAULTS:
+        raise ValueError(f"Unknown team session control key: {key}")
+    data = load_yaml_round_trip(CONFIG_YAML_PATH)
+    if "experimental" not in data or data["experimental"] is None:
+        data["experimental"] = {}
+    data["experimental"][key] = bool(enabled)
+    dump_yaml_round_trip(CONFIG_YAML_PATH, data)
+
+
 def update_comfyui_workflow_enabled_in_config(enabled: bool) -> None:
     """Persist the experimental ComfyUI workflow import switch."""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1532,14 +1960,42 @@ def update_task_asr_in_config(enabled: bool) -> None:
 
 
 def update_updater_in_config(updates: dict[str, Any]) -> None:
-    """只更新 updater 段并写回。"""
-    data = load_yaml_round_trip(CONFIG_YAML_PATH)
-    if "updater" not in data:
-        data["updater"] = {}
-    section = data["updater"]
-    for key, value in updates.items():
-        section[key] = value
-    dump_yaml_round_trip(CONFIG_YAML_PATH, data)
+    """只更新 updater 段并写回（优先写入 Gateway 专属 config-gateway.yaml）。"""
+    target = _resolve_updater_config_path()
+    if target != CONFIG_YAML_PATH:
+        from agent_gateway.common.config import (
+            config_write_lock as gateway_config_write_lock,
+        )
+        from agent_gateway.common.config import (
+            dump_yaml_round_trip as gateway_dump_yaml_round_trip,
+        )
+        from agent_gateway.common.config import (
+            load_yaml_round_trip as gateway_load_yaml_round_trip,
+        )
+
+        lock_ctx = gateway_config_write_lock(config_path=target)
+        loader = gateway_load_yaml_round_trip
+        dumper = gateway_dump_yaml_round_trip
+    else:
+        lock_ctx = config_write_lock(config_path=target)
+        loader = load_yaml_round_trip
+        dumper = dump_yaml_round_trip
+
+    with lock_ctx:
+        data = loader(target)
+        if not isinstance(data, dict):
+            logger.warning(
+                "Config file %s had non-mapping root (%s); resetting to empty mapping before updating updater section",
+                target,
+                type(data).__name__,
+            )
+            data = {}
+        if "updater" not in data or not isinstance(data.get("updater"), dict):
+            data["updater"] = {}
+        section = data["updater"]
+        for key, value in updates.items():
+            section[key] = value
+        dumper(target, data)
 
 
 def update_memory_enabled_in_config(mode: str, value: bool) -> None:
@@ -1942,8 +2398,8 @@ def _infer_is_default(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     - 同 model_name 组内多个条目 → 第一个为 True，其余为 False
     - 已有 is_default 字段且为 True 的条目保留，同组内其余置 False
     """
-    from collections import OrderedDict
     import copy
+    from collections import OrderedDict
 
     result = copy.deepcopy(entries)
 
@@ -2087,16 +2543,6 @@ def _decrypt_model_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]
 
     result = copy.deepcopy(entries)
 
-    crypto = None
-    try:
-        crypto = get_crypto_provider()
-    except Exception:
-        logger.debug(
-            "Crypto provider unavailable while decrypting model entries; "
-            "api_key fields will be returned as stored",
-            exc_info=True,
-        )
-
     for index, entry in enumerate(result):
         if not isinstance(entry, dict):
             continue
@@ -2106,19 +2552,23 @@ def _decrypt_model_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]
             entry["model_config_obj"] = {}
         mcc = entry.get("model_client_config")
         if isinstance(mcc, dict):
-            if mcc.get("api_key") and crypto:
-                try:
-                    mcc["api_key"] = crypto.decrypt(mcc["api_key"])
-                except Exception:
-                    logger.warning(
-                        "Failed to decrypt api_key for model entry; using raw value",
-                        exc_info=True,
-                    )
+            if mcc.get("api_key"):
+                mcc["api_key"] = _decrypt_model_api_key(
+                    mcc["api_key"],
+                    field_path=f"models.entries.{index}.model_client_config.api_key",
+                    model_id=str(entry.get("model_id") or ""),
+                    api_base=str(mcc.get("api_base") or ""),
+                )
             if "custom_headers" in mcc:
                 mcc["custom_headers"] = _parse_custom_headers(mcc["custom_headers"])
 
     result = _infer_is_default(result)
     return result
+
+
+def _is_configured_agentos_entry(entry: Any) -> bool:
+    client = entry.get("model_client_config") if isinstance(entry, dict) else None
+    return isinstance(client, dict) and bool(client.get("model_name"))
 
 
 def get_agentos_models(config: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -2146,15 +2596,20 @@ def get_agentos_models(config: dict[str, Any] | None = None) -> list[dict[str, A
     agentos_list = agentos_raw if isinstance(agentos_raw, list) else []
     entries: list[dict[str, Any]] = []
     for agentos_block in agentos_list:
-        if not isinstance(agentos_block, dict):
-            continue
-        mcc = agentos_block.get("model_client_config")
-        if not (isinstance(mcc, dict) and mcc.get("model_name")):
+        if not _is_configured_agentos_entry(agentos_block):
             # model_name 为空 = 该条未配置，跳过不入缓存
             continue
         agentos_entry = deepcopy(agentos_block)
         if _recover_model_fields(agentos_entry):
             logger.warning("Ignoring invalid fields in AgentOS model entry; edit config.yaml to repair it")
+        agentos_client = agentos_entry.get("model_client_config")
+        if isinstance(agentos_client, dict) and agentos_client.get("api_key"):
+            agentos_client["api_key"] = _decrypt_model_api_key(
+                agentos_client["api_key"],
+                field_path="models.agentos.model_client_config.api_key",
+                model_id=str(agentos_entry.get("model_id") or ""),
+                api_base=str(agentos_client.get("api_base") or ""),
+            )
         agentos_entry["is_default"] = False
         # _source 注入到 model_config_obj 内部，仅供前端 is_agentos 置灰只读展示
         # （不再参与 context_window 出口判断——所有条目一视同仁）。context_window
@@ -2222,9 +2677,35 @@ def migrate_model_business_ids() -> bool:
     return changed
 
 
+def configured_model_supports_affinity(model_id: str, config: dict[str, Any] | None = None) -> bool:
+    """Read one capability without copying the catalog or decrypting model API keys."""
+    from jiuwenswarm.common.model_errors import MODEL_SELECTION_NOT_FOUND, ModelSelectionError
+
+    if config is None:
+        # A scoped connection replaces both model lists. Apply it before reading the disk catalog.
+        config = apply_runtime_model_config({}) or _resolved_config(read_only=True)
+    models = _require_dict(config.get("models") or {}, "models")
+    # Match load_models_config's last-write-wins index, including AgentOS overrides.
+    for source in ("agentos", "defaults"):
+        entries = models.get(source)
+        if not isinstance(entries, list):
+            continue
+        for entry in reversed(entries):
+            if not isinstance(entry, dict) or str(entry.get("model_id") or "").strip() != model_id:
+                continue
+            if source == "agentos" and not _is_configured_agentos_entry(entry):
+                continue
+            client = entry.get("model_client_config")
+            return isinstance(client, dict) and has_kv_cache_affinity_capability(client)
+    raise ModelSelectionError(MODEL_SELECTION_NOT_FOUND, f"unknown model_id {model_id!r}")
+
+
 def load_models_config(config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return an ID-indexed, decrypted snapshot without mutating persisted config."""
-    config = deepcopy(config if config is not None else get_config())
+    # Defaults, AgentOS entries and groups each copy their own mutable
+    # subtree below. Copying the entire application config here doubled
+    # that cost on every model selection, including Minimal admission.
+    config = config if config is not None else get_config()
     models = _require_dict(config.get("models") or {}, "models")
     defaults = _decrypt_model_entries(models.get("defaults") or [])
     agentos = get_agentos_models(config)
@@ -2292,7 +2773,7 @@ def _normalize_model_entry(entry: dict[str, Any]) -> dict[str, Any]:
         if key in saved:
             mcc[key] = saved.pop(key)
     if "verify_ssl" in saved:
-        mcc["verify_ssl"] = bool(saved.pop("verify_ssl"))
+        mcc["verify_ssl"] = coerce_config_bool(saved.pop("verify_ssl"), False)
     for key in ("endpoint_profile", "vendor_key", "plan"):
         if key not in saved:
             continue
@@ -2463,7 +2944,10 @@ def upsert_model_resource(entry: dict[str, Any]) -> dict[str, Any]:
 
 
 def _require_editable_model(models: dict[str, Any], model_id: str) -> None:
-    from jiuwenswarm.common.model_errors import MODEL_SELECTION_FORBIDDEN, ModelSelectionError
+    from jiuwenswarm.common.model_errors import (
+        MODEL_SELECTION_FORBIDDEN,
+        ModelSelectionError,
+    )
 
     if any(entry.get("model_id") == model_id for entry in models.get("agentos") or []):
         raise ModelSelectionError(MODEL_SELECTION_FORBIDDEN, "AgentOS models are read-only")
@@ -2495,10 +2979,10 @@ def _duplicate_api_key_matches(stored_mcc: dict[str, Any] | None, incoming_mcc: 
     - True/False — the resolved credential values are identical/different.
       ``${VAR}`` forms are expanded before comparing (``${API_KEY}`` and its
       expanded value are the same credential); ciphertext compares by its
-      decrypted plaintext; an exec: reference compares by its declaration
-      string — two different commands are different entries even if they
-      resolve to the same secret (different rotation semantics), and the
-      reference itself never resolves here.
+      decrypted plaintext; an exec:/sg:// reference compares by its
+      declaration string — two different references are different entries
+      even if they resolve to the same secret (different rotation semantics),
+      and the reference itself never resolves here.
     """
     from jiuwenswarm.common.credentials.resolver import is_reference
 
@@ -2506,7 +2990,7 @@ def _duplicate_api_key_matches(stored_mcc: dict[str, Any] | None, incoming_mcc: 
         stored = str((mcc or {}).get("api_key") or "")
         if not stored:
             return "", False
-        if is_reference(stored):
+        if is_reference(stored) or is_secret_reference(stored):
             return stored, True
         return resolve_env_vars(public_api_key(stored)), False
 
@@ -2524,35 +3008,29 @@ def _duplicate_api_key_matches(stored_mcc: dict[str, Any] | None, incoming_mcc: 
 def public_api_key(stored_api_key: str) -> str:
     """api_key in the form shown to the frontend.
 
-    Reference -> verbatim (the edit dialog manages the command itself);
+    Reference -> verbatim (the edit dialog manages the reference itself);
     ciphertext -> decrypted when a provider is installed; plaintext ->
     verbatim. Every surface that echoes api_key back to a user (models.get,
     models.list, TUI config.get/models.list) must pass stored values through
     this before display — and the save path recognizes the echoed reference
-    via ``is_reference`` so a round-trip preserves it.
+    via ``is_reference`` / ``is_secret_reference`` so a round-trip preserves it.
     """
     key = str(stored_api_key or "")
     if not key:
         return ""
     from jiuwenswarm.common.credentials.resolver import is_reference
 
-    if is_reference(key):
+    if is_reference(key) or is_secret_reference(key):
         return key
-    crypto = get_crypto_provider()
-    if crypto is not None:
-        try:
-            return crypto.decrypt(key)
-        except Exception:
-            return key
-    return key
+    return _decrypt_model_api_key(key, field_path="models.api_key")
 
 
 def raw_api_key_by_model_id(model_id: str) -> str | None:
-    """Stored exec: reference for ``model_id``, or None for any other form.
+    """Stored exec:/sg:// reference for ``model_id``, or None for any other form.
 
-    Only exec: references need the raw file: get_config() has already
-    replaced them with resolved plaintext, so echoing the resolved chain
-    leaks the secret and a later save would overwrite the reference.
+    Only references need the raw file: get_config() has already replaced
+    them with resolved plaintext, so echoing the resolved chain leaks the
+    secret and a later save would overwrite the reference.
     Plaintext / ${VAR} / ciphertext entries keep the resolved-chain display
     they always had — mapping them raw would show a literal ${VAR}
     placeholder and (worse) make a re-save compare as "changed" against the
@@ -2581,7 +3059,7 @@ def raw_api_keys_by_model_id() -> dict[str, str]:
 
 
 def raw_model_credential_references_by_id() -> dict[str, dict[str, Any]]:
-    """Collect stored exec references so model responses never return their resolved values."""
+    """Collect stored exec:/sg:// references so responses never return resolved values."""
     raw = get_config_raw()
     models = raw.get("models") if isinstance(raw, dict) else None
     if not isinstance(models, dict):
@@ -2607,7 +3085,9 @@ def raw_model_credential_references_by_id() -> dict[str, dict[str, Any]]:
                 continue
             fields: dict[str, Any] = {}
             key = client.get("api_key")
-            if isinstance(key, str) and key.startswith(EXEC_PREFIX):
+            if isinstance(key, str) and (
+                key.startswith(EXEC_PREFIX) or is_secret_reference(key)
+            ):
                 fields["api_key"] = key
             headers = client.get("custom_headers")
             if isinstance(headers, dict):
@@ -2633,20 +3113,24 @@ def _protect_model_key(update: dict[str, Any], current: dict[str, Any]) -> None:
         return
     from jiuwenswarm.common.credentials.resolver import is_reference
 
-    # An exec: reference is neither plaintext nor ciphertext — store as-is.
-    # This also keeps the re-submitted-unchanged flow intact: the
-    # panel echoes the stored reference, the equality check above matches,
-    # and no encrypt/decrypt round-trip can corrupt it.
-    if is_reference(key):
+    # A reference is a declaration, not a secret: exec: runs a command and
+    # sg:// reads a vault record.  Re-encrypting either would corrupt it.
+    if is_reference(key) or is_secret_reference(key):
         return
-    crypto = get_crypto_provider()
+    crypto = _model_crypto_provider()
     if crypto is not None:
         resolved = _decrypt_model_entries([current])[0]
         previous_plaintext = (resolved.get("model_client_config") or {}).get("api_key")
         if previous and key == previous_plaintext:
             client["api_key"] = previous
         else:
-            client["api_key"] = crypto.encrypt(key)
+            current_client = current.get("model_client_config") or {}
+            client["api_key"] = _encrypt_model_api_key(
+                key,
+                model_id=str(update.get("model_id") or current.get("model_id") or ""),
+                api_base=str(client.get("api_base") or current_client.get("api_base") or ""),
+                field_path="models.defaults.model_client_config.api_key",
+            )
 
 
 def _validate_model_candidate(candidate: dict[str, Any]) -> None:
@@ -2789,6 +3273,53 @@ def get_default_models(config: dict[str, Any] | None = None) -> list[dict[str, A
     return entries
 
 
+def configured_selection_names(entries: list[dict[str, Any]]) -> set[str]:
+    """Return every name that picks a configured entry: its model name and its alias."""
+    names: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        names.add(str((entry.get("model_client_config") or {}).get("model_name") or "").strip())
+        names.add(str(entry.get("alias") or "").strip())
+    return names - {""}
+
+
+def selects_login_model(
+    model_name: str | None, *, has_login_auth: bool, config: dict[str, Any] | None = None
+) -> bool:
+    """Whether a requested name picks a login model instead of a configured one.
+
+    The Gateway attaches login credentials by name, so a configured model that shares
+    its name with a login model carries them too; the bare name still means that model.
+    """
+    from jiuwenswarm.common.auth.login_credentials import bare_model_name
+    from jiuwenswarm.common.login_model_name import is_qualified_login_model_name
+
+    if is_qualified_login_model_name(model_name):
+        return True
+    bare_name = bare_model_name(model_name)
+    if not has_login_auth or not bare_name:
+        return False
+    # ``name#index`` picks a configured entry, and a configured name may itself contain ``#``.
+    requested_names = {str(model_name).strip(), bare_name}
+    return requested_names.isdisjoint(configured_selection_names(get_default_models(config)))
+
+
+def _qualified_login_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """Copy a login entry under its ``#login`` selection name, keeping the display name."""
+    from jiuwenswarm.common.login_model_name import qualify_login_model_name
+
+    model_name = str(entry["model_client_config"]["model_name"]).strip()
+    return {
+        **entry,
+        "model_client_config": {
+            **entry["model_client_config"],
+            "model_name": qualify_login_model_name(model_name),
+        },
+        "alias": entry.get("alias") or model_name,
+    }
+
+
 def get_available_models(
     config: dict[str, Any] | None = None, session_id: str | None = None
 ) -> list[dict[str, Any]]:
@@ -2812,26 +3343,26 @@ def get_available_models(
     # 登录送的模型始终叠加进列表（不再受 enable_free_models / Opencode Zen 开关约束；
     # Zen 已停用，免费模型来源就是登录）。
     try:
-        from jiuwenswarm.common.auth.model_catalog import list_login_model_entries
+        from jiuwenswarm.common.auth.model_catalog import list_login_model_entries_bounded
 
-        login_entries = list_login_model_entries(session_id)
+        # The wait must be bounded: a stalled login service would time out the
+        # whole list, including the user's own configured models.
+        login_entries = list_login_model_entries_bounded(session_id)
     except Exception as exc:  # noqa: BLE001 — 登录模型拿不到不该影响已配置模型
         logger.debug("Skip login-provided models: %s", exc)
         return configured
     if not login_entries:
         return configured
 
-    # 同名以用户自配的为准。按**原样**比较，不做大小写归一：``GLM-5.2``（自配）和
-    # ``glm-5.2``（登录送的）是两个模型，归一化会把其中一个藏掉。
-    configured_names = {
-        str((entry.get("model_client_config") or {}).get("model_name") or "").strip()
-        for entry in configured
-        if isinstance(entry, dict)
-    }
+    # 与自配的模型名或别名同名时两个都要列出来：裸名归用户自配的，登录送的换成带 ``#login`` 的选择名，否则按
+    # 名字选模的各层分不清，点了免费的却走自配的 Key。按**原样**比较，不做大小写归一：
+    # ``GLM-5.2``（自配）和 ``glm-5.2``（登录送的）本来就分得开。
+    configured_names = configured_selection_names(configured)
     extra = [
-        entry
+        _qualified_login_entry(entry)
+        if str(entry["model_client_config"]["model_name"]).strip() in configured_names
+        else entry
         for entry in login_entries
-        if str(entry["model_client_config"]["model_name"]).strip() not in configured_names
     ]
     # 登录模型只能追加在配置的模型**之后**：models.list 的 origin_index 就是这里的下标，
     # 保存设置时拿它回查 models.defaults；排到前面会让配置模型的下标错开、保存时写串。
@@ -3025,7 +3556,9 @@ def _transform_front_team_model_config(model_raw: dict[str, Any]) -> dict[str, A
             model_request_config["model"] = raw_model
 
     if model_request_config:
-        from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
+        from jiuwenswarm.common.reasoning_injector import (
+            build_reasoning_model_request_kwargs,
+        )
 
         model_request_config = build_reasoning_model_request_kwargs(
             model_client_config=model_client_config,
@@ -3804,6 +4337,14 @@ def update_swarmflow_budget_in_config(budget: str) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+def _normalize_mcp_server_enabled(server: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy with an existing ``enabled`` field normalized to bool."""
+    normalized = dict(server)
+    if "enabled" in normalized:
+        normalized["enabled"] = coerce_config_bool(normalized["enabled"], False)
+    return normalized
+
+
 def get_mcp_servers() -> list[dict[str, Any]]:
     """合并 config.yaml mcp.servers（command.mcp/TUI 手填）+ mcp/state.json（连接器）。
 
@@ -3838,7 +4379,7 @@ def get_mcp_servers() -> list[dict[str, Any]]:
     state_names = {s["name"] for s in state_mcps}
     merged = [s for s in servers_yaml if s.get("name") not in state_names]
     merged.extend(state_mcps)
-    return merged
+    return [_normalize_mcp_server_enabled(item) for item in merged]
 
 
 def get_config_yaml_mcp_servers() -> list[dict[str, Any]]:
@@ -3887,6 +4428,14 @@ def upsert_mcp_server_in_config(server: dict[str, Any]) -> tuple[dict[str, Any],
     name = str(server.get("name", "")).strip()
     if not name:
         raise ValueError("MCP server name is required")
+    # Direct RPC/TUI updates replace the YAML entry verbatim, so parse the
+    # flag here too; otherwise a string "false" is persisted and the startup
+    # filter (which used to apply bool()) would treat it as enabled.
+    if "enabled" in server:
+        server = {
+            **server,
+            "enabled": coerce_config_bool(server.get("enabled"), False),
+        }
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
     if "mcp" not in data or not isinstance(data["mcp"], dict):
         data["mcp"] = {}
@@ -3934,13 +4483,22 @@ def set_mcp_server_enabled_in_config(name: str, enabled: bool) -> dict[str, Any]
 
 
 def get_mcp_server_config(name: str) -> dict[str, Any] | None:
-    """按名称读取单个 mcp server 配置（原始结构）。"""
+    """按名称读取单个 mcp server 配置，``enabled`` 已归一化为布尔值。"""
     target = str(name or "").strip()
     if not target:
         return None
     for item in get_mcp_servers():
         if str(item.get("name", "")).strip() == target:
             return item
+    if target.startswith("jwapp_"):
+        from jiuwenswarm.common.external_providers import ExternalProviderUnregistered, provider
+
+        try:
+            resolve = getattr(provider("mcp_registry"), "app_server_entry", None)
+        except ExternalProviderUnregistered:
+            return None
+        if resolve:
+            return resolve(target)
     return None
 
 
@@ -4005,7 +4563,7 @@ def upsert_mcp_server(
     from jiuwenswarm.common.external_providers import provider
     mcp_state = provider("mcp_state")
     prior = _mcp_name_in_state(name)
-    enabled = bool(server.get("enabled", True)) if "enabled" in server else None
+    enabled = coerce_config_bool(server.get("enabled"), False) if "enabled" in server else None
     rec = mcp_state.upsert_mcp_record(name, server, state=state,
                             integration_type=_integration_type_for(server),
                             enabled=enabled)
@@ -4013,7 +4571,7 @@ def upsert_mcp_server(
     entry = dict(rec)
     entry["name"] = name
     if "enabled" not in entry:
-        entry["enabled"] = bool(server.get("enabled", True))
+        entry["enabled"] = coerce_config_bool(server.get("enabled", True), False)
     return entry, (not prior)
 
 
@@ -4284,7 +4842,10 @@ def _migrate_legacy_symphony_config(
     if not has_legacy_orchestration and not any(key in symphony for key in _LEGACY_SYMPHONY_SECTIONS):
         return False
 
-    from jiuwenswarm.common.symphony_config import load_symphony_config, migrate_legacy_symphony_config
+    from jiuwenswarm.common.symphony_config import (
+        load_symphony_config,
+        migrate_legacy_symphony_config,
+    )
 
     converted = migrate_legacy_symphony_config(symphony, template=template_data.get("symphony"))
     if converted == symphony:
@@ -4307,6 +4868,29 @@ def _backup_legacy_symphony_config(user_config_path: Path) -> None:
     )
 
 
+def _has_pre_profile_skill_binding(symphony: dict[str, Any]) -> bool:
+    """Keep same-version startups lightweight unless a moved Skill binding exists."""
+    from jiuwenswarm.common import paths
+
+    storage = symphony.get("storage", {})
+    if not isinstance(storage, dict):
+        return False
+    override = resolve_env_vars(storage.get("artifact_root"))
+    if override and not isinstance(override, str):
+        return False
+    try:
+        workspace = paths.get_user_workspace_dir()
+        root = Path(os.path.expandvars(override)).expanduser() if override else paths.get_symphony_dir() / "runtime"
+        marker = root / "runtime.json"
+        if marker.is_symlink() or not marker.is_file():
+            return False
+        identity = json.loads(marker.read_text(encoding="utf-8"))
+        old_skills = workspace.resolve() / paths.PERSONAL_SKILLS_RELATIVE_PATH
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return isinstance(identity, dict) and identity.get("capability_root") == str(old_skills)
+
+
 def _migrate_symphony_graph_on_upgrade(
     user_data: dict[str, Any],
     previous_version: object,
@@ -4319,6 +4903,7 @@ def _migrate_symphony_graph_on_upgrade(
 
     pending = user_data.get(_SYMPHONY_GRAPH_MIGRATION_PENDING)
     pending_version = pending.get("version") if isinstance(pending, dict) else None
+    binding_only = False
     if isinstance(pending_version, str):
         if current_version != pending_version and not is_newer_runtime_version_label(current_version, pending_version):
             return 0
@@ -4328,6 +4913,10 @@ def _migrate_symphony_graph_on_upgrade(
             return 0
         old_graph_dir = None
     elif isinstance(previous_version, str) and is_newer_runtime_version_label(current_version, previous_version):
+        old_graph_dir = None
+    elif previous_version == current_version and _has_pre_profile_skill_binding(user_data["symphony"]):
+        # The layout may already have moved and config_version may already be current.
+        binding_only = True
         old_graph_dir = None
     else:
         return 0
@@ -4350,10 +4939,12 @@ def _migrate_symphony_graph_on_upgrade(
     else:
         try:
             source = Path(old_graph_dir).expanduser().resolve() if isinstance(old_graph_dir, str) else None
-            migrate_legacy_graph(load_symphony_config(user_data), legacy_graph_dir=source)
-        except (OSError, BaseError):
+            migrate_legacy_graph(load_symphony_config(user_data), legacy_graph_dir=source, binding_only=binding_only)
+        except (OSError, BaseError, json.JSONDecodeError, UnicodeDecodeError):
+            # A damaged runtime.json can be restored. Retain the import source until the binding is readable.
             logger.warning("Symphony graph upgrade did not finish; will retry on the next startup", exc_info=True)
-            next_pending = {"version": current_version, "legacy_graph_dir": old_graph_dir}
+            if not binding_only:
+                next_pending = {"version": current_version, "legacy_graph_dir": old_graph_dir}
         except ValueError:
             logger.warning("Symphony graph upgrade skipped: incompatible configuration or storage", exc_info=True)
 
@@ -4498,6 +5089,21 @@ def migrate_config_from_template(
         # Deep merge: template provides defaults, user values preserved.
         # user_data is updated in place, which keeps comments and formatting.
         changes = 0
+        sandbox_template = template_data.get("sandbox")
+        if isinstance(sandbox_template, dict) and "sandbox" in user_data:
+            # Missing keys in an existing section can select a different backend or authentication mode.
+            sandbox = deepcopy(user_data["sandbox"])
+            # Internal Windows JiuwenBox requires authentication even on loopback.
+            windows_internal_sandbox = (
+                sys.platform == "win32"
+                and isinstance(sandbox, dict)
+                and str(sandbox.get("startup_mode") or "").strip().lower() == "internal"
+                and not str(sandbox.get("token") or "").strip()
+                and "use_random_token" not in sandbox
+            )
+            if windows_internal_sandbox and sandbox_template.get("use_random_token") is True:
+                sandbox["use_random_token"] = True
+            template_data["sandbox"] = sandbox
         template_extensions = template_data.get("extensions")
         local_extension_dirs = "${EXTENSION_DIRS:-};jiuwenswarm/extensions"
         if (
@@ -4724,7 +5330,7 @@ def _clear_sandbox_api_token_cache_for_tests() -> None:
 
 
 def _coerce_optional_positive_int(
-    value: Any, *, field: str, allow_zero: bool = False
+    value: Any, *, field_name: str, allow_zero: bool = False
 ) -> Optional[int]:
     """把 yaml/json 来的 idle 配置值归一化为 ``Optional[int]``.
 
@@ -4738,7 +5344,7 @@ def _coerce_optional_positive_int(
     if isinstance(value, bool):
         # bool 是 int 子类, 必须先排掉; ``True`` -> 1 这种隐式转换在配置文件里
         # 几乎肯定是误写, 不要静默放行。
-        raise ValueError(f"{field} must be a number, not a boolean")
+        raise ValueError(f"{field_name} must be a number, not a boolean")
     if isinstance(value, str):
         text = value.strip()
         if not text:
@@ -4750,13 +5356,13 @@ def _coerce_optional_positive_int(
                 number = int(float(text))
             except ValueError as exc:
                 raise ValueError(
-                    f"{field} must parse as an integer of seconds, got {value!r}"
+                    f"{field_name} must parse as an integer of seconds, got {value!r}"
                 ) from exc
     elif isinstance(value, (int, float)):
         number = int(value)
     else:
         raise ValueError(
-            f"{field} must be number or string, got {type(value).__name__}"
+            f"{field_name} must be number or string, got {type(value).__name__}"
         )
     if not allow_zero and number <= 0:
         return None
@@ -4791,11 +5397,11 @@ def _ensure_sandbox_runtime_shape(runtime: Any) -> dict[str, Any]:
         # ``<= 0`` 归一化成 ``None`` (= 禁用淘汰), 与 jiuwenbox server 端
         # ``TimeoutPolicy.idle_timeout`` 的语义对齐。
         out["idle_ttl_seconds"] = _coerce_optional_positive_int(
-            runtime["idle_ttl_seconds"], field="sandbox.idle_ttl_seconds",
+            runtime["idle_ttl_seconds"], field_name="sandbox.idle_ttl_seconds",
         )
     if "idle_check_interval" in runtime:
         out["idle_check_interval"] = _coerce_optional_positive_int(
-            runtime["idle_check_interval"], field="sandbox.idle_check_interval",
+            runtime["idle_check_interval"], field_name="sandbox.idle_check_interval",
         )
     return out
 
@@ -4805,6 +5411,8 @@ def resolve_sandbox_enabled(sandbox: Any) -> bool:
 
     if not isinstance(sandbox, dict):
         return False
+    if _normalize_sandbox_startup_mode(sandbox.get("startup_mode")) == "dll":
+        return sandbox.get("enabled") is True
     if "enabled" in sandbox:
         return bool(sandbox["enabled"])
     return (
@@ -4814,13 +5422,14 @@ def resolve_sandbox_enabled(sandbox: Any) -> bool:
     )
 
 
-def get_sandbox_runtime() -> dict[str, Any]:
+def get_sandbox_runtime(*, config: dict[str, Any] | None = None) -> dict[str, Any]:
     """返回 sandbox runtime 当前内容 (含缺省字段填充)。
 
     直接从 ``sandbox.<key>`` 扁平字段读。``enabled`` 缺失时从已配置的
     JiuwenBox 端点推导，其他字段缺失时用 ``_SANDBOX_RUNTIME_DEFAULTS``。
+    传入 config 时使用调用方已有的快照。
     """
-    cfg = get_config() or {}
+    cfg = (get_config() if config is None else config) or {}
     sandbox = cfg.get("sandbox")
     if not isinstance(sandbox, dict):
         return _ensure_sandbox_runtime_shape(None)
@@ -4887,9 +5496,9 @@ def _normalize_preserve_file_sharing_mode(value: Any) -> str | None:
     return text
 
 
-_VALID_SANDBOX_STARTUP_MODES = ("internal", "external")
+_VALID_SANDBOX_STARTUP_MODES = ("internal", "external", "dll")
 _DEFAULT_SANDBOX_STARTUP_MODE = "internal"
-_DEFAULT_SANDBOX_POLICY_FILE = "code-agent-policy.yaml"
+_DEFAULT_SANDBOX_POLICY_FILE = "windows-policy.yaml" if sys.platform == "win32" else "code-agent-policy.yaml"
 
 # Public re-exports for callers that need to fall back to / advertise defaults
 # (e.g. agent_ws_server 把缺省值持久化到 config.yaml, 让重启后 get_sandbox_endpoint
@@ -4910,7 +5519,7 @@ def _normalize_sandbox_startup_mode(value: Any) -> str:
 
 def get_sandbox_startup_mode() -> str:
     """返回 ``sandbox.startup_mode``: ``internal`` (agent-server 拉起 jiuwenbox)
-    或 ``external`` (用户自己启动 jiuwenbox)。
+    、``external`` (用户自己启动 jiuwenbox) 或 ``dll`` (Windows 本机 Guard)。
 
     未配置时默认 ``internal`` (当前 code-agent 模式预期行为)。
     """
@@ -4920,16 +5529,7 @@ def get_sandbox_startup_mode() -> str:
 
 
 def get_sandbox_startup_mode_explicit() -> str | None:
-    """同 :func:`get_sandbox_startup_mode`, 但仅返回 ``config.yaml`` 里**显式**
-    写出的合法值 (``internal`` / ``external``); 未配置 / 空串 / 非法值都返回
-    ``None``。
-
-    用途: agent-server boot 时判断要不要自动拉起 jiuwenbox 子进程。
-    ``get_sandbox_startup_mode`` 默认归一会把缺失字段变成 ``internal``, 那样
-    会让从来没碰过沙箱的用户在升级到带 bootstrap 逻辑的版本后, 突然多出一个
-    jiuwenbox 进程。靠这个 ``_explicit`` 变体可以严格区分 "用户主动选了 internal"
-    和 "字段不存在, 走的默认"。
-    """
+    """Return a valid startup mode explicitly written in config.yaml."""
     cfg = get_config() or {}
     sandbox = cfg.get("sandbox") or {}
     raw = sandbox.get("startup_mode")
@@ -4939,6 +5539,31 @@ def get_sandbox_startup_mode_explicit() -> str | None:
     if text not in _VALID_SANDBOX_STARTUP_MODES:
         return None
     return text
+
+
+def is_dll_sandbox_enabled() -> bool:
+    """Check whether the configuration explicitly enables local DLL Guard."""
+    sandbox = (get_config() or {}).get("sandbox")
+    return (
+        isinstance(sandbox, dict)
+        and _normalize_sandbox_startup_mode(sandbox.get("startup_mode")) == "dll"
+        and sandbox.get("enabled") is True
+    )
+
+
+def is_internal_jiuwenbox_startup_enabled() -> bool:
+    """Check whether this instance should start and wait for its own JiuwenBox."""
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
+        return False
+    sandbox = (get_config() or {}).get("sandbox")
+    if not isinstance(sandbox, dict):
+        return False
+    return (
+        str(sandbox.get("startup_mode") or "").strip().lower() == "internal"
+        # Legacy configs opted in by setting startup_mode without an enabled key.
+        and bool(sandbox.get("enabled", True))
+        and str(sandbox.get("type") or "").strip().lower() != "adx-environment"
+    )
 
 
 def get_sandbox_token_config() -> tuple[str, bool]:
@@ -4952,7 +5577,7 @@ def get_sandbox_token_config() -> tuple[str, bool]:
     if not isinstance(sandbox, dict):
         sandbox = {}
     token = str(sandbox.get("token") or "").strip()
-    use_random = bool(sandbox.get("use_random_token", False))
+    use_random = coerce_config_bool(sandbox.get("use_random_token", False), False)
     return token, use_random
 
 
@@ -5015,6 +5640,18 @@ def sync_sandbox_api_token_environ(token: str | None) -> None:
         os.environ.pop(JIUWENBOX_API_TOKEN_ENV, None)
 
 
+def _update_sandbox_fields(fields: dict[str, Any]) -> None:
+    def mutate(data: dict[str, Any]) -> dict[str, Any]:
+        sandbox = data.get("sandbox")
+        if not isinstance(sandbox, dict):
+            sandbox = {}
+            data["sandbox"] = sandbox
+        sandbox.update(fields)
+        return data
+
+    update_config(mutate)
+
+
 def update_sandbox_startup_mode(mode: str) -> str:
     """写入 ``sandbox.startup_mode`` 到 config.yaml; 返回归一化后的值。"""
     normalized = _normalize_sandbox_startup_mode(mode)
@@ -5022,11 +5659,7 @@ def update_sandbox_startup_mode(mode: str) -> str:
         raise ValueError(
             f"startup_mode must be one of {_VALID_SANDBOX_STARTUP_MODES}, got {mode!r}",
         )
-    data = _load_yaml_round_trip(_CONFIG_YAML_PATH)
-    if "sandbox" not in data or not isinstance(data.get("sandbox"), dict):
-        data["sandbox"] = {}
-    data["sandbox"]["startup_mode"] = normalized
-    _dump_yaml_round_trip(_CONFIG_YAML_PATH, data)
+    _update_sandbox_fields({"startup_mode": normalized})
     return normalized
 
 
@@ -5041,41 +5674,12 @@ def _looks_like_bare_filename(value: str) -> bool:
 
 
 def _jiuwenbox_configs_dir() -> Path | None:
-    """探测仓库或安装位置上的 ``jiuwenbox/configs/`` 目录。
-
-    优先在仓库目录树里寻找 (开发场景, ``jiuwenbox/src/jiuwenbox/configs``);
-    失败再尝试已 ``pip install`` 的 jiuwenbox 包内 ``configs/``。
-    """
-    here = Path(__file__).resolve()
-
-    for ancestor in here.parents[1:7]:
-        for candidate in (
-            ancestor / "jiuwenbox" / "src" / "jiuwenbox" / "configs",
-            ancestor / "jiuwenbox" / "configs",
-        ):
-            if candidate.is_dir():
-                return candidate
+    """Locate the policy templates shipped by openjiuwen-security."""
     try:
-        import jiuwenbox  # type: ignore[import-not-found]
-    except ImportError:
+        configs = Path(distribution("openjiuwen-security").locate_file("jiuwenbox/configs"))
+    except PackageNotFoundError:
         return None
-    try:
-        pkg_dir = Path(jiuwenbox.__file__).resolve().parent
-    except Exception:  # noqa: BLE001
-        return None
-    # wheel 安装版: policy 模板随包打入 ``<site-packages>/jiuwenbox/configs/``。
-    direct = pkg_dir / "configs"
-    if direct.is_dir():
-        return direct
-
-    for steps_up in (2, 3):
-        candidate = pkg_dir
-        for _ in range(steps_up):
-            candidate = candidate.parent
-        candidate = candidate / "configs"
-        if candidate.is_dir():
-            return candidate
-    return None
+    return configs if configs.is_dir() else None
 
 
 def resolve_sandbox_policy_path(value: str | None) -> Path | None:
@@ -5111,7 +5715,7 @@ def get_sandbox_policy_file() -> str:
 def get_sandbox_policy_path() -> Path | None:
     """返回 ``sandbox.policy_file`` 解析后的绝对路径。
 
-    未配置时回落到 ``_DEFAULT_SANDBOX_POLICY_FILE`` (即 ``code-agent-policy.yaml``);
+    未配置时使用平台默认模板 (Windows 为 ``windows-policy.yaml``，Linux 为 ``code-agent-policy.yaml``);
     解析失败 (例如仅给文件名但 ``configs/`` 不可达) 返回 None。
     """
     raw = get_sandbox_policy_file() or _DEFAULT_SANDBOX_POLICY_FILE
@@ -5123,29 +5727,35 @@ def update_sandbox_policy_file(value: str) -> str:
     text = str(value or "").strip()
     if not text:
         raise ValueError("policy_file must be non-empty")
-    data = _load_yaml_round_trip(_CONFIG_YAML_PATH)
-    if "sandbox" not in data or not isinstance(data.get("sandbox"), dict):
-        data["sandbox"] = {}
-    data["sandbox"]["policy_file"] = text
-    _dump_yaml_round_trip(_CONFIG_YAML_PATH, data)
+    _update_sandbox_fields({"policy_file": text})
     return text
 
 
-def get_sandbox_endpoint() -> dict[str, Any]:
+def get_sandbox_endpoint(*, config: dict[str, Any] | None = None) -> dict[str, Any]:
     """返回 ``sandbox.url`` / ``sandbox.type`` / ``sandbox.preserve_file_sharing_mode``
     / ``sandbox.startup_mode`` / ``sandbox.policy_file``。
 
     ``preserve_file_sharing_mode`` 缺省或为空时返回空串, 由调用方决定默认值
     (当前只有 ``"mount"``)。 ``startup_mode`` 未配置时回落到 ``internal``;
     ``policy_file`` 未配置时返回空串 (由调用方决定默认 policy)。
+    传入 config 时使用调用方已有的快照。
 
     Raises:
         ValueError: yaml 里 ``preserve_file_sharing_mode`` 写了非法值时, 直接
             把 :func:`_normalize_preserve_file_sharing_mode` 的异常向上抛, 由
             调用方决定要不要兜底 (例如 TUI 命令层会回执给用户看明确错误)。
     """
-    cfg = get_config() or {}
+    cfg = (get_config() if config is None else config) or {}
     sandbox = cfg.get("sandbox") or {}
+    startup_mode = _normalize_sandbox_startup_mode(sandbox.get("startup_mode"))
+    if startup_mode == "dll":
+        return {
+            "url": "",
+            "type": "",
+            "preserve_file_sharing_mode": "",
+            "startup_mode": startup_mode,
+            "policy_file": "",
+        }
     mode = _normalize_preserve_file_sharing_mode(sandbox.get("preserve_file_sharing_mode"))
     sandbox_type = str(sandbox.get("type") or "").strip().lower()
     if sandbox_type == "yuanrong":
@@ -5224,45 +5834,6 @@ def update_sandbox_endpoint(
     if executor is not None:
         executor_value = str(executor).strip()
 
-    data = _load_yaml_round_trip(_CONFIG_YAML_PATH)
-    if "sandbox" not in data or not isinstance(data.get("sandbox"), dict):
-        data["sandbox"] = {}
-    data["sandbox"]["url"] = url_value
-    data["sandbox"]["type"] = type_value
-    if mode_value is not None:
-        data["sandbox"]["preserve_file_sharing_mode"] = mode_value
-    if startup_value is not None:
-        data["sandbox"]["startup_mode"] = startup_value
-    if policy_value is not None:
-        data["sandbox"]["policy_file"] = policy_value
-    if executor_value is not None:
-        data["sandbox"]["executor"] = executor_value
-
-    optional_writes: dict[str, Any] = {}
-    if image is not None:
-        optional_writes["image"] = str(image).strip()
-    if workdir is not None:
-        optional_writes["workdir"] = str(workdir).strip()
-    if mounts is not None:
-        if not isinstance(mounts, list):
-            raise ValueError("mounts must be a list")
-        optional_writes["mounts"] = mounts
-    if cpu is not None:
-        optional_writes["cpu"] = int(cpu)
-    if cpu_limit is not None:
-        optional_writes["cpu_limit"] = int(cpu_limit)
-    if memory is not None:
-        optional_writes["memory"] = int(memory)
-    if mem_limit is not None:
-        optional_writes["mem_limit"] = int(mem_limit)
-    if rootfs is not None:
-        if not isinstance(rootfs, dict):
-            raise ValueError("rootfs must be a dict")
-        optional_writes["rootfs"] = rootfs
-    for key, value in optional_writes.items():
-        data["sandbox"][key] = value
-
-    _dump_yaml_round_trip(_CONFIG_YAML_PATH, data)
     result: dict[str, Any] = {"url": url_value, "type": type_value}
     if mode_value is not None:
         result["preserve_file_sharing_mode"] = mode_value
@@ -5272,7 +5843,28 @@ def update_sandbox_endpoint(
         result["policy_file"] = policy_value
     if executor_value is not None:
         result["executor"] = executor_value
-    result.update(optional_writes)
+
+    if image is not None:
+        result["image"] = str(image).strip()
+    if workdir is not None:
+        result["workdir"] = str(workdir).strip()
+    if mounts is not None:
+        if not isinstance(mounts, list):
+            raise ValueError("mounts must be a list")
+        result["mounts"] = mounts
+    if cpu is not None:
+        result["cpu"] = int(cpu)
+    if cpu_limit is not None:
+        result["cpu_limit"] = int(cpu_limit)
+    if memory is not None:
+        result["memory"] = int(memory)
+    if mem_limit is not None:
+        result["mem_limit"] = int(mem_limit)
+    if rootfs is not None:
+        if not isinstance(rootfs, dict):
+            raise ValueError("rootfs must be a dict")
+        result["rootfs"] = rootfs
+    _update_sandbox_fields(result)
     return result
 
 
@@ -5308,11 +5900,7 @@ def update_sandbox_preserve_file_sharing_mode(mode: str) -> str:
         raise ValueError(
             f"preserve_file_sharing_mode must be one of {_VALID_PRESERVE_FILE_SHARING_MODES}"
         )
-    data = _load_yaml_round_trip(_CONFIG_YAML_PATH)
-    if "sandbox" not in data or not isinstance(data.get("sandbox"), dict):
-        data["sandbox"] = {}
-    data["sandbox"]["preserve_file_sharing_mode"] = normalized
-    _dump_yaml_round_trip(_CONFIG_YAML_PATH, data)
+    _update_sandbox_fields({"preserve_file_sharing_mode": normalized})
     return normalized
 
 
@@ -5332,48 +5920,47 @@ def update_sandbox_runtime(patch: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(patch, dict):
         raise ValueError("patch must be an object")
 
-    current = get_sandbox_runtime()
-    merged = dict(current)
+    merged: dict[str, Any] = {}
 
-    if "enabled" in patch:
-        merged["enabled"] = bool(patch["enabled"])
-    if "fallback_on_failure" in patch:
-        merged["fallback_on_failure"] = bool(patch["fallback_on_failure"])
-    if "excluded_commands" in patch:
-        value = patch["excluded_commands"]
-        if not isinstance(value, list):
-            raise ValueError("excluded_commands must be a list")
-        merged["excluded_commands"] = [
-            str(p) for p in value if str(p).strip()
-        ]
-    if "files" in patch:
-        files = patch["files"] or {}
-        if not isinstance(files, dict):
-            raise ValueError("files must be an object")
-        allow = files.get("allow")
-        deny = files.get("deny")
-        merged["files"] = {
-            "allow": list(allow) if isinstance(allow, list) else merged["files"]["allow"],
-            "deny": list(deny) if isinstance(deny, list) else merged["files"]["deny"],
-        }
-    if "idle_ttl_seconds" in patch:
-        merged["idle_ttl_seconds"] = _coerce_optional_positive_int(
-            patch["idle_ttl_seconds"], field="sandbox.idle_ttl_seconds",
-        )
-    if "idle_check_interval" in patch:
-        merged["idle_check_interval"] = _coerce_optional_positive_int(
-            patch["idle_check_interval"], field="sandbox.idle_check_interval",
-        )
+    def mutate(data: dict[str, Any]) -> dict[str, Any]:
+        merged.update(get_sandbox_runtime())
+        if "enabled" in patch:
+            merged["enabled"] = bool(patch["enabled"])
+        if "fallback_on_failure" in patch:
+            merged["fallback_on_failure"] = bool(patch["fallback_on_failure"])
+        if "excluded_commands" in patch:
+            value = patch["excluded_commands"]
+            if not isinstance(value, list):
+                raise ValueError("excluded_commands must be a list")
+            merged["excluded_commands"] = [str(p) for p in value if str(p).strip()]
+        if "files" in patch:
+            files = patch["files"] or {}
+            if not isinstance(files, dict):
+                raise ValueError("files must be an object")
+            allow = files.get("allow")
+            deny = files.get("deny")
+            merged["files"] = {
+                "allow": list(allow) if isinstance(allow, list) else merged["files"]["allow"],
+                "deny": list(deny) if isinstance(deny, list) else merged["files"]["deny"],
+            }
+        if "idle_ttl_seconds" in patch:
+            merged["idle_ttl_seconds"] = _coerce_optional_positive_int(
+                patch["idle_ttl_seconds"], field_name="sandbox.idle_ttl_seconds",
+            )
+        if "idle_check_interval" in patch:
+            merged["idle_check_interval"] = _coerce_optional_positive_int(
+                patch["idle_check_interval"], field_name="sandbox.idle_check_interval",
+            )
 
-    data = _load_yaml_round_trip(_CONFIG_YAML_PATH)
-    if "sandbox" not in data or not isinstance(data.get("sandbox"), dict):
-        data["sandbox"] = {}
-    sandbox_block = data["sandbox"]
-    # 写入扁平 runtime 字段。enabled 只持久化调用方的显式更新，
-    # 避免将 get_sandbox_runtime() 的派生值反写为新配置。
-    for key in _SANDBOX_RUNTIME_KEYS:
-        if key == "enabled" and "enabled" not in patch:
-            continue
-        sandbox_block[key] = merged[key]
-    _dump_yaml_round_trip(_CONFIG_YAML_PATH, data)
+        sandbox = data.get("sandbox")
+        if not isinstance(sandbox, dict):
+            sandbox = {}
+            data["sandbox"] = sandbox
+        # Persist enabled only when explicitly set, since it can be derived.
+        for key in _SANDBOX_RUNTIME_KEYS:
+            if key != "enabled" or "enabled" in patch:
+                sandbox[key] = merged[key]
+        return data
+
+    update_config(mutate)
     return merged

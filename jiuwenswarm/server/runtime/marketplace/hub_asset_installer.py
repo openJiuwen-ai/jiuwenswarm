@@ -231,6 +231,7 @@ async def install_hub_asset_package(
         checksum_sha256=artifact.checksum_sha256,
         installed_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         source_id=resolved_source_id,
+        update_time=int(detail.update_time or 0),
     )
     try:
         if state_store is not None:

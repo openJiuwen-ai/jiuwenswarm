@@ -310,7 +310,7 @@ def patch_session_roots(monkeypatch, sessions_root):
         lambda: sessions_root,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
         lambda: sessions_root,
     )
 
@@ -346,6 +346,40 @@ def test_interface_deep_parse_stream_chunk_preserves_tool_update():
         "tool_name": "read_file",
         "status": "in_progress",
     }
+
+
+def test_parse_stream_chunk_preserves_todo_updated_session_id():
+    chunk = types.SimpleNamespace(
+        type="todo.updated",
+        payload={
+            "todos": [{"id": "t1", "content": "task", "status": "pending"}],
+            "session_id": "sess-1",
+        },
+    )
+
+    shared = parse_stream_chunk(chunk)
+    deep = interface_deep_module.JiuWenSwarmDeepAdapter._parse_stream_chunk(chunk)
+
+    expected = {
+        "event_type": "todo.updated",
+        "todos": [{"id": "t1", "content": "task", "status": "pending"}],
+        "session_id": "sess-1",
+    }
+    assert shared == expected
+    assert deep == expected
+
+
+def test_parse_stream_chunk_omits_blank_todo_updated_session_id():
+    chunk = types.SimpleNamespace(
+        type="todo.updated",
+        payload={"todos": [], "session_id": "  "},
+    )
+
+    shared = parse_stream_chunk(chunk)
+    deep = interface_deep_module.JiuWenSwarmDeepAdapter._parse_stream_chunk(chunk)
+
+    assert shared == {"event_type": "todo.updated", "todos": []}
+    assert deep == {"event_type": "todo.updated", "todos": []}
 
 
 def test_parse_stream_chunk_converts_session_budget_exhaustion_to_chat_error():
@@ -1151,6 +1185,8 @@ async def test_handle_session_create_returns_session_id(monkeypatch, tmp_path):
                 "workMode": "work",
                 "persist_session": False,
                 "moa_enabled": False,
+                "moa_model_enabled": True,
+                "moa_model_enabled": True,
                 "prewarm_hit": True,
                 "prewarm_status": "ready",
             },
@@ -1584,10 +1620,18 @@ async def test_handle_tui_explicit_create_preserves_existing_project_binding(
         fake_encode_agent_response_for_wire,
     )
     original_project_dir = str(tmp_path / "original-project")
+    from jiuwenswarm.server.runtime.session import project_store
     from jiuwenswarm.server.runtime.session.session_metadata import (
         init_session_metadata,
     )
 
+    original_project = project_store.Project(
+        project_id="proj_original", name="original", project_dir=original_project_dir, work_mode="code",
+    )
+    monkeypatch.setattr(
+        project_store, "get_project_by_id",
+        lambda project_id, cache_bust=False: original_project if project_id == original_project.project_id else None,
+    )
     init_session_metadata(
         session_id="tui_binding_stable",
         channel_id="tui",
@@ -1599,14 +1643,6 @@ async def test_handle_tui_explicit_create_preserves_existing_project_binding(
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.project_store.find_or_create_code_project_for_tui_params",
         lambda _params: pytest.fail("existing explicit ID must not create or rebind a project"),
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.session.project_store.resolve_session_project_binding",
-        lambda project_id, project_dir: (project_id, project_dir, None, None),
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.session.project_store.get_project_by_id",
-        lambda project_id, cache_bust=True: types.SimpleNamespace(work_mode="code"),
     )
 
     async def register(request_id: str, project_dir: str):
@@ -1743,21 +1779,11 @@ async def test_handle_session_create_injected_default_work_mode_does_not_mismatc
 
     from jiuwenswarm.server.runtime.session import project_store
 
-    code_project = types.SimpleNamespace(
+    code_project = project_store.Project(
         project_id="proj_code",
+        name="code",
         project_dir=str(tmp_path / "code_proj"),
         work_mode="code",
-        hidden=False,
-    )
-    monkeypatch.setattr(
-        project_store,
-        "resolve_session_project_binding",
-        lambda project_id, project_dir: (
-            "proj_code",
-            code_project.project_dir,
-            None,
-            None,
-        ),
     )
     monkeypatch.setattr(
         project_store,
@@ -1789,7 +1815,10 @@ async def test_handle_session_create_injected_default_work_mode_does_not_mismatc
                 "projectDir": code_project.project_dir,
                 "workMode": "code",
                 "persist_session": False,
+                "permission_selection": {"profile": "full_access", "revision": 0},
                 "moa_enabled": False,
+                "moa_model_enabled": True,
+                "moa_model_enabled": True,
                 "prewarm_hit": True,
                 "prewarm_status": "ready",
             },
@@ -1881,6 +1910,8 @@ async def legacy_handle_session_create_acks_before_async_kvc(monkeypatch, tmp_pa
                 "workMode": "work",
                 "persist_session": False,
                 "moa_enabled": False,
+                "moa_model_enabled": True,
+                "moa_model_enabled": True,
                 "prewarm_hit": True,
                 "prewarm_status": "ready",
             },
@@ -1954,7 +1985,10 @@ async def test_handle_session_create_prepares_team_before_ack(monkeypatch, tmp_p
                 "projectDir": "",
                 "workMode": "work",
                 "persist_session": False,
+                "permission_selection": {"profile": "full_access", "revision": 0},
                 "moa_enabled": False,
+                "moa_model_enabled": True,
+                "moa_model_enabled": True,
                 "prewarm_hit": False,
                 "prewarm_status": "bypassed",
             },
@@ -2276,7 +2310,10 @@ async def test_handle_session_create_prewarm_miss_preserves_success_contract(
                 "projectDir": "",
                 "workMode": "work",
                 "persist_session": False,
+                "permission_selection": {"profile": "full_access", "revision": 0},
                 "moa_enabled": False,
+                "moa_model_enabled": True,
+                "moa_model_enabled": True,
                 "prewarm_hit": False,
                 "prewarm_status": "warming",
             },
@@ -2970,6 +3007,8 @@ async def test_handle_session_switch_delegates_product_lifecycle(
             "session_id": "sess_002",
             "mode": resolved_mode,
             "moa_enabled": False,
+            "moa_model_enabled": True,
+            "moa_model_enabled": True,
             "switched": True,
         },
         "ok": True,
@@ -3073,6 +3112,8 @@ async def test_handle_session_switch_records_foreground_before_ack(monkeypatch):
                 "session_id": "sess_002",
                 "mode": "agent.plan",
                 "moa_enabled": False,
+                "moa_model_enabled": True,
+                "moa_model_enabled": True,
                 "switched": True,
             },
             "ok": True,
@@ -3939,7 +3980,7 @@ async def test_handle_session_delete_initializes_persistent_checkpointer(monkeyp
         fake_encode_agent_response_for_wire,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
         lambda: sessions_root,
     )
     monkeypatch.setattr(
@@ -4042,7 +4083,7 @@ async def legacy_handle_session_delete_drains_runtime_before_kvc_and_checkpoint_
         fake_encode_agent_response_for_wire,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
         lambda: sessions_root,
     )
     monkeypatch.setattr(
@@ -4138,7 +4179,7 @@ async def legacy_handle_session_delete_keeps_state_when_cleanup_fails(
         fake_encode_agent_response_for_wire,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
         lambda: sessions_root,
     )
     monkeypatch.setattr(
@@ -4216,7 +4257,7 @@ async def legacy_handle_session_delete_unbinds_team_session(monkeypatch, tmp_pat
         fake_encode_agent_response_for_wire,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
         lambda: sessions_root,
     )
     monkeypatch.setattr(
@@ -4297,7 +4338,7 @@ async def test_handle_session_delete_defers_when_checkpointer_unavailable(monkey
         fake_encode_agent_response_for_wire,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
         lambda: sessions_root,
     )
     monkeypatch.setattr(
@@ -4639,10 +4680,43 @@ def test_build_context_processor_rail_uses_summary_offloader_config(monkeypatch)
                 "keep_last_round": False,
             },
         ),
-        ("DialogueCompressor", {"tokens_threshold": 100000}),
+        ("DialogueCompressor", {"tokens_threshold": 100000, "use_streaming": True}),
     ]
     assert rail.processors[-1][0] == "SymphonyRetrievalCompactProcessor"
     assert isinstance(rail.processors[-1][1], SymphonyRetrievalCompactProcessorConfig)
+
+
+def test_build_context_processor_rail_defaults_compressor_streaming(monkeypatch):
+    monkeypatch.setattr(
+        interface_deep_module,
+        "ContextProcessorRail",
+        FakeContextProcessorRail,
+    )
+    adapter = DeepAdapterHarness()
+    context_engine_config = {
+        "dialogue_compressor_config": {"tokens_threshold": 100000},
+        "current_round_compressor_config": {
+            "keep_recent_messages": 4,
+            "use_streaming": False,
+        },
+        "round_level_compressor_config": {"keep_recent_messages": 0},
+    }
+
+    rail = adapter.build_context_processor_rail_for_test(
+        {"context_engine_config": context_engine_config}
+    )
+
+    assert isinstance(rail, FakeContextProcessorRail)
+    assert rail.processors[:-1] == [
+        ("DialogueCompressor", {"tokens_threshold": 100000, "use_streaming": True}),
+        (
+            "CurrentRoundCompressor",
+            {"keep_recent_messages": 4, "use_streaming": False},
+        ),
+        ("RoundLevelCompressor", {"keep_recent_messages": 0, "use_streaming": True}),
+    ]
+    assert "use_streaming" not in context_engine_config["dialogue_compressor_config"]
+    assert "use_streaming" not in context_engine_config["round_level_compressor_config"]
 
 
 def test_build_context_processor_rail_prefers_summary_offloader_config(monkeypatch):

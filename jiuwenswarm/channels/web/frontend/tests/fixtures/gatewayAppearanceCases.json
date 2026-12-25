@@ -71,6 +71,25 @@
     "valid": true
   },
   {
+    "name": "sidebar, hover and conversation tokens",
+    "appearance": {
+      "surface": "translucent",
+      "tokens": {
+        "--color-sidebar-surface": "#F6E0BE",
+        "--color-settings-nav-surface": "#f6e0be",
+        "--color-surface-floating": "rgba(246, 224, 190, 0.95)",
+        "--color-sidebar-action-hover": "#ecd3a8",
+        "--color-conversation-active-hover-surface": "#e3bf86",
+        "--color-icon-btn-hover-surface": "rgba(120, 80, 20, 0.08)",
+        "--color-chat-bubble-user": "rgba(255, 250, 240, 0.72)",
+        "--color-chat-bubble-assistant": "rgba(255, 255, 255, 0.5)",
+        "--color-chat-message-text": "#3b2a14",
+        "--color-chat-message-meta": "#8a7458"
+      }
+    },
+    "valid": true
+  },
+  {
     "name": "empty object",
     "appearance": {},
     "valid": false

@@ -389,7 +389,7 @@ def test_chat_send_schema_documents_skill_scene_fields() -> None:
 
 
 def test_skill_creator_router_resource_exists() -> None:
-    from jiuwenswarm.common.utils import get_builtin_skills_dir
+    from jiuwenswarm.common.paths import get_builtin_skills_dir
 
     router = (get_builtin_skills_dir() / "workswarm-builtin" / "references" / "capabilities") / "skill-creator" / "SKILL.md"
     assert router.is_file()

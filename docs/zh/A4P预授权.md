@@ -14,6 +14,8 @@ JiuwenSwarm 基于 openJiuwen Agent Protocol 的 A4P SDK 提供该能力，目�
 
 开关按应用生效，可在空白新建会话页打开设置并修改。授权卡按实际会话查询待审批记录。
 
+个人版保存开关后，Code 和 Deep 会话从下一轮请求起使用新设置，无需重启服务。
+
 在 **设置 → 实验功能 → A4P 预授权** 中开启。默认关闭，仅在“默认权限”模式下生效；智能审批和完全权限模式不注入 A4P 授权提示词、不提供预授权工具，也不使用 A4P token 放行调用。**企业版**下安全护栏与 A4P 相互独立：定时任务只要开启权限护栏就会接入规则判断，A4P 只影响 `ask` 是否可用 cron intent token 放行。**个人版**定时任务默认仍不挂该权限护栏；开启 A4P 后才会按实验开关接入。也可在 `config.yaml` 中配置：
 
 ```yaml
@@ -132,7 +134,7 @@ sequenceDiagram
     participant Server as A4P Server
     participant Front as Web 前端
     participant User as 用户
-    participant Store as cron_intent_tokens.sqlite3
+    participant Store as A4P cron token store
 
     Agent->>Cron: 创建 disabled cron job(enabled=false)
     Cron-->>Agent: job.id
@@ -170,7 +172,7 @@ sequenceDiagram
 sequenceDiagram
     participant Cron as Cron Scheduler
     participant Rail as PermissionInterruptRail
-    participant Store as cron_intent_tokens.sqlite3
+    participant Store as A4P cron token store
     participant Runtime as A4P Runtime
     participant Server as A4P Server
     participant Agent as LLM Agent
@@ -217,7 +219,7 @@ sequenceDiagram
 | 授权类型 | 默认有效期 | 保存方式 |
 |---|---|---|
 | 会话授权 | 1 小时 | 当前服务进程内保存；重启服务或关闭 A4P 后不保留 |
-| 定时任务授权 | 30 天 | 与具体任务绑定并持久化保存 |
+| 定时任务授权 | 30 天 | 与具体任务绑定并持久化保存。个人版写入本地 `cron_intent_tokens.sqlite3`；企业版写入网关库 `a4p_cron_intent_token`，任意 AgentServer 都能读取 |
 
 申请时可指定有效期，定时任务应覆盖计划执行的持续时间。用户确认等待时间为 3 分钟。
 

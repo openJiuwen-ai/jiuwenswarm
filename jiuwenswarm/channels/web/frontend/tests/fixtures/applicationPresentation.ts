@@ -32,4 +32,5 @@ export {
 export {
   PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE,
   PRESENTATION_LAUNCHER_OBSTACLE_EVENT,
+  usePresentationLauncherObstacle,
 } from '../../src/utils/presentationLauncherObstacle.ts';

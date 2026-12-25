@@ -1,0 +1,65 @@
+{
+  "name": "Popover",
+  "allowChildren": true,
+  "props": {
+    "title": {
+      "kind": "union",
+      "choices": [
+        { "kind": "string" },
+        {
+          "kind": "object",
+          "fields": { "zh": { "kind": "string" }, "en": { "kind": "string" } },
+          "required": ["zh", "en"]
+        }
+      ]
+    },
+    "content": {
+      "kind": "union",
+      "choices": [
+        { "kind": "string" },
+        {
+          "kind": "object",
+          "fields": { "zh": { "kind": "string" }, "en": { "kind": "string" } },
+          "required": ["zh", "en"]
+        },
+        { "kind": "nodes" }
+      ]
+    },
+    "trigger": {
+      "kind": "union",
+      "choices": [
+        { "kind": "token", "values": ["click", "hover", "focus", "contextMenu"] },
+        { "kind": "array", "item": { "kind": "token", "values": ["click", "hover", "focus", "contextMenu"] } }
+      ]
+    },
+    "placement": {
+      "kind": "token",
+      "values": [
+        "top",
+        "bottom",
+        "left",
+        "right",
+        "topLeft",
+        "topRight",
+        "bottomLeft",
+        "bottomRight",
+        "leftTop",
+        "leftBottom",
+        "rightTop",
+        "rightBottom"
+      ]
+    },
+    "arrow": {
+      "kind": "union",
+      "choices": [
+        { "kind": "boolean" },
+        { "kind": "object", "fields": { "pointAtCenter": { "kind": "boolean" } }, "required": [] }
+      ]
+    },
+    "autoAdjustOverflow": { "kind": "boolean" },
+    "open": { "kind": "boolean" },
+    "defaultOpen": { "kind": "boolean" },
+    "destroyOnHidden": { "kind": "boolean" }
+  },
+  "events": { "ui.change": { "kind": "object", "fields": { "open": { "kind": "boolean" } }, "required": ["open"] } }
+}

@@ -11,6 +11,7 @@ interface EditableComboboxProps {
   disabled?: boolean;
   emptyText?: string;
   placeholder?: string;
+  onOpen?: (signal: AbortSignal) => void;
   onChange: (value: string) => void;
   options: EditableComboboxOption[];
   value: string;
@@ -25,6 +26,7 @@ export function EditableCombobox({
   disabled = false,
   emptyText,
   placeholder,
+  onOpen,
   onChange,
   options,
   value,
@@ -40,6 +42,13 @@ export function EditableCombobox({
   const listRef = useRef<HTMLDivElement>(null);
   const [listLayout, setListLayout] = useState({ side: 'bottom', maxHeight: LIST_MAX_HEIGHT });
   const filteredOptions = useMemo(() => filterEditableComboboxOptions(options, inputValue, selectedLabel), [inputValue, options, selectedLabel]);
+
+  useEffect(() => {
+    if (!open || !onOpen) return;
+    const controller = new AbortController();
+    onOpen(controller.signal);
+    return () => controller.abort();
+  }, [open, onOpen]);
 
   useLayoutEffect(() => {
     if (!open || disabled) return;

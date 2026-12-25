@@ -28,6 +28,7 @@ export const iframeRule = component(
     minWidth: { kind: 'number', min: 0, max: 4096 },
     icon: token(...WEBUI_ICON_NAMES),
     permissions: array(text),
+    hideRoute: { kind: 'boolean' },
   },
   {
     required: ['title'],

@@ -1,0 +1,11 @@
+id: shared-voice
+name: Shared Voice Input
+version: 1.0.0
+description: Shared microphone streaming and speech transcription
+author: JiuwenSwarm
+min_jiuwenswarm_version: "0.2.5"
+package_type: application
+requires_transport: true
+dependencies: {}
+permissions:
+  - outbound_network

@@ -421,7 +421,10 @@ def start_worker_log_rotation(
     except (AttributeError, OSError, ValueError):
         logger.warning("[Worker] output log rotation could not start: stderr validation failed", exc_info=True)
         return None
-    from jiuwenswarm.common.utils import _LOG_FILE_BACKUP_COUNT, _LOG_FILE_MAX_BYTES
+    from jiuwenswarm.common.utils import (
+        _LOG_FILE_BACKUP_COUNT,
+        _LOG_FILE_MAX_BYTES,
+    )
 
     try:
         rotation = WorkerLogRotation(

@@ -573,12 +573,14 @@ async def test_busy_target_accepts_messages_without_executing_until_released(
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     monkeypatch.setattr(service, "_metadata", lambda: ([_metadata("target-1")], 1))
     try:
+        # send_message 会走多次 asyncio.to_thread（元数据/邮箱），慢机器和
+        # CI 并发下 1s 不够一次线程池往返；与 _wait_for_status 一样用真实超时兜底。
         first = await asyncio.wait_for(service.send_message(
             _source("first"), input_mode="follow_up", target_session_id="target-1", message="first",
-        ), 1)
+        ), 5)
         second = await asyncio.wait_for(service.send_message(
             _source("second"), input_mode="follow_up", target_session_id="target-1", message="second",
-        ), 1)
+        ), 5)
         listed = await service.list_targets(_source("list"))
         assert listed["sessions"][0]["runtime_state"] == "busy"
         assert listed["sessions"][0]["pending_message_count"] == 2

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { resolveTeamMemberAvatar } from '../node_modules/.cache/team-member-avatar/teamMemberAvatar.js';
+import {
+  avatarForState,
+  memberAvatarProfile,
+  resolveTeamMemberAvatar,
+} from '../node_modules/.cache/team-member-avatar/teamMemberAvatar.js';
 
 test('leader and user keep their dedicated avatars', () => {
   assert.equal(resolveTeamMemberAvatar('team_leader').kind, 'leader');
@@ -85,4 +89,40 @@ test('a package member ignores the package image too — same illustration-plus-
   assert.equal(withImage.kind, 'expert');
   assert.equal(withImage.src, withoutImage.src);
   assert.equal(withImage.badge, 'expert');
+});
+
+test('IDs from team messages and the group user match only their own profile', () => {
+  const profiles = ['team-leader', 'team_leader', 'user'].map((memberId) => ({
+    memberId,
+    default: memberId,
+    running: memberId + '.webp',
+  }));
+  const pool = [{ default: 'research' }, { default: 'design' }];
+  const all = [...pool, ...profiles];
+  for (const profile of profiles) {
+    const selected = memberAvatarProfile(all, profile.memberId, resolveTeamMemberAvatar(profile.memberId).kind);
+    assert.equal(avatarForState(selected, 'running'), profile.running);
+    assert.equal(avatarForState(selected, 'done'), profile.default);
+  }
+  for (const id of ['industry-researcher', 'practice-researcher', 'User']) {
+    const profile = memberAvatarProfile(all, id, 'member');
+    assert.ok(pool.includes(profile));
+    assert.equal(memberAvatarProfile([...profiles, ...pool], id, 'member'), profile);
+    assert.equal(memberAvatarProfile(profiles, id, 'member'), undefined);
+  }
+  assert.equal(memberAvatarProfile(pool, 'user', 'user'), undefined);
+  assert.equal(memberAvatarProfile(pool, 'team-leader', 'leader'), undefined);
+  assert.equal(memberAvatarProfile(null, 'worker', 'member'), undefined);
+});
+
+test('leader role loses to exact identities and never enters the pool', () => {
+  const role = { role: 'leader', default: 'leader' };
+  const named = { memberId: 'director', default: 'named' };
+  const pool = { default: 'team' };
+  assert.equal(memberAvatarProfile([role, named, pool], 'director', 'leader'), named);
+  assert.equal(memberAvatarProfile([role, named, pool], 'custom', 'leader'), role);
+  assert.equal(memberAvatarProfile([role, named, pool], 'worker', 'member'), pool);
+  assert.equal(memberAvatarProfile([role, named], 'worker', 'member'), undefined);
+  for (const kind of ['cli', 'user', 'expert', 'human'])
+    assert.equal(memberAvatarProfile([pool], 'other', kind), undefined);
 });
