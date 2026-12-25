@@ -203,6 +203,12 @@
       "revision": "b7a6b4d2de398ea3b642a358388de9800dc02961"
     }
   ],
+  "local-doc-ocr": [
+    {
+      "digest": "00d768075bd26cfe279a9cc4a13c95e0711e2e06f6e1949e6a9d67dfcc4bb517",
+      "revision": "c00546704a147e0364155407a446d2f5a50cdf01"
+    }
+  ],
   "plugin-creator": [
     {
       "digest": "ad5e4c272e5914d2bdea71d15af17427bdbe5337838daf7d85ccad770b99d1f2",
