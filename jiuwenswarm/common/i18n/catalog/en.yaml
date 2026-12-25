@@ -51,6 +51,7 @@ enterprise.team.dissolved_remote_idle: "The team has been cleared and dissolved;
 enterprise.team.dissolve_cleanup_incomplete: "Team dissolve cleanup did not finish; check backend logs for details."
 
 tools.memory.channel_access_denied: "This operation is not allowed by the current group chat memory permissions"
+tools.memory.system_unavailable: "Memory is currently unavailable. Please try again later."
 
 plan.approval.continue: "The user wants to continue planning"
 plan.approval.rejected: "The user rejected this"

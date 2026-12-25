@@ -4223,12 +4223,10 @@ def test_jiuwen_team_binds_configured_identity_and_replaces_native_memory(
     member = team_memory.build_team_memory({}, member_context)
     assert isinstance(leader[0], MemoryForbiddenRail)
     assert isinstance(member[0], MemoryForbiddenRail)
-    assert isinstance(leader[-1], team_memory.TeamMemoryPluginMount)
-    assert isinstance(member[-1], team_memory.TeamMemoryPluginMount)
+    assert isinstance(leader[-1], team_memory.TeamMemoryMount)
+    assert isinstance(member[-1], team_memory.TeamMemoryMount)
     assert leader[-1]._context is leader_context
     assert member[-1]._context is member_context
-    assert leader_context.extras["_coding_memory_rail"] is leader[-1]
-    assert member_context.extras["_coding_memory_rail"] is member[-1]
     assert team_memory_key("org", "", "user", "experts") != base.memory_team
     assert team_memory_key("org", "", "other") != base.memory_team
 
@@ -4244,12 +4242,12 @@ def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, cap
     )
 
     assert isinstance(forbidden, MemoryForbiddenRail)
-    assert isinstance(mount, team_memory.TeamMemoryPluginMount)
+    assert isinstance(mount, team_memory.TeamMemoryMount)
     assert mount._context is context
-    assert context.extras["_coding_memory_rail"] is mount
+
     def unexpected_build(*args, **kwargs):
         pytest.fail("Non-Jiuwen, design, single-agent or unbound contexts must not build Team memory")
-    monkeypatch.setattr(team_memory, "TeamMemoryPluginMount", unexpected_build)
+    monkeypatch.setattr(team_memory, "TeamMemoryMount", unexpected_build)
     context.mode = "team.design"
     assert team_memory.build_team_memory({}, context) is None
     context.mode = "agent.work.normal"
