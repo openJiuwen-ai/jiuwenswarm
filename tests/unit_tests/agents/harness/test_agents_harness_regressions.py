@@ -8,6 +8,7 @@ import pytest
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
     complete_multimodal_model_configured,
     multimodal_model_enabled,
+    resolve_multimodal_connection,
 )
 from types import SimpleNamespace
 from jiuwenswarm.agents.harness.common.rails import multimodal_image_rail
@@ -53,21 +54,71 @@ def test_complete_multimodal_config_requires_all_four_fields() -> None:
         is False
     )
 
-def test_multimodal_enabled_prefers_explicit_switch_and_preserves_legacy_config(
+def test_multimodal_enabled_reads_resolved_config_switch_and_preserves_legacy_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = _vision_config()
-    monkeypatch.delenv("VISION_ENABLED", raising=False)
-    assert multimodal_model_enabled(config, "vision") is True
-
     monkeypatch.setenv("VISION_ENABLED", "false")
-    assert multimodal_model_enabled(config, "vision") is False
-
-    monkeypatch.setenv("VISION_ENABLED", "")
-    assert multimodal_model_enabled(config, "vision") is False
-
-    monkeypatch.setenv("VISION_ENABLED", "true")
     assert multimodal_model_enabled(config, "vision") is True
+
+    config["models"]["vision"]["enabled"] = False
+    monkeypatch.setenv("VISION_ENABLED", "true")
+    assert multimodal_model_enabled(config, "vision") is False
+
+    config["models"]["vision"]["enabled"] = "true"
+    monkeypatch.setenv("VISION_ENABLED", "false")
+    assert multimodal_model_enabled(config, "vision") is True
+
+
+def test_enterprise_multimodal_enabled_follows_complete_template_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("VISION_ENABLED", "false")
+    config = _vision_config()
+    config["models"]["vision"]["enabled"] = False
+    assert multimodal_model_enabled(config, "vision") is True
+
+    incomplete = _vision_config(provider="")
+    monkeypatch.setenv("VISION_ENABLED", "true")
+    assert multimodal_model_enabled(incomplete, "vision") is False
+
+
+def test_multimodal_vision_config_is_independent_of_vector_switch(monkeypatch):
+    monkeypatch.setenv("EMBED_ENABLED", "false")
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    embed = {
+        "embed_enabled": "false",
+        "embed_api_key": "embed-key",
+        "embed_api_base": "https://embed.test",
+        "vision_model": "embed-vision-model",
+    }
+    config = {
+        "embed": embed,
+        "models": {
+            "vision": {
+                "enabled": True,
+                "model_client_config": {
+                    "api_key": "vision-key",
+                    "api_base": "https://vision.test/v1",
+                    "model_name": "vision-model",
+                    "client_provider": "OpenAI",
+                },
+            }
+        },
+    }
+
+    resolved = resolve_multimodal_connection(config, "vision")
+    assert resolved["api_key"] == "vision-key"
+    assert resolved["api_base"] == "https://vision.test/v1"
+    assert resolved["model_name"] == "vision-model"
+    assert multimodal_model_enabled(config, "vision") is True
+
+    embed_only = resolve_multimodal_connection({"embed": embed}, "vision")
+    assert embed_only["api_key"] == ""
+    assert embed_only["api_base"] == ""
+    assert embed_only["model_name"] == ""
+
 
 # --- from test_multimodal_image_rail.py ---
 
