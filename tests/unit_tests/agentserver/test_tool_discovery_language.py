@@ -99,9 +99,7 @@ def test_work_user_messages_follow_ui_while_model_language_is_independent(
     assert adapter._build_circuit_breaker_rail()._language == normalized
     anomaly_rail = adapter._build_model_anomaly_detection_rail(config)
     assert anomaly_rail is not None
-    # Locked openjiuwen may predate set_ui_language; production already getattr-guards it.
-    if callable(getattr(anomaly_rail, "set_ui_language", None)):
-        assert anomaly_rail._ui_language == normalized
+    assert anomaly_rail._ui_language == normalized
 
 
 def test_permission_group_receives_user_facing_language(monkeypatch):
