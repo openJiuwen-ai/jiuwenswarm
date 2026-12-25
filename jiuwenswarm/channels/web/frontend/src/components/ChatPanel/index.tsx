@@ -2103,7 +2103,9 @@ export const ChatPanel = React.memo(function ChatPanel({
       try {
         if (activeSessionId) {
           await flushApplicationConversationHistory(activeSessionId);
-          await applicationPluginBeforeTurn({ sessionId: activeSessionId, newSession: false });
+          if (activeSessionId !== NEW_CONVERSATION_ID) {
+            await applicationPluginBeforeTurn({ sessionId: activeSessionId, newSession: false });
+          }
         }
       } catch (error) {
         endPromptSubmit(submittingSessionId);
