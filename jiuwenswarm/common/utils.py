@@ -3947,6 +3947,15 @@ _NAMED_SENSITIVE_KEY_PATTERN = re.compile(
     r"credential|private[_-]?key|user[_-]?id|userid|project[_-]?id|"
     r"amap[_-]?key|map[_-]?ak)"
 )
+# 匹配连接串 URL 内嵌凭据（scheme://user:password@host），仅掩码密码并保留
+# scheme 和用户名。各段长度设上限，避免超长输入在每个起点回溯到串尾：
+# scheme ≤ 32、用户名 ≤ 256、密码 ≤ 512。
+# 分组：1) scheme://用户名；2) 密码本体（用于算指纹）。
+_URL_CREDENTIAL_PATTERN = re.compile(
+    r"(?i)(?<![A-Za-z0-9+.-])"
+    r"([A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s:@/?#\"'<>\\\[\]{}]{1,256})"
+    r":([^\s@/?#\"'<>\\\[\]{}]{1,512})@"
+)
 # 匹配 Authorization Bearer 令牌，保留 "Bearer " 前缀，仅掩码后面的令牌值。
 # 分组：1) "Bearer " 前缀；2) 令牌值本体（用于算指纹）。
 _BEARER_SENSITIVE_PATTERN = re.compile(r"(?i)\b(Bearer\s+)([A-Za-z0-9\-._~+/]+=*)")
@@ -4220,6 +4229,10 @@ def _sanitize_plain_log_text(text: str) -> str:
 
     masked = protected
     masked = _DATA_IMAGE_PATTERN.sub("data:image/*;base64,******", masked)
+    # 连接串内嵌凭据先于 KV 正则处理，避免密码被后续规则当作普通文本或邮箱误伤。
+    masked = _URL_CREDENTIAL_PATTERN.sub(
+        lambda m: f"{m.group(1)}:{_masked_with_fp(m.group(2))}@", masked
+    )
     # _KV_SENSITIVE_PATTERN: 组1=键名, 组2=分隔符, 组4=值（组3/5 为可选引号）。
     masked = _KV_SENSITIVE_PATTERN.sub(
         lambda m: f"{m.group(1)}{m.group(2)}{_masked_with_fp(m.group(4))}", masked
