@@ -201,10 +201,17 @@ async def test_http_download_recovers_from_transient_failure(monkeypatch, failur
             return httpx.Response(failure)
         return httpx.Response(200, content=b"archive")
 
+    delays: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
     client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
     assert await HubPackageDownloader(retry_transient_errors=True)._http_fetch_bytes("https://localhost/file.zip") == b"archive"
     assert len(calls) == 2
+    assert delays == [0.2]
     assert client.is_closed
 
 
@@ -222,6 +229,12 @@ async def test_http_download_limits_retries_and_reports_failure(
         calls.append(request)
         return httpx.Response(status)
 
+    delays: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
     client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
     with pytest.raises(HubDownloadError) as error:
@@ -230,6 +243,7 @@ async def test_http_download_limits_retries_and_reports_failure(
     assert "HTTPStatusError" in str(error.value)
     assert "secret" not in str(error.value)
     assert len(calls) == attempts
+    assert delays == ([0.2, 0.4] if attempts == 3 else [])
     assert client.is_closed
 
 
