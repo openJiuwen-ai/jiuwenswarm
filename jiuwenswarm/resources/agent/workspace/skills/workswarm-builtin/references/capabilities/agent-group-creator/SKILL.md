@@ -1,6 +1,6 @@
 ---
 name: agent-group-creator
-description: 从自然语言创建可被 JiuwenSwarm 加载和安装的专家团（agent_group）包，包含 Leader、专家成员、协作指令及可选共享技能。用户提出“创建专家团”“组建专家团队”“做一个多专家协作团队”时使用；创建单个专家使用 agent-creator，执行已有专家团的业务任务不使用本技能。
+description: 从自然语言创建可被 WorkSwarm 加载和安装的专家团（agent_group）包，包含 Leader、专家成员、协作指令及可选共享技能。用户提出“创建专家团”“组建专家团队”“做一个多专家协作团队”时使用；创建单个专家使用 agent-creator，执行已有专家团的业务任务不使用本技能。
 ---
 
 # 专家团创建器
@@ -21,15 +21,15 @@ description: 从自然语言创建可被 JiuwenSwarm 加载和安装的专家团
 
 包内包括根 `manifest.json`、`README.md`，以及每个角色的 `manifest.json` 和 persona（按 [package-spec](references/package-spec.md) 使用 `persona/{zh,en}/` 双语目录）。Leader 另有成对的 `AGENT.zh.md` / `AGENT.en.md`，普通成员不得有任何 `AGENT.md` / `AGENT.*.md`。成员专用技能放在 `agents/<角色 ID>/skills/<skill-id>/SKILL.md`，并在该成员 manifest 的 `skills` 中以相对成员目录的 `skills/<skill-id>` 声明。只有团队共享技能放在与 `agents/` 同级的根 `skills/` 下；根目录技能会共享给所有角色，不要把成员专用技能集中放在那里。没有实际需要时不创建技能。
 
-不要直接写安装目录或 marketplace.json，不改内置资产。专家团与单专家路径不同：最终由运行时导入至 `<JiuwenSwarm 用户工作区>/.agent_teams/agent_groups/local/<group-id>/`。由运行环境确定用户工作区，不硬编码用户路径或借用 agent-creator 的注册脚本。
+不要直接写安装目录或 marketplace.json，不改内置资产。专家团与单专家路径不同：最终由运行时导入至 `<WorkSwarm 用户工作区>/.agent_teams/agent_groups/local/<group-id>/`。由运行环境确定用户工作区，不硬编码用户路径或借用 agent-creator 的注册脚本。
 
 复用已有模板时复制其实际资源并检查相对路径；不使用符号链接，不凭名称声明并不存在的技能。只复用用户授权的能力，不自动生成 MCP、模型密钥或连接器配置。
 
 ## 3. 校验
 
-使用当前 JiuwenSwarm 会话的运行时执行脚本，不判断源码、虚拟环境或 EXE 等启动形态，也不要凭 PATH 猜测 `python3`/`python`。宿主会提供可执行当前脚本的运行时（冻结应用通过 `JIUWENSWARM_EXECUTABLE` 提供；源码运行时使用当前会话已经使用的 Python）。如果运行时支持脚本参数，直接传入脚本路径；不要对冻结应用使用 `-c`。
+使用当前 WorkSwarm 会话的运行时执行脚本，不判断源码、虚拟环境或 EXE 等启动形态，也不要凭 PATH 猜测 `python3`/`python`。宿主会提供可执行当前脚本的运行时（冻结应用通过 `JIUWENSWARM_EXECUTABLE` 提供；源码运行时使用当前会话已经使用的 Python）。如果运行时支持脚本参数，直接传入脚本路径；不要对冻结应用使用 `-c`。
 
-`<runtime>` 表示当前会话的 JiuwenSwarm 运行时，不是用户机器上随意搜索出来的 Python。`<skill_dir>` 为本技能所在目录，包路径使用绝对路径：
+`<runtime>` 表示当前会话的 WorkSwarm 运行时，不是用户机器上随意搜索出来的 Python。`<skill_dir>` 为本技能所在目录，包路径使用绝对路径：
 
 ```bash
 <runtime> <skill_dir>/scripts/register_group.py /absolute/path/<group-id> --validate-only

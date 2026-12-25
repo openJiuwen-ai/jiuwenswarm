@@ -115,6 +115,10 @@
     {
       "digest": "bd1223e55e77b265476e9b972cff3b29c680c3dbc581c4b10318aaca0de6f313",
       "revision": "f0d0bde84ab48fec40288d6dc3f3bbd2c8a855f7"
+    },
+    {
+      "digest": "5f2afab4b999d5b8989dd60b853f81c4cb224dcd428980b958de6e781090d5fa",
+      "revision": "b897df94addf6b59c023741b6cb92a674acb0416"
     }
   ],
   "deepseek-harness-plugin-converter": [
