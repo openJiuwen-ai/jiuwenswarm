@@ -308,8 +308,11 @@ async def test_market_http_routes_dispatch_to_bound_handlers(tmp_path, monkeypat
     register_web_http_api_routes(app, channel, enterprise=True)
     manager = plugin._manager
     job = manager._new_job("install", "alice", "demo")
-    job.instructions = {"text": "Setup", "digest": "v1"}
-    job.confirmation = asyncio.get_running_loop().create_future()
+    async def check_env(app_id, owner_id, request, options, access_tenant):
+        assert app_id == "demo" and owner_id == "alice"
+        return {"session": {"session_id": "setup"}, "initial_message": "Check"}
+
+    monkeypatch.setattr(manager, "check_env", check_env)
 
     def start_pack(app_id, owner_id, digest, request):
         assert (app_id, owner_id, digest) == ("demo", "alice", "v1")
@@ -324,11 +327,8 @@ async def test_market_http_routes_dispatch_to_bound_handlers(tmp_path, monkeypat
         assert response.json()["data"]["job_id"] == "pack"
         params = {"job_id": job.job_id}
         status = await client.post("install-status", json=params)
-        assert status.json()["data"]["instructions"]["digest"] == "v1"
-        confirm = {**params, "digest": "v1"}
-        denied = await client.post("install-confirm", json=confirm, headers={"X-User-Id": "bob"})
-        assert not denied.json()["ok"] and not job.confirmation.done()
-        accepted = await client.post("install-confirm", json=confirm)
-        assert accepted.json()["data"]["accepted"] and job.confirmation.result()
+        assert "instructions" not in status.json()["data"]
+        check = await client.post("check-env", json={"app_id": "demo"})
+        assert check.json()["data"]["session"]["session_id"] == "setup"
         cancelled = await client.post("install-cancel", json=params)
         assert cancelled.json()["data"]["accepted"] and job.cancel_requested

@@ -1320,14 +1320,14 @@ async def test_instruction_project_binds_staging_and_is_hidden_after_run(monkeyp
                 context=SessionProvisionCommitContext(foreground_scope_id="stage-test"),
             )
             result = prepared.result
-            assert result.permission_selection["profile"] == "automatic"
+            assert result.permission_selection["profile"] == "full_access"
             return True, {
                 "session_id": result.session_id, "projectId": result.project_id, "projectDir": result.project_dir,
                 "permission_selection": {"profile": profile},
             }
         if method == ReqMethod.CHAT_CANCEL:
             return True, {}
-        assert profile == "automatic"
+        assert profile == "full_access"
         assert method == ReqMethod.CHAT_SEND
         metadata = session_metadata.get_session_metadata(params["session_id"], cache_bust=True)
         assert metadata["project_id"] == projects[0]
@@ -1335,7 +1335,7 @@ async def test_instruction_project_binds_staging_and_is_hidden_after_run(monkeyp
         return True, {"content": "APP_OPERATION_OK"}
 
     try:
-        if profile == "automatic":
+        if profile == "full_access":
             await run_instructions(request, stage, stage, "Install")
         else:
             with pytest.raises(InstructionError, match="instruction_approval_required"):
