@@ -75,6 +75,7 @@ const yamlField = (
  */
 export const SETTINGS_CONFIG_FIELDS: readonly ConfigFieldContract[] = [
   yamlField('memory_portal_enabled', 'memory', 'boolean', 'memory.builtin.jiuwen.portal.enabled'),
+  envField('embed_enabled', 'models', 'boolean', 'EMBED_ENABLED'),
   envField('embed_api_base', 'models', 'text', 'EMBED_API_BASE'),
   envField('embed_api_key', 'models', 'text', 'EMBED_API_KEY'),
   envField('embed_model', 'models', 'text', 'EMBED_MODEL'),

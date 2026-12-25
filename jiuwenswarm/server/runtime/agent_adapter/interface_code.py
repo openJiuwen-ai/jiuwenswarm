@@ -87,6 +87,7 @@ from jiuwenswarm.agents.harness.common.cua_defaults import (
 from jiuwenswarm.agents.harness.common.cua_factory import build_cua_agent_config
 from jiuwenswarm.agents.harness.common.memory.config import (
     get_memory_mode,
+    is_embed_enabled,
     is_memory_enabled,
 )
 from jiuwenswarm.agents.harness.common.memory.external_memory_config import (
@@ -509,6 +510,8 @@ def create_coding_memory_rail(
     """Create CodingMemoryRail, falling back when embedding config is incomplete."""
     embed_config = config.get("embed") if isinstance(config, dict) else None
     embed_config = embed_config if isinstance(embed_config, dict) else {}
+    if not is_embed_enabled(embed_config):
+        embed_config = {}
 
     embed_api_key = embed_config.get("embed_api_key") or None
     embed_base_url = (
