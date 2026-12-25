@@ -239,7 +239,7 @@ async def test_cleanup_failure_keeps_real_b_running_and_rejects_c_d(
         return await original_acquire()
 
     async def collect(proc, supervisor_fd, channel, registry, resources, payload, data, startup_deadline, stop):
-        if payload["command"]["argv"][-1] == "A":
+        if payload.command.argv[-1] == "A":
             cleanup = resources.cleanup
 
             def unconfirmed(seconds):

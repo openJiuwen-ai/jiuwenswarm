@@ -1,6 +1,8 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Single-threaded supervisor for one sandbox run."""
 
+from __future__ import annotations
+
 import errno
 import json
 import os
@@ -14,17 +16,14 @@ import sys
 import time
 from contextlib import ExitStack
 
-from jiuwenbox.models.policy import CgroupPolicy
 from jiuwenbox.supervisor import cgroup
 
-from ._resources import RunResources, _verify_limits
 from ._linux import (
     BOOTSTRAP_ENV, PR_SET_CHILD_SUBREAPER, PR_SET_DUMPABLE, anonymous_file, close_extra, close_stdio,
     pack, parent_death, pidfd_alive, prctl, receive_fd, send_fd, socket_pair, unpack,
 )
-from ._mounts import build_mounts
-from ._policy import PROXY_ENV
-from ._proxy import serve
+from ._protocol import PROXY_ENV, RunPayload, decode_run_payload
+from ._resources import RunResources, _verify_limits
 
 
 class _Stop(Exception):
@@ -38,21 +37,20 @@ def _setup_error(stage: str, code: str) -> _Stop:
 
 class Supervisor:
     def __init__(
-        self, payload: dict, control: socket.socket, registry: socket.socket, caller: int,
+        self, payload: RunPayload, control: socket.socket, registry: socket.socket, caller: int,
         target_stdout: int, target_stderr: int,
     ):
         self.payload, self.control, self.registry = payload, control, registry
         self.stdout, self.stderr = target_stdout, target_stderr
-        self.config = payload["deployment"]
-        self.limits = CgroupPolicy.model_validate_json(payload["plan"]["limits_json"])
-        self.deadline = payload["deadline"]
-        self.start_deadline = min(self.deadline or float("inf"), time.monotonic() + self.config["startup"])
+        self.limits = payload.limits
+        self.deadline = payload.deadline
+        self.start_deadline = min(self.deadline or float("inf"), payload.startup_deadline)
         self.watched = selectors.DefaultSelector()
         self.watched.register(control, selectors.EVENT_READ, "control")
         # caller 进程退出时，supervisor的selector可以发现事件，在_events函数里处理
         self.watched.register(caller, selectors.EVENT_READ, "caller")
         self.stack = ExitStack()
-        self.resources = RunResources(payload["id"], self.limits)
+        self.resources = RunResources(payload.run_id, self.limits)
         self.roles = {}
         self.handle = None
         self.oom = 0
@@ -113,7 +111,7 @@ class Supervisor:
         self._register(b"R")
         # 创建cgroup控制节点，并写入限额
         try:
-            self.handle = cgroup.setup(self.payload["id"], self.limits)
+            self.handle = cgroup.setup(self.payload.run_id, self.limits)
             _verify_limits(self.handle, self.limits)
             self.oom = cgroup.oom_kill_count(self.handle)
         except (OSError, ValueError, cgroup.CgroupSetupError) as exc:
@@ -137,6 +135,8 @@ class Supervisor:
         self.watched.register(fd, selectors.EVENT_READ, name)
 
     def _start_proxy(self, channel: socket.socket, data: dict) -> None:
+        from ._proxy import serve
+
         parent = os.getpid()
         pid = os.fork()
         if pid == 0:
@@ -171,56 +171,57 @@ class Supervisor:
         self._track_role("bwrap", self.bwrap.pid)
 
     def _start_sandbox(self) -> None:
-        plan = self.payload["plan"]
+        bwrap = self.payload.bwrap
+        network = self.payload.network
+        remaining_startup = self.start_deadline - time.monotonic()
+        if remaining_startup <= 0:
+            raise _setup_error("startup", "startup_timeout")
+        child_startup = min(self.payload.startup, remaining_startup)
         with ExitStack() as start:
-            try:
-                bwrap = build_mounts(self.config, plan)
-            except (OSError, ValueError) as exc:
-                raise _setup_error("mounts", "source_unavailable") from exc
             supervisor_status, init_status = socket_pair()
             self.stack.enter_context(supervisor_status)
             start.enter_context(init_status)
             proxy_channel = -1
-            if plan["mode"] == "isolated":
+            if network.mode == "isolated":
                 init_proxy, proxy = socket_pair()
                 start.enter_context(init_proxy)
                 start.enter_context(proxy)
                 proxy_channel = init_proxy.fileno()
                 data = {
-                    "id": self.payload["id"], "startup": self.config["startup"],
+                    "id": self.payload.run_id, "startup": child_startup,
                     "deadline": self.deadline,
                     # E22 endpoint whitelist (direct engine callers) and the
                     # E01-E27 egress rule snapshot (Lite YAML) are mutually
                     # exclusive; exactly one is populated per compile_plan.
-                    "endpoints": plan["endpoints"],
-                    "rules_json": plan["rules_json"],
+                    "endpoints": [list(ep) for ep in network.endpoints],
+                    "rules_json": network.rules_json,
                 }
                 self._start_proxy(proxy, data)
                 proxy.close()
 
-            command = self.payload["command"]
+            command = self.payload.command.to_dict()
             env = {
                 "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "TMPDIR": "/tmp",
-                **self.payload["environment"], **command["env"],
+                **dict(self.payload.environment), **command["env"],
             }
-            if plan["mode"] == "isolated":
+            if network.mode == "isolated":
                 env.update(PROXY_ENV)
                 env.update({name.upper(): value for name, value in PROXY_ENV.items()})
             init_data = pack({
-                "id": self.payload["id"], "command": command, "env": env,
+                "id": self.payload.run_id, "command": command, "env": env,
                 "proxy_fd": proxy_channel,
-                "startup": self.config["startup"], "identity": plan["identity"],
+                "startup": child_startup, "identity": list(self.payload.identity),
             })
             start.callback(os.close, init_data)
-            bwrap.command = [
-                "--", self.config["sandbox_python"], "-I", "-B", "/jiuwenbox/enclio/_init.py",
+            bpf_fd = anonymous_file(bytes.fromhex(self.payload.bpf))
+            start.callback(os.close, bpf_fd)
+            argv = [
+                *bwrap.prefix,
+                "--seccomp", str(bpf_fd),
+                *bwrap.suffix,
+                "--", bwrap.sandbox_python, "-I", "-B", "/jiuwenbox/enclio/_init.py",
                 str(init_data), str(init_status.fileno()), str(self.stderr),
             ]
-            bpf_fd = anonymous_file(bytes.fromhex(self.payload["bpf"]))
-            start.callback(os.close, bpf_fd)
-            bwrap.seccomp_fd = bpf_fd
-            argv = bwrap.to_args()
-            argv[0] = self.config["bwrap"]
             fds = (bpf_fd, init_data, init_status.fileno(), self.stderr)
             if proxy_channel >= 0:
                 fds += (proxy_channel,)
@@ -274,16 +275,17 @@ class Supervisor:
         return True
 
     def _run(self) -> str:
-        uid, gid = self.config["uid"], self.config["gid"]
+        uid, gid = self.payload.service_identity
         if (os.getuid(), os.geteuid(), os.getgid(), os.getegid()) != (uid, uid, gid, gid):
             raise _setup_error("identity", "service_identity_mismatch")
+        bwrap_binary = self.payload.bwrap.binary
         try:
-            info = os.stat(self.config["bwrap"])
+            info = os.stat(bwrap_binary)
         except OSError as exc:
             raise _setup_error("bwrap", "bubblewrap_unavailable") from exc
         if not stat.S_ISREG(info.st_mode) or info.st_mode & (stat.S_ISUID | stat.S_ISGID | 0o022):
             raise _setup_error("bwrap", "untrusted_binary_mode")
-        if "security.capability" in os.listxattr(self.config["bwrap"]):
+        if "security.capability" in os.listxattr(bwrap_binary):
             raise _setup_error("bwrap", "bwrap_file_capabilities")
         if platform.machine() not in ("aarch64", "x86_64"):
             raise _setup_error("platform", "unsupported_abi")
@@ -319,7 +321,7 @@ class Supervisor:
 
     def _finish(self) -> tuple[bool, int]:
         complete, oom = True, self.oom
-        budget = self.config["cleanup"]
+        budget = self.payload.cleanup
         end = time.monotonic() + budget
         if self.handle is not None:
             oom = cgroup.oom_kill_count(self.handle)
@@ -396,9 +398,26 @@ def main(target_stdout: int, target_stderr: int) -> None:
         prctl(PR_SET_DUMPABLE, 0)
         # 孤儿进程全部归属到 supervisor，确保清理阶段确认沙箱内没有进程逃出监督范围
         prctl(PR_SET_CHILD_SUBREAPER, 1)
-        # 从 memfd 读回引擎写入的 JSON 快照（deployment/plan/command/bpf/deadline/environment）
-        payload = unpack(bootstrap)
-        result = Supervisor(payload, control, registry, caller, target_stdout, target_stderr).run()
+        # 从 memfd 读回引擎写入的轻量运行协议快照并严格校验
+        try:
+            payload = decode_run_payload(unpack(bootstrap))
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            os.close(target_stdout)
+            os.close(target_stderr)
+            close_stdio()
+            result = {
+                "status": "setup_error",
+                "exit_code": None,
+                "term_signal": None,
+                "command_started": False,
+                "cleanup_complete": True,
+                "limit_reason": None,
+                "error_stage": "protocol",
+                "error_code": "invalid_payload",
+                "initial_status": None,
+            }
+        else:
+            result = Supervisor(payload, control, registry, caller, target_stdout, target_stderr).run()
         try:
             # 通过socket回传结果， _collect->_read_result读取结果
             _send_result(control, result)

@@ -1,22 +1,24 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Per-run resources owned by the supervisor and its caller."""
 
+from __future__ import annotations
+
 import os
 import select
 import time
 from pathlib import Path
 
-from jiuwenbox.models.policy import CgroupPolicy
 from jiuwenbox.supervisor import cgroup
+from jiuwenbox.supervisor.cgroup import CgroupLimitsLike
 
 from ._linux import kill_pidfd, pidfd_alive
 
 
-def possible_groups(run_id: str, limits: CgroupPolicy) -> list[Path]:
+def possible_groups(run_id: str, limits: CgroupLimitsLike) -> list[Path]:
     return cgroup.possible_group_paths(run_id, limits)
 
 
-def _verify_limits(handle: cgroup.CgroupHandle, policy: CgroupPolicy) -> None:
+def _verify_limits(handle: cgroup.CgroupHandle, policy: CgroupLimitsLike) -> None:
     def value(filename: str) -> str:
         for path in handle.paths:
             field = path / filename
@@ -79,7 +81,7 @@ def cleanup(paths: list[Path], tracked: list[int], seconds: float, lifetime: int
 class RunResources:
     """Keep cleanup handles until both execution and cleanup have completed."""
 
-    def __init__(self, run_id: str, limits: CgroupPolicy):
+    def __init__(self, run_id: str, limits: CgroupLimitsLike):
         self.candidates = possible_groups(run_id, limits) if not limits.is_empty() else []
         self.paths: list[Path] = []
         # tracked 登记了三个进程，分别是 bwrap/proxy/沙箱init，并没有登记 proxy worker

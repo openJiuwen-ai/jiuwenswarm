@@ -30,7 +30,12 @@ from pathlib import Path
 
 import yaml
 
-from jiuwenbox.enclio._policy import compile_plan, snapshot_deployment
+from jiuwenbox.enclio._policy import (
+    CompiledPlan,
+    compile_plan_from_snapshot,
+    snapshot_deployment,
+    snapshot_policy,
+)
 from jiuwenbox.enclio import (
     CommandRequest,
     Deployment,
@@ -190,6 +195,7 @@ class LiteRuntime(RuntimeAdapter):
         self._deployment = deployment if deployment is not None else build_default_deployment()
         self._injected_engine = engine
         self._policies: dict[str, SandboxPolicy] = {}
+        self._prepared_plans: dict[str, tuple[bytes | None, CompiledPlan]] = {}
         self._states: dict[str, _LiteState] = {}
         # Per-sandbox engine instances. The engine snapshots its deployment
         # (including backing_root) at construction, so isolation requires one
@@ -211,6 +217,9 @@ class LiteRuntime(RuntimeAdapter):
         eng = self._engines.get(sandbox_id)
         if eng is None:
             eng = LiteSandboxEngine(self._deployment_for(sandbox_id))
+            prepared = self._prepared_plans.get(sandbox_id)
+            if prepared is not None:
+                eng.load_prepared_policy(*prepared)
             self._engines[sandbox_id] = eng
         return eng
 
@@ -357,11 +366,24 @@ class LiteRuntime(RuntimeAdapter):
 
         try:
             policy = to_sandbox_policy(spec, sandbox_id, env, self._deployment, rules=rules)
-            check_deployment(policy, self._deployment_for(sandbox_id))
+            prepared = check_deployment(policy, self._deployment_for(sandbox_id))
         except Exception:
             _rollback_generation()
             raise
         self._policies[sandbox_id] = policy
+        if prepared is not None:
+            self._prepared_plans[sandbox_id] = prepared
+        else:
+            self._prepared_plans.pop(sandbox_id, None)
+        existing_engine = self._engines.get(sandbox_id)
+        if existing_engine is not None:
+            invalidate = getattr(existing_engine, "invalidate_policy_cache", None)
+            if callable(invalidate):
+                invalidate()
+            if prepared is not None:
+                load = getattr(existing_engine, "load_prepared_policy", None)
+                if callable(load):
+                    load(*prepared)
         generation.resolution = None
         return None
 
@@ -497,6 +519,7 @@ class LiteRuntime(RuntimeAdapter):
             self._pending.pop(_workspace_of(sandbox_id, self._deployment), None)
             self._states.pop(sandbox_id, None)
         self._policies.pop(sandbox_id, None)
+        self._prepared_plans.pop(sandbox_id, None)
         self._engines.pop(sandbox_id, None)
 
     # ------------------------------------------------------------------ #
@@ -697,7 +720,9 @@ def to_sandbox_policy(
     )
 
 
-def check_deployment(policy: SandboxPolicy, deployment: Deployment) -> None:
+def check_deployment(
+    policy: SandboxPolicy, deployment: Deployment,
+) -> tuple[bytes | None, CompiledPlan]:
     """Reject policies this host cannot honour, before any command runs."""
     # A bwrap path that merely looks absolute is not enough: a missing
     # binary would surface as setup_error on the first exec (codex #4).
@@ -733,7 +758,10 @@ def check_deployment(policy: SandboxPolicy, deployment: Deployment) -> None:
     # CIDR format and budget (E18).
     try:
         package_root = str(Path(__file__).resolve().parents[2])
-        compile_plan(policy, snapshot_deployment(deployment, package_root))
+        dep_snapshot = snapshot_deployment(deployment, package_root)
+        policy_snap = snapshot_policy(policy, dep_snapshot)
+        plan = compile_plan_from_snapshot(policy_snap, dep_snapshot)
+        cache_key = policy_snap.key
     except ValueError as exc:
         raise PolicyValidationError(
             f"Lite policy cannot be compiled by the engine: {exc}"
@@ -751,6 +779,7 @@ def check_deployment(policy: SandboxPolicy, deployment: Deployment) -> None:
                 "cgroup limits are configured but no writable cgroup backend is "
                 "available; Lite cannot run sandboxes with resource limits here"
             )
+    return cache_key, plan
 
 
 # ---------------------------------------------------------------------- #

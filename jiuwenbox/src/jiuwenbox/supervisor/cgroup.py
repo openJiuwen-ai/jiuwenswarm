@@ -32,8 +32,22 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from typing import Protocol
 
-from jiuwenbox.models.policy import CgroupPolicy
+
+class CgroupLimitsLike(Protocol):
+    """Structural read-only cgroup limit interface shared by Process and Lite."""
+
+    @property
+    def memory_max(self) -> int | None: ...
+
+    @property
+    def cpu_max(self) -> tuple[int, int] | None: ...
+
+    @property
+    def pids_max(self) -> int | None: ...
+
+    def is_empty(self) -> bool: ...
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +161,7 @@ def detect_backend() -> CgroupBackend | None:
 # ---------------------------------------------------------------------------
 
 
-def possible_group_paths(run_id: str, limits: CgroupPolicy) -> list[Path]:
+def possible_group_paths(run_id: str, limits: CgroupLimitsLike) -> list[Path]:
     """Return task paths without creating or adopting resource groups."""
     backend = detect_backend()
     if backend is CgroupBackend.V2:
@@ -224,7 +238,7 @@ def _ensure_jiuwenbox_root_v2() -> Path:
     return jiuwenbox_root
 
 
-def _setup_v2(sandbox_id: str, policy: CgroupPolicy) -> CgroupHandle:
+def _setup_v2(sandbox_id: str, policy: CgroupLimitsLike) -> CgroupHandle:
     parent = _ensure_jiuwenbox_root_v2()
     group_dir = parent / sandbox_id
     try:
@@ -313,7 +327,7 @@ def _setup_v2(sandbox_id: str, policy: CgroupPolicy) -> CgroupHandle:
     )
 
 
-def _setup_v1(sandbox_id: str, policy: CgroupPolicy) -> CgroupHandle:
+def _setup_v1(sandbox_id: str, policy: CgroupLimitsLike) -> CgroupHandle:
     """Create one v1 cgroup per controller actually used by the policy.
 
     Unlike v2 (unified hierarchy), each cgroup v1 controller has its own
@@ -415,7 +429,7 @@ def _create_v1_group(controller: str, sandbox_id: str) -> Path:
     return group_dir
 
 
-def setup(sandbox_id: str, policy: CgroupPolicy) -> CgroupHandle:
+def setup(sandbox_id: str, policy: CgroupLimitsLike) -> CgroupHandle:
     """Create a cgroup for ``sandbox_id`` and apply ``policy``'s limits.
 
     Tries cgroup v2 first, then falls back to v1. Raises
