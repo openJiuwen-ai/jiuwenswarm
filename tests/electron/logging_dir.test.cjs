@@ -55,6 +55,14 @@ test('a logging section written on one line is read too', () => {
   assert.deepEqual(parseLoggingSection(config), { unifiedDir: 'D:/all', dirs: { channel: 'D:/c' } });
 });
 
+test('Windows drive and UNC paths keep their separators', () => {
+  const config = 'logging:\n  unified_dir: "\\\\host\\share\\new"\n  channel:\n    dir: "C:\\new\\temp"\n';
+  assert.deepEqual(parseLoggingSection(config), {
+    unifiedDir: '\\\\host\\share\\new',
+    dirs: { channel: 'C:\\new\\temp' },
+  });
+});
+
 test('inline logging mappings accept whitespace before the first key', () => {
   const flow = 'logging: { unified_dir: D:/all, channel: { dir: D:/c, channel: INFO } }\n';
   assert.deepEqual(parseLoggingSection(flow), { unifiedDir: 'D:/all', dirs: { channel: 'D:/c' } });

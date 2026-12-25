@@ -61,6 +61,7 @@ from e2a.logging_config import (
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.log_context import correlation_keys
 from jiuwenswarm.common.log_exception import format_log_exception
+from jiuwenswarm.common.logging_yaml import normalize_logging_paths_yaml
 from jiuwenswarm.common.runtime_log_filter import install_runtime_log_filter
 from jiuwenswarm.common.windows_upgrade_config import (
     is_windows_installer_restore,
@@ -460,7 +461,7 @@ def _resolve_preferred_language(
         try:
             rt = YAML()
             with open(config_yaml_dest, "r", encoding="utf-8") as f:
-                data = rt.load(f) or {}
+                data = rt.load(normalize_logging_paths_yaml(f.read())) or {}
             lang = str(data.get("preferred_language") or "zh").strip().lower()
             if lang in ("zh", "en"):
                 return lang
@@ -478,7 +479,7 @@ def _uses_jiuwen_memory(config_path: Path) -> bool:
         return False
     try:
         with config_path.open(encoding="utf-8") as config_file:
-            config = YAML(typ="safe").load(config_file) or {}
+            config = YAML(typ="safe").load(normalize_logging_paths_yaml(config_file.read())) or {}
         return str(config["memory"]["builtin"]["provider"]).strip() == "jiuwen"
     except (KeyError, TypeError, ValueError, OSError, YAMLError):
         return False
@@ -844,7 +845,7 @@ def _read_previous_external_cli_state(config_path: Path) -> dict[str, Any]:
     import yaml
 
     with config_path.open("r", encoding="utf-8") as handle:
-        data = yaml.safe_load(handle) or {}
+        data = yaml.safe_load(normalize_logging_paths_yaml(handle.read())) or {}
     team = ((data.get("modes") or {}).get("team") or {}).get("jiuwen_team") or {}
     agents = team.get("external_cli_agents")
     histories = team.get("external_cli_path_histories")
@@ -906,7 +907,7 @@ def _restore_previous_external_cli_state(config_path: Path, state: dict[str, Any
         yaml_rt = YAML()
         yaml_rt.preserve_quotes = True
         with config_path.open("r", encoding="utf-8") as handle:
-            data = yaml_rt.load(handle) or {}
+            data = yaml_rt.load(normalize_logging_paths_yaml(handle.read())) or {}
         modes = data.setdefault("modes", {})
         team = modes.setdefault("team", {})
         jiuwen_team = team.setdefault("jiuwen_team", {})
@@ -1027,7 +1028,7 @@ def _load_yaml_mapping(path: Path) -> dict[str, Any]:
 
     if not path.is_file():
         return {}
-    data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+    data = YAML(typ="safe").load(normalize_logging_paths_yaml(path.read_text(encoding="utf-8")))
     return data if isinstance(data, dict) else {}
 
 

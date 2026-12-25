@@ -58,6 +58,7 @@ from jiuwenswarm.dotenv_early import parse_dotenv_early
 
 parse_dotenv_early("jiuwenswarm-debug")
 
+from jiuwenswarm.common.logging_yaml import normalize_logging_paths_yaml
 from jiuwenswarm.common.paths import get_config_file
 from jiuwenswarm.common.process_identity import ProcessIdentity, process_identity_matches, read_process_identity
 from jiuwenswarm.common.ptc_config import is_ptc_enabled
@@ -413,7 +414,7 @@ def _resolve_sync_extras() -> list[str]:
         return []
     try:
         with config_path.open("r", encoding="utf-8") as fh:
-            config = yaml.safe_load(fh)
+            config = yaml.safe_load(normalize_logging_paths_yaml(fh.read()))
     except (OSError, yaml.YAMLError) as exc:
         logging.info(f"[debug] WARNING: cannot read {config_path} for external CLI extras: {exc}")
         return []
