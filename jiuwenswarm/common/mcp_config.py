@@ -371,11 +371,6 @@ async def preflight_mcp_server_reachable(
     auth_headers = getattr(cfg, "auth_headers", None)
     if isinstance(auth_headers, dict):
         headers.update({str(key): str(value) for key, value in auth_headers.items()})
-    auth_query = getattr(cfg, "auth_query_params", None)
-    if isinstance(auth_query, dict) and auth_query:
-        # Match the SDK transport: preserve URL params and let auth override matching keys.
-        query_params = {str(key): str(value) for key, value in auth_query.items()}
-        url = str(httpx.URL(url).copy_merge_params(query_params))
 
     try:
         from mcp.types import LATEST_PROTOCOL_VERSION
@@ -393,6 +388,11 @@ async def preflight_mcp_server_reachable(
     }
 
     try:
+        auth_query = getattr(cfg, "auth_query_params", None)
+        if isinstance(auth_query, dict) and auth_query:
+            # Match the SDK transport: preserve URL params and let auth override matching keys.
+            query_params = {str(key): str(value) for key, value in auth_query.items()}
+            url = str(httpx.URL(url).copy_merge_params(query_params))
         async with httpx.AsyncClient(
             timeout=http_timeout, follow_redirects=False, verify=verify_ssl
         ) as client:

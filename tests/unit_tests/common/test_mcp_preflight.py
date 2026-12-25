@@ -165,3 +165,20 @@ async def test_preflight_merges_auth_with_url_query(client_type, auth_query):
     if auth_query:
         expected.append(("extra", "1"))
     assert request.url.params.multi_items() == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_type", ["sse", "streamable-http"])
+async def test_preflight_returns_invalid_url_when_merging_auth_query(client_type):
+    cfg = McpServerConfig(
+        server_name="demo",
+        client_type=client_type,
+        server_path="https://example.com/mcp\x01",
+        auth_query_params={"token": "test-token"},
+    )
+
+    ok, reason = await preflight_mcp_server_reachable(cfg)
+
+    assert ok is False
+    assert reason.startswith("invalid url:")
+    assert not _FakeAsyncClient.calls
