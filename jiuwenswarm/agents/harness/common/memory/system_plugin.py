@@ -175,7 +175,7 @@ class AgentMemoryExtension:
     def register(self, registrar) -> None:
         for event, callback in (
             ("turn.start", self.on_start), ("prompt.compose", self.on_prompt),
-            ("turn.complete", self.on_complete),
+            ("turn.complete", self.on_complete), ("server.end", self.on_shutdown),
             ("session.end", self.on_session_end),
         ):
             registrar.register_event_handler(event, callback, {}, "user")
@@ -500,6 +500,13 @@ class AgentMemoryExtension:
                     await self._close_state(state)
                     self._sessions.pop(key)
         return output
+
+    async def on_shutdown(self, event, ops, next_handler):
+        await self.close()
+        from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
+
+        await local_memory_service.close()
+        return await next_handler(event)
 
     async def drain(self) -> None:
         tasks = self._in_flight - {asyncio.current_task()}

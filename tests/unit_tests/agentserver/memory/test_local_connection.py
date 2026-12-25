@@ -68,7 +68,6 @@ def test_missing_host_consent_cannot_grant_capture(connection_env, monkeypatch):
     env = connection_env
     monkeypatch.setattr(plugin, "is_enterprise", lambda: False)
     monkeypatch.setattr(plugin, "supports_local_memory", lambda: True)
-    monkeypatch.setattr(plugin, "plugin_uses_local_memory", lambda _: True)
     with pytest.raises(ValueError, match="allow_capture_all"):
         plugin.resolve_memory_plugin_options(env.host)
     env.connect.assert_not_called()
@@ -214,21 +213,20 @@ def test_failed_connection_never_persists_config(connection_env, state, valid):
     assert env.path.read_bytes() == before
 
 
-def test_local_startup_prepares_connection_and_syncs_model(connection_env, monkeypatch):
+def test_legacy_listener_defers_local_startup_to_worker_owner(connection_env, monkeypatch):
     env = connection_env
     env.settings["allow_capture_all"] = True
     monkeypatch.setattr(managed, "is_enterprise", lambda: False)
     monkeypatch.setattr(managed, "get_config", lambda: env.host)
-    monkeypatch.setattr(plugin, "plugin_uses_local_memory", lambda _: True)
     monkeypatch.setattr(plugin, "supports_local_memory", lambda: True)
     sync = Mock()
     legacy_start = Mock()
     monkeypatch.setattr(local, "sync_local_memory_default_model", sync)
     monkeypatch.setattr(managed.managed_memory_http, "start", legacy_start)
     managed.start_bundled_memory_http()
-    sync.assert_called_once_with(env.host, "swarm-test")
+    sync.assert_not_called()
     legacy_start.assert_not_called()
-    assert yaml.safe_load(env.path.read_text(encoding="utf-8"))["memory"]["builtin"]["jiuwen"]["install_id"] == "swarm-test"
+    assert "install_id" not in yaml.safe_load(env.path.read_text(encoding="utf-8"))["memory"]["builtin"]["jiuwen"]
 
 
 def test_model_defaults_use_installation_token_and_authenticated_api(connection_env, monkeypatch):

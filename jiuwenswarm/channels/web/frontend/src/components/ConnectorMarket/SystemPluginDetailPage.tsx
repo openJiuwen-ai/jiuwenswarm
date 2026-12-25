@@ -271,6 +271,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
       .map((state) => state.version),
   );
   const installedVersion = detail.installedVersion || (detail.installed ? detail.version : '');
+  const applicationManaged = detail.installed && detail.source === 'builtin';
   const initialVersion = installedVersion && versions.includes(installedVersion)
     ? installedVersion
     : detail.version;
@@ -568,7 +569,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
                   {t('connectorMarket.systemPlugin.statusNotEffective')}
                 </span>
               )}
-              {detail.installed && (
+              {detail.installed && !applicationManaged && (
                 <button
                   type="button"
                   className="detail-action"
@@ -579,7 +580,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
                   {t('connectorMarket.systemPlugin.reload')}
                 </button>
               )}
-              {detail.installed && (
+              {detail.installed && !applicationManaged && (
                 <button
                   type="button"
                   className="detail-action"
@@ -603,7 +604,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
                   {t('connectorMarket.systemPlugin.publish')}
                 </button>
               )}
-              {detail.installed && (
+              {detail.installed && !applicationManaged && (
                 <span
                   data-testid="connector-market-system-plugin-detail-enabled"
                   title={t(effectiveEnabled ? 'connectorMarket.systemPlugin.disable' : 'connectorMarket.systemPlugin.enable')}

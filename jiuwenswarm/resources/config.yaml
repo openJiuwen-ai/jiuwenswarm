@@ -212,8 +212,8 @@ memory:
   # Work/Code 主 Agent 由 agent-memory 系统插件订阅 turn.start / prompt.compose / turn.complete。
   # 内置包自动加载，memory.plugin.default_enabled 默认开启，支持 TUI 会话开关。
   # Team 的 Jiuwen 记忆仍由 builtin.provider=jiuwen 独立选择。
-  # 默认使用 JiuwenMemory 0.2.2，通过 Swarm 托管的 HTTP 服务接入，不启动 Local 服务。
-  # 遗留 local 配置按接入 Local 前的配置处理；插件始终连接托管 HTTP 服务。
+  # Default transport is Local; legacy sdk/http user configs migrate to local on startup.
+  # managed: true means Worker owns a Swarm-specific Local home and service process.
   # 存量连接方式（memory.builtin.jiuwen.mode）：
   #   http — 连远程 agent-memory 服务；Runtime、模型、文档与看门狗由服务端配置和持有。
   #   sdk  — 进程内装配 Runtime/看门狗，以下 sdk 段覆盖 Provider 场景默认配置；
@@ -225,11 +225,15 @@ memory:
   # modes.team.*.memory.enabled, single-agent memory switches and memory.mode/engine.
   # Same identity shares USER.md; project/team keys isolate facts/conclusions.
   # SDK reuses one runtime per root;
-  # first runtime config wins until all users release it. HTTP stays remote.
+  # Local is the default for new installs and migrated sdk/http configs.
   builtin:
     provider: jiuwen              # 旧入口提供者选择；主 Agent 插件固定使用 agent-memory
     jiuwen:
-      mode: ${JIUWEN_MEMORY_MODE:-sdk}     # 兼容旧宿主配置；主 Agent 插件仍使用 HTTP 接入
+      mode: local                          # Default to the Swarm-managed Local service.
+      # Local service requires the bundled agent-memory version with local.swarm support.
+      # home: D:/JiuwenData/swarm-memory  # Optional dedicated home override.
+      managed: true                       # Worker starts and owns the Local service.
+      # HTTP-only settings below are ignored by Local mode.
       base_url: ${JIUWEN_MEMORY_BASE_URL:-http://127.0.0.1:8137}  # http：AgentMemory HTTP 服务
       api_key: ${JIUWEN_MEMORY_API_KEY:-}                          # http：可选 Bearer
       user_id: ${MEMORY_USER_ID:-__default__}     # 个人版内置 HTTP 的用户；空值或 __default__ 使用 developer

@@ -839,64 +839,13 @@ for (const fromMy of [true, false]) {
   });
 }
 
-test('session creation preserves the selected memory plugin', async () => {
-  const equipment = { plugin_names: ['agent-memory-plugin'] };
+test('session creation preserves the selected plugin', async () => {
+  const equipment = { plugin_names: ['example-plugin'] };
   const created = await createConversationSession(
     async () => ({ sessionId: 'web_real', projectId: 'default', workMode: 'work', session_equipment: equipment }),
     { create_token: 'stable-token', mode: 'agent', persist_session: true },
   );
   assert.deepEqual(created.session_equipment, equipment);
-});
-
-test('memory plugin detail shows the managed HTTP listener without transport controls', async () => {
-  resetState({ installed: true, connected: true });
-  globalThis.pluginActionState.detailCache[plugin.id].memoryAccess = {
-    mode: 'http', managed_http: { running: true, base_url: 'http://127.0.0.1:8137' },
-  };
-
-  await render(PluginDetailPage, { id: plugin.id, onBack() {} }, async host => {
-    assert.match(host.textContent, /内置 HTTP 服务/);
-    assert.match(host.textContent, /服务运行中/);
-    assert.match(host.textContent, /127\.0\.0\.1:8137/);
-    assert.equal(host.querySelector('input[type="url"], input[type="password"], [role="radiogroup"]'), null);
-  });
-});
-
-for (const configured of [false, true]) {
-  test(`memory plugin detail shows Local connection setup (configured=${configured})`, async () => {
-    resetState({ installed: true, connected: true });
-    globalThis.pluginActionState.detailCache[plugin.id].memoryAccess = { mode: 'local', configured, supported: true };
-
-    await render(PluginDetailPage, { id: plugin.id, onBack() {} }, async host => {
-      const card = host.querySelector('[data-testid="connector-market-memory-service"][data-variant="local"]');
-      assert.ok(card);
-      assert.match(card.textContent, /本机记忆服务/);
-      assert.match(card.textContent, configured ? /按需启动服务/ : /jiuwen-memory connect jiuwenswarm/);
-    });
-  });
-}
-
-test('memory plugin detail shows when the installed dependency cannot use Local memory', async () => {
-  resetState({ installed: true, connected: true });
-  globalThis.pluginActionState.detailCache[plugin.id].memoryAccess = {
-    mode: 'local', configured: true, supported: false,
-  };
-  await render(PluginDetailPage, { id: plugin.id, onBack() {} }, async host => {
-    const card = host.querySelector('[data-testid="connector-market-memory-service"][data-variant="local"]');
-    assert.ok(card);
-    assert.match(card.textContent, /请安装支持 Swarm Local 记忆的 jiuwenmemory 版本/);
-  });
-});
-
-test('memory plugin detail remains usable without listener status', async () => {
-  resetState({ installed: true, connected: true });
-  globalThis.pluginActionState.detailCache[plugin.id].memoryAccess = { mode: 'http', managed_http: null };
-
-  await render(PluginDetailPage, { id: plugin.id, fromMy: true, onBack() {}, onUse() {} }, async host => {
-    const use = host.querySelector('[data-testid="connector-market-plugin-detail-use"]');
-    assert.ok(use);
-    assert.equal(use.disabled, false);
-  });
 });
 
 test('my ready plugin detail can use the installed package', async () => {

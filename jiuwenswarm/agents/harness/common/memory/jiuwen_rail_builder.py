@@ -9,8 +9,8 @@ lazily — a missing package disables the variant with a warning instead of
 breaking startup. Any failure returns None — the main flow is never blocked
 (same contract as external_memory_builder).
 
-Two mount modes, picked by `memory.builtin.jiuwen.mode` (env
-`JIUWEN_MEMORY_MODE`, default `sdk`):
+Connection modes are selected by `memory.builtin.jiuwen.mode`. The default is
+`local`; `JIUWEN_MEMORY_MODE` is only used when the setting is omitted.
 
 - ``http``: provider is a network client to a remote agent-memory HTTP
   service at ``base_url`` (``POST /v1/<verb>``). ``api_key`` /
@@ -33,7 +33,7 @@ Config shape (config.yaml)::
       builtin:
         provider: jiuwen               # '' / 缺省 = 原生 MemoryRail
         jiuwen:
-          mode: sdk                    # http | sdk（缺省 sdk；env JIUWEN_MEMORY_MODE）
+          mode: local                  # local | http | sdk
           base_url: http://127.0.0.1:8137   # http 模式：AgentMemory HTTP 服务
           api_key: ""                       # http 模式可选 Bearer
           user_id: "__default__"            # 内置 HTTP 的路由用户；默认以 developer 认证
@@ -162,18 +162,17 @@ def get_jiuwen_builtin_mode(config: Optional[Dict[str, Any]] = None) -> str:
 
 
 def resolve_jiuwen_memory_mode(settings: Mapping[str, Any]) -> str:
-    """Resolve legacy transports without activating the retained Local code."""
+    """Resolve the configured Provider transport."""
     mode = str(settings.get("mode") or os.environ.get("JIUWEN_MEMORY_MODE", "")).strip().lower()
     if mode == "local" or (not mode and settings.get("connection") == "local"):
-        # Match the pre-Local host settings; the bundled plugin resolves HTTP.
-        return "sdk"
+        return "local"
     if mode in {"http", "sdk"}:
         return mode
     if mode:
-        logger.warning("[JiuwenRailBuilder] unknown jiuwen mode %r, falling back to sdk", mode)
+        logger.warning("[JiuwenRailBuilder] unknown jiuwen mode %r, falling back to local", mode)
     elif str(settings.get("base_url") or os.environ.get("JIUWEN_MEMORY_BASE_URL", "")).strip():
         return "http"
-    return "sdk"
+    return "local"
 
 
 def local_memory_install_id(settings: Mapping[str, Any]) -> str:
@@ -728,7 +727,10 @@ def memory_connection_options(config, *, sdk_media_globals=None, security_provid
             raise ValueError("Connect Swarm to Local memory with jiuwen-memory connect jiuwenswarm")
         if not supports_local_memory():
             raise ValueError(LOCAL_MEMORY_DEPENDENCY_ERROR)
-        return {"connection": "local", "install_id": install_id, "local_scene": True}, None
+        return {
+            "connection": "local", "install_id": install_id, "local_scene": True,
+            "local_home": settings.get("local_home") or settings.get("home"),
+        }, None
     if mode == "http":
         from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
 
@@ -999,15 +1001,6 @@ def _instantiate_memory_provider(
                 raise
             if self.is_initialized and not was_initialized and self._video_rail is not None:
                 self._register_remote_video_tools()
-            if self.is_initialized and not was_initialized and options.get("connection") == "local":
-                from jiuwenswarm.common.config import get_config
-                from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
-
-                try:
-                    host_config = await asyncio.to_thread(get_config)
-                    managed_memory_http.schedule_default_model(host_config)
-                except Exception as exc:  # Model updates must not prevent memory use.
-                    logger.warning("Local memory model scheduling failed (%s)", type(exc).__name__)
             if self.is_initialized and scene != "team" and portal.get("enabled", True):
                 bound = self.bound_scope()
                 expected = get_jiuwen_memory_scope(config)

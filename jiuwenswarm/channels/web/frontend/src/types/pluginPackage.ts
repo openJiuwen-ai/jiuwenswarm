@@ -72,14 +72,7 @@ export interface PluginCapabilityRef {
   kind?: 'connector' | 'package' | string;
 }
 
-export type MemoryPluginAccess =
-  | { mode: 'http'; managed_http: ManagedMemoryHttpStatus }
-  | { mode: 'local'; configured: boolean; supported: boolean; managed_http?: never };
-
-export type ManagedMemoryHttpStatus = { running: false } | { running: true; base_url: string };
-
 export interface PluginPackageDetail extends PluginPackageSummary {
-  memoryAccess?: MemoryPluginAccess;
   version?: string;
   details?: string;
   tags: LocalizedText[];

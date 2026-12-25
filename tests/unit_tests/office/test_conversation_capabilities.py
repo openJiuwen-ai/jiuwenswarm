@@ -87,7 +87,8 @@ async def server(sessions, tmp_path, monkeypatch, memory_service):
     monkeypatch.setattr(listener, "connection_options", lambda: {"base_url": url})
     monkeypatch.setattr(listener, "coordinate_writes", lambda base_url, client: client)
     monkeypatch.setattr(listener, "status", lambda: {"running": True, "base_url": url})
-    # Use the simulated bundled HTTP listener.
+    # Only the bundled HTTP listener is simulated here; the shipped default (Local)
+    # needs a connected installation, which a unit test does not have.
     previous = copy.deepcopy(get_config())
     http_config = copy.deepcopy(previous)
     http_config["memory"]["builtin"]["jiuwen"]["mode"] = "http"
@@ -123,6 +124,8 @@ async def server(sessions, tmp_path, monkeypatch, memory_service):
     monkeypatch.setattr(installation.paths, "get_builtin_extension_pkgs_dir", lambda: tmp_path / "builtin")
     monkeypatch.setattr(assembly, "_ASSEMBLY", None)
     monkeypatch.delenv(installation.STARTUP_ENV, raising=False)
+    from jiuwenswarm.server.runtime import memory_local_service
+    monkeypatch.setattr(memory_local_service, "local_memory_service", memory_local_service.LocalMemoryServiceOwner())
     await installation.prepare_packages()
     runtime = await assembly.install_extensions()
     try:

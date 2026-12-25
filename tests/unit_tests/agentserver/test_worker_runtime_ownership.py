@@ -386,6 +386,7 @@ async def test_service_keeps_same_constructed_owner_for_optional_tasks_and_faile
         await stop_event.wait()
 
     install_extensions = AsyncMock()
+
     monkeypatch.setitem(sys.modules, "jiuwenswarm.extensions_v2.assembly", SimpleNamespace(
         install_extensions=install_extensions, shutdown_extensions=AsyncMock(),
     ))

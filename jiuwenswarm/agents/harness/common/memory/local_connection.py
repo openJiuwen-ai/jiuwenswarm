@@ -2,6 +2,7 @@
 """Prepare the personal Local connection without replacing user configuration."""
 
 from collections.abc import Mapping
+from pathlib import Path
 from threading import RLock
 from typing import Any
 
@@ -9,11 +10,7 @@ from jiuwenswarm.common.config import update_config
 
 _CONNECT_LOCK = RLock()
 _CONNECT_HINT = "run jiuwen-memory connect jiuwenswarm"
-_CONSENT_ERROR = (
-    "Local memory needs an installation ID and valid credentials; "
-    "set memory.builtin.jiuwen.allow_capture_all: true to automatically connect "
-    "and save user prompts and final answers, or " + _CONNECT_HINT
-)
+_CONSENT_ERROR = "Local memory needs an installation ID and valid credentials; " + _CONNECT_HINT
 
 
 class LocalMemoryConnectionError(ValueError):
@@ -31,15 +28,16 @@ def _persist_connection(connection: dict[str, str]) -> None:
     update_config(mutate)
 
 
-def _initialize_local_memory_service_home(home: Any) -> None:
+def _initialize_local_memory_service_home(home: Any, *, managed: bool = False) -> None:
     """Render a fresh service with a lexical index requiring no vector backend."""
     import yaml
 
     from jiuwen_memory_entry.local.home import ModelSettings, _write_private, init_home
 
     init_home(
-        home, document_root=home.root / "memory",
+        home, document_root=home.root / ("documents" if managed else "memory"),
         model=ModelSettings(use_hashing_embedder=True),
+        swarm_managed=managed,
     )
     settings = yaml.safe_load(home.service_config.read_text(encoding="utf-8"))
     memory_api = settings["memory_api"]
@@ -51,14 +49,15 @@ def _initialize_local_memory_service_home(home: Any) -> None:
 
 def ensure_local_memory_connection(
     host_config: Mapping[str, Any], settings: Mapping[str, Any],
+    *, home: Any = None,
 ) -> dict[str, str]:
     """Validate or connect Local memory and persist its connection fields.
 
-    Call from a worker thread: validation can discover/start the service. Only an
-    explicit boolean in the host's memory settings authorizes new capture grants.
+    Call from a worker thread after the memory feature has been enabled. That
+    activation authorizes creating a managed Swarm installation and capture grant.
     Service failures propagate; they must not be mistaken for invalid credentials.
     """
-    from jiuwen_memory_entry.local.home import resolve_home
+    from jiuwen_memory_entry.local.home import MemoryHome, resolve_home
     from jiuwen_memory_entry.local.install import (
         connect,
         select_install,
@@ -66,13 +65,13 @@ def ensure_local_memory_connection(
     )
     from jiuwen_memory_entry.local.locks import file_lock
 
-    home = resolve_home()
+    home = home or (MemoryHome(Path(settings["home"]).expanduser().resolve()) if settings.get("home") else resolve_home())
     raw_id = settings.get("install_id")
     install_id = raw_id.strip() if isinstance(raw_id, str) else ""
     if install_id in {".", ".."} or any(char in install_id for char in "/\\"):
         raise LocalMemoryConnectionError("Invalid Local memory installation ID; " + _CONNECT_HINT)
     host_settings = host_config.get("memory", {}).get("builtin", {}).get("jiuwen", {})
-    consent = host_settings.get("allow_capture_all") is True
+    consent = host_settings.get("managed") is True
     with _CONNECT_LOCK:
         valid = bool(install_id and home.service_config.is_file()
                      and swarm_installation_credentials_valid(home, install_id))
@@ -108,21 +107,23 @@ def ensure_local_memory_connection(
         connection = {
             "connection": "local", "install_id": install_id,
             "project": str(settings.get("project") or install.project),
+            "home": str(home.root),
         }
         _persist_connection(connection)
         return connection
 
 
-def sync_local_memory_default_model(host_config: dict[str, Any], install_id: str) -> None:
+def sync_local_memory_default_model(host_config: dict[str, Any], install_id: str, *, home: Any = None) -> None:
     """Publish host defaults through the authenticated Local service API."""
     from jiuwen_memory_entry.local.client import ServiceClient
     from jiuwen_memory_entry.local.discovery import ensure_service
-    from jiuwen_memory_entry.local.home import resolve_home
+    from jiuwen_memory_entry.local.home import MemoryHome, resolve_home
     from jiuwenswarm.server.runtime.managed_memory_http import _default_model_settings
 
     changes = _default_model_settings(host_config)
     if not changes:
         return
-    home = resolve_home()
+    settings = host_config.get("memory", {}).get("builtin", {}).get("jiuwen", {})
+    home = home or (MemoryHome(Path(settings["home"]).expanduser().resolve()) if settings.get("home") else resolve_home())
     token = (home.installs_dir / install_id / "token").read_text(encoding="utf-8").strip()
     ServiceClient(ensure_service(home), token).update_model_defaults(changes)

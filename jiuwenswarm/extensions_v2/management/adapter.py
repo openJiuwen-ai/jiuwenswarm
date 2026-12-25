@@ -44,6 +44,7 @@ from jiuwenswarm.extensions_v2.management.catalog import (
     entry_from_root,
     find_entry,
     installed_version,
+    list_builtin_packages,
     list_catalog,
     list_mine,
     merge_versions,
@@ -347,6 +348,17 @@ async def _dispatch(
             if parsed.scope == "catalog"
             else list_mine(examples_dir, state, install_dir=install_dir)
         )
+        if parsed.scope == "mine":
+            existing_ids = {str(item.get("packageId") or item.get("id") or "") for item in packages}
+            packages.extend(
+                card
+                for card in list_builtin_packages(
+                    manager.prepared_packages.roots,
+                    manager.active_packages(),
+                    install_dir=install_dir,
+                )
+                if str(card.get("packageId") or card.get("id") or "") not in existing_ids
+            )
         cache = None
         degraded = False
         if parsed.scope == "catalog":
@@ -421,7 +433,13 @@ async def _dispatch(
                 return {"package": hub_detail(hub, state, store, install_dir=install_dir)}
             if bundle_record is None and entry.is_bundle:
                 bundle_record = store.active_bundle(entry.package_id) or store.get_bundle(entry.package_id)
-        detail = project_detail(entry, state, install_dir=install_dir)
+        detail = project_detail(
+            entry,
+            state,
+            install_dir=install_dir,
+            builtin_roots=manager.prepared_packages.roots,
+            active_records=manager.active_packages(),
+        )
         if entry.is_bundle:
             if bundle_record is not None and bundle_record.asset_id:
                 try:
