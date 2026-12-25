@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import zipfile
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import AsyncMock
 
 import pytest
 
+from jiuwenswarm.common.file_download_token import WebFileDownloadManager
 from jiuwenswarm.server.runtime import extension_package_manager as catalog
 from jiuwenswarm.enterprise.capabilities.experts.request_packages import bind_request_subject
 from jiuwenswarm.server.runtime.marketplace.hub_asset_port import (
@@ -23,6 +26,7 @@ from jiuwenswarm.server.runtime.marketplace.hub_install_state import (
     HubInstallRecord,
     HubInstallStateStore,
 )
+from tests.unit_tests.server.extensions.conftest import AGENT_TEMPLATES, seed_package
 
 
 def _item(
@@ -927,6 +931,108 @@ async def test_hub_list_keeps_empty_avatar_when_icon_missing(
     assert card["avatar"] == ""
     assert downloader.calls == 0
     assert await catalog.list_agent_templates() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("under", ["local", "resources"])
+async def test_expert_list_and_show_externalize_package_avatars(
+    extension_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    under: str,
+) -> None:
+    monkeypatch.setattr(
+        WebFileDownloadManager,
+        "_instance",
+        WebFileDownloadManager(secret="expert-avatar-test"),
+    )
+    image = b"x" * (1024 * 1024)
+    inline = "data:image/png;base64," + base64.b64encode(image).decode("ascii")
+    packages: list[Path] = []
+    for index in range(5):
+        package = seed_package(
+            extension_workspace,
+            AGENT_TEMPLATES,
+            f"expert-{index}",
+            under=under,
+            installed=True,
+            extra_manifest={"avatar": "avatar.png"},
+        )
+        (package / "avatar.png").write_bytes(image)
+        packages.append(package)
+    if under == "resources":
+        monkeypatch.setattr(
+            catalog,
+            "get_equipment_resources_agent_templates_dir",
+            lambda: packages[0].parent,
+        )
+
+    cards = await catalog.list_agent_templates_with_hub({"filter": "local"})
+    details = [await catalog.show_agent_template_with_hub(card["id"]) for card in cards]
+
+    assert len(cards) == 5
+    assert all(detail is not None for detail in details)
+    before_bytes = len(json.dumps([dict(card, avatar=inline) for card in cards]).encode())
+    after_bytes = len(json.dumps(cards).encode())
+    assert before_bytes > 2 * 1024 * 1024
+    assert after_bytes < 32 * 1024
+    for card in [*cards, *details]:
+        assert card["avatar"].startswith("/file-api/download?")
+        token = parse_qs(urlsplit(card["avatar"]).query)["token"][0]
+        claims = WebFileDownloadManager.get_instance().validate_token(token)
+        assert claims is not None
+        assert Path(claims["path"]).read_bytes() == image
+    assert len(list((extension_workspace / ".cache" / "package-avatars").iterdir())) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local_copy", [False, True])
+@pytest.mark.parametrize("inline_image", [False, True])
+async def test_hub_expert_avatars_and_local_fallback(
+    extension_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    local_copy: bool,
+    inline_image: bool,
+) -> None:
+    monkeypatch.setattr(
+        WebFileDownloadManager,
+        "_instance",
+        WebFileDownloadManager(secret="expert-avatar-test"),
+    )
+    image = b"hub-avatar"
+    avatar = "data:image/webp;base64," + base64.b64encode(image).decode("ascii")
+    if not inline_image:
+        avatar = "https://example.test/avatar.webp"
+    if local_copy:
+        seed_package(extension_workspace, AGENT_TEMPLATES, "expert")
+    hub = FakeHubAssetPort(
+        replace(_item("expert", package_name="expert"), icon_uri=avatar)
+    )
+
+    cards = await catalog.list_agent_templates_with_hub({}, hub_port=hub)
+    # Installed Hub details fill a missing local avatar from the Hub icon.
+    if local_copy:
+        catalog.hub_install_state_store(AGENT_TEMPLATES).upsert(
+            HubInstallRecord(
+                asset_id="expert",
+                package_id="expert",
+                kind="agent_template",
+                version="1",
+                checksum_sha256="",
+                installed_at="2026-12-24T00:00:00Z",
+            ),
+        )
+    detail = await catalog.show_agent_template_with_hub("expert", hub_port=hub)
+
+    assert len(cards) == 1
+    assert detail is not None
+    for card in [cards[0], detail]:
+        if inline_image:
+            token = parse_qs(urlsplit(card["avatar"]).query)["token"][0]
+            claims = WebFileDownloadManager.get_instance().validate_token(token)
+            assert claims is not None
+            assert Path(claims["path"]).read_bytes() == image
+        else:
+            assert card["avatar"] == avatar
 
 
 @pytest.mark.asyncio
@@ -1861,8 +1967,6 @@ def test_replacement_reservation_blocks_new_turn_and_releases():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["local", "built_in", "resources"])
 async def test_existing_plugin_install_does_not_query_hub(extension_workspace, monkeypatch, tmp_path, source):
-    from tests.unit_tests.server.extensions.conftest import seed_package
-
     _seed_replaceable_plugin()
     if source == "resources":
         root = tmp_path / "resources"
