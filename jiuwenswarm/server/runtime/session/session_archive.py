@@ -1703,7 +1703,7 @@ class SessionArchiveService:
         started_at = time.perf_counter()
         for root in (active, active.parent / "sessions_archived"):
             for path in root.iterdir() if root.exists() else ():
-                if not path.is_dir() or sm.is_non_listable_session_id(path.name):
+                if not path.is_dir() or path.name.startswith("shared_user_"):
                     continue
                 scanned += 1
                 value = lc.state("session", path.name)

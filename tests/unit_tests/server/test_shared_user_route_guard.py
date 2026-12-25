@@ -150,10 +150,11 @@ def test_project_session_inventory_excludes_shared_user_dirs(
 
     sessions_dir = tmp_path / "sessions"
     (sessions_dir / "shared_user_alice").mkdir(parents=True)
+    (sessions_dir / "heartbeat_run").mkdir(parents=True)
     (sessions_dir / "sess_visible").mkdir(parents=True)
     monkeypatch.setattr(sa, "get_agent_sessions_dir", lambda: sessions_dir)
     monkeypatch.setattr(lc, "state", lambda _kind, _sid: {})
     monkeypatch.setattr(lc, "raw_metadata", lambda _sid: {"project_id": "proj_1"})
 
     inventory = SessionArchiveService.project_session_inventory("proj_1")
-    assert [item.session_id for item in inventory] == ["sess_visible"]
+    assert sorted(item.session_id for item in inventory) == ["heartbeat_run", "sess_visible"]
