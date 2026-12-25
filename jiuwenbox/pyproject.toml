@@ -61,4 +61,6 @@ constraint-dependencies = [
     "certifi>=2026.10.18",       # CVE-2026-144304
     "cryptography>=50.0.0,<51",  # CVE-2026-69247
     "anyio>=4.14.2,<4.15",       # CVE-2026-63374 等 2 项
+    "click>=8.5.1,<9",           # CVE-2026-7246（DISPUTED：Pallets 官方不认可、NVD disputed 标签；affected ≤8.3.2，修复线 8.3.3）
+                                 # ——issue8594 客户扫描所报版本为 8.3.1；升至 8.5.1 是对齐 jiuwenswarm 主锁的超出修复线动作（2026-12-25 补录）
 ]
