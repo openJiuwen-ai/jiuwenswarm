@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -51,15 +53,21 @@ class _FailingSource(_Source):
         return super().fetch_skills()
 
 
-class _SlowSource(_Source):
-    """``fetch_skills()`` 先阻塞 ``delay`` 秒，再返回当前清单。"""
+class _BlockingSource(_Source):
+    """Wait for the test to release the background fetch."""
 
-    def __init__(self, metas: Any, delay: float = 0.0) -> None:
+    def __init__(self, metas: Any) -> None:
         super().__init__(metas)
-        self.delay = delay
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.release.set()
+        self.fetch_thread: threading.Thread | None = None
 
     def fetch_skills(self) -> Any:
-        time.sleep(self.delay)
+        if not self.release.is_set():
+            self.fetch_thread = threading.current_thread()
+            self.started.set()
+            self.release.wait()
         return super().fetch_skills()
 
 
@@ -269,31 +277,47 @@ def test_slow_extension_times_out_and_never_blocks_the_caller(
     占住）；上一次取数没返回时，下一轮刷新跳过该扩展，只告警一次。
     """
     monkeypatch.setattr(registry_module, "_SKILL_META_FETCH_TIMEOUT_SECONDS", 0.05)
-    source = _SlowSource([_meta("a")])
+    source = _BlockingSource([_meta("a")])
     registry.register_skill_meta_source(source)
-
-    source.delay = 0.6
     source._metas = [_meta("b")]
-    with caplog.at_level(logging.WARNING, logger="jiuwenswarm.extensions.registry"):
-        # 调用立即返回旧清单，耗时远小于超时值：事件循环不被阻塞。
-        started = time.monotonic()
-        assert [meta.name for meta in registry.refresh_skill_meta()] == ["a"]
-        assert time.monotonic() - started < 0.02
+    source.release.clear()
 
-        _drain_skill_meta_refresh(registry)
-        assert [meta.name for meta in registry.list_skill_meta()] == ["a"]
-        assert any("取数超时" in record.getMessage() for record in caplog.records)
+    refresh_threads: list[int] = []
+    fetch_bounded = registry._fetch_skill_meta_bounded
 
-        # 取数线程还没返回（0.6s > 0.05s 超时）：这一轮同样立即返回。
-        started = time.monotonic()
-        assert [meta.name for meta in registry.refresh_skill_meta()] == ["a"]
-        assert time.monotonic() - started < 0.02
-        _drain_skill_meta_refresh(registry)
-        assert [meta.name for meta in registry.list_skill_meta()] == ["a"]
+    def record_fetch_thread(*args):
+        refresh_threads.append(threading.get_ident())
+        return fetch_bounded(*args)
 
-    # 取数线程结束后恢复正常：新清单在下一轮生效。
-    time.sleep(0.7)
-    source.delay = 0.0
+    monkeypatch.setattr(registry, "_fetch_skill_meta_bounded", record_fetch_thread)
+
+    with ThreadPoolExecutor(max_workers=1) as caller:
+        try:
+            caller_thread = caller.submit(threading.get_ident).result(timeout=5)
+            with caplog.at_level(logging.WARNING, logger="jiuwenswarm.extensions.registry"):
+                # Both calls must return while the fetch is still blocked.
+                current = caller.submit(registry.refresh_skill_meta).result(timeout=5)
+                assert [meta.name for meta in current] == ["a"]
+                _drain_skill_meta_refresh(registry)
+                assert [meta.name for meta in registry.list_skill_meta()] == ["a"]
+                assert source.started.wait(timeout=5)
+                fetch_thread = source.fetch_thread
+                assert fetch_thread is not None and fetch_thread.is_alive()
+
+                current = caller.submit(registry.refresh_skill_meta).result(timeout=5)
+                assert [meta.name for meta in current] == ["a"]
+                _drain_skill_meta_refresh(registry)
+                assert [meta.name for meta in registry.list_skill_meta()] == ["a"]
+                assert source.fetch_thread is fetch_thread and fetch_thread.is_alive()
+                assert len(refresh_threads) == 2 and caller_thread not in refresh_threads
+                assert sum("取数超时" in record.getMessage() for record in caplog.records) == 1
+        finally:
+            source.release.set()
+
+    # The timed-out fetch must finish before the registry can fetch again.
+    fetch_thread.join(timeout=5)
+    assert not fetch_thread.is_alive()
+    monkeypatch.setattr(registry_module, "_SKILL_META_FETCH_TIMEOUT_SECONDS", 5.0)
     registry.refresh_skill_meta()
     _drain_skill_meta_refresh(registry)
     assert [meta.name for meta in registry.list_skill_meta()] == ["b"]
