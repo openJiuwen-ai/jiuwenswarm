@@ -428,9 +428,19 @@ class LiteSandboxEngine:
                         stack.callback(os.close, candidate)
                         if proc.returncode is None:
                             supervisor_fd = candidate
-                return await self._collect(
+                outcome = await self._collect(
                     proc, supervisor_fd, channel, registry, resources, payload, data, startup_deadline, stop,
                 )
+                if not resources.close() and (outcome.status != "cleanup_error" or outcome.cleanup_complete):
+                    outcome = replace(
+                        outcome,
+                        initial_status=outcome.initial_status or outcome.status,
+                        status="cleanup_error",
+                        cleanup_complete=False,
+                        error_stage="cleanup",
+                        error_code="cleanup_unconfirmed",
+                    )
+                return outcome
         except (OSError, ValueError, NotImplementedError):
             return RunResult(run_id, "setup_error", error_stage="supervisor", error_code="launch_failed")
 
@@ -475,7 +485,10 @@ class LiteSandboxEngine:
 
         # cleanup() has its own monotonic budget. Await its worker to finish
         # before closing the pidfds, even when the control protocol failed.
-        clean = await asyncio.to_thread(resources.cleanup, cleanup)
+        try:
+            clean = await asyncio.to_thread(resources.cleanup, cleanup)
+        except Exception:
+            clean = False
         if not result:
             result = {
                 "status": status,
