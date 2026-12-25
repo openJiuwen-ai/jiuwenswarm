@@ -4,6 +4,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from jiuwenswarm.common.kimi_sampling_patch import (
+    install_kimi_sampling_omission_patch,
+)
 from jiuwenswarm.common.reasoning_config import (
     LEVEL_MAPPING,
     ReasoningEffort,
@@ -128,6 +131,7 @@ def build_reasoning_model_request_kwargs(
     model_config_obj: Any,
     model_name: str,
 ) -> dict[str, Any]:
+    install_kimi_sampling_omission_patch()
     effective_model_name = _resolve_model_name(model_name, model_config_obj)
     reasoning_client_config = dict(model_client_config or {})
     if effective_model_name:

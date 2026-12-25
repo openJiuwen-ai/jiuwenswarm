@@ -92,3 +92,4 @@ def test_switching_model_does_not_change_existing_children_or_shared_cache(tmp_p
     third = adapter._instance.create_subagent("general-purpose", "third")
     assert third._react_agent._config.model_name == "think"
     assert initial.model_config.model_name == "think"
+
