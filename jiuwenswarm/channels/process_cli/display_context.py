@@ -241,6 +241,7 @@ def resolve_cli_work_mode(mode: object, work_mode: object) -> str:
     ):
         return parts[1]
     if mode_text in {
+        "minimal",
         "code",
         "code.normal",
         "code.plan",
