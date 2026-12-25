@@ -31,6 +31,7 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 if TYPE_CHECKING:
     from openjiuwen.agent_teams.experts import LoadedAgentGroupPackage
@@ -111,6 +112,23 @@ _SKILL_RAIL_TYPES: frozenset[str] = frozenset({CORE_SKILL_USE, TEAM_SKILL_USE})
 def _external_team_publish_url(channel_id: str | None) -> str:
     """Resolve the Gateway relay used by external CLI team members."""
     configured_url = os.getenv("TEAM_EVENT_GATEWAY_WS_URL", "").strip()
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if is_enterprise():
+        from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+        endpoint = configured_url or os.getenv("WEB_SERVER_DEFAULT_GATEWAY_WS", "").strip()
+        parsed = urlsplit(endpoint)
+        if parsed.scheme not in {"ws", "wss"} or not parsed.hostname:
+            raise ValueError("Enterprise team members require a configured Gateway WebSocket endpoint")
+        group, bot, user = TenantContext.current_triple()
+        if not all((group, bot, user)):
+            raise ValueError("Enterprise team relay requires the active group, bot, and user")
+        query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+        query.update(group_id=group, bot_id=bot, user_id=user)
+        path = parsed.path.rstrip("/") or "/ws"
+        return urlunsplit((parsed.scheme, parsed.netloc, path, urlencode(query), ""))
+
     if configured_url:
         return configured_url
 
@@ -129,6 +147,12 @@ def _external_team_publish_url(channel_id: str | None) -> str:
 def _ensure_external_team_transport(spec: Any, channel_id: str | None) -> None:
     """Give cross-process CLI members a live event path back to Gateway."""
     if spec.external_transport is not None:
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if spec.external_transport.type == "hybrid" and is_enterprise():
+            params = dict(spec.external_transport.params)
+            params["external_publish_url"] = _external_team_publish_url(channel_id)
+            spec.external_transport = spec.external_transport.model_copy(update={"params": params})
         return
 
     publish_url = _external_team_publish_url(channel_id)
@@ -141,10 +165,9 @@ def _ensure_external_team_transport(spec: Any, channel_id: str | None) -> None:
     )
     logger.info(
         "[swarm.assembly] configured external team relay "
-        "(team=%s, channel=%s, url=%s)",
+        "(team=%s, channel=%s)",
         spec.team_name,
         channel_id or "web",
-        publish_url,
     )
 
 
