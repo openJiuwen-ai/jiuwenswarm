@@ -29,6 +29,7 @@ _LOG_NAME = re.compile(_LOG_PREFIX + r"\.(?:stderr|stdout)(?:_\d{8}_\d{6}_\d+)?\
 _TEMP_NAME = re.compile(_LOG_PREFIX + r"\.(?:stderr|stdout)_\d{8}_\d{6}_\d+\.tmp")
 _DUMP_NAME = re.compile(r"supervisor-\d+-\d+\.txt")
 _FAULT_LOG_MAX_BYTES = 5 * 1024 * 1024
+_FAULT_LOG_CHECK_INTERVAL = 5.0
 _ROTATION_INTERVAL = 5.0
 _rotation: WorkerLogRotation | None = None
 
@@ -280,70 +281,100 @@ def prune_worker_logs(
     _prune(dumps, max_bytes=max_bytes, backup_count=backup_count)
 
 
+def prune_worker_fault_logs(directory: Path) -> None:
+    """Reserve one of eight slots for the new Worker and expire each file with its backup."""
+    existing = []
+    for path in directory.glob("worker-*.fault.log"):
+        try:
+            existing.append((path.stat().st_mtime_ns, path))
+        except OSError:
+            # Another Worker may have removed the file during startup.
+            continue
+    for _, old in sorted(existing)[:-7]:
+        try:
+            if os.name == "nt" and not _windows_log_is_closed(old):
+                continue
+            old.with_suffix(".log.tmp").unlink(missing_ok=True)
+            old.with_suffix(".log.1").unlink(missing_ok=True)
+            old.unlink(missing_ok=True)
+        except OSError:
+            # Keep the base name for a later retry when a reader denies deletion.
+            logger.warning("[Worker] could not expire fault log %s", old, exc_info=True)
+
+
 class _FaultLog:
-    """Keep maintenance independent of heartbeat delivery and handler shutdown."""
+    """Maintain a bounded tail without seeking or replacing the native handler's file."""
 
     def __init__(self, output: TextIO) -> None:
-        self._output: TextIO | None = output
-        self._lock = threading.Lock()
+        self._path = Path(output.name)
+        self._identity = os.fstat(output.fileno())
+        self.stopped = threading.Event()
         self._last_warning = float("-inf")
 
-    def detach(self) -> None:
-        with self._lock:
-            self._output = None
+    def _archive(self, source: BinaryIO, size: int) -> None:
+        # Copy a fixed snapshot. A growing source must never expand the archive.
+        remaining = _FAULT_LOG_MAX_BYTES
+        source.seek(size - remaining)
+        temporary = self._path.with_suffix(".log.tmp")
+        try:
+            with temporary.open("xb") as target:
+                while remaining:
+                    chunk = source.read(min(remaining, 64 * 1024))
+                    if not chunk:
+                        raise OSError("Worker fault log changed while archiving")
+                    target.write(chunk)
+                    remaining -= len(chunk)
+                target.flush()
+                os.fsync(target.fileno())
+            if self.stopped.is_set():
+                return
+            temporary.replace(self._path.with_suffix(".log.1"))
+        finally:
+            # Each Worker owns a unique name. Clear partial copies so a retry can create it.
+            temporary.unlink(missing_ok=True)
+
+        # A native handler may have appended another traceback during the copy.
+        # In that case leave the source intact for the next maintenance pass.
+        fd = source.fileno()
+        if os.fstat(fd).st_size == size and not self.stopped.is_set():
+            os.ftruncate(fd, 0)
 
     def check_size(self) -> None:
         try:
-            # Pin this open file, even if diagnostics close or the path is replaced.
-            # Never hold the lifecycle lock across disk I/O.
-            with self._lock:
-                if self._output is None:
+            # A separate open file has its own offset and can outlive handler shutdown.
+            with self._path.open("r+b", buffering=0) as source:
+                info = os.fstat(source.fileno())
+                if info.st_size <= _FAULT_LOG_MAX_BYTES or self.stopped.is_set():
                     return
-                fd = os.dup(self._output.fileno())
-            try:
-                if os.fstat(fd).st_size > _FAULT_LOG_MAX_BYTES and self._output is not None:
-                    os.ftruncate(fd, 0)
-            finally:
-                os.close(fd)
-        except Exception:  # noqa: BLE001 - a fault file failure must not stop stderr rotation
+                if os.path.samestat(info, self._identity):
+                    self._archive(source, info.st_size)
+        except OSError:
             now = time.monotonic()
             if now - self._last_warning >= 60:
                 self._last_warning = now
                 logger.warning("[Worker] fault log maintenance failed", exc_info=True)
 
-    def run(self, stopped: threading.Event) -> None:
-        """Standalone Workers may have no parent-managed stderr."""
-        while not stopped.wait(_ROTATION_INTERVAL):
+    def run(self) -> None:
+        while not self.stopped.wait(_FAULT_LOG_CHECK_INTERVAL):
             self.check_size()
 
 
 @contextmanager
 def maintain_worker_fault_log(output: TextIO) -> Iterator[None]:
-    """Maintain only this Worker's fault file for the lifetime of its handler."""
-    fault = _FaultLog(output)
-    rotation = _rotation
-    if rotation is not None:
-        rotation.fault_log = fault
-        try:
-            yield
-        finally:
-            rotation.fault_log = None
-            fault.detach()
-        return
-
-    stopped = threading.Event()
-    thread = threading.Thread(target=fault.run, args=(stopped,), name="worker-fault-log", daemon=True)
+    """Keep potentially slow archive I/O off both heartbeat and stderr threads."""
     try:
+        fault = _FaultLog(output)
+        thread = threading.Thread(target=fault.run, name="worker-fault-log", daemon=True)
         thread.start()
     except (OSError, RuntimeError):
         logger.warning("[Worker] fault log maintenance could not start", exc_info=True)
+        yield
+        return
     try:
         yield
     finally:
-        stopped.set()
-        fault.detach()
-        if thread.is_alive():
-            thread.join(timeout=0.2)
+        fault.stopped.set()
+        thread.join(timeout=0.2)
 
 
 class WorkerLogRotation:
@@ -354,7 +385,6 @@ class WorkerLogRotation:
         interval: float = _ROTATION_INTERVAL, retention_interval: float = 60.0,
     ) -> None:
         self.path = path
-        self.fault_log: _FaultLog | None = None
         if max_bytes < 4:
             raise ValueError("Worker log size must fit a UTF-8 character")
         if backup_count <= 0 or interval <= 0 or retention_interval <= 0:
@@ -449,9 +479,6 @@ class WorkerLogRotation:
         last_retention = float("-inf")
         last_warning = float("-inf")
         while not self._stopped.is_set():
-            fault = self.fault_log
-            if fault is not None:
-                fault.check_size()
             try:
                 self.rotate()
                 now = time.monotonic()
