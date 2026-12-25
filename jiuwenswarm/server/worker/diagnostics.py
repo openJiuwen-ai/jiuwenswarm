@@ -55,16 +55,14 @@ def enable_worker_diagnostics() -> None:
     """Reserve faulthandler for fatal errors. Heartbeat replies report loop stalls."""
     global _enabled, _fault_resources
     from jiuwenswarm.common.paths import get_worker_logs_dir
-    from jiuwenswarm.server.worker.output_logs import maintain_worker_fault_log
+    from jiuwenswarm.server.worker.output_logs import maintain_worker_fault_log, prune_worker_fault_logs
 
     if _enabled:
         return
     try:
         directory = get_worker_logs_dir()
         directory.mkdir(parents=True, exist_ok=True)
-        existing = sorted(directory.glob("worker-*.fault.log"), key=lambda path: path.stat().st_mtime)
-        for old in existing[:-7]:
-            old.unlink(missing_ok=True)
+        prune_worker_fault_logs(directory)
         path = directory / f"worker-{os.getpid()}-{time.time_ns()}.fault.log"
         with ExitStack() as resources:
             output = resources.enter_context(path.open("a", encoding="utf-8"))

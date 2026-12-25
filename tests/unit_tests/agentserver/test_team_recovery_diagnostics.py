@@ -86,7 +86,10 @@ def test_native_process_abort_leaves_its_own_fault_file(tmp_path):
     old_directory = tmp_path / "data" / "logs" / "worker"
     old_directory.mkdir(parents=True)
     for index in range(10):
-        (old_directory / f"worker-old-{index}.fault.log").write_text("old", encoding="utf-8")
+        old = old_directory / f"worker-old-{index}.fault.log"
+        old.write_text("old", encoding="utf-8")
+        old.with_suffix(".log.1").write_bytes(b"previous")
+        old.with_suffix(".log.tmp").write_bytes(b"incomplete")
     source = Path(__file__).resolve().parents[3]
     env["PYTHONPATH"] = str(source)
     # Disable Windows' interactive crash dialog only in this expendable child.
@@ -98,7 +101,7 @@ def test_native_process_abort_leaves_its_own_fault_file(tmp_path):
         "from jiuwenswarm.server.worker import output_logs\n"
         "from jiuwenswarm.common.paths import get_worker_logs_dir\n"
         "import time\n"
-        "output_logs._ROTATION_INTERVAL = 0.02\n"
+        "output_logs._FAULT_LOG_CHECK_INTERVAL = 0.02\n"
         "enable_worker_diagnostics()\n"
         "path, = get_worker_logs_dir().glob(f'worker-{os.getpid()}-*.fault.log')\n"
         "with path.open('r+b', buffering=0) as f:\n"
@@ -117,3 +120,8 @@ def test_native_process_abort_leaves_its_own_fault_file(tmp_path):
     current = [path for path in files if not path.name.startswith("worker-old-")]
     assert len(current) == 1
     assert "Fatal Python error" in current[0].read_text(encoding="utf-8")
+    assert current[0].with_suffix(".log.1").stat().st_size == 5 * 1024 * 1024
+    assert set(old_directory.glob("*.fault.log.1")) == {path.with_suffix(".log.1") for path in files}
+    assert set(old_directory.glob("*.fault.log.tmp")) == {
+        path.with_suffix(".log.tmp") for path in files if path != current[0]
+    }
