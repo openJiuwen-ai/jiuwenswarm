@@ -1750,6 +1750,8 @@ class SkillManager:
         self._service_id = str(service_id or "").strip() or None
         self._agent_id = str(agent_id or "").strip() or None
         self._source_registry = SourceRegistry()
+        self._enterprise_source_ensure_lock = asyncio.Lock()
+        self._enterprise_skill_source_fingerprint: str | None = None
         began = time.monotonic()
         from jiuwenswarm.agents.harness.team.bootstrap import TeamStoragePreparation
 
@@ -12363,6 +12365,93 @@ class SkillManager:
             allow_insecure_http=allow_insecure_http,
         )
 
+    @staticmethod
+    def _skill_source_entries_from_source_config(
+        source_config: list[dict[str, Any]] | None,
+    ) -> list[dict[str, Any]] | None:
+        """Return enabled ``kind=skill`` entries from enterprise source_config.
+
+        ``None`` means the skill kind is absent and the registry stays unchanged.
+        A list (including empty) means apply that kind from the slot.
+        """
+        if source_config is None:
+            return None
+        kind_rows: list[dict[str, Any]] = []
+        for row in source_config:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("kind") or "").strip().lower() == "skill":
+                kind_rows.append(row)
+        if not kind_rows:
+            return None
+        entries: list[dict[str, Any]] = []
+        for row in kind_rows:
+            if not bool(row.get("enabled", True)):
+                continue
+            entry = row.get("source_entry")
+            if isinstance(entry, dict):
+                entries.append(entry)
+        return entries
+
+    @staticmethod
+    def _skill_sources_fingerprint(raw_sources: list[dict[str, Any]]) -> str:
+        """Return a stable fingerprint for one bound ``skill_sources`` list."""
+        return json.dumps(raw_sources, sort_keys=True, default=str)
+
+    async def ensure_enterprise_skill_sources(self, request: Any) -> None:
+        """Apply bound enterprise skill sources before plaza list/search/install.
+
+        Session prewarm builds adapters without a request, so ``source_config``
+        is otherwise applied only on the first chat. Source RPCs must not
+        depend on that chat. When the bound-source fingerprint is unchanged,
+        already-registered sources stay in place so a list call keeps live
+        Providers. Chat and plaza callers share that fingerprint through
+        ``apply_skill_source_configs``.
+        """
+        if not is_enterprise() or request is None:
+            return
+        async with self._enterprise_source_ensure_lock:
+            await self._ensure_enterprise_skill_sources_locked(request)
+
+    async def _ensure_enterprise_skill_sources_locked(self, request: Any) -> None:
+        try:
+            from jiuwenswarm.enterprise.config.effective import (
+                load_effective_enterprise_config,
+            )
+            from jiuwenswarm.enterprise.config.effective.schemas import (
+                SOURCE_CONFIG_SLOT,
+            )
+
+            loaded = await load_effective_enterprise_config(
+                request, frozenset({SOURCE_CONFIG_SLOT})
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[SkillManager] enterprise skill source load failed",
+                exc_info=True,
+            )
+            return
+        if loaded is None:
+            return
+        entries = self._skill_source_entries_from_source_config(
+            getattr(loaded, "source_config", None)
+        )
+        if entries is None:
+            return
+        fingerprint = self._skill_sources_fingerprint(entries)
+        if fingerprint == self._enterprise_skill_source_fingerprint:
+            return
+        try:
+            await self.apply_skill_source_configs(
+                [{"custom_config": {"skill_sources": entries}}]
+            )
+        except Exception:  # noqa: BLE001
+            logger.error(
+                "[SkillManager] enterprise skill source apply failed",
+                exc_info=True,
+            )
+            return
+
     async def apply_skill_source_configs(
         self,
         extension_config: list[dict[str, Any]] | None,
@@ -12371,6 +12460,8 @@ class SkillManager:
 
         Distinguishes ``skill_sources`` absent (leave registry unchanged) from
         an explicit empty array (clear configured sources, keep defaults only).
+        A successful apply records the bound-source fingerprint so chat and
+        plaza callers skip rebuilding the same live Providers.
         """
         raw_sources: list[dict[str, Any]] = []
         # 任一 extension 显式带了 skill_sources 键（含 []）即视为本次要应用。
@@ -12420,6 +12511,9 @@ class SkillManager:
         previous = self._source_registry
         self._source_registry = candidate
         await previous.close()
+        self._enterprise_skill_source_fingerprint = self._skill_sources_fingerprint(
+            raw_sources
+        )
         return {"applied": True, "source_count": len(candidate.list())}
 
     def register_skill_source_provider(

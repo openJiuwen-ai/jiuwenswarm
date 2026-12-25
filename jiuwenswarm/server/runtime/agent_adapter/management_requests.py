@@ -13,6 +13,7 @@ by ordinary chat or by a lookup for an unrelated method.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import uuid
 import logging
 from pathlib import Path
@@ -30,6 +31,7 @@ from jiuwenswarm.server.runtime.skill.archive_store import ARCHIVE_DIRNAME
 from jiuwenswarm.server.runtime.agent_adapter.management_routes import (
     _SKILLDEV_METHODS,
     _SKILL_ROUTES,
+    _SKILL_SOURCE_ENSURE_HANDLERS,
     _SESSION_ASSET_ROUTES,
     _SKILL_VISIBILITY_WRITE_HANDLERS,
     _SKILL_SYNC_HANDLERS,
@@ -178,6 +180,22 @@ class ManagementRequests:
         handler_name = _SKILL_ROUTES[request.req_method]
         handler = getattr(self._host._skill_manager, handler_name)
         try:
+            if handler_name in _SKILL_SOURCE_ENSURE_HANDLERS:
+                ensure = getattr(
+                    self._host._skill_manager,
+                    "ensure_enterprise_skill_sources",
+                    None,
+                )
+                if callable(ensure):
+                    try:
+                        pending = ensure(request)
+                        if inspect.isawaitable(pending):
+                            await pending
+                    except Exception:  # noqa: BLE001
+                        logger.warning(
+                            "[skills] enterprise source hydrate failed",
+                            exc_info=True,
+                        )
             params = dict(request.params) if isinstance(request.params, dict) else {}
             # Identity lives on request.metadata (not business params). Source
             # SPI builders read it via params["_request_metadata"].
