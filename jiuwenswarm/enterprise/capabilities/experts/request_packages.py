@@ -15,7 +15,6 @@ from contextvars import ContextVar
 from typing import Any
 
 from jiuwenswarm.common.schema.expert_packages import (
-    HIDDEN_HUB_ASSET_IDS,
     METADATA_KEY,
     canonical_kind,
     ensure_packages_fit,
@@ -33,15 +32,6 @@ _KIND_DIRS = {
     "agent_template": "agent_templates",
     "agent_group": "agent_groups",
 }
-
-
-def hidden_from_enterprise(package_id: str) -> bool:
-    """企业版不展示这四个 Hub 包。个人版直接返回假。"""
-    from jiuwenswarm.enterprise.edition import is_enterprise
-
-    if not is_enterprise():
-        return False
-    return str(package_id or "").strip() in HIDDEN_HUB_ASSET_IDS
 
 
 def _packages_from_metadata(metadata: Mapping[str, Any] | None) -> list[dict[str, Any]]:
