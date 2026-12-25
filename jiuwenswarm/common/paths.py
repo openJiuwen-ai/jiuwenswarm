@@ -1030,15 +1030,17 @@ def parse_logging_section(content: str) -> dict[str, Any]:
     """``config.yaml`` 的内容里的 logging 段；没有这一段，或者它不是一个映射时，返回空字典。"""
     from ruamel.yaml import YAML
 
+    from jiuwenswarm.common.logging_yaml import normalize_logging_paths_yaml
+
     section = _logging_section_text(content)
     if section is None:
-        data = YAML(typ="safe").load(content) or {}
+        data = YAML(typ="safe").load(normalize_logging_paths_yaml(content)) or {}
     else:
         try:
-            data = YAML(typ="safe").load(section) or {}
+            data = YAML(typ="safe").load(normalize_logging_paths_yaml(section)) or {}
         except Exception:
             # A logging alias may reference an anchor from another section.
-            data = YAML(typ="safe").load(content) or {}
+            data = YAML(typ="safe").load(normalize_logging_paths_yaml(content)) or {}
     if not isinstance(data, dict):
         return {}
     raw = data.get("logging")
