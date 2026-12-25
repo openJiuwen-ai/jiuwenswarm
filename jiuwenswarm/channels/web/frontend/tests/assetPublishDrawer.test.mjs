@@ -22,10 +22,11 @@ const { AssetPublishHost } =
   await import('../node_modules/.cache/asset-publish-ui/components/AssetPublishDrawer/index.js');
 const { assetPublishApi, openAssetPublish } =
   await import('../node_modules/.cache/asset-publish-ui/services/assetPublishApi.js');
+const { useChatStore } = await import('../node_modules/.cache/asset-publish-ui/stores/chatStore.js');
 const publishLocales = {};
 for (const language of ['en', 'zh']) {
   const locale = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}.json`, import.meta.url), 'utf8'));
-  i18next.addResourceBundle(language, 'translation', { assetPublish: locale.assetPublish });
+  i18next.addResourceBundle(language, 'translation', { assetPublish: locale.assetPublish, appMarket: locale.appMarket });
   publishLocales[language] = locale;
 }
 const tick = () =>
@@ -193,6 +194,62 @@ test('an older Gateway without an auth mode endpoint keeps the OAuth publishing 
   }
 });
 
+test('only enterprise Keycloak Skill publishing follows a real web conversation and closes on switch', async (t) => {
+  const { EnterpriseContext } = await import('../node_modules/.cache/asset-publish-ui/services/enterpriseContext.js');
+  const { webClient } = await import('../node_modules/.cache/asset-publish-ui/services/webClient.js');
+  const user = { user_id: 'portal-owner' };
+  const selected = { bot_id: 'bot', group_id: 'group', user_id: user.user_id, cluster_id: 'cluster' };
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  t.mock.method(webClient, 'getState', () => 'ready');
+  const request = t.mock.method(webClient, 'request', async (method) =>
+    method === 'marketplace.auth_mode' ? { auth_mode: 'keycloak' } : description);
+  try {
+    await act(async () => root.render(
+      React.createElement(EnterpriseContext.Provider, { value: { user, selected } }, React.createElement(AssetPublishHost)),
+    ));
+    for (const [kind, sid, expected] of [
+      ['skill', 'new', undefined], ['skill', 'shared_user_x', undefined], ['skill', 'webhttp_x', undefined],
+      ['agent_template', 'web_a', undefined], ['skillpack', 'web_a', undefined], ['skill', 'web_a', 'web_a'],
+    ]) {
+      await act(async () => useChatStore.getState().setActiveSessionId(sid));
+      await act(async () => openAssetPublish({ kind, local_id: 'demo' }));
+      await tick();
+      const [method, params, options] = request.mock.calls.at(-1).arguments;
+      assert.equal(method, 'assets.publish.describe');
+      assert.equal(options.publishSessionId, expected);
+      assert.deepEqual(params, { kind, local_id: 'demo' });
+      if (expected) {
+        const count = request.mock.callCount();
+        await act(async () => useChatStore.getState().setActiveSessionId('web_b'));
+        assert.equal(find('asset-publish-close'), null);
+        assert.equal(request.mock.callCount(), count);
+      } else {
+        await act(async () => find('asset-publish-close').click());
+      }
+    }
+  } finally {
+    await act(async () => useChatStore.getState().setActiveSessionId(null));
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('publish routing is header-only and does not override chat session headers', async (t) => {
+  const { WebHttpClient } = await import('../node_modules/.cache/asset-publish-ui/services/webHttpClient.js');
+  const client = new WebHttpClient();
+  client.state = 'ready';
+  const fetch = t.mock.method(client, 'authenticatedFetch', async () =>
+    Response.json({ ok: true, payload: {} }));
+  const options = { publishSessionId: 'web_publish' };
+  for (const action of ['describe', 'records', 'prepare', 'commit', 'status']) {
+    await client.request('assets.publish.' + action, { local_id: 'demo' }, options);
+    const [, init] = fetch.mock.calls.at(-1).arguments;
+    assert.equal(new Headers(init.headers).get('X-Session-Id'), 'web_publish');
+    assert.deepEqual(JSON.parse(init.body), { local_id: 'demo' });
+  }
+  await client.request('skills.list', { session_id: 'web_chat' }, options);
+  assert.equal(new Headers(fetch.mock.calls.at(-1).arguments[1].headers).get('X-Session-Id'), 'web_chat');
+});
+
 test('missing Keycloak credentials unlock the drawer and preserve the draft and request ID without login', async (t) => {
   const { EnterpriseContext } = await import('../node_modules/.cache/asset-publish-ui/services/enterpriseContext.js');
   const { webClient } = await import('../node_modules/.cache/asset-publish-ui/services/webClient.js');
@@ -244,6 +301,7 @@ test('missing Keycloak credentials unlock the drawer and preserve the draft and 
   });
   const commit = t.mock.method(assetPublishApi, 'commit');
   const requestMethods = () => request.mock.calls.map(({ arguments: [method] }) => method);
+  useChatStore.getState().setActiveSessionId('web_commit');
   window.__JIUWENSWARM_EDITION__ = 'enterprise';
   localStorage.setItem('openjiuwen_federation', federation);
   try {
@@ -296,7 +354,12 @@ test('missing Keycloak credentials unlock the drawer and preserve the draft and 
     assert.equal(find('asset-publish-commit').disabled, false);
     await act(async () => find('asset-publish-commit').click());
     assert.equal(commit.mock.callCount(), 2);
-    assert.deepEqual(commit.mock.calls[1].arguments, [draftId, requestId, 'keycloak']);
+    assert.deepEqual(commit.mock.calls[1].arguments, [draftId, requestId, 'keycloak', 'web_commit']);
+    for (const { arguments: [method, params, options] } of request.mock.calls) {
+      assert.equal(options.publishSessionId, method === 'marketplace.auth_mode' ? undefined : 'web_commit');
+      assert.equal(params.session_id, undefined);
+      if (method === 'assets.publish.prepare') assert.equal(params.metadata.pack_job_id, undefined);
+    }
     assert.deepEqual(requestMethods(), [...requestsBeforeCommit, 'assets.publish.commit']);
     const [, submitted] = request.mock.calls.at(-1).arguments;
     assert.equal(submitted.draft_id, draftId);
@@ -305,6 +368,7 @@ test('missing Keycloak credentials unlock the drawer and preserve the draft and 
   } finally {
     if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
     dom.virtualConsole.off('jsdomError', captureNavigation);
+    useChatStore.getState().setActiveSessionId(null);
     localStorage.removeItem('openjiuwen_federation');
     delete window.__JIUWENSWARM_EDITION__;
   }
@@ -359,6 +423,71 @@ test('app publishing previews the storefront identity and uses the default proje
   } finally {
     assetPublishApi.describe = describe;
     if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+  }
+});
+
+for (const state of ['done', 'failed', 'approval']) {
+  test(`confirmed pack ${state} never uploads automatically`, async t => {
+    const { webClient } = await import('../node_modules/.cache/asset-publish-ui/services/webClient.js');
+    t.mock.method(assetPublishApi, 'describe', async () => description);
+    sessionStorage.setItem('marketplace_oauth_access_token', 'test-token');
+    sessionStorage.setItem('marketplace_oauth_provider', 'gitcode');
+    const prepare = t.mock.method(assetPublishApi, 'prepare', async (...args) =>
+      args[5] === 'job' ? draft : { pack_instructions: { text: 'Copy', digest: 'v1' } },
+    );
+    const commit = t.mock.method(assetPublishApi, 'commit', async () => ({}));
+    t.mock.method(webClient, 'request', async (method, params) => {
+      if (method === 'app_market.pack') {
+        assert.deepEqual(params, { app_id: 'pack-app', digest: 'v1' });
+        return { job_id: 'job' };
+      }
+      if (state === 'approval') return { state: 'failed', error: { code: 'instruction_approval_required' } };
+      return { state };
+    });
+    try {
+      await act(async () => openAssetPublish({ kind: 'app', local_id: 'pack-app' }));
+      await tick();
+      await act(async () =>
+        find('asset-publish-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })),
+      );
+      await act(async () => find('asset-publish-run-pack').click());
+      assert.equal(prepare.mock.callCount(), state === 'done' ? 2 : 1);
+      assert.ok(find(state === 'done' ? 'asset-publish-commit' : 'asset-publish-error'));
+      if (state === 'approval') {
+        assert.equal(find('asset-publish-error').textContent, i18next.t('appMarket.instructionApprovalRequired'));
+      }
+      assert.equal(commit.mock.callCount(), 0);
+    } finally {
+      await act(async () => find('asset-publish-close').click());
+      sessionStorage.removeItem('marketplace_oauth_access_token');
+      sessionStorage.removeItem('marketplace_oauth_provider');
+    }
+  });
+}
+
+test('PACK.md is displayed as text and leaving the review creates no draft', async t => {
+  t.mock.method(assetPublishApi, 'describe', async () => description);
+  t.mock.method(assetPublishApi, 'prepare', async () => ({
+    pack_instructions: { text: '<b>Copy the entry</b>', digest: 'v1' },
+  }));
+  const commit = t.mock.method(assetPublishApi, 'commit', async () => ({}));
+  try {
+    await act(async () => openAssetPublish({ kind: 'app', local_id: 'pack-app' }));
+    await tick();
+    await act(async () =>
+      find('asset-publish-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })),
+    );
+    const review = find('asset-publish-pack-instructions');
+    assert.equal(review.querySelector('pre').textContent, '<b>Copy the entry</b>');
+    assert.equal(review.querySelector('b'), null);
+    assert.ok(find('asset-publish-run-pack'));
+    assert.equal(find('asset-publish-commit'), null);
+    assert.equal(find('asset-publish-review'), null);
+    await act(async () => find('asset-publish-edit').click());
+    assert.equal(find('asset-publish-pack-instructions'), null);
+    assert.equal(commit.mock.callCount(), 0);
+  } finally {
+    await act(async () => find('asset-publish-close').click());
   }
 });
 

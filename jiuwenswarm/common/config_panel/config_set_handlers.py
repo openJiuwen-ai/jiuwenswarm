@@ -376,6 +376,7 @@ CONFIG_SET_ENV_MAP = {
     # 其他
     "email_address": "EMAIL_ADDRESS",
     "email_token": "EMAIL_TOKEN",
+    "embed_enabled": "EMBED_ENABLED",
     "embed_api_key": "EMBED_API_KEY",
     "embed_api_base": "EMBED_API_BASE",
     "embed_model": "EMBED_MODEL",
@@ -2052,6 +2053,7 @@ async def config_get_handler(
         param_key: os.getenv(env_key) or ""
         for param_key, env_key in CONFIG_SET_ENV_MAP.items()
     }
+    payload["embed_enabled"] = payload.get("embed_enabled") or "true"
     payload["app_version"] = get_runtime_version()
     runtime_platform = (os.getenv("JIUWENSWARM_RUNTIME_PLATFORM") or "").strip().lower() or "default"
     payload["runtime_platform"] = runtime_platform

@@ -142,4 +142,4 @@ The desktop process generates a bash helper script that, after the parent proces
 
 - All external paths are escaped with `shlex.quote` in helper scripts to prevent shell injection if the release API serves a malicious asset name
 - Helper scripts are written to the `.updates` directory under the user workspace, with write permission checked before writing
-- The macOS helper writes full execution logs to `update_helper.log` in the logs directory
+- The macOS update helper writes `update_helper.log` under `~/.jiuwenswarm/logs/channel/desktop/` by default.

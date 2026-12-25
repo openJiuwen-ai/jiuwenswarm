@@ -502,6 +502,23 @@ class RuntimeSessionCoordinator:
             record, request_id
         ) or self._control_parent(record, request_id) is not None
 
+    def retain_web_approval(self, session_id: str, entry: dict) -> None:
+        """Bind a failed snapshot write to the live execution that emitted the pause."""
+        record = self._sessions.get(session_id)
+        card = entry["card"]
+        owner = self._control_parent(record, card["request_id"]) if record else None
+        if owner is not None and self._in_execution_lineage(owner, card["execution_id"]):
+            identity = {key: card[key] for key in ("source", "execution_id", "request_id", "interrupt_id")}
+            owner.local_web_approvals[card["request_id"]] = {**entry, "card": identity}
+
+    def local_web_approval(self, session_id: str, control_id: str) -> dict | None:
+        """Never reuse a fallback from an earlier execution or an answer in flight."""
+        record = self._sessions.get(session_id)
+        if record is None or self._is_control_claimed(record, control_id):
+            return None
+        owner = self._control_parent(record, control_id)
+        return owner.local_web_approvals.get(control_id) if owner else None
+
     def recoverable_control(
         self, session_id: str, request_id: str, execution_id: str,
     ) -> SessionExecutionSnapshot | None:
@@ -721,6 +738,8 @@ class RuntimeSessionCoordinator:
         self, parent: SessionExecutionHandle, claimed: frozenset[str], *, was_waiting: bool
     ) -> None:
         parent.waiting_control_ids -= claimed
+        for control_id in claimed:
+            parent.local_web_approvals.pop(control_id, None)
         if was_waiting or parent.state is SessionExecutionState.WAITING_FOR_CONTROL:
             if parent.waiting_control_ids:
                 self._registry.mark_waiting(parent)
@@ -839,6 +858,7 @@ class RuntimeSessionCoordinator:
         terminal_error: Callable[[T], str | None] | None = None,
         channel_id: str = "default",
         permission_delivery: AgentRequest | None = None,
+        team_work_active: Callable[[str, int], bool] | None = None,
     ) -> AsyncIterator[T]:
         """Run a Team stream with explicit Team execution ownership.
 
@@ -847,6 +867,10 @@ class RuntimeSessionCoordinator:
             control_outcome: Classifies a Team control's delivery receipt.
                 True retires its question immediately; False retains it.
                 None uses normal completion when no receipt was observed.
+            team_work_active: Reports whether a Team round or background
+                stream still owns the Session. A persistent response owner
+                stays RUNNING instead of completing when its foreground
+                stream ends while that work is active.
         """
         if work_kind not in _TEAM_WORK_KINDS:
             raise ValueError("non-Team work must use run_stream")
@@ -878,6 +902,7 @@ class RuntimeSessionCoordinator:
             team=details,
             control_outcome=control_outcome,
             terminal_error=terminal_error,
+            team_work_active=team_work_active,
         )
         async with aclosing(stream):
             async for item in stream:
@@ -899,6 +924,7 @@ class RuntimeSessionCoordinator:
         team: TeamExecutionDetails | None = None,
         control_outcome: Callable[[T], bool | None] | None = None,
         terminal_error: Callable[[T], str | None] | None = None,
+        team_work_active: Callable[[str, int], bool] | None = None,
     ) -> AsyncIterator[T]:
         """Run the shared stream lifecycle for generic and Team entry points."""
         record = self._require_open_session(session_id)
@@ -979,9 +1005,47 @@ class RuntimeSessionCoordinator:
                         handle, SessionExecutionState.FAILED, error=failure_reason,
                     )
                 else:
-                    self._registry.mark_terminal(
-                        handle, SessionExecutionState.SUCCEEDED
+                    team_work_pending = False
+                    is_persistent_team_owner = (
+                        team is not None
+                        and team.waiter_kind is TeamWaiterKind.PERSISTENT
+                        and not team.observation_only
                     )
+                    if is_persistent_team_owner and team_work_active is not None:
+                        try:
+                            team_work_pending = bool(
+                                team_work_active(handle.session_id, handle.generation)
+                            )
+                        except Exception:
+                            logger.warning(
+                                "[Coordinator] team_work_active probe failed: "
+                                "session_id=%s execution_id=%s request_id=%s generation=%s",
+                                handle.session_id,
+                                handle.execution_id,
+                                handle.request_id,
+                                handle.generation,
+                                exc_info=True,
+                            )
+                            team_work_pending = False
+                    if team_work_pending:
+                        # The foreground short stream ended after handing the
+                        # round to its background runner/session_live stream. Keep
+                        # the persistent response owner RUNNING so its terminal
+                        # fact does not publish a versioned idle frame while the
+                        # Team round is still active; round release parks it via
+                        # mark_session_waiting_for_input.
+                        logger.info(
+                            "[Coordinator] team_stream_deferred_terminal session_id=%s "
+                            "execution_id=%s request_id=%s generation=%s",
+                            handle.session_id,
+                            handle.execution_id,
+                            handle.request_id,
+                            handle.generation,
+                        )
+                    else:
+                        self._registry.mark_terminal(
+                            handle, SessionExecutionState.SUCCEEDED
+                        )
                 terminal_item = _StreamItem(done=True)
             finally:
                 if stream is not None:
@@ -1300,6 +1364,22 @@ class RuntimeSessionCoordinator:
     def get_execution(self, execution_id: str) -> SessionExecutionSnapshot | None:
         handle = self._registry.get(execution_id)
         return None if handle is None else handle.snapshot()
+
+    def can_admit_background_notification(
+        self, session_id: str, generation: int, request_id: str,
+    ) -> bool:
+        """Keep a background notification behind user work and pending controls."""
+        record = self._sessions.get(session_id)
+        if record is None or record.generation != generation:
+            return False
+        if not record.control_ready.is_set() or record.state in {
+            RuntimeSessionState.QUIESCING, RuntimeSessionState.CLOSED,
+        }:
+            return False
+        return not any(
+            row.request_id != request_id
+            for row in self._registry.select(session_id=session_id, generation=generation, active_only=True)
+        )
 
     def snapshot_session(self, session_id: str) -> RuntimeSessionSnapshot | None:
         record = self._sessions.get(session_id)

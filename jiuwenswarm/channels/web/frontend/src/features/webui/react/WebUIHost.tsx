@@ -4,15 +4,22 @@
  * 服务端帧排在前面，页内实例按首次登记顺序排在其后，两者共用槽位的显示名额。
  */
 
-import { useLayoutEffect, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
+import {
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import { preferenceVersion, subscribePreferences } from '../client/preferences.ts';
 import type { WebUIRendererRegistry, WebUIStyleOverrides } from '../renderer/types.ts';
-import type { WebUIMountHandle, WebUIMountOptions, WebUIRuntime } from '../runtime/types.ts';
-import type { WebUINormalizedTarget } from '../contracts/normalized.ts';
+import type { WebUIInstanceSnapshot, WebUIMountHandle, WebUIMountOptions, WebUIRuntime } from '../runtime/types.ts';
 import { componentCatalog } from '../catalog/componentCatalog.ts';
 import type { WebUISlotScope } from '../catalog/types.ts';
-import type { ExtensionContext } from '../../webuiExtensionsV2/extensionSdkTypes';
+import type { ConversationListItemContext, ExtensionContext } from '../../webuiExtensionsV2/extensionSdkTypes';
 import { WebUIExtensionSlot } from '../../webuiExtensionsV2/WebUIExtensionRoot';
+import type { RegisteredView } from '../../webuiExtensionsV2/webuiRegistry.ts';
 import { WebUIInstanceView } from './WebUIInstanceView.tsx';
 import { useOptionalWebUIAppContext } from './WebUIProvider.tsx';
 import { selectSlotInstances } from './slotSelection.ts';
@@ -23,23 +30,26 @@ const noopVersion = (): number => 0;
 
 export interface WebUIHostProps {
   slotId: string;
+  listItem?: ConversationListItemContext;
   sessionId?: string | null;
   scope?: WebUISlotScope;
   workMode?: ExtensionContext['workMode'];
   setDraft?: (text: string) => void;
+  /** Keep the slot mounted (including page views) without rendering host DOM. */
+  mountOnly?: boolean;
   mountLocal?: boolean;
   /** 消息级槽位使用：只消费该 instanceKey 的实例，并以其身份上报 ready。 */
   instanceKey?: string;
   packageId?: string;
   mountOptions?: WebUIMountOptions;
   layout?: 'row' | 'column';
-  onActivate?: (target: WebUINormalizedTarget) => void;
   className?: string;
   style?: CSSProperties;
   instanceClassName?: string;
   /** Component styles supplied by the mounting UI, separate from plugin schema props. */
   styles?: WebUIStyleOverrides;
-  selectedTarget?: WebUINormalizedTarget | null;
+  /** 每个页内视图结束 `ui.ready` 时通知，不论它是否提交了画面；启动门控用它等背景的第一张画面。 */
+  onReadySettled?: (view: RegisteredView) => void;
   /** 测试或特殊宿主的注入点；生产环境由 WebUIProvider 提供。 */
   runtime?: WebUIRuntime;
   registry?: WebUIRendererRegistry;
@@ -52,21 +62,22 @@ interface WebUIHostScopeStore {
 
 export function WebUIHost({
   slotId,
+  listItem,
   sessionId: sessionOverride,
   scope: scopeOverride,
   workMode,
   setDraft,
+  mountOnly = false,
   mountLocal = true,
   instanceKey,
   packageId,
   mountOptions,
   layout = 'column',
-  onActivate,
   className,
   style,
   instanceClassName,
   styles,
-  selectedTarget,
+  onReadySettled,
   runtime: runtimeOverride,
   registry: registryOverride,
 }: WebUIHostProps) {
@@ -77,13 +88,12 @@ export function WebUIHost({
   const slotRule = (runtime?.getCatalog() ?? componentCatalog).getSlot(slotId);
   const resolvedScope = scopeOverride ?? mountOptions?.scope
     ?? (sessionOverride === '' && slotRule?.scopes.includes('application') ? 'application' : slotRule?.scopes[0]) ?? 'session';
-  const isApplicationSlot = resolvedScope === 'application';
-  const sessionId = sessionOverride === undefined ? (isApplicationSlot ? '' : viewContext.sessionId) : sessionOverride;
-  const sessionKey = isApplicationSlot ? undefined
-    : sessionOverride ?? sessionId ?? undefined;
+  const requiresSession = resolvedScope === 'session';
+  const sessionId = sessionOverride === undefined ? (requiresSession ? viewContext.sessionId : '') : sessionOverride;
+  const sessionKey = requiresSession ? (sessionId ?? undefined) : undefined;
   const legalScope = !!slotRule?.scopes.includes(resolvedScope) && !slotRule.declarationOnly;
   // A new-conversation draft belongs to the browser. There is no service-side session to notify.
-  const hasTarget = legalScope && (isApplicationSlot ? sessionId === '' : !!sessionId);
+  const hasTarget = legalScope && (requiresSession ? !!sessionId : sessionId === '');
   const [mountHandle, setMountHandle] = useState<WebUIMountHandle | null>(null);
   const preference = useSyncExternalStore(subscribePreferences, preferenceVersion, preferenceVersion);
 
@@ -131,17 +141,45 @@ export function WebUIHost({
 
   /** Mount the page views of this slot; each is notified that the slot is ready. */
   function mounts(): ReactNode {
-    return legalScope && mountLocal && (isApplicationSlot || sessionKey)
-      ? <WebUIExtensionSlot mountOnly slot={slotId} scope={resolvedScope} sessionKey={sessionKey} workMode={workMode}
-        sessionId={resolvedScope === 'session' ? sessionId ?? undefined : undefined} instanceKey={instanceKey}
-        packageId={packageId} setDraft={setDraft} selectedTarget={selectedTarget} />
-      : null;
+    return hasTarget && mountLocal ? (
+      <WebUIExtensionSlot
+        mountOnly
+        listItem={listItem}
+        slot={slotId}
+        scope={resolvedScope}
+        sessionKey={sessionKey}
+        workMode={workMode}
+        sessionId={resolvedScope === 'session' ? (sessionId ?? undefined) : undefined}
+        instanceKey={instanceKey}
+        packageId={packageId}
+        setDraft={setDraft}
+        onReadySettled={onReadySettled}
+      />
+    ) : null;
   }
 
-  if (!runtime || !registry || !hasTarget || sessionId === null || !scope || !scope.mounted || !selection) {
+  if (mountOnly || !runtime || !registry || !hasTarget || sessionId === null || !scope || !scope.mounted || !selection) {
     return <>{mounts()}</>;
   }
   const { shown } = selection;
+  const renderInstance = (instance: WebUIInstanceSnapshot) => (
+    <div
+      key={instance.key}
+      className={`webui-host-instance ${instanceClassName ?? ''}`.trim()}
+      data-testid="webui-host-instance"
+      data-variant={instance.key}
+    >
+      <WebUIInstanceView
+        key={mountHandle?.mountLeaseId}
+        runtime={runtime}
+        registry={registry}
+        instanceKey={instance.key}
+        mountLeaseId={mountHandle?.mountLeaseId}
+        styles={styles}
+        hostSessionId={viewContext.sessionId}
+      />
+    </div>
+  );
 
   if (shown.length === 0) {
     return <>{mounts()}</>;
@@ -157,34 +195,7 @@ export function WebUIHost({
         data-variant={slotId}
         data-connected={scope.connected ? 'true' : 'false'}
       >
-        {shown.map((instance) => (
-          <div
-            key={instance.key}
-            className={`webui-host-instance ${instanceClassName ?? ''}`.trim()}
-            data-testid="webui-host-instance"
-            data-variant={instance.key}
-            onClick={onActivate ? (event) => {
-              if (event.defaultPrevented) return;
-              const control = event.target instanceof Element ? event.target.closest('button, [role="button"]') : null;
-              if (!control || control.hasAttribute('disabled') || control.getAttribute('aria-disabled') === 'true') return;
-              const target = runtime.getInstance(instance.key)?.target;
-              if (target) onActivate(target);
-            } : undefined}
-          >
-            <WebUIInstanceView
-              key={mountHandle?.mountLeaseId}
-              runtime={runtime}
-              registry={registry}
-              instanceKey={instance.key}
-              mountLeaseId={mountHandle?.mountLeaseId}
-              styles={styles}
-              hostSessionId={viewContext.sessionId}
-              selected={!!selectedTarget && selectedTarget.sessionId === instance.target.sessionId
-                && selectedTarget.packageId === instance.target.packageId
-                && selectedTarget.instanceKey === instance.target.instanceKey}
-            />
-          </div>
-        ))}
+        {shown.map((instance) => renderInstance(instance))}
       </div>
     </>
   );

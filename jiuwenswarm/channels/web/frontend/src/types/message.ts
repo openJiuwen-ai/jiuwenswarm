@@ -209,6 +209,8 @@ export interface Message {
   commandName?: string;
   commandInput?: string;
   commandOutput?: string;
+  /** /compact 任务状态记录标记：只用于恢复任务进度，不作对话展示。 */
+  isCompactTaskStatus?: boolean;
   /**
    * Heartbeat 自动轮的身份标记。后端在自动触发时把 metadata.automation 随实时事件 payload
    * 下发，并随 user/assistant 历史落盘。前端按 run_id 为每轮建独立 user/assistant/error 消息

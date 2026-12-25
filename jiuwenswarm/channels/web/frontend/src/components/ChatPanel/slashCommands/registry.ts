@@ -229,10 +229,168 @@ function formatCompactDecimal(value: number): string {
   return value.toFixed(1);
 }
 
+type CompactStats = { total_tokens?: number; raw_total_tokens?: number } | null | undefined;
+
+/** 压缩结果 → 终态文案；同步响应与异步轮询共用（busy/compressed/noop，未知按 incomplete）。 */
+function compactResultOutput(result: string | undefined, stats: CompactStats | Record<string, unknown>): string {
+  if (result === 'busy') {
+    return i18n.t('chat.slash.compactBusy');
+  }
+  if (result === 'noop') {
+    return i18n.t('chat.slash.compactNoop');
+  }
+  if (result === 'compressed') {
+    const before = stats?.raw_total_tokens;
+    const after = stats?.total_tokens;
+    if (typeof before === 'number' && typeof after === 'number') {
+      const rate = before > 0 ? ((before - after) / before) * 100 : 0;
+      return i18n.t('chat.slash.compactDone', {
+        after: formatCompactDecimal(after / 1000),
+        before: formatCompactDecimal(before / 1000),
+        rate: formatCompactDecimal(rate),
+      });
+    }
+    return i18n.t('chat.slash.compactDoneWithoutStats');
+  }
+  return i18n.t('chat.slash.compactIncomplete');
+}
+
+/** 企业版 /compact 状态轮询间隔。 */
+export const COMPACT_POLL_INTERVAL_MS = 3000;
+
+/** 正在轮询的会话：提交与刷新恢复共用，避免同一会话重复轮询/重复提交。 */
+const compactPollingSessions = new Set<string>();
+
+type CompactTaskError = {
+  code?: string;
+  message?: string;
+};
+
+type CompactStatusResponse = {
+  operation_id?: string;
+  status?: string;
+  result?: string;
+  stats?: CompactStats;
+  reason?: string;
+  error?: CompactTaskError;
+};
+
+function compactSubmitErrorOutput(error: unknown): string {
+  const code = (error as { code?: string } | null)?.code;
+  if (code === 'FORBIDDEN') return i18n.t('chat.slash.compactForbidden');
+  return i18n.t('chat.slash.compactFailed');
+}
+
+function compactStatusErrorOutput(status: Pick<CompactStatusResponse, 'reason' | 'error'>): string {
+  if (status.reason === 'lost') return i18n.t('chat.slash.compactLost');
+  const reason = status.error?.message?.trim();
+  if (reason) {
+    return i18n.t('chat.slash.compactFailedDetail', { reason });
+  }
+  return i18n.t('chat.slash.compactFailed');
+}
+
+const compactPollSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 轮询任务状态直到终态；accepted/running 继续等，查询失败按压缩失败收尾。 */
+async function pollCompactOperation(sessionId: string, operationId: string): Promise<string> {
+  for (;;) {
+    await compactPollSleep(COMPACT_POLL_INTERVAL_MS);
+    let status: CompactStatusResponse;
+    try {
+      status = await webRequest<CompactStatusResponse>('command.compact.status', {
+        session_id: sessionId,
+        operation_id: operationId,
+      });
+    } catch {
+      return i18n.t('chat.slash.compactFailed');
+    }
+    if (status.status === 'succeeded') {
+      return compactResultOutput(status.result, status.stats);
+    }
+    if (status.status === 'failed') {
+      return compactStatusErrorOutput(status);
+    }
+  }
+}
+
+/** 企业版：提交压缩任务并轮询到终态；个人版保持同步请求。 */
+async function executeEnterpriseCompact(ctx: SlashCommandContext): Promise<void> {
+  const sessionId = ctx.sessionId;
+  if (compactPollingSessions.has(sessionId)) {
+    ctx.addMessage(sessionId, commandResultMessage(ctx.inputLine, i18n.t('chat.slash.compactBusy')));
+    return;
+  }
+  let submitted: { operation_id?: string; status?: string };
+  try {
+    submitted = await webRequest<{ operation_id?: string; status?: string }>(
+      'command.compact',
+      { session_id: sessionId, mode: ctx.mode },
+    );
+  } catch (error) {
+    ctx.addMessage(sessionId, commandResultMessage(ctx.inputLine, compactSubmitErrorOutput(error)));
+    return;
+  }
+  const operationId = submitted?.operation_id;
+  if (!operationId) {
+    ctx.addMessage(sessionId, commandResultMessage(ctx.inputLine, i18n.t('chat.slash.compactFailed')));
+    return;
+  }
+  compactPollingSessions.add(sessionId);
+  let output: string;
+  try {
+    output = await pollCompactOperation(sessionId, operationId);
+  } finally {
+    compactPollingSessions.delete(sessionId);
+  }
+  ctx.addMessage(sessionId, commandResultMessage(ctx.inputLine, output));
+}
+
+/** 会话历史里最近一条 /compact 任务状态记录（context.compact_task）。 */
+export type CompactTaskReplay = {
+  operation_id: string;
+  status: string;
+  result?: string;
+  stats?: Record<string, unknown> | null;
+  reason?: string;
+  error?: CompactTaskError;
+};
+
+/**
+ * 刷新/回到会话后恢复压缩任务：进行中继续轮询，终态直接显示结果。
+ * 服务端重启丢任务时轮询会拿到 reason=lost，提示重试。
+ */
+export async function restoreCompactOperationFromHistory(
+  sessionId: string,
+  task: CompactTaskReplay,
+  addMessage: (sessionId: string, message: Message) => void,
+): Promise<void> {
+  if (!isEnterprise() || !task?.operation_id) return;
+  let output: string;
+  if (task.status === 'succeeded') {
+    output = compactResultOutput(task.result, task.stats);
+  } else if (task.status === 'failed') {
+    output = compactStatusErrorOutput(task);
+  } else {
+    if (compactPollingSessions.has(sessionId)) return;
+    compactPollingSessions.add(sessionId);
+    try {
+      output = await pollCompactOperation(sessionId, task.operation_id);
+    } finally {
+      compactPollingSessions.delete(sessionId);
+    }
+  }
+  addMessage(sessionId, commandResultMessage('/compact', output));
+}
 /** /compact —— 压缩对话历史为摘要；token 计数刷新由 context.* 事件监听处理。 */
 const compactCommand: SlashCommand = {
   name: 'compact',
   execute: async (ctx) => {
+    // 企业版走提交＋轮询；个人版保持现有同步响应。
+    if (isEnterprise()) {
+      await executeEnterpriseCompact(ctx);
+      return;
+    }
     let output: string;
     try {
       const res = await webRequest<{
@@ -243,26 +401,7 @@ const compactCommand: SlashCommand = {
         { session_id: ctx.sessionId, mode: ctx.mode },
         { timeoutMs: 600000 },
       );
-      if (res.result === 'busy') {
-        output = i18n.t('chat.slash.compactBusy');
-      } else if (res.result === 'noop') {
-        output = i18n.t('chat.slash.compactNoop');
-      } else if (res.result === 'compressed') {
-        const before = res.stats?.raw_total_tokens;
-        const after = res.stats?.total_tokens;
-        if (typeof before === 'number' && typeof after === 'number') {
-          const rate = before > 0 ? ((before - after) / before) * 100 : 0;
-          output = i18n.t('chat.slash.compactDone', {
-            after: formatCompactDecimal(after / 1000),
-            before: formatCompactDecimal(before / 1000),
-            rate: formatCompactDecimal(rate),
-          });
-        } else {
-          output = i18n.t('chat.slash.compactDoneWithoutStats');
-        }
-      } else {
-        output = i18n.t('chat.slash.compactIncomplete');
-      }
+      output = compactResultOutput(res.result, res.stats);
     } catch {
       output = i18n.t('chat.slash.compactFailed');
     }

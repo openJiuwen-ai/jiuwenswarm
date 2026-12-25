@@ -89,13 +89,13 @@ PR 面向 `develop`，遵循 `.gitcode/` 模板，说明问题、变更与测试
 - **团队数据** `<root>/profile/.agent_teams/`（企业版租户在 `<root>/profile/profile_{tk}/.agent_teams/`，按租户隔离）：
   - `team.db`：所有团队的成员名册、任务、消息（SQLite，由 agent-core `openjiuwen.agent_teams` 维护）。
   - `<team_name>/`（web 会话默认 `jiuwen_team_<session_id>`）：`sessions/<session_id>/tasks/task-*.md` 任务正文；`team-workspace/prompts/` 是 `build_team` 时物化的全部系统提示词与工具描述（`infra/`、`tool/<domain>/`、`tool/fragments/`、`tool/tool.param.<lang>.md`），**不按 dispatch_mode 过滤**，成员可用文件工具读到；`team-workspace/artifacts/` 交付物；`workspaces/<member>_workspace/` 成员私有工作区。
-- **日志**（数据根 `logs/` 下，按组件分子目录；企业版容器打印 stdout 由客户采集留存，文件副本随 Pod 本地存储（随 Pod 生命周期，企业版由客户从 stdout 采集留存））：业务日志 `<root>/logs/agent/`：`agent_server.log`（agents / server）、`gateway.log`、`full.log`（汇总）、`context_usage.jsonl`；core 日志 `<root>/logs/core/jiuwen.log` 与 `jiuwen_details.log`；CLI 诊断 `<root>/logs/process_cli/`。gateway 日志目录可由 `AGENTOS_GATEWAY_LOG_DIR` 单独指定。
+- **日志**默认按服务保存在 `<root>/logs/` 下。AgentServer 的运行日志与权限检查结果位于 `server/`，Worker 的框架日志位于 `worker/`，网关日志位于 `gateway/`。业务代码通过 `jiuwenswarm/common/paths.py` 的日志路径函数获取目录。日志位置由 `config.yaml` 的 `logging` 段配置。企业版容器的控制台日志由部署方采集，文件副本保存在 Pod 本地。完整目录和配置方法见[日志指南](docs/zh/日志.md)。
 - **观测轨迹库**（`trajectory_ui.enabled` 开启时）：`<root>/.trace/sessions/` 下每 session 一个 SQLite（+WAL/SHM，文件名 = 会话 ID 哈希；SQLite WAL 不上共享卷 → 留在数据根 Pod 本地存储，不迁移），路径解析见 `jiuwenswarm/observability/config.py`。
 
 快速定位一个 session 的全部落点：
 
 ```bash
-grep -rl "<session_id>" "<root>/profile/agent/sessions" "<root>/profile/runtime_state" "<root>/logs/agent"
+grep -rl "<session_id>" "<root>/profile/agent/sessions" "<root>/profile/runtime_state" "<root>/logs"
 ```
 
 ## 配置与智能体协作
@@ -116,12 +116,13 @@ grep -rl "<session_id>" "<root>/profile/agent/sessions" "<root>/profile/runtime_
 
 - `jw-coding-flow`：需求、设计、开发、检视与交付的流程入口。
 - `jw-design`：需求分析、架构/特性方案、日期评审及设计生命周期。
+- `jw-diagnose`：本地默认 `jiuwenswarm-start` 单实例多进程的观测准备、运行异常定位、证据分析及中英文报告。
 - `jw-dev`：实现、行为测试、契约同步及 feature / bugfix 开发记忆。
 - `jw-review`：统一代码检视入口，按 JiuwenSwarm 技术方向、模块 AGENTS/spec 与协议依据，重点审视工作区、提交或分支的行为差异及跨端影响，执行证据核对与复查交接，不限定 PR 场景。
 - `jw-testing`：独立撰写转测资料，本地输出 `designs/testing/`，不进入设计索引。
 - `project-maintainer`：按需维护项目知识库。
 
-实际资产位于 `.agents/agent-docs/` 的 `designs/`、`specs/`、`features/`、`bugfix/`。
+实际资产位于 `.agents/agent-docs/` 的 `designs/`、`specs/`、`feature-impl/`、`bugfix/`（历史 F 仍可位于 `features/`）。
 新设计使用 `D-YYYYMMDD-HHMM-<slug>`，feature / bugfix 使用 `F_` / `B_` 加 `YYYYMMDD_HHMM` 和主题。
 时间采用 Asia/Singapore、精确到分钟，历史编号不调整。新模块关联使用已登记的逻辑模块 ID，代码范围填 files；旧路径声明随对应类型批次迁移。
 流程、模板和索引工具见各技能；现有与迁入设计从 `.agents/agent-docs/designs/README.md` 进入。
@@ -135,13 +136,13 @@ core 的底层设计/spec 继续在 core 维护，不因依赖关系复制到本
 | 类型 | 用途 | 位置 |
 |---|---|---|
 | D | 开发前方案、取舍与真实评审/确认 | `designs/proposals/` → `active/` → `archive/`，保留 D/SDD 标识 |
-| F | 实际实施、开发决策、设计偏差、验证与遗留 | 新文件直接放 `features/F_YYYYMMDD_HHMM_<slug>.md`，不再分模块子目录 |
+| F | 实际实施、开发决策、设计偏差、验证与遗留 | 新文件直接放 `feature-impl/F_YYYYMMDD_HHMM_<design-topic>[_<implementation-topic>].md`，不再分模块子目录 |
 | B | 故障现象、根因、修复决策与回归证据 | `bugfix/<module>/B_YYYYMMDD_HHMM_<slug>.md` |
 | S | 当前有效契约、接口、状态与不变量 | `specs/<module>/S_NN_<slug>.md`，沿用已有编号 |
 
 受管文档（含说明与生成索引）必须有 YAML frontmatter。新建时用当前仓库有效的 Git user.name 和 user.email 填写 author 和 author_email。新模板以 `author_pending: true` 标识待署名资料，首次同步可用 `--document` 或限定范围的 `--scope`。工具确认署名后移除标记。后续维护保留原署名，历史缺失邮箱留待核实。
 不再使用 owner 字段；历史 owner 就是 author，迁移时优先将原值保留为 author，不丢失或用 Git 推断值覆盖。只有原 owner/author 均不存在且无法可靠追溯时才以 null 和 author_note 明示；模板占位在创建时由工具填入。
-F/B 必须显式声明 designs；有 D 填完整标识列表，无独立 D 填 [] 并写 design_note，历史待核实用 null 并说明。
+新 F 的 designs 只填一个本仓 D 的稳定标识，正文与该 D 相互链接，并声明实际业务模块和涉及文件。外仓协作注明仓库和版本。历史 F 与 B 保留原有的多关联、空列表及未知语义。
 modules/files 记录实际模块和代码范围，不能用作者表示长期维护权或把历史设计当成当前实现事实。
 文档收尾按 [只读检查与必要同步](.agents/skills/jw-design/references/document-metadata.md#同步与索引)：只读任务只运行 `python -B .agents/skills/jw-design/scripts/sync_documents.py --check`；仅改正文或链接时检查通过即可。新建、改名、迁移、元数据或必要索引更新才在已有授权内执行下述写入同步，检查失败不自动扩大写入范围：
 
@@ -167,3 +168,5 @@ M 固定使用 `architecture/<模块父链>/overview.md` 和 `architecture.md`�
 architecture/INDEX.md 仅导航实际存在的模块概览与架构文档，不为无文档模块生成空页面。
 生成与只读校验复用 `sync_documents.py`，保留 develop 的作者与邮箱规则。
 未迁移类型继续通过现有路径查阅，跨仓 imports 仅在实际引用外仓模块时读取。
+
+F 路径渐进迁移：新记录平铺于 `feature-impl/`；`features/` 与业务目录中的存量 F 在对应迁移批次前保留原位置与入口。维护旧 F 不要求提前迁移，原 designs／modules／files 语义不因新目录而改变。

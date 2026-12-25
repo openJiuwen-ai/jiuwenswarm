@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Dispatch mcp.* plaza/connect methods to marketplace_ops / connection_ops."""
+"""Dispatch mcp.* marketplace and connection methods to marketplace_ops / connection_ops."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ async def execute_mcp_method(
     manager: Any | None = None,
     request: Any | None = None,
 ) -> tuple[bool, dict[str, Any]]:
-    """Run one mcp.* plaza/connect op. Returns ``(ok, payload)``."""
+    """Run one mcp.* marketplace or connection op. Returns ``(ok, payload)``."""
     if method not in MCP_PLAZA_METHODS:
         return False, {
             "type": "bad_request",

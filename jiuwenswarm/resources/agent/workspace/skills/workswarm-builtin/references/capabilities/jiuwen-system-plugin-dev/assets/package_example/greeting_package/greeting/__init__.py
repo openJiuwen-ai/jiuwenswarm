@@ -1,1 +1,0 @@
-"""Greeting system plugin."""

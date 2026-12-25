@@ -5,7 +5,7 @@ import { designerGraphClient } from './designerGraphClient';
 import { useDesignerStore } from './designerStore';
 import { derivePrimaryAction, type DesignerRunPrimaryAction } from './designerLayerRun';
 import { findDesignRunProblem } from './designModelsReadiness';
-import { isActiveDesignerRun, designerRunFailureMessage } from './designerRunView';
+import { isActiveDesignerRun, designerRunFailureMessage, designerRunWarningMessage, nextRunWarning } from './designerRunView';
 import {
   DESIGNER_NODE_STATUS_COMPLETED,
   DESIGNER_NODE_STATUS_FAILED,
@@ -124,11 +124,23 @@ export const useDesignerRunStore = create<DesignerRunStore>((set, get) => ({
     }
     const prior = get().run;
     const failureMessage = designerRunFailureMessage(run);
+    const warningMessage = designerRunWarningMessage(run);
     set({
       ...applySnapshot(run, graph),
       // Async LLM/API failures arrive via designer.run.updated after start
       // succeeds — lift them into runError so DesignerPage can toast.
       runError: failureMessage,
+      // A completed node can still have fallen back (BGM backend failed and a
+      // silent track stood in). Surface that on the canvas instead of leaving
+      // it only in the conversation (#8142). nextRunWarning also decides when
+      // the banner must go away, so a stale one never outlives its run.
+      runWarning: nextRunWarning({
+        runId: run?.run_id,
+        priorRunId: prior?.run_id,
+        failureMessage,
+        warningMessage,
+        current: get().runWarning,
+      }),
     });
     clearPoll();
     if (run && isActiveDesignerRun(run.status)) {

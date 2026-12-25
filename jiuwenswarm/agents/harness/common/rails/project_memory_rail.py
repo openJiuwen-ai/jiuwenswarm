@@ -163,6 +163,12 @@ class ProjectMemoryRail(DeepAgentRail):
     # Hook
     # ------------------------------------------------------------------
 
+    def preload_project(self, directory: str) -> None:
+        """Prime discovery and file contents for an already known project."""
+        discover_and_load_memory_files(
+            workspace=directory, target_path=directory, additional_directories=self._additional_directories,
+        )
+
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         """Refresh the ``project_memory`` section from cached discovery state."""
         if self._system_prompt_builder is None:

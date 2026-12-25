@@ -59,17 +59,22 @@ export interface SplashTimers {
 export interface SplashControllerOptions {
   runtime: WebUIRuntime;
   launch: SplashLaunch;
+  /** The entry can show local media, but Gateway discovery belongs to the workspace. */
+  localOnly?: boolean;
   hint?(): Promise<StartupHint>;
   requestProviders?(): Promise<unknown>;
   /** Appearance providers to wait for before the splash decision; every page load waits, at most 3 seconds. */
   appearance?: AppearancePreparation;
-  /** Only appearance preparation uses the appearance deadline. */
-  localAppearanceReady?: Promise<void>;
+  /**
+   * The look of this page, prepared while the launch runs. The gate waits for `ready` within the appearance
+   * deadline; `finish` ends the wait when the deadline passes first.
+   */
+  localLook?: { ready: Promise<void>; finish(): void };
   /** The current colors provider goes first unless the user saved a Gateway order. */
   preferredProvider?: () => string | null;
   prepareLocal?: (
     hint: () => Promise<StartupHint>, signal: AbortSignal, selected: () => void,
-  ) => Promise<SplashProvider | null>;
+  ) => Promise<SplashProvider | null | undefined>;
   localClosed?: (provider: SplashProvider, reason: SplashCloseReason) => void;
   reducedMotion(): boolean;
   timers?: SplashTimers;
@@ -141,7 +146,6 @@ export function createSplashController(options: SplashControllerOptions): Splash
   let state: SplashState = { phase: 'deciding', provider: null, instanceKey: null, expected };
   let disposed = false;
   let started = false;
-  let attempted = false;
   const discovery = new AbortController();
   let onSurface: ((event: MediaSurfaceEvent) => void) | null = null;
   let onSkip: (() => void) | null = null;
@@ -179,15 +183,17 @@ export function createSplashController(options: SplashControllerOptions): Splash
   }
 
   function claimLaunch(): void {
-    if (attempted) return;
-    attempted = true;
-    launch.markCompleted();
+    if (!launch.completed) launch.markCompleted();
   }
 
-  function open(): void {
+  function showPage(): void {
+    set({ phase: 'open', provider: null, instanceKey: null });
+  }
+
+  function finishLaunch(): void {
     if (state.phase === 'open') return;
     claimLaunch();
-    set({ phase: 'open', provider: null, instanceKey: null });
+    showPage();
   }
 
   function splashInstance(provider: SplashProvider): string | null {
@@ -299,6 +305,18 @@ export function createSplashController(options: SplashControllerOptions): Splash
     if (!disposed) options.appearance?.finish();
   }
 
+  /**
+   * Waits until the look of this page is ready or its share of the appearance deadline has passed.
+   * Nothing is awaited without a look, so a start with nothing to wait for still opens at once.
+   */
+  function waitLook(appearanceDeadline: Promise<null>): Promise<void> | undefined {
+    const look = options.localLook;
+    if (!look) return undefined;
+    return Promise.race([look.ready.then(() => true), appearanceDeadline]).then((ready) => {
+      if (!disposed && ready !== true) look.finish();
+    });
+  }
+
   async function start(): Promise<void> {
     if (started || disposed) return;
     started = true;
@@ -316,6 +334,7 @@ export function createSplashController(options: SplashControllerOptions): Splash
 
   async function decide(appearanceDeadline: Promise<null>): Promise<void> {
     const { appearance } = options;
+    const look = waitLook(appearanceDeadline);
     let pendingHint: Promise<StartupHint> | undefined;
     const hintOnce = () => pendingHint ??= options.hint
       ? delay(Promise.resolve().then(options.hint), SPLASH_TIMEOUTS.hint, UNKNOWN_HINT)
@@ -348,9 +367,17 @@ export function createSplashController(options: SplashControllerOptions): Splash
           writeItem(SPLASH_EXPECTED_KEY, '1');
           await play(local);
         }
-        if (!disposed) open();
+        // The look is prepared while the intro plays; the workbench opens with both.
+        if (look) await look;
+        if (!disposed) finishLaunch();
         return;
       }
+    }
+    // Showing the entry alone does not consume the automatic intro.
+    if (options.localOnly) {
+      finishAppearance();
+      showPage();
+      return;
     }
     // A completed launch only needs a Gateway hint if the last page had appearance providers.
     const needsHint = !launch.completed || (appearance && readItem(APPEARANCE_EXPECTED_KEY) === '1');
@@ -368,15 +395,13 @@ export function createSplashController(options: SplashControllerOptions): Splash
     const connection = splash === 'candidates' || splash === 'unknown'
       ? waitConnected(splash === 'candidates' ? SPLASH_TIMEOUTS.connectHinted : SPLASH_TIMEOUTS.connectUnknown)
       : null;
-    if (options.localAppearanceReady) {
-      await Promise.race([options.localAppearanceReady, appearanceDeadline]);
-      if (disposed) return;
-    }
     if (!connection) {
+      // The service's appearance providers and the look of this page share one deadline.
       if (waitAppearance && appearance) await Promise.race([appearance.ready(), appearanceDeadline]);
+      if (look) await look;
       if (disposed) return;
       finishAppearance();
-      open();
+      finishLaunch();
       // After a "none" hint the gate stays open; the Gateway's answer only corrects the hint for the next start.
       if (splash === 'none' && options.requestProviders) await refreshHint();
       return;
@@ -385,7 +410,9 @@ export function createSplashController(options: SplashControllerOptions): Splash
     if (disposed) return;
     if (!connected) {
       finishAppearance();
-      open();
+      if (look) await look;
+      if (disposed) return;
+      finishLaunch();
       return;
     }
     if (waitAppearance && appearance) await delay(appearance.ready(), SPLASH_TIMEOUTS.appearance, null);
@@ -393,7 +420,8 @@ export function createSplashController(options: SplashControllerOptions): Splash
     finishAppearance();
     const [provider] = await askProviders();
     if (!disposed && provider) await play(provider);
-    if (!disposed) open();
+    if (look) await look;
+    if (!disposed) finishLaunch();
   }
 
   async function askProviders(): Promise<SplashProvider[]> {
@@ -417,7 +445,7 @@ export function createSplashController(options: SplashControllerOptions): Splash
       await play(provider, true);
     } finally {
       // Back to open without completing the launch again.
-      if (!disposed) set({ phase: 'open', provider: null, instanceKey: null });
+      if (!disposed) showPage();
     }
     return true;
   }

@@ -170,6 +170,7 @@ _CONFIG_SET_ENV_MAP = {
     "vision_enabled": "VISION_ENABLED",
     "email_address": "EMAIL_ADDRESS",
     "email_token": "EMAIL_TOKEN",
+    "embed_enabled": "EMBED_ENABLED",
     "embed_api_key": "EMBED_API_KEY",
     "embed_api_base": "EMBED_API_BASE",
     "embed_model": "EMBED_MODEL",
@@ -535,6 +536,7 @@ def get_panel() -> dict[str, Any]:
         param_key: (environment.get(env_key) or "")
         for param_key, env_key in _CONFIG_SET_ENV_MAP.items()
     }
+    payload["embed_enabled"] = payload.get("embed_enabled") or "true"
     # Decrypt at the configuration owner; Gateway may use a different provider.
     asr_key = payload.get("asr_api_key")
     if asr_key:
@@ -685,6 +687,13 @@ def get_panel() -> dict[str, Any]:
         # recovery path. Community editions never emit the key (clients treat
         # a missing key as allowed). We are on a to_thread worker without a
         # running loop, so asyncio.run is safe here.
+        #
+        # These keys are the identity-free baseline of the shared panel:
+        # concurrent reads coalesce in _PANEL_READS, so per-user resolution
+        # cannot live here. The control-plane CONFIG_GET response re-resolves
+        # the policy against the requesting identity in _handle_config_request
+        # (_overlay_swarmflow_gate_for_request) — conditional policies light up
+        # there (issue #8769).
         from jiuwenswarm.enterprise.edition import is_enterprise
 
         if is_enterprise():
@@ -773,6 +782,53 @@ def get_panel() -> dict[str, Any]:
     return payload
 
 
+def _overlay_swarmflow_gate_for_request(
+    payload: dict[str, Any], request: AgentRequest
+) -> dict[str, Any]:
+    """Re-resolve the swarmflow gate against the requesting identity.
+
+    ``get_panel`` emits the gate keys with an empty OwnerIdentity because
+    ``_PANEL_READS`` coalesces concurrent reads into one shared payload that
+    must stay identity-free. The control-plane CONFIG_GET response therefore
+    re-resolves the policy per request here and overrides that shared
+    baseline, so conditional ``team_swarmflow_policy`` rows (e.g.
+    ``user_id in ('test')``) reach the web welcome page (issue #8769). This
+    control-plane path is what the browser's config.get actually hits; the
+    exec-plane ``ConfigAdapter`` overlay stays for the proxied runtime
+    channel.
+
+    Mirrors the worker overlay semantics: enterprise-only (community editions
+    never emit the keys), resolution error fails closed. Runs on a to_thread
+    worker without a running loop, so ``asyncio.run`` is safe here.
+    """
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    if not is_enterprise():
+        return payload
+    try:
+        from jiuwenswarm.enterprise.team.swarmflow_policy import (
+            resolve_enterprise_swarmflow,
+        )
+
+        policy = asyncio.run(resolve_enterprise_swarmflow(request))
+    except Exception:  # noqa: BLE001 - fail closed on any read/parse error
+        logger.warning(
+            "[config_service] swarmflow policy resolve failed; failing closed",
+            exc_info=True,
+        )
+        policy = None
+    allowed = isinstance(policy, dict) and policy.get("allowed") is True
+    payload["swarmflow_allowed"] = "true" if allowed else "false"
+    # Landing-page default for the toggle: only an explicitly delivered
+    # default_enabled mirrors as "on"; an undelivered key keeps the toggle
+    # at its off default.
+    if isinstance(policy, dict) and "default_enabled" in policy:
+        payload["swarmflow_default_enabled"] = (
+            "true" if policy.get("default_enabled") is True else "false"
+        )
+    return payload
+
+
 async def handle_config_request(request: AgentRequest) -> AgentResponse:
     """Read control configuration without blocking the Front event loop."""
     return await asyncio.to_thread(_handle_config_request, request)
@@ -785,7 +841,7 @@ def _handle_config_request(request: AgentRequest) -> AgentResponse:
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=True,
-            payload=_get_panel_shared(),
+            payload=_overlay_swarmflow_gate_for_request(_get_panel_shared(), request),
             metadata=request.metadata,
         )
     raw = _read_raw_config()

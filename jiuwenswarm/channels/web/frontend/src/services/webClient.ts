@@ -10,6 +10,7 @@ import {
   WsResponse,
 } from '../types';
 import { getWebTransport, getWsBase } from '../utils/env';
+import { isEnterprise } from '../edition';
 import { resolveUserId } from '../utils/userId';
 import { WebHttpClient } from './webHttpClient';
 import { readStoredSessionId } from './authClient';
@@ -41,6 +42,7 @@ interface PendingRequest {
   timeoutId: number | undefined;
   awaitRuntimeAccepted: boolean;
   awaitUserAnswerResult: boolean;
+  permissionAnswer: boolean;
 }
 
 const DEFAULT_TIMEOUT_MS = 15000;
@@ -427,6 +429,7 @@ class WebClient {
         timeoutId,
         awaitRuntimeAccepted: options.awaitRuntimeAccepted === true,
         awaitUserAnswerResult: method === 'chat.user_answer' && options.awaitUserAnswerResult === true,
+        permissionAnswer: method === 'chat.send' && params?.source === 'permission_interrupt' && isEnterprise(),
       };
       this.pending.set(id, pending);
 
@@ -913,8 +916,11 @@ class WebClient {
       return;
     }
     const pending = this.pending.get(requestId);
-    if (!pending || (!pending.awaitRuntimeAccepted &&
-      !(message.event === 'chat.error' && pending.awaitUserAnswerResult))) {
+    if (!pending) return;
+    // A manual answer can be refused before the RPC response. It has no mandatory runtime ACK.
+    const expired = pending.permissionAnswer && message.payload.code === 'permission_card_expired';
+    const refused = message.event === 'chat.error' && (pending.awaitUserAnswerResult || expired);
+    if (!pending.awaitRuntimeAccepted && !refused) {
       return;
     }
     window.clearTimeout(pending.timeoutId);

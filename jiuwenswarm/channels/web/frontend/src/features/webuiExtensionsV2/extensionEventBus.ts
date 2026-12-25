@@ -13,15 +13,17 @@ export interface HandlerOwner {
 }
 
 export interface EventScope {
+  readonly cancelOnUnmount?: boolean;
   readonly signal: AbortSignal;
   readonly ops: (owner: HandlerOwner | null, path: ReadonlySet<number>, task: EventTaskOps) => WebUIOps | null;
   readonly acceptOpsBuild?: (builder: unknown) => void;
-  readonly acceptsOwner?: (owner: HandlerOwner) => boolean;
+  readonly publishedOwners?: () => ReadonlyMap<HandlerOwner, number>;
 }
 
 /** Bound by the bus to one invocation. This is used by the host Ops factory. */
 export interface EventTaskOps {
   readonly signal?: AbortSignal;
+  readonly isActive?: () => boolean;
   trigger(event: WebUIEvent, scope: EventScope): EventContinuation<unknown>;
 }
 
@@ -195,13 +197,21 @@ export class ExtensionEventBus {
     type: string, event: WebUIEvent, definition: EventDefinition, scope: EventScope, context: TaskContext, target?: Handler,
   ): Handler[] {
     const candidates = target ? [target] : [...this.handlers.values()];
-    return candidates.filter((record) => {
-      if (record.type !== type || context.ancestors.has(record.id) || record.owner.signal.aborted) return false;
-      if (scope.acceptsOwner && !scope.acceptsOwner(record.owner)) return false;
-      if (target) return record === target;
-      if ('target' in record) return false;
-      return checkedBoolean(definition.match(event, record.pattern), 'matcher');
-    }).sort((left, right) => levels[left.level] - levels[right.level] || left.id - right.id);
+    const order = scope.publishedOwners?.();
+    return candidates
+      .filter((record) => {
+        if (record.type !== type || context.ancestors.has(record.id) || record.owner.signal.aborted) return false;
+        if (order && !order.has(record.owner)) return false;
+        if (target) return record === target;
+        if ('target' in record) return false;
+        return checkedBoolean(definition.match(event, record.pattern), 'matcher');
+      })
+      .sort(
+        (left, right) =>
+          levels[left.level] - levels[right.level] ||
+          (order?.get(left.owner) ?? 0) - (order?.get(right.owner) ?? 0) ||
+          left.id - right.id,
+      );
   }
 
   private async dispatch(
@@ -304,13 +314,15 @@ export class ExtensionEventBus {
         }
       };
       const next = this.eventNext.handle(invocation, advance);
-      const lifetime = definition.cancelOnUnload ? new AbortController() : undefined;
+      const scoped = definition.cancelOnUnload || scope.cancelOnUnmount;
+      const lifetime = scoped ? new AbortController() : undefined;
       const ops = event.type === OPS_BUILD_EVENT ? null : scope.ops(owner, entered.ancestors, {
         signal: lifetime?.signal,
+        isActive: () => invocation.active,
         trigger: (nested, nestedScope) => this.eventNext.create(invocation,
           (current) => this.triggerOnTask(nested, nestedScope, current)),
       });
-      const holdsPackage = !definition.cancelOnUnload;
+      const holdsPackage = !scoped;
       if (holdsPackage) this.running.set(owner, (this.running.get(owner) ?? 0) + 1);
       // Core `skip_handler`: drop the failed handler and reuse the latest downstream outcome.
       const skipHandler = async (error: unknown): Promise<unknown> => {
@@ -329,17 +341,24 @@ export class ExtensionEventBus {
         let handlerFailure: { error: unknown } | undefined;
         try {
           if ('target' in record) {
-            result = lifetime
-              ? await callUntilCancelled(scope.signal, async () => {
-                  try {
-                    const outcome = record.handler(candidate, ops);
-                    // Synchronous handlers lose write access before their first queued microtask.
-                    if (outcome !== undefined) return await outcome;
-                  } finally {
-                    lifetime.abort();
-                  }
-                })
-              : await record.handler(candidate, ops);
+            if (lifetime) {
+              result = await callUntilCancelled(scope.signal, async () => {
+                try {
+                  const outcome = record.handler(candidate, ops);
+                  // Synchronous handlers lose write access before their first queued microtask.
+                  if (outcome !== undefined) return await outcome;
+                } finally {
+                  lifetime.abort();
+                }
+              });
+            } else {
+              const outcome = record.handler(candidate, ops);
+              // Revoke access even for invalid synchronous results, without releasing the package early.
+              const pending = outcome !== null && (typeof outcome === 'object' || typeof outcome === 'function')
+                && 'then' in outcome && typeof outcome.then === 'function';
+              if (!pending) invocation.active = false;
+              result = await outcome;
+            }
           } else {
             const outcome = record.handler(candidate, ops, next);
             result = isHandlerGenerator(outcome) ? await this.eventNext.drive(outcome, entered, invocation) : await outcome;

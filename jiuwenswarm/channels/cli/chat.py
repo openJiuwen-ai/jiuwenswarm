@@ -721,8 +721,8 @@ async def _run_interactive_loop(
             except Exception:
                 logger.warning("Unexpected error while receiving", exc_info=True)
                 write_stderr(
-                    "Error receiving response. Check ~/.jiuwenswarm/logs/agent/full.log"
-                    " (gateway errors: gateway.log in the same dir"
+                    "Error receiving response. Check ~/.jiuwenswarm/logs/server/agent_server.log"
+                    " (gateway errors: ~/.jiuwenswarm/logs/gateway/gateway.log"
                     " or $AGENTOS_GATEWAY_LOG_DIR)\n"
                 )
                 return 5
@@ -801,7 +801,7 @@ async def _run_interactive_loop(
                         and isinstance(questions[0], dict)
                         else payload
                     )
-                    options = primary.get("options", [])
+                    options = primary.get("options") or []
                     all_options: list[dict[str, Any]] = [opt for opt in options if isinstance(opt, dict)]
 
                     if options:

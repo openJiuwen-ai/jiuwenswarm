@@ -388,6 +388,21 @@ class TeamRailMountContext:
         return self._agent_ref()
 
 
+@dataclass(slots=True)
+class _StreamActivityEpochState:
+    """Per-stream causal watermark pairing accepted follow-ups with team.idle."""
+
+    stream_id: str
+    last_accepted_epoch: int = -1
+    last_idle_epoch: int = -1
+
+    def has_unsettled_activity(self) -> bool:
+        return (
+            self.last_accepted_epoch >= 0
+            and self.last_accepted_epoch > self.last_idle_epoch
+        )
+
+
 @dataclass
 class _ActiveTeamRound:
     """Process-local ownership for one submitted Team interaction round."""
@@ -397,6 +412,7 @@ class _ActiveTeamRound:
     release_admission: Callable[[], Awaitable[None]] | None = None
     defer_terminal_release: bool = False
     terminal_armed: bool = False
+    allow_reattributed_idle: bool = False
     mcp_turn: TeamMcpTurn | None = field(default=None, repr=False)
     # 本回合见证过 swarmflow 终态事件（workflow.updated 转入 completed/failed/
     # stopped）。收尾探测据此区分「本回合正在汇报 flow 结果」与「上一回合遗留
@@ -585,6 +601,9 @@ class TeamManager:
         # close-up producer attributes its terminal via the getter
         # (issue #7303).
         self._last_terminal_broadcast: dict[str, str] = {}
+        # session_id → causal watermark between Core interact acceptance and
+        # debounced team.idle frames on the same leader stream.
+        self._stream_activity_epochs: dict[str, _StreamActivityEpochState] = {}
 
     def bind_generation(self, session_id: str, generation: int) -> None:
         """Bind future process-local Team handles to one Session generation."""
@@ -748,6 +767,7 @@ class TeamManager:
         # Stream end releases every handler parked on it; their ended-round
         # markers die with the stream instead of accumulating per round.
         self._round_ended_requests.pop(session_id, None)
+        self._stream_activity_epochs.pop(session_id, None)
         self._stream_task_generations.pop(session_id, None)
         return self._stream_tasks.pop(session_id, None)
 
@@ -1029,8 +1049,13 @@ class TeamManager:
             # mailbox round's only terminal).
             if current_round is not None and frame_request_id != current_round.request_id:
                 # Native idle has no round identity. Only a settled interactive
-                # round can claim a close-up labelled with the prior owner.
-                if current_round.defer_terminal_release or not current_round.completion.can_claim_idle():
+                # round — or a round re-opened after Core accepted a follow-up
+                # whose fast output may have raced ahead of round creation — can
+                # claim a close-up labelled with the prior owner.
+                if current_round.defer_terminal_release or (
+                    not current_round.allow_reattributed_idle
+                    and not current_round.completion.can_claim_idle()
+                ):
                     logger.warning(
                         "[TeamManager] ignored terminal attributed to a released round: "
                         "session_id=%s request_id=%s active_round=%s",
@@ -1203,8 +1228,8 @@ class TeamManager:
         # Deliver the terminal frame before releasing admission.  This keeps a
         # new user/Heartbeat round from installing a waiter in the middle of
         # the previous round's final broadcast.
-        if terminal:
-            await self.finish_round(session_id)
+        if terminal and current_round is not None:
+            await self.finish_round(session_id, expected_round=current_round)
         elif current_round is not None and not current_round.defer_terminal_release:
             self._observe_interactive_round_event(
                 session_id,
@@ -1437,6 +1462,7 @@ class TeamManager:
         release_admission: Callable[[], Awaitable[None]] | None = None,
         defer_terminal_release: bool = False,
         terminal_armed: bool = False,
+        allow_reattributed_idle: bool = False,
         generation: int | None = None,
     ) -> None:
         """Bind the one admitted interaction round to its request."""
@@ -1461,6 +1487,7 @@ class TeamManager:
             mcp_turn=current_team_mcp_turn(),
             defer_terminal_release=defer_terminal_release,
             terminal_armed=terminal_armed,
+            allow_reattributed_idle=allow_reattributed_idle,
         )
         if self._round_state_reporter is not None:
             self._round_state_reporter(
@@ -1479,12 +1506,87 @@ class TeamManager:
         turn = current.mcp_turn
         return turn if turn is not None and turn.tenant == tenant else None
 
-    async def finish_round(self, session_id: str) -> None:
+    def _get_or_reset_stream_activity_state(
+        self,
+        session_id: str,
+        stream_id: str,
+    ) -> _StreamActivityEpochState:
+        state = self._stream_activity_epochs.get(session_id)
+        if state is None or state.stream_id != stream_id:
+            state = _StreamActivityEpochState(stream_id=stream_id)
+            self._stream_activity_epochs[session_id] = state
+        return state
+
+    def record_accepted_activity_epoch(
+        self,
+        session_id: str,
+        stream_id: str,
+        epoch: int,
+    ) -> None:
+        """Record the stream activity epoch stamped on an accepted interact."""
+        state = self._get_or_reset_stream_activity_state(session_id, stream_id)
+        if epoch > state.last_accepted_epoch:
+            state.last_accepted_epoch = epoch
+
+    def is_stale_idle_epoch(
+        self,
+        session_id: str,
+        stream_id: str | None,
+        epoch: int | None,
+    ) -> bool:
+        """Return whether a ``team.idle`` frame predates an accepted interact."""
+        if not stream_id or epoch is None:
+            return False
+        state = self._stream_activity_epochs.get(session_id)
+        if state is None:
+            return False
+        if state.stream_id != stream_id:
+            # A late team.idle from a previous/foreign stream must not close out
+            # unsettled accepted activity on the current stream.
+            return state.has_unsettled_activity()
+        return epoch < state.last_accepted_epoch
+
+    def record_idle_epoch(
+        self,
+        session_id: str,
+        stream_id: str | None,
+        epoch: int | None,
+    ) -> None:
+        """Record that a ``team.idle`` frame for ``(stream_id, epoch)`` settled."""
+        if not stream_id or epoch is None:
+            return
+        state = self._stream_activity_epochs.get(session_id)
+        if state is not None and state.stream_id != stream_id:
+            if state.has_unsettled_activity():
+                # Do not overwrite an unsettled accepted watermark on the current
+                # stream with an idle frame carrying a different stream_id.
+                return
+        state = self._get_or_reset_stream_activity_state(session_id, stream_id)
+        if epoch > state.last_idle_epoch:
+            state.last_idle_epoch = epoch
+
+    def has_unsettled_accepted_activity(self, session_id: str) -> bool:
+        """Return whether accepted Core work has not yet been closed by idle."""
+        state = self._stream_activity_epochs.get(session_id)
+        return state is not None and state.has_unsettled_activity()
+
+    async def finish_round(
+        self,
+        session_id: str,
+        *,
+        expected_round: _ActiveTeamRound | None = None,
+    ) -> None:
         """Finish the current round on a runtime terminal event."""
         current = self._active_rounds.get(session_id)
         if current is None or current.defer_terminal_release:
             return
-        await self.release_round(session_id, current.request_id)
+        if expected_round is not None and current is not expected_round:
+            return
+        await self.release_round(
+            session_id,
+            current.request_id,
+            expected_round=current,
+        )
 
     async def release_round(
         self,
@@ -1492,18 +1594,41 @@ class TeamManager:
         request_id: str,
         *,
         generation: int | None = None,
+        expected_round: _ActiveTeamRound | None = None,
     ) -> bool:
         """Idempotently release one round and its admission lease."""
         current = self._active_rounds.get(session_id)
         generation_matches = (
             generation is None or current is None or current.generation == generation
         )
-        if (
-            current is None
-            or current.request_id != request_id
-            or not generation_matches
-        ):
+        if current is None or current.request_id != request_id:
             return False
+        if not generation_matches:
+            return False
+        if expected_round is not None and current is not expected_round:
+            return False
+        # Commit the parked round state synchronously before removing the
+        # active round or awaiting release_admission, so a new round that
+        # begins while release_admission awaits cannot be parked by this
+        # stale release. Persistence failures must be logged rather than
+        # aborting release, otherwise _active_rounds and the admission lease
+        # would leak permanently.
+        if self._round_state_reporter is not None:
+            try:
+                self._round_state_reporter(
+                    session_id,
+                    current.generation,
+                    False,
+                )
+            except Exception:
+                logger.warning(
+                    "[TeamManager] round state reporter failed during release_round: "
+                    "session_id=%s request_id=%s generation=%s",
+                    session_id,
+                    request_id,
+                    current.generation,
+                    exc_info=True,
+                )
         self._active_rounds.pop(session_id, None)
         # Mark the round as the session's last ended one even when it never
         # delivered a terminal frame (interrupt / abort releases): a stale
@@ -1533,12 +1658,6 @@ class TeamManager:
             completion_task.cancel()
         if current.release_admission is not None:
             await current.release_admission()
-        if self._round_state_reporter is not None:
-            self._round_state_reporter(
-                session_id,
-                current.generation,
-                False,
-            )
         return True
 
     async def release_current_round(self, session_id: str) -> bool:
@@ -1807,6 +1926,16 @@ class TeamManager:
     def is_runtime_active(self, session_id: str) -> bool:
         """Return whether a Runner-owned runtime is active for the session."""
         return session_id in self._active_team_names
+
+    def active_runtime_session_ids(self) -> set[str]:
+        """Return sessions with a live stream task or an active runtime.
+
+        Covers the whole run lifetime, including the human-approval wait
+        (B_20261219_1800): the stream task stays registered until the
+        round's finally block pops it, while ``_active_team_names`` spans
+        runtime activation up to the round teardown.
+        """
+        return set(self._stream_tasks) | set(self._active_team_names)
 
     def is_runtime_pending(self, session_id: str) -> bool:
         """Return whether runtime activation is pending for the session."""
@@ -2626,7 +2755,14 @@ class TeamManager:
         if npc_team:
             from jiuwenswarm.agents.swarm.assembly import build_app_role_team_spec
 
-            return build_app_role_team_spec(spec, metadata)
+            role_spec = build_app_role_team_spec(spec, metadata)
+            if metadata.get("role_selection"):
+                from jiuwenswarm.server.runtime.agent_adapter.app_role_team_tools import attach_role_team_tools
+
+                await attach_role_team_tools(
+                    role_spec, metadata, config_base, session_id, lambda: self.active_round_request_id(session_id),
+                )
+            return role_spec
         if dispatch_mode is not None:
             spec.dispatch_mode = dispatch_mode
             if dispatch_mode != "scheduled":
@@ -2656,6 +2792,15 @@ class TeamManager:
             from jiuwenswarm.common.team_leader_harness import apply_leader_harness
 
             apply_leader_harness(spec, leader_harness)
+        from jiuwenswarm.agents.swarm.assembly import resolve_team_extension_skill_dirs
+        from jiuwenswarm.common.i18n import resolved_runtime_language
+
+        extension_skill_dirs = await resolve_team_extension_skill_dirs(
+            mode=mode,
+            session_id=session_id,
+            project_dir=project_dir,
+            language=resolved_runtime_language(),
+        )
         enrich_team_spec_for_swarm(
             spec,
             session_id=session_id,
@@ -2669,6 +2814,7 @@ class TeamManager:
             agent_group_name=agent_group_name,
             config_base=request_config,
             smart_permission_session=permission_state,
+            extension_skill_dirs=extension_skill_dirs,
         )
         if swarmflow_config is not None:
             spec.enable_swarmflow = coerce_config_bool(
@@ -2967,6 +3113,26 @@ class TeamManager:
     def clear_pending_runtime(self, session_id: str) -> None:
         self._pending_team_names.pop(session_id, None)
 
+    def workflow_session_ids(self) -> set[str]:
+        """Sessions with live swarmflow runs (active or parked) on this manager.
+
+        The workflow controller's handle registries are the precise run-level
+        liveness signal: handles live in ``_active`` while the run executes
+        and in ``_paused`` while it parks (human approval of any duration) —
+        and they are removed when the run unwinds for good. Unlike
+        ``_active_team_names`` (which spans the pooled runtime's whole
+        session lifetime and outlives the workflow), this set tracks runs,
+        so the run keepalive can protect a workflow without pinning its pod
+        after the workflow finishes (B_20261221_2120 follow-up, ghost-session
+        pod pinning).
+        """
+        sessions: set[str] = set()
+        for controller in self._background_task_controllers.values():
+            live = getattr(controller, "live_run_session_ids", None)
+            if callable(live):
+                sessions |= live()
+        return sessions
+
     def clear_active_runtime(self, session_id: str) -> None:
         removed = self._active_team_names.pop(session_id, None)
         if removed is not None:
@@ -3150,13 +3316,22 @@ class TeamManager:
         # teammate's auxiliary leader) carries provider declarations plus the
         # serializable build_context_seed.
         from jiuwenswarm.agents.swarm import enrich_team_spec_for_swarm
+        from jiuwenswarm.agents.swarm.assembly import resolve_team_extension_skill_dirs
+        from jiuwenswarm.common.i18n import resolved_runtime_language
 
         self.apply_team_plan_mode(spec, request_metadata=request_metadata)
+        create_project_dir = (request_metadata or {}).get("project_dir")
+        extension_skill_dirs = await resolve_team_extension_skill_dirs(
+            mode=resolved_mode,
+            session_id=session_id,
+            project_dir=create_project_dir,
+            language=resolved_runtime_language(),
+        )
         enrich_team_spec_for_swarm(
             spec,
             session_id=session_id,
             mode=resolved_mode,
-            project_dir=(request_metadata or {}).get("project_dir"),
+            project_dir=create_project_dir,
             request_id=request_id,
             channel_id=channel_id,
             request_metadata=request_metadata,
@@ -3165,6 +3340,7 @@ class TeamManager:
             ).strip()
             or None,
             config_base=request_config,
+            extension_skill_dirs=extension_skill_dirs,
         )
 
         logger.info("[TeamManager] TeamAgentSpec ready: team_name=%s", spec.team_name)
@@ -3331,6 +3507,10 @@ class TeamManager:
                         reason,
                     )
                 return False, reason
+            stream_id = getattr(result, "stream_id", None)
+            activity_epoch = getattr(result, "activity_epoch", None)
+            if isinstance(stream_id, str) and stream_id and isinstance(activity_epoch, int):
+                self.record_accepted_activity_epoch(session_id, stream_id, activity_epoch)
             # Successful delivery after a pause means the session is running again.
             _persist_session_paused_flag(session_id, is_paused=False)
             return True, None
@@ -3475,6 +3655,7 @@ class TeamManager:
         self.pop_cron_completion(session_id)
         self._pending_team_evolution_watcher_sessions.discard(session_id)
         self._last_terminal_broadcast.pop(session_id, None)
+        self._stream_activity_epochs.pop(session_id, None)
 
     def _assert_session_not_deleting(self, session_id: str) -> None:
         """Reject execution admission after permanent-delete quiesce starts."""
@@ -4016,6 +4197,7 @@ class TeamManager:
         # Direct pop (stop_session_runtime path): mirror pop_stream_task's
         # marker cleanup so parked handlers draining now read as busy again.
         self._round_ended_requests.pop(session_id, None)
+        self._stream_activity_epochs.pop(session_id, None)
         self._held_idle.pop(session_id, None)
         # finalize_workflows=False is the pause path: the team comes back in
         # this process and resumes against the same tickets, so the controller
@@ -5307,6 +5489,7 @@ class TeamManager:
                 # stream released are gone, so their markers must not survive
                 # into the next stream generation for the same session.
                 self._round_ended_requests.pop(session_id, None)
+                self._stream_activity_epochs.pop(session_id, None)
 
     async def cancel_all_stream_tasks(
         self,
@@ -5336,6 +5519,7 @@ class TeamManager:
 # routed through interact() instead of being misidentified as a first request
 # and colliding with the Runner team pool.
 _team_manager: TeamManager | None = None
+_RUN_PROBE_PATCHED = False
 
 
 async def is_team_session_paused(session_id: str) -> bool:
@@ -5493,8 +5677,63 @@ def get_team_manager(channel_id: str | None = None) -> TeamManager:
 
             apply_task_reassign_patch()
             apply_stop_team_settle_patch()
+            _apply_workflow_run_probe_patch()
         _team_manager = TeamManager()
     return _team_manager
+
+
+def _apply_workflow_run_probe_patch() -> None:
+    """Install ``live_run_session_ids`` on the workflow controller class.
+
+    The run keepalive needs a run-scoped liveness signal: handles live in
+    ``_active`` while a swarmflow run executes and in ``_paused`` while it
+    parks (human approval), and leave both registries when the run unwinds
+    for good. The controller class is agent-core's; patching it here follows
+    the same pattern as the stop-time settle patch. Repeat calls do nothing.
+    """
+    global _RUN_PROBE_PATCHED
+    if _RUN_PROBE_PATCHED:
+        return
+
+    def live_run_session_ids(self: Any) -> set[str]:
+        # _active/_paused 是 agent-core 控制器的内部登记簿（本 patch 是既定的
+        # 跨模块桥接点）；动态访问以避免对外部类受保护成员的静态引用。
+        sessions: set[str] = set()
+        for registry_name in ("_active", "_paused"):
+            registry = getattr(self, registry_name, None) or {}
+            for handle in registry.values():
+                session_id = getattr(handle, "session_id", None)
+                if session_id:
+                    sessions.add(str(session_id))
+        return sessions
+
+    BackgroundTaskController.live_run_session_ids = (  # type: ignore[method-assign]
+        live_run_session_ids
+    )
+    _RUN_PROBE_PATCHED = True
+    logger.info("[RunProbe] patch applied (workflow run liveness probe)")
+
+
+def active_team_runtime_session_ids() -> set[str]:
+    """Union of sessions with a live team run on the singleton manager.
+
+    Unlike :func:`get_team_manager` this never creates the singleton —
+    callers probe on hot paths (idle eviction, keepalive scans) and an
+    absent manager simply means no team run is alive.
+    """
+    manager = _team_manager
+    return manager.active_runtime_session_ids() if manager is not None else set()
+
+
+def workflow_session_ids() -> set[str]:
+    """Sessions with live swarmflow runs (active or parked) on the singleton manager.
+
+    Same no-construction contract as :func:`active_team_runtime_session_ids`.
+    The probe patch (applied at manager creation) supplies
+    ``BackgroundTaskController.live_run_session_ids``.
+    """
+    manager = _team_manager
+    return manager.workflow_session_ids() if manager is not None else set()
 
 
 def find_team_skill_rail_across_managers(request_id: str) -> Any | None:

@@ -1,8 +1,8 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Text-only application conversations using product model and history services.
+"""Application conversations using product model and history services.
 
-No DeepAgent is assembled here: host tools, project instructions, extensions,
+No DeepAgent is assembled here: project instructions, extensions,
 and memory rails cannot contribute to the final model input. Lead sessions expose one
 ``ask_<member>`` tool per roster member that routes the question into the
 member's own app_role session (see ``AppRoleMemberExecutor``).
@@ -12,10 +12,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
+from dataclasses import dataclass
+from functools import partial
+from types import SimpleNamespace
 from typing import Any
 
 from openjiuwen.core.foundation.llm.schema.message import (
@@ -25,14 +29,19 @@ from openjiuwen.core.foundation.llm.schema.message import (
     UserMessage,
 )
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
+from openjiuwen.core.foundation.tool import McpServerConfig
 
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.app_role import (
+    ROLE_FETCH_TOOLS,
+    ROLE_FILE_TOOLS,
+    ROLE_SEARCH_TOOLS,
     app_role_instructions,
     app_role_npc_team,
     app_role_system_prompt,
+    normalize_role_selection,
     validate_app_role_member,
     validate_app_role_request,
 )
@@ -91,6 +100,248 @@ def _completes_pending_pair(record: dict[str, Any], pending: dict[str, Any] | No
     if record.get("request_id") != pending.get("request_id"):
         return False
     return record.get("completion_state", "completed") == "completed"
+
+
+RoleInvoker = Callable[[dict[str, Any]], Awaitable[Any]]
+
+
+class RoleToolError(ValueError):
+    """Keep connector diagnostics out of user-facing responses."""
+
+    detail_key = "appMarket.roleToolFailed"
+
+
+class RolePermissionError(RoleToolError):
+    detail_key = "appMarket.roleToolPermission"
+
+
+@dataclass(frozen=True)
+class RoleTool:
+    policy_name: str
+    invoke: RoleInvoker
+    server: McpServerConfig | None = None
+    inherited: tuple[list[str], str] | None = None
+
+
+async def _check_role_permission(
+    name: str, arguments: dict[str, Any], config: dict[str, Any], session_id: str,
+) -> None:
+    """Use the host policy layers. A lightweight role cannot resume an approval interrupt."""
+    from agent_shield.tool_permission import PermissionLevel, get_permission_manager
+
+    from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import (
+        compose_host_effective_permissions,
+    )
+    from jiuwenswarm.agents.harness.common.rails.permissions.permissions_layers import (
+        load_session_permissions,
+        load_user_permissions,
+    )
+    from jiuwenswarm.common.permission_mode import is_auto_permission_enabled
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    policy = config.get("permissions")
+    if not isinstance(policy, dict):
+        raise RolePermissionError("Tool permissions unavailable")
+    session = load_session_permissions(session_id)
+    if not is_enterprise():
+        # A selected capability grants this call only. Host denies and argument guards still apply.
+        session = {**session, "allow_tools": [name]}
+    effective = compose_host_effective_permissions(
+        global_permissions=policy,
+        user_permissions=load_user_permissions(),
+        session_permissions=session,
+        session_id=session_id,
+        auto_mode=is_auto_permission_enabled(policy),
+    )
+    decision = await get_permission_manager().check_permission(name, arguments, config=effective)
+    if (
+        decision.permission != PermissionLevel.ALLOW
+        or decision.manual_approval_required
+        or decision.undetermined
+    ):
+        raise RolePermissionError("Tool execution requires permission")
+
+
+def _role_server_config(server: str, config: dict[str, Any], *, inherited: bool = False) -> McpServerConfig:
+    from jiuwenswarm.common.edition import is_enterprise
+    from jiuwenswarm.common.mcp_config import (
+        build_mcp_credential_resolver,
+        build_mcp_server_config,
+        extract_enabled_mcp_server_entries,
+    )
+
+    if inherited and not is_enterprise():
+        from jiuwenswarm.common.config import get_mcp_servers
+
+        # Like explicit Web equipment, the TUI default flag does not govern this choice.
+        entries = get_mcp_servers()
+    else:
+        entries = extract_enabled_mcp_server_entries(config, use_config_snapshot=is_enterprise())
+    matches = [entry for entry in entries if entry.get("name") == server]
+    if len(matches) != 1:
+        raise RoleToolError("selected MCP service is unavailable or ambiguous")
+    resolved = build_mcp_server_config(
+        matches[0], server_id_scope="jiuwenswarm", credential_resolver=build_mcp_credential_resolver(server),
+        resolve_node_launcher=True,
+    )
+    if resolved is None:
+        raise RoleToolError("invalid MCP server configuration")
+    return resolved
+
+
+async def _invoke_role_mcp(
+    selected: McpServerConfig, name: str, arguments: dict[str, Any],
+) -> Any:
+    from jiuwenswarm.server.runtime.mcp.apps import call_role_tool, role_client
+
+    return await call_role_tool(await role_client(selected), name, arguments)
+
+
+async def _fetch_role_page(arguments: dict[str, Any]) -> str:
+    """Use the host public HTTPS policy for the initial URL and redirects."""
+    from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
+        PUBLIC_HTTPS_FETCH_CONTEXT_ATTR,
+    )
+    from jiuwenswarm.agents.harness.common.tools.web_fetch_tools import mcp_fetch_webpage
+
+    context = SimpleNamespace()
+    setattr(context, PUBLIC_HTTPS_FETCH_CONTEXT_ATTR, True)
+    return await mcp_fetch_webpage.invoke(
+        {"url": arguments["url"], "max_chars": 12000, "timeout_seconds": 30},
+        _tool_callback_context=context,
+    )
+
+
+async def _selected_tools(
+    metadata: dict[str, Any], config: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, RoleTool]]:
+    """Build the model declarations and dispatch table together for this turn."""
+    selected = metadata.get("role_selection")
+    if not selected or metadata.get("npc_member"):
+        return [], {}
+    selection = normalize_role_selection(selected.get("tools"), selected.get("mcp"))
+    definitions = []
+    invokers = {}
+    if selection.get("tools"):
+        from jiuwenswarm.common.i18n import resolved_runtime_language
+
+        language = resolved_runtime_language()
+        names = set(selection["tools"])
+        file_names = names & ROLE_FILE_TOOLS
+        files = {}
+        if file_names:
+            from .app_role_files import role_file_tools
+
+            files = role_file_tools(file_names, language)
+        searches = {}
+        if names & ROLE_SEARCH_TOOLS:
+            from jiuwenswarm.agents.harness.common.tools.mcp_toolkits import get_mcp_tools
+
+            searches = {tool.card.name: tool for tool in get_mcp_tools()}
+        for name in selection["tools"]:
+            if name in ROLE_FETCH_TOOLS:
+                description = {
+                    "cn": "按已知的公开 HTTPS 网址读取网页正文，最多 12000 字符。不能按关键词搜索。",
+                    "en": "Read up to 12000 characters from a known public HTTPS URL. No keyword search.",
+                }[language]
+                parameters = {
+                    "type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"],
+                    "additionalProperties": False,
+                }
+                invokers[name] = RoleTool("mcp_fetch_webpage", _fetch_role_page)
+            elif name in files:
+                description, parameters, invoke_file = files[name]
+                invokers[name] = RoleTool(name, invoke_file)
+            else:
+                tool = searches.get("mcp_free_search" if name == "web_search" else name)
+                if tool is None:
+                    if files or names & ROLE_FETCH_TOOLS:
+                        continue
+                    raise RoleToolError("selected search tool is unavailable")
+                description = {
+                    "cn": "使用已配置的搜索服务查询网页，返回来源链接和摘要。",
+                    "en": "Search the web using the configured service and return links and snippets.",
+                }[language]
+                parameters = tool.card.input_params
+                invokers[name] = RoleTool(tool.card.name, tool.invoke)
+            definitions.append({"type": "function", "function": {
+                "name": name, "description": description, "parameters": parameters,
+            }})
+    if selection.get("mcp"):
+        from openjiuwen.core.foundation.tool.mcp.base import mcp_model_tool_name
+        from jiuwenswarm.server.runtime.mcp.apps import list_role_tools, role_client
+
+        inherited = bool(selected.get("inherited_mcp"))
+        binding = selected.get("app_instance", [])
+        if inherited:
+            from jiuwenswarm.extensions.app_market.app_mcp import allowed_defaults
+
+            allowed = await asyncio.to_thread(allowed_defaults, binding)
+        for index, server in enumerate(selection["mcp"]):
+            if inherited and server not in allowed:
+                continue
+            try:
+                if binding and server.startswith("app:"):
+                    from jiuwenswarm.extensions.app_market.app_mcp import role_service
+
+                    selected_server = None
+                    invoke = partial(role_service, binding, server)
+                    specs = (await invoke())["tools"]
+                else:
+                    selected_server = _role_server_config(server, config, inherited=inherited)
+                    invoke = partial(_invoke_role_mcp, selected_server)
+                    specs = await list_role_tools(await role_client(selected_server))
+                if not specs:
+                    raise RoleToolError("selected MCP service has no available tools")
+            except Exception:
+                # An offline optional default must not disable the role's other tools.
+                if inherited:
+                    continue
+                raise
+            for number, spec in enumerate(specs):
+                original = spec["name"]
+                alias = f"mcp_{index}_{number}_" + re.sub(r"[^a-zA-Z0-9_-]", "_", original)
+                alias = alias[:64]
+                definitions.append({"type": "function", "function": {
+                    "name": alias, "description": f"{server} / {original} {spec.get('description') or ''}",
+                    "parameters": spec["inputSchema"],
+                }})
+                invokers[alias] = RoleTool(
+                    mcp_model_tool_name(server, original),
+                    partial(invoke, original),
+                    server=selected_server,
+                    inherited=(binding, server) if inherited else None,
+                )
+    return definitions, invokers
+
+
+async def invoke_role_tool(
+    name: str, tool: RoleTool, arguments: dict[str, Any], config: dict[str, Any], session_id: str,
+) -> Any:
+    """Apply the same dispatch-time checks for standalone and native Team roles."""
+    try:
+        if name == "extract_archive":
+            from .app_role_files import extraction_arguments
+
+            arguments = extraction_arguments(arguments)
+        await _check_role_permission(tool.policy_name, arguments, config, session_id)
+        if tool.inherited:
+            from jiuwenswarm.extensions.app_market.app_mcp import allowed_defaults
+
+            binding, service = tool.inherited
+            if service not in await asyncio.to_thread(allowed_defaults, binding):
+                raise RolePermissionError("MCP selection changed")
+        if tool.server is not None:
+            current = _role_server_config(
+                tool.server.server_name, config, inherited=bool(tool.inherited),
+            )
+            if current != tool.server:
+                raise RoleToolError("MCP selection changed")
+        return await tool.invoke(arguments)
+    except RolePermissionError:
+        raise
+    except Exception as exc:
+        raise RoleToolError("Selected tool call failed") from exc
 
 
 def _member_tool_definition(name: str, desc: str) -> dict[str, Any]:
@@ -246,6 +497,7 @@ class AppRoleAdapter(JiuWenSwarmDeepAdapter):
         call: Any,
         metadata: dict[str, Any],
         request: AgentRequest,
+        invokers: dict[str, RoleTool],
     ) -> tuple[ToolMessage, list[dict[str, Any]]]:
         """Dispatch one tool call; return its reply message and UI events.
 
@@ -259,6 +511,14 @@ class AppRoleAdapter(JiuWenSwarmDeepAdapter):
             arguments = json.loads(str(getattr(call, "arguments", "") or "{}"))
         except ValueError as exc:
             raise ValueError(f"invalid tool arguments for {name}: {exc}") from exc
+        if not isinstance(arguments, dict):
+            raise RoleToolError("tool arguments must be an object")
+        if name in invokers:
+            result = await invoke_role_tool(
+                name, invokers[name], arguments, self._config_base_cache, request.session_id,
+            )
+            content = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+            return ToolMessage(tool_call_id=call_id, content=content), []
         if name.startswith("ask_"):
             if self._member_executor is None:
                 raise ValueError(f"app_role does not support tool: {name}")
@@ -330,7 +590,11 @@ class AppRoleAdapter(JiuWenSwarmDeepAdapter):
                 if not isinstance(query, str) or not query.strip():
                     raise ValueError("app_role requires a non-empty text message")
                 system = app_role_system_prompt(metadata) + "\nApplication character instructions:\n" + instructions
-                tool_definitions = self._role_tool_definitions(metadata)
+                try:
+                    tool_definitions, invokers = await _selected_tools(metadata, self._config_base_cache)
+                except Exception as exc:
+                    raise RoleToolError("Selected tools are unavailable") from exc
+                tool_definitions.extend(self._role_tool_definitions(metadata))
                 max_tool_rounds = MAX_LEADER_TOOL_ROUNDS if tool_definitions else 0
                 config = get_config()
                 self._create_model(config)
@@ -338,7 +602,6 @@ class AppRoleAdapter(JiuWenSwarmDeepAdapter):
                 await asyncio.to_thread(flush_history_writes)
                 records = await asyncio.to_thread(load_history_records, sid)
                 messages: list[Any] = build_role_messages(system, records, query, request.request_id)
-                content: list[str] = []
                 usage = None
                 for _tool_round in range(max_tool_rounds + 1):
                     stream = model.stream(
@@ -360,13 +623,20 @@ class AppRoleAdapter(JiuWenSwarmDeepAdapter):
                                 if not isinstance(chunk.content, str):
                                     raise ValueError("app_role only supports text responses")
                                 round_content.append(chunk.content)
-                                content.append(chunk.content)
+                                if tool_definitions:
+                                    continue
                                 yield AgentResponseChunk(
                                     request_id=request.request_id, channel_id=request.channel_id,
                                     payload={"event_type": "chat.delta", "content": chunk.content},
                                 )
                     tool_calls = accumulated.tool_calls if accumulated is not None else None
                     if not tool_calls:
+                        if tool_definitions:
+                            for text in round_content:
+                                yield AgentResponseChunk(
+                                    request_id=request.request_id, channel_id=request.channel_id,
+                                    payload={"event_type": "chat.delta", "content": text},
+                                )
                         break
                     if not tool_definitions:
                         # No tools were offered this session: an unexpected tool
@@ -385,7 +655,7 @@ class AppRoleAdapter(JiuWenSwarmDeepAdapter):
                     )
                     for call in tool_calls:
                         tool_message, events = await self._execute_role_tool_call(
-                            call, metadata, request,
+                            call, metadata, request, invokers,
                         )
                         for event in events:
                             yield AgentResponseChunk(
@@ -394,7 +664,7 @@ class AppRoleAdapter(JiuWenSwarmDeepAdapter):
                                 payload=event,
                             )
                         messages.append(tool_message)
-                if not content:
+                if not round_content:
                     raise ValueError("app_role model returned an empty response")
                 if usage is not None:
                     summary: dict[str, Any] = {}
@@ -407,14 +677,17 @@ class AppRoleAdapter(JiuWenSwarmDeepAdapter):
                     )
                 yield AgentResponseChunk(
                     request_id=request.request_id, channel_id=request.channel_id,
-                    payload={"event_type": "chat.final", "content": "".join(content),
+                    payload={"event_type": "chat.final", "content": "".join(round_content),
                              "completion_state": "completed"},
                     is_complete=True,
                 )
             except Exception as exc:
+                error = {"event_type": "chat.error", "error": str(exc)}
+                if isinstance(exc, RoleToolError):
+                    error["detail_key"] = exc.detail_key
                 yield AgentResponseChunk(
                     request_id=request.request_id, channel_id=request.channel_id,
-                    payload={"event_type": "chat.error", "error": str(exc)}, is_complete=True,
+                    payload=error, is_complete=True,
                 )
             finally:
                 self._role_task = None

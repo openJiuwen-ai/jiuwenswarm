@@ -142,7 +142,7 @@ Windows / macOS 不再读取安装包命名模板；旧配置中的相关字段�
 
 - 所有外部路径在 helper 脚本中均使用 `shlex.quote` 转义，防止 release 接口返回恶意资源名时发生 shell 注入
 - helper 脚本写入用户工作区下的 `.updates` 目录，写入前检查写权限
-- macOS helper 将完整执行日志写入日志目录的 `update_helper.log`
+- macOS 更新程序默认将执行日志写入 `~/.jiuwenswarm/logs/channel/desktop/update_helper.log`。
 ---
 
 ## 返回导航

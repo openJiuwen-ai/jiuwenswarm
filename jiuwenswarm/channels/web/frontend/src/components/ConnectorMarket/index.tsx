@@ -439,6 +439,8 @@ export function ConnectorMarketPanel({
           // onUse/handleUseNotWired 同款可选 prop 兜底处理。
           onCreateWithSkill={onCreateViaChat ?? (() => window.alert(t('connectorMarket.create.withSkillNotWired')))}
           onCreateWithUpload={(kind) => {
+            // 企业版不提供连接器包上传入口。
+            if (enterpriseEdition && (kind ?? 'plugin') === 'mcp') return;
             setUploadKind(kind ?? 'plugin');
             setUploadError(null);
             setUploadModalOpen(true);
@@ -592,7 +594,7 @@ export function ConnectorMarketPanel({
         />
       )}
 
-      {uploadModalOpen && (
+      {uploadModalOpen && !(enterpriseEdition && uploadKind === 'mcp') && (
         <UploadFileCreateModal
           kind={uploadKind}
           error={uploadError}

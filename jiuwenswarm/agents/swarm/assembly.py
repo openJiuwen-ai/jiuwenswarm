@@ -28,6 +28,7 @@ import hashlib
 import logging
 import os
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -336,7 +337,9 @@ _DESIGN_LEADER_SYSTEM_PROMPT = (
     "\n5. designer_graph_autorun 建图成功后直接调用 swarmflow 开始执行（用户明确说先不要跑时除外）；graph_patch 小改后询问用户是否重跑（等用户确认或点运行按钮）。"
     "执行完成后如果用户反馈不满意，给出具体优化建议（哪个节点改什么提示词），询问是否按建议调整后重跑。"
     "\n6. 上传参考节点（id 以 n_ref_ 开头，config 带 user_reference_path）是用户上传的素材，"
-    "系统已创建并连好线：不要删除、不要重建、不要改它们的连线。只有图片参考可以被角色/场景节点引用"
+    "系统已创建并连好线：不要删除、不要重建、不要改它们的连线，除非用户明确要求移除该参考素材；"
+    "用户明确要求删除参考音频、参考图或参考视频时，用 designer_graph_patch 的 remove_node_ids 删除对应 n_ref_XX 节点。"
+    "只有图片参考可以被角色/场景节点引用"
     "（参考图是视觉权威，从中提取可兼容的可见特征）；音频和视频参考只连创意简报（brief），不要把它们连到分镜或其他节点。"
     "\nuser_canvas_edits 是用户的画布操作日志（add/remove/connect/disconnect/replace）——把这些当作已发生的事实，不要恢复被删除的节点或被断开的边。"
     "\n7. 背景音乐（BGM）：整部片最多一个 BGM 节点，即 type=\"audio\"、config.pipeline=\"music\" 的节点（规划生成的 id 是 n_music）。"
@@ -596,6 +599,26 @@ def require_native_smart_team(spec: Any) -> None:
         raise ValueError("team_smart_permission_execution_shape_unsupported")
 
 
+async def resolve_team_extension_skill_dirs(
+    *,
+    mode: str,
+    session_id: str | None,
+    project_dir: str | None,
+    language: str,
+) -> tuple[str, ...]:
+    """Resolve ``skill.register`` contributions once for team-level assembly."""
+    from jiuwenswarm.agents.harness.common.skill_register import resolve_extension_skill_dirs
+
+    base_dirs = [str(get_agent_skills_dir()), *get_project_skills_dirs(project_dir)]
+    return await resolve_extension_skill_dirs(
+        base_dirs,
+        language=language,
+        mode=mode,
+        role=None,
+        session_id=session_id,
+    )
+
+
 def enrich_team_spec_for_swarm(
     spec: Any,
     *,
@@ -611,6 +634,7 @@ def enrich_team_spec_for_swarm(
     agent_group_package: LoadedAgentGroupPackage | None = None,
     config_base: dict[str, Any] | None = None,
     smart_permission_session: Any | None = None,
+    extension_skill_dirs: Sequence[str] | None = None,
 ) -> None:
     """Enrich *spec* in place for provider-based swarm assembly.
 
@@ -743,8 +767,11 @@ def enrich_team_spec_for_swarm(
     if "extension_bus" in getattr(SwarmBuildContext, "__dataclass_fields__", {}):
         context_kwargs["extension_bus"] = extension_bus
     base = SwarmBuildContext(**context_kwargs)
-    from jiuwenswarm.common.team_memory_binding import team_memory_key, uses_jiuwen_team_memory
-    if uses_jiuwen_team_memory(config, mode):
+    from jiuwenswarm.common.memory_config import team_memory_route
+    from jiuwenswarm.common.team_memory_binding import team_memory_key
+
+    route = team_memory_route(config, mode)
+    if route != "native":
         from jiuwenswarm.common.coding_memory_paths import resolve_coding_memory_project_name
         from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
             get_collective_memory_owner,
@@ -752,7 +779,17 @@ def enrich_team_spec_for_swarm(
         base.memory_agent_name = "main_agent"
         base.memory_project = resolve_coding_memory_project_name(project_dir)
         base.memory_group = agent_group_name or ""
-        base.memory_team = team_memory_key(*get_collective_memory_owner(config), base.memory_group)
+        if route == "external":
+            from urllib.parse import quote
+
+            # Collective dimension keys already include org and space, but lack a user axis.
+            org, bot, user = TenantContext.current_triple()
+            if org and bot and user:
+                prefix = quote(user, safe="") + ":"
+                base.memory_project = prefix + base.memory_project
+                base.memory_team = prefix + team_memory_key(org, bot, user, base.memory_group)
+        elif route == "personal":
+            base.memory_team = team_memory_key(*get_collective_memory_owner(config), base.memory_group)
         base.bind_memory_membership_hook()
         if spec.memory is not None:
             spec.memory = spec.memory.model_copy(update={"enabled": False})
@@ -800,13 +837,18 @@ def enrich_team_spec_for_swarm(
             _apply_agent_group(spec, agent_group_name, agent_group_package)
             base.memory_experts = tuple(spec.metadata.pop("memory_experts", ()))
 
+    from jiuwenswarm.agents.harness.common.skill_register import prepend_unique_skill_dirs
+
     project_skills_dirs = get_project_skills_dirs(project_dir)
-    if project_skills_dirs:
-        skills_dirs = [global_skills_dir, *project_skills_dirs]
+    ext_skills_dirs = [str(item) for item in (extension_skill_dirs or ()) if str(item or "").strip()]
+    base_skills_dirs = [global_skills_dir, *project_skills_dirs]
+    if ext_skills_dirs or project_skills_dirs:
+        member_skills_dirs = prepend_unique_skill_dirs(ext_skills_dirs, base_skills_dirs)
         for name, member_spec in list(spec.agents.items()):
-            spec.agents[name] = _with_project_skill_dirs(member_spec, skills_dirs)
-        if getattr(spec, "reviewer_agent", None) is not None:
-            spec.reviewer_agent = _with_project_skill_dirs(spec.reviewer_agent, skills_dirs)
+            spec.agents[name] = _with_project_skill_dirs(member_spec, member_skills_dirs)
+    if project_skills_dirs and getattr(spec, "reviewer_agent", None) is not None:
+        # Team reviewers intentionally stay isolated from extension skill directories.
+        spec.reviewer_agent = _with_project_skill_dirs(spec.reviewer_agent, base_skills_dirs)
 
     spec.build_context = base
     # Carry a serializable seed alongside the live context so members rebuilt

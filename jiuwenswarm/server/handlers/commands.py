@@ -8,6 +8,8 @@ import asyncio
 import datetime as _dt
 import logging
 import os
+import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from agent_gateway.common.mode_matrix import deprecate_mode, is_team_mode
@@ -18,6 +20,7 @@ from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.common.paths import get_config_file
 from jiuwenswarm.common.utils import mask_sensitive
 from jiuwenswarm.common.version import __version__
+from jiuwenswarm.enterprise.edition import is_enterprise
 from jiuwenswarm.runtime.request import resolve_agent_request_mode, resolve_request_project_dir
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.runtime.session.session_history import (
@@ -74,6 +77,35 @@ _MANUAL_COMPACT_PROCESSOR_TYPES = [
     "MessageSummaryOffloader",
     "RoundLevelCompressor",
 ]
+
+# 任务状态记录专用事件类型：只用于刷新后恢复压缩任务进度，
+# 不进模型上下文（_build_context_messages_from_history 跳过未知事件），
+# 也不作对话展示（前端 historyRestore 允许名单之外）。
+_COMPACT_TASK_EVENT_TYPE = "context.compact_task"
+
+
+@dataclass
+class _CompactOperation:
+    """One manual compact task kept in AgentServer memory (no database)."""
+
+    operation_id: str
+    session_id: str
+    status: str = "accepted"
+    result: str | None = None
+    stats: dict[str, Any] | None = None
+    error: str | None = None
+
+
+def _compact_operation_key(request: Any) -> tuple[str, str]:
+    """压缩任务登记键：租户 + 会话，避免多租户同进程同名 session 串扰。"""
+    from jiuwenswarm.enterprise.tenant.tenant_identity import extract_tenant_key
+
+    return (extract_tenant_key(request), request.session_id or "default")
+
+
+# 每会话只保留最近一个任务；终态条目保留到进程重启，供查询读取；
+# 重启后登记丢失，查询按 lost 处理。
+_COMPACT_OPERATIONS: dict[tuple[str, str], _CompactOperation] = {}
 
 # /simplify prompt template — adapted /simplify skill for jiuwenswarm.
 # Guides the agent through three phases: identify changes → three-dimension review
@@ -473,6 +505,169 @@ async def handle_command_chrome(ctx: RequestContext) -> None:
 
 async def handle_command_compact(ctx: RequestContext) -> None:
     request = ctx.request
+    # 异步任务仅企业版 web 生效（is_enterprise() 且 channel_id=="web"）；
+    # 个人版网页、TUI/ACP 与 Gateway 内部调用保持现有同步响应。
+    if is_enterprise() and (request.channel_id or "") == "web":
+        await _submit_compact_operation(ctx)
+        return
+    try:
+        payload = await _run_compact_core(ctx, ctx.services.agent_manager)
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=True,
+            payload=payload,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.exception("[AgentWebSocketServer] command.compact failed: %s", e)
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload={"error": str(e)},
+        )
+    await ctx.sink.send_response(resp)
+
+
+async def _submit_compact_operation(ctx: RequestContext) -> None:
+    """企业版 web 提交：登记内存任务并立即返回 operation_id；进行中重复提交幂等。"""
+    request = ctx.request
+    session_id = request.session_id or "default"
+    operation_key = _compact_operation_key(request)
+    params = request.params or {}
+    try:
+        operation = _COMPACT_OPERATIONS.get(operation_key)
+        if operation is None or operation.status not in {"accepted", "running"}:
+            operation = _CompactOperation(
+                operation_id=f"cmp_{uuid.uuid4().hex}",
+                session_id=session_id,
+            )
+            # 先写进行中记录再登记：落盘失败（如配额）时不留僵尸任务。
+            append_history_record(
+                session_id=session_id,
+                request_id=request.request_id,
+                channel_id=request.channel_id or "default",
+                role="assistant",
+                event_type=_COMPACT_TASK_EVENT_TYPE,
+                content="",
+                timestamp=_dt.datetime.now().timestamp(),
+                extra={"operation_id": operation.operation_id, "status": "running"},
+                mode=params.get("mode", "agent"),
+            )
+            _COMPACT_OPERATIONS[operation_key] = operation
+            # 在请求作用域内捕获租户 Manager：回包后 bind_request_tenant 会清掉
+            # services 上的 scoped 槽位，后台任务不能再从 ctx.services 读。
+            agent_manager = ctx.services.agent_manager
+            asyncio.create_task(_run_compact_operation(ctx, operation, agent_manager))
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=True,
+            payload={"operation_id": operation.operation_id, "status": "accepted"},
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.exception("[AgentWebSocketServer] command.compact submit failed: %s", e)
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload={"error": str(e)},
+        )
+    await ctx.sink.send_response(resp)
+
+
+async def _run_compact_operation(
+    ctx: RequestContext,
+    operation: _CompactOperation,
+    agent_manager: Any,
+) -> None:
+    """后台压缩：复用同步核心，终态写内存登记与任务状态 history 记录。"""
+    request = ctx.request
+    session_id = request.session_id or "default"
+    params = request.params or {}
+    operation.status = "running"
+    terminal_extra: dict[str, Any]
+    try:
+        payload = await _run_compact_core(ctx, agent_manager)
+        operation.status = "succeeded"
+        operation.result = payload.get("result")
+        operation.stats = payload.get("stats")
+        terminal_extra = {
+            "operation_id": operation.operation_id,
+            "status": "succeeded",
+            "result": operation.result,
+            "stats": operation.stats,
+        }
+    except Exception as e:  # noqa: BLE001
+        logger.exception("[AgentWebSocketServer] command.compact task failed: %s", e)
+        operation.status = "failed"
+        operation.error = str(e)
+        terminal_extra = {
+            "operation_id": operation.operation_id,
+            "status": "failed",
+            "error": {"code": "INTERNAL_ERROR", "message": str(e)},
+        }
+    try:
+        append_history_record(
+            session_id=session_id,
+            request_id=request.request_id,
+            channel_id=request.channel_id or "default",
+            role="assistant",
+            event_type=_COMPACT_TASK_EVENT_TYPE,
+            content="",
+            timestamp=_dt.datetime.now().timestamp(),
+            extra=terminal_extra,
+            mode=params.get("mode", "agent"),
+        )
+    except Exception:  # 终态已在内存登记；落盘失败不改变任务结果，只告警。
+        logger.warning(
+            "[AgentWebSocketServer] compact task terminal record append failed",
+            exc_info=True,
+        )
+
+
+async def handle_command_compact_status(ctx: RequestContext) -> None:
+    """查询压缩任务状态；重启或未知 operation_id 返回 failed 且 reason=lost。"""
+    request = ctx.request
+    params = request.params or {}
+    session_id = request.session_id or "default"
+    operation_id = str(params.get("operation_id") or "").strip()
+    operation = _COMPACT_OPERATIONS.get(_compact_operation_key(request))
+    payload: dict[str, Any]
+    if operation is None or operation.operation_id != operation_id:
+        payload = {
+            "operation_id": operation_id,
+            "status": "failed",
+            "reason": "lost",
+            "error": {"code": "INTERNAL_ERROR"},
+        }
+    elif operation.status == "succeeded":
+        payload = {
+            "operation_id": operation.operation_id,
+            "status": "succeeded",
+            "result": operation.result,
+            "stats": operation.stats,
+        }
+    elif operation.status == "failed":
+        payload = {
+            "operation_id": operation.operation_id,
+            "status": "failed",
+            "error": {"code": "INTERNAL_ERROR", "message": operation.error},
+        }
+    else:
+        payload = {"operation_id": operation.operation_id, "status": operation.status}
+    resp = AgentResponse(
+        request_id=request.request_id,
+        channel_id=request.channel_id,
+        ok=True,
+        payload=payload,
+    )
+    await ctx.sink.send_response(resp)
+
+
+async def _run_compact_core(ctx: RequestContext, agent_manager: Any) -> dict[str, Any]:
+    """手动压缩核心流程（同步响应与企业版后台任务共用），失败抛异常。"""
+    request = ctx.request
     # 提前 import 观测 span 工具（同 interface_deep 处理）：原 import 若放 try 内，
     # 中途异常会让 finally 的 close_agent_run_span 因名字未绑定抛 UnboundLocalError。
     from openjiuwen.harness.observability import (  # noqa: E402
@@ -485,170 +680,157 @@ async def handle_command_compact(ctx: RequestContext) -> None:
     )
     _run_span: Any = None
     summary = ""
-    try:
-        session_id = request.session_id or "default"
-        params = request.params or {}
+    session_id = request.session_id or "default"
+    params = request.params or {}
 
-        channel_id = request.channel_id or "default"
-        mode, sub_mode, canonical_mode = resolve_agent_request_mode(params.get("mode", "agent"))
-        agent_mode = "agent" if mode == "auto_harness" else mode
-        # 同 command.btw：先按 session_id 找承载会话的 agent，按 mode 兜底会命中影子 agent。
-        agent = ctx.services.agent_manager.get_agent_for_session_nowait(
+    channel_id = request.channel_id or "default"
+    mode, sub_mode, canonical_mode = resolve_agent_request_mode(params.get("mode", "agent"))
+    agent_mode = "agent" if mode == "auto_harness" else mode
+    # 同 command.btw：先按 session_id 找承载会话的 agent，按 mode 兜底会命中影子 agent。
+    agent = agent_manager.get_agent_for_session_nowait(
+        channel_id=channel_id,
+        session_id=session_id,
+    )
+    if agent is None:
+        agent = await agent_manager.get_agent(
             channel_id=channel_id,
-            session_id=session_id,
+            mode=agent_mode,
+            project_dir=resolve_request_project_dir(request),
+            sub_mode=sub_mode,
+            request=request,
         )
-        if agent is None:
-            agent = await ctx.services.agent_manager.get_agent(
-                channel_id=channel_id,
-                mode=agent_mode,
-                project_dir=resolve_request_project_dir(request),
-                sub_mode=sub_mode,
-            )
 
-        if agent is None:
-            raise ValueError("Failed to get agent")
+    if agent is None:
+        raise ValueError("Failed to get agent")
 
-        # /compact 同 /btw：非 chat 通道 RPC 需先 ensure_instance 懒构建根 DeepAgent，
-        # 否则 self._instance 为 None 时 compress_context 会直接 noop（误报"无需压缩"）。
-        await agent.ensure_instance()
+    # compress_context delegates to the session-scoped child adapter; building the
+    # root DeepAgent here would bypass request-bound enterprise bootstrap.
+    # 手动压缩发生在 agent turn 之外，本无录制中的 root span，compaction.completed
+    # 轨迹事件会因 ContextCompressionObservabilityBridge 找不到 parent 而被丢弃。
+    # 与 chat 流式路径一致，先同步 observability 再开一个 run root span（session-keyed
+    # registry），使压缩状态回调能解析到 parent，事件进入轨迹 v2 展示。
+    # A config change makes this restart the trajectory runtime, which
+    # joins writer threads; keep that off the event loop.
+    await asyncio.to_thread(sync_agent_observability)
+    execution_subject = None
+    if is_team_mode(canonical_mode):
+        from jiuwenswarm.agents.harness.team import get_team_manager
 
-        # 手动压缩发生在 agent turn 之外，本无录制中的 root span，compaction.completed
-        # 轨迹事件会因 ContextCompressionObservabilityBridge 找不到 parent 而被丢弃。
-        # 与 chat 流式路径一致，先同步 observability 再开一个 run root span（session-keyed
-        # registry），使压缩状态回调能解析到 parent，事件进入轨迹 v2 展示。
-        # A config change makes this restart the trajectory runtime, which
-        # joins writer threads; keep that off the event loop.
-        await asyncio.to_thread(sync_agent_observability)
-        execution_subject = None
-        if is_team_mode(canonical_mode):
-            from jiuwenswarm.agents.harness.team import get_team_manager
-
-            team_agent = get_team_manager(channel_id).get_team_agent(session_id)
-            if team_agent is not None:
-                execution_subject = team_agent.observability_execution_subject(session_id)
-        # No turn id: manual /compact runs outside any ReAct loop, so it
-        # belongs to no turn. Claiming one (the request id used to stand in
-        # for it) split the session's turn numbering with a span that is
-        # not a turn at all. The viewer places a run that names no turn
-        # between the turns it happened between.
-        #
-        # The run span's mode must be the canonical three-segment value
-        # (``agent.work.normal`` ...), the same the chat path stamps. The
-        # trajectory store only serves traces whose ``agent_mode`` is
-        # canonical, so a legacy ``agent`` / ``agent.plan`` here hid the
-        # whole compaction trace from the viewer: its compaction.completed
-        # event vanished, and the next context commit was reported as a
-        # sequence gap.
-        _trajectory_mode = deprecate_mode(canonical_mode)
-        _run_span = open_agent_run_span(
+        team_agent = get_team_manager(channel_id).get_team_agent(session_id)
+        if team_agent is not None:
+            execution_subject = team_agent.observability_execution_subject(session_id)
+    # No turn id: manual /compact runs outside any ReAct loop, so it
+    # belongs to no turn. Claiming one (the request id used to stand in
+    # for it) split the session's turn numbering with a span that is
+    # not a turn at all. The viewer places a run that names no turn
+    # between the turns it happened between.
+    #
+    # The run span's mode must be the canonical three-segment value
+    # (``agent.work.normal`` ...), the same the chat path stamps. The
+    # trajectory store only serves traces whose ``agent_mode`` is
+    # canonical, so a legacy ``agent`` / ``agent.plan`` here hid the
+    # whole compaction trace from the viewer: its compaction.completed
+    # event vanished, and the next context commit was reported as a
+    # sequence gap.
+    _trajectory_mode = deprecate_mode(canonical_mode)
+    _run_span = open_agent_run_span(
+        session_id=session_id,
+        mode=_trajectory_mode,
+        request_id=request.request_id,
+        run_id=request.request_id,
+        execution_subject=execution_subject,
+    )
+    try:
+        result_data = await agent.compress_context(
             session_id=session_id,
-            mode=_trajectory_mode,
-            request_id=request.request_id,
-            run_id=request.request_id,
-            execution_subject=execution_subject,
+            return_state=True,
+            processor_types=_MANUAL_COMPACT_PROCESSOR_TYPES,
+            request=request,
         )
-        try:
-            result_data = await agent.compress_context(
+
+        result = result_data.get("result")
+        stats = result_data.get("stats")
+        state = result_data.get("state") if isinstance(result_data.get("state"), dict) else {}
+        if result != "compressed" and state.get("status") == "failed":
+            raise RuntimeError(str(state.get("error") or "Context compaction failed"))
+        summary = str(
+            result_data.get("compact_summary")
+            or state.get("compact_summary")
+            or result_data.get("summary")
+            or ""
+        ).strip()
+
+        if result == "compressed" and summary:
+            append_compact_history_records(
                 session_id=session_id,
-                return_state=True,
-                processor_types=_MANUAL_COMPACT_PROCESSOR_TYPES,
+                request_id=request.request_id,
+                channel_id=channel_id,
+                summary=summary,
+                timestamp=_dt.datetime.now().timestamp(),
+                trigger="manual",
+                stats=stats,
+                mode=params.get("mode", "agent"),
             )
+            await ctx.services.send_push({
+                "channel_id": channel_id,
+                "session_id": session_id,
+                "payload": build_manual_compact_state(state, summary, stats),
+            })
 
-            result = result_data.get("result")
-            stats = result_data.get("stats")
-            state = result_data.get("state") if isinstance(result_data.get("state"), dict) else {}
-            summary = str(
-                result_data.get("compact_summary")
-                or state.get("compact_summary")
-                or result_data.get("summary")
-                or ""
-            ).strip()
-
-            if result == "compressed" and summary:
-                append_compact_history_records(
-                    session_id=session_id,
-                    request_id=request.request_id,
-                    channel_id=channel_id,
-                    summary=summary,
-                    timestamp=_dt.datetime.now().timestamp(),
-                    trigger="manual",
-                    stats=stats,
-                    mode=params.get("mode", "agent"),
-                )
-                await ctx.services.send_push({
-                    "channel_id": channel_id,
-                    "session_id": session_id,
-                    "payload": build_manual_compact_state(state, summary, stats),
-                })
-
-            # /compact runs outside the normal model-call stream, so the
-            # Core usage rail has no provider response from which to emit
-            # an authoritative input-token total. Ask the adapter for a
-            # canonical post_compact local-measurement snapshot and route
-            # it through both history and the live push path so the UI
-            # reflects the newly compacted context now.
-            if result in {"compressed", "noop"}:
-                build_usage_event = getattr(agent, "get_context_usage_event", None)
-                if callable(build_usage_event):
-                    try:
-                        usage_payload = await build_usage_event(
+        # /compact runs outside the normal model-call stream, so the
+        # Core usage rail has no provider response from which to emit
+        # an authoritative input-token total. Ask the adapter for a
+        # canonical post_compact local-measurement snapshot and route
+        # it through both history and the live push path so the UI
+        # reflects the newly compacted context now.
+        if result in {"compressed", "noop"}:
+            build_usage_event = getattr(agent, "get_context_usage_event", None)
+            if callable(build_usage_event):
+                try:
+                    usage_payload = await build_usage_event(
+                        session_id=session_id,
+                        request_id=request.request_id,
+                    )
+                except Exception:  # usage telemetry must not fail /compact
+                    logger.warning(
+                        "[AgentWebSocketServer] manual context usage event failed",
+                        exc_info=True,
+                    )
+                else:
+                    if isinstance(usage_payload, dict):
+                        append_history_record(
                             session_id=session_id,
                             request_id=request.request_id,
+                            channel_id=channel_id,
+                            role="assistant",
+                            event_type="context.usage",
+                            content="",
+                            timestamp=_dt.datetime.now().timestamp(),
+                            extra={
+                                key: value
+                                for key, value in usage_payload.items()
+                                if key != "event_type"
+                            },
+                            mode=params.get("mode", "unknown"),
                         )
-                    except Exception:  # usage telemetry must not fail /compact
-                        logger.warning(
-                            "[AgentWebSocketServer] manual context usage event failed",
-                            exc_info=True,
-                        )
-                    else:
-                        if isinstance(usage_payload, dict):
-                            append_history_record(
-                                session_id=session_id,
-                                request_id=request.request_id,
-                                channel_id=channel_id,
-                                role="assistant",
-                                event_type="context.usage",
-                                content="",
-                                timestamp=_dt.datetime.now().timestamp(),
-                                extra={
-                                    key: value
-                                    for key, value in usage_payload.items()
-                                    if key != "event_type"
-                                },
-                                mode=params.get("mode", "unknown"),
-                            )
-                            await ctx.services.send_push({
-                                "channel_id": channel_id,
-                                "session_id": session_id,
-                                "payload": usage_payload,
-                            })
+                        await ctx.services.send_push({
+                            "channel_id": channel_id,
+                            "session_id": session_id,
+                            "payload": usage_payload,
+                        })
 
-            resp = AgentResponse(
-                request_id=request.request_id,
-                channel_id=request.channel_id,
-                ok=True,
-                payload={
-                    "result": result,
-                    "stats": stats,
-                    **({"summary": summary} if summary else {}),
-                    **({"compact_summary": summary} if summary else {}),
-                },
-            )
-        finally:
-            close_agent_run_span(
-                _run_span,
-                session_id=session_id,
-                output=summary,
-            )
-    except Exception as e:  # noqa: BLE001
-        logger.exception("[AgentWebSocketServer] command.compact failed: %s", e)
-        resp = AgentResponse(
-            request_id=request.request_id,
-            channel_id=request.channel_id,
-            ok=False,
-            payload={"error": str(e)},
+        return {
+            "result": result,
+            "stats": stats,
+            **({"summary": summary} if summary else {}),
+            **({"compact_summary": summary} if summary else {}),
+        }
+    finally:
+        close_agent_run_span(
+            _run_span,
+            session_id=session_id,
+            output=summary,
         )
-    await ctx.sink.send_response(resp)
 
 
 async def handle_command_compact_partial(ctx: RequestContext) -> None:
@@ -667,6 +849,7 @@ async def handle_command_compact_partial(ctx: RequestContext) -> None:
             mode=agent_mode,
             project_dir=resolve_request_project_dir(request),
             sub_mode=sub_mode,
+            request=request,
         )
 
         if agent is None:

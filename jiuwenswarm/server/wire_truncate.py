@@ -92,6 +92,7 @@ _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES = frozenset(
         "context.usage",
         "context.compact_boundary",
         "context.compact_summary",
+        "context.compact_task",
         "context.rewind_summary",
     }
 )

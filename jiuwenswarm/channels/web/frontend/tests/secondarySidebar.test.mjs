@@ -161,3 +161,29 @@ test('responsive panel suppression never rewrites the saved sidebar preference',
     env.cleanup();
   }
 });
+
+test('storage failures fall back to the expanded default instead of crashing', () => {
+  const env = setup();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    writable: true,
+    value: {
+      getItem() { throw new Error('SecurityError'); },
+      setItem() { throw new Error('QuotaExceededError'); },
+    },
+  });
+  let state;
+  function Harness() {
+    const [collapsed, setCollapsed] = useSecondarySidebarPreference();
+    state = { collapsed, setCollapsed };
+    return null;
+  }
+  try {
+    env.render(Harness);
+    assert.equal(state.collapsed, false);
+    act(() => state.setCollapsed(true));
+    assert.equal(state.collapsed, true);
+  } finally {
+    env.cleanup();
+  }
+});

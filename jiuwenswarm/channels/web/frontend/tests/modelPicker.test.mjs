@@ -1099,6 +1099,7 @@ for (const mode of [
       assert.equal(byId('chat-panel-model-selector-label').textContent, 'Stable model group');
       assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(sessionId), {
         model_selection: { type: 'model_group', id: 'mgp-stable' },
+        ...(mode.startsWith('team.') ? {} : { moa_model_enabled: true }),
       });
       assert.deepEqual(persisted, [{ session_id: sessionId, model_selection: { type: 'model_group', id: 'mgp-stable' } }]);
       await click(byId('chat-panel-model-selector-trigger'));
@@ -1178,7 +1179,10 @@ test('stable choices survive draft, creation, metadata restore and fork without 
     setupStableCatalog();
     const selection = { type: 'model_group', id: 'mgp-stable' };
     resetNewConversationRuntime({ mode: 'agent', selectedModelName: null, selectedModelSelection: selection });
-    assert.deepEqual(useSessionStore.getState().getOutgoingModelParams('new'), { model_selection: selection });
+    assert.deepEqual(useSessionStore.getState().getOutgoingModelParams('new'), {
+      model_selection: selection,
+      moa_model_enabled: true,
+    });
     const created = registerCreatedConversation('group-created', { mode: 'agent', selectedModelName: null, selectedModelSelection: selection });
     useSessionStore.getState().removeRuntime(created.session_id);
     useSessionStore.getState().setCurrentSession(created);
@@ -1186,7 +1190,10 @@ test('stable choices survive draft, creation, metadata restore and fork without 
     useSessionStore.getState().setCurrentSession({ ...created, session_id: 'group-fork' });
     useSessionStore.getState().setSelectedModelSelection('group-fork', { type: 'model', id: 'mdl-b' });
     assert.deepEqual(useSessionStore.getState().getOutgoingModelParams('group-fork'), { model_selection: { type: 'model', id: 'mdl-b' } });
-    assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(created.session_id), { model_selection: selection });
+    assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(created.session_id), {
+      model_selection: selection,
+      moa_model_enabled: true,
+    });
     assert.equal('moaEnabled' in useSessionStore.getState().getRuntime(created.session_id), false);
     forgetCreatedConversation(created.session_id);
   });
@@ -1281,6 +1288,7 @@ test('single-agent collaboration displays the group default while retaining a le
     assert.equal(byId('chat-panel-model-selector-group-option').getAttribute('aria-checked'), 'true');
     assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(sessionId), {
       model_selection: { type: 'model_group', id: 'mgp-stable', route_id: 'rte-b' },
+      moa_model_enabled: true,
     });
   });
 });

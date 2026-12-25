@@ -72,13 +72,88 @@ function stripRememberedDeletedNodes(graph: DesignerExecutionGraph): DesignerExe
   };
 }
 
+function pruneDeletedUserReferences(
+  graph: DesignerExecutionGraph,
+  nodes: DesignerGraphNode[],
+  removed: Set<string>,
+): {
+  nodes: DesignerGraphNode[];
+  metadata: DesignerExecutionGraph['metadata'];
+  referenceNodeIds: Set<string>;
+} {
+  const removedRefIds = new Set<string>();
+  const referenceNodeIds = new Set<string>();
+  for (const node of graph.nodes) {
+    if (!removed.has(node.id)) continue;
+    const config = node.config as Record<string, unknown> | undefined;
+    const refId = String(config?.user_reference_id ?? '').trim();
+    if (refId) {
+      removedRefIds.add(refId);
+      referenceNodeIds.add(node.id);
+    }
+  }
+  if (removedRefIds.size === 0) {
+    return { nodes, metadata: graph.metadata, referenceNodeIds };
+  }
+  // Keep edits made during an in-flight save from restoring old clip paths.
+  const removedPaths = new Set<string>();
+  const keptPaths = new Set<string>();
+  const metadata: Record<string, unknown> = { ...(graph.metadata ?? {}) };
+  if (Array.isArray(metadata.user_references)) {
+    metadata.user_references = metadata.user_references.filter((item) => {
+      if (!item || typeof item !== 'object') return true;
+      const ref = item as Record<string, unknown>;
+      const drop = removedRefIds.has(String(ref.id ?? '').trim());
+      if (ref.kind === 'image') {
+        for (const path of [ref.path, ref.uri]) {
+          if (typeof path === 'string' && path) (drop ? removedPaths : keptPaths).add(path);
+        }
+      }
+      return !drop;
+    });
+  }
+  if (Array.isArray(metadata.user_reference_nodes)) {
+    metadata.user_reference_nodes = metadata.user_reference_nodes.filter(
+      (id) => !removed.has(String(id)),
+    );
+  }
+  return {
+    nodes: nodes.map((node) => {
+      const config = node.config as Record<string, unknown> | undefined;
+      if (!config) return node;
+      const next = { ...config };
+      const dropped = (id: unknown, path: unknown) =>
+        referenceNodeIds.has(String(id)) ||
+        (removedPaths.has(String(path)) && !keptPaths.has(String(path)));
+      if (Array.isArray(config.user_reference_ids)) {
+        next.user_reference_ids = config.user_reference_ids.filter(
+          (id) => !removedRefIds.has(String(id).trim()),
+        );
+      }
+      if (Array.isArray(config.reference_image_plan)) {
+        next.reference_image_plan = config.reference_image_plan.filter(
+          (row) => !dropped(row?.node_id, row?.path),
+        );
+      }
+      if (dropped(config.reference_first_frame_node, config.reference_first_frame)) {
+        delete next.reference_first_frame;
+        delete next.reference_first_frame_node;
+        if (next.reference_call_mode === 'i2v') delete next.reference_call_mode;
+      }
+      return { ...node, config: next as DesignerGraphNode['config'] };
+    }),
+    metadata,
+    referenceNodeIds,
+  };
+}
+
 type DesignerStore = {
   graphId: string | null;
   domainGraph: DesignerExecutionGraph | null;
   loadStatus: DesignerLoadStatus;
   loadError: string | null;
   selectedNodeId: string | null;
-  saveStatus: 'idle' | 'saving' | 'saved' | 'error';
+  saveStatus: 'idle' | 'saving' | 'saved' | 'error' | 'referenceConflict';
   setSelectedNodeId: (nodeId: string | null) => void;
   loadForProject: (projectId: string | undefined) => Promise<void>;
   loadGraph: (graphId: string) => Promise<void>;
@@ -158,6 +233,7 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
     set({
       graphId: graph.graph_id,
       domainGraph: stripRememberedDeletedNodes(graph),
+      saveStatus: 'idle',
       loadStatus: 'ready',
       loadError: null,
     });
@@ -183,6 +259,7 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
       set({
         graphId: graph.graph_id,
         domainGraph: stripRememberedDeletedNodes(graph),
+        saveStatus: 'idle',
         loadStatus: 'ready',
         loadError: null,
       });
@@ -486,10 +563,11 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
       return;
     }
     const removed = new Set(nodeIds.map((id) => String(id || '').trim()).filter(Boolean));
-    rememberDeletedNodeIds(removed);
     const selectedNodeId = get().selectedNodeId;
     const removedClip = [...removed].some(isClipPipelineNodeId);
-    let metadata = graph.metadata;
+    const pruned = pruneDeletedUserReferences(graph, next.nodes, removed);
+    rememberDeletedNodeIds([...removed].filter((id) => !pruned.referenceNodeIds.has(id)));
+    let metadata = pruned.metadata;
     for (const node of graph.nodes) {
       if (!removed.has(node.id)) continue;
       metadata = appendUserCanvasEdit(metadata, {
@@ -503,7 +581,7 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
     set({
       domainGraph: {
         ...graph,
-        nodes: next.nodes,
+        nodes: pruned.nodes,
         edges: next.edges,
         updated_at: Date.now(),
         metadata: {
@@ -523,6 +601,8 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
     ) {
       ui.closeViewer();
     }
+    // A pending drag or zoom must not turn a deletion into a layout-only save.
+    queuedSaveMode = 'full';
     void get().flushSave();
   },
 
@@ -660,7 +740,7 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
     const waited = pendingSave;
     while (pendingSave) await pendingSave;
     const graph = get().domainGraph;
-    if (!graph || isDesignerPreviewGraph(graph)) return;
+    if (!graph || isDesignerPreviewGraph(graph) || get().saveStatus === 'referenceConflict') return;
     const mode: DesignerSaveMode = queuedSaveMode ?? 'full';
     // Another flush already persisted this exact snapshot; don't follow a
     // layout-only save with a default full save of the same stale config.
@@ -688,6 +768,14 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
       }
       // Edits made while this save was in flight are not in the response; keep them for the next save.
       if (live !== graph) {
+        // Two quick deletions can share a revision. Carry only the acknowledgement
+        // of our own full save forward, without replacing the newer local edits.
+        const revision = saved.metadata?.user_reference_revision;
+        if (mode === 'full' && typeof revision === 'number' &&
+            revision !== graph.metadata?.user_reference_revision &&
+            live.metadata?.user_reference_revision === graph.metadata?.user_reference_revision) {
+          set({ domainGraph: { ...live, metadata: { ...live.metadata, user_reference_revision: revision } } });
+        }
         set({ saveStatus: 'saved' });
         return;
       }
@@ -697,9 +785,11 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
         graphId: saved.graph_id,
         saveStatus: 'saved',
       });
-    } catch {
+    } catch (error) {
       if (seq !== saveSeq) return;
-      set({ saveStatus: 'error' });
+      const message = error instanceof Error ? error.message : String(error);
+      const conflict = message.includes('Reference list changed. Reload the canvas before saving.');
+      set({ saveStatus: conflict ? 'referenceConflict' : 'error' });
     } finally {
       if (pendingSave === tracked) pendingSave = null;
     }
@@ -852,6 +942,7 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
       set({
         graphId: graph.graph_id,
         domainGraph: stripRememberedDeletedNodes(graph),
+        saveStatus: 'idle',
         loadStatus: 'ready',
         loadError: null,
       });

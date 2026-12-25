@@ -11,10 +11,18 @@ def main() -> None:
 
     parse_dotenv_early()
 
+    from jiuwenswarm.common._build_config import DISPLAY_NAME
     from jiuwenswarm.common.utils import prepare_local_gateway_config
 
     env = os.environ.copy()
     prepare_local_gateway_config(env)
+    try:
+        from jiuwenswarm.common.file_download_token import inject_file_download_secret_env
+
+        inject_file_download_secret_env(env)
+    except Exception:  # noqa: BLE001 - download secret injection is best effort
+        pass
+    env.setdefault("AGENT_GATEWAY_APP_DISPLAY_NAME", DISPLAY_NAME)
     os.environ.update(env)
 
     from agent_gateway.app_gateway import main as gateway_main

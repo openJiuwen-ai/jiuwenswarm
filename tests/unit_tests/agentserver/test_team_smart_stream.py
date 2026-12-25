@@ -65,6 +65,9 @@ async def test_team_drain_checks_cards_before_exporting_terminal_event(monkeypat
     ))
     manager.get_smart_permission_session = lambda _: SimpleNamespace(generation=2, members={"member": member})
     monkeypatch.setattr(team_helpers, "get_team_manager", lambda _: manager)
+    monkeypatch.setattr(
+        team_helpers, "_load_unanswered_cold_start_user_queries", AsyncMock(return_value=[]),
+    )
     monkeypatch.setattr(team_helpers, "_start_team_stream_round", AsyncMock(return_value=queue))
     request = _runtime_followup_request(sid, rid)
     outcomes, dropped = [], []

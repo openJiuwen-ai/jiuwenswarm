@@ -51,7 +51,7 @@ def test_child_error_uses_correct_custom_data_directory(
     except ImportError as exc:
         exe_entry._write_child_error(exc)
 
-    assert (data_dir / "logs" / exe_entry.ERROR_LOG_NAME).is_file()
+    assert (data_dir / "logs" / "channel" / "desktop" / exe_entry.ERROR_LOG_NAME).is_file()
     assert len(list(diagnostics_dir.glob("failure-*.json"))) == 1
 
 

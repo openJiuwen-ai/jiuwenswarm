@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 from e2a.agent_models import AgentResponse, AgentResponseChunk
 from agent_gateway.cron.scheduler import CronSchedulerService
-from agent_gateway.cron.store import CronJobStore
+from agent_gateway.runtime.cron.store import CronJobStore
 from agent_gateway.message_handler.message_handler import MessageHandler
 from tests._support.null_session_login_bindings import NullSessionLoginBindings
 import asyncio

@@ -181,6 +181,18 @@ async def test_swarm_cannot_send_chat_to_npc(monkeypatch, streaming, metadata):
     load_metadata.assert_called_once()
 
 
+@pytest.mark.parametrize("edition, readonly", [("enterprise", True), ("personal", False)])
+def test_asset_listing_is_readonly_on_enterprise_session_restore(monkeypatch, edition, readonly):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+    request = AgentRequest(
+        request_id="list-assets", channel_id="web", session_id="restored-session",
+        req_method=ReqMethod.SESSION_ASSETS_LIST, params={},
+    )
+    assert AgentRuntime._is_readonly_session_request(request) is readonly
+    request.req_method = ReqMethod.SESSION_ASSETS_REGISTER
+    assert not AgentRuntime._is_readonly_session_request(request)
+
+
 def _equipment_request(**params: Any) -> AgentRequest:
     return AgentRequest(
         request_id="equipment", session_id="fresh-session", channel_id="web",
@@ -689,6 +701,83 @@ async def test_team_cross_session_steer_uses_team_request_path() -> None:
 
 
 @pytest.mark.asyncio
+async def test_team_stream_passes_active_team_work_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+    states = {"round": False, "stream": False}
+
+    class TeamCoordinator:
+        def snapshot_session(self, session_id: str) -> None:
+            return None
+
+        def run_team_stream(
+            self,
+            session_id: str,
+            request_id: str,
+            work_kind: SessionWorkKind,
+            operation: Any,
+            **kwargs: Any,
+        ) -> AsyncIterator[RuntimeEvent]:
+            captured["kwargs"] = kwargs
+            captured["operation"] = operation
+
+            async def events() -> AsyncIterator[RuntimeEvent]:
+                yield RuntimeEvent(
+                    request_id=request_id,
+                    channel_id="web",
+                    session_id=session_id,
+                    payload={"event_type": "runtime.accepted"},
+                )
+
+            return events()
+
+    def is_round_active(session_id: str) -> bool:
+        captured["probe_session"] = session_id
+        return states["round"]
+
+    def has_stream_task(session_id: str, *, generation: int | None = None) -> bool:
+        captured["probe_session"] = session_id
+        captured["probe_generation"] = generation
+        return states["stream"]
+
+    manager = SimpleNamespace(
+        is_round_active=is_round_active,
+        has_stream_task=has_stream_task,
+        has_interactive_waiter=lambda _session_id: False,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager",
+        lambda _channel_id=None: manager,
+    )
+    runtime = AgentRuntime(agent_manager=FakeAgentManager())
+    runtime._started = True
+    runtime._session_coordinator = cast(Any, TeamCoordinator())
+    runtime._ensure_session_registered = AsyncMock()
+    runtime._team_lifecycle = MagicMock(return_value=object())
+    request = AgentRequest(
+        request_id="team-probe",
+        channel_id="web",
+        session_id="team-session",
+        req_method=ReqMethod.CHAT_SEND,
+        is_stream=True,
+        params={"query": "hello", "mode": "team.work.normal"},
+    )
+
+    events = await _collect_events(runtime.stream(request))
+
+    assert events[0].event_type == "runtime.accepted"
+    probe = captured["kwargs"]["team_work_active"]
+    assert callable(probe)
+    assert probe("team-session", 7) is False
+    assert captured["probe_session"] == "team-session"
+    assert captured["probe_generation"] == 7
+    states["round"] = True
+    assert probe("team-session", 7) is True
+    states["round"] = False
+    states["stream"] = True
+    assert probe("team-session", 7) is True
+
+
+@pytest.mark.asyncio
 async def test_team_attach_only_registers_persistent_waiter_kind() -> None:
     """Entering a Team Session as an observer owns a persistent waiter slot."""
     captured: dict[str, object] = {}
@@ -1017,6 +1106,115 @@ async def test_permission_control_ack_precedes_continuation_completion(streaming
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_web_approval_snapshot_failure_keeps_only_the_live_pause_actionable(monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from jiuwenswarm.runtime.session.model import NoControlTargetError
+    from jiuwenswarm.server import web_approval
+    from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    monkeypatch.setattr(web_approval, "is_enterprise", lambda: True)
+    sid = "approval-write-failure"
+    identity = {"source": "permission_interrupt", "request_id": "tool", "interrupt_id": "intr"}
+    deliveries = []
+
+    class WaitingAgent(FakeAgent):
+        async def process_message_stream(self, request):
+            yield AgentResponseChunk(
+                request_id=request.request_id, channel_id="web",
+                payload=dict(identity, event_type="chat.ask_user_question", questions=[{"question": "allow?"}]),
+            )
+
+        async def deliver_control_input(self, request):
+            deliveries.append(request.request_id)
+            yield AgentResponseChunk(
+                request_id=request.request_id, channel_id="web",
+                payload={"event_type": "chat.final", "content": "continued"}, is_complete=True,
+            )
+
+    manager = FakeAgentManager()
+    manager.agent = WaitingAgent()
+    runtime = AgentRuntime(agent_manager=manager, initializer=AsyncMock(), plan_controller=FakePlanController())
+    original = AgentRequest(
+        request_id="root", channel_id="web", session_id=sid, req_method=ReqMethod.CHAT_SEND,
+        is_stream=True, params={"mode": "agent.work.normal", "work_mode": "work", "query": "run"},
+    )
+    try:
+        with patch.object(web_approval, "remember", side_effect=OSError("disk full")) as save:
+            events = await _collect_events(runtime.stream(original, trigger_hook=False))
+            save.assert_called_once()
+        card, = [event.payload for event in events if event.event_type == "chat.ask_user_question"]
+        store = SessionExecutionStateStore()
+        store.apply(session_id=sid, execution_id=card["execution_id"], request_id="root",
+                    owner_instance="worker", channel_id="web", state="waiting_for_control")
+        with lifecycle.resource_lock("session", sid):
+            resource = lifecycle.state("session", sid)
+            resource["execution_state"]["web_approval"] = {
+                "claimed": True, "claimed_for": [card["execution_id"], "tool", "earlier-pause"],
+            }
+            lifecycle.save_locked("session", sid, resource)
+        params = dict(original.params, **identity, query="", answers=[{"selected_options": ["allow"]}])
+        answer = replace(original, request_id="answer", params=params)
+        with pytest.raises(NoControlTargetError):
+            web_approval.claim(answer, live=False)
+        wrong = replace(answer, params=dict(params, interrupt_id="different"))
+        with pytest.raises(NoControlTargetError):
+            await _collect_events(runtime.stream(wrong, trigger_hook=False))
+        with pytest.raises(NoControlTargetError):
+            await _collect_events(runtime.stream(replace(answer, user_id="other"), trigger_hook=False))
+        assert not deliveries
+        results = await asyncio.gather(*(
+            _collect_events(runtime.stream(replace(answer, request_id=rid), trigger_hook=False))
+            for rid in ("tab-a", "tab-b")
+        ), return_exceptions=True)
+        assert len(deliveries) == 1
+        assert sum(isinstance(result, NoControlTargetError) for result in results) == 1
+        success, = [result for result in results if isinstance(result, list)]
+        assert any(event.event_type == "chat.final" for event in success)
+        with pytest.raises(NoControlTargetError):
+            web_approval.claim(answer, live=False)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_web_approval_rejection_reaches_the_worker(monkeypatch):
+    from jiuwenswarm.runtime.session.model import PermissionCardExpiredError
+    from jiuwenswarm.server import web_approval
+
+    class ExpiredAgent(FakeAgent):
+        async def process_message_stream(self, request):
+            if request.approval_handoff is not None:
+                raise PermissionCardExpiredError()
+            async for chunk in super().process_message_stream(request):
+                yield chunk
+
+    def claim(request, *, live, local):
+        assert not live and local is None
+        request.approval_handoff = ()
+        return True
+
+    monkeypatch.setattr(web_approval, "claim", claim)
+    manager = FakeAgentManager()
+    manager.agent = ExpiredAgent()
+    runtime = AgentRuntime(agent_manager=manager, initializer=AsyncMock(), plan_controller=FakePlanController())
+    answer = AgentRequest(
+        request_id="reply", channel_id="web", session_id="expired-web-pause", req_method=ReqMethod.CHAT_SEND,
+        is_stream=True, params={
+            "query": "", "mode": "agent.work.normal", "source": "permission_interrupt",
+            "request_id": "tool", "interrupt_id": "pause", "answers": [{"selected_options": ["allow"]}],
+        },
+    )
+    try:
+        with pytest.raises(PermissionCardExpiredError):
+            await _collect_events(runtime.stream(answer, trigger_hook=False))
+    finally:
         await runtime.close()
 
 
@@ -2185,6 +2383,249 @@ async def test_team_pause_publishes_once_after_business_consumers_exit(
             "generation": 2 if registered else None,
         }
     test_logger.info("Pause order=%s pushes=%s", order, len(pushes))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcome", "resumable"),
+    [("already_paused", True), ("already_idle", False)],
+)
+async def test_non_owner_team_pause_does_not_publish_completion(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    outcome: str,
+    resumable: bool,
+) -> None:
+    """A fanout target without the local runtime must not close out the pause."""
+    monkeypatch.setattr(runtime_service_module.logger, "handlers", [caplog.handler])
+
+    async def cancel_agent(*args: object, **kwargs: object) -> AgentResponse:
+        return AgentResponse(
+            request_id="pause-request",
+            channel_id="web",
+            payload={
+                "event_type": "chat.interrupt_result",
+                "intent": "pause",
+                "success": True,
+                "work_stopped": True,
+                "resumable": resumable,
+                "outcome": outcome,
+                "has_active_task": resumable,
+            },
+        )
+
+    coordinator = SimpleNamespace(
+        snapshot_session=lambda session_id: None,
+        cancel_execution=AsyncMock(),
+    )
+    lifecycle = SimpleNamespace(
+        pause_session=AsyncMock(return_value=False),
+        publish_pause_completed=AsyncMock(),
+        begin_request_stop=lambda session_id: None,
+        end_request_stop=lambda session_id: None,
+    )
+    runtime = AgentRuntime(
+        agent_manager=FakeAgentManager(),
+        initializer=AsyncMock(),
+        session_coordinator=coordinator,
+        session_runtime_lifecycle=lifecycle,
+    )
+    monkeypatch.setattr("jiuwenswarm.runtime.request.cancel_request", cancel_agent)
+
+    response = await runtime.cancel_request(
+        AgentRequest(
+            request_id="pause-request",
+            channel_id="web",
+            session_id="session-a",
+            req_method=ReqMethod.CHAT_CANCEL,
+            params={"mode": "team", "intent": "pause"},
+        )
+    )
+
+    assert response.ok is True
+    assert response.payload["success"] is True
+    assert response.payload["outcome"] == outcome
+    lifecycle.pause_session.assert_not_awaited()
+    lifecycle.publish_pause_completed.assert_not_awaited()
+    coordinator.cancel_execution.assert_not_awaited()
+    assert "Skipped Team pause completion without local pause transition" in caplog.text
+    assert "session_id=session-a generation=None" in caplog.text
+    test_logger.info("Non-owner pause outcome=%s suppressed close-out", outcome)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcome", "resumable"),
+    [("already_paused", True), ("already_idle", False)],
+)
+async def test_repeated_owner_team_pause_does_not_republish_completion(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    outcome: str,
+    resumable: bool,
+) -> None:
+    """A repeated pause on the owner stays successful without a second close-out."""
+    from jiuwenswarm.agents.harness.team.team_manager import PauseSessionResult
+
+    monkeypatch.setattr(runtime_service_module.logger, "handlers", [caplog.handler])
+    snapshot = SimpleNamespace(
+        session_id="session-a",
+        generation=2,
+        state=RuntimeSessionState.READY,
+        executions=(),
+    )
+    coordinator = SimpleNamespace(
+        snapshot_session=lambda session_id: snapshot,
+        cancel_execution=AsyncMock(
+            return_value=CancelExecutionResult(matched=0, cancelled=0, timed_out=()),
+        ),
+    )
+    lifecycle = SimpleNamespace(
+        pause_session=AsyncMock(
+            return_value=PauseSessionResult(
+                work_stopped=True,
+                resumable=resumable,
+                outcome=outcome,
+            )
+        ),
+        publish_pause_completed=AsyncMock(),
+        begin_request_stop=lambda session_id: None,
+        end_request_stop=lambda session_id: None,
+    )
+    runtime = AgentRuntime(
+        agent_manager=FakeAgentManager(),
+        initializer=AsyncMock(),
+        session_coordinator=coordinator,
+        session_runtime_lifecycle=lifecycle,
+    )
+    fallback = AsyncMock()
+    monkeypatch.setattr("jiuwenswarm.runtime.request.cancel_request", fallback)
+    fake_team_manager = SimpleNamespace(active_round_request_id=lambda session_id: None)
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager",
+        lambda channel_id=None: fake_team_manager,
+    )
+
+    response = await runtime.cancel_request(
+        AgentRequest(
+            request_id="pause-request",
+            channel_id="web",
+            session_id="session-a",
+            req_method=ReqMethod.CHAT_CANCEL,
+            params={"mode": "team", "intent": "pause"},
+        )
+    )
+
+    assert response.ok is True
+    assert response.payload["success"] is True
+    assert response.payload["outcome"] == outcome
+    lifecycle.pause_session.assert_awaited_once()
+    lifecycle.publish_pause_completed.assert_not_awaited()
+    fallback.assert_not_awaited()
+    assert "Skipped Team pause completion without local pause transition" in caplog.text
+    assert "session_id=session-a generation=2" in caplog.text
+    test_logger.info("Repeated owner pause outcome=%s suppressed close-out", outcome)
+
+
+@pytest.mark.asyncio
+async def test_team_pause_retry_publishes_after_drain_timeout_once(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A timed-out drain defers close-out; an owner retry publishes it once."""
+    from jiuwenswarm.agents.harness.team.team_manager import PauseSessionResult
+
+    monkeypatch.setattr(runtime_service_module.logger, "handlers", [caplog.handler])
+    snapshot = SimpleNamespace(
+        session_id="session-a",
+        generation=2,
+        state=RuntimeSessionState.READY,
+        executions=(
+            SimpleNamespace(
+                execution_id="exec-round-2",
+                request_id="req-round-2",
+                team=SimpleNamespace(observation_only=False),
+            ),
+        ),
+    )
+    coordinator = SimpleNamespace(
+        snapshot_session=lambda session_id: snapshot,
+        cancel_execution=AsyncMock(
+            side_effect=[
+                CancelExecutionResult(
+                    matched=1, cancelled=0, timed_out=("exec-round-2",),
+                ),
+                CancelExecutionResult(matched=0, cancelled=0, timed_out=()),
+                CancelExecutionResult(matched=0, cancelled=0, timed_out=()),
+            ],
+        ),
+    )
+    publish = AsyncMock()
+    lifecycle = SimpleNamespace(
+        pause_session=AsyncMock(
+            side_effect=[
+                PauseSessionResult(
+                    work_stopped=True, resumable=True, outcome="parked",
+                ),
+                PauseSessionResult(
+                    work_stopped=True, resumable=True, outcome="already_paused",
+                ),
+                PauseSessionResult(
+                    work_stopped=True, resumable=True, outcome="already_paused",
+                ),
+            ],
+        ),
+        publish_pause_completed=publish,
+        begin_request_stop=lambda session_id: None,
+        end_request_stop=lambda session_id: None,
+    )
+    runtime = AgentRuntime(
+        agent_manager=FakeAgentManager(),
+        initializer=AsyncMock(),
+        session_coordinator=coordinator,
+        session_runtime_lifecycle=lifecycle,
+    )
+    fallback = AsyncMock()
+    monkeypatch.setattr("jiuwenswarm.runtime.request.cancel_request", fallback)
+    fake_team_manager = SimpleNamespace(active_round_request_id=lambda session_id: None)
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager",
+        lambda channel_id=None: fake_team_manager,
+    )
+    request = AgentRequest(
+        request_id="pause-request",
+        channel_id="web",
+        session_id="session-a",
+        req_method=ReqMethod.CHAT_CANCEL,
+        params={"mode": "team", "intent": "pause"},
+    )
+
+    first = await runtime.cancel_request(request)
+
+    assert first.ok is True
+    assert first.payload["outcome"] == "parked"
+    publish.assert_not_awaited()
+    assert "skipped after cancellation timeout" in caplog.text
+    assert "session_id=session-a generation=2" in caplog.text
+    caplog.clear()
+
+    retry = await runtime.cancel_request(request)
+
+    assert retry.ok is True
+    assert retry.payload["outcome"] == "already_paused"
+    publish.assert_awaited_once_with("session-a", generation=2, channel_id="web")
+    assert "Skipped Team pause completion without local pause transition" not in caplog.text
+    caplog.clear()
+
+    repeated = await runtime.cancel_request(request)
+
+    assert repeated.ok is True
+    assert repeated.payload["outcome"] == "already_paused"
+    assert publish.await_count == 1
+    assert "Skipped Team pause completion without local pause transition" in caplog.text
+    assert "session_id=session-a generation=2" in caplog.text
+    fallback.assert_not_awaited()
+    test_logger.info("Retry after drain timeout published close-out once")
 
 
 @pytest.mark.asyncio
@@ -6594,3 +7035,42 @@ async def test_chat_runtime_works_without_duplex_plugin(monkeypatch, streaming):
     assert events[-1].event_type == "chat.final"
     assert events[-1].is_complete
     assert manager.foreground_calls == ["begin", "end"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["subagent_skill_load", "subagent_tool_permission"])
+async def test_expired_child_question_releases_only_its_own_wait(source: str) -> None:
+    control_id = f"{source}_probe"
+    admission = SessionRunAdmission()
+    session_id = "expiry-session"
+
+    class ExpiringAgent(FakeAgent):
+        async def process_message_stream(self, request: AgentRequest):
+            for event in ("chat.ask_user_question", "chat.ask_user_question_expired"):
+                yield AgentResponseChunk(
+                    request_id=request.request_id, channel_id=request.channel_id,
+                    payload={"event_type": event, "request_id": control_id, "source": source},
+                )
+            yield AgentResponseChunk(
+                request_id=request.request_id, channel_id=request.channel_id,
+                payload={"event_type": "chat.final", "content": "timeout"}, is_complete=True,
+            )
+
+    manager = FakeAgentManager()
+    manager.agent = ExpiringAgent()
+    runtime = AgentRuntime(
+        agent_manager=manager, initializer=AsyncMock(), plan_controller=FakePlanController(),
+        admission_controller=admission,
+    )
+    request = AgentRequest(
+        request_id="expiring", channel_id="web", session_id=session_id, req_method=ReqMethod.CHAT_SEND,
+        params={"query": "ask", "mode": "agent", "work_mode": "work"}, is_stream=True,
+    )
+    try:
+        events = [event.event_type async for event in runtime.stream(request, trigger_hook=False)]
+        assert events[-2:] == ["chat.ask_user_question_expired", "chat.final"]
+        assert not admission.has_pending_interaction(session_id)
+        assert not runtime._session_coordinator.unanswered_interactions(session_id)
+        assert await admission.try_begin_heartbeat(session_id, "after-timeout")
+    finally:
+        await runtime.close()

@@ -186,6 +186,28 @@ test('pending toggle interrupts a stale poll and refreshes the bundle only after
   assert.equal(pluginStore.getState().detailCache[bundle.id], undefined);
 });
 
+test('an uncancellable browser close cannot dismiss an unresolved conflict', async (t) => {
+  globalThis.conflictApi = { conflicts: async () => [issue], resolveConflict: async () => {} };
+  const render = await mount(t);
+  const dialog = get('overlay');
+  const second = get('dialog').querySelectorAll('input[type="radio"]')[1];
+  await act(async () => second.click());
+  // Some browsers issue a non-cancelable close request when Escape is pressed again.
+  await act(async () => {
+    dialog.dispatchEvent(new dom.window.Event('cancel'));
+    dialog.close();
+    dialog.dispatchEvent(new dom.window.Event('close'));
+  });
+  assert.equal(dialog.open, true);
+  assert.equal(second.checked, true);
+  assert.equal(dialog.getAttribute('closedby'), 'none');
+  await render(false);
+  globalThis.conflictApi.conflicts = async () => [];
+  await render(true);
+  assert.equal(get('overlay'), null);
+  assert.equal(dialog.open, false);
+});
+
 test('native modal cannot be cancelled and survives disconnect with choices disabled', async (t) => {
   globalThis.conflictApi = { conflicts: async () => [issue], resolveConflict: async () => {} };
   const render = await mount(t);
@@ -334,7 +356,9 @@ test('installation stops waiting when another client uninstalls the staged candi
     throw new Error('unexpected request');
   };
   try {
-    await assert.rejects(api.install('demo', '1.0.0'), /conflictInstallCancelled/);
+    await assert.rejects(api.install('demo', '1.0.0'), {
+      code: 'CONFLICT_INSTALL_CANCELLED', message: /conflictInstallCancelled/,
+    });
   } finally {
     window.setTimeout = originalTimeout;
   }
@@ -400,6 +424,32 @@ for (const [language, locale, message] of [
   ['zh-CN', 'zh', '请先处理启动时发现的插件冲突，再安装新插件。'],
   ['en-US', 'en', 'Resolve the startup plugin conflicts before installing another plugin.'],
 ]) {
+  test(`disable and uninstall request the ${locale} in-use message for single and batch actions`, async () => {
+    globalThis.pluginLanguage = language;
+    const requests = [];
+    globalThis.pluginRequest = async (method, params) => {
+      requests.push({ method, params });
+      return { reports: [], results: [] };
+    };
+    try {
+      await api.setEnabled('demo', false, '1.0.0');
+      await api.uninstall('demo', '1.0.0');
+      await api.setEnabledMany(['demo'], false);
+      await api.uninstallMany(['demo']);
+      assert.deepEqual(requests, [
+        {
+          method: 'extensions.v2.set_enabled',
+          params: { package_id: 'demo', enable: false, version: '1.0.0', locale },
+        },
+        { method: 'extensions.v2.uninstall', params: { package_id: 'demo', version: '1.0.0', locale } },
+        { method: 'extensions.v2.set_enabled', params: { package_ids: ['demo'], enable: false, locale } },
+        { method: 'extensions.v2.uninstall', params: { package_ids: ['demo'], locale } },
+      ]);
+    } finally {
+      delete globalThis.pluginLanguage;
+    }
+  });
+
   test(`startup conflict rejection keeps the ${locale} reason through install and upload`, async () => {
     globalThis.pluginLanguage = language;
     const requests = [];

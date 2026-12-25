@@ -75,6 +75,7 @@ async def test_edge_adapter_does_not_repair_or_extract_ambiguous_verdicts(conten
 def _execution(trace_id):
     return {
         "trace_id": trace_id, "query": "Search sources and write a report", "outcome": "success",
+        "graph_snapshot": {"static_revision": "published", "observation_revision": "at-start"},
         "graph": {
             "id": trace_id, "type": "execution_graph", "directed": True,
             "nodes": {

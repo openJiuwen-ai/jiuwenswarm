@@ -21,6 +21,7 @@ from contextlib import aclosing
 from typing import Any, AsyncIterator, Callable
 
 from agent_gateway.common.mode_matrix import is_team_mode as is_team_runtime_mode
+from jiuwenswarm.common.eval_mode import is_single_use_evaluation
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
 from jiuwenswarm.server.runtime.agent_adapter.method_guard import (
     is_chat_turn_method, method_not_found_stream_payload, req_method_value,
@@ -274,11 +275,12 @@ class StreamExecutionService:
                 )
             return
 
-        # 无状态 RPC（skills / plugins / Skill Graph）不需要 adapter，
+        # 无状态 RPC（skills / MCP 市场与连接管理 / plugins / Skill Graph）不需要 adapter，
         # 委托给非流式 handler 并包装为单个 chunk，避免触发 adapter 懒初始化。
         # skilldev 已由上面的流式分支处理，这里不会再命中。
         for stateless_handler in (
             facade._handle_skills_request,
+            facade._handle_mcp_request,
             facade._handle_session_asset_request,
             facade._handle_plugins_request,
             facade._handle_package_catalog_request,
@@ -352,6 +354,7 @@ class StreamExecutionService:
         )
         is_team_mode = team_flag or is_team_runtime_mode(mode)
         from jiuwenswarm.server.runtime.agent_adapter.request_completion import RequestCompletion
+        single_use = not is_team_mode and is_single_use_evaluation(mode)
         completion = RequestCompletion(request, session_id, is_team_mode=is_team_mode, ports=ports)
         _a2ui_turn = None
         try:
@@ -376,6 +379,8 @@ class StreamExecutionService:
             )
 
             async def persist_user_history():
+                if single_use:
+                    return
                 await ports.run_history_io(
                     ports.append_history_record,
                     session_id=session_id,
@@ -467,14 +472,17 @@ class StreamExecutionService:
                 reconcile_kwargs["model_selection"] = params["model_selection"]
             if "moa_enabled" in params:
                 reconcile_kwargs["moa_enabled"] = params["moa_enabled"]
+            if "moa_model_enabled" in params:
+                reconcile_kwargs["moa_model_enabled"] = params["moa_model_enabled"]
             moa_access = getattr(adapter, "moa_access_kwargs", None)
             if callable(moa_access):
                 reconcile_kwargs.update(moa_access(request))
-            await facade.reconcile_session_mcp(
-                request.session_id,
-                ports.compute_chat_send_mcp_needed(params),
-                **reconcile_kwargs,
-            )
+            if not single_use or callable(getattr(adapter, "reconcile_session_mcp", None)):
+                await facade.reconcile_session_mcp(
+                    request.session_id,
+                    ports.compute_chat_send_mcp_needed(params),
+                    **reconcile_kwargs,
+                )
             # reconcile 可能换了当前 Agent 的企业快照；就地更新同一份。
             refresh_enterprise_a2ui(adapter)
             # Team 的交互回答走普通流式路径，不经过 deliver_control_input。
@@ -492,7 +500,7 @@ class StreamExecutionService:
                 )
 
             # cloud memory: before chat hook
-            plugin_owns_memory = ports.supported_memory_session(request.params or {})
+            plugin_owns_memory = single_use or ports.supported_memory_session(request.params or {})
             if memory_mode == "cloud" and not plugin_owns_memory:
                 inputs["memory_block"] = await facade._get_hook_services().before_memory(
                     request

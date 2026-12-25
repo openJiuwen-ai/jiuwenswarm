@@ -71,22 +71,6 @@ def _scope_id(resource_id: str) -> str:
     return f"service-{safe}"[:128]
 
 
-def _agent_id(runtime_template_id: str, config_template_id: str) -> str | None:
-    """Encode the authorized template pair using Manager's fixed-width Agent ID."""
-    try:
-        runtime = uuid.UUID(runtime_template_id).bytes if runtime_template_id else bytes(16)
-        config = uuid.UUID(config_template_id).bytes
-    except ValueError:
-        return None
-    alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-    number = int.from_bytes(runtime + config, "big")
-    digits = []
-    for _ in range(43):
-        number, index = divmod(number, len(alphabet))
-        digits.append(alphabet[index])
-    return "".join(reversed(digits))
-
-
 @dataclass(frozen=True)
 class User:
     user_id: str
@@ -199,9 +183,6 @@ class Catalog:
                     ),
                     "group_name": name, "cluster_name": row.cluster_name or row.cluster_id,
                 }
-                agent_id = _agent_id(runtime_template_id, agent_template_id)
-                if agent_id is not None:
-                    context["agent_id"] = agent_id
                 result.append(context)
         return sorted(result, key=lambda item: (
             item["agent_name"], item["group_name"], item["cluster_name"],

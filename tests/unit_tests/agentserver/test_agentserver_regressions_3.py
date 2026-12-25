@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 import pytest
 from jiuwenswarm.agents.harness.common.rails.browser_task_prompt_rail import (
     BrowserTaskPromptRail,
@@ -64,7 +64,7 @@ async def test_runtime_config_updates_browser_prompt_and_permission_rails(
         )
     )
 
-    update_rails.assert_awaited_once_with("code")
+    update_rails.assert_awaited_once_with("code", config_base=ANY)
     adapter._permission_rail.set_trusted_dirs.assert_called_once_with(
         [str(tmp_path.resolve())]
     )

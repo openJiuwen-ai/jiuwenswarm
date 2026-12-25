@@ -183,12 +183,12 @@ def _sandbox_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         interface_deep,
         "get_sandbox_endpoint",
-        lambda: {"url": "http://127.0.0.1:18901", "type": "jiuwenbox"},
+        lambda config=None: {"url": "http://127.0.0.1:18901", "type": "jiuwenbox"},
     )
     monkeypatch.setattr(
         interface_deep,
         "get_sandbox_runtime",
-        lambda: {"enabled": True, "files": {"allow": [], "deny": []}},
+        lambda config=None: {"enabled": True, "files": {"allow": [], "deny": []}},
     )
 
 

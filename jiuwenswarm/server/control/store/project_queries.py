@@ -22,7 +22,7 @@ from jiuwenswarm.common.cron_session import (
 )
 from jiuwenswarm.server.runtime.session import project_index, project_store
 from jiuwenswarm.server.runtime.session.lifecycle import projection as lifecycle_projection
-from jiuwenswarm.server.runtime.session.session_info import to_session_info
+from jiuwenswarm.server.runtime.session.session_info import session_pin_order, to_session_info
 from jiuwenswarm.server.runtime.session.session_metadata import (
     collect_all_sessions_metadata,
     pinned_session_admitted,
@@ -249,7 +249,7 @@ def load_pinned_sessions() -> dict[str, Any]:
             if str(session.get("project_id") or "") in removed_project_ids:
                 continue
             pinned.append(session)
-        pinned.sort(key=lambda session: int(session.get("pin_order", 0) or 0))
+        pinned.sort(key=session_pin_order)
         if indexed:
             pinned = project_index.hydrate(pinned, pinned=True)
         return {"sessions": [to_session_info(session) for session in pinned]}

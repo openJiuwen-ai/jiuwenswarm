@@ -95,6 +95,12 @@ class OpenJiuwenPolicyEvaluator:
         if effective_config is not None:
             try:
                 self._apply_config(effective_config)
+                skill_config = getattr(self._base_rail, "skill_check_config", None)
+                if callable(skill_config):
+                    one_shot = skill_config()
+                    if isinstance(one_shot, dict):
+                        effective_config = one_shot
+                        rail_key = None
             except Exception:
                 logger.exception("[PolicyEval] permission config refresh failed")
                 refresh_failed = True

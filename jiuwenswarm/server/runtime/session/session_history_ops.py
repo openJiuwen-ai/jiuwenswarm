@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 import copy
 from dataclasses import replace
@@ -16,13 +17,14 @@ from typing import Any
 
 from agent_gateway.common.protocol_ids import is_valid_session_id
 from jiuwenswarm.server.runtime.session import lifecycle
+from jiuwenswarm.server.runtime.session.history_io import drain_history_io
 from jiuwenswarm.server.runtime.session.session_history import (
     HistoryAppendConflict,
     HistoryAppendOutcomeUnknown,
     HistorySnapshotChanged,
     InvalidHistoryCursor,
     PreparedHistoryRecord,
-    commit_history_record,
+    enqueue_platform_history_commit,
     prepare_history_record,
     read_history_cursor_page,
     resolve_session_dir,
@@ -164,17 +166,22 @@ def prepare_extension_append(
     return prepared, message_id, "extension:" + key, original_fingerprint(dict(message))
 
 
-def commit_session_message(
+async def commit_session_message(
     prepared: PreparedHistoryRecord,
     append_key: str,
     fingerprint: str,
     update_metadata: bool,
 ) -> tuple[dict[str, Any], bool]:
-    """Wait for an actual history commit and translate storage failures."""
-    try:
-        record, duplicate = commit_history_record(
-            prepared, append_key=append_key, fingerprint=fingerprint, update_metadata=update_metadata,
+    """Await the ordered writer's durable receipt and translate storage failures."""
+    async def append_and_wait() -> tuple[dict[str, Any], bool]:
+        receipt = await asyncio.to_thread(
+            enqueue_platform_history_commit, prepared,
+            append_key=append_key, fingerprint=fingerprint, update_metadata=update_metadata,
         )
+        return await asyncio.wrap_future(receipt)
+
+    try:
+        record, duplicate = await drain_history_io(append_and_wait())
     except HistoryAppendConflict:
         raise SessionHistoryError("APPEND_ID_CONFLICT") from None
     except HistoryAppendOutcomeUnknown:

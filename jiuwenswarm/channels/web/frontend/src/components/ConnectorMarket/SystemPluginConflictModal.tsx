@@ -1,10 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type DialogHTMLAttributes } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
 import { systemPluginApi, type SystemPluginConflict } from '../../services/extensionsV2Api';
 import { useSystemPluginStore } from '../../stores/systemPluginStore';
 import './SystemPluginConflictModal.css';
+
+const requiredDialogProps: DialogHTMLAttributes<HTMLDialogElement> = {
+  closedby: 'none',
+  onCancel: (event) => event.preventDefault(),
+  onClose: ({ currentTarget: dialog }) => {
+    // Older browsers can ignore closedby and issue a non-cancelable close request.
+    // A resolved conflict unmounts its dialog, so only reopen one still on the page.
+    if (dialog.isConnected && !dialog.open) dialog.showModal();
+  },
+};
 
 /** No action can resolve a publishing error. Mount this instead of the application. */
 export function BuiltinConflictModal({ issues }: { issues: { zh: string; en: string }[] }) {
@@ -19,7 +29,7 @@ export function BuiltinConflictModal({ issues }: { issues: { zh: string; en: str
 
   return (
     <dialog ref={dialogRef} className="system-conflict-overlay" aria-labelledby="builtin-conflict-title"
-      aria-describedby="builtin-conflict-reasons" onCancel={event => event.preventDefault()}>
+      aria-describedby="builtin-conflict-reasons" {...requiredDialogProps}>
       <section className="system-conflict-dialog" data-testid="builtin-conflict-dialog">
         <div className="system-conflict-heading">
           <span className="system-conflict-mark" aria-hidden="true">!</span>
@@ -160,7 +170,7 @@ export function SystemPluginConflictModal({ isConnected }: Props) {
     <dialog ref={dialogRef} className="system-conflict-overlay"
       data-testid="connector-market-conflict-overlay" aria-modal="true"
       aria-labelledby="system-conflict-title" aria-describedby="system-conflict-reason"
-      onCancel={(event) => event.preventDefault()}>
+      {...requiredDialogProps}>
       <section className="system-conflict-dialog" data-testid="connector-market-conflict-dialog">
         <div className="system-conflict-heading">
           <span className="system-conflict-mark" aria-hidden="true">!</span>

@@ -10,7 +10,6 @@ import type { ProjectInfo } from '../../features/workspace/projectTypes';
 import type { Session } from '../../types';
 import type { CronJobDTO, CronTaskUI, CronTemplateUI } from '../../types/cron';
 import {
-  CRON_DEFAULT_MAX_JOBS_PER_USER,
   CRON_TEMPLATES,
   KNOWN_TARGET_KEYS,
   SELECTABLE_TARGET_KEYS,
@@ -380,8 +379,8 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   const [enabledChannels, setEnabledChannels] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [success, setSuccess] = useState<string | null>(null);
-  // Web 面板配额：来自 cron.job.meta；读失败兜底默认 5（与 Gateway 代码默认一致）
-  const [maxJobsPerUser, setMaxJobsPerUser] = useState(CRON_DEFAULT_MAX_JOBS_PER_USER);
+  // Web 面板配额：来自 cron.job.meta；未配置或读失败时不限制
+  const [maxJobsPerUser, setMaxJobsPerUser] = useState(Number.POSITIVE_INFINITY);
   const [quotaMetaFallback, setQuotaMetaFallback] = useState(false);
 
   const [activeTab, setActiveTab] = useState<TabKey>('list');
@@ -663,12 +662,12 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
         setMaxJobsPerUser(Math.floor(raw));
         setQuotaMetaFallback(false);
       } else {
-        setMaxJobsPerUser(CRON_DEFAULT_MAX_JOBS_PER_USER);
-        setQuotaMetaFallback(true);
+        setMaxJobsPerUser(Number.POSITIVE_INFINITY);
+        setQuotaMetaFallback(false);
       }
     } catch {
-      setMaxJobsPerUser(CRON_DEFAULT_MAX_JOBS_PER_USER);
-      setQuotaMetaFallback(true);
+      setMaxJobsPerUser(Number.POSITIVE_INFINITY);
+      setQuotaMetaFallback(false);
     }
   }, []);
 

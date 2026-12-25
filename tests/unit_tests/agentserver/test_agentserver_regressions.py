@@ -80,7 +80,7 @@ def _gateway_process(connection, directory):
         from e2a.wire_codec import parse_agent_server_wire_chunk
         from jiuwenswarm.common.schema.message import ReqMethod
         from agent_gateway.cron.controller import CronController
-        from agent_gateway.cron.store import CronJobStore
+        from agent_gateway.runtime.cron.store import CronJobStore
         from agent_gateway.message_handler.message_handler import MessageHandler
 
         store = CronJobStore(path=Path(directory) / "jobs.json")

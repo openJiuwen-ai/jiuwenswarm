@@ -82,9 +82,16 @@ export function resolveLaunch(desktopLaunchId?: string): SplashLaunch {
   const scope = desktop ? 'localStorage' : 'sessionStorage';
   return {
     id: launchId,
-    completed: readItem(COMPLETED_LAUNCH_KEY, scope) === launchId,
+    completed:
+      readItem(COMPLETED_LAUNCH_KEY, scope) === launchId ||
+      !!(desktop && typeof window !== 'undefined' && window.jiuwenDesktop?.startup?.({ type: 'status' })?.claimed),
     firstVisit: readItem(SPLASH_PLAYED_KEY) !== '1',
-    markCompleted: () => writeItem(COMPLETED_LAUNCH_KEY, launchId, scope),
+    markCompleted() {
+      // Both gates share this launch even when browser storage is unavailable.
+      this.completed = true;
+      writeItem(COMPLETED_LAUNCH_KEY, launchId, scope);
+      if (desktop && typeof window !== 'undefined') window.jiuwenDesktop?.startup?.({ type: 'claim' });
+    },
   };
 }
 

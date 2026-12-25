@@ -89,7 +89,7 @@ async def dispatch_session_query(
             raise SessionQueryError("INVALID_QUERY_RESULT")
         if "deny" in result:
             raise SessionQueryDenied(result["deny"])
-        if event_type == "session.state" and result["value"] is not None:
+        if event_type in ("session.state", "session.metadata") and result["value"] is not None:
             if result["value"]["session_id"] != context.session_id:
                 raise SessionQueryError("INVALID_QUERY_RESULT")
         return detached_copy(result["value"])

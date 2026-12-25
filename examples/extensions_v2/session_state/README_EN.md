@@ -21,6 +21,13 @@ Native unary/stream requests bind identity from the host-validated request envel
 commands inherit that scope and usage notifications copy matching identity before
 dispatch. Identity is not supplied through command arguments.
 
+When a query raises `SessionQueryError`, `/session_state` returns only the error
+code, such as `{"error":"STATE_ACCESS_DENIED"}`. An explicit denial by a query
+handler returns `{"error":"DENIED"}`. The plugin handles both errors without
+calling the native command. The response omits session state and the denial reason.
+
+A successful query can return the following snapshot.
+
 ```json
 {"session_id":"session-a","loaded":true,"generation":1,"state":"ready","executions":[]}
 ```

@@ -101,6 +101,7 @@ def test_webui_release_checks_package_resources_on_each_request(static_server, t
             "package": {"id": package_id, "version": "1.0.0", "domain": "webui"},
             "frontend": {"entry": "assets/main.mjs"},
         }), encoding="utf-8")
+        (root / "assets/start.html").write_bytes(b"<html>Ready</html>")
         roots[package_id] = root
     publisher.publish_managed(roots, commit=lambda: None)
     startup = json.loads(_request(static_server, "/webui/current.json")[2])
@@ -110,6 +111,12 @@ def test_webui_release_checks_package_resources_on_each_request(static_server, t
                    for name in roots)
     status, headers, body = _request(static_server, alpha)
     assert (status, headers["cache-control"], body) == (200, "no-store", b'{"value":1}')
+    status, headers, _ = _request(static_server, alpha.replace("index.json", "start.html"))
+    assert status == 200
+    policy = headers["content-security-policy"]
+    assert "sandbox allow-scripts;" in policy and "connect-src 'none'" in policy
+    assert "frame-ancestors 'self'" in policy and alpha.removesuffix("index.json") in policy
+    assert _request(static_server, "/")[1]["content-security-policy"] == "frame-ancestors 'none'"
     alpha_root = roots["demo.alpha"]
     (alpha_root / "assets/unlisted.json").write_bytes(b"{}")
     assert _request(static_server, alpha.replace("index.json", "unlisted.json"))[0] == 404

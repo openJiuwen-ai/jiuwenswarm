@@ -26,11 +26,16 @@ export interface AppearancePreparation {
   /** Identity for the host brand spots: the last record until preparation ends, then the live snapshot's. */
   getIdentity(): WebUIIdentity | null;
   subscribe(listener: () => void): () => void;
+  /** Whether the service is answering an appearance ready; appearance snapshots that arrive meanwhile show with its answer. */
+  holding(): boolean;
+  /** Runs `listener` when that starts or ends. */
+  subscribeHolding(listener: () => void): () => void;
   dispose(): void;
 }
 
 export interface AppearancePreparationOptions {
   runtime: WebUIRuntime;
+  localOnly?: boolean;
   timers?: AppearanceTimers;
 }
 
@@ -44,30 +49,38 @@ export function readIdentityRecord(): WebUIIdentity | null {
   const raw = readItem(APPEARANCE_IDENTITY_KEY);
   if (!raw) return null;
   try {
-    return validateIdentity(JSON.parse(raw));
+    return validateIdentity(JSON.parse(raw), true);
   } catch {
     return null;
   }
 }
 
 function sameIdentity(left: WebUIIdentity | null, right: WebUIIdentity | null): boolean {
-  return left?.name === right?.name && left?.logo === right?.logo && left?.favicon === right?.favicon;
+  return left === right || JSON.stringify(left) === JSON.stringify(right);
 }
 
 export function createAppearancePreparation(options: AppearancePreparationOptions): AppearancePreparation {
   const { runtime } = options;
   const timers = options.timers ?? defaultTimers;
   const listeners = new Set<() => void>();
+  const holdingListeners = new Set<() => void>();
   // Snapshots stay back while a ready is answered, at most APPEARANCE_READY_MS per ready.
   const holds: Array<{ release: () => void; handle: unknown }> = [];
-  const record = readIdentityRecord();
+  // Only an active desktop surface owns the waiting screen. Ordinary windows reuse the Gateway record.
+  const recorded = options.localOnly ? null : readIdentityRecord();
+  const record =
+    [recorded?.logo, recorded?.favicon].some((url) => url?.startsWith('/extension-assets/')) &&
+    typeof window !== 'undefined' &&
+    window.jiuwenDesktop?.startup?.({ type: 'status' })?.covered
+      ? null
+      : recorded;
   let settled = false;
   let disposed = false;
   let answered = false;
   let identity = currentIdentity();
   let resolveReady: (receipt: WebUIDispatchReceipt | null) => void = () => undefined;
   const firstReady = new Promise<WebUIDispatchReceipt | null>((resolve) => {
-    if (runtime.hasTransport) resolveReady = resolve;
+    if (runtime.hasTransport && !options.localOnly) resolveReady = resolve;
     else resolve(null);
   });
 
@@ -77,7 +90,7 @@ export function createAppearancePreparation(options: AppearancePreparationOption
 
   function refresh(): void {
     const next = currentIdentity();
-    if (settled) {
+    if (settled && !options.localOnly) {
       // The record follows every change after preparation, and is removed when no package provides an identity.
       writeItem(APPEARANCE_IDENTITY_KEY, next ? JSON.stringify(next) : null);
     }
@@ -92,15 +105,20 @@ export function createAppearancePreparation(options: AppearancePreparationOption
     refresh();
   }
 
+  function holdingChanged(): void {
+    for (const listener of [...holdingListeners]) listener();
+  }
+
   function releaseOldest(): void {
     const hold = holds.shift();
     if (!hold) return;
     timers.clear(hold.handle);
     hold.release();
+    holdingChanged();
   }
 
   const offAppearance = runtime.subscribeAppearance(refresh);
-  const mount = runtime.hasTransport ? runtime.mountSlot('', APPEARANCE_SLOT_ID, {
+  const mount = runtime.hasTransport && !options.localOnly ? runtime.mountSlot('', APPEARANCE_SLOT_ID, {
     instanceKey: APPEARANCE_INSTANCE_KEY,
     onReadyStart() {
       const release = runtime.holdAppearance();
@@ -110,9 +128,11 @@ export function createAppearancePreparation(options: AppearancePreparationOption
           const index = holds.indexOf(entry);
           if (index >= 0) holds.splice(index, 1);
           release();
+          holdingChanged();
         }, APPEARANCE_READY_MS),
       };
       holds.push(entry);
+      holdingChanged();
     },
     onReadySettled(receipt, packageId) {
       releaseOldest();
@@ -134,13 +154,18 @@ export function createAppearancePreparation(options: AppearancePreparationOption
     ready: () => firstReady,
     finish() {
       if (disposed) return;
-      if (!answered) writeItem(APPEARANCE_EXPECTED_KEY, '0');
+      if (!answered && !options.localOnly) writeItem(APPEARANCE_EXPECTED_KEY, '0');
       settle();
     },
     getIdentity: () => identity,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    holding: () => holds.length > 0,
+    subscribeHolding(listener) {
+      holdingListeners.add(listener);
+      return () => holdingListeners.delete(listener);
     },
     dispose() {
       if (disposed) return;

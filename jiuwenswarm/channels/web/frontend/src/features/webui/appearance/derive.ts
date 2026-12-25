@@ -144,33 +144,49 @@ export function translucentVariables(opacity: number, bases: SurfaceBases): Reco
   return variables;
 }
 
+/** Layout the host adds when a package gives the assistant replies a bubble color; by default they have no bubble. */
+const ASSISTANT_BUBBLE_LAYOUT = {
+  '--chat-bubble-assistant-padding': '16px 20px',
+  '--chat-bubble-assistant-radius': '0 24px 24px 24px',
+};
+
 const block = (selector: string, variables: Record<string, string>) =>
   `${selector}{${Object.entries(variables).map(([name, value]) => `${name}:${value}`).join(';')}}`;
 
 /** Build the contribution style sheet for one appearance object. */
 export function buildAppearanceCss(appearance: WebUIColors, bases: SurfaceBases): string {
   const rules: string[] = [];
-  const variables = { ...(appearance.accent ? accentVariables(appearance.accent) : {}), ...appearance.tokens };
+  const tokens = appearance.tokens ?? {};
+  const variables = {
+    ...(appearance.accent ? accentVariables(appearance.accent) : {}),
+    ...tokens,
+    ...('--color-chat-bubble-assistant' in tokens ? ASSISTANT_BUBBLE_LAYOUT : {}),
+  };
   if (Object.keys(variables).length) rules.push(block(ACCENT_ROOT, variables));
   if (appearance.surface === 'translucent') {
     const opacity = appearance.surfaceOpacity ?? DEFAULT_SURFACE_OPACITY;
     const card = bases['--color-surface-card'] ?? FALLBACK_BASES.card;
     const floating = bases['--color-sidebar-surface'] ?? FALLBACK_BASES.side;
-    rules.push(
-      block(TRANSLUCENT_ROOT, {
-        ...translucentVariables(opacity, bases),
-        // Role variables of the theme: the workspace shows the background through one layer, floating layers
-        // stay readable over text and popovers stay nearly opaque. Components only consume these variables.
-        '--color-surface-workspace': rgba(card, opacity * 0.7),
-        '--color-surface-workspace-layer': 'transparent',
-        '--color-chat-composer-context-surface': 'transparent',
-        '--color-surface-floating': rgba(floating, 0.9),
-        '--effect-surface-floating-backdrop': 'blur(24px) saturate(1.3)',
-        '--color-surface-popover': rgba(card, 0.97),
-        // The page itself shows the background host underneath; body paints this variable.
-        '--effect-page-background': 'transparent',
-      }),
-    );
+    const translucent: Record<string, string> = {
+      ...translucentVariables(opacity, bases),
+      // Role variables of the theme: the workspace shows the background through one layer, floating layers
+      // stay readable over text and popovers stay nearly opaque. Components only consume these variables.
+      '--color-surface-workspace': rgba(card, opacity * 0.7),
+      '--color-surface-workspace-layer': 'transparent',
+      '--color-chat-composer-context-surface': 'transparent',
+      '--color-surface-floating': rgba(floating, 0.9),
+      '--effect-surface-floating-backdrop': 'blur(24px) saturate(1.3)',
+      '--color-surface-popover': rgba(card, 0.97),
+      // The page itself shows the background host underneath; body paints this variable.
+      '--effect-page-background': 'transparent',
+    };
+    // A surface the package sets in its tokens (the sidebar, settings navigation, floating sidebar) is used as given,
+    // transparency included, instead of the derived value. The accent rule above already carries every token; this
+    // rule is more specific, so a derived value left here would hide the package's color.
+    for (const name of Object.keys(tokens)) {
+      if (name in translucent) translucent[name] = tokens[name];
+    }
+    rules.push(block(TRANSLUCENT_ROOT, translucent));
   }
   return rules.join('\n');
 }

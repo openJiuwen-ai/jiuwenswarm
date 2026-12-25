@@ -49,7 +49,32 @@ def test_gateway_preserves_deployment_config(tmp_path: Path, monkeypatch, gatewa
         original["JIUWENSWARM_GATEWAY_CONFIG_DIR"] = str(config.parent)
     utils.prepare_local_gateway_config(env)
     assert env == original
-    assert config.read_text(encoding="utf-8") == original_config
+    if gateway_config == "managed":
+        assert config.read_text(encoding="utf-8") == (
+            'extensions:\n  extension_dirs: "D:/custom/ext;jiuwenswarm/extensions"\n'
+        )
+    else:
+        assert config.read_text(encoding="utf-8") == original_config
+
+
+def test_gateway_migrates_updater_extension_whitelist(tmp_path: Path, monkeypatch):
+    import yaml
+
+    config = tmp_path / "config" / "config-gateway.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        'extensions:\n  extension_dirs: "D:/custom/ext"\n  enabled:\n    - Speech\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(utils, "is_agentos_runtime", lambda: False)
+
+    for _ in range(2):
+        utils.prepare_local_gateway_config({})
+
+    extensions = yaml.safe_load(config.read_text(encoding="utf-8"))["extensions"]
+    assert extensions["extension_dirs"] == "D:/custom/ext;jiuwenswarm/extensions"
+    assert extensions["enabled"] == ["Speech", "Updater"]
 
 
 @pytest.mark.parametrize(

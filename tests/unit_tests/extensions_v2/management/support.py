@@ -159,6 +159,32 @@ def write_package(
     return package
 
 
+def browser_zip(
+    directory: Path, name: str, version: str = "1.0.0", *, dependency: str = "", host: str = "",
+    enabled: bool | None = None, valid: bool = True, display_name: dict[str, str] | None = None,
+) -> Path:
+    path = directory / f"{name}-{version}.zip"
+    requires = {}
+    if dependency:
+        requires["packages"] = [{"id": dependency, "version": ">=1.0.0"}]
+    if host:
+        requires["host"] = host
+    document = {
+        "schemaVersion": 1, "package_type": "extension",
+        "package": {"id": name, "version": version, "domain": "webui"},
+        "frontend": {"entry": "assets/index.js"}, "requires": requires,
+    }
+    if display_name:
+        document["display"] = {"name": display_name}
+    if enabled is not None:
+        document["enable"] = enabled
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(document))
+        if valid:
+            archive.writestr("assets/index.js", "export function register() {}")
+    return path
+
+
 def archive_package(root: Path, *, suffix: str = ".zip") -> Path:
     """Create a flat ZIP source accepted by the external management API."""
     archive = root.parent / f"{root.name}{suffix}"

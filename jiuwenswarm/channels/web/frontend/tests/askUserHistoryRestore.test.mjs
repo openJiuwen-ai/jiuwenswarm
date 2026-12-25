@@ -277,3 +277,30 @@ test('personal history keeps the existing read-only unanswered question', () => 
   assert.deepEqual(pending, []);
   assert.match(messages.at(-1).content, /^qa.summary:/);
 });
+
+test('evolution approvals are not restored as unanswered clarification cards', () => {
+  for (const source of ['evolution_interrupt', 'skill_evolution_approval']) {
+    const approval = {
+      ...ask,
+      source,
+      request_id: `evo-${source}`,
+      questions: [
+        {
+          question: 'Approve 1 skill evolution experience?',
+          header: '权限审批: evolve_skill_experiences',
+          options: [
+            { label: '本次允许', value: 'allow_once' },
+            { label: '拒绝', value: 'reject' },
+          ],
+          multi_select: false,
+        },
+      ],
+    };
+    for (const edition of ['personal', 'enterprise']) {
+      const { messages, pending } = restore([user, approval, pause], edition);
+      assert.deepEqual(pending, []);
+      assert.equal(messages.some((message) => message.content.startsWith('qa.summary:')), false);
+      assert.deepEqual(messages.map((message) => message.content), [user.content, pause.content]);
+    }
+  }
+});

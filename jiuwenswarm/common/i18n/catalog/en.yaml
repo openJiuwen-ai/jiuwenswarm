@@ -4,6 +4,9 @@ team.smart_permission.mixed_fallback: "This Team's members or mixed capabilities
 
 tools.send_file.silent_forbidden: "send_file_to_user is disabled in silent mode. Write the Skill directory with the file tools and do not deliver files to the user."
 tools.send_file.submit_failed: "Failed to submit files: {error}"
+tools.send_file.invalid_skill_header: "{file} has missing or malformed YAML frontmatter. Start SKILL.md with a YAML mapping between two --- lines, then repackage and resend."
+tools.send_file.invalid_skill_metadata: "Check name and description in SKILL.md in {file}. Use a valid skill name and a non-empty description, both strings. Repackage and resend."
+tools.send_file.invalid_skill_package: "Cannot read SKILL.md in {file}. Check the ZIP archive, include SKILL.md within the file size limit, then repackage and resend."
 tools.send_file.team_copy_failed: "Failed to send files: could not write the team deliverable into the current project directory"
 tools.send_file.all_missing: "Failed to send files: none of the files exist"
 tools.send_file.duplicate_skipped: "These files were already sent in this session; duplicate delivery was skipped:"
@@ -82,3 +85,33 @@ runtime.dll_guard.approval_question: "Allow this operation?\n\n```json\n{resourc
 
 model_retry.notice: "Model call failed; retrying{counter}. Reason: {reason}"
 task.failure: "Task failed"
+
+symphony.pack.automatic: "Symphony chose compose_experience with SkillPack {pack}."
+symphony.pack.manual: "The user selected SkillPack {pack}. This request is direct_skillpack."
+symphony.pack.execute: >-
+  Do not ask the user to confirm Pack selection. Do not compose or refresh a Symphony graph.
+  First call skill_tool for the Pack root, then use only its declared member Skills: {members}.
+  Follow the root's Execution Process and Failure handling. Do not recompose after a member fails
+  or repeat side effects. Existing permission approvals still apply. The Pack selection does not
+  authorize network or file changes.
+symphony.pack.execution_failed: "SkillPack execution stopped after a failure. Existing results are preserved (skillpack_execution_failed)."
+symphony.pack.state_changed: >-
+  The SkillPack changed or failed validation. Execution stopped (skillpack_state_changed).
+  Check the Pack and its members before selecting it again in a new message.
+symphony.pack.stopped_at: " Stopped at {step}."
+symphony.pack.failure_code: " Reason: {reason}."
+symphony.pack.completed_calls: " Recently completed calls include {calls}."
+symphony.pack.written_files: " Files written: {files}."
+symphony.pack.replan: "The selected Pack became unavailable before execution. Continue ordinary planning."
+symphony.pack.keep_scope: "Follow the selected SkillPack scope. Do not recompose or repeat side effects."
+symphony.route.selected: "Symphony selected this execution route: {route}"
+symphony.route.graph: >-
+  Before execution, call symphony_compose_graph with type=auto and the exact original task
+  to prepare its graph. Supply named inputs when needed.
+symphony.route.direct: >-
+  Continue directly using the selected capabilities. No graph is required unless the user
+  explicitly asked for orchestration or the task has changed.
+symphony.route.prepared: >-
+  To continue this prepared route, omit `candidate_ids` unless the user explicitly restricts
+  the candidates or the task changes. The previously selected IDs describe the result,
+  not a new shortlist. Supply any additional materials through `inputs`.

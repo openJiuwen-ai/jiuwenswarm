@@ -90,6 +90,11 @@ def consent_epoch() -> float | None:
     Suggestions answer to the same control as Topic Starter. Work started under one epoch writes
     nothing once it changes: turning recommendations off, or deleting their data, stops its writes.
     """
+    from jiuwenswarm.common.eval_mode import is_eval_mode
+
+    if is_eval_mode():
+        return None
+
     from .switches import is_prompt_suggestion_enabled
     from .topic_controls import load_recommendation_controls
     if not is_prompt_suggestion_enabled():

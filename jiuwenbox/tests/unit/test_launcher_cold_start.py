@@ -66,6 +66,7 @@ required = {{
     "keyword", "operator", "heapq", "bisect", "linecache", "token",
     "tokenize", "_tokenize", "string", "textwrap", "warnings", "weakref",
     "copyreg", "contextlib", "types", "traceback", "json", "_json",
+    "importlib",
 }}
 missing = sorted(required - globals_dict["_FASTPATH_RESIDENT_MODULES"])
 assert not missing, missing
@@ -81,3 +82,40 @@ print("ok")
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
 
+
+
+def test_worker_sets_script_sys_path_before_importlib(tmp_path) -> None:
+    workdir = tmp_path
+    (workdir / "importlib.py").write_text(
+        "raise RuntimeError('workdir importlib shadow loaded')\n",
+        encoding="utf-8",
+    )
+    script_dir = workdir / "sub"
+    script_dir.mkdir()
+    (script_dir / "ok.py").write_text("print('script-ok')\n", encoding="utf-8")
+    driver = f"""
+import sys
+sys.path.append({str(_SRC_ROOT)!r})
+from jiuwenbox.supervisor import sandbox_daemon
+namespace = {{"__name__": "worker_probe", "__file__": "sandbox-daemon-worker.py"}}
+exec(compile(sandbox_daemon.FORKSERVER_WORKER_SOURCE, "<worker>", "exec"), namespace)
+namespace["_exec_script_in_child"]({{
+    "path": {str(script_dir / "ok.py")!r},
+    "argv": ["sub/ok.py"],
+    "dir": {str(script_dir)!r},
+    "interp_name": "python3",
+    "env_extra": {{}},
+}})
+print("driver-ok")
+"""
+    result = subprocess.run(
+        [sys.executable, "-S", "-c", driver],
+        cwd=workdir,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "script-ok" in result.stdout
+    assert "driver-ok" in result.stdout

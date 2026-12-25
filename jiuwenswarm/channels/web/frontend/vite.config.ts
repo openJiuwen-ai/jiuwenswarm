@@ -334,11 +334,11 @@ function resolveFileDownloadSecret(): string | null {
   const envSecret = process.env.JIUWENSWARM_FILE_DOWNLOAD_SECRET
   if (envSecret && envSecret.length >= 32) return envSecret
 
-  const workspace = process.env.JIUWENSWARM_WORKSPACE || path.join(process.env.HOME || process.env.USERPROFILE || '', '.jiuwenswarm')
+  const workspace = process.env.JIUWENSWARM_WORKSPACE || process.env.JIUWENSWARM_DATA_DIR || path.join(process.env.HOME || process.env.USERPROFILE || '', '.jiuwenswarm')
   const secretPath = path.join(workspace, 'config', '.file_download_secret')
   try {
     const secret = fs.readFileSync(secretPath, 'utf8').trim()
-    return secret.length >= 32 ? secret : null
+    return secret.length >= 32 && !secret.startsWith('sg://') ? secret : null
   } catch {
     return null
   }
@@ -1804,10 +1804,49 @@ function devFileContentApi(): Plugin {
               return
             }
 
-            const tmpDir = path.join(os.tmpdir(), 'jiuwenswarm_asset_upload')
-            fs.mkdirSync(tmpDir, { recursive: true })
-            const safeName = path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, '_')
-            const tempPath = path.join(tmpDir, `${Date.now()}_${safeName}`)
+            // 与后端 staging.store_staged_package 同契约：必须落受控上传根
+            // <数据根>/profile/agent/workspace/temp/asset_uploads/<uuid>/<原名>，
+            // assets.import 只接受该根内路径，落 os.tmpdir 会被拒为 ASSET_UNSAFE_PATH。
+            const baseName = path.basename(filename.replace(/\\/g, '/'))
+            const rejectUpload = (status: number, code: string, message: string) => {
+              res.statusCode = status
+              res.setHeader('content-type', 'application/json; charset=utf-8')
+              res.end(JSON.stringify({ code, message, error: message }))
+            }
+            // 与后端 contract.is_illegal_filename 对齐：':' 与 Windows 保留名（含带扩展名形态）一并拒绝。
+            if (!baseName || baseName === '.' || baseName === '..' || /[:\0]/.test(baseName)
+              || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(baseName)) {
+              rejectUpload(400, 'ASSET_UNSAFE_PATH', '文件名非法')
+              return
+            }
+            if (!baseName.toLowerCase().endsWith('.zip')) {
+              rejectUpload(400, 'ASSET_INVALID_PACKAGE', '资产包仅支持 .zip 格式')
+              return
+            }
+            // 上限随后端 safe_archive.ArchiveLimits.zip_bytes（默认 50MB），后端调整需同步。
+            if (fileBuffer.length > 50 * 1024 * 1024) {
+              rejectUpload(413, 'ASSET_LIMIT_EXCEEDED', '压缩包体积超限')
+              return
+            }
+            // 前提：两端数据根一致——resolveProjectRootDir 优先 JIUWENSWARM_ROOT/PROJECT_ROOT，
+            // 后端只读 JIUWENSWARM_DATA_DIR；单独把前者指到别处时导入仍会被后端拒。
+            const uploadRoot = path.join(projectRootDir, 'profile', 'agent', 'workspace', 'temp', 'asset_uploads')
+            // 对齐 store_staged_package 写前 TTL 回收（staging.prune_stale_entries：
+            // lstat mtime 超 3600s，尽力而为，symlink 只删链接本身）。
+            try {
+              const cutoffMs = Date.now() - 3600 * 1000
+              for (const entry of fs.readdirSync(uploadRoot, { withFileTypes: true })) {
+                const child = path.join(uploadRoot, entry.name)
+                try {
+                  if (fs.lstatSync(child).mtimeMs > cutoffMs) continue
+                  if (entry.isDirectory()) fs.rmSync(child, { recursive: true, force: true })
+                  else fs.unlinkSync(child)
+                } catch { /* 单条失败不阻塞本次上传 */ }
+              }
+            } catch { /* 上传根尚不存在则跳过 */ }
+            const uploadDir = path.join(uploadRoot, randomUUID().replace(/-/g, ''))
+            fs.mkdirSync(uploadDir, { recursive: true })
+            const tempPath = path.join(uploadDir, baseName)
             fs.writeFileSync(tempPath, fileBuffer)
 
             res.statusCode = 200
@@ -1955,6 +1994,8 @@ function devFileContentApi(): Plugin {
   }
 }
 
+const serviceRequest = /^\/ws\/webui-service\/requests(?:\?|$)/;
+
 /** Start app_web for the routes delegated by Vite, or reuse the launcher's Web server. */
 function devWebAccess(): Plugin {
   let stop: (() => Promise<void>) | undefined
@@ -2035,8 +2076,9 @@ function devWebAccess(): Plugin {
       server.middlewares.use((req, res, next) => {
         const url = req.url ?? ''
         const isRecovery = recovery.test(url)
-        if (isRecovery) {
-          // Vite listens on all interfaces. Keep backend restart control on the development machine.
+        const isServiceRequest = serviceRequest.test(url);
+        if (isRecovery || isServiceRequest) {
+          // Vite listens on all interfaces. Only the local browser may use these machine capabilities.
           const peer = req.socket.remoteAddress
           if (peer !== '127.0.0.1' && peer !== '::1' && peer !== '::ffff:127.0.0.1') {
             res.writeHead(403, { 'Cache-Control': 'no-store' })
@@ -2044,13 +2086,16 @@ function devWebAccess(): Plugin {
           }
         }
         // A dead child's port can be reused. Fail only these requests, outside Vite's HMR error pipeline.
-        if (!exited || !(isRecovery || url.startsWith(webuiPrefix) || splashHint.test(url))) return next()
+        if (!exited || !(isRecovery || isServiceRequest || url.startsWith(webuiPrefix) || splashHint.test(url))) {
+          return next();
+        }
         res.writeHead(503, { 'Cache-Control': 'no-store' })
         res.end()
       })
       const resources = { target: `http://127.0.0.1:${port}` }
       const proxy = server.config.server.proxy ??= {}
       proxy[webuiPrefix] = resources
+      proxy[serviceRequest.source] = { ...resources, changeOrigin: false, xfwd: true };
       proxy[splashHint.source] = resources
       // Preserve the browser Host for Origin checks and mark the request as proxied to keep the token in Python.
       proxy[recovery.source] = { ...resources, changeOrigin: false, xfwd: true }
@@ -2149,7 +2194,7 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/skillhub-api/, '/api/v1'),
       },
-      '/ws': {
+      [`^(?!${serviceRequest.source})/ws`]: {
         target: webTarget, 
         ws: true,
         changeOrigin: true,

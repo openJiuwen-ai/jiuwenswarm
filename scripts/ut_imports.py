@@ -30,12 +30,15 @@ def mirrored_tests(path: str) -> set[str]:
     return {candidate for candidate in candidates if is_unit_test(candidate)}
 
 
-def normalize_ut_paths(selected: set[str]) -> list[str]:
-    root = Path(UNIT_ROOT).resolve()
+def normalize_ut_paths(selected: set[str], extra_test_roots: tuple[str, ...] = ()) -> list[str]:
+    roots = {name: Path(name).resolve() for name in (UNIT_ROOT, *extra_test_roots)}
     for path in sorted(selected):
         candidate = Path(path)
-        unsafe_path = not path.startswith(f'{UNIT_ROOT}/') or any(ord(char) < 32 for char in path)
-        if unsafe_path or not candidate.exists() or not candidate.resolve().is_relative_to(root):
+        inside_test_root = any(
+            path.startswith(f'{name}/') and candidate.resolve().is_relative_to(root)
+            for name, root in roots.items()
+        )
+        if any(ord(char) < 32 for char in path) or not candidate.exists() or not inside_test_root:
             raise ValueError(f'invalid or missing UT path {path!r}')
     return sorted(
         path for path in selected

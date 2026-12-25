@@ -226,6 +226,22 @@ class SystemPluginRecovery:
             self.restart_path.unlink(missing_ok=True)
             return True
 
+    def restored_in_session(self, session_id: str) -> bool:
+        """Check the current launch only, even when its history came from another workspace."""
+        if not _valid_session_id(session_id):
+            return False
+        # History is replaced atomically. A new launch may still be writing its
+        # first snapshot, so never use an earlier session's last restore.
+        document = self._read_history()
+        if document.get("session_id") != session_id:
+            return False
+        for record in reversed(_records(document)):
+            if record.get("action") == "startup":
+                return False
+            if record.get("action") == "restore":
+                return True
+        return False
+
     def records(self) -> list[dict[str, Any]]:
         """Return newest-first records suitable for a management page."""
         with self._locked():

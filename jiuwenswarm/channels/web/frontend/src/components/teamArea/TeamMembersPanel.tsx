@@ -8,6 +8,7 @@ import { useChatStore, useSessionStore, useTodoStore } from '../../stores';
 import type { Message, TeamMemberContextCompressionState } from '../../types';
 import type { TeamMemberExecutionEvent, TeamTask as SessionTeamTask } from '../../stores/sessionStore';
 import {
+  isTeamMemberPresentedRunning,
   shouldPresentTeamMemberIdle,
   type TeamConnectionPresentation,
 } from '../../features/teamConnectionPresentation';
@@ -387,6 +388,7 @@ export function TeamMembersPanel({
         <MemberTaskDetail
           member={visibleSelectedMember}
           tasks={tasks}
+          connectionPresentation={connectionPresentation}
           historyMessages={historyMessages}
           onBack={() => onSelectMember?.('')}
           onSendMessage={onSendMemberMessage}
@@ -801,12 +803,14 @@ const TeamMemberOverviewCard = memo(function TeamMemberOverviewCard({
 function MemberTaskDetail({
   member,
   tasks = [],
+  connectionPresentation = null,
   historyMessages = [],
   onBack,
   onSendMessage,
 }: {
   member: TeamMember;
   tasks?: SessionTeamTask[];
+  connectionPresentation?: TeamConnectionPresentation | null;
   historyMessages?: Message[];
   onBack?: () => void;
   onSendMessage?: (memberId: string, text: string) => Promise<boolean>;
@@ -944,6 +948,7 @@ function MemberTaskDetail({
       {viewMode === 'chat' ? (
         <MemberConversation
           member={member}
+          connectionPresentation={connectionPresentation}
           sessionKey={activeSessionId ?? ''}
           messages={processMessages}
           executionEvents={teamMemberExecutionEvents}
@@ -971,6 +976,7 @@ function MemberTaskDetail({
  */
 function MemberConversation({
   member,
+  connectionPresentation = null,
   sessionKey,
   messages,
   executionEvents,
@@ -978,6 +984,7 @@ function MemberConversation({
   footer,
 }: {
   member: TeamMember;
+  connectionPresentation?: TeamConnectionPresentation | null;
   sessionKey: string;
   messages: Message[];
   executionEvents: TeamMemberExecutionEvent[];
@@ -989,7 +996,13 @@ function MemberConversation({
   const memberId = member.member_id;
   const [pendingByMember, setPendingByMember] = useState<Record<string, PendingMemberChatMessage[]>>({});
   const pending = pendingByMember[memberId] ?? EMPTY_PENDING;
-  const memberRunning = getMemberStatusKey(member) === 'running';
+  // 断连或运行时不可用时，成员卡片已按空闲展示，对话里的无结果工具调用也不能继续显示执行中。
+  const memberRunning = isTeamMemberPresentedRunning(
+    getMemberStatusKey(member) === 'running',
+    member.member_id,
+    member.status,
+    connectionPresentation,
+  );
   const items = useMemo(
     () => buildMemberConversationItems({ memberId, messages, executionEvents, pending, memberRunning, t }),
     [executionEvents, memberId, memberRunning, messages, pending, t],

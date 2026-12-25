@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppWindow, HelpCircle, CircleCheck, Clock3, CircleAlert, RefreshCw } from 'lucide-react';
+import { AppWindow, FileText, Loader2, HelpCircle, CircleCheck, Clock3, CircleAlert, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { instructionErrorKey } from '../../features/appInstructionErrors';
 import { FormDrawer, Input, Textarea } from '../ui';
 import {
   beginHubOAuth,
@@ -13,6 +14,7 @@ import {
 import { PUBLISH_RESTORE_KEY, useAssetPublish } from '../../hooks/useAssetPublish';
 import { useAssetPublishMode } from '../../hooks/useAssetPublishMode';
 import { agentContextKey, useEnterpriseContext } from '../../services/enterpriseContext';
+import { useChatStore } from '../../stores/chatStore';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { canRetrySkillPack, localRecordState, validateMetadata, publishTimestamp } from '../../features/assetPublishState';
 import { publishIssueKey } from '../../features/assetPublishErrors';
@@ -355,11 +357,24 @@ function AssetPublishDrawer({
   const publishReference: AssetReference = { kind: reference.kind, local_id: reference.local_id };
   const authMode = useAssetPublishMode();
   const enterprise = useEnterpriseContext();
+  const workspace = enterprise ? agentContextKey(enterprise.selected) : undefined;
+  const skillContext = enterprise && reference.kind === 'skill';
+  const activeSession = useChatStore((s) => (skillContext ? s.activeSessionId : null));
+  const [opened] = useState(() => ({ workspace, activeSession }));
+  // Keep a draft on its original Agent and conversation, including during auth-mode resolution.
+  const routeChanged = skillContext && authMode === 'keycloak' &&
+    (enterprise.contextSwitching || opened.workspace !== workspace || opened.activeSession !== activeSession);
+  useEffect(() => {
+    if (routeChanged) onClose();
+  }, [routeChanged, onClose]);
+  const publishSessionId = authMode === 'keycloak' && activeSession?.startsWith('web_') && activeSession.length > 4
+    ? activeSession : undefined;
   const state = useAssetPublish(
-    publishReference, restored, authMode ?? null, enterprise?.user.user_id,
-    enterprise ? agentContextKey(enterprise.selected) : undefined,
+    publishReference, restored, routeChanged ? null : authMode ?? null, enterprise?.user.user_id,
+    workspace, publishSessionId,
   );
   const canReview = authMode === 'keycloak' ? Boolean(enterprise?.user.user_id) : state.loggedIn;
+  const instructionError = instructionErrorKey(state.error);
   const failureText = (key: string) => text(isMessageKey(key) ? key : 'requestFailed');
   const authErrorText = (key: string) => {
     switch (key) {
@@ -736,17 +751,29 @@ function AssetPublishDrawer({
               >
                 {text('edit')}
               </button>
-              <button
-                type="button"
-                className="asset-publish-primary"
-                data-testid="asset-publish-commit"
-                disabled={state.busy || !state.draft?.can_submit || !!state.draft?.errors?.length || !state.loggedIn}
-                onClick={() => {
-                  void state.commit();
-                }}
-              >
-                {text(state.busy ? 'busy' : state.attempted ? 'retry' : 'commit')}
-              </button>
+              {state.pack ? (
+                <button
+                  type="button"
+                  className="asset-publish-primary"
+                  data-testid="asset-publish-run-pack"
+                  disabled={state.busy || !canReview}
+                  onClick={() => void state.prepare(true)}
+                >
+                  {t(state.busy ? 'assetPublish.packRunning' : 'assetPublish.packRun')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="asset-publish-primary"
+                  data-testid="asset-publish-commit"
+                  disabled={state.busy || !state.draft?.can_submit || !!state.draft?.errors?.length || !state.loggedIn}
+                  onClick={() => {
+                    void state.commit();
+                  }}
+                >
+                  {text(state.busy ? 'busy' : state.attempted ? 'retry' : 'commit')}
+                </button>
+              )}
             </>
           )}
           {showResult && (
@@ -926,8 +953,12 @@ function AssetPublishDrawer({
       )}
       {state.error && (
         <p role="alert" className="text-danger" data-testid="asset-publish-error">
-          {authErrorText(state.error) ??
-            failureText(isApp && state.error === 'versionConflict' ? 'appVersionConflict' : state.error)}
+          {instructionError
+            ? t(instructionError)
+            : state.error === 'packFailed'
+              ? t('assetPublish.packFailed')
+              : authErrorText(state.error) ??
+                failureText(isApp && state.error === 'versionConflict' ? 'appVersionConflict' : state.error)}
         </p>
       )}
       {!review && !showResult && (
@@ -1042,8 +1073,18 @@ function AssetPublishDrawer({
           ))}
         </form>
       )}
-      {review && !showResult && (
-        <section data-testid="asset-publish-review">
+      {review && !showResult && state.pack && (
+        <section className="asset-publish-pack" data-testid="asset-publish-pack-instructions" aria-busy={state.busy}>
+          <h3>
+            {state.busy ? <Loader2 size={18} className="animate-spin" aria-hidden="true" /> : <FileText size={18} aria-hidden="true" />}
+            {t('assetPublish.packTitle')}
+          </h3>
+          <p>{t('assetPublish.packNotice')}</p>
+          <pre tabIndex={0}>{state.pack.text}</pre>
+        </section>
+      )}
+      {review && !showResult && !state.pack && (
+        <section className={isApp ? 'asset-publish-app-review' : undefined} data-testid="asset-publish-review">
           <h3 data-testid="asset-publish-review-title">{text('check')}</h3>
           <p data-testid="asset-publish-review-visibility">
             {text('visibility')}: {text(state.metadata.visibility)}
@@ -1051,7 +1092,7 @@ function AssetPublishDrawer({
           {state.draft && (
             <>
               {renderPackMembers()}
-              <p data-testid="asset-publish-package-summary">
+              <p className="asset-publish-package-summary" data-testid="asset-publish-package-summary">
                 {state.draft.package_name} · {state.draft.version}
                 {!state.draft.members && ` · ${state.draft.size_bytes} bytes`}
               </p>

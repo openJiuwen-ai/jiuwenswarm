@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from jiuwenswarm.common import utils
 from jiuwenswarm.server import app_agentserver
 from jiuwenswarm.server.lifecycle import Readiness
 
@@ -147,7 +148,10 @@ async def test_supervisor_attaches_before_waiting_for_worker_ipc(monkeypatch):
 def test_configure_openjiuwen_logging_uses_writable_workspace_logs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Default log path must resolve under the data-root logs/core directory."""
+    """Default log path must resolve under the AgentServer log directory logs/server.
+
+    OpenJiuwen's own logs of this process go into the AgentServer's own log, ``agent_server.log``.
+    """
     captured: dict[str, Any] = {}
 
     def _fake_configure_log_config(config: dict[str, Any]) -> None:
@@ -155,7 +159,9 @@ def test_configure_openjiuwen_logging_uses_writable_workspace_logs(
 
     home = tmp_path / "home"
     monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_server_logs_dir", lambda: tmp_path / "infra" / "logs" / "server"
+    )
     monkeypatch.setenv("JIUWENSWARM_HOME", str(home))
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log_config",
@@ -164,8 +170,11 @@ def test_configure_openjiuwen_logging_uses_writable_workspace_logs(
 
     app_agentserver._configure_openjiuwen_logging()
 
-    assert Path(captured["log_path"]) == tmp_path / "infra" / "logs" / "core"
-    assert captured["log_file"] == "run/jiuwen.log"
+    assert Path(captured["log_path"]) == tmp_path / "infra" / "logs" / "server"
+    assert captured["log_file"] == "agent_server.log"
+    # OpenJiuwen's common category and the AgentServer's own log must be the same file: this directory,
+    # and the file name of the AgentServer's own log.
+    assert captured["log_file"] == utils._jiuwen_log_files()["agent_server"].name
     # Control-plane errors must stay visible: the fallback must not silence
     # OpenJiuwen loggers after configuring them.
     assert captured["level"] == "INFO"
@@ -184,7 +193,9 @@ def test_configure_openjiuwen_logging_prefers_workspace_yaml(
         called["path"] = path
 
     monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_server_logs_dir", lambda: tmp_path / "infra" / "logs" / "server"
+    )
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log",
         _fake_configure_log,
@@ -205,7 +216,9 @@ def test_configure_openjiuwen_logging_failure_is_non_fatal(
         raise RuntimeError("Read-only file system: '/logs'")
 
     monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_server_logs_dir", lambda: tmp_path / "infra" / "logs" / "server"
+    )
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log_config",
         _boom,
@@ -232,7 +245,9 @@ def test_configure_openjiuwen_logging_falls_back_when_yaml_config_raises(
         captured.update(config)
 
     monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_server_logs_dir", lambda: tmp_path / "infra" / "logs" / "server"
+    )
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log",
         _broken_configure_log,
@@ -244,8 +259,8 @@ def test_configure_openjiuwen_logging_falls_back_when_yaml_config_raises(
 
     app_agentserver._configure_openjiuwen_logging()
 
-    assert captured.get("log_file") == "run/jiuwen.log"
-    assert Path(captured["log_path"]) == tmp_path / "infra" / "logs" / "core"
+    assert captured.get("log_file") == "agent_server.log"
+    assert Path(captured["log_path"]) == tmp_path / "infra" / "logs" / "server"
 
 
 def test_configure_openjiuwen_logging_uses_harness_and_keeps_front_log_dir(
@@ -265,7 +280,9 @@ def test_configure_openjiuwen_logging_uses_harness_and_keeps_front_log_dir(
         raise AssertionError("logging.yaml must not load when harness column is present")
 
     monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: config_dir)
-    monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_server_logs_dir", lambda: tmp_path / "infra" / "logs" / "server"
+    )
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log",
         _forbid_yaml,
@@ -278,7 +295,7 @@ def test_configure_openjiuwen_logging_uses_harness_and_keeps_front_log_dir(
     app_agentserver._configure_openjiuwen_logging()
 
     assert captured["level"] == "DEBUG"
-    assert Path(captured["log_path"]) == tmp_path / "infra" / "logs" / "core"
+    assert Path(captured["log_path"]) == tmp_path / "infra" / "logs" / "server"
     assert captured["output"] == ["file"]
 
 

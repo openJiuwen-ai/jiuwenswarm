@@ -34,7 +34,7 @@ def test_describe_local_file_document(tmp_path: Path):
     assert item["filename"] == "notes.txt"
     assert item["path"] == str(path.resolve())
     assert item["size"] == 5
-    assert "base64" not in item
+    assert item["base64"] == "aGVsbG8="
     assert "error" not in item
 
 

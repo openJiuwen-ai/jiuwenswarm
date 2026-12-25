@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
@@ -33,6 +33,7 @@ await build({
           [
             '../../services/personalContextApi',
             `
+          export const pcApi = {};
           export const PROVIDER_ORDER = ['local_files', 'bilibili'];
           export const PROVIDER_LABEL_KEYS = { local_files: 'local', bilibili: 'bilibili' };
           export const FREQUENCY_SECONDS = { hour: 3600, day: 86400 };
@@ -191,6 +192,38 @@ async function renderStatus({ runState, completed = 0, failed = 0, pending = fal
   }
 }
 
+test('maintenance is its own category but shares the source navigation, panel header and card frame', async () => {
+  await renderStatus({
+    runState: 'succeeded',
+    exercise: async ({ document }) => {
+      const maintenance = document.querySelector('[data-testid="personal-context-maintenance-category"]');
+      const source = document.querySelector('.pc-services__cat.is-active');
+      const stats = document.querySelector('.pc-services__stats').textContent;
+      assert.ok(source.querySelector('.pc-services__cat-icon img'));
+      assert.ok(maintenance.querySelector('.pc-services__cat-icon svg[aria-hidden="true"]'));
+      assert.ok(!maintenance.querySelector('.pc-services__cat-count, .pc-services__cat-authorize'));
+      assert.ok(document.querySelector('.pc-services__list-head .pc-services__list-icon img'));
+      assert.ok(document.querySelector('.pc-services__cards > .pc-services__card [data-testid="personal-context-service-run"]'));
+
+      await act(async () => maintenance.click());
+      assert.equal(maintenance.getAttribute('aria-pressed'), 'true');
+      assert.equal(source.getAttribute('aria-pressed'), 'false');
+      const pane = document.querySelector('[data-testid="personal-context-maintenance"]');
+      assert.ok(pane.querySelector('.pc-services__list-head .pc-services__list-icon svg'));
+      assert.equal(pane.querySelector('.pc-services__list-title').textContent, 'personalContext.maintenance.title');
+      assert.ok(pane.querySelector('.pc-services__cards'));
+      assert.ok(!pane.querySelector('[data-testid="personal-context-service-run"], [role="switch"]'));
+      assert.equal(document.querySelector('.pc-services__stats').textContent, stats);
+
+      await act(async () => source.click());
+      assert.equal(source.getAttribute('aria-pressed'), 'true');
+      assert.equal(maintenance.getAttribute('aria-pressed'), 'false');
+      assert.ok(document.querySelector('[data-testid="personal-context-service-card"]'));
+      assert.equal(document.querySelector('[data-testid="personal-context-maintenance"]'), null);
+    },
+  });
+});
+
 test('a new request does not display the previous completed run', async () => {
   assert.equal(
     (await renderStatus({ runState: 'succeeded', pending: true })).card,
@@ -223,7 +256,7 @@ test('missing local Bilibili components return to PCS while external ASR keeps i
   }
 });
 
-test('unchanged collections hide capacity results without overwriting collection status', async () => {
+test('collection cards exclude capacity results without overwriting collection status', async () => {
   const result = {
     no_new_content: true,
     capacity_maintenance: { status: 'succeeded', removed_count: 3 },
@@ -236,7 +269,7 @@ test('unchanged collections hide capacity results without overwriting collection
     assert.equal(unchanged.result, 'personalContext.services.noNewContent');
     const incomplete = await renderStatus({ runState: 'succeeded', result: { capacity_maintenance: { status } } });
     assert.equal(incomplete.card, 'personalContext.services.stateCompleted');
-    assert.equal(incomplete.result, 'personalContext.services.capacityIncomplete');
+    assert.equal(incomplete.result, undefined);
   }
 });
 
@@ -317,6 +350,19 @@ test('a failed run explains the stages, business code, counts and failed items',
     { ref: 'E:/DO WORK/b.log', message: 'personalContext.errors.fileError' },
   ]);
   assert.equal(card.failureOmitted, 'personalContext.services.failureOmitted:3');
+});
+
+test('failure stage headings use a common prefix across the two supported languages', () => {
+  const stageLabels = (lang) => JSON.parse(readFileSync(
+    new URL(`../src/i18n/locales/${lang}.json`, import.meta.url), 'utf8',
+  )).personalContext.services.failureStage;
+  const zh = stageLabels('zh');
+  const en = stageLabels('en');
+  assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort());
+  for (const stage of new Set(['pipeline', 'validation', ...Object.keys(zh)])) {
+    assert.match(zh[stage] ?? '', /^失败阶段：\S/, `zh.${stage}`);
+    assert.match(en[stage] ?? '', /^Failed at: [a-z]/, `en.${stage}`);
+  }
 });
 
 test('a partially completed run still lists its failed items', async () => {
@@ -448,6 +494,41 @@ test('a successful run renders no failure panel', async () => {
   assert.equal(card.failureCounts, undefined);
 });
 
+test('validation distinguishes proven files, unpublished items and model request errors', async () => {
+  const diagnostic = { item_ref: 'bad/notes.md', code: 154004, failed_at: '2026-12-22',
+    message: 'Invalid source reference', kind: 'source_reference' };
+  const card = await renderStatus({ runState: 'failed', failed: 1, result: {
+    total_items: 2, last_error_stage: 'validation', item_errors: [diagnostic],
+  } });
+  assert.ok(card.failureCounts.includes('validationFailureCounts'));
+  assert.ok(card.markup.includes('personalContext.services.currentFileFailures'));
+  assert.ok(card.markup.includes('personalContext.services.failureUnpublished'));
+  assert.ok(!card.markup.includes('personalContext.services.failureFileUnknown'));
+  assert.ok(!card.markup.includes('personalContext.services.quarantinedFiles'));
+  assert.deepEqual(card.failureItems, [{ ref: 'bad/notes.md', message: diagnostic.message }]);
+  const unknown = await renderStatus({ runState: 'failed', result: {
+    total_items: 2, last_error_stage: 'validation',
+  } });
+  assert.ok(unknown.markup.includes('personalContext.services.failureFileUnknown'));
+  assert.deepEqual(unknown.failureItems, []);
+  const independentFile = { ...diagnostic, item_ref: 'unreadable.pdf', message: 'File could not be read', kind: 'current_file' };
+  const withFile = await renderStatus({ runState: 'failed', failed: 2, result: {
+    total_items: 3, last_error_stage: 'validation', quarantined_items: 0,
+    item_errors: [independentFile], omitted_item_errors: 1,
+  } });
+  assert.deepEqual(withFile.failureItems, [{ ref: independentFile.item_ref, message: independentFile.message }]);
+  assert.ok(withFile.markup.includes('personalContext.services.failureCauseSeparateFromFile'));
+  assert.ok(!withFile.markup.includes('personalContext.services.failureFileUnknown'));
+  assert.equal(withFile.failureOmitted, 'personalContext.services.failureOmitted:1');
+  assert.ok(!withFile.markup.includes('personalContext.services.quarantinedFiles'));
+  const request = await renderStatus({ runState: 'failed', result: {
+    last_error_stage: 'pipeline', item_errors: [{ ...diagnostic, kind: 'request', message: 'Model unavailable' }],
+  } });
+  assert.ok(request.markup.includes('Model unavailable'));
+  assert.ok(!request.markup.includes('personalContext.services.failureFileUnknown'));
+  assert.deepEqual(request.failureItems, []);
+});
+
 test('a stopping fetch remains visible in the active task count', async () => {
   assert.equal((await renderStatus({ runState: 'stopping' })).activeCount, '1');
 });
@@ -491,8 +572,6 @@ test('successful and partially successful runs append their token usage to the e
     assert.equal(card.result, [
       'personalContext.services.createdNodes:18/18',
       'personalContext.services.updatedNodes:3',
-      'personalContext.services.capacityRemoved:2',
-      'personalContext.services.capacityIncomplete',
       'personalContext.services.tokenUsage:12.4K',
     ].join(' · '));
     assert.equal(card.card, runState === 'partial_succeeded'

@@ -211,6 +211,12 @@ async def handle_session_create(ctx: RequestContext) -> None:
                 code="BAD_REQUEST",
             )
 
+        if "moa_model_enabled" in params and not isinstance(params["moa_model_enabled"], bool):
+            raise SessionProvisionError(
+                "moa_model_enabled must be a boolean",
+                code="BAD_REQUEST",
+            )
+
         if "moa_enabled" in params and not isinstance(params["moa_enabled"], bool):
             raise SessionProvisionError(
                 "moa_enabled must be a boolean",
@@ -265,12 +271,15 @@ async def handle_session_create(ctx: RequestContext) -> None:
                 model_selection=params.get("model_selection"),
                 model_mode=params.get("model_mode"),
                 moa_enabled=params.get("moa_enabled"),
+                moa_model_enabled=params.get("moa_model_enabled"),
                 cron_id=str(params.get("cron_id") or "").strip(),
                 client_app=str(params.get("client_app") or "").strip(),
                 execution_profile=params.get("execution_profile", "default"),
                 role_instructions=params.get("role_instructions", ""),
                 npc_team=params.get("npc_team"),
                 role_tools=params.get("tools"),
+                role_mcp=params.get("mcp") if params.get("execution_profile") == "app_role" else None,
+                role_app_instance=params.get("app_instance") if params.get("execution_profile") == "app_role" else None,
                 npc_session=params.get("npc_session", False),
             )
         )
@@ -291,6 +300,7 @@ async def handle_session_create(ctx: RequestContext) -> None:
             "workMode": result.work_mode,
             "persist_session": result.persist_session,
             "moa_enabled": result.moa_enabled,
+            "moa_model_enabled": result.moa_model_enabled,
             "prewarm_hit": result.prewarm_hit,
             "prewarm_status": result.prewarm_status,
         }
@@ -338,6 +348,8 @@ async def handle_session_create(ctx: RequestContext) -> None:
         if response_delivered:
             return
         payload = {"error": str(error)}
+        if error.detail_key:
+            payload["detail_key"] = error.detail_key
         if error.code is not None:
             payload["code"] = error.code
         response = AgentResponse(
@@ -431,6 +443,7 @@ async def handle_session_fork(ctx: RequestContext) -> None:
                 "source_session_id": result.source_session_id,
                 "title": result.title,
                 "moa_enabled": result.moa_enabled,
+                "moa_model_enabled": result.moa_model_enabled,
             },
         )
         await ctx.sink.send_response(resp)

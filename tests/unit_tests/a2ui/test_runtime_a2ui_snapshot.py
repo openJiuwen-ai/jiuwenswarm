@@ -141,14 +141,14 @@ async def test_finalizer_gate_follows_snapshot(monkeypatch) -> None:
 
     with a2ui_config_source({"a2ui": {"enabled": True, "protocol_version": "0.8"}}):
         result = await integration.finalize_assistant_response_if_a2ui(
-            "hello",
+            '<a2ui-json>{"beginRendering": {}}</a2ui-json>',
             channel="web",
             user_query="q",
             request_id="r1",
             repair_call=None,
         )
 
-    assert result == "hello"
+    assert "beginRendering" in result
     assert finalize.await_count == 1
     assert finalize.await_args.kwargs["a2ui_enabled"] is True
 

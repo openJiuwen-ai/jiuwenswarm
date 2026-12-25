@@ -11,9 +11,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from openjiuwen.core.events import Event, HandlerLevel, SessionContext
 
+from jiuwenswarm.common.schema.chat_params import ChatParamsSnapshot
 from jiuwenswarm.extensions_v2.event_types.context_usage import ContextUsageUpdate, notify_context_usage
 from jiuwenswarm.extensions_v2.event_types.server_run_command import CommandOrigin
 from jiuwenswarm.extensions_v2.session_measure import service
+from jiuwenswarm.runtime.context import chat_params_scope, current_chat_params
 from jiuwenswarm.server.runtime.commands.run_command_events import dispatch_server_run_command
 from jiuwenswarm.server.runtime.session import session_statistics
 from .test_session_usage_ops import _save, _window, host, sessions
@@ -129,17 +131,19 @@ async def test_native_burst_delivers_latest_after_slow_handler(host, probe):
         if data["request_id"] == "r1":
             entered.set()
             await release.wait()
-        received.append((data["request_id"], data["context_tokens"]))
+        received.append((data["request_id"], data["context_tokens"], current_chat_params.get().request_id))
         return await next_handler(event)
 
     probe.register_event_handler("session.measure", observe, {}, HandlerLevel.BUILTIN)
     async with asyncio.timeout(5):
         for number in (1, 2, 3):
             update = ContextUsageUpdate("s1", f"r{number}", input_tokens=10)
-            await notify_context_usage(update, context_usage=_window(request=update.request_id, tokens=100 * number))
+            with chat_params_scope(ChatParamsSnapshot(update.request_id, "s1", "web", "{}")):
+                window = _window(request=update.request_id, tokens=100 * number)
+                await notify_context_usage(update, context_usage=window)
             if number == 1:
                 await entered.wait()
         release.set()
         await asyncio.gather(*host.measurement._tasks)
 
-    assert received == [("r1", 100), ("r3", 300)]
+    assert received == [("r1", 100, "r1"), ("r3", 300, "r3")]

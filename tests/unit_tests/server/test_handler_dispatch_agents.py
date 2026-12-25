@@ -148,6 +148,7 @@ class TestDispatchTable:
             ReqMethod.COMMAND_CHROME: command_handlers.handle_command_chrome,
             ReqMethod.COMMAND_COMPACT: command_handlers.handle_command_compact,
             ReqMethod.COMMAND_COMPACT_PARTIAL: command_handlers.handle_command_compact_partial,
+            ReqMethod.COMMAND_COMPACT_STATUS: command_handlers.handle_command_compact_status,
             ReqMethod.COMMAND_CONTEXT: command_handlers.handle_command_context,
             ReqMethod.COMMAND_RECAP: command_handlers.handle_command_recap,
             ReqMethod.COMMAND_BTW: command_handlers.handle_command_btw,

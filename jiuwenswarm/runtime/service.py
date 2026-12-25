@@ -30,8 +30,12 @@ from agent_gateway.common.mode_matrix import (
 )
 from agent_gateway.common.interrupt_resume import CLIENT_TOOL_INTERRUPT_SOURCE, is_client_tool_resume
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
+from jiuwenswarm.common.schema.chat_params import ChatParamsSnapshot, release_chat_params
+from jiuwenswarm.common import eval_sessions
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.app_role import is_app_role_team, is_npc_session
+from jiuwenswarm.runtime.context import chat_params_scope, current_chat_params
 from jiuwenswarm.runtime.hooks import ExtensionRequestHooks, RequestHooks
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch, client_tool_answers
 from jiuwenswarm.runtime.interaction import (
@@ -58,6 +62,7 @@ from jiuwenswarm.runtime.session.model import (
     ExecutionCancelCause,
     ExecutionLifecycleContext,
     NoControlTargetError,
+    PermissionCardExpiredError,
     SessionExecutionSnapshot,
     SessionExecutionState,
     SessionLifecycleContext,
@@ -109,7 +114,7 @@ from jiuwenswarm.server.middleware.chat import trigger_before_chat_request
 from jiuwenswarm.server.runtime.agent_manager import AgentManager
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Mapping
 
     from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
     from jiuwenswarm.enterprise.tenant.tenant_strategy import TenantStrategy
@@ -418,6 +423,15 @@ def is_stateless_method_request(request: AgentRequest) -> bool:
         ReqMethod.ASSETS_STAGE_LOCAL,
     ):
         return True
+    # Connector marketplace and connection RPCs skip chat-turn preparation.
+    # Catalog reads are answered by the facade ConnectorSourceManager;
+    # live-agent side effects fan out through the request-bound AgentManager,
+    # not this fallback adapter.
+    if request.req_method is not None:
+        from jiuwenswarm.server.runtime.mcp.ops_dispatch import MCP_PLAZA_METHODS
+
+        if request.req_method in MCP_PLAZA_METHODS:
+            return True
     return request.req_method is not None and request.req_method.value.startswith(
         ("skills.", "skilldev.", "plugins.", "symphony.", "agent_groups.", "agent_templates.", "plugin_packages.")
     )
@@ -508,6 +522,10 @@ class AgentRuntime:
         ] = {}
         self._session_run_end_tasks: dict[str, tuple[int, asyncio.Task[None]]] = {}
         self._session_runtime_locks: dict[str, asyncio.Lock] = {}
+        # Team pause close-outs parked by this Runtime but not published yet
+        # (for example because the execution drain timed out). A later pause
+        # retry may publish the close-out for the same session generation once.
+        self._pending_team_pause_closeouts: dict[str, int | None] = {}
         self._team_recovery_consumers: set[asyncio.Task] = set()
         self._retiring_team_cards: dict[tuple[str, int, str], tuple[str, AgentRequest | None]] = {}
         self._team_card_notifications: set[asyncio.Task] = set()
@@ -521,10 +539,12 @@ class AgentRuntime:
                 set_reporter(self.record_session_inactive_by_id)
         self._lifecycle_lock = asyncio.Lock()
         self._session_provision_prepares = 0
+        self._pending_session_registrations: set[asyncio.Event] = set()
         self._pending_session_provisions: set[PreparedSessionProvision[Any]] = set()
         self._started = False
         self._closed = False
         self._closing = False
+        self._session_adapter_sweeper = None
         self.set_admission_controller(admission_controller)
 
     @property
@@ -663,9 +683,18 @@ class AgentRuntime:
         return False
 
     async def _mark_pending_interaction(self, event: RuntimeEvent) -> None:
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        if event.event_type == "chat.ask_user_question_expired":
+            source = payload.get("source")
+            control_id = payload.get("request_id")
+            if not event.session_id or source not in ("subagent_skill_load", "subagent_tool_permission"):
+                return
+            if isinstance(control_id, str) and control_id.startswith(f"{source}_"):
+                self._session_coordinator.answered_interaction(event.session_id, control_id)
+                await self._clear_pending_interaction(event.session_id, control_id)
+            return
         if event.event_type not in USER_INTERACTION_EVENTS:
             return
-        payload = event.payload if isinstance(event.payload, dict) else {}
         await self._mark_pending_interaction_id(
             event.session_id or "default",
             str(payload.get("request_id") or ""),
@@ -835,6 +864,13 @@ class AgentRuntime:
                 # 默认 Manager 已在 __init__ 同步 put 进池并交给 Provisioner；
                 # 有请求时 Provisioner 经 get_current_agent_manager() 覆盖。
                 self._started = True
+                try:
+                    self._start_session_adapter_sweeper()
+                except Exception:
+                    logger.warning(
+                        "session adapter sweeper failed to start",
+                        exc_info=True,
+                    )
             except BaseException as start_error:
                 try:
                     await self._rollback_start()
@@ -1234,6 +1270,34 @@ class AgentRuntime:
         """Read the authoritative execution state without attaching a consumer."""
         return self._session_coordinator.snapshot_session(session_id)
 
+    def can_admit_background_notification(self, session_id: str, generation: int, request_id: str) -> bool:
+        """Check whether an idle notification can request the output stream."""
+        return self._session_coordinator.can_admit_background_notification(session_id, generation, request_id)
+
+    async def run_background_notification(
+        self, session_id: str, generation: int, request_id: str, agent: Any, forward: Callable[[], Awaitable[bool]],
+    ) -> bool:
+        """Recheck ownership after scheduling before binding the agent to the notification."""
+        async def run() -> bool:
+            if not self.can_admit_background_notification(session_id, generation, request_id):
+                return False
+            self._session_coordinator.bind_agent(session_id, request_id, agent)
+            return await forward()
+
+        return await self._session_coordinator.run_unary(
+            session_id, request_id, SessionWorkKind.BACKGROUND_NOTIFICATION, run,
+            channel_id="web",
+        )
+
+    async def record_background_interaction(self, event: RuntimeEvent) -> bool:
+        """Track controls emitted by the background turn before forwarding them to the client."""
+        controls = interaction_ids(event)
+        if not controls or not event.session_id:
+            return False
+        self._session_coordinator.record_interaction(event.session_id, event.request_id, controls)
+        await self._mark_pending_interaction(event)
+        return True
+
     def sessions_awaiting_answers(self) -> tuple[str, ...]:
         """The Sessions with an unfinished execution paused on interactions (questions, client tool calls)."""
         return tuple(
@@ -1427,13 +1491,29 @@ class AgentRuntime:
                 stop_runner=True,
             )
         lock = self._session_runtime_locks.setdefault(session_id, asyncio.Lock())
-        async with lock:
-            claim_runtime(session_id)
+        from jiuwenswarm.server.runtime.session.history_io import drain_history_io
+
+        async def claim_and_register() -> None:
+            # Keep the OS lock, lifecycle checks and durable write on one thread.
+            await asyncio.to_thread(claim_runtime, session_id)
             await self._session_coordinator.register_session(
                 session_id,
                 channel_id,
                 SessionPersistencePolicy.PERSISTENT,
             )
+
+        async with lock:
+            # Admission and tracking are atomic on the runtime loop. Never hold
+            # the global lifecycle lock across independent session claims.
+            if self._closing or self._closed:
+                raise RuntimeStateError("runtime is closing or closed")
+            finished = asyncio.Event()
+            self._pending_session_registrations.add(finished)
+            try:
+                await drain_history_io(claim_and_register())
+            finally:
+                self._pending_session_registrations.discard(finished)
+                finished.set()
 
     def _owns_session(self, session_id: str | None) -> bool:
         """Return whether the Coordinator owns the current Session generation."""
@@ -1457,7 +1537,7 @@ class AgentRuntime:
             mode,
             work_mode=work_mode,
         )
-        return is_single_agent_mode(deprecate_mode(canonical))
+        return canonical == NORMAL_MODE or is_single_agent_mode(deprecate_mode(canonical))
 
     async def _prepare_chat_turn(
         self,
@@ -1472,6 +1552,7 @@ class AgentRuntime:
         self._require_started()
         from jiuwenswarm.runtime.request import prepare_chat_turn
 
+        started_at = time.perf_counter()
         prepare_kwargs: dict[str, Any] = {"sync_metadata": sync_metadata}
         if recheck_team_plan is not None:
             prepare_kwargs["recheck_team_plan"] = recheck_team_plan
@@ -1485,6 +1566,10 @@ class AgentRuntime:
             request,
             channel_id,
             **prepare_kwargs,
+        )
+        logger.debug(
+            "Runtime chat admission request_id=%s prepare_turn_ms=%.2f",
+            request.request_id, (time.perf_counter() - started_at) * 1000,
         )
         from jiuwenswarm.runtime.team_controller import LazyTeamExecutionController
 
@@ -1566,6 +1651,7 @@ class AgentRuntime:
         stopped_at = self._ask_user_stop_timestamp(request, intent, is_team_request)
         team_stopped = False
         team_paused = False
+        local_pause_transition = False
         lifecycle_pause_result = None
         target_request_id = str(params.get("target_request_id") or "").strip()
         # Web cron and application Runs fence a specific execution. Other transports
@@ -1745,6 +1831,11 @@ class AgentRuntime:
                     team_pause_hold = False
                     raise
                 team_paused = lifecycle_pause_result.work_stopped
+                local_pause_transition = lifecycle_pause_result.outcome == "parked"
+                if local_pause_transition and request.session_id:
+                    self._pending_team_pause_closeouts[request.session_id] = (
+                        snapshot.generation if snapshot is not None else None
+                    )
             elif intent in {"cancel", "stop"}:
                 team_stopped = await self._team_lifecycle().stop_session(
                     context,
@@ -1850,6 +1941,15 @@ class AgentRuntime:
                         adapter_pause_result,
                     )
                     team_paused = merged_pause.work_stopped
+                    if (
+                        adapter_pause_result is not None
+                        and adapter_pause_result.outcome == "parked"
+                    ):
+                        local_pause_transition = True
+                        if request.session_id:
+                            self._pending_team_pause_closeouts[request.session_id] = (
+                                snapshot.generation if snapshot is not None else None
+                            )
                     if isinstance(response.payload, dict):
                         if merged_pause.resumable:
                             merged_message = "团队已暂停"
@@ -1941,10 +2041,28 @@ class AgentRuntime:
                 )
             ):
                 await self._clear_pending_interaction(request.session_id or "default")
-            if team_paused and cancellation_drained:
-                await self._publish_team_pause_completed(
+            pause_generation = snapshot.generation if snapshot is not None else None
+            pending_closeout = (
+                request.session_id is not None
+                and request.session_id in self._pending_team_pause_closeouts
+                and self._pending_team_pause_closeouts[request.session_id] == pause_generation
+            )
+            if cancellation_drained and pending_closeout and team_paused:
+                # Claim the close-out before awaiting so concurrent retries
+                # cannot publish duplicate frames.
+                self._pending_team_pause_closeouts.pop(request.session_id, None)
+                published = await self._publish_team_pause_completed(
                     request,
-                    generation=snapshot.generation if snapshot is not None else None,
+                    generation=pause_generation,
+                )
+                if not published and request.session_id not in self._pending_team_pause_closeouts:
+                    self._pending_team_pause_closeouts[request.session_id] = pause_generation
+            elif team_paused and cancellation_drained:
+                logger.info(
+                    "[Runtime] Skipped Team pause completion without local pause transition: "
+                    "session_id=%s generation=%s",
+                    request.session_id,
+                    pause_generation,
                 )
             stop_confirmed = team_stopped or team_paused or executions_cancelled or (
                 response.ok and isinstance(response.payload, dict) and response.payload.get("success") is True
@@ -1995,8 +2113,16 @@ class AgentRuntime:
         request: AgentRequest,
         *,
         generation: int | None,
-    ) -> None:
-        """Publish pause completion after business streams exit, retaining observers."""
+    ) -> bool:
+        """Publish pause completion after business streams exit, retaining observers.
+
+        Only the runtime that actually parked the Team transition may publish
+        the close-out. The caller tracks the pending close-out per session
+        generation so an owner retry can publish after a timed-out drain, while
+        a repeated pause after publication or a fanned-out pause reaching
+        another Pod still returns an idempotent success without duplicate
+        paused-member or terminal frames.
+        """
         current = self._session_coordinator.snapshot_session(request.session_id)
         current_generation = current.generation if current is not None else None
         if (
@@ -2010,7 +2136,7 @@ class AgentRuntime:
                 generation,
                 current_generation,
             )
-            return
+            return False
 
         # Business waiters have exited, and the Gateway may close observers
         # independently. The lifecycle adapter publishes outside those streams.
@@ -2026,6 +2152,8 @@ class AgentRuntime:
                 request.session_id,
                 exc,
             )
+            return False
+        return True
 
     async def _drain_team_pause_executions(
         self,
@@ -2346,15 +2474,14 @@ class AgentRuntime:
         on_control_event: Callable[[RuntimeEvent], Awaitable[None]] | None,
         agent_execution: RuntimeAgentExecution | None,
     ) -> list[RuntimeEvent]:
-        from jiuwenswarm.common.schema.chat_params import release_chat_params
-
-        try:
-            return await self._invoke_prepared(
-                request, trigger_hook=trigger_hook, on_control_event=on_control_event,
-                agent_execution=agent_execution,
-            )
-        finally:
-            release_chat_params(request)
+        with chat_params_scope(None):
+            try:
+                return await self._invoke_prepared(
+                    request, trigger_hook=trigger_hook, on_control_event=on_control_event,
+                    agent_execution=agent_execution,
+                )
+            finally:
+                release_chat_params(request)
 
     async def _invoke_prepared(
         self,
@@ -2403,7 +2530,7 @@ class AgentRuntime:
         plan_state_ready = False
         execution_error: Exception | None = None
         cancellation: asyncio.CancelledError | None = None
-        readonly_goal_get = self._is_readonly_goal_get_request(request)
+        readonly_session = self._is_readonly_session_request(request)
         stateless = self._is_stateless_method_request(request)
         try:
             if activity_participants:
@@ -2430,7 +2557,7 @@ class AgentRuntime:
                 agent = await self._get_stateless_agent(channel_id)
             else:
                 prepare_kwargs: dict[str, Any] = {
-                    "sync_metadata": not readonly_goal_get
+                    "sync_metadata": not readonly_session
                 }
                 if agent_execution is not None:
                     prepare_kwargs["agent_execution"] = agent_execution
@@ -2444,7 +2571,7 @@ class AgentRuntime:
                 self._session_coordinator.bind_agent(
                     request.session_id or "default", request.request_id, agent,
                 )
-                if not readonly_goal_get and channel_id != "ag-ui":
+                if not readonly_session and channel_id != "ag-ui":
                     plan_result = await self._plan_controller.ensure_state(
                         request,
                         mode,
@@ -2524,6 +2651,8 @@ class AgentRuntime:
                         request,
                         succeeded=activity_execution_succeeded,
                     )
+                if request.req_method == ReqMethod.CHAT_SEND and eval_sessions.contains(request.session_id):
+                    await self._release_evaluation_turn(agent, request.session_id)
 
             primary_error: BaseException | None = cancellation or execution_error
             if primary_error is not None:
@@ -2802,6 +2931,10 @@ class AgentRuntime:
                 _agent_execution=_agent_execution,
             )) as events:
                 async for event in events:
+                    if event.event_type == "chat.ask_user_question" and request.channel_id == "web":
+                        from jiuwenswarm.server.web_approval import remember_for_stream
+
+                        await remember_for_stream(request, event.payload, self._session_coordinator)
                     yield event
 
     async def _stream_under_tenant(
@@ -2855,9 +2988,19 @@ class AgentRuntime:
                 raise RuntimeStateError("session is closing or closed")
         await self._restore_chat_send_equipment(request)
         work_kind = self.session_work_kind(request, background=background)
-        if (
-            work_kind is SessionWorkKind.CONTROL_INPUT
-            and self._defer_stale_ask_user_to_chat(request)
+        cold_approval = False
+        if (work_kind is SessionWorkKind.CONTROL_INPUT and request.channel_id == "web"
+                and request.params.get("source") == "permission_interrupt"):
+            from jiuwenswarm.server.web_approval import claim
+
+            control_ids = self._control_ids(request)
+            live = self._has_control_target(request.session_id, control_ids)
+            local = None
+            if live:
+                local = self._session_coordinator.local_web_approval(request.session_id, control_ids[0])
+            cold_approval = await asyncio.to_thread(claim, request, live=live, local=local)
+        if work_kind is SessionWorkKind.CONTROL_INPUT and (
+            cold_approval or self._defer_stale_ask_user_to_chat(request)
         ):
             work_kind = (
                 SessionWorkKind.CHAT_STREAM
@@ -2993,6 +3136,17 @@ class AgentRuntime:
                             background=background,
                         ),
                     )
+                    from jiuwenswarm.agents.harness.team import get_team_manager
+
+                    team_manager = get_team_manager(request.channel_id)
+
+                    def team_work_active(session_id: str, generation: int) -> bool:
+                        return (
+                            team_manager.is_round_active(session_id)
+                            or team_manager.has_stream_task(
+                                session_id, generation=generation,
+                            )
+                        )
 
                     async def team_operation(
                         context: TeamExecutionContext,
@@ -3041,6 +3195,7 @@ class AgentRuntime:
                         ),
                         channel_id=request.channel_id or "default",
                         permission_delivery=team_permission_delivery(request),
+                        team_work_active=team_work_active,
                     )
                 else:
                     def operation() -> AsyncIterator[RuntimeEvent]:
@@ -3129,7 +3284,29 @@ class AgentRuntime:
             finally:
                 reset_runtime_context(token)
 
-    async def _stream_started(
+    @staticmethod
+    async def _stream_with_chat_params(
+        request: AgentRequest, stream: AsyncGenerator[RuntimeEvent, None],
+    ) -> AsyncIterator[RuntimeEvent]:
+        """Keep the request bound only while advancing or closing its producer."""
+        snapshot = None
+        try:
+            while True:
+                with chat_params_scope(snapshot):
+                    try:
+                        event = await anext(stream)
+                    except StopAsyncIteration:
+                        return
+                    snapshot = current_chat_params.get()
+                yield event
+        finally:
+            try:
+                with chat_params_scope(snapshot):
+                    await stream.aclose()
+            finally:
+                release_chat_params(request)
+
+    def _stream_started(
         self,
         request: AgentRequest,
         *,
@@ -3139,18 +3316,12 @@ class AgentRuntime:
         on_agent_ready: Callable[[Any], Any] | None,
         agent_execution: RuntimeAgentExecution | None,
     ) -> AsyncIterator[RuntimeEvent]:
-        from jiuwenswarm.common.schema.chat_params import release_chat_params
-
-        try:
-            async with aclosing(self._stream_prepared(
-                request, trigger_hook=trigger_hook, on_control_event=on_control_event,
-                background=background, on_agent_ready=on_agent_ready,
-                agent_execution=agent_execution,
-            )) as stream:
-                async for event in stream:
-                    yield event
-        finally:
-            release_chat_params(request)
+        stream = self._stream_prepared(
+            request, trigger_hook=trigger_hook, on_control_event=on_control_event,
+            background=background, on_agent_ready=on_agent_ready,
+            agent_execution=agent_execution,
+        )
+        return self._stream_with_chat_params(request, stream)
 
     async def _stream_prepared(
         self,
@@ -3161,7 +3332,7 @@ class AgentRuntime:
         background: bool,
         on_agent_ready: Callable[[Any], Any] | None,
         agent_execution: RuntimeAgentExecution | None,
-    ) -> AsyncIterator[RuntimeEvent]:
+    ) -> AsyncGenerator[RuntimeEvent, None]:
         from jiuwenswarm.runtime.events import RuntimeEvent
 
         refusal, recheck_team_plan = await self._prepare_team_plan_chat(
@@ -3204,7 +3375,7 @@ class AgentRuntime:
         foreground_started = False
         admission_started = False
         agent: Any = None
-        readonly_goal_get = self._is_readonly_goal_get_request(request)
+        readonly_session = self._is_readonly_session_request(request)
         stateless = self._is_stateless_method_request(request)
         error: Exception | None = None
         cancellation: asyncio.CancelledError | None = None
@@ -3246,7 +3417,7 @@ class AgentRuntime:
                 agent = await self._get_stateless_agent(channel_id)
             else:
                 prepare_kwargs: dict[str, Any] = {
-                    "sync_metadata": not readonly_goal_get
+                    "sync_metadata": not readonly_session
                 }
                 if agent_execution is not None:
                     prepare_kwargs["agent_execution"] = agent_execution
@@ -3260,7 +3431,7 @@ class AgentRuntime:
                 self._session_coordinator.bind_agent(
                     request.session_id or "default", request.request_id, agent,
                 )
-                if not readonly_goal_get and channel_id != "ag-ui":
+                if not readonly_session and channel_id != "ag-ui":
                     plan_result = await self._plan_controller.ensure_state(
                         request,
                         mode,
@@ -3289,7 +3460,12 @@ class AgentRuntime:
                     work_mode=(request.params or {}).get("work_mode"),
                 )
             )
+            from jiuwenswarm.runtime.background_notifications import background_output_dispatcher
+
             response_stream = agent.process_message_stream(request)
+            background_token = background_output_dispatcher.set(
+                getattr(self, "background_notification_dispatcher", None),
+            )
             try:
                 async for chunk in response_stream:
                     event = RuntimeEvent.from_agent_message(
@@ -3341,9 +3517,16 @@ class AgentRuntime:
                     yield event
                 activity_execution_succeeded = True
             finally:
-                close_stream = getattr(response_stream, "aclose", None)
-                if callable(close_stream):
-                    await close_stream()
+                try:
+                    close_stream = getattr(response_stream, "aclose", None)
+                    if callable(close_stream):
+                        await close_stream()
+                finally:
+                    try:
+                        background_output_dispatcher.reset(background_token)
+                    except ValueError:
+                        # A server-side stream closer can own a different Context.
+                        background_output_dispatcher.set(None)
         except GeneratorExit as exc:
             generator_exit = exc
             raise
@@ -3392,6 +3575,8 @@ class AgentRuntime:
                         request,
                         succeeded=activity_execution_succeeded,
                     )
+                if request.req_method == ReqMethod.CHAT_SEND and eval_sessions.contains(request.session_id):
+                    await self._release_evaluation_turn(agent, request.session_id)
 
             if mailbox_turn and (
                 not activity_execution_succeeded or plan_error is not None
@@ -3443,6 +3628,8 @@ class AgentRuntime:
                 raise end_error
         if cancellation is not None:
             raise cancellation
+        if isinstance(error, PermissionCardExpiredError):
+            raise error
         if error is not None:
             yield RuntimeEvent.error(
                 request_id=request.request_id,
@@ -3452,31 +3639,25 @@ class AgentRuntime:
                 metadata=request.metadata,
             )
 
-    async def _stream_session_input_started(
+    def _stream_session_input_started(
         self, request: AgentRequest, owner_channel: str,
     ) -> AsyncIterator[RuntimeEvent]:
-        from jiuwenswarm.common.schema.chat_params import release_chat_params
-
-        try:
-            refusal = await self._prepare_chat_params(request)
-            if refusal is not None:
-                yield refusal
-                return
-            async with aclosing(self._stream_session_input_prepared(request, owner_channel)) as stream:
-                async for event in stream:
-                    yield event
-        finally:
-            release_chat_params(request)
+        stream = self._stream_session_input_prepared(request, owner_channel)
+        return self._stream_with_chat_params(request, stream)
 
     async def _stream_session_input_prepared(
         self,
         request: AgentRequest,
         owner_channel: str,
-    ) -> AsyncIterator[RuntimeEvent]:
+    ) -> AsyncGenerator[RuntimeEvent, None]:
         """Borrow the actual owner; an ingress channel is not an Agent identity."""
         from jiuwenswarm.runtime.events import RuntimeEvent
         from jiuwenswarm.runtime.session_input import SessionInputRejectedError
 
+        refusal = await self._prepare_chat_params(request)
+        if refusal is not None:
+            yield refusal
+            return
         if request.params.get("permission_selection") is not None:
             raise SessionInputRejectedError("permission_session_busy:retry_after_settlement")
         manager = await self._get_request_manager(request)
@@ -3792,6 +3973,16 @@ class AgentRuntime:
             if callable(close_stream):
                 await close_stream()
 
+    @staticmethod
+    async def _release_evaluation_turn(agent: Any, session_id: str) -> None:
+        try:
+            if agent is not None:
+                await agent.cleanup_session_runtime(session_id)
+        except Exception:
+            logger.warning("Failed to release evaluation session %s", session_id, exc_info=True)
+        finally:
+            eval_sessions.release(session_id, remember=True)
+
     async def cleanup_session(
         self,
         *,
@@ -3859,6 +4050,7 @@ class AgentRuntime:
             session_id=session_id,
         )
         if reset_plan_state:
+            eval_sessions.release(session_id, remember=True)
             self._plan_controller.reset_session(session_id)
         return cleaned
 
@@ -4590,6 +4782,10 @@ class AgentRuntime:
                     "commit or abort them before close"
                 )
             self._closing = True
+            await self._stop_session_adapter_sweeper()
+            # Include every accepted claim in the coordinator shutdown snapshot.
+            for finished in tuple(self._pending_session_registrations):
+                await finished.wait()
             notifications = tuple(self._team_card_notifications)
             for task in notifications:
                 task.cancel()
@@ -4716,6 +4912,25 @@ class AgentRuntime:
             self._closed = True
             if cleanup_errors:
                 raise cleanup_errors[0]
+
+    def _start_session_adapter_sweeper(self) -> None:
+        """Start the Worker-side idle session-adapter sweep after Runtime is up."""
+        from jiuwenswarm.server.runtime.session_adapter_sweeper import (
+            SessionAdapterSweeper,
+        )
+
+        sweeper = SessionAdapterSweeper(self)
+        sweeper.start()
+        self._session_adapter_sweeper = sweeper
+
+    async def _stop_session_adapter_sweeper(self) -> None:
+        sweeper = self._session_adapter_sweeper
+        self._session_adapter_sweeper = None
+        if sweeper is None:
+            return
+        stop = getattr(sweeper, "stop", None)
+        if callable(stop):
+            await stop()
 
     def _require_started(self) -> None:
         if self._closed:
@@ -5061,7 +5276,11 @@ class AgentRuntime:
         if isinstance(raw_mode, str) and raw_mode.strip():
             from jiuwenswarm.runtime.request import resolve_request_runtime_mode
 
-            if not (is_single_agent_mode(deprecate_mode(resolved_mode)) or is_team_mode(resolved_mode)):
+            if not (
+                is_normal_mode(resolved_mode)
+                or is_single_agent_mode(deprecate_mode(resolved_mode))
+                or is_team_mode(resolved_mode)
+            ):
                 return request, metadata
             requested_mode = resolve_request_runtime_mode(request, work_mode=work_mode)
             if request.channel_id == "tui":
@@ -5077,9 +5296,10 @@ class AgentRuntime:
                 # Control requests must address the persisted route even if the client is stale.
             # A committed mode.set fixes the route; chat may only drift plan state.
             elif request.channel_id in MODE_SWITCH_CHANNELS and "mode_revision" in metadata:
-                if base_mode_without_plan(requested_mode.canonical_mode) == base_mode_without_plan(
-                    resolved_mode
-                ):
+                stored_base_mode = NORMAL_MODE if is_normal_mode(resolved_mode) else base_mode_without_plan(
+                    resolved_mode,
+                )
+                if base_mode_without_plan(requested_mode.canonical_mode) == stored_base_mode:
                     return request, metadata
             elif requested_mode.is_team == is_team_mode(resolved_mode):
                 return request, metadata
@@ -5524,6 +5744,12 @@ class AgentRuntime:
         """Idempotently adopt direct callers that already own a product ID."""
         session_id = str(request.session_id or "").strip()
         snapshot = self._session_coordinator.snapshot_session(session_id)
+        if snapshot is None:
+            # A concurrent create may still be publishing its durable claim.
+            lock = self._session_runtime_locks.get(session_id)
+            if lock is not None and lock.locked():
+                async with lock:
+                    snapshot = self._session_coordinator.snapshot_session(session_id)
         if snapshot is not None and snapshot.state not in {
             RuntimeSessionState.QUIESCING,
             RuntimeSessionState.CLOSED,
@@ -5757,7 +5983,12 @@ class AgentRuntime:
         return is_stateless_method_request(request)
 
     @staticmethod
-    def _is_readonly_goal_get_request(request: AgentRequest) -> bool:
+    def _is_readonly_session_request(request: AgentRequest) -> bool:
+        if request.req_method == ReqMethod.SESSION_ASSETS_LIST:
+            from jiuwenswarm.common.edition import is_enterprise
+
+            # Enterprise HTTP loads assets on session open, before ownership is confirmed.
+            return is_enterprise()
         if request.req_method != ReqMethod.COMMAND_GOAL:
             return False
         params = request.params if isinstance(request.params, dict) else {}
@@ -5903,6 +6134,9 @@ class AgentRuntime:
             return None
         try:
             await prepare(request)
+            snapshot = getattr(request, "trusted_chat_params", None)
+            if isinstance(snapshot, ChatParamsSnapshot) and snapshot.matches(request):
+                current_chat_params.set(snapshot)
         except ChatParamsError as exc:
             return RuntimeEvent(
                 request_id=request.request_id, channel_id=request.channel_id,

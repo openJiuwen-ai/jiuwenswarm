@@ -145,7 +145,7 @@ async function performRefresh(): Promise<boolean> {
   const refreshToken = getManagerRefreshToken();
   const accessBeforeRefresh = getManagerAccessToken();
   if (!refreshToken) return false;
-  const response = await fetch('/idp/v1/auth/refresh?surface=user', {
+  const response = await fetch('/idp/v1/auth/refresh', {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },

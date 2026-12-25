@@ -103,6 +103,23 @@ test('the leader appendix maps labels to node ids and is stripped for display', 
   assert.equal(stripMentionAppendix(sent), text);
   assert.equal(withMentionAppendix('plain request', graph), 'plain request');
   assert.ok(withMentionAppendix('@Scene 1 换成夜景', graph).includes('output=(not generated yet)'));
+  assert.ok(
+    !sent.includes('each @mention is its own edit request'),
+    'a single mention gets no multi-node note',
+  );
+});
+
+test('#8123: the appendix tells the leader to treat several @mentions as independent edits', () => {
+  const text = '@Character 1: 小企鹅 戴帽子。@Scene 1 加朵花。';
+  const sent = withMentionAppendix(text, graph);
+  assert.ok(sent.includes('- @Character 1: 小企鹅 → node_id=n_character'));
+  assert.ok(sent.includes('- @Scene 1 → node_id=n_scene'));
+  assert.ok(
+    sent.includes('each @mention is its own edit request'),
+    'multiple mentions get an explicit do-not-merge, do-not-drop note',
+  );
+  assert.ok(sent.includes('do not merge them'));
+  assert.ok(sent.includes('do not silently drop any of them'));
 });
 
 test('keyboard selection reveals clipped mentions at either end of the menu', () => {

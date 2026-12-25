@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import pytest
 
 
-def _request(agent_id="agent-a", config_id="config", runtime_id="runtime-a"):
+def _request(config_id="config", runtime_id="runtime-a"):
     return SimpleNamespace(metadata={"routing": {"bot_id": "resource"}, "agent_identity": {
-        "agent_id": agent_id, "agent_template_id": config_id, "runtime_template_id": runtime_id,
+        "agent_template_id": config_id, "runtime_template_id": runtime_id,
     }})
 
 
@@ -37,11 +37,10 @@ async def test_legacy_credentials_are_filtered_without_using_agent_identity(monk
             "agent-a": {"client_id": "agent-a", "client_secret": "legacy", "runtime_template_id": "runtime-a"},
         }
         before = deepcopy(row)
-        for agent_id in ("agent-a", None):
-            loaded = await loader.load_effective_enterprise_config(_request(agent_id), [loader.TemplateRefSlot.MCP])
-            assert loaded.agent_template["data"] == {"custom_config": custom}
-            assert row == before
-            assert not hasattr(loaded, "agent_client_credentials")
-            assert "legacy" not in repr(loaded)
+        loaded = await loader.load_effective_enterprise_config(_request(), [loader.TemplateRefSlot.MCP])
+        assert loaded.agent_template["data"] == {"custom_config": custom}
+        assert row == before
+        assert not hasattr(loaded, "agent_client_credentials")
+        assert "legacy" not in repr(loaded)
     finally:
         loader.invalidate_enterprise_config_caches()

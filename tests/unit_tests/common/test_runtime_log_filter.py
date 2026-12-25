@@ -6,6 +6,7 @@ import io
 import logging
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,7 +22,7 @@ _POOL_ERROR = "QueuePool limit of size 8 overflow 0 reached, connection timed ou
 
 def test_stream_callback_timings_are_sampled_without_hiding_warnings(monkeypatch):
     now = [0.0]
-    monkeypatch.setattr(runtime_log_filter.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(runtime_log_filter, "time", SimpleNamespace(monotonic=lambda: now[0]))
     limiter = runtime_log_filter.RuntimeLogFilter()
     message = "[RailChain] _framework:llm_stream_output callbacks=12 total_ms=75.0"
     assert limiter.filter(_record(message, name="runner", level=logging.INFO))
@@ -37,7 +38,7 @@ def test_stream_callback_timings_are_sampled_without_hiding_warnings(monkeypatch
 
 def test_first_traceback_and_periodic_counts_are_preserved(monkeypatch):
     now = [0.0]
-    monkeypatch.setattr(runtime_log_filter.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(runtime_log_filter, "time", SimpleNamespace(monotonic=lambda: now[0]))
     limiter = runtime_log_filter.RuntimeLogFilter()
     try:
         raise TimeoutError(_POOL_ERROR)
@@ -58,7 +59,7 @@ def test_first_traceback_and_periodic_counts_are_preserved(monkeypatch):
 
 def test_new_incident_after_quiet_period_keeps_current_context(monkeypatch):
     now = [0.0]
-    monkeypatch.setattr(runtime_log_filter.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(runtime_log_filter, "time", SimpleNamespace(monotonic=lambda: now[0]))
     limiter = runtime_log_filter.RuntimeLogFilter()
     assert limiter.filter(_record("DbSessions.read() exceeded for session-a"))
     assert not limiter.filter(_record("DbSessions.read() exceeded for session-b"))
@@ -109,7 +110,7 @@ def test_normal_logs_do_not_format_or_read_clock(monkeypatch):
     def unexpected(*_args):
         raise AssertionError("normal logs must not enter the rate limiter")
 
-    monkeypatch.setattr(runtime_log_filter.time, "monotonic", unexpected)
+    monkeypatch.setattr(runtime_log_filter, "time", SimpleNamespace(monotonic=unexpected))
     for name in ("team", "browser_agent"):
         record = _record("ordinary request", name=name, level=logging.INFO)
         monkeypatch.setattr(record, "getMessage", unexpected)

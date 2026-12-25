@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from agent_gateway.channel_manager.web import app_web_handlers
 from agent_gateway.channel_manager.web.web_connect import WebChannel
 from agent_gateway.extensions.agentos.agentos_router.agent_manager import (
     BUILTIN_AGENT_TYPE,
@@ -33,7 +32,6 @@ from agent_gateway.extensions.agentos.agentos_router.config import RegistryConfi
 from agent_gateway.extensions.agentos.agentos_router.backend import AgentFileError
 from agent_gateway.routing.container_files import AgentFileDownloadChunk
 from agent_gateway.southbound.control.managed import SandboxInfo
-from agent_gateway.routing.agent_client import WebSocketAgentServerClient
 
 
 class _FakeRegistry:
@@ -639,56 +637,6 @@ async def test_adx_list_uses_requested_directory_and_depth():
                                                     recursive=True, max_depth=2)
     assert [entry["name"] for entry in entries] == ["a.md"]
     assert entries[0]["is_directory"] is False
-
-
-class _RecordingChannel:
-    def __init__(self) -> None:
-        self.handlers: dict[str, Any] = {}
-        self.responses: list[dict[str, Any]] = []
-        self.container_file_client = None
-
-    def register_method(self, method: str, handler, *, local_only=False) -> None:
-        self.handlers[method] = handler
-
-    def on_connect(self, _handler) -> None:
-        return None
-
-    async def send_response(self, ws, req_id, *, ok: bool, payload=None, error=None, code=None) -> None:
-        self.responses.append(
-            {
-                "req_id": req_id,
-                "ok": ok,
-                "payload": payload or {},
-                "error": error,
-                "code": code,
-            }
-        )
-
-
-@pytest.mark.asyncio
-async def test_register_web_handlers_binds_container_file_client_for_agentos_router() -> None:
-    router = _make_router_with_runtime()
-    router_channel = _RecordingChannel()
-    app_web_handlers._register_web_handlers(  # noqa: SLF001 - test helper
-        app_web_handlers.WebHandlersBindParams(
-            channel=router_channel,
-            agent_client=router,
-        )
-    )
-    assert router_channel.container_file_client is router
-    assert "file.raw.read" not in router_channel.handlers
-    assert "file.raw.write" not in router_channel.handlers
-    assert "file.content.write" not in router_channel.handlers
-
-    ws_client = WebSocketAgentServerClient()
-    plain_channel = _RecordingChannel()
-    app_web_handlers._register_web_handlers(  # noqa: SLF001 - test helper
-        app_web_handlers.WebHandlersBindParams(
-            channel=plain_channel,
-            agent_client=ws_client,
-        )
-    )
-    assert plain_channel.container_file_client is None
 
 
 @pytest.mark.asyncio

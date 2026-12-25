@@ -1062,6 +1062,60 @@ async def test_backend_rejects_before_runtime_claim_settles_admission(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_admission_retries_transient_windows_replace_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    class _AcceptingBackend:
+        async def dispatch_parsed_request(self, ws, request, send_lock) -> None:
+            _ = ws, request, send_lock
+
+    sent: list[object] = []
+
+    async def capture(ws, wire):
+        _ = ws
+        sent.append(wire)
+        return True
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    monkeypatch.setattr("jiuwenswarm.server.front.admission.send_wire_payload", capture)
+    with lifecycle.resource_lock("session", "replace-session"):
+        lifecycle.save_locked("session", "replace-session", {"execution_state": {"executions": {}}})
+
+    target = lifecycle.resource_path("session", "replace-session")
+    original_replace = lifecycle.os.replace
+    attempts = 0
+
+    def flaky_replace(source, destination):
+        nonlocal attempts
+        if Path(destination) == target and attempts == 0:
+            attempts += 1
+            error = PermissionError(13, "Access is denied", str(destination))
+            error.winerror = 5
+            raise error
+        return original_replace(source, destination)
+
+    # Simulate Windows only inside lifecycle; pathlib must keep the host OS.
+    from unittest.mock import Mock
+
+    windows_os = Mock(wraps=lifecycle.os)
+    windows_os.name = "nt"
+    windows_os.replace = flaky_replace
+    monkeypatch.setattr(lifecycle, "os", windows_os)
+    readiness = Readiness()
+    readiness.mark_agent_ready()
+    admission = ExecutionAdmission(readiness)
+    admission.attach_backend(_AcceptingBackend())
+    request = _request(ReqMethod.CHAT_SEND, session_id="replace-session")
+
+    await admission.dispatch(object(), request, asyncio.Lock())
+
+    assert attempts == 1
+    assert "STATE_UNAVAILABLE" not in " ".join(map(str, sent))
+
+
+@pytest.mark.asyncio
 async def test_drain_rejects_new_execution(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[object] = []
 

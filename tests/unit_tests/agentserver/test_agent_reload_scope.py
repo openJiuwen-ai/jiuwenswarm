@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from e2a.wire_codec import parse_agent_server_wire_unary
-from jiuwenswarm.server.management import agents as agents_management_module
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server import agent_ws_server as agent_ws_server_module
@@ -1047,9 +1046,7 @@ def test_deep_adapter_rejects_invalid_default_model_even_when_other_cached_model
         "is_placeholder_api_base",
         lambda value: value == "https://api.example.invalid/v1",
     )
-    JiuWenSwarmDeepAdapter = interface_deep.JiuWenSwarmDeepAdapter
-
-    adapter = JiuWenSwarmDeepAdapter()
+    adapter = interface_deep.JiuWenSwarmDeepAdapter()
     invalid_default = _real_deep_reload_model("https://api.example.invalid/v1", "bad-default")
     valid_other = _real_deep_reload_model("https://real.provider.test/v1", "good-model")
     adapter._model = invalid_default
@@ -1705,7 +1702,7 @@ async def test_discovery_toggle_hot_reloads_tools_and_capture_without_resetting_
     try:
         config["symphony"]["orchestration"]["experience"]["enabled"] = True
         assert direct_route_mode(adapter._config_base_cache) == "off"
-        assert orchestration._direct_route_mode() == "confirm"
+        assert orchestration._direct_route_mode() == "auto"
         await adapter.reload_agent_config(config, {})
         discovered_tools = {tool.card.name: tool for tool in adapter._symphony_tools}
         assert "skillpack_distill" in discovered_tools
@@ -1713,7 +1710,7 @@ async def test_discovery_toggle_hot_reloads_tools_and_capture_without_resetting_
         assert "skillpack_distill" in {card.name for card in instance.ability_manager.list()}
         first_capture = adapter._symphony_graph_evolution_rail
         assert instance.is_registered_rail(first_capture)
-        assert direct_route_mode(orchestration._resolve_config_base()) == "confirm"
+        assert direct_route_mode(orchestration._resolve_config_base()) == "auto"
 
         token = DirectRouteToken("installed-pack", ("member-a", "member-b"), "revision-1", "explicit_picker")
         scope = _InvokeScope("toggle-session", "agent", instance.card.id)
@@ -1731,7 +1728,7 @@ async def test_discovery_toggle_hot_reloads_tools_and_capture_without_resetting_
         assert orchestration._active_states[scope] is state
 
         config["symphony"]["orchestration"]["experience"]["enabled"] = False
-        assert direct_route_mode(adapter._config_base_cache) == "confirm"
+        assert direct_route_mode(adapter._config_base_cache) == "auto"
         assert orchestration._direct_route_mode() == "off"
         await adapter.reload_agent_config(config, {})
         assert adapter._symphony_graph_evolution_rail is None

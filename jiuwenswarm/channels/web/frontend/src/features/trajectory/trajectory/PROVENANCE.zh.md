@@ -29,3 +29,5 @@ JiuwenSwarm 依据 MIT 许可证复制部分 DSH Trajectory 源码，并且仅�
 `../theme/` 以 `packages/client/ui-theme/src/styles` 的五个 token 样式表为来源，并将作用域限制到轨迹宿主；[`../theme/PROVENANCE.zh.md`](../theme/PROVENANCE.zh.md) 记录源版本和调整。[`../primitives/PROVENANCE.zh.md`](../primitives/PROVENANCE.zh.md) 记录本地复制的 React 基础组件。JiuwenSwarm 在构建或运行时不会解析上游 workspace 包。
 
 Goal 评估隔离：`model.ts` 增加独立评估读模型；`../client/TrajectoryExplorer.tsx` 在执行账本之外挂载宿主自有 `GoalAssessments`，复用 `TrajectoryTable` 查看完整请求。显式标记 goal_assessment 的请求不参与执行输入差分，不修改 DSH 上游源文件。
+
+Agent-Hint 请求记录属于 JiuwenSwarm 自有扩展。`record.ts`、`timeline.ts`、`../client/TrajectoryTable.tsx` 与 `../client/TrajectoryTimeline.tsx` 投影 Agent Core 发出的精简 `model_request` Span。扩展展示由历史轨迹内容决定，而不读取当前全局亲和开关：没有 Agent-Hint 记录的轨迹保持原有 Input / Model / Tools 时间轴；已加载轨迹中实际存在对应记录时，分别增加 Provider dispatch 或 KVC Lifecycle 泳道。普通亲和推理发送保留在所属 Turn/Step 内，显示为中性色 `PROVIDER` 行和空心虚线标记；KVC 管理请求位于 Turn 外的 `KVC Lifecycle`，显示为浅黄色 `KVC` 行和实心标记，完成后只追加推理侧成功状态、耗时以及失败时的简短原因。管理请求在压缩后的轮次间隔内保留其映射时间，不再被挪到模型色块一侧；所有管理请求保持在同一泳道，允许局部重叠，以确保横向位置严格遵循映射时间轴；DSH 上游源文件保持不变。

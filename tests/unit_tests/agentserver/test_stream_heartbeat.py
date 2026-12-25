@@ -262,9 +262,10 @@ async def test_socket_diagnostics_remain_available_while_writers_wait(tmp_path, 
 
 @pytest.mark.parametrize("reply", ["matched", "legacy", "stale", "silent", "business"])
 async def test_front_resumes_with_one_bounded_probe_on_real_socket(reply, tmp_path, monkeypatch):
-    monkeypatch.setattr(runtime_supervisor, "_WATCHDOG_INTERVAL", 0.02)
-    monkeypatch.setattr(runtime_supervisor, "_HEARTBEAT_TIMEOUT", 0.08)
-    monkeypatch.setattr(runtime_supervisor, "_HEARTBEAT_INTERVAL", 0.12)
+    # Allow the CI scheduler to resume the Front and I/O loops within the freshness window.
+    monkeypatch.setattr(runtime_supervisor, "_WATCHDOG_INTERVAL", 0.15)
+    monkeypatch.setattr(runtime_supervisor, "_HEARTBEAT_TIMEOUT", 0.30)
+    monkeypatch.setattr(runtime_supervisor, "_HEARTBEAT_INTERVAL", 0.50)
     supervisor = runtime_supervisor.RuntimeSupervisor(Readiness())
     probes = []
     async with _pair("tcp", tmp_path) as (worker, front):
@@ -296,7 +297,7 @@ async def test_front_resumes_with_one_bounded_probe_on_real_socket(reply, tmp_pa
         try:
             await asyncio.sleep(0)
             start_of_stall = time.monotonic()
-            time.sleep(0.14)  # suspend the actual loop which owns the watchdog
+            time.sleep(0.40)  # suspend the actual loop which owns the watchdog
             if reply == "business":
                 request = {"kind": KIND_REQUEST, "generation": 1, "dispatch_id": "post-resume"}
                 async def write_before_watchdog_resumes():

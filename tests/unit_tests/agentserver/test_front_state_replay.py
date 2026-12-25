@@ -88,9 +88,11 @@ def test_push_failure_keeps_frame_and_replay_delivers(isolated_sessions):
     wire = forwarder.sent[0]
     delta = wire["body"]["delta"]
     assert delta["event_type"] == "chat.processing_status"
+    assert delta["request_id"] == "req-1"
     assert delta["runtime_state_revision"] == 4
     assert delta["is_processing"] is False
     assert wire["session_id"] == "s1"
+    assert wire["request_id"] == "req-1"
 
 
 def test_successful_push_also_records_for_later_replay(isolated_sessions):

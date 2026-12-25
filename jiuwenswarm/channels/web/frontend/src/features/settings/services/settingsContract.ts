@@ -32,6 +32,8 @@ export type ModelValidationPayload = {
   model: string;
   model_provider: string;
   reasoning_level: string | undefined;
+  /** Stable persisted model ID so sg:// references can be binding-checked. */
+  model_id?: string;
   /** Output limit from the unsaved draft; null explicitly tests the unlimited setting. */
   max_tokens?: number | null;
   endpoint_profile?: string;
@@ -73,6 +75,7 @@ const yamlField = (
  */
 export const SETTINGS_CONFIG_FIELDS: readonly ConfigFieldContract[] = [
   yamlField('memory_portal_enabled', 'memory', 'boolean', 'memory.builtin.jiuwen.portal.enabled'),
+  envField('embed_enabled', 'models', 'boolean', 'EMBED_ENABLED'),
   envField('embed_api_base', 'models', 'text', 'EMBED_API_BASE'),
   envField('embed_api_key', 'models', 'text', 'EMBED_API_KEY'),
   envField('embed_model', 'models', 'text', 'EMBED_MODEL'),
@@ -409,6 +412,7 @@ export function buildModelValidationPayload(model: ModelEntry): ModelValidationP
     model_provider: model.model_provider,
     reasoning_level: model.reasoning_level,
   };
+  if (model.model_id) payload.model_id = model.model_id;
   if (model.max_tokens !== undefined) payload.max_tokens = model.max_tokens;
   if (model.endpoint_profile) payload.endpoint_profile = model.endpoint_profile;
   if (model.vendor_key) payload.vendor_key = model.vendor_key;

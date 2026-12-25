@@ -2633,7 +2633,8 @@
   gap: 8px;
   padding: 0 4px;
   border-radius: 0 0 24px 24px;
-  background: var(--color-action-secondary);
+  /* 与输入框外层同一表面：默认即次要操作区底色，主题背景下随外层一起透明 */
+  background: var(--color-chat-composer-context-surface);
 }
 
 .chat-work-select {
@@ -2652,7 +2653,7 @@
   padding: 0 12px;
   border: 0;
   border-radius: 8px;
-  background: var(--color-action-secondary);
+  background: var(--color-chat-composer-context-surface);
   color: var(--color-text-primary);
   font-size: 12px;
   line-height: 18px;
@@ -3734,16 +3735,23 @@
    行高撑出来的比例）在这里显得头像和文字都小、行内空白却很多（用户 2026-08-18 反馈）。这里只加
    限定在 .chat-extension-picker__item 下的覆盖，不改共享基类，旧版技能下拉（InputArea.tsx 的
    .chat-skill-select__menu）不受影响。 */
+.chat-extension-picker__item .chat-skill-select__item-main {
+  display: flex;
+  align-items: center;
+}
+
 .chat-extension-picker__item .chat-skill-select__avatar {
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   border-radius: 4px;
   font-size: 11px;
 }
 
 .chat-extension-picker__item .chat-skill-select__item-name {
+  min-width: 0;
   font-size: 13px;
-  display: inline-flex;
+  line-height: 20px;
+  display: flex;
   align-items: center;
   gap: 6px;
 }
@@ -4299,6 +4307,84 @@
   min-width: 0;
 }
 
+.chat-input-actions__plugin-slot {
+  min-width: 0;
+  max-width: 240px;
+  max-height: 32px;
+  flex: 0 1 auto;
+  gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.chat-input-actions__plugin-slot--hidden {
+  display: none;
+}
+
+.chat-input-actions__plugin-slot > .webui-host-instance {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.chat-input-actions__plugin-btn.ant-btn {
+  max-width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding-inline: 8px;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.chat-input-actions__plugin-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.chat-input-actions__plugin-btn-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-input-actions__plugin-btn.ant-btn-icon-only {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+.chat-input-actions__plugin-dropdown {
+  max-width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding-inline: 8px;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.chat-input-actions__plugin-dropdown .webui-box {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.chat-input-actions__plugin-dropdown .ant-typography {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-input-actions__plugin-dropdown.webui-dropdown__trigger--icon {
+  width: 28px;
+  padding: 0;
+}
+
 .chat-input-btn {
   /* Keep the action hit targets intact when the model label needs to shrink. */
   flex: 0 0 auto;
@@ -4406,11 +4492,74 @@
   height: 16px;
 }
 
+@container (max-width: 440px) {
+  .chat-input-toolbar {
+    gap: 8px;
+    padding-inline: 12px;
+  }
+
+  .chat-input-toolbar-left {
+    gap: 8px;
+  }
+
+  .chat-input-actions {
+    gap: 4px;
+  }
+
+  /* Collapse plugin slot controls with an icon/media element to icon-only before
+     the toolbar runs out of horizontal space alongside the left pickers and model selector. */
+  .chat-input-actions__plugin-btn.ant-btn:has(.chat-input-actions__plugin-btn-icon) {
+    width: 28px;
+    padding: 0;
+    gap: 0;
+  }
+
+  .chat-input-actions__plugin-btn.ant-btn:has(.chat-input-actions__plugin-btn-icon) .chat-input-actions__plugin-btn-label {
+    display: none;
+  }
+
+  .chat-input-actions__plugin-dropdown:has(.chat-input-actions__plugin-media) {
+    width: 28px;
+    padding: 0;
+  }
+
+  .chat-input-actions__plugin-dropdown:has(.chat-input-actions__plugin-media) .chat-input-actions__plugin-text {
+    display: none;
+  }
+
+  .chat-input-actions__plugin-slot .ant-select {
+    max-width: 120px;
+  }
+}
+
+@container (max-width: 360px) {
+  .chat-mode-select__trigger {
+    width: 28px;
+    padding-inline: 0;
+    justify-content: center;
+  }
+
+  .chat-mode-select__trigger .chat-mode-select__label,
+  .chat-mode-select__trigger .chat-mode-select__chevron {
+    display: none;
+  }
+
+  .chat-work-select__trigger {
+    width: 28px;
+    padding-inline: 0;
+    justify-content: center;
+  }
+
+  .chat-work-select__trigger span {
+    display: none;
+  }
+}
+
 @container (max-width: 300px) {
   .chat-input-toolbar {
     flex-wrap: wrap;
-    gap: 8px;
-    padding-inline: 12px;
+    gap: 6px;
+    padding-inline: 10px;
   }
 
   .chat-input-attachment-grid {
@@ -4425,19 +4574,21 @@
   .chat-input-toolbar-left {
     flex: 0 1 auto;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 6px;
   }
 
   .chat-input-actions {
     flex-shrink: 0;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    gap: 4px;
     max-width: 100%;
     margin-inline-start: auto;
   }
 
   .chat-mode-select__trigger {
-    width: 34px;
-    padding-inline: 10px;
+    width: 28px;
+    padding-inline: 0;
+    justify-content: center;
   }
 
   .chat-mode-select__trigger .chat-mode-select__label,
@@ -4446,8 +4597,9 @@
   }
 
   .chat-work-select__trigger {
-    width: 30px;
-    padding-inline: 8px;
+    width: 28px;
+    padding-inline: 0;
+    justify-content: center;
   }
 
   .chat-work-select__trigger span {
@@ -4697,6 +4849,11 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+/* 页内插件把品牌名和欢迎语都留空时，标题行不占位置 */
+.chat-welcome__heading:empty {
+  display: none;
 }
 
 /* 视口 ≤930px 时缩小欢迎标题字号（原为 JS 断点 isMdDown/900px 控制，2026-09-03 改为 CSS 媒体查询并上调阈值） */

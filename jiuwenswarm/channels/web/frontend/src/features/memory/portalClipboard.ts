@@ -1,13 +1,12 @@
 import { writeClipboardFallback } from '../../utils/writeClipboard';
+import { getPortalDocument } from './portalDocument';
 
 const installedDocuments = new WeakSet<Document>();
 
 /** Add a write-only compatibility layer to the same-origin Portal document. */
 export function installPortalClipboard(frame: HTMLIFrameElement, failureMessage: string): void {
-  const targetDocument = frame.contentDocument;
+  const targetDocument = getPortalDocument(frame);
   if (!targetDocument || installedDocuments.has(targetDocument)) return;
-  if (targetDocument.location.origin !== frame.ownerDocument.location.origin) return;
-  if (!['/portal', '/portal/'].includes(targetDocument.location.pathname)) return;
   const targetNavigator = targetDocument.defaultView?.navigator;
   if (!targetNavigator) return;
 

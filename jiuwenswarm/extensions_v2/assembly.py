@@ -154,6 +154,7 @@ def _host_registrations(
             bus,
             assembly.webui,
             file_service=getattr(server, "session_workspace_files", None),
+            surface_reader=getattr(server, "session_surfaces", None),
             compact_service=assembly.compact,
             authorization_service=assembly.authorization,
             request_invocation_guard=assembly.manager.is_active_invocation,

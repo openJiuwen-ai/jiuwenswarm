@@ -7,7 +7,7 @@ import type { WebUIPreferenceBinding } from './wire.ts';
 import type { WebUISlotScope } from '../catalog/types.ts';
 
 export interface WebUINormalizedTarget {
-  /** Runtime address: the chat id, the draft key, or empty for an application instance. */
+  /** The conversation ID, or empty for the current draft and application slots. */
   sessionId: string;
   slotId: string;
   packageId: string;

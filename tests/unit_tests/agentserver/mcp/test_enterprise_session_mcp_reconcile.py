@@ -36,6 +36,35 @@ def _child(servers: list[object]) -> SimpleNamespace:
 
 
 @pytest.mark.asyncio
+async def test_app_mcp_reconcile_replaces_changed_instance_off_loop(monkeypatch):
+    import threading
+
+    name = "jwapp_demo"
+    child = _child([])
+    child._session_selected_mcp.add(name)
+    child._registered_mcp_servers = {
+        "jwapp_demo-old": SimpleNamespace(server_name=name, server_path="http://localhost/mcp"),
+    }
+    child.has_app_mcp_endpoint = MethodType(JiuWenSwarmDeepAdapter.has_app_mcp_endpoint, child)
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._get_or_create_session_adapter = AsyncMock(return_value=child)
+    main = threading.get_ident()
+    entry = {"url": "http://localhost/mcp", "server_id": "jwapp_demo-old"}
+
+    def lookup(server):
+        assert server == name and threading.get_ident() != main
+        return entry
+
+    monkeypatch.setattr(interface_deep_mod, "get_mcp_server_config", lookup)
+    await adapter.reconcile_session_mcp("session-a", [name])
+    child.unregister_mcp_by_name.assert_not_awaited()
+    entry["server_id"] = "jwapp_demo-new"
+    await adapter.reconcile_session_mcp("session-a", [name])
+    child.unregister_mcp_by_name.assert_awaited_once_with(name)
+    child.register_mcp_by_name.assert_awaited_once_with(name)
+
+
+@pytest.mark.asyncio
 async def test_enterprise_mcp_names_normalize_and_filter_entries():
     child = _child([
         None, "invalid", {}, {"name": "   "}, {"name": None},

@@ -744,7 +744,8 @@ class GroupTaskPolicyRail(DeepAgentRail):
         from jiuwenswarm.agents.swarm.group_org_bootstrap import finish_organization_member_turn
         from jiuwenswarm.server.runtime.group_questions import GroupQuestions
 
-        if read_group(self.context.session_id) is None:
+        group = read_group(self.context.session_id)
+        if group is None or group.get("status") == "deleting":
             return
         if getattr(ctx, "extra", {}).pop("swarm_group_route_waiting", False):
             return
@@ -774,13 +775,17 @@ class GroupTaskPolicyRail(DeepAgentRail):
             return
         if active["status"] == "paused":
             return
-        await store.update(
-            active["execution_id"],
-            expected_status=active["status"],
-            expected_control_epoch=getattr(ctx, "extra", {}).get(_CONTROL_EPOCH, 0),
-            status="interrupted",
-            phase="result_not_submitted",
-        )
+        try:
+            await store.update(
+                active["execution_id"],
+                expected_status=active["status"],
+                expected_control_epoch=getattr(ctx, "extra", {}).get(_CONTROL_EPOCH, 0),
+                status="interrupted",
+                phase="result_not_submitted",
+            )
+        except GroupError as exc:
+            if exc.code != "GROUP_BUSY":
+                raise
 
 
 @harness_element(kind=ElementKind.TOOL, name=START_TASK, description="Create a group execution.")

@@ -977,7 +977,7 @@ body.workspace-resize-active iframe {
 
   .chat-bubble.user {
     border-color: transparent;
-    background: var(--color-connector-tool-icon-surface);
+    background: var(--color-chat-bubble-user);
     width: fit-content;
     max-width: calc(100% - 88px);
     margin-left: auto;
@@ -985,9 +985,10 @@ body.workspace-resize-active iframe {
 
   .chat-bubble.assistant {
     border-color: transparent;
-    background: transparent;
-    border-radius: 0;
-    padding: 0;
+    background: var(--color-chat-bubble-assistant);
+    /* 外观为助手气泡设置底色时同时给出内边距与圆角，默认无气泡 */
+    border-radius: var(--chat-bubble-assistant-radius, 0);
+    padding: var(--chat-bubble-assistant-padding, 0);
     color: var(--color-text-primary);
   }
 
@@ -1816,6 +1817,13 @@ body.workspace-resize-active iframe {
 
   [data-timeline-scroll-root] {
     overflow-anchor: none;
+  }
+
+  /* 对话区文字：主文字与次要文字（名称、时间、耗时、操作图标）在对话时间线内改读对话变量，
+     默认值即全局文字变量，外观可只调整对话区而不影响其他页面 */
+  .chat-timeline {
+    --color-text-primary: var(--color-chat-message-text);
+    --color-text-meta: var(--color-chat-message-meta);
   }
 
   .chat-timeline>*,

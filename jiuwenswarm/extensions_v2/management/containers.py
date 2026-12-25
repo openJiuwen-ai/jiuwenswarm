@@ -48,20 +48,24 @@ from openjiuwen.core.extension.errors import operation_error
 from openjiuwen.core.extension.manifest import load_manifest, parse_manifest_mapping
 from openjiuwen.core.extension.package_manager import PackageManager, _assert_no_symlinks
 from openjiuwen.core.extension.schema.manifest import Manifest
-from openjiuwen.core.extension.selection import build_startup_plan, resolve_install_set
 from openjiuwen.core.extension.versions import parse_version, specifier_matches
 
 from agent_gateway.common.extension_packages import (
     STATE_VERSION, PreparedPackages, builtin_ids, builtin_members, bundle_blocked, check_ids,
 )
+from jiuwenswarm.common.edition import is_enterprise
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.builtin_packages import stage_package
 from jiuwenswarm.extensions_v2.management.registry import _record_recovery_change
+from jiuwenswarm.extensions_v2.management.webui_conflicts import order_source_indices, select_webui
 from jiuwenswarm.extensions_v2.manifest_io import (
     DOMAIN_AGENT_SERVER,
     DOMAIN_GATEWAY,
     DOMAIN_WEBUI,
-    WebUIStartupCandidates,
+    legacy_webui_enabled,
+)
+from jiuwenswarm.extensions_v2.webui_loading import (
+    WebUISelectionChanged, WebUISelectionState, select_webui_roots, selected_webui_versions, webui_startup_plan,
 )
 from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ActiveInstance,
@@ -105,6 +109,7 @@ class ContainerOutcome:
     error: str = ""
     conflict_pending: bool = False
     conflict_operation_id: str = ""
+    webui_published: bool = False
 
     def projection(self) -> dict[str, Any]:
         return {
@@ -145,26 +150,24 @@ async def install_sources(
         )
         if pending is not None:
             return pending
-    await asyncio.to_thread(reject_batch_cycles, Path(manager.install_dir), store, sources)
-    outcomes: list[ContainerOutcome] = []
-    for source in sources:
-        outcomes.append(
-            await _install_one(
-                manager, store, Path(source), origin=origin, asset_id=asset_id,
-                version=version, timeout=timeout, preempt=preempt,
-                require_all_members=require_all_members,
-                discard_on_failure=discard_on_failure,
-                reject_installed=reject_installed,
-                resume=resume,
-            )
+    order = await asyncio.to_thread(batch_install_order, Path(manager.install_dir), store, sources)
+    outcomes: dict[int, ContainerOutcome] = {}
+    for index in order:
+        outcomes[index] = await _install_one(
+            manager, store, Path(sources[index]), origin=origin, asset_id=asset_id,
+            version=version, timeout=timeout, preempt=preempt,
+            require_all_members=require_all_members,
+            discard_on_failure=discard_on_failure,
+            reject_installed=reject_installed,
+            resume=resume,
         )
-    return outcomes
+    return [outcomes[index] for index in range(len(sources))]
 
 
 async def preflight_conflicts(
     manager: Any, sources: Sequence[Path], *, origin: str, asset_id: str, version: str,
     preempt: bool, reject_installed: bool, discard_on_failure: bool,
-    origins: Mapping[Path, tuple[str, str]] | None = None,
+    origins: Sequence[tuple[str, str]] | None = None,
     workflow: str = "container",
 ) -> list[ContainerOutcome] | None:
     """Validate source identity and let Core diagnose before any store mutation."""
@@ -176,10 +179,9 @@ async def preflight_conflicts(
     policy = PreparedPackages(manager.install_dir)
     prepared: list[tuple[Path, Sequence[tuple[Any, Path]], dict[str, str]]] = []
     projections: list[tuple[str, str, str]] = []
-    has_backend = False
     store = ExtensionInstallState.for_install_dir(manager.install_dir)
     try:
-        for source in sources:
+        for index, source in enumerate(sources):
             try:
                 opened = await asyncio.to_thread(_open_source, Path(source))
                 opened_sources.append(opened)
@@ -188,6 +190,7 @@ async def preflight_conflicts(
                 if document is None:
                     return None
                 bundle = is_bundle_document(document)
+                operation = workflow
                 if bundle:
                     spec = read_bundle_spec(root, validate_dependencies=False, conflict_detection=True)
                     check_ids((spec.bundle_id, *(item.package_id for item in spec.members)), policy.reserved)
@@ -202,16 +205,22 @@ async def preflight_conflicts(
                     projections.append((spec.bundle_id, spec.version, "bundle"))
                 else:
                     manifest = load_manifest(root, require_domain=True)
+                    if manifest.domain == DOMAIN_WEBUI:
+                        await asyncio.to_thread(_validate_webui, root)
                     check_ids((manifest.package_id,), policy.reserved)
                     if store.get_bundle(manifest.package_id) is not None:
                         return None
                     _reject_domain_conflict(store, manifest.package_id, manifest.domain or "")
+                    target = Path(manager.install_dir) / manifest.package_id / manifest.version
+                    record = store.get(manifest.package_id, manifest.version)
+                    if manifest.domain == DOMAIN_WEBUI and root == target and record is not None:
+                        operation = "enable_webui"
                     _reject_digest_conflict(
                         store, manifest.package_id, manifest.version, _package_digest(root),
                         webui_source=root if manifest.domain == DOMAIN_WEBUI else None,
-                        target=Path(manager.install_dir) / manifest.package_id / manifest.version,
+                        target=target,
                     )
-                    if reject_installed and store.get(manifest.package_id, manifest.version) is not None:
+                    if reject_installed and record is not None:
                         return None
                     members = ((manifest, root),)
                     projections.append((manifest.package_id, manifest.version, "package"))
@@ -225,14 +234,11 @@ async def preflight_conflicts(
                 for member, _ in members:
                     if member.domain not in domains:
                         return None
-                    if member.domain in _KNOWN_DOMAINS:
-                        has_backend = True
-                source_origin, source_asset = origin, asset_id
-                if origins:
-                    source_origin, source_asset = origins.get(Path(source), (origin, asset_id))
+                source_origin, source_asset = origins[index] if origins is not None else (origin, asset_id)
                 prepared.append((root, members, {
-                    "workflow": workflow, "origin": source_origin,
-                    "asset_id": source_asset, "version": version,
+                    "workflow": operation, "origin": source_origin,
+                    "asset_id": source_asset,
+                    "version": projections[-1][1] if operation == "enable_webui" else version,
                     "preempt": str(preempt).lower(),
                     "reject_installed": str(reject_installed).lower(),
                     "discard_on_failure": str(discard_on_failure).lower(),
@@ -240,9 +246,6 @@ async def preflight_conflicts(
             except ExtensionFailure:
                 # Invalid candidates follow the ordinary installation failure path.
                 return None
-        # A WebUI-only request has no backend candidate. A mixed batch must still be checked as a unit.
-        if not has_backend:
-            return None
         operation_ids = await preflight(prepared)
         if not operation_ids:
             return None
@@ -303,10 +306,15 @@ async def _install_one(
         if policy.prepared:
             manifest = replace(manifest, enable=policy.install_enabled(root, manifest))
         async with _WEBUI_LIFECYCLE if manifest.domain == DOMAIN_WEBUI else nullcontext():
-            return await _install_single(
+            outcome = await _install_single(
                 manager, store, root, manifest, origin=origin, asset_id=asset_id, timeout=timeout,
                 reject_installed=reject_installed, require_all_members=require_all_members, resume=resume,
             )
+        # Both direct installs and resumed installs go through this commit.
+        # Other tabs cannot rely on the initiating page's local refresh.
+        if outcome.webui_published:
+            await notify_ui([manifest.package_id], domain=DOMAIN_WEBUI)
+        return outcome
     finally:
         await asyncio.to_thread(opened.close)
 
@@ -862,7 +870,7 @@ async def _install_single(
     )
     if same_version_standalone and target.is_dir():
         # The Gateway can claim the version before its runtime has loaded it.
-        if not reject_installed and record is not None and _is_active_record(record):
+        if not reject_installed and record is not None and is_active_record(record):
             report = _success_report(package_id)
         else:
             report = ActivationReport(
@@ -917,8 +925,9 @@ async def _install_single(
             overall_status="disabled",
         )
 
-    enabled = manifest.enable or (domain == DOMAIN_WEBUI and record is not None)
-    state = _dependency_state(requires, store) if enabled else "ready"
+    enabled = manifest.enable or (domain == DOMAIN_WEBUI and record is not None and not resume)
+    check_dependencies = _webui_dependency_state if domain == DOMAIN_WEBUI else _dependency_state
+    state = check_dependencies(requires, store) if enabled else "ready"
     if state == "failed":
         raise ExtensionFailure(
             StatusCode.EXTENSION_DEPENDENCY_NOT_MET,
@@ -1074,6 +1083,11 @@ def _webui_publisher():
     return WebUIPackageManager(get_user_workspace_dir())
 
 
+def webui_host_version() -> str | None:
+    """Check against the same version used when committing the browser release."""
+    return _webui_publisher().host_version
+
+
 def _validate_webui(root: Path) -> None:
     try:
         _webui_publisher().validate_source(root)
@@ -1081,7 +1095,18 @@ def _validate_webui(root: Path) -> None:
         raise ExtensionFailure(StatusCode.EXTENSION_MANIFEST_INVALID, reason=str(exc)) from exc
 
 
-def _is_active_record(record: ExtensionInstallRecord) -> bool:
+def webui_snapshot(store: ExtensionInstallState) -> ExtensionInstallState:
+    """Use startup's switch and commit rules for a single WebUI query or retry."""
+    data = store.shared.read()
+    if data.get("schema_version") != STATE_VERSION:
+        return store
+    snapshot = ExtensionInstallState(store.path)
+    snapshot.shared = WebUISelectionState(store.path, data)
+    return snapshot
+
+
+def is_active_record(record: ExtensionInstallRecord) -> bool:
+    """Distinguish a loaded copy from a provisional startup selection."""
     return record.active and record.enabled and record.status == "active"
 
 
@@ -1090,6 +1115,14 @@ def matches_webui_copy(item: ExtensionInstallRecord, package_id: str | None, ver
     if item.domain != DOMAIN_WEBUI or (package_id is not None and item.package_id != package_id):
         return False
     return not version or item.version == version
+
+
+def webui_switch_target(store: ExtensionInstallState, package_id: str) -> ExtensionInstallRecord | None:
+    """Use the same version for the enable trial and the actual switch."""
+    if store.shared.read().get("schema_version") == STATE_VERSION:
+        return store.get(package_id)
+    copies = (item for item in store.packages() if matches_webui_copy(item, package_id))
+    return max(copies, key=lambda item: (item.active, item.installed_at), default=None)
 
 
 def _webui_install_order(records: Iterable[ExtensionInstallRecord]) -> list[str]:
@@ -1106,6 +1139,29 @@ def _builtin_webui(data: Mapping[str, Any]) -> dict[str, ExtensionInstallRecord]
         )
         for root, item in builtin_members(data) if item["domain"] == DOMAIN_WEBUI
     }
+
+
+def _webui_dependency_state(
+    requires: Sequence[tuple[str, str]], store: ExtensionInstallState,
+) -> Literal["ready", "waiting", "failed"]:
+    """Only a selected WebUI provider currently loading can justify a background wait."""
+    if not requires:
+        return "ready"
+    providers = {
+        item.package_id: item for item in store.packages()
+        if item.domain == DOMAIN_WEBUI and item.active and item.enabled
+    }
+    providers.update(_builtin_webui(store.shared.read()))
+    waiting = False
+    for package_id, spec in requires:
+        item = providers.get(package_id)
+        if not item or not _matches_dependency(item.version, spec):
+            return "failed"
+        if item.status == "pending":
+            waiting = True
+        elif item.status != "active":
+            return "failed"
+    return "waiting" if waiting else "ready"
 
 
 def _publish_webui(
@@ -1126,11 +1182,11 @@ def _publish_webui(
     records.extend(_builtin_webui(data).values())
     if operation == "uninstall":
         records = [item for item in records if not matches_webui_copy(item, target, uninstall_version)]
-    selected = {item.package_id: item for item in records if _is_active_record(item)}
+    selected = {item.package_id: item for item in records if is_active_record(item)}
     requires_target = operation in {"install", "enable", "reload"}
     if requires_target:
         selected[target] = record
-    elif operation == "disable":
+    elif operation == "disable" and selected.get(target) == record:
         selected.pop(target, None)
 
     try:
@@ -1174,6 +1230,17 @@ def _publish_webui(
         )
         for package_id in failures:
             prepared.pop(package_id, None)
+        # Only removing the active copy can break a live consumer. Keep a
+        # standby uninstall independent of the other version still serving it.
+        if operation in {"disable", "uninstall"} and target not in selected:
+            for consumer in dependents[target]:
+                if consumer not in prepared:
+                    continue
+                manifest = prepared[consumer].package.manifest
+                raise ExtensionFailure(
+                    StatusCode.EXTENSION_PACKAGE_IN_USE, package_id=target, dependents=consumer,
+                    dependent_name=manifest.display_name, dependent_name_en=manifest.display_name_en,
+                )
         _webui_publisher().publish_prepared(
             prepared, commit=lambda: commit(updates), installed=_webui_install_order(records),
             reactivate=target if operation == "reload" else None,
@@ -1185,16 +1252,39 @@ def _publish_webui(
         logger.warning("[ExtensionsV2] could not publish %s@%s: %s", item.package_id, item.version, item.error)
 
 
+def _read_startup_manifests(
+    package_store: PackageManager, selected: Sequence[Path], failures: dict[Path, str],
+) -> list[tuple[Path, Manifest]]:
+    manifests = []
+    for root in selected:
+        try:
+            package_store.require_managed_root(root)
+            manifests.append((root, package_store.read_manifest(root)))
+        except ExtensionFailure:
+            failures[root] = "Cannot read WebUI package manifest"
+            logger.warning("Cannot read WebUI package %s", root, exc_info=True)
+    return manifests
+
+
 async def load_webui_installed(
-    install_dir: Path, roots: Sequence[tuple[Path, Manifest]], backend_ids: set[str], *, recovery_dir: Path,
+    install_dir: Path, roots: Sequence[tuple[Path, Manifest]] | None, backend_ids: set[str], *, recovery_dir: Path,
 ) -> list[ActivationReport]:
     """Publish the WebUI part of the V2 startup snapshot without importing code."""
+    if is_enterprise():
+        return []
     async with _WEBUI_LIFECYCLE:
-        return await run_file_operation(partial(_load_webui_installed, install_dir, roots, backend_ids, recovery_dir))
+        while True:
+            try:
+                return await run_file_operation(partial(
+                    _load_webui_installed, install_dir, roots, backend_ids, recovery_dir,
+                ))
+            except WebUISelectionChanged:
+                # Re-read the winning installation inside the publication lifecycle.
+                continue
 
 
 def _load_webui_installed(
-    install_dir: Path, roots: Sequence[tuple[Path, Manifest]], backend_ids: set[str], recovery_dir: Path,
+    install_dir: Path, roots: Sequence[tuple[Path, Manifest]] | None, backend_ids: set[str], recovery_dir: Path,
 ) -> list[ActivationReport]:
     from jiuwenswarm.extensions_v2.management.webui_package_manager import (
         PreparedWebUIPackage,
@@ -1205,6 +1295,7 @@ def _load_webui_installed(
     publisher = _webui_publisher()
     store = ExtensionInstallState.for_install_dir(install_dir)
     package_store = PackageManager(install_dir, domain=DOMAIN_WEBUI)
+    startup = roots is None
     data = store.shared.read()
     reserved = builtin_ids(data)
     builtin = _builtin_webui(data)
@@ -1212,11 +1303,26 @@ def _load_webui_installed(
         package_store.register_managed_root(
             item.package_id, item.version, Path(item.install_path), read_only_store=Path(data["builtin_install_dir"]),
         )
+    failures: dict[Path, str] = {}
+    if roots is None:
+        policy = PreparedPackages(install_dir)
+        selected = select_webui_roots(policy, data)
+        package_store.switches = policy
+        store.shared = policy.state
+        # A rejected switch participates in version selection as off, but is not a user disable.
+        invalid_switches = {
+            install_dir / row["package_id"] / row["version"] for row in data.get("packages", ())
+            if row.get("domain") == DOMAIN_WEBUI and not isinstance(row.get("enabled"), bool)
+        }
+        for root in invalid_switches.intersection(selected):
+            failures[root] = "Invalid WebUI package switch"
+        roots = _read_startup_manifests(package_store, selected, failures)
     stored = [item for item in store.packages() if item.package_id not in reserved]
-    choices = WebUIStartupCandidates(stored)
-    existing = choices.existing
+    existing = {(item.package_id, item.version): item for item in stored if item.domain == DOMAIN_WEBUI}
+    legacy_enabled = legacy_webui_enabled(stored) if not startup else None
     backend_ids = backend_ids | {item.package_id for item in stored if item.domain and item.domain != DOMAIN_WEBUI}
-    discovered = {}
+    # A copy outside the selected version set is still an installed copy.
+    discovered = existing.copy() if startup else {}
     candidates: dict[str, list[Manifest]] = defaultdict(list)
     reports = []
     for root, manifest in roots:
@@ -1225,51 +1331,70 @@ def _load_webui_installed(
             if package_id in builtin:
                 expected = Path(builtin[package_id].install_path)
             else:
-                if package_id in reserved:
+                # Prepared roots already exclude reserved IDs. A selected copy claiming
+                # one during discovery changed identity and must fail under its original ID.
+                if package_id in reserved and not startup:
                     continue
-                if package_id in backend_ids or store.get_bundle(package_id) is not None:
+                if package_id in reserved or package_id in backend_ids or store.get_bundle(package_id) is not None:
                     raise ExtensionFailure(StatusCode.EXTENSION_DUPLICATE_PACKAGE_ID, package_id=package_id)
                 _reject_domain_conflict(store, package_id, DOMAIN_WEBUI)
                 expected = install_dir / package_id / version
-            package_store.require_managed_root(root)
+            if not startup:
+                package_store.require_managed_root(root)
             package_store.validate_manifest(manifest)
             if root != expected or manifest.is_bundle:
                 raise ExtensionFailure(
                     StatusCode.EXTENSION_MANIFEST_INVALID, reason="WebUI manifest does not match its V2 install path",
                 )
         except ExtensionFailure as exc:
-            reports.append(_failure_report(package_id, exc.message))
+            # A changed manifest may no longer name the copy that was selected.
+            if startup and root.parent.parent == install_dir:
+                failures[root] = exc.message
+            else:
+                reports.append(_failure_report(package_id, exc.message))
             logger.warning("[ExtensionsV2] cannot discover %s@%s: %s", package_id, version, exc.message)
             continue
 
         record = existing.get((package_id, version))
+        if data.get("schema_version") == STATE_VERSION and not record and package_id not in builtin:
+            # A concurrent uninstall may have retired a root since the Web process read its snapshot.
+            continue
         discovered[package_id, version] = record or ExtensionInstallRecord(
             package_id=package_id, version=version, domain=DOMAIN_WEBUI, origin="user", install_path=str(root),
+            enabled=manifest.enable, active=False,
         )
-        if package_id in builtin or choices.eligible(manifest):
-            candidates[package_id].append(replace(manifest, enable=True))
+        if legacy_enabled is not None:
+            if package_id not in builtin and not legacy_enabled(manifest):
+                continue
+            manifest = replace(manifest, enable=True)
+        candidates[package_id].append(manifest)
 
-    plan = build_startup_plan(tuple(item for versions in candidates.values() for item in versions), ())
-    compatible = resolve_install_set(plan.ordered, (), publisher.host_version)
+    selection = select_webui(install_dir, data, tuple(discovered.values()), publisher.host_version, starting=True)
+    for package_id in selection.blocked:
+        candidates.pop(package_id, None)
+    plan = webui_startup_plan([item for versions in candidates.values() for item in versions], publisher.host_version)
     updates: dict[tuple[str, str], ExtensionInstallRecord] = {}
     prepared: dict[str, PreparedWebUIPackage] = {}
 
+    for key, record in discovered.items():
+        if record.package_id not in selection.blocked:
+            continue
+        if selection.roots.get(record.package_id) == Path(record.install_path):
+            updates[key] = replace(record, active=False, enabled=True, status="pending", error="")
+
     def fail(record: ExtensionInstallRecord, message: str) -> None:
         updates[record.package_id, record.version] = replace(
-            record, active=False, enabled=True, status="failed", error=message,
+            record, active=False, status="failed", error=message,
         )
         logger.warning("[ExtensionsV2] could not publish %s@%s: %s", record.package_id, record.version, message)
         reports.append(_failure_report(record.package_id, message))
 
-    for rejection in (*plan.rejected, *compatible.rejected):
+    for rejection in plan.rejected:
         manifest = max(candidates[rejection.package_id], key=lambda item: parse_version(item.version))
         record = discovered[manifest.package_id, manifest.version]
-        if record.status == "pending" and rejection.error.status is StatusCode.EXTENSION_DEPENDENCY_NOT_MET:
-            # The existing recovery task resumes this install and handles failed or late dependencies.
-            continue
         fail(record, rejection.error.message)
 
-    for manifest in compatible.ordered:
+    for manifest in plan.ordered:
         package_id = manifest.package_id
         key = package_id, manifest.version
         try:
@@ -1294,7 +1419,14 @@ def _load_webui_installed(
         )
 
     for key, record in existing.items():
-        if key in updates or (record.status == "pending" and key in discovered):
+        if key in updates:
+            continue
+        # Installation preparation marks new selections pending before their first validation.
+        failure = failures.get(install_dir / record.package_id / record.version)
+        if failure and (record.active or record.status in {"pending", "active", "failed"}):
+            fail(record, failure)
+            continue
+        if record.status == "pending" and key in discovered:
             continue
         if record.package_id in prepared and (record.active or record.enabled):
             updates[key] = _retired(record)
@@ -1304,11 +1436,34 @@ def _load_webui_installed(
         if key not in existing and key not in updates:
             updates[key] = replace(record, enabled=False, active=False, status="disabled")
 
+    if startup:
+        # Even an empty release must clear malformed claims: the management reader
+        # defaults a missing active flag to True, including on a disabled copy.
+        for row in data.get("packages", ()):
+            if row.get("domain") == DOMAIN_WEBUI and not isinstance(row.get("active"), bool):
+                key = row["package_id"], row["version"]
+                if key in existing:
+                    updates.setdefault(key, existing[key])
+
     def commit() -> None:
-        store.upsert_many(tuple(row for row in updates.values() if row.package_id not in reserved))
+        if not startup:
+            current = {
+                (item.package_id, item.version): item for item in store.packages()
+                if item.domain == DOMAIN_WEBUI and item.package_id not in reserved
+            }
+            if current != existing:
+                raise ValueError("The WebUI selection changed during startup publication")
+        changes = tuple(row for row in updates.values() if row.package_id not in reserved)
+        if startup and not changes:
+            # Even an empty release must not displace a concurrent install.
+            store.shared.update(lambda _: False)
+        else:
+            store.upsert_many(changes)
 
     try:
         publisher.publish_prepared(prepared, commit=commit, installed=_webui_install_order(discovered.values()))
+    except WebUISelectionChanged:
+        raise
     except Exception as exc:  # noqa: BLE001 - publication failure must not prevent backend startup
         logger.exception("[ExtensionsV2] could not commit the WebUI startup publication")
         reports.extend(_failure_report(package_id, str(exc)) for package_id in prepared)
@@ -1331,9 +1486,9 @@ def _install_webui(
     _validate_webui(root)
     package_id, version = manifest.package_id, manifest.version
     package_store = PackageManager(Path(manager.install_dir), domain=DOMAIN_WEBUI)
-    policy = PreparedPackages(manager.install_dir)
-    if policy.prepared:
-        package_store.switches = policy
+    # The source may omit enable. Preserve its bytes even while the package waits
+    # for publication; browser switches are persisted in the install record.
+    package_store.switches = PreparedPackages(manager.install_dir)
     target = package_store.version_dir(package_id, version)
     current = store.get(package_id, version)
     if current is not None and current.active:
@@ -1342,16 +1497,13 @@ def _install_webui(
         )
     copied = not target.is_dir()
     if copied:
-        copy_manifest = replace(manifest, enable=False) if pending else manifest
-        target = package_store.copy_into_store(root, copy_manifest)
+        target = package_store.copy_into_store(root, manifest)
     record = ExtensionInstallRecord(
         package_id=package_id, version=version, domain=DOMAIN_WEBUI, origin=origin,
         asset_id=asset_id, install_path=str(target), digest=digest,
     )
     try:
         if pending:
-            if not copied and not policy.prepared:
-                _write_enable_flag(target, False)
             store.upsert(replace(record, active=False, enabled=True, status="pending"))
             reports = []
             overall_status = "pending"
@@ -1365,25 +1517,32 @@ def _install_webui(
     return ContainerOutcome(
         package_id, version, "package", reports,
         [_standalone_member_state(store, package_id, version, DOMAIN_WEBUI)],
-        overall_status,
+        overall_status, webui_published=enabled and not pending,
     )
 
 
 def _finish_webui_install(
     manager: Any, store: ExtensionInstallState, record: ExtensionInstallRecord, *, enabled: bool,
+    operation: str = "install",
 ) -> list[ActivationReport]:
     """Commit an install from its existing copy when it no longer needs to wait."""
     if enabled:
-        if _dependency_state(_requirements(Path(record.install_path)), store) != "ready":
+        if _webui_dependency_state(_requirements(Path(record.install_path)), store) != "ready":
             raise ExtensionFailure(
                 StatusCode.EXTENSION_DEPENDENCY_NOT_MET, package_id=record.package_id, reason="dependency not met",
             )
-        _publish_webui(store, record, "install", lambda updates: store.activate_with_updates(record, updates))
+        _publish_webui(store, record, operation, lambda updates: store.activate_with_updates(record, updates))
     else:
         store.upsert(replace(record, active=False, enabled=False, status="disabled"))
     reports = [_success_report(record.package_id)]
-    _record_recovery_change(manager.install_dir, manager.report_path.parent, "install", reports)
+    _record_recovery_change(manager.install_dir, manager.report_path.parent, operation, reports)
     return reports
+
+
+@dataclass(frozen=True)
+class _PendingWebUIEnable:
+    version: str
+    requires: tuple[tuple[str, str], ...]
 
 
 async def apply_webui_action(
@@ -1391,19 +1550,26 @@ async def apply_webui_action(
 ) -> dict[str, Any]:
     """Apply an existing V2 management action to the WebUI domain."""
     async with _WEBUI_LIFECYCLE:
-        reports = await run_file_operation(partial(
+        result = await run_file_operation(partial(
             _apply_webui_action, manager, store, package_id, operation, version,
         ))
+        if isinstance(result, _PendingWebUIEnable):
+            _schedule_single_retry(
+                manager, package_id, result.version, result.requires, _retry_timeout(), operation="enable",
+            )
+            return {"reports": []}
+    reports, published = result
+    if published:
+        await notify_ui([package_id], domain=DOMAIN_WEBUI)
     return {"reports": reports}
 
 
 def _apply_webui_action(
     manager: Any, store: ExtensionInstallState,
     package_id: str, operation: str, version: str,
-) -> list[ActivationReport]:
+) -> tuple[list[ActivationReport], bool] | _PendingWebUIEnable:
     if operation in {"enable", "disable"} and not version:
-        copies = (item for item in store.packages() if matches_webui_copy(item, package_id))
-        record = max(copies, key=lambda item: (item.active, item.installed_at), default=None)
+        record = webui_switch_target(store, package_id)
     else:
         record = store.get(package_id, version)
     if record is None or record.domain != DOMAIN_WEBUI:
@@ -1411,10 +1577,16 @@ def _apply_webui_action(
     reports = [ActivationReport("", package_id, operation, "SUCCESS", None, None)]
     if operation == "reload" and not record.active:
         if record.status == "disabled" and not record.enabled and record_copy_exists(record, manager.install_dir):
-            return reports
+            return reports, False
         raise ExtensionFailure(StatusCode.EXTENSION_LOAD_FAILED, reason="WebUI version is not active")
     if operation in {"enable", "reload", "install"}:
-        if _dependency_state(_requirements(Path(record.install_path)), store) != "ready":
+        requires = _requirements(Path(record.install_path))
+        state = _webui_dependency_state(requires, store)
+        if operation == "enable" and state == "waiting" and not record.active:
+            _validate_webui(Path(record.install_path))
+            store.upsert(replace(record, enabled=True, status="pending", error=""))
+            return _PendingWebUIEnable(record.version, requires)
+        if state != "ready":
             raise ExtensionFailure(
                 StatusCode.EXTENSION_DEPENDENCY_NOT_MET, package_id=package_id, reason="dependency not met",
             )
@@ -1429,7 +1601,7 @@ def _apply_webui_action(
     elif operation == "disable":
         disabled = []
         for item in store.packages():
-            if not matches_webui_copy(item, package_id):
+            if not matches_webui_copy(item, package_id, version):
                 continue
             pending_or_enabled = item.enabled or item.status == "pending"
             if item.version == record.version or item.active or pending_or_enabled:
@@ -1439,7 +1611,7 @@ def _apply_webui_action(
         _uninstall_webui(manager, store, record, version)
     if operation != "reload":
         _record_recovery_change(manager.install_dir, manager.report_path.parent, operation, reports)
-    return reports
+    return reports, True
 
 
 def _uninstall_webui(
@@ -1629,9 +1801,19 @@ async def recover_containers(manager: Any) -> None:
                 BundleSpec(record.bundle_id, record.version, tuple(members)),
                 _retry_timeout(),
             )
-    for package in store.packages():
-        if package.package_id in policy.reserved or (policy.prepared and package.domain == DOMAIN_WEBUI):
+    packages = await asyncio.to_thread(store.packages)
+    selected = {}
+    if policy.prepared and any(item.domain == DOMAIN_WEBUI and item.status == "pending" for item in packages):
+        data = await asyncio.to_thread(store.shared.read)
+        if not is_enterprise() and not data.get("conflicts", {}).get("startup_pending", {}).get(DOMAIN_WEBUI):
+            selected = await asyncio.to_thread(selected_webui_versions, install_dir, data)
+    for package in packages:
+        if package.package_id in policy.reserved:
             continue
+        if package.domain == DOMAIN_WEBUI:
+            # The registry rechecks pending upgrades and owns conflict resolution.
+            if selected.get(package.package_id) != package.version or package.status != "pending":
+                continue
         if (
             package.status == "failed"
             and package.enabled
@@ -1650,13 +1832,10 @@ async def recover_containers(manager: Any) -> None:
             and package.status == "pending"
         ):
             root = install_dir / package.package_id / package.version
-            _schedule_single_retry(
-                manager,
-                package.package_id,
-                package.version,
-                _requirements(root),
-                _retry_timeout(),
-            )
+            requires = await asyncio.to_thread(_requirements, root)
+            if package.domain == DOMAIN_WEBUI and not requires:
+                continue
+            _schedule_single_retry(manager, package.package_id, package.version, requires, _retry_timeout())
 
 
 def prune_missing_records(
@@ -2041,7 +2220,7 @@ async def resume_bundle_enable(manager: Any, store: ExtensionInstallState, candi
 
 
 async def notify_ui(package_ids: Sequence[str], *, domain: str = DOMAIN_AGENT_SERVER) -> None:
-    """Notify existing WebUI connections after a successful background activation."""
+    """Notify existing connections after committing the publication or backend activation."""
 
     if not package_ids:
         return
@@ -2169,6 +2348,8 @@ def _schedule_single_retry(
     version: str,
     requires: Sequence[tuple[str, str]],
     timeout: float,
+    *,
+    operation: str = "install",
 ) -> None:
     key = f"single:{package_id}@{version}"
     task = _RETRY_TASKS.get(key)
@@ -2179,26 +2360,32 @@ def _schedule_single_retry(
         # Gateway-domain packages are loaded and retried by the Gateway runtime.
         return
     webui = record.domain == DOMAIN_WEBUI
+    preparing = webui and record.active and record.status == "pending"
 
     async def retry_webui(
-        store: ExtensionInstallState, *, expired: bool = False,
-    ) -> Literal["waiting", "published", "finished"]:
+        store: ExtensionInstallState, *, expired: bool,
+    ) -> Literal["preparing", "waiting", "published", "finished"]:
         async with _WEBUI_LIFECYCLE:
+            store = await asyncio.to_thread(webui_snapshot, store)
             current = store.get(package_id, version)
             if current is None or current.domain != DOMAIN_WEBUI:
                 return "finished"
             if not current.enabled or current.status != "pending":
                 return "finished"
+            # AgentServer can start first. While the claim is provisional, only Python Web
+            # may validate the copy, release it for retry, or reject it.
+            if current.active:
+                return "preparing"
             error = "dependency timeout"
             if not expired:
-                state = _dependency_state(requires, store)
+                state = await asyncio.to_thread(_webui_dependency_state, requires, store)
                 if state == "waiting":
                     return "waiting"
                 error = "dependency not met"
                 if state == "ready":
                     try:
                         await run_file_operation(partial(
-                            _finish_webui_install, manager, store, current, enabled=True,
+                            _finish_webui_install, manager, store, current, enabled=True, operation=operation,
                         ))
                     except ExtensionFailure as exc:
                         error = exc.message
@@ -2208,16 +2395,34 @@ def _schedule_single_retry(
             return "finished"
 
     async def loop() -> None:
-        deadline = time.monotonic() + max(0.1, timeout)
+        deadline = None if preparing else time.monotonic() + max(0.1, timeout)
         store = ExtensionInstallState.for_install_dir(manager.install_dir)
         delay = 0.5
         try:
-            while time.monotonic() < deadline:
-                await asyncio.sleep(delay)
-                delay = min(delay * 2, 5.0)
+            while True:
+                expired = deadline is not None and time.monotonic() >= deadline
+                if expired and not webui:
+                    await asyncio.to_thread(_mark_failed, store, package_id, version, "dependency timeout")
+                    return
+                if not expired:
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, 5.0)
                 if webui:
-                    result = await retry_webui(store)
+                    try:
+                        result = await retry_webui(store, expired=expired)
+                    except WebUISelectionChanged:
+                        # The publisher rolled back. Recheck the current copy before retrying.
+                        if expired:
+                            await asyncio.sleep(delay)
+                        continue
+                    if result == "preparing":
+                        # The dependency timeout starts after Web has validated the selection.
+                        deadline = None
+                        continue
                     if result == "waiting":
+                        if deadline is None:
+                            deadline = time.monotonic() + max(0.1, timeout)
+                            delay = 0.5
                         continue
                     if result == "published":
                         await notify_ui([package_id], domain=DOMAIN_WEBUI)
@@ -2267,10 +2472,6 @@ def _schedule_single_retry(
                         _report_error(report) if report is not None else "no report",
                     )
                 return
-            if webui:
-                await retry_webui(store, expired=True)
-            else:
-                await asyncio.to_thread(_mark_failed, store, package_id, version, "dependency timeout")
         finally:
             if _RETRY_TASKS.get(key) is asyncio.current_task():
                 _RETRY_TASKS.pop(key, None)
@@ -2514,7 +2715,7 @@ def _webui_install_content(root: Path) -> tuple[dict, dict[str, str]]:
         prepared = prepare_webui_package(root)
     except (OSError, ValueError) as exc:
         raise ExtensionFailure(StatusCode.EXTENSION_MANIFEST_INVALID, reason=str(exc)) from exc
-    # Enable is a management setting and can be rewritten by restore or dependency waiting.
+    # Ignore historical manifest switches when comparing the installed and uploaded payloads.
     return {key: value for key, value in prepared.package.document.items() if key != "enable"}, prepared.hashes
 
 
@@ -3105,16 +3306,17 @@ def _reject_single_cycle(
         )
 
 
-def reject_batch_cycles(
+def batch_install_order(
     install_dir: Path,
     store: ExtensionInstallState,
     sources: Sequence[Path],
-) -> None:
-    """Reject a cycle formed by packages and bundle members installed in one request."""
+) -> list[int]:
+    """Reject dependency cycles and return the original request indices in installation order."""
 
     policy = PreparedPackages(install_dir)
     pending: dict[str, set[str]] = {}
-    for source in sources:
+    browser: dict[int, Manifest] = {}
+    for index, source in enumerate(sources):
         try:
             opened = _open_source(Path(source))
         except (ExtensionFailure, OSError, TypeError, ValueError):
@@ -3139,6 +3341,8 @@ def reject_batch_cycles(
             continue
         finally:
             opened.close()
+        if manifest.domain == DOMAIN_WEBUI:
+            browser[index] = manifest
         pending.setdefault(manifest.package_id, set()).update(
                 dependency.package_id for dependency in manifest.requires_packages if manifest.enable
         )
@@ -3161,6 +3365,7 @@ def reject_batch_cycles(
                     else set()
                 )
             stack.extend(dependencies)
+    return order_source_indices(len(sources), browser)
 
 
 def _retry_timeout() -> float:

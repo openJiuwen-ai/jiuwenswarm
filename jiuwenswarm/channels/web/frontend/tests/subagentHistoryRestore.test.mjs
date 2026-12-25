@@ -7,6 +7,7 @@ import {
   fetchHistoryCursorBatch,
   webClient,
   mergeHistoryToolReplayItems,
+  parseHistoryCompactTaskReplay,
   parseHistoryJsonFileToTimelinePreview,
   parseSubagentHistoryReplay,
   readDiscoveredSubagentIds,
@@ -17,6 +18,28 @@ import {
 
 const sessionId = 'web_session';
 const subagentId = 'web_session_sub_general-purpose_1';
+
+test('history compact task replay preserves the failure error', () => {
+  assert.deepEqual(
+    parseHistoryCompactTaskReplay({
+      operation_id: 'cmp_failed',
+      status: 'failed',
+      reason: 'lost',
+      error: { code: 'INTERNAL_ERROR', message: 'provider timeout', detail: 'ignored' },
+    }),
+    {
+      operation_id: 'cmp_failed',
+      status: 'failed',
+      reason: 'lost',
+      error: { code: 'INTERNAL_ERROR', message: 'provider timeout' },
+    },
+  );
+  assert.deepEqual(
+    parseHistoryCompactTaskReplay({ operation_id: 'cmp_noop', status: 'succeeded', result: 'noop' }),
+    { operation_id: 'cmp_noop', status: 'succeeded', result: 'noop' },
+  );
+  assert.equal(parseHistoryCompactTaskReplay({ operation_id: 'cmp_missing', error: { message: 'x' } }), null);
+});
 
 test('history completion restores current totals even when the page has no usage records', () => {
   const usage = {

@@ -2232,6 +2232,17 @@ class ProcessRuntime(RuntimeAdapter):
 
         if self._warm_pool is not None:
             return
+        # Lite uses enclio to create a one-shot sandbox for each command,
+        # so it never uses the persistent process warm pool. Skip warmup
+        # because `ip netns add` runs `mount --make-shared`, which requires
+        # CAP_SYS_ADMIN and fails under a restricted SCC.
+        if getattr(template, "runtime", "process") == "lite":
+            self._warm_pool_skip_reason = "disabled (lite runtime)"
+            logger.info(
+                "Warm pool %s; sandbox create stays on the cold path",
+                self._warm_pool_skip_reason,
+            )
+            return
         try:
             network_module.install_shared_host_firewall(
                 template.network,

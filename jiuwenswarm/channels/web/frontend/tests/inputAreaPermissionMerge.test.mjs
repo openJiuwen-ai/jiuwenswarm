@@ -15,6 +15,7 @@ const dom = new JSDOM('<!doctype html><div class="chat-panel-shell"><div id="roo
 });
 const slashRequests = [];
 const assetRegisterRequests = [];
+const selectionSetRequests = [];
 let completeCompact;
 // Single-shot: when set, the next session.assets.register call fails (rejects)
 // instead of succeeding, to exercise the registration-failure rollback path.
@@ -38,6 +39,7 @@ class MockWebSocket extends dom.window.EventTarget {
     if (![
       'agent_groups.list', 'commands.list', 'skills.list', 'command.compact',
       'session.assets.list', 'session.assets.register', 'session.assets.rename', 'session.assets.remove',
+      'session.selection.set',
     ].includes(request.method)) {
       throw new Error(`Unexpected WebSocket request: ${request.method}`);
     }
@@ -104,6 +106,12 @@ class MockWebSocket extends dom.window.EventTarget {
       payload = { assets: [] };
     } else if (request.method === 'session.assets.list') {
       payload = { items: [] };
+    } else if (request.method === 'session.selection.set') {
+      selectionSetRequests.push(request.params);
+      payload = {
+        model_selection: request.params.model_selection,
+        moa_model_enabled: request.params.moa_model_enabled,
+      };
     }
     const respond = () => {
       this.onmessage?.({
@@ -276,6 +284,44 @@ test('personal composer retains mode, permissions and extra menu entries', async
       assert.ok(byId(`chat-panel-input-attach-menu-${entry}`));
     }
   });
+});
+
+test('single-agent model group attach menu toggles MoA model intent', async () => {
+  const previousGroups = useSessionStore.getState().availableModelGroups;
+  const group = {
+    model_group_id: 'mgp-composer-toggle',
+    display_name: 'Composer group',
+    enabled: true,
+    routes: [{ route_id: 'route-a', model_id: 'mdl-a', enabled: true }],
+  };
+  const selection = { type: 'model_group', id: group.model_group_id };
+  useSessionStore.getState().setAvailableModelGroups([group]);
+  selectionSetRequests.length = 0;
+  try {
+    await mount({ sessionId: 'moa-toggle-real', mode: 'agent' }, async ({ render, sessionId }) => {
+      await act(async () => {
+        useSessionStore.getState().setSelectedModelSelection(sessionId, selection);
+      });
+      await render();
+      await click(byId('chat-panel-input-attach-trigger'));
+      const entry = byId('chat-panel-input-attach-menu-moa-model');
+      const toggle = () => entry.querySelector('[role="switch"]');
+      assert.equal(entry.querySelector('.chat-mode-select__label').textContent, 'MoA');
+      assert.equal(toggle().getAttribute('aria-checked'), 'true');
+
+      await click(entry);
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      assert.equal(useSessionStore.getState().getRuntime(sessionId).moaModelEnabled, false);
+      assert.equal(toggle().getAttribute('aria-checked'), 'false');
+      assert.deepEqual(selectionSetRequests, [{
+        session_id: sessionId,
+        model_selection: selection,
+        moa_model_enabled: false,
+      }]);
+    });
+  } finally {
+    useSessionStore.getState().setAvailableModelGroups(previousGroups);
+  }
 });
 
 test('personal new conversation retains the project directory selector', async () => {
@@ -1767,6 +1813,23 @@ test('work landing plus menu still offers more than file attachment', async () =
   });
 });
 
+test('PTC hides personal context and only exposes Full Access permission', async () => {
+  await mount({ mode: 'ptc' }, async ({ props, render }) => {
+    props.ptcEnabled = true;
+    await render();
+
+    await click(byId('chat-panel-input-attach-trigger'));
+    assert.equal(
+      document.querySelector('[data-testid="chat-panel-input-attach-menu-personal-context"]'),
+      null,
+    );
+
+    await click(byId('chat-panel-permission-selector-trigger'));
+    const options = [...document.querySelectorAll('[data-testid="chat-panel-permission-selector-option"]')];
+    assert.deepEqual(options.map((option) => option.dataset.variant), ['full_access']);
+  });
+});
+
 test('enterprise swarmflow gate hides the attach menu entry when denied', async () => {
   await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
     await click(byId('chat-panel-input-attach-trigger'));
@@ -2323,6 +2386,7 @@ test('a mode switch reports whether this Session switched in place', async () =>
     canSwitchSessionModeInPlace: () => true,
     isEnterprise: () => false,
     getWebTransport: () => 'websocket',
+    ensurePtcPermissionForModeSwitch: async () => true,
     switchSessionModeInPlace: async () => true,
     enterNewConversation: () => {},
     ...overrides,
@@ -2357,6 +2421,7 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
     canSwitchSessionModeInPlace: () => true,
     isEnterprise: () => false,
     getWebTransport: () => 'websocket',
+    ensurePtcPermissionForModeSwitch: async () => true,
     switchSessionModeInPlace: (...args) => switches.push(args),
     enterNewConversation: () => assert.fail('a saved Session switches in place'),
   });
@@ -2396,11 +2461,38 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
     handleSwitchMode('team');
     assert.deepEqual(switches, [], 'refused while the prompt runs');
     chat.setProcessing(sessionId, false);
-    handleSwitchMode('team');
+    await handleSwitchMode('team');
     assert.deepEqual(switches, [[sessionId, 'agent', 'team']]);
   } finally {
     chat.removeRuntime(sessionId);
   }
+});
+
+test('PTC mode transitions require Full Access in both directions', async () => {
+  let profile = 'default';
+  const saved = [];
+  const ensure = loadCallback('App.tsx', 'ensurePtcPermissionForModeSwitch', {
+    NEW_CONVERSATION_ID: 'new',
+    permissionRequestsRef: { current: new Map() },
+    permissionDraftsRef: { current: {} },
+    commitPermissionDraft: async () => true,
+    savePermissionSilent: async (update) => {
+      saved.push(update);
+      profile = update.permissions_profile;
+    },
+    useSessionStore: { getState: () => ({
+      getRuntime: () => ({ permissionSelection: { profile } }),
+    }) },
+    sessionIdRef: { current: 'ptc-transition' },
+    composerPermissionProfile: null,
+    serverConfig: null,
+    toast: { open: () => assert.fail('Full Access should be applied automatically') },
+    t: (key) => key,
+  });
+
+  assert.equal(await ensure('ptc-transition', 'agent', 'ptc'), true);
+  assert.equal(await ensure('ptc-transition', 'ptc', 'agent'), true);
+  assert.deepEqual(saved, [{ permissions_profile: 'full_access' }]);
 });
 
 test('new-conversation runtime converges to the global swarmflow gate on rebuild', async () => {

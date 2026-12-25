@@ -417,9 +417,9 @@ async def test_worker_process_inherits_stdout_and_persists_stderr(
 
 
 def _native_fault_dump(worker_pid: int) -> Path:
-    from jiuwenswarm.common.paths import get_agent_logs_dir
+    from jiuwenswarm.common.paths import get_worker_logs_dir
 
-    matches = list((get_agent_logs_dir() / "runtime_diagnostics").glob(f"worker-{worker_pid}-*.fault.log"))
+    matches = list(get_worker_logs_dir().glob(f"worker-{worker_pid}-*.fault.log"))
     assert len(matches) == 1, "The fault-injection Worker must own exactly one native stack file"
     return matches[0]
 

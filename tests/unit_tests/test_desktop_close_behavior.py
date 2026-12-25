@@ -70,7 +70,7 @@ class _Window:
 
 
 def _runtime(desktop_app, tmp_path: Path, monkeypatch):
-    monkeypatch.setattr(desktop_app, "get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr(desktop_app, "get_channel_logs_dir", lambda: tmp_path / "logs")
     runtime = desktop_app.DesktopRuntime(
         frontend_host="127.0.0.1",
         ports=calculate_instance_ports(0),
@@ -138,7 +138,7 @@ def test_desktop_main_waits_for_background_shutdown(desktop_app, tmp_path, monke
         monkeypatch.setattr(desktop_app, "DESKTOP_SHUTDOWN_TIMEOUT_SECONDS", 0.1, raising=False)
         monkeypatch.setattr(desktop_app, "DESKTOP_SHUTDOWN_GRACE_SECONDS", 0.0, raising=False)
         monkeypatch.setattr(desktop_app.logger, "propagate", True)
-    monkeypatch.setattr(desktop_app, "get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr(desktop_app, "get_channel_logs_dir", lambda: tmp_path / "logs")
     monkeypatch.setattr(desktop_app, "_cleanup_stale_update_artifacts", lambda: None)
     monkeypatch.setattr(desktop_app, "_setup_tui_path", lambda: None)
     monkeypatch.setattr(desktop_app, "resolve_desktop_ports", lambda: calculate_instance_ports(0))

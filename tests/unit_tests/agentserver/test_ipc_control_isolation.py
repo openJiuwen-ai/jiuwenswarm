@@ -7,23 +7,31 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from pathlib import Path
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
-from jiuwenswarm.server.ipc import stream
-from jiuwenswarm.server.ipc import flow_control
 from jiuwenswarm.common.schema.agent import AgentRequest
-from jiuwenswarm.server.worker.diagnostics import LoopBeat, heartbeat_reply
-from jiuwenswarm.server.worker import gateway_bridge as bridge_module
+from jiuwenswarm.server.ipc import flow_control, stream
 from jiuwenswarm.server.ipc.flow_control import FLOW_CAPABILITY, KIND_FLOW
 from jiuwenswarm.server.ipc.io_loop import on_loop
-from jiuwenswarm.server.ipc.protocol import KIND_DELIVERY_ACK, KIND_HEARTBEAT, IpcError, encode_frame
+from jiuwenswarm.server.ipc.protocol import (
+    KIND_DELIVERY_ACK,
+    KIND_HEARTBEAT,
+    IpcError,
+    encode_frame,
+)
+from jiuwenswarm.server.worker import gateway_bridge as bridge_module
+from jiuwenswarm.server.worker.diagnostics import LoopBeat, heartbeat_reply
 from jiuwenswarm.server.worker.gateway_bridge import (
-    ConnHolder, WorkerGatewayBridge, begin_delivery_tracking, end_delivery_tracking,
-    begin_request_dispatch, end_request_dispatch,
+    ConnHolder,
+    WorkerGatewayBridge,
+    begin_delivery_tracking,
+    begin_request_dispatch,
+    end_delivery_tracking,
+    end_request_dispatch,
 )
 from tests.unit_tests.agentserver.test_stream_heartbeat import _pair
 
@@ -435,10 +443,17 @@ async def test_real_worker_receipts_and_heartbeat_survive_business_stall(transpo
     import psutil
     from websockets.asyncio.client import connect
 
-    from tests.unit_tests.agentserver.fixtures.front_process import receive_business_frame
-    from tests.unit_tests.agentserver.test_ipc_backpressure import _gateway, _request, _worker
+    from tests.unit_tests.agentserver.fixtures.front_process import (
+        receive_business_frame,
+    )
     from tests.unit_tests.agentserver.fixtures.ipc_thread_probe import (
-        assert_ipc_thread_affinity, install_ipc_thread_probe,
+        assert_ipc_thread_affinity,
+        install_ipc_thread_probe,
+    )
+    from tests.unit_tests.agentserver.test_ipc_backpressure import (
+        _gateway,
+        _request,
+        _worker,
     )
 
     front_probe = install_ipc_thread_probe(monkeypatch)
@@ -930,6 +945,7 @@ async def test_control_backlog_error_retains_diagnostics_without_io_logging(tmp_
 async def test_retention_sync_requires_a_worker_instance(instance, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
+
     from jiuwenswarm.server.lifecycle import Readiness
     from jiuwenswarm.server.supervisor.runtime_supervisor import RuntimeSupervisor
 
@@ -954,3 +970,99 @@ async def test_retention_sync_requires_a_worker_instance(instance, monkeypatch):
     finally:
         supervisor._conn = supervisor._validated_conn = None
         await supervisor.stop()
+
+
+async def test_ipc_batch_preserves_order_context_and_per_call_errors(monkeypatch):
+    from contextvars import ContextVar
+
+    from jiuwenswarm.server.ipc import io_loop
+
+    owner = io_loop._get_loop()
+    marker = ContextVar("request")
+    entered = threading.Event()
+    release = threading.Event()
+    seen = []
+
+    def block():
+        entered.set()
+        release.wait(5)
+
+    owner.call_soon_threadsafe(block)
+    assert await asyncio.to_thread(entered.wait, 3)
+    posts = []
+    original = owner.call_soon_threadsafe
+
+    def observe(callback, *args, **kwargs):
+        if callback is io_loop._drain:
+            posts.append(callback)
+        return original(callback, *args, **kwargs)
+
+    monkeypatch.setattr(owner, "call_soon_threadsafe", observe)
+
+    async def operation():
+        value = marker.get()
+        seen.append(value)
+        if value == 3:
+            raise ValueError("one failed call")
+        return value
+
+    async def submit(index):
+        marker.set(index)
+        return await on_loop(owner, operation())
+
+    count = io_loop._BATCH_LIMIT + 1
+    tasks = [asyncio.create_task(submit(i)) for i in range(count)]
+    try:
+        await asyncio.sleep(0)
+        assert len(posts) == 2
+    finally:
+        release.set()
+    results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=5)
+    assert seen == list(range(count))
+    assert isinstance(results[3], ValueError)
+    assert results[:3] + results[4:] == [i for i in range(count) if i != 3]
+
+
+async def test_closed_loop_releases_undrained_ipc_batch():
+    import gc
+    import weakref
+
+    from jiuwenswarm.server.ipc import io_loop
+
+    def close_before_drain():
+        loop = asyncio.new_event_loop()
+        try:
+            loop.call_soon(loop.stop)
+            loop.call_soon(io_loop._post, loop, lambda: loop.time())
+            loop.run_forever()
+            assert id(loop) in io_loop._pending
+            return weakref.ref(loop)
+        finally:
+            loop.close()
+
+    reference = await asyncio.to_thread(close_before_drain)
+    gc.collect()
+    assert reference() is None
+
+
+async def test_ipc_cancel_reaches_only_its_owner_task():
+    from jiuwenswarm.server.ipc import io_loop
+
+    started = threading.Event()
+    stopped = threading.Event()
+
+    async def waiting():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    owner = io_loop._get_loop()
+    task = asyncio.create_task(on_loop(owner, waiting()))
+    assert await asyncio.to_thread(started.wait, 3)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await asyncio.to_thread(stopped.wait, 3)
+    assert await on_loop(owner, asyncio.sleep(0, result=42)) == 42

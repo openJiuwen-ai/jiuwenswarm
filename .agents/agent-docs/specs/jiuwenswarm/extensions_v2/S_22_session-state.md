@@ -68,6 +68,6 @@ metadata 与生命周期可见性在既有 lifecycle.resource_lock("session", se
 
 ## 4. 实现与验证入口
 
-实施、字段填写示例和完整调用链见 [F_20261207_1540_session-state](../../../features/F_20261207_1540_session-state.md)。示例包位于 `examples/extensions_v2/session_state/`，通过既有 `/session_state` 斜杠命令显式调用，无 UI 或模型依赖。验收使用 `tests/unit_tests/extensions_v2/test_session_state.py` 的真实包管理/Builder/EventBus/AgentRuntime/Coordinator 链，并回归既有七查询和命令装配。
+实施、字段填写示例和完整调用链见 [F_20261207_1540_session-state](../../../feature-impl/F_20261207_1540_session-state.md)。示例包位于 `examples/extensions_v2/session_state/`，通过既有 `/session_state` 斜杠命令显式调用，无 UI 或模型依赖。验收使用 `tests/unit_tests/extensions_v2/test_session_state.py` 的真实包管理/Builder/EventBus/AgentRuntime/Coordinator 链，并回归既有七查询和命令装配。
 
 新增能力不修改现有 Runtime 状态机、Core EventBus API、Gateway 或依赖 pin。S_21 编号已由在途配置扩展特性占用，本项使用 S_22，历史文档不重编号。

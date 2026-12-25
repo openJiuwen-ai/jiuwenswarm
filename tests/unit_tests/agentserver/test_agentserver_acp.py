@@ -1185,6 +1185,8 @@ async def test_handle_session_create_returns_session_id(monkeypatch, tmp_path):
                 "workMode": "work",
                 "persist_session": False,
                 "moa_enabled": False,
+                "moa_model_enabled": True,
+                "moa_model_enabled": True,
                 "prewarm_hit": True,
                 "prewarm_status": "ready",
             },
@@ -1815,6 +1817,8 @@ async def test_handle_session_create_injected_default_work_mode_does_not_mismatc
                 "persist_session": False,
                 "permission_selection": {"profile": "full_access", "revision": 0},
                 "moa_enabled": False,
+                "moa_model_enabled": True,
+                "moa_model_enabled": True,
                 "prewarm_hit": True,
                 "prewarm_status": "ready",
             },
@@ -1906,6 +1910,8 @@ async def legacy_handle_session_create_acks_before_async_kvc(monkeypatch, tmp_pa
                 "workMode": "work",
                 "persist_session": False,
                 "moa_enabled": False,
+                "moa_model_enabled": True,
+                "moa_model_enabled": True,
                 "prewarm_hit": True,
                 "prewarm_status": "ready",
             },
@@ -1981,6 +1987,8 @@ async def test_handle_session_create_prepares_team_before_ack(monkeypatch, tmp_p
                 "persist_session": False,
                 "permission_selection": {"profile": "full_access", "revision": 0},
                 "moa_enabled": False,
+                "moa_model_enabled": True,
+                "moa_model_enabled": True,
                 "prewarm_hit": False,
                 "prewarm_status": "bypassed",
             },
@@ -2304,6 +2312,8 @@ async def test_handle_session_create_prewarm_miss_preserves_success_contract(
                 "persist_session": False,
                 "permission_selection": {"profile": "full_access", "revision": 0},
                 "moa_enabled": False,
+                "moa_model_enabled": True,
+                "moa_model_enabled": True,
                 "prewarm_hit": False,
                 "prewarm_status": "warming",
             },
@@ -2997,6 +3007,8 @@ async def test_handle_session_switch_delegates_product_lifecycle(
             "session_id": "sess_002",
             "mode": resolved_mode,
             "moa_enabled": False,
+            "moa_model_enabled": True,
+            "moa_model_enabled": True,
             "switched": True,
         },
         "ok": True,
@@ -3100,6 +3112,8 @@ async def test_handle_session_switch_records_foreground_before_ack(monkeypatch):
                 "session_id": "sess_002",
                 "mode": "agent.plan",
                 "moa_enabled": False,
+                "moa_model_enabled": True,
+                "moa_model_enabled": True,
                 "switched": True,
             },
             "ok": True,
@@ -4666,10 +4680,43 @@ def test_build_context_processor_rail_uses_summary_offloader_config(monkeypatch)
                 "keep_last_round": False,
             },
         ),
-        ("DialogueCompressor", {"tokens_threshold": 100000}),
+        ("DialogueCompressor", {"tokens_threshold": 100000, "use_streaming": True}),
     ]
     assert rail.processors[-1][0] == "SymphonyRetrievalCompactProcessor"
     assert isinstance(rail.processors[-1][1], SymphonyRetrievalCompactProcessorConfig)
+
+
+def test_build_context_processor_rail_defaults_compressor_streaming(monkeypatch):
+    monkeypatch.setattr(
+        interface_deep_module,
+        "ContextProcessorRail",
+        FakeContextProcessorRail,
+    )
+    adapter = DeepAdapterHarness()
+    context_engine_config = {
+        "dialogue_compressor_config": {"tokens_threshold": 100000},
+        "current_round_compressor_config": {
+            "keep_recent_messages": 4,
+            "use_streaming": False,
+        },
+        "round_level_compressor_config": {"keep_recent_messages": 0},
+    }
+
+    rail = adapter.build_context_processor_rail_for_test(
+        {"context_engine_config": context_engine_config}
+    )
+
+    assert isinstance(rail, FakeContextProcessorRail)
+    assert rail.processors[:-1] == [
+        ("DialogueCompressor", {"tokens_threshold": 100000, "use_streaming": True}),
+        (
+            "CurrentRoundCompressor",
+            {"keep_recent_messages": 4, "use_streaming": False},
+        ),
+        ("RoundLevelCompressor", {"keep_recent_messages": 0, "use_streaming": True}),
+    ]
+    assert "use_streaming" not in context_engine_config["dialogue_compressor_config"]
+    assert "use_streaming" not in context_engine_config["round_level_compressor_config"]
 
 
 def test_build_context_processor_rail_prefers_summary_offloader_config(monkeypatch):

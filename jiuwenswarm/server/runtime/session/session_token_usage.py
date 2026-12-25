@@ -14,6 +14,7 @@ from jiuwenswarm.common.sqlite_config import normalize_journal_mode, workspace_s
 
 _MAX_TOKEN_COUNT = (1 << 53) - 1
 _CATEGORIES = ("main", "others")
+_LEDGER_NAME = "session_token_usage.sqlite3"
 _WRITE_LOCKS = tuple(threading.Lock() for _ in range(64))
 
 
@@ -59,14 +60,13 @@ class SessionTokenUsageLedger:
     """SQLite ledger keyed by Core's model-call request ID."""
 
     def __init__(self, session_dir: Path, session_id: str, *, journal_mode: str = "WAL") -> None:
-        self._path = Path(session_dir) / "session_token_usage.sqlite3"
+        self._path = Path(session_dir) / _LEDGER_NAME
         self._session_id = session_id
         self._journal_mode = normalize_journal_mode(journal_mode)
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self._path, timeout=10, isolation_level=None)
         try:
-            connection.execute("PRAGMA busy_timeout = 10000")
             if self._journal_mode == "DELETE":
                 actual = connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0]
                 if actual.upper() != self._journal_mode:
@@ -94,28 +94,36 @@ class SessionTokenUsageLedger:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with _write_lock(self._path):
             with closing(self._connect()) as connection:
-                connection.execute("PRAGMA busy_timeout = 10000")
-                connection.execute(f"PRAGMA journal_mode = {self._journal_mode}")
-                connection.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS usage_events (
-                        request_id TEXT PRIMARY KEY,
-                        category TEXT NOT NULL CHECK (category IN ('main', 'others')),
-                        input_tokens INTEGER,
-                        output_tokens INTEGER
-                    )
-                    """
-                )
-                connection.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS usage_state (
-                        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-                        revision INTEGER NOT NULL
-                    )
-                    """
-                )
-                connection.execute("INSERT OR IGNORE INTO usage_state VALUES (1, 0)")
+                if self._journal_mode != "DELETE":
+                    connection.execute(f"PRAGMA journal_mode = {self._journal_mode}")
+                # Schema bootstrap, event deduplication and revision advance
+                # share a single durable transaction, including the first call.
                 connection.execute("BEGIN IMMEDIATE")
+                if not self._has_schema(connection, require_index=True):
+                    connection.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS usage_events (
+                            request_id TEXT PRIMARY KEY,
+                            category TEXT NOT NULL CHECK (category IN ('main', 'others')),
+                            input_tokens INTEGER,
+                            output_tokens INTEGER
+                        )
+                        """
+                    )
+                    connection.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS usage_state (
+                            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                            revision INTEGER NOT NULL
+                        )
+                        """
+                    )
+                    # A covering index keeps snapshots off the wider request-ID
+                    # rows. Existing ledgers acquire it on their next write.
+                    connection.execute(
+                        "CREATE INDEX IF NOT EXISTS usage_by_category "
+                        "ON usage_events(category, input_tokens, output_tokens)"
+                    )
                 cursor = connection.execute(
                     """
                     INSERT OR IGNORE INTO usage_events
@@ -125,19 +133,30 @@ class SessionTokenUsageLedger:
                     (normalized_request_id, category, safe_input, safe_output),
                 )
                 if cursor.rowcount:
-                    connection.execute("UPDATE usage_state SET revision = revision + 1 WHERE singleton = 1")
+                    connection.execute(
+                        "INSERT INTO usage_state VALUES (1, 1) "
+                        "ON CONFLICT(singleton) DO UPDATE SET revision = revision + 1"
+                    )
                 connection.commit()
+
+    @staticmethod
+    def _has_schema(connection: sqlite3.Connection, *, require_index: bool = False) -> bool:
+        required = connection.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE "
+            "(type = 'table' AND name IN ('usage_events','usage_state')) "
+            "OR (? AND type = 'index' AND name = 'usage_by_category' AND tbl_name = 'usage_events')",
+            (require_index,),
+        ).fetchone()[0]
+        return required == (3 if require_index else 2)
 
     def snapshot(self) -> dict[str, Any]:
         if not self._path.exists():
-            return self._empty_snapshot()
+            return self.empty_snapshot(self._session_id)
         with closing(self._connect()) as connection:
             connection.row_factory = sqlite3.Row
             connection.execute("BEGIN")
-            table_rows = connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-            tables = {row[0] for row in table_rows}
-            if not {"usage_events", "usage_state"}.issubset(tables):
-                return self._empty_snapshot()
+            if not self._has_schema(connection):
+                return self.empty_snapshot(self._session_id)
             return self._snapshot(connection)
 
     def _snapshot(self, connection: sqlite3.Connection) -> dict[str, Any]:
@@ -181,7 +200,8 @@ class SessionTokenUsageLedger:
             "others": totals["others"],
         }
 
-    def _empty_snapshot(self) -> dict[str, Any]:
+    @staticmethod
+    def empty_snapshot(session_id: str) -> dict[str, Any]:
         empty = {
             "input_tokens": None,
             "output_tokens": None,
@@ -192,7 +212,7 @@ class SessionTokenUsageLedger:
         return {
             "schema_version": 1,
             "revision": 0,
-            "session_id": self._session_id,
+            "session_id": session_id,
             "main": dict(empty),
             "others": dict(empty),
         }
@@ -232,6 +252,8 @@ def get_session_token_usage(session_id: str) -> dict[str, Any]:
     from jiuwenswarm.server.runtime.session import session_history
 
     history_path = session_history.get_read_history_path(session_id)
+    if not (history_path.parent / _LEDGER_NAME).exists():
+        return SessionTokenUsageLedger.empty_snapshot(session_id)
     return SessionTokenUsageLedger(
         history_path.parent, session_id,
         journal_mode=workspace_sqlite_journal_mode(get_config()) or "WAL",

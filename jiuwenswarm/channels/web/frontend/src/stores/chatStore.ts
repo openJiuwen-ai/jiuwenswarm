@@ -278,6 +278,9 @@ export interface ChatRuntime {
    */
   pendingGoalObjectiveBubble: { content: string; timestamp: string } | null;
   inputValue: string;
+  designerAttachments?: import('../features/designer/designerReferences').DesignerDraftAttachment[];
+  designerSending?: boolean;
+  designerSendInterrupted?: boolean;
   inputSkillPositions: { name: string; offset: number }[];
   /** evolutionStatus 自动清除定时器，按 session 隔离 */
   evolutionStatusClearTimer: ReturnType<typeof setTimeout> | null;

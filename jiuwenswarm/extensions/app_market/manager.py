@@ -20,12 +20,14 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.enterprise.edition import is_enterprise
 
 from .app_ai_roles import load_ai_role_groups
+from .app_mcp import service_path
 from .app_icon import read_local_app_icon
 from .app_market.market_service import MarketService
 from .app_market.models import AppInstance, AppManifest, normalize_app_version
 from .app_market.run_consent import RunConsentStore
 from .app_market.storage import MarketStorage
 from .editor_sessions import AppEditorSessions, CoreRequest, EditorSessionError
+from .instructions import InstructionError, recover_packs
 from .resources import AppServiceResources, SystemResources
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,11 @@ class AppMarketError(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+        self.detail_key = {
+            "app_env_check_required": "appMarket.envCheckRequired",
+            "app_env_check_failed": "appMarket.envCheckFailed",
+            "install_instructions_invalid": "appMarket.installInstructionsInvalid",
+        }.get(code)
 
 
 class RunConsentRequired(AppMarketError):
@@ -80,7 +87,7 @@ def _confirmed_work_dir(manifest: AppManifest, confirm_work_dir: str) -> bool:
 class InstallJob:
     job_id: str
     owner_id: str
-    kind: str  # "install" | "update"
+    kind: str  # "install" | "update" | "pack"
     app_id: str = ""
     state: str = "queued"
     phase: str = "queued"
@@ -172,7 +179,7 @@ def get_app_description(app: AppManifest) -> str:
     return _metadata(entry)["description"]
 
 
-def _get_app_icon(app: AppManifest) -> str:
+def get_app_icon(app: AppManifest) -> str:
     """Resolve legacy Hub registrations from their installed files."""
     icon_url = app.icon_url or ""
     if icon_url.startswith("data:") or (app.source != "hub" and not app.app_id.startswith("hub-")):
@@ -227,6 +234,7 @@ class AppMarketManager:
         self._service.allow_hub_code = False
         self._operation_dir = Path(data_dir) / "install_ops"
         self._recover_interrupted_installs()
+        recover_packs(Path(data_dir))
 
     def _recover_interrupted_installs(self) -> None:
         """Clean crash leftovers for local installs after a restart."""
@@ -242,7 +250,7 @@ class AppMarketManager:
     def _reject_active_job(self, app_id: str) -> None:
         active = self._active_job(app_id)
         if active is not None:
-            action = "installing" if active.kind == "install" else "updating"
+            action = {"install": "installing", "pack": "packing"}.get(active.kind, "updating")
             raise AppMarketError(
                 "app_operation_conflict", f"Application is busy {action}",
             )
@@ -389,10 +397,14 @@ class AppMarketManager:
                 raise AppMarketError("app_operation_conflict", "Application changed during conversion")
             # Pinning can update the registration while Core or an instance is stopping.
             manifest.pinned = latest.pinned
+            manifest.access_tenant = latest.access_tenant
+            manifest.allow_app_list = latest.allow_app_list
+            manifest.allow_mcp_access = latest.allow_mcp_access
+            manifest.selected_mcp = list(latest.selected_mcp)
             record = self.storage.load_install_record(app_id)
             if record and (record.get("owner_id"), record.get("work_dir")) == (owner_id, manifest.work_dir):
                 manifest.local_release_id = str(record.get("release_id") or "")
-            manifest.icon_url = _get_app_icon(manifest)
+            manifest.icon_url = get_app_icon(manifest)
             manifest.source = "local"
             manifest.hub_asset_id = ""
             manifest.hub_url = ""
@@ -404,6 +416,7 @@ class AppMarketManager:
             try:
                 self.storage.delete_install_record(app_id)
                 self._consents.revoke_app(app_id)
+                self.storage.save_env_check(app_id, None)
             except OSError:
                 # The manifest is authoritative once converted.
                 logger.warning("Could not clear the old Hub metadata for %s", app_id, exc_info=True)
@@ -482,12 +495,16 @@ class AppMarketManager:
                     "name": a.name,
                     "version": a.version,
                     "description": get_app_description(a),
-                    "icon_url": _get_app_icon(a),
+                    "icon_url": get_app_icon(a),
                     "run_type": a.run_type,
                     "default_port": a.default_port,
                     "status_mode": a.status_mode,
                     "startup_timeout_seconds": a.startup_timeout_seconds,
                     "created_at": a.created_at,
+                    "allow_app_list": a.allow_app_list is True,
+                    "allow_mcp_access": a.allow_mcp_access is True,
+                    "has_mcp": bool(service_path(a)),
+                    "selected_mcp": list(a.selected_mcp),
                     "pinned": bool(a.pinned),
                     "source": a.source,
                     "installing": a.app_id in installing,
@@ -497,6 +514,7 @@ class AppMarketManager:
                     "project_id": a.project_id,
                     "project_dir": a.project_dir,
                     "work_dir_missing": not Path(a.work_dir).is_dir(),
+                    "needs_env_check": a.source == "hub" and self.storage.needs_env_check(a.app_id),
                 }
                 for a in apps
             ]
@@ -523,6 +541,45 @@ class AppMarketManager:
                     "startup_timeout_seconds": app.startup_timeout_seconds,
                 }
         return None
+
+    async def set_app_access(
+        self, app_id: str, owner_id: str, key: str, enabled: bool | list[str], access_tenant: str = "",
+    ) -> dict[str, Any]:
+        if key == "selected_mcp":
+            if is_enterprise() or not isinstance(enabled, list) or not all(isinstance(n, str) for n in enabled):
+                raise AppMarketError("invalid_access", "Invalid MCP selection")
+        elif key not in ("allow_app_list", "allow_mcp_access") or not isinstance(enabled, bool):
+            raise AppMarketError("invalid_access", "Invalid application access setting")
+        async with self._operation_lock(app_id):
+            app = self._service.get_app(app_id)
+            identity_required = _owner_identity_required()
+            missing_owner = identity_required and not owner_id
+            if not app or app.owner_id != owner_id or missing_owner:
+                raise AppMarketError("not_found", "Application not found")
+            tenant_mismatch = app.access_tenant and app.access_tenant != access_tenant
+            if tenant_mismatch or (identity_required and not access_tenant):
+                raise AppMarketError("permission_denied", "Application belongs to another tenant")
+            app.access_tenant = access_tenant
+            if key == "selected_mcp":
+                from jiuwenswarm.runtime.mcp_references import McpReferenceInventoryError, selectable_mcp_names
+                from .app_mcp import shared_path
+
+                try:
+                    names = set(selectable_mcp_names())
+                except McpReferenceInventoryError as exc:
+                    raise AppMarketError("invalid_access", "MCP inventory unavailable") from exc
+                names.update(f"app:{other.app_id}" for other in self.storage.list_apps() if shared_path(app, other))
+                if not set(enabled).issubset(names.union(app.selected_mcp)):
+                    raise AppMarketError("invalid_access", "Unknown MCP service")
+                app.selected_mcp = list(dict.fromkeys(enabled))
+                self.storage.save_manifest(app_id, app)
+                return {"selected_mcp": app.selected_mcp}
+            if key == "allow_app_list":
+                app.allow_app_list = enabled
+            else:
+                app.allow_mcp_access = enabled
+            self.storage.save_manifest(app_id, app)
+            return {"allow_app_list": app.allow_app_list, "allow_mcp_access": app.allow_mcp_access}
 
     def set_app_pinned(self, app_id: str, owner_id: str = "", pinned: bool = False) -> dict[str, Any]:
         """Pin or unpin one registration; the list order is recomputed on read."""
@@ -591,17 +648,87 @@ class AppMarketManager:
             system = await asyncio.to_thread(self._system_resources.sample)
             return {"apps": apps, "system": system, "sampledAt": time.time() * 1000}
 
+    async def check_env(
+        self, app_id: str, owner_id: str, request: CoreRequest, options: dict[str, Any], access_tenant: str,
+    ) -> dict[str, Any]:
+        """Open a normal project session without launching the app or binding an editor."""
+        self._reject_active_job(app_id)
+        async with self._operation_lock(app_id):
+            self._reject_active_job(app_id)
+            from .instructions import env_check_prompt, read_instructions
+
+            app = self._service.get_app(app_id)
+            if app is None or app.source != "hub" or app.owner_id != owner_id:
+                raise AppMarketError("permission_denied", "Application unavailable")
+            if app.access_tenant and app.access_tenant != access_tenant:
+                raise AppMarketError("permission_denied", "Application unavailable")
+            if not owner_id and _owner_identity_required():
+                raise AppMarketError("permission_denied", "Application unavailable")
+            if not app.work_dir or not Path(app.work_dir).is_dir():
+                raise AppMarketError("app_work_dir_missing", "Application directory missing")
+            if not self.storage.needs_env_check(app_id):
+                raise AppMarketError("app_operation_conflict", "No environment check required")
+            root = Path(app.work_dir).resolve()
+            try:
+                instructions = read_instructions(root, "INSTALL.md")
+            except (OSError, ValueError) as exc:
+                raise AppMarketError("install_instructions_invalid", "Invalid INSTALL.md") from exc
+            if not instructions:
+                raise AppMarketError("install_instructions_invalid", "Missing INSTALL.md")
+
+            self._detach_stale_project(app)
+            await self.bind_app_project(app, request)
+            if not _same_directory(app.project_dir, app.work_dir):
+                raise AppMarketError("app_project_unavailable", "Application project directory mismatch")
+            latest = self._service.get_app(app_id)
+            if not latest or (latest.source, latest.owner_id, latest.work_dir) != (
+                "hub", owner_id, app.work_dir,
+            ):
+                raise AppMarketError("app_operation_conflict", "Application changed")
+            binding = (app.project_id, app.project_dir, app.project_work_mode)
+            if (latest.project_id, latest.project_dir, latest.project_work_mode) != binding:
+                latest.project_id, latest.project_dir, latest.project_work_mode = binding
+                self.storage.save_manifest(app_id, latest)
+
+            ok, created = await request(ReqMethod.SESSION_CREATE, {
+                **options,
+                "create_token": uuid.uuid4().hex,
+                "mode": f"agent.{app.project_work_mode}.normal",
+                "work_mode": app.project_work_mode,
+                "project_id": app.project_id,
+                "is_swarm": False,
+                "persist_session": False,
+            })
+            sid = created.get("session_id") if ok else None
+            if not sid or created.get("projectId", app.project_id) != app.project_id or not _same_directory(
+                created.get("projectDir", app.work_dir) or "", app.work_dir,
+            ):
+                raise AppMarketError("app_env_check_failed", "Cannot create environment check session")
+            ok, session = await request(ReqMethod.SESSION_GET_METADATA, {"session_id": sid})
+            if not ok:
+                raise AppMarketError("app_env_check_failed", "Cannot read environment check session")
+            return {
+                "session": {**session, "session_id": sid},
+                "project_id": app.project_id,
+                "initial_message": env_check_prompt(
+                    app.name, root, self.storage.env_check_path(app_id), instructions["text"],
+                ),
+            }
+
     async def start_app(
         self,
         app_id: str,
         owner_id: str = "",
         run_consent: dict[str, Any] | None = None,
         project_request: CoreRequest | None = None,
+        access_tenant: str = "",
     ) -> dict[str, Any] | None:
         self._reject_active_job(app_id)
         async with self._operation_lock(app_id):
             self._reject_active_job(app_id)
             manifest = self._service.get_app(app_id)
+            if manifest and manifest.access_tenant and manifest.access_tenant != access_tenant:
+                raise AppMarketError("permission_denied", "Application belongs to another tenant")
             if manifest is not None and manifest.owner_id and manifest.owner_id != owner_id:
                 # Empty owner is the local single-user identity, so a local app
                 # that records an owner stays startable there. Enterprise
@@ -613,6 +740,8 @@ class AppMarketManager:
                 # a named user still requires that exact identity.
                 if manifest.owner_id != owner_id or (not owner_id and _owner_identity_required()):
                     raise AppMarketError("permission_denied", "Application belongs to another user")
+                if self.storage.needs_env_check(app_id):
+                    raise AppMarketError("app_env_check_required", "Application environment check required")
                 if not self._service.allow_hub_code and (Path(manifest.work_dir) / "scripts/app_server.py").is_file():
                     raise AppMarketError(
                         "app_run_disabled", "Running Hub server scripts is disabled for this deployment",
@@ -638,6 +767,13 @@ class AppMarketManager:
                     if latest is None or latest.owner_id != manifest.owner_id or latest.work_dir != manifest.work_dir:
                         raise AppMarketError("app_operation_conflict", "Application changed while binding its project")
                     latest.project_id, latest.project_dir, latest.project_work_mode = current_context
+                    self.storage.save_manifest(app_id, latest)
+            if manifest and access_tenant:
+                latest = self.storage.load_manifest(app_id)
+                if not latest or latest.owner_id != owner_id or latest.access_tenant not in ("", access_tenant):
+                    raise AppMarketError("permission_denied", "Application belongs to another tenant")
+                if not latest.access_tenant:
+                    latest.access_tenant = access_tenant
                     self.storage.save_manifest(app_id, latest)
             instance = await self._service.start_app(app_id, owner_id=owner_id)
         if instance is None or instance.state != "running":
@@ -893,6 +1029,7 @@ class AppMarketManager:
                     "installed_version": installed.version if installed else "",
                     "installed_app_id": installed.app_id if installed else "",
                     "work_dir_missing": missing,
+                    "needs_env_check": bool(installed and self.storage.needs_env_check(installed.app_id)),
                 }
             )
         return {
@@ -939,6 +1076,7 @@ class AppMarketManager:
             "installed_checksum_sha256": installed.artifact_sha256 if installed else "",
             "installed_app_id": installed.app_id if installed else "",
             "installed_work_dir_missing": missing,
+            "needs_env_check": bool(installed and self.storage.needs_env_check(installed.app_id)),
         }
 
     async def install_dir_default(self) -> dict[str, Any]:
@@ -1079,6 +1217,71 @@ class AppMarketManager:
                 return job
         return None
 
+    def start_pack(self, app_id: str, owner_id: str, digest: str, request: CoreRequest) -> dict[str, Any]:
+        from .instructions import read_instructions
+
+        app = self._service.get_app(app_id)
+        if app is None or app.app_id != app_id or app.owner_id != owner_id:
+            raise AppMarketError("not_found", "Application not found")
+        if _owner_identity_required() and not owner_id:
+            raise AppMarketError("not_found", "Application not found")
+        if app.source != "local" or not app.work_dir or self.storage.contains_hub_install(Path(app.work_dir)):
+            raise AppMarketError("not_found", "Application not found")
+        try:
+            instructions = read_instructions(Path(app.work_dir), "PACK.md")
+        except (OSError, ValueError):
+            instructions = None
+        if not instructions or digest != instructions["digest"]:
+            raise AppMarketError("pack_changed", "PACK.md changed")
+        self._reject_active_job(app_id)
+        job = self._new_job("pack", owner_id, app_id)
+        job.task = asyncio.create_task(self._run_pack(job, app, instructions, request))
+        return job.snapshot()
+
+    async def _run_pack(
+        self, job: InstallJob, app: AppManifest, instructions: dict[str, str], request: CoreRequest,
+    ) -> None:
+        from .instructions import pack_binding, pack_directory, run_instructions, schedule_pack_expiry
+
+        root = Path(app.work_dir)
+        directory = pack_directory(Path(self._data_dir), job.job_id)
+        output = directory / "output"
+        job.state = "running"
+        job.phase = "packing"
+        try:
+            if job.cancel_requested:
+                raise asyncio.CancelledError
+            output.mkdir(parents=True)
+            entry = app.page_entry_path or "index.html"
+            sid = await run_instructions(request, root, output, instructions["text"], entry=entry)
+            if job.cancel_requested:
+                raise asyncio.CancelledError
+            packed_entry = output / entry
+            if not packed_entry.is_file() or not packed_entry.resolve().is_relative_to(output.resolve()):
+                raise ValueError("missing pack entry")
+            binding = pack_binding(app.app_id, job.owner_id, root, instructions["digest"])
+            (directory / "ready").write_text(binding, encoding="utf-8")
+            schedule_pack_expiry(directory)
+            job.result = {"session_id": sid}
+            job.state = "done"
+        except asyncio.CancelledError:
+            job.state = "cancelled"
+        except InstructionError as exc:
+            job.state = "failed"
+            job.error_code = exc.code
+        except TimeoutError:
+            job.state = "failed"
+            job.error_code = "instruction_timeout"
+        except Exception:
+            job.state = "failed"
+            logger.exception("Pack operation failed")
+            job.error_code = "pack_failed"
+        finally:
+            job.phase = job.state
+            job.cancellable = False
+            if job.state != "done":
+                await asyncio.to_thread(shutil.rmtree, directory, ignore_errors=True)
+
     def _new_job(self, kind: str, owner_id: str, app_id: str) -> InstallJob:
         if len(self._jobs) >= 100:
             finished = [
@@ -1112,6 +1315,8 @@ class AppMarketManager:
         if not job.cancellable:
             return {"accepted": False, "job": job.snapshot()}
         job.cancel_requested = True
+        if job.task and job.phase == "packing":
+            job.task.cancel()
         job.phase = "cancelling"
         return {"accepted": True, "job": job.snapshot()}
 
@@ -1259,11 +1464,39 @@ class AppMarketManager:
         app_id: str,
         owner_id: str = "",
         remove_files: bool = False,
+        project_request: CoreRequest | None = None,
     ) -> dict[str, Any]:
         self._reject_active_job(app_id)
         async with self._operation_lock(app_id):
             self._reject_active_job(app_id)
-            return await self._uninstall_app_locked(app_id, owner_id, remove_files)
+            app = self._service.get_app(app_id)
+            result = await self._uninstall_app_locked(app_id, owner_id, remove_files)
+            if app is not None:
+                await self._hide_removed_project(app, str(result.get("removed_dir") or ""), project_request)
+            return result
+
+    async def _hide_removed_project(
+        self, app: AppManifest, removed_dir: str, request: CoreRequest | None,
+    ) -> None:
+        """Hide a project whose directory was just deleted with a Hub installation.
+
+        The project record and its sessions are kept, but a hidden project is no
+        longer listed or probed, so a deleted installation cannot leave a
+        dangling project behind.
+        """
+        if request is None or not removed_dir:
+            return
+        if not app.project_id or not app.project_dir:
+            return
+        if not _same_directory(app.project_dir, removed_dir):
+            return
+        try:
+            hidden, _ = await request(ReqMethod.PROJECT_REMOVE, {"project_id": app.project_id})
+        except Exception:  # noqa: BLE001 - deregistration already succeeded
+            logger.warning("Could not hide the removed project of %s", app.app_id, exc_info=True)
+            return
+        if not hidden:
+            logger.warning("Could not hide the removed project of %s", app.app_id)
 
     async def _uninstall_app_locked(
         self,
@@ -1317,6 +1550,7 @@ class AppMarketManager:
         owner_id: str = "",
         remove_files: bool = False,
         confirm_work_dir: str = "",
+        project_request: CoreRequest | None = None,
     ) -> dict[str, Any]:
         """Remove an app from the market, optionally deleting its program files.
 
@@ -1324,7 +1558,8 @@ class AppMarketManager:
         ``.git`` are archived but the remaining project files are deleted. A
         ``remove_files`` request must therefore name that directory in
         ``confirm_work_dir``. Filesystem failures are reported after deregistration.
-        Project and editor session records themselves are not modified.
+        Project and editor session records themselves are not modified, except
+        that a Hub project bound to a removed installation directory is hidden.
         """
         from .hub_install import cleanup_local_app_files
 
@@ -1341,6 +1576,7 @@ class AppMarketManager:
             self._reject_active_job(app_id)
             if app.source == "hub":
                 result = await self._uninstall_app_locked(app_id, owner_id, remove_files)
+                await self._hide_removed_project(app, str(result.get("removed_dir") or ""), project_request)
                 return {"deleted": True, **result}
             if not await self._service.delete_app(app_id) or self._service.get_app(app_id) is not None:
                 return {"deleted": False}
@@ -1375,7 +1611,7 @@ class AppMarketManager:
         for job in list(self._jobs.values()):
             if job.task is not None and not job.task.done():
                 if job.cancellable:
-                    job.cancel_requested = True
+                    self.cancel_install(job.job_id, job.owner_id)
                 tasks.append(job.task)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)

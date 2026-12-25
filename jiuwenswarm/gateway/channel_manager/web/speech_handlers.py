@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from jiuwenswarm.common import speech
 from jiuwenswarm.common.service_errors import service_failure
-from jiuwenswarm.common.paths import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_video_logs_dir
 from jiuwenswarm.common.utils import append_jsonl_log
 
 logger = logging.getLogger(__name__)
@@ -18,7 +18,7 @@ def _log_speech(event):
     # Transcripts belong to conversation history; diagnostics keep lengths only.
     event = {key: value for key, value in event.items() if key not in {"text_preview", "transcript", "raw_transcript"}}
     try:
-        append_jsonl_log(get_user_workspace_dir() / "logs" / "speech.jsonl", event)
+        append_jsonl_log(get_video_logs_dir() / "speech.jsonl", event)
     except Exception:
         logger.warning("Could not write speech diagnostics", exc_info=True)
 

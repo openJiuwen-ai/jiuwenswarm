@@ -53,10 +53,10 @@ class SDKImportTicket:
         try:
             # The default SDK logger otherwise creates files during import.
             # This public bootstrap config is replaced after startup acceptance.
-            from openjiuwen.core.common.logging.log_config import configure_log_config
+            from jiuwenswarm.common.paths import get_worker_logs_dir
+            from jiuwenswarm.common.utils import configure_openjiuwen_logging
 
-            configure_log_config({"backend": "default", "level": "INFO", "output": ["console"],
-                                  "interface_output": ["console"], "performance_output": ["console"]})
+            configure_openjiuwen_logging(get_worker_logs_dir(), output=("console",))
             from jiuwenswarm.server.worker.runtime_backend import _preload_sdk_execution_modules
 
             _preload_sdk_execution_modules()

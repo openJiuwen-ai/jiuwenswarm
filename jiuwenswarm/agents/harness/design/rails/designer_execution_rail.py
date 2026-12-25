@@ -81,6 +81,10 @@ _PROMPT_CN = """# 画布执行（swarmflow）
 改完被引用节点的提示词后，直接调用 `swarmflow(node_id=...)`（不加 cascade）重跑该节点，不要用 ask_user 再确认。
 即使提示词里已经包含这次要求（例如上一轮改过但没跑），也要重跑，让画布出现新结果。
 只有用户明确说先不跑、或只是在询问该节点时才不运行。
+
+一条消息里 @ 了多个节点时，每个 @ 都是独立的修改请求：按各自 @label 后面跟着的文字分别处理，
+不要把多个请求揉成一条合并编辑，也不要因为改了共享的上游节点（例如角色设定图）就漏掉其他被
+@ 节点自己的那条请求。逐个节点改完提示词后分别调用 `swarmflow(node_id=...)`（仍然不加 cascade）。
 """
 
 _PROMPT_EN = """# Canvas execution (swarmflow)
@@ -130,6 +134,14 @@ approval: after updating the referenced node's prompt, rerun it with
 it even if its prompt already contains the request (e.g. it was edited earlier
 but never run), so the canvas shows the new result. Only skip the run if the
 user says not to run, or is only asking about the node.
+
+When one message @mentions several nodes, each @mention is its own independent
+edit request, scoped to the text that follows that node's own @label. Handle
+them separately: do not merge several mentions into a single combined edit,
+and do not drop a mentioned node's own edit just because another mention's
+edit already touched a shared upstream node (e.g. a character sheet). Update
+each node's prompt and call `swarmflow(node_id=...)` (still no cascade)
+once per mentioned node.
 """
 
 

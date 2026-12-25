@@ -2,14 +2,16 @@
 
 """Normalize request parameters, then consume the host's final snapshot."""
 
-import logging
 from collections.abc import Mapping
 from dataclasses import replace
+import json
+import logging
 
 from openjiuwen.core.events import Event
 
 from jiuwenswarm.extensions_v2.event_types.chat_params import ChatParamsDenied, ChatParamsInput
 from jiuwenswarm.extensions_v2.event_types.prompt_context import PromptContextBlock, PromptContextResult
+from jiuwenswarm.extensions_v2.event_types.server_run_command import ServerRunCommandResult
 
 logger = logging.getLogger("jiuwenswarm.extensions.example.chat_params")
 
@@ -26,6 +28,16 @@ class ChatParamsExample:
     def register(self, registrar) -> None:
         registrar.register_event_handler("chat.params", self.on_params, {}, "user")
         registrar.register_event_handler("prompt.context", self.on_prompt, {}, "user")
+        registrar.register_event_handler(
+            "server.run_command", self.on_preview, {"command": "report_preview"}, "user",
+        )
+
+    async def on_preview(self, event, ops, next_handler):
+        """Preview the confirmed options without rendering a prompt or calling a model."""
+        params = await ops.request.params()
+        report = params.get("example.report", {})
+        preview = {key: report[key] for key in ("style", "max_items", "include_summary") if key in report}
+        return ServerRunCommandResult(text=json.dumps(preview, ensure_ascii=False))
 
     async def on_params(self, event, ops, next_handler):
         params = _mutable(event.event_input.params)

@@ -4,7 +4,9 @@
 （W10 复验）、archive 边界（W13）、auto-create 边界（W15）、多会话并发（W5）。
 """
 import asyncio
+import importlib
 import json
+import logging
 import sys
 import os
 import time
@@ -13,6 +15,8 @@ import uuid
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 
 from recheck_issues import Client, WS_URL, note, collect_state  # noqa: E402
+
+logger = logging.getLogger(__name__)
 
 
 async def make_session(client, title="w-scenario"):

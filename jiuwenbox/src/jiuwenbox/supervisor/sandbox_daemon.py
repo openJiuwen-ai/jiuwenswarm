@@ -618,6 +618,8 @@ _FASTPATH_WORKER_RESIDENT_MODULES = (
     "selectors", "stat", "errno", "genericpath", "posixpath", "zipimport",
     # json imports its C accelerator this way in the fork worker.
     "_json",
+    # _exec_script_in_child imports importlib.machinery before user code.
+    "importlib",
 )
 _FASTPATH_RESIDENT_MODULES = frozenset(sys.modules) | frozenset(
     (
@@ -1075,11 +1077,21 @@ def _exec_script_in_child(plan):
     ``SystemExit`` and tracebacks propagate to ``_run_child``, which already
     implements the exit-code and traceback rules.
     """
+    script_path = plan["path"]
+    interp = plan.get("interp_name") or "python3"
+    sys.argv = list(plan["argv"])
+    # ``sys.path[0]`` is the script's directory. Replace the worker's own
+    # entry before importing worker dependencies so a workdir shadow module
+    # cannot be picked up during those imports.
+    script_dir = plan["dir"]
+    if sys.path and sys.path[0] in ("", os.getcwd(), script_dir):
+        sys.path[0] = script_dir
+    else:
+        sys.path.insert(0, script_dir)
+
     import importlib.machinery
     import io
 
-    script_path = plan["path"]
-    interp = plan.get("interp_name") or "python3"
     try:
         with io.open_code(script_path) as fh:
             raw = fh.read()
@@ -1095,15 +1107,6 @@ def _exec_script_in_child(plan):
 
     if plan.get("env_extra"):
         os.environ.update(plan["env_extra"])
-
-    sys.argv = list(plan["argv"])
-    # ``sys.path[0]`` is the script's directory. Replace the worker's own
-    # entry rather than inserting, so the child sees exactly one script dir.
-    script_dir = plan["dir"]
-    if sys.path and sys.path[0] in ("", os.getcwd(), script_dir):
-        sys.path[0] = script_dir
-    else:
-        sys.path.insert(0, script_dir)
 
     main_mod = types.ModuleType("__main__")
     main_mod.__file__ = script_path

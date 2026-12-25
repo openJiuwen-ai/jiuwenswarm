@@ -3,7 +3,9 @@
 只采集与判定，不做修复。每项独立会话，失败隔离。
 """
 import asyncio
+import importlib
 import json
+import logging
 import os
 import sys
 import uuid
@@ -11,26 +13,17 @@ import uuid
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 
 from recheck_issues import Client, WS_URL, note, collect_state  # noqa: E402
+from runtime_logs import count_agent_ready, latest_worker_pid, worker_log_path  # noqa: E402
+
+logger = logging.getLogger(__name__)
 
 RESULTS = {}
 
 
-def latest_worker_pid():
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    import glob
-    import re
-    logs = sorted(glob.glob(os.path.join(root, "logs", "swarm-*.log")))
-    pids = []
-    for line in open(logs[-1], encoding="utf-8", errors="replace"):
-        m = re.search(r"agent_ready pid=(\d+)", line)
-        if m:
-            pids.append(int(m.group(1)))
-    return pids[-1] if pids else None
-
-
 def kill_worker():
     import subprocess
-    pid = latest_worker_pid()
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    pid = latest_worker_pid(root)
     if pid:
         subprocess.run(["C:/Windows/System32/taskkill.exe", "/F", "/PID", str(pid)], capture_output=True)
     return pid
@@ -169,17 +162,13 @@ async def r185_load_kill_restart(client):
     pid = kill_worker()
     note(f"[R-185] killed pid={pid} under 3 concurrent rounds")
     # 观察自动重启：新 agent_ready 出现
-    import glob
-    import re
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    logs = sorted(glob.glob(os.path.join(root, "logs", "swarm-*.log")))
+    log_path = worker_log_path(root)
     restarted = False
     deadline = asyncio.get_running_loop().time() + 90
-    baseline = sum(1 for line in open(logs[-1], encoding="utf-8", errors="replace")
-                   if "agent_ready pid" in line)
-    while asyncio.get_running_loop().time() < deadline:
-        lines = open(logs[-1], encoding="utf-8", errors="replace").readlines()
-        now = sum(1 for line in lines if "agent_ready pid" in line)
+    baseline = count_agent_ready(log_path) if log_path else 0
+    while log_path and asyncio.get_running_loop().time() < deadline:
+        now = count_agent_ready(log_path)
         if now > baseline:
             restarted = True
             break

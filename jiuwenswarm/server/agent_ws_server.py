@@ -41,6 +41,7 @@ from e2a.models import E2AEnvelope
 from e2a.wire_codec import encode_json_parse_error_wire
 
 from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
+from jiuwenswarm.common.log_context import log_request_scope
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.plan import PlanModeController
@@ -463,43 +464,72 @@ class AgentWebSocketServer(WorkerExecutionHost):
                 await self._stop_expert_streams()
                 self._session_stream_tasks.clear()
 
+    async def _send_json_parse_error(
+        self, ws: Any, send_lock: asyncio.Lock, detail: str
+    ) -> None:
+        """Answer an unparseable inbound frame with one E2A parse-error frame."""
+        wire = encode_json_parse_error_wire(
+            request_id="", channel_id="", message=f"JSON 解析失败: {detail}"
+        )
+        try:
+            async with send_lock:
+                await send_wire_payload(ws, wire)
+        except WebSocketConnectionClosed as send_exc:
+            logger.info(
+                "[AgentWebSocketServer] WebSocket 已关闭，JSON 解析错误未发送: %s",
+                format_ws_diagnostics(
+                    {"json_error": detail},
+                    describe_ws_peer(ws),
+                    describe_ws_exception(send_exc),
+                ),
+            )
+
+    async def _send_reject_frame(
+        self, ws: Any, send_lock: asyncio.Lock, wire: Any, method: Any
+    ) -> None:
+        """Send a rejected-method error frame, tolerating an already-closed peer."""
+        try:
+            async with send_lock:
+                await send_wire_payload(ws, wire)
+        except WebSocketConnectionClosed as send_exc:
+            logger.info(
+                "[AgentWebSocketServer] WebSocket 已关闭，method 拒绝帧未发送: %s",
+                format_ws_diagnostics(
+                    {"method": method},
+                    describe_ws_peer(ws),
+                    describe_ws_exception(send_exc),
+                ),
+            )
+
     async def _handle_message(
         self, ws: Any, raw: str | bytes, send_lock: asyncio.Lock
     ) -> None:
         """解析一条 JSON 请求并分发到 IAgentServer 处理."""
         try:
             data = json.loads(raw)
-        except json.JSONDecodeError as e:
-            wire = encode_json_parse_error_wire(
-                request_id="", channel_id="", message=f"JSON 解析失败: {e}"
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            await self._send_json_parse_error(ws, send_lock, str(e))
+            return
+        if not isinstance(data, dict):
+            # A frame whose top-level value is not an object carries no request id
+            # or method to route on; the legacy payload path would call ``data.get``
+            # and die with AttributeError, leaving the peer with no response.
+            await self._send_json_parse_error(
+                ws, send_lock, f"顶层必须是 JSON 对象，实际为 {type(data).__name__}"
             )
-            try:
-                async with send_lock:
-                    await send_wire_payload(ws, wire)
-            except WebSocketConnectionClosed as send_exc:
-                logger.info(
-                    "[AgentWebSocketServer] WebSocket 已关闭，JSON 解析错误未发送: %s",
-                    format_ws_diagnostics(
-                        {"json_error": str(e)},
-                        describe_ws_peer(ws),
-                        describe_ws_exception(send_exc),
-                    ),
-                )
             return
         from jiuwenswarm.server.front.protocol import rejected_method_wire
 
-        if isinstance(data, dict):
-            method = data.get("method")
-            if method is None:
-                method = data.get("req_method")
-            error_wire = rejected_method_wire(
-                method, request_id=data.get("request_id"),
-                channel_id=data.get("channel") or data.get("channel_id"),
-            )
-            if error_wire is not None:
-                async with send_lock:
-                    await send_wire_payload(ws, error_wire)
-                return
+        method = data.get("method")
+        if method is None:
+            method = data.get("req_method")
+        error_wire = rejected_method_wire(
+            method, request_id=data.get("request_id"),
+            channel_id=data.get("channel") or data.get("channel_id"),
+        )
+        if error_wire is not None:
+            await self._send_reject_frame(ws, send_lock, error_wire, method)
+            return
         try:
             env = E2AEnvelope.from_dict(data)
         except Exception as parse_err:
@@ -523,26 +553,30 @@ class AgentWebSocketServer(WorkerExecutionHost):
                     channel_id=legacy.get("channel_id"),
                 )
                 if error_wire is not None:
-                    async with send_lock:
-                        await send_wire_payload(ws, error_wire)
+                    await self._send_reject_frame(
+                        ws, send_lock, error_wire, legacy.get("req_method")
+                    )
                     return
                 request = _payload_to_request(legacy)
             else:
-                logger.info(
-                    "[E2A][in] request_id=%s channel=%s method=%s is_stream=%s",
-                    env.request_id,
-                    env.channel,
-                    env.method,
-                    env.is_stream,
-                )
+                # Logs written from here on belong to the request being received.
+                with log_request_scope(env.session_id, env.request_id):
+                    logger.info(
+                        "[E2A][in] request_id=%s channel=%s method=%s is_stream=%s",
+                        env.request_id,
+                        env.channel,
+                        env.method,
+                        env.is_stream,
+                    )
                 request = e2a_to_agent_request(env)
         _strip_untrusted_session_message_context(request)
-        logger.info(
-            "[AgentWebSocketServer] 收到请求: request_id=%s channel_id=%s is_stream=%s",
-            request.request_id,
-            request.channel_id,
-            request.is_stream,
-        )
+        with log_request_scope(request.session_id, request.request_id):
+            logger.info(
+                "[AgentWebSocketServer] 收到请求: request_id=%s channel_id=%s is_stream=%s",
+                request.request_id,
+                request.channel_id,
+                request.is_stream,
+            )
         await self.dispatch_parsed_request(ws, request, send_lock)
 
 

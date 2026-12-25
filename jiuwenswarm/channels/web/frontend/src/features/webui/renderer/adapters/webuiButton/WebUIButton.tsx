@@ -93,7 +93,9 @@ export function WebUIButton({ node, context, emit, hostStyle }: WebUIAdapterProp
   const styles = hostStyle?.unstyled ? p.styles : undefined;
   const className = clsx(p.className, hostStyle?.className, context.selected && hostStyle?.activeClassName);
   const style = { ...p.style, ...hostStyle?.style };
-  const artwork = hostStyle?.icon ?? buttonIcon(p.icon);
+  // A plugin-supplied icon is part of the component contract. The host artwork is
+  // only a fallback for legacy menu entries that do not declare one.
+  const artwork = buttonIcon(p.icon) ?? hostStyle?.icon;
   const icon = artwork && (
     <span className={clsx(classes?.icon, hostStyle?.iconClassName)} style={styles?.icon} aria-hidden="true">
       {artwork}

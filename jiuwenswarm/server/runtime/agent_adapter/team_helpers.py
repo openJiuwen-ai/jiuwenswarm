@@ -504,6 +504,16 @@ _INTERACT_REASON_ERROR_MAP: dict[str, tuple[str, str]] = {
         "teams.errors.interact.agentUnavailable",
         "Target member not available, please check the member name",
     ),
+    "model_switch_busy": (
+        "teams.errors.interact.modelSwitchBusy",
+        "Members of the team are still executing, so the model cannot be switched yet. "
+        "Send the message again once the team has stopped.",
+    ),
+    "model_switch_failed": (
+        "teams.errors.interact.modelSwitchFailed",
+        "The model could not be switched. The team was left unchanged. "
+        "Pause the team, then send the message again.",
+    ),
 }
 _INTERACT_REASON_DEFAULT_DETAIL_KEY = "teams.errors.interact.sendFailed"
 _INTERACT_REASON_DEFAULT_ERROR = "Failed to send message, please try again later"
@@ -784,16 +794,22 @@ def _begin_team_manager_round(
     release_admission: Callable[[], Awaitable[None]] | None,
     defer_terminal_release: bool = False,
     terminal_armed: bool,
+    allow_reattributed_idle: bool = False,
     generation: int | None,
 ) -> None:
     """Begin round ownership with optional generation fencing."""
+    kwargs: dict[str, Any] = {
+        "release_admission": release_admission,
+        "defer_terminal_release": defer_terminal_release,
+        "terminal_armed": terminal_armed,
+        "generation": generation,
+    }
+    if allow_reattributed_idle:
+        kwargs["allow_reattributed_idle"] = True
     team_manager.begin_round(
         session_id,
         request_id,
-        release_admission=release_admission,
-        defer_terminal_release=defer_terminal_release,
-        terminal_armed=terminal_armed,
-        generation=generation,
+        **kwargs,
     )
 
 
@@ -810,6 +826,15 @@ def _register_team_stream_task(
         stream_task,
         generation=generation,
     )
+    # The registered stream task is the worker-side proof that a run is
+    # alive; the keepalive renews the session lease while the run stays
+    # suspended (e.g. human approval) with no traffic to warm it
+    # (B_20261219_1800).
+    from jiuwenswarm.extensions.runtime_management_extension.run_keepalive import (
+        ensure_run_keepalive,
+    )
+
+    ensure_run_keepalive()
 
 
 def _pop_team_stream_task(
@@ -2452,6 +2477,90 @@ async def _team_session_has_runtime(team_manager: TeamManager, session_id: str) 
         or team_manager.is_runtime_pending(session_id)
         or bool(team_manager.has_stream_task(session_id))
     )
+
+
+async def _switch_live_team_model(
+    team_manager: TeamManager,
+    session_id: str,
+    team_spec,
+) -> str | None:
+    """Switch the model of a team that is running when the request chose another one.
+
+    The session model is the model the request selects for the leader. When it
+    differs from the model the running team uses, the leader and every member
+    that follows that model are moved to the new one without a restart. A
+    round that is executing when the request arrives ends first: the model is
+    replaced between two rounds.
+    A team without a running runtime is left alone: the request builds it on
+    the requested model. The message is refused, and the team is left as it
+    is, when an agent is waiting for the user's answer, when a background
+    workflow is running, when the team cannot be switched in place, and when
+    the switch fails with an error.
+
+    Returns:
+        The reason the message is refused, or ``None`` when it may go on.
+        Nothing is changed when a reason is returned.
+    """
+    if not await _team_session_has_runtime(team_manager, session_id):
+        # Paused or stopped: the request rebuilds the team on the requested model.
+        return None
+    get_team_agent = getattr(team_manager, "get_team_agent", None)
+    leader = get_team_agent(session_id) if callable(get_team_agent) else None
+    if leader is None:
+        return None
+    from openjiuwen.agent_teams.agent.team_agent import (
+        agent_model,
+        requested_session_model,
+        session_model_identity,
+    )
+
+    live = session_model_identity(agent_model(leader))
+    requested = session_model_identity(requested_session_model(team_spec))
+    if live is None or requested is None or live == requested:
+        return None
+
+    workflow_handler = team_manager.get_workflow_handler(session_id)
+    if workflow_handler is not None and any(
+        _run_lamp_active(run) for run in workflow_handler.get_run_states().values()
+    ):
+        logger.info(
+            "[TeamHelpers] model switch refused, a workflow is still running: session_id=%s",
+            session_id,
+        )
+        return "model_switch_busy"
+
+    try:
+        result = await Runner.switch_agent_team_model(
+            team_name=team_spec.team_name,
+            session_id=session_id,
+            agent_team=team_spec,
+        )
+    except Exception:  # noqa: BLE001 - the user is told; the team is left as it is
+        logger.exception(
+            "[TeamHelpers] model switch failed, the team is left unchanged: session_id=%s",
+            session_id,
+        )
+        return "model_switch_failed"
+
+    logger.info(
+        "[TeamHelpers] model switch for live team: session_id=%s result=%s detail=%s",
+        session_id,
+        getattr(result, "kind", "failed"),
+        getattr(result, "detail", ""),
+    )
+    if result.kind == "switched":
+        return None
+    if result.kind == "busy":
+        return "model_switch_busy"
+    if result.kind == "failed" and not await _team_session_has_runtime(team_manager, session_id):
+        # The team stopped running while the switch waited for a round, so
+        # nothing was switched. The message is delivered like one for a team
+        # without a running runtime, which builds the team on the requested model.
+        return None
+    # The running team cannot be switched in place, for example because a
+    # member runs on a third-party runtime. Pausing it lets the next message
+    # rebuild the team on the requested model.
+    return "model_switch_failed"
 
 
 async def query_team_human_members_for_join(
@@ -5637,9 +5746,15 @@ async def _process_team_message_stream(
             cron_user_admitted = False
 
     async def _release_interactive_activity() -> None:
+        if team_manager.is_round_active(session_id):
+            return
         await admission.end_team_user(session_id)
 
-    def _ensure_interactive_round(*, terminal_armed: bool) -> None:
+    def _ensure_interactive_round(
+        *,
+        terminal_armed: bool,
+        allow_reattributed_idle: bool = False,
+    ) -> None:
         if team_manager.is_round_active(session_id):
             return
         _begin_team_manager_round(
@@ -5648,6 +5763,7 @@ async def _process_team_message_stream(
             rid,
             release_admission=_release_interactive_activity if admission is not None else None,
             terminal_armed=terminal_armed,
+            allow_reattributed_idle=allow_reattributed_idle,
             generation=generation,
         )
 
@@ -6491,6 +6607,37 @@ async def _process_team_message_stream(
             await _release_team_create_off_loop(enterprise_create_lease)
             return
 
+    if not is_first_request:
+        # The request may select another model for a team that is still
+        # running, for example after its model stopped working. The team is
+        # switched before this message is delivered.
+        refusal = await _switch_live_team_model(team_manager, session_id, team_spec)
+        if refusal is not None:
+            yield AgentResponseChunk(
+                request_id=rid,
+                channel_id=channel_id,
+                payload={
+                    "event_type": "chat.error",
+                    **_interact_chat_error_fields(refusal),
+                },
+                is_complete=False,
+            )
+            yield _team_processing_done_chunk(
+                rid,
+                channel_id,
+                session_id,
+                original_event="chat.error",
+                reason=refusal,
+            )
+            yield AgentResponseChunk(
+                request_id=rid,
+                channel_id=channel_id,
+                payload=None,
+                is_complete=True,
+            )
+            await _release_team_create_off_loop(enterprise_create_lease)
+            return
+
     try:
         first_request_source = "first"
         if not is_first_request:
@@ -6741,6 +6888,42 @@ async def _process_team_message_stream(
                         await _finish_round_submission(accepted=False)
 
                 if success:
+                    has_unsettled = getattr(
+                        team_manager,
+                        "has_unsettled_accepted_activity",
+                        None,
+                    )
+                    has_round_owner_scope = (
+                        admission is not None or mcp_turn is not None
+                    )
+                    wakes_group_or_team = (
+                        group_input is None or bool(group_input["mentions"])
+                    )
+                    if (
+                        not is_bounded_round
+                        and has_round_owner_scope
+                        and wakes_group_or_team
+                    ):
+                        unsettled = callable(has_unsettled) and has_unsettled(
+                            session_id
+                        )
+                        if unsettled and not team_manager.is_round_active(session_id):
+                            # An older team.idle may have parked the persistent
+                            # execution while this follow-up awaited interact().
+                            # Re-open round ownership (committing RUNNING on the
+                            # persistent owner) before this short request exits so
+                            # the session does not drop to idle while work runs.
+                            # Fast output from the accepted follow-up may already
+                            # have been broadcast before this line runs, while any
+                            # older team.idle is blocked by is_stale_idle_epoch();
+                            # arm the re-opened round and allow it to claim its
+                            # matching idle close-up even if attributed to the
+                            # previously released round.
+                            with team_mcp_worker(lambda: mcp_turn):
+                                _ensure_interactive_round(
+                                    terminal_armed=True,
+                                    allow_reattributed_idle=True,
+                                )
                     await _finish_round_submission(accepted=True)
 
             if not is_first_request:
@@ -8171,6 +8354,27 @@ async def _consume_stream_with_query(
                     # A swarmflow workflow may still be running while the leader
                     # is idle; do not end the round until it reaches terminal.
                     tm = get_team_manager(channel_id)
+                    idle_stream_id = parsed.get("stream_id")
+                    idle_epoch = parsed.get("activity_epoch")
+                    if not isinstance(idle_stream_id, str) or not idle_stream_id:
+                        idle_stream_id = None
+                    if not isinstance(idle_epoch, int):
+                        idle_epoch = None
+                    is_stale_idle = getattr(tm, "is_stale_idle_epoch", None)
+                    if callable(is_stale_idle) and is_stale_idle(
+                        session_id,
+                        idle_stream_id,
+                        idle_epoch,
+                    ):
+                        logger.info(
+                            "[TeamHelpers] team idle ignored (stale activity epoch): "
+                            "channel_id=%s session_id=%s stream_id=%s idle_epoch=%s",
+                            _resolve_channel_id(channel_id),
+                            session_id,
+                            idle_stream_id,
+                            idle_epoch,
+                        )
+                        continue
                     wf_handler = tm.get_workflow_handler(session_id)
                     if wf_handler is not None and any(
                         _run_lamp_active(run) for run in wf_handler.get_run_states().values()
@@ -8224,6 +8428,23 @@ async def _consume_stream_with_query(
                         session_id,
                         roster_team_name,
                     )
+                    if callable(is_stale_idle) and is_stale_idle(
+                        session_id,
+                        idle_stream_id,
+                        idle_epoch,
+                    ):
+                        logger.info(
+                            "[TeamHelpers] team idle ignored after snapshot (stale activity epoch): "
+                            "channel_id=%s session_id=%s stream_id=%s idle_epoch=%s",
+                            _resolve_channel_id(channel_id),
+                            session_id,
+                            idle_stream_id,
+                            idle_epoch,
+                        )
+                        continue
+                    record_idle = getattr(tm, "record_idle_epoch", None)
+                    if callable(record_idle):
+                        record_idle(session_id, idle_stream_id, idle_epoch)
                     # Attribute the close-up to the round that owns it: the
                     # synthesized terminal carries the same field and the
                     # TeamManager compares ownership to drop stale close-ups

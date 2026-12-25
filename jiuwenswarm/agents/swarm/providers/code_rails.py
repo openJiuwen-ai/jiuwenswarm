@@ -367,8 +367,17 @@ def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -
         always_on_only = not inp.permissions_config.get("enabled") and permission_rail_required(
             inp.permissions_config,
         )
+        # Keep the member snapshot's a4p. Enterprise process get_config() often
+        # still has a4p.enabled=False; the rail overlay is what cron checks use
+        # when the host session gate was not bound.
+        rail_config: dict[str, Any] = {"permissions": inp.permissions_config}
+        member_config = getattr(ctx, "config", None)
+        if isinstance(member_config, dict):
+            member_a4p = member_config.get("a4p")
+            if isinstance(member_a4p, dict):
+                rail_config["a4p"] = member_a4p
         rail = build_permission_rail(
-            config={"permissions": inp.permissions_config},
+            config=rail_config,
             llm=None,
             model_name=inp.model_name,
             session_id=getattr(ctx, "session_id", None) or None,

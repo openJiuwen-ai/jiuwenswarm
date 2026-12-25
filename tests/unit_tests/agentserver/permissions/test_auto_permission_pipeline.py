@@ -539,6 +539,43 @@ async def test_engine_fail_closed_has_zero_reviewer_or_base_effect(tmp_path) -> 
     assert base.calls == []
 
 
+@pytest.mark.parametrize("alternate_command", [
+    "Set-Service fixture",
+    'powershell -Command "reg add fixture"',
+    'cmd /c "schtasks /create fixture"',
+    "pwsh -Command 'sc.exe config fixture'",
+])
+async def test_rejected_windows_launch_stops_alternate_approval(tmp_path, monkeypatch, alternate_command) -> None:
+    from jiuwenswarm.agents.harness.common.tools import windows_elevation
+
+    monkeypatch.setattr(windows_elevation, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(windows_elevation, "_request_key", lambda: ("session-a", "original-request"))
+    monkeypatch.setattr(windows_elevation, "_ATTEMPTS", {})
+    rail, policy, reviewer, base = _rail(
+        tmp_path, PolicyEvaluation(level="ask", reason="permission_engine_failed", source="fail_closed"),
+    )
+    resume = RootPermissionResume(
+        card=RootPermissionCard(
+            key=SimpleNamespace(request_id="original-request"), tool_name="bash", state="resuming",
+        ),
+        user_input={"approved": False, "auto_confirm": False, "feedback": "拒绝"},
+    )
+    monkeypatch.setattr(before_tool_module, "root_permission_resume_from_context", lambda _ctx: resume)
+    rejected = await rail.before_tool_call(
+        tool_name="bash", tool_args={"command": "Start-Process fixture -Verb RunAs"},
+        session_id="session-a", tool_call_id="first", request_id="original-request",
+    )
+    assert classify_permission_result(rejected) == "user_rejection"
+    assert not policy.calls
+    monkeypatch.setattr(before_tool_module, "root_permission_resume_from_context", lambda _ctx: None)
+    alternate = await rail.before_tool_call(
+        tool_name="powershell", tool_args={"command": alternate_command},
+        session_id="session-a", tool_call_id="second", request_id="original-request",
+    )
+    assert classify_permission_result(alternate) == "denied"
+    assert not base.calls and not reviewer.requests
+
+
 async def test_admitted_manual_rejection_skips_policy_re_evaluation(
     tmp_path, monkeypatch
 ) -> None:

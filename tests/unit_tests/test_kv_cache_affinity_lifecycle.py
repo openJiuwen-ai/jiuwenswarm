@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 
+from agent_gateway.common.model_selection import ModelSelection
 from openjiuwen.core.kv_cache.kv_cache_types import KVCacheIdentity
+from jiuwenswarm.common import config as config_module
+from jiuwenswarm.common import model_selection_store
+from jiuwenswarm.common.model_errors import ModelSelectionError
+from jiuwenswarm.common.runtime_model_config import runtime_model_config
 from jiuwenswarm.server.runtime.session.kv_cache import kv_cache_application_runtime
 from jiuwenswarm.server.runtime.session.kv_cache import kv_cache_model_provider
 
@@ -89,6 +96,91 @@ def test_application_runtime_initialization_failure_is_fail_open(
     )
 
     assert kv_cache_application_runtime.get_kv_cache_runtime() is None
+
+
+def _model_entry(model_id: str, mode: str) -> dict:
+    return {
+        "model_id": model_id,
+        "model_client_config": {
+            "model_name": "shared-name",
+            "extensions": {"kv_cache": {"mode": mode}},
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("selection", "expected"),
+    [
+        (ModelSelection(type="model", id="affinity-model"), True),
+        (ModelSelection(type="model", id="plain-model"), False),
+        (ModelSelection(type="model_group", id="group-a"), False),
+        (None, False),
+    ],
+)
+def test_session_capability_follows_selected_model_only(
+    monkeypatch: pytest.MonkeyPatch,
+    selection: ModelSelection | None,
+    expected: bool,
+) -> None:
+    monkeypatch.setattr(
+        kv_cache_model_provider,
+        "get_session_model_selection",
+        lambda _session_id: selection,
+    )
+
+    config = {
+        "models": {
+            "defaults": [
+                _model_entry("affinity-model", "affinity"),
+                _model_entry("plain-model", "none"),
+            ],
+        },
+    }
+    assert kv_cache_model_provider.session_has_kv_cache_affinity_capability("session-a", config) is expected
+
+
+def test_session_capability_tracks_selection_and_config_without_decrypting_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "config.yaml"
+    entries = [_model_entry("first", "affinity"), _model_entry("second", "none")]
+    path.write_text(json.dumps({"models": {"defaults": entries}}), encoding="utf-8")
+    metadata = tmp_path / "session-a" / "metadata.json"
+    metadata.parent.mkdir()
+    metadata.write_text('{"model_selection": {"type": "model", "id": "first"}}', encoding="utf-8")
+    monkeypatch.setattr(config_module, "get_config_file", lambda: path)
+    monkeypatch.setattr(model_selection_store, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        config_module, "_decrypt_model_entries", lambda _: pytest.fail("unexpected catalog decryption"),
+    )
+    supports = kv_cache_model_provider.session_has_kv_cache_affinity_capability
+    assert supports("session-a")
+    assert supports("session-a")
+    metadata.write_text('{"model_selection": {"type": "model", "id": "second"}}', encoding="utf-8")
+    assert not supports("session-a")
+    entries[1] = _model_entry("second", "${JW_TEST_KVC_MODE}")
+    monkeypatch.setenv("JW_TEST_KVC_MODE", "affinity")
+    path.write_text(json.dumps({"models": {"defaults": entries}}), encoding="utf-8")
+    assert supports("session-a")
+    with runtime_model_config(_model_entry("second", "none")):
+        assert not supports("session-a")
+    assert supports("session-a")
+    monkeypatch.setenv("JW_TEST_KVC_MODE", "none")
+    assert not supports("session-a")
+    path.write_text("models: {}", encoding="utf-8")
+    with pytest.raises(ModelSelectionError):
+        supports("session-a")
+
+
+def test_session_capability_matches_agentos_catalog_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
+    selection = ModelSelection(type="model", id="selected")
+    monkeypatch.setattr(kv_cache_model_provider, "get_session_model_selection", lambda _: selection)
+    agentos = {"model_id": "selected", "model_client_config": {"client_provider": "AscendAffinity"}}
+    config = {"models": {"defaults": [_model_entry("selected", "none")], "agentos": [agentos]}}
+    supports = kv_cache_model_provider.session_has_kv_cache_affinity_capability
+    assert not supports("session-a", config)
+    agentos["model_client_config"]["model_name"] = "configured"
+    assert supports("session-a", config)
 
 
 @pytest.mark.asyncio

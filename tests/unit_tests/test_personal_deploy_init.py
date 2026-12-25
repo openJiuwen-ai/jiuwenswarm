@@ -664,9 +664,8 @@ def test_ensure_gateway_config_keeps_gateway_release_source_group_while_merging_
 def test_ensure_gateway_config_does_not_undo_reset_source_after_legacy_cleanup_failure(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    from agent_gateway.common import config as gw_config
-    from agent_gateway.common.updater import DEFAULT_SOURCE_CONFIG
     from jiuwenswarm.common import config as swarm_config
+    from jiuwenswarm.common.updater import DEFAULT_SOURCE_CONFIG
 
     workspace, legacy_path, gateway_path = _setup_updater_migration_workspace(
         tmp_path,
@@ -687,9 +686,9 @@ def test_ensure_gateway_config_does_not_undo_reset_source_after_legacy_cleanup_f
     assert after_first_start["updater"]["_legacy_migrated"] is True
     assert "updater" in yaml.safe_load(legacy_path.read_text(encoding="utf-8"))
 
-    # Simulate UI updater.reset_source via pinned agent_gateway writer.
-    monkeypatch.setattr(gw_config, "CONFIG_YAML_PATH", gateway_path)
-    gw_config.update_updater_in_config(dict(DEFAULT_SOURCE_CONFIG))
+    # Simulate UI updater.reset_source via the shared updater writer.
+    monkeypatch.setenv("JIUWENSWARM_GATEWAY_CONFIG_DIR", str(gateway_path.parent))
+    swarm_config.update_updater_in_config(dict(DEFAULT_SOURCE_CONFIG))
 
     # Restart after legacy config becomes writable again: reset defaults must stick.
     monkeypatch.setattr(swarm_config, "dump_yaml_round_trip", original_dump)
@@ -705,9 +704,8 @@ def test_ensure_gateway_config_does_not_undo_reset_source_after_legacy_cleanup_f
 def test_ensure_gateway_config_initial_creation_cleanup_failure_then_reset_and_restart(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    from agent_gateway.common import config as gw_config
-    from agent_gateway.common.updater import DEFAULT_SOURCE_CONFIG
     from jiuwenswarm.common import config as swarm_config
+    from jiuwenswarm.common.updater import DEFAULT_SOURCE_CONFIG
 
     workspace, legacy_path, gateway_path = _setup_updater_migration_workspace(
         tmp_path,
@@ -727,8 +725,8 @@ def test_ensure_gateway_config_initial_creation_cleanup_failure_then_reset_and_r
     assert first_gw["updater"]["_legacy_migrated"] is True
     assert "updater" in yaml.safe_load(legacy_path.read_text(encoding="utf-8"))
 
-    monkeypatch.setattr(gw_config, "CONFIG_YAML_PATH", gateway_path)
-    gw_config.update_updater_in_config(dict(DEFAULT_SOURCE_CONFIG))
+    monkeypatch.setenv("JIUWENSWARM_GATEWAY_CONFIG_DIR", str(gateway_path.parent))
+    swarm_config.update_updater_in_config(dict(DEFAULT_SOURCE_CONFIG))
 
     monkeypatch.setattr(swarm_config, "dump_yaml_round_trip", original_dump)
     assert utils.ensure_gateway_config(workspace) is True

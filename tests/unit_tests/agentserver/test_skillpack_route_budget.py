@@ -1,92 +1,96 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Coverage classification has a bounded budget, distinct from execution."""
+"""Unified routing has a bounded budget, distinct from execution."""
 
 import asyncio
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from jiuwenswarm.agents.harness.common.rails.symphony import skillpack_route
-from jiuwenswarm.runtime.symphony import llm
-from tests.unit_tests.agentserver.test_skillpack_direct_route import _pack, _router
+from jiuwenswarm.agents.harness.common.rails.symphony import SymphonyOrchestrationRail
+from jiuwenswarm.agents.harness.common.rails.symphony.orchestration_rail import SYMPHONY_LLM_CONFIG_REF_KEY
+from jiuwenswarm.agents.harness.common.tools import symphony_toolkits as toolkit
+from tests.unit_tests.agentserver.test_skillpack_direct_route import (
+    _config, _experience_result, _model_ctx, _outer_ctx, _pack, _router,
+)
 
 
-def _response():
-    return SimpleNamespace(content=json.dumps({"matches": [{
-        "pack_id": "weekly-release-pack", "coverage": "full", "request_kind": "execution",
-        "single_member": False, "excluded": False, "reason": "Both requested outputs are covered.",
-    }]}))
-
-
-def _native_router(monkeypatch, invoke):
-    client = SimpleNamespace(invoke=AsyncMock(side_effect=invoke))
-    monkeypatch.setattr(llm.LLMConfig, "from_model", lambda _: llm.LLMConfig(model="route-test"))
-    monkeypatch.setattr(llm.LLMConfig, "create_model", lambda _: client)
-    monkeypatch.setattr(llm, "create_model_response_observer", lambda _: lambda *args: None)
+def _routing_session(monkeypatch, plan, *, request_scoped=False):
     router, _ = _router()
-    del router.judge
-    return router, client
+    selected = toolkit.LLMConfig(model="route-test")
+    monkeypatch.setattr(toolkit, "get_swarm_symphony_service", lambda: SimpleNamespace(plan=plan))
+    if request_scoped:
+        monkeypatch.setattr(toolkit, "resolve_request_llm_config", {"request-model": selected}.__getitem__)
+        monkeypatch.setattr(toolkit.LLMConfig, "from_model", lambda _: pytest.fail("request model must not fall back"))
+    else:
+        monkeypatch.setattr(toolkit.LLMConfig, "from_model", lambda _: selected)
+    context = {"skills": [{"id": "release-note"}, {"id": "risk-check"}]}
+    monkeypatch.setattr(toolkit.SymphonyToolkit, "planning_context", AsyncMock(return_value=context))
+    outer = _outer_ctx("Write release notes and check risk")
+    if request_scoped:
+        outer.inputs.run_context.extra[SYMPHONY_LLM_CONFIG_REF_KEY] = "request-model"
+    rail = SymphonyOrchestrationRail(config_base=_config(), skillpack_router=router)
+    return rail, outer, selected
 
 
 @pytest.mark.asyncio
-async def test_match_total_budget_allows_response_before_deadline(monkeypatch):
-    async def invoke(**kwargs):
-        assert kwargs["timeout"] == .1
-        assert kwargs["max_tokens"] == 512
-        await asyncio.sleep(.025)
-        return _response()
+@pytest.mark.parametrize("request_scoped", [False, True])
+async def test_unified_decision_uses_current_model_before_deadline(monkeypatch, request_scoped):
+    async def invoke(*args, **kwargs):
+        await asyncio.sleep(.01)
+        return _experience_result()
 
-    monkeypatch.setattr(skillpack_route, "MATCH_TIMEOUT_SECONDS", .1)
-    router, client = _native_router(monkeypatch, invoke)
-    route = await router.choose("release notes and risk report", [], mode="confirm")
-    assert route is not None and route.token is None
-    client.invoke.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_total_deadline_cancels_request_including_provider_fallback(monkeypatch, caplog):
-    cancelled = asyncio.Event()
-
-    async def invoke(**kwargs):
-        try:
-            # A provider may make a compatibility fallback within this one call.
-            await asyncio.Future()
-        finally:
-            cancelled.set()
-
-    monkeypatch.setattr(skillpack_route, "MATCH_TIMEOUT_SECONDS", .01)
-    router, client = _native_router(monkeypatch, invoke)
-    assert await router.choose("release notes and risk report", [], mode="confirm") is None
-    assert cancelled.is_set()
-    assert "judgment_unavailable" in caplog.text and "TimeoutError" in caplog.text
-    assert "complete=0" not in caplog.text
-    client.invoke.assert_awaited_once()
+    monkeypatch.setattr(toolkit, "EXPERIENCE_ROUTE_TIMEOUT_S", 1.0)
+    plan = AsyncMock(side_effect=invoke)
+    rail, outer, selected = _routing_session(monkeypatch, plan, request_scoped=request_scoped)
+    await rail.before_invoke(outer)
+    await rail.before_model_call(_model_ctx(outer))
+    route = rail._outer_states[id(outer)].pack_route
+    assert route.token.source == "compose_experience"
+    assert route.token.pack_id == "weekly-release-pack"
+    plan.assert_awaited_once()
+    request = plan.await_args.kwargs
+    assert request["llm_config"] is selected
+    assert request["capability_type"] == "auto" and request["defer_planning"] is True
+    assert [item["id"] for item in request["context"]["experiences"]] == ["weekly-release-pack"]
 
 
 @pytest.mark.asyncio
-async def test_external_cancellation_is_not_reported_as_no_match(monkeypatch, caplog):
+@pytest.mark.parametrize("external", [False, True])
+async def test_unified_routing_propagates_cancellation_and_times_out_to_ordinary_planning(
+    monkeypatch, caplog, external,
+):
     started = asyncio.Event()
     cancelled = asyncio.Event()
 
-    async def invoke(**kwargs):
+    async def invoke(*args, **kwargs):
         started.set()
         try:
             await asyncio.Future()
         finally:
             cancelled.set()
 
-    router, client = _native_router(monkeypatch, invoke)
-    task = asyncio.create_task(router.choose("release notes and risk report", [], mode="confirm"))
-    await started.wait()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    if not external:
+        monkeypatch.setattr(toolkit, "EXPERIENCE_ROUTE_TIMEOUT_S", .1)
+    plan = AsyncMock(side_effect=invoke)
+    rail, outer, _ = _routing_session(monkeypatch, plan)
+    await rail.before_invoke(outer)
+    model = _model_ctx(outer)
+    task = asyncio.create_task(rail.before_model_call(model))
+    await asyncio.wait_for(started.wait(), timeout=3)
+    if external:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert "experience routing unavailable" not in caplog.text
+    else:
+        await asyncio.wait_for(task, timeout=3)
+        assert "TimeoutError" in caplog.text
+        assert rail._outer_states[id(outer)].pack_route is None
+        assert any(tool["name"] == "symphony_compose_graph" for tool in model.inputs.tools)
     assert cancelled.is_set()
-    assert "judgment_unavailable" not in caplog.text
-    client.invoke.assert_awaited_once()
+    plan.assert_awaited_once()
 
 
 @pytest.mark.asyncio

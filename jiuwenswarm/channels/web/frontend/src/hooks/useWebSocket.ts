@@ -102,8 +102,14 @@ import {
   shouldClearPermissionQuestionsForLifecycleEvent,
   swarmflowHumanQuestions,
 } from '../stores/pendingQuestionQueue';
-import { requestLogin } from '../stores/authStore';
-import { describeChatError, isFinishedTurnWorkerLifecycleError, modelErrorText } from '../features/free-models/chatError';
+import { requestLogin, useAuthStore } from '../stores/authStore';
+import {
+  describeChatError,
+  describeFreeModelQuotaError,
+  isFinishedTurnWorkerLifecycleError,
+  isFreeModelQuotaError,
+  modelErrorText,
+} from '../features/free-models/chatError';
 import { webClient, requestGoalAction, sendGoalStreamCommand } from '../services/webClient';
 import { WebHttpClient } from '../services/webHttpClient';
 import { getWebTransport } from '../utils/env';
@@ -191,6 +197,7 @@ import { readAgentTemplateName } from '../features/agentIdentity';
 import { isTeamPanelTeammate, normalizeTeamLeaderIdentity } from '../features/teamLeaderIdentity';
 import { normalizeTeamGroupIdentity } from '../features/teamGroupIdentity';
 import { readSnapshotRoster, reconcileSnapshotRoster, type TeamRosterSnapshot } from '../features/teamMemberDeparture';
+import { applyAgentStateEvent, readSnapshotLeader } from '../features/teamAgentActivity';
 import { NEW_CONVERSATION_ID } from '../multi-session/state/newConversationLifecycle';
 import { toTaskTimelineEntry } from '../components/teamArea/groupChatTimeline';
 import { getMcpAppContexts } from '../features/mcpApps/mcpAppContext';
@@ -1127,6 +1134,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const activeSessionMode = useSessionStore(
     (state) => state.runtimes[activeSessionId ?? '']?.mode,
   );
+  // Waiting single-agent tasks have no live output. Restore the subscription after the answer is accepted.
+  const waitingForPermission = useChatStore((state) => {
+    if (!isEnterprise() || !activeSessionId || isTeamAgentMode(activeSessionMode)) return false;
+    const pending = state.runtimes[activeSessionId]?.pendingQuestions[0];
+    return pending?.source === 'permission_interrupt' && !!pending.interruptId
+      && permissionQuestionKind(pending.questions) === 'legacy';
+  });
   const activeTeamMembers = useSessionStore(
     (state) => state.runtimes[activeSessionId ?? '']?.teamMembers,
   );
@@ -1383,15 +1397,27 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     const sessionId = activeSessionId ?? '';
     // 团队过程靠这条直播。普通对话没有常驻 WebSocket，回答结束后的
     // prompt_suggestion.ready 也只能从这里送到页面。
-    if (!isEnterprise() || !sessionId || sessionId === NEW_CONVERSATION_ID) {
+    if (waitingForPermission || !isEnterprise() || !sessionId || sessionId === NEW_CONVERSATION_ID) {
       httpClient.closeSessionLive();
       return;
     }
     httpClient.ensureSessionLive(sessionId);
+    const channel = !isTeamAgentMode(activeSessionMode) && typeof window.BroadcastChannel === 'function'
+      ? new window.BroadcastChannel(WebHttpClient.slotChannel) : null;
+    let reconnect: number | undefined;
+    if (channel) channel.onmessage = ({ data }) => {
+      const runtime = useChatStore.getState().getRuntime(sessionId);
+      if (data !== 'yield' || runtime?.isProcessing || runtime?.pendingQuestions.length) return;
+      httpClient.closeSessionLive();
+      window.clearTimeout(reconnect);
+      reconnect = window.setTimeout(() => httpClient.ensureSessionLive(sessionId), 2000);
+    };
     return () => {
+      channel?.close();
+      window.clearTimeout(reconnect);
       httpClient.closeSessionLive();
     };
-  }, [activeSessionId, isConnected]);
+  }, [activeSessionId, activeSessionMode, isConnected, waitingForPermission]);
 
   const flushPendingStreamDelta = useCallback((sessionId: string) => {
     const streamId = useChatStore.getState().getRuntime(sessionId)?.currentStreamId;
@@ -1539,10 +1565,16 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }
       if (response?.runtime_available === false) {
         freezeTeamExecutionPresentation(sessionId, 'runtime_unavailable');
+        // Without a runtime no agent is executing.
+        useSessionStore.getState().setTeamLeader(sessionId, null);
         return;
       }
       const runtime = useSessionStore.getState().getRuntime(sessionId);
       if (!response || runtime?.mode !== 'team') return;
+      // The leader's state is part of the snapshot itself. It is kept even when
+      // the roster is empty or has nothing to reconcile, as for a leader that
+      // works alone.
+      useSessionStore.getState().setTeamLeader(sessionId, readSnapshotLeader(response));
       const roster = readSnapshotRoster(response, runtime.teamMembers, runtime.teamDepartedMembers ?? []);
       if (!roster) return;
       const changedMemberIds = requestState.changedMemberIds;
@@ -2052,11 +2084,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           documents: mediaItems.map((item) => ({
             filename: item.filename,
             mime_type: getMediaMimeType(item),
-            // 桌面端传本机路径；浏览器端（Docker/远程）传 base64 内容由服务器落盘。
-            ...(item.path ? { path: item.path, original_path: item.path } : {}),
+            // 有 base64 内容时优先由服务端落盘到当前会话 uploads；仅在旧客户端
+            // / 已落盘路径场景下才传 path（服务端会校验其位于允许目录）。
             ...(item.base64Data || item.base64_data
               ? { base64_data: item.base64Data || item.base64_data }
-              : {}),
+              : item.path
+                ? { path: item.path, original_path: item.path }
+                : {}),
             size_bytes: item.size_bytes ?? item.sizeBytes,
           })),
         },
@@ -2771,6 +2805,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }
       teamCancelLiveSuppressRef.current.delete(sessionId);
       useChatStore.getState().setProcessing(sessionId, true, { newTurn: true });
+      const submittedTurn = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
       useChatStore.getState().setThinking(sessionId, true);
       useChatStore.getState().clearInterruptSettled(sessionId);
 
@@ -2823,8 +2858,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useSessionStore.getState().clearAgentSelectionIntent(sessionId, agentSelectionIntent);
       } catch (error) {
         const webError = error as WebError;
-        useChatStore.getState().setProcessing(sessionId, false);
-        useChatStore.getState().setThinking(sessionId, false);
+        if (useChatStore.getState().getRuntime(sessionId)?.turnRevision === submittedTurn) {
+          useChatStore.getState().setProcessing(sessionId, false);
+          useChatStore.getState().setThinking(sessionId, false);
+        }
         if (agentGroupSelectionPayload.agent_group_name) {
           clearFailedAgentGroupBinding(sessionId, agentGroupSelectionPayload.agent_group_name);
         }
@@ -3072,6 +3109,27 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     [interrupt, t]
   );
 
+  const reconcileExpiredPermission = useCallback(async (sessionId: string, turn: number) => {
+    const stillWaiting = () => {
+      const runtime = useChatStore.getState().getRuntime(sessionId);
+      return runtime?.turnRevision === turn && runtime.foregroundIsProcessing && !runtime.pendingQuestions.length;
+    };
+    // Only query state. A timeout must never resubmit the answer or cancel a newer turn.
+    for (let attempt = 0; attempt < 2 && stillWaiting(); attempt += 1) {
+      try {
+        const { runtime } = await request<{ runtime?: Record<string, unknown> }>(
+          'session.get_metadata', { session_id: sessionId }, { timeoutMs: 10_000, skipExecutionRecovery: true },
+        );
+        if (stillWaiting() && runtime?.is_processing === false && runtime.recovery_pending !== true) {
+          useChatStore.getState().setProcessing(sessionId, false);
+        }
+        return;
+      } catch (error) {
+        if ((error as WebError)?.code !== 'REQUEST_TIMEOUT') return;
+      }
+    }
+  }, [request]);
+
   // 发送用户回答
   const sendUserAnswer = useCallback(
     async (
@@ -3083,13 +3141,15 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       // 「执行」分支会在请求发出前先乐观地关掉 Plan 开关并登记补发标记，失败时要撤回。
       let planExecuteOptimistic = false;
       let pendingAgentGroupId: string | undefined;
+      let effectiveSource = source;
       let submittedPermission: AskUserQuestionPayload | undefined;
       let submittedInTeam = false;
+      const submittedTurn = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
       const skillPackageRequest = requestId.startsWith('symphony_experience_');
       try {
         const pendingQuestion = useChatStore.getState().getRuntime(sessionId)?.pendingQuestions[0];
         const pendingMatches = pendingQuestion?.request_id === requestId;
-        const effectiveSource = source ?? (pendingMatches ? pendingQuestion?.source : undefined);
+        if (pendingMatches) effectiveSource ??= pendingQuestion?.source;
         const approvalSchema =
           pendingMatches
             ? pendingQuestion?.approvalSchema
@@ -3201,7 +3261,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           // 当成普通模式请求，进而把会话踢出 Plan。
           const resumeMode = resolveInterruptResumeMode(sessionId);
           const resolvedResumeMode = resolveOutgoingMode(sessionId, resumeMode);
-          if (effectiveSource === 'permission_interrupt' && permissionAnswers[0]?.card_id === requestId) {
+          const manualWebPermission = isEnterprise() && pendingMatches && !!pendingQuestion?.interruptId
+            && !isTeamAgentMode(resolvedResumeMode) && permissionQuestionKind(pendingQuestion.questions) === 'legacy';
+          if (effectiveSource === 'permission_interrupt' && (
+            permissionAnswers[0]?.card_id === requestId || manualWebPermission
+          )) {
             submittedPermission = pendingQuestion;
             submittedInTeam = isTeamAgentMode(resolvedResumeMode);
           }
@@ -3356,8 +3420,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           );
           if (current && current.interruptId === submittedPermission.interruptId) {
             store.consumePendingQuestion(sessionId, current);
+            if (!submittedInTeam && submittedTurn !== undefined) {
+              void reconcileExpiredPermission(sessionId, submittedTurn);
+            }
           }
           return false;
+        }
+        if (isEnterprise() && effectiveSource === 'permission_interrupt' && webError.code === 'REQUEST_TIMEOUT') {
+          toast.open({ content: t('network.approvalTimeout'), variant: 'error' });
         }
         if (skillPackageRequest) {
           toast.open({
@@ -3372,7 +3442,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         return false;
       }
     },
-    [clearFailedAgentGroupBinding, markPendingAgentGroupBinding, reconcileAgentGroupBinding, request, t]
+    [
+      clearFailedAgentGroupBinding, markPendingAgentGroupBinding, reconcileAgentGroupBinding,
+      reconcileExpiredPermission, request, t,
+    ]
   );
 
   useEffect(() => registerApplicationQuestionController(sendUserAnswer), [sendUserAnswer]);
@@ -3491,6 +3564,37 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     useWorkspaceStore.getState().patchSession(sessionId, { is_processing: isProcessing });
     return true;
   }, [flushPendingStreamDelta, updateSession]);
+
+  const deferredCronIdle = useRef(new Map<string, number>());
+  const confirmCronIdle = useCallback(async (sessionId: string, turn: number) => {
+    // The only idle hint can arrive during restore, or restore may start during the lookup.
+    const canConfirm = () => {
+      const current = useChatStore.getState().getRuntime(sessionId);
+      if (!current?.isProcessing || current.turnRevision !== turn || current.pendingQuestions.length) return false;
+      if (current.isLoadingHistory) deferredCronIdle.current.set(sessionId, turn);
+      return !current.isLoadingHistory;
+    };
+    if (!canConfirm()) return;
+    try {
+      const { runtime } = await request<{ runtime?: Record<string, unknown> }>(
+        'session.get_metadata', { session_id: sessionId }, { timeoutMs: 10_000, skipExecutionRecovery: true },
+      );
+      if (canConfirm() && runtime?.is_processing === false &&
+          runtime.recovery_pending !== true && typeof runtime.revision === 'number') {
+        applyCommittedProcessingState(sessionId, runtime.revision, false);
+      }
+    } catch {
+      // Leave the current turn untouched until the next authoritative state.
+    }
+  }, [applyCommittedProcessingState, request]);
+
+  useEffect(() => useChatStore.subscribe((state) => {
+    for (const [sessionId, turn] of deferredCronIdle.current) {
+      if (state.runtimes[sessionId]?.isLoadingHistory) continue;
+      deferredCronIdle.current.delete(sessionId);
+      void confirmCronIdle(sessionId, turn);
+    }
+  }), [confirmCronIdle]);
 
   const showHeartbeatStart = useCallback((
     sessionId: string, automation: HeartbeatAutomationMetadata, prompt: string, restore = false,
@@ -3933,6 +4037,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }, ARCHIVE_EVENT_REFRESH_DEBOUNCE_MS);
     };
 
+    const shouldIgnoreBackgroundTurn = (payload: Record<string, unknown>, startsTurn = false): boolean => {
+      if (payload.message_origin !== 'background_tool_notification') return false;
+      const sessionId = getPayloadSessionId(payload);
+      const requestId = pickString(payload.turn_request_id, getPayloadRequestId(payload));
+      if (!sessionId || !requestId || localSendPendingRef.current.has(sessionId)) return true;
+      if (processingRequestIdsRef.current.get(sessionId) === requestId) return false;
+      // A background start may claim an idle Session, but its subsequent frames
+      // only belong to that request. A newer foreground request takes priority.
+      return !startsTurn || useChatStore.getState().getRuntime(sessionId)?.foregroundIsProcessing === true;
+    };
+    const shouldIgnoreTurnOutput = (payload: Record<string, unknown>): boolean =>
+      shouldIgnoreBackgroundTurn(payload) || shouldIgnoreSessionOutput(payload);
+
     const unsubs = [
       webClient.on('runtime.snapshot', ({ payload }) => restoreForegroundFromSnapshot(payload)),
       webClient.on('cron.run.updated', ({ payload }) => {
@@ -4005,6 +4122,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         });
       }),
       ...['chat.input_received', 'chat.output_phase'].map((event) => webClient.on(event, ({ payload }) => {
+        if (shouldIgnoreBackgroundTurn(payload)) return;
         const targetSessionId = getPayloadSessionId(payload);
         const messages = targetSessionId ? useChatStore.getState().getRuntime(targetSessionId)?.messages : undefined;
         if (isRestoredOutputReplay(messages ?? [], payload)) return;
@@ -4034,7 +4152,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         });
       }),
       webClient.on('chat.delta', ({ payload }) => {
-        if (shouldIgnoreSessionOutput(payload)) return;
+        if (shouldIgnoreTurnOutput(payload)) return;
         if (handleTaskInputReceipt('chat.delta', payload)) return;
         if (isProactiveRecommendationPayload(payload)) return;
           const sessionId = resolveEventSessionId(payload, 'chat.delta');
@@ -4216,7 +4334,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         });
       }),
       webClient.on('chat.reasoning', ({ payload }) => {
-        if (shouldIgnoreSessionOutput(payload)) return;
+        if (shouldIgnoreTurnOutput(payload)) return;
         if (handleTaskInputReceipt('chat.reasoning', payload)) return;
         const sessionId = resolveEventSessionId(payload, 'chat.reasoning');
         if (!sessionId) return;
@@ -4244,7 +4362,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (payload.session_usage) {
           useSessionStore.getState().receiveSessionTokenUsage(payload.session_usage);
         }
-        if (shouldIgnoreSessionOutput(payload)) return;
+        if (shouldIgnoreTurnOutput(payload)) return;
         // Supplemental requests never own a separate answer or task lifecycle.
         if (handleTaskInputReceipt('chat.final', payload)) return;
         const crossSession = extractCrossSessionMessage(payload);
@@ -5153,7 +5271,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         });
       }),
       webClient.on('chat.tool_call', ({ payload }) => {
-        if (shouldIgnoreSessionOutput(payload)) return;
+        if (shouldIgnoreTurnOutput(payload)) return;
         if (handleTaskInputReceipt('chat.tool_call', payload)) return;
         if (isProactiveRecommendationPayload(payload)) return;
         const sessionId = resolveEventSessionId(payload, 'chat.tool_call');
@@ -5269,6 +5387,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         applyToolUpdatePayload(sessionId, payload);
       }),
       webClient.on('chat.tool_result', ({ payload }) => {
+        if (shouldIgnoreBackgroundTurn(payload)) return;
         const sessionId = resolveEventSessionId(payload, 'chat.tool_result');
         if (!sessionId) return;
         const duplicate = shouldDropDuplicatedEvent('chat.tool_result', payload);
@@ -5691,6 +5810,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           logDecision('ignored_missing_session');
           return;
         }
+        if (shouldIgnoreBackgroundTurn(payload, payload.is_processing === true)) {
+          logDecision('ignored_background_turn_owner');
+          return;
+        }
         const wireMetadata = isRecord(payload.metadata) ? payload.metadata : {};
         const committedRevision = typeof payload.runtime_state_revision === 'number'
           ? payload.runtime_state_revision : wireMetadata.runtime_state_revision;
@@ -5701,6 +5824,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // finish). Goal stream terminals carry is_complete=true, so
         // completedLiveRound already covers them — no goal branch here.
         const statusRuntimeEarly = useChatStore.getState().getRuntime(sessionId);
+        if (!committedState && payload.cron_session_stream === true && payload.is_processing === false &&
+            statusRuntimeEarly?.isProcessing && isEnterprise()) {
+          void confirmCronIdle(sessionId, statusRuntimeEarly.turnRevision);
+        }
         // Goal 面板簿记仍需识别终帧（settleGoalStreamTerminal）；它不参与加载守卫。
         const isGoalStreamTerminal = payload.goal_stream_terminal === true && payload.is_processing === false;
         const replayed = isReplayedFrame(payload);
@@ -6031,7 +6158,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useChatStore.getState().setGlobalTaskRunning(Boolean(payload?.running));
       }),
       webClient.on('chat.error', ({ payload }) => {
-        if (shouldIgnoreSessionOutput(payload)) return;
+        if (shouldIgnoreTurnOutput(payload)) return;
         if (handleTaskInputReceipt('chat.error', payload)) return;
         const terminalForwardError = payload.code === 'GATEWAY_FORWARD_FAILED' && payload.is_complete === true;
         if (terminalForwardError) {
@@ -6177,14 +6304,33 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useChatStore.getState().setSessionError(sessionId, errorMsg);
         // 本轮已失败：processing_status(false) 收尾时不得抹掉这条失败标记。
         roundFailureRef.current.add(sessionId);
+        const errorMessageId = isSessionBudgetExhausted ? sessionBudgetErrorId :
+          typeof payload.message_id === 'string' ? payload.message_id : prefixedMessageId('error-');
         useChatStore.getState().addMessage(sessionId, {
-          id: isSessionBudgetExhausted ? sessionBudgetErrorId :
-            typeof payload.message_id === 'string' ? payload.message_id : prefixedMessageId('error-'),
+          id: errorMessageId,
           role: 'system',
           content: t('network.errorPrefix', { message: errorMsg }),
           timestamp: new Date().toISOString(),
           turnError: errorMsg,
         });
+        const genericFreeModelFailure = payload.code === 'free_model_unavailable'
+          && payload.upstream === true && !payload.detail_key;
+        if (!isReplayedFrame(payload) && (genericFreeModelFailure || isFreeModelQuotaError(payload, rawErrorMsg))) {
+          void useAuthStore.getState().refreshQuota().then((quota) => {
+            if (!quota?.exhausted) return;
+            const chatStore = useChatStore.getState();
+            const message = chatStore.getRuntime(sessionId)?.messages.find((item) => item.id === errorMessageId);
+            if (message?.turnError !== errorMsg) return;
+
+            const updated = describeFreeModelQuotaError(t, quota, i18n.resolvedLanguage ?? i18n.language);
+            if (updated !== errorMsg) {
+              chatStore.updateMessage(sessionId, errorMessageId, {
+                content: t('network.errorPrefix', { message: updated }),
+                turnError: updated,
+              });
+            }
+          });
+        }
       }),
       webClient.on('chat.message_updated', ({ payload }) => {
         // before_chat_request 钩子改写 query/model_name 后的实时回推（issue #2792）。
@@ -6869,6 +7015,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             target_status?: string;
           };
           const timestamp = eventTimestampMs({ timestamp: e.timestamp ?? payload.timestamp });
+          // The roster never lists the leader. Keep its state separately, so the
+          // page can tell whether the team is still executing.
+          if (e.member_id) {
+            const leader = useSessionStore.getState().getRuntime(sessionId)?.teamLeader;
+            if (leader?.member_id === e.member_id) {
+              useSessionStore.getState().setTeamLeader(sessionId, applyAgentStateEvent(leader, e));
+            }
+          }
           const existingMember = e.member_id && useSessionStore.getState().getRuntime(sessionId)?.teamMembers.some(
             member => member.member_id === e.member_id
           );
@@ -7189,6 +7343,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     resolveEventSessionId,
     restoreForegroundProcessing,
     restoreForegroundFromSnapshot,
+    confirmCronIdle,
     showHeartbeatStart,
     backfillOptimisticBubbleTimestamp,
     shouldDropDuplicatedEvent,

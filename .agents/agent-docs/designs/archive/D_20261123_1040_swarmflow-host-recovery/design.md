@@ -59,7 +59,7 @@ history_note: 本篇为既有专题原稿补整理，保留原 stage/status 作�
 
 本文按本仓当前代码和历史实施记录补建设计草案，集中说明一个 workflow run 由谁执行、过程与结果发往哪里，以及暂停后由谁恢复。创建时间是本设计资产的实际登记时间，不追溯为原特性设计时间；历史批准、联调和测试结果只按原 F 的版本解释。
 
-[历史实施记录](../../../features/F_20261030_2018_teammate-swarmflow-adaptation.md)是唯一直接实施归属。本文不吸收该记录中对 SDK 行为的维护权，也不把原验证结论作为本草案的新验收。
+[历史实施记录](../../../feature-impl/F_20261030_2018_teammate-swarmflow-adaptation.md)是唯一直接实施归属。本文不吸收该记录中对 SDK 行为的维护权，也不把原验证结论作为本草案的新验收。
 
 ## 2. 背景、目标与范围
 
@@ -185,7 +185,7 @@ Team 暂停、停止、会话切换和用户终止要遵循各自的 TeamManager
 
 ## 11. 参考与交接
 
-- 唯一直接实施：[F_20261030_2018_teammate-swarmflow-adaptation](../../../features/F_20261030_2018_teammate-swarmflow-adaptation.md)。
+- 唯一直接实施：[F_20261030_2018_teammate-swarmflow-adaptation](../../../feature-impl/F_20261030_2018_teammate-swarmflow-adaptation.md)。
 - 相关三份本仓 D 见 §3，仅作职责边界引用，不转移其 F。
 - 本次交接止于文档补建及关联验证，不授权新增实现、测试或部署。
 
