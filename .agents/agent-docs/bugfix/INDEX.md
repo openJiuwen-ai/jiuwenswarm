@@ -138,6 +138,7 @@ generated: true
 | [packages/jiuwenswarm-office-addin](#module-packages-jiuwenswarm-office-addin) |
 | [scripts](#module-scripts) |
 | [session-management](#module-session-management) |
+| [skill-management](#module-skill-management) |
 | [symphony-integration](#module-symphony-integration) |
 | [team-agent](#module-team-agent) |
 | [tests/fixtures/ttse_plugin](#module-tests-fixtures-ttse_plugin) |
@@ -1573,6 +1574,14 @@ generated: true
 | [B_20261218_1013_web-unanswered-clarification-admission](jiuwenswarm/server/runtime/B_20261218_1013_web-unanswered-clarification-admission.md) | B | Unanswered clarification blocks fresh Web chat input | Chu Phan Hien | 无独立 D：Restores existing fresh-input and explicit-answer semantics using the existing continuation recovery path. No independent design or wire contract change. |
 | [B_20261218_1454_native-context-checkpoint](jiuwenswarm/server/runtime/session/B_20261218_1454_native-context-checkpoint.md) | B | 移除与 Core 步骤检查点重复的 Swarm 上下文快照写入 | 刘瑜 | 无独立 D：沿用 Core 的 S_02_session-step-checkpoints 和 Swarm 的历史回放、审批恢复契约，无独立设计。 |
 | [B_20261222_1545_cron-failure-duplicate-history](jiuwenswarm/server/runtime/session/B_20261222_1545_cron-failure-duplicate-history.md) | B | 定时任务失败补写重复写入 chat.error 与 chat.request_completed | liangfuqi | 无独立 D：修复现有错误历史去重契约在 EventBus 平台写入路径的缺口，并补充失败类 completion 的请求级去重，无独立设计文档。 |
+
+<a id="module-skill-management"></a>
+
+## skill-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261225_0957_builtin-skill-display](jiuwenswarm/server/runtime/skill/B_20261225_0957_builtin-skill-display.md) | B | 旧工作区独立安装的内置技能缺少双语简介 | 垚垚 | 无独立 D：沿用安装账本、内置目录解析和既有双语展示字段，仅修复旧副本的读取路径。 |
 
 <a id="module-symphony-integration"></a>
 
