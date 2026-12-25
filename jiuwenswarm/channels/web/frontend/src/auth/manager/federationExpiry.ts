@@ -19,7 +19,10 @@ export function tokenSchedule(token: string, sdkExpiry?: number) {
   if (!Number.isFinite(expiresAt) || expiresAt <= 0) return null;
   const issuedAt = Number(claims.iat) * 1000;
   const lifetime = expiresAt - (Number.isFinite(issuedAt) && issuedAt > 0 ? issuedAt : Date.now());
-  const lead = Math.min(60000, Math.max(1000, lifetime / 4));
+  // The lead must tolerate background-tab timer throttling: the keep-alive step
+  // runs every 60s but browsers throttle timers of hidden tabs, so the renewal
+  // window of long-lived tokens spans several steps (at most 5 minutes early).
+  const lead = Math.min(300000, Math.max(1000, lifetime / 4));
   return { expiresAt, renewAt: expiresAt - lead, subject: typeof claims.sub === 'string' ? claims.sub : '' };
 }
 

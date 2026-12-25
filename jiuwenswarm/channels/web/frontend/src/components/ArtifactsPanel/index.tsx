@@ -1,5 +1,8 @@
 import { useMemo } from 'react';
 import { needsGatewayResource, downloadGatewayResource } from '../../features/webui/client/GatewayResources';
+import { isEnterprise } from '../../edition';
+import { prepareFileDownload } from '../../services/fileDownload';
+import { isManagerLoginRedirectPending } from '../../auth/manager/authSession';
 import { Download } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
@@ -49,6 +52,13 @@ export function ArtifactList({
     if (needsGatewayResource(downloadUrl)) {
       try { await downloadGatewayResource(downloadUrl, artifact.name || 'download'); }
       catch { window.alert(t('artifacts.downloadFailed', { name: artifact.name })); }
+      return;
+    }
+    if (isEnterprise() && !(await prepareFileDownload(downloadUrl))) {
+      // 会话失效已跳转登录页并带过期提示，这里不再弹检查网络的误导文案。
+      if (!isManagerLoginRedirectPending()) {
+        window.alert(t('artifacts.downloadFailed', { name: artifact.name }));
+      }
       return;
     }
 

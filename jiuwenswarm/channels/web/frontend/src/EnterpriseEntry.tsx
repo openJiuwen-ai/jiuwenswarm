@@ -1,4 +1,5 @@
 import { maintainBrowserSession } from './auth/manager/federation';
+import { startUserPlaneKeepAlive } from './services/userPlaneAccess';
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from './components/ui/Button/Button';
@@ -229,6 +230,13 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!enterprise || simulateLogin) return;
     return maintainBrowserSession();
+  }, [enterprise, simulateLogin]);
+
+  // Native user-plane links (downloads, media) only carry the login cookie:
+  // keep that cookie renewed for the lifetime of the page.
+  useEffect(() => {
+    if (!enterprise || simulateLogin) return;
+    return startUserPlaneKeepAlive();
   }, [enterprise, simulateLogin]);
 
   const refreshContexts = useCallback(async (signal: AbortSignal) => {
