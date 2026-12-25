@@ -395,7 +395,8 @@ async def test_repeated_payload_overflow_circuit_breaks_after_first_retry():
         written.append(output)
 
     ctx = _make_overflow_ctx(
-        messages=messages, session=SimpleNamespace(write_stream=_write_stream)
+        messages=messages, processor=_FakeFullCompactProcessor(),
+        session=SimpleNamespace(write_stream=_write_stream),
     )
     ctx.exception = _overflow_error()
 
@@ -415,7 +416,7 @@ async def test_repeated_payload_overflow_circuit_breaks_after_first_retry():
 async def test_changed_payload_after_compact_retries_again():
     rail = ContextOverflowRecoveryRail(max_recovery_attempts=3)
     messages = [SimpleNamespace(role="user", content="same payload")]
-    ctx = _make_overflow_ctx(messages=messages)
+    ctx = _make_overflow_ctx(messages=messages, processor=_FakeFullCompactProcessor())
     ctx.exception = _overflow_error()
 
     await rail.on_model_exception(ctx)
@@ -430,3 +431,14 @@ def test_resolve_model_context_limit_uses_512k_model_window():
     ctx.context._model_context_window_tokens = {"deepseek-v4.1-flash-1017": 512000}
 
     assert ContextOverflowRecoveryRail._resolve_model_context_limit(ctx) == 512000
+
+
+@pytest.mark.asyncio
+async def test_overflow_without_compactor_does_not_retry():
+    rail = ContextOverflowRecoveryRail(max_recovery_attempts=3)
+    ctx = _make_overflow_ctx(messages=[SimpleNamespace(role="user", content="oversized payload")])
+    ctx.exception = _overflow_error()
+
+    await rail.on_model_exception(ctx)
+
+    ctx.request_retry.assert_not_called()

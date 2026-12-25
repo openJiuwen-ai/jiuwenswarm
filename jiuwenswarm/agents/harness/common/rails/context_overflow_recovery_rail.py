@@ -523,10 +523,7 @@ class ContextOverflowRecoveryRail(DeepAgentRail):
             ctx.request_retry(delay_seconds=0)
             logger.info("[ContextOverflowRecovery] Recovery actions taken, requesting retry")
         else:
-            logger.warning(f"[ContextOverflowRecovery] Could not set force_compact flag or compact context failed; "
-                           f"retrying anyway (attempt {self._consecutive_overflow_count}/{self._max_recovery_attempts}"
-                           f"threshold_override={threshold_override})")
-            ctx.request_retry(delay_seconds=0)
+            logger.warning("[ContextOverflowRecovery] Compaction unavailable; skipping unchanged retry")
 
     # ------------------------------------------------------------------
     # after_model_call: reset counter on success
