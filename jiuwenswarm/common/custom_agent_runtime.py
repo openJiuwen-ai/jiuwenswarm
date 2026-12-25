@@ -174,9 +174,15 @@ def remove_custom_agent(name: str) -> None:
 
 def team_mcp_server_command() -> list[str]:
     """Return the argv starting the team MCP stdio server for this process layout."""
+    executable = "openjiuwen-team-mcp.exe" if os.name == "nt" else "openjiuwen-team-mcp"
     if getattr(sys, "frozen", False):
-        executable = "openjiuwen-team-mcp.exe" if os.name == "nt" else "openjiuwen-team-mcp"
         return [str(Path(sys.executable).resolve().parent / executable)]
+    from jiuwenswarm.common.edition import is_enterprise
+
+    if is_enterprise():
+        resolved = shutil.which(executable)
+        if resolved:
+            return [resolved]
     return [sys.executable, "-m", "openjiuwen.agent_teams.mcp"]
 
 
