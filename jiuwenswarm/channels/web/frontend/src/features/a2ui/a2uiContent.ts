@@ -28,7 +28,6 @@ interface ParseA2UIContentOptions {
   enabled?: boolean;
   isStreaming?: boolean;
   pendingText?: string;
-  invalidText?: string;
 }
 
 const DEFAULT_PENDING_TEXT = 'A2UI interface is being generated...';
@@ -182,6 +181,7 @@ function pendingA2UIFallback(text = DEFAULT_PENDING_TEXT): A2UIContentPart {
   };
 }
 
+/** 解析失败时整段回原文，前面已成功解析的 A2UI 块也不单独保留。 */
 function originalTextPart(content: string): A2UIContentPart[] {
   return [{ kind: 'text', text: content }];
 }
