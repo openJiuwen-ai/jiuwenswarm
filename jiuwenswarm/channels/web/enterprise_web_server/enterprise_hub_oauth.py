@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -40,7 +41,7 @@ async def _payload(request: Request) -> dict[str, Any]:
         chunks.append(chunk)
     try:
         data = json.loads(b"".join(chunks))
-    except (UnicodeDecodeError, ValueError, RecursionError):
+    except (ValueError, RecursionError):
         raise HTTPException(400, "invalid request") from None
     if not isinstance(data, dict):
         raise HTTPException(400, "invalid request")
@@ -54,7 +55,12 @@ def _field(data: dict[str, Any], name: str) -> str:
     return value
 
 
-def register(app: FastAPI, current_user: Callable[[Request], Awaitable[Any]]) -> None:
+def register(
+    app: FastAPI,
+    current_user: Callable[[Request], Awaitable[Any]],
+    *,
+    callback_url: str | None = None,
+) -> None:
     """Register per-user isolated SkillHub OAuth handoff routes on the enterprise app."""
     router = APIRouter()
 
@@ -62,8 +68,18 @@ def register(app: FastAPI, current_user: Callable[[Request], Awaitable[Any]]) ->
     async def start(request: Request) -> JSONResponse:
         user = await current_user(request)
         data = await _payload(request)
-        host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
-        status, body = hub_oauth.start(_field(data, "provider"), host, owner=user.user_id)
+        configured_callback = (
+            callback_url
+            if callback_url is not None
+            else os.getenv("SKILLHUB_OAUTH_CALLBACK_URL", "").strip() or None
+        )
+        host = request.headers.get("host", "")
+        status, body = hub_oauth.start(
+            _field(data, "provider"),
+            host,
+            owner=user.user_id,
+            callback_url=configured_callback,
+        )
         return JSONResponse(body, status_code=status, headers=_HEADERS)
 
     @router.post("/marketplace-oauth/hub/result")

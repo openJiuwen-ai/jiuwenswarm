@@ -1,3 +1,5 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 """Local handoff for SkillHub-hosted OAuth; no provider secret is stored here."""
 
 from __future__ import annotations
@@ -55,21 +57,48 @@ def _prune() -> None:
             del _attempts[flow]
 
 
-def start(provider: str, host: str, *, owner: str = "") -> tuple[int, dict]:
+def _validate_callback_url(raw: str) -> str:
+    parsed = urlsplit(raw.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("invalid callback URL")
+    if parsed.username or parsed.password:
+        raise ValueError("invalid callback URL")
+    if parsed.query or parsed.fragment:
+        raise ValueError("invalid callback URL")
+    if (
+        parsed.scheme == "http"
+        and parsed.hostname not in {"127.0.0.1", "localhost"}
+        and not _allow_insecure_http()
+    ):
+        raise ValueError("insecure callback URL requires TEAM_SKILLS_HUB_ALLOW_INSECURE_HTTP")
+    path = parsed.path.rstrip("/") or "/oauth/hub/callback"
+    return f"{parsed.scheme}://{parsed.netloc}{path}"
+
+
+def start(
+    provider: str,
+    host: str = "",
+    *,
+    owner: str = "",
+    callback_url: str | None = None,
+) -> tuple[int, dict]:
     if os.getenv("TEAM_SKILLS_HUB_AUTH_MODE", "gitcode").strip().lower() != "gitcode":
         return 403, {"error": "AUTH_MODE_UNSUPPORTED"}
     if provider not in _PROVIDERS:
         return 400, {"error": "invalid_provider"}
     try:
-        address = urlsplit(f"http://{host}")
-        if address.hostname not in {"127.0.0.1", "localhost"} or not address.port or address.path:
-            raise ValueError("invalid host")
+        if callback_url is not None:
+            callback_base = _validate_callback_url(callback_url)
+        else:
+            address = urlsplit(f"http://{host}")
+            if address.hostname not in {"127.0.0.1", "localhost"} or not address.port or address.path:
+                raise ValueError("invalid host")
+            callback_base = f"http://127.0.0.1:{address.port}/oauth/hub/callback"
         base = _hub_base()
     except ValueError:
         return 400, {"error": "invalid_configuration"}
     flow, claim = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
-    callback_host = f"127.0.0.1:{address.port}"
-    redirect_to = f"http://{callback_host}/oauth/hub/callback?{urlencode({'flow': flow})}"
+    redirect_to = f"{callback_base}?{urlencode({'flow': flow})}"
     with _lock:
         _prune()
         _attempts[flow] = {

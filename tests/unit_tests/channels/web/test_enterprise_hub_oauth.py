@@ -19,7 +19,14 @@ class _FakeUser:
     user_id: str
 
 
-def _build_app() -> FastAPI:
+@pytest.fixture(autouse=True)
+def _reset_hub_oauth_attempts():
+    hub_oauth._attempts.clear()
+    yield
+    hub_oauth._attempts.clear()
+
+
+def _build_app(*, callback_url: str | None = None) -> FastAPI:
     app = FastAPI()
 
     async def current_user(request: Request) -> _FakeUser:
@@ -28,13 +35,17 @@ def _build_app() -> FastAPI:
             raise HTTPException(401, "unauthorized")
         return _FakeUser(user_id=uid)
 
-    register(app, current_user)
+    register(app, current_user, callback_url=callback_url)
     return app
 
 
 def test_enterprise_hub_oauth_isolates_flows_by_owner(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SKILLHUB_OAUTH_BASE_URL", "https://hub.example")
-    hub_oauth._attempts.clear()
+    monkeypatch.setenv(
+        "SKILLHUB_OAUTH_CALLBACK_URL",
+        "https://portal.example.com/oauth/hub/callback",
+    )
+    issued_value = f"issued-{'alice'}"
 
     class _Response:
         def __enter__(self):
@@ -48,7 +59,7 @@ def test_enterprise_hub_oauth_isolates_flows_by_owner(monkeypatch: pytest.Monkey
                 {
                     "data": {
                         "provider": "gitcode",
-                        "access_token": "alice-token",
+                        "access_token": issued_value,
                         "user": {"login": "alice"},
                     }
                 }
@@ -61,15 +72,20 @@ def test_enterprise_hub_oauth_isolates_flows_by_owner(monkeypatch: pytest.Monkey
     unauth = client.post(
         "/marketplace-oauth/hub/start",
         json={"provider": "gitcode"},
-        headers={"Host": "127.0.0.1:6173"},
+        headers={"Host": "portal.example.com"},
     )
     assert unauth.status_code == 401
 
-    # Alice starts an OAuth flow.
+    # Alice starts an OAuth flow on the configured enterprise portal domain;
+    # untrusted X-Forwarded-Host must never override the configured callback.
     started_resp = client.post(
         "/marketplace-oauth/hub/start",
         json={"provider": "gitcode"},
-        headers={"Host": "127.0.0.1:6173", "X-Test-User": "alice"},
+        headers={
+            "Host": "portal.example.com",
+            "X-Forwarded-Host": "evil.example.com",
+            "X-Test-User": "alice",
+        },
     )
     assert started_resp.status_code == 200
     assert started_resp.headers["cache-control"] == "no-store"
@@ -77,7 +93,11 @@ def test_enterprise_hub_oauth_isolates_flows_by_owner(monkeypatch: pytest.Monkey
     started = started_resp.json()
     authorize = urlparse(started["authorize_url"])
     redirect_to = parse_qs(authorize.query)["redirect_to"][0]
-    flow = parse_qs(urlparse(redirect_to).query)["flow"][0]
+    parsed_redirect = urlparse(redirect_to)
+    assert parsed_redirect.scheme == "https"
+    assert parsed_redirect.netloc == "portal.example.com"
+    assert parsed_redirect.path == "/oauth/hub/callback"
+    flow = parse_qs(parsed_redirect.query)["flow"][0]
     assert flow == started["flow"]
 
     # Callback completes the flow and redirects to /oauth/hub/done.
@@ -109,7 +129,7 @@ def test_enterprise_hub_oauth_isolates_flows_by_owner(monkeypatch: pytest.Monkey
         headers={"X-Test-User": "alice"},
     )
     assert alice.status_code == 200
-    assert alice.json()["access_token"] == "alice-token"
+    assert alice.json().get("access_token") == issued_value
 
     # Flow is consumed after successful claim.
     again = client.post(
@@ -120,11 +140,52 @@ def test_enterprise_hub_oauth_isolates_flows_by_owner(monkeypatch: pytest.Monkey
     assert again.status_code == 404
 
 
+def test_enterprise_hub_oauth_rejects_untrusted_forwarded_host_and_insecure_callback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SKILLHUB_OAUTH_BASE_URL", "https://hub.example")
+    monkeypatch.delenv("SKILLHUB_OAUTH_CALLBACK_URL", raising=False)
+    monkeypatch.delenv("TEAM_SKILLS_HUB_ALLOW_INSECURE_HTTP", raising=False)
+    client = TestClient(_build_app())
+
+    # Without explicit SKILLHUB_OAUTH_CALLBACK_URL, non-loopback Host is rejected
+    # and X-Forwarded-Host is never trusted.
+    rejected = client.post(
+        "/marketplace-oauth/hub/start",
+        json={"provider": "gitcode"},
+        headers={
+            "Host": "portal.example.com",
+            "X-Forwarded-Host": "127.0.0.1:6173",
+            "X-Test-User": "alice",
+        },
+    )
+    assert rejected.status_code == 400
+
+    # Non-loopback plain HTTP callback is rejected unless explicitly enabled.
+    monkeypatch.setenv("SKILLHUB_OAUTH_CALLBACK_URL", "http://portal.example.com")
+    insecure = client.post(
+        "/marketplace-oauth/hub/start",
+        json={"provider": "gitcode"},
+        headers={"Host": "portal.example.com", "X-Test-User": "alice"},
+    )
+    assert insecure.status_code == 400
+
+    monkeypatch.setenv("TEAM_SKILLS_HUB_ALLOW_INSECURE_HTTP", "1")
+    allowed = client.post(
+        "/marketplace-oauth/hub/start",
+        json={"provider": "gitcode"},
+        headers={"Host": "portal.example.com", "X-Test-User": "alice"},
+    )
+    assert allowed.status_code == 200
+    redirect_to = parse_qs(urlparse(allowed.json()["authorize_url"]).query)["redirect_to"][0]
+    assert redirect_to.startswith("http://portal.example.com/oauth/hub/callback?flow=")
+
+
 def test_enterprise_hub_oauth_rejects_bad_content_type_oversized_and_invalid_fields(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SKILLHUB_OAUTH_BASE_URL", "https://hub.example")
-    hub_oauth._attempts.clear()
+    monkeypatch.delenv("SKILLHUB_OAUTH_CALLBACK_URL", raising=False)
     client = TestClient(_build_app())
 
     wrong_ct = client.post(
