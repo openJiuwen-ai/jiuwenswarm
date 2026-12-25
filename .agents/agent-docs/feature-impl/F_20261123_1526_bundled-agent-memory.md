@@ -119,11 +119,11 @@ PyPI 原锁定的 JiuwenMemory 0.2.1 没有 Code 场景参数和工具，改为�
 本次续写内置插件的连接和默认模型继承决策。按明确开发需求实现首次 Local 接入，
 不新增独立设计；当前契约见 [S_04](../specs/jiuwenswarm/server/runtime/agent_adapter/S_04_coding-document-memory.md#local-首次连接与配置修复)。
 早期“安装 ID 缺失只能手工连接”和“默认模型仅同步到托管 HTTP”的限制由本次行为替代；
-会话开关、卸载保留数据和旧 SDK／HTTP 模式继续有效。
+会话开关和卸载保留数据继续有效；旧 SDK／HTTP 模式已由后续配置迁移切换到 Worker 托管 Local。
 
 采用 JiuwenMemory `4455e918216da24173f9b88f05a33a5b13d17fc6` 的安装、凭据校验与模型更新接口，
-避免另建令牌或安装记录格式。授权仅从宿主 `memory.builtin.jiuwen.allow_capture_all: true`
-读取；新生成的默认配置将该值明确写为 YAML 布尔值 `true`，已有配置的值保持不变。
+避免另建令牌或安装记录格式。自动创建和修复安装仅由宿主
+`memory.builtin.jiuwen.managed: true` 控制；它同时表示 Swarm 负责该 Local 实例的生命周期。
 连接库不直接写 Swarm 文件，宿主在连接及再次认证成功后
 通过已有配置锁合并连接字段，保持注释、其他设置和令牌存储边界。
 

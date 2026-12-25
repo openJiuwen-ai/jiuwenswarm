@@ -297,7 +297,10 @@ async def _start_worker_runtime(
             and any(r.package_id == "agent-memory" for r in assembly.manager.active_packages())):
         from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
 
-        await local_memory_service.prepare(memory_host_config, memory_settings)
+        runtime.spawn(
+            _prepare_local_memory(local_memory_service, memory_host_config, memory_settings),
+            name="local-memory-prewarm",
+        )
     log_startup_stage("extensions_loaded")
     measurements.stage("extensions_v2_installed")
     runtime_bootstrap.bind_runtime_signals(server, signals)
@@ -335,6 +338,19 @@ async def _start_worker_runtime(
     runtime.spawn(recovery_loop(runtime.stop_event), name="group-organization-recovery")
     log_startup_stage("ready")
     return runtime
+
+
+async def _prepare_local_memory(service, config: dict, settings: dict) -> None:
+    """Warm an enabled Local service without making Worker readiness depend on it."""
+    try:
+        from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import supports_local_memory
+
+        if not supports_local_memory():
+            logger.info("[Worker] Local memory prewarm skipped: Local support is unavailable")
+            return
+        await service.prepare(config, settings)
+    except Exception:
+        logger.exception("[Worker] Local memory prewarm failed; it can retry when memory is used")
 
 
 async def _forward_team_pushes(server: WorkerExecutionHost) -> None:

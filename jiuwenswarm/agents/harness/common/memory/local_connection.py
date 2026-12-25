@@ -10,7 +10,10 @@ from jiuwenswarm.common.config import update_config
 
 _CONNECT_LOCK = RLock()
 _CONNECT_HINT = "run jiuwen-memory connect jiuwenswarm"
-_CONSENT_ERROR = "Local memory needs an installation ID and valid credentials; " + _CONNECT_HINT
+_CONSENT_ERROR = (
+    "Local memory needs managed: true to create or repair an installation, plus a valid installation ID; "
+    + _CONNECT_HINT
+)
 
 
 class LocalMemoryConnectionError(ValueError):
@@ -89,7 +92,7 @@ def ensure_local_memory_connection(
                             "restore service.yaml or choose an empty JIUWEN_MEMORY_HOME. "
                             "Existing data was preserved."
                         )
-                    _initialize_local_memory_service_home(home)
+                    _initialize_local_memory_service_home(home, managed=True)
                 result = connect(
                     home, "jiuwenswarm", project=settings.get("project") or None,
                     confirm=lambda _prompt: True, write_host_config=False, repair_token=True,

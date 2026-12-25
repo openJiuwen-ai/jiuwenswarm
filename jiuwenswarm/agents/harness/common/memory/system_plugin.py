@@ -502,10 +502,16 @@ class AgentMemoryExtension:
         return output
 
     async def on_shutdown(self, event, ops, next_handler):
-        await self.close()
         from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
 
-        await local_memory_service.close()
+        try:
+            await self.close()
+        except Exception:
+            logger.exception("System memory plugin shutdown failed")
+        try:
+            await local_memory_service.close()
+        except Exception:
+            logger.exception("Worker Local memory shutdown failed")
         return await next_handler(event)
 
     async def drain(self) -> None:

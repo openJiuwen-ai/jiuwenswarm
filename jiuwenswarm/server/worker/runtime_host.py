@@ -67,10 +67,15 @@ class WorkerRuntime:
             from jiuwenswarm.extensions_v2.assembly import shutdown_extensions
 
             await shutdown_extensions()
+        except Exception:
+            logger.exception("[Worker] extension shutdown failed; continuing resource cleanup")
         finally:
             from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
 
-            await local_memory_service.close()
+            try:
+                await local_memory_service.close()
+            except Exception:
+                logger.exception("[Worker] Local memory shutdown failed; continuing resource cleanup")
 
     async def _shutdown_owned_resources(self) -> None:
         """Keep registry dispatch available until SDK teardown has settled."""

@@ -71,18 +71,18 @@ def test_optional_plugin_package_config_requires_mapping(tmp_path):
 
 
 @pytest.mark.parametrize("settings,env_mode,mode", [
-    ({}, "", "sdk"),
+    ({}, "", "local"),
     ({"base_url": "http://127.0.0.1:8137"}, "", "http"),
     ({"mode": "sdk", "connection": "local"}, "http", "sdk"),
-    ({"mode": " LOCAL ", "base_url": "http://127.0.0.1:8137"}, "http", "sdk"),
-    ({}, "local", "sdk"),
+    ({"mode": " LOCAL ", "base_url": "http://127.0.0.1:8137"}, "http", "local"),
+    ({}, "local", "local"),
 ])
 def test_bundled_and_builtin_memory_agree_on_transport(monkeypatch, settings, env_mode, mode):
     monkeypatch.setenv("JIUWEN_MEMORY_MODE", env_mode)
     monkeypatch.delenv("JIUWEN_MEMORY_BASE_URL", raising=False)
     config = {"memory": {"builtin": {"jiuwen": settings}}}
     assert get_jiuwen_builtin_mode(config) == mode
-    assert not plugin.plugin_uses_local_memory(settings)
+    assert plugin.plugin_uses_local_memory(settings) is (mode == "local")
 
 
 @pytest.mark.asyncio
@@ -1480,6 +1480,10 @@ async def test_capture_does_not_delay_answer_and_disable_waits_for_it(mounted):
 
 @pytest.mark.asyncio
 @pytest.mark.integration
+@pytest.mark.skipif(
+    not jiuwen_rail_builder.supports_local_memory(),
+    reason="Run uv sync with the sibling agent-memory checkout for Local support",
+)
 @pytest.mark.parametrize("profile", ["work", "code"])
 async def test_system_events_reach_real_local_http_and_worker_stops_process(mounted, tmp_path, monkeypatch, profile):
     """Use real Local HTTP, credentials, durable turns and an owned subprocess."""

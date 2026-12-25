@@ -68,6 +68,7 @@ async def test_early_worker_cleanup_failure_still_notifies_extensions(monkeypatc
 
 @pytest.mark.asyncio
 async def test_external_connection_never_acquires_service_ownership(tmp_path, monkeypatch):
+    pytest.importorskip("jiuwen_memory_entry.local", reason="Local is optional in HTTP-only builds")
     from jiuwen_memory_entry.local import swarm
     from jiuwenswarm.agents.harness.common.memory import local_connection
 

@@ -5080,6 +5080,11 @@ def migrate_config_from_template(
         _migrate_legacy_agent_submode_memory(user_data)
         _migrate_legacy_kv_cache_affinity_config(user_data)
         legacy_memory_transport_migrated = _migrate_legacy_memory_transport(user_data)
+        if legacy_memory_transport_migrated:
+            logger.warning(
+                "Migrating legacy agent-memory mode to Worker-managed Local; "
+                "existing SDK/HTTP connection settings are retained but no longer selected"
+            )
         legacy_symphony_migrated = _migrate_legacy_symphony_config(user_data, template_data)
         # team_observability / agent_observability（以及旧的两个 team/agent 开关）
         # -> observability.enabled

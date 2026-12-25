@@ -39,22 +39,23 @@ Work 在 HTTP 初始化后按服务和适配器共同支持的能力补注册 `a
 ## Local 首次连接与配置修复
 
 个人版 `mode: local` 或 `connection: local` 启用 Local。常驻 Worker 使用
-`LocalMemoryServiceOwner` 在启动时准备连接；系统插件也可在首次会话接入时复用该所有者。
+`LocalMemoryServiceOwner` 在 Worker 启动期间由受管后台任务预热；预热不阻塞 Worker 就绪，系统插件在首次会话接入时复用同一所有者。
 `home` 绑定服务目录，`managed: true` 仅启动 Swarm 专属服务，不接管运行中的外部实例；
 关闭所有权后同时核对原始子进程退出、generation、nonce、closed 状态和 pending 清理项。
 外部实例只释放 Provider 连接与租约。首次连接继续遵循以下授权和配置保护规则。
+旧 `sdk`、`http` 和旧模板占位符在配置升级时切换为 `mode: local`、`managed: true`；迁移记录警告，保留旧连接字段但不再选用。
 
-- LOCAL-01：缺少安装 ID 或凭据无效时，仅宿主配置 `memory.builtin.jiuwen.allow_capture_all`
-  为布尔值 `true` 才可自动创建／修复安装，明确授权保存用户 prompt 和最终回答。插件包默认值、
-  插件覆盖及字符串不授予该权限。已有有效授权的安装不要求重新授权。
+- LOCAL-01：缺少安装 ID 或凭据无效时，仅宿主配置 `memory.builtin.jiuwen.managed`
+  为布尔值 `true` 才可自动创建／修复 Swarm 托管安装并授权插件按记忆策略保存用户 prompt 和最终回答。
+  插件包默认值、插件覆盖及字符串不授予该权限。已有有效凭据的连接可继续使用，不要求开启托管创建。
 - LOCAL-02：初始化要求记忆目录不存在或完全为空。任何文件、隐藏文件或空子目录存在而
   `service.yaml` 缺失时拒绝初始化，并提示恢复配置或选择新空目录；不删除或覆盖既有数据。
   同进程锁和目录外文件锁串行化 Swarm 自动初始化，服务自己的锁负责连接和启动。
 - LOCAL-03：凭据有效性由 JiuwenMemory 的 `swarm_installation_credentials_valid` 对安装记录、
   令牌及服务认证结果判定；服务不可达、权限错误等异常保留失败语义，不触发令牌替换。
   修复通过 `connect(..., repair_token=True, write_host_config=False)` 执行，并再次校验凭据。
-- LOCAL-04：通过宿主 `update_config` 的跨进程配置锁合并 `connection`、`install_id` 和
-  `project`，缺失项目取安装记录的项目，保留其他字段及注释；连接失败不写入这些字段。
+- LOCAL-04：通过宿主 `update_config` 的跨进程配置锁合并 `connection`、`install_id`、
+  `project` 和 `home`，缺失项目取安装记录的项目，保留其他字段及注释；连接失败不写入这些字段。
   重复补全不重写已经一致的文件。令牌不写入 Swarm 配置。
 - LOCAL-05：自动初始化使用目录内 `memory/`（独立实例）或 `documents/`（Worker 托管实例）文档根和 hashing 嵌入配置，默认启用词法检索，
   关闭向量索引并移除 SQLite 索引的嵌入器注入；已有服务的向量配置保持原值。首次启动连接准备后及
