@@ -29,6 +29,12 @@ from jiuwenswarm.server.runtime.marketplace.hub_asset_port import hub_tls_verifi
 from jiuwenswarm.server.runtime.marketplace.hub_client import HttpHubTransport
 from jiuwenswarm.server.runtime.marketplace.hub_publish_errors import HUB_ERRORS, upload_guidance
 from jiuwenswarm.server.runtime.marketplace.hub_publish_port import parse_publish_result
+from jiuwenswarm.server.runtime.marketplace.hub_session_auth import (
+    HubSessionAuthError,
+    ensure_hub_session_token,
+    invalidate_hub_session_token,
+    is_hub_session_token,
+)
 
 _CHUNK_BYTES = 64 * 1024
 _MAX_RESPONSE_BYTES = 1024 * 1024
@@ -210,6 +216,16 @@ class HubPublishClient:
                 raise PublishUploadError("artifact_read_failed") from None
             try:
                 return await self._upload(request, auth, archive, file_stat.st_size)
+            except PublishUploadError as exc:
+                if not self._should_retry_session(auth, exc):
+                    raise
+                invalidate_hub_session_token(
+                    self.base_url,
+                    auth.access_token,
+                    provider=auth.oauth_provider,
+                )
+                archive.seek(0)
+                return await self._upload(request, auth, archive, file_stat.st_size)
             except OSError:
                 raise PublishUploadError(
                     "artifact_read_failed", outcome_unknown=True
@@ -270,8 +286,26 @@ class HubPublishClient:
                 raise PublishUploadError("artifact_changed", outcome_unknown=True)
             yield suffix
 
+        keycloak = auth.oauth_provider == "keycloak"
+        verify_tls = (
+            request.identity.kind not in {"skill", "skillpack"} or hub_tls_verification_enabled()
+        )
+        bearer = auth.access_token
+        if not keycloak:
+            try:
+                bearer = await ensure_hub_session_token(
+                    self.base_url,
+                    auth.access_token,
+                    provider=auth.oauth_provider,
+                    verify=verify_tls,
+                    transport=self._transport,
+                )
+            except HubSessionAuthError as exc:
+                code = "unauthorized" if exc.status_code in {401, 403} else "internal_error"
+                raise PublishUploadError(code, http_status=exc.status_code) from None
+
         headers = {
-            "Authorization": f"Bearer {auth.access_token}",
+            "Authorization": f"Bearer {bearer}",
             "Accept-Encoding": "identity",
             "X-Checksum-SHA256": request.artifact_sha256,
             "Content-Type": f"multipart/form-data; boundary={boundary}",
@@ -279,13 +313,9 @@ class HubPublishClient:
         }
         if auth.oauth_provider:
             headers["X-OAuth-Provider"] = auth.oauth_provider
-        keycloak = auth.oauth_provider == "keycloak"
         traceparent = publish_traceparent()
         if traceparent:
             headers["traceparent"] = traceparent
-        verify_tls = (
-            request.identity.kind not in {"skill", "skillpack"} or hub_tls_verification_enabled()
-        )
         try:
             async with httpx.AsyncClient(
                 timeout=self.timeout,
@@ -325,6 +355,12 @@ class HubPublishClient:
             raise PublishUploadError(
                 "upload_outcome_unknown", outcome_unknown=True
             ) from None
+
+    @staticmethod
+    def _should_retry_session(auth: PublishAuth, exc: PublishUploadError) -> bool:
+        if auth.oauth_provider == "keycloak" or exc.code != "unauthorized":
+            return False
+        return not is_hub_session_token(auth.access_token)
 
     @staticmethod
     def _parse_response(

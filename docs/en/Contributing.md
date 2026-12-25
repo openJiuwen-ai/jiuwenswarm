@@ -91,7 +91,7 @@ Create a Pull Request on GitHub targeting the `develop` branch (or on the [GitCo
 
 ### Sharing Skills
 
-Publish your Skills to [Swarm Skills Hub](https://swarmskills.openjiuwen.com/) so more developers can discover, install, and reuse them.
+Publish your Skills to [Agentic Hub](https://agentichub.openjiuwen.com/) so more developers can discover, install, and reuse them.
 
 ---
 

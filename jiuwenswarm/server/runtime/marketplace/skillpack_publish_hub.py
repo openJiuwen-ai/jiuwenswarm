@@ -12,7 +12,11 @@ from .hub_publish_client import PublishAuth
 
 class _PublisherTransport(HttpHubTransport):
     def __init__(self, base_url: str, auth: PublishAuth):
-        super().__init__(base_url=base_url, token=auth.access_token)
+        super().__init__(
+            base_url=base_url,
+            token=auth.access_token,
+            oauth_provider=auth.oauth_provider,
+        )
         self._provider = auth.oauth_provider
 
     def _headers(self) -> dict[str, str]:

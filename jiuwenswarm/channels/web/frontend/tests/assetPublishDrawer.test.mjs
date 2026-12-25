@@ -565,7 +565,7 @@ test('publish form uses compact resource, account, grouped settings, and folded 
   );
   assetPublishApi.describe = async () => ({
     ...description,
-    hub_url: 'https://swarmskills.openjiuwen.com/',
+    hub_url: 'https://agentichub.openjiuwen.com/',
   });
   await act(async () => root.render(React.createElement(AssetPublishHost)));
   await act(async () =>
@@ -585,7 +585,7 @@ test('publish form uses compact resource, account, grouped settings, and folded 
   assert.equal(find('asset-publish-provider-icon').dataset.variant, 'gitcode');
   assert.equal(find('asset-publish-provider-icon').getAttribute('alt'), '');
   assert.match(find('asset-publish-account-card').textContent, /Alice/);
-  assert.match(find('asset-publish-account-card').textContent, /swarmskills\.openjiuwen\.com/);
+  assert.match(find('asset-publish-account-card').textContent, /agentichub\.openjiuwen\.com/);
   assert.ok(find('asset-publish-switch-account'));
   assert.equal(document.querySelectorAll('[data-testid="asset-publish-provider"]').length, 0);
 

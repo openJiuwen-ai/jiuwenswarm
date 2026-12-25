@@ -327,7 +327,7 @@ async function hydrateTeamSkillsMarketUrlFromConfig(
 export function createTeamSkillsCommand(): SlashCommand {
   return {
     name: "teamskills",
-    description: "Manage TeamSkills Hub (init, validate, pack, info, search, list, install, uninstall, publish, delete)",
+    description: "Manage Agentic Hub (init, validate, pack, info, search, list, install, uninstall, publish, delete)",
     usage: "/teamskills [init|validate|pack|info|search|list|install|uninstall|config|publish|delete]",
     example: "/teamskills publish ./my-skill --version 1.0.0 --token <TOKEN>",
     kind: CommandKind.BUILT_IN,
@@ -435,7 +435,7 @@ export function createTeamSkillsCommand(): SlashCommand {
       },
       {
         name: "info",
-        description: "Show TeamSkills Hub asset version details",
+        description: "Show Agentic Hub asset version details",
         usage: "/teamskills info <asset_id> --version <x.y.z> [--market-url <url>]",
         example: "/teamskills info sk-123 --version 1.0.0",
         kind: CommandKind.BUILT_IN,
@@ -463,7 +463,7 @@ export function createTeamSkillsCommand(): SlashCommand {
               makeItem(
                 ctx.sessionId,
                 "error",
-                normalizeTeamSkillsErrorDetail(payload.detail || "获取 TeamSkills Hub 详情失败"),
+                normalizeTeamSkillsErrorDetail(payload.detail || "获取 Agentic Hub 详情失败"),
               ),
             );
             return;
@@ -486,7 +486,7 @@ export function createTeamSkillsCommand(): SlashCommand {
       },
       {
         name: "search",
-        description: "Search skills on TeamSkills Hub",
+        description: "Search skills on Agentic Hub",
         usage:
           "/teamskills search <query> [--type <skill|teamskills>] [--author <name>] [--asset-id <id>] [--asset-type <type>] [--publisher-id <id>] [--page <n>] [--page-size <n>] [--order-by <field>] [--desc <bool>] [--market-url <url>]",
         example: "/teamskills search agent --type skill --page-size 20 --order-by install_count --desc true",
@@ -579,7 +579,7 @@ export function createTeamSkillsCommand(): SlashCommand {
       },
       {
         name: "install",
-        description: "Install a skill from TeamSkills Hub",
+        description: "Install a skill from Agentic Hub",
         usage:
           "/teamskills install <asset_id> [--version <x.y.z>] [--output <dir>] [--force] [--market-url <url>]",
         example: "/teamskills install sk-123 --version 1.0.0 --output ./installed --force",
@@ -643,11 +643,11 @@ export function createTeamSkillsCommand(): SlashCommand {
       },
       {
         name: "config",
-        description: "Configure TeamSkills Hub URL and tokens",
+        description: "Configure Agentic Hub URL and tokens",
         usage:
           "/teamskills config [--market-url <url>] [--token <user_token>] [--system-token <system_token>] [--allowed-download-hosts <h1,h2,...>]",
         example:
-          "/teamskills config --market-url https://swarmskills.openjiuwen.com --token <TOKEN> --allowed-download-hosts 127.0.0.1,localhost",
+          "/teamskills config --market-url https://agentichub.openjiuwen.com --token <TOKEN> --allowed-download-hosts 127.0.0.1,localhost",
         kind: CommandKind.BUILT_IN,
         takesArgs: true,
         action: async (ctx, args) => {
@@ -694,11 +694,11 @@ export function createTeamSkillsCommand(): SlashCommand {
       },
       {
         name: "publish",
-        description: "Publish a skill to TeamSkills Hub",
+        description: "Publish a skill to Agentic Hub",
         usage:
           "/teamskills publish <path> [--file <zip>] --version <x.y.z> [--id <skill_id>] [--token <t>|--system-token <t>] [--market-url <url>] [--force] [--version-desc <text>]",
         example:
-          "/teamskills publish ./demo-skill --version 1.0.0 --token <TOKEN> --market-url https://swarmskills.openjiuwen.com",
+          "/teamskills publish ./demo-skill --version 1.0.0 --token <TOKEN> --market-url https://agentichub.openjiuwen.com",
         kind: CommandKind.BUILT_IN,
         takesArgs: true,
         action: async (ctx, args) => {
@@ -756,11 +756,11 @@ export function createTeamSkillsCommand(): SlashCommand {
       },
       {
         name: "delete",
-        description: "Delete a skill/version from TeamSkills Hub",
+        description: "Delete a skill/version from Agentic Hub",
         usage:
           "/teamskills delete <skill_id> [--version <x.y.z|all>] [--token <t>|--system-token <t>] [--market-url <url>]",
         example:
-          "/teamskills delete sk-123 --version 1.0.0 --token <TOKEN> --market-url https://swarmskills.openjiuwen.com",
+          "/teamskills delete sk-123 --version 1.0.0 --token <TOKEN> --market-url https://agentichub.openjiuwen.com",
         kind: CommandKind.BUILT_IN,
         takesArgs: true,
         action: async (ctx, args) => {

@@ -2895,7 +2895,7 @@ function registerIpcHandlers() {
     const hubBase = (
       process.env.SKILLHUB_OAUTH_BASE_URL
       || process.env.TEAM_SKILLS_HUB_BASE_URL
-      || 'https://swarmskills.openjiuwen.com'
+      || 'https://agentichub.openjiuwen.com'
     ).replace(/\/$/, '');
     try {
       const target = new URL(String(url));

@@ -61,7 +61,7 @@ def test_default_transport_uses_configured_swarmskills_service(
 
     transport = HttpHubTransport()
 
-    assert transport.base_url == "https://swarmskills.openjiuwen.com"
+    assert transport.base_url == "https://agentichub.openjiuwen.com"
     assert transport.verify is True
 
 
@@ -648,3 +648,43 @@ async def test_asset_port_query_honours_requested_version() -> None:
     assert result.version == "1.0.0"
     assert result.versions == ("1.0.0", "1.1.0", "1.2.3")
     assert transport.requests[1][0] == "/api/v1/plugins/sales-expert/versions/1.0.0"
+
+
+@pytest.mark.asyncio
+async def test_http_hub_transport_reexchanges_after_unauthorized(monkeypatch):
+    import httpx
+
+    from jiuwenswarm.server.runtime.marketplace.hub_session_auth import reset_hub_session_cache
+
+    reset_hub_session_cache()
+    seen = []
+    sessions = ["skhub_sess_old", "skhub_sess_new"]
+
+    async def fake_ensure(*_args, **_kwargs):
+        return sessions.pop(0)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, request.headers.get("authorization")))
+        if request.headers.get("authorization") == "Bearer skhub_sess_old":
+            return httpx.Response(401, json={"detail": "expired"})
+        return httpx.Response(200, json={"code": 200, "data": {"ok": True}})
+
+    transport = HttpHubTransport(
+        base_url="https://hub.example.test",
+        token="gitcode-pat",
+        oauth_provider="gitcode",
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.marketplace.hub_client.ensure_hub_session_token",
+        fake_ensure,
+    )
+    monkeypatch.setattr(
+        transport,
+        "_http_client",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    data = await transport.get_data("/api/v1/plugins")
+    assert data == {"ok": True}
+    assert [path for path, _ in seen] == ["/api/v1/plugins", "/api/v1/plugins"]
+    assert [auth for _, auth in seen] == ["Bearer skhub_sess_old", "Bearer skhub_sess_new"]
+    reset_hub_session_cache()

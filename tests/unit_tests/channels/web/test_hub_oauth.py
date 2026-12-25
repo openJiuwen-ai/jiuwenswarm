@@ -25,6 +25,8 @@ def test_hub_login_round_trip_with_mock_session(monkeypatch):
         def __exit__(self, *_args):
             return False
 
+        headers = {}
+
         def read(self, _size=None):
             return json.dumps({"data": {"provider": "gitcode", "access_token": "user-token", "user": {"login": "tester"}}}).encode()
 
@@ -49,6 +51,77 @@ def test_hub_login_round_trip_with_mock_session(monkeypatch):
     assert hub_oauth.result(flow, "wrong-secret") == (404, {"error": "unknown_flow"})
     assert hub_oauth.result(flow, started["claim"]) == (200, {"status": "complete", "provider": "gitcode", "access_token": "user-token", "user": {"login": "tester"}})
     assert hub_oauth.result(flow, started["claim"]) == (404, {"error": "unknown_flow"})
+
+
+def test_hub_login_accepts_session_cookie_without_access_token(monkeypatch):
+    monkeypatch.setenv("SKILLHUB_OAUTH_BASE_URL", "https://hub.example")
+    hub_oauth._attempts.clear()
+
+    class Headers:
+        def get_all(self, name):
+            if str(name).lower() == "set-cookie":
+                return ["skillhub_session=skhub_sess_cookie; HttpOnly; Path=/"]
+            return []
+
+    class Response:
+        headers = Headers()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _size=None):
+            return json.dumps(
+                {"data": {"provider": "gitcode", "user": {"login": "tester"}}}
+            ).encode()
+
+    monkeypatch.setattr(hub_oauth, "urlopen", lambda *_args, **_kwargs: Response())
+    status, started = hub_oauth.start("gitcode", "127.0.0.1:6173")
+    assert status == 200
+    assert hub_oauth.complete(
+        {"flow": started["flow"], "oauth_session": "one-time", "oauth_provider": "gitcode"}
+    ) == (200, {"status": "complete"})
+    result = hub_oauth.result(started["flow"], started["claim"])[1]
+    assert result["access_token"] == "skhub_sess_cookie"
+    assert result["user"]["login"] == "tester"
+
+
+def test_hub_login_accepts_compat_session_token_in_body(monkeypatch):
+    monkeypatch.setenv("SKILLHUB_OAUTH_BASE_URL", "https://hub.example")
+    hub_oauth._attempts.clear()
+
+    class Response:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _size=None):
+            return json.dumps(
+                {
+                    "data": {
+                        "provider": "gitcode",
+                        "access_token": "skhub_sess_compat",
+                        "token": "skhub_sess_compat",
+                        "user": {"login": "tester"},
+                    }
+                }
+            ).encode()
+
+    monkeypatch.setattr(hub_oauth, "urlopen", lambda *_args, **_kwargs: Response())
+    status, started = hub_oauth.start("gitcode", "127.0.0.1:6173")
+    assert status == 200
+    assert hub_oauth.complete(
+        {"flow": started["flow"], "oauth_session": "one-time", "oauth_provider": "gitcode"}
+    ) == (200, {"status": "complete"})
+    result = hub_oauth.result(started["flow"], started["claim"])[1]
+    assert result["access_token"] == "skhub_sess_compat"
+    assert result["user"]["login"] == "tester"
 
 
 def test_hub_login_rejects_unrelated_callback_without_consuming_attempt(monkeypatch):
@@ -97,6 +170,8 @@ def test_test_hub_session_exchange_does_not_use_environment_proxy(monkeypatch):
 
         def __exit__(self, *_args):
             return False
+
+        headers = {}
 
         def read(self, _size=None):
             return json.dumps({"data": {"access_token": "test-token", "user": {"login": "tester"}}}).encode()

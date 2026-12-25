@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Generic asynchronous client for Team Skills Hub compatible APIs."""
+"""Generic asynchronous client for Agentic Hub compatible APIs."""
 
 from __future__ import annotations
 
@@ -33,6 +33,12 @@ from jiuwenswarm.server.runtime.marketplace.hub_asset_type_adapter import (
     get_hub_asset_type_contract,
     resolve_hub_asset_kind,
 )
+from jiuwenswarm.server.runtime.marketplace.hub_session_auth import (
+    HubSessionAuthError,
+    ensure_hub_session_token,
+    invalidate_hub_session_token,
+    is_hub_session_token,
+)
 
 if TYPE_CHECKING:
     from jiuwenswarm.server.runtime.marketplace.asset_publish_models import PublishResult
@@ -43,7 +49,7 @@ if TYPE_CHECKING:
     from jiuwenswarm.server.runtime.marketplace.hub_publish_port import HubPublishPort
 
 
-DEFAULT_HUB_BASE_URL = "https://swarmskills.openjiuwen.com"
+DEFAULT_HUB_BASE_URL = "https://agentichub.openjiuwen.com"
 _DEFAULT_HUB_TIMEOUT = 60.0
 _TRUE_VALUES = {"1", "true", "yes", "on", "enabled"}
 
@@ -85,6 +91,7 @@ class HttpHubTransport:
         token: str | None = None,
         system_token: str | None = None,
         verify: bool = True,
+        oauth_provider: str | None = None,
     ) -> None:
         configured = (
             base_url or os.getenv("TEAM_SKILLS_HUB_BASE_URL") or DEFAULT_HUB_BASE_URL
@@ -104,7 +111,11 @@ class HttpHubTransport:
             os.getenv("TEAM_SKILLS_HUB_TIMEOUT", _DEFAULT_HUB_TIMEOUT)
         )
         self.token = (token or "").strip()
+        self._raw_user_token = self.token
         self.system_token = (system_token or "").strip()
+        self.oauth_provider = (oauth_provider or "").strip() or None
+        self._session_ready = False
+        self._session_retried = False
         # Default True keeps existing callers (Skill plaza / MCP / publish) unchanged.
         # Connector SPI may pass SourceConfig.verify_ssl explicitly.
         self.verify = bool(verify)
@@ -152,10 +163,44 @@ class HttpHubTransport:
                 asyncio.get_running_loop().create_task(old_client.aclose())
         return client
 
+    async def _ensure_session_token(self) -> None:
+        if self._session_ready or self.system_token or not self.token:
+            self._session_ready = True
+            return
+        try:
+            self.token = await ensure_hub_session_token(
+                self.base_url,
+                self._raw_user_token,
+                provider=self.oauth_provider,
+                timeout=self.timeout,
+                verify=self.verify,
+            )
+        except HubSessionAuthError as exc:
+            error = HubProtocolError("Agentic Hub 登录凭证无效，请重新登录")
+            error.status_code = exc.status_code or 401
+            raise error from exc
+        self._session_ready = True
+
+    def _can_retry_session(self) -> bool:
+        if self._session_retried or self.system_token or not self._raw_user_token:
+            return False
+        return not is_hub_session_token(self._raw_user_token)
+
+    def _reset_session_for_retry(self) -> None:
+        invalidate_hub_session_token(
+            self.base_url,
+            self._raw_user_token,
+            provider=self.oauth_provider,
+        )
+        self.token = self._raw_user_token
+        self._session_ready = False
+        self._session_retried = True
+
     async def get_data(
         self, path: str, *, params: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         relative = path if path.startswith("/") else f"/{path}"
+        await self._ensure_session_token()
         try:
             response = await self._http_client().get(
                 f"{self.base_url}{relative}",
@@ -165,29 +210,32 @@ class HttpHubTransport:
         except httpx.TimeoutException as exc:
             raise HubProtocolError("Hub 响应超时，请稍后重试") from exc
         except Exception as exc:
-            raise HubProtocolError(f"无法连接 Team Skills Hub（{type(exc).__name__}），请检查网络后重试") from exc
+            raise HubProtocolError(f"无法连接 Agentic Hub（{type(exc).__name__}），请检查网络后重试") from exc
         if response.status_code == 404:
             raise HubNotFoundError("SkillHub 资源不存在")
+        if response.status_code == 401 and self._can_retry_session():
+            self._reset_session_for_retry()
+            return await self.get_data(path, params=params)
         if not response.is_success:
-            error = HubProtocolError(f"Team Skills Hub API 错误 HTTP {response.status_code}")
+            error = HubProtocolError(f"Agentic Hub API 错误 HTTP {response.status_code}")
             error.status_code = response.status_code
             error.retry_after = response.headers.get("Retry-After")
             raise error
         try:
             payload = response.json()
         except Exception as exc:
-            raise HubProtocolError("Team Skills Hub API 响应不是合法 JSON") from exc
+            raise HubProtocolError("Agentic Hub API 响应不是合法 JSON") from exc
         if not isinstance(payload, dict):
-            raise HubProtocolError("Team Skills Hub API 响应格式错误")
+            raise HubProtocolError("Agentic Hub API 响应格式错误")
         try:
             code = int(payload.get("code", 200))
         except (TypeError, ValueError) as exc:
-            raise HubProtocolError("Team Skills Hub API 响应 code 格式错误") from exc
+            raise HubProtocolError("Agentic Hub API 响应 code 格式错误") from exc
         if code != 200:
-            raise HubProtocolError("Team Skills Hub API 返回失败")
+            raise HubProtocolError("Agentic Hub API 返回失败")
         data = payload.get("data")
         if not isinstance(data, dict):
-            raise HubProtocolError("Team Skills Hub API 响应 data 格式错误")
+            raise HubProtocolError("Agentic Hub API 响应 data 格式错误")
         return data
 
 

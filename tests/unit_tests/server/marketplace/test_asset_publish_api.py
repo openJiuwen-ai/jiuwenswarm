@@ -20,6 +20,21 @@ from jiuwenswarm.server.runtime.marketplace.hub_publish_client import HubPublish
 from tests.unit_tests.agentserver.mcp.manifest_helpers import write_canva_oauth_package
 
 
+@pytest.fixture(autouse=True)
+def _keep_publish_api_tokens(monkeypatch):
+    async def _passthrough(_base_url, token, **_kwargs):
+        return token
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.marketplace.hub_publish_client.ensure_hub_session_token",
+        _passthrough,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.marketplace.hub_client.ensure_hub_session_token",
+        _passthrough,
+    )
+
+
 class Publisher:
     calls = 0
 

@@ -11,6 +11,10 @@ import time
 from urllib.parse import urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
+from jiuwenswarm.server.runtime.marketplace.hub_session_auth import (
+    session_token_from_response_headers,
+)
+
 _PROVIDERS = frozenset({"gitcode", "github"})
 _ATTEMPT_TTL = 10 * 60
 _TRUE_VALUES = {"1", "true", "yes", "on", "enabled"}
@@ -29,7 +33,7 @@ def _hub_base() -> str:
     base = (
         os.getenv("SKILLHUB_OAUTH_BASE_URL")
         or os.getenv("TEAM_SKILLS_HUB_BASE_URL")
-        or "https://swarmskills.openjiuwen.com"
+        or "https://agentichub.openjiuwen.com"
     ).rstrip("/")
     parsed = urlsplit(base)
     if parsed.scheme == "https" and parsed.netloc and not parsed.path:
@@ -112,14 +116,20 @@ def complete(query: dict[str, str]) -> tuple[int, dict]:
                     else urlopen
                 )
                 with open_request(request, timeout=15) as response:
+                    cookie_token = session_token_from_response_headers(response.headers)
                     body = json.loads(response.read(65536))
                 data = body.get("data") if isinstance(body, dict) else None
-                token = data.get("access_token") if isinstance(data, dict) else None
+                token = cookie_token
+                if not token and isinstance(data, dict):
+                    candidate = data.get("access_token") or data.get("token")
+                    if isinstance(candidate, str):
+                        token = candidate.strip()
                 if not isinstance(token, str) or not token:
                     raise ValueError("invalid session response")
+                user = data.get("user") if isinstance(data, dict) else None
                 outcome = {
                     "status": "complete", "provider": provider,
-                    "access_token": token, "user": data.get("user"),
+                    "access_token": token, "user": user,
                 }
             except (OSError, ValueError):
                 outcome = {"status": "failed", "error": "session_exchange_failed"}
