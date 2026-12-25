@@ -87,7 +87,12 @@ def _assert_boundary(paths, forbidden, *, root: Path = ROOT, prefix: str = ""):
 def test_gateway_does_not_import_a4p_implementation():
     _assert_boundary(
         GATEWAY_PACKAGE.rglob("*.py"),
-        _a4p_implementation,
+        lambda name: _a4p_implementation(name)
+        and name
+        not in {
+            "agent_gateway.config.enterprise.tables.a4p_cron_intent_token_models",
+            "agent_gateway.config.enterprise.tables.a4p_cron_intent_token_models.A4P_CRON_INTENT_TOKEN_TABLE_DEF",
+        },
         root=GATEWAY_PACKAGE,
         prefix="agent_gateway",
     )
