@@ -15,6 +15,7 @@ from openjiuwen_runtime.foundation.db.table_def import (
     with_reserve_columns,
 )
 from openjiuwen_runtime.foundation.db.utils import is_mysql
+from sqlalchemy.exc import SQLAlchemyError
 
 from jiuwenswarm.infrastructure.db.settings import get_settings
 from jiuwenswarm.infrastructure.db.team_store_actor import fetch_all, fetch_one
@@ -216,7 +217,7 @@ async def ensure_publish_tables(handler: MySQLHandler, *, create: bool) -> None:
                 if table.table_name not in present:
                     try:
                         await handler.init_table(table)
-                    except Exception:
+                    except SQLAlchemyError:
                         logger.error("Skill publish DDL failed database=%r table=%s", handler.database, table.table_name)
                         raise
     for delay in (0, 0.1, 0.3, 0.6):

@@ -309,11 +309,11 @@ async def test_python_and_dba_sql_match_on_concurrent_start(database):
         await initialize_publish_tables()
 
 
-async def test_dml_only_upgrade_and_failure_isolation(database, monkeypatch, tmp_path):
+async def test_dml_only_upgrade_and_failure_isolation(database, monkeypatch, tmp_path, caplog, mocker):
     from sqlalchemy.exc import DBAPIError
     from jiuwenswarm.common.schema.message import ReqMethod
     from jiuwenswarm.server.app_agentserver import _start_skill_publish_before_traffic
-    from jiuwenswarm.server.runtime.marketplace.asset_publish_tables import initialize_publish_tables
+    from jiuwenswarm.server.runtime.marketplace import asset_publish_tables as tables
 
     name = os.environ["GATEWAY_DB_NAME"]
     user = "skill_dml_" + secrets.token_hex(5)
@@ -323,9 +323,13 @@ async def test_dml_only_upgrade_and_failure_isolation(database, monkeypatch, tmp
         database.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON `{name}`.* TO '{user}'@'localhost'")
         monkeypatch.setenv("GATEWAY_DB_USER", user)
         monkeypatch.setenv("GATEWAY_DB_PASSWORD", password)
-        with pytest.raises(DBAPIError):
-            await initialize_publish_tables()
+        # Observe the error and its diagnostic from the same startup, without registering ORM models twice.
+        initialize = mocker.spy(tables, "initialize_publish_tables")
         await _start_skill_publish_before_traffic()
+        assert isinstance(initialize.spy_exception, DBAPIError)
+        assert f"errno={initialize.spy_exception.orig.args[0]}" in caplog.text
+        assert "GATEWAY_DB_NAME" in caplog.text and "DDL permissions" in caplog.text
+        assert password not in caplog.text
         assert not _schema(database)[0]
         old = tmp_path / "legacy"
         publisher = SimpleNamespace(publish=AsyncMock())
@@ -335,8 +339,8 @@ async def test_dml_only_upgrade_and_failure_isolation(database, monkeypatch, tmp
             assert not failed.ok and failed.payload["code"] == "PUBLISH_UNAVAILABLE"
             assert not old.exists()
             _execute_block(database, _manual_sql()[1])
-            await initialize_publish_tables()
             await _start_skill_publish_before_traffic()
+            assert initialize.spy_exception is None
             draft = await _prepare(server)
             assert draft["can_submit"]
             database.execute("UPDATE skill_publish_drafts SET expires_at=0")
