@@ -2093,7 +2093,11 @@ class SkillManager:
             except SkillPackValidationError as exc:
                 raise SkillRpcError(ERROR_SKILL_INVALID_METADATA, str(exc)) from exc
 
-        self._apply_skill_display(meta, read_root)
+        if version_requested is None and "workspace_display" in base_meta:
+            # The local scan has already resolved ownership and selected the UI language.
+            meta.update(base_meta["workspace_display"])
+        else:
+            self._apply_skill_display(meta, read_root)
 
         # 返回前改写本地相对图片为受控预览 URL（不改磁盘）
         session_id = str(params.get("_session_id") or params.get("session_id") or "").strip()
@@ -8197,6 +8201,30 @@ class SkillManager:
                 out[key] = text_val
         return out
 
+    def _workspace_display_dir(self, skill_dir: Path, record: dict[str, Any] | None) -> Path:
+        """Use packaged labels only for an unchanged, registered builtin without local labels."""
+        name = skill_dir.name
+        if not record or not self._is_builtin_installation_record(record):
+            return skill_dir
+        if self._installation_entity_dir(record) != name:
+            return skill_dir
+        try:
+            if _exists_long(skill_dir / _SKILL_DISPLAY_FILENAME):
+                return skill_dir
+            if skill_dir.is_symlink() or skill_dir.parent.resolve() != self._skills_dir.resolve():
+                return skill_dir
+            if name in self._collect_non_builtin_entities(self.list_skill_installations()):
+                return skill_dir
+            source = self._resolve_builtin_skill_source_dir(name)
+            if source is None or not _is_file_long(source / _SKILL_DISPLAY_FILENAME):
+                return skill_dir
+            # A stale installation record may outlive a manually replaced skill.
+            if _read_text_long(skill_dir / "SKILL.md") == _read_text_long(source / "SKILL.md"):
+                return source
+        except (OSError, UnicodeError, RuntimeError) as exc:
+            logger.debug("Skipping builtin display fallback for %s: %s", name, exc)
+        return skill_dir
+
     @staticmethod
     def _apply_skill_display(
         meta: dict, skill_dir: Path, *, language: str | None = None,
@@ -8204,25 +8232,9 @@ class SkillManager:
         """Apply UI metadata in the configured preferred language, in place.
 
         Keep both language variants in the response. Missing selected-language
-        fields preserve the original display name and description. Older local
-        installs can reuse display metadata from the corresponding builtin skill.
+        fields preserve the original display name and description.
         """
         display = SkillManager._parse_skill_display_md(skill_dir)
-        if not display:
-            try:
-                builtin_dir = get_builtin_skills_dir()
-                builtin_skill = builtin_dir / skill_dir.name
-                if (
-                    _is_dir_long(builtin_skill)
-                    and builtin_skill.resolve() != Path(skill_dir).resolve()
-                ):
-                    display = SkillManager._parse_skill_display_md(builtin_skill)
-            except OSError as exc:
-                logger.debug(
-                    "跳过内置 skill_display 回退 %s: %s",
-                    skill_dir,
-                    exc,
-                )
 
         skill_name = str(meta.get("name") or "").strip()
         skill_description = str(meta.get("description") or "").strip()
@@ -8453,7 +8465,8 @@ class SkillManager:
                 )
                 return None
             meta["has_evolutions"] = False
-        self._apply_skill_display(meta, child, language=language)
+        display_dir = child if matched_local is not None else self._workspace_display_dir(child, matched_plugin)
+        self._apply_skill_display(meta, display_dir, language=language)
         # skill_display 只在有语言字段时覆盖；若结果仍是 slug，再回填广场名。
         self._promote_market_display_name(meta)
         # 不在列表中返回 body
@@ -8692,6 +8705,9 @@ class SkillManager:
             "is_builtin": bool(listed_meta.get("is_builtin", False)),
             "is_builtin_source": bool(listed_meta.get("is_builtin_source", False)),
             "proprietary": bool(listed_meta.get("proprietary", False)),
+            "workspace_display": {
+                key: listed_meta[key] for key in ("description", *_SKILL_DISPLAY_KEYS) if key in listed_meta
+            },
         }
         # 列表扫描经 _apply_skill_installation_meta 写入的账本身份字段
         # （source_type/origin/version_id 等）须进入 get 的 base，否则

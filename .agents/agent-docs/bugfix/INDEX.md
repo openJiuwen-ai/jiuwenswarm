@@ -132,6 +132,7 @@ generated: true
 | [packages/jiuwenswarm-office-addin](#module-packages-jiuwenswarm-office-addin) |
 | [scripts](#module-scripts) |
 | [session-management](#module-session-management) |
+| [skill-management](#module-skill-management) |
 | [symphony-integration](#module-symphony-integration) |
 | [team-agent](#module-team-agent) |
 | [tests/fixtures/ttse_plugin](#module-tests-fixtures-ttse_plugin) |
@@ -1475,6 +1476,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261215_1039_team-observer-round-state](jiuwenswarm/server/runtime/session/B_20261215_1039_team-observer-round-state.md) | B | 集群首轮挂流提前置闲与后续轮次恢复漏提交 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
+
+<a id="module-skill-management"></a>
+
+## skill-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261225_0957_builtin-skill-display](jiuwenswarm/server/runtime/skill/B_20261225_0957_builtin-skill-display.md) | B | 旧工作区独立安装的内置技能缺少双语简介 | 垚垚 | 无独立 D：沿用安装账本、内置目录解析和既有双语展示字段，仅修复旧副本的读取路径。 |
 
 <a id="module-symphony-integration"></a>
 

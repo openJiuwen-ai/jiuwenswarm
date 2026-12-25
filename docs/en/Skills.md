@@ -213,6 +213,8 @@ In the **My Skills** list, each entry shows:
 | **Status** | Current state, e.g. installed / not installed |
 | **Enable toggle** | Controls whether the skill can be loaded in chat |
 
+The skill list and details use the workspace copy of `skill_display.md` first. If that file is missing, a verified built-in installation with an unchanged `SKILL.md` can use the names and descriptions shipped with the app. This leaves workspace files untouched. Skills you create or import keep their own names and descriptions even if they share a name with a built-in skill.
+
 #### View skill experience
 
 In the list, use **View skill experience** to browse evolution entries for that skill, one record at a time.
