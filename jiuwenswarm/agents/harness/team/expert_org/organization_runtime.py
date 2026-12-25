@@ -27,6 +27,10 @@ def install_expert_invitation_policy(
     # Core's create flow calls invite_team on this same manager after launch.
     setattr(runtime, "create_and_invite_expert_team", policy.create_and_invite_expert_team)
     setattr(runtime, "invite_team", policy.invite_team)
+    setattr(runtime, "dissolve_organization", policy.dissolve_organization)
+    setattr(runtime, "release_membership", policy.release_membership)
+    setattr(runtime, "list_available_teams", policy.list_available_teams)
+    setattr(runtime, "list_configured_teams", policy.list_configured_teams)
 
 
 class ExpertInvitationPolicy:
@@ -37,6 +41,10 @@ class ExpertInvitationPolicy:
         self._team_runtime = team_runtime
         self._create = runtime.create_and_invite_expert_team
         self._invite = runtime.invite_team
+        self._dissolve = runtime.dissolve_organization
+        self._release = runtime.release_membership
+        self._list_available = runtime.list_available_teams
+        self._list_configured = runtime.list_configured_teams
         self._group_locks: WeakValueDictionary[tuple[str, str, str], asyncio.Lock] = WeakValueDictionary()
         self._lock_owners: dict[tuple[str, str, str], asyncio.Task[Any]] = {}
 
@@ -87,6 +95,9 @@ class ExpertInvitationPolicy:
         display_name: str | None = None,
     ) -> dict[str, Any]:
         group_name = str(agent_group_name or "").strip()
+        nodes = self._organization_nodes(session_id)
+        if nodes is not None:
+            return await nodes.invite_package(organization_id, session_id, owner_team_id, group_name, display_name)
         async with self._serialize_group(session_id, organization_id, group_name):
             organization = await self._runtime.get_organization(
                 organization_id=organization_id, team_id=owner_team_id, session_id=session_id,
@@ -109,6 +120,9 @@ class ExpertInvitationPolicy:
         target_team_id: str,
         session_id: str,
     ) -> OrganizationSpec:
+        nodes = self._organization_nodes(session_id)
+        if nodes is not None:
+            return await nodes.invite_team(organization_id, session_id, inviter_team_id, target_team_id)
         group_name = await self._group_name(target_team_id, session_id)
         async with self._serialize_group(session_id, organization_id, group_name):
             organization = await self._runtime.get_organization(
@@ -144,3 +158,41 @@ class ExpertInvitationPolicy:
                 target_team_id=target_team_id,
                 session_id=session_id,
             )
+
+    async def release_membership(self, *, organization_id: str, owner_team_id: str, session_id: str) -> None:
+        nodes = self._organization_nodes(session_id)
+        if nodes is not None:
+            await nodes.detach_remote(organization_id, session_id, owner_team_id)
+        await self._release(
+            organization_id=organization_id, owner_team_id=owner_team_id, session_id=session_id,
+        )
+
+    async def dissolve_organization(self, *, organization_id: str, owner_team_id: str, session_id: str):
+        nodes = self._organization_nodes(session_id)
+        if nodes is not None:
+            await nodes.detach_remote(organization_id, session_id, owner_team_id)
+        return await self._dissolve(
+            organization_id=organization_id, owner_team_id=owner_team_id, session_id=session_id,
+        )
+
+    async def list_available_teams(self, *, session_id: str):
+        nodes = self._organization_nodes(session_id)
+        if nodes is not None:
+            return await nodes.list_candidates(session_id, "teams")
+        return await self._list_available(session_id=session_id)
+
+    async def list_configured_teams(self, *, session_id: str):
+        nodes = self._organization_nodes(session_id)
+        if nodes is not None:
+            return await nodes.list_candidates(session_id, "profiles")
+        return await self._list_configured(session_id=session_id)
+
+    @staticmethod
+    def _organization_nodes(session_id: str):
+        from jiuwenswarm.server.runtime.distributed_organization import session_uses_distributed_org
+
+        if session_uses_distributed_org(session_id):
+            from jiuwenswarm.server.runtime.organization_nodes import current_org_nodes
+
+            return current_org_nodes()
+        return None

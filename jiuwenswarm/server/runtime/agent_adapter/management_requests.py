@@ -723,7 +723,13 @@ class ManagementRequests:
         name = params.get("id") if params.get("id") not in (None, "") else params.get("name")
         try:
             if method == ReqMethod.AGENT_GROUPS_LIST:
-                cards = await package_manager.list_agent_groups_with_hub(params)
+                from jiuwenswarm.server.runtime.organization_nodes import current_org_nodes, uses_organization_directory
+
+                session_id = str(request.session_id or params.get("session_id") or "")
+                if params.get("purpose") == "organization" and uses_organization_directory(session_id):
+                    cards = await current_org_nodes().list_web_groups(session_id, params)
+                else:
+                    cards = await package_manager.list_agent_groups_with_hub(params)
                 payload: dict[str, Any] = {"agentGroups": cards}
                 if hasattr(cards, "cache"):
                     payload["cache"] = cards.cache

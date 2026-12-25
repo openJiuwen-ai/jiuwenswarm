@@ -3688,6 +3688,7 @@ async def dissolve_completed_swarm_organization(
             organization_id,
         )
 
+    keep_binding = False
     try:
         release = getattr(org_runtime, "release_membership", None)
         if callable(release):
@@ -3703,6 +3704,12 @@ async def dissolve_completed_swarm_organization(
                     session_id,
                     organization_id,
                 )
+                # A distributed retry still needs the owner binding and the local summary team.
+                from openjiuwen.agent_teams.organization import PostgresOrgDbContext
+
+                if isinstance(getattr(task_pool, "db_context", None), PostgresOrgDbContext):
+                    keep_binding = True
+                    return
         # release_membership only drops leaders; erase the remaining org rows.
         eraser = getattr(task_pool, "dissolve_organization", None)
         if callable(eraser):
@@ -3730,7 +3737,8 @@ async def dissolve_completed_swarm_organization(
                 org_runtime, team_id=summary_team_id, session_id=session_id
             )
     finally:
-        clear_group_organization_binding(session_id, organization_id)
+        if not keep_binding:
+            clear_group_organization_binding(session_id, organization_id)
 
 
 async def unregister_completed_organization(

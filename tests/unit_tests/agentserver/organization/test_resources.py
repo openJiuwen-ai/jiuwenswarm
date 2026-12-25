@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from jiuwenswarm.server.runtime import distributed_organization as resources
+from jiuwenswarm.server.runtime import distributed_organization as resources, organization_nodes as nodes
 
 
 def test_session_keeps_its_saved_organization_mode(settings_for, monkeypatch):
@@ -26,6 +26,13 @@ def test_session_keeps_its_saved_organization_mode(settings_for, monkeypatch):
     monkeypatch.setattr(resources, "_current", None)
     with pytest.raises(ValueError, match="unavailable"):
         resources.session_uses_distributed_org("new")
+
+
+@pytest.mark.asyncio
+async def test_multiple_nodes_require_gateway(settings_for, monkeypatch):
+    monkeypatch.delenv("JIUWEN_ORG_GATEWAY_NODE", raising=False)
+    with pytest.raises(ValueError, match="JIUWEN_ORG_GATEWAY_NODE"):
+        await nodes.OrganizationNodes.start(SimpleNamespace(settings=settings_for()), {})
 
 
 @pytest.mark.asyncio
