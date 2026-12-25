@@ -21,6 +21,15 @@ def app(monkeypatch, tmp_path, isolated_tenant_plane):
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
     monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
+
+    async def _list_records(table, **kwargs):
+        _ = table, kwargs
+        return []
+
+    monkeypatch.setattr(
+        "agent_gateway.enterprise.config.effective.db_queries.list_records",
+        _list_records,
+    )
     services = AppServices()
     services.adapter_registry = AdapterRegistry()
     services.adapter_registry.register(WorkspaceFileAdapter())
@@ -153,6 +162,79 @@ async def test_obs_import_strips_url_and_rejects_other_scope(app, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_quota_policy_refresh_reloads_process_cache(app, monkeypatch):
+    from jiuwenswarm.enterprise.capabilities.workspace import quota
+
+    rows = [
+        {
+            "policy_id": "expanded",
+            "enabled": True,
+            "priority": -1,
+            "limit_bytes": 2 * 1024**3,
+            "match_expr": [],
+        }
+    ]
+
+    async def _list_records(table, **kwargs):
+        _ = kwargs
+        assert table == "workspace_quota_policy"
+        return rows
+
+    monkeypatch.setenv("WORKSPACE_QUOTA_ENABLED", "true")
+    monkeypatch.setattr(
+        "agent_gateway.enterprise.config.effective.db_queries.list_records",
+        _list_records,
+    )
+    quota.set_db_policy_cache([])
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://agent"
+    ) as client:
+        result = await client.post("/api/v1/workspace/quota-policies/refresh")
+        assert result.status_code == 200, result.text
+        body = result.json()
+        assert body["ok"], result.text
+        payload = body.get("data", body.get("payload"))
+        assert payload["refreshed"] is True
+        assert payload["policy_count"] == 1
+    assert quota.get_db_policy_cache() == rows
+
+
+@pytest.mark.asyncio
+async def test_quota_policy_refresh_reports_reload_failure(app, monkeypatch):
+    from jiuwenswarm.enterprise.capabilities.workspace import quota
+
+    stale = [
+        {
+            "policy_id": "old",
+            "enabled": True,
+            "priority": 0,
+            "limit_bytes": 1024,
+            "match_expr": [],
+        }
+    ]
+
+    async def _list_records(table, **kwargs):
+        _ = table, kwargs
+        raise RuntimeError("gateway db unavailable")
+
+    monkeypatch.setenv("WORKSPACE_QUOTA_ENABLED", "true")
+    monkeypatch.setattr(
+        "agent_gateway.enterprise.config.effective.db_queries.list_records",
+        _list_records,
+    )
+    quota.set_db_policy_cache(stale)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://agent"
+    ) as client:
+        result = await client.post("/api/v1/workspace/quota-policies/refresh")
+        assert result.status_code == 200, result.text
+        body = result.json()
+        assert body["ok"] is False, result.text
+        assert body["error"]["code"] == "WORKSPACE_QUOTA_POLICY_RELOAD_FAILED"
+    assert quota.get_db_policy_cache() == stale
+
+
+@pytest.mark.asyncio
 async def test_file_routes_registered(app):
     from agent_gateway.channel_manager.web.http_routes.mapped import (
         WORKSPACE_FILE_ROUTES,
@@ -179,7 +261,7 @@ async def test_import_reuses_quota_gate(app, monkeypatch):
 
     monkeypatch.setenv("WORKSPACE_QUOTA_ENABLED", "true")
     monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_DEFAULT_LIMIT_BYTES", "1")
-    monkeypatch.setattr(quota, "_DB_POLICIES", [])
+    quota.set_db_policy_cache([])
     monkeypatch.setattr(
         obs_files.AttachmentStore,
         "from_env",
@@ -195,6 +277,118 @@ async def test_import_reuses_quota_gate(app, monkeypatch):
         )
         assert not result.json()["ok"]
         assert result.json()["error"]["code"] == "WORKSPACE_QUOTA_EXCEEDED"
+
+
+@pytest.mark.asyncio
+async def test_import_reloads_expired_quota_policy_cache(app, monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from jiuwenswarm.common import obs_files
+    from jiuwenswarm.enterprise.capabilities.workspace import quota
+
+    stale = [
+        {
+            "policy_id": "old",
+            "enabled": True,
+            "priority": 0,
+            "limit_bytes": 1,
+            "match_expr": [],
+        }
+    ]
+    expanded = [
+        {
+            "policy_id": "expanded",
+            "enabled": True,
+            "priority": -1,
+            "limit_bytes": 2 * 1024**3,
+            "match_expr": [],
+        }
+    ]
+
+    async def _list_records(table, **kwargs):
+        _ = kwargs
+        assert table == "workspace_quota_policy"
+        return expanded
+
+    monkeypatch.setenv("WORKSPACE_QUOTA_ENABLED", "true")
+    monkeypatch.setattr(
+        "agent_gateway.enterprise.config.effective.db_queries.list_records",
+        _list_records,
+    )
+    monkeypatch.setattr(
+        obs_files.AttachmentStore,
+        "from_env",
+        lambda: SimpleNamespace(read=lambda *args: b"from obs"),
+    )
+    quota.set_db_policy_cache(stale)
+    monkeypatch.setattr(quota, "_DB_LOADED_AT", time.monotonic() - 61)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://agent"
+    ) as client:
+        result = await client.post(
+            "/api/v1/sessions/session-one/files/import",
+            headers=headers(),
+            json={"files": [{"name": "data.txt", "url": "http://obs/file"}]},
+        )
+        assert result.json()["ok"], result.text
+    assert quota.get_db_policy_cache() == expanded
+
+
+@pytest.mark.asyncio
+async def test_document_persist_reloads_expired_quota_policy_cache(app, monkeypatch):
+    import time
+
+    from jiuwenswarm.enterprise.capabilities.workspace import quota
+
+    stale = [
+        {
+            "policy_id": "old",
+            "enabled": True,
+            "priority": 0,
+            "limit_bytes": 1,
+            "match_expr": [],
+        }
+    ]
+    expanded = [
+        {
+            "policy_id": "expanded",
+            "enabled": True,
+            "priority": -1,
+            "limit_bytes": 2 * 1024**3,
+            "match_expr": [],
+        }
+    ]
+
+    async def _list_records(table, **kwargs):
+        _ = kwargs
+        assert table == "workspace_quota_policy"
+        return expanded
+
+    monkeypatch.setenv("WORKSPACE_QUOTA_ENABLED", "true")
+    monkeypatch.setattr(
+        "agent_gateway.enterprise.config.effective.db_queries.list_records",
+        _list_records,
+    )
+    quota.set_db_policy_cache(stale)
+    monkeypatch.setattr(quota, "_DB_LOADED_AT", time.monotonic() - 61)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://agent"
+    ) as client:
+        result = await client.post(
+            "/api/v1/sessions/session-one/documents",
+            headers=headers(),
+            json={
+                "documents": [
+                    {
+                        "filename": "note.txt",
+                        "base64_data": base64.b64encode(b"hello").decode(),
+                    }
+                ]
+            },
+        )
+        assert result.json()["ok"], result.text
+    assert quota.get_db_policy_cache() == expanded
 
 
 @pytest.mark.asyncio

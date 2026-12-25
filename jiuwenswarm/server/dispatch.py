@@ -313,6 +313,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     # download 与 tree/preview 等同走 WorkspaceFileAdapter；漏登会导致
     # Gateway→Pod HTTP 回 HTTP_METHOD_NOT_HANDLED（对齐 !7494）。
     ReqMethod.WORKSPACE_DOWNLOAD: handle_gateway_adapter,
+    ReqMethod.WORKSPACE_QUOTA_POLICY_REFRESH: handle_gateway_adapter,
     # 语言配置在 AgentServer 的 ConfigAdapter。企业版 runtime 客户端会转发到这里。
     ReqMethod.MEMORY_PORTAL_OPEN: handle_gateway_adapter,
     ReqMethod.LOCALE_GET_CONF: handle_gateway_adapter,

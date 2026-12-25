@@ -318,6 +318,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("workspace.entries.delete", "DELETE", "/workspace/entries"),
     ("workspace.preview", "GET", "/workspace/preview"),
     ("workspace.download", "GET", "/workspace/download"),
+    ("workspace.quota_policy.refresh", "POST", "/workspace/quota-policies/refresh"),
     # 项目数据在 AgentServer 的 ProjectAdapter 里。路径与北向 Gateway 路由一致。
     # 固定路径要排在 {project_id} 前面，避免被路径参数抢走。
     ("project.list", "GET", "/projects"),
