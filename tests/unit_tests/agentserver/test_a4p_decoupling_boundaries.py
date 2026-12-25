@@ -57,6 +57,10 @@ def _imports(source: str, module: str):
 
 def _a4p_implementation(name: str) -> bool:
     # 扫描锚可为 agent_gateway.*（独立包）或 jiuwenswarm.*
+    # gateway 企业库表模型仅定义表结构（如 a4p_cron_intent_token_models），
+    # 不属于 A4P 实现，豁免该命名空间避免误报。
+    if name.startswith("agent_gateway.config.enterprise.tables."):
+        return False
     return name == "a4p" or name.startswith("a4p.") or (
         (
             name.startswith("jiuwenswarm.")
