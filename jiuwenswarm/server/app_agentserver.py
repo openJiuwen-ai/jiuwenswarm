@@ -231,21 +231,43 @@ async def _start_skill_publish_before_traffic() -> None:
     if not is_enterprise():
         return
     try:
-        from jiuwenswarm.server.runtime.marketplace.asset_publish_context import publish_auth_mode
+        from jiuwenswarm.server.runtime.marketplace.asset_publish_context import PublishContextError, publish_auth_mode
 
-        if publish_auth_mode() != "keycloak":
+        try:
+            mode = publish_auth_mode()
+        except PublishContextError:
+            mode = None
+        if mode != "keycloak":
             logger.error("Enterprise Skill publishing requires TEAM_SKILLS_HUB_AUTH_MODE=keycloak")
             return
-        from jiuwenswarm.server.runtime.marketplace.asset_publish_tables import initialize_publish_tables
 
-        await initialize_publish_tables()
+        from sqlalchemy.exc import SQLAlchemyError
+        from jiuwenswarm.server.runtime.marketplace.asset_publish_tables import (
+            PublishSchemaError,
+            initialize_publish_tables,
+        )
+
+        try:
+            await initialize_publish_tables()
+        except PublishSchemaError:
+            logger.error(
+                "Skill publish schema unavailable. Check GATEWAY_DB_NAME and "
+                "follow the MariaDB upgrade guide before restarting AgentServer."
+            )
+        except (SQLAlchemyError, ConnectionError, TimeoutError) as exc:
+            args = getattr(getattr(exc, "orig", exc), "args", ())
+            logger.error(
+                "Skill publish database initialization failed (%s, errno=%s). "
+                "Check GATEWAY_DB_NAME, connectivity and DDL permissions. See the MariaDB upgrade guide.",
+                type(exc).__name__, args[0] if args and isinstance(args[0], int) else "-",
+            )
     except Exception as exc:
-        # A missing table disables only the new flow. Workers verify without DDL.
-        args = getattr(getattr(exc, "orig", None), "args", ())
+        # Keep AgentServer available without logging exception text, SQL or credentials.
+        from jiuwenswarm.common.log_exception import _exception_stack
+
         logger.error(
-            "Skill publish schema unavailable (%s, errno=%s). Check GATEWAY_DB_NAME and "
-            "follow the MariaDB upgrade guide before restarting AgentServer.",
-            type(exc).__name__, args[0] if args and isinstance(args[0], int) else "-",
+            "Unexpected Skill publish startup failure (%s)\n%s",
+            type(exc).__name__, "".join(_exception_stack(exc.__traceback__)),
         )
 
 
