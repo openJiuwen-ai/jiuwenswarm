@@ -209,7 +209,7 @@ async def _create_adapter_and_run_chat(config_base: dict) -> SimpleNamespace:
         patch.object(interface_module.JiuWenSwarmDeepAdapter, "load_user_rails", AsyncMock()),
         patch.object(interface_module, "get_config", return_value=config_base),
         patch.object(interface_module, "init_permission_engine", return_value=None),
-        patch.object(interface_module, "create_deep_agent", return_value=created_agent),
+        patch.object(interface_module.work_agent_spec, "build_work_agent", return_value=created_agent),
         patch.dict("os.environ", {"API_KEY": "system-test-key"}),
     ):
         adapter = JiuWenSwarmDeepAdapter()

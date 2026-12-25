@@ -8,6 +8,7 @@ from collections.abc import Callable
 import logging
 from typing import TYPE_CHECKING
 
+from jiuwenswarm.extensions_v2.event_types.agent_spec_build import register_agent_spec_build
 from jiuwenswarm.extensions_v2.event_types.chat_params import register_chat_params_events
 
 from jiuwenswarm.extensions_v2.event_types.context_usage import register_context_usage_events
@@ -54,6 +55,7 @@ def register_event_types(
     """Register event types and their CORE handlers."""
 
     webui.register_event_types(bus)
+    register_agent_spec_build(bus)
     register_chat_params_events(bus)
     register_context_usage_events(bus)
     register_session_measure_event(bus)
