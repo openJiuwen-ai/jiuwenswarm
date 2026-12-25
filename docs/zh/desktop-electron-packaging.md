@@ -160,6 +160,27 @@ Python 侧配合（均已实现并有测试）：
 - 成对退出：agent/gateway 任一退出立即终止另一个（防止端口/单例锁泄漏），与 Python 桌面同逻辑
 - 应用内更新（Windows 打包版）：spawn `workswarm.exe --desktop-install-update`（detached，不持 AppMutex），由后端 helper 等主进程退出 + 端口释放后再启安装器——与 Python 桌面 `_launch_windows_install_helper` 同契约；dev / FrontendOnly / helper 拉起失败时回退 `shell.openPath` 直开安装器
 
+### Linux（麒麟）平台分支
+
+壳的 Linux 支持全部落在 `process.platform === 'linux'` 分支内，mac/win 路径零改动；下列每条均为受限 Linux 桌面环境（麒麟 V10 arm64）实机验证结论，改动时不要凭通用 Linux 经验推翻：
+
+- Chromium 开关：`--disable-gpu` + `disableHardwareAcceleration()`（Mali GPU 渲染不稳）、`--disable-dev-shm-usage`（受限 /dev/shm 大页面崩溃）、`--no-zygote` 且 `TMPDIR` 落用户数据目录（/tmp 命名空间问题致子进程起不来）。**`--disable-gpu` 之后禁止再配 `--disable-software-rasterizer`**：两个同加则 Chromium 无渲染后端，窗口缩放不自适应、分隔条拖不动。`--no-sandbox` 只能由启动器走命令行传入（Chromium 沙箱初始化早于 `appendSwitch`，JS 里加太晚；打包删除 chrome-sandbox 后 SUID sandbox 起不来），壳内不得 `appendSwitch('no-sandbox')`
+- 图标：`resolveIconPath` 在 linux 取 `logo.png`（缺失退回 `logo.svg`），X11 托盘不认 ico/icns
+- 托盘与关窗：叉号固定收托盘（不走 win32 的 ask/记住选择）；`before-quit` 置 `quitRequested` 放行真退出，拦截与放行成对——收托盘若吞掉安装器 kill / 注销 SIGTERM，会主进程残留、文件占用
+- 托盘唤回防闪屏：X11 remap 首帧画窗口背景色（与渲染进程出帧无关），故零透明 `show()` → 等渲染器双 RAF 出帧 → 恢复不透明，250ms 超时兜底；「已可见且未最小化只 focus」守卫托盘双击 200ms 内两次唤起。无合成器的 ukui 仍会闪，已知限制（备选 setBounds 移屏外不 unmap）
+- 孤儿进程收割：POSIX 进程组信号之外，linux 追加 `/proc` 进程树递归 + 命令行特征（`--desktop-run-*`、`--extension-recovery-sidecar`）整族清扫；特征路要求 `/proc` environ 含本启动的 `recoverySessionId` 认主，避免误杀 Python 桌面 / dev 模式等同特征实例。背景：冻结主进程把服务 fork 给子进程后自己退出，兄弟分叉 setsid 脱离进程组，只按组杀会留孤儿（孤儿持内存登录态，下次启动跳过登录页）
+- 单实例：锁失败在 linux 硬退出 `process.exit(0)`——`app.quit()` 异步，第二实例仍会整套启动窗口/托盘/后端并占端口组；硬退出不走 `before-quit`，避免第二实例停机逻辑碰到主实例后端
+- Linux 托盘只有 `click` 事件（无 double-click），单击左键唤回、右键弹菜单
+- 就绪信令不走 stdout 解析：与 mac/win 同为端口探测（`waitForTcp` / `waitForHttp`），无逐 chunk 正则的历史包袱
+
+### Linux（麒麟）deb 打包
+
+Linux deb 打包脚本（`build-linux-deb.sh` 及配套构建机前置材料）按社区检视结论拆分至独立打包仓维护，不在本仓。目标产物为麒麟 V10 arm64 可**双击安装**的 deb；aarch64 本机构建、glibc ≤ 2.28。本仓保留 deb 链路消费的共享基建与壳侧契约，改动时注意外部消费方：
+
+- 共享基建：`scripts/jiuwenswarm.spec`、`scripts/build_config.py`、`scripts/build-runtimes.sh`（`resolve_node_platform` 的 Linux 分支由 deb 链路依赖，勿删）、与 macOS 链路同组的冻结自检 verifier（`scripts/verify_*.py`）。
+- 壳与冻结入口契约：`main.cjs` 的 Linux 分支行为（见上节）；冻结入口的 Linux Node 绑定与 Windows 同约定（`<exe 目录>/runtime/node-runtime/bin`，deb 侧运行时落位 `backend/runtime/node-runtime` 与之对齐），以及冻结重入分发（守护 / `-c` / 脚本 / `-m` 四形态）。
+- 上述契约仍由 `tests/unit_tests/test_desktop_electron_contract.py` 钉住；打包脚本侧的不变量（deb 元数据红线、`resources/{app,backend}` 布局、维护脚本幂等等真机实测结论）已随脚本迁至独立打包仓的契约测试。
+
 ## 5. 内置浏览器（Electron 核心增量）
 
 ### 双视图模型
@@ -354,10 +375,11 @@ uv run pytest tests/unit/deep_agent/test_browser_subagent_integration.py -q  # i
 | `jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs` | 精确 TargetID 的 Playwright MCP 适配器 |
 | `jiuwenswarm/channels/desktop/electron/README.md` | 英文版设计说明 + 验证矩阵 + 风险声明 |
 | `scripts/build-electron-exe.ps1` / `scripts/build-electron-exe.sh` | Electron 打包（Win/macOS） |
+| 独立打包仓（原 `scripts/build-linux-deb.sh` / `scripts/linux/`，已拆出） | Electron 打包（Linux 麒麟 deb），消费本仓冻结基建 |
 | `scripts/installer-electron.iss` | Electron Inno 安装器 |
 | `scripts/build-exe.ps1` / `jiuwenswarm.spec` / `installer.iss` | Python 打包（被替换方） |
 | `scripts/build_config.py` | 版本/产物名单一来源（`--emit-json` / `--emit-shell`） |
-| `scripts/jiuwenswarm_exe_entry.py` | 冻结 exe 分发入口（两套打包共用） |
+| `scripts/jiuwenswarm_exe_entry.py` | 冻结 exe 分发入口（Win/macOS/Linux 打包共用；node-runtime 前置 PATH） |
 | `jiuwenswarm/channels/desktop/desktop_app.py` | Python 桌面运行时（pywebview，对齐参照物） |
 | `gateway/__init__.py` | PEP 562 惰性导出（启动性能关键不变量，见 §7；勿加回急切导入，有测试保护） |
 | `tests/unit_tests/gateway/test_gateway_lazy_exports.py` | gateway 惰性导出 + app_web 轻导入不变量 |

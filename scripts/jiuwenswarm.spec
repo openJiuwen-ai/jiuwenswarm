@@ -295,6 +295,22 @@ if os.name == "posix":
     if not _core_posix_helper_datas:
         raise SystemExit("PyInstaller could not collect the Core POSIX command helper from openjiuwen")
     datas += _core_posix_helper_datas
+# core 子进程以 [sys.executable, <script.py>] 形式重入的 personal_context 辅助脚本：
+# 冻结态 .py 不落盘，exe 入口的 runpy 分支找不到文件会静默空转（容量提交、本地文档
+# 解析全部失效）。按包内相对路径落盘，使 __file__ 相邻引用（with_name）能命中；
+# 重入形态跨平台存在，Windows 冻结包同样需要。POSIX 进程组守护的 _posix_command.py
+# 已由上方收集并经 exe 入口早期分发（_dispatch_core_posix_command）处理，不重复列。
+_personal_context_helper_datas = collect_data_files(
+    "openjiuwen",
+    include_py_files=True,
+    includes=[
+        "harness/personal_context/_capacity_commit.py",
+        "harness/personal_context/fetch/local_markdown.py",
+    ],
+)
+if not _personal_context_helper_datas:
+    raise SystemExit("PyInstaller could not collect the personal_context re-invocation helpers from openjiuwen")
+datas += _personal_context_helper_datas
 datas += collect_data_files(
     "a2ui",
     include_py_files=False,
