@@ -77,12 +77,11 @@ def memory_plugin_default_enabled() -> bool:
 
 async def system_memory_options(config: dict[str, Any]) -> dict[str, Any]:
     import asyncio
+    from jiuwenswarm.server.runtime.memory_service import bundled_memory_service
 
-    settings = get_jiuwen_builtin_config(config)
-    if uses_personal_memory_service() and not external_memory_enabled() and plugin_uses_local_memory(settings):
-        from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
-
-        return await local_memory_service.prepare(config, settings)
+    local = await bundled_memory_service.prepare(config)
+    if local is not None:
+        return local
     return await asyncio.to_thread(resolve_memory_plugin_options, config)
 
 
@@ -112,8 +111,10 @@ def resolve_memory_plugin_options(
         if not supports_local_memory():
             raise ValueError(LOCAL_MEMORY_DEPENDENCY_ERROR)
         from .local_connection import ensure_local_memory_connection
+        from jiuwenswarm.server.runtime.memory_local_service import local_memory_home
 
-        return {**routing, **ensure_local_memory_connection(host_config, settings)}
+        connection = ensure_local_memory_connection(host_config, settings, home=local_memory_home(settings))
+        return {**routing, **connection}
     return {**routing, "mode": "http", **managed_memory_http.connection_options()}
 
 

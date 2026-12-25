@@ -31,7 +31,7 @@ from openjiuwen.core.extension.manifest import load_manifest
 from openjiuwen.core.extension.package_manager import PackageManager
 from openjiuwen.core.extension.versions import parse_version
 
-from jiuwenswarm.common.memory_config import bundled_memory_enabled, save_bundled_memory_enabled
+from jiuwenswarm.common.memory_config import bundled_memory_enabled
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions_v2.assembly import (
@@ -335,8 +335,10 @@ async def _dispatch(
         if method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value:
             if parsed.version:
                 raise ValueError("version is only supported for bundle packages")
+            from jiuwenswarm.server.runtime.memory_service import bundled_memory_service
+
             enabled = parsed.enable is True
-            await asyncio.to_thread(save_bundled_memory_enabled, enabled)
+            await bundled_memory_service.set_enabled(enabled)
             return {"reports": [_success_report(BUNDLED_MEMORY_ID, "enable" if enabled else "disable")]}
         if method == ReqMethod.EXTENSIONS_V2_SHOW.value:
             state = await manager.query()

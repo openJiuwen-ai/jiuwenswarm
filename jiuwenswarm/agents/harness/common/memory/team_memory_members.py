@@ -183,15 +183,25 @@ async def prepare_project_memory(config, project: str, *, sdk_media_globals=None
     )
 
 
-async def prepare_team_memory(ctx, *, seed: dict | None = None) -> bool:
+async def prepare_team_memory(ctx, *, seed: dict | None = None, active_config: dict | None = None) -> bool:
     """Prepare the roster and sync the readiness result to the member build seed."""
+    from jiuwenswarm.common.memory_config import bundled_memory_enabled
     from jiuwenswarm.common.team_memory_binding import expert_memory_subject, uses_jiuwen_team_memory
 
     if ctx is None or not getattr(ctx, "memory_team", None):
         return False
-    config = ctx.config or {}
+    config = (ctx.config or {}) if active_config is None else active_config
     if not uses_jiuwen_team_memory(config, ctx.mode):
         return False
+    if not await asyncio.to_thread(bundled_memory_enabled):
+        return False
+    if active_config is None:
+        from .jiuwen_rail_builder import get_jiuwen_builtin_mode
+
+        if get_jiuwen_builtin_mode(config) == "local":
+            # Team construction can run during Worker recovery. Enroll on the
+            # first actual turn after the system plugin prepares its Local owner.
+            return False
     roster = tuple(expert_memory_subject(ctx.memory_group, name) for name in ctx.memory_experts)
     ready = await _prepare_members(
         config, {"project": ctx.memory_project, "team": ctx.memory_team},

@@ -1,6 +1,6 @@
 ### When memory is active
 
-The built-in plugin is enabled by default. Use **Extensions → My Extensions → Plugins** to turn it on or off for the whole app. The choice persists after restart. Turning it off pauses recall and new writes from the plugin. Existing memories remain available in the Portal. When the plugin is on, each session follows its own setting or the default if no choice has been saved. In the TUI, use `/memory toggle memory_enabled` to change the current session.
+The built-in plugin is enabled by default. Use **Extensions → My Extensions → Plugins** to turn it on or off for the whole app. The choice persists after restart. When the plugin is off, the managed Portal is offline. Saved memories are available again after you turn it back on. When the plugin is on, each session follows its own setting or the default if no choice has been saved. In the TUI, use `/memory toggle memory_enabled` to change the current session.
 
 ### How each turn uses memory
 
@@ -10,4 +10,4 @@ The built-in plugin is enabled by default. Use **Extensions → My Extensions �
 
 ### Memory service
 
-Personal installations default to a Local service managed by Swarm. The first time memory is enabled, Swarm sets up the connection automatically. On exit, the Worker waits for accepted writes within its shutdown budget and stops the Local service it started. Deployments manage their own external services.
+For personal installations, turning the plugin on starts the built-in memory service. At Worker startup, an enabled service is warmed asynchronously without delaying Worker readiness; the first memory request or managed Portal reuses that preparation. Turning the plugin off or exiting the Worker drains accepted writes and stops the service and any child process owned by Swarm. Deployments manage their own external services.

@@ -196,7 +196,6 @@ class AgentMemoryExtension:
                 bound is None or not bound.access[0]
                 or team_context.session_id != session.session_id
                 or not uses_jiuwen_team_memory(team_context.config or {}, team_context.mode)
-                or team_context.extras.get("team.memory_members_ready") is False
             ):
                 return None
             host = SimpleNamespace(config=team_context.config or {})
@@ -266,6 +265,11 @@ class AgentMemoryExtension:
             config.setdefault("memory", {}).setdefault("builtin", {})["jiuwen"] = options
             factory_settings = options
             if team_context is not None:
+                if team_context.extras.get("team.memory_members_ready") is not True:
+                    from .team_memory_members import prepare_team_memory
+
+                    if not await prepare_team_memory(team_context, active_config=config):
+                        raise ValueError("Team memory membership is unavailable")
                 factory_settings = {**options, "_team_binding": team_binding}
             spec = SCENE_FACTORIES[scene](factory_settings, project)
             connection, root = memory_connection_options(config)
@@ -322,8 +326,11 @@ class AgentMemoryExtension:
             bound = _team_turn(state.agent) if state.scene == "team" else _request_binding(key[0], state.agent)
             from jiuwenswarm.common.memory_config import bundled_memory_enabled
 
-            if (self._closing or state.closing or bound is None or not bound.access[0]
-                    or not await asyncio.to_thread(bundled_memory_enabled)):
+            if bound is None or not bound.access[0]:
+                return unavailable
+            if not await asyncio.to_thread(bundled_memory_enabled):
+                return unavailable
+            if self._closing or state.closing:
                 return unavailable
             turn_id = state.current_turn
             if not turn_id:
@@ -405,7 +412,7 @@ class AgentMemoryExtension:
         if not await asyncio.to_thread(bundled_memory_enabled):
             return output
         state = self._sessions.get(host[1])
-        if state is None:
+        if state is None or state.closing:
             return output
         from openjiuwen.core.events.builtins.event_types.prompt_compose import PromptSectionSpec
 
@@ -437,6 +444,8 @@ class AgentMemoryExtension:
         from jiuwenswarm.common.memory_config import bundled_memory_enabled
 
         if not await asyncio.to_thread(bundled_memory_enabled):
+            return output
+        if self._closing or state.closing:
             return output
         if len(state.tasks) >= 16:
             logger.warning("System memory capture backlog full")
@@ -509,9 +518,6 @@ class AgentMemoryExtension:
 
     async def on_shutdown(self, event, ops, next_handler):
         await self.close()
-        from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
-
-        await local_memory_service.close()
         return await next_handler(event)
 
     async def drain(self) -> None:
@@ -521,6 +527,10 @@ class AgentMemoryExtension:
 
     async def close(self) -> None:
         self._closing = True
+        await self.release_sessions()
+
+    async def release_sessions(self) -> None:
+        """Drain writes and detach tools while retaining the package's handlers."""
         await self.drain()
         async with self._lock:
             failures = []
@@ -545,3 +555,14 @@ async def drain_system_memory_writes() -> None:
     """Keep the built-in listener alive until its accepted plugin writes finish."""
     for extension in set(_EXTENSIONS.values()):
         await extension.drain()
+
+
+async def release_system_memory_sessions() -> None:
+    """Close all live providers before stopping the shared memory service."""
+    results = await asyncio.gather(
+        *(extension.release_sessions() for extension in set(_EXTENSIONS.values())),
+        return_exceptions=True,
+    )
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result

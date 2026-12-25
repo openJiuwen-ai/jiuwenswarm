@@ -37,6 +37,10 @@ def _turn(*args):
 
 @pytest_asyncio.fixture
 async def mounted(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime import managed_memory_http, memory_service
+
+    monkeypatch.setattr(memory_service, "bundled_memory_service", memory_service.BundledMemoryService())
+    monkeypatch.setattr(managed_memory_http.managed_memory_http, "status", lambda: {"running": True})
     original_factory = builder._instantiate_memory_provider
     original_connection = builder.memory_connection_options
     provider = SimpleNamespace(
@@ -388,7 +392,8 @@ async def test_system_events_reach_real_local_http_and_worker_stops_process(
     from jiuwen_memory_entry.local import discovery
     from jiuwen_memory_entry.local.turns import TurnStore
     from jiuwenswarm.agents.harness.common.memory import local_connection
-    from jiuwenswarm.server.runtime import memory_local_service
+    from jiuwenswarm.common import config as host_config
+    from jiuwenswarm.server.runtime import memory_local_service, memory_service
     from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _LocalClient
 
     env = mounted
@@ -414,13 +419,18 @@ async def test_system_events_reach_real_local_http_and_worker_stops_process(
     api["reranker"] = {"default": {"target": "overlap", "params": {"tokenizer": "default"}}}
     home.service_config.write_text(yaml.safe_dump(settings), encoding="utf-8")
     env.host.config["memory"]["builtin"]["jiuwen"] = {
-        "mode": "local", "home": str(home.root), "managed": True,
+        "mode": "local", "home": str(home.root), "managed": True, "project": "test-project",
     }
+    enabled = {"value": True}
+    monkeypatch.setattr(host_config, "get_config", lambda: env.host.config)
+    monkeypatch.setattr(memory_service, "bundled_memory_enabled", lambda: enabled["value"])
+    monkeypatch.setattr(memory_service, "save_bundled_memory_enabled", lambda value: enabled.update(value=value))
     monkeypatch.setattr(builder, "_instantiate_memory_provider", env.original_factory)
     monkeypatch.setattr(builder, "memory_connection_options", env.original_connection)
     monkeypatch.setattr(local_connection, "_persist_connection", lambda connection: None)
     owner = memory_local_service.LocalMemoryServiceOwner()
     monkeypatch.setattr(memory_local_service, "local_memory_service", owner)
+    lifecycle = memory_service.bundled_memory_service
     local_post = _LocalClient._local_post
     calls = []
 
@@ -431,20 +441,17 @@ async def test_system_events_reach_real_local_http_and_worker_stops_process(
 
     monkeypatch.setattr(_LocalClient, "_local_post", post)
     try:
+        assert owner._owner is None
         turn_id = "turn-1"
         if profile == "team":
-            from jiuwenswarm.agents.harness.common.memory.team_memory_members import prepare_team_memory
-
             config = env.host.config
             builtin = config["memory"]["builtin"]
             builtin["provider"] = "jiuwen"
-            builtin["jiuwen"].update(await owner.prepare(config, builtin["jiuwen"]))
             context = SimpleNamespace(
                 session_id=env.session.session_id, mode="team.work", memory_team="team",
                 memory_project=builtin["jiuwen"]["project"], member_name="team_leader",
                 memory_group="", memory_experts=(), extras={}, config=config,
             )
-            assert await prepare_team_memory(context)
             turn_id = await _run_native_team_round(env.bus, context, monkeypatch)
         else:
             async with memory.bind_memory_request(env.request, env.adapter):
@@ -455,8 +462,10 @@ async def test_system_events_reach_real_local_http_and_worker_stops_process(
         extension = next(value for value in memory._EXTENSIONS.values() if value._sessions)
         state = next(iter(extension._sessions.values()))
         assert state.provider._connection == "local"
-        await extension.drain()
-        await env.manager.set_enabled(memory.PACKAGE_ID, False)
+        children = tuple(owner._owner._processes)
+        await lifecycle.set_enabled(False)
+        assert children and all(process.poll() is not None for process in children)
+        assert owner._owner is None
         assert any(path.endswith("/recall") and result[0] == 200 for path, result in calls), calls
         assert any(path.endswith("/capture") and result[1].get("status") == "committed" for path, result in calls), calls
         if profile == "team":
@@ -464,19 +473,19 @@ async def test_system_events_reach_real_local_http_and_worker_stops_process(
                 "I like strawberries." in document.read_text(encoding="utf-8")
                 for document in (home.root / "documents").rglob("USER.md")
             )
-        # Plugin disable releases clients while the Worker keeps service ownership.
-        assert discovery.probe(owner._owner.instance)
-        children = tuple(owner._owner._processes)
-        await owner.close()
-        assert children and all(process.poll() is not None for process in children)
         store = TurnStore(home.data_dir / "local_turns.db")
         try:
             operations = store.list_operations(("committed",))
             assert any(op.key.turn_id == turn_id for op in operations), operations
         finally:
             store.close()
+        await lifecycle.set_enabled(True)
+        assert owner._owner is not None and discovery.probe(owner._owner.instance)
+        reopened = tuple(owner._owner._processes)
+        await lifecycle.shutdown()
+        assert reopened and all(process.poll() is not None for process in reopened)
     finally:
-        await owner.close()
+        await lifecycle.shutdown()
 
 
 async def _run_native_team_round(bus, context, monkeypatch):
