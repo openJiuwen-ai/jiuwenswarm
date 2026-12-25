@@ -91,3 +91,5 @@ PR #11604 先合入 `develop` 的 `20a42f3e376dac73f368f0dea03ae9e02cf75c3b`，�
 交付时将真实队列管理器用例并入既有 `test_vllm_omni_tool_adapter.py`，不删减回归场景；撤回文档同步工具造成的无关 bugfix 索引清理，使 PR 保持 50 个变更文件。CI 的静态检查、打包与 Ruff 已通过；新一轮 UT 标记失败时，公开及下载的报告仍标识旧提交 `63301b1e3`、33285 通过、287 跳过和 0 失败，不能据此推断新一轮失败根因，需核对对应作业日志。
 
 bot 对 `8be617afe` 的复检结论为 PASS，无 Must Fix、Should Fix 或 Nice to Have。用户要求一并处理 bot 意见后，对报告风险说明中的既有设置 RPC 缺口补充修复：`MultimodalError` 不继承 `ValueError`，现在单独捕获并返回 `BAD_REQUEST`，保留目录错误码和本地化键；回归分别覆盖模型已删除和目录读取失败，核对原环境选择与配置文件不被改写。两项定向回归通过，合并 `46017d7e7` 后的完整套件为 808 通过、1 默认跳过。
+
+- [关联设计 D-20261202-2112-vllm-omni-duplex-protocol](../designs/proposals/D_20261202_2112_vllm-omni-duplex-protocol/design.md)

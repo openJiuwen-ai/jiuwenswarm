@@ -171,3 +171,5 @@ migration_sha256: 041cae0ead91b7c9e30c08614442b24209e3e86d2e89d54e98eaa89b4e5afb
 - `I-06`（OTel 子调用 Span 与内存/耗时指标埋点）待 P1 实施。
 - `I-07`（CI 多平台 maturin wheel 构建与 PyInstaller 打包集成）待 P1 实施。
 - `I-08`（`agent-core` `ops.tool.check` 鸭子类型扩展）/ `I-09`（`PermissionFutureHolder` 实时审批续跑）待 P2 实施；`I-10`（Plan 模式联动）继续挂起。
+
+- [关联设计 D-20261202-1105-ptc-mode](../designs/active/D_20261202_1105_ptc-mode/design.md)
