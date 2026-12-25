@@ -147,14 +147,21 @@ async def test_preflight_explicit_true_overrides_global_off(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("client_type", ["sse", "streamable-http"])
-async def test_preflight_preserves_url_query_without_auth_params(client_type):
-    cfg = _config(client_type)
-    cfg.server_path = "https://example.com/mcp?mode=sse&tag=a&tag=b"
-    cfg.auth_query_params = {}
+@pytest.mark.parametrize("auth_query", [{}, {"token": "auth-token", "extra": "1"}])
+async def test_preflight_merges_auth_with_url_query(client_type, auth_query):
+    cfg = McpServerConfig(
+        server_name="demo",
+        client_type=client_type,
+        server_path="https://example.com/mcp?mode=sse&tag=a&tag=b&token=url-token",
+        auth_query_params=auth_query,
+    )
 
     ok, _reason = await preflight_mcp_server_reachable(cfg)
 
     assert ok is True
     method, url, kwargs = _FakeAsyncClient.calls[0]
-    request = httpx.Request(method, url, params=kwargs["params"])
-    assert request.url.params.multi_items() == [("mode", "sse"), ("tag", "a"), ("tag", "b")]
+    request = httpx.Request(method, url, params=kwargs.get("params"))
+    expected = [("mode", "sse"), ("tag", "a"), ("tag", "b"), ("token", auth_query.get("token", "url-token"))]
+    if auth_query:
+        expected.append(("extra", "1"))
+    assert request.url.params.multi_items() == expected

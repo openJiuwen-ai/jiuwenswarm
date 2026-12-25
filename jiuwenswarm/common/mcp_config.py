@@ -372,12 +372,10 @@ async def preflight_mcp_server_reachable(
     if isinstance(auth_headers, dict):
         headers.update({str(key): str(value) for key, value in auth_headers.items()})
     auth_query = getattr(cfg, "auth_query_params", None)
-    # httpx replaces the URL query even when params is an empty dict.
-    query_params = (
-        {str(key): str(value) for key, value in auth_query.items()}
-        if isinstance(auth_query, dict) and auth_query
-        else None
-    )
+    if isinstance(auth_query, dict) and auth_query:
+        # Match the SDK transport: preserve URL params and let auth override matching keys.
+        query_params = {str(key): str(value) for key, value in auth_query.items()}
+        url = str(httpx.URL(url).copy_merge_params(query_params))
 
     try:
         from mcp.types import LATEST_PROTOCOL_VERSION
@@ -403,12 +401,12 @@ async def preflight_mcp_server_reachable(
                 # wait for response headers here; consuming the stream would
                 # block until the configured read timeout.
                 async with client.stream(
-                    "GET", url, headers=headers, params=query_params
+                    "GET", url, headers=headers
                 ) as response:
                     status_code = response.status_code
             else:
                 response = await client.post(
-                    url, headers=headers, params=query_params, json=body
+                    url, headers=headers, json=body
                 )
                 status_code = response.status_code
     except httpx.TimeoutException as exc:
