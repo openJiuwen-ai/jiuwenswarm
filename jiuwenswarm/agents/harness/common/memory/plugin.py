@@ -15,6 +15,7 @@ from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
 )
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.memory_config import (
+    bundled_memory_enabled,
     external_memory_connection,
     external_memory_enabled,
     uses_personal_memory_service,
@@ -37,6 +38,8 @@ def supported_memory_session(params: dict[str, Any]) -> bool:
 def session_memory_enabled(session_id: str, config: dict[str, Any]) -> bool:
     from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 
+    if not bundled_memory_enabled():
+        return False
     metadata = get_session_metadata(session_id, cache_bust=True, enable_writeback=False) or {}
     default = config.get("memory", {}).get("plugin", {}).get("default_enabled", True)
     return metadata.get("agent_memory_enabled", default) is True
@@ -63,6 +66,8 @@ def external_memory_options(host_config: Mapping[str, Any]) -> dict[str, str] | 
 
 
 def memory_plugin_default_enabled() -> bool:
+    if not bundled_memory_enabled():
+        return False
     host = get_config()
     if host.get("memory", {}).get("plugin", {}).get("default_enabled", True) is not True:
         return False
@@ -73,7 +78,16 @@ def memory_plugin_default_enabled() -> bool:
 
 async def system_memory_options(config: dict[str, Any]) -> dict[str, Any]:
     import asyncio
+    from jiuwenswarm.server.runtime.memory_service import bundled_memory_service
 
+    local = await bundled_memory_service.prepare(config)
+    if local is not None:
+        settings = get_jiuwen_builtin_config(config)
+        routing = {
+            name: settings[name] for name in ("user_id", "scope_id", "agent_id", "session_id", "session_end_extract")
+            if name in settings
+        }
+        return {**routing, **local}
     return await asyncio.to_thread(resolve_memory_plugin_options, config)
 
 
@@ -103,8 +117,10 @@ def resolve_memory_plugin_options(
         if not supports_local_memory():
             raise ValueError(LOCAL_MEMORY_DEPENDENCY_ERROR)
         from .local_connection import ensure_local_memory_connection
+        from jiuwenswarm.server.runtime.memory_local_service import local_memory_home
 
-        return {**routing, **ensure_local_memory_connection(host_config, settings)}
+        connection = ensure_local_memory_connection(host_config, settings, home=local_memory_home(settings))
+        return {**routing, **connection}
     return {**routing, "mode": "http", **managed_memory_http.connection_options()}
 
 

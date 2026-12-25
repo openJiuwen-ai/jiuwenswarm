@@ -17,6 +17,24 @@ def uses_personal_memory_service() -> bool:
     return not external_memory_enabled() and not is_enterprise()
 
 
+def bundled_memory_enabled() -> bool:
+    """Read the application-wide switch for the bundled memory extension."""
+    from jiuwenswarm.common.config import get_config_raw
+
+    config = get_config_raw() or {}
+    return config.get("memory", {}).get("plugin", {}).get("enabled", True) is True
+
+
+def save_bundled_memory_enabled(enabled: bool) -> None:
+    from jiuwenswarm.common.config import update_config
+
+    def mutate(config):
+        config.setdefault("memory", {}).setdefault("plugin", {})["enabled"] = enabled
+        return config
+
+    update_config(mutate)
+
+
 def team_memory_route(
     config: dict[str, Any], mode: str,
 ) -> Literal["native", "personal", "external", "disabled"]:

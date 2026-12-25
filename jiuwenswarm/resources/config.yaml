@@ -192,6 +192,7 @@ logging:
 
 memory:
   plugin:
+    enabled: true
     default_enabled: true
   # ============================================================
   # 记忆系统配置

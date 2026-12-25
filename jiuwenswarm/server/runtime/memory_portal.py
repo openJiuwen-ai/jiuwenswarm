@@ -25,7 +25,7 @@ from jiuwenswarm.agents.harness.common.memory.portal_registry import (
     provider_registry,
 )
 
-from jiuwenswarm.common.memory_config import is_memory_portal_enabled
+from jiuwenswarm.common.memory_config import bundled_memory_enabled, is_memory_portal_enabled
 from jiuwenswarm.common.memory_portal_endpoint import PortalEndpoint, publish_portal_endpoint
 from jiuwenswarm.enterprise import is_enterprise
 
@@ -138,17 +138,25 @@ class MemoryPortalService:
                     local_operator = (
                         get_jiuwen_builtin_mode(config) == "local" and not is_enterprise()
                     )
+                    if self._managed_open is not None and (local_operator or managed_open is not None):
+                        if not await asyncio.to_thread(bundled_memory_enabled):
+                            return {**result, "status": "disabled", "code": "not_enabled"}
                     if local_operator:
-                        from jiuwen_memory_entry.local.home import resolve_home
+                        from .memory_local_service import local_memory_home
                         from jiuwen_memory_entry.local.portal_agents import operator_url
 
                         agent_id = memory_provider_identity(config)["agent_id"]
-                        install_id = local_memory_install_id(get_jiuwen_builtin_config(config))
+                        settings = get_jiuwen_builtin_config(config)
+                        if self._managed_open is not None and settings.get("managed") is True:
+                            from .memory_service import bundled_memory_service
+
+                            settings = await bundled_memory_service.prepare(config) or settings
+                        install_id = local_memory_install_id(settings)
                         if not install_id:
                             return {**result, "status": "unavailable", "code": "portal_unavailable"}
                         result["agent"] = agent_id
                         url = await asyncio.to_thread(
-                            operator_url, resolve_home(),
+                            operator_url, local_memory_home(settings),
                             target_install_id=install_id,
                             agent=agent_id,
                         )

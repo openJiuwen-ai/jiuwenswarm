@@ -21,7 +21,9 @@ from urllib.parse import urlsplit
 import httpx
 
 from jiuwenswarm.common.config import get_config
-from jiuwenswarm.common.memory_config import external_memory_enabled, uses_personal_memory_service
+from jiuwenswarm.common.memory_config import (
+    bundled_memory_enabled, external_memory_enabled, uses_personal_memory_service,
+)
 from jiuwenswarm.common.memory_portal_endpoint import PortalEndpoint, publish_portal_endpoint
 from jiuwenswarm.common.paths import get_agent_root_dir
 from jiuwenswarm.enterprise import is_enterprise
@@ -763,7 +765,12 @@ async def open_bundled_memory_portal(host: dict[str, Any]) -> tuple[str, str]:
     """Issue a browser launch link using the plugin's live listener and personal scope."""
     if not supports_managed_memory_portal():
         raise ImportError("Installed JiuwenMemory does not provide the managed HTTP Portal")
+    if not await asyncio.to_thread(bundled_memory_enabled):
+        raise ValueError("The bundled memory plugin is disabled")
+    if not managed_memory_http.status()["running"]:
+        from .memory_service import bundled_memory_service
 
+        await bundled_memory_service.prepare(host)
     options = await asyncio.to_thread(bundled_memory_plugin_options, host)
     base_url = options["base_url"]
     await asyncio.to_thread(managed_memory_http.ensure_portal_endpoint, base_url, options["api_key"])
@@ -813,6 +820,8 @@ def bundled_memory_uses_local(host: dict[str, Any]) -> bool:
 
 def bundled_memory_available(host: dict[str, Any]) -> bool:
     """Check whether to mount memory without starting the Local service."""
+    if not bundled_memory_enabled():
+        return False
     if external_memory_enabled():
         from jiuwenswarm.agents.harness.common.memory.plugin import external_memory_options
 
@@ -823,30 +832,44 @@ def bundled_memory_available(host: dict[str, Any]) -> bool:
     return uses_personal_memory_service() and managed_memory_http.status()["running"]
 
 
+def _sync_bundled_local_model(host: dict[str, Any], install_id: str | None = None) -> None:
+    """Publish defaults to a running Local instance without starting a service."""
+    if not bundled_memory_enabled() or not bundled_memory_uses_local(host):
+        return
+    from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+        get_jiuwen_builtin_config, local_memory_install_id,
+    )
+    from jiuwen_memory_entry.local.client import ServiceClient
+    from jiuwen_memory_entry.local.discovery import live_discovery
+    from jiuwen_memory_entry.local.install import select_install
+    from .memory_local_service import local_memory_home
+
+    settings = get_jiuwen_builtin_config(host)
+    install_id = install_id or local_memory_install_id(settings)
+    if not install_id or install_id in {".", ".."} or any(char in install_id for char in "/\\"):
+        return
+    home = local_memory_home(settings)
+    instance = live_discovery(home)
+    if instance is None:
+        return
+    install = select_install(home, "jiuwenswarm", install_id=install_id)
+    if install is None or install.state != "connected" or not install.connector_id:
+        return
+    token = (home.installs_dir / install_id / "token").read_text(encoding="utf-8").strip()
+    if token:
+        client = ServiceClient(instance, token)
+        if client.authenticates_installation(install.connector_id):
+            client.update_model_defaults(_default_model_settings(host))
+
+
 def start_bundled_memory_http() -> None:
-    """Prepare Local credentials or start the legacy personal edition listener."""
-    if uses_personal_memory_service():
+    """Start the legacy personal edition listener for callers outside Worker startup."""
+    if uses_personal_memory_service() and bundled_memory_enabled():
         host, options = bundled_memory_http_config()
         if bundled_memory_uses_local(host):
-            connection = bundled_memory_plugin_options(host)
-            _sync_bundled_local_model(host, connection["install_id"])
-        else:
-            managed_memory_http.start(host, options)
-
-
-def _sync_bundled_local_model(host: dict[str, Any], install_id: str = "") -> None:
-    from jiuwenswarm.agents.harness.common.memory.local_connection import sync_local_memory_default_model
-
-    try:
-        if not install_id:
-            from jiuwenswarm.agents.harness.common.memory.plugin import memory_plugin_default_enabled
-
-            if not memory_plugin_default_enabled():
-                return
-            install_id = bundled_memory_plugin_options(host)["install_id"]
-        sync_local_memory_default_model(host, install_id)
-    except Exception as exc:  # Model failure must not disable an otherwise valid connection.
-        logger.warning("Local memory default model update failed (%s)", type(exc).__name__)
+            # Local startup requires the plugin's async service owner.
+            return
+        managed_memory_http.start(host, options)
 
 
 async def warm_bundled_memory_http() -> None:

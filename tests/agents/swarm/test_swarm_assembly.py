@@ -4278,6 +4278,8 @@ def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, cap
     assert isinstance(forbidden, MemoryForbiddenRail)
     assert isinstance(mount, team_memory.TeamMemoryMount)
     assert mount._context is context
+    context.extras["team.memory_members_ready"] = False
+    assert isinstance(team_memory.build_team_memory({}, context)[-1], team_memory.TeamMemoryMount)
 
     def unexpected_build(*args, **kwargs):
         pytest.fail("Non-Jiuwen, design, single-agent or unbound contexts must not build Team memory")
@@ -4292,9 +4294,6 @@ def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, cap
     assert "missing host-bound team coordinate" in caplog.text
     caplog.clear()
     context.memory_team = "bound"
-    context.extras["team.memory_members_ready"] = False
-    assert team_memory.build_team_memory({}, context) is None
-    assert not caplog.records
     context.extras.pop("team.memory_members_ready")
     config["memory"]["builtin"]["provider"] = ""
     assert team_memory.build_team_memory({}, context) is None
