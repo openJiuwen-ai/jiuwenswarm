@@ -115,6 +115,10 @@
     {
       "digest": "bd1223e55e77b265476e9b972cff3b29c680c3dbc581c4b10318aaca0de6f313",
       "revision": "f0d0bde84ab48fec40288d6dc3f3bbd2c8a855f7"
+    },
+    {
+      "digest": "5f2afab4b999d5b8989dd60b853f81c4cb224dcd428980b958de6e781090d5fa",
+      "revision": "c00546704a147e0364155407a446d2f5a50cdf01"
     }
   ],
   "deepseek-harness-plugin-converter": [
@@ -199,10 +203,20 @@
       "revision": "b7a6b4d2de398ea3b642a358388de9800dc02961"
     }
   ],
+  "local-doc-ocr": [
+    {
+      "digest": "00d768075bd26cfe279a9cc4a13c95e0711e2e06f6e1949e6a9d67dfcc4bb517",
+      "revision": "c00546704a147e0364155407a446d2f5a50cdf01"
+    }
+  ],
   "plugin-creator": [
     {
       "digest": "ad5e4c272e5914d2bdea71d15af17427bdbe5337838daf7d85ccad770b99d1f2",
       "revision": "e99393616946aef6d3fb655b5735cb52bff7809f"
+    },
+    {
+      "digest": "a8908343de7b1b7a43542513aee999659e3552647116f1ecdbd39e7671dd4f0e",
+      "revision": "c00546704a147e0364155407a446d2f5a50cdf01"
     }
   ],
   "rsi-program-dataset-creator": [

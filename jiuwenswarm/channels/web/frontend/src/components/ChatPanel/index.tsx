@@ -62,6 +62,7 @@ import {
   type SessionViewportToken,
 } from '../../features/chatTimeline/sessionViewportCache';
 import { ContextCompressionLines } from './MessageItem';
+import { resolveTailCommandOutputScroll } from './commandOutputScroll';
 import { activeMoaPhase, MoaProgress } from './MoaProgress';
 import { InputArea, type InputAreaHandle } from './InputArea';
 import { WebUIHost, type WebUIStyleOverrides } from '../../features/webui';
@@ -1580,6 +1581,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   const userScrolledUpRef = useRef(false);
   // Track the previous session only after the viewport has been initialized.
   const lastSessionIdRef = useRef<string | null>(null);
+  const lastTailCommandOutputIdRef = useRef<string | null>(null);
   const sessionViewportTokenRef = useRef<SessionViewportToken | null>(null);
   // 记录 tab 从隐藏恢复为可见的时间，用于抑制恢复后的自动滚底
   const visibilityRestoredAtRef = useRef<number>(0);
@@ -1775,6 +1777,9 @@ export const ChatPanel = React.memo(function ChatPanel({
     const el = scrollContainerRef.current;
     if (!el) return;
 
+    const commandScroll = resolveTailCommandOutputScroll(lastTailCommandOutputIdRef.current, messages);
+    lastTailCommandOutputIdRef.current = commandScroll.nextTailCommandId;
+
     // 切换 session 时恢复记忆位置；第一次访问则默认滚到底部
     if (lastSessionIdRef.current !== currentSessionId) {
       // 位置已经在 handleScroll / render 阶段记录，这里只恢复目标 session 的位置
@@ -1788,6 +1793,15 @@ export const ChatPanel = React.memo(function ChatPanel({
       }
 
       lastSessionIdRef.current = currentSessionId;
+      return;
+    }
+
+    // 用户主动执行斜杠命令或点击命令卡片后，新追加的命令结果与普通发送一致地强制滚底。
+    if (commandScroll.forceScroll) {
+      userScrolledUpRef.current = false;
+      stickToBottomUntilStableRef.current = true;
+      scrollToBottom(el);
+      updateHistoryLayoutSnapshot(currentSessionId, el);
       return;
     }
 

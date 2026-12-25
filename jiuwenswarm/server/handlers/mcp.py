@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -26,6 +28,8 @@ from jiuwenswarm.common.config import (
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.runtime.mcp.sanitize import _mask_sensitive_fields
+from jiuwenswarm.enterprise.edition import is_enterprise
+from jiuwenswarm.server.runtime.session.session_history import append_history_record
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +155,56 @@ async def _fetch_mcp_tools_from_config(entry: dict[str, Any]) -> list[dict[str, 
     coercion, disconnect cleanup all live in one place)."""
     from jiuwenswarm.common.mcp_config import fetch_mcp_tools_via_temp_connection
     return await fetch_mcp_tools_via_temp_connection(entry)
+
+
+async def _collect_mcp_server_tools(
+    item: dict[str, Any],
+    name: str,
+    fetch_tools: Callable[[dict[str, Any]], Awaitable[list[dict[str, Any]]]] | None = None,
+) -> list[dict[str, Any]]:
+    """Collect MCP tool cards from ToolMgr, falling back to a temp connection."""
+    tools_info: list[dict[str, Any]] = []
+    try:
+        from openjiuwen.core.runner import Runner
+        resource_registry = getattr(Runner.resource_mgr, "_resource_registry", None)
+        if resource_registry is not None:
+            tool_mgr = resource_registry.tool()
+            server_ids = list(tool_mgr.get_mcp_server_ids(name))
+            if not server_ids:
+                for sid, res in getattr(tool_mgr, "_mcp_server_resources", {}).items():
+                    if getattr(res.config, "server_name", "") == name:
+                        server_ids.append(sid)
+            from jiuwenswarm.common.mcp_config import (
+                filter_mcp_server_ids_for_current_tenant,
+            )
+
+            seen_tool_names: set[str] = set()
+            for sid in filter_mcp_server_ids_for_current_tenant(server_ids):
+                for _tid in tool_mgr.get_mcp_tool_ids(sid):
+                    _t = getattr(tool_mgr, "_tools", {}).get(_tid)
+                    if _t is not None and hasattr(_t, "card"):
+                        card = _t.card
+                        if card.name in seen_tool_names:
+                            continue
+                        seen_tool_names.add(card.name)
+                        params_schema = card.input_params if hasattr(card, "input_params") else {}
+                        if hasattr(params_schema, "model_dump"):
+                            params_schema = params_schema.model_dump()
+                        tools_info.append({
+                            "id": card.id,
+                            "name": card.name,
+                            "description": card.description or "",
+                            "parameters": params_schema,
+                            "server_name": name,
+                        })
+    except Exception as exc:
+        logger.debug("[command.mcp] show tools from ToolMgr failed: %s", exc)
+    if not tools_info and coerce_config_bool(item.get("enabled", True), False):
+        try:
+            tools_info = await (fetch_tools or _fetch_mcp_tools_from_config)(item)
+        except Exception as exc:
+            logger.warning("[command.mcp] show tools from temp connection failed: %s", exc)
+    return tools_info
 
 
 def _normalize_mcp_payload(
@@ -332,15 +386,462 @@ async def _persist_and_probe_mcp(
     )
 
 
+class _McpConfigUnavailable(Exception):
+    """企业版 /mcp 取配置抛错（映射 MCP_CONFIG_UNAVAILABLE）。"""
+
+
+def _normalize_mcp_names(value: Any) -> list[str]:
+    """Normalize a request/snapshot MCP name list while preserving order."""
+    if not isinstance(value, list):
+        return []
+    names: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        name = item.strip()
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
+
+
+def _normalize_mcp_description(value: Any, language: str) -> str:
+    """Normalize a plain or localized MCP description for display."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        zh = str(value.get("zh") or "").strip()
+        en = str(value.get("en") or "").strip()
+        return (en if language == "en" else zh) or zh or en
+    return ""
+
+
+def _mcp_description_language() -> str:
+    """Return the UI-facing language used to pick localized descriptions."""
+    try:
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            configured_preferred_language,
+        )
+
+        language = str(configured_preferred_language() or "").strip().lower()
+        return "en" if language.startswith("en") else "zh"
+    except Exception:  # noqa: BLE001
+        return "zh"
+
+
+def _enrich_mcp_descriptions(items: list[dict[str, Any]]) -> None:
+    """Attach display descriptions using config/state first, marketplace second."""
+    language = _mcp_description_language()
+    catalog: dict[str, dict[str, str]] | None = None
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        description = _normalize_mcp_description(item.get("description"), language)
+        if not description:
+            name = str(item.get("name") or "").strip()
+            if name:
+                if catalog is None:
+                    try:
+                        from jiuwenswarm.server.runtime.mcp.marketplace import (
+                            installed_mcp_descriptions,
+                        )
+
+                        catalog = installed_mcp_descriptions()
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("[command.mcp] installed descriptions unavailable: %s", exc)
+                        catalog = {}
+                description = _normalize_mcp_description(catalog.get(name), language)
+                if not description:
+                    try:
+                        from jiuwenswarm.server.runtime.mcp.registry import (
+                            get_connector_catalog_display,
+                        )
+
+                        _, display_desc = get_connector_catalog_display(name)
+                        description = _normalize_mcp_description(display_desc, language)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("[command.mcp] connector description unavailable: %s", exc)
+                        description = ""
+        if description:
+            item["description"] = description
+        else:
+            item.pop("description", None)
+
+
+def _resolve_visible_mcp_entry(name: str) -> dict[str, Any] | None:
+    """Resolve one non-template MCP entry from live config, package, or state."""
+    try:
+        entry = get_mcp_server_config(name)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[command.mcp] config lookup for %r failed: %s", name, exc)
+        entry = None
+    if isinstance(entry, dict):
+        return dict(entry)
+    try:
+        from jiuwenswarm.server.runtime.mcp.registry import build_config_entry
+
+        entry = build_config_entry(name)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[command.mcp] package config for %r failed: %s", name, exc)
+        entry = None
+    if isinstance(entry, dict):
+        return dict(entry)
+    try:
+        from jiuwenswarm.server.runtime.mcp.state_store import (
+            get_mcp_record,
+            record_to_mcp_entry,
+        )
+
+        record = get_mcp_record(name)
+        if isinstance(record, dict):
+            entry = record_to_mcp_entry(name, record)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[command.mcp] state lookup for %r failed: %s", name, exc)
+        entry = None
+    if isinstance(entry, dict):
+        return dict(entry)
+    return None
+
+
+def _list_visible_self_mcp_names() -> list[str]:
+    """List installed connector packages and registered state MCPs, deduplicated."""
+    names: list[str] = []
+    seen: set[str] = set()
+    try:
+        from jiuwenswarm.server.runtime.mcp.registry import (
+            is_stale_marketplace_record,
+            list_local_packages,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[command.mcp] registry unavailable for visible MCPs: %s", exc)
+        return names
+    try:
+        for package in list_local_packages():
+            name = str(getattr(package, "package_id", "") or "").strip()
+            if name and name not in seen:
+                seen.add(name)
+                names.append(name)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[command.mcp] installed package scan failed: %s", exc)
+    try:
+        from jiuwenswarm.server.runtime.mcp.state_store import list_registered_mcps
+
+        for record in list_registered_mcps():
+            name = str(record.get("name", "") or "").strip()
+            if not name or name in seen:
+                continue
+            try:
+                if is_stale_marketplace_record(name, record):
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+            seen.add(name)
+            names.append(name)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[command.mcp] state MCP scan failed: %s", exc)
+    return names
+
+
+async def _resolve_enterprise_web_mcp_entries(request: Any) -> list[dict[str, Any]]:
+    """Resolve enterprise MCP entries with per-session enabled state.
+
+    The visible set combines template MCPs, installed connector packages and
+    registered state MCPs, plus any explicitly session-enabled names. Disabled
+    installed connectors stay visible with ``enabled=False``; an explicit
+    request ``mcp`` list reflects the Web client's current switch state before
+    the next chat.send persists the session equipment snapshot.
+    """
+    from jiuwenswarm.enterprise.config.effective.apply_mcp import mcp_entity_to_server_entry
+    from jiuwenswarm.enterprise.config.effective.loader import load_effective_enterprise_config
+    from jiuwenswarm.enterprise.config.effective.schemas import TemplateRefSlot
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_equipment
+
+    session_id = request.session_id or "default"
+    params = request.params if isinstance(getattr(request, "params", None), dict) else {}
+    has_requested_mcp = isinstance(params.get("mcp"), list)
+    requested_names = _normalize_mcp_names(params.get("mcp"))
+    equipment = get_session_equipment(session_id)
+    try:
+        enterprise = await load_effective_enterprise_config(request, [TemplateRefSlot.MCP])
+    except Exception as exc:  # noqa: BLE001
+        raise _McpConfigUnavailable(str(exc)) from exc
+
+    template_entries: dict[str, dict[str, Any]] = {}
+    if enterprise is not None:
+        for entity in (getattr(enterprise, "mcp", None) or []):
+            entry = mcp_entity_to_server_entry(entity)
+            if entry and str(entry.get("name", "")).strip():
+                if isinstance(entity, dict):
+                    template_description = entity.get("description")
+                    if template_description not in (None, "", {}):
+                        entry["description"] = template_description
+                template_entries[str(entry["name"]).strip()] = entry
+
+    # Explicit client selection wins (Web switch state before chat.send);
+    # otherwise use the persisted snapshot, falling back to template entries
+    # for legacy sessions that never wrote session_equipment.
+    if has_requested_mcp:
+        enabled_names = requested_names
+    elif equipment:
+        enabled_names = _normalize_mcp_names(equipment.get("mcp", []))
+    else:
+        enabled_names = list(template_entries.keys())
+    enabled_set = set(enabled_names)
+
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for name, template_entry in template_entries.items():
+        entries.append({**template_entry, "enabled": name in enabled_set})
+        seen.add(name)
+    for name in enabled_names:
+        if name in seen:
+            continue
+        entry = _resolve_visible_mcp_entry(name)
+        if entry is None:
+            logger.warning("[command.mcp] enterprise visible MCP %r unresolved; skipped", name)
+            continue
+        entries.append({**entry, "enabled": True})
+        seen.add(name)
+    for name in _list_visible_self_mcp_names():
+        if name in seen:
+            continue
+        entry = _resolve_visible_mcp_entry(name)
+        if entry is None:
+            logger.warning("[command.mcp] enterprise installed MCP %r unresolved; skipped", name)
+            continue
+        entries.append({**entry, "enabled": name in enabled_set})
+        seen.add(name)
+    _enrich_mcp_descriptions(entries)
+    return entries
+
+
+_MCP_HISTORY_EVENT_TYPE = "chat.command.mcp"
+_MCP_HISTORY_ACTIONS = frozenset({"list", "show"})
+_MCP_HISTORY_SERVER_FIELDS = (
+    "name",
+    "transport",
+    "enabled",
+    "url",
+    "description",
+    "tool_count",
+    "tool_count_status",
+)
+
+
+def _mcp_history_command_line(action: str, name: str) -> str:
+    """Build the canonical /mcp command line stored in history."""
+    if action == "show":
+        return f"/mcp show {name}" if name else "/mcp show"
+    if action == "list":
+        return "/mcp list"
+    return "/mcp"
+
+
+def _compact_mcp_history_server_item(item: Any) -> dict[str, Any] | None:
+    """Keep only fields the /mcp card renders for one server entry."""
+    if not isinstance(item, dict):
+        return None
+    compact: dict[str, Any] = {}
+    for key in _MCP_HISTORY_SERVER_FIELDS:
+        value = item.get(key)
+        if value is None:
+            continue
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                continue
+        compact[key] = value
+    name = compact.get("name")
+    if not isinstance(name, str) or not name:
+        return None
+    return compact
+
+
+def _compact_mcp_history_tool_item(tool: Any) -> dict[str, Any] | None:
+    """Keep only fields the /mcp tool list renders for one tool."""
+    if not isinstance(tool, dict):
+        return None
+    name = str(tool.get("name") or "").strip()
+    if not name:
+        return None
+    compact: dict[str, Any] = {"name": name}
+    description = tool.get("description")
+    if isinstance(description, str) and description.strip():
+        compact["description"] = description.strip()
+    return compact
+
+
+def _compact_mcp_history_payload(payload: Any) -> dict[str, Any] | None:
+    """Reduce a /mcp list/detail response to the persisted card payload."""
+    if not isinstance(payload, dict):
+        return None
+    payload_type = str(payload.get("type") or "").strip()
+    if payload_type == "list":
+        raw_items = payload.get("items")
+        items: list[dict[str, Any]] = []
+        if isinstance(raw_items, list):
+            for raw_item in raw_items:
+                item = _compact_mcp_history_server_item(raw_item)
+                if item is not None:
+                    items.append(item)
+        return {"type": "list", "items": items}
+    if payload_type == "detail":
+        item = _compact_mcp_history_server_item(payload.get("item"))
+        if item is None:
+            return None
+        compact: dict[str, Any] = {"type": "detail", "item": item}
+        raw_tools = payload.get("tools")
+        if isinstance(raw_tools, list):
+            tools: list[dict[str, Any]] = []
+            for raw_tool in raw_tools:
+                tool = _compact_mcp_history_tool_item(raw_tool)
+                if tool is not None:
+                    tools.append(tool)
+            compact["tools"] = tools
+        return compact
+    return None
+
+
+async def persist_command_mcp_history(request: Any, response: AgentResponse) -> None:
+    """Persist one Web /mcp list/show interaction without localized copy.
+
+    The stored record keeps the canonical command line plus either the compact
+    structured payload or the error code; the Web client rebuilds the rendered
+    message and card in the current language after a refresh.
+    """
+    try:
+        if (getattr(request, "channel_id", "") or "") != "web":
+            return
+        params = request.params if isinstance(getattr(request, "params", None), dict) else {}
+        action = str(params.get("action", "list")).strip().lower()
+        if action not in _MCP_HISTORY_ACTIONS:
+            return
+        session_id = str(getattr(request, "session_id", "") or "").strip()
+        request_id = str(getattr(request, "request_id", "") or "").strip()
+        if not session_id or session_id == "default" or not request_id:
+            return
+        name = str(params.get("name", "")).strip()
+        command_line = _mcp_history_command_line(action, name)
+        payload = response.payload if isinstance(getattr(response, "payload", None), dict) else {}
+        extra: dict[str, Any] = {
+            "command_name": "mcp",
+            "command_input": command_line,
+        }
+        if getattr(response, "ok", False):
+            compact = _compact_mcp_history_payload(payload)
+            if compact is None:
+                return
+            extra["mcp_payload"] = compact
+        else:
+            code = str(payload.get("code") or "").strip()
+            if not code:
+                return
+            extra["mcp_error_code"] = code
+        from jiuwenswarm.server.runtime.session.history_io import run_history_io
+
+        await run_history_io(
+            append_history_record,
+            session_id=session_id,
+            request_id=request_id,
+            channel_id="web",
+            role="assistant",
+            content=command_line,
+            timestamp=time.time(),
+            event_type=_MCP_HISTORY_EVENT_TYPE,
+            extra=extra,
+            mode=str(params.get("mode") or "agent"),
+            wait_for_write=True,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[command.mcp] persist /mcp history failed: %s", exc)
+
+
+async def _command_mcp_enterprise_web_response(request: Any) -> AgentResponse:
+    """Build the enterprise Web /mcp response from the session MCP state."""
+    from jiuwenswarm.common.mcp_config import fetch_mcp_tools_with_status
+
+    params = request.params or {}
+    action = str(params.get("action", "list")).strip().lower()
+    name = str(params.get("name", "")).strip()
+
+    def _ok(payload: dict[str, Any]) -> AgentResponse:
+        return AgentResponse(
+            request_id=request.request_id, channel_id=request.channel_id, ok=True, payload=payload,
+        )
+
+    def _err(code: str, message: str) -> AgentResponse:
+        return AgentResponse(
+            request_id=request.request_id, channel_id=request.channel_id, ok=False,
+            payload={"error": message, "code": code},
+        )
+
+    try:
+        entries = await _resolve_enterprise_web_mcp_entries(request)
+        enabled_entries = [entry for entry in entries if entry.get("enabled") is True]
+        if action == "list":
+            resp = _ok({"type": "list", "items": [_mask_sensitive_fields(e) for e in entries]})
+        elif action == "show" and not name:
+            resp = _ok({"type": "list", "items": [_mask_sensitive_fields(e) for e in enabled_entries]})
+        elif action == "show":
+            entry = next((e for e in enabled_entries if str(e.get("name", "")).strip() == name), None)
+            if entry is None:
+                raise KeyError(f"MCP server '{name}' not found")
+            masked = _mask_sensitive_fields(entry)
+            connected, tools = await fetch_mcp_tools_with_status(entry)
+            masked["tool_count"] = len(tools) if connected else 0
+            masked["tool_count_status"] = "ok" if connected else "unavailable"
+            resp = _ok({
+                "type": "detail",
+                "item": masked,
+                "tools": tools if connected else [],
+            })
+        elif action == "list_tools":
+            if not name:
+                raise ValueError("MCP server name is required")
+            entry = next((e for e in enabled_entries if str(e.get("name", "")).strip() == name), None)
+            if entry is None:
+                raise KeyError(f"MCP server '{name}' not found")
+            connected, tools = await fetch_mcp_tools_with_status(entry)
+            if not connected:
+                resp = _err("MCP_INTERNAL", f"MCP server '{name}' is unavailable")
+            else:
+                resp = _ok({"type": "tools", "server_name": name, "tools": tools})
+        else:
+            raise ValueError("Unsupported action for enterprise web /mcp")
+    except _McpConfigUnavailable as exc:
+        resp = _err("MCP_CONFIG_UNAVAILABLE", str(exc))
+    except KeyError as exc:
+        resp = _err("MCP_NOT_FOUND", str(exc))
+    except ValueError as exc:
+        resp = _err("MCP_BAD_REQUEST", str(exc))
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[AgentWebSocketServer] enterprise command.mcp failed: %s", exc)
+        resp = _err("MCP_INTERNAL", str(exc))
+    await persist_command_mcp_history(request, resp)
+    return resp
+
+
+async def _handle_command_mcp_enterprise_web(ctx: RequestContext) -> None:
+    """企业版 Web /mcp：只读 list/show/list_tools，按会话可见集合取数。"""
+    await ctx.sink.send_response(await _command_mcp_enterprise_web_response(ctx.request))
+
+
 async def handle_command_mcp(ctx: RequestContext) -> None:
     request = ctx.request
     services = ctx.services
+    # 企业版 Web 通道走会话级只读取数（模板 MCP + 会话装备名单）；
+    # 个人版网页、TUI/ACP 与内部调用保持下方进程级实现。
+    if is_enterprise() and (request.channel_id or "") == "web":
+        await _handle_command_mcp_enterprise_web(ctx)
+        return
     try:
         params = request.params or {}
         action = str(params.get("action", "list")).strip().lower()
 
         if action == "list":
             items = [_mask_sensitive_fields(item) for item in get_mcp_servers()]
+            _enrich_mcp_descriptions(items)
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
@@ -355,49 +856,17 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
             name = str(params.get("name", "")).strip()
             if name:
                 item = get_mcp_server_config(name)
-                if item is None:
+                if item is None or not coerce_config_bool(item.get("enabled", True), False):
                     raise KeyError(f"MCP server '{name}' not found")
                 masked = _mask_sensitive_fields(item)
-                # Enrich with tool count
-                tool_count = 0
-                try:
-                    from openjiuwen.core.runner import Runner
-                    resource_registry = getattr(Runner.resource_mgr, "_resource_registry", None)
-                    if resource_registry is not None:
-                        tool_mgr = resource_registry.tool()
-                        server_ids = tool_mgr.get_mcp_server_ids(name)
-                        if not server_ids:
-                            for sid, res in getattr(tool_mgr, "_mcp_server_resources", {}).items():
-                                if getattr(res.config, "server_name", "") == name:
-                                    server_ids.append(sid)
-                        from jiuwenswarm.common.mcp_config import (
-                            filter_mcp_server_ids_for_current_tenant,
-                        )
-
-                        _seen: set[str] = set()
-                        for sid in filter_mcp_server_ids_for_current_tenant(server_ids):
-                            for _tid in tool_mgr.get_mcp_tool_ids(sid):
-                                _t = getattr(tool_mgr, "_tools", {}).get(_tid)
-                                if _t is not None and hasattr(_t, "card"):
-                                    _n = _t.card.name
-                                    if _n not in _seen:
-                                        _seen.add(_n)
-                                        tool_count += 1
-                except Exception as exc:
-                    logger.debug("[command.mcp] show tool_count from ToolMgr failed: %s", exc)
-                # If ToolMgr has no data, try temporary connection
-                if tool_count == 0 and coerce_config_bool(item.get("enabled", True), False):
-                    try:
-                        tools = await _fetch_mcp_tools_from_config(item)
-                        tool_count = len(tools)
-                    except Exception as exc:
-                        logger.warning("[command.mcp] show tool_count from temp connection failed: %s", exc)
-                masked["tool_count"] = tool_count
+                _enrich_mcp_descriptions([masked])
+                tools_info = await _collect_mcp_server_tools(item, name)
+                masked["tool_count"] = len(tools_info)
                 resp = AgentResponse(
                     request_id=request.request_id,
                     channel_id=request.channel_id,
                     ok=True,
-                    payload={"type": "detail", "item": masked},
+                    payload={"type": "detail", "item": masked, "tools": tools_info},
                 )
             else:
                 enabled_items = [
@@ -405,6 +874,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
                     for item in get_mcp_servers()
                     if coerce_config_bool(item.get("enabled", True), False)
                 ]
+                _enrich_mcp_descriptions(enabled_items)
                 resp = AgentResponse(
                     request_id=request.request_id,
                     channel_id=request.channel_id,
@@ -717,4 +1187,5 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
             ok=False,
             payload={"error": str(exc), "code": "MCP_INTERNAL"},
         )
+    await persist_command_mcp_history(request, resp)
     await ctx.sink.send_response(resp)

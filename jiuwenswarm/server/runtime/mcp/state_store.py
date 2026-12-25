@@ -418,7 +418,7 @@ def record_to_mcp_entry(name: str, record: dict[str, Any]) -> dict[str, Any] | N
     for k in (
         "url", "headers", "command", "args", "env",
         "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
-        "cwd",
+        "cwd", "description",
     ):
         if k in record and record[k] is not None:
             entry[k] = record[k]

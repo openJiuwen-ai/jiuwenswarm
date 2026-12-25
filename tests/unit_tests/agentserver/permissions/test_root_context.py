@@ -269,6 +269,28 @@ def test_ordinary_ask_appends_exact_clarification(
     assert clarification.answers == (answer,)
 
 
+@pytest.mark.parametrize("size", [15_999, 16_000, 16_001])
+def test_ask_user_budget_includes_question_and_answer(size):
+    question = "Which format?"
+    raw = build_ask_user_metadata(
+        context=_context(), tool_name="ask_user", tool_call_id="ask-1",
+        tool_args={"questions": [{"question": question}]},
+    )
+    continuation = ask_user_continuation(
+        {ASK_USER_CONTINUATION_METADATA_KEY: raw}, expected_tool_call_id="ask-1",
+    )
+    overhead = len('{"clarifications":[{"answers":[""],"question":"Which format?","options":[]}]}')
+    answer = "文" * (size - overhead)
+    prepared = prepare_ask_user_resume(continuation=continuation, answer={"answers": {question: answer}})
+    resumed = apply_ask_user_resume(prepared)
+    if size > 16_000:
+        assert resumed.auto_review_block_reason == "intent_input_too_large"
+        assert resumed.trusted_turns == continuation.context.trusted_turns
+    else:
+        assert not resumed.auto_review_block_reason
+        assert resumed.trusted_turns[-1].clarifications[0].answers == (answer,)
+
+
 def test_ordinary_ask_missing_or_foreign_answer_fails_closed() -> None:
     raw = build_ask_user_metadata(
         context=_context(),
@@ -400,8 +422,12 @@ async def test_root_context_contextvar_is_isolated_between_tasks() -> None:
         (["轮"] * 20, "末", 20, "intent_history_window_truncated"),
         (["文" * 8000] * 5, "末" * 8000, 6, ""),
         (["文" * 8000] * 6, "末", 6, "intent_history_window_truncated"),
-        (["轮", "文" * 8001, "近"], "末", 2, "intent_history_window_truncated"),
-        (["近"], "末" * 8001, 1, "intent_input_too_large"),
+        (["文" * 8001], "末" * 8001, 2, ""),
+        (["文" * 16_000] * 2, "末" * 15_999, 3, ""),
+        (["文" * 16_000] * 2, "末" * 16_000, 3, ""),
+        (["文" * 16_000] * 3, "末", 3, "intent_history_window_truncated"),
+        (["轮", "文" * 16_001, "近"], "末", 2, "intent_history_window_truncated"),
+        (["近"], "末" * 16_001, 1, "intent_input_too_large"),
     ],
 )
 def test_window_boundaries_keep_the_newest_complete_suffix(history, latest, retained, reason):

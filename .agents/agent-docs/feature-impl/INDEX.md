@@ -4,6 +4,8 @@ author: yangzequ
 author_email: yangzequ1@huawei.com
 # author: huangyuzhe
 # author_email: huangyuzhe6@huawei.com
+author: y00841611
+author_email: yangweimin5@huawei.com
 generated: true
 ---
 
@@ -144,6 +146,9 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261125_1245_memory-portal-team-migration](F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
+| [agent-runtime](#module-agent-runtime) |
+| [code-agent](#module-code-agent) |
+| [extension-runtime](#module-extension-runtime) |
 
 <a id="module-agent-harness"></a>
 
@@ -154,6 +159,7 @@ generated: true
 | [F_20261215_2023_enterprise-http-memory](F_20261215_2023_enterprise-http-memory.md) | F | 企业版单人会话接入集群 HTTP 记忆服务 | xy3pe | 无独立 D：按已明确的业务集群单实例和跨会话要求直接适配已有插件，未单独立项设计。 |
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
 | [F_20261223_1231_extension-skill-register](F_20261223_1231_extension-skill-register.md) | F | 扩展事件 skill.register 跨仓实现与验证归档 | yangzequ | D-20261223-1055-extension-skill-register（非本仓或待定位） |
+| [F_20261223_2008_trusted-intent-limits](F_20261223_2008_trusted-intent-limits.md) | F | 扩大智能审批单轮可信指令窗口 | nypdmax | 无独立 D：沿用根上下文和已安装的自动审批策略，直接落实已确认的容量调整。 |
 | [F_20261223_2119_extension-rail-register](F_20261223_2119_extension-rail-register.md) | F | 扩展事件 rail.register 宿主接入与文档同步归档 | yangzequ | D-20261222-1956-extension-rail-register（非本仓或待定位） |
 
 <a id="module-agent-plugin-runtime"></a>
@@ -163,6 +169,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261215_2023_enterprise-http-memory](F_20261215_2023_enterprise-http-memory.md) | F | 企业版单人会话接入集群 HTTP 记忆服务 | xy3pe | 无独立 D：按已明确的业务集群单实例和跨会话要求直接适配已有插件，未单独立项设计。 |
+| [F_20261223_1148_system-memory-events](F_20261223_1148_system-memory-events.md) | F | Work Code 自动记忆迁移到系统插件 | y00841611 | 无独立 D：按用户已确认的仓外 Agent-Memory接入Swarm讨论要点.md 实施，未另建 D。 |
 
 <a id="module-agent-runtime"></a>
 
@@ -220,6 +227,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261224_1642_app-market-env-check](F_20261224_1642_app-market-env-check.md) | F | 应用安装与运行前环境检测解耦 | kdgmpw | 无独立 D：根据本次会话中用户指定的整合方案实施，无独立设计文档。 |
+| [F_20261223_1148_system-memory-events](F_20261223_1148_system-memory-events.md) | F | Work Code 自动记忆迁移到系统插件 | y00841611 | 无独立 D：按用户已确认的仓外 Agent-Memory接入Swarm讨论要点.md 实施，未另建 D。 |
 
 <a id="module-code-agent"></a>
 
@@ -304,6 +312,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
+| [F_20261223_1148_system-memory-events](F_20261223_1148_system-memory-events.md) | F | Work Code 自动记忆迁移到系统插件 | y00841611 | 无独立 D：按用户已确认的仓外 Agent-Memory接入Swarm讨论要点.md 实施，未另建 D。 |
 
 <a id="module-extension-runtime"></a>
 
@@ -1267,3 +1276,4 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
+| [F_20261223_1148_system-memory-events](F_20261223_1148_system-memory-events.md) | F | Work Code 自动记忆迁移到系统插件 | y00841611 | 无独立 D：按用户已确认的仓外 Agent-Memory接入Swarm讨论要点.md 实施，未另建 D。 |

@@ -62,6 +62,8 @@ async def test_checkpoint_rejects_unknown_sqlite_journal_mode(monkeypatch, tmp_p
 @pytest.mark.parametrize("package", ["agent_gateway.runtime.cron", "jiuwenswarm.runtime.cron"])
 def test_cron_store_rejects_groups_on_create_and_update(package):
     mutations = import_module(f"{package}.cron_job_mutations")
+    # gateway 已将 build_new_cron_job 改名为 build_cron_job，jiuwenswarm 本地副本仍保留旧名。
+    builder = getattr(mutations, "build_cron_job", None) or getattr(mutations, "build_new_cron_job")
     params = {
         "name": "single model task",
         "description": "report",
@@ -71,8 +73,8 @@ def test_cron_store_rejects_groups_on_create_and_update(package):
     }
     group = {"type": "model_group", "id": "group"}
     with pytest.raises(ValueError, match="only support a single model"):
-        mutations.build_new_cron_job(**params, model_selection=group)
-    job = mutations.build_new_cron_job(**params, model_name="configured-model")
+        builder(**params, model_selection=group)
+    job = builder(**params, model_name="configured-model")
     assert job.model_name == "configured-model"
     with pytest.raises(ValueError, match="only support a single model"):
         mutations.apply_cron_job_patch(job, {"model_selection": group})

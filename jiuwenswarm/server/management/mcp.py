@@ -29,6 +29,7 @@ from jiuwenswarm.common.config import get_mcp_servers
 from jiuwenswarm.common.config import remove_mcp_server
 from jiuwenswarm.common.config import set_mcp_server_enabled
 from jiuwenswarm.common.config import upsert_mcp_server
+from jiuwenswarm.enterprise.edition import is_enterprise
 
 logger = logging.getLogger(__name__)
 
@@ -82,8 +83,6 @@ class McpManagement:
         Personal edition ignores ``manager`` in marketplace list/show, so this
         stays ``None`` outside enterprise.
         """
-        from jiuwenswarm.enterprise import is_enterprise
-
         if not is_enterprise():
             return None
         agent_manager = getattr(self.host, "_agent_manager", None)
@@ -441,6 +440,14 @@ class McpManagement:
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
         host = self.host
+        if is_enterprise() and (request.channel_id or "") == "web":
+            from jiuwenswarm.server.handlers.mcp import _command_mcp_enterprise_web_response
+
+            resp = await _command_mcp_enterprise_web_response(request)
+            wire = host.services.encode_response(resp, response_id=request.request_id)
+            async with send_lock:
+                await host.services.send(ws, wire)
+            return
         try:
             params = request.params or {}
             action = str(params.get("action", "list")).strip().lower()
@@ -466,59 +473,20 @@ class McpManagement:
                 name = str(params.get("name", "")).strip()
                 if name:
                     item = get_mcp_server_config(name)
-                    if item is None:
+                    if item is None or not coerce_config_bool(item.get("enabled", True), False):
                         raise KeyError(f"MCP server '{name}' not found")
                     masked = host._mask_sensitive_fields(item)
-                    tool_count = 0
-                    try:
-                        from openjiuwen.core.runner import Runner
+                    from jiuwenswarm.server.handlers.mcp import _collect_mcp_server_tools
 
-                        resource_registry = getattr(
-                            Runner.resource_mgr, "_resource_registry", None
-                        )
-                        if resource_registry is not None:
-                            tool_mgr = resource_registry.tool()
-                            server_ids = tool_mgr.get_mcp_server_ids(name)
-                            if not server_ids:
-                                for sid, res in getattr(
-                                    tool_mgr, "_mcp_server_resources", {}
-                                ).items():
-                                    if getattr(res.config, "server_name", "") == name:
-                                        server_ids.append(sid)
-                            from jiuwenswarm.common.mcp_config import (
-                                filter_mcp_server_ids_for_current_tenant,
-                            )
-
-                            _seen: set[str] = set()
-                            for sid in filter_mcp_server_ids_for_current_tenant(
-                                server_ids
-                            ):
-                                for _tid in tool_mgr.get_mcp_tool_ids(sid):
-                                    _t = getattr(tool_mgr, "_tools", {}).get(_tid)
-                                    if _t is not None and hasattr(_t, "card"):
-                                        _n = _t.card.name
-                                        if _n not in _seen:
-                                            _seen.add(_n)
-                                            tool_count += 1
-                    except Exception as exc:
-                        logger.debug(
-                            "[command.mcp] show tool_count from ToolMgr failed: %s", exc
-                        )
-                    if tool_count == 0 and coerce_config_bool(item.get("enabled", True), False):
-                        try:
-                            tools = await host._fetch_mcp_tools_from_config(item)
-                            tool_count = len(tools)
-                        except Exception as exc:
-                            logger.warning(
-                                "[command.mcp] show tool_count from temp connection failed: %s",
-                                exc,
-                            )
-                    masked["tool_count"] = tool_count
+                    tools_info = await _collect_mcp_server_tools(
+                        item, name, fetch_tools=host._fetch_mcp_tools_from_config
+                    )
+                    masked["tool_count"] = len(tools_info)
                     resp = AgentResponse(
                         request_id=request.request_id,
                         channel_id=request.channel_id,
                         ok=True,
-                        payload={"type": "detail", "item": masked},
+                        payload={"type": "detail", "item": masked, "tools": tools_info},
                     )
                 else:
                     enabled_items = [
@@ -808,6 +776,9 @@ class McpManagement:
                 ok=False,
                 payload={"error": str(exc), "code": "MCP_INTERNAL"},
             )
+        from jiuwenswarm.server.handlers.mcp import persist_command_mcp_history
+
+        await persist_command_mcp_history(request, resp)
         wire = host.services.encode_response(resp, response_id=request.request_id)
         async with send_lock:
             await host.services.send(ws, wire)

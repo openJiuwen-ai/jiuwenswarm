@@ -126,7 +126,7 @@ class AutoPermissionReviewerExecutionMixin:
         else:
             execution_context = current_root_decision_context()
             auto_review_block_reason = (
-                execution_context.auto_review_block_reason
+                execution_context.review_block_reason_for(self.auto_options)
                 if execution_context is not None
                 else ""
             )

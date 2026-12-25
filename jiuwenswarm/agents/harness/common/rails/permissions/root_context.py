@@ -17,7 +17,7 @@ from jiuwenswarm.agents.harness.common.rails.ask_user_contract import (
 ROOT_CONTEXT_KEY = "jiuwenswarm.root_permission_context.v1"
 HOST_USER_MESSAGE_SOURCE = "host_user_message"
 ROOT_INTENT_MAX_TURNS = 20
-ROOT_INTENT_MAX_TURN_CHARS = 8_000
+ROOT_INTENT_MAX_TURN_CHARS = 16_000
 ROOT_INTENT_MAX_TOTAL_CHARS = 48_000
 AUTO_REVIEW_BLOCK_INTENT_INPUT_TOO_LARGE = "intent_input_too_large"
 AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED = "intent_history_not_recovered"
@@ -190,8 +190,15 @@ def root_intent_turn_text(
 ) -> str:
     if turn.kind != RootIntentTurnKind.ASK_USER_CLARIFICATION:
         return turn.text
+    return root_clarification_text(turn.clarifications, include_question=include_question)
+
+
+def root_clarification_text(
+    items: Sequence[RootAskUserClarification], *, include_question: bool
+) -> str:
+    """Measure and render clarifications in the same form before and after admission."""
     clarifications = []
-    for item in turn.clarifications:
+    for item in items:
         projected: dict[str, Any] = {"answers": list(item.answers)}
         if include_question:
             projected.update(
@@ -234,6 +241,25 @@ class RootDecisionContext:
             raise ValueError("trusted intent exceeds capacity")
         if self.auto_review_block_reason not in _BLOCK_REASONS:
             raise ValueError("invalid auto-review block reason")
+
+    def review_block_reason_for(self, auto_options: Mapping[str, Any]) -> str:
+        """Apply the installed review limits without trimming or rewriting the trusted window."""
+        turn_limit = auto_options["intent_max_turn_chars"]
+        total_limit = auto_options["intent_max_total_chars"]
+        # Admission already validated the hard limits, including resumed turns.
+        if self.auto_review_block_reason or (
+            turn_limit == ROOT_INTENT_MAX_TURN_CHARS and total_limit == ROOT_INTENT_MAX_TOTAL_CHARS
+        ):
+            return self.auto_review_block_reason
+        total = 0
+        for turn in reversed(self.trusted_turns):
+            size = len(root_intent_turn_text(turn, include_question=True))
+            if size > turn_limit:
+                return AUTO_REVIEW_BLOCK_INTENT_INPUT_TOO_LARGE
+            total += size
+            if total > total_limit:
+                return AUTO_REVIEW_BLOCK_HISTORY_WINDOW_TRUNCATED
+        return ""
 
     @property
     def objective_text(self) -> str:

@@ -140,6 +140,29 @@ test('a graph build can start when enabling orchestration with retrieval disable
   }
 });
 
+for (const [button, force] of [['incremental-build', false], ['full-rebuild', true]]) {
+  test(`a small inventory skips retrieval when the graph accepts ${button}`, async (t) => {
+    const calls = [];
+    const app = await setup(t, async (method, params) => {
+      calls.push([method, params]);
+      if (method === 'skills.retrieval.status') {
+        return { ...retrievalStatus, enabled: true, effective_strategy: 'small_full', build_status: 'idle' };
+      }
+      return { success: true };
+    });
+    try {
+      await app.render(true);
+      await act(async () => select(app.container, `skill-graph-panel-action-${button}`).click());
+      assert.deepEqual(calls.filter(([method]) => method === 'skills.graph.build'), [['skills.graph.build', { force }]]);
+      assert.ok(calls.some(([method]) => method === 'skills.retrieval.status'));
+      assert.ok(!calls.some(([method]) => method === 'skills.retrieval.index_build'));
+      assert.deepEqual(app.messages, []);
+    } finally {
+      await app.dispose();
+    }
+  });
+}
+
 test('a supported retrieval build starts when the server did not recommend an index', async (t) => {
   const indexBuildRequests = [];
   const app = await setup(t, async (method, params) => {
