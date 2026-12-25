@@ -601,10 +601,10 @@ async def test_message_stream_downloads_into_workspace(cfg_file, workspace, monk
                 placeholder="<media:document>",
                 file_name=files[0].name,
             )
-        ]
+        ], []
 
     monkeypatch.setattr(
-        "jiuwenswarm.gateway.channel_manager.im_platforms.xiaoyi.xiaoyi_utils.media.download_and_save_media_list",
+        "jiuwenswarm.gateway.channel_manager.im_platforms.xiaoyi.xiaoyi_utils.media.download_and_save_media_list_with_failures",
         fake_download,
     )
     try:
@@ -648,10 +648,10 @@ async def test_message_stream_download_without_workspace_omits_save_dir(
                 placeholder="<media:document>",
                 file_name=files[0].name,
             )
-        ]
+        ], []
 
     monkeypatch.setattr(
-        "jiuwenswarm.gateway.channel_manager.im_platforms.xiaoyi.xiaoyi_utils.media.download_and_save_media_list",
+        "jiuwenswarm.gateway.channel_manager.im_platforms.xiaoyi.xiaoyi_utils.media.download_and_save_media_list_with_failures",
         fake_download,
     )
     try:
@@ -668,6 +668,104 @@ async def test_message_stream_download_without_workspace_omits_save_dir(
         )
         assert seen["save_dir"] is None
         assert "project_dir" not in captured[-1].params
+    finally:
+        _cleanup_tasks(ch)
+
+
+@pytest.mark.asyncio
+async def test_message_stream_reports_media_download_failure_to_model(cfg_file, monkeypatch):
+    captured, sent = [], []
+    ch = _make_channel(captured, sent)
+
+    async def fake_download(files, options=None, save_dir=None):
+        del options, save_dir
+        from jiuwenswarm.gateway.channel_manager.im_platforms.xiaoyi.xiaoyi_utils.media import (
+            MediaDownloadFailure,
+        )
+
+        return [], [
+            MediaDownloadFailure(
+                file_name=files[0].name,
+                mime_type=files[0].mime_type,
+                uri=files[0].uri,
+                reason="HTTP 404: Not Found",
+            )
+        ]
+
+    monkeypatch.setattr(
+        "jiuwenswarm.gateway.channel_manager.im_platforms.xiaoyi.xiaoyi_utils.media.download_and_save_media_list_with_failures",
+        fake_download,
+    )
+    try:
+        await ch._handle_message_stream(
+            _build_stream_msg(
+                "分析视频",
+                None,
+                files=[{
+                    "name": "v.mp4",
+                    "uri": "https://obs.example.com/v.mp4",
+                    "mimeType": "video/mp4",
+                }],
+            )
+        )
+        query = captured[-1].params["query"]
+        assert "附件下载失败" in query
+        assert "v.mp4" in query
+        assert "HTTP 404" in query
+        assert "files" not in captured[-1].params
+    finally:
+        _cleanup_tasks(ch)
+
+
+@pytest.mark.asyncio
+async def test_media_failure_notice_does_not_consume_pending_approval(cfg_file, monkeypatch):
+    captured, sent = [], []
+    ch = _make_channel(captured, sent)
+    ch._pending_approvals["conv-1"] = {
+        "request_id": "req-pending",
+        "source": "permission_interrupt",
+        "task_id": "task-0",
+        "created_at": time.time(),
+    }
+
+    async def fake_download(files, options=None, save_dir=None):
+        del options, save_dir
+        from jiuwenswarm.gateway.channel_manager.im_platforms.xiaoyi.xiaoyi_utils.media import (
+            MediaDownloadFailure,
+        )
+
+        return [], [
+            MediaDownloadFailure(
+                file_name=files[0].name,
+                mime_type=files[0].mime_type,
+                uri=files[0].uri,
+                reason="HTTP 404: Not Found",
+            )
+        ]
+
+    monkeypatch.setattr(
+        "jiuwenswarm.gateway.channel_manager.im_platforms.xiaoyi.xiaoyi_utils.media.download_and_save_media_list_with_failures",
+        fake_download,
+    )
+    try:
+        await ch._handle_message_stream(
+            _build_stream_msg(
+                "",
+                None,
+                task="task-2",
+                files=[{
+                    "name": "v.mp4",
+                    "uri": "https://obs.example.com/v.mp4",
+                    "mimeType": "video/mp4",
+                }],
+            )
+        )
+        assert "conv-1" in ch._pending_approvals
+        assert ch._pending_approvals["conv-1"]["request_id"] == "req-pending"
+        m = captured[-1]
+        assert m.params.get("request_id") != "req-pending"
+        assert "附件下载失败" in m.params["query"]
+        assert "v.mp4" in m.params["query"]
     finally:
         _cleanup_tasks(ch)
 
