@@ -10,12 +10,15 @@
  */
 
 /**
- * Same directives as the ``/file-api`` inline document policy. ``sandbox`` is
- * not supported in a ``<meta>`` policy; the iframe ``sandbox`` attribute
- * (``HTML_PREVIEW_SANDBOX``) supplies it, so both together match the header.
+ * Defense-in-depth document CSP injected into the ``srcDoc`` preview.
+ * ``sandbox`` is not supported in a ``<meta>`` policy; the iframe ``sandbox``
+ * attribute (``HTML_PREVIEW_SANDBOX``) supplies the ``sandbox allow-scripts
+ * allow-popups`` isolation enforced on ``/file-api`` responses, while this
+ * policy restricts network fetches, base rewriting, and form submission inside
+ * self-contained inline HTML artifacts.
  */
 export const HTML_PREVIEW_DOCUMENT_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'";
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'";
 
 export const HTML_PREVIEW_OPEN_LINK_MESSAGE = 'jiuwenswarm:artifact-html-open-link';
 
@@ -151,6 +154,63 @@ function insertAt(source: string, index: number, value: string): string {
 }
 
 /**
+ * Scan raw HTML for the end index of the first real start tag matching
+ * ``tagName`` while skipping HTML comments, ``<script>``/``<style>`` raw-text
+ * blocks, and quoted attribute values so fake tags inside comments/attributes
+ * cannot hijack injection placement.
+ */
+function findStartTagEnd(source: string, tagName: string): number {
+  const lower = source.toLowerCase();
+  const len = lower.length;
+  let i = 0;
+  while (i < len) {
+    const lt = lower.indexOf('<', i);
+    if (lt < 0) return -1;
+    if (lower.startsWith('<!--', lt)) {
+      const endComment = lower.indexOf('-->', lt + 4);
+      if (endComment < 0) return -1;
+      i = endComment + 3;
+      continue;
+    }
+    let pos = lt + 1;
+    const isClosing = pos < len && lower[pos] === '/';
+    if (isClosing) pos += 1;
+    const nameStart = pos;
+    while (pos < len && /[a-z0-9:-]/.test(lower[pos])) pos += 1;
+    const currentTag = lower.slice(nameStart, pos);
+    let quote = '';
+    let closed = false;
+    while (pos < len) {
+      const ch = lower[pos];
+      if (quote) {
+        if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '>') {
+        pos += 1;
+        closed = true;
+        break;
+      }
+      pos += 1;
+    }
+    if (!closed) return -1;
+    if (!isClosing && currentTag === tagName) {
+      return pos;
+    }
+    if (!isClosing && (currentTag === 'script' || currentTag === 'style')) {
+      const closeIdx = lower.indexOf(`</${currentTag}`, pos);
+      if (closeIdx < 0) return -1;
+      const closeEnd = lower.indexOf('>', closeIdx);
+      if (closeEnd < 0) return -1;
+      i = closeEnd + 1;
+      continue;
+    }
+    i = pos;
+  }
+  return -1;
+}
+
+/**
  * Prepend the document policy and the link bridge to artifact HTML so both take
  * effect before any artifact script runs. The original markup is kept as is.
  */
@@ -158,10 +218,10 @@ export function buildSandboxedHtmlPreviewDocument(rawHtml: string, bridgeToken: 
   const injection =
     `<meta http-equiv="Content-Security-Policy" content="${HTML_PREVIEW_DOCUMENT_CSP}">` +
     `<script>${bridgeScript(bridgeToken)}</script>`;
-  const head = /<head(?=[\s/>])[^>]*>/i.exec(rawHtml);
-  if (head) return insertAt(rawHtml, head.index + head[0].length, injection);
-  const html = /<html(?=[\s/>])[^>]*>/i.exec(rawHtml);
-  if (html) return insertAt(rawHtml, html.index + html[0].length, `<head>${injection}</head>`);
+  const headEnd = findStartTagEnd(rawHtml, 'head');
+  if (headEnd >= 0) return insertAt(rawHtml, headEnd, injection);
+  const htmlEnd = findStartTagEnd(rawHtml, 'html');
+  if (htmlEnd >= 0) return insertAt(rawHtml, htmlEnd, `<head>${injection}</head>`);
   const doctype = /^\s*<!doctype[^>]*>/i.exec(rawHtml);
   return insertAt(rawHtml, doctype ? doctype[0].length : 0, `<head>${injection}</head>`);
 }

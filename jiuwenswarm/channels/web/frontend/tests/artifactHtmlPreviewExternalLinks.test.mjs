@@ -66,6 +66,8 @@ for (const [name, source] of [
   ['an html element without a head', '<!doctype html><html lang="en"><script>window.a = 1;</script><body>b</body></html>'],
   ['a plain fragment', '<script>window.a = 1;</script><p>fragment</p>'],
   ['a doctype fragment', '<!doctype html>\n<script>window.a = 1;</script><p>fragment</p>'],
+  ['a document with a fake head inside an HTML comment', '<!-- generated <head> marker --><!doctype html><html><head><title>t</title><script>window.a = 1;</script></head><body>b</body></html>'],
+  ['a fragment with a fake head inside an attribute value', '<div title="<head>"></div><script>window.a = 1;</script><p>fragment</p>'],
 ]) {
   test(`policy and bridge come before artifact scripts in ${name}`, () => {
     const token = 'token-"</script>-x';
@@ -82,10 +84,10 @@ for (const [name, source] of [
   });
 }
 
-test('the document policy matches the file API policy without sandbox escapes', () => {
+test('the document policy enforces defense-in-depth CSP without sandbox escapes', () => {
   assert.equal(
     HTML_PREVIEW_DOCUMENT_CSP,
-    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'",
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'",
   );
   const built = buildSandboxedHtmlPreviewDocument('<p>x</p>', 'abc');
   for (const token of ['allow-same-origin', 'allow-popups-to-escape-sandbox', 'allow-forms', 'allow-top-navigation']) {
