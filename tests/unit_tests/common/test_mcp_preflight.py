@@ -143,3 +143,18 @@ async def test_preflight_explicit_true_overrides_global_off(monkeypatch):
     )
 
     assert _FakeAsyncClient.init_kwargs[0]["verify"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_type", ["sse", "streamable-http"])
+async def test_preflight_preserves_url_query_without_auth_params(client_type):
+    cfg = _config(client_type)
+    cfg.server_path = "https://example.com/mcp?mode=sse&tag=a&tag=b"
+    cfg.auth_query_params = {}
+
+    ok, _reason = await preflight_mcp_server_reachable(cfg)
+
+    assert ok is True
+    method, url, kwargs = _FakeAsyncClient.calls[0]
+    request = httpx.Request(method, url, params=kwargs["params"])
+    assert request.url.params.multi_items() == [("mode", "sse"), ("tag", "a"), ("tag", "b")]

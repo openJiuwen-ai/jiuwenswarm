@@ -372,9 +372,10 @@ async def preflight_mcp_server_reachable(
     if isinstance(auth_headers, dict):
         headers.update({str(key): str(value) for key, value in auth_headers.items()})
     auth_query = getattr(cfg, "auth_query_params", None)
+    # httpx replaces the URL query even when params is an empty dict.
     query_params = (
         {str(key): str(value) for key, value in auth_query.items()}
-        if isinstance(auth_query, dict)
+        if isinstance(auth_query, dict) and auth_query
         else None
     )
 
