@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from weakref import WeakValueDictionary
 
@@ -377,3 +378,31 @@ def test_replacing_rail_with_disabled_permissions_drops_old_preflight(authorizat
         {"permissions": {"enabled": False}}, session_id="preflight-session",
     ) is None
     assert "preflight-session" not in preflight._SESSION_RAILS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "base, temporary, expected",
+    [("allow", "ask", "ask"), ("ask", "allow", "allow"), ("ask", "deny", "deny"), ("deny", "allow", "deny")],
+)
+async def test_preflight_only_uses_active_skill_for_enterprise_leader(
+    authorization_session, monkeypatch, base, temporary, expected,
+):
+    from agent_shield.tool_permission import get_permission_manager
+
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization import permission_bridge
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    store = Mock()
+    monkeypatch.setattr(permission_bridge, "get_skill_grant_store", lambda: store)
+    rail = _rail({"tools": {"write_file": base}, "skill_authorization": {"enabled": True}})
+    rail.set_skill_scope_resolver(lambda ctx: ("preflight-session", "main"))
+    action = _action("write_file", file_path="/tmp/preflight-note.txt")
+    store.get_active.return_value = SimpleNamespace(overlay_snapshot={"tools": {"write_file": temporary}})
+
+    assert await preflight.evaluate_action("preflight-session", action) == expected
+    store.get_active.assert_called_once_with("preflight-session", "main")
+    assert get_permission_manager().get_config(rail.permission_key)["tools"]["write_file"] == base
+    assert rail.get_permission_snapshot("preflight-session")["tools"]["write_file"] == base
+    store.get_active.return_value = None
+    assert await preflight.evaluate_action("preflight-session", action) == base
