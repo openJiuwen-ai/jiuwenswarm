@@ -34,7 +34,8 @@ import yaml
 from jiuwenbox.enclio import CommandRequest, Deployment, Mount, RunResult, SandboxPolicy
 from jiuwenbox.enclio._policy import compile_plan, snapshot_deployment
 from jiuwenbox.models.policy import SecurityPolicy
-from jiuwenbox.models.sandbox import ExecResult, PolicyMode, SandboxSpec
+from jiuwenbox.models.sandbox import ExecResult, PolicyMode, SandboxPhase, SandboxSpec
+from jiuwenbox.server.policy_engine import PolicyEngine
 from jiuwenbox.server.runtime.base import RuntimeBackgroundExecRequest, RuntimeExecRequest
 from jiuwenbox.server.runtime.errors import (
     PolicyValidationError,
@@ -1672,7 +1673,14 @@ async def test_close_signals_all_runs_after_individual_cancellation(tmp_path, ac
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status,complete", [("cleanup_error", True), ("exited", False)])
+@pytest.mark.parametrize(
+    "status,complete",
+    [
+        ("cleanup_error", False),  # Real engine result.
+        ("cleanup_error", True),  # Exercise each guard independently.
+        ("exited", False),
+    ],
+)
 async def test_unconfirmed_cleanup_cancels_peer_and_fences_workspace(tmp_path, status, complete):
     started = asyncio.Event()
 
@@ -1694,10 +1702,51 @@ async def test_unconfirmed_cleanup_cancels_peer_and_fences_workspace(tmp_path, s
     with pytest.raises(SandboxStateError, match="cancelled"):
         await asyncio.wait_for(peer, 2)
     assert rt._states["solo"].inflight == 0
-    with pytest.raises(SandboxStateError, match="cleanup"):
-        await rt.cleanup("solo")
+    await rt.cleanup("solo")
+    await rt.cleanup("solo")
+    assert "solo" not in rt._states
+    assert "solo" not in rt._policies
     with pytest.raises(SandboxStateError, match="unconfirmed"):
         await rt.create("solo", policy)
+
+
+@pytest.mark.asyncio
+async def test_manager_deletes_failed_lite_sandbox_without_reusing_workspace(tmp_path, monkeypatch):
+    async def failed_reclaim(policy, command, *, cancel):
+        return RunResult("failed", "cleanup_error", cleanup_complete=False)
+
+    dep = cc_dep(str(tmp_path / "backing"))
+    rt = LiteRuntime(dep)
+    mgr = SandboxManager(
+        policy_path=_policy_file(tmp_path, runtime="lite"),
+        policy_engine=PolicyEngine(policies_dir=tmp_path / "policies"),
+        state_dir=tmp_path / "state",
+    )
+    mgr._lite = rt
+    sid = "lite0001"
+    spec = SandboxSpec(sandbox_id=sid)
+    ref = await mgr.create_sandbox(spec)
+    assert ref.phase == SandboxPhase.READY
+    await asyncio.gather(*mgr._persist_tasks)
+    monkeypatch.setattr(rt._engine_for(sid), "run", failed_reclaim)
+    with pytest.raises(SandboxStateError, match="cleanup"):
+        await rt.exec(sid, cc_request())
+
+    await mgr.delete_sandbox(sid)
+    assert sid not in rt._engines
+    assert sid not in mgr._policies
+    assert not (mgr.state_dir / f"{sid}.json").exists()
+    with pytest.raises(SandboxNotFoundError):
+        await mgr.get_sandbox(sid)
+    with pytest.raises(SandboxNotFoundError):
+        await mgr.delete_sandbox(sid)
+
+    # Manager records a failed start as ERROR and still permits deletion.
+    retry = await mgr.create_sandbox(spec)
+    assert retry.phase == SandboxPhase.ERROR
+    await mgr.delete_sandbox(sid)
+    assert rt._pending[_workspace_of(sid, dep)] == sid
+    assert sid not in rt._states
 
 
 @pytest.mark.asyncio

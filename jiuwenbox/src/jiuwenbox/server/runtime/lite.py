@@ -173,11 +173,12 @@ class _LiteState:
     cleanup_failed: bool = False
     resolution: ResolutionSession | None = None
     # Once closing, no new command is accepted, but the object stays in
-    # _states until cleanup confirms the in-flight run was reclaimed.
+    # _states until all calls drain. _pending guards workspace reuse.
     closing: bool = False
 
     @property
     def inflight(self) -> int:
+        """Count running calls and calls waiting for an engine slot."""
         return len(self.active)
 
     def close(self) -> None:
@@ -473,9 +474,9 @@ class LiteRuntime(RuntimeAdapter):
         """Cancel, wait for inflight to drain, then drop cached state.
 
         Never deletes the workspace — that is the user's project directory.
-        State is dropped only once all calls drain and engine cleanup is
-        confirmed. Otherwise it is retained so the
-        unconfirmed run remains observable via ``_pending``.
+        Keep live calls registered until they drain. After that, logical
+        deletion can finish even if the engine could not confirm reclamation.
+        In that case _pending continues to block workspace reuse.
         """
         state = self._states.get(sandbox_id)
         if state is not None:
@@ -485,17 +486,22 @@ class LiteRuntime(RuntimeAdapter):
                 await asyncio.sleep(CLEANUP_POLL_SECONDS)
             if self._states.get(sandbox_id) is not state:
                 return
-            if state.cleanup_failed:
-                raise SandboxStateError(f"cleanup for sandbox '{sandbox_id}' unconfirmed")
+            workspace = _workspace_of(sandbox_id, self._deployment)
             if state.inflight > 0:
-                self._pending[_workspace_of(sandbox_id, self._deployment)] = sandbox_id
+                self._pending[workspace] = sandbox_id
                 raise SandboxStateError(
                     f"cleanup for sandbox '{sandbox_id}' unconfirmed: "
                     f"{state.inflight} run(s) still in flight"
                 )
-            # Reclamation is confirmed: honour create()'s promise that the
-            # workspace becomes reusable once the previous run is reclaimed.
-            self._pending.pop(_workspace_of(sandbox_id, self._deployment), None)
+            if state.cleanup_failed:
+                # exec() already fenced this workspace. Let Manager finish deletion.
+                logger.warning(
+                    "Lite sandbox %s drained with unconfirmed cleanup; workspace reuse blocked",
+                    sandbox_id,
+                )
+            else:
+                # A prior drain timeout is now resolved.
+                self._pending.pop(workspace, None)
             self._states.pop(sandbox_id, None)
         self._policies.pop(sandbox_id, None)
         self._engines.pop(sandbox_id, None)
