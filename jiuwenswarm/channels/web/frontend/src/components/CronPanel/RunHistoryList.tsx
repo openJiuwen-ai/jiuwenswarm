@@ -6,6 +6,12 @@ import { FilePreview, type PreviewArtifact } from '../ArtifactsPanel/FilePreview
 import { artifactDownloadUrl } from '../ArtifactsPanel/filePreviewModel';
 import { PaginationBar, DEFAULT_PAGE_SIZE } from './Pagination';
 import SimpleSelect from './SimpleSelect';
+import {
+  runStatusKey,
+  resolveRunJumpOptions,
+  type RunStatusKey,
+  type CronRunJumpOptions,
+} from './runStatusJump';
 
 export interface CronRunArtifact {
   name: string;
@@ -32,15 +38,6 @@ export interface CronRunRecord {
   artifacts?: CronRunArtifact[];
   artifact_count?: number | null;
   error_text?: string | null;
-}
-
-type RunStatusKey = 'completed' | 'aborted' | 'timeout' | 'failed' | 'awaiting_approval' | 'running' | 'skipped';
-
-const RUN_STATUS_ORDER: RunStatusKey[] = ['completed', 'aborted', 'timeout', 'failed', 'awaiting_approval', 'running', 'skipped'];
-
-function runStatusKey(status: string): RunStatusKey {
-  const raw = String(status || '').trim().toLowerCase();
-  return (RUN_STATUS_ORDER as string[]).includes(raw) ? (raw as RunStatusKey) : 'failed';
 }
 
 function artifactDownloadHref(artifact: CronRunArtifact): string | null {
@@ -112,7 +109,7 @@ interface RunHistoryListProps {
   /** 从任务列表行菜单进入时预选的任务 id。 */
   focusJobId?: string | null;
   /** 跳转"触发的会话"（传 session_id 字符串，复用 CronPanel 的会话导航）。 */
-  onSelectSession: (session: string) => void;
+  onSelectSession: (session: string, options?: CronRunJumpOptions) => void;
 }
 
 export default function RunHistoryList({ jobs, focusJobId, onSelectSession }: RunHistoryListProps) {
@@ -311,7 +308,21 @@ export default function RunHistoryList({ jobs, focusJobId, onSelectSession }: Ru
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              onSelectSession(run.exec_session_id || '');
+                              // 跳历史会话按运行状态分三路（组装口径见
+                              // runStatusJump.resolveRunJumpOptions）：终态走
+                              // 通知跳转通道做历史恢复——否则会走进立即执行
+                              // 的 keep-live 逻辑，页面停在「执行中」；
+                              // running 走直播；待审批走既有
+                              // reusePendingApproval 路径回放审批卡。
+                              const jump = resolveRunJumpOptions(
+                                run.status,
+                                run.exec_session_id || '',
+                                run.job_id || '',
+                                jobs.find((job) => job.id === run.job_id)?.name,
+                              );
+                              if (jump) {
+                                onSelectSession(run.exec_session_id || '', jump);
+                              }
                             }}
                             className="text-sm text-cron-action-link hover:opacity-80"
                             title={run.exec_session_id}

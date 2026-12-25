@@ -35,7 +35,8 @@
 ## 不变量
 
 - **N1（拦截一切工具）**：`before_tool_call` **不按 `tool_names` 过滤**——任意工具名都进入判定序；`tool_names` 仅用于日志与 `get_tools` 展示。放宽为按名单拦截会造成未注册工具绕过权限。
-- **N2（嵌套 HITL 通道约束）**：`inherit_to_subagents=True`（factory 按**引用**注入父 rail 到子代理）。产品宿主（如 jiuwenswarm）在父会话卡上呈现子代理工具的 ASK 时，`request_permission_confirmation` **必须返回 `PermissionConfirmResponse` 而非 `"interrupt"`**——嵌套 checkpoint HITL 会打断外层 task_tool。auto_confirm 仍落在持有 ctx 的子会话上。
+- **N2（嵌套 HITL 通道约束）**：`inherit_to_subagents=True`（factory 按**引用**注入父 rail 到子代理）。产品宿主（如 jiuwenswarm）在父会话卡上呈现子代理工具的 ASK 时，`request_permission_confirmation` **必须返回 `PermissionConfirmResponse` 而非 `"interrupt"`**——嵌套 checkpoint HITL 会打断外层 task_tool。auto_confirm 仍落在持有 ctx 的子会话上；hosted 通道另按 N2a 回写父会话（仅限 session 记忆）。
+- **N2a（hosted session 记忆回写父会话）**：hosted 通道返回 `auto_confirm=True` 且用户选择的是「本会话内允许 / 永久记住」时，若 `persist_allow=False`（纯 session 记忆，含企业版降级为 session 的「永久记住」），除子会话按 N9 存储外，宿主还需把同一个 `auto_confirm_key` 写入**父会话**的 `INTERRUPT_AUTO_CONFIRM_KEY`。子会话 id 按 `<session>:<tool_call_id>` 每次委托新建，只写子会话会让下一次委托重新弹卡；hosted 入口在发卡前读取父会话 auto_confirm，命中时直接放行（TaskTool 创建的子会话不继承父 state，不依赖子会话复制）。`persist_allow=True` 的磁盘规则由 PermissionEngine 加载并热同步，按 N9 的 `¬persisted` **不重复写入**会话层，避免用户删除磁盘规则后本会话内仍静默放行。key 粒度不变（bash 仍按 N5 的 `tool:subcommand`，不因回写扩大）。已知取舍：`persist_allow=True` 一律不回写父会话；若落盘失败，agent-core 按 N9 只在子会话记录 auto_confirm，下一次子代理委托仍会重问（fail-safe）。
 - **N3（判定序固定）**：`resolve_interrupt` 首查（user_input 为 None）顺序不可调换：
   1. `permission_scene_hook` 短路（approve / reject 两态，见 [[S_17]] 的豁免清单；hook 异常仅 warning，回落后续序）
   2. `_refresh_permissions_for_tool_call` → `engine.check_permission`：ALLOW → approve；DENY → reject（`[PERMISSION_DENIED] {reason}`）
@@ -67,7 +68,7 @@
 | `parse_confirm_payload(user_input)` | N11 四分支，返回 `PermissionConfirmResponse \| None` |
 | `parse_tool_args(tool_call)` | str-JSON / dict / 其它 → dict（解析失败 `{}`） |
 | `set_trusted_dirs(trusted_dirs)` | N13 请求级热更新；None/空清空 |
-| `update_config(config, tool_names=None)` | 热更新 `_static_config` + engine；可选更新展示标签集合 |
+| `update_config(config, tool_names=None)` | 热更新 `_static_config` + engine；可选更新展示标签集合。合并后的配置与上次发布相同、标签集合未变、且 manager 中仍是本 rail 上次发布的内容时直接返回，不重建 engine（每次请求的 trusted_dirs / workspace_root 热补多数属于这种情况）；rail 已释放或 manager 中的配置被其它方替换时照常发布 |
 
 ### 模块级函数
 
@@ -120,6 +121,20 @@
 - workspace 解析失败：engine 以 workspace_root=None 构造，external_directory 判定退化
 
 ## 边界 case
+
+Agent、Code、Flash 的主 Agent 共用 `SkillAuthorizationPermissionRail` 的写入拒绝检查。
+Hosted 和中断恢复的审批答复均保留原始 feedback。负向答复默认表示用户拒绝，超时、取消、宿主错误和无效答案由适配层标记 `system_denial=True`。
+仅用户拒绝生成 `RejectResult.user_rejected=True`，策略和参数拒绝保持默认值 False。拒绝原因的文字和前缀不参与判断。
+`write_file` 收到用户拒绝时，`RejectedWriteGuard` 在当前会话本轮记录规范化路径和
+“文件名、内容”两种指纹。后续 `write_file` 命中任一种即拦截，不再弹卡，也不将重试参数加入拒绝记录。
+同名同内容的独立副本也会命中。其他文件、读取和无关工具继续正常权限检查。
+公共拒绝反馈和 Flash 路径提示词要求模型不得改名或换工具代写，执行层不推断任意命令的写入意图。
+授权续跑保留记录，新用户输入清空记录。普通策略拒绝不设置此状态。
+
+审批恢复按中断请求的 `metadata.approval_owner` 和工具调用 ID 区分来源。
+仅标记为 `permission_rail` 的当前层调用可把拒绝交回权限 Rail，执行器仍保留单次否决标记。
+扩展 `extension.tool_check` 和无来源标记的历史拒绝由 AbilityManager 直接终止。
+同批调用不共享审批归属，恢复结束后清除临时 ID 集合。
 
 | 场景 | 行为 | 依据 |
 |---|---|---|

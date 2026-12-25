@@ -39,6 +39,19 @@ async def call_attach_output(instance: Any, *, steal: bool = False) -> Any:
     return await attach(**kwargs)
 
 
+def attach_output_accepts_steal(instance: Any) -> bool:
+    """Whether ``instance.attach_output`` honors the ``steal`` keyword.
+
+    Must agree with :func:`call_attach_output`: when the keyword would be
+    dropped, the call degrades to a non-stealing attach that returns ``None``
+    on a held lease, so no takeover can happen on that build.
+    """
+    attach = getattr(instance, "attach_output", None)
+    if attach is None:
+        return False
+    return bool(filter_unsupported_kwargs(attach, {"steal": True}))
+
+
 def _wrap_init_for_extra_kwargs(cls: type) -> None:
     """Allow newer trajectory/signal kwargs against older rail constructors."""
     original = cls.__init__

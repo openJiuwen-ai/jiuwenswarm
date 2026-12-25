@@ -667,6 +667,71 @@ async def test_stream_and_route_retry() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("exit_mode", ["complete", "cancel", "close"])
+async def test_stream_renews_while_silent_and_stops_on_exit(exit_mode: str) -> None:
+    route = _FakeRoute()
+    http = _FakeHttp()
+    renewed = asyncio.Event()
+    release = asyncio.Event()
+    renewal_tasks = set()
+
+    async def touch(*, session_id: str, request_id: str) -> bool:
+        route.touches.append({"session_id": session_id, "request_id": request_id})
+        if not release.is_set():
+            renewal_tasks.add(asyncio.current_task())
+            if len(route.touches) == 1:
+                raise httpx.ConnectError("transient touch failure")
+            renewed.set()
+        return True
+
+    async def stream(envelope, *, base_url):
+        yield AgentResponseChunk(
+            request_id=envelope.request_id, channel_id="web",
+            payload={"event_type": "chat.tool_result"}, is_complete=False,
+        )
+        await release.wait()
+        yield AgentResponseChunk(
+            request_id=envelope.request_id, channel_id="web",
+            payload={"event_type": "chat.final"}, is_complete=True,
+        )
+
+    route.touch = touch
+    http.send_request_stream = stream
+    client = RuntimeRoutedAgentClient(
+        route_client=route, http_client=http, touch_interval_seconds=0.01,
+    )
+    await client.connect("")
+    output = client.send_request_stream(_chat_env())
+    pending = None
+    try:
+        assert (await anext(output)).payload["event_type"] == "chat.tool_result"
+        if exit_mode != "close":
+            pending = asyncio.create_task(anext(output))
+        await asyncio.wait_for(renewed.wait(), timeout=2)
+        assert len(renewal_tasks) == 1
+        release.set()
+        if exit_mode == "cancel":
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+        elif exit_mode == "close":
+            await output.aclose()
+        else:
+            assert (await pending).payload["event_type"] == "chat.final"
+            assert await anext(output, None) is None
+        assert all(task.done() for task in renewal_tasks)
+        assert len(route.touches) >= 3
+        assert all(t == {"session_id": "sess-1", "request_id": "req-1"} for t in route.touches)
+        assert len(route.routes) == 1
+    finally:
+        release.set()
+        if pending is not None:
+            await asyncio.gather(pending, return_exceptions=True)
+        await output.aclose()
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_http_fail_before_chunk_reroutes_with_new_id() -> None:
     route = _FakeRoute()
     http = _FakeHttp()
@@ -680,6 +745,7 @@ async def test_http_fail_before_chunk_reroutes_with_new_id() -> None:
     assert len(route.routes) == 2
     assert route.routes[0]["request_id"] == "req-1"
     assert route.routes[1]["request_id"] != "req-1"
+    assert route.touches == [{"session_id": "sess-1", "request_id": route.routes[1]["request_id"]}]
     await client.disconnect()
 
 

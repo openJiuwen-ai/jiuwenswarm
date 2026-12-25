@@ -691,6 +691,11 @@ class ContextOverflowRecoveryRail(DeepAgentRail):
                         index=999,
                         payload={
                             "error_type": "context_overflow_circuit_break",
+                            "error": (
+                                f"上下文持续溢出（连续 {self._consecutive_overflow_count} 次），"
+                                "自动压缩恢复失败。建议：/compact 手动压缩上下文，或开始新会话。"
+                            ),
+                            "code": "context_overflow_circuit_break",
                             "message": (
                                 f"上下文持续溢出（连续 {self._consecutive_overflow_count} 次），"
                                 "自动压缩恢复失败。建议：/compact 手动压缩上下文，或开始新会话。"

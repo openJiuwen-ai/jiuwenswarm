@@ -161,6 +161,28 @@ async def test_team_cancel_no_stream_task_returns_false(monkeypatch, stop_error)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("intent", ["cancel", "supplement", "pause"])
+async def test_team_rejection_preserves_internal_result_and_dispatches_once(fake_team_manager, intent):
+    from jiuwenswarm.common.e2a.wire_codec import parse_agent_server_wire_unary
+    from jiuwenswarm.server.handlers.chat import _handle_cancel, handle_chat_cancel_dispatch
+
+    tm, state = fake_team_manager
+    state["has_task"] = False
+    tm.pause_session_runtime = AsyncMock(return_value=False)
+    ctx = _ctx(_team_interrupt_request(intent=intent))
+    internal = await _handle_cancel(ctx, allow_create=False, send_response=False)
+    assert internal.ok is True
+    assert internal.payload["success"] is False
+    ctx.sink.send_wire.assert_not_awaited()
+
+    await handle_chat_cancel_dispatch(ctx)
+    ctx.sink.send_wire.assert_awaited_once()
+    wire = parse_agent_server_wire_unary(ctx.sink.send_wire.await_args.args[0])
+    assert wire.ok is (intent == "pause")
+    assert wire.payload == internal.payload
+
+
+@pytest.mark.asyncio
 async def test_team_cancel_idempotent_second_returns_false(fake_team_manager):
     """第二次 cancel：team run driver 已被第一次取消 → success=False。"""
     from jiuwenswarm.server.handlers.chat import _handle_cancel

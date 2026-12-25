@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { CliPiAppState } from "../dist/app-state.js";
+import { renderTodoList } from "../dist/ui/components/todo-list.js";
 
 import {
   AppScreen,
@@ -687,4 +689,50 @@ assert.equal(
   true,
 );
 
+// Exercise the actual frame queue without opening a socket or running the user's status line command.
+{
+  const app = new CliPiAppState({}, "active");
+  const receive = (event, payload) =>
+    app.handleFrame({ type: "event", event, payload: { session_id: "active", ...payload } });
+  const todos = () => app.getSnapshot().todos;
+  const task = { task_id: "todo:A", task_content: "Report", activeForm: "Writing", status: "in_progress" };
+  const plan = { source: "todo", tasks: [task] };
+
+  receive("todo.updated", { todos: [{ id: "legacy", status: "pending" }] });
+  assert.equal(todos()[0].id, "legacy");
+  receive("task.update", plan);
+  const [item] = todos();
+  assert.equal(item.id, "A");
+  assert.equal(item.content, "Report");
+  assert.equal(item.activeForm, "Writing");
+  assert.equal(item.status, "in_progress");
+  assert.match(renderTodoList(todos(), 60).join(" "), /Writing/);
+
+  receive("task.update", { ...plan, session_id: "other", tasks: [] });
+  receive("task.update", { source: "other", tasks: [] });
+  receive("task.update", { source: "todo", tasks: null });
+  receive("task.update", { source: "todo", tasks: [task, {}] });
+  assert.deepEqual(todos(), [item]);
+
+  app.beginDeferredTranscript();
+  receive("task.update", {
+    event_type: "task.update",
+    source: "todo",
+    todo_meta: { plan_id: "p", revision: 2 },
+    tasks: [
+      { ...task, status: "completed" },
+      { ...task, task_id: "todo:B", status: "cancelled" },
+      { ...task, task_id: "todo:C", status: "pending" },
+    ],
+  });
+  assert.deepEqual(todos(), [item]);
+  app.flushDeferredTranscript();
+  assert.deepEqual(todos().map(row => [row.id, row.status]), [
+    ["A", "completed"],
+    ["C", "pending"],
+  ]);
+  receive("task.update", { source: "todo", tasks: [] });
+  assert.deepEqual(todos(), []);
+  assert.deepEqual(renderTodoList(todos(), 60), []);
+}
 console.log("frontend tests passed");

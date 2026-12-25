@@ -85,6 +85,14 @@ class TestResolveEnvVars:
         assert result == "plain_string"
 
     @staticmethod
+    def test_resolve_yaml_string_returns_plain_text():
+        from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+
+        result = resolve_env_vars(DoubleQuotedScalarString("plain_string"))
+        assert result == "plain_string"
+        assert not isinstance(result, DoubleQuotedScalarString)
+
+    @staticmethod
     def test_resolve_dict_with_env_vars(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("API_KEY", "secret_key")
         monkeypatch.setenv("PORT", "8080")

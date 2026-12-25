@@ -38,6 +38,14 @@ openjiuwen 已有两条扩展点（`SandboxLauncher` + `SandboxRegistry`），�
 
 标"可改"的条目是**约定而非事实**，业务给出不同输入时只改这一行，不动其余契约。
 
+> 2026-12-08 修订：第 1 条（沙箱作用域）和第 6 条（远端工作区）的入口已由
+> [F_04](F_04_session-scoped-sandbox-isolation.md) §12.6 的沙箱后端声明取代：隔离粒度、工作区模式和
+> 载体内工作区由后端用类属性声明（`remote_workspace` / `session_isolated` / `config`，直接实现
+> agent-core 的 `SandboxLauncher`，不要求继承基类），不再靠 `launcher_type` 推断，也不再从插件参数块读
+> `sandbox_workspace`（该键只作为未迁移的旧 launcher 的过渡被识别）。第 5 条"参数块归插件、框架不解释"
+> 重新完全成立：后端用配置模型声明并校验自己的参数，框架既不解释也不检查参数块。当前契约见
+> S_04 N22 / N23 / N26；下表保留 v1 当时的决定。
+
 | # | 问题 | v1 决定 | 可改点 / 触发条件 |
 |---|---|---|---|
 | 1 | 沙箱作用域 | 保持**项目级**（`ContainerScope.CUSTOM` + 项目 hash） | 业务回答"隔离进程还是文件"后。改 per-session 需同步热更新路径与回收；**文件隔离另需 workspace 副本，改 scope 无效** |

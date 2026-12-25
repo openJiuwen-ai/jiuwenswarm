@@ -40,8 +40,6 @@ def host_request(request, batch_fixture, monkeypatch, tmp_path):
     adapter._task_execution_rail = Mock()
     monkeypatch.setattr(interface_deep, 'get_sandbox_runtime', lambda: {'enabled': False})
     monkeypatch.setattr('jiuwenswarm.common.utils.get_agent_sessions_dir', lambda: tmp_path / 'sessions')
-    monkeypatch.setenv('JIUWENSWARM_TASKS_DIR', str(tmp_path / 'tasks'))
-    monkeypatch.setenv('JIUWENSWARM_TASK_REGISTRY_DIR', str(tmp_path / 'registry'))
     for name in ('_update_rails_for_mode', '_set_user_interaction_enabled', '_update_tools_for_mode', '_update_session_tools'):
         monkeypatch.setattr(adapter, name, AsyncMock())
     for name in ('_seed_runtime_cwd', '_schedule_runtime_state_write', '_refresh_acp_runtime_tools', '_update_prompt_for_mode'):

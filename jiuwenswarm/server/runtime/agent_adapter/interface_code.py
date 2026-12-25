@@ -49,7 +49,6 @@ from jiuwenswarm.server.runtime.agent_adapter.statusline_setup_agent import (
 )
 
 from jiuwenswarm.edition import is_enterprise
-from jiuwenswarm.common.config import get_sandbox_runtime
 from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import (
     _build_llm_retry_rail,
     _build_remote_skill_read_only_prompt_rail,
@@ -64,6 +63,7 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     _deep_agent_kv_cache_affinity_config,
     _optional_enable_subagent_runtime,
     _resolve_instance_config_base,
+    _resolve_iteration_budget,
     build_progressive_tool_rail_from_config,
     parse_int,
 )
@@ -108,7 +108,6 @@ from jiuwenswarm.common.utils import (
     get_agent_workspace_dir,
     get_default_project_session_workspace_dir,
 )
-from jiuwenswarm.common.runtime_workspace import resolve_runtime_workspace_paths
 
 logger = logging.getLogger(__name__)
 
@@ -468,9 +467,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
     """Code 模式适配器 — 配置驱动注册 rails/tools.
 
     继承 JiuWenSwarmDeepAdapter，只重写：
-    - create_instance(): 统一使用 create_deep_agent()，不传多模态/上下文引擎参数（completion_timeout 从配置读取）
+    - create_instance(): 统一使用 create_deep_agent()，传入视觉模型配置
     - _build_agent_rails(): 固定 Rails (含 LspRail/ProjectMemoryRail/CodingMemoryRail) + 从 config.yaml 读取动态 Rails
-    - _get_tool_cards(): 从 config.yaml 读取动态 Tools
+    - _get_tool_cards(): 从 config.yaml 读取动态 Tools，按视觉模型配置注册读图工具
     - _build_configured_subagents(): 固定 explore_agent/plan_agent + 按配置启用 code_agent/browser_agent
     - _update_rails_for_mode(): code 模式 rail 生命周期
     - _update_runtime_config(): 保留 ProjectMemoryRail 语言同步
@@ -560,8 +559,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
     ) -> None:
         """初始化 DeepAgent 实例（code 模式）.
 
-        统一使用 create_deep_agent()，不传 vision_model_config /
-        audio_model_config / context_engine_config。
+        统一使用 create_deep_agent()，不传 audio_model_config / context_engine_config。
         单轮任务循环时限由 react.completion_timeout 指定。
         """
         # Propagate create params to per-session child adapters (see
@@ -613,6 +611,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         model = self._create_model(config_base)
         agent_card = AgentCard(name=self._agent_name, id=_AGENT_CARD_ID)
 
+        # 视觉工具在构建工具卡时绑定当前会话的文件访问环境。
+        sys_operation = self._create_sys_operation()
+        if sys_operation is None:
+            raise RuntimeError("sys_operation is not available, maybe task is not running")
+        self._sys_operation = sys_operation
+
         tool_cards = await self._get_tool_cards(self._tool_owner_id())
         self._tool_cards = tool_cards
 
@@ -626,11 +630,6 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             sub_mode=sub_mode,
         )
 
-        sys_operation = self._create_sys_operation()
-        if sys_operation is None:
-            raise RuntimeError("sys_operation is not available, maybe task is not running")
-        self._sys_operation = sys_operation
-
         configured_subagents, _should_add_general = self._build_configured_subagents(model, config, config_base)
         configured_subagents = configured_subagents or []
 
@@ -642,6 +641,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             description="Coding Agent 记忆模块",
         )
 
+        _iteration_budget = _resolve_iteration_budget(config)
         self._instance = create_deep_agent(
             model=model,
             card=agent_card,
@@ -651,10 +651,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             subagents=configured_subagents,
             rails=rails_list if rails_list else [],
             enable_task_loop=config.get("enable_task_loop", True),
-            max_iterations=config.get("max_iterations", 15),
+            max_iterations=_iteration_budget[0],
+            max_iterations_hard_limit=_iteration_budget[1],
             workspace=workspace,
             sys_operation=sys_operation,
             language=self._resolve_runtime_language(),
+            vision_model_config=self._vision_model_config,
             enable_read_image_multimodal=self._resolve_enable_read_image_multimodal(config, model),
             kv_cache_affinity_config=_deep_agent_kv_cache_affinity_config(config, model),
             auto_create_workspace=is_enterprise(),
@@ -695,9 +697,6 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             "_jiuwenswarm_project_dir",
             initial_workspace,
         )
-
-        # code 模式不传: vision_model_config, audio_model_config,
-        # context_engine_config（completion_timeout 已从配置读取传入）
 
         # Cron tools belong to the agent's standing toolset, not to any one
         # request; build them here so the first turn does not pay for it either.
@@ -929,6 +928,14 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 {"config": config},
             )
         )
+
+        # 回合级终态帧（S3 契约 §5.2，改造点 J2）：单 agent code 模式挂载，
+        # 待办读写走 _code_task_planning_rail 的 todo 工具；team profile 由 swarm
+        # 装配，任务段语义不同，不挂。
+        if normalized_sub_mode in {"normal", "plan"}:
+            rail_infos.append(
+                _RailBuildInfo("_turn_finalizer_rail", self._build_turn_finalizer_rail)
+            )
 
         return self._instantiate_rails(rail_infos, config_base)
 
@@ -1371,17 +1378,30 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 browser_max_iterations = None
                 if isinstance(browser_agent_cfg, dict):
                     browser_max_iterations = browser_agent_cfg.get("max_iterations")
-                browser_spec = build_browser_agent_config(
-                    model,
-                    workspace=workspace,
-                    sys_operation=sys_operation,
-                    language=resolved_language,
-                    max_iterations=parse_int(
+                from jiuwenswarm.server.runtime.runtime_resource_lifecycle import (
+                    build_configured_browser_instance,
+                )
+
+                browser_instance = build_configured_browser_instance(
+                    config_base,
+                    parent_session_id=str(getattr(self, "_parent_session_id", "") or ""),
+                )
+                browser_cfg_kwargs: dict[str, Any] = {
+                    "workspace": workspace,
+                    "sys_operation": sys_operation,
+                    "language": resolved_language,
+                    "max_iterations": parse_int(
                         browser_max_iterations,
                         DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
                     ),
-                )
-                browser_spec.factory_kwargs = {"auto_create_workspace": False}
+                }
+                if browser_instance is not None:
+                    browser_cfg_kwargs["browser_instance"] = browser_instance
+                browser_spec = build_browser_agent_config(model, **browser_cfg_kwargs)
+                browser_spec.factory_kwargs = {
+                    **(browser_spec.factory_kwargs or {}),
+                    "auto_create_workspace": False,
+                }
                 subagents.append(browser_spec)
 
         # ── 自定义 agent 不加入 deep_config.subagents ──
@@ -1563,39 +1583,19 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         # （详见 _refresh_skill_rail_sessions_root）。
         self._refresh_skill_rail_sessions_root()
 
-        runtime_paths = resolve_runtime_workspace_paths(
-            internal_workspace_dir=self._agent_workspace_dir,
-            project_dir=runtime_config.project_dir or self._project_dir,
-            workspace_dir=runtime_config.workspace,
-            cwd=runtime_config.cwd,
-            session_id=runtime_config.session_id,
-            task_name=runtime_config.task_name,
-            bind_request=True,
+        project_workspace = (
+            runtime_config.workspace
+            or runtime_config.project_dir
+            or self._project_dir
+            or str(get_default_project_session_workspace_dir(runtime_config.session_id))
         )
-        project_workspace = str(runtime_paths.runtime_workspace_root)
-        task_cwd = str(runtime_paths.cwd)
-        if project_workspace != getattr(self, "_sandbox_active_workspace_root", None):
-            self._sandbox_active_workspace_root = project_workspace
-            if get_sandbox_runtime().get("enabled"):
-                await self.apply_sandbox_runtime_patch(
-                    get_sandbox_runtime(), files_changed=True
-                )
+        task_cwd = runtime_config.cwd or project_workspace
+        await self._reconcile_sandbox_for_workspace(project_workspace)
         deep_config = getattr(self._instance, "deep_config", None)
         if deep_config is not None:
             deep_config.cwd = task_cwd
-            deep_config.project_root = str(runtime_paths.project_root)
+            deep_config.project_root = str(project_workspace)
         self._seed_runtime_cwd(task_cwd, workspace=project_workspace)
-        # 插件载体：会话工作区变化时重建 sandbox sysop（deep 侧同构调用点，S_04
-        # N20 / 评审 #205832477）。code 模式组卡同样拿不到会话工作区（回退
-        # agent 根），不重建则 isolation key 停在回退值（projectless 会话共享
-        # 同一沙箱）、旧 key 沙箱泄漏到 idle TTL、工具 cwd 落 policy 之外；
-        # pre_deploy / local / 未变化时内部幂等跳过，不影响既有路径。
-        try:
-            await self._sync_sandbox_workspace(project_workspace)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "[JiuwenSwarmCodeAdapter] sync sandbox workspace failed: %s", exc
-            )
         # _seed_runtime_cwd 继承自 deep：远端工作区激活时 CwdState 已切到沙箱
         # 路径并带 remote 标记。重绑通道（轮任务不继承请求任务的 init_cwd）
         # 必须存同一套远端路径与标记，否则轮任务会把宿主路径盖回去、remote
@@ -1635,7 +1635,6 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         resolved_channel = str(runtime_config.channel_id or
                                self._resolve_prompt_channel(runtime_config.session_id) or "web").strip() or "web"
         if self._runtime_prompt_rail:
-            self._runtime_prompt_rail.set_session_id(runtime_config.session_id)
             # Language section (response language) must follow the user's
             # preferred language, not the code-mode "en" which only governs
             # system-prompt scaffolding (time/runtime/env sections).
@@ -1650,19 +1649,17 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 project_dir=runtime_config.project_dir or self._project_dir,
                 # Agent data root (skills/memory/todo), not project context.
                 workspace_dir=self._agent_workspace_dir,
-                task_workspace_root=project_workspace if runtime_paths.is_projectless else None,
-                task_work_dir=str(runtime_paths.work_dir) if runtime_paths.work_dir else None,
-                task_outputs_dir=str(runtime_paths.outputs_dir) if runtime_paths.outputs_dir else None,
             )
             self._runtime_prompt_rail.set_execution_paths(
                 cwd=remote_ws or task_cwd,
                 project_root=(
                     # 远端模式下同为远端路径，理由同 StreamEventRail 侧。
-                    remote_ws if remote_ws else str(runtime_paths.project_root)
+                    remote_ws if remote_ws else project_workspace
                 ),
                 workspace=remote_ws or project_workspace,
                 remote=bool(remote_ws),
             )
+            self._runtime_prompt_rail.set_session_id(runtime_config.session_id)
             self._runtime_prompt_rail.set_request_system_prompt(
                 runtime_config.request_system_prompt
             )
@@ -1687,10 +1684,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         permission_rail = getattr(self, "_permission_rail", None)
         if permission_rail is not None:
             try:
-                trusted_dirs = list(runtime_config.trusted_dirs or ())
-                if runtime_paths.is_projectless:
-                    trusted_dirs.append(project_workspace)
-                permission_rail.set_trusted_dirs(trusted_dirs)
+                permission_rail.set_trusted_dirs(runtime_config.trusted_dirs)
             except Exception:
                 logger.debug(
                     "[JiuwenSwarmCodeAdapter] permission_rail.set_trusted_dirs failed",
@@ -1712,7 +1706,6 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         # ProjectMemoryRail 语言同步 + trusted_dirs 注入
         if self._project_memory_rail is not None:
             self._project_memory_rail.set_language(resolved_language)
-            self._project_memory_rail.set_workspace_path(project_workspace)
             # trusted_dirs 来自 CLI 端的 trusted_dirs / workspace-dir，
             # 包含用户项目目录（即 /init 写 JIUWENSWARM.md 的目录）
             if runtime_config.trusted_dirs:
@@ -1759,7 +1752,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
     # ─── Tools 构建 ──────────────────────────
 
     async def _get_tool_cards(self, agent_id: str) -> list[Any]:
-        return self.build_code_tool_cards(agent_id)
+        tool_cards = self.build_code_tool_cards(agent_id)
+        self._register_vision_tool_cards(agent_id, tool_cards)
+        return tool_cards
 
     def build_code_tool_cards(self, agent_id: str) -> list[Any]:
         """Get tool cards for code mode — from config.yaml::modes.code.tools.

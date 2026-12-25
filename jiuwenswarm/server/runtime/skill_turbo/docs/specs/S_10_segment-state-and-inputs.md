@@ -28,7 +28,7 @@
 9. N9 命名空间含 task_key/准确技能/段，隔离 legacy；新桶的读取必须匹配 namespace 和非空入口字符串 hash。旧缺 hash 兼容只属于 legacy。清桶不删文件/台账/其他桶。
 10. N10 装配顺序是上下文→全量台账facts→批内facts→defaults→非None显式params；保留上下文不被覆盖，未知显式键拒绝。schema 检查 properties 投影，required 可由可信台账满足。
     对仅由多个单字段 required 分支组成的 oneOf，按显式键集合选择互斥来源：显式一个来源时先移除本次输入中其他分支来源，再校验其原值（包括 None/空值）；显式多个来源直接 invalid_args。无显式来源时仅继承声明顺序第一个来源的已验证台账/上游事实；键缺失、值为 None 或来源未验证时 blocked，其他分支不作历史默认。0、False、空字符串等假值不因真假性被判为缺失，仍须通过原路径、前提和 schema 校验，空文件路径仍拒绝。此投影不改写台账和来源记录，发生在路径/前提/schema 检查前；恢复仍只校验原 inputs，不重新装配。
-11. N11 hard 前提不足 blocked，soft warning，参数/schema 错误 invalid_args；指定 producer 必须实际来源相符且 verified，显式路径不能冒充来源。合法手改文件告警并读取当前内容；文件删除使来源不再可信。
+11. N11 hard 前提不足 blocked，soft warning，参数/schema 错误 invalid_args；指定 producer 必须实际来源相符且 verified，显式路径不能冒充来源。合法手改文件告警并读取当前内容；文件删除使来源不再可信。若缺失路径来自台账且由当前段生成并声明为输出，组装时移除该输入并保留告警。显式参数和上游依赖仍按原规则校验。
 12. N12 路径相对 run_dir，resolve 后须在工作区/技能根内；声明 glob 禁绝对/盘符/..。文件 stat/hash 和 schema 检查在有界线程 offload 中执行。
 13. N13 finalize 只提交声明内且可序列化为有限 JSON 的事实；装配台账/批内事实及提交结果均不设单字段字节上限，不因合法诊断或回执较长而丢弃字段或降级。路径存在并在边界内，handoff 产物必须匹配声明 glob。failed/blocked/not_applicable 不能因文件存在升级；ok 缺产物/后置条件降 partial。逐事实 verified，不按 partial 一刀切。
 14. N14 根输出和 handoff 的事实可显式提交；从最终 inputs 提取事实须与装配后的 initial_inputs 比较，防重跑缺输出时沿用旧值。段门面在业务执行前保存该输入快照。

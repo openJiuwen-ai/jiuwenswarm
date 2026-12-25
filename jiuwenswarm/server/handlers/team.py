@@ -280,13 +280,12 @@ async def _find_team_session_ids(
         session_id = session_dir.name
         if resolve_session_subdir(session_id, sessions_root=sessions_dir) is None:
             continue
-        if sessions_root is None:
-            metadata = get_session_metadata(session_id)
-        else:
-            metadata = get_session_metadata(
-                session_id,
-                sessions_root=sessions_dir,
-            )
+        # A queued metadata migration can recreate a directory after deletion.
+        metadata = get_session_metadata(
+            session_id,
+            enable_writeback=False,
+            sessions_root=sessions_dir,
+        )
         if not _is_team_metadata_mode(metadata):
             continue
 
@@ -1206,12 +1205,20 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                     from jiuwenswarm.agents.harness.team import (
                         kv_cache_hooks as team_kv_cache_hooks,
                     )
+                    from jiuwenswarm.server.runtime.runtime_resource_lifecycle import (
+                        release_runtime_resources_for_session,
+                    )
 
                     for team_session_id in team_session_ids:
                         await team_kv_cache_hooks.stop_runtime_before_terminal_delete(
                             stop_team_session_runtime_across_managers,
                             session_id=team_session_id,
                             reason="team.delete: ",
+                        )
+                        await release_runtime_resources_for_session(
+                            team_session_id,
+                            reason="team_delete",
+                            sessions_root=sessions_root,
                         )
 
                     runtime_deleted = True

@@ -3557,7 +3557,7 @@ wheels = [
 [[package]]
 name = "openjiuwen"
 version = "0.1.16"
-source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=dev-stable#73991acb7eec8ad1eea4ef1eccba3bea79947c3b" }
+source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=dev-stable#809430bbae06203ca2a873fbe53d340dd3f2088d" }
 dependencies = [
     { name = "agentdescent" },
     { name = "aiofiles" },
@@ -3575,6 +3575,7 @@ dependencies = [
     { name = "gitcode-api" },
     { name = "html-to-pptx" },
     { name = "json-repair" },
+    { name = "jsonschema" },
     { name = "loguru" },
     { name = "mcp" },
     { name = "mermaid-py" },

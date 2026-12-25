@@ -10,7 +10,7 @@ Python 进程一起消失, 但 jiuwenbox 那一头对应的 ``bwrap`` 守护进�
 长期累积会让 jiuwenbox 服务端的活跃 sandbox 数线性增长直到 jiuwenbox 本身重启
 才会自然 GC。
 
-本模块只暴露一个同步入口 :func:`shutdown_jiuwenbox_sandboxes`, 由
+本模块最初只暴露一个同步入口 :func:`shutdown_jiuwenbox_sandboxes`, 由
 ``app_agentserver.py`` 在 ``finally`` 段通过 ``asyncio.to_thread`` 调用, 做的事:
 
   1. 从 :func:`jiuwenclaw.config.get_sandbox_endpoint` 读 ``base_url`` (即
@@ -31,12 +31,18 @@ jiuwenbox 时, 不会出现"A 关停顺手把 B 的活跃 sandbox 也回收掉"�
 不在本模块兜底处理 ``SIGKILL`` / OOM / kernel panic 这类强杀场景: 那种情况
 Python 不会跑任何 finalizer, 唯一根治办法是让 jiuwenbox 服务端实现 idle TTL,
 属于"动 jiuwenbox 代码"的范围, 不在本次范围里。
+
+本模块还承载**沙箱后端声明的读取** (:func:`resolve_sandbox_backend`): 插件 launcher 直接
+实现 agent-core 的 ``SandboxLauncher``, 用类属性向平台声明自己的工作方式, 平台只经这一个
+入口读取, 不要求插件继承任何基类。
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import posixpath
+from typing import Any, NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -281,9 +287,157 @@ async def shutdown_plugin_sandboxes() -> int:
         return 0
 
 
+# ---------------------------------------------------------------------------
+# 沙箱后端声明
+#
+# 插件 launcher 直接实现 agent-core 的 SandboxLauncher，并用三个类属性向平台声明：
+#   remote_workspace  用户数据在载体内（脑手分离）。平台不写宿主挂载，
+#                     agent 的工作目录是配置里的 sandbox_workspace。
+#   session_isolated  每个会话一台载体。平台据此使用会话级隔离。
+#   config            后端自己的 pydantic 配置模型，对应 sandbox.<launcher_type>.*；
+#                     平台只从中读取 sandbox_workspace，校验由后端自己负责。
+# 没有 remote_workspace 属性的 launcher 视为旧写法（宿主挂载、项目级）。
+# ---------------------------------------------------------------------------
+
+#: 远端工作区的后端没有在配置里给出工作区路径时的缺省值。
+_DEFAULT_SANDBOX_WORKSPACE = "/workspace"
+#: 已对"旧 launcher 参数块带 sandbox_workspace"告警过的 launcher_type，每种只告警一次。
+_legacy_workspace_warned: set[str] = set()
+
+
+class ResolvedBackend(NamedTuple):
+    """平台消费的后端声明，由 :func:`resolve_sandbox_backend` 解析得到。"""
+
+    remote_workspace: bool
+    session_isolated: bool
+    #: 沙箱内的工作区；数据留在宿主上的后端为 None。
+    workspace: str | None
+
+
+def _is_usable_sandbox_path(raw: str, normalized: str) -> bool:
+    """归一后的路径是否能在 Linux 沙箱内定位到文件。
+
+    带盘符的路径（``C:/ws``）或带反斜杠的路径（``\\ws``、``/ws\\sub``）是宿主（Windows）的
+    写法，沙箱里没有对应位置。这里不替用户把反斜杠改写成斜杠：写成宿主路径通常意味着配置
+    写错了，改写后会在一个碰巧合法的工作区上运行。根目录 ``/`` 和以 ``//`` 开头的路径
+    不能作为工作区。
+    """
+    if not raw.startswith("/") or "\\" in raw or ":" in raw:
+        return False
+    return normalized != "/" and not normalized.startswith("//")
+
+
+def normalize_workspace(path: str) -> str:
+    """把沙箱内的工作区归一成以 ``/`` 开头的 POSIX 路径。
+
+    沙箱是 Linux 环境，带盘符或反斜杠的路径是宿主的写法，在那里没有对应位置，所以在这里
+    就报错。
+    """
+    raw = str(path or "").strip()
+    normalized = posixpath.normpath(raw)
+    if not _is_usable_sandbox_path(raw, normalized):
+        raise ValueError(
+            f"workspace must be an absolute POSIX path inside the sandbox: {path!r}"
+        )
+    return normalized
+
+
+class SandboxBackendConfigError(ValueError):
+    """后端配置有误，且无法按后端默认值继续。
+
+    触发条件：后端的 ``config`` 模型有必填字段而 ``sandbox.<launcher_type>`` 里没有给出；
+    或 ``sandbox_workspace`` 的取值不是沙箱内可用的绝对路径。这类错误没有合理的默认值可以
+    回退，必须让使用者看到，不能静默改在本机执行。
+    """
+
+
+def _legacy_backend(launcher_type: str, params: dict[str, Any]) -> ResolvedBackend:
+    """没有声明 ``remote_workspace`` 的旧 launcher：保持引入后端声明之前的行为。
+
+    参数块里的 ``sandbox_workspace`` 不是沙箱内可用的绝对路径时，与新式声明一样抛
+    :class:`SandboxBackendConfigError`。
+
+    下游都迁移之后删除本函数和 :func:`resolve_sandbox_backend` 里的对应分支。
+    """
+    legacy_workspace = str(params.get("sandbox_workspace") or "").strip()
+    if legacy_workspace:
+        if launcher_type not in _legacy_workspace_warned:
+            _legacy_workspace_warned.add(launcher_type)
+            logger.warning(
+                "[sandbox_backend] launcher_type=%r 没有声明 remote_workspace，按参数块里的 "
+                "sandbox_workspace=%r 处理远端工作区；请在 launcher 类上声明 remote_workspace",
+                launcher_type,
+                legacy_workspace,
+            )
+        # 旧写法的取值同样必须是沙箱内的绝对路径：不合法的值拼出的技能目录在沙箱里
+        # 无法定位，技能会出现在列表里却读不到，不如在这里就报错。
+        try:
+            return ResolvedBackend(True, False, normalize_workspace(legacy_workspace))
+        except ValueError as exc:
+            # 与声明分支抛同一个异常：组卡和适配器据此原样抛出（fail-closed）。裸
+            # ValueError 会被组卡的兜底 except 当成普通失败吞掉并返回 None，调用方
+            # 随即改用本机执行，沙箱隔离就被静默跳过了。
+            raise SandboxBackendConfigError(
+                f"sandbox.{launcher_type}.sandbox_workspace 不是沙箱内可用的工作区路径: {exc}"
+            ) from exc
+    return ResolvedBackend(False, False, None)
+
+
+def resolve_sandbox_backend(
+    launcher_type: str | None, params: dict[str, Any] | None = None
+) -> ResolvedBackend | None:
+    """平台读取后端声明的唯一入口。
+
+    ``launcher_type`` 为空或 ``pre_deploy`` 时是本地载体，返回 ``None``。配置不符合后端的
+    ``config`` 模型时抛 pydantic 的 ``ValidationError``（调用方可以按后端默认值重试）；
+    ``sandbox_workspace`` 不是沙箱内可用的绝对路径时抛 :class:`SandboxBackendConfigError`。
+    """
+    normalized = str(launcher_type or "").strip().lower()
+    if not normalized or normalized == "pre_deploy":
+        return None
+    try:
+        from openjiuwen.core.sys_operation.sandbox.sandbox_registry import SandboxRegistry
+
+        launcher_cls = SandboxRegistry.get_launcher_cls(normalized)
+    except Exception:  # noqa: BLE001 — 读不到注册表时按旧 launcher 处理
+        logger.warning(
+            "[sandbox_backend] launcher registry read failed: launcher_type=%r",
+            normalized,
+            exc_info=True,
+        )
+        launcher_cls = None
+    if not (isinstance(launcher_cls, type) and hasattr(launcher_cls, "remote_workspace")):
+        return _legacy_backend(normalized, params or {})
+
+    remote_workspace = bool(getattr(launcher_cls, "remote_workspace", False))
+    workspace: str | None = None
+    if remote_workspace:
+        config_cls = getattr(launcher_cls, "config", None)
+        backend_config = (
+            config_cls.model_validate(params or {}) if config_cls is not None else None
+        )
+        try:
+            workspace = normalize_workspace(
+                getattr(backend_config, "sandbox_workspace", None) or _DEFAULT_SANDBOX_WORKSPACE
+            )
+        except ValueError as exc:
+            raise SandboxBackendConfigError(
+                f"sandbox.{normalized}.sandbox_workspace 不是沙箱内可用的工作区路径: {exc}"
+            ) from exc
+    return ResolvedBackend(
+        remote_workspace,
+        bool(getattr(launcher_cls, "session_isolated", False)),
+        workspace,
+    )
+
+
 __all__ = [
+    "ResolvedBackend",
+    "SandboxBackendConfigError",
     "is_plugin_launcher",
+    "normalize_workspace",
     "recreate_all_sandboxes",
+    "resolve_sandbox_backend",
     "shutdown_jiuwenbox_sandboxes",
     "shutdown_plugin_sandboxes",
     "validate_sandbox_launcher_config",

@@ -15,9 +15,9 @@ import re
 import threading
 import time
 import weakref
-from contextlib import AsyncExitStack, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping
 from urllib.parse import urlparse
@@ -61,6 +61,74 @@ def _positive_timeout_s(raw: Any, *, minimum: float = 0.0) -> float | None:
     if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > minimum:
         return float(raw)
     return None
+
+
+#: ``mcp.servers`` 条目上的 TLS 校验开关字段名。只允许服务端配置写入
+#: （``build_mcp_server_config``）；请求级连接器经 ``create_mcp_tool`` 逐字段白名单
+#: 过滤，永不带该字段，避免前端/连接器描述自行把出站 TLS 降级。
+_MCP_VERIFY_SSL_PARAM = "verify_ssl"
+
+#: 已提示过"关闭校验"的 server，避免每次探活/每次建连刷同一条 warning。
+_insecure_tls_warned: set[str] = set()
+
+
+def _coerce_verify_ssl(raw: Any) -> bool | None:
+    """把条目上的 ``verify_ssl`` 归一为 bool。
+
+    缺省返回 ``None``（不覆盖默认的严格校验）；非法值同样返回 ``None`` 并告警——
+    TLS 开关拼错时宁可继续校验，也不能把错误配置当成"关闭校验"。
+    """
+    if isinstance(raw, bool):
+        return raw
+    if raw is None:
+        return None
+    logger.warning(
+        "ignoring invalid mcp server verify_ssl=%r: expected boolean, keep verifying",
+        raw,
+    )
+    return None
+
+
+def decide_mcp_verify_ssl(explicit: bool | None = None) -> bool:
+    """TLS 校验裁决的纯函数（无日志副作用），探活与传输层共用。
+
+    优先级：显式值（条目 ``verify_ssl`` / client 印章）> 全局
+    ``JIUWENSWARM_SSL_VERIFY``（与 ``requests`` / 网页工具同一开关）> 严格校验。
+    """
+    if isinstance(explicit, bool):
+        return explicit
+    # 延迟导入：http_proxy_config 依赖 local_env_config，避免配置层反向依赖本模块。
+    from jiuwenswarm.common.http_proxy_config import ssl_verify_enabled
+
+    return ssl_verify_enabled(default=True)
+
+
+def resolve_mcp_verify_ssl(
+    params: Mapping[str, Any] | None,
+    *,
+    server_name: str = "",
+) -> bool:
+    """该 MCP server 本次连接是否校验 TLS 证书（带"已关闭校验"告警的入口）。
+
+    探活（``preflight_mcp_server_reachable``）用本函数；传输层经
+    ``decide_mcp_verify_ssl`` 复用同一优先级。
+    """
+    explicit: bool | None = None
+    if isinstance(params, Mapping):
+        raw = params.get(_MCP_VERIFY_SSL_PARAM)
+        if isinstance(raw, bool):
+            explicit = raw
+    verify = decide_mcp_verify_ssl(explicit)
+    if not verify:
+        name = server_name or str((params or {}).get("server_name") or "") or "<unknown>"
+        if name not in _insecure_tls_warned:
+            _insecure_tls_warned.add(name)
+            logger.warning(
+                "MCP server %s 已关闭 TLS 证书校验（verify_ssl=false 或 "
+                "JIUWENSWARM_SSL_VERIFY=0），该连接无法抵御中间人攻击",
+                name,
+            )
+    return verify
 
 
 def extract_enabled_mcp_server_entries(
@@ -114,6 +182,29 @@ def _resolve_remote_mcp_auth(
     if not auth_query:
         auth_query = _coerce_str_dict(entry.get("query_params"))
     return auth_headers or {}, auth_query or {}
+
+
+def _mcp_auth_kwargs(entry: Mapping[str, Any]) -> dict[str, Any]:
+    auth = entry.get("auth")
+    if auth is None:
+        return {}
+    if "auth" not in McpServerConfig.model_fields:
+        raise ValueError("当前 SDK 不支持该 MCP 鉴权方式，请升级 agent-core")
+    # 在 SDK 模型边界完成规则校验，传递层不复制 IAM 算法或校验逻辑。
+    from openjiuwen.core.common.exception.errors import BaseError
+
+    try:
+        validated = McpServerConfig(
+            server_name=str(entry.get("name") or entry.get("server_name") or "mcp"),
+            server_path=str(entry.get("url") or entry.get("server_path") or ""),
+            client_type=_normalize_mcp_client_type(
+                entry.get("type") or entry.get("transport") or entry.get("client_type")
+            ),
+            auth=auth,
+        )
+    except BaseError as exc:
+        raise ValueError(str(exc)) from None
+    return {"auth": validated.auth.model_dump(exclude_none=True)}
 
 
 def build_mcp_server_config(
@@ -201,8 +292,19 @@ def build_mcp_server_config(
         if params:
             payload["params"] = params
 
+    payload.update(_mcp_auth_kwargs({**entry, "type": transport}))
     if server_id_scope and "server_id" not in payload:
         payload["server_id"] = _stable_mcp_server_id(server_id_scope, name, payload)
+
+    # TLS 校验开关只进 ``params``：SDK ``McpServerConfig`` 没有这个字段（旧版本
+    # pydantic 默认 extra=ignore 会把顶层多余字段静默丢掉），而 ``params`` 会被
+    # ``_build_remote_mcp_config`` 原样带走，发现/worker 重建都不丢配置。
+    # 注入必须在 server_id 计算之后：server_id 参与 worker 池与工具标识，不能因为
+    # 多写一个安全开关而漂移。
+    if transport in {"sse", "streamable-http"}:
+        verify_ssl = _coerce_verify_ssl(entry.get(_MCP_VERIFY_SSL_PARAM))
+        if verify_ssl is not None:
+            payload.setdefault("params", {})[_MCP_VERIFY_SSL_PARAM] = verify_ssl
 
     return McpServerConfig(**payload)
 
@@ -215,7 +317,11 @@ def build_enabled_mcp_server_configs(
     """Build all enabled MCP server configs, skipping invalid entries."""
     configs: list[McpServerConfig] = []
     for entry in extract_enabled_mcp_server_entries(config_base):
-        cfg = build_mcp_server_config(entry, server_id_scope=server_id_scope)
+        try:
+            cfg = build_mcp_server_config(entry, server_id_scope=server_id_scope)
+        except ValueError:
+            logger.warning("skipping invalid MCP server config %r", entry.get("name"))
+            continue
         if cfg is not None:
             configs.append(cfg)
     return configs
@@ -224,7 +330,12 @@ def build_enabled_mcp_server_configs(
 async def preflight_mcp_server_reachable(
     cfg: McpServerConfig, *, timeout: float | None = None
 ) -> tuple[bool, str]:
-    """Probe HTTP MCP reachability and authentication without entering its SDK task group."""
+    """Probe HTTP MCP reachability and authentication without entering its SDK task group.
+
+    TLS 校验口径与真实建连共用 ``resolve_mcp_verify_ssl``：条目显式
+    ``verify_ssl: false`` 或全局 ``JIUWENSWARM_SSL_VERIFY=0`` 时本探活才放宽，
+    默认仍严格校验（证书链 + 主机名）。
+    """
     transport = (getattr(cfg, "client_type", "") or "").strip().lower()
     if transport not in _HTTP_MCP_TRANSPORTS:
         return True, ""
@@ -236,6 +347,9 @@ async def preflight_mcp_server_reachable(
         return False, "invalid url: empty"
 
     params = getattr(cfg, "params", None) or {}
+    verify_ssl = resolve_mcp_verify_ssl(
+        params, server_name=str(getattr(cfg, "server_name", "") or "")
+    )
     configured_timeout = _positive_timeout_s(params.get("timeout_s"))
     read_timeout = configured_timeout or _positive_timeout_s(timeout) or 10.0
     http_timeout = httpx.Timeout(
@@ -280,7 +394,9 @@ async def preflight_mcp_server_reachable(
     }
 
     try:
-        async with httpx.AsyncClient(timeout=http_timeout, follow_redirects=False) as client:
+        async with httpx.AsyncClient(
+            timeout=http_timeout, follow_redirects=False, verify=verify_ssl
+        ) as client:
             if transport == "sse":
                 # Legacy MCP SSE establishes the event stream with GET.  Only
                 # wait for response headers here; consuming the stream would
@@ -572,6 +688,7 @@ def create_mcp_tool(config_str: str) -> McpServerConfig:
 
     url = _pick_mcp_url(tool_config)
     client_type = _normalize_mcp_client_type(tool_config.get("type"))
+    auth_kwargs = _mcp_auth_kwargs(tool_config)
     params = {}
     # 前端下发的单连接器调用超时（秒）：透传到 params，
     # 供 _run_mcp_worker 按 call_tool 超时使用；非法值忽略，回落到默认 300s。
@@ -593,6 +710,7 @@ def create_mcp_tool(config_str: str) -> McpServerConfig:
             client_type="sse",
             auth_headers=headers,
             auth_query_params=query,
+            **auth_kwargs,
             params=params,
         )
 
@@ -987,7 +1105,7 @@ class McpWorkerStoppedError(RuntimeError):
 class _McpCallRequest:
     """One call_tool request handed from an invoke task to the owner task."""
 
-    __slots__ = ("tool_name", "arguments", "meta", "list_tools", "future", "request_scope")
+    __slots__ = ("tool_name", "arguments", "meta", "list_tools", "future", "request_scope", "discovery_timeout")
 
     def __init__(
         self,
@@ -996,10 +1114,12 @@ class _McpCallRequest:
         meta: dict[str, str] | None = None,
         *,
         list_tools: bool = False,
+        discovery_timeout: float | None = None,
         request_scope: tuple[str, str] | None = None,
     ) -> None:
         self.tool_name = tool_name
         self.list_tools = list_tools
+        self.discovery_timeout = discovery_timeout
         self.arguments = arguments
         self.meta = meta
         self.request_scope = request_scope
@@ -1083,11 +1203,11 @@ class _PooledMcpWorker:
         finally:
             self.inflight -= 1
 
-    async def list_tools(self) -> list[dict[str, Any]]:
+    async def list_tools(self, *, discovery_timeout: float | None = None) -> list[dict[str, Any]]:
         """经本 worker 的会话列工具，返回与工具发现相同形状的定义。"""
         if self.retiring or not self.alive:
             raise McpWorkerStoppedError(f"MCP worker unavailable: server={self.server_name}")
-        req = _McpCallRequest("tools/list", {}, list_tools=True)
+        req = _McpCallRequest("tools/list", {}, list_tools=True, discovery_timeout=discovery_timeout)
         self.inflight += 1
         try:
             await self.queue.put(req)
@@ -1162,7 +1282,11 @@ async def _run_mcp_worker(
             try:
                 # remote 的 patch 可能在调用中重连，因此整个调用也留在 owner。
                 try:
-                    if getattr(req, "list_tools", False):
+                    if getattr(req, "discovery_timeout", None) is not None:
+                        # Initial discovery retains its own timeout, distinct from registry rescans.
+                        async with asyncio.timeout(req.discovery_timeout):
+                            result = await session.list_tools(timeout=req.discovery_timeout)
+                    elif getattr(req, "list_tools", False):
                         with anyio.fail_after(min(call_timeout_s, _MCP_WORKER_LIST_TOOLS_TIMEOUT_S)):
                             listed = await session.list_tools()
                         result = listed if isinstance(listed, list) else _extract_mcp_tool_defs(listed)
@@ -1270,6 +1394,7 @@ def _build_remote_mcp_config(
         params=dict(params.get("params") or {}),
         auth_headers=dict(params.get("auth_headers") or {}),
         auth_query_params=dict(params.get("auth_query_params") or {}),
+        **_mcp_auth_kwargs({**params, "client_type": client_type}),
     )
 
 
@@ -1290,6 +1415,11 @@ async def _enter_remote_mcp_session(
 
     rebuild_cfg = _build_remote_mcp_config(params.get("server_name") or "", params, client_type)
     client = client_cls(rebuild_cfg)
+    # 自建 client 不经 ToolMgr._create_client，TLS 决策与调用超时都要在这里补打印章，
+    # 由 mcp_call_timeout_patch 的 SDK 工厂包装读取。
+    from jiuwenswarm.common.mcp_call_timeout_patch import stamp_mcp_client_verify_ssl
+
+    stamp_mcp_client_verify_ssl(client, getattr(rebuild_cfg, "params", None) or {})
     if client_type == "sse":
         from jiuwenswarm.common.mcp_call_timeout_patch import manage_sse_owner_cleanup
 
@@ -1362,8 +1492,11 @@ class _RemoteMcpCallAdapter:
     def __init__(self, client: Any) -> None:
         self._client = client
 
-    async def list_tools(self) -> list[dict[str, Any]]:
-        listed = await self._client.list_tools()
+    async def list_tools(self, *, timeout: float | None = None) -> list[dict[str, Any]]:
+        if timeout is not None:
+            listed = await self._client.list_tools(timeout=timeout)
+        else:
+            listed = await self._client.list_tools()
         # openjiuwen 客户端返回 McpToolCard 列表；也兼容 ListToolsResult 与 dict 列表。
         items = listed if isinstance(listed, list) else getattr(listed, "tools", None) or []
         defs: list[dict[str, Any]] = []
@@ -1536,6 +1669,7 @@ async def acquire_request_scoped_mcp_session(
     params: Mapping[str, Any],
     *,
     force_rebuild: bool = False,
+    _discovery: _DiscoveryScope | None = None,
 ) -> Any:
     """Return a long-lived ``_PooledMcpWorker`` for this request+connector.
 
@@ -1555,6 +1689,11 @@ async def acquire_request_scoped_mcp_session(
         worker = _request_scoped_mcp_sessions.get(key)
         if worker is not None and worker.alive:
             return worker
+        if not force_rebuild:
+            prepared = _take_discovery_worker(key, params, _discovery or _request_discovery.get())
+            if prepared is not None:
+                _request_scoped_mcp_sessions[key] = prepared
+                return prepared
         worker = _PooledMcpWorker(server_name)
         _request_scoped_mcp_sessions[key] = worker
         # create_task 会复制当前 context，但 stdio 的 task group 在 owner task 内进入，
@@ -2435,9 +2574,141 @@ def _apply_tool_filter(
     ]
 
 
+@dataclass
+class _RequestDiscovery:
+    config: dict
+    task: asyncio.Task
+    worker: _PooledMcpWorker
+    consumed: bool = False
+
+
+@dataclass
+class _DiscoveryScope:
+    request_id: str
+    pending: dict[tuple[str, str], _RequestDiscovery] = dataclass_field(default_factory=dict)
+
+
+_request_discovery: ContextVar[_DiscoveryScope | None] = ContextVar("request_mcp_discovery", default=None)
+
+
+def ensure_mcp_transport_patches() -> None:
+    """首次远程预取可能早于 Adapter 构造，两条入口共用幂等的传输层装配。"""
+    from jiuwenswarm.common.mcp_call_timeout_patch import apply_mcp_call_timeout_patch
+    from jiuwenswarm.common.mcp_http_hook import apply_mcp_http_auth_patch
+
+    apply_mcp_call_timeout_patch()
+    apply_mcp_http_auth_patch()
+
+
+def start_request_mcp_discovery(request) -> None:
+    """Pick up connectors added after the request hook without querying registry-owned names."""
+    scope = _request_discovery.get()
+    if not scope or not scope.request_id or request.request_id != scope.request_id:
+        return
+    params = request.params
+    servers = extract_request_mcp_servers(params)
+    if not servers or len(scope.pending) >= 4:
+        return
+    covered = params.get("mcp_server_list")
+    if covered is not None and not isinstance(covered, list):
+        return  # Registration reports malformed lists.
+    excluded = {str(name or "").strip() for name in covered or ()}
+    excluded.add("office-claw")
+    for name, config in servers.items():
+        key = (scope.request_id, name)
+        if name in excluded or key in scope.pending or key in _request_scoped_mcp_sessions:
+            continue
+        if _normalize_mcp_client_type(config.get("type")) not in {"sse", "streamable-http"}:
+            continue
+        if not scope.pending:
+            ensure_mcp_transport_patches()
+        snapshot = copy.deepcopy(config)
+        worker = _PooledMcpWorker(name)
+        task = asyncio.create_task(list_request_mcp_server_tools(name, snapshot, _worker=worker))
+        scope.pending[key] = _RequestDiscovery(snapshot, task, worker)
+        if len(scope.pending) == 4:
+            break
+
+
+@asynccontextmanager
+async def prefetch_request_mcp_tools(request):
+    """Keep discovery workers private until the matching request actually uses a tool."""
+    if not request.request_id:
+        yield
+        return
+    scope = _DiscoveryScope(request.request_id)
+    token = _request_discovery.set(scope)
+    try:
+        start_request_mcp_discovery(request)
+        yield
+    finally:
+        try:
+            await close_request_mcp_discovery(scope.request_id)
+        finally:
+            _request_discovery.reset(token)
+
+
+async def close_request_mcp_discovery(request_id: str) -> None:
+    """Drain unclaimed workers before publishing the request's terminal chunk."""
+    scope = _request_discovery.get()
+    if scope is None or not scope.request_id or scope.request_id != request_id:
+        return
+    scope.request_id = ""  # Invalidate copies inherited by long-lived session tasks.
+    entries = list(scope.pending.values())
+    if entries:
+        for entry in entries:
+            entry.task.cancel()
+        try:
+            await asyncio.gather(*(entry.task for entry in entries), return_exceptions=True)
+        finally:
+            await asyncio.gather(*(shutdown_pooled_mcp_worker(e.worker) for e in entries if e.worker.alive))
+            scope.pending.clear()
+
+
+def take_request_mcp_discovery(request_id: str, name: str, config: dict) -> asyncio.Task | None:
+    scope = _request_discovery.get()
+    key = (request_id, name)
+    entry = scope.pending.get(key) if scope and scope.request_id == request_id else None
+    if entry and not entry.consumed and entry.config == config:
+        entry.consumed = True
+        return entry.task
+    return None
+
+
+def _discovery_fingerprint(params: Mapping[str, Any]) -> str:
+    # The registry may modify nested auth headers in place after discovery.
+    try:
+        payload = json.dumps(dict(params), sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError):
+        return ""
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _take_discovery_worker(
+    key: tuple[str, str], params: Mapping[str, Any], scope: _DiscoveryScope | None,
+) -> _PooledMcpWorker | None:
+    if scope is None or scope.request_id != key[0]:
+        return None
+    entry = scope.pending.get(key)
+    if not entry or not entry.consumed:
+        return None
+    if not entry.worker.alive or not entry.task.done():
+        return None
+    if entry.task.cancelled() or entry.task.exception() is not None:
+        return None
+    tools, _ = entry.task.result()
+    fingerprint = entry.worker.params_fingerprint
+    if not tools or not fingerprint or fingerprint != _discovery_fingerprint(params):
+        return None
+    # Transfer ownership only here. Normal request cleanup now closes this worker.
+    return scope.pending.pop(key).worker
+
+
 async def list_request_mcp_server_tools(
     server_name: str,
     config: Mapping[str, Any],
+    *,
+    _worker: _PooledMcpWorker | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """发现单个用户连接器的 tool schema，并按 config.tool_filter 裁剪。
 
@@ -2454,13 +2725,17 @@ async def list_request_mcp_server_tools(
     if isinstance(raw, list) and not {str(name).strip() for name in raw if str(name).strip()}:
         client_type = _normalize_mcp_client_type(config.get("type")) or "stdio"
         return [], {"_mcp_client_type": client_type}
-    tool_defs, params = await _list_request_mcp_server_tools_inner(server_name, config)
+    if _worker is not None:
+        tool_defs, params = await _list_request_mcp_server_tools_inner(server_name, config, _worker)
+    else:
+        tool_defs, params = await _list_request_mcp_server_tools_inner(server_name, config)
     return _apply_tool_filter(tool_defs, config), params
 
 
 async def _list_request_mcp_server_tools_inner(
     server_name: str,
     config: Mapping[str, Any],
+    worker: _PooledMcpWorker | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """发现单个用户连接器的 tool schema（未过滤）。
 
@@ -2495,6 +2770,8 @@ async def _list_request_mcp_server_tools_inner(
                 exc,
             )
             return [], {}
+        if worker is not None:
+            return await _list_remote_mcp_connector_tools(server_name, server_cfg, client_type, worker)
         return await _list_remote_mcp_connector_tools(server_name, server_cfg, client_type)
 
     if client_type != "stdio":
@@ -2570,6 +2847,7 @@ async def _list_remote_mcp_connector_tools(
     server_name: str,
     server_cfg: Any,
     client_type: str,
+    worker: _PooledMcpWorker | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """sse/streamable-http 连接器发现：复用 openjiuwen 的高层 MCP client。
 
@@ -2599,6 +2877,9 @@ async def _list_remote_mcp_connector_tools(
         "auth_query_params": dict(getattr(server_cfg, "auth_query_params", {}) or {}),
         "params": _connector_params,
     }
+    auth = getattr(server_cfg, "auth", None)
+    if auth is not None:
+        connect_params["auth"] = auth.model_dump(exclude_none=True)
     _connector_timeout = _positive_timeout_s(_connector_params.get("timeout_s"))
     if _connector_timeout is not None:
         connect_params["timeout_s"] = _connector_timeout
@@ -2612,42 +2893,22 @@ async def _list_remote_mcp_connector_tools(
     if timeout_override is not None:
         discovery_timeout = timeout_override
 
-    # _run_mcp_worker 用 connect_params 字段经 _build_remote_mcp_config 重建 client。
-    rebuild_cfg = _build_remote_mcp_config(server_name, connect_params, client_type)
-    client = client_cls(rebuild_cfg)
-    if client_type == "sse":
-        from jiuwenswarm.common.mcp_call_timeout_patch import manage_sse_owner_cleanup
-
-        manage_sse_owner_cleanup(client)
-    # 同 _enter_remote_mcp_session：自建 client 不经 ToolMgr._create_client，需补打
-    # _jws_call_timeout，否则 mcp_call_timeout_patch 的内层 300s 默认会先掐断长调用。
-    setattr(
-        client,
-        "_jws_call_timeout",
-        _connector_timeout or _MCP_CALL_TOOL_TIMEOUT_S,
-    )
-    from jiuwenswarm.common.mcp_call_timeout_patch import disconnect_remote_mcp_client
-
     async def _discover() -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        # 两个阶段各自保留 deadline；finally 仍由进入 transport 的任务执行。
+        if worker is not None:
+            worker.params_fingerprint = _discovery_fingerprint(connect_params)
+            worker.task = asyncio.create_task(_run_mcp_worker(connect_params, worker))
+            try:
+                tools = await worker.list_tools(discovery_timeout=discovery_timeout)
+                return tools, connect_params
+            except BaseException:
+                worker.task.cancel()
+                await asyncio.gather(worker.task, return_exceptions=True)
+                raise
+
         async with AsyncExitStack() as stack:
-            stack.push_async_exit(lambda *exc: disconnect_remote_mcp_client(client, *exc))
+            session = await _enter_remote_mcp_session(stack, connect_params, client_type)
             async with asyncio.timeout(discovery_timeout):
-                connected = await client.connect(timeout=discovery_timeout)
-            if not connected:
-                raise RuntimeError("remote MCP client connect returned false")
-            async with asyncio.timeout(discovery_timeout):
-                tools = await client.list_tools(timeout=discovery_timeout)
-            tool_defs = [
-                {
-                    "name": getattr(t, "name", "") or "",
-                    "description": getattr(t, "description", "") or "",
-                    "input_params": getattr(t, "input_params", None)
-                    or getattr(t, "inputSchema", {})
-                    or {},
-                }
-                for t in (tools or [])
-            ]
+                tool_defs = await session.list_tools(timeout=discovery_timeout)
         return tool_defs, connect_params
 
     try:
@@ -2883,6 +3144,10 @@ class RequestScopedOfficeClawMcpTool(Tool):
         self._session_id = str(session_id or "")
         self._server_name = str(server_name or "")
         self._use_global_pool = bool(use_global_pool)
+        # 常驻 supervisor 只继承首轮上下文。工具携带本轮弱引用，所有权仍由请求管理。
+        scope = _request_discovery.get()
+        key = (self._request_id, self._server_name)
+        self._discovery = weakref.ref(scope) if scope and key in scope.pending else None
         self._unavailable_connectors: dict[str, str] = {}
         # 对外可改名（避免遮蔽内置工具），但远程 MCP 服务器只认原始工具名。
         self._remote_tool_name = str(remote_tool_name or getattr(card, "name", "") or "")
@@ -2928,6 +3193,7 @@ class RequestScopedOfficeClawMcpTool(Tool):
             self._server_name,
             self._params,
             force_rebuild=force_rebuild,
+            _discovery=self._discovery() if self._discovery else None,
         )
 
     async def _call_through_group_pool(self, remote_name: str, arguments: dict[str, Any]) -> Any:
@@ -3120,6 +3386,7 @@ __all__ = [
     "set_agent_office_claw_tool_ids",
     "build_enabled_mcp_server_configs",
     "build_mcp_server_config",
+    "decide_mcp_verify_ssl",
     "create_mcp_tool",
     "create_request_scoped_mcp_tool",
     "ensure_office_claw_tool_invocation_matches_active",
@@ -3145,10 +3412,12 @@ __all__ = [
     "publish_request_scoped_mcp_registration",
     "register_live_office_claw_tool_instance",
     "release_request_scoped_mcp_sessions",
+    "close_request_mcp_discovery",
     "replace_request_scoped_mcp_registration",
     "shutdown_pooled_mcp_worker",
     "resolve_active_office_claw_invocation_id",
     "resolve_active_office_claw_tool_id",
+    "resolve_mcp_verify_ssl",
     "revoke_live_office_claw_allowlist",
     "revoke_request_scoped_mcp_registration",
     "unregister_live_office_claw_tool_instance",

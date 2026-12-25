@@ -1944,6 +1944,48 @@ async def test_cancelled_feedback_stops_without_resuming_sdk():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["user", "deadline", "double_cancel"])
+async def test_research_stop_under_am_deadline(source):
+    """转译停止送达模型且取消计数保留；重复取消与期限仍重抛。
+
+    回归检视意见：守卫不得用 Task.uncancel() 归零取消计数——它是
+    turn_finalizer_rail / acp_output_tools 的取消信号。单次外部取消经
+    任务级转译标记由 AM 期限入口豁免重抛（stopped 结果送达模型、
+    计数保留为 1）；重复取消（计数高于转译级别）与工具期限仍按取消/
+    超时抛出，快照在任何分支都先落盘。
+    """
+    from jiuwenswarm.common.mcp_call_timeout_patch import _invoke_before_deadline
+
+    saved = []
+    context = SimpleNamespace(tool_call_id="research", save_state=saved.append)
+
+    async def research():
+        if source != "deadline":
+            asyncio.current_task().cancel()
+            if source == "double_cancel":
+                asyncio.current_task().cancel()
+        await asyncio.sleep(0)
+
+    async def invoke():
+        return await de._guard_user_stop(context, {"conversation_id": "cid"}, research())
+
+    task = asyncio.create_task(_invoke_before_deadline(0 if source == "deadline" else 10, invoke))
+    if source == "deadline":
+        with pytest.raises(TimeoutError):
+            await task
+    elif source == "double_cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        result = await task
+        assert result["kind"] == "stopped"
+        # 取消信号保留：收尾 rail 与 ACP 取消检测据此识别本回合已取消。
+        assert task.cancelling() == 1
+    assert saved[-1]["phase"] == "new"
+    assert saved[-1]["conversation_id"] == "cid"
+
+
+@pytest.mark.asyncio
 async def test_cancelled_during_sdk_window_translates_to_stopped_without_error_overwrite():
     """修复点3.1回归：取消落在 SDK 窗口时只落 stopped 终态。
 

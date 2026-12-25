@@ -543,8 +543,10 @@ def build_code_skill_use(params: dict[str, Any], ctx: SwarmBuildContext) -> Any:
         is_skill_retrieval_enabled,
     )
     from jiuwenswarm.server.runtime.skill import load_execution_disabled_skills
+    from jiuwenswarm.server.runtime.skill.skill_manager import apply_skill_refresh_env_defaults
 
     try:
+        apply_skill_refresh_env_defaults()
         inp = CodeSkillUseInput.resolve(params, ctx)
         skill_mode = (
             SkillUseRail.SKILL_MODE_AUTO_LIST

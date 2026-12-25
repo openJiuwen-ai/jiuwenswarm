@@ -85,8 +85,10 @@ def test_offline_section_carriers(language: str) -> None:
 def test_safety_relay_merge_present() -> None:
     cn = build_prompt_snapshot(assemble("cn"), language="cn")
     text = {s.name: s.text for s in cn.sections}["deletion_protocol"]
-    assert "移入系统回收站" in text
     assert "同卷软删除回退" in text
+    assert "不得擅自将“删除”指令曲解" in text
+    # 去重：回收站默认已由第 2 步覆盖，段尾不再重复「默认优先移入系统回收站」。
+    assert "默认优先移入系统回收站" not in text
 
 
 def test_thinking_discipline_three_contradictions_applied() -> None:
@@ -210,26 +212,33 @@ def test_deletion_scope_disambiguation_present() -> None:
     assert "internal data directories" in text_en
 
 
-def test_response_language_field_note_removed() -> None:
-    """语言字段说明已删：语言口径只看运行时语言；JSON 示例字段本身保留。"""
+def test_response_message_format_shortened() -> None:
+    """消息说明已缩短：删长 JSON 块，preferred_response_language 仅作为运行时会话事实提及。"""
     for language in LANGUAGES:
         snapshot = build_prompt_snapshot(assemble(language), language=language)
         text = {s.name: s.text for s in snapshot.sections}["response"]
-        assert '"preferred_response_language"' in text
+        assert "```json" not in text
         assert "用户期望的回复语言" not in text
         assert "The user's preferred response language" not in text
+        assert "preferred_response_language" in text
 
 
-def test_final_reply_restate_disambiguation_present() -> None:
-    """520「完整复述」与思考纪律「严禁复述上下文」作用域消歧，且不引用段号。"""
+def test_final_reply_shortened() -> None:
+    """520 精简版：保留多部分问题、场景指引、中间轮次安抚三处语义；不引用段号。"""
     cn = build_prompt_snapshot(assemble("cn"), language="cn")
     text_cn = {s.name: s.text for s in cn.sections}["final_visible_reply"]
-    assert "与「思考纪律」一节不冲突" in text_cn
-    assert "reasoning_content" in text_cn
+    assert "与思考过程无关" in text_cn
+    assert "思考纪律" in text_cn
     assert "410" not in text_cn
+    assert "不铺过程流水账" in text_cn
+    assert "多部分问题" in text_cn
+    assert "中间轮次" in text_cn
 
     en = build_prompt_snapshot(assemble("en"), language="en")
     text_en = {s.name: s.text for s in en.sections}["final_visible_reply"]
-    assert '"Thinking discipline" section' in text_en
-    assert "reasoning_content" in text_en
+    assert "thinking process" in text_en
+    assert "thinking discipline" in text_en
     assert " 410" not in text_en
+    assert "process log" in text_en
+    assert "multi-part question" in text_en
+    assert "Intermediate turns" in text_en

@@ -87,8 +87,7 @@
 - 已盘点/理解/检视/验证：本次 9 个代码文件 + 2 个测试文件全部经 diff 级自我检视；
   测试证据如上表。
 - 资料同步：新建 S_27 spec（memory 域首份）；本 feature；config.yaml 模板注释。
-  `agents/harness/AGENTS.md` 的 specs 索引未列 S_27——按该域约定索引由维护者随
-  归档域更新，本次不改其"已归档域"清单（memory 域是否纳入声明由域 owner 决策）。
+  `agents/harness/AGENTS.md` 的 specs 索引已补列 S_27，本域清单与归档域保持一致。
 
 ## 已知遗留
 

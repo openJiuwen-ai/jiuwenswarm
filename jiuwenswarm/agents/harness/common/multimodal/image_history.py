@@ -33,6 +33,7 @@ from jiuwenswarm.agents.harness.common.multimodal.image_reference import (
     _IMAGE_ATTACHED_LINE_RE,
     _IMAGE_OMITTED_TEXT_RE,
     _IMAGE_REFERENCE_LINE_RE,
+    _READ_FILE_IMAGE_META_LINE_RE,
     _READ_FILE_IMAGE_TEXT_RE,
     _build_image_state_line,
     _message_image_states,
@@ -423,13 +424,15 @@ def _read_file_omitted_paths(messages: list[Any]) -> set[str]:
     """收集「路径说明行 + ``[image omitted: ...]`` 占位」配对的 read_file 图路径。
 
     read_file 注入的图没有引用行 / 状态行：预算卸载或 unsafe 摘图只把像素块换成
-    ``[image omitted: ...]`` 文本，前面的 ``Image loaded from read_file: <path>``
-    说明行仍然保留。若只按引用行 + 状态行判定「已处理」，成员侧
-    ``ensure_manifest_images_referenced`` 会把说明行里的路径当成未处理清单图，重新
-    补引用行并把已卸载的图再次物化（预算淘汰失效 / unsafe 摘图后再次出图）。
+    ``[image omitted: ...]`` 文本，前面的 ``Image loaded from read_file: <path>`` /
+    ``Image file read: <path>`` 说明行仍然保留。若只按引用行 + 状态行判定「已处理」，
+    成员侧 ``ensure_manifest_images_referenced`` 会把说明行里的路径当成未处理清单图，
+    重新补引用行并把已卸载的图再次物化（预算淘汰失效 / unsafe 摘图后再次出图）。
 
-    只认**相邻**配对：说明行之后的下一个非空文本行必须是 omitted 占位；非文本 part
-    （图片块）或其它文本都会打断配对，避免把更早的说明行与后面的无关占位误配。
+    只认**相邻**配对：说明行之后到 omitted 占位之间只允许出现已知元信息行
+    （``format:`` / ``size_bytes:`` / ``Image bytes ...`` 等，真实 read_file 输出把它
+    们与说明行放在同一文本块）；非文本 part（图片块）或其它文本都会打断配对，避免把
+    更早的说明行与后面的无关占位误配。
     """
 
     paths: set[str] = set()
@@ -452,6 +455,9 @@ def _read_file_omitted_paths(messages: list[Any]) -> set[str]:
                 if pending_source and _IMAGE_OMITTED_TEXT_RE.match(stripped):
                     paths.add(normalize_image_path(pending_source))
                     pending_source = None
+                    continue
+                if pending_source and _READ_FILE_IMAGE_META_LINE_RE.match(stripped):
+                    # 元信息行不打断配对：真实 read_file 输出说明行后紧跟这些行。
                     continue
                 pending_source = None
     return paths

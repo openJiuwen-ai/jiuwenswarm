@@ -108,7 +108,7 @@ class TestMigrate:
         rail._migrate(agent.system_prompt_builder)
         text = agent.system_prompt_builder.get_section("final_visible_reply").content["cn"]
         assert "50-70" not in text
-        assert "按交付物复杂度与受众需求完整呈现" in text
+        assert "简单问题直接答，复杂交付按需要展开" in text
 
 
 class TestSourceMissingGuard:

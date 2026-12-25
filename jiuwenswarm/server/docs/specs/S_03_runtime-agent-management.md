@@ -7,10 +7,18 @@
 | 类型 | spec |
 | 编号 / slug | S_03 / runtime-agent-management |
 | 关联模块 | jiuwenswarm/server/runtime/{agent_manager.py, tenant_agent_pool.py, agent_warm_pool.py, agent_adapter/, a2ui/, debug_trace/, session/, skill/, workspace/, agent_config_service.py, prewarm.py, proactive_adapter.py, team_binding_store.py, team_entity_store.py, team_snapshot_refresh.py} |
-| 最近一次修订日期 | 2026-12-09 |
-| 关联 feature | F_08_checkpointer-jsonl-backend.md |
+| 最近一次修订日期 | 2026-12-21 |
+| 关联 feature | F_08_checkpointer-jsonl-backend.md、[F_11 默认会话的首轮准备](../features/F_11_chat-startup.md) |
 
 ## 范围 / 边界
+
+默认 OfficeClaw 流式对话可在请求前钩子期间只读检查路径。钩子通过且租户、存储配置仍匹配后，
+才重新解析迁移来源、迁移和预读 JSONL。团队请求跳过提前建连与预读，缺省模式按租户会话记录核对。
+普通预取失败时记录告警，交由适配器按原流程校验、迁移和恢复。已确认的迁移异常必须阻止分发。
+请求取消、前置钩子拒绝、正式恢复失败仍向调用方传播。
+临时会话和交互任务使用适配器绑定的检查点。会话适配器输出终帧前关闭未移交的 MCP 预取连接。
+若 JSONL 实例启用后才检测到旧 SQLite 库，且迁移策略未关闭，共享实例和会话适配器均拒绝复用
+该根目录，待重启后执行迁移。缓存命中只检查已发现的冲突，不重复探测磁盘。
 
 ### 本规约管什么
 
@@ -64,9 +72,57 @@
 10. **企业版冷加载 best-effort**：每个 `reload_*_from_gateway_db` 调用失败只记 warning，不阻断 AgentServer 启动——用户配置 PVC 缺表或缺字段不应让进程起不来。
 11. **code.normal/plan 首建与重载共享工具懒加载策略**：首次创建的 None/空白 sub_mode 默认 normal；后续 `create_instance(sub_mode=None)` 沿用保存的 profile，并把有效 sub_mode 传入 rail 装配及后续 session 子 adapter，显式 normal/空白可切回 normal。首建按入参规范化后的 sub_mode 排队并显式传给 builder，配置热重载未传该参数时使用 `_session_instance_sub_mode`；仅 normal/plan 装配 `ProgressiveToolRail`。code.team 对齐普通 team，首建和完整/部分重载均不新增该 rail；历史误挂实例在 configure 成功后注销。单 agent 复用 `react.tool_lazy_load` 的开关、模型白名单及请求级 MCP allowlist，配置缺省重载保持既有 rail；编码记忆、LSP、模式切换与计划审批工具保持 eager，最终可见性仍受模式、技能门控及 `disabled_tools` 约束。一次 code 挂载仅记录一条带 `[JiuwenSwarmCodeAdapter]` 和规范化 sub_mode 的适配器日志。普通 agent/team 的装配、日志及重载策略不因此改变。
 12. **Flash 身份文件与内置记忆**：请求准备须保留并装配当前工作区的身份上下文，同时遵守禁用工具与渐进式工具可见范围；不同工作区不能共享身份内容。上下文组件读取禁用工具配置异常时记录警告并回退为空列表，与普通 agent 对齐，不改变实际工具禁用组件的校验。开启内置记忆时，完整 embedding 配置照常使用；配置缺失时不得因此丢失整个记忆工具，按 SDK 的无 embedding 接口进入关键词检索路径。当前 SDK 的索引重开仍有已知缺陷，不能据此认定该检索跨重开可用。
-13. **Checkpointer 后端可配置与多租户目录隔离**：进程级共享入口（`checkpoint_db.ensure_persistent_checkpointer`）与租户/工作区级入口（`interface_deep.JiuWenSwarmDeepAdapter.set_checkpoint`）统一调用 `checkpoint_db.get_configured_checkpoint_type` / `build_checkpointer_conf` / `attach_enterprise_db_client_if_needed` / `create_or_reuse_checkpointer`，禁止再硬编码 `PersistenceCheckpointerProvider` 或 `type="persistence"`。后端大类优先级固定为 `CHECKPOINT_TYPE` > `config.yaml:checkpointer.type` > `"persistence"`，入口仅接受受支持类型白名单（`persistence` / `jsonl` / `in_memory`），非法类型与非法配置参数（`ValueError`）直接 fail-fast 向上抛出、不回退到共享 checkpointer；`CHECKPOINT_DB_TYPE` 与之正交，仅在 `type=="persistence"` 内部生效，在 `type=="jsonl"` 时忽略。`type=="jsonl"` 装配侧严禁主动注入 `db_type` / `db_path` / `db_client`，`checkpointer.conf` 其余键原样透传，由 `JsonlCheckpointerOptions.from_conf()` 按 6 键白名单（`root` / `max_segment_bytes` / `max_segment_events` / `fsync` / `max_open_handles` / `idle_timeout_seconds`）做严格校验并对未知键 fail-fast 抛 `ValueError`；未设覆盖根路径时直接落入调用入口的 `.checkpoint` 目录，严禁二次拼接 `.checkpoint`；配置全局 `CHECKPOINT_JSONL_ROOT`（或 `checkpointer.conf.root`）时，共享入口落 `<root>`，存在独立工作区的多租户入口自动追加 `<service_id>/<agent_id>` 子目录。针对 `type=="jsonl"`，`create_or_reuse_checkpointer` 在当前进程内按规范化目录 `root.resolve()` 复用唯一 `JsonlCheckpointer` 实例（按 `root` 做 single-flight 并发去重，复用命中但非 `root` 参数不一致时记 warning），避免共享入口与 Adapter 入口同指一目录时触发 `SessionLockConflictError`；不同目录的多租户入口仍保持独立实例且不覆盖进程全局默认。`config.yaml` 模板须保留 `checkpointer: { type: persistence, conf: {} }`，防止启动清理删除用户覆盖配置。
+13. **Checkpointer 后端可配置与多租户目录隔离**：进程级共享入口（`checkpoint_db.ensure_persistent_checkpointer`）与租户/工作区级入口（`interface_deep.JiuWenSwarmDeepAdapter.set_checkpoint`）统一调用 `checkpoint_db.get_configured_checkpoint_type` / `build_checkpointer_conf` / `attach_enterprise_db_client_if_needed` / `create_or_reuse_checkpointer`，禁止再硬编码 `PersistenceCheckpointerProvider` 或 `type="persistence"`。后端大类优先级固定为 `CHECKPOINT_TYPE` > `config.yaml:checkpointer.type` > `"persistence"`，入口仅接受受支持类型白名单（`persistence` / `jsonl` / `in_memory`），非法类型与非法配置参数（`ValueError`）直接 fail-fast 向上抛出、不回退到共享 checkpointer；`CHECKPOINT_DB_TYPE` 与之正交，仅在 `type=="persistence"` 内部生效，在 `type=="jsonl"` 时忽略。`type=="jsonl"` 装配侧严禁主动注入 `db_type` / `db_path` / `db_client`，`checkpointer.conf` 其余键原样透传，由 `JsonlCheckpointerOptions.from_conf()` 按 6 键白名单（`root` / `max_segment_bytes` / `max_segment_events` / `fsync` / `max_open_handles` / `idle_timeout_seconds`）做严格校验并对未知键 fail-fast 抛 `ValueError`；未设覆盖根路径时直接落入调用入口的 `.checkpoint` 目录，严禁二次拼接 `.checkpoint`；配置全局 `CHECKPOINT_JSONL_ROOT`（或 `checkpointer.conf.root`）时，共享入口落 `<root>`，存在独立工作区的多租户入口自动追加 `<service_id>/<agent_id>` 子目录。针对 `type=="jsonl"`，`create_or_reuse_checkpointer` 在当前进程内按规范化目录 `root.resolve()` 复用唯一 `JsonlCheckpointer` 实例（按 `root` 做 single-flight 并发去重，复用命中但非 `root` 参数不一致时记 warning），避免共享入口与 Adapter 入口同指一目录时触发 `SessionLockConflictError`；不同目录的多租户入口仍保持独立实例且不覆盖进程全局默认。`config.yaml` 模板须保留 `checkpointer: { type: persistence, conf: {}, migration: {} }`，防止启动清理删除用户覆盖配置。
+
+14. **SQLite 到 JSONL 的启动恢复**：旧库按共享或租户原有的 persistence 基础目录解析为 `checkpoint.db`，并独立解析生效的 JSONL 根目录。共享入口与租户入口都须等待该目标根目录的迁移检查完成后再发布 checkpointer。配置优先级为 `CHECKPOINT_MIGRATION_MODE` > `checkpointer.migration.mode` > `startup`。`off` 关闭导入，`verify` 检查并生成报告，`startup` 校验后发布可迁移的会话。根锁等待由 `CHECKPOINT_MIGRATION_LOCK_TIMEOUT_SECONDS` > `checkpointer.migration.lock_timeout_seconds` > 30 秒控制。超时与整库迁移错误使对应 checkpointer 未就绪，租户不转用共享实例。已有日志以会话为提交单位，按实体补齐旧轮次，保留目标当前状态。会话级冲突保留现有数据并报告。发布凭据、报告、备份和删除墓碑位于目标根目录的 `.migration/` 下。正常关闭先停止请求入口并收尾在途写入，再由自有 SQLite checkpointer 执行 PASSIVE checkpoint 后 dispose。相关故障见 [B_16](../bugfix/B_16_sqlite-to-jsonl-context-recovery.md)。
+
+15. **模型超时**。直接 error 与 controller 的 task_failed.metadata 均经 `build_chat_error_event` 转换。保留原错误字符串，通过 `error_details.error_code` 传递 Core 框架错误码，按 stage 输出 `llm_first_chunk_timeout`、`llm_idle_chunk_timeout` 或 `llm_request_timeout`。error_details 只透传允许的诊断字段。缺少本次调用的上下文占用率时返回 null。详见 B_17 和 harness S_07。
 
 ## 接口契约
+
+### chat.error 结构化错误
+
+`server/utils/stream_utils.py:build_chat_error_event(source, message, *, default_code=None)`
+是模型异常与通用执行错误的归一化入口。wire 载荷保留 `event_type="chat.error"`、
+用户可读的 `error`，存在有效分型时携带字符串 `code`；诊断信息放在受限的
+`error_details`，不将整个结构化 payload 转成用户错误文案。
+
+- 结构化字段依次读取 `code`、`error_code`、`finish_reason`，忽略空值和占位字符串；
+  兼容 `soft_stop_recovery_exhausted` 及白名单 `error_type`。
+- 异常对象沿 `cause` / `__cause__` 防环遍历，读取字符串码、`details.code/error_code`、
+  HTTP 413；`MemoryError` 与白名单 guard 类型提供兼容分型。整数框架状态码不改写为字符串。
+- `error_details.stage` 为 `first_chunk`、`idle_chunk`、`request` 时，统一使用
+  `llm_<stage>_timeout`，允许覆盖通用生产者码，诊断字段仅按构造器白名单透传。
+- 没有结构化分型时依次识别图片审核、请求过大、本地内存、空响应、重复输出，最后才用
+  `default_code`。通用错误出口使用 `default_internal_error_code(message)`：正文含
+  `Error code: 401` 且没有具体分型时不补码，保留下游原有认证分类。
+- `extract_chat_error_message` 依次取 `error`、`message`、标量 `output`、默认文案，
+  不直接序列化整个字典。unary RPC 的错误仍为 RPC payload，不附加 `event_type`；
+  COMMAND_GOAL 未处理及异常出口分别携带 `goal_command_unhandled`、`goal_command_error`。
+
+#### 错误码产生位置与消费边界
+
+下表登记本次补齐的出口及兼容分型；已有具体上游字符串码继续透传。
+
+| 产生位置 | code |
+|---|---|
+| `interface.py` | `goal_command_unhandled`、`goal_command_error`、`stateless_rpc_error`、`team_plan_approval_invalid`、`turn_stalled`、通用 `internal_error` |
+| `interface_deep.py` | `invalid_request`、`mcp_registry_error`、`model_not_configured`、`rsi_harness_selection_failed`、`stale_cron_permission_resume`、`DEEPRESEARCH_CHECKPOINT_UNCERTAIN`、通用 `internal_error` |
+| `deep/stream_parse.py`、`utils/stream_utils.py` | `execution_error`、通用 `internal_error`；优先保留上游码及词法细分 |
+| `team_helpers.py` | `team_runtime_inactive`、`team_create_failed`、`team_internal_error`、`team_interact_failed`、`team_member_error`；斜杠错误优先 `code/error_code`，否则 `team_slash_command_failed` |
+| `skill_turbo/executor.py` | `skill_turbo_plan_code_invalid`、`skill_turbo_plan_code_load_failed`、`skill_turbo_execution_timeout`、`skill_turbo_execution_error`、`skill_turbo_node_error` |
+| `handlers/session.py` | `session_history_not_found` |
+| `gateway/channel_manager/channel_manager.py` | `cron_delivery_failed` |
+| `agents/harness/common/auto_harness/service.py` | `auto_harness_task_running`、`auto_harness_activate_failed`、`auto_harness_interaction_missing`、`auto_harness_interaction_id_missing` |
+| harness context-overflow / retry rails | `context_overflow_circuit_break`、`llm_first_chunk_timeout`、`llm_idle_chunk_timeout`、`llm_request_timeout`、`model_repeated_output`、`llm_retry_exhausted` |
+| 统一构造器兼容与词法分型 | `image_url_unsafe`、`request_too_large`、`local_memory_exhausted`、`model_empty_response`、`model_repeated_output`；`TurnStalled` → `turn_stalled`、`context_overflow_circuit_break` → 同名码 |
+
+这些字符串是后端传输契约，不表示每个客户端已有专用文案。RelayClaw 的逐码映射在本仓
+没有验证证据，状态为待消费方核对；本改动不宣称同步完成下游映射。裸 401 保持既有分类入口。
+相关根因与验证见 [B_21](../bugfix/B_21_chat-error-structured-codes.md)。
+
+修改错误出口时，同时核对 dict / typed / response、controller task_failed / answer error、
+adapter 顶层异常 / run_failure、unary / streaming，并覆盖具体码优先、裸 401、通用默认码场景。
 
 ### AgentManager（简化）
 

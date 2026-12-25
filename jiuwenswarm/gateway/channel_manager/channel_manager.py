@@ -468,7 +468,7 @@ class ChannelManager(ABC):
             params={},
             timestamp=time.time(),
             ok=False,
-            payload={"event_type": "chat.error", "error": error_text},
+            payload={"event_type": "chat.error", "code": "cron_delivery_failed", "error": error_text},
             event_type=EventType.CHAT_ERROR,
         )
         web_channel = self._get_channel_by_id("web")

@@ -208,7 +208,13 @@ def _browser_runtime_enabled() -> bool:
         or read_env("BROWSER_RUNTIME_MCP_ENABLED")
         or ""
     ).strip().lower()
-    return value in {"1", "true", "yes", "on"}
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    from jiuwenswarm.agents.harness.common.browser_env import (
+        resolve_browser_resource_provider,
+    )
+
+    return bool(resolve_browser_resource_provider())
 
 
 def _resolve_prompt_channel(session_id: str | None = None) -> str:

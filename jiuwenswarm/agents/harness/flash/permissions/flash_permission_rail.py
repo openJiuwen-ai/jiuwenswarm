@@ -145,12 +145,6 @@ class FlashPermissionRail(SkillTurboPermissionRail):
             return "flash:" + compute_batch_allow_key(tool_call)
         return super()._get_auto_confirm_key(tool_call)
 
-    def _apply_decision(self, ctx, tool_call, tool_name, decision):
-        if isinstance(decision, RejectResult):
-            # SDK sibling calls share extra; a rejected call must not skip a sibling.
-            ctx.extra = dict(ctx.extra)
-        return super()._apply_decision(ctx, tool_call, tool_name, decision)
-
     def _reject_projected_call(self, ctx, tool_call, result, permission_message):
         if result.matched_rule and result.matched_rule == _ARGUMENT_ERRORS.get(tool_call.name):
             logger.info(

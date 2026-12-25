@@ -98,7 +98,7 @@ def assemble_flash(monkeypatch):
 
         # 保留真实的声明、Flash 过滤、组件构造和 enabled 门禁；隔离无关组件。
         real_builders = {
-            "_build_agent_rails", "_build_stream_event_rail",
+            "_build_agent_rails", "_build_stream_event_rail", "_build_task_planning_rail",
             "_build_skill_turbo_delivery_summary_rail",
         }
         for name in dir(JiuwenSwarmFlashAdapter):

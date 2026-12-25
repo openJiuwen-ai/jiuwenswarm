@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import json
 import locale
 import logging
@@ -29,6 +30,7 @@ from openjiuwen.core.sys_operation.shell_process_registry import (
     unregister_shell_process,
 )
 
+from jiuwenswarm.common.pip_isolation_patterns import FALLBACK_PIP_MUTATION_RE
 from jiuwenswarm.common.utils import get_agent_workspace_dir
 
 logger = logging.getLogger(__name__)
@@ -511,18 +513,152 @@ def _normalize_windows_paths_for_bash(command: str) -> str:
     return _UNQUOTED_WINDOWS_PATH_PATTERN.sub(replace_path, normalized)
 
 
+def _is_executable_file(path: str) -> bool:
+    try:
+        return bool(path) and os.path.isfile(path) and os.access(path, os.X_OK)
+    except OSError:
+        return False
+
+
+_POSIX_SHELL_FALLBACK_DIRS = ("/data/app/bin", "/usr/local/bin", "/usr/bin", "/bin")
+_POSIX_SHELL_METACHARACTERS = frozenset("|&;<>()$`\\*?[]{}~!\n\r")
+_POSIX_SHELL_BUILTINS = frozenset(
+    {
+        ".", "alias", "bg", "break", "cd", "continue", "eval", "exec", "exit",
+        "export", "fg", "for", "function", "if", "jobs", "return", "set",
+        "shift", "source", "then", "else", "elif", "fi", "do", "done", "case",
+        "esac", "trap", "ulimit", "umask", "unset", "until", "wait", "while",
+    }
+)
+_POSIX_SHELL_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _posix_shell_probe_paths(name: str) -> list[str]:
+    paths: list[str] = []
+    if name == "sh":
+        override = (os.environ.get("JIUWEN_SHELL_PATH") or "").strip()
+        if override:
+            paths.append(override)
+    resolved = shutil.which(name)
+    if resolved:
+        paths.append(resolved)
+    for directory in _POSIX_SHELL_FALLBACK_DIRS:
+        paths.append(f"{directory.rstrip('/')}/{name}")
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for path in paths:
+        if path not in seen:
+            seen.add(path)
+            deduped.append(path)
+    return deduped
+
+
+def _posix_shell_candidates(name: str) -> list[str]:
+    return [path for path in _posix_shell_probe_paths(name) if _is_executable_file(path)]
+
+
+def _has_unquoted_shell_metacharacter(command: str) -> bool:
+    quote: str | None = None
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if quote is not None:
+            if char == "\\" and quote == '"':
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+            elif quote == '"' and char in {"$", "`"}:
+                return True
+            index += 1
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            index += 1
+            continue
+        if char == "\\":
+            return True
+        if char in _POSIX_SHELL_METACHARACTERS:
+            return True
+        index += 1
+    return False
+
+
+def _direct_exec_argv(command: str) -> list[str] | None:
+    if not command or _has_unquoted_shell_metacharacter(command):
+        return None
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return None
+    if not argv:
+        return None
+    first = argv[0]
+    if _POSIX_SHELL_ASSIGNMENT_RE.match(first):
+        return None
+    base = first.rsplit("/", maxsplit=1)[-1].lower()
+    if base.endswith(".exe"):
+        base = base[:-4]
+    if base in _POSIX_SHELL_BUILTINS:
+        return None
+    return argv
+
+
 def _available_unix_shell(prefer_bash: bool) -> Sequence[str]:
-    if prefer_bash:
-        bash = shutil.which("bash")
-        if bash:
-            return [bash, "-lc"]
-    sh = shutil.which("sh") or "/bin/sh"
-    return [sh, "-lc" if prefer_bash else "-c"]
+    name = "bash" if prefer_bash else "sh"
+    for candidate in _posix_shell_candidates(name):
+        return [candidate, "-lc" if prefer_bash else "-c"]
+    raise RuntimeError(
+        f"No executable POSIX shell '{name}' is available on this system "
+        f"(probed: {', '.join(_posix_shell_probe_paths(name))})."
+    )
+
+
+def _resolve_execution_plans(command: str, shell_type: str) -> tuple[tuple[list[str] | str, bool, str], ...]:
+    normalized = _normalize_shell_type(shell_type)
+    if _host_is_windows():
+        return (_resolve_execution_plan(command, shell_type),)
+    if normalized == "auto":
+        plans: list[tuple[list[str] | str, bool, str]] = []
+        # Preserve base auto semantics: prefer bash (login shell -lc) when it is
+        # executable, and fall back to sh only on hosts without executable bash
+        # (e.g. OHOS normal-mode sandbox). Direct argv stays the last fallback
+        # for X_OK-but-EACCES hosts.
+        for name in ("bash", "sh"):
+            flag = "-lc" if name == "bash" else "-c"
+            for candidate in _posix_shell_candidates(name):
+                plans.append(([candidate, flag, command], False, name))
+        argv = _direct_exec_argv(command)
+        if argv is not None:
+            plans.append((argv, False, "direct"))
+        if plans:
+            return tuple(plans)
+        raise RuntimeError(
+            "No executable POSIX shell is available on this system "
+            f"(probed: {', '.join(_posix_shell_probe_paths('bash') + _posix_shell_probe_paths('sh'))})."
+        )
+    if normalized == "sh":
+        plans = [([candidate, "-c", command], False, "sh") for candidate in _posix_shell_candidates("sh")]
+        if plans:
+            return tuple(plans)
+        raise RuntimeError(
+            "No executable POSIX shell 'sh' is available on this system "
+            f"(probed: {', '.join(_posix_shell_probe_paths('sh'))})."
+        )
+    if normalized == "bash":
+        plans = [([candidate, "-lc", command], False, "bash") for candidate in _posix_shell_candidates("bash")]
+        if plans:
+            return tuple(plans)
+        raise RuntimeError(
+            "No executable POSIX shell 'bash' is available on this system "
+            f"(probed: {', '.join(_posix_shell_probe_paths('bash'))})."
+        )
+    return (_resolve_execution_plan(command, shell_type),)
 
 
 def _resolve_execution_plan(command: str, shell_type: str) -> tuple[list[str] | str, bool, str]:
     normalized = _normalize_shell_type(shell_type)
-    is_windows = os.name == "nt"
+    is_windows = _host_is_windows()
 
     if is_windows:
         if normalized == "auto":
@@ -558,8 +694,10 @@ def _resolve_execution_plan(command: str, shell_type: str) -> tuple[list[str] | 
             return [exe, flag, _normalize_windows_paths_for_bash(command)], False, normalized
         raise RuntimeError(f"Unsupported shell_type for Windows: {normalized}")
 
-    if normalized == "auto":
-        normalized = "bash" if shutil.which("bash") else "sh"
+    if normalized in {"", "auto"}:
+        # _resolve_execution_plan only handles explicit shells after auto; the
+        # candidate list path is used at runtime by _resolve_execution_plans.
+        return _resolve_execution_plans(command, "auto")[0]
     if normalized == "powershell":
         exe = shutil.which("pwsh") or shutil.which("powershell")
         if not exe:
@@ -805,7 +943,17 @@ def _strip_track_b_keys(env: dict[str, str]) -> dict[str, str]:
     return {key: value for key, value in env.items() if key not in blocked}
 
 
-def _build_subprocess_env(extra_env: dict[str, str] | None) -> dict[str, str]:
+# 同步路径的注入绑定解码假设：仅父侧按 UTF-8 严格解码的 bash/sh 注入；
+# cmd/powershell 走字节捕获 + _decode_child_output 单编码探测，不注入。
+_UTF8_DECODE_BOUND_SHELLS = frozenset({"bash", "sh"})
+
+
+def _build_subprocess_env(
+    extra_env: dict[str, str] | None,
+    *,
+    inject_utf8: bool = False,
+    shell_name: str | None = None,
+) -> dict[str, str]:
     """Merge skill-injected env vars into a copy of os.environ.
 
     ``os.environ`` 拷贝先按 Track B 黑名单过滤，再 merge ``extra_env``：skill
@@ -816,13 +964,372 @@ def _build_subprocess_env(extra_env: dict[str, str] | None) -> dict[str, str]:
     On Windows, also prepend common tool directories to subprocess PATH
     to mitigate PATH inconsistencies between the agent process and the
     spawned shell (python, officecli, etc.).
+
+    UTF-8 编码环境注入（issue #8758）默认关闭，仅 command_tools 的两条
+    spawn 路径显式开启，按解码假设绑定：
+
+    - ``inject_utf8=True`` 且 ``shell_name`` 落在 bash/sh（同步路径）：父侧
+      按 UTF-8 严格解码子进程输出，需要子进程同为 UTF-8——未声明编码的
+      Python 子进程在中文 locale (cp936) 下按 GBK 编码管道输出，正是中文
+      回显乱码的根源。
+    - cmd/powershell 同步路径不注入：父侧走字节捕获 +
+      ``_decode_child_output`` 单编码探测，注入会制造 cp936(内建/原生程序)
+      与 UTF-8(python 子进程) 混合流，Python 段被 GB18030 静默误解，而纯
+      cp936 流原本即可正确解码。
+    - ``shell_name=None``（background 路径）：stdout/stderr 走 DEVNULL，
+      无父侧解码假设，全部 shell 注入（后台子进程落盘/日志统一 UTF-8）。
+    - FlashBashTool 等共享调用方保持默认（不注入）：SDK bash 工具路径父侧
+      按 ``locale.getpreferredencoding`` (cp936) 解码，单方面注入会让
+      UTF-8 子进程输出被 cp936 静默误解（如「项目周报」→「椤圭洰鍛ㄦ姤」
+      且不触发 UTF-8 回退），须与 agent-core 解码策略配对修改后才可放开
+      （B_37 检视决策）。
+
+    ``setdefault`` 保证用户/父进程显式设置的值优先（含 ``extra_env`` 随后
+    merge 的覆盖）。注入仅影响 CPython 子进程（shell 自身与原生程序不读
+    这两个变量）。POSIX 不注入：父侧按 ``locale.getpreferredencoding`` 解
+    码，与子进程 locale 管道契约自洽，强注 UTF-8 反而会在 legacy locale
+    宿主上错位。
     """
     merged = _strip_track_b_keys(dict(os.environ))
-    if os.name == "nt":
+    if _host_is_windows():
         _prepend_windows_tool_paths(merged)
+        if inject_utf8 and (shell_name is None or shell_name in _UTF8_DECODE_BOUND_SHELLS):
+            merged.setdefault("PYTHONUTF8", "1")
+            merged.setdefault("PYTHONIOENCODING", "utf-8")
     if extra_env:
         merged.update(extra_env)
     return merged
+
+
+_FALLBACK_PIP_MUTATION_RE = FALLBACK_PIP_MUTATION_RE
+
+
+def _set_env_case_insensitive(env: dict[str, str], name: str, value: str) -> None:
+    upper = name.upper()
+    for key in list(env):
+        if key.upper() == upper:
+            env[key] = value
+            return
+    env[name] = value
+
+
+def _isolation_shell_hint(command: str, shell_type: str | None = None) -> str | None:
+    normalized = _normalize_shell_type(shell_type or "auto")
+    if normalized == "powershell":
+        return "powershell"
+    if normalized == "auto":
+        if os.name == "nt" and (
+            _unwrap_powershell_command(command) is not None
+            or _looks_like_powershell(command)
+        ):
+            return "powershell"
+        return None
+    if normalized in {"cmd", "bash", "sh"}:
+        return normalized
+    return None
+
+
+def _fallback_command_mutates_pip(command: str) -> bool:
+    return bool(_FALLBACK_PIP_MUTATION_RE.search(command or ""))
+
+
+def _command_mutates_pip(command: str) -> bool:
+    try:
+        from jiuwenswarm.server.runtime import pip_env
+
+        return pip_env.is_pip_mutation_command(command)
+    except Exception:  # noqa: BLE001 - fall back to regex when parser is unavailable
+        return _fallback_command_mutates_pip(command)
+
+
+_PIP_DESTINATION_ENV_KEYS = ("PIP_TARGET", "PIP_PREFIX", "PIP_ROOT")
+
+
+def _normalize_env_path(value: object) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        return os.path.normcase(os.path.normpath(raw))
+    except Exception:  # noqa: BLE001
+        return raw.lower()
+
+
+_PROJECT_INTERPRETER_NAMES = (
+    "python.exe",
+    "python.bat",
+    "python.com",
+    "python3.exe",
+    "python",
+    "python3",
+)
+
+
+def _path_first_entry_selects_project_env(value: str, isolation_scripts: str) -> bool:
+    """True when the first PATH entry of an explicit env map hosts an interpreter.
+
+    Selecting a project env by putting its Scripts/bin first (without
+    VIRTUAL_ENV/CONDA_PREFIX) is still an explicit selection; benign commands
+    must honor it instead of being redirected to the isolation venv.  A PATH
+    whose first entry IS the isolation scripts dir is not a project selection.
+    """
+    first = next((part for part in str(value).split(os.pathsep) if part.strip()), "")
+    if not first:
+        return False
+    normalized = _normalize_env_path(first)
+    if not normalized or normalized == isolation_scripts:
+        return False
+    base = Path(first)
+    for name in _PROJECT_INTERPRETER_NAMES:
+        try:
+            if (base / name).is_file():
+                return True
+        except OSError:
+            return False
+    return False
+
+
+def _env_selects_project_env(env: object) -> bool:
+    """Return True when an explicit env map selects a non-isolation project env."""
+    if not isinstance(env, dict):
+        return False
+    isolation_venv = ""
+    isolation_scripts = ""
+    try:
+        from jiuwenswarm.server.runtime import pip_env
+
+        isolation_venv = _normalize_env_path(pip_env.get_runtime_venv_dir())
+        isolation_scripts = _normalize_env_path(str(pip_env.get_runtime_scripts_dir()))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[pip_env] failed to resolve isolation venv: %s", exc)
+    for key, value in env.items():
+        if not isinstance(key, str) or value is None:
+            continue
+        upper = key.upper()
+        if upper in {"VIRTUAL_ENV", "CONDA_PREFIX"}:
+            normalized = _normalize_env_path(value)
+            if normalized and normalized != isolation_venv:
+                return True
+        elif upper == "PATH":
+            if _path_first_entry_selects_project_env(str(value), isolation_scripts):
+                return True
+    return False
+
+
+def _destination_env_offenders(env: object) -> list[str]:
+    if not hasattr(env, "items"):
+        return []
+    offenders: list[str] = []
+    for key, value in env.items():
+        if not isinstance(key, str) or value is None:
+            continue
+        if key.upper() in _PIP_DESTINATION_ENV_KEYS and str(value).strip():
+            offenders.append(key)
+    return offenders
+
+
+def _validate_pip_destination_envs(*envs: object) -> None:
+    try:
+        from jiuwenswarm.server.runtime import pip_env
+
+        pip_env.validate_pip_install_environment(*envs)
+        return
+    except ImportError:
+        pass
+    for env in envs:
+        offenders = _destination_env_offenders(env)
+        if offenders:
+            raise RuntimeError(
+                "pip isolation failed: explicit install destination environment "
+                f"variable {offenders[0].upper()} is not allowed"
+            )
+
+
+def _prepare_isolated_shell_command(
+    command: str,
+    shell_type: str | None = None,
+    *,
+    rewrite_non_mutation: bool = True,
+) -> str:
+    """Rewrite shell command so pip installs target isolation_venv.
+
+    Pip-mutating commands fail closed (RuntimeError) when isolation cannot be
+    prepared or verified; non-mutating default python/pip commands are
+    redirected once the isolation venv is ready unless an explicit project
+    environment was selected.
+    """
+    hint = _isolation_shell_hint(command, shell_type)
+    try:
+        from jiuwenswarm.server.runtime import pip_env
+    except Exception as exc:
+        if _fallback_command_mutates_pip(command):
+            raise RuntimeError(
+                f"pip isolation unavailable, refusing pip install command: {exc}"
+            ) from exc
+        logger.warning(
+            "[pip_env] isolation module unavailable; running command unchanged: %s", exc
+        )
+        return command
+
+    try:
+        return pip_env.ensure_isolated_shell_command(
+            command, shell=hint, rewrite_non_mutation=rewrite_non_mutation
+        )
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        if _fallback_command_mutates_pip(command):
+            raise RuntimeError(
+                f"pip isolation failed for pip install command: {exc}"
+            ) from exc
+        logger.warning(
+            "[pip_env] command isolation failed; running command unchanged: %s", exc
+        )
+        return command
+
+
+def _apply_pip_isolation_env(
+    env: dict[str, str], *, validate_target: bool = False
+) -> dict[str, str]:
+    """Add isolation_venv env guard (VIRTUAL_ENV/PATH/PYTHONPATH/PIP_REQUIRE_VIRTUALENV)."""
+    if validate_target:
+        _validate_pip_destination_envs(env)
+    try:
+        from jiuwenswarm.server.runtime import pip_env
+
+        if validate_target:
+            pip_env.validate_pip_target_env(env)
+        return pip_env.runtime_subprocess_env(env, ensure=False)
+    except RuntimeError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[pip_env] failed to apply isolation env: %s", exc)
+        guarded = dict(env)
+        _set_env_case_insensitive(guarded, "PIP_REQUIRE_VIRTUALENV", "1")
+        return guarded
+
+
+def _isolation_env_delta() -> dict[str, str]:
+    try:
+        from jiuwenswarm.server.runtime import pip_env
+
+        return pip_env.runtime_env_delta(ensure=False)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[pip_env] failed to build isolation env delta: %s", exc)
+        return {"PIP_REQUIRE_VIRTUALENV": "1"}
+
+
+def _command_invokes_runtime(command: str) -> bool:
+    try:
+        from jiuwenswarm.server.runtime import pip_env
+
+        return pip_env.command_invokes_runtime(command)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[pip_env] failed to detect runtime invocation: %s", exc)
+        return False
+
+
+def _apply_pip_isolation_to_inputs(
+    inputs: dict[str, Any],
+    *,
+    shell: str | None = None,
+    include_env: bool = True,
+    inject_env_for_explicit: bool = True,
+) -> tuple[dict[str, Any], str | None]:
+    """Return (new_inputs, error) with command/env isolated for pip installs.
+
+    Pip-mutating commands are rewritten/env-guarded.  Once the isolation venv
+    is ready, non-mutating default python/pip commands are redirected too so
+    installs and follow-up imports agree; an explicit project environment
+    (tool-level env map or activation command) preserves the original command.
+    Explicit pip destination overrides (``--target`` or ``PIP_TARGET`` and
+    friends) are rejected for mutating commands.  Env injection carries only
+    the isolation delta (never a copy of the host environment), keeping host
+    values out of tool-call logs.
+
+    ``error`` is non-None when a pip-mutating command could not be isolated;
+    callers must reject the tool call (fail closed).
+    """
+    if not isinstance(inputs, dict):
+        return inputs, None
+    command = inputs.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return inputs, None
+
+    raw_environment = inputs.get("environment")
+    raw_env = inputs.get("env")
+    explicit_env_map: object = None
+    if isinstance(raw_environment, dict) and raw_environment:
+        explicit_env_map = raw_environment
+    elif isinstance(raw_env, dict) and raw_env:
+        explicit_env_map = raw_env
+
+    mutates = _command_mutates_pip(command)
+    if mutates:
+        try:
+            _validate_pip_destination_envs(os.environ, explicit_env_map)
+        except RuntimeError as exc:
+            return inputs, f"[ERROR]: {exc}"
+
+    effective_shell = shell
+    if effective_shell is None:
+        shell_type = inputs.get("shell_type")
+        if isinstance(shell_type, str) and shell_type.strip():
+            effective_shell = shell_type
+    project_env_selected = _env_selects_project_env(explicit_env_map)
+    try:
+        rewritten = _prepare_isolated_shell_command(
+            command,
+            effective_shell,
+            rewrite_non_mutation=not project_env_selected,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return inputs, f"[ERROR]: {exc}"
+
+    new_inputs = inputs
+    if rewritten != command:
+        new_inputs = dict(inputs)
+        new_inputs["command"] = rewritten
+        mutates = True
+    if not mutates:
+        # A previous hook pass may already have redirected this non-mutating
+        # command to the isolation runtime while deferring env injection
+        # (FlashBashTool uses inject_env_for_explicit=False); merge the delta
+        # now so the second pass closes the loop.
+        deferred_env_merge = (
+            include_env
+            and not project_env_selected
+            and _command_invokes_runtime(rewritten)
+        )
+        if deferred_env_merge:
+            mutates = True
+    if not mutates:
+        return new_inputs, None
+    if not include_env:
+        return new_inputs, None
+
+    delta = _isolation_env_delta()
+    if not delta:
+        return new_inputs, None
+    explicit_key: str | None = None
+    raw_environment = new_inputs.get("environment")
+    raw_env = new_inputs.get("env")
+    if isinstance(raw_environment, dict) and raw_environment:
+        explicit_key = "environment"
+    elif isinstance(raw_env, dict) and raw_env:
+        explicit_key = "env"
+    if explicit_key is None:
+        if new_inputs is inputs:
+            new_inputs = dict(inputs)
+        new_inputs["environment"] = dict(delta)
+    elif inject_env_for_explicit:
+        explicit_env = dict(new_inputs[explicit_key])
+        for key, value in delta.items():
+            _set_env_case_insensitive(explicit_env, key, value)
+        if new_inputs is inputs:
+            new_inputs = dict(inputs)
+        new_inputs[explicit_key] = explicit_env
+    return new_inputs, None
 
 
 def _resolve_encoding(resolved_shell: str) -> str:
@@ -892,6 +1399,10 @@ def _decode_child_output(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+def _command_requires_isolation_env(command: str, isolated_command: str) -> bool:
+    return isolated_command != command or _command_mutates_pip(command)
+
+
 def _run_command_sync(
     command: str,
     timeout_seconds: int,
@@ -901,40 +1412,67 @@ def _run_command_sync(
     *,
     extra_env: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
-    plan, use_shell, resolved_shell = _resolve_execution_plan(command, shell_type)
-    encoding = _resolve_encoding(resolved_shell)
-    # Windows cmd / powershell: 单一编码假设无法覆盖原生程序 (系统代码页)
-    # 与 Node/Python 等运行时 (UTF-8 直写) 的混合场景, 改为字节捕获 +
-    # _decode_child_output 多编码探测.
-    use_byte_capture = os.name == "nt" and resolved_shell in ("cmd", "powershell")
-    popen_kw: dict[str, Any] = {}
-    if os.name != "nt":
-        _jw_start_new_session = os.getenv("JW_START_NEW_SESSION", "true").strip().lower()
-        if _jw_start_new_session not in ("0", "false", "no", "off"):
-            popen_kw["start_new_session"] = True
-    subprocess_env = _build_subprocess_env(extra_env)
-    popen_kw["env"] = subprocess_env
-    if use_byte_capture:
-        proc = subprocess.Popen(
-            plan,
-            shell=use_shell,
-            cwd=str(workdir),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            **popen_kw,
-        )
-    else:
-        proc = subprocess.Popen(
-            plan,
-            shell=use_shell,
-            cwd=str(workdir),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding=encoding,
-            errors="replace",
-            **popen_kw,
-        )
+    project_env_selected = _env_selects_project_env(extra_env)
+    isolated_command = _prepare_isolated_shell_command(
+        command, shell_type, rewrite_non_mutation=not project_env_selected
+    )
+    plans = _resolve_execution_plans(isolated_command, shell_type)
+    encoding = _resolve_encoding(plans[0][2])
+    proc: subprocess.Popen[str] | None = None
+    resolved_shell = plans[0][2]
+    last_exec_error: OSError | None = None
+    requires_isolation_env = _command_requires_isolation_env(command, isolated_command)
+    validates_target_env = _command_mutates_pip(command)
+    for plan_index, (plan, use_shell, shell_name) in enumerate(plans):
+        resolved_shell = shell_name
+        encoding = _resolve_encoding(shell_name)
+        # Windows cmd / powershell: 单一编码假设无法覆盖原生程序 (系统代码页)
+        # 与 Node/Python 等运行时 (UTF-8 直写) 的混合场景, 改为字节捕获 +
+        # _decode_child_output 多编码探测.
+        use_byte_capture = _host_is_windows() and shell_name in ("cmd", "powershell")
+        popen_kw: dict[str, Any] = {}
+        if not _host_is_windows():
+            _jw_start_new_session = os.getenv("JW_START_NEW_SESSION", "true").strip().lower()
+            if _jw_start_new_session not in ("0", "false", "no", "off"):
+                popen_kw["start_new_session"] = True
+        subprocess_env = _build_subprocess_env(extra_env, inject_utf8=True, shell_name=shell_name)
+        if requires_isolation_env:
+            subprocess_env = _apply_pip_isolation_env(
+                subprocess_env, validate_target=validates_target_env
+            )
+        popen_kw["env"] = subprocess_env
+        try:
+            if use_byte_capture:
+                proc = subprocess.Popen(
+                    plan,
+                    shell=use_shell,
+                    cwd=str(workdir),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    **popen_kw,
+                )
+            else:
+                proc = subprocess.Popen(
+                    plan,
+                    shell=use_shell,
+                    cwd=str(workdir),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding=encoding,
+                    errors="replace",
+                    **popen_kw,
+                )
+        except OSError as exc:
+            last_exec_error = exc
+            if _host_is_windows() or exc.errno not in (errno.EACCES, errno.EPERM, errno.ENOENT):
+                raise
+            if plan_index + 1 < len(plans):
+                continue
+            raise RuntimeError(str(last_exec_error)) from last_exec_error
+        break
+    if proc is None:
+        raise RuntimeError(str(last_exec_error) if last_exec_error else "no shell candidate")
     sid = (session_id or "").strip()
     if sid:
         register_shell_process(sid, proc)
@@ -1007,24 +1545,50 @@ def _run_command_background(
     """Start command in background. Returns (pid, resolved_shell, error_msg).
     error_msg is None on success.
     """
-    plan, use_shell, resolved_shell = _resolve_execution_plan(command, shell_type)
-    popen_kw = {}
-    if os.name != "nt":
-        _jw_start_new_session = os.getenv("JW_START_NEW_SESSION", "true").strip().lower()
-        if _jw_start_new_session not in ("0", "false", "no", "off"):
-            popen_kw["start_new_session"] = True
-    subprocess_env = _build_subprocess_env(extra_env)
-    popen_kw["env"] = subprocess_env
-    proc = subprocess.Popen(
-        plan,
-        shell=use_shell,
-        cwd=str(workdir),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        **popen_kw,
+    project_env_selected = _env_selects_project_env(extra_env)
+    isolated_command = _prepare_isolated_shell_command(
+        command, shell_type, rewrite_non_mutation=not project_env_selected
     )
+    plans = _resolve_execution_plans(isolated_command, shell_type)
+    requires_isolation_env = _command_requires_isolation_env(command, isolated_command)
+    validates_target_env = _command_mutates_pip(command)
+    last_exec_error: OSError | None = None
+    proc = None
+    resolved_shell = ""
+    for plan_index, (plan, use_shell, shell_name) in enumerate(plans):
+        popen_kw = {}
+        if not _host_is_windows():
+            _jw_start_new_session = os.getenv("JW_START_NEW_SESSION", "true").strip().lower()
+            if _jw_start_new_session not in ("0", "false", "no", "off"):
+                popen_kw["start_new_session"] = True
+        subprocess_env = _build_subprocess_env(extra_env, inject_utf8=True)
+        if requires_isolation_env:
+            subprocess_env = _apply_pip_isolation_env(
+                subprocess_env, validate_target=validates_target_env
+            )
+        popen_kw["env"] = subprocess_env
+        try:
+            proc = subprocess.Popen(
+                plan,
+                shell=use_shell,
+                cwd=str(workdir),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                **popen_kw,
+            )
+        except OSError as exc:
+            last_exec_error = exc
+            if _host_is_windows() or exc.errno not in (errno.EACCES, errno.EPERM, errno.ENOENT):
+                raise
+            if plan_index + 1 < len(plans):
+                continue
+            return -1, resolved_shell or "direct", str(last_exec_error)
+        resolved_shell = shell_name
+        break
+    if proc is None:
+        return -1, resolved_shell, str(last_exec_error) if last_exec_error else "no shell candidate"
     try:
         exit_code = proc.wait(timeout=grace_seconds)
         if exit_code != 0:

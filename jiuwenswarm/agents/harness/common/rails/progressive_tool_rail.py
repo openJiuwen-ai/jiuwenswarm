@@ -43,7 +43,6 @@ from jiuwenswarm.agents.harness.common.rails.read_file_validation import (
 )
 from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
 from jiuwenswarm.agents.harness.common.tool_result_schema import (
-    business_failure_signal,
     normalize_tool_result,
 )
 from jiuwenswarm.agents.harness.common.tools.invoke_tool_tool import (
@@ -53,6 +52,9 @@ from jiuwenswarm.agents.harness.common.tools.invoke_tool_tool import (
 from jiuwenswarm.agents.harness.common.tools.tools_search_tool import (
     ToolsSearchInput,
     ToolsSearchTool,
+)
+from jiuwenswarm.agents.harness.common.tools.tool_result_contract import (
+    is_terminal_tool_result,
 )
 from jiuwenswarm.common.mcp_config import (
     OFFICE_CLAW_EXPECTED_TOOL_IDS_KWARG,
@@ -102,6 +104,14 @@ _FAILURE_LOOP_EXTRA_KEY = "__progressive_tool_failure_loop__"
 _FAILURE_LOOP_TRIPPED_KEY = "__progressive_tool_failure_loop_tripped__"
 _DEFAULT_FAILURE_LOOP_THRESHOLD = 3
 _FAILURE_LOOP_ERROR_MAX_CHARS = 300
+# Terminal-result repeat guard. An already-satisfied tool (for example a
+# deduplicated send_file_to_user) keeps returning the same terminal result,
+# which is a *success*, so the failure-loop guard above cannot see it. Repeating
+# it yields no new information and used to burn iterations until the model was
+# stopped or the process died, leaving the turn without a terminal frame.
+_TERMINAL_LOOP_EXTRA_KEY = "__progressive_tool_terminal_loop__"
+_TERMINAL_LOOP_TRIPPED_KEY = "__progressive_tool_terminal_loop_tripped__"
+_DEFAULT_TERMINAL_LOOP_THRESHOLD = 2
 
 
 def _try_parse_json_dict(value: Any) -> dict | None:
@@ -116,6 +126,39 @@ def _try_parse_json_dict(value: Any) -> dict | None:
     except (TypeError, ValueError):
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+# 重试标记键：仅顶层 requestId 是幂等重试标记——同一操作重试时会重新生成，
+# 纳入计数指纹会让同形态重试永远换键。嵌套字段（如 target.clientRef）可能是
+# 操作对象身份，剔除会把"不同对象的同错误失败"折叠成同一次调用，故不递归。
+_VOLATILE_ARGUMENT_KEYS = frozenset({"requestId"})
+
+
+def _strip_volatile_argument_keys(arguments: Any) -> Any:
+    """只在顶层去掉重试标记键，嵌套结构原样保留。"""
+    if not isinstance(arguments, dict):
+        return arguments
+    return {
+        key: value
+        for key, value in arguments.items()
+        if key not in _VOLATILE_ARGUMENT_KEYS
+    }
+
+
+def _react_iteration_of(ctx: Any) -> Any:
+    """Current ReAct iteration, preferring the framework field.
+
+    The framework exposes it as ``ctx.inputs.react_iteration``. Older callers
+    injected ``ctx.extra["_react_iteration"]``; keep that as a fallback only.
+    """
+    inputs = getattr(ctx, "inputs", None)
+    iteration = getattr(inputs, "react_iteration", None)
+    if iteration is not None:
+        return iteration
+    extra = getattr(ctx, "extra", None)
+    if isinstance(extra, dict):
+        return extra.get("_react_iteration")
+    return None
 
 
 def _payload_error_text(payload: Any) -> str:
@@ -145,25 +188,15 @@ def _unwrap_tool_failure(value: Any) -> tuple[bool, str]:
 
     ``RequestScopedOfficeClawMcpTool`` returns ``{"result": "<json text>"}``,
     so a tool-level error sits one or more envelopes below the dict that this
-    rail used to stamp as ``success: True``. Normalize first (covers
-    ``success: false`` / status / error keys / exit codes), then peel the
-    envelope keys (``result`` / ``data`` / ``raw_output`` / ``rawOutput`` —
-    same set as ``_infer_tool_result_error``) and JSON strings until a payload
-    remains.
-
-    Normalization alone is not enough for servers that report a rejected
-    operation as a *successful* RPC: ``{"applied": false, "status": "rejected",
-    "failures": [...]}`` carries no generic error key, and a bare
-    ``MCP error -32602 ...`` string never parses as JSON. Both are real tool
-    failures, so ``business_failure_signal`` is consulted at every level.
+    rail used to stamp as ``success: True``. The shared normalizer owns the
+    whole verdict, including envelope structural failures and business
+    rejections under the operation-key gate, so model-facing failure and
+    ``tool_stats`` / ``chat.tool_result`` stay on one predicate.
     """
     if value is None:
         return False, ""
     if isinstance(value, BaseException):
         return True, str(value).strip()
-    business_failed, business_text = business_failure_signal(value)
-    if business_failed:
-        return True, business_text
     normalized = normalize_tool_result(value)
     if normalized.get("status") != "success":
         text = (
@@ -173,24 +206,6 @@ def _unwrap_tool_failure(value: Any) -> tuple[bool, str]:
             or ""
         )
         return True, str(text).strip()
-    if isinstance(value, dict):
-        # 下探键与 ``_infer_tool_result_error`` 对齐：``data`` 是 openjiuwen
-        # ToolOutput 的载荷键，``raw_output`` / ``rawOutput`` 是命令类工具的
-        # 原始输出键。任一键下探到失败即失败（多键载荷可能同时带 result 与
-        # data，不能只看第一个成功的键）。
-        for key in ("result", "data", "raw_output", "rawOutput"):
-            inner = value.get(key)
-            if inner is value:
-                continue
-            if isinstance(inner, str):
-                parsed = _try_parse_json_dict(inner)
-                if parsed is not None:
-                    inner = parsed
-            if not isinstance(inner, (dict, list, str)):
-                continue
-            failed, text = _unwrap_tool_failure(inner)
-            if failed:
-                return True, text
     return False, ""
 
 
@@ -230,6 +245,44 @@ def _read_failure_loop_config() -> tuple[bool, int]:
             exc_info=True,
         )
         return True, _DEFAULT_FAILURE_LOOP_THRESHOLD
+
+
+def _read_terminal_loop_config() -> tuple[bool, int]:
+    """Read ``execution_guard.terminal_result_loop`` with fail-open defaults."""
+    try:
+        from jiuwenswarm.common.config import get_config
+
+        guard = (get_config() or {}).get("execution_guard") or {}
+        policy = guard.get("terminal_result_loop") if isinstance(guard, Mapping) else None
+        if not isinstance(policy, Mapping):
+            policy = {}
+        enabled = policy.get("enabled", True) is not False
+        try:
+            threshold = int(policy.get("threshold", _DEFAULT_TERMINAL_LOOP_THRESHOLD))
+        except (TypeError, ValueError):
+            logger.warning(
+                "%s invalid terminal_result_loop.threshold=%r; using default %s",
+                _LOG_PREFIX,
+                policy.get("threshold"),
+                _DEFAULT_TERMINAL_LOOP_THRESHOLD,
+            )
+            threshold = _DEFAULT_TERMINAL_LOOP_THRESHOLD
+        if threshold < 2:
+            logger.warning(
+                "%s terminal_result_loop.threshold=%s is below 2; using default %s",
+                _LOG_PREFIX,
+                threshold,
+                _DEFAULT_TERMINAL_LOOP_THRESHOLD,
+            )
+            threshold = _DEFAULT_TERMINAL_LOOP_THRESHOLD
+        return enabled, threshold
+    except Exception:
+        logger.warning(
+            "%s terminal_result_loop config unreadable; using defaults",
+            _LOG_PREFIX,
+            exc_info=True,
+        )
+        return True, _DEFAULT_TERMINAL_LOOP_THRESHOLD
 
 # BUG20261117410859 注册即可见 floor 默认名单。
 # pptx-mcp 套件（生产 93 工具 request-scoped 注册实测名单）由通道在 PPT 会话
@@ -403,6 +456,8 @@ class ProgressiveToolRail(DeepAgentRail):
     language: str = "cn"
     _failure_loop_enabled: bool | None = None
     _failure_loop_threshold: int = _DEFAULT_FAILURE_LOOP_THRESHOLD
+    _terminal_loop_enabled: bool | None = None
+    _terminal_loop_threshold: int = _DEFAULT_TERMINAL_LOOP_THRESHOLD
     # Do NOT inherit this rail into a general-purpose subagent. init() /
     # before_invoke bind ``_deep_agent`` / ``_runtime_agent`` and refresh the
     # deferred-tool cache from that agent's ability_manager. Factory injects
@@ -503,6 +558,15 @@ class ProgressiveToolRail(DeepAgentRail):
         # None = resolve execution_guard.tool_failure_loop lazily on first use.
         self._failure_loop_enabled: bool | None = None
         self._failure_loop_threshold: int = _DEFAULT_FAILURE_LOOP_THRESHOLD
+        # None = resolve execution_guard.terminal_result_loop lazily on first use.
+        self._terminal_loop_enabled: bool | None = None
+        self._terminal_loop_threshold: int = _DEFAULT_TERMINAL_LOOP_THRESHOLD
+        # 计数不能放 ctx.extra：agent-core 新版本每个工具调用都新建
+        # AgentCallbackContext（extra 为 per-call 副本，见 B_14），跨迭代写入丢失。
+        # 终态结果快停必须跨 ReAct 迭代累计，因此按会话挂在 rail 实例上，
+        # 由 before_invoke 按会话轮次清空。
+        self._terminal_loop_counts: dict[tuple[str, str], tuple[int, Any]] = {}
+        self._terminal_loop_tripped: set[tuple[str, str]] = set()
 
     def update_disabled_tools(self, disabled_tools: list[str] | None) -> None:
         """Replace the local blacklist mirror and drop stale deferred cache.
@@ -1077,6 +1141,7 @@ class ProgressiveToolRail(DeepAgentRail):
             if manager is not None:
                 manager.__exit__(None, None, None)
         await self._stop_repeated_tool_failure(ctx)
+        await self._stop_repeated_terminal_result(ctx)
 
     def _failure_loop_policy(self) -> tuple[bool, int]:
         """Resolve (enabled, threshold) once; defaults apply when config is absent."""
@@ -1091,7 +1156,12 @@ class ProgressiveToolRail(DeepAgentRail):
         """Return (target_tool_name, canonical_arguments) for this call.
 
         ``invoke_tool`` calls are keyed by the deferred target they proxy;
-        direct calls are keyed by the tool that ran.
+        direct calls are keyed by the tool that ran. The top-level
+        ``requestId`` is dropped from the digest: it is an idempotency marker
+        that is regenerated on every retry, so keeping it would make each
+        retry a new call and the streak would never reach the threshold.
+        Nested references (``target.clientRef`` etc.) stay in the digest
+        because they can identify the operated object.
         """
         inputs = getattr(ctx, "inputs", None)
         tool_call = getattr(inputs, "tool_call", None)
@@ -1110,6 +1180,13 @@ class ProgressiveToolRail(DeepAgentRail):
         if tool_name == "invoke_tool" and isinstance(arguments, dict):
             target_name = str(arguments.get("tool_name") or tool_name).strip()
             target_arguments = arguments.get("arguments") or {}
+        if isinstance(target_arguments, str):
+            # invoke_tool 的内层参数可能是 JSON 文本；先解析再剥标记，
+            # 否则字符串比对会让每次重试都成为新参数。
+            parsed_target = _try_parse_json_dict(target_arguments)
+            if parsed_target is not None:
+                target_arguments = parsed_target
+        target_arguments = _strip_volatile_argument_keys(target_arguments)
         try:
             digest = json.dumps(
                 target_arguments,
@@ -1181,7 +1258,7 @@ class ProgressiveToolRail(DeepAgentRail):
         # one model turn, so the model has not seen any of these errors yet.
         # Count the whole batch as one attempt; otherwise N parallel copies of a
         # bad call trip the guard before the model gets a chance to correct it.
-        iteration = extra.get("_react_iteration")
+        iteration = _react_iteration_of(ctx)
         entry = store.get(key, (0, "", "", None))
         count, last_digest, last_error = entry[0], entry[1], entry[2]
         last_iteration = entry[3] if len(entry) > 3 else None
@@ -1209,6 +1286,110 @@ class ProgressiveToolRail(DeepAgentRail):
             finish(
                 {
                     "output": self._failure_loop_output(target_name, count, last_error),
+                    "result_type": "answer",
+                }
+            )
+
+    def _terminal_loop_policy(self) -> tuple[bool, int]:
+        """Resolve (enabled, threshold) once; defaults apply when config is absent."""
+        if self._terminal_loop_enabled is None:
+            enabled, threshold = _read_terminal_loop_config()
+            self._terminal_loop_enabled = enabled
+            self._terminal_loop_threshold = threshold
+        return bool(self._terminal_loop_enabled), int(self._terminal_loop_threshold)
+
+    def _terminal_loop_output(self, tool_name: str, count: int) -> str:
+        if str(self.language or "").lower().startswith("en"):
+            return (
+                f"Tool {tool_name} returned an already-satisfied (terminal) result "
+                f"{count} times in a row; this round has been stopped because "
+                "repeating the same operation cannot produce anything new. "
+                "Files already generated remain available."
+            )
+        return (
+            f"工具 {tool_name} 连续 {count} 次返回相同的终态结果（操作已完成），"
+            "本轮已停止，因为重复执行不会产生新结果。已生成的文件可正常使用。"
+        )
+
+    def _terminal_loop_sid(self, ctx: AgentCallbackContext) -> str:
+        extra = getattr(ctx, "extra", None)
+        if isinstance(extra, dict):
+            sid = extra.get("__jiuwenswarm_session_id__")
+            if sid:
+                return str(sid)
+        session = getattr(ctx, "session", None)
+        sid = getattr(session, "session_id", None)
+        return str(sid) if sid else "default"
+
+    def _reset_terminal_loop_state(self, ctx: AgentCallbackContext) -> None:
+        """Drop per-session counters at the start of a new user turn."""
+        sids = {self._terminal_loop_sid(ctx)}
+        conversation_id = getattr(getattr(ctx, "inputs", None), "conversation_id", None)
+        if conversation_id:
+            sids.add(str(conversation_id))
+        for store_key in [
+            key
+            for key in self._terminal_loop_counts
+            if key[0] in sids
+        ]:
+            del self._terminal_loop_counts[store_key]
+        self._terminal_loop_tripped.difference_update(
+            key for key in self._terminal_loop_tripped if key[0] in sids
+        )
+
+    async def _stop_repeated_terminal_result(self, ctx: AgentCallbackContext) -> None:
+        """Force-finish after the same tool+args returns a terminal result again.
+
+        A deduplicated ``send_file_to_user`` is a *success* with terminal
+        semantics, so the failure-loop guard never sees it. Without this guard
+        the model can keep re-calling the tool until ``max_iterations``, which
+        is what let a turn look stuck forever.
+        """
+        try:
+            self._enforce_repeated_terminal_result(ctx)
+        except Exception:
+            logger.warning(
+                "%s terminal-result loop guard skipped; keep tool result unchanged",
+                _LOG_PREFIX,
+                exc_info=True,
+            )
+
+    def _enforce_repeated_terminal_result(self, ctx: AgentCallbackContext) -> None:
+        enabled, threshold = self._terminal_loop_policy()
+        if not enabled:
+            return
+        inputs = getattr(ctx, "inputs", None)
+        if inputs is None:
+            return
+        if not is_terminal_tool_result(getattr(inputs, "tool_result", None)):
+            return
+        target_name, digest = self._failure_loop_key(ctx)
+        key = f"{target_name}:{digest}"
+        sid = self._terminal_loop_sid(ctx)
+        store_key = (sid, key)
+        if store_key in self._terminal_loop_tripped:
+            return
+        # Parallel calls in one ReAct iteration were all requested before the
+        # model saw any result; count the batch as one attempt.
+        iteration = _react_iteration_of(ctx)
+        count, last_iteration = self._terminal_loop_counts.get(store_key, (0, None))
+        if iteration is None or iteration != last_iteration:
+            count += 1
+        self._terminal_loop_counts[store_key] = (count, iteration)
+        if count < threshold:
+            return
+        self._terminal_loop_tripped.add(store_key)
+        logger.warning(
+            "%s terminal tool result loop: tool=%s count=%s",
+            _LOG_PREFIX,
+            target_name,
+            count,
+        )
+        finish = getattr(ctx, "request_force_finish", None)
+        if callable(finish):
+            finish(
+                {
+                    "output": self._terminal_loop_output(target_name, count),
                     "result_type": "answer",
                 }
             )
@@ -1351,12 +1532,17 @@ class ProgressiveToolRail(DeepAgentRail):
     # Rail hooks
     # ------------------------------------------------------------------
 
+    _last_filter_log_key: tuple | None = None
+
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
         """Register meta tools when active; cache deferred tools for navigation."""
         extra = getattr(ctx, "extra", None)
         if isinstance(extra, dict):
             extra.pop(_FAILURE_LOOP_EXTRA_KEY, None)
             extra.pop(_FAILURE_LOOP_TRIPPED_KEY, None)
+            extra.pop(_TERMINAL_LOOP_EXTRA_KEY, None)
+            extra.pop(_TERMINAL_LOOP_TRIPPED_KEY, None)
+        self._reset_terminal_loop_state(ctx)
         if getattr(ctx, "agent", None) is not None:
             self._runtime_agent = ctx.agent
         self._resolve_runtime_agent(ctx)
@@ -1483,7 +1669,10 @@ class ProgressiveToolRail(DeepAgentRail):
             eager_tool_names.add(str(getattr(tool, "name", "") or ""))
         removed = sorted(input_tool_names - eager_tool_names)
 
-        logger.info(
+        filter_log_key = (tuple(sorted(eager_tool_names)), tuple(removed), disabled)
+        log = logger.debug if filter_log_key == self._last_filter_log_key else logger.info
+        self._last_filter_log_key = filter_log_key
+        log(
             "%s filter tools %s -> %s removed=%s disabled=%s",
             _LOG_PREFIX,
             original_count,
@@ -2433,20 +2622,25 @@ class ProgressiveToolRail(DeepAgentRail):
         # 常驻可见（BUG20261117410859）。floor 命中按卡片规范名小写归一
         # 比较（CR-14），与 schema floor 分支 / deferred 池 / 反查同一策略。
         floor_names = {item.lower() for item in self._protected_eager_tools}
-        resident_floor = (
-            registered_card is not None
-            and str(getattr(registered_card, "name", "") or "").strip().lower()
-            in floor_names
-        )
+        canonical_name = str(getattr(registered_card, "name", "") or "").strip()
+        resident_floor = bool(canonical_name) and canonical_name.lower() in floor_names
         resident_visible = (
             tool_name in self.eager_tools
             or _is_pinned_schema_tool(tool_name, registered_card)
             or resident_floor
         )
         if resident_visible:
+            if canonical_name:
+                error = (
+                    "常驻可见工具可直接调用，本次 invoke_tool 未执行目标工具。"
+                    f"请在本轮使用原始 arguments 直接调用 {canonical_name}，"
+                    "不要只回复调用计划或等待用户说「继续」。"
+                )
+            else:
+                error = f"当前工具列表中未找到 '{tool_name}'，无法通过 invoke_tool 调用。"
             return {
                 "success": False,
-                "error": f"工具 '{tool_name}' 是常驻可见工具，可直接调用，无需通过 invoke_tool。",
+                "error": error,
                 "tool_name": tool_name,
             }
 

@@ -237,3 +237,56 @@ async def test_late_cleanup_does_not_remove_new_mount_of_same_registration():
     await rail.after_invoke(new_ctx)
     assert manager.get("cos_get_object") is None
     assert manager.execute is original_execute
+
+
+@pytest.mark.asyncio
+async def test_fallback_refreshes_only_parent_visible_ppt_tools_for_original_request():
+    from openjiuwen.core.single_agent.ability_manager import AbilityManager
+    from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import FallbackMcpToolsRail
+
+    parent = _AbilityManager()
+    child = AbilityManager(owner_id="ppt-fallback")
+    agent = SimpleNamespace(ability_manager=child)
+    rail = FallbackMcpToolsRail("session-1", "req-1", ("pptx-lazy", "pptx-mcp"), parent)
+    ctx = AgentCallbackContext(agent=agent)
+    ctx.inputs = SimpleNamespace(tools=[])
+    original_execute = child.execute
+
+    def publish(request, server, names):
+        tools = tuple(SimpleNamespace(server_name=server, card=ToolCard(
+            name=name, id=f"office-claw-request-{request}.{server}.{name}", description=name,
+            input_params={"type": "object"},
+        )) for name in names)
+        for tool in tools:
+            if tool.card.name != "hidden":
+                parent.cards[tool.card.name] = tool.card
+        mcp_config.publish_request_scoped_mcp_registration(OfficeClawMcpRegistration(
+            request_id=request, session_id="session-1", tool_names=names, tool_instances=tools,
+            tool_ids=tuple(tool.card.id for tool in tools),
+        ))
+
+    publish("req-1", "pptx-lazy", ("open_pptx",))
+    await rail.before_invoke(ctx)
+    await rail.before_model_call(ctx)
+    assert [tool.name for tool in ctx.inputs.tools] == ["open_pptx"]
+    publish("req-1", "pptx-mcp", ("open_pptx", "apply_ops", "hidden"))
+    await rail.before_model_call(ctx)
+    assert {card.name for card in child.list()} == {"open_pptx", "apply_ops"}
+    assert child.get("open_pptx").id == parent.get("open_pptx").id
+    assert {tool.name for tool in ctx.inputs.tools} == {"open_pptx", "apply_ops"}
+    await rail.before_tool_call(ctx)
+    assert mcp_config.get_active_office_claw_mcp_tool_ids() == {card.id for card in child.list()}
+    await rail.after_tool_call(ctx)
+    publish("req-1", "unrelated", ("other.pptx-mcp.tool",))
+    await rail.before_model_call(ctx)
+    assert not child.list() and not ctx.inputs.tools
+    assert child.execute == original_execute
+    publish("req-1", "pptx-mcp", ("apply_ops",))
+    await rail.before_model_call(ctx)
+    assert child.get("apply_ops")
+    publish("req-2", "pptx-mcp", ("save_pptx",))
+    await rail.before_model_call(ctx)
+    assert not child.list() and not ctx.inputs.tools
+    assert child.execute == original_execute
+    await rail.after_invoke(ctx)
+    assert parent.get("save_pptx")

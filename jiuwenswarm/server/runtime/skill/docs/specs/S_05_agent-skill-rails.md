@@ -7,8 +7,8 @@
 | 类型 | spec |
 | 编号 / slug | S_05 / agent-skill-rails |
 | 关联模块 | jiuwenswarm/agents/harness/common/rails/skill_*.py + runtime_prompt_rail.py + subagent_skill_authorization_rail.py + rails/permissions/skill_authorization/（file_store + runtime）；flash/prompt/content/{tools,persona}.py |
-| 最近一次修订日期 | 2026-12-03 |
-| 关联 feature | B_02_skill-state-storage-failure-degradation.md、B_03_skill-install-state-and-runtime-paths.md、B_04_code-adapter-missing-skill-rails.md（bugfix 归档）、server `docs/features/F_07_skill-tool-sandbox-unification.md`（沙箱技能经 skill_tool 加载：provider 注入、闸门远端分支、可见性例外） |
+| 最近一次修订日期 | 2026-12-14 |
+| 关联 feature | B_02_skill-state-storage-failure-degradation.md、B_03_skill-install-state-and-runtime-paths.md、B_04_code-adapter-missing-skill-rails.md（bugfix 归档）、server `docs/features/F_08_skill-sysop-read-unification.md`（沙箱技能经 skill_tool 加载：provider 注入、闸门无远端分支、可见性例外） |
 
 ## 范围 / 边界
 
@@ -20,10 +20,10 @@ rail 回调框架按 **priority 数值大者先执行**。技能链装配点与�
 
 | Rail | priority | 挂载条件 / 装配点（interface_deep / interface_code） |
 |---|---|---|
-| `SkillUseRail`（core） | 95 | `_build_skill_rail`；skill_mode 检索开启时强制 `auto_list`；注册了沙箱技能元数据时经 `remote_skills.build_skill_meta_provider` 注入 `skill_meta_provider`（agent-core 不支持时不传，保持纯扫盘）；flash 适配器以类属性 `_remote_skill_provider_enabled = False` 关闭注入。远端技能在名单过滤之前合并，同样受启用 / 停用名单约束（按技能名匹配） |
+| `SkillUseRail`（core） | 95 | `_build_skill_rail`；skill_mode 检索开启时强制 `auto_list`；注册了沙箱技能清单的扩展时经 `remote_skills.build_skill_meta_provider(skills_root)` 注入 `skill_meta_provider`（清单可以为空；agent-core 不支持时不传，保持纯扫盘；provider 每次被取条目都先向扩展重新获取清单，见 [[S_01]] N2）；flash 适配器以类属性 `_remote_skill_provider_enabled = False` 关闭注入。沙箱技能在名单过滤之前合并，同样受启用 / 停用名单约束（按技能名匹配） |
 | `SkillAuthorizationRail`（swarm 子类） | 95（继承 core） | `_build_skill_authorization_rail`，**须在 `_permission_rail` 之后构建**（复用其 engine） |
 | `SkillRetrievalPromptRail` | `SkillUseRail.priority - 1`（= 94，**动态推导**） | `_build_skill_retrieval_prompt_rail`；`is_skill_retrieval_enabled()` 门控 |
-| `RemoteSkillReadOnlyPromptRail` | 7 | `_build_remote_skill_read_only_prompt_rail`；deep（全部模式）与 code 装配，子代理经继承生效，flash 不装配；没有声明为只读的沙箱技能时空转 |
+| `RemoteSkillReadOnlyPromptRail` | 7 | `_build_remote_skill_read_only_prompt_rail`；deep（全部模式）与 code 装配，子代理经继承生效，flash 不装配；没有沙箱技能时空转 |
 | `SkillSleepRail` | 26 | `_build_skill_sleep_rail`，**agent 模式始终挂载**（是否跑休眠周期由 per-skill 配置在 runner 内裁决）；**code 模式不挂**——`_reconcile_evolution_rails` 每次 reload 主动停用演进链 |
 | `SkillActiveStateRail` | 25 | `_build_skill_active_state_rail`；**code 与 agent 一致固定挂载**（`interface_code._build_agent_rails` insert(1)） |
 | `SkillProtocolPromptRail` | 8 | `_build_skill_protocol_prompt_rail`，**仅 `mode.startswith("agent")`** |
@@ -92,23 +92,23 @@ swarm 子类只做四件事：
 - `inherit_to_subagents = False`（类属性）：子代理收到**自己的委托门禁**（绑定父会话，见下节），不继承主门禁——授权不可继承的代码强制点。
 - `resolve_scope(ctx)`：把 core 的 `_resolve_scope` 公开为 `(session_id, agent_scope_id)`，供宿主 permission rail 集成。
 - `set_sessions_root(path)`：装配层每请求传入**可信租户会话根**（supervisor / checkpoint 任务间携带租户身份）。刷新点契约（B_05）：rail 的 root 是**构造期快照**，无租户绑定的后台构造（prewarm/reload）会按 `workspace_dir` 推算兜底路径（`interface_deep._build_skill_active_state_rail`）；deep 在 `_apply_runtime_config_stages`、code 在 `_update_runtime_config_with_path_context`（`_refresh_skill_rail_sessions_root`）每请求刷新，两条技能 rail（active_state / authorization）都在刷新名单里——新增宿主装配点必须自带同样的刷新，否则激活写入在错根下静默丢失、SKILL_GATE 读侧恒 None。
-- `_bind_session_files(ctx)`：每次工具调用前后 `bind_session_file_context(scope[0], root)`，使 core 骨架的 Manifest / Grant 落到正确的会话文件（`FileSkillGrantStore`）；`sync_feature_state` 在策略中途被关闭时退休持久化 Grant；文件锁 / IO 异常抛 `AbortError`。
+- `_bind_session_files(ctx)`：每次工具调用前后 `bind_session_file_context(scope[0], root)`，使 core 骨架的 Manifest / Grant 落到正确的会话文件（`FileSkillGrantStore`）；`sync_feature_state` 在策略中途被关闭时退休持久化 Grant。`sync_feature_state` 采用**值变化才 sync** 缓存（per-`(sessions_root, session_id)`「上次成功 enabled」）：enabled 值未变即跳过（零 I/O，消除关闭态「每工具调用读盘」的徒劳）；enabled 翻转必然重新 sync（退休/对齐）；`set_sessions_root` 检测到 root 变更即清空缓存（新根下的 state.json 从未对齐，必须至少重新 sync 一次；root 未变时保留缓存，避免每请求重读）；失败不写缓存 → 下次工具调用自动重试（自愈）。失败语义按路径分类——身份绑定（`bind_session_file_context`）是授权关键前置、不可失败；`sync_feature_state` 是纯记账（退休 Grant / 对齐 feature 标志），存储故障**降级放行**并记诊断日志（`session_id` / `errno` / `winerror`），不抛 `AbortError`（[[B_06]]）；退休方向（`enabled=False`）失败还须 `mark_skill_state_degraded(session_id)`，借 `get_session_active_skill` 的 degraded 短路挡住「读好写坏」故障窗口内的旧凭据注入，下一次退休方向 sync 成功再解除。授权裁决本身的 fail-closed 仍在 core 骨架内，不受影响。
 
 装配要点：engine 复用 `_permission_rail._engine`；`skill_resolver` 用 core `build_skill_registry_resolver` **延迟**读最新 `SkillUseRail.skills_meta`（防热更新拿到旧实例）+ `_skill_installation_snapshot()`（SkillManager 安装账本校准 source / version 身份）；`prebuilt_dirs_provider` / `builtin_dirs_provider` 注入 trust 判定目录快照（prebuilt/builtin 目录 → `SkillTrustLevel.BUILTIN`）。
 
-远端（沙箱）技能（server 模块 `docs/features/F_07_skill-tool-sandbox-unification.md`）：装配时经 `remote_skills.build_remote_skill_detector` 注入 `remote_skill_detector`（延迟读 `SkillUseRail.skills_meta`；agent-core 不支持时不传）。配置后，闸门对远端技能的根加载按"无声明"显式放行并记录日志（`reason=remote_skill_no_overlay`），不解析 Manifest、不建立 Grant——远端技能本期不携带权限声明，后续工具调用照常经过通用权限裁决。未配置探测器时闸门同样按"无声明"放行，但走的是解析器返回"无法解析"的分支（日志 `reason=manifest_unresolved`），并会执行加载前的身份校准：core 的 `build_skill_registry_resolver` 对 `remote` 条目一律返回 `None`，沙箱路径在任何配置组合下都不会被当作脑侧路径读取，也不会回落到同名的本地目录。
+沙箱技能（server 模块 `docs/features/F_08_skill-sysop-read-unification.md`）：授权闸门无远端特判。沙箱技能的目录是「技能根目录 + 名称」（沙箱部署为沙箱内路径），`build_skill_registry_resolver` 解析后，闸门在脑侧读不到其清单（`skill_permissions.json` 只在沙箱），落入 `manifest_unresolved` 分支按无声明放行（不解析 Manifest、不建立 Grant），后续工具调用照常经过通用权限裁决。trust 判定把后端声明的技能根与内置技能目录一并作为可信目录（`interface_deep._trusted_skill_dirs` 接入 `builtin_dirs_provider`，F_08 D-08）：沙箱技能判 `BUILTIN`、可复用会话内批准；宿主挂载的载体没有远端工作区，可信目录仍只有内置目录。
 
 **`FileSkillGrantStore`**（agents/harness/common/rails/permissions/skill_authorization/file_store.py）：Grant / 审批上下文 / 活跃技能状态 / **scope 熔断标记（invalidated 列表）**四合一落 session 目录；`operate` + portalocker 文件锁、原子替换。是 core 默认 `SkillGrantStore` 的文件化实现。熔断面 API：`invalidate_scope`（写入端 = core 骨架任务终止路径 + swarm `revoke_deactivated_main_skill`）、`is_scope_invalidated`（只读探测）、`revive_scope` / `update_active_skill_state(revive_main=)`（同事务解熔断，见上文活跃状态节）。
 
 ## RemoteSkillReadOnlyPromptRail — 只读的沙箱技能目录提示
 
-**职责**：每次模型调用前读取声明为只读的沙箱技能（扩展经 `SkillMeta.read_only` 声明），在系统提示词中注入 `remote_skill_read_only` 段（段位 46，紧随 `skill_protocol` 的 45）：列出只读目录，说明不得在其中新增、修改或删除内容，需要变更时告知用户。文案由平台维护（中英文各一版），扩展只声明"是否只读"这一事实。
+**职责**：每次模型调用前读取当前清单里的全部沙箱技能（脑手分离下所有技能目录都只读），在系统提示词中注入 `remote_skill_read_only` 段（段位 46，紧随 `skill_protocol` 的 45）：列出这些技能，说明不得在其中新增、修改或删除内容，需要变更时告知用户。文案由平台维护（中英文各一版）。
 
-**为什么是声明式**：只读与否取决于启动器的挂载方式，由了解挂载的扩展声明最准确；标记与技能路径放在一起，避免清单与提示词两处表述不一致。本地上传的技能不经过 `SkillMeta`，仍然可以修改和优化重写。
+**为什么是部署级默认**：脑手分离下技能目录由启动插件只读挂载，这是组网决定的部署级事实，不是逐技能元数据；因此不逐技能声明只读，平台对全部沙箱技能统一提示。本地上传的技能不经过 `SkillMeta`，仍然可以修改和优化重写。
 
-**数据来源**：rail 只持有一个返回只读条目的回调（装配层注入 `remote_skills.list_read_only_skill_meta`），不直接读取注册表。该回调只在 agent-core 支持远端技能时返回条目。
+**数据来源**：rail 只持有一个返回条目列表的回调（装配层注入 `remote_skills.list_read_only_skill_meta`，返回当前清单），不直接读取注册表。清单在每轮对话开始时已由 provider 向扩展重新获取（[[S_01]] N2），这个回调只读取、不再触发获取。该回调只在 agent-core 支持技能元数据 provider 时返回条目。
 
-**边界**：没有只读的沙箱技能时，rail 移除已有段落，不产生任何内容；回调或渲染失败只告警，不拦模型调用（fail-open）。热重载更换 builder 后，下一轮注入落到新 builder 上。
+**边界**：没有沙箱技能时，rail 移除已有段落，不产生任何内容；回调或渲染失败只告警，不拦模型调用（fail-open）。热重载更换 builder 后，下一轮注入落到新 builder 上。
 
 ## SubagentSkillAuthorizationRail — 子代理委托授权
 
@@ -126,7 +126,7 @@ swarm 子类只做四件事：
 
 **作用域恒为「主会话 session_id + 子 Agent scope id」**——ContextVar 未命中时回落 rail 注入的主会话 id，**绝不回落子 Agent 复合 session**（防 Grant 命名空间错位）。
 
-装配：`subagent_executor/authorization.py` 的 `install_subagent_authorization_wiring` **包装父 Agent 的 `create_subagent`**（不改 agent-core）：仅当父授权 Context 为 main scope（杜绝授权继承）且开关开启时，`build_subagent_authorization_rails` 挂 `(SubagentSkillAuthorizationRail, SubagentPermissionRail)` 对；子 Agent 生命周期 finally 上 `cleanup_skill_authorization_scope`（清 scope 下全部 Grant 与待决审批）。engine 未注入时按策略评估失败处理（fail-closed）。子代理经 `create_subagent` 继承父的 `SkillUseRail`（同一个实例），远端（沙箱）技能因此对子代理同样可见；子代理闸门在父存在 `SkillUseRail` 时同样注入 `remote_skill_detector`（读父的技能列表）。探测器由 server 装配层构造（`interface_deep.py` 把 `remote_skills.build_remote_skill_detector` 经 `remote_skill_detector_builder` 传给 `install_subagent_authorization_wiring`），harness 层不反向依赖 server 层。
+装配：`subagent_executor/authorization.py` 的 `install_subagent_authorization_wiring` **包装父 Agent 的 `create_subagent`**（不改 agent-core）：仅当父授权 Context 为 main scope（杜绝授权继承）且开关开启时，`build_subagent_authorization_rails` 挂 `(SubagentSkillAuthorizationRail, SubagentPermissionRail)` 对；子 Agent 生命周期 finally 上 `cleanup_skill_authorization_scope`（清 scope 下全部 Grant 与待决审批）。engine 未注入时按策略评估失败处理（fail-closed）。子代理经 `create_subagent` 继承父的 `SkillUseRail`（同一个实例），沙箱技能因此对子代理同样可见；子代理闸门与主闸门同用 `build_skill_registry_resolver` 解析，无探测器特判。
 
 ## SkillSleepRail — 使用计数与休眠训练触发
 
@@ -137,6 +137,8 @@ swarm 子类只做四件事：
 任务窗口：`before_invoke` 非 HITL 恢复轮 → 新任务；上一任务遗留未冲账的 used 集合**先补计数**（任务确实发生过）。`after_invoke` 未停在 interrupt → `_end_task`（每技能 `counter.increment`；**count > threshold** 的增量时刻触发 `runner.try_start`）。
 
 归属判定链：SkillUseRail 会话绑定（core `get_current_skill_name`）→ `get_session_active_skill`（本模块 active state）→ last_skill 兜底。
+
+技能名归一化（统一成 `skills/<dir>` 目录名）：工具结果声明的 `skill_directory` → 目录名（查只列目录名的索引，命中后只 stat 该候选的 SKILL.md，大小写变体映射回真实目录名）→ SKILL.md frontmatter 显示名别名。别名表要读全部 SKILL.md（约 400 个技能约 0.1s，跑在事件循环上），因此只在目录名未命中时才构建；两份缓存 TTL 均为 300s，目录名始终优先于显示名。
 
 持久化：`SkillCallCounter`（`workspace/.skill_sleep/call_counts.json`，线程锁 + portalocker）；`last_skills.json`（`{session_id: {skill, ts}}`，只携带"中途暂停任务"的归属）——**多个 rail（每会话适配器各一个）共享该文件**，写入按 dirty-session 合并（读-合并-剪枝-临时文件-`os.replace` + portalocker）；`forget_session` 在会话 teardown 冲账并删除条目。
 
@@ -182,15 +184,15 @@ swarm 子类只做四件事：
 - **N5（usage ≠ load）**：只有工作工具成功调用才计数；任务内去重；HITL 暂停跨 invoke 存活；放弃任务下轮补计。
 - **N6（热重载原位更新）**：技能链 rail 热重载一律原位更新（update_* 方法），**不重建实例**——重建会脱离 agent rail 注册链并丢失动态加载技能；`skill_envs` 空占位不清空已有凭据。
 - **N7（检索隐藏单窗口）**：list_skill / skills 段的隐藏只在单次模型调用窗口内生效，调用结束立即恢复。
-- **N8（可见性统一来源）**：`_visible_skill_names_for_list_skill` 实时扫描 + enabled / disabled / 企业过滤，同时喂检索 prompt rail 与检索 toolkit——prompt、工具、SkillUseRail 三方必须看到同一技能视图。远端（沙箱）技能是有意的例外：它只存在于 `SkillUseRail` 的技能列表（经 provider 注入），不在 `_visible_skill_names_for_list_skill` 的本地扫描范围内，因此不进入树检索视图；启用检索时，远端技能需要经 `skill_tool` 直接按名称加载。
+- **N8（可见性统一来源）**：`_visible_skill_names_for_list_skill` 实时扫描 + enabled / disabled / 企业过滤，同时喂检索 prompt rail 与检索 toolkit——prompt、工具、SkillUseRail 三方必须看到同一技能视图。沙箱技能是有意的例外：它只存在于 `SkillUseRail` 的技能列表（经 provider 注入），不在 `_visible_skill_names_for_list_skill` 的本地扫描范围内，因此不进入树检索视图；启用检索时，沙箱技能需要经 `skill_tool` 直接按名称加载。
 - **N9（熔断-复活原子性）**：main scope 熔断后的复活只能由**全新的显式 skill_tool 激活**触发，且解熔断必须与激活持久化在**同一事务**内完成（`update_active_skill_state(revive_main=True)`）；完成类更新永不复活；复活标记按 tool_call_id 绑定。任何"提前解熔断 / 空解除（listing、被拒调用）/ 事后补解除"的实现都违反原子性并重新打开迟到回调窗口。
-- **N10（只读提示词只依据声明）**：`RemoteSkillReadOnlyPromptRail` 只依据 `SkillMeta.read_only` 生成提示词，文案由平台维护；没有声明为只读的沙箱技能时不产生任何段落，提示词与没有这项能力时一致。
+- **N10（只读提示词只依据部署级默认）**：`RemoteSkillReadOnlyPromptRail` 对全部已注册的沙箱技能生成提示词（脑手分离下默认只读），文案由平台维护；没有沙箱技能时不产生任何段落，提示词与没有这项能力时一致。
 
 ## 修改检查单
 
 - 改 SKILL_GATE / 执行位判定 → 必须跑：跨技能执行拦截、多技能拆分指引、逃生口停注、引号内分隔符不拆、`2>&1` 不拆、解释器 flag 跳过、`..` 穿越不误判。
 - 改活跃状态生命周期 → 核对四条清空路径 + HITL 恢复轮不计数 + default 会话隔离。
-- 改存储失败语义 / degraded 机制 → 必须核对：授权路径仍 strict（`SkillStateUnavailable` 不回退）、`get_session_active_skill` 短路先于读盘、写成功 / 显式清理成功解除 degraded、适配器淘汰（local_only）**仅在盘上 state 确认干净时**解除（盘上留旧 active_skill 或无法确认必须保留护栏 + 诊断日志，且该分支对非法 session id / 脏数据**绝不抛异常**）、`clear_session_skill_state` 降级不抛、诊断日志带 `[SkillStateUnavailable]` 标记与 errno/winerror 详情。
+- 改存储失败语义 / degraded 机制 → 必须核对：授权路径仍 strict（`SkillStateUnavailable` 不回退）、`get_session_active_skill` 短路先于读盘、写成功 / 显式清理成功解除 degraded、适配器淘汰（local_only）**仅在盘上 state 确认干净时**解除（盘上留旧 active_skill 或无法确认必须保留护栏 + 诊断日志，且该分支对非法 session id / 脏数据**绝不抛异常**）、`clear_session_skill_state` 降级不抛、诊断日志带 `[SkillStateUnavailable]` 标记与 errno/winerror 详情。`SkillAuthorizationRail._bind_session_files` 的 `sync_feature_state` 同属纯记账路径：存储故障降级放行并记 `[skill_authorization] feature-state sync failed` 诊断日志（不抛 `AbortError`，[[B_06]]），身份绑定与授权裁决保持严格 fail-closed；退休方向失败必须落 degraded（凭据注入链路不查实时开关，只有该短路能挡住旧凭据），且只解除本 rail 自己标记的降级。`sync_feature_state` 值缓存必须满足——enabled 翻转必然重新 sync（不得被缓存挡住退休/对齐）、缓存键含 sessions_root（同一 session_id 换根是另一份 state.json，换根即作废）、失败不写缓存（下次调用重试）、跨 per-session 键控（不同会话互不串扰）。
 - 改熔断 / 复活路径（N9）→ 必须覆盖：迟到回调无标记仍被 operate 的 pop 守卫拦截、listing / 被拒调用不解熔断、复活标记 tool_call_id 匹配（含 Agent 循环复用 ctx.extra 的残留场景）、成功后微窗口二次 cancel 的已知残留。
 - 改授权链 → core 骨架 / swarm 子类 / subagent 三层的模板钩子语义不得漂移；审批卡必须带 index 的 OutputSchema。
 - 改热重载 → 保持 N6 原位更新；新增 rail 需实现 update_* 方法或在 `_reconcile_*` 注册。

@@ -24,50 +24,11 @@ def test_flash_web_factory_exposes_only_web_flash(monkeypatch) -> None:
     assert adapter._build_web_tools("flash-agent", cache="cache") == [sentinel]
 
 
-def test_flash_cron_factory_exposes_only_cron_flash(monkeypatch) -> None:
-    from jiuwenswarm.agents.harness.flash.tools import cron_flash
-
-    sentinel = SimpleNamespace(card=SimpleNamespace(name="cron_flash"))
-    backend = object()
-
-    class _Bridge:
-        def __init__(self) -> None:
-            self.ensure_calls = []
-
-        def get_backend(self, **_kwargs):
-            return backend
-
-        def ensure_scheduler_started(self, **kwargs):
-            self.ensure_calls.append(kwargs)
-
-    bridge = _Bridge()
-    monkeypatch.setattr(
-        cron_flash,
-        "build_cron_flash_tool",
-        lambda actual_backend, **_kwargs: sentinel if actual_backend is backend else None,
-    )
+def test_flash_does_not_build_or_start_cron_tools() -> None:
     adapter = object.__new__(interface_flash.JiuwenSwarmFlashAdapter)
-    adapter._cron_runtime = bridge
-    adapter._runtime_cron_tool_context = object()
-    adapter._env_service_id = "service"
-    adapter._env_agent_id = "tenant-agent"
-    adapter._tool_owner_id = lambda: "tool-owner"
-    adapter._resolve_runtime_language = lambda: "cn"
-
-    assert adapter._build_cron_tools() == [sentinel]
-    assert bridge.ensure_calls == [{"service_id": "service", "agent_id": "tenant-agent"}]
-    assert adapter._cron_tool_names() == frozenset({"cron_flash"})
-
-
-def test_deep_cron_lifecycle_names_do_not_include_flash() -> None:
-    # 方案 A：DeepAdapter 不引入 _cron_tool_names hook；Deep 的 cron 名集合仍是
-    # 模块级 _CRON_TOOL_NAMES，flash 的 cron_flash 不在其中。Flash 子类自带
-    # _cron_tool_names() 返回 {"cron_flash"}，与 Deep 隔离。
-    names = interface_deep._CRON_TOOL_NAMES
-    assert "cron_create_job" in names
-    assert "cron_flash" not in names
-    assert not hasattr(interface_deep.JiuWenSwarmDeepAdapter, "_cron_tool_names")
-    assert interface_flash.JiuwenSwarmFlashAdapter._cron_tool_names() == frozenset({"cron_flash"})
+    assert adapter._build_cron_tools() == []
+    assert "cron_create_job" in interface_deep._CRON_TOOL_NAMES
+    assert "cron_flash" not in interface_deep._CRON_TOOL_NAMES
 
 
 def test_flash_progressive_tools_replace_deep_web_and_cron(monkeypatch) -> None:
@@ -94,4 +55,13 @@ def test_flash_progressive_tools_replace_deep_web_and_cron(monkeypatch) -> None:
 
     assert result == "rail"
     eager = captured["tool_lazy_load"]["eager_tools"]
-    assert eager == ["bash", "cron_metrics", "web_flash", "cron_flash"]
+    assert eager == ["bash", "cron_metrics", "web_flash"]
+
+
+def test_flash_sessions_detach_legacy_personal_tools_without_starting_cron():
+    removed = []
+    adapter = object.__new__(interface_flash.JiuwenSwarmFlashAdapter)
+    cards = [SimpleNamespace(name=name) for name in ("todo", "user_todos", "cron_flash", "bash")]
+    adapter._instance = SimpleNamespace(ability_manager=SimpleNamespace(list=lambda: cards, remove=removed.append))
+    adapter._ensure_cron_tools_registered("officeclaw-session")
+    assert removed == ["user_todos", "cron_flash"]

@@ -39,7 +39,12 @@ def test_make_error_chunk_keeps_non_image_error_shape() -> None:
         _ExecutorStub(), "req", "chan", "model timeout"
     )
 
-    assert payload == {"event_type": "chat.error", "error": "model timeout"}
+    # Matches lexical fallback intent: specific known sub-types win, then default.
+    assert payload == {
+        "event_type": "chat.error",
+        "error": "model timeout",
+        "code": "skill_turbo_execution_error",
+    }
 
 
 def test_make_node_error_chunk_adds_code_and_node_metadata() -> None:
@@ -56,3 +61,37 @@ def test_make_node_error_chunk_adds_code_and_node_metadata() -> None:
     assert payload["code"] == "image_url_unsafe"
     assert payload["plan_name"] == "p1"
     assert payload["task_id"] == "task-1"
+
+
+def test_make_error_chunk_uses_explicit_plan_failure_code() -> None:
+    payload = SkillTurboExecutor._make_error_chunk(
+        _ExecutorStub(),
+        "req",
+        "chan",
+        "规划代码校验失败: []",
+        code="skill_turbo_plan_code_invalid",
+    )
+
+    assert payload == {
+        "event_type": "chat.error",
+        "error": "规划代码校验失败: []",
+        "code": "skill_turbo_plan_code_invalid",
+    }
+
+
+def test_make_node_error_chunk_defaults_to_node_error_code() -> None:
+    payload = SkillTurboExecutor._make_node_error_chunk(
+        _ExecutorStub(),
+        "req",
+        "chan",
+        SimpleNamespace(plan_name="p1"),
+        "node crashed",
+        None,
+    )
+
+    assert payload == {
+        "event_type": "chat.error",
+        "error": "node crashed",
+        "code": "skill_turbo_node_error",
+        "plan_name": "p1",
+    }

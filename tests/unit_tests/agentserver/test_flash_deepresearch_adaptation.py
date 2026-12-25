@@ -38,7 +38,7 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_flash import (
 )
 
 _RESEARCH_RAILS = {
-    "_deepresearch_execution_rail", "_stream_event_rail",
+    "_deepresearch_execution_rail", "_stream_event_rail", "_task_planning_rail",
     "_progressive_tool_rail", "_disabled_tools_rail",
 }
 

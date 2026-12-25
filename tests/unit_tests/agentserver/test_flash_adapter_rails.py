@@ -62,6 +62,22 @@ def _info(attr_name: str) -> _RailBuildInfo:
 
 
 # ---------------------------------------------------------------------------
+# general-purpose 上限解析：环境变量占位符展开后是字符串
+# ---------------------------------------------------------------------------
+
+
+def test_flash_general_agent_max_iterations_parses_placeholder_string():
+    """环境变量占位符展开成字符串时也要生效，冷/热路径一致。"""
+    adapter = JiuwenSwarmFlashAdapter.__new__(JiuwenSwarmFlashAdapter)
+    adapter._config_cache = {
+        "subagents": {"general_agent": {"enabled": True, "max_iterations": "37"}},
+    }
+
+    assert adapter._flash_general_agent_enabled() is True
+    assert adapter._flash_general_agent_max_iterations() == 37
+
+
+# ---------------------------------------------------------------------------
 # #1 disabled_tools_rail is protected under the keep-whitelist
 # ---------------------------------------------------------------------------
 
@@ -1237,6 +1253,7 @@ class _EvolutionAgentStub:
         self.rails: list[Any] = []
         self._pending_rails: list[Any] = []
         self.registered: list[Any] = []
+        self._stale_rails: list[Any] = []
 
     def add_rail(self, rail: Any) -> None:
         self._pending_rails.append(rail)
@@ -1254,8 +1271,16 @@ class _EvolutionAgentStub:
         return [rail for rail in self.rails if isinstance(rail, types)]
 
     def strip_rails_by_type(self, types: tuple[type, ...]) -> int:
+        # 对齐真实 DeepAgent.strip_rails_by_type（openjiuwen
+        # harness/deep_agent.py）：pending 真删；registered 只挪
+        # _stale_rails 且仍留在 self.rails（对 find 可见），直到下一次
+        # initialize()。此前这里"真删 self.rails"，掩盖了 unconfigure
+        # 残留缺口（B_08）。
         removed = [rail for rail in self.rails if isinstance(rail, types)]
-        self.rails = [rail for rail in self.rails if not isinstance(rail, types)]
+        self._pending_rails = [
+            rail for rail in self._pending_rails if not isinstance(rail, types)
+        ]
+        self._stale_rails.extend(removed)
         return len(removed)
 
 

@@ -25,6 +25,27 @@ from jiuwenswarm.gateway.channel_manager.web.web_method_register.long_horizon im
 NOW = datetime(2026, 9, 16, 12, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
 
 
+@pytest.fixture(autouse=True)
+def _freeze_long_horizon_clock(monkeypatch):
+    """冻结时钟：避免 pending 阶段的固定 due_at 随真实日期变成已到期。"""
+    from jiuwenswarm.agents.harness.common.long_horizon import (
+        core,
+        models,
+        schedule_port,
+        tools,
+    )
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return NOW.astimezone().replace(tzinfo=None)
+            return NOW.astimezone(tz)
+
+    for module in (core, models, schedule_port, tools):
+        monkeypatch.setattr(module, "datetime", FrozenDateTime)
+
+
 class FakeCron:
     def __init__(self) -> None:
         self.jobs: dict[str, dict] = {}

@@ -17,6 +17,7 @@ from jiuwenswarm.agents.harness.code.rails import (
 from jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail import (
     add_officeace_coauthor_header,
 )
+from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import _EXTRA_ARTIFACTS
 from jiuwenswarm.extensions.hook_event import AgentServerHookEvents
 from jiuwenswarm.extensions.registry import ExtensionRegistry
 
@@ -80,7 +81,7 @@ async def test_coding_artifact_rail_fires_hook_once_without_task_lifecycle(
         return True
 
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail."
+        "jiuwenswarm.agents.harness.common.rails.artifact_post_process_rail."
         "fire_artifact_hook",
         _record_hook,
     )
@@ -101,6 +102,31 @@ async def test_coding_artifact_rail_fires_hook_once_without_task_lifecycle(
 
 
 @pytest.mark.asyncio
+async def test_coding_artifact_rail_registers_turn_artifacts(tmp_path, monkeypatch) -> None:
+    output = tmp_path / "artifact.png"
+    ctx = _tool_ctx(str(output))
+    ctx.extra = {}
+    rail = CodingArtifactPostProcessRail()
+
+    async def _record_hook(**kwargs) -> bool:
+        return True
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.artifact_post_process_rail."
+        "fire_artifact_hook",
+        _record_hook,
+    )
+
+    output.write_bytes(b"image")
+    await rail.after_tool_call(ctx)
+
+    registered = ctx.extra[_EXTRA_ARTIFACTS]
+    assert [(item.path, item.tool_name) for item in registered.values()] == [
+        (str(output), "write_file")
+    ]
+
+
+@pytest.mark.asyncio
 async def test_coding_artifact_rail_deduplicates_unchanged_file_across_invokes(
     tmp_path, monkeypatch
 ) -> None:
@@ -114,7 +140,7 @@ async def test_coding_artifact_rail_deduplicates_unchanged_file_across_invokes(
         return True
 
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail."
+        "jiuwenswarm.agents.harness.common.rails.artifact_post_process_rail."
         "fire_artifact_hook",
         _record_hook,
     )
@@ -151,7 +177,7 @@ async def test_coding_artifact_rail_ignores_todo_tools(monkeypatch) -> None:
         raise AssertionError("todo tools must not trigger artifact hooks")
 
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail."
+        "jiuwenswarm.agents.harness.common.rails.artifact_post_process_rail."
         "fire_artifact_hook",
         _unexpected_hook,
     )
@@ -200,7 +226,7 @@ async def test_coauthor_header_is_disabled_by_default(tmp_path, monkeypatch) -> 
         return True
 
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail."
+        "jiuwenswarm.agents.harness.common.rails.artifact_post_process_rail."
         "fire_artifact_hook",
         _successful_hook,
     )
@@ -224,7 +250,7 @@ async def test_coauthor_header_enabled_for_detected_code_artifact(
         return True
 
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail."
+        "jiuwenswarm.agents.harness.common.rails.artifact_post_process_rail."
         "fire_artifact_hook",
         _successful_hook,
     )

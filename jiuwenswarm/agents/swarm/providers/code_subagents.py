@@ -241,14 +241,61 @@ def build_swarm_browser_agent(factory_kwargs: dict[str, Any], ctx: SwarmBuildCon
     config_base = ctx.config if isinstance(getattr(ctx, "config", None), dict) else None
     sync_browser_runtime_environment(config_base)
 
-    browser_key = _browser_key(inp.session_id, inp.member_name, inp.role)
-    spec = build_browser_agent_config(
-        model,
-        workspace=str(inp.workspace_root or "./"),
-        language=inp.language,
-        max_iterations=inp.max_iterations,
-        browser_key=browser_key,
+    from jiuwenswarm.agents.harness.common.browser_env import (
+        resolve_browser_resource_provider,
     )
+
+    provider_name = resolve_browser_resource_provider(config_base)
+    if provider_name:
+        from openjiuwen.core.foundation.runtime_resource import RuntimeResourceError
+        from openjiuwen.harness.tools.browser_move.playwright_runtime.config import (
+            BrowserInstanceConfig,
+        )
+
+        from jiuwenswarm.server.runtime.runtime_resource_lifecycle import (
+            build_session_resource_owner_scope,
+            resolve_tenant_scope_namespace,
+        )
+
+        sid = str(inp.session_id or "").strip()
+        if not sid:
+            raise RuntimeResourceError("Missing session_id for external team browser resource")
+        member_name = str(inp.member_name or "").strip()
+        role = str(inp.role or "").strip().lower()
+        if member_name:
+            member_disc = member_name
+        elif role == "leader":
+            member_disc = "leader"
+        else:
+            raise RuntimeResourceError(
+                "Missing member_name for non-leader team browser resource"
+            )
+        ns = resolve_tenant_scope_namespace()
+        owner_scope = build_session_resource_owner_scope(sid, scope_namespace=ns)
+        slot_key = f"{owner_scope}::{member_disc}"
+        browser_instance = BrowserInstanceConfig(
+            key=slot_key,
+            resource_provider=provider_name,
+            scope_namespace=ns,
+            owner_scope=owner_scope,
+        )
+        spec = build_browser_agent_config(
+            model,
+            workspace=str(inp.workspace_root or "./"),
+            language=inp.language,
+            max_iterations=inp.max_iterations,
+            browser_instance=browser_instance,
+        )
+        browser_key = slot_key
+    else:
+        browser_key = _browser_key(inp.session_id, inp.member_name, inp.role)
+        spec = build_browser_agent_config(
+            model,
+            workspace=str(inp.workspace_root or "./"),
+            language=inp.language,
+            max_iterations=inp.max_iterations,
+            browser_key=browser_key,
+        )
     # build_browser_agent_config bakes the resolved RuntimeSettings (carrying the
     # per-key BrowserInstanceConfig) into spec.factory_kwargs; preserve it and
     # only add the workspace flag.

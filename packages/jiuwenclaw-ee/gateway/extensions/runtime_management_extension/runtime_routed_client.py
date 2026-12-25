@@ -9,6 +9,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -551,11 +552,11 @@ class RuntimeRoutedAgentClient(AgentServerClient):
         )
         yielded = 0
         try:
-            async for chunk in self._stream_with_touch(
-                envelope, base_url=base_url, session_id=session_id, route_id=route_id
-            ):
-                yielded += 1
-                yield chunk
+            async with self._stream_lease(session_id, route_id):
+                await self._ensure_pod_push(base_url)
+                async for chunk in self._http.send_request_stream(envelope, base_url=base_url):
+                    yielded += 1
+                    yield chunk
         except Exception as exc:
             if yielded or not _is_http_retryable(exc):
                 raise
@@ -571,37 +572,37 @@ class RuntimeRoutedAgentClient(AgentServerClient):
                 request_id=uuid.uuid4().hex,
                 user_id=user_id,
             )
-            async for chunk in self._stream_with_touch(
-                envelope, base_url=base_url, session_id=session_id, route_id=route_id
-            ):
-                yield chunk
+            async with self._stream_lease(session_id, route_id):
+                await self._ensure_pod_push(base_url)
+                async for chunk in self._http.send_request_stream(envelope, base_url=base_url):
+                    yield chunk
         finally:
             await self._touch_quiet(session_id, route_id)
 
-    async def _stream_with_touch(
-        self,
-        envelope: E2AEnvelope,
-        *,
-        base_url: str,
-        session_id: str,
-        route_id: str,
-    ) -> AsyncIterator[AgentResponseChunk]:
-        last_touch = time.monotonic()
-        await self._ensure_pod_push(base_url)
-        async for chunk in self._http.send_request_stream(envelope, base_url=base_url):
-            now = time.monotonic()
-            if (
-                self._touch_interval_seconds > 0
-                and now - last_touch >= self._touch_interval_seconds
-            ):
+    @asynccontextmanager
+    async def _stream_lease(self, session_id: str, route_id: str) -> AsyncIterator[None]:
+        """Renew this route even while the model or a tool produces no chunks."""
+        if self._touch_interval_seconds <= 0:
+            yield
+            return
+
+        async def renew() -> None:
+            while True:
+                await asyncio.sleep(self._touch_interval_seconds)
                 touched = await self._touch_quiet(session_id, route_id)
-                last_touch = now
                 if touched is False:
                     logger.warning(
                         "[RuntimeRouted] touch expired mid-stream: session=%s",
                         session_id,
                     )
-            yield chunk
+                    return
+
+        task = asyncio.create_task(renew())
+        try:
+            yield
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def _route_with_retry(
         self,

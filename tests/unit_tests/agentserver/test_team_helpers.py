@@ -2656,6 +2656,7 @@ async def test_process_team_message_stream_rejects_orphaned_interactive_input(mo
     assert chunks[0].payload == {
         "event_type": "chat.error",
         "error": "Team runtime is not active, please restart the task",
+        "code": "team_runtime_inactive",
     }
     assert chunks[-1].is_complete is True
 

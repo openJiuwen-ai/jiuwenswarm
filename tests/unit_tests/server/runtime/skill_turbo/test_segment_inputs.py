@@ -107,6 +107,21 @@ async def test_explicit_files_producer_manual_edit_and_deletion(storage, tmp_pat
     assert not ledger.data["facts_provenance"]["outline_path"]["verified"]
 
 
+async def test_own_output_path_preserves_existing_file_and_explicit_override(storage, tmp_path):
+    ledger, ctx = await setup(storage, tmp_path)
+    spec = make_spec(properties={"state_path": {"type": "string"}}, facts=["state_path"])
+    path = Path(ledger.data["run_dir"]) / "state.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}", encoding="utf-8")
+    ledger.data["facts"]["state_path"] = str(path)
+    ledger.data["facts_provenance"]["state_path"] = {"produced_by": "prep", "verified": True}
+    inputs, _ = await assemble_segment_inputs(ctx, spec, {}, ledger)
+    assert inputs["state_path"] == str(path)
+    path.unlink()
+    inputs, _ = await assemble_segment_inputs(ctx, spec, {"state_path": "manual.json"}, ledger)
+    assert inputs["state_path"] == str(path.with_name("manual.json"))
+
+
 async def test_workspace_no_fallback_and_real_junction_target(storage, tmp_path):
     ledger, ctx = await setup(storage, tmp_path)
     spec = make_spec(properties={"source_path": {"type": "string"}})

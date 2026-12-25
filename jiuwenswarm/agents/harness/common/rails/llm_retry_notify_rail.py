@@ -7,9 +7,11 @@ from __future__ import annotations
 import asyncio
 import inspect
 import random
+import re
 from typing import Any
 
 from openjiuwen.core.common.logging import logger
+from openjiuwen.core.foundation.llm.timeout import first_chunk_deadline_reached, get_timeout_details
 from openjiuwen.core.session.stream import OutputSchema
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.rails.llm_retry_rail import LLMRetryRail
@@ -35,9 +37,22 @@ _TRANSIENT_MESSAGE_MARKERS = (
     "read timeout",
     "connect timeout",
 )
+# 流式响应中途对端断连（httpx RemoteProtocolError：MaaS 网关/模型实例把长思考流
+# 的 chunked 响应中途掐断）。父类分类器的 type/message 标记都不含这类文案，导致
+# 整轮任务不做任何重试直接终态中止（OA.05000010，2026-12-16）。这是传输层瞬时
+# 故障，文案足够特异（来自 httpx/httpcore 固定措辞），不会撞上确定性错误。
+_MID_STREAM_DISCONNECT_MARKERS = (
+    "peer closed connection",
+    "incomplete chunked read",
+)
 # 平台托管 MaaS 网关（账户面 / 专属面）的 api_base 特征。第三方自配 Key 的
-# 端点不命中，因此不会被平台 401 重试规则误伤。
+# 端点不命中，因此不会被平台 401 重试规则误伤。与
+# ``jiuwenswarm.llm_sse_patch._HUAWEI_MAAS_API_MARKERS`` 保持同一组标记，
+# 避免部署侧使用 modelarts-maas.com / huaweiapaas.com 时 401 有界重试不触发。
 _PLATFORM_MAAS_BASE_MARKERS = (
+    "modelarts-maas.com",
+    "modelarts-maas.cn",
+    "huaweiapaas.com",
     "huaweicloud-agentarts.com",
     "agentarts",
 )
@@ -79,6 +94,23 @@ def _exponential_backoff(attempt: int) -> float:
 
 def _parent_accepts_retry_transient_invoke_errors() -> bool:
     return "retry_transient_invoke_errors" in inspect.signature(LLMRetryRail.__init__).parameters
+
+
+def _timeout_details(exc: BaseException) -> dict[str, Any]:
+    details = get_timeout_details(exc)
+    if details is not None:
+        return details
+    # Legacy errors may only report the first-frame deadline in the message.
+    match = re.search(
+        r"stream frame timeout: stage=first_chunk, timeout=(\d+(?:\.\d+)?)s, "
+        r"chunk_count=0, first_chunk_elapsed=(\d+(?:\.\d+)?)s", str(exc),
+    )
+    if not match:
+        return {}
+    return {
+        "stage": "first_chunk", "chunk_count": 0, "timeout_seconds": float(match[1]),
+        "elapsed_seconds": float(match[2]), "error_code": getattr(exc, "code", None),
+    }
 
 
 class NotifyingLLMRetryRail(LLMRetryRail):
@@ -133,12 +165,50 @@ class NotifyingLLMRetryRail(LLMRetryRail):
     @classmethod
     def _looks_like_transient_invoke(cls, exc: BaseException | None) -> bool:
         checker = getattr(LLMRetryRail, "_is_transient_invoke_exception", None)
-        if callable(checker):
-            return bool(checker(exc))
-        message = str(exc or "").lower()
-        for marker in _TRANSIENT_MESSAGE_MARKERS:
-            if marker in message:
+        if callable(checker) and checker(exc):
+            return True
+        # 父类 checker 存在时原先直接短路返回，导致库侧标记表缺"流中途对端断连"
+        # 词条时 host 无任何兜底。这里改为追加判定而非纯委托：即使库版本未更新，
+        # host 侧标记也能覆盖。追加路径沿用父类的优先级——确定性错误
+        # （429/鉴权/上下文超限等）仍然优先于传输层瞬时故障。
+        if cls._contains_non_retryable_marker(exc):
+            return False
+        # 沿 cause 链逐元素匹配 host 标记：观测到的 agent-core 包装把断连文案放在
+        # 根 message（"openAI API async stream error: RemoteProtocolError: ..."），
+        # 但包装层措辞可能漂移进 __cause__/__context__，只查根元素会静默漏判。
+        current: BaseException | None = exc
+        seen: set[int] = set()
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            message = str(current or "").lower()
+            if any(marker in message for marker in _MID_STREAM_DISCONNECT_MARKERS):
                 return True
+            for marker in _TRANSIENT_MESSAGE_MARKERS:
+                if marker in message:
+                    return True
+            current = current.__cause__ or current.__context__
+        return False
+
+    @classmethod
+    def _contains_non_retryable_marker(cls, exc: BaseException | None) -> bool:
+        """Mirror the parent's non-retryable precedence over transient markers.
+
+        ``LLMRetryRail._is_transient_invoke_exception`` checks
+        ``_is_non_retryable_exception`` per cause-chain element before its
+        transient check; the additive host-side path must keep that ordering,
+        otherwise a deterministic rejection (rate limit/auth/context length)
+        that happens to mention transport wording would become retryable.
+        """
+        checker = getattr(LLMRetryRail, "_is_non_retryable_exception", None)
+        if not callable(checker):
+            return False
+        seen: set[int] = set()
+        current: BaseException | None = exc
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            if checker(current):
+                return True
+            current = current.__cause__ or current.__context__
         return False
 
     def _resolve_api_base(self) -> str:
@@ -162,7 +232,12 @@ class NotifyingLLMRetryRail(LLMRetryRail):
     def _is_platform_gateway(self) -> bool:
         """Whether this rail serves the platform-managed Huawei MaaS gateway."""
         base = self._resolve_api_base().lower()
-        return any(marker in base for marker in _PLATFORM_MAAS_BASE_MARKERS)
+        if any(marker in base for marker in _PLATFORM_MAAS_BASE_MARKERS):
+            return True
+        # Same fallback as llm_sse_patch._is_huawei_maas_api_base: some
+        # deployments use a modelarts hostname that does not carry "maas" in
+        # the domain suffix.
+        return "modelarts" in base and "maas" in base
 
     @staticmethod
     def _is_auth_401(exc: BaseException | None) -> bool:
@@ -221,6 +296,7 @@ class NotifyingLLMRetryRail(LLMRetryRail):
 
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
         """Reset per-ctx retry budgets at the start of each call/invoke."""
+        ctx.extra.pop("_llm_timeout_wait", None)
         ctx.extra[_RETRY_COUNTS_KEY] = {
             "repeat": 0,
             "stream_timeout": 0,
@@ -233,6 +309,7 @@ class NotifyingLLMRetryRail(LLMRetryRail):
         """A completed model call ends the failure streak for this ctx."""
         await super().after_model_call(ctx)
         if ctx.exception is None:
+            ctx.extra.pop("_llm_timeout_wait", None)
             ctx.extra[_RETRY_COUNTS_KEY] = dict.fromkeys(_COUNT_ATTRS, 0)
 
     def _retry_counts(self, ctx: AgentCallbackContext) -> dict[str, int]:
@@ -272,6 +349,20 @@ class NotifyingLLMRetryRail(LLMRetryRail):
             return
 
         will_retry, attempt, max_attempts, delay = self._peek_retry(ctx, reason)
+        details = _timeout_details(ctx.exception) if reason in ("stream_timeout", "transient_invoke") else {}
+        if details:
+            will_retry = will_retry and not first_chunk_deadline_reached(details)
+            details["retry_count"] = self._retry_counts(ctx)[reason]
+            waited = ctx.extra.get("_llm_timeout_wait", 0)
+            elapsed = details.get("elapsed_seconds")
+            if isinstance(elapsed, (int, float)):
+                waited += elapsed
+                details["cumulative_wait_seconds"] = round(waited, 3)
+            if will_retry:
+                ctx.extra["_llm_timeout_wait"] = waited + delay
+            else:
+                ctx.extra.pop("_llm_timeout_wait", None)
+
         if will_retry and self.notify_user_on_retry:
             await self._emit_retry_notification(ctx, reason, attempt, max_attempts, delay)
         elif (
@@ -282,9 +373,9 @@ class NotifyingLLMRetryRail(LLMRetryRail):
             # auth_transient exhaustion must propagate unchanged so relay-claw
             # can attribute OA.05002008 with the "retry later" copy. Writing a
             # generic retry-exhausted error here would race that terminal copy.
-            await self._emit_retry_exhausted(ctx, reason, ctx.exception)
+            await self._emit_retry_exhausted(ctx, reason, ctx.exception, details)
 
-        self._request_retry_or_reset(ctx, reason, delay=delay)
+        self._request_retry_or_reset(ctx, reason, delay=delay, will_retry=will_retry)
 
     def _apply_backoff_jitter(self, delay: float) -> float:
         """Jitter only the auto-generated schedule; explicit caller values stay exact."""
@@ -297,12 +388,14 @@ class NotifyingLLMRetryRail(LLMRetryRail):
         ctx: AgentCallbackContext,
         reason: str,
         delay: float | None = None,
+        *,
+        will_retry: bool = True,
     ) -> None:
         counts = self._retry_counts(ctx)
         count = counts.get(reason, 0)
         attr = _COUNT_ATTRS.get(reason)
         max_retries = self._max_retries_for(reason)
-        if count < max_retries:
+        if will_retry and count < max_retries:
             if delay is None:
                 delay = self._delay_for(reason, count)
             counts[reason] = count + 1
@@ -386,6 +479,7 @@ class NotifyingLLMRetryRail(LLMRetryRail):
         ctx: AgentCallbackContext,
         reason: str,
         exc: BaseException | None,
+        details: dict[str, Any] | None = None,
     ) -> None:
         session = ctx.session
         if session is None or not hasattr(session, "write_stream"):
@@ -394,6 +488,15 @@ class NotifyingLLMRetryRail(LLMRetryRail):
         label = _REASON_LABELS.get(reason, reason)
         detail = str(exc) if exc is not None else "unknown error"
         message = f"模型调用失败 [{label}]，已用尽自动重试：{detail}"
+        if details and details.get("stage") == "first_chunk":
+            message = f"模型首包等待超时，请稍后重试。{detail}"
+        code = None
+        if details and details.get("stage") in ("first_chunk", "idle_chunk", "request"):
+            code = f"llm_{details['stage']}_timeout"
+        elif reason == "repeat":
+            code = "model_repeated_output"
+        else:
+            code = "llm_retry_exhausted"
         try:
             await session.write_stream(
                 OutputSchema(
@@ -401,7 +504,9 @@ class NotifyingLLMRetryRail(LLMRetryRail):
                     index=999,
                     payload={
                         "error": message,
+                        "code": code,
                         "error_type": "llm_retry_exhausted",
+                        **({"error_details": details} if details else {}),
                         "reason": reason,
                     },
                 )

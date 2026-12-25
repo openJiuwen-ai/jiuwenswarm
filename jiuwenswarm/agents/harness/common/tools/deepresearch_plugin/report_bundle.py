@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Callable
 
 from jiuwenswarm.agents.harness.common.tools.deepresearch_plugin.conversion_utils import (
+    normalize_caption_blocks_to_markdown,
     strip_internal_citation_markers,
 )
 
@@ -696,6 +697,10 @@ def build_report_bundle(
             chart_messages,
             chart_ids,
         )
+        # 原生 HTML 图注（figure-caption div / center 包裹 / legacy font）
+        # 整块不可选区改写；发布前归一化为纯 Markdown 图注段落，让交付
+        # 正文天然落在改写源码映射的支持范围内（B_23）。
+        markdown_text = normalize_caption_blocks_to_markdown(markdown_text)
         # Build inference graphs JSON — parse all inference HTMLs, merge, write
         graphs: list[dict] = []
         infer_msg_by_id = {str(im.get("id", "")): im for im in infer_messages}

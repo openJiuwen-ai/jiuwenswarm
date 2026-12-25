@@ -15,7 +15,12 @@ AgentCore 原生 Span，在原 Span 上补充 enterprise 富属性和指标”�
 
 ## 1. 启用与配置
 
-可观测默认关闭；启用采集后，Trace 和 Metrics 的导出仍可分别控制。
+统一遥测默认关闭。Trace 和 Metrics 可以分别配置导出方式。
+
+**要在企业版后端查看单 Agent 的请求和记忆操作，请同时检查统一遥测和单 Agent 追踪。**
+`OTEL_ENABLED` 控制统一遥测运行时，`agent_observability.enabled` 控制单 Agent
+是否主动为每轮请求创建根 Span。只配置导出地址和 `OTEL_ENABLED=true`，仍可能看不到记忆记录。
+两项配置都适用于个人版和企业版，具体组合见[单 Agent 轨迹与记忆采集](#agent-tracing)。
 
 ### 1.1 环境变量
 
@@ -56,6 +61,10 @@ export OTEL_EXPORTER_OTLP_METRICS_HEADERS='Authorization=Bearer metric-token'
 ### 1.2 `config.yaml`
 
 ```yaml
+# 单 Agent 追踪与 telemetry 同级
+agent_observability:
+  enabled: true
+
 telemetry:
   enabled: true
   service_name: jiuwenclaw
@@ -90,7 +99,8 @@ telemetry:
 
 | 环境变量 | YAML 字段 | 默认值 | 说明 |
 |---|---|---:|---|
-| `OTEL_ENABLED` | `telemetry.enabled` | `false` | 总开关 |
+| `OTEL_ENABLED` | `telemetry.enabled` | `false` | 启用统一遥测运行时。环境变量优先于 YAML |
+| `AGENT_OBSERVABILITY_ENABLED`（仅通过 `docker/update_conf.py` 写入） | `agent_observability.enabled` | `false` | 显式开启单 Agent 请求追踪。其他部署方式直接修改 YAML |
 | `OTEL_EXPORTER_TYPE` | `telemetry.exporter` | `none` | Trace 和 Metrics 的公共导出器回退值：`none`、`console`、`otlp` |
 | `OTEL_TRACES_EXPORTER` | `telemetry.traces.exporter` | `none` | Trace 导出器 |
 | `OTEL_METRICS_EXPORTER` | `telemetry.metrics.exporter` | `none` | Metrics 导出器 |
@@ -117,6 +127,24 @@ telemetry:
 公共配置按“环境变量、YAML、默认值”解析；信号配置按“信号环境变量、信号 YAML
 平铺字段、信号 YAML 嵌套字段、公共配置、默认值”解析。HTTP 公共地址会自动补充
 `/v1/traces` 或 `/v1/metrics`；显式指定的信号地址按原值使用。
+
+<a id="agent-tracing"></a>
+### 1.4 单 Agent 轨迹与记忆采集
+
+| 查看位置 | 配置方式 |
+|---|---|
+| 企业版后端，使用统一 OTLP 导出 | 设置 `telemetry.enabled: true`（或 `OTEL_ENABLED=true`）和 `agent_observability.enabled: true`，按 1.1 或 1.2 节配置 Trace 导出器、协议和接收地址。可关闭轨迹页 |
+| JiuwenSwarm 的「轨迹」页 | 设置 `trajectory_ui.enabled: true`。轨迹页会启用单 Agent 追踪并将数据写入本地轨迹库，无需为此开启统一遥测 |
+| 仅使用单 Agent 原有导出配置 | 保持统一遥测关闭，设置 `agent_observability.enabled: true`，按 `agent_observability.exporter` 选择文件或远端导出 |
+
+启用统一遥测后，由 `telemetry` 选择远端导出地址。修改统一遥测配置后重启相应服务并发起新请求。
+技能演进和调试强制采集也可能启用单 Agent 追踪。团队模式另看 `team_observability.enabled`。
+
+**插件执行了却没有记忆记录时，先按 Trace ID 找到这一轮的 Agent 根 Span。**
+只有 Gateway 入口记录时，先核对 AgentServer 的单 Agent 追踪配置、采样率和导出目标。
+有根 Span 时，再确认外接记忆已启用、本轮确实执行了预取或同步，并等后台任务结束后复查。
+预取记录名为 `jiuwen.memory.prefetch`（旧版为 `search_memory`），后台保存为
+`jiuwen.memory.sync_turn`。只有实际调用记忆工具时才会出现对应的工具 Span。
 
 ## 2. 调用链
 
@@ -436,8 +464,8 @@ class MyTelemetryProvider(TelemetryProviderExtension):
 
 ## 7. 使用注意事项
 
-- `OTEL_ENABLED=true` 只启用采集；要发送到后端，还需将对应信号的 exporter 配置为
-  `console` 或 `otlp`。
+- 统一遥测使用 `console` 时只在控制台输出。要发送到远端，请为对应信号配置
+  `otlp` 和接收地址。单 Agent 轨迹的启用条件见[第 1.4 节](#agent-tracing)。
 - 完整消息、Tool 参数和结果可能包含敏感信息。生产环境应结合
   `OTEL_LOG_MESSAGES`、`OTEL_REDACT_PROMPTS`、`OTEL_REDACT_COMPLETIONS` 和后端访问
   控制进行配置。

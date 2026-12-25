@@ -22,6 +22,7 @@ from jiuwenswarm.common.work_mode import (
 )
 from jiuwenswarm.common.config import resolve_config_env_vars
 from jiuwenswarm.edition import is_enterprise
+from jiuwenswarm.perf.timing_log import emit_timing
 from jiuwenswarm.server.runtime.session import project_store
 
 if TYPE_CHECKING:
@@ -565,7 +566,6 @@ class AgentWarmPool:
                         mode=key.agent_mode,
                         project_dir=key.project_dir or None,
                         sub_mode=key.agent_sub_mode,
-                        session_id=session_id,
                     )
                     if agent is None:
                         raise RuntimeError("agent creation returned None")
@@ -718,7 +718,9 @@ class AgentWarmPool:
                     "Waiting for foreground session preparation: session_id=%s",
                     session_id,
                 )
+                emit_timing("prewarm_wait_start", session_id=session_id)
                 await asyncio.shield(task)
+                emit_timing("prewarm_wait_end", session_id=session_id)
                 logger.info(
                     "Foreground session preparation ready: session_id=%s wait_ms=%.1f",
                     session_id,
@@ -755,19 +757,7 @@ class AgentWarmPool:
         finally:
             if pinned:
                 self._manager.unpin_agent(agent)
-            try:
-                await self._manager.cleanup_session_runtime(
-                    channel_id=channel_id, session_id=session_id
-                )
-            except Exception:
-                logger.warning(
-                    "Warm pool session cleanup failed: channel_id=%s session_id=%s",
-                    channel_id,
-                    session_id,
-                    exc_info=True,
-                )
-            finally:
-                self.clear_marker(session_id)
+            self.clear_marker(session_id)
 
     async def _dispose_slot(self, slot: WarmSlot) -> None:
         await self._dispose_runtime(

@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_02 / history-persistence |
 | 关联模块 | `jiuwenswarm/server/runtime/session/session_history.py`（1,701 行，含内联 tool_stats 模块） |
-| 最近一次修订日期 | 2026-10-22 |
+| 最近一次修订日期 | 2026-12-21 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -69,6 +69,7 @@ tool_stats 增量统计模块。
   本条；其余 → 进 pending_queue）。**不同 sessions_root 的批次严禁合并同写**
   （:1162-1170 显式分流两次 `_batch_write_items`）——多租户写串文件的事故防线。
 - **N7 append 主入口的跳过与剥离**（`append_history_record`，:1293）：
+  - 内部启动预热会话 `PREWARM_SESSION_ID` 跳过历史存在性检查与追加，普通渠道的用户会话不受影响。
   - ephemeral heartbeat session 整体跳过（`_is_ephemeral_heartbeat_session`，:132）；
   - 空 shell assistant 记录跳过（`_has_persistable_assistant_payload`，:146）；
   - **skill env 必须剥离**：`_strip_skill_env_from_history_item`（:1363）——注入
@@ -99,6 +100,7 @@ tool_stats 增量统计模块。
   结果按 tool 汇总（成功 / 失败计数）后写回。TOCTOU 注释（:1600）：offset
   加载与文件读取之间若发生 truncate / 整文件重写，offset 可能指向新文件中部——
   扫描对非法起点做重置处理。孤儿 result（无匹配 open call）/ 空结果跳过。
+  失败判定额外识别业务拒绝态（`rules_version=3`，旧状态文件会重置 offset 重扫）。
 
 ## 接口契约
 

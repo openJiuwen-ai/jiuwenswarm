@@ -1,10 +1,11 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""远端工作区（E2B，形态 2）契约。
+"""远端工作区（脑手分离，形态 2）契约。
 
-不变量：policy 置空（不写 bind_mounts）、``_remote_sandbox_workspace()`` 从
-配置读且含 enabled 门控（不进缓存）、cwd/workspace 种入远端路径不做宿主
-isdir 校验、轮任务重绑透传 remote 标记（评审 #205588030/#205588087）。
+不变量：policy 置空（不写 bind_mounts）、``_remote_sandbox_workspace()`` 取自载体声明
+（下面的用例经旧键 ``sandbox_workspace`` 的过渡路径给出）且含 enabled 门控（不进缓存）、
+cwd/workspace 种入远端路径不做宿主 isdir 校验、轮任务重绑透传 remote 标记
+（评审 #205588030/#205588087）。后端声明的读取见 test_sandbox_backend_resolution.py。
 """
 
 from __future__ import annotations

@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -22,6 +23,7 @@ from openjiuwen.core.sys_operation.config import (
     SandboxIsolationConfig,
     SandboxLauncherConfig,
 )
+from pydantic import ValidationError
 
 from jiuwenswarm.common.config import (
     get_sandbox_endpoint,
@@ -33,6 +35,11 @@ from jiuwenswarm.common.utils import (
     get_config_file,
 )
 from jiuwenswarm.edition import is_enterprise
+from jiuwenswarm.server.sandbox_lifecycle import (
+    ResolvedBackend,
+    SandboxBackendConfigError,
+    resolve_sandbox_backend,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -700,6 +707,52 @@ def build_process_policy() -> dict[str, Any]:
     return process_policy
 
 
+def _tenant_isolation_prefix(shared_dir: str | Path | None) -> str | None:
+    """会话级隔离键的租户命名空间（仅企业版）。
+
+    项目级键（CUSTOM）的 ``custom_id`` 里已经折进了企业租户的工作区，见
+    ``_sandbox_isolation_custom_id``；会话级键（SESSION）的身份只有 session_id，
+    没有这一维度。企业版在这里补上，避免不同租户的同名会话落到同一个载体。
+    """
+    if not is_enterprise():
+        return None
+    root = Path(
+        shared_dir if shared_dir is not None else get_agent_root_dir()
+    ).expanduser().resolve()
+    digest = hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:12]
+    return f"tenant_{digest}"
+
+
+def resolve_plugin_backend(
+    launcher_type: str | None,
+    launcher_params: Mapping[str, Any] | None = None,
+) -> ResolvedBackend | None:
+    """组卡与适配器共用的后端解析入口（本地载体返回 None）。
+
+    后端的配置由后端自己校验，平台不代为检查；这里解析声明需要用到配置。配置不符合后端的
+    配置模型时记 error 并按后端的默认值解析，让组卡结果和 agent 的工作目录保持一致；真正
+    创建载体时后端会再次校验并报错。
+
+    按默认值也构造不出配置（模型有必填字段），或 ``sandbox_workspace`` 不是沙箱内可用的
+    路径时，没有合理的默认值可以回退，抛 :class:`SandboxBackendConfigError`。
+    """
+    try:
+        return resolve_sandbox_backend(launcher_type, launcher_params)
+    except ValidationError as exc:
+        logger.error(
+            "[sysop_builder] sandbox.%s 不符合后端的配置模型，按后端默认值解析: %s",
+            str(launcher_type or "").strip().lower(),
+            exc,
+        )
+        try:
+            return resolve_sandbox_backend(launcher_type, None)
+        except ValidationError as retry_exc:
+            raise SandboxBackendConfigError(
+                f"sandbox.{str(launcher_type or '').strip().lower()} 缺少必填配置，"
+                "且后端的配置模型没有可用的默认值"
+            ) from retry_exc
+
+
 def create_sandbox_sysop_card(
     sandbox_url: str,
     sandbox_type: str,
@@ -720,7 +773,8 @@ def create_sandbox_sysop_card(
 
     ``launcher_type`` 为空或 ``pre_deploy`` 时沿用现状（``PreDeployLauncherConfig``）；
     其它取值表示"载体由插件创建"，此时 ``launcher_params`` 作为插件自定义参数
-    整块放进 ``extra_params``，框架不解释其内容。
+    整块放进 ``extra_params``，框架不解释其内容。载体的工作区模式、隔离粒度和
+    载体内工作区来自后端的声明（``resolve_plugin_backend``）。
     """
     _t0 = time.monotonic()
     # 触发 sandbox provider 注册（@SandboxRegistry.provider 装饰器副作用）
@@ -792,15 +846,16 @@ def create_sandbox_sysop_card(
             return sysop_card
 
         _t_policy0 = time.monotonic()
-        # 远端工作区（插件载体 + sandbox_workspace）：框架不写 bind_mounts——
-        # host_path（载体上的数据目录）是插件在 launch() 时才确定的、是插件自己的事，
-        # 框架不知道也不该替它定。框架只给 sandbox_workspace（沙箱内部路径，agent cwd
-        # 用它）+ isolation_key（分槽标识）；policy 空，bind_mounts 由插件 launch 时写。
-        remote_workspace = (
-            str(launcher_params.get("sandbox_workspace") or "").strip() or None
-            if is_plugin_launcher and isinstance(launcher_params, dict)
+        # 后端声明决定策略形态。远端工作区（脑手分离）时框架不写 bind_mounts——
+        # host_path（载体上的数据目录）由后端在自己的 launch() 里建好并声明，是后端
+        # 自己的事，框架不知道也不该替它定。框架只给载体内工作区（agent cwd 用它）+
+        # isolation_key（分槽标识）；policy 空，bind_mounts 由后端创建载体时写入。
+        backend = (
+            resolve_plugin_backend(normalized_launcher, launcher_params)
+            if is_plugin_launcher
             else None
         )
+        remote_workspace = backend.workspace if backend is not None else None
         if remote_workspace:
             policy: dict[str, Any] = {}
             upload_list: list[dict[str, str]] = []
@@ -839,35 +894,36 @@ def create_sandbox_sysop_card(
         if idle_check_interval is not None:
             extra_params["idle_check_interval"] = idle_check_interval
 
-        # 会话级隔离开关：插件载体可在 sandbox.<launcher_type>.isolation_scope
-        # 声明 session，框架据此把 isolation key 从项目级(CUSTOM)切成会话级
-        # (SESSION，openjiuwen 用 {session_id} 占位符在 invoke 时解析)。默认
-        # custom 保持既有语义（pre_deploy / yuanrong / 未声明的插件全不变）；
-        # 非法值 fail-open 回落 custom，不阻断组卡。
-        isolation_scope = "custom"
-        if is_plugin_launcher and isinstance(launcher_params, dict):
-            raw_scope = str(launcher_params.get("isolation_scope") or "").strip().lower()
-            if raw_scope in ("custom", "session"):
-                isolation_scope = raw_scope
-            elif raw_scope:
-                logger.warning(
-                    "[sysop_builder] launcher_type=%r isolation_scope=%r 非法，"
-                    "回退 custom",
-                    normalized_launcher,
-                    raw_scope,
+        # 隔离粒度由后端声明（resolve_sandbox_backend）：本地载体固定项目级；插件载体取
+        # 后端的 isolation 声明，旧 launcher 没有声明时同样是项目级。会话级的身份只有
+        # session_id，企业版用 prefix 补回项目级键里原有的租户维度。
+        if is_plugin_launcher:
+            container_scope = (
+                ContainerScope.SESSION
+                if backend is not None and backend.session_isolated
+                else ContainerScope.CUSTOM
+            )
+            isolation_prefix = (
+                _tenant_isolation_prefix(shared_dir)
+                if container_scope == ContainerScope.SESSION
+                else None
+            )
+            isolation_custom_id = (
+                ""
+                if container_scope == ContainerScope.SESSION
+                else _sandbox_isolation_custom_id(
+                    project_dir,
+                    shared_dir=shared_dir,
+                    sandbox_url=None,
                 )
-        session_scoped = isolation_scope == "session"
-
-        # 插件路径下地址由 launch() 现场生成，不能把运行时 url 折进 isolation key；
-        # pre_deploy 路径保留 endpoint 进 digest（修端口抖动回归）。
-        # SESSION 分槽用 {session_id} 占位符、custom_id 被忽略，故跳过目录 hash。
-        if session_scoped:
-            isolation_custom_id = ""
+            )
         else:
+            container_scope = ContainerScope.CUSTOM
+            isolation_prefix = None
             isolation_custom_id = _sandbox_isolation_custom_id(
                 project_dir,
                 shared_dir=shared_dir,
-                sandbox_url=None if is_plugin_launcher else sandbox_url,
+                sandbox_url=sandbox_url,
             )
         if is_plugin_launcher:
             # 插件自定义参数在前，框架保留键在后：policy / policy_mode 等由
@@ -889,10 +945,9 @@ def create_sandbox_sysop_card(
             )
         gateway_config = SandboxGatewayConfig(
             isolation=SandboxIsolationConfig(
-                container_scope=(
-                    ContainerScope.SESSION if session_scoped else ContainerScope.CUSTOM
-                ),
+                container_scope=container_scope,
                 custom_id=isolation_custom_id,
+                prefix=isolation_prefix,
             ),
             launcher_config=launcher_config,
         )
@@ -905,7 +960,8 @@ def create_sandbox_sysop_card(
         logger.info(
             "[sysop_builder] sandbox SysOperationCard created:\n"
             "  base_url=%s sandbox_type=%s\n"
-            "  isolation_scope=%s isolation_custom_id=%s\n"
+            "  container_scope=%s isolation_custom_id=%s isolation_prefix=%s\n"
+            "  remote_workspace=%s\n"
             "  launcher_type=%s\n"
             "  idle_ttl=%s idle_check_interval=%s\n"
             "  preserve_file_sharing_mode=%s\n"
@@ -915,8 +971,10 @@ def create_sandbox_sysop_card(
             "  policy_mode=%s",
             sandbox_url,
             sandbox_type,
-            isolation_scope,
+            container_scope.value,
             isolation_custom_id,
+            isolation_prefix,
+            remote_workspace,
             normalized_launcher or "pre_deploy",
             idle_ttl_seconds,
             idle_check_interval,
@@ -936,6 +994,12 @@ def create_sandbox_sysop_card(
             (time.monotonic() - _t0) * 1000,
         )
         return sysop_card
+    except SandboxBackendConfigError:
+        # 插件路径 fail-closed（N14）：后端配置有误且没有默认值可用时，必须让使用者看到
+        # 错误。这里不能像其它异常那样返回 None——那会让调用方改用本机执行，等于静默
+        # 跳过沙箱隔离。
+        logger.exception("[sysop_builder] sandbox backend config is invalid")
+        raise
     except Exception as exc:  # noqa: BLE001
         logger.warning("[sysop_builder] create sandbox sysop card failed: %s", exc)
         logger.info(

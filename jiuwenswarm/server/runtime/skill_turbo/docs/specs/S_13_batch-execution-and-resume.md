@@ -6,7 +6,7 @@
 |---|---|
 | 类型 / 编号 | spec / S_13 |
 | 关联模块 | batch.py、segment_execution.py、segment_inputs.py、skill_turbo_tools.py |
-| 最近一次修订日期 | 2026-12-04 |
+| 最近一次修订日期 | 2026-12-23 |
 | 关联 feature | F_10_batch-execution-and-resume.md；F_11_declaration-driven-auto-batch.md |
 
 ## 公开入口与范围
@@ -21,14 +21,14 @@ None不选择批模式；空列表非法，不能回legacy。必须准确skill�
 每批1～8段，元素只含id、params、严格bool force；不支持__full__、重复、乱序、跨技能。
 standalone=false可以独占单元素批量（含force），原列表长度大于1时整批拒绝，不扣除预计跳过项。
 共享params在每段均须合法，step.params的非None值覆盖共享；未知/保留键即使值为None也拒绝。
-单段不新增顶层force；query-only和__full__保留legacy。
+单段不新增顶层force；无分段声明且具备合法根入口的已启用技能支持 query-only。
 
 ## 声明驱动的自动组批
 
 公开工具的 `auto_batch: bool | None = None` 为三态；省略或 null 时，准确 skill 加普通 accelerator
 默认沿声明组批；false 明确只执行该段，true 明确要求组批。没有后继声明只执行起始段。
 这是有意改变省略模式的语义，已有只执行单段的调用者须补 auto_batch=false。
-显式 accelerators 列表、__full__、仅 skill 和旧 query 入口在省略/null 时保持原分流；
+显式 accelerators 列表、仅 skill 和旧 query 入口在省略/null 时保持原分流；
 true 必须同时指定准确 skill 和普通 accelerator，与 accelerators、__full__ 冲突即 invalid_args。
 起始段的 params 只作为该段 step.params，后段经前段输出、原台账和合法文件严格装配，不虚构参数或转成共享参数。
 batch_enabled=false 时省略/null 的普通起始段保留单段能力；显式 true 仍按既有批次开关阻断。
@@ -84,12 +84,35 @@ latest_runs决定已完成，不依赖最多32条runs历史。未force时检查�
 force=true只存在步骤内，绕过完成复用但不绕过权限、前提、源码或发送保护；恢复原force段不再次失效/重做。
 记录consumed_facts及参数，报告fact_updated_by；上游重跑不自动重算下游，跳过旧下游时披露来源revision变化。
 
+## 主动取消后的批次重入
+
+在段执行期间收到 CancelledError 时，清理 HITL 断点，向原 SkillRunLedger 写入 interrupted。
+记录包含取消段、批次 ID、剩余步骤、原批次签名、执行契约、台账版本和任务指纹，不新增成功 run，不推进业务 revision。
+仅在用户明确继续同一批次且需求未变时，模型沿用原入口传 resume_interrupted=true。
+此时可省略 query 和起始参数，运行时使用记录中的原始需求。仅传 skill 查询候选阶段时也可省略 query，普通执行仍须提供 query。
+无有效记录、批次不匹配、含 force 或交付待确认时停止恢复，不自动重跑。
+同一任务重新发起批次时仍执行正常的权限与输入检查。按后置条件核验已完成段和文件，
+可选输出未声明验证条件时不要求其具备 verified，不能因此将它提升为已验证事实。
+仅当任务、台账版本、阶段、参数、原始需求和技能快照匹配时，向该段注入 resume_cancelled_stage。
+审批恢复仍使用原 HITL 上下文。新的阶段结果使旧中断记录失效。
+
+`resources/skill_turbo_policies.json` 按技能声明批次标记（`batch_execution`）和交付保护（`protect_delivery`），未声明时两项均关闭。默认 PPT 批次通过 batch_execution 标记启用文稿进度核验。发送期间取消会记录 unconfirmed_delivery，
+普通重入阻止自动重发，核实未送达后可显式 force。已确认的新交付记录绑定文件 SHA256。
+相同参数、相同台账版本且上游未变化时，重跑已交付的 PPT 阶段也须检查文件与历史证据，
+匹配时跳过重复发送，历史结果不计作本次新交付。
+
 ## 停批与结果
 
 results仅实际执行段；already_done和batch_stopped单列skipped。聚合facts/artifacts保留来源，
 warnings保留每次保存风险，后段保存成功不能抹掉前段风险。success只表达本批范围。
 partial按逐fact验证可继续，最后保留partial；failed/blocked/not_applicable/invalid_args停批，失败末段不变成ok。
 resume_remaining只列失败段之后未执行项，next_steps要求先修复stopped_at再考虑余段。
+
+段停止时保留完整 stopped_result，并将其非空 error 同步至批次顶层，供通用工具归一化消费。
+公开工具对携带错误详情的失败批次生成简短 display：保留业务状态、失败阶段、错误、
+逐段执行/跳过状态、交付确认及原有 next_steps/task_progress/next_action；不展开 facts、产物或诊断全集。
+已有 display 优先，成功、partial、审阅暂停与无错误详情的返回保持原展示语义。
+display 只投影当前结果，不改执行、台账、交付和恢复决策。
 
 实际执行的review正常结束，仅continue_after_resume=true且stop_after=never两者均成立才继续；
 条件 review 仅在 review_required=true 时应用上述规则；由段门面从实际执行输入计算，技能返回的同名字段不能覆盖。

@@ -268,6 +268,7 @@ def test_runtime_events_are_adapted_without_leaking_runtime_objects() -> None:
     assert failed == {
         "event_type": "execution.error",
         "code": "round_execution_error",
+        "error": "round failed",
         "message": "round failed",
         "goal": None,
     }
@@ -336,6 +337,40 @@ async def test_command_goal_unary_response_stays_rpc_payload() -> None:
     assert "event_type" not in response.payload
     assert response.payload["record"] is None
     assert response.payload["message"] == "No goal in this session."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raises", [False, True])
+async def test_command_goal_unary_failure_carries_stable_code(raises: bool) -> None:
+    async def handle_goal_command_structured(request, *, session_id=None):
+        if raises:
+            raise RuntimeError("goal backend unavailable")
+        return None
+
+    facade = JiuWenSwarm.__new__(JiuWenSwarm)
+    facade._adapter = SimpleNamespace(
+        handle_goal_command_structured=handle_goal_command_structured,
+    )
+    facade._session_manager = _FakeSessionManager()
+    response = await facade.process_message(
+        AgentRequest(
+            request_id="goal-failed",
+            channel_id="tui",
+            session_id="session-1",
+            req_method=ReqMethod.COMMAND_GOAL,
+            params={"action": "get"},
+        )
+    )
+
+    assert response.ok is False
+    assert response.payload["code"] == (
+        "goal_command_error" if raises else "goal_command_unhandled"
+    )
+    assert response.payload["error"] == (
+        "Goal command error: goal backend unavailable" if raises
+        else "Goal command not handled"
+    )
+    assert "event_type" not in response.payload
 
 
 def test_active_goal_demotes_goal_round_chat_final_to_delta() -> None:

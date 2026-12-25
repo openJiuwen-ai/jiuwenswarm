@@ -15,6 +15,7 @@ import os
 import shutil
 import sys
 import time
+from functools import cached_property
 from pathlib import Path
 from typing import Any, ClassVar, Optional
 from weakref import WeakValueDictionary
@@ -87,13 +88,14 @@ from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import (
     validate_sandbox_files_runtime,
 )
 from jiuwenswarm.server.utils.utils import is_team_params
-from jiuwenswarm.server.context import AgentServerServices, RequestContext
+from jiuwenswarm.server.context import AgentServerServices, RequestContext, StreamTaskEntry
 from jiuwenswarm.server.dispatch import dispatch_to_handler
 from jiuwenswarm.server.transports.push_registry import (
     make_ws_push_subscriber_id,
     get_push_registry,
 )
 from jiuwenswarm.server.transports.sink import WSSink
+from jiuwenswarm.server.resumable_tasks import StreamRegistry
 from jiuwenswarm.server.pipeline import dispatch_parsed_request
 from jiuwenswarm.server.wire_parse import parse_inbound
 from jiuwenswarm.server.handlers.ops import (  # noqa: F401  — re-exported for tests
@@ -172,7 +174,6 @@ from jiuwenswarm.server.personal_context.ws_handler import (
 )
 
 logger = logging.getLogger(__name__)
-
 
 _INTERFACE_DEEP_MODULE = "jiuwenswarm.server.runtime.agent_adapter.interface_deep"
 _startup_warmup_task: asyncio.Task[None] | None = None
@@ -463,6 +464,10 @@ class AgentWebSocketServer:
 
     _instance: ClassVar[AgentWebSocketServer | None] = None
 
+    @cached_property
+    def _recoverable_streams(self) -> StreamRegistry:
+        return StreamRegistry()
+
     def __init__(
             self,
             host: str = "127.0.0.1",
@@ -506,7 +511,7 @@ class AgentWebSocketServer:
         # session_id → all live stream tasks. This is host lifecycle tracking
         # for interrupt/connection cleanup only; it never decides interaction
         # output ownership.
-        self._session_stream_tasks: dict[str, dict[asyncio.Task, asyncio.Event]] = {}
+        self._session_stream_tasks: dict[str, dict[asyncio.Task, StreamTaskEntry]] = {}
         # Scheduler service instance (for scheduled auto_harness tasks)
         self._scheduler_service: Optional[AutoHarnessService] = None
         self._scheduler_agent: Any = None
@@ -803,6 +808,7 @@ class AgentWebSocketServer:
         try:
             from jiuwenswarm.server.event_loop_monitor import (
                 ensure_event_loop_monitor,
+                set_memory_alert_reporter,
                 set_stall_reporter,
             )
 
@@ -810,6 +816,8 @@ class AgentWebSocketServer:
             # 停摆告警除本地日志外，同步转为 runtime 推送帧
             # 上报网关/诊断面板（无订阅者时 send_push 仅记 warning 并返回 0）。
             set_stall_reporter(self._report_loop_stall)
+            # 低内存告警同样转 runtime 推送帧上报网关/诊断面板。
+            set_memory_alert_reporter(self._report_memory_alert)
         except Exception:
             logger.exception(
                 "[AgentWebSocketServer] 事件循环监控装载失败（已忽略）"
@@ -846,6 +854,34 @@ class AgentWebSocketServer:
                 "[AgentWebSocketServer] loop stall 上报跳过（无运行中事件循环）"
                 " stall_s=%.1f",
                 gap_seconds,
+            )
+
+    def _report_memory_alert(self, avail_mb: float, total_mb: float) -> None:
+        """MemTrend 低内存告警 → runtime 推送帧。
+
+        由内存趋势协程同步调用，因此这里**只调度发送、绝不阻塞**；
+        推送失败由 ``send_push`` 内部记 warning（与本地日志互为兜底）。
+        """
+        try:
+            asyncio.get_running_loop().create_task(
+                self.send_push({
+                    "channel_id": "",
+                    "session_id": "",
+                    "payload": {
+                        "event_type": "runtime.memory_pressure",
+                        "avail_mb": round(avail_mb, 1),
+                        "total_mb": round(total_mb, 1),
+                        "reported_at": time.strftime("%H:%M:%S"),
+                    },
+                })
+            )
+        except RuntimeError:
+            # 无运行中的事件循环（极端边界，理论不可达）：退回日志
+            logger.warning(
+                "[AgentWebSocketServer] memory alert 上报跳过（无运行中事件循环）"
+                " avail_mb=%.1f total_mb=%.1f",
+                avail_mb,
+                total_mb,
             )
 
     async def _loop_lag_monitor(self) -> None:
@@ -1406,6 +1442,12 @@ class AgentWebSocketServer:
             await self._agent_manager.cancel_all_inflight_work(reason="[agent server stopping] ")
         except Exception:
             logger.exception("[AgentWebSocketServer] shutdown cancel_all_inflight_work failed")
+        tenant_pool = TenantAgentPool.peek_instance()
+        if tenant_pool is not None:
+            try:
+                await tenant_pool.cancel_all_inflight_work(reason="[agent server stopping] ")
+            except Exception:
+                logger.exception("[AgentWebSocketServer] shutdown tenant checkpoint writers cancel failed")
         await self._stop_scheduler()
         try:
             from jiuwenswarm.agents.harness.team import cancel_all_team_stream_tasks_across_managers
@@ -1416,6 +1458,7 @@ class AgentWebSocketServer:
         if had_server:
             await self._server.wait_closed()
             self._server = None
+        await self._recoverable_streams.shutdown()
         self._session_stream_tasks.clear()
 
         from jiuwenswarm.server.runtime.session.kv_cache_product_hooks import (
@@ -1432,6 +1475,10 @@ class AgentWebSocketServer:
                 await get_hosting_service().stop()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[AgentWebSocketServer] im hosting poll stop failed: %s", exc)
+
+        from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import close_owned_sqlite_checkpointers
+
+        await close_owned_sqlite_checkpointers()
         if not had_server:
             return
         try:
@@ -1537,7 +1584,7 @@ class AgentWebSocketServer:
             ack_frame = {
                 "type": "event",
                 "event": "connection.ack",
-                "payload": {"status": "ready"},
+                "payload": {"status": "ready", "stream_recovery": 1},
             }
             await send_wire_payload(ws, ack_frame)
             logger.info("[AgentWebSocketServer] 已发送 connection.ack: %s", remote)
@@ -1610,6 +1657,9 @@ class AgentWebSocketServer:
             except Exception:
                 logger.exception("[AgentWebSocketServer] MCP registry owner release failed")
             connection_tasks = list(tasks)
+            self._recoverable_streams.disconnect(
+                str(id(ws)), normal_close=getattr(ws, "close_code", None) in (1000, 1001),
+            )
             for task in connection_tasks:
                 if not task.done():
                     task.cancel()
@@ -1679,7 +1729,12 @@ class AgentWebSocketServer:
             sink=WSSink(ws, send_lock),
             connection_id=str(id(ws)),
             services=AgentServerServices(self),
+            recovery_digest=result.recovery_digest,
         )
+        if (request.req_method == ReqMethod.CHAT_SEND
+                and request.channel_id == "officeclaw" and request.is_stream):
+            await self._recoverable_streams.start(ctx)
+            return
         await dispatch_parsed_request(ctx, request, peer=ws)
 
         if request.req_method in get_sandbox_config_req_methods():

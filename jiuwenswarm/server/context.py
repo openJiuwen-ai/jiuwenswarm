@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,6 +31,7 @@ SERVICE_MEMBERS: dict[str, str] = {
     # 共享状态（server 实例属性；server 自己也在用，故走委托而非持有）
     "agent_manager": "_agent_manager",
     "session_stream_tasks": "_session_stream_tasks",
+    "recoverable_streams": "_recoverable_streams",
     "scheduler_service": "_scheduler_service",
     "scheduler_agent": "_scheduler_agent",
     "jiuwenbox_runner": "_jiuwenbox_runner",
@@ -91,6 +93,18 @@ class AgentServerServices:
         setattr(object.__getattribute__(self, "_server"), target, value)
 
 
+@dataclass(frozen=True, slots=True)
+class StreamTaskEntry:
+    """``session_stream_tasks`` 的登记项：停止信号 + 该次执行的请求身份。
+
+    取消请求携带 ``params.request_id``（或 ``params.request_ids``）时按该身份
+    精确匹配；空串表示来源未提供身份，不匹配任何非空目标。
+    """
+
+    stop_event: asyncio.Event
+    request_id: str = ""
+
+
 @dataclass(frozen=True)
 class RequestContext:
     """一次请求的全部上下文。
@@ -113,6 +127,7 @@ class RequestContext:
     sink: ResponseSink
     connection_id: str
     services: Any = None
+    recovery_digest: bytes | None = None
 
     @property
     def params(self) -> dict[str, Any]:

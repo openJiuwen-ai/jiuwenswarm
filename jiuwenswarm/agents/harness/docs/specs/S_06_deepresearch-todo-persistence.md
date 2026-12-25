@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_06 |
 | 状态 | 当前实现的真实描述 |
-| 修订日期 | 2026-11-24 |
+| 修订日期 | 2026-12-15 |
 | 关联模块 | `jiuwenswarm/agents/harness/common/tools/deepresearch/todo_progress.py`（落盘件：路径解析 + 安全校验 + 原子写，313 行）<br>`jiuwenswarm/agents/harness/common/tools/deepresearch/tools.py`（两处 send 通道调用点：~3230 race-completed 通道、~3476 主 push 通道）<br>`jiuwenswarm/agents/harness/common/tools/deepresearch/stream_router.py`（`DEEPRESEARCH_STAGES` 四阶段常量 ~94、节点→阶段映射 `_NODE_STAGE`、task.update 生产侧） |
 | 消费点 | 落盘文件即 [[S_01]] 布局的标准 `{workspace}/todo/{session_id}/todo.json`——`TaskExecutionRail._load_todo_from_json` / `_format_tasks_for_update`（[[S_02]]）可直接读，供历史 / 恢复视图展示 |
 | 测试锚点 | `tests/unit_tests/agentserver/test_deepresearch_todo_progress.py`（全量）；`test_deepresearch_stream_tool.py`（~1913 路径异常容忍、~4468/~5153 persist mock） |
@@ -69,6 +69,8 @@ Flash 宿主通过现有研究上下文显式传递内部 `todo_owner_required=T
 目标捕获的普通/Flash 策略与 owner 有效性分开，不能用 owner=None 表示普通模式无需检查。重复回调遵循原计划、内容指纹和作用域；不提供跨请求 exactly-once 保证。
 
 **N11 主 Agent 停止续跑保留外层待办**
+用户停止转为 `stopped` 并保存续跑状态。守卫不调用 `Task.uncancel()` 抹除取消计数（该计数是 `turn_finalizer_rail._turn_cancelled()` / `acp_output_tools` 的取消信号，且守卫无法区分用户停止与会话级取消/断连）；转译单次新到取消时在任务上记录转译级别，AM 期限入口仅对恰好该级别的取消豁免重抛，停止指引送达模型。工具期限已触发时仍按超时处理。见 [[B_24]]。
+
 主 Agent 模式下，四阶段 `task.update` 不替换外层清单。确认从 stopped 快照续跑时，可以从本次捕获的同一计划读取仍为 in_progress 的父待办标题，在子节点前发送父级 `task.start`。节点标题和完成边界继续通过 `stream_source_id` 归入父段下的节点，父任务完成由外层待办更新决定。读取或发射失败不阻断研究，轮首外层快照补发见 [[S_20]]。
 
 ## 3. 接口契约

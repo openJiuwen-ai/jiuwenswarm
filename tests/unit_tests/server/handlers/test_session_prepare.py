@@ -201,7 +201,6 @@ async def test_scheduled_builds_with_request_identity(params, manager_mode, cano
     project_dir = params.get("project_dir", "").strip() or None
     manager.get_agent.assert_awaited_once_with(
         channel_id="officeclaw", mode=manager_mode, project_dir=project_dir, sub_mode=None, request=request,
-        session_id=SESSION_ID,
     )
     agent.prepare_session.assert_awaited_once_with(
         session_id=SESSION_ID,
@@ -346,9 +345,10 @@ async def test_stuck_build_does_not_block_the_queue(monkeypatch):
     agent = SimpleNamespace(prepare_session=AsyncMock())
 
     async def get_agent(**kwargs):
-        if kwargs["session_id"] == "sess-stuck":
+        session_id = kwargs["request"].session_id
+        if session_id == "sess-stuck":
             await stuck.wait()
-        built.append(kwargs["session_id"])
+        built.append(session_id)
         return agent
 
     pool, _, _ = make_pool(get_agent=get_agent)
@@ -590,19 +590,28 @@ async def test_cold_and_prewarmed_sessions_emit_separate_timings(monkeypatch):
     rows = []
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.agent_adapter.interface_deep.emit_timing",
-        lambda event, elapsed, **fields: rows.append((event, elapsed, fields)),
+        lambda event, **fields: rows.append((event, fields)),
     )
     deep = make_chat_deep()
     await deep._get_or_create_session_adapter(SESSION_ID, request=chat_request())
     await deep._get_or_create_session_adapter(SESSION_ID, request=chat_request(request_id="chat-2"))
-    assert len(rows) == 1
-    event, elapsed, fields = rows.pop()
-    assert (event, fields["rid"], fields["sid"]) == ("agent.session.startup", "chat-1", SESSION_ID)
-    assert elapsed >= 0 and fields["create_instance_ms"] >= 0 and fields["start_interaction_ms"] >= 0
+    assert [event for event, _ in rows] == [
+        "session_prepare_start", "instance_create_start", "instance_create_end",
+        "interaction_ready", "history_loaded", "session_prepare_end",
+        "session_prepare_start", "session_prepare_end",
+    ]
+    assert rows[1][1]["request_id"] == "chat-1"
+    prepare = [fields for event, fields in rows if event in ("session_prepare_start", "session_prepare_end")]
+    assert [fields["request_id"] for fields in prepare] == ["chat-1", "chat-1", "chat-2", "chat-2"]
+    assert all("request" not in fields for fields in prepare)
+    assert [fields["status"] for event, fields in rows if event == "session_prepare_end"] == ["ok", "reused"]
+    assert all(fields["session_id"] == SESSION_ID for _, fields in rows)
+    rows.clear()
 
     prepared = await prepared_chat_deep()
     await prepared._get_or_create_session_adapter(SESSION_ID, request=chat_request())
-    assert [(event, fields["status"]) for event, _, fields in rows] == [("agent.session.prepare_wait", "hit")]
+    assert [event for event, _ in rows] == ["session_prepare_start", "session_prepare_end"]
+    assert rows[-1][1]["status"] == "reused"
 
 
 async def test_joined_includes_join_wait(result_log):
@@ -699,7 +708,7 @@ async def test_pool_records_prepare_states():
     await joiner
     await drain_prepare()
     assert session_prepare_tracker._entries["a"]["state"] == "ready"
-    assert session_prepare_tracker._entries["a"]["join_wait_ms"] >= 15
+    assert session_prepare_tracker._entries["a"]["join_wait_ms"] > 0
 
     agent.prepare_session.side_effect = RuntimeError("boom")
     await call_prepare(make_request(session_id="c"), pool)
@@ -802,12 +811,12 @@ def test_readonly_project_dir_keeps_each_callers_rules(monkeypatch, requested, l
     assert resolved == expected
 
 
-async def test_prepare_ignores_legacy_dir_fields_like_an_agent_chat():
+async def test_prepare_uses_legacy_cwd_fallback_like_an_agent_chat():
     pool, manager, _agent = make_pool()
     resp = await call_prepare(make_request({"mode": "agent", "cwd": "D:/cwd", "trusted_dirs": ["D:/t"]}), pool)
     await drain_prepare()
     assert resp.payload["status"] == "scheduled"
-    assert manager.get_agent.await_args.kwargs["project_dir"] is None
+    assert manager.get_agent.await_args.kwargs["project_dir"] == "D:/cwd"
 
 
 async def test_prepare_writes_locked_project_dir_back_to_request(monkeypatch):

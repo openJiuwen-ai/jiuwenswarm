@@ -67,6 +67,20 @@ class TestTenantAgentPool(TestCase):
         TenantAgentPool.reset_instance()
         DeepResearchTaskManagerPool.reset_for_tests()
 
+    def test_warmup_tenant_uses_shared_agent_and_cleans_session_runtime(self) -> None:
+        pool = TenantAgentPool.get_instance()
+        manager = MagicMock()
+        manager.get_agent = AsyncMock()
+        manager.cleanup_session_runtime = AsyncMock()
+        with patch.object(pool, "_ensure_agent_manager", new=AsyncMock(return_value=manager)):
+            result = asyncio.run(pool.warmup_tenant("agent", "service"))
+
+        assert result == {"ok": True, "error": None}
+        manager.get_agent.assert_awaited_once_with(channel_id="officeclaw", mode="agent")
+        manager.cleanup_session_runtime.assert_awaited_once_with(
+            channel_id="officeclaw", session_id="__warmup__",
+        )
+
     def test_community_singleton(self) -> None:
         """非企业版时，同租户键复用同一 AgentManager."""
         with patch.dict("os.environ", {"JIUWENSWARM_EDITION": "personal"}, clear=False):

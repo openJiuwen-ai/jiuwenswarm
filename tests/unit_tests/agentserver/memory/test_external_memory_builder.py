@@ -9,7 +9,7 @@ agent-core provider / rail classes via sys.modules before import.
 import asyncio
 import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 
 import pytest
 
@@ -632,10 +632,8 @@ def test_officeace_pc_dispatch_when_deployment_pc(monkeypatch):
 @pytest.mark.parametrize("status", ["ok", "empty_or_fallback", "cancelled"])
 async def test_officeace_pc_prefetch_timing_is_content_free(monkeypatch, status):
     monkeypatch.setenv("OFFICE_ACE_DEPLOYMENT", "pc")
-    monkeypatch.setattr(emb, "get_perf_summary_config", lambda: SimpleNamespace(timing_logs_enabled=True))
-    monkeypatch.setattr(emb, "get_request_context", lambda **_: {"request_id": "req-1"})
     seen = []
-    monkeypatch.setattr(emb, "emit_timing", lambda event, ms, **fields: seen.append((event, ms, fields)))
+    monkeypatch.setattr(emb, "emit_timing", lambda event, **fields: seen.append((event, fields)))
 
     async def prefetch(self, query, **kwargs):
         assert query == "private query"
@@ -651,9 +649,10 @@ async def test_officeace_pc_prefetch_timing_is_content_free(monkeypatch, status)
     else:
         result = await rail.provider.prefetch("private query")
         assert result == ("private result" if status == "ok" else "")
-    [(event, ms, fields)] = seen
-    assert event == "agent.memory.recall" and ms >= 0
-    assert fields["rid"] == "req-1" and fields["sid"] == "sid-1" and fields["status"] == status
+    assert seen == [
+        ("memory_build_start", {"session_id": "sid-1"}),
+        ("memory_build_end", {"session_id": "sid-1", "provider": "officeace"}),
+    ]
     assert "private" not in str(seen) and "secret" not in str(seen)
 
 

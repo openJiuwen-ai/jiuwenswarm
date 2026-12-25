@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_02 / skill-manager-and-ledger |
 | 关联模块 | jiuwenswarm/server/runtime/skill/skill_manager.py + workspace_provider.py + enterprise_state_lock.py + skilldev/state_utils.py |
-| 最近一次修订日期 | 2026-10-16 |
+| 最近一次修订日期 | 2026-12-24 |
 | 关联 feature | 暂无（初版建档） |
 
 ## 范围 / 边界
@@ -79,6 +79,7 @@ SkillManager 的**路径布局、安装账本（`skills_state.json`）、启停�
 - **N4（手工拷入自动登记）**：构造时 `_register_unmanaged_local_skills()` 把手工放入 skills 目录、未走安装流程的技能补登记到 `local_skills`（可展示/卸载/禁用）；**必须先于企业 builtin 清理执行**，否则手工技能与历史 builtin 共用目录名时会被误删。
 - **N5（企业版无 builtin）**：`is_enterprise()` 时构造即 `_remove_enterprise_builtin_skills()`——仅清理旧版本登记的 builtin 记录，prebuilt / user / 已补登记 local **一律保留**。
 - **N6（目录变更必落账）**：任何写 skills 目录的操作（安装提交 / 删除 / 预置同步 / builtin 清理）必须在同一事务内更新账本对应桶；只动盘不动账 = 下次对账时状态漂移。
+- **N7（下线出厂技能清理）**：构造期 `_remove_retired_builtin_skills()` 清理已退役出厂技能（`_RETIRED_BUILTIN_SKILLS`）的残留目录与 builtin 账本/配置记录。被 prebuilt / user / local / clawhub 等非 builtin 记录认领的同名实体必须保留（复用 `_is_builtin_installation_record` / `_collect_non_builtin_entities`）；目录清理失败时保留其账本记录等待下次启动重试，且本次不将该目录补登记为 local；无记录认领的模板遗留目录可删除。
 
 ## 接口契约
 
@@ -138,7 +139,7 @@ handle_skills_uninstall → _handle_skills_uninstall_sync
 ### P3：盘→账本对账
 
 ```
-构造时：_register_unmanaged_local_skills（手工技能补登记，先于企业 builtin 清理）
+构造时：_remove_retired_builtin_skills（下线出厂技能清理，先于未登记补登记）→ _register_unmanaged_local_skills（手工技能补登记，先于企业 builtin 清理）→ _remove_enterprise_builtin_skills（企业版）
 读账本时：_load_state → _normalize_state → normalize_local_skills（clawhub 按 slug 判存活）
 查询时：get_local_skills / _scan_local_skills / _scan_builtin_skills / _scan_marketplace_skills（四路扫描）
 ```

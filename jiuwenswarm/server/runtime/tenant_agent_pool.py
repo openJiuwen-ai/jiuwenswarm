@@ -14,6 +14,7 @@ from jiuwenswarm.common.utils import (
     get_multi_tenant_user_workspace_dir,
     seed_tenant_agent_workspace,
 )
+from jiuwenswarm.perf.timing_log import emit_timing
 from jiuwenswarm.server.runtime.reload_result import (
     ReloadAggregateResult,
     log_agent_config_hot_reload,
@@ -638,17 +639,15 @@ class TenantAgentPool:
             service_id: str,
             workspace_key: str,
     ) -> Any | None:
-        """同步获取 AgentManager 实例（不自动创建）."""
+        """同步获取 AgentManager 实例（不自动创建）.
+
+        Reads the cache snapshot only. Waiting on ``self._agent_wrappers.get``
+        from this method is unsafe: the cache lock belongs to the event loop the
+        caller usually runs on, so a blocking wait there freezes every
+        coroutine until the timeout fires.
+        """
         cache_key = self._build_cache_key(agent_id, service_id, workspace_key)
-        try:
-            loop = asyncio.get_running_loop()
-            future = asyncio.run_coroutine_threadsafe(
-                self._agent_wrappers.get(cache_key),
-                loop
-            )
-            return future.result(timeout=1)
-        except Exception:
-            return None
+        return self._agent_wrappers.get_nowait(cache_key)
 
     @staticmethod
     def _build_cache_key(
@@ -817,9 +816,10 @@ class TenantAgentPool:
             await agent_manager.get_agent(
                 channel_id=channel_id,
                 mode="agent",
-                session_id=warmup_session,
             )
-            await agent_manager.cleanup_session(channel_id, "agent", warmup_session)
+            await agent_manager.cleanup_session_runtime(
+                channel_id=channel_id, session_id=warmup_session,
+            )
             return {"ok": True, "error": None}
         except Exception as exc:
             logger.exception(
@@ -1253,6 +1253,11 @@ class TenantAgentPool:
             return False
         return bool(str(params.get("request_id") or "").strip())
 
+    @classmethod
+    def is_cron_or_interrupt_resume(cls, request: AgentRequest) -> bool:
+        """These requests must use normal session routing without speculative startup."""
+        return cls._is_cron_session_request(request) or cls._is_interrupt_resume_request(request)
+
     @staticmethod
     def _is_cron_permission_resume(request: AgentRequest) -> bool:
         """Legacy helper: cron_* + permission_interrupt (prefer interrupt-resume)."""
@@ -1384,7 +1389,9 @@ class TenantAgentPool:
         started = time.monotonic()
         # ``asyncio.wait`` joins without propagating the prewarm task's
         # exception.  Cancellation of the waiting chat request still propagates.
+        emit_timing("prewarm_wait_start", session_id=sid)
         await asyncio.wait({task})
+        emit_timing("prewarm_wait_end", session_id=sid)
         session_prepare_tracker.mark_joined(sid, (time.monotonic() - started) * 1000)
 
     async def prewarm_session_in_background(
@@ -1543,7 +1550,6 @@ class TenantAgentPool:
                     project_dir=project_dir,
                     sub_mode=None,
                     request=request,
-                    session_id=session_id,
                 )
                 if agent is None:
                     if tracked:

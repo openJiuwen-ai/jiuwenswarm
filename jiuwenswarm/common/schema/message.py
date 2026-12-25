@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Literal
 
+TEAM_ATTACH_ONLY_PARAM = "attach_only"
+
 
 class ReqMethod(Enum):
     INITIALIZE = "initialize"
@@ -15,6 +17,8 @@ class ReqMethod(Enum):
     CHAT_STEER = "chat.steer"
     CHAT_STEER_STATUS = "chat.steer.status"
     CHAT_RESUME = "chat.resume"
+    CHAT_STATUS = "chat.status"
+    CHAT_REATTACH = "chat.reattach"
     CHAT_CANCEL = "chat.interrupt"
     CHAT_ANSWER = "chat.user_answer"
     CHAT_SWARMFLOW_REPLY = "chat.swarmflow_reply"
@@ -243,6 +247,18 @@ class ReqMethod(Enum):
     EXTENSIONS_DELETE = "extensions.delete"
     EXTENSIONS_TOGGLE = "extensions.toggle"
 
+    # Extensions V2 management requests
+    EXTENSIONS_V2_QUERY = "extensions.v2.query"
+    EXTENSIONS_V2_CATALOG = "extensions.v2.catalog"
+    EXTENSIONS_V2_SHOW = "extensions.v2.show"
+    EXTENSIONS_V2_IMPORT = "extensions.v2.import"
+    EXTENSIONS_V2_INSTALL = "extensions.v2.install"
+    EXTENSIONS_V2_UNINSTALL = "extensions.v2.uninstall"
+    EXTENSIONS_V2_RELOAD = "extensions.v2.reload"
+    EXTENSIONS_V2_SET_ENABLED = "extensions.v2.set_enabled"
+    EXTENSIONS_V2_FILE_LIST = "extensions.v2.file.list"
+    EXTENSIONS_V2_FILE_READ = "extensions.v2.file.read"
+
     HOOKS_LIST = "hooks.list"
 
     HEARTBEAT_GET_CONF = "heartbeat.get_conf"
@@ -266,6 +282,8 @@ class ReqMethod(Enum):
     PERMISSIONS_WORKSPACE_ENABLE_SET = "permissions.file_guard.workspace.rw_enabled.set"
     PERMISSIONS_WORKSPACE_ACCESS_GET = "permissions.file_guard.workspace.access.get"
     PERMISSIONS_WORKSPACE_ACCESS_SET = "permissions.file_guard.workspace.access.set"
+    PERMISSIONS_SESSION_AUTHORIZATION_MODE_SET = "permissions.session.authorization_mode.set"
+    PERMISSIONS_SESSION_AUTHORIZATION_MODE_GET = "permissions.session.authorization_mode.get"
 
     CHANNEL_FEISHU_GET_CONF = "channel.feishu.get_conf"
     CHANNEL_FEISHU_SET_CONF = "channel.feishu.set_conf"

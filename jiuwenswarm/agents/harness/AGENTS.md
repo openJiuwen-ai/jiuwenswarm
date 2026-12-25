@@ -1,5 +1,5 @@
 ---
-description: 给修改/检视 agents/harness 代码的 AI 助手与工程师：七子树地图、任务规划 / 可靠性 / subagent / 中断交互 / 事件流 / 原生多模态 / DeepResearch 日志 / 运行时技能目录 / 报告登记 / 用户画像刷新 specs 索引（S_01~S_27）、公开入口、架构铁律、装配点与配置消费、测试与提交约束
+description: 给修改/检视 agents/harness 代码的 AI 助手与工程师：七子树地图、任务规划 / 可靠性 / subagent / 中断交互 / 事件流 / 原生多模态 / DeepResearch 日志 / 运行时技能目录 / 报告登记 / 团队外部记忆 / 用户画像刷新 / 企业版会话授权模式 / send_file 去重 / 会话级运行时资源与云浏览器扩展 specs 索引（S_01~S_31）、公开入口、架构铁律、装配点与配置消费、测试与提交约束
 ---
 
 # harness：代理执行挂件的多域聚合目录
@@ -15,19 +15,19 @@ common / code / flash——**spec 按改哪块机制切，不按目录树切**�
 
 **当前 specs 覆盖任务规划域（S_01~S_06）、可靠性域（S_07~S_10）、subagent 域
 （S_11~S_14）、中断交互域（S_15~S_19）、事件流域（S_20~S_21）与原生多模态图像输入
-（S_22）、RSI 场景与 Provider 装配（S_23）、DeepResearch 日志（S_24）、运行时技能目录（S_25）、主 Agent 报告登记（S_26）与用户画像刷新（S_27）**。未归档的域（team / skill_selection / memory / 观测性 / …）不等于不存在，
+（S_22）、RSI 场景与 Provider 装配（S_23）、DeepResearch 日志（S_24）、运行时技能目录（S_25）、主 Agent 报告登记（S_26）、团队外部记忆（S_27）、用户画像刷新（S_28）、企业版会话授权模式（S_29）、send_file 会话级去重与收尾直发（S_30）与会话级运行时资源与云浏览器扩展（S_31）**。未归档的域（team / skill_selection / memory / 观测性 / …）不等于不存在，
 只等于还没有契约文档；动这些域时
 同样遵循"机制横跨多个子树"的找代码方式（subagent 域横跨 openjiuwen SDK 机制主体与
 server 装配层；中断交互域的原语层在 agent-core `openjiuwen`、守卫与结算层在 server
 runtime——spec 关联模块按仓分列；事件流域的正向通道底层在 agent-core stream 队列、
-消费侧在 server runtime），新增 spec 从 S_28 起编（编号跨域连续，不复用）。
+消费侧在 server runtime），新增 spec 从 S_32 起编（编号跨域连续，不复用）。
 
 DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志路径、完整 stderr、
 调用关联、故障降级和跨仓收集契约；不改变研究 stdout 或交互协议。
 
 修改任何代码前先读对应 spec；改规约本身必须同步 specs（三条强制约束见文末）。
 
-## Specs 索引（任务规划域 S_01~S_06 + 可靠性域 S_07~S_10 + subagent 域 S_11~S_14 + 中断交互域 S_15~S_19 + 事件流域 S_20~S_21 + 原生多模态图像输入 S_22 + RSI 场景 S_23 + DeepResearch 日志 S_24 + 运行时技能目录 S_25 + 报告登记 S_26 + 用户画像刷新 S_27）
+## Specs 索引（任务规划域 S_01~S_06 + 可靠性域 S_07~S_10 + subagent 域 S_11~S_14 + 中断交互域 S_15~S_19 + 事件流域 S_20~S_21 + 原生多模态图像输入 S_22 + RSI 场景 S_23 + DeepResearch 日志 S_24 + 运行时技能目录 S_25 + 报告登记 S_26 + 团队外部记忆 S_27 + 用户画像刷新 S_28 + 企业版会话授权模式 S_29 + send-file 去重 S_30 + 会话级运行时资源与云浏览器扩展 S_31）
 
 - `docs/specs/S_01_todo-storage-and-toolchain.md` — todo.json 整表存储、stock 四工具行为、代际 token、todo_compat monkeypatch 装配时序
 - `docs/specs/S_02_task-execution-rail.md` — TaskExecutionRail 全景：状态→事件映射、串行顺序约束、auto_advance / lazy_start、产物检测、代际过滤
@@ -41,7 +41,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 - `docs/specs/S_10_input-side-guards.md` — 输入侧守卫：路径空白修复 squash 恰一匹配 / 读文件校验（二进制启发式双轨）/ 工作区配额门禁 rail
 - `docs/specs/S_11_subagent-creation-and-dispatch.md` — 子代理创建与分发：create_subagent 唯一汇聚点、类型归一化、嵌套禁止、factory 白名单、SubAgentConfig 声明契约、jiuwenswarm 装配
 - `docs/specs/S_12_subagent-runtime-and-lifecycle.md` — 子代理持久运行时：SubagentControl per-parent-session、状态机七态、容量与 LRU、超时三级、compat 类替换、镜像流与 3A 事件投影
-- `docs/specs/S_13_subagent-authorization-and-approval.md` — 子代理授权与审批：wiring 零侵入、main scope 唯一准入、审批注册表容量五重约束、执行期手工合成裁决、拒绝指纹
+- `docs/specs/S_13_subagent-authorization-and-approval.md` — 子代理授权与审批：wiring 零侵入、main scope 唯一准入、审批注册表容量与排队/超时相位约束、执行期手工合成裁决、拒绝指纹
 - `docs/specs/S_14_subagent-dispatch-channels-and-host-integration.md` — 分发通道与宿主集成：SubagentRail 三模式互斥、session spawn 任务化、AgentTool 通道、flash 变体、委托边界五道闸、debug 捕获与 perf patch
 - `docs/specs/S_15_interrupt-primitives-and-tri-state-decision.md` — 中断原语与三态决策（agent-core）：五状态键、ToolInterruptException 信号载体、BaseInterruptRail 三态封闭、Confirm/AskUser 基类、handler build→commit→resume→abandon、恢复分类四问
 - `docs/specs/S_16_permission-interception-and-authorization-memory.md` — 权限拦截与授权记忆（agent-core）：拦截一切工具的判定序、auto_confirm / batch allow 双 key、授权三级记忆、persist 三真与写盘回滚、hosted confirm 三分类
@@ -55,13 +55,17 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 - `docs/specs/S_24_deepresearch-sdk-diagnostics.md` — DeepResearch SDK 与 runner 日志：服务日志根、完整 stderr、调用关联、跨平台文件和故障降级。
 - `docs/specs/S_25_runtime-skill-directory-context.md` — 运行时技能目录提示：内部存储与当前加载目录的语义、实时目录提供回调、中英文说明及宿主安装工具职责。
 - `docs/specs/S_26_main-agent-report-registration.md` — 主 Agent 深度研究报告登记、版本及改写约束。
-- `docs/specs/S_27_user-profile-refresh-cache.md` — 用户画像按需刷新：空文件有效缓存、同步周期下限、失败冷却、同身份并发合并。
+- `docs/specs/S_27_team-external-memory-rail.md` — 团队外部记忆 rail：成员装配门控、角色折叠、身份透传与降级语义。
+- `docs/specs/S_28_user-profile-refresh-cache.md` — 用户画像按需刷新：空文件有效缓存、同步周期下限、失败冷却、同身份并发合并。
+- `docs/specs/S_29_session-authorization-mode.md` — 企业版会话授权模式与 cron 无人值守派生：授权模式内存 / 会话目录持久化与 stat 复核、真实 tools / defaults 配置与 full_access 常规 ASK 宿主单次豁免、会话级任意 `rm` 确认规则、RPC 身份校验与失败语义、cron 红线 ASK 非交互拒绝、网关身份三元组、前端以后端为准与未知态。
+- `docs/specs/S_30_send-file-dedup-and-direct-delivery.md` — send_file 会话级去重（文件身份键/同请求单次投递闸/跨请求版本三元组/内容指纹副本收敛与并发预占）与 TurnFinalizerRail 收尾直发候选集契约、已投递文件改名后按新路径补发 [[S_30]]。
+- `docs/specs/S_31_session-runtime-resource-and-browser-extension.md` — 会话级运行时资源抽象（`runtime_resource`）、租约闭环与三方提示确认、`browser.resource_provider` 装配与四挂点、云端 `read_only_once` 防重发与受控临时 `--config` 安全契约 [[S_31]]。
 
 ## 统一术语表
 
 | 术语 | 含义 |
 | --- | --- |
-| 用户画像刷新 | 保留冷缓存首次等待，正常空结果按同步周期检查，失败短暂冷却，同身份并发合并 [[S_27]] |
+| 用户画像刷新 | 过期缓存先用旧内容并后台刷新，冷缓存首次最多等 1 秒，正常空结果按同步周期检查，失败短暂冷却，同身份并发合并 [[S_28]] |
 | todo 主链 | `TodoStatus` 四值 `pending` / `in_progress` / `completed` / `cancelled`，todo.json 整表覆盖式存储 [[S_01]] |
 | 变体存储 | `TodoToolkit` 用独立枚举 `waiting` / `running` / `completed` / `cancelled`（`running` 从未被写入），与主链两种存储互不混用 [[S_01]] |
 | 代际 token | 会话级版本号。bump 后旧代 todo 在**执行层被过滤、展示层保留**（backlog）；agent-core 侧只读打标，写侧唯一 bump 点在 `todo_resume.bump_todo_generation_token` [[S_01]] [[S_05]] |
@@ -87,14 +91,14 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 | squash 恰一匹配 | 路径空白修复只对 args 中**恰好一个**可修复匹配就地改写，零匹配与多匹配歧义同判放弃 [[S_10]] |
 | 二进制启发式双轨 | 读侧二进制判定 = 词表 11 marker（仅 ≤500 字符）+ 控制字符占比（前 4096 字符 >5%），双轨各有命中面 [[S_10]] |
 | `skip_tool` 协作 | before 钩子间的跨 rail 停摆信号：quota(95) 拒绝先调 `mark_skipped(ctx)` 置位，stream(80) 据此跳过 in_progress 事件；after 侧只改写结果**不**置位。标记经 `common/skip_tool_compat` 兼容新旧 agent-core（新 core 落 per-call marker，旧 core 回落 `extra["_skip_tool"]`），见 [B_14](docs/bugfix/B_14_skip-tool-per-call-marker.md) [[S_10]] |
-| 汇聚点 | `DeepAgent.create_subagent`（四参数签名）——TaskTool / SessionSpawnExecutor 创建侧的唯一入口（AgentTool 创建侧偏离汇聚点，见 [[S_14]] N7）；观测埋点 / 授权 wiring / perf patch 都 patch 它 [[S_11]] |
+| 汇聚点 | `DeepAgent.create_subagent`（五参数签名，末尾可选 `parent_session_id: Optional[str] = None`）——TaskTool / SubagentSessionManager / SessionSpawnExecutor 创建侧的唯一入口（AgentTool 创建侧偏离汇聚点，见 [[S_14]] N7）；观测埋点 / 授权 wiring / perf patch 都 patch 它 [[S_11]] |
 | 三模式互斥 | SubagentRail 按 runtime（subagent_spawn / wait / list）> async session（sessions_spawn / list / cancel）> sync task_tool 选一；`synchronous_subagent_types` 在 runtime 模式下保留指定类型走同步 [[S_14]] |
 | 委托边界 | `run_subagent_with_timeout` 的五道闸 + 结果三态 + 实例级永久退役；三条通道的挂载差异（SessionSpawnExecutor 裸 invoke 无边界）见 [[S_14]] 通道表 |
 | 状态机七态 | PENDING_INIT / RUNNING / COMPLETED / INTERRUPTED / ERRORED / CLOSED / NOT_FOUND；`is_final()` 不含 INTERRUPTED——中断可 resume；close 禁 RUNNING [[S_12]] |
 | compat 类替换 | `install_subagent_control_compat_patch` 以类属性替换 SubagentControl → CompatibleSubagentControl（registry 自行构造实例）；patch 失败 → runtime 降级 [[S_12]] |
 | 镜像流 | 子 chunk 镜像到父 session 流：白名单三类 + 剥键 + 200 字 / 300ms 合并 + 帧上限 2000；写失败只 warning，永不打断子代理 turn [[S_12]] |
 | main scope 准入 | 仅父授权 Context 为 MAIN_AGENT_SCOPE_ID 才装配子代理授权链（杜绝授权继承）；scope 恒绑定主会话，不回落子 Agent 复合 session [[S_13]] |
-| 拒绝指纹 | 同调用（skill + tool + 归一化 args 的 sha256）被拒 / 审批超时后入指纹集，重试直接拒绝；skill load / complete 时清空 [[S_13]] |
+| 拒绝指纹 | 同调用（skill + tool + 归一化 args 的 sha256）被拒 / 响应 TTL 超时后入指纹集，重试直接拒绝；排队 / 下发超时不入指纹；skill load / complete 时清空 [[S_13]] |
 | 三态决策 | `InterruptDecision` 封闭三态：Approve（可带 new_args 改写 tool_args 后继续）/ Reject（`_skip_tool` 置位 + 结果二元组完整、工具体跳过）/ Interrupt（抛 AbortError(cause=ToolInterruptException) 弹卡）[[S_15]] |
 | 五状态键 | 中断域五个固定键：INTERRUPTION_KEY（session 持久，存 ToolInterruptionState）、RESUME_USER_INPUT_KEY（replay 期 ctx.extra）、INTERRUPT_AUTO_CONFIRM_KEY（session 持久）、RESUME_START_ITERATION_KEY（ctx.extra）、RESUME_BATCH_ALLOW_KEYS（ctx.extra）；session 持久键与 ctx.extra 键不得互换存放位置 [[S_15]] |
 | batch allow | replay 级批次授权：同工具同参数指纹（`{tool}:{sha256(canonical_args)[:12]}`）的兄弟调用共享授权；只注入 ctx.extra、永不写 session、replay finally 一并弹出——全新批次必须重新询问 [[S_15]] [[S_16]] |
@@ -183,7 +187,7 @@ agents/harness/
 │   ├── rails/                    #   task_execution_rail（S_02）/ artifact_state_sync（S_02 产物后处理再观测）+ 可靠性域（S_07 重试与溢出恢复 / S_08 熔断 execution_guard/ / S_09 并发安全 / S_10 配额 rail 与输入守卫纯函数库）+ subagent 域（S_13 subagent_skill_authorization_rail / subagent_permission_rail、S_14 browser_task_prompt_rail）+ 中断交互域（S_15/S_17 ask_user_rail、S_17 interrupt/ 子树 interrupt_helpers 与 permissions/ 子树 config_loader / owner_scopes / tool_permission_context）+ 事件流域（S_20/S_21 stream_event_rail、symphony/tool_stream_events）+ 模型路由 / symphony 编排等
 │   ├── tools/                    #   todo_resume / todo_compat / user_todo_tool（S_01/S_05）/ deepresearch/（S_06）/ subagent_compat.py（S_12 类替换）/ subagent_executor/（S_13/S_14 授权 wiring 与委托边界）/ web_search / xiaoyi_phone_tools 等 40+ 件
 │   └── …                         #   auto_harness/ auto_memory/ long_horizon/ memory/ plugins/ prompt/ recommendation/ skill_sleep/（未归档域）
-├── docs/                         # 归档规约 AGENTS.md + specs/（S_01~S_25）
+├── docs/                         # 归档规约 AGENTS.md + specs/（S_01~S_30）
 ├── flash/                        # flash profile 挂件
 │   ├── permissions/              #   tool_policy_projection（S_05 统一名权限投影三段式）/ flash_permission_rail / skill_install
 │   ├── rails/                    #   flash_todo_rail（S_05）/ flash_subagent_rail（S_11/S_14 flash 变体三差异）/ flash_delivery_summary / flash_memory / slim_sys_operation

@@ -130,6 +130,28 @@ async def test_platform_401_uses_api_base_from_env(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "api_base",
+    [
+        "https://modelarts-maas.com/v2",
+        "https://modelarts-maas.cn/v2",
+        "https://modelarts.example.com/maas/v2",
+    ],
+)
+async def test_platform_401_matches_all_huawei_maas_endpoint_markers(
+    api_base: str,
+) -> None:
+    """The retry rail must use the same MaaS markers as llm_sse_patch."""
+    rail = _rail(api_base=api_base)
+    ctx = _ctx(_platform_auth_401())
+
+    await rail.on_model_exception(ctx)
+    request = ctx.consume_retry_request()
+    assert request is not None
+    assert request.delay_seconds == pytest.approx(5.0)
+
+
+@pytest.mark.asyncio
 async def test_rail_resolves_platform_base_from_track_b_overlay() -> None:
     """An empty api_base must resolve through read_env's Track B overlay path."""
     from jiuwenswarm.common.local_env_config import (

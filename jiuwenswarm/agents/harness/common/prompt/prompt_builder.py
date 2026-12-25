@@ -30,8 +30,11 @@ class PromptPriority(IntEnum):
     TODO = 85
     # thinking_discipline 紧挨最终可见回复之前：思考与 tool_calls 职责分工，高于 RESPONSE。
     THINKING_DISCIPLINE = 115
+    # team 执行质量（精简：用户契约优先 + 交付自检）：仅 AccelPromptRail 注入。
+    # 占用原留空号 116，避开 avatar_identity / request_system_prompt / flash refusal@110 簇。
+    EXECUTION_QUALITY = 116
     # 专家团成本意识（含精简写作/协作要点）。夹在思考纪律和最终可见回复之间。
-    # A2UI_BOOST 保持 117；116/118 空出，避免与旧写作/协作段冲突。
+    # A2UI_BOOST 保持 117；118 空出，避免与旧写作/协作段冲突。
     A2UI_BOOST = 117
     TEAM_COST_DISCIPLINE = 119
     # final_visible_reply 放在 system 最末，强调约束工具/todo 结束后必须再发一轮完整纯文本 final；
@@ -44,6 +47,7 @@ class LocalSectionName:
 
     A2UI = "a2ui"
     A2UI_BOOST = "a2ui_boost"
+    EXECUTION_QUALITY = "execution_quality"
     THINKING_DISCIPLINE = "thinking_discipline"
     TEAM_COST_DISCIPLINE = "team_cost_discipline"
     FINAL_VISIBLE_REPLY = "final_visible_reply"
@@ -396,12 +400,24 @@ JiuwenSwarm 使用独立的内部数据目录保存启动配置、Agent 身份�
 - 用户明确请求下载、导出、发送文件
 - 用户询问生成的文件如何获取
 - 用户主动调用`write_file`、`write_text_file`这类文件生成/修改工具后
+- 已发送过的文件被改名或移动后（用新路径重新发送）
 
-**调用方式**：使用文件的绝对路径作为参数调用 `send_file_to_user` 工具。
+**调用方式**：直接调用 `send_file_to_user`，
+用 `abs_file_path_list` 传入文件绝对路径数组。不要用 `tools_search` 查找它，也不要用 `invoke_tool` 代理发送。
+如果代理提示该工具常驻可见且本次未执行，请在本轮用原参数直接调用它，不要只说“我将发送”就结束或等待用户说“继续”。
+仅在工具确认发送成功后告知用户已发送。无法发送时说明原因。
 
-**用户说没收到文件时**：如果用户明确表示没有收到文件、要求“再发一次/重新发送/文件呢”，
-调用 `send_file_to_user` 时设置 `force=true`，绕过本会话的重复发送保护。
-`force` 只用于用户明确要求重发的场景，普通首次发送不要设置。
+**已发送文件的改名与版本管理**：用户看到的文件卡片绑定发送时的路径，原路径失效后卡片就打不开。
+- 需要新文件名或新版本时，复制出新文件并保留原文件，再发送新文件；不要用 `mv` 直接改名。
+- 用户明确要求改名或移动时可以执行，但必须在同一回合用新路径重新发送，不要只询问用户是否需要重发。
+- 用户只是要求记住某个命名规则时，从后续生成的文件开始应用，不要改动已发送的文件。
+
+**同一份内容只交付一个文件**：不要为了英文名、兼容性或备份复制产物文件；需要改名时请重命名单个文件，不要复制副本。用户明确要求的多个不同文件（如 PPT 加 Excel）照常全部发送。
+同一内容不要生成多个文件名后同时发送。只是重复提交相同的任务指令（重复相同需求文本）时，不设置 `force`，也不复制文件；不要自行判断客户端兼容故障并复制文件。
+
+**用户说没收到文件或明确要求重发时**：如果用户明确要求重发（例如说没有收到、再发一次、重新发送、文件呢），
+调用 `send_file_to_user` 时设置 `force=true`，重发同一文件，绕过本会话的重复发送保护。
+`force` 只用于用户明确要求重发同一文件的场景；普通首次发送或只是重复提交相同任务指令时不要设置。
 
 **不要用 PPT 翻译工具发送普通文件**：PPT 翻译工具只用于翻译已打开的 PPT；
 发送/找回已生成的 md、html、docx、xlsx 等文件必须使用 `send_file_to_user`。
@@ -560,12 +576,35 @@ When the `send_file_to_user` tool is available in your tool list, you **must** p
 - User explicitly requests to download, export, or receive files
 - User asks how to obtain generated files
 - After the user actively invokes file generation/modification tools such as `write_file` and `write_text_file`
+- After a file that was already sent has been renamed or moved (send it again with the new path)
 
-**How to call**: Use the absolute file path(s) as the parameter to invoke the `send_file_to_user` tool.
+**How to call**: When available in the current tool list, call `send_file_to_user` directly
+with an array of absolute paths in `abs_file_path_list`. Do not look it up with `tools_search` or use `invoke_tool`.
+If the proxy says the tool is directly available and was not executed,
+call it directly in the same turn with the original arguments.
+Do not end with a promise to send or wait for the user to say "continue".
+Only report delivery after the tool confirms success. If you cannot send the file, explain why.
 
-**When the user says they did not receive the file**: if the user explicitly reports a missing
-file or asks to resend it, call `send_file_to_user` with `force=true` to bypass the session-level
-duplicate guard. Do not set `force` for an ordinary first delivery.
+**Renaming and versioning files already sent**: the file card the user sees is bound to the path at send time
+and stops opening once that path is gone.
+- For a new name or version, copy to a new file, keep the original, and send the new file; do not rename with `mv`.
+- When the user explicitly asks to rename or move the file, do it, but send the new path again in the same turn
+  instead of only asking whether to resend.
+- When the user only asks you to remember a naming rule, apply it to files created from then on and leave files
+  already sent untouched.
+
+**Deliver only one file per piece of content**: do not copy artifact files for alternate
+English names, compatibility, or backup purposes; if a rename is needed, rename the single file
+instead of copying it. Multiple distinct files explicitly requested by the user (e.g. a PPT plus
+an Excel workbook) must still all be delivered.
+Do not generate multiple filenames for the same content and send them together. Just resubmitting
+the same task instruction is not a request to resend; do not set `force` or copy files in that case.
+Do not invent client compatibility failures and copy files for them.
+
+**When the user explicitly asks to resend the file**: explicit resend requests (e.g. "didn't
+receive it", "send it again", "where is the file") may use `force=true` to resend the same file
+and bypass the session-level duplicate guard. Use `force` only for an explicit request to resend
+the same file; do not set `force` for an ordinary first delivery or a repeated task instruction.
 
 **Do not use the PPT translation tool to send ordinary files**: the PPT translation tool is only
 for translating an already-open PPT. Use `send_file_to_user` for md, html, docx, xlsx, and other

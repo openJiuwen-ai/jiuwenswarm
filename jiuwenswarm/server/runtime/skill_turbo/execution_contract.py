@@ -148,7 +148,8 @@ async def prepare_contract(env, session, skill, inputs, *, resume_ctx=None):
     workspace = inputs.get('metadata', {}).get('output_dir')
     if not workspace:
         raise SegmentInputError('blocked', 'workspace_missing')
-    definitions = [spec.model_dump(mode='json') for spec in specs]
+    # 保留旧声明的默认空值，展示文案不改变执行契约或模型输入。
+    definitions = [dict(spec.model_dump(mode='json'), display_name='') for spec in specs]
     manifest_hash = hashlib.sha256(json.dumps(definitions, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     task_id = _outer_task_id()
     identity = [turn.session_id, turn.source, workspace, skill, task_id]
@@ -214,26 +215,6 @@ def check_scope(inputs, selected):
     allowed = {step['id'] for step in policy['steps'] if step['mode'] == 'turbo'}
     if any(name not in allowed for name in selected):
         raise SegmentInputError('blocked', 'execution_scope_violation')
-
-
-async def authorize_full(env, inputs, *, resume=False):
-    turn = current_turn()
-    if turn is None:
-        return
-    record = env.skills.get(env.skill_name)
-    skill = (record.external_name or record.name) if record else env.skill_name
-    if not AcceleratorRegistry(env).list_for(skill):
-        return
-    from openjiuwen.core.session.agent import create_agent_session
-    from .resume_context import set_skill_turbo_id
-    card = env.config.get('card')
-    session = create_agent_session(session_id=turn.session_id, card=card)
-    set_skill_turbo_id(session, card)
-    try:
-        await prepare_contract(env, session, skill, inputs, resume_ctx={'inputs': inputs} if resume else None)
-        check_scope(inputs, [spec.id for spec in AcceleratorRegistry(env).list_for(skill)])
-    finally:
-        await session.close_stream()
 
 
 def auto_selection(inputs, selected, *, explicit=False):
@@ -337,13 +318,20 @@ async def task_progress(session=None, *, skill=None):
                 return matches
             evidence = await asyncio.to_thread(valid_deliveries, policy)
         required = policy['steps']
+        turbo_steps = [step for step in required if step['mode'] == 'turbo']
         # 最终文件的真实投递证明标准链已到达交付；Turbo 阶段仍须有引擎成功记录。
-        turbo_done = all(step['id'] in policy['completed'] for step in required if step['mode'] == 'turbo')
+        turbo_done = all(step['id'] in policy['completed'] for step in turbo_steps)
         repair = policy.get('repair_request')
         delivered_extensions = {Path(record['path']).suffix.lower() for record in evidence}
         delivered = bool(evidence) and delivered_extensions.issuperset(policy['extensions'])
-        done = not repair and turbo_done and (delivered if policy['delivery_required'] else all(
-            step['id'] in policy['completed'] for step in required))
+        # 参数校验失败等静态拒绝会留下没有任何执行记录的契约。标准流程已完成覆盖全部扩展名的
+        # 真实交付时业务目标已经达成，这类空契约不再阻断收口；有过 Turbo 成功记录的契约仍严格判定。
+        never_started = bool(turbo_steps) and not any(step['id'] in policy['completed'] for step in turbo_steps)
+        done = not repair and (
+            (never_started and policy['delivery_required'] and delivered)
+            or (turbo_done and (delivered if policy['delivery_required'] else all(
+                step['id'] in policy['completed'] for step in required)))
+        )
         remaining = [] if done else [step for step in required if step['id'] not in policy['completed']]
         if repair:
             remaining = [copy.deepcopy(repair)] + [step for step in remaining if step['id'] != repair['id']]
@@ -439,7 +427,7 @@ async def finish_call(result, policy):
                 '按 task_progress.next_action 的 mode 继续；standard 阶段使用原技能工具，'
                 '按后续加速段声明准备真实前置文件，再调用获准加速段。'
                 '保留原始需求和阶段执行方式，不得改用标准流程替代明确要求加速的阶段，'
-                '不得重复提交越界组合或改走 full。无法满足时说明阻塞并保留未完成状态。',
+                '不得重复提交越界组合。无法满足时说明阻塞并保留未完成状态。',
             'allowed_accelerators': [step['id'] for step in policy['steps'] if step['mode'] == 'turbo'],
             'task_progress': result['task_progress'],
         }, ensure_ascii=False)

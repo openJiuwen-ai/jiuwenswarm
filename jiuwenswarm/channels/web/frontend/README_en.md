@@ -184,6 +184,7 @@ Common events:
 - `chat.tool_call`
 - `chat.tool_result`
 - `todo.updated`
+- `task.update` (Flash execution plan, `source=todo`, full snapshots for live updates and history)
 - `chat.processing_status`
 - `chat.interrupt_result`
 - `chat.subtask_update`

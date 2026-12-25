@@ -368,6 +368,8 @@ def test_prepend_is_noop_without_tool_dirs(
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setenv("ProgramFiles", str(tmp_path / "Program Files"))
     monkeypatch.delenv("ProgramFiles", raising=False)
+    # The running interpreter itself would otherwise be reported as trusted.
+    monkeypatch.setattr(ct, "_runtime_python_dir", lambda: None)
     with patch("os.getcwd", return_value=str(tmp_path)):
         ct._WINDOWS_TOOL_DIRS = None
         env = {"PATH": "/usr/bin"}
@@ -547,10 +549,16 @@ def test_hardened_inputs_injects_when_no_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Without explicit environment/env, a hardened env is injected."""
-    inputs = {"command": "python gen.py"}
+    # The launch environment itself may carry venv state (``uv run`` exports
+    # VIRTUAL_ENV); the hardened copy must not depend on how pytest started.
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv("PIP_REQUIRE_VIRTUALENV", raising=False)
+    inputs = {"command": "echo ok"}
     out = _flash_bash_tool._hardened_inputs(inputs)
     assert "environment" in out
     assert "PATH" in out["environment"]
+    assert "VIRTUAL_ENV" not in out["environment"]
+    assert "PIP_REQUIRE_VIRTUALENV" not in out["environment"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows-only hardening behavior")
@@ -596,7 +604,7 @@ def test_hardened_inputs_is_noop_on_non_windows(_flash_bash_tool) -> None:
     """POSIX is left untouched (PATH is managed by the shell / service)."""
     if os.name == "nt":
         pytest.skip("windows-only invariant")
-    inputs = {"command": "python gen.py"}
+    inputs = {"command": "echo ok"}
     out = _flash_bash_tool._hardened_inputs(inputs)
     assert out is inputs
 

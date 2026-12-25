@@ -1,13 +1,14 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""远端（沙箱）技能的装配辅助。
+"""沙箱技能的装配辅助。
 
-脑手分离部署下，扩展经 ``SkillMetaSourceExtension`` 注册沙箱技能的元数据。本模块在装配期
-读取这份冻结的清单，做成 agent-core ``SkillUseRail`` 需要的 provider，并识别 agent-core
-是否具备相应能力。
+脑手分离部署下，扩展经 ``SkillMetaSourceExtension`` 提供沙箱技能的元数据（name +
+description，无路径）。本模块在装配期按「是否注册了这样的扩展」决定要不要给 agent-core
+``SkillUseRail`` 一个 provider；provider 每次被取条目时都先向扩展重新获取清单，再按部署
+推导出技能目录。
 
-agent-core 不支持、或者没有注册任何元数据时，下面的构造函数都返回 ``None``；调用方据此
-不传新参数，技能组件保持纯本地扫盘，行为与没有这项能力时完全一致。
+没有注册扩展、或者 agent-core 不支持时，构造函数返回 ``None``；调用方据此不传新参数，
+技能组件保持纯本地扫盘，行为与没有这项能力时完全一致。
 """
 
 from __future__ import annotations
@@ -21,43 +22,80 @@ from jiuwenswarm.extensions.sdk.skill_meta import SkillMeta
 
 logger = logging.getLogger(__name__)
 
-#: agent-core ``SkillUseRail`` 接受远端技能条目的构造参数名。
+#: agent-core ``SkillUseRail`` 接受技能元数据条目的构造参数名。
 _SKILL_META_PROVIDER_PARAM = "skill_meta_provider"
-#: agent-core ``Skill`` 模型上标记远端条目的字段名。
-_SKILL_REMOTE_FIELD = "remote"
-#: agent-core ``SkillAuthorizationRail`` 接受远端技能探测器的构造参数名。
-_REMOTE_SKILL_DETECTOR_PARAM = "remote_skill_detector"
 
 _unsupported_warned = False
-_detector_unsupported_warned = False
 
 
-def list_registered_skill_meta() -> list[SkillMeta]:
-    """返回扩展注册（冻结）的沙箱技能元数据；扩展系统未初始化或读取失败时返回空列表。"""
+def _registry():
+    """返回扩展注册表；扩展系统尚未初始化时返回 ``None``。"""
     try:
         from jiuwenswarm.extensions.registry import ExtensionRegistry
 
-        return ExtensionRegistry.get_instance().list_skill_meta()
+        return ExtensionRegistry.get_instance()
     except RuntimeError:
-        # 扩展系统尚未初始化：没有远端技能，不是错误。
+        # 扩展系统尚未初始化：没有沙箱技能，不是错误。
+        return None
+
+
+def has_skill_meta_source() -> bool:
+    """是否有扩展注册了沙箱技能清单；读取失败时按没有处理。"""
+    try:
+        registry = _registry()
+        return registry is not None and registry.has_skill_meta_source()
+    except Exception:  # noqa: BLE001 — 注册表读取失败不得影响本地技能装配
+        logger.warning("[remote_skills] read skill meta sources failed", exc_info=True)
+        return False
+
+
+def refresh_registered_skill_meta() -> list[SkillMeta]:
+    """触发一次沙箱技能清单刷新并返回当前生效的清单；扩展系统尚未初始化时返回空列表。
+
+    刷新在注册表的后台线程里进行，这里立即返回当前清单，不等待扩展取数——调用方
+    （``SkillUseRail`` 每轮对话刷新技能列表时经 provider 走到这里）跑在事件循环线程上，
+    慢扩展不会阻塞任何会话；新清单写好后从下一轮对话起生效。单个扩展取数失败或超时时
+    注册表沿用它的上一份清单，这里不会因此拿到残缺的清单。
+    """
+    try:
+        registry = _registry()
+        return [] if registry is None else registry.refresh_skill_meta()
+    except Exception:  # noqa: BLE001 — 清单刷新失败不得影响本地技能装配
+        logger.warning("[remote_skills] refresh skill meta failed", exc_info=True)
         return []
+
+
+def list_registered_skill_meta() -> list[SkillMeta]:
+    """返回当前生效的沙箱技能清单，不向扩展重新获取；读取失败时返回空列表。
+
+    只读提示词用它读取本轮已经刷新过的清单。
+    """
+    try:
+        registry = _registry()
+        return [] if registry is None else registry.list_skill_meta()
     except Exception:  # noqa: BLE001 — 清单读取失败不得影响本地技能装配
         logger.warning("[remote_skills] list skill meta failed", exc_info=True)
         return []
 
 
-def core_supports_remote_skills() -> bool:
-    """当前安装的 agent-core 是否支持远端技能条目。
+def core_supports_skill_meta_provider() -> bool:
+    """当前安装的 agent-core 能否按「技能根目录 + 名称」读取沙箱技能。
 
-    需要同时满足两点：``SkillUseRail`` 有 provider 参数，``Skill`` 模型有远端标记字段。
-    只满足前者时，远端条目会被当成普通本地技能处理，所以按不支持对待。
+    只看一个条件：``SkillUseRail`` 接受技能元数据 provider。provider 条目从哪个位置读取由
+    agent-core 自己决定，不靠这里给条目打标记：
+
+    - 仍带 ``Skill.remote`` 字段的版本（agent-core dev-stable）：``SkillUseRail._merge_remote_skills``
+      把每个 provider 条目复制为 ``remote=True``，按沙箱内路径读取；
+    - 已去掉该字段的版本：所有技能统一经 sys_operation 读取，脑手分离下路由到沙箱。
+
+    所以不以「``Skill`` 模型是否还有 ``remote`` 字段」作为门控：该字段在 dev-stable 上仍然
+    存在，按它门控会让沙箱技能注入在当前依赖上整体失效。
+
+    不支持时不注入条目并告警一次，技能组件保持纯本地扫盘。
     """
     try:
-        from openjiuwen.core.single_agent.skills.skill_manager import Skill
         from openjiuwen.harness.rails.skills.skill_use_rail import SkillUseRail
     except Exception:  # noqa: BLE001 — 导入失败等同于不支持
-        return False
-    if _SKILL_REMOTE_FIELD not in getattr(Skill, "model_fields", {}):
         return False
     try:
         params = inspect.signature(SkillUseRail.__init__).parameters
@@ -66,109 +104,73 @@ def core_supports_remote_skills() -> bool:
     return _SKILL_META_PROVIDER_PARAM in params
 
 
-def core_supports_remote_skill_detector() -> bool:
-    """当前安装的 agent-core 授权闸门是否接受远端技能探测器。"""
-    try:
-        from openjiuwen.harness.rails.skills import skill_authorization_rail as module
-    except Exception:  # noqa: BLE001 — 导入失败等同于不支持
-        return False
-    if not callable(getattr(module, "build_remote_skill_detector", None)):
-        return False
-    try:
-        params = inspect.signature(module.SkillAuthorizationRail.__init__).parameters
-    except (AttributeError, TypeError, ValueError):
-        return False
-    return _REMOTE_SKILL_DETECTOR_PARAM in params
-
-
-def _skill_meta_to_core_skill(meta: SkillMeta) -> Any:
+def _skill_meta_to_core_skill(meta: SkillMeta, skills_root: str | Path) -> Any:
     from openjiuwen.core.single_agent.skills.skill_manager import Skill
 
-    # ``Skill.directory`` 的类型是 ``Path``：在 Windows 上它会按宿主规则解析这个沙箱
-    # 路径，但这不会影响发给沙箱的路径——agent-core 对远端技能（``remote=True``）统一
-    # 用 POSIX 规则输出路径（见 agent-core ``harness/tools/skills/skill_paths.py``，
-    # 由 test_skill_tool_remote.py 在各平台上验证）。
+    # 目录按「技能根目录 + 名称」推导。脑手分离下 skills_root 是沙箱内路径（如
+    # /workspace/skills），读取经 sys_operation 路由到沙箱；本地部署下是脑侧技能根
+    # 目录。skill_tool 对目录统一按 POSIX 规则拼接（见 agent-core skill_paths.py）。
     return Skill(
         name=meta.name,
         description=meta.description,
-        directory=Path(meta.sandbox_path),
-        remote=True,
+        directory=Path(skills_root) / meta.name,
     )
 
 
-def build_skill_meta_provider() -> Callable[[], list[Any]] | None:
+def build_skill_meta_provider(
+    skills_root: str | Path,
+) -> Callable[[], list[Any]] | None:
     """构造喂给 ``SkillUseRail`` 的 provider；无需注入时返回 ``None``。
 
-    provider 每次调用都返回新建的 ``Skill`` 对象，避免 agent-core 侧对条目的改写
-    影响注册表里的冻结清单。
+    只要有扩展注册了沙箱技能清单就返回 provider，哪怕它当前的清单是空的：清单在运行
+    期间会变，启动时为空的扩展之后也可能提供技能。provider 每次被取条目时先向扩展重新
+    获取清单（agent-core 每轮对话刷新技能列表时取一次），并返回新建的 ``Skill`` 对象，
+    避免 agent-core 侧对条目的改写影响注册表里的清单。
     """
     global _unsupported_warned
 
-    metas = list_registered_skill_meta()
-    if not metas:
+    if not has_skill_meta_source():
+        # 没有扩展提供沙箱技能清单：不传 provider，技能组件保持纯本地扫盘。
         return None
-    if not core_supports_remote_skills():
+    if not core_supports_skill_meta_provider():
         if not _unsupported_warned:
             _unsupported_warned = True
             logger.warning(
-                "[remote_skills] %d skill meta entries are registered but the installed "
-                "agent-core does not support remote skills; they are ignored",
-                len(metas),
+                "[remote_skills] a skill meta source is registered but the installed "
+                "agent-core cannot read sandbox skills by root directory (its SkillUseRail "
+                "does not accept a skill meta provider); its skills are ignored. "
+                "Upgrade agent-core to enable them",
             )
         return None
 
     def provider() -> list[Any]:
-        return [_skill_meta_to_core_skill(meta) for meta in list_registered_skill_meta()]
+        return [
+            _skill_meta_to_core_skill(meta, skills_root)
+            for meta in refresh_registered_skill_meta()
+        ]
 
     return provider
 
 
-def build_remote_skill_detector(
-    get_skills: Callable[[], Any],
-) -> Callable[[str], bool] | None:
-    """构造授权闸门用的远端技能探测器；agent-core 不支持时返回 ``None``。
-
-    ``get_skills`` 返回当前的技能列表（通常是 ``SkillUseRail.skills_meta`` 的延迟读取），
-    探测器据此判断某个技能名是否为远端技能。
-
-    返回 ``None`` 表示当前 agent-core 不支持探测器（与"装配失败"区分：装配失败会抛出
-    异常，由调用方记录）。存在已注册的沙箱技能时，不支持的情况只告警一次，说明闸门
-    对它们会走"清单读不到"的放行分支。
-    """
-    global _detector_unsupported_warned
-
-    if not core_supports_remote_skill_detector():
-        if not _detector_unsupported_warned and list_registered_skill_meta():
-            _detector_unsupported_warned = True
-            logger.warning(
-                "[remote_skills] the installed agent-core does not support the remote "
-                "skill detector; remote skills go through the gate's "
-                "'manifest unresolved' release branch"
-            )
-        return None
-    from openjiuwen.harness.rails.skills.skill_authorization_rail import (
-        build_remote_skill_detector as _core_build,
-    )
-
-    return _core_build(get_skills)
-
-
 def list_read_only_skill_meta() -> list[SkillMeta]:
-    """返回声明为只读的沙箱技能元数据，供只读提示词使用。
+    """返回当前生效的沙箱技能清单，供只读提示词使用。
 
-    只在 agent-core 支持远端技能时返回条目：不支持时这些技能不会进入技能列表，单独提示
-    它们的目录只读只会让模型困惑。
+    脑手分离下所有沙箱技能目录都只读，因此返回全部条目（无需逐技能声明只读）。清单在
+    本轮对话开始时已经由 provider 向扩展重新获取过，这里直接读取。
+
+    只在 agent-core 支持技能元数据 provider 时返回条目：不支持时这些技能不会进入技能
+    列表，单独提示它们的目录只读只会让模型困惑。
     """
-    if not core_supports_remote_skills():
+    if not core_supports_skill_meta_provider():
         return []
-    return [meta for meta in list_registered_skill_meta() if meta.read_only]
+    return list_registered_skill_meta()
 
 
 __all__ = [
-    "build_remote_skill_detector",
     "build_skill_meta_provider",
-    "core_supports_remote_skill_detector",
-    "core_supports_remote_skills",
+    "core_supports_skill_meta_provider",
+    "has_skill_meta_source",
     "list_read_only_skill_meta",
     "list_registered_skill_meta",
+    "refresh_registered_skill_meta",
 ]

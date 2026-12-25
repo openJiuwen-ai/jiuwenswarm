@@ -20,6 +20,7 @@ from jiuwenswarm.common.utils import (
     get_agent_workspace_dir,
     is_valid_session_id,
 )
+from jiuwenswarm.server.runtime.session import PREWARM_SESSION_ID, PREWARM_SESSION_PREFIX
 from jiuwenswarm.server.runtime.session.work_mode import (
     DEFAULT_WEB_WORK_MODE,
     SUPPORTED_WORK_MODES,
@@ -61,7 +62,6 @@ _TITLE_MAX_LEN = 50
 # 心跳任务会话目录前缀，不参与 session.list 等列表展示
 _HEARTBEAT_SESSION_PREFIX = "heartbeat_"
 # 预热产生的内部会话/目录前缀与标记目录，不参与 session.list 等列表展示
-_PREWARM_SESSION_PREFIX = "__prewarm__"
 _PREWARM_MARKER_DIR = ".prewarm"
 # 诊断 Agent 的一次性会话前缀，不参与 session.list 等列表展示
 _DIAGNOSIS_SESSION_PREFIX = "diagnosis_"
@@ -74,7 +74,7 @@ def _is_internal_session_dir(session_id: str) -> bool:
     """是否为系统内部会话目录（心跳/预热/诊断），不参与用户可见的会话列表。"""
     return (
         session_id.startswith(_HEARTBEAT_SESSION_PREFIX)
-        or session_id.startswith(_PREWARM_SESSION_PREFIX)
+        or session_id.startswith(PREWARM_SESSION_PREFIX)
         or session_id.startswith(_DIAGNOSIS_SESSION_PREFIX)
         or session_id == _PREWARM_MARKER_DIR
     )
@@ -1030,6 +1030,8 @@ def _enqueue_write(
     pin 字段视图仅在落盘窗口内短暂陈旧;worker 落盘失败时主动失效该
     session 的缓存条目,后续读退化为磁盘读,不会长期陈旧。
     """
+    if session_id == PREWARM_SESSION_ID:
+        return  # The reserved prewarm id is intentionally not a valid user directory.
     root_s = _coalesce_write_sessions_root(sessions_root)
     cache_key = _metadata_cache_key(session_id, root_s)
     # 立即更新缓存,确保后续读取能看到最新状态
@@ -1103,6 +1105,8 @@ def init_session_metadata(
     ``channel_metadata`` 可选：TUI ``session.create`` 需在首条聊天前写入
     ``cwd``/``project_dir``，供 ``/resume`` current-dir 过滤（见 Issue #2503）。
     """
+    if session_id == PREWARM_SESSION_ID:
+        return
     # work_mode：未传时按 channel_id 推断默认值（tui→code，其他→work）
     resolved_work_mode = (
         normalize_work_mode(work_mode, default=default_work_mode_for_channel(channel_id))

@@ -104,6 +104,8 @@ HANDLERS: dict[ReqMethod, HandlerSpec] = {
     # --- 中断 ---
     # 实现在 handlers/chat.py。chat.send / chat.resume 走默认路径，不在表内。
     ReqMethod.CHAT_CANCEL: HandlerSpec(fn=chat_handlers.handle_chat_cancel_dispatch),
+    ReqMethod.CHAT_STATUS: HandlerSpec(fn=chat_handlers.handle_stream_control),
+    ReqMethod.CHAT_REATTACH: HandlerSpec(fn=chat_handlers.handle_stream_control),
     ReqMethod.CHAT_STEER: HandlerSpec(fn=steering_handlers.handle_chat_steering),
     ReqMethod.CHAT_STEER_STATUS: HandlerSpec(fn=steering_handlers.handle_chat_steering),
     # Gateway ↔ Agent 分块文件传输（默认跟随 is_enterprise；YAML 可显式覆盖）

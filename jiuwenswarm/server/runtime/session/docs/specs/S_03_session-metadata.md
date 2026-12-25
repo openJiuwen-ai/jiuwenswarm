@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_03 / session-metadata |
 | 关联模块 | `jiuwenswarm/server/runtime/session/session_metadata.py`（2,041 行） |
-| 最近一次修订日期 | 2026-12-07 |
+| 最近一次修订日期 | 2026-12-21 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -44,6 +44,8 @@ round_id 等运行侧字段；remote 模式下 `channels/web/history_store/db_ac
 「窗口期内另一个进程读到什么」。
 
 ## 不变量
+
+内部启动预热会话 `PREWARM_SESSION_ID` 跳过同步初始化和写入队列，不更新用户元数据缓存。
 
 - **N1 写入架构：异步队列 + 满退化同步 + 原子落盘 + 跨进程文件锁**。写请求
   默认进 `_METADATA_QUEUE`（`maxsize=5000`，元素四元组

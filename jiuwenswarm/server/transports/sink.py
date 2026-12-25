@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from abc import ABC, abstractmethod
 from typing import Any, Protocol, runtime_checkable
 
 from jiuwenswarm.common.e2a.wire_codec import (
@@ -115,18 +116,12 @@ def _error_response(request_id: str, message: str, code: str, channel_id: str) -
     )
 
 
-class WSSink:
-    """WebSocket 实现：编码后经 ``send_wire_payload`` 写 socket。
+class E2AResponseSink(ABC):
+    __slots__ = ()
 
-    ``send_lock`` 是**连接级**共享锁（同一 socket 上多请求复用），因此本 sink
-    每请求构造、但持有连接的锁引用，保证写不交错。
-    """
-
-    __slots__ = ("_ws", "_send_lock")
-
-    def __init__(self, ws: Any, send_lock: asyncio.Lock) -> None:
-        self._ws = ws
-        self._send_lock = send_lock
+    @abstractmethod
+    async def send_wire(self, wire: dict[str, Any]) -> bool:
+        ...
 
     async def send_unary(self, resp: AgentResponse, *, response_id: str | None = None) -> bool:
         wire = encode_agent_response_for_wire(
@@ -147,6 +142,20 @@ class WSSink:
     ) -> bool:
         return await self.send_unary(_error_response(request_id, message, code, channel_id))
 
+
+class WSSink(E2AResponseSink):
+    """WebSocket 实现：编码后经 ``send_wire_payload`` 写 socket。
+
+    ``send_lock`` 是**连接级**共享锁（同一 socket 上多请求复用），因此本 sink
+    每请求构造、但持有连接的锁引用，保证写不交错。
+    """
+
+    __slots__ = ("_ws", "_send_lock")
+
+    def __init__(self, ws: Any, send_lock: asyncio.Lock) -> None:
+        self._ws = ws
+        self._send_lock = send_lock
+
     async def send_wire(self, wire: dict[str, Any]) -> bool:
         # 增量帧的背压在写出路径统一做：send_chunk 与扩展改写后的 send_wire 都经过这里，
         # 否则扩展一启用，chat.delta 就会绕过积压闸门（慢读客户端掉线）。
@@ -162,11 +171,13 @@ class WSSink:
         raw 无法判别事件语义，因此**无条件**先过一次增量背压闸门（仅在积压 >32KiB
         时最多阻塞 2s），避免逐 delta 的 raw 映射把连接写缓冲打爆。
         """
+        await self.send_encoded(json.dumps(data, ensure_ascii=False))
+        return True
+
+    async def send_encoded(self, payload: str) -> None:
         await _wait_for_delta_room(self._ws)
-        payload = json.dumps(data, ensure_ascii=False)
         async with self._send_lock:
             await self._ws.send(payload)
-        return True
 
 
 class UnaryHTTPSink:

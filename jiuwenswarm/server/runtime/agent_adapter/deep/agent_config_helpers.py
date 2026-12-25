@@ -14,6 +14,8 @@ from __future__ import annotations
 import copy
 import logging
 import os
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from openjiuwen.core.context_engine.schema.config import CompressionRecallConfig, ContextEngineConfig
@@ -69,6 +71,12 @@ def _model_routing_enabled(config: dict[str, Any] | None) -> bool:
     return model_routing_enabled(config)
 
 
+@lru_cache(maxsize=2)
+def _shipped_defaults(path: Path, _version: tuple[int, ...]) -> dict[str, Any]:
+    """Cache only the unexpanded package template. Never store overrides or resolved credentials."""
+    return load_yaml_dict(path)
+
+
 def _resolve_instance_config_base(config_base: dict[str, Any] | None) -> dict[str, Any]:
     if config_base is None:
         return copy.deepcopy(get_config())
@@ -77,7 +85,13 @@ def _resolve_instance_config_base(config_base: dict[str, Any] | None) -> dict[st
     # 外部传入的 config_base（如企业同步的稀疏 override）与 shipped 模板做补缺型
     # 合并：模板补全缺失键（如 react.ttse / react.subagents），外部显式键与独有
     # 键全部保留。create_instance 与 reload 共用，避免热更丢掉模板默认值。
-    template = load_yaml_dict(resolve_shipped_template_config_path())
+    path = resolve_shipped_template_config_path()
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        template = {}
+    else:
+        template = _shipped_defaults(path, (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size))
     return resolve_config_env_vars(fill_template_defaults(config_base, template))
 
 

@@ -277,12 +277,14 @@ def _iter_skill_dir_candidates(skill_root: Path) -> list[Path]:
 
 def discover_external_turbo_skills(
     skill_roots: list[Path] | None = None,
+    *, include_disabled: bool = False,
 ) -> list[ExternalTurboSkill]:
     """扫描技能目录及阶段声明（不注册包、不导入或执行业务代码）。
 
     同一 skill_name 多源时按 roots 顺序取第一个
     （请求级绑定目录 > 共享目录 > 工作区，与 resolve_agent_registered_skill_dirs
     返回顺序一致）。
+    include_disabled 仅供审批前读取关闭状态；默认发现仍过滤已关闭技能。
     """
     from jiuwenswarm.server.runtime.skill_turbo.skill_meta import (
         find_skill_root_file,
@@ -326,7 +328,7 @@ def discover_external_turbo_skills(
             # SkillTurboNotHandled → interface 层降级为标准流程）。
             # meta.json 的逐文件元数据变化会使注册和描述缓存失效；
             # 下一次扫描按当前开关重新发现。
-            if meta.get("enable_turbo") is False:
+            if meta.get("enable_turbo") is False and not include_disabled:
                 logger.info(
                     "[TurboPackageLoader] skip turbo-disabled skill "
                     "(enable_turbo=false): %s (%s)",
@@ -342,16 +344,15 @@ def discover_external_turbo_skills(
                     continue
                 if skill_name in seen_skill_names:
                     continue
-                if find_skill_root_file(name_dir) is None:
+                manifest = load_manifest_record(skill_dir, skill_name=skill_name, meta=meta)
+                external_name = str(meta.get("external_name") or skill_dir.name)
+                if not manifest.source and find_skill_root_file(name_dir) is None:
                     continue
                 seen_skill_names.add(skill_name)
-                manifest = load_manifest_record(skill_dir, skill_name=skill_name, meta=meta)
                 found.append(
                     ExternalTurboSkill(
                         skill_name=skill_name,
-                        external_name=str(
-                            meta.get("external_name") or skill_dir.name
-                        ),
+                        external_name=external_name,
                         turbo_codes_dir=str(codes_root.resolve()),
                         meta=meta,
                         accelerators=manifest.accelerators,

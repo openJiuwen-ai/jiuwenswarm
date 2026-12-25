@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 from openjiuwen.core.foundation.llm import headers_helper
 from openjiuwen.core.foundation.llm.model_clients import openai_model_client as oai_client_mod
@@ -170,3 +171,38 @@ def test_explicit_client_authorization_wins_over_task_overlay() -> None:
         reset_task_env_overlay(token)
         if client is not None:
             asyncio.run(client.close())
+
+
+def test_refreshed_model_snapshot_uses_live_tip_in_async_client(
+    monkeypatch,
+) -> None:
+    """A long-lived model must send the refreshed tenant credential, not its build-time snapshot."""
+    from jiuwenswarm.common import local_env_config as env_cfg
+    from jiuwenswarm.server.runtime.agent_adapter.deep import model_factory as mf
+
+    apply_openai_auth_header_patch()
+    monkeypatch.setattr(
+        env_cfg,
+        "read_default_headers",
+        lambda: {"Authorization": "Basic bGl2ZQ=="},
+    )
+    config = ModelClientConfig(
+        api_key="huawei-maas-session",
+        api_base="https://example.invalid/v1",
+        client_provider="OpenAI",
+        use_shared_llm_http_client=False,
+        custom_headers={"Authorization": "Basic c3RhbGU="},
+    )
+    model = SimpleNamespace(
+        model_client_config=config,
+        model_config=SimpleNamespace(model_name="deepseek-v4.1-flash-1017"),
+    )
+
+    assert mf.refresh_model_credential_snapshot([model]) == 1
+
+    client = oai_client_mod.OpenAIModelClient(ModelRequestConfig(), config)
+    async_client = client._create_async_openai_client()
+    try:
+        assert async_client._custom_headers.get("Authorization") == "Basic bGl2ZQ=="
+    finally:
+        asyncio.run(async_client.close())

@@ -96,11 +96,12 @@ def test_refresh_updates_card_description(tmp_path, monkeypatch, _isolated_state
     stt = _isolated_state
     _write_min_skill(tmp_path, "docx-craft", "docx")
     _write_min_skill(tmp_path, "xlsx-craft", "xlsx")
+    _write_min_skill(tmp_path, "pptx-craft", "ppt")
     _patch_discover_to(tmp_path, monkeypatch)
     assert "docx-craft" not in stt.skill_turbo.card.description  # 共享模板不包含请求清单
 
     names = stt.refresh_skill_acceleration_description()
-    assert names == ["docx-craft", "xlsx-craft"]
+    assert sorted(names) == ["docx-craft", "pptx-craft", "xlsx-craft"]
     desc = stt.skill_turbo.card.description
     assert "暂无" not in desc
     assert "docx-craft" in desc
@@ -164,7 +165,7 @@ def test_refresh_overall_failure_returns_last_known(
     def _boom():
         raise RuntimeError("unexpected")
 
-    monkeypatch.setattr(stt, "_collect_skill_entries", _boom)
+    monkeypatch.setattr(stt, "_collect_catalog_snapshot", _boom)
     names = stt.refresh_skill_acceleration_description()
     assert names == ["pptx-craft"]
     assert stt.skill_turbo.card.description == desc_before
@@ -231,12 +232,35 @@ def _make_ctx(builder):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("segmented", [True, False])
+async def test_base_rail_single_ppt_version(tmp_path, monkeypatch, _isolated_state, segmented):
+    from test_accelerator_manifest import make_skill
+    from jiuwenswarm.server.runtime.skill_turbo.rails.skill_prompt_rail import SkillTurboPromptRail
+
+    skill, _, _ = make_skill(tmp_path, internal="ppt", external="pptx-craft")
+    if not segmented:
+        (skill / "turbo/accelerators.json").unlink()
+    monkeypatch.setattr(_isolated_state, "_resolve_skill_roots", lambda: (str(tmp_path),))
+    builder = _FakeBuilder()
+    rail = SkillTurboPromptRail()
+    rail.init(SimpleNamespace(system_prompt_builder=builder))
+    await rail.before_model_call(_make_ctx(builder))
+
+    assert "pptx-craft" in _isolated_state.skill_turbo.card.description
+    section = builder.get_section("skill_turbo_guide")
+    if segmented:
+        assert section is None
+    else:
+        assert "仅传 query" in section.content["cn"]
+
+
+@pytest.mark.asyncio
 async def test_rail_injects_guide_with_dynamic_list(
     tmp_path, monkeypatch, _isolated_state
 ):
     """有清单：注入指南，文案含动态清单且保留强制指令，card 描述已刷新（同源）。"""
     stt = _isolated_state
-    _write_min_skill(tmp_path, "docx-craft", "docx")
+    _write_min_skill(tmp_path, "pptx-craft", "ppt")
     _patch_discover_to(tmp_path, monkeypatch)
 
     from jiuwenswarm.server.runtime.skill_turbo.rails.skill_prompt_rail import (
@@ -252,14 +276,14 @@ async def test_rail_injects_guide_with_dynamic_list(
     section = builder.sections.get("skill_turbo_guide")
     assert section is not None
     text = section.content["cn"]
-    # 动态清单（与 refresh 同源：docx-craft）
-    assert "当前：docx-craft" in text
+    # 动态清单（与 refresh 同源：pptx-craft）
+    assert "当前：pptx-craft" in text
     # 强制指令保留
     assert "第一个工具调用必须是" in text
     # 硬编码示例名已去除
     assert "如 pptx-craft / docx-craft / xlsx-craft 等" not in text
     # 工具描述已同步刷新（rail 先刷新后注入，两处清单同源）
-    assert "docx-craft" in stt.skill_turbo.card.description
+    assert "pptx-craft" in stt.skill_turbo.card.description
     assert "暂无" not in stt.skill_turbo.card.description
 
 
@@ -312,7 +336,8 @@ async def test_rail_refresh_runs_before_inject(tmp_path, monkeypatch):
 
     calls: list[str] = []
 
-    def _fake_refresh():
+    def _fake_refresh(*, legacy_only):
+        assert legacy_only
         calls.append("refresh")
         return ["docx-craft", "pptx-craft"]
 

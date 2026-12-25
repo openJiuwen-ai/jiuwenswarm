@@ -49,16 +49,19 @@ executor 的任务集终态判定完备（`_after_subplan_execute` 在 task.comp
 
 ## 修复口径
 
+2026-12-22 更新：[[F_15]]、[[F_16]] 恢复了完整流程和分段进度展示。[[B_40]] 将原先的双通道投递改为优先直推、失败后固定走父流。下文按 [[S_08]] 当前规则说明。
+
 1. **槽位登记簿**（`task_slot_guard.py`，模块级跨请求）：键 = 外层父会话
    session_id（turbo 的 parent_session 与 rail 的 ctx.session 同一对象）；
-   值 = 占用任务集 task_id 集（仅观测）。claim（转发分支放行非终态 task.update）
+   值 = 占用任务集 task_id 集（仅观测）。claim（非终态 task.update 投递成功）
    / release（两类注销：转发分支终态快照自然闭合；外层 rail 快照夺回）/
    peek（清算查询，只读不删）。上限 4096 会话按插入序淘汰。
-2. **skip 分支采集**：被抑制的 task.update 缓存最后一条（不改变抑制行为）。
-3. **终止性出口清算**（`_settle_leaked_task_slot`）：成功 / SkillTurboNotHandled
-   / 普通异常三类出口，登记存在 ∧ 缓存快照终态（tasks 全部
-   completed/failed，逐项判定不依赖计数字段）→ 补发关账（FIFO write_stream +
-   OOB send_push 双通道）→ release。FIFO 写失败保留登记下次重试。
+2. **抑制时保留终态**：完整入口缓存最后一份被抑制的快照，在成功、
+   SkillTurboNotHandled 或普通异常出口检查。单段和批次在生成被抑制的终态快照时直接检查。
+3. **终态补发**（`_TaskUpdateDelivery.settle`）：仅当该会话仍有登记，且 tasks
+   非空、每项均为 `completed`、`failed` 或 `skipped` 时，补发一份 task.update。
+   按 [[S_08]] 不变量 16 投递，OOB 有订阅者接收或 FIFO 写入成功后注销。
+   两者均失败时保留登记，供下次终止性出口重试。
    **AbortError（HITL 暂停，含无 TIC 中断）绝不清算**——任务集还要续跑，
    关账等于把 in_progress 谎报成终态（S_08"暂停态禁终态帧"同族约束）。
    **CancelledError 不参与**（按 S_01 不 flush，缓存快照可能非终态；是否合成
@@ -88,8 +91,7 @@ executor 的任务集终态判定完备（`_after_subplan_execute` 在 task.comp
 - **同会话并发两条 turbo 流**：claim 后写胜（登记跟随后进快照）；该场景两套
   Stage 快照本已交错顶替（退化态），登记簿不额外仲裁。
 - **relay-claw 折叠层**（定界症状 2 的 collapse 逻辑）若把清算帧整行折叠，
-  前端历史视图仍可能显示陈旧——清算帧已进 journal 且 OOB 实时直推，实时链路
-  优先保障；历史视图对账是 relay-claw 侧独立修复线。
+  前端历史视图仍可能显示陈旧。投递成功不保证历史视图已更新。
 - **泄漏登记后本会话再无 turbo 终止性出口且无外层快照**：槽位维持陈旧
   （与修复前现状相同，不劣化）；登记条目由上限淘汰兜底。
 - **登记簿为单进程内存态（多 worker / 多进程部署）**：各进程登记独立；claim
@@ -108,7 +110,7 @@ executor 的任务集终态判定完备（`_after_subplan_execute` 在 task.comp
 - `tests/unit_tests/agentserver/test_skill_turbo_tools.py`（新增 5 用例 +
   autouse 隔离 fixture）：
   - `test_skip_mode_terminal_settles_leaked_task_slot`——本 bug 复现（登记遗留
-    + skip 终态出口 → 补发一帧终态快照 + OOB + 注销 + task.start 仍禁）；
+    + skip 终态出口 → OOB 或 FIFO 补发成功才注销，仍抑制 task.start）；
   - `test_skip_mode_without_leak_keeps_slot_untouched`——正常 skip 回归守卫
     （无登记不放行任何 task.*，副作用防线）；
   - `test_forwarded_run_closes_own_slot_on_terminal_snapshot`——转发分支流内

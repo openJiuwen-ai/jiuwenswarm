@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_14 / session-lifecycle-and-upgrade |
 | 关联模块 | jiuwenswarm/common/{todo_generation, todo_snapshot, cleanup, cron_team_completion, git_safe_directory, updater, updater_restart_helper, upgrade_executor, version, version_source}.py |
-| 最近一次修订日期 | 2026-10-28 |
+| 最近一次修订日期 | 2026-12-16 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -38,14 +38,15 @@ version.__version__（唯一版本真源）
   `todo_resume.py`（agents 侧）。
 - **N2 todo 快照安全读取**：session_id 严格白名单正则；通过 SDK Todo 编解码读取旧数组或
   `{plan_id, revision, todos}`。读取失败返回`None`，不发送伪空表。默认legacy过滤generation、
-  cancelled并应用原串行状态遮罩，不输出`todo_meta`。历史成功读取合法空表时发送空数组，
+  cancelled并保留所有条目真实 status（不再把乱序 completed/in_progress 改写为 pending），
+  不输出`todo_meta`。历史成功读取合法空表时发送空数组，
   文件不存在、损坏或不可读时不伪造空表；实时 todo.updated 按工具调用意图区分执行视图
   与提醒查询视图，查询可保留跨代提醒，普通执行不混入提醒。
   显式versioned保留内容对应的版本、真实状态及合法空表，不因generation隐藏已提交条目。
   `todo_snapshot`通过连接/请求上下文选择展示方式，不影响文件提交或写入资格。
   TaskExecutionRail 的 task.update/start/complete 同样按输出策略决定是否携带元信息；
   legacy 的 task.update 从提交快照或文件读取时均保留提醒过滤，只有显式展示提醒的调用才计入提醒。
-  显式 versioned 时 task.update 与 todo.updated 对同次提交使用一致的展示清单和真实状态；
+  legacy 与显式 versioned 的 task.update / todo.updated / 前端恢复快照均保留真实状态；
   已取消条目按 Todo 展示规则过滤，不改变底层文件。
   事务内的提醒包装及受影响写入使用配套 SDK 的 `_load_todos` / `_save_todos`，不经过
   旧公开 I/O 缓存装饰器，候选状态不能作为已提交读取结果对外发布；不修改 Relay 扩展。
@@ -92,7 +93,7 @@ version.__version__（唯一版本真源）
 | 模块 | 关键符号 | 语义要点 |
 |---|---|---|
 | `todo_generation.py` | `todo_item_generation_token` / `filter_todos_by_generation` | N1 |
-| `todo_snapshot.py` | `load_todo_snapshot_for_frontend` / `format_todos_for_frontend` / `overlay_serial_todo_statuses` / `_SAFE_SESSION_ID` | N2 |
+| `todo_snapshot.py` | `load_todo_snapshot_for_frontend` / `format_todos_for_frontend` / `_SAFE_SESSION_ID` | N2 |
 | `cleanup.py` | `start_background_cleanup` / `cleanup_loop` / `cleanup_old_sessions` / `cleanup_orphan_file_ops` | N3 |
 | `cron_team_completion.py` | `new_cron_team_round_state` / `apply_cron_team_round_event` / `cron_team_round_should_end` / `is_cron_leader_placeholder_text` / `CRON_LEADER_PLACEHOLDER_MARKERS` | N4 |
 | `git_safe_directory.py` | `is_dubious_ownership_error` / `safe_directory_value` / `safe_directory_hint` | N5 |
@@ -113,8 +114,8 @@ version.__version__（唯一版本真源）
 
 ## 修改检查单
 
-- 改 todo 状态别名 / 串行遮罩 → 前端恢复观感回归（`test_todo_snapshot.py` +
-  `test_history_todo_restore.py`）+ N1 兼容（旧快照无 token）。
+- 改 todo 状态别名 / 快照状态投影 → 前端恢复观感回归（`test_todo_snapshot.py` +
+  `test_history_todo_restore.py`）+ N1 兼容（旧快照无 token）；不得把真实 status 改写为 pending。
 - 改收轮状态机 → N4 三路径 + final 锁存清除 + 占位文案表全量回归
   （`test_cron_scheduler.py` + `test_cron_team_completion.py`）。
 - 改版本比较 → `release_sort_key` 总序全序矩阵回归（stable vs 各 pre 类型 vs 序号）；
@@ -129,3 +130,7 @@ version.__version__（唯一版本真源）
 - [[S_02]]：version 被 ACP initialize 消费（能力自述里的版本上报）。
 - [[S_07]]：cleanup 的目录清理不经 zone 删除链（边界见其范围段）。
 - [[S_01]]：cleanup 装配点登记（app_gateway）。
+
+## Flash 主会话任务输出的例外
+
+Flash 在 common/flash_task_snapshot.py 统一过滤本代执行项、映射字段和生成计数。区别于 N2 的公共投影，取消行保留，后续行的真实状态不做串行遮罩。历史和实时使用相同编码。服务端 todo.flash_task_channels 可为渠道选择 versioned、task 或 todo。默认 officeclaw 输出带版本的 task.update，Web/TUI 等旧入口继续消费 todo.updated。其他渠道按服务端版本策略输出任务列表。旧文件数组无真实版本时不伪造递增版本。非权威、缺失、损坏的快照不清表。

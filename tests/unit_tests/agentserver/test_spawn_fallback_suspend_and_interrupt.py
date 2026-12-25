@@ -230,3 +230,101 @@ async def test_spawn_fallback_returns_output_normally(monkeypatch) -> None:
     output = await adapter.spawn_fallback("请生成 PPT 内容策划")
 
     assert output == "节点执行完成"
+
+
+@pytest.mark.asyncio
+async def test_mcp_spawn_keeps_permission_and_unmounts_on_cancel(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import FallbackMcpToolsRail
+
+    adapter = _make_adapter()
+    adapter._instance.ability_manager = SimpleNamespace()
+    permission = PermissionInterruptRail({"enabled": True})
+    child = _FakeSubagent([permission])
+    rails = []
+    child.add_rail = rails.append
+    adapter._instance.create_subagent = lambda *_: child
+    close = AsyncMock()
+    monkeypatch.setattr(FallbackMcpToolsRail, "close", close)
+
+    async def cancel(subagent, **kwargs):
+        assert subagent is child and permission.engine_config["enabled"]
+        assert len(rails) == 1 and isinstance(rails[0], FallbackMcpToolsRail)
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr("jiuwenswarm.server.runtime.debug_trace.invoke_subagent_with_trace", cancel)
+    with pytest.raises(asyncio.CancelledError):
+        await adapter.spawn_fallback("generate", mcp_request=("session", "request", ("docs",)))
+    close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mcp_request", [None, ("session", "request", ("docs",))], ids=["plain", "mcp"])
+async def test_fallback_forwards_only_completed_call_progress_to_outer_session(monkeypatch, mcp_request):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
+
+    from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import (
+        FallbackMcpToolsRail,
+        FallbackProgressRail,
+    )
+    from jiuwenswarm.server.runtime.agent_adapter.deep.stream_parse import (
+        _parse_stream_chunk,
+    )
+    from jiuwenswarm.server.runtime.skill_turbo.context_binding import (
+        bind_skill_turbo_context,
+        reset_skill_turbo_context,
+    )
+
+    adapter = _make_adapter()
+    adapter._instance.ability_manager = SimpleNamespace()
+    rails = []
+    child = _FakeSubagent(rails)
+    child.add_rail = rails.append
+    adapter._instance.create_subagent = lambda *_: child
+    outer = SimpleNamespace(write_stream=AsyncMock())
+    turbo = SimpleNamespace(write_stream=AsyncMock(), get_session_id=lambda: "turbo")
+    ctx = SimpleNamespace(inputs=SimpleNamespace(
+        tool_name="skill_acceleration_exec", tool_call=SimpleNamespace(id="outer-id"),
+    ))
+
+    async def invoke(subagent, **kwargs):
+        assert kwargs["session"] is turbo
+        outer.write_stream.assert_not_awaited()
+        progress, = [rail for rail in rails if isinstance(rail, FallbackProgressRail)]
+        assert sum(isinstance(rail, FallbackMcpToolsRail) for rail in rails) == int(mcp_request is not None)
+        callbacks = progress.get_callbacks()
+        after_model = callbacks[AgentCallbackEvent.AFTER_MODEL_CALL]
+        after_tool = callbacks[AgentCallbackEvent.AFTER_TOOL_CALL]
+        inner = SimpleNamespace(output="private", tool_call_id="inner-id")
+        await after_model(inner)
+        assert outer.write_stream.await_count == 1
+        await after_tool(inner)
+        assert outer.write_stream.await_count == 2
+        for call in outer.write_stream.await_args_list:
+            assert _parse_stream_chunk(call.args[0]) == {
+                "event_type": "chat.tool_update",
+                "tool_name": "skill_acceleration_exec",
+                "tool_call_id": "outer-id",
+                "status": "in_progress",
+            }
+        outer.write_stream.side_effect = OSError("closed")
+        await after_tool(inner)
+        outer.write_stream.side_effect = asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await after_model(inner)
+        return {"output": "done"}
+
+    monkeypatch.setattr("jiuwenswarm.server.runtime.debug_trace.invoke_subagent_with_trace", invoke)
+    bind_skill_turbo_context(ctx, request_metadata={}, parent_session=outer)
+    try:
+        result = await adapter.spawn_fallback("generate", parent_session=turbo, mcp_request=mcp_request)
+        assert result == "done"
+        turbo.write_stream.assert_not_awaited()
+    finally:
+        reset_skill_turbo_context(ctx)

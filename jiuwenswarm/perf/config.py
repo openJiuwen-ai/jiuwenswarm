@@ -71,7 +71,7 @@ def load_perf_summary_config() -> PerfSummaryConfig:
         include_by_agent=_bool_env(
             "PERF_SUMMARY_INCLUDE_BY_AGENT", include_by_agent_default
         ),
-        timing_logs_enabled=timing_enabled,
+        timing_logs_enabled=_bool_env("PERF_TIMING_LOGS_ENABLED", timing_enabled),
     )
 
 

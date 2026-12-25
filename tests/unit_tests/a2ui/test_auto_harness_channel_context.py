@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import os
 
 import pytest
 
@@ -163,12 +162,11 @@ async def test_runtime_config_syncs_channel_and_task_workspace(monkeypatch):
         )
     )
 
-    first_project_dir = os.path.abspath("/different/project")
     assert captured == {
         "channel": "web",
         "skip_a2ui": True,
-        "cwd": first_project_dir,
-        "workspace": first_project_dir,
+        "cwd": "/task/project/backend",
+        "workspace": "/task/project",
     }
 
     await adapter._update_runtime_config(
@@ -180,7 +178,7 @@ async def test_runtime_config_syncs_channel_and_task_workspace(monkeypatch):
         )
     )
 
-    second_project_dir = os.path.abspath("/task/second-project")
+    second_project_dir = "/task/second-project"
     assert captured == {
         "channel": "web",
         "skip_a2ui": False,

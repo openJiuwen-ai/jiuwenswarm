@@ -27,14 +27,20 @@ import time
 import traceback
 from pathlib import Path
 from types import FrameType
-from typing import TextIO
+from typing import BinaryIO, TextIO
 
 from jiuwenswarm.common.utils import get_logs_dir
 
 logger = logging.getLogger(__name__)
 
 _SYNC_PRIMITIVE_TYPES = (asyncio.Lock, asyncio.Event, asyncio.Condition, asyncio.Semaphore)
-_fault_log_handle: TextIO | None = None
+_fault_log_handle: BinaryIO | None = None
+#: 存活标记写入间隔（秒）。fault log 以 append 模式跨进程、跨运行轮次追加，
+#: 标记用于界定每段转储的崩溃时间窗、确认最后存活的进程。
+_FAULT_LOG_ALIVE_MARK_INTERVAL_S = 300.0
+#: 存活标记后台线程句柄与停止信号（幂等安装与测试清理用）
+_fault_log_alive_thread: threading.Thread | None = None
+_fault_log_stop_event: threading.Event | None = None
 
 
 def _write_thread_stacks(out: TextIO) -> None:
@@ -165,14 +171,55 @@ def install_async_dump_handler(service_name: str) -> None:
     )
 
 
+def _write_fault_log_header(handle: BinaryIO, service_name: str) -> None:
+    """追加本次进程的归属头：其后到下次归属头之间的所有转储都归属该 pid。
+
+    faulthandler/watchdog 的转储大多不带 pid（Windows 原生崩溃栈更没有），
+    fault log 又是多进程多轮追加的，没有归属头时只能靠旁证推断转储归属；
+    时间戳同时带本地时间与 epoch，便于与宿主侧日志对齐。
+    """
+    now = time.time()
+    handle.write(
+        f"\n===== fault-log open service={service_name} pid={os.getpid()} "
+        f"time={time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now))} "
+        f"epoch={int(now)} =====\n".encode("utf-8")
+    )
+
+
+def _write_fault_log_alive_mark(handle: BinaryIO) -> None:
+    """追加一条存活标记：证明该 pid 在此时刻仍然存活。"""
+    now = time.time()
+    handle.write(
+        f"---- fault-log alive pid={os.getpid()} "
+        f"time={time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now))} "
+        f"epoch={int(now)} ----\n".encode("utf-8")
+    )
+
+
+def _fault_log_alive_loop(handle: BinaryIO, stop_event: threading.Event, interval_s: float) -> None:
+    """后台线程：周期性追加存活标记，置位 ``stop_event`` 后退出。
+
+    纯 daemon 线程、不依赖事件循环，事件循环停摆期间仍能落盘；写失败
+    （句柄被关闭、盘满等）即静默退出，绝不影响主流程。
+    """
+    while not stop_event.wait(interval_s):
+        try:
+            _write_fault_log_alive_mark(handle)
+        except Exception:  # noqa: BLE001, S110  # 存活标记失败不能影响服务
+            return
+
+
 def install_fault_log(service_name: str) -> None:
     """Write native crash tracebacks into the log directory.
 
     Windows has no SIGUSR1, and a hard crash skips the atexit exit-reason log.
     The file handle stays open for the process lifetime so faulthandler can
     write after the logging system is already dead.
+
+    打开文件后先写归属头，再启动存活标记线程：多进程多轮追加时，
+    每段转储都能归属到具体 pid 与存活时间窗。
     """
-    global _fault_log_handle
+    global _fault_log_handle, _fault_log_alive_thread, _fault_log_stop_event
     if _fault_log_handle is not None:
         return
     import faulthandler
@@ -186,12 +233,29 @@ def install_fault_log(service_name: str) -> None:
         logger.exception("[debug_dump] faulthandler file open failed")
         return
     try:
+        # 先写归属头再 enable：本进程后续写入的全部转储都归属该 pid
+        _write_fault_log_header(handle, service_name)
         faulthandler.enable(file=handle, all_threads=True)
     except Exception:
         handle.close()
         logger.exception("[debug_dump] faulthandler enable failed")
         return
     _fault_log_handle = handle
+    _fault_log_stop_event = threading.Event()
+    try:
+        _fault_log_alive_thread = threading.Thread(
+            target=_fault_log_alive_loop,
+            args=(handle, _fault_log_stop_event, _FAULT_LOG_ALIVE_MARK_INTERVAL_S),
+            name="fault-log-alive-mark",
+            daemon=True,
+        )
+        _fault_log_alive_thread.start()
+    except Exception:
+        # 存活标记是增强取证，线程起不来不得影响服务启动；
+        # faulthandler 已 enable，保持生效即可。
+        _fault_log_alive_thread = None
+        _fault_log_stop_event = None
+        logger.exception("[debug_dump] fault-log alive mark thread start failed")
     logger.info(
         "[debug_dump] faulthandler enabled file=%s pid=%s",
         path,

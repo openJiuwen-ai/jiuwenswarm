@@ -5,7 +5,10 @@
 from __future__ import annotations
 
 import sys
+import json
 from pathlib import Path
+
+import pytest
 
 from jiuwenswarm.server.runtime.skill_turbo import (
     turbo_package_loader as tpl,
@@ -152,6 +155,28 @@ class TestEnableTurboSwitch:
         )
         found = tpl.discover_external_turbo_skills(skill_roots=[tmp_path])
         assert found == []
+
+    @pytest.mark.parametrize('external', ['pptx-craft', 'docx-craft', 'custom-craft'])
+    def test_disabled_metadata_is_available_without_registration(self, tmp_path, external):
+        _write_min_skill(tmp_path, 'fixture', external)
+        self._rewrite_meta(tmp_path, external, json.dumps({'external_name': external, 'enable_turbo': False}))
+        before = tpl.registered_packages()
+        assert tpl.discover_external_turbo_skills([tmp_path]) == []
+        found = tpl.discover_external_turbo_skills([tmp_path], include_disabled=True)
+        assert len(found) == 1 and found[0].external_name == external
+        assert found[0].meta['enable_turbo'] is False
+        assert tpl.registered_packages() == before
+
+    def test_disabled_inspection_preserves_root_priority_and_refreshes_metadata(self, tmp_path):
+        roots = [tmp_path / 'request', tmp_path / 'shared']
+        for root in roots:
+            _write_min_skill(root, 'fixture', 'custom-craft')
+        meta = roots[0] / 'custom-craft/turbo/meta.json'
+        for enabled in [True, False, True]:
+            meta.write_text(json.dumps({'external_name': 'custom-craft', 'enable_turbo': enabled}), encoding='utf-8')
+            found = tpl.discover_external_turbo_skills(roots, include_disabled=True)
+            assert len(found) == 1 and found[0].meta['enable_turbo'] is enabled
+            assert Path(found[0].turbo_codes_dir).is_relative_to(roots[0])
 
     def test_false_skips_only_disabled_sibling_kept(self, tmp_path):
         # 单一跳过点只裁掉开关关闭的技能，同 root 其余技能不受影响

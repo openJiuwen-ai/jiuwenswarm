@@ -31,6 +31,7 @@ if not hasattr(_traj_mod, "InMemoryTrajectoryRegistry"):
 
 import jiuwenswarm.common.utils as _common_utils
 import jiuwenswarm.server.runtime.agent_adapter.interface_code as _ic_mod
+import jiuwenswarm.server.runtime.agent_adapter.interface_deep as _deep_mod
 
 JiuwenSwarmCodeAdapter = _ic_mod.JiuwenSwarmCodeAdapter
 _RAIL_BUILD_NAMES = getattr(_ic_mod, "_RAIL_BUILD_NAMES")
@@ -126,7 +127,7 @@ def test_fixed_rail_names_contains_skill_rails():
 # ─── 每请求刷新技能 rail 的 sessions root（BUG20261202429073） ──────────────
 
 _ASYNC_STEPS = (
-    "_sync_sandbox_workspace",
+    "_reconcile_sandbox",
     "_update_rails_for_mode",
     "_set_user_interaction_enabled",
     "_update_tools_for_mode",
@@ -140,18 +141,6 @@ _SYNC_STEPS = (
     # 尾部 user_todos 块经它注册真实共享工具，桩掉防全局注册表污染。
     "_register_shared_tool",
 )
-
-
-def _make_runtime_paths(tmp_path):
-    """resolve_runtime_workspace_paths 的最小返回值（只含方法体用到的字段）。"""
-    return SimpleNamespace(
-        runtime_workspace_root=tmp_path / "ws",
-        cwd=tmp_path / "ws" / "cwd",
-        project_root=tmp_path / "ws",
-        is_projectless=False,
-        work_dir=None,
-        outputs_dir=None,
-    )
 
 
 def _make_runtime_config(session_id="sess_rail_refresh"):
@@ -229,11 +218,10 @@ def test_update_runtime_config_refreshes_skill_rail_sessions_root(monkeypatch, t
     → 拦截死循环。修复必须在实例守卫后、每请求把 get_agent_sessions_dir()
     刷进技能 rail——本测试全调用真实方法体，锚点丢失即红。
     """
-    runtime_paths = _make_runtime_paths(tmp_path)
     monkeypatch.setattr(
-        _ic_mod, "resolve_runtime_workspace_paths", lambda **_: runtime_paths
+        _ic_mod, "get_default_project_session_workspace_dir", lambda _: tmp_path / "ws"
     )
-    monkeypatch.setattr(_ic_mod, "get_sandbox_runtime", lambda: {"enabled": False})
+    monkeypatch.setattr(_deep_mod, "get_sandbox_runtime", lambda: {"enabled": False})
     adapter = JiuwenSwarmCodeAdapter()
     _prepare_full_call(adapter)
 

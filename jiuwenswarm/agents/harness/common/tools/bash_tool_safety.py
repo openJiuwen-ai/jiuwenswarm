@@ -9,6 +9,7 @@ hook only keeps the JiuwenSwarm-specific TUI spawn rate limit.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 from typing import Any, Awaitable, Callable
 
@@ -41,8 +42,44 @@ def _pre_execute_shell_command(command: str) -> str | None:
     return None
 
 
+def _is_sandbox_tool(tool: Any) -> bool:
+    if tool is None:
+        return False
+    try:
+        from openjiuwen.core.sys_operation import OperationMode
+    except ImportError:
+        return False
+    operation = getattr(tool, "_operation", None)
+    return getattr(operation, "mode", None) == OperationMode.SANDBOX
+
+
+def _isolate_tool_inputs(
+    inputs: dict[str, Any],
+    *,
+    tool: Any = None,
+    shell: str | None,
+    include_env: bool,
+) -> tuple[dict[str, Any], str | None]:
+    if _is_sandbox_tool(tool):
+        return inputs, None
+
+    from jiuwenswarm.agents.harness.common.tools.command_tools import (
+        _apply_pip_isolation_to_inputs,
+    )
+
+    return _apply_pip_isolation_to_inputs(
+        inputs,
+        shell=shell,
+        include_env=include_env,
+        inject_env_for_explicit=True,
+    )
+
+
 def _wrap_invoke(
     original: Callable[..., Awaitable[Any]],
+    *,
+    shell: str | None = None,
+    include_env: bool = True,
 ) -> Callable[..., Awaitable[Any]]:
     from openjiuwen.harness.tools.base_tool import ToolOutput
 
@@ -52,7 +89,19 @@ def _wrap_invoke(
             err = _pre_execute_shell_command(parsed.command)
             if err:
                 return ToolOutput(success=False, error=err)
-        return await original(self, inputs, **kwargs)
+        try:
+            isolated_inputs, iso_err = await asyncio.to_thread(
+                _isolate_tool_inputs,
+                inputs,
+                tool=self,
+                shell=shell,
+                include_env=include_env,
+            )
+        except Exception as exc:  # noqa: BLE001 - fail closed on isolation errors
+            isolated_inputs, iso_err = inputs, f"[ERROR]: {exc}"
+        if iso_err:
+            return ToolOutput(success=False, error=iso_err)
+        return await original(self, isolated_inputs, **kwargs)
 
     invoke.jiuwenswarm_safety_wrapped = True
     return invoke
@@ -60,6 +109,9 @@ def _wrap_invoke(
 
 def _wrap_stream(
     original: Callable[..., Any],
+    *,
+    shell: str | None = None,
+    include_env: bool = True,
 ) -> Callable[..., Any]:
     from openjiuwen.harness.tools.base_tool import ToolOutput
 
@@ -70,18 +122,40 @@ def _wrap_stream(
             if err:
                 yield ToolOutput(success=False, error=err)
                 return
-        async for item in original(self, inputs, **kwargs):
+        try:
+            isolated_inputs, iso_err = await asyncio.to_thread(
+                _isolate_tool_inputs,
+                inputs,
+                tool=self,
+                shell=shell,
+                include_env=include_env,
+            )
+        except Exception as exc:  # noqa: BLE001 - fail closed on isolation errors
+            isolated_inputs, iso_err = inputs, f"[ERROR]: {exc}"
+        if iso_err:
+            yield ToolOutput(success=False, error=iso_err)
+            return
+        async for item in original(self, isolated_inputs, **kwargs):
             yield item
 
     stream.jiuwenswarm_safety_wrapped = True
     return stream
 
 
-def _patch_tool_class(tool_cls: type) -> None:
+def _patch_tool_class(
+    tool_cls: type,
+    *,
+    shell: str | None = None,
+    include_env: bool = True,
+) -> None:
     if not getattr(tool_cls.invoke, "jiuwenswarm_safety_wrapped", False):
-        tool_cls.invoke = _wrap_invoke(tool_cls.invoke)
+        tool_cls.invoke = _wrap_invoke(
+            tool_cls.invoke, shell=shell, include_env=include_env
+        )
     if not getattr(tool_cls.stream, "jiuwenswarm_safety_wrapped", False):
-        tool_cls.stream = _wrap_stream(tool_cls.stream)
+        tool_cls.stream = _wrap_stream(
+            tool_cls.stream, shell=shell, include_env=include_env
+        )
 
 
 def _stamp_exempt_tool_card(tool_cls: type) -> None:
@@ -137,13 +211,13 @@ def install_shell_tool_safety_hooks() -> None:
 
     from openjiuwen.harness.tools.shell.bash._tool import BashTool
 
-    _patch_tool_class(BashTool)
+    _patch_tool_class(BashTool, shell=None, include_env=True)
     _stamp_exempt_tool_card(BashTool)
 
     try:
         from openjiuwen.harness.tools.shell.powershell._tool import PowerShellTool
 
-        _patch_tool_class(PowerShellTool)
+        _patch_tool_class(PowerShellTool, shell="powershell", include_env=False)
         _stamp_exempt_tool_card(PowerShellTool)
     except ImportError:
         pass

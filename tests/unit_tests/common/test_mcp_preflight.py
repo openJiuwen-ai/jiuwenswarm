@@ -23,10 +23,11 @@ class _FakeStreamResponse:
 
 class _FakeAsyncClient:
     calls: list[tuple[str, str, dict]] = []
+    init_kwargs: list[dict] = []
     status_code = 200
 
-    def __init__(self, **_kwargs) -> None:
-        pass
+    def __init__(self, **kwargs) -> None:
+        self.init_kwargs.append(kwargs)
 
     async def __aenter__(self):
         return self
@@ -55,6 +56,7 @@ def _config(client_type: str) -> McpServerConfig:
 @pytest.fixture(autouse=True)
 def _patch_http_client(monkeypatch):
     _FakeAsyncClient.calls = []
+    _FakeAsyncClient.init_kwargs = []
     _FakeAsyncClient.status_code = 200
     monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
 
@@ -91,3 +93,53 @@ async def test_sse_preflight_rejects_auth_failure():
 
     assert ok is False
     assert reason == "http 401 from server"
+
+
+@pytest.mark.asyncio
+async def test_preflight_verifies_tls_by_default():
+    ok, _reason = await preflight_mcp_server_reachable(_config("streamable-http"))
+
+    assert ok is True
+    assert _FakeAsyncClient.init_kwargs[0]["verify"] is True
+
+
+@pytest.mark.asyncio
+async def test_preflight_skips_verification_when_server_opts_out(monkeypatch):
+    monkeypatch.delenv("JIUWENSWARM_SSL_VERIFY", raising=False)
+
+    ok, _reason = await preflight_mcp_server_reachable(
+        McpServerConfig(
+            server_name="gateway",
+            client_type="streamable-http",
+            server_path="https://gateway.internal/mcp",
+            params={"verify_ssl": False},
+        )
+    )
+
+    assert ok is True
+    assert _FakeAsyncClient.init_kwargs[0]["verify"] is False
+
+
+@pytest.mark.asyncio
+async def test_preflight_honors_global_ssl_verify_switch(monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_SSL_VERIFY", "0")
+
+    await preflight_mcp_server_reachable(_config("streamable-http"))
+
+    assert _FakeAsyncClient.init_kwargs[0]["verify"] is False
+
+
+@pytest.mark.asyncio
+async def test_preflight_explicit_true_overrides_global_off(monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_SSL_VERIFY", "0")
+
+    await preflight_mcp_server_reachable(
+        McpServerConfig(
+            server_name="strict-gateway",
+            client_type="sse",
+            server_path="https://gateway.internal/mcp",
+            params={"verify_ssl": True},
+        )
+    )
+
+    assert _FakeAsyncClient.init_kwargs[0]["verify"] is True

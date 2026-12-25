@@ -149,9 +149,7 @@ async def test_single_stage_and_rewritten_query_cannot_expand_scope(batch_fixtur
 
 async def test_full_entry_cannot_bypass_partial_scope(batch_fixture, policy_host):
     value = batch_fixture.new()
-    with pytest.raises(Exception, match='execution_scope_violation'):
-        async for _ in value.run_skill_stream('demo-craft', copy.deepcopy(batch_fixture.segment.inputs), 'r', 'test'):
-            pass
+    assert not hasattr(value, 'run_skill_stream')
     assert not batch_fixture.calls
 
 
@@ -248,7 +246,13 @@ async def test_confirmed_send_repairs_missing_ledger_on_dedup_without_resending(
             assert server.send_push.await_count == 1
             path.write_bytes(b'a revised file')
             assert (await contract.task_progress())['task_complete'] is False
-            revised = await toolkit.send_file(str(path))
+            # 同请求内改写被 send_file 同请求闸拦截（S_30 不变量 2——首推后系统
+            # marker/水印改写不构成"改版"，见 B_21）；真实重生成按生产语义换
+            # 新请求路由验证（toolkit 按请求刷新）。
+            revised_toolkit = sender.SendFileToolkit(
+                request_id='send-revised', session_id=sid, channel_id='web'
+            )
+            revised = await revised_toolkit.send_file(str(path))
             assert '成功发送' in revised
             assert server.send_push.await_count == 2
             assert (await contract.task_progress())['task_complete'] is True
@@ -332,6 +336,24 @@ async def test_intermediate_artifact_goal_does_not_require_unrequested_final_fil
     assert result['next_action'] is None
 
 
+async def test_interrupted_batch_reuses_contract_across_turns(batch_fixture, policy_host, invoke_segment, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(agent, 'SkillTurbo', lambda config: batch_fixture.new())
+    options = {'accelerator': 'outline', 'auto_batch': True}
+    batch_fixture.control['outline'] = {'error': asyncio.CancelledError()}
+    with pytest.raises(asyncio.CancelledError):
+        await batch_fixture.run(**options, params={'prep_fact': 'ready'})
+    batch_fixture.control.clear()
+    contract.begin_turn(policy_host.session, '继续')
+    result = await invoke_segment.invoke({**options, 'skill': 'demo-craft', 'resume_interrupted': True})
+    assert result['next_action'] == {'id': 'generate', 'mode': 'standard'}, result
+    assert result['status'] == 'ok', result
+    assert len(policy_host.prompts) == 1
+    assert result['planned_steps'] == ['outline']
+    assert not batch_fixture.calls.get('generate')
+
+
 async def test_resume_keeps_original_contract_and_rejects_tampering(batch_fixture, policy_host):
     inputs = copy.deepcopy(batch_fixture.segment.inputs)
     session = batch_fixture.storage.session()
@@ -359,6 +381,8 @@ async def test_same_source_retry_reuses_policy_and_detects_manifest_changes(batc
     session = batch_fixture.storage.session()
     await contract.prepare_contract(batch_fixture.new()._env, session, 'demo-craft', inputs)
     policy_host.policy['steps'][0]['mode'] = 'turbo'
+    batch_fixture.specs[0]['display_name'] = 'Stage 1：解析需求与确定风格'
+    batch_fixture.save()
     second = await contract.prepare_contract(batch_fixture.new()._env, session, 'demo-craft', inputs)
     assert second['steps'][0]['mode'] == 'standard'
     assert len(policy_host.prompts) == 1

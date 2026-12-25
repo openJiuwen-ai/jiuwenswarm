@@ -8,6 +8,7 @@ from collections import deque
 import pytest
 
 from jiuwenswarm.gateway.channel_manager.protocol.acp.acp_connect import AcpChannel, AcpChannelConfig
+from jiuwenswarm.common.e2a.constants import E2A_RESPONSE_KIND_ACP_PROMPT_RESULT
 from jiuwenswarm.common.schema.message import EventType, Message, ReqMethod
 
 
@@ -2134,3 +2135,85 @@ async def test_reasoning_and_todo_events_cancel_idle_finalize(monkeypatch):
         ),
         41,
     )
+
+
+def _ack_only_message(request_id: str, session_id: str) -> Message:
+    return Message(
+        id=request_id,
+        type="event",
+        channel_id="acp",
+        session_id=session_id,
+        params={},
+        timestamp=time.time(),
+        ok=True,
+        payload={
+            "event_type": "chat.invocation_ack",
+            "ack_only": True,
+            "accepted_request_id": request_id,
+        },
+        event_type=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_ack_only_e2a_frame_finalizes_request_and_clears_context(monkeypatch):
+    channel = AcpChannelHarness(AcpChannelConfig(enabled=True), DummyBus())
+    request_id = "req-ack-e2a"
+    session_id = "sess-ack-e2a"
+    ctx = types.SimpleNamespace(
+        jsonrpc_id="rpc-ack-e2a",
+        method="session/prompt",
+        response_mode="e2a",
+        session_id=session_id,
+        sequence=0,
+        idle_finalize_task=None,
+    )
+    channel.set_request_context_for_test(request_id, ctx)
+    written = []
+
+    async def _capture(response):
+        written.append(response)
+
+    monkeypatch.setattr(channel, "_write_response", _capture)
+
+    await channel.send(_ack_only_message(request_id, session_id))
+
+    assert len(written) == 1
+    assert written[0].is_final is True
+    assert written[0].response_kind == E2A_RESPONSE_KIND_ACP_PROMPT_RESULT
+    assert written[0].body["ack_only"] is True
+    assert channel.has_request_context_for_test(request_id) is False
+
+
+@pytest.mark.asyncio
+async def test_ack_only_jsonrpc_prompt_finishes_without_processing_idle(monkeypatch):
+    fake_stdout = FakeStdout()
+    channel = AcpChannelHarness(AcpChannelConfig(enabled=True), DummyBus())
+    request_id = "req-ack-jsonrpc"
+    session_id = "sess-ack-jsonrpc"
+    ctx = types.SimpleNamespace(
+        jsonrpc_id=606,
+        method="session/prompt",
+        response_mode="jsonrpc",
+        session_id=session_id,
+        user_message_id="user-msg-ack",
+        assistant_message_id=None,
+        thought_message_id=None,
+        tool_call_cache={},
+        pending_stop_reason=None,
+        sequence=0,
+        idle_finalize_task=None,
+    )
+    channel.set_request_context_for_test(request_id, ctx)
+    monkeypatch.setattr("sys.stdout", fake_stdout)
+    monkeypatch.setattr(
+        "jiuwenswarm.gateway.channel_manager.protocol.acp.acp_connect._ACP_STDOUT",
+        fake_stdout,
+    )
+
+    await channel.send(_ack_only_message(request_id, session_id))
+
+    lines = fake_stdout.buffer.json_lines()
+    assert lines and lines[-1]["id"] == 606
+    assert "result" in lines[-1]
+    assert channel.has_request_context_for_test(request_id) is False

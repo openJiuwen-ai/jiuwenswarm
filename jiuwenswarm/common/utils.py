@@ -452,12 +452,19 @@ def fill_template_defaults(
     """
     if depth >= 4:
         return target
-    result = copy.deepcopy(target)
+    # Copy each branch once. Recursing into an already deep-copied mapping would
+    # copy every descendant again at each level. Keep YAML aliases in separate
+    # template branches independent even if they share the same source mapping.
+    result = copy.copy(target)
+    memo = {}
+    for key, value in target.items():
+        if isinstance(value, dict) and isinstance(template.get(key), dict) and depth < 3:
+            result[key] = fill_template_defaults(value, template[key], depth + 1)
+        else:
+            result[key] = copy.deepcopy(value, memo)
     for key, tmpl_val in template.items():
         if key not in result:
             result[key] = copy.deepcopy(tmpl_val)
-        elif isinstance(result[key], dict) and isinstance(tmpl_val, dict):
-            result[key] = fill_template_defaults(result[key], tmpl_val, depth + 1)
     return result
 
 
@@ -2043,14 +2050,6 @@ def get_agent_workspace_dir() -> Path:
     except ImportError:
         logger.debug("tenant_context unavailable for workspace bind", exc_info=True)
     return get_agent_root_dir() / "jiuwenclaw_workspace"
-
-
-def get_projectless_task_registry_dir() -> Path:
-    """Return the private session-to-task registry under the active workspace."""
-    configured = os.environ.get("JIUWENSWARM_TASK_REGISTRY_DIR", "").strip()
-    if configured:
-        return Path(configured).expanduser().resolve()
-    return (get_agent_workspace_dir() / ".projectless_tasks").resolve()
 
 
 def get_default_project_workspace_dir() -> Path:
@@ -3792,6 +3791,7 @@ async def reload_logging_levels() -> None:
         if get_logging_config_repository() is not None:
             body = await get_logging_body_in_config()
             apply_logging_config_payload(body if body else {"op": "delete"})
+            _refresh_logging_dependent_snapshots(body)
             return
     except Exception as exc:  # noqa: BLE001
         logger.warning(
@@ -3808,9 +3808,13 @@ async def reload_logging_levels() -> None:
 
         rows = await db_queries.list_records(_LOGGING_CONFIG_TABLE)
         row = rows[0] if rows else None
-        apply_logging_config_payload(
-            _logging_config_row_to_dict(row) if row is not None else None,
-        )
+        body = _logging_config_row_to_dict(row) if row is not None else None
+        apply_logging_config_payload(body)
+        # 这一行的字段集只有 level / console_level / gateway / channel /
+        # agent_server / full，**不含** request_summary 与 preview_user_content。
+        # 按 partial 语义刷新：缺失键保留旧快照，避免把配置里已关闭的
+        # 摘要日志 / 用户内容预览重新打开。
+        _refresh_logging_dependent_snapshots(body, partial=True)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "[logging_config_db] logging_config read failed: %s",
@@ -3818,6 +3822,31 @@ async def reload_logging_levels() -> None:
             exc_info=True,
         )
         update_log_levels()
+
+
+def _refresh_logging_dependent_snapshots(
+    body: dict[str, Any] | None,
+    *,
+    partial: bool = False,
+) -> None:
+    """用已取到的 logging 段刷新各模块的进程内快照（零 IO）。
+
+    这些快照让请求路径（尤其事件循环线程上的 ``finally`` 收尾与日志预览）
+    完全不必同步读配置 —— 同步读配置会经 ``run_awaitable`` 的
+    ``thread.join()`` 把主循环挂死（2026-12-15 事故 E-1215-1456-a84c）。
+
+    ``partial=True``：body 不保证含全部键（企业库扁平行），缺失键保留旧值。
+    """
+    try:
+        from jiuwenswarm.common.log_preview import refresh_preview_snapshot
+        from jiuwenswarm.server.request_summary_log import (
+            refresh_request_summary_snapshot,
+        )
+
+        refresh_request_summary_snapshot(body, partial=partial)
+        refresh_preview_snapshot(body, partial=partial)
+    except Exception:  # noqa: BLE001  快照失败不得影响日志级别刷新本身
+        logger.debug("[logging_config] snapshot refresh failed", exc_info=True)
 
 
 
@@ -4172,6 +4201,22 @@ class AsyncLRUCache:
                 continue
             values.append(entry[0])
         return values
+
+    def get_nowait(self, key: Hashable) -> Any | None:
+        """Best-effort synchronous lookup for callers on the cache's event loop.
+
+        Sync callers must not wait on this cache's async lock: when they run on
+        the same loop the lock can never be released, so a blocking wait would
+        stall every coroutine. This mirrors ``snapshot_values_nowait`` and
+        treats expired entries as absent without refreshing the TTL.
+        """
+        entry = self._cache.get(key)
+        if not isinstance(entry, tuple) or len(entry) < 2:
+            return None
+        value, timestamp = entry
+        if self._is_expired(timestamp):
+            return None
+        return value
 
     async def keys(self) -> list[Hashable]:
         evicted: list[tuple[Hashable, Any]] = []

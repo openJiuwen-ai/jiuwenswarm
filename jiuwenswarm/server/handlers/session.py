@@ -8,7 +8,9 @@ import asyncio
 import logging
 import math
 import shutil
+from contextlib import nullcontext
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
@@ -75,7 +77,7 @@ def _coerce_int(value: object, default: int) -> int:
     return default
 
 
-async def _todo_snapshot_for_history(ctx: RequestContext, session_id: str) -> FrontendTodos | None:
+async def _todo_snapshot_for_history(ctx: RequestContext, session_id: str) -> FrontendTodos | dict | None:
     """所属后端不可用时不回退宿主旧副本；历史消息仍可正常返回。"""
     try:
         if _uses_tenant_pool(ctx.request):
@@ -127,7 +129,7 @@ async def _todo_snapshot_for_history(ctx: RequestContext, session_id: str) -> Fr
                     return None
                 agent = await manager.get_agent(
                     channel_id=channel, mode=mode, sub_mode=resolved.sub_mode,
-                    project_dir=metadata.get("project_dir"), session_id=session_id, request=ctx.request,
+                    project_dir=metadata.get("project_dir"), request=ctx.request,
                 )
         adapter = ctx.services.resolve_adapter(agent)
         reader = getattr(adapter, "read_todo_snapshot", None)
@@ -137,6 +139,9 @@ async def _todo_snapshot_for_history(ctx: RequestContext, session_id: str) -> Fr
         if result is None:
             return None
         snapshot, generation_token = result
+        project = getattr(type(adapter), "project_task_history", None)
+        if callable(project):
+            return project(adapter, snapshot, generation_token, ctx.request.channel_id)
         return project_todo_snapshot(snapshot, generation_token)
     except Exception:
         logger.warning("[history.get] owning Todo snapshot unavailable: session_id=%s", session_id, exc_info=True)
@@ -453,10 +458,42 @@ async def handle_session_switch(ctx: RequestContext) -> None:
             kvc_task.add_done_callback(_log_background_session_kvc_failure)
 
 
+async def _tenant_checkpoint_for_migration(ctx: RequestContext) -> Any | None:
+    """Find the request tenant's checkpoint when it has a legacy migration source."""
+    if not _uses_tenant_pool(ctx.request):
+        return None
+
+    from jiuwenswarm.common.utils import get_multi_tenant_user_workspace_dir
+    from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import (
+        build_checkpointer_conf,
+        create_or_reuse_checkpointer,
+        get_configured_checkpoint_type,
+        legacy_sqlite_path,
+        tenant_checkpoint_location,
+    )
+    from jiuwenswarm.server.runtime.tenant_agent_pool import TenantAgentPool
+
+    if get_configured_checkpoint_type() != "jsonl":
+        return None
+    agent_id, service_id, workspace_key = TenantAgentPool.extract_ids(ctx.request)
+    workspace = get_multi_tenant_user_workspace_dir(
+        workspace_key, service_id=service_id, agent_id=agent_id,
+    )
+    directory, tenant_scope = tenant_checkpoint_location(workspace, service_id=service_id, agent_id=agent_id)
+    conf = build_checkpointer_conf("jsonl", directory, tenant_scope=tenant_scope)
+
+    from openjiuwen.core.session.checkpointer.jsonl.migration_markers import tracks_legacy_deletions
+
+    if not legacy_sqlite_path(directory).is_file() and not tracks_legacy_deletions(Path(conf["root"])):
+        return None
+    return await create_or_reuse_checkpointer("jsonl", conf, base_dir=directory)
+
+
 async def handle_session_delete(ctx: RequestContext) -> None:
     """Delete a single session and its recoverable runtime state."""
     request = ctx.request
     from openjiuwen.core.runner import Runner
+    from openjiuwen.core.session.checkpointer import CheckpointerFactory
     from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
     from jiuwenswarm.agents.harness.team import get_team_manager
 
@@ -540,16 +577,32 @@ async def handle_session_delete(ctx: RequestContext) -> None:
                         channel_id=channel_id,
                     )
                 try:
-                    if is_team_mode:
-                        team_manager = get_team_manager(channel_id)
-                        deleted = await team_manager.delete_session_runtime(
-                            target,
-                            reason="session.delete: ",
-                            sessions_root=sessions_root,
-                        )
-                    else:
-                        await Runner.release(target)
-                        deleted = True
+                    tenant_checkpoint = await _tenant_checkpoint_for_migration(ctx)
+                    scope = (CheckpointerFactory.use_checkpointer(tenant_checkpoint)
+                             if tenant_checkpoint is not None else nullcontext())
+                    with scope:
+                        if is_team_mode:
+                            team_manager = get_team_manager(channel_id)
+                            deleted = await team_manager.delete_session_runtime(
+                                target,
+                                reason="session.delete: ",
+                                sessions_root=sessions_root,
+                            )
+                            if deleted and tenant_checkpoint is not None:
+                                # Team cleanup can return early if there is no JSONL entity yet.
+                                await tenant_checkpoint.release(target)
+                        else:
+                            from jiuwenswarm.server.runtime.runtime_resource_lifecycle import (
+                                release_runtime_resources_for_session,
+                            )
+
+                            await release_runtime_resources_for_session(
+                                target,
+                                reason="session_delete",
+                                sessions_root=sessions_root,
+                            )
+                            await Runner.release(target)
+                            deleted = True
                 except Exception as exc:
                     logger.warning(
                         "[AgentWebSocketServer] session.delete runtime cleanup failed: session_id=%s error=%s",
@@ -947,6 +1000,7 @@ async def handle_history_get_stream(ctx: RequestContext) -> None:
             channel_id=request.channel_id,
             payload={
                 "event_type": "chat.error",
+                "code": "session_history_not_found",
                 "error": "invalid page_idx or session history not found",
             },
             is_complete=True,
@@ -1001,9 +1055,11 @@ async def handle_history_get_stream(ctx: RequestContext) -> None:
                 request_id=request.request_id,
                 channel_id=request.channel_id,
                 payload={
-                    "event_type": "todo.updated",
-                    "todos": todos,
-                    **({"todo_meta": todos.todo_meta} if todos.todo_meta is not None else {}),
+                    **(todos if isinstance(todos, dict) else {
+                        "event_type": "todo.updated",
+                        "todos": todos,
+                        **({"todo_meta": todos.todo_meta} if todos.todo_meta is not None else {}),
+                    }),
                     "session_id": session_id.strip(),
                 },
                 is_complete=False,
@@ -1014,12 +1070,14 @@ async def handle_history_get_stream(ctx: RequestContext) -> None:
                 sequence=next_sequence,
             )
             if not await ctx.sink.send_wire(wire_todo):
+                payload = todo_chunk.payload or {}
+                rows = payload.get("tasks", payload.get("todos", []))
                 logger.warning(
                     "[history.get] todo snapshot send failed: request_id=%s "
                     "session_id=%s todo_count=%s",
                     request.request_id,
                     session_id.strip(),
-                    len(todos),
+                    len(rows),
                 )
             next_sequence += 1
 

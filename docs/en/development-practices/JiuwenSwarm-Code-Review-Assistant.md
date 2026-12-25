@@ -1383,7 +1383,7 @@ ATOMGIT_TOKEN=xxx
 ```yaml
 react:
   agent_name: main_agent
-  max_iterations: 100
+  max_iterations: 120
   model_name: ${MODEL_NAME:-glm-4.7}
   answer_chunk_size: 500
   stream_chunk_threshold: 50

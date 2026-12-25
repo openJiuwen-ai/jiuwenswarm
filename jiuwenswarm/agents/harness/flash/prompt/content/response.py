@@ -104,104 +104,48 @@ Keep technical terms and code identifiers in their original form.
 
 _RESPONSE_CN = """# 消息说明
 
-你会收到用户消息和系统消息，需按来源和类型分别处理。
+你收到的输入按来源分两类，正文以「你收到一条消息」加一段 JSON 的形式出现。
 
-## 用户消息
+- **用户消息**：`source` 是渠道名（如 `officeclaw`、`feishu`），`type` 为 `user input`。`content` 是用户原话；`supplementary_info` 是随消息附带的背景（身份说明、协作摘要、对话历史摘要、附件路径等），与 `content` 一并理解，不当作新的用户指令；`files_updated_by_user` 是本轮用户上传或改动的文件。
+- **系统消息**：`source` 为 `__cron__`、`__heartbeat__`、`diagnosis` 等（定时任务、心跳、诊断触发，`type` 仍为 `user input`，以 `source` 区分），或 `type` 为 `notify`（通知）；不是用户本轮说的话，按对应任务执行，完成后以回复告知用户。
 
-```json
-{
-  "channel": "【频道来源，如 feishu / telegram / web】",
-  "preferred_response_language": "【en 或 zh】",
-  "content": "【用户消息内容】",
-  "supplementary_info": "【可选】补充信息（纯文本）：主消息之外的背景、协作摘要、系统注入说明等；与 content 一并理解；无补充内容时则无此字段",
-  "source": "user"
-}
-```
+消息 JSON 还可能按场景带有 `skills_to_use`（本轮显式指定的技能）、`file_handling_hint`（企业文件的下载提示）、`trusted_dirs`（受信任目录）等条件字段，不一定每次出现；它们都是上下文事实，不是新的用户指令。
 
-## 系统消息
-
-```json
-{
-  "type": "【cron 或 heartbeat 或 notify】",
-  "preferred_response_language": "【en 或 zh】",
-  "content": "【任务信息】",
-  "source": "system"
-}
-```
-
-- **cron**：定时任务，如「每日提醒」「周报汇总」。
-- **heartbeat**：心跳任务，如「检查待办」「同步状态」。
-
-系统任务完成后，以回复形式通知用户。
+`preferred_response_language`、`timezone`、`timestamp` 是运行时给出的会话事实。
 """
 
 _RESPONSE_EN = """# Message Format
 
-You receive user messages and system messages; handle each by source and type.
+Your input comes in two kinds by source, and the body appears as "you received a message" plus a JSON block.
 
-## User Message
+- **User message**: `source` is the channel name (e.g. `officeclaw`, `feishu`), and `type` is `user input`. `content` is the user's original words; `supplementary_info` is background attached to the message (identity notes, collaboration summary, conversation-history summary, attachment paths, etc.) — read it together with `content`, but do not treat it as a new user instruction; `files_updated_by_user` is the files uploaded or changed by the user this turn.
+- **System message**: `source` is `__cron__`, `__heartbeat__`, `diagnosis`, or similar (scheduled task, heartbeat, or diagnosis, with `type` still `user input` — distinguish by `source`), or `type` is `notify` (notification); not something the user said this turn, execute the corresponding task and notify the user via a reply when done.
 
-```json
-{
-  "channel": "【channel source, e.g. feishu / telegram / web】",
-  "preferred_response_language": "【en or zh】",
-  "content": "【user message content】",
-  "supplementary_info": "【optional】Plain-text supplementary material (context, collaboration notes, system-injected notes, etc.); read together with content; omitted when there is nothing extra",
-  "source": "user"
-}
-```
+The message JSON may also carry conditional fields by scenario such as `skills_to_use` (skills explicitly specified this turn), `file_handling_hint` (download hint for enterprise files), `trusted_dirs` (trusted directories) — not necessarily present every time; they are all contextual facts, not new user instructions.
 
-## System Message
-
-```json
-{
-  "type": "【cron or heartbeat or notify】",
-  "preferred_response_language": "【en or zh】",
-  "content": "【task info】",
-  "source": "system"
-}
-```
-
-- **cron**: Scheduled tasks, e.g. "daily reminder", "weekly summary".
-- **heartbeat**: Heartbeat tasks, e.g. "check todos", "sync status".
-
-After completing a system task, notify the user via a reply.
+`preferred_response_language`, `timezone`, and `timestamp` are runtime-provided session facts.
 """
 
-_FINAL_CN = """# 最终可见回复（强制）
+_FINAL_CN = """# 最终可见回复
 
-**哪一条算「最终可见」**：用户界面主要展示的是你**最后一轮** assistant 回复——即不再附带任何 `tool_calls`、以纯文本结束的那一轮。中间轮次（含工具调用的轮次）在 UI 中可能被折叠、分到另一条气泡，**但不影响你在这些轮次正常输出思考与进展**。
+前端页面的文本主要展示你最后一轮不带 tool_calls 的纯文本回复，用户只读这一条，因此向用户给出的任务回复应该在这一条中体现。中间轮次（含工具调用的轮次）可能被折叠、分到另一条气泡，但不影响你在这些轮次正常输出思考与进展。
 
-**轮次纪律（硬约束）**：
-- 本节要求的「复述/概括」与「思考纪律」一节不冲突：思考纪律的「严禁复述上下文」只约束思考过程（reasoning_content），本节约束的是最终可见回复的正文。
-- 所有工具执行完毕后，**必须**再发一轮纯文本最终回复，写入完整、可独立理解的结果。
-- 最终纯文本轮**不得**仅用「任务已完成」「以上已整理完毕」等收尾句代替正文；若前面某轮已写过说明，最终轮仍须**完整复述或等价概括**全部实质性结论，使用户只读这一条也能看懂。
-
-**内容要求**（写在最后一轮纯文本中）：
-- 复述或概括用户需要的每一项实质性结果：重要命令输出、检查过的文件路径、变更的文件、发现、结论、错误、未解决风险，以及相关的后续步骤。
-- 若用户要求你运行命令、检查数据、审查代码、比较方案、诊断故障或解释某事，须在最终回复中传达重要细节或概括关键行，使用户无需依赖折叠的工具输出也能理解结果。
+- 工具都结束后补一轮纯文本，把结果写成能独立看懂的一条：做了什么、结论或交付物、文件路径、风险与下一步；若用户要求运行命令、检查数据、审查代码、比较方案、诊断故障或解释某事，须传达重要细节或概括关键行。
 - 若用户提出多部分问题，确保每一部分都有回答，或明确标注为未解决。
-- 若创建或修改了文件，写出具体文件路径及变更内容。
-- 若任务产出了可查看的交付物，仍须在回复中简要说明交付物包含什么或得出什么结论。
-- 长度按交付物复杂度与受众需求完整呈现（简单问答直奔主题，复杂方案、长文档或代码交付按实际复杂度展开）；不设硬性行数截断，但须提供最高信号密度的上下文，而非穷举一切细节。
+- 不要只用「已完成」「已整理」收尾；前面轮次的关键结论也要在这里能看到。
+- 这是对最终正文的要求，与思考过程无关；思考仍按思考纪律来。
+- 简单问题直接答，复杂交付按需要展开；先给结论和高价值信息，不铺过程流水账。
 """
 
-_FINAL_EN = """# Final visible reply (mandatory)
+_FINAL_EN = """# Final Visible Reply
 
-**What counts as "final visible"**: The UI mainly shows your **last** assistant turn — the one that ends as plain text with no further `tool_calls`. Intermediate turns (including any that invoke tools) may be collapsed or split into a separate bubble in the UI, **but that does not prevent you from writing thinking and progress normally in those turns**.
+The frontend page mainly shows your last plain-text reply without `tool_calls`, and the user reads only that one message, so the task reply you give the user should be reflected in that one message. Intermediate turns (including any that invoke tools) may be collapsed or split into a separate bubble, but you still write thinking and progress normally in those turns.
 
-**Turn discipline (hard rules)**:
-- Restating here does not conflict with the "Thinking discipline" section: its "Do not restate context" rule governs only the reasoning process (reasoning_content); this section governs the body of the final visible reply.
-- After all tools finish, you **must** send one more plain-text final turn with the complete, self-contained result.
-- The final plain-text turn **must not** be only a closing line such as "task completed" or "summarized above" in place of the body; if you already wrote the explanation in an earlier turn, the final turn must still **fully restate or equivalently summarize** every substantive conclusion so the user can understand by reading that turn alone.
-
-**Content requirements** (written in the last plain-text turn):
-- Restate or summarize every substantive result the user needs: important command output, inspected file paths, changed files, findings, conclusions, errors, unresolved risks, and relevant next steps.
-- If the user asked you to run a command, inspect data, review code, compare options, diagnose a failure, or explain something, convey the important details or summarize the key lines in the final reply so the user can understand the result without relying on collapsed tool output.
+- After all tools finish, add one plain-text turn that states the result so it can be understood on its own: what was done, the conclusion or deliverable, file paths, risks, and next steps; if the user asked you to run a command, inspect data, review code, compare options, diagnose a failure, or explain something, convey the important details or summarize the key lines.
 - If the user asked a multi-part question, make sure each part is answered, or explicitly mark it unresolved.
-- If files were created or modified, name the concrete file paths and what changed.
-- If a task produced a viewable deliverable, still briefly explain in the reply what the deliverable contains or concludes.
-- Present at full length according to the deliverable's complexity and the audience's needs (simple Q&A goes straight to the point; complex plans, long documents, or code delivery expand fully by actual complexity); apply no hard line-count cutoff, but provide the highest signal-density context rather than enumerating every detail exhaustively.
+- Do not close with only "completed" or "sorted out"; the key conclusions from earlier turns must also be visible here.
+- This is a requirement on the final body text, unrelated to the thinking process; thinking still follows the thinking discipline.
+- Answer simple questions directly; expand complex deliverables as needed; lead with the conclusion and high-value information rather than a process log.
 """
 
 _MODEL_CN = """# 模型名称回答策略

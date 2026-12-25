@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_05 / dynamic-package-and-facade |
 | 关联模块 | `jiuwenswarm/server/runtime/skill_turbo/`（主战场：turbo_package_loader.py / runtime/__init__.py / runtime/tool_utils.py / skill_meta.py 发现侧；environment.py 注册调用侧） |
-| 最近一次修订日期 | 2026-11-27 |
+| 最近一次修订日期 | 2026-12-14 |
 | 关联 feature | 暂无（首批 specs，由现状代码逆向固化） |
 
 > 代码定位约定：本文一律用"文件 + 方法名"定位；随附行号必然随代码演进漂移，以方法名为准。
@@ -32,7 +32,7 @@
 |---|---|
 | 三条注册路径顺序 / 外部覆盖内置 / 两条扫描缓存 / planner 路由 / meta.json 字段规范 | [[S_02]] |
 | validator 三 profile 规则全集 / 沙箱 namespace / 相对导入静态检查 | [[S_03]] |
-| PlanNode 节点契约 / 11 回调 / run 模板方法 / LLM 调用契约 | [[S_04]] |
+| PlanNode 节点契约 / 12 回调 / run 模板方法 / LLM 调用契约 | [[S_04]] |
 | HITL 状态机（tcid 机制、save_resume_ctx 四元组、恢复分流） | [[S_06]] |
 | 降级链路全景（PlanCodeLoadError 之后的 4 层降级决策） | [[S_07]] |
 | 事件流协议（工具事件的 rail 补发） | [[S_08]] |
@@ -91,7 +91,7 @@
 
 1. **roots 解析**：`skill_roots` 缺省 → `resolve_agent_registered_skill_dirs()`（顺序见上）；解析失败 WARNING + 空列表。
 2. **技能目录候选枚举**：每个 root 经 `_iter_skill_dir_candidates` 枚举——**root 本身**（`root/turbo` 是目录时）+ **一层子目录**（`child/turbo` 是目录者，sorted）。即 root 可以是"技能目录的父目录"（共享目录形态）或"技能目录本身"。
-3. **skill_name 枚举**：`turbo/turbo_codes/` 下每个子目录 = skill_name——跳过 `_` / `.` 开头（`__pycache__` 等）；`find_skill_root_file`（skill_meta.py，5 级优先级链：`{skill_name}_gen_root.py` → `{skill_name}_root.py` → 任意 `*_gen_root.py`（sorted）→ 任意 `*_root.py`（sorted）→ `plan_code.py`；规范与三消费方收口归 [[S_02]]）必须命中，否则跳过。
+3. **skill_name 枚举**：`turbo/turbo_codes/` 下每个子目录 = skill_name——跳过 `_` / `.` 开头（`__pycache__` 等）。有分段声明时按清单校验各入口，无声明时 [[S_02]] 的旧根入口查找必须命中，否则跳过。
 4. **多源去重**：同 skill_name 多源时按 roots 顺序**取第一个**（seen 集合去重），后续源静默忽略。
 5. **产出**：`ExternalTurboSkill` 保留原四字段及位置参数；末尾携带同来源的阶段声明、指纹、来源、有效性和诊断。meta 来自 `load_skill_meta`（external_name 优先 meta.json 值，缺省用技能目录名；字段规范归 [[S_02]]）。
 
@@ -377,7 +377,7 @@ for name, kwargs in tool_attempts:
 | 2 | **目录变更 rebind**：WARNING + 清 pkg 及 `pkg.*` 子模块重注册；单进程安全；多租户共享进程不安全（N17，改动 rebind 行为前必读文件头注释）。 | test_turbo_package_loader（rebind 用例） |
 | 3 | **清洗碰撞**：`"p.pt"` 与 `"p_pt"` → 同包名 `skill_turbo_codes_p_pt` → 后注册者 error 日志 + return None + 跳过注册。 | test_turbo_package_loader |
 | 4 | **skill_name 目录名边界两种形态**：`_` / `.` 开头 → 发现阶段直接跳过（`__pycache__` / `.git` 在 mtime 计算与代码校验中同样排除）；数字开头（如 `1ppt`）目录名合法 → sanitize 补前导 `_` → 包名 `skill_turbo_codes__1ppt`（双下划线）——前者根本不进发现，后者注册成功，两回事不得混淆。 | 无 |
-| 5 | **入口未命中**：turbo_codes 目录存在但 `find_skill_root_file` 返回 None → 发现阶段跳过该 skill（不注册、无报错面）。 | test_turbo_package_loader（no_root_file_skipped） |
+| 5 | **入口未命中**：turbo_codes 目录存在、无分段声明且 `find_skill_root_file` 返回 None → 发现阶段跳过该 skill（不注册、无报错面）。 | test_turbo_package_loader（no_root_file_skipped） |
 | 6 | **meta.json 部分缺失**：含任一已知键（external_name / description / match_keywords）即合法——仅含 external_name 也可路由；无文件 / 解析失败 / 不含任何已知键 → `{}` 走默认 description / keywords（[[S_02]]）。 | test_environment_skill_meta |
 | 7 | **resume 自愈仍未命中**：交 `exec(plan_code)` 自然抛 ImportError → `PlanCodeLoadError` → 降级链路（不强行构造包、不静默跳过 import——保证失败可见）。 | test_executor_plan_code_import（unresolvable 用例） |
 | 8 | **多行 plan_code**：首个 import 是非动态包时正则仍须遍历到后面的动态包 import（MULTILINE，N14）。 | test_turbo_package_loader（multiline 用例） |
@@ -416,7 +416,7 @@ for name, kwargs in tool_attempts:
 | [[S_01]] | 执行管线的 P3（Environment 装配）与 P6（plan 加载）消费本 spec 的注册与门面；`_load_plan_namespace` 是 resume 自愈的唯一调用点。 |
 | [[S_02]] | 本 spec 的 P2/P3 只描述发现函数内部与包注册机制；三条注册路径顺序、外部覆盖内置、扫描缓存、planner 路由、meta.json 字段规范归 S_02。find_skill_root_file 的规范归 S_02、实现被本 spec 的发现协议消费。 |
 | [[S_03]] | validator 白名单消费本 spec 的门面稳定名与 `dynamic_package_prefix`；相对导入安全性依赖本 spec 的受控 `__path__`（N4——物理隔离，非静态检查）。 |
-| [[S_04]] | 门面 re-export 的 4 个契约类的节点侧语义（契约 11 条、11 回调、模板方法）归 S_04；tool_utils 是节点工具调用面（call_tool）下游的结果消费契约。 |
+| [[S_04]] | 门面 re-export 的 4 个契约类的节点侧语义（契约 11 条、12 回调、模板方法）归 S_04；tool_utils 是节点工具调用面（call_tool）下游的结果消费契约。 |
 | [[S_06]] | plan_code 随 resume_ctx 持久化的写入侧（save_resume_ctx 四元组）与恢复分流归 S_06；本 spec 只负责恢复前的动态包自愈。 |
 | [[S_07]] | 本 spec 的碰撞拒绝 / 自愈未命中 / PlanCodeLoadError 都汇入 S_07 的降级链路（用户视角"无匹配 skill"或加速降级标准流）。 |
 | [[S_08]] | run_bash / call_tool_with_retry 触发的工具事件（chat.tool_call / tool_update）由 rail 层补发，协议归 S_08。 |
@@ -427,7 +427,7 @@ for name, kwargs in tool_attempts:
 外部扫描及执行前复核共用 Environment.validate_external_skill_code，统一构建技能专属 validator
 并委托已有目录校验；调用方不直接操作 Environment 的私有校验方法。
 
-发现仍要求旧根入口，按有序roots同内部名first-wins，enable_turbo=false仍是整个外部技能的跳过点。发现结果携带同源accelerators、声明来源、读取/校验状态和规范JSON SHA-256指纹；加载不import业务入口。入口限制为安全模块stem及root属性，resolve后不得越出本技能代码目录；运行时前置文件不在声明期检查存在性。
+分段技能发现不要求旧根入口，按有序roots同内部名first-wins，enable_turbo=false仍是整个外部技能的跳过点。发现结果携带同源accelerators、声明来源、读取/校验状态和规范JSON SHA-256指纹；加载不import业务入口。入口限制为安全模块stem及root属性，resolve后不得越出本技能代码目录；运行时前置文件不在声明期检查存在性。
 
 仅独立坏项逐项丢弃，全局身份/唯一性/覆盖/owner/producer冲突整份拒绝。门面和CONTRACT_VERSION不变。动态包碰撞与目录全量安全校验不被清单绕过。规范JSON指纹不包含Python源码，不能作为恢复凭证。
 

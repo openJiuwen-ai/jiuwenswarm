@@ -35,7 +35,7 @@ from jiuwenswarm.common.ws_diagnostics import (
     format_ws_diagnostics,
 )
 from jiuwenswarm.perf.interface_hooks import record_chunk_sent
-from jiuwenswarm.server.context import RequestContext
+from jiuwenswarm.server.context import RequestContext, StreamTaskEntry
 from jiuwenswarm.server.handlers._shared import (
     _CODE_MODE_SYNC_METHODS,
     _SESSION_PREVIOUS_MODE_KEY,
@@ -748,10 +748,7 @@ async def _prepare_code_mode_chat_turn(
             bind_request_to_session_owner(request, owned)
 
     agent_mode = "agent" if mode == "auto_harness" else mode
-    requested_project_dir = resolve_request_project_dir(
-        request,
-        include_legacy_fallbacks=agent_mode not in {"agent", "code"},
-    )
+    requested_project_dir = resolve_request_project_dir(request)
     # [改动] 写盘用 canonical mode（request.params["mode"]，已被规范化为
     # "agent.plan"/"team" 等），而非一级 mode（"agent"），使磁盘出现你期望的两类值。
     metadata_adapter_mode = None
@@ -795,7 +792,6 @@ async def _prepare_code_mode_chat_turn(
             mode=agent_mode,
             project_dir=project_dir,
             sub_mode=sub_mode,
-            session_id=session_id,
         )
     else:
         agent = await manager.get_agent(
@@ -803,7 +799,6 @@ async def _prepare_code_mode_chat_turn(
             mode=agent_mode,
             project_dir=project_dir,
             sub_mode=sub_mode,
-            session_id=session_id,
         )
     if agent is None:
         raise ValueError("Failed to get agent")
@@ -979,6 +974,25 @@ async def _handle_unary_impl(
     )
 
 
+def _register_stream_task(ctx: RequestContext, request: AgentRequest) -> None:
+    """启动准备与正式流处理复用同一执行身份和停止信号。"""
+    task = asyncio.current_task()
+    if task is None:
+        return
+    entries = ctx.services.session_stream_tasks.setdefault(request.session_id or "default", {})
+    if task not in entries:
+        entries[task] = StreamTaskEntry(stop_event=asyncio.Event(), request_id=str(request.request_id or "").strip())
+
+
+def _unregister_stream_task(ctx: RequestContext, session_id: str) -> None:
+    streams = getattr(ctx.services, "session_stream_tasks", None)
+    entries = streams.get(session_id) if streams is not None else None
+    if entries is not None:
+        entries.pop(asyncio.current_task(), None)
+        if not entries:
+            streams.pop(session_id, None)
+
+
 async def _handle_stream(
     ctx: RequestContext, request: AgentRequest
 ) -> None:
@@ -1008,14 +1022,7 @@ async def _handle_stream(
             # 的 prepare 异常路径曾漏注销)。全部取值走 getattr 默认值:
             # 兜底路径零风险,server 桩/缺属性时静默跳过(telemetry 边界
             # 单测即用最小桩)。
-            current_task = asyncio.current_task()
-            sid = str(getattr(request, "session_id", "") or "")
-            sst = getattr(ctx.services, "session_stream_tasks", None)
-            entries = sst.get(sid) if (sid and sst is not None) else None
-            if entries is not None and current_task is not None:
-                entries.pop(current_task, None)
-                if not entries:
-                    sst.pop(sid, None)
+            _unregister_stream_task(ctx, getattr(request, "session_id", None) or "default")
             if foreground:
                 await manager.end_foreground_chat()
     finally:
@@ -1034,10 +1041,7 @@ async def _handle_stream_impl(
     await ensure_interface_deep_and_checkpointer()
     channel_id = request.channel_id or "default"
     session_id = request.session_id or "default"
-    current_task = asyncio.current_task()
-    stream_stop_event = asyncio.Event()
-    if current_task is not None:
-        ctx.services.session_stream_tasks.setdefault(session_id, {})[current_task] = stream_stop_event
+    _register_stream_task(ctx, request)
 
     if _uses_tenant_pool(request):
         # 本分支的 return/异常都不允许跳过 stream task 注销:注册在分支之前,
@@ -1081,11 +1085,7 @@ async def _handle_stream_impl(
                 chunk_count,
             )
         finally:
-            entries = ctx.services.session_stream_tasks.get(session_id)
-            if entries is not None and current_task is not None:
-                entries.pop(current_task, None)
-                if not entries:
-                    ctx.services.session_stream_tasks.pop(session_id, None)
+            _unregister_stream_task(ctx, session_id)
         return
 
     # 无状态流式请求（skills / skilldev / plugins / symphony）不需要 mode 解析和
@@ -1120,10 +1120,9 @@ async def _handle_stream_impl(
             while True:
                 # 等待心跳间隔，如果期间有真实 chunk 发送则 heartbeat_event 被设置，重置等待
                 try:
-                    await asyncio.wait_for(
-                        heartbeat_event.wait(),
-                        timeout=_STREAM_HEARTBEAT_INTERVAL_SECONDS,
-                    )
+                    # Python 3.11 的 wait_for 在事件就绪与流收尾同时发生时可能吞掉取消。
+                    async with asyncio.timeout(_STREAM_HEARTBEAT_INTERVAL_SECONDS):
+                        await heartbeat_event.wait()
                     # 有真实 chunk 发送，重置 event 继续等待
                     heartbeat_event.clear()
                 except TimeoutError:
@@ -1239,11 +1238,7 @@ async def _handle_stream_impl(
             except WebSocketConnectionClosed:
                 pass
         # 清除自身的宿主生命周期记录；同 session 的其它请求不受影响。
-        entries = ctx.services.session_stream_tasks.get(session_id)
-        if entries is not None and current_task is not None:
-            entries.pop(current_task, None)
-            if not entries:
-                ctx.services.session_stream_tasks.pop(session_id, None)
+        _unregister_stream_task(ctx, session_id)
         # Push plan.mode_exited if exit_plan_mode restored mode during processing
         if not readonly_goal_get:
             await _check_post_process_plan_exit(ctx, request, agent)

@@ -4,8 +4,11 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -24,6 +27,43 @@ def _load_mcp_handler_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize("auth_key", ["auth", "AUTH"])
+def test_mask_sensitive_fields_redacts_whole_auth_without_mutating_input(auth_key):
+    mcp_handler = _load_mcp_handler_module()
+    payload = {"items": [{auth_key: {
+        "access_key": "fixture-ak", "secret_key": "fixture-sk", "security_token": "fixture-token",
+        "v3_credential": {"access_key": "v3-ak", "secret_key": "v3-sk"},
+    }, "name": "iam", "headers": {"Authorization": "Bearer static-token"}}]}
+    original = deepcopy(payload)
+    masked = mcp_handler._mask_sensitive_fields(payload)
+    assert masked == {"items": [{auth_key: "***", "name": "iam", "headers": {"Authorization": "***"}}]}
+    assert payload == original
+
+
+@pytest.mark.asyncio
+async def test_mcp_list_response_redacts_iam_credentials(monkeypatch):
+    mcp_handler = _load_mcp_handler_module()
+    entry = {"name": "iam-config", "transport": "sse", "auth": {
+        "kind": "huawei_cloud_iam", "access_key": "fixture-ak", "secret_key": "fixture-sk",
+        "security_token": "fixture-token", "v3_credential": {"access_key": "v3-ak"},
+    }}
+    original = deepcopy(entry)
+    monkeypatch.setattr(mcp_handler, "is_enterprise", lambda: False)
+    monkeypatch.setattr(mcp_handler, "get_mcp_servers", lambda: [entry])
+    send_wire = AsyncMock()
+    ctx = SimpleNamespace(
+        request=SimpleNamespace(request_id="iam-list", channel_id="web", params={"action": "list"}),
+        sink=SimpleNamespace(send_wire=send_wire),
+    )
+    await mcp_handler.handle_command_mcp(ctx)
+    send_wire.assert_awaited_once()
+    public = json.dumps(send_wire.call_args.args[0])
+    assert "iam-config" in public and "***" in public
+    for credential in ("fixture-ak", "fixture-sk", "fixture-token", "v3-ak"):
+        assert credential not in public
+    assert entry == original
 
 
 @pytest.mark.asyncio

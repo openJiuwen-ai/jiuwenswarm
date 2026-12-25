@@ -3,7 +3,7 @@
 
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import test_flash_permission_actions as actions
@@ -243,10 +243,14 @@ async def test_native_deepagent_cold_and_reload_register_flash_rail_once(
 
     from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
     from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+    from openjiuwen.core.session import InteractiveInput
     from openjiuwen.harness.deep_agent import DeepAgent
+    from openjiuwen.harness.rails.interrupt.interrupt_base import RESUME_USER_INPUT_KEY
     from openjiuwen.harness.schema.config import DeepAgentConfig
 
-    adapter, _ = permission_adapter({"web_flash": "allow", "web_search": "deny"})
+    adapter, _ = permission_adapter(
+        {"web_flash": "allow", "web_search": "deny", "write_file": "ask"}
+    )
     rails = adapter._instantiate_rails(
         [
             _RailBuildInfo(
@@ -258,6 +262,10 @@ async def test_native_deepagent_cold_and_reload_register_flash_rail_once(
         {},
     )
     permission = adapter._permission_rail
+    permission._host.permission_scene_hook = None
+    permission._host.request_permission_confirmation = None
+    adapter._skill_manager = Mock()
+    adapter._skill_manager.list_execution_disabled_skills.return_value = []
     observed = []
     original = permission.before_tool_call
 
@@ -272,10 +280,11 @@ async def test_native_deepagent_cold_and_reload_register_flash_rail_once(
     try:
         await agent.ensure_initialized()
         for iteration in range(3):
-            if iteration == 2:
+            if iteration:
                 adapter._update_permission_rail({}, session_id="a")
+                replacements, _ = adapter._get_current_agent_rails({}, {})
                 agent.configure(
-                    DeepAgentConfig(rails=[], enable_read_image_multimodal=False)
+                    DeepAgentConfig(rails=replacements, enable_read_image_multimodal=False)
                 )
                 await agent.ensure_initialized()
             ctx = tool_context(
@@ -289,6 +298,16 @@ async def test_native_deepagent_cold_and_reload_register_flash_rail_once(
             assert was_skipped(ctx)
             assert observed.count(f"sdk-turn-{iteration}") == 1
         assert adapter._permission_rail is permission
+        args = {"file_path": "D:/测试04.txt", "content": "111"}
+        ctx = tool_context("write_file", args, call_id="write-original")
+        answer = InteractiveInput()
+        answer.update("write-original", {"approved": False, "feedback": "用户拒绝"})
+        ctx.extra[RESUME_USER_INPUT_KEY] = answer
+        callbacks = agent._react_agent.agent_callback_manager
+        await callbacks.execute(AgentCallbackEvent.BEFORE_TOOL_CALL, ctx)
+        assert observed.count("write-original") == 1
+        assert "用户拒绝" in ctx.inputs.tool_msg.content
+        assert "请勿重试" in ctx.inputs.tool_msg.content
     finally:
         for registered in list(agent._registered_rails):
             await agent.unregister_rail(registered)

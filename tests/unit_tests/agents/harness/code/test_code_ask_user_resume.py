@@ -231,6 +231,8 @@ async def test_code_ask_resume_executes_after_premature_text(
         if isinstance(message, ToolMessage) and message.tool_call_id.startswith(TODO_CLOSE_NUDGE_ID_PREFIX)
     }
     assert any("[TODO_CLOSE_REQUIRED]" in content for content in feedback)
+    assert any("do not use a default" in content for content in feedback)
+    assert all("use a safe default" not in content for content in feedback)
     if with_permission_rail:
         (decision, permission_feedback), = nudge_permission_decisions
         assert decision == "reject"

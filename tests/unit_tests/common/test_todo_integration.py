@@ -288,7 +288,7 @@ def test_flash_prompt_keeps_explicit_rebuild_rule(language):
     rail._inject_todo_section()
     content = sections[0].content[language]
     assert "plan_action=new/rebuild" in content
-    assert "todo(action=modify)" in content
+    assert 'todo(action="modify")' in content
     assert "todo_create" not in content
     offline = next(section for section in assemble(language) if section.name == "todo")
     assert content == offline.content[language]
@@ -397,12 +397,15 @@ async def test_flash_assembly_enforces_lifecycle_on_real_unified_tool(env, has_m
     adapter = object.__new__(JiuwenSwarmFlashAdapter)
     adapter._instance = SimpleNamespace()
     adapter._task_planning_rail = rail
-    adapter._stream_event_rail = SimpleNamespace(_format_todos_for_frontend=lambda todos: [t.to_dict() for t in todos])
+    adapter._stream_event_rail = adapter._build_stream_event_rail()
+    adapter._bind_flash_task_outputs()
+    rail.set_runtime_request("stop-request")
+    await rail.before_invoke(ctx)
     assert adapter._get_todo_modify_tool("s") is rail.engines["modify"]
-    cancelled = await adapter._cancel_pending_todos("s")
-    assert [(row["id"], row["status"]) for row in cancelled] == [
-        ("A", "completed"), ("B", "cancelled"), ("C", "cancelled"),
-    ]
+    # 用户停止只结束本次执行，原计划与版本必须完整保留，供下一轮继续。
+    assert await adapter._cancel_pending_todos("s") is None
+    assert rail.was_stopped("stop-request")
+    assert path.read_bytes() == before
     path.unlink()
     await rail.before_invoke(ctx)
     with pytest.raises(Exception, match="first initialization"):
@@ -746,3 +749,107 @@ async def test_flash_unified_update_errors_preserve_file_and_allow_valid_batch(e
     assert [(row["id"], row["status"]) for row in saved["todos"]] == [
         ("env", "completed"), ("build", "in_progress"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_flash_interactive_input_resume_blocks_second_create_while_plain_text_resets(env):
+    from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
+
+    from jiuwenswarm.agents.harness.flash.rails.flash_todo_rail import FlashTodoRail
+
+    creator, _, session, path = env
+    registered = {}
+    rail = FlashTodoRail()
+    rail.set_workspace(SimpleNamespace(get_node_path=lambda _node: creator.workspace))
+    rail.set_sys_operation(SimpleNamespace(fs=lambda: creator.fs))
+    agent = SimpleNamespace(
+        card=SimpleNamespace(id="flash-hitl-guard"),
+        system_prompt_builder=SimpleNamespace(language="cn"),
+        ability_manager=SimpleNamespace(add_ability=lambda card, tool: registered.setdefault(card.name, tool)),
+    )
+    rail.init(agent)
+    tool = registered["todo"]
+
+    # 1. 新用户消息 -> InteractiveInput(user_inputs) 续跑 #1 -> 首次 create 成功
+    await rail.before_invoke(SimpleNamespace(extra={}, session=session, inputs=SimpleNamespace(query="重新推进")))
+    resume_1 = InteractiveInput()
+    resume_1.update("call_ask_1", "方案B")
+    await rail.before_invoke(SimpleNamespace(extra={}, session=session, inputs=SimpleNamespace(query=resume_1)))
+    await tool.invoke(
+        {
+            "action": "create",
+            "plan_action": "new",
+            "todos": [
+                {"id": "room-layout", "content": "空间细化"},
+                {"id": "budget", "content": "预算分配"},
+            ],
+        },
+        session=session,
+    )
+
+    # 完成首批任务后进入第二次 ask_user (InteractiveInput(user_inputs)) 续跑
+    await tool.invoke(
+        {
+            "action": "modify",
+            "modify_action": "update",
+            "todos": [
+                {"id": "room-layout", "status": "completed"},
+                {"id": "budget", "status": "completed"},
+            ],
+        },
+        session=session,
+    )
+    before = path.read_bytes()
+
+    # 2. InteractiveInput 续跑 #2（raw_inputs is None）不得重置 _created_in_invoke；再次 create 被拒，改用 append 成功
+    resume_2 = InteractiveInput()
+    resume_2.update("call_ask_2", "继续深化")
+    await rail.before_invoke(SimpleNamespace(extra={}, session=session, inputs=SimpleNamespace(query=resume_2)))
+    with pytest.raises(Exception, match="already rebuilt"):
+        await tool.invoke(
+            {
+                "action": "create",
+                "plan_action": "new",
+                "todos": [{"id": "schedule", "content": "施工排期表"}],
+            },
+            session=session,
+        )
+    assert path.read_bytes() == before
+
+    await tool.invoke(
+        {
+            "action": "modify",
+            "modify_action": "append",
+            "todos": [{"id": "schedule", "content": "施工排期表", "status": "in_progress"}],
+        },
+        session=session,
+    )
+    saved_after_append = json.loads(path.read_text(encoding="utf-8"))
+    assert [row["id"] for row in saved_after_append["todos"]] == ["room-layout", "budget", "schedule"]
+
+    # 3. raw_inputs 非空的 InteractiveInput 是未绑定挂起 ID 的首次新交互，必须重置守卫
+    await rail.before_invoke(
+        SimpleNamespace(extra={}, session=session, inputs=SimpleNamespace(query=InteractiveInput(raw_inputs="新交互重开")))
+    )
+    await tool.invoke(
+        {
+            "action": "create",
+            "plan_action": "new",
+            "todos": [{"id": "fresh-interactive", "content": "新交互任务"}],
+        },
+        session=session,
+    )
+    assert [row["id"] for row in json.loads(path.read_text(encoding="utf-8"))["todos"]] == ["fresh-interactive"]
+
+    # 4. 后续普通文本消息（即使是“继续”）开启新气泡，必须重置守卫并允许新一轮 create
+    await rail.before_invoke(SimpleNamespace(extra={}, session=session, inputs=SimpleNamespace(query="继续")))
+    await tool.invoke(
+        {
+            "action": "create",
+            "plan_action": "new",
+            "todos": [{"id": "next-round", "content": "新一轮任务"}],
+        },
+        session=session,
+    )
+    saved_next_turn = json.loads(path.read_text(encoding="utf-8"))
+    assert [row["id"] for row in saved_next_turn["todos"]] == ["next-round"]

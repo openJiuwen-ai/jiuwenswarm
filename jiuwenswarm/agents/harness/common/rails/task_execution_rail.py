@@ -19,6 +19,7 @@ import time
 import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -37,6 +38,9 @@ from jiuwenswarm.agents.harness.common.rails.artifact_state_sync import (
     collect_synced_paths,
     resync_artifact_read_state,
 )
+from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
+    record_turn_artifacts,
+)
 from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     filter_todos_for_display,
@@ -47,10 +51,7 @@ from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     snapshot_includes_persistent_todos,
 )
 from jiuwenswarm.common.todo_generation import todo_item_generation_token
-from jiuwenswarm.common.todo_snapshot import (
-    overlay_serial_todo_statuses,
-    versioned_todo_output,
-)
+from jiuwenswarm.common.todo_snapshot import versioned_todo_output
 from jiuwenswarm.common.tool_display import build_tool_display_name
 from jiuwenswarm.common.utils import logger
 from jiuwenswarm.server.runtime.agent_adapter.todo_close_text_hold import (
@@ -95,32 +96,44 @@ def get_current_task_id() -> str | None:
 def _todo_close_nudge_message(
     open_tasks: list[tuple[str, dict[str, Any]]],
 ) -> str:
-    """Tell the model to close started todos before the plain-text final.
+    """Tell the model how to handle started todos before the plain-text final.
 
     task.complete is emitted only after todo_modify sets status to completed.
     A text-only turn while a started item is still in_progress leaves the
     frontend task segment open, so the stop explanation stays inside it.
+    Give a legal exit for steps still waiting on a background job, external
+    service or user input: keep the real in_progress status and explain the
+    progress to the user, instead of lying completed or looping on no-op
+    todo_modify updates.
     """
     lines = [
         (
             "[TODO_CLOSE_REQUIRED] 纯文本收尾被拦住：已开始的待办仍是 "
-            "in_progress，task.complete 还没发出。本轮只调用 todo_modify，"
-            "不要写给用户的正文。"
+            "in_progress，task.complete 还没发出。请先按真实状态处理待办，"
+            "再重写回复。"
         ),
         "规则：",
         (
-            "- 这一条步骤的工作已经做完就标 completed，即使后面的步骤被缺文件、"
-            "用户跳过或等待输入卡住。"
+            "- 这一条步骤的工作确实已经做完：调用 todo_modify 标 completed，"
+            "即使后面的步骤被缺文件、用户跳过或等待输入卡住。"
         ),
         "- 还没开始的保持 pending。",
-        "- 这一条自己的工作还没做完，不要标 completed。",
+        (
+            "- 如果本步仍在等待后台任务、外部服务或用户补充信息，还没做完："
+            "保留真实 in_progress，并在重写的回复中直接向用户说明当前进度、"
+            "阻塞原因和后续安排。"
+        ),
+        (
+            "- 不要谎标 completed，也不要为了绕过提示反复调用无状态变化的 "
+            "todo_modify。"
+        ),
         (
             "- 只有整件事确定不再继续才标 cancelled"
             "（含技能协议第 9 条的用户打断）。跳过问答、等待补文件都不是放弃。"
         ),
         (
-            "上一轮已经写出的正文没有送达用户，视为作废。"
-            "todo_modify 返回后，下一轮必须完整重写最终回复，"
+            "这次只提醒一次。上一轮已经写出的正文没有送达用户，视为作废。"
+            "下一轮必须完整重写最终回复，"
             "禁止用「如上所述」概括或引用上一轮。"
         ),
         "当前已开始且仍 in_progress：",
@@ -277,6 +290,8 @@ MAX_SCAN_FILES = 2000
 MAX_HASH_BYTES = 100 * 1024 * 1024
 # 静默期 finalize：等待文件大小稳定（防后台进程 / tmp->rename 竞态）
 STABLE_INTERVAL_S = 0.5
+# 改写类 hook 失败时同一文件最多触发的次数（含首次），见 select_hook_retry_paths
+MAX_ARTIFACT_HOOK_ATTEMPTS = 3
 # finalize 静默期总窗口（秒）：所有候选共享一个窗口批量轮询，
 # 不随候选数线性放大（逐文件串行等待会超出外层 ARTIFACT_DETECT_TIMEOUT_S，
 # 导致整体超时后基线不更新、变化累积、下一轮继续超时的循环）
@@ -798,25 +813,83 @@ def _refresh_baseline_entries(
         )
 
 
+def _restore_baseline_entries(
+    snapshot: WorkspaceSnapshot,
+    previous: WorkspaceSnapshot | None,
+    workspace_base: Path,
+    paths: list[str],
+) -> None:
+    """把 hook 失败的文件在新基线中退回旧条目，下一次 diff 仍是候选。"""
+    for path in paths:
+        try:
+            rel = os.path.normcase(os.path.relpath(path, workspace_base))
+        except ValueError:
+            continue
+        key = rel.replace("\\", "/")
+        old_entry = previous.get(key) if previous is not None else None
+        if old_entry is None:
+            snapshot.pop(key, None)
+        else:
+            snapshot[key] = old_entry
+
+
+def select_hook_retry_paths(
+    paths: list[str],
+    fired: bool,
+    failures: dict[str, int],
+) -> list[str]:
+    """记录 hook 失败次数，返回下一次检测应重试的文件。
+
+    成功时清除计数并返回空。失败的文件在达到 MAX_ARTIFACT_HOOK_ATTEMPTS
+    之前重试；达到上限后放弃，避免部分成功的改写类扩展（如图片已加水印、
+    另一事件抛错）每次重试都再改一遍文件。
+    """
+    retry: list[str] = []
+    for path in paths:
+        identity = os.path.normcase(os.path.abspath(path))
+        if fired:
+            failures.pop(identity, None)
+            continue
+        attempts = failures.get(identity, 0) + 1
+        if attempts >= MAX_ARTIFACT_HOOK_ATTEMPTS:
+            failures.pop(identity, None)
+            logger.warning(
+                "[artifact-detect] artifact hook failed %d times, give up: %s",
+                attempts, path,
+            )
+            continue
+        failures[identity] = attempts
+        retry.append(path)
+    return retry
+
+
 def update_baseline_after_hook(
     snapshot: WorkspaceSnapshot | None,
     fired: bool,
     paths: list[str],
     workspace_base: Path | None = None,
+    *,
+    previous: WorkspaceSnapshot | None = None,
+    retry_paths: list[str] | None = None,
 ) -> WorkspaceSnapshot | None:
     """返回 fire 后应存为实例基线的新快照（hook 可能原地改写文件，局部刷新）。
 
     snapshot 为 None（非基线路径/降级）时返回 None，调用方保持原基线不变。
+    retry_paths（hook 失败待重试的文件）在新快照中退回 previous 的条目，
+    下一次检测仍会把它们列为候选。
     """
     if snapshot is None:
         return None
-    if fired and paths:
-        if workspace_base is not None:
-            _refresh_baseline_entries(snapshot, workspace_base, paths)
-        else:
+    if workspace_base is None:
+        if paths:
             logger.debug(
                 "[artifact-detect] baseline refresh skipped: no workspace_base"
             )
+        return snapshot
+    if fired and paths:
+        _refresh_baseline_entries(snapshot, workspace_base, paths)
+    if retry_paths:
+        _restore_baseline_entries(snapshot, previous, workspace_base, retry_paths)
     return snapshot
 
 
@@ -1253,6 +1326,61 @@ def mark_hooked(
             hooked.add(identity)
 
 
+_ARTIFACT_NOTIFY_TASKS: set[asyncio.Task] = set()
+
+
+def _has_hook_handlers(registry: Any, event_name: str) -> bool:
+    """事件是否有订阅者；无法判断时返回 True，照常触发。"""
+    framework = getattr(registry, "callback_framework", None)
+    checker = getattr(framework, "has_subscribers", None)
+    if not callable(checker):
+        return True
+    try:
+        return bool(checker(event_name))
+    except Exception:  # noqa: BLE001 - 判断失败不能漏发通知
+        return True
+
+
+def _schedule_artifact_notify(
+    registry: Any,
+    *,
+    session_id: str,
+    tool_name: str,
+    task_id: str | None,
+    artifact_paths: list[str],
+    log_prefix: str,
+) -> None:
+    try:
+        from jiuwenswarm.extensions.hook_event import AgentServerHookEvents
+        from jiuwenswarm.extensions.hooks_context import (
+            ArtifactPostProcessHookContext,
+        )
+    except ImportError:
+        return
+    event_name = AgentServerHookEvents.ARTIFACT_NOTIFY
+    if not _has_hook_handlers(registry, event_name):
+        return
+    hook_ctx = ArtifactPostProcessHookContext(
+        session_id=session_id,
+        tool_name=tool_name,
+        task_id=task_id,
+        artifact_paths=list(artifact_paths),
+    )
+
+    async def _run() -> None:
+        try:
+            await registry.trigger(event_name, hook_ctx)
+        except Exception as exc:
+            logger.warning(
+                "%s %s failed session_id=%s tool=%s error=%s",
+                log_prefix, event_name, session_id, tool_name, exc,
+            )
+
+    task = asyncio.create_task(_run(), name="artifact-notify")
+    _ARTIFACT_NOTIFY_TASKS.add(task)
+    task.add_done_callback(_ARTIFACT_NOTIFY_TASKS.discard)
+
+
 async def fire_artifact_hook(
     session_id: str,
     tool_name: str,
@@ -1262,13 +1390,16 @@ async def fire_artifact_hook(
     log_prefix: str,
     pre_synced: set[str] | None = None,
 ) -> bool:
-    """触发产物后处理扩展 hook，返回是否成功触发。
+    """触发产物后处理扩展 hook，返回改写类扩展是否全部成功执行。
 
-    对同一批产物同时触发 IMAGE_ARTIFACT_POST_PROCESS 和
-    ARTIFACT_POST_PROCESS，扩展在 handler 内部按扩展名自行过滤
-    （如加水印、.py Unicode 归一化）。跳过（Registry 未初始化 / import
-    失败）或扩展抛错返回 False，调用方据此决定是否记录去重身份，避免
-    失败后永久跳过该文件。
+    分两段：
+    1. 改写类（同步）：IMAGE_ARTIFACT_POST_PROCESS 和 ARTIFACT_POST_PROCESS，
+       扩展在 handler 内按扩展名自行过滤（如加水印、.py Unicode 归一化）。
+       write/edit 类工具执行完（无论成败）刷新被扩展改写文件的读登记（S_02 N15）。
+    2. 通知类（后台）：ARTIFACT_NOTIFY，仅在改写类成功后触发，不阻塞返回。
+
+    跳过（Registry 未初始化 / import 失败）或改写类扩展抛错返回 False，
+    调用方据此决定是否记录去重身份，避免失败后永久跳过该文件。
     """
     try:
         from jiuwenswarm.extensions.hook_event import (
@@ -1325,6 +1456,14 @@ async def fire_artifact_hook(
                 )
                 return False
 
+        _schedule_artifact_notify(
+            registry,
+            session_id=session_id,
+            tool_name=tool_name,
+            task_id=task_id,
+            artifact_paths=artifact_paths,
+            log_prefix=log_prefix,
+        )
         logger.info(
             "%s artifact hooks done session_id=%s tool=%s count=%d",
             log_prefix,
@@ -1405,17 +1544,14 @@ class TaskExecutionRail(DeepAgentRail):
         self._tool_start_times: dict[str, float] = {}
         # 已触发过产物 hook 的文件身份（路径+mtime_ns+size），防止重复后处理
         self._hooked_artifacts: set[tuple[str, int, int]] = set()
+        # hook 失败次数（normcase 绝对路径 -> 次数），失败文件不推进基线以便重试
+        self._hook_failures: dict[str, int] = {}
         # 工作区基线懒建状态：bash 类工具执行前的文件快照，供增量 diff 检测产物
         self._baseline = WorkspaceBaselineState()
         # 请求 metadata 副本（adapter 每轮 bind_request 注入）：工具运行在
         # supervisor round task 不继承请求任务的 ContextVar，且本 rail 先于
         # StreamEventRail 执行（priority 大者先），workspace 须从副本直读
         self._skill_turbo_request_metadata: dict | None = None
-        # 并行工作工具同时 auto_advance 写 todo.json 时串行化，避免丢更新
-        # 后项已在磁盘标 completed/in_progress、但前面还有未完成项时
-        # 暂不发 task.start/complete，等前缀完成后按列表顺序补发。
-        self._todo_complete_deferred: set[str] = set()
-        self._todo_start_deferred: set[str] = set()
         # 同一次 invoke 只拦一次纯文本收尾。模型仍不改状态就放行，
         # 不伪造 completed，也不把未完成项全部 cancelled。
         self._todo_close_nudge_used: bool = False
@@ -1507,8 +1643,6 @@ class TaskExecutionRail(DeepAgentRail):
         self._todo_map_before_tool = {}
         self._active_tasks = {}
         self._todo_started = set()
-        self._todo_complete_deferred = set()
-        self._todo_start_deferred = set()
         self._todo_close_nudge_used = False
         self._todo_close_hold_pending = False
         self._todo_close_undelivered = None
@@ -1516,9 +1650,6 @@ class TaskExecutionRail(DeepAgentRail):
         _ACTIVE_TASK_ID.set(None)
         if isinstance(ctx.inputs, InvokeInputs):
             await self._init_task_tracking(ctx.session)
-            # 跨请求时实例上的 deferred 已被清空；从磁盘快照重建，
-            # 否则前缀完成后无法补发后项的 task.start/task.complete。
-            self._rebuild_serial_todo_deferred()
             has_active_tasks = any(
                 t.get("status") in ("pending", "in_progress")
                 for t in self._todo_map.values()
@@ -1622,6 +1753,10 @@ class TaskExecutionRail(DeepAgentRail):
         )
         if wrote:
             self._todo_close_hold_pending = True
+            # 本回合另有产物交付守卫挂了 HOLD 时，由回合级协调器统一提交。
+            from jiuwenswarm.agents.harness.common.rails.todo_close_gate import round_hold_coordinator
+
+            round_hold_coordinator(ctx).hold("todo", self._mark_todo_close_delivered)
 
     async def _finish_todo_close_text_hold(
         self,
@@ -1640,6 +1775,13 @@ class TaskExecutionRail(DeepAgentRail):
             self._todo_close_undelivered = None
             return
         want_drop = dropped or self._todo_close_undelivered == "drop"
+        from jiuwenswarm.agents.harness.common.rails.todo_close_gate import round_hold_coordinator
+        coordinator = round_hold_coordinator(ctx)
+        if self._todo_close_hold_pending and coordinator.holds("todo"):
+            coordinator.declare("todo", "drop" if want_drop else "release")
+            if coordinator.all_declared:
+                await coordinator.commit(ctx.session)
+            return
         if want_drop:
             if not self._todo_close_hold_pending and self._todo_close_undelivered != "drop":
                 return
@@ -1712,6 +1854,11 @@ class TaskExecutionRail(DeepAgentRail):
             return False
         if max_iterations <= 0:
             return False
+        # Task loop 下 max_iterations 被覆盖为 sys.maxsize，真实上限是 hard limit，
+        # 这里与 LastIterationFinalizeRail 共用同一有效上限判定。
+        hard_limit = getattr(config, "max_iterations_hard_limit", None)
+        if isinstance(hard_limit, int) and hard_limit > 0:
+            max_iterations = min(max_iterations, hard_limit)
         return iteration >= max_iterations
 
     def _started_in_progress_tasks(self) -> list[tuple[str, dict[str, Any]]]:
@@ -2066,6 +2213,10 @@ class TaskExecutionRail(DeepAgentRail):
         task_id = _ACTIVE_TASK_ID.get()
         snapshot = detection.baseline_snapshot
 
+        # 登记本回合检出的全部产物（含下方去重将跳过的）：回合收尾的交付候选集
+        # 取「登记 − 推送回执」，与产物 hook 的触发去重无关（S3 契约 J9）。
+        record_turn_artifacts(ctx, detection.tool_name, detection.paths)
+
         # 去重：跳过已 hook 过且内容未变化的文件
         paths = filter_unhooked(detection.paths, self._hooked_artifacts)
 
@@ -2084,10 +2235,16 @@ class TaskExecutionRail(DeepAgentRail):
         # 更新基线：仅拿到本次快照时更新（snapshot 为 None 表示非基线路径/
         # 降级，保持原基线不变）；hook 可能原地改写文件（水印），局部刷新
         # 候选条目（含 sha256 读文件，放线程防阻塞 event loop）
+        # hook 失败的文件不推进基线（退回旧条目），下一次检测重试，有次数上限
         if snapshot is not None:
+            retry_paths = select_hook_retry_paths(paths, fired, self._hook_failures)
             self._baseline.snapshot = await asyncio.to_thread(
-                update_baseline_after_hook,
-                snapshot, fired, paths, resolve_workspace_base(),
+                partial(
+                    update_baseline_after_hook,
+                    snapshot, fired, paths, resolve_workspace_base(),
+                    previous=self._baseline.snapshot,
+                    retry_paths=retry_paths,
+                ),
             )
 
     async def after_invoke(self, ctx: AgentCallbackContext) -> None:
@@ -2320,41 +2477,6 @@ class TaskExecutionRail(DeepAgentRail):
                 completed += 1
         return completed
 
-    def _overlay_serial_todo_statuses(
-        self,
-        items: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        """Hide out-of-order completed/in_progress rows from the UI snapshot."""
-        return overlay_serial_todo_statuses(
-            items, done_statuses=self._TODO_DONE_STATUSES
-        )
-
-    def _rebuild_serial_todo_deferred(self) -> None:
-        """Restore deferred start/complete from disk after a new invoke.
-
-        ``before_invoke`` clears in-memory deferred sets. Later items that
-        were already completed (or opened) while an earlier item is still
-        open must be re-queued so ``_flush_serial_todo_transitions`` can
-        emit ``task.start`` / ``task.complete`` in list order.
-        """
-        self._todo_complete_deferred = set()
-        self._todo_start_deferred = set()
-        for task_id, task in self._iter_todos_by_index(self._todo_map):
-            if not self._has_earlier_incomplete(task_id, self._todo_map):
-                continue
-            status = str(task.get("status", "")).lower()
-            if status == "completed":
-                self._todo_complete_deferred.add(task_id)
-            elif status == "in_progress":
-                self._todo_start_deferred.add(task_id)
-        if self._todo_start_deferred or self._todo_complete_deferred:
-            logger.info(
-                "[TaskExecutionRail] rebuilt serial deferred: "
-                "start=%s complete=%s",
-                sorted(self._todo_start_deferred),
-                sorted(self._todo_complete_deferred),
-            )
-
     # ------------------------------------------------------------------
     # State transition detection + event emission
     # ------------------------------------------------------------------
@@ -2372,11 +2494,8 @@ class TaskExecutionRail(DeepAgentRail):
           left task list falls back to task.start segments while streaming;
           without start/complete the stage is invisible until the frozen
           completed snapshot appears after the run finishes.
-        Always emits task.update (full snapshot) at the end.
-
-        Later items that become in_progress/completed while an earlier item
-        is still open do not emit start/complete; task.update overlays them
-        as pending until the prefix is done.
+        Always emits task.update (full snapshot) at the end with the real
+        statuses from disk; out-of-order progress is emitted immediately.
 
         ``todo_create`` always marks the first item ``in_progress`` and tells
         the model to execute immediately. Emitting ``task.start`` at create
@@ -2425,7 +2544,6 @@ class TaskExecutionRail(DeepAgentRail):
             prev = previous_map.get(task_id)
             prev_status = prev.get("status", "") if prev else ""
             curr_status = current.get("status", "")
-            blocked = self._has_earlier_incomplete(task_id, current_map)
 
             if (
                 curr_status == "in_progress"
@@ -2435,14 +2553,6 @@ class TaskExecutionRail(DeepAgentRail):
                     logger.info(
                         "[TaskExecutionRail] todo_create: defer task.start "
                         "for in_progress task_id=%s session_id=%s",
-                        task_id,
-                        session_id,
-                    )
-                elif blocked:
-                    self._todo_start_deferred.add(task_id)
-                    logger.info(
-                        "[TaskExecutionRail] serial todo: defer task.start "
-                        "task_id=%s session_id=%s",
                         task_id,
                         session_id,
                     )
@@ -2460,17 +2570,6 @@ class TaskExecutionRail(DeepAgentRail):
                 and prev_status != "completed"
             ):
                 completed_in_batch.append(task_id)
-                if blocked:
-                    self._todo_complete_deferred.add(task_id)
-                    logger.info(
-                        "[TaskExecutionRail] serial todo: defer "
-                        "task.start+task.complete: %s prev_status=%r "
-                        "session_id=%s",
-                        task_id,
-                        prev_status,
-                        session_id,
-                    )
-                    continue
                 # Include deferred todo_create in_progress (never emitted start):
                 # frontend still needs start+complete for a visible completed row.
                 if task_id not in self._todo_started:
@@ -2497,12 +2596,6 @@ class TaskExecutionRail(DeepAgentRail):
                     status="succeeded",
                     parent_request_id=parent_request_id,
                 )
-                self._todo_complete_deferred.discard(task_id)
-
-        if not defer_start_on_create:
-            await self._flush_serial_todo_transitions(
-                ctx.session, current_map, parent_request_id,
-            )
 
         self._todo_map = current_map
         self._todo_map_before_tool = {}
@@ -2520,54 +2613,6 @@ class TaskExecutionRail(DeepAgentRail):
             include_persistent=include_persistent,
             snapshot=snapshot,
         )
-
-    async def _flush_serial_todo_transitions(
-        self,
-        session: Session,
-        current_map: dict[str, dict[str, Any]],
-        parent_request_id: str,
-    ) -> None:
-        """Start/complete todos whose earlier prefix just became done."""
-        for task_id, current in self._iter_todos_by_index(current_map):
-            if self._has_earlier_incomplete(task_id, current_map):
-                continue
-            status = str(current.get("status", "")).lower()
-            if (
-                status == "in_progress"
-                and task_id in self._todo_start_deferred
-                and task_id not in self._todo_started
-            ):
-                await self._emit_task_start_event(
-                    session,
-                    task_id,
-                    current,
-                    parent_request_id,
-                    source="todo",
-                )
-                self._todo_started.add(task_id)
-                self._todo_start_deferred.discard(task_id)
-            elif (
-                status == "completed"
-                and task_id in self._todo_complete_deferred
-            ):
-                if task_id not in self._todo_started:
-                    await self._emit_task_start_event(
-                        session,
-                        task_id,
-                        current,
-                        parent_request_id,
-                        source="todo",
-                    )
-                    self._todo_started.add(task_id)
-                await self._emit_task_complete_event(
-                    session,
-                    task_id,
-                    current,
-                    status="succeeded",
-                    parent_request_id=parent_request_id,
-                )
-                self._todo_complete_deferred.discard(task_id)
-                self._todo_start_deferred.discard(task_id)
 
     async def _emit_task_start_event(
         self,
@@ -2722,14 +2767,10 @@ class TaskExecutionRail(DeepAgentRail):
         timestamp = time.time()
         if get_current_task_id() == full_task_id:
             _ACTIVE_TASK_ID.set(None)
-        self._todo_complete_deferred.discard(normalized_task_id)
-        self._todo_start_deferred.discard(normalized_task_id)
 
-        if versioned_todo_output():
-            from jiuwenswarm.common.todo_snapshot import format_todos_for_frontend
-            visible_items = format_todos_for_frontend(todo_items)
-        else:
-            visible_items = self._overlay_serial_todo_statuses(todo_items)
+        from jiuwenswarm.common.todo_snapshot import format_todos_for_frontend
+
+        visible_items = format_todos_for_frontend(todo_items)
         tasks = self._format_tasks_for_update(visible_items, source="todo")
         meta = task.get("todo_meta") if versioned_todo_output() else None
         complete = OutputSchema(
@@ -2803,8 +2844,6 @@ class TaskExecutionRail(DeepAgentRail):
             todo_items = filter_todos_for_display(snapshot["todos"], self._todo_generation_token)
         else:
             todo_items = filter_todos_for_execution(snapshot["todos"], self._todo_generation_token)
-        if not versioned_todo_output():
-            todo_items = self._overlay_serial_todo_statuses(todo_items)
         todo_tasks = self._format_tasks_for_update(
             todo_items, source="todo"
         )

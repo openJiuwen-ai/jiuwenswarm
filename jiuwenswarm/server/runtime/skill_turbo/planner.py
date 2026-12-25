@@ -21,6 +21,14 @@ _MIN_ROUTE_CONFIDENCE = 0.6
 _ROUTE_MAX_ATTEMPTS = 2
 
 
+class SkillTurboNotHandled(Exception):
+    """SkillTurbo 无法处理该任务，需要降级到 DeepAgent。"""
+
+    def __init__(self, message: str, *, segmented_skill: str = ""):
+        super().__init__(message)
+        self.segmented_skill = segmented_skill
+
+
 class PlanGenerationError(Exception):
     """规划生成失败。"""
 
@@ -59,6 +67,8 @@ class SkillTurboPlanner:
         # 而非 config 构造期的单技能默认值（pptx-craft）。
         self._env.set_skill_name(skill)
 
+        if skill.manifest_valid and skill.manifest_source and any(spec.enabled for spec in skill.accelerators):
+            raise SkillTurboNotHandled("请选择执行阶段", segmented_skill=skill.external_name or skill.name)
         return self.build_plan_code(skill)
 
     async def match_skill(
@@ -82,6 +92,8 @@ class SkillTurboPlanner:
                 return None
         else:
             skill_obj = skill
+        if skill_obj.manifest_source or skill_obj.accelerators or not skill_obj.manifest_valid:
+            return None
         return self._build_skill_plan_code(skill_obj)
 
     async def _match_skill(

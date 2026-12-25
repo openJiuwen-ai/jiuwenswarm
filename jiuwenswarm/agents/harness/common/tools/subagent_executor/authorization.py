@@ -187,11 +187,6 @@ def _child_workspace_root(child: Any) -> str | None:
     return root or None
 
 
-#: 远端技能探测器的构造函数：接收"读取当前技能列表"的回调，返回探测器或 None。
-#: 由装配层提供，使 harness 层不必依赖探测器的具体来源。
-RemoteSkillDetectorBuilder = Callable[[Callable[[], Any]], Callable[[str], bool] | None]
-
-
 def build_subagent_authorization_rails(
     agent_scope_id: str,
     session_id: str,
@@ -201,7 +196,6 @@ def build_subagent_authorization_rails(
     engine: Any | None = None,
     workspace_root: Any | None = None,
     config_provider: PermissionConfigProvider | None = None,
-    remote_skill_detector_builder: RemoteSkillDetectorBuilder | None = None,
 ) -> tuple[Any, ...]:
     """装配产物：给子 Agent 追加的委托 rail 对。
 
@@ -212,10 +206,6 @@ def build_subagent_authorization_rails(
 
     ``engine`` 保留兼容，已忽略；工具裁决走父已登记 ``permission_key`` +
     临时 config 合成（``SubagentPermissionRail``），ASK 委托父会话。
-
-    ``remote_skill_detector_builder`` 由装配层提供（接收"读取当前技能列表"的回调，
-    返回远端技能探测器或 None）。harness 层不关心探测器的来源，也不反向依赖
-    运行时层；不传时闸门按原有方式裁决。
     """
     del engine  # call-site compat; adjudication uses permission_key / temp config
     scope = str(agent_scope_id or "").strip()
@@ -265,23 +255,6 @@ def build_subagent_authorization_rails(
                 skill_dirs_provider=lambda: skill_use_rail.skills_dir,
             )
             gate_kwargs["skill_resolver"] = skill_resolver
-            # 远端（沙箱）技能的探测器由装配层提供（F_07）；不传表示运行环境不支持或
-            # 未提供，闸门按原有方式裁决。构造失败只影响探测器，不影响授权链本身。
-            if remote_skill_detector_builder is not None:
-                try:
-                    remote_skill_detector = remote_skill_detector_builder(
-                        lambda: skill_use_rail.skills_meta,
-                    )
-                except Exception:  # noqa: BLE001 — 探测器装配失败不得影响子代理授权链
-                    logger.warning(
-                        "[skill_authorization] remote skill detector build failed "
-                        "scope=%s reason=build_error",
-                        scope,
-                        exc_info=True,
-                    )
-                    remote_skill_detector = None
-                if remote_skill_detector is not None:
-                    gate_kwargs["remote_skill_detector"] = remote_skill_detector
         gate_rail = SubagentSkillAuthorizationRail(**gate_kwargs)
         if permission_key:
             # 无会话 Manager key：Skill 门禁读用户级 key。
@@ -384,7 +357,6 @@ def attach_subagent_authorization(
     session_id: str,
     *,
     config_provider: PermissionConfigProvider | None = None,
-    remote_skill_detector_builder: RemoteSkillDetectorBuilder | None = None,
 ) -> bool:
     """把委托 rail 对挂到子 Agent 并接管其生命周期清理。
 
@@ -416,7 +388,6 @@ def attach_subagent_authorization(
         permission_key=permission_key,
         workspace_root=_child_workspace_root(child),
         config_provider=config_provider,
-        remote_skill_detector_builder=remote_skill_detector_builder,
     )
     if not rails:
         return False
@@ -438,7 +409,6 @@ def install_subagent_authorization_wiring(
     agent: Any,
     *,
     config_provider: PermissionConfigProvider | None = None,
-    remote_skill_detector_builder: RemoteSkillDetectorBuilder | None = None,
 ) -> bool:
     """包装父 Agent ``create_subagent``：子 Agent 创建时按需装配委托授权链。
 
@@ -479,7 +449,6 @@ def install_subagent_authorization_wiring(
                     str(subsession_id or ""),
                     main_session_id,
                     config_provider=config_provider,
-                    remote_skill_detector_builder=remote_skill_detector_builder,
                 )
             except Exception:  # noqa: BLE001 — 装配失败不得击穿子 Agent 创建
                 logger.warning(

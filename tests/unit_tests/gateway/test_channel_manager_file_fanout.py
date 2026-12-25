@@ -1,7 +1,7 @@
 ﻿"""Unit tests for cross-channel file delivery fan_out injection.
 
 Covers ``ChannelManager._inject_file_delivery_fanout`` and
-``SendFileToolkit._normalize_target_channels`` — the core of the fix that
+``SendFileToolkit.normalize_target_channels`` — the core of the fix that
 makes ``send_file_to_user`` route files to all channels joined to a team
 session (e.g. Feishu) instead of only the originating channel.
 """
@@ -66,7 +66,7 @@ def _make_file_msg(session_id: str, channel_id: str = "web", metadata: dict | No
     )
 
 
-# ---------- _normalize_target_channels ----------
+# ---------- normalize_target_channels ----------
 
 
 @pytest.mark.parametrize(
@@ -82,7 +82,7 @@ def _make_file_msg(session_id: str, channel_id: str = "web", metadata: dict | No
     ],
 )
 def test_normalize_target_channels(raw, expected):
-    assert SendFileToolkit._normalize_target_channels(raw) == expected
+    assert SendFileToolkit.normalize_target_channels(raw) == expected
 
 
 # ---------- _inject_file_delivery_fanout ----------

@@ -266,12 +266,13 @@ def test_config_yaml_template_preserves_user_checkpointer_override(tmp_path: Pat
     """config.yaml template must keep default persistence AND preserve user jsonl overrides."""
     template_path = Path("jiuwenswarm/resources/config.yaml")
     template_data = load_yaml_dict(template_path)
-    assert template_data["checkpointer"] == {"type": "persistence", "conf": {}}
+    assert template_data["checkpointer"] == {"type": "persistence", "conf": {}, "migration": {}}
 
     override_data = {
         "version": 1.0,
         "checkpointer": {
             "type": "jsonl",
+            "migration": {"mode": "verify"},
             "conf": {
                 "root": "/data/jsonl_cp",
                 "max_segment_bytes": 2097152,
@@ -290,6 +291,8 @@ def test_config_yaml_template_preserves_user_checkpointer_override(tmp_path: Pat
         "version: 1.0\n"
         "checkpointer:\n"
         "  type: jsonl\n"
+        "  migration:\n"
+        "    mode: verify\n"
         "  conf:\n"
         "    max_segment_bytes: 2097152\n"
         "    max_segment_events: 500\n",
@@ -299,6 +302,7 @@ def test_config_yaml_template_preserves_user_checkpointer_override(tmp_path: Pat
     assert changed is False
     reloaded = load_yaml_dict(user_cfg_file)
     assert reloaded["checkpointer"]["type"] == "jsonl"
+    assert reloaded["checkpointer"]["migration"] == {"mode": "verify"}
     assert reloaded["checkpointer"]["conf"]["max_segment_bytes"] == 2097152
     assert reloaded["checkpointer"]["conf"]["max_segment_events"] == 500
 

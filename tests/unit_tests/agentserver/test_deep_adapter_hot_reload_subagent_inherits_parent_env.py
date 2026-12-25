@@ -20,6 +20,8 @@ carries — removing the two kwargs at the call site makes both assertions fail.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep as interface_module
@@ -103,6 +105,97 @@ def test_hot_reload_injected_spec_carries_parent_workspace_and_sys_operation(
         "mint a fresh LOCAL SysOperation for the general-purpose subagent"
     )
     assert getattr(spec.workspace, "root_path", None) == str(tmp_path)
+
+
+def test_hot_reload_injected_spec_carries_general_agent_max_iterations(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """The hot-reload injected general-purpose spec must carry
+    ``react.subagents.general_agent.max_iterations``.
+
+    The cold-start path passes it as ``general_purpose_max_iterations`` into
+    ``create_deep_agent``; the hot-reload path crafts the inject call itself, so
+    dropping the kwarg at the call site silently reverts the subagent to the
+    agent-core default while cold start uses the configured budget.
+    """
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._sys_operation = object()
+    adapter._workspace_dir = str(tmp_path)
+
+    cfg_with_budget = {
+        **{k: v for k, v in _CFG.items() if k != "subagents"},
+        "subagents": {
+            "general_agent": {"enabled": True, "max_iterations": 100},
+            "research_agent": {"enabled": False},
+            "browser_agent": {"enabled": False},
+        },
+    }
+    monkeypatch.setattr(interface_module, "get_config", lambda *a, **k: cfg_with_budget)
+    adapter._sync_browser_runtime_environment = lambda *a, **k: None  # type: ignore[assignment]
+    adapter._browser_runtime_enabled = lambda *a, **k: False  # type: ignore[assignment]
+
+    cfg = adapter._make_deep_agent_config(
+        model=object(),
+        config=cfg_with_budget,
+        config_base=cfg_with_budget,
+        agent_card=AgentCard(name="main_agent", description="verify"),
+        tool_cards=[],
+        rails=None,
+    )
+
+    assert _general_purpose_spec(cfg).max_iterations == 100
+
+
+def test_hot_reload_clamps_max_iterations_to_hard_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """存量 override 的 max_iterations 高于新硬上限时必须钳制。
+
+    否则 core 的 ``validate_iteration_policy`` 会抛
+    ``ValueError: max_iterations exceeds the host ceiling``，升级后无法建实例。
+    """
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._sys_operation = object()
+    adapter._workspace_dir = str(tmp_path)
+
+    cfg_with_budget = {
+        **_CFG,
+        "max_iterations": 1500,
+        "max_iterations_hard_limit": 1000,
+    }
+    monkeypatch.setattr(interface_module, "get_config", lambda *a, **k: cfg_with_budget)
+    adapter._sync_browser_runtime_environment = lambda *a, **k: None  # type: ignore[assignment]
+    adapter._browser_runtime_enabled = lambda *a, **k: False  # type: ignore[assignment]
+
+    cfg = adapter._make_deep_agent_config(
+        model=object(),
+        config=cfg_with_budget,
+        config_base=cfg_with_budget,
+        agent_card=AgentCard(name="main_agent", description="verify"),
+        tool_cards=[],
+        rails=None,
+    )
+
+    assert cfg.max_iterations == 1000
+    assert cfg.max_iterations_hard_limit == 1000
+
+
+def test_model_reload_fingerprint_includes_hard_limit() -> None:
+    """只改硬上限也要触发模型热重载，否则内层 ReAct/收尾 Rail 仍是旧值。"""
+    from jiuwenswarm.server.runtime.agent_adapter.deep.model_factory import (
+        _model_reload_fingerprint,
+    )
+
+    def _cfg(hard_limit: int):
+        return SimpleNamespace(
+            model=SimpleNamespace(model_client_config={"model_name": "stub"}, model_config={}),
+            enable_task_loop=True,
+            max_iterations=120,
+            max_iterations_hard_limit=hard_limit,
+            context_engine_config=None,
+        )
+
+    assert _model_reload_fingerprint(_cfg(1000)) != _model_reload_fingerprint(_cfg(500))
 
 
 def test_deep_adapter_live_hot_switch_rebuilds_child_spec_on_same_adapter(

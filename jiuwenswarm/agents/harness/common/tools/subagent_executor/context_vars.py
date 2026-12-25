@@ -21,10 +21,10 @@ _effective_request_output_dir: ContextVar[Optional[str]] = ContextVar(
     "effective_request_output_dir", default=None
 )
 
-# Per-request send_file routing context (session_id / request_id / channel_id / metadata).
-_send_file_request_context: ContextVar[Optional[dict]] = ContextVar(
-    "send_file_request_context", default=None
-)
+# Per-request send_file routing context lives in ``send_file_to_user`` — the
+# single authoritative owner of that ContextVar (and of the runtime-session
+# mirror). The wrappers below delegate there; do not reintroduce a second
+# ContextVar here, or bindings become invisible to the tool.
 
 # Context variable to pass parent session from tool execution to executor
 _subagent_parent_session: ContextVar[Optional[object]] = ContextVar(
@@ -81,31 +81,50 @@ def set_send_file_request_context(
     session_id: Optional[str] = None,
     channel_id: Optional[str] = None,
     metadata: Optional[dict] = None,
+    sessions_root: Optional[str] = None,
+    session: Optional[object] = None,
 ) -> Token:
     """Bind send_file routing context for the current async request.
 
-    Returns Token for caller to reset via :func:`reset_send_file_request_context`.
+    Delegates to :mod:`send_file_to_user`, which owns the single authoritative
+    ContextVar **and** mirrors the route into the runtime session. Keeping a
+    second implementation here would split the binding: the tool module reads
+    its own ContextVar, so anything bound through this module would be invisible
+    to it, and ``sessions_root`` / ``session`` would silently be dropped.
+
+    Lazy import avoids a module cycle (``send_file_to_user`` imports this module
+    inside function bodies).
     """
-    ctx: dict = {}
-    if request_id is not None:
-        ctx["request_id"] = request_id
-    if session_id is not None:
-        ctx["session_id"] = session_id
-    if channel_id is not None:
-        ctx["channel_id"] = channel_id
-    if metadata is not None:
-        ctx["metadata"] = dict(metadata)
-    return _send_file_request_context.set(ctx)
+    from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
+        set_send_file_request_context as _set,
+    )
+
+    return _set(
+        request_id=request_id,
+        session_id=session_id,
+        channel_id=channel_id,
+        metadata=metadata,
+        sessions_root=sessions_root,
+        session=session,
+    )
 
 
 def get_send_file_request_context() -> Optional[dict]:
     """Return send_file routing context for the current request, or None if unset."""
-    return _send_file_request_context.get()
+    from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
+        get_send_file_request_context as _get,
+    )
+
+    return _get()
 
 
 def reset_send_file_request_context(token: Token) -> None:
     """Restore the previous send_file routing context binding."""
-    _send_file_request_context.reset(token)
+    from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
+        reset_send_file_request_context as _reset,
+    )
+
+    _reset(token)
 
 
 def set_subagent_parent_session(session: Optional[object]) -> Token:

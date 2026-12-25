@@ -49,13 +49,23 @@ def _strip_todo_rules(text: str, language: str) -> str | None:
     text = text[:idx2] + neutral2 + text[idx3:]
 
     if language == "cn":
+        # 旧拼写（shared skill_protocol 源）：todo_modify。
         text = text.replace(
             "先用 `todo_modify` 把所有 `in_progress`/`pending` 项标为 `cancelled`，再回应新请求。",
+            "直接回应新请求。",
+        )
+        # 终态拼写（730 硬编码正文）：todo(action="modify")。
+        text = text.replace(
+            '先用 `todo(action="modify")` 把所有 `in_progress`/`pending` 项标为 `cancelled`，再回应新请求。',
             "直接回应新请求。",
         )
         text = text.replace(
             "按第 2 条的适用规则处理 todo，不要沿用旧 todo。",
             "不要沿用旧任务步骤。",
+        )
+        text = text.replace(
+            "若新请求需要技能，重新用 `skill_tool` 加载，不要沿用旧 todo。",
+            "若新请求需要技能，重新用 `skill_tool` 加载。",
         )
     else:
         text = re.sub(
@@ -64,10 +74,20 @@ def _strip_todo_rules(text: str, language: str) -> str | None:
             "abandoned: respond to the new request directly.",
             text,
         )
+        # 终态拼写（730 硬编码正文）：todo(action="modify")。
+        text = text.replace(
+            'first mark all `in_progress`/`pending` items `cancelled` via '
+            '`todo(action="modify")`, then respond to the new request.',
+            "respond to the new request directly.",
+        )
         text = re.sub(
             r"handle todos under the applicable rules in item 2\s+instead of reusing the old one\.",
             "do not reuse the old task steps.",
             text,
+        )
+        text = text.replace(
+            "If the new request needs a skill, reload with `skill_tool`; do not reuse the old todo.",
+            "If the new request needs a skill, reload with `skill_tool`.",
         )
     return text
 

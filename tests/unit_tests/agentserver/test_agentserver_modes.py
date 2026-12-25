@@ -366,6 +366,7 @@ async def test_invalid_deepresearch_report_type_fails_before_session_child_spawn
     assert len(chunks) == 1
     assert chunks[0].payload == {
         "event_type": "chat.error",
+        "code": "invalid_request",
         "error_code": "invalid_request",
         "error": "params.report_type must be one of: professional, brief",
     }
@@ -1656,6 +1657,7 @@ def test_process_message_stream_rejects_malformed_team_plan_approval_payload(mon
 
     assert chunks[0].payload == {
         "event_type": "chat.error",
+        "code": "team_plan_approval_invalid",
         "error": "Malformed team.plan approval answer: expected structured "
         "`confirm_interrupt` payload with `plan_approval_kind`, "
         "`plan_content`, and `plan_language`.",
@@ -2410,8 +2412,14 @@ def test_deep_adapter_rebuilds_plan_evolution_rails_when_language_changes(monkey
     assert adapter._evolution_interrupt_rail is interrupt_rails[0]
 
 
+@pytest.mark.parametrize(
+    ("initial_signal_trigger", "target_signal_trigger"),
+    # 双向漂移都必须自动重建（B_08 / relay 回归诉求）：False 预热→True 请求
+    # （1.9.0 现场形态）与 True 预热→False 请求（开关收紧）均不得中断会话。
+    [(False, True), (True, False)],
+)
 def test_deep_adapter_rebuilds_evolution_rails_when_signal_trigger_changes(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, initial_signal_trigger, target_signal_trigger
 ):
     """session.prepare vs first chat may disagree on signal_trigger (OA.05000090).
 
@@ -2462,6 +2470,11 @@ def test_deep_adapter_rebuilds_evolution_rails_when_signal_trigger_changes(
             ]
 
         def strip_rails_by_type(self, rail_types):
+            # 对齐真实 DeepAgent.strip_rails_by_type（openjiuwen
+            # harness/deep_agent.py）：pending 真删；registered 只挪
+            # _stale_rails 且仍对 find_rails_by_type 可见，直到下一次
+            # initialize()。此前这里"真删 _registered_rails"，掩盖了
+            # unconfigure 残留缺口（B_08）。
             removed = 0
             kept_pending = []
             for rail in self._pending_rails:
@@ -2469,15 +2482,11 @@ def test_deep_adapter_rebuilds_evolution_rails_when_signal_trigger_changes(
                     removed += 1
                 else:
                     kept_pending.append(rail)
-            kept_registered = []
+            self._pending_rails = kept_pending
             for rail in self._registered_rails:
                 if isinstance(rail, rail_types):
                     removed += 1
                     self._stale_rails.append(rail)
-                else:
-                    kept_registered.append(rail)
-            self._pending_rails = kept_pending
-            self._registered_rails = kept_registered
             return removed
 
     class FakeSkillManager:
@@ -2491,7 +2500,7 @@ def test_deep_adapter_rebuilds_evolution_rails_when_signal_trigger_changes(
         "evolution": {
             "enabled": True,
             "review_trigger": False,
-            "signal_trigger": False,
+            "signal_trigger": initial_signal_trigger,
         },
         "model_name": "configured-model",
     }
@@ -2504,9 +2513,9 @@ def test_deep_adapter_rebuilds_evolution_rails_when_signal_trigger_changes(
     asyncio.run(adapter._ensure_active_evolution_rails_registered())
     first_rail = adapter._skill_evolution_rail
     assert first_rail is not None
-    assert first_rail.signal_trigger is False
+    assert first_rail.signal_trigger is initial_signal_trigger
 
-    adapter._config_cache["evolution"]["signal_trigger"] = True
+    adapter._config_cache["evolution"]["signal_trigger"] = target_signal_trigger
     asyncio.run(adapter._ensure_active_evolution_rails_registered())
 
     registered = adapter._instance._registered_rails
@@ -2515,7 +2524,7 @@ def test_deep_adapter_rebuilds_evolution_rails_when_signal_trigger_changes(
     ]
     assert len(skill_rails) == 1
     assert skill_rails[0] is not first_rail
-    assert skill_rails[0].signal_trigger is True
+    assert skill_rails[0].signal_trigger is target_signal_trigger
     assert first_rail in adapter._instance.unregistered
     assert adapter._skill_evolution_rail is skill_rails[0]
 
@@ -2574,6 +2583,8 @@ def test_deep_adapter_retries_evolution_configure_after_cached_ref_mismatch(
             ]
 
         def strip_rails_by_type(self, rail_types):
+            # 对齐真实 DeepAgent.strip_rails_by_type：registered 只挪
+            # _stale_rails、仍对 find_rails_by_type 可见（B_08）。
             removed = 0
             kept_pending = []
             for rail in self._pending_rails:
@@ -2581,15 +2592,11 @@ def test_deep_adapter_retries_evolution_configure_after_cached_ref_mismatch(
                     removed += 1
                 else:
                     kept_pending.append(rail)
-            kept_registered = []
+            self._pending_rails = kept_pending
             for rail in self._registered_rails:
                 if isinstance(rail, rail_types):
                     removed += 1
                     self._stale_rails.append(rail)
-                else:
-                    kept_registered.append(rail)
-            self._pending_rails = kept_pending
-            self._registered_rails = kept_registered
             return removed
 
     class FakeSkillManager:
@@ -2689,7 +2696,11 @@ def test_deep_adapter_retries_evolution_configure_after_cached_ref_mismatch(
     assert len(skill_rails) == 1
     assert skill_rails[0].signal_trigger is True
     assert adapter._skill_evolution_rail is skill_rails[0]
-    assert first_rail in adapter._instance._stale_rails or first_rail in adapter._instance.unregistered
+    # B_08 残留硬注销证据：旧 rail 被显式 unregister（而非仅挪 stale），
+    # 可见列表与 stale 列表均无残留，重试 configure 才能干净重建。
+    assert first_rail in adapter._instance.unregistered
+    assert first_rail not in adapter._instance._registered_rails
+    assert first_rail not in adapter._instance._stale_rails
 
 
 def test_deep_adapter_handle_user_answer_ignores_team_plan_approval_compat(monkeypatch):
@@ -2945,14 +2956,13 @@ def test_handle_stream_accepts_team_mode_without_sub_mode(monkeypatch):
             self.agent = FakeAgent()
             self.calls = []
 
-        async def get_agent(self, channel_id, mode, project_dir=None, sub_mode=None, session_id=None):
+        async def get_agent(self, channel_id, mode, project_dir=None, sub_mode=None):
             self.calls.append(
                 {
                     "channel_id": channel_id,
                     "mode": mode,
                     "project_dir": project_dir,
                     "sub_mode": sub_mode,
-                    "session_id": session_id,
                 }
             )
             return self.agent
@@ -2985,7 +2995,6 @@ def test_handle_stream_accepts_team_mode_without_sub_mode(monkeypatch):
             "mode": "team",
             "project_dir": None,
             "sub_mode": None,
-            "session_id": "",
         }
     ]
     assert fake_manager.agent.seen_request is request
@@ -3022,14 +3031,13 @@ def test_handle_stream_accepts_code_team_sub_mode(monkeypatch):
             self.agent = FakeAgent()
             self.calls = []
 
-        async def get_agent(self, channel_id, mode, project_dir=None, sub_mode=None, session_id=None):
+        async def get_agent(self, channel_id, mode, project_dir=None, sub_mode=None):
             self.calls.append(
                 {
                     "channel_id": channel_id,
                     "mode": mode,
                     "project_dir": project_dir,
                     "sub_mode": sub_mode,
-                    "session_id": session_id,
                 }
             )
             return self.agent
@@ -3062,7 +3070,6 @@ def test_handle_stream_accepts_code_team_sub_mode(monkeypatch):
             "mode": "code",
             "project_dir": None,
             "sub_mode": "team",
-            "session_id": "",
         }
     ]
     assert fake_manager.agent.seen_request is request

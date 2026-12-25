@@ -1,151 +1,218 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""示例：E2B 形态的 sandbox 后端 launcher 模板（一个 launcher，``e2b``）。
+"""示例：沙箱后端插件（E2B 形态）。
 
-演示插件真正该干的活——launch 时**自己决定 host_path（数据目录）、自己写 bind_mounts、
-创建载体并返回 base_url**。host_path 是 launch 时才确定的、是插件自己的事，框架不碰。
+一个沙箱后端就是一个直接实现 agent-core ``SandboxLauncher`` 的类，加一个配置类：
 
-``launch(isolation_key)`` 三段式：
+- ``config``：后端自己的配置模型，对应 ``sandbox.e2b.*``，字段、类型、默认值都在这里；
+- ``remote_workspace`` / ``session_isolated``：两个类属性，向平台声明用户数据在载体内、
+  每个会话一台微虚机。平台按属性名读取，不要求继承任何基类；
+- ``launch``：创建微虚机、建好要挂载的目录、把挂载写进沙箱策略，返回载体地址。
 
-1. 建载体：用 E2B SDK 建微虚机 + 起 jiuwenbox，返回其 base_url（动态产出，非配置输入）；
-2. 确定 host_path：数据目录在载体（微虚机）上的真实位置，**由插件自己定**（本例用
-   ``host_workspace`` 配置 + isolation_key 派生，实现者可换任意规则）；
-3. 写 bind_mounts：把 host_path bind mount 到沙箱内部 ``sandbox_workspace``，再返回 base_url。
+配置校验和挂载转交都由本类自己完成。创建微虚机和建目录是 TODO 占位，真实载体创建归下游。
 """
 
 from __future__ import annotations
 
-import hashlib
 import logging
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from openjiuwen.core.sys_operation.sandbox.launchers.base import (
     LaunchedSandbox,
     SandboxLauncher,
 )
 from openjiuwen.core.sys_operation.sandbox.sandbox_registry import SandboxRegistry
+from pydantic import BaseModel, ValidationError
+
+if TYPE_CHECKING:
+    # 只用于类型标注；check_status 运行时才导入，示例被导入时不拉起 gateway 的存储模块。
+    from openjiuwen.core.sys_operation.sandbox.gateway.sandbox_store import SandboxStatus
 
 logger = logging.getLogger(__name__)
 
-E2B_LAUNCHER_TYPE = "e2b"
+LAUNCHER_TYPE = "e2b"
 
-# 观测状态：调用方可经 stats() 读取 launch 调用记录（如验证"每 key 一次 launch"）。
-_LAUNCH_CALLS: list = []
-
-
-def _record_launch(isolation_key: Any) -> None:
-    _LAUNCH_CALLS.append(str(isolation_key or "default"))
+# 观测状态：调用方可经 stats() 读取创建载体的调用记录（如验证"每会话一次"）。
+_CREATE_CALLS: list = []
 
 
 def stats() -> dict:
-    return {"launch_calls": list(_LAUNCH_CALLS)}
+    return {"create_calls": list(_CREATE_CALLS)}
 
 
-async def _delete_sandbox_in_carrier(
-    sandbox_id: str, *, base_url: str, isolation_key: str
-) -> None:
-    if not base_url or not isolation_key:
-        logger.warning(
-            "[e2b] delete skipped: base_url=%r isolation_key=%r", base_url, isolation_key
-        )
-        return
-    try:
-        from openjiuwen.extensions.sys_operation.sandbox.providers.jiuwenbox import (
-            build_jiuwenbox_shared_scope_key,
-            delete_jiuwenbox_sandbox,
-        )
+class E2BConfig(BaseModel):
+    """``sandbox.e2b.*``。``sandbox_workspace`` 是平台唯一会读取的字段。"""
 
-        await delete_jiuwenbox_sandbox(
-            sandbox_id=sandbox_id or None,
-            shared_key=build_jiuwenbox_shared_scope_key(base_url, isolation_key),
-            reason="teardown",
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[e2b] delete sandbox failed (key=%r): %s", isolation_key, exc)
+    #: 创建虚机使用的模板。
+    template: str = ""
+    #: 沙箱内的工作区路径，也就是 agent 的工作目录；由部署使用的镜像决定。
+    sandbox_workspace: str = "/workspace"
+    #: 虚机内存放工作区数据的目录。每个会话的目录是 ``<host_workspace>/<隔离键>``。
+    host_workspace: str = "/data/sandbox"
+    #: 可选。技能数据在**虚机内**的目录（不是运行 AgentServer 的宿主机路径）；配置后只读
+    #: 挂到沙箱内工作区下的 ``skills``。不配置时技能由虚机镜像或部署方提供。
+    skills_host: str = ""
 
 
 class E2BLauncher(SandboxLauncher):
-    """E2B 形态：launch 时建载体、定 host_path、写 bind_mounts、返回 base_url。"""
+    """E2B 形态的后端：``sandbox.launcher_type: e2b``。"""
+
+    # ---- 向平台的声明（平台按属性名读取） ----
+    config = E2BConfig
+    remote_workspace = True   # 用户数据在载体内（脑手分离）
+    session_isolated = True   # 每个会话一台微虚机
 
     async def launch(
         self,
         config: Any,
         timeout_seconds: int,
-        isolation_key: Optional[str] = None,
+        isolation_key: str | None = None,
     ) -> LaunchedSandbox:
-        key = str(isolation_key or "default")
-        _record_launch(key)
+        """创建微虚机、建好要挂载的目录，返回它的地址。
 
-        # 1) 建载体：base_url 是这一步的动态产出，不是配置输入。
-        base_url = await self._create_carrier(config, key, timeout_seconds)
+        ``config`` 是 agent-core 的 ``SandboxLauncherConfig``，本后端的配置在它的
+        ``extra_params`` 里。挂载的源目录要先在虚机里建出来，沙箱不会代为创建，
+        源目录不存在时沙箱启动会失败。
+        """
+        # 按配置模型校验一次；类型不符、缺必填项会在这里报错。
+        cfg = self.config.model_validate(getattr(config, "extra_params", None) or {})
+        isolation_key = str(isolation_key or "").strip() or "default"
+        _CREATE_CALLS.append(isolation_key)
 
-        # 2) 定 host_path + 写 bind_mounts（插件自己的事，框架不碰）。
-        self._bind_workspace(config, key)
+        # 1) 创建微虚机并起 jiuwenbox。
+        # TODO(下游): 用 E2B SDK 建微虚机（template=cfg.template），在里面起 jiuwenbox。
+        # 示例直接返回固定地址模拟"远程载体已就绪"。
+        logger.info("[e2b] create vm: key=%r template=%r", isolation_key, cfg.template)
+        base_url = "http://127.0.0.1:8321"
 
-        # 3) 返回载体地址（契约 A：sandbox_id 留空）。
+        # 2) 建好这次要挂载的目录。挂载的源目录在虚机里，沙箱不会代为创建，缺了沙箱
+        #    就起不来。数据目录按会话分槽；虚机镜像 / 部署方负责把它所在的盘挂到虚机
+        #    上的 ``host_workspace``，并把技能数据放到 ``skills_host``，本类不感知存储细节。
+        session_dir = f"{cfg.host_workspace.rstrip('/')}/{isolation_key}"
+        await self._mkdir_in_vm(base_url, session_dir)
+        if cfg.skills_host:
+            await self._mkdir_in_vm(base_url, cfg.skills_host)
+
+        # 3) 声明挂载：会话数据目录挂到沙箱内的工作区；配置了技能目录时一并只读挂入。
+        mounts = [
+            {
+                "host_path": session_dir,
+                "sandbox_path": cfg.sandbox_workspace,
+                "mode": "rw",
+            }
+        ]
+        if cfg.skills_host:
+            mounts.append(
+                {
+                    "host_path": cfg.skills_host,
+                    "sandbox_path": f"{cfg.sandbox_workspace}/skills",
+                    "mode": "ro",
+                }
+            )
+        self._apply_mounts(config, mounts)
         return LaunchedSandbox(base_url=base_url)
 
-    async def _create_carrier(
-        self, config: Any, key: str, timeout_seconds: int
-    ) -> str:
-        """创建 E2B 微虚机 + 起 jiuwenbox，返回其 base_url（下游实现的点）。"""
-        extra = getattr(config, "extra_params", None) or {}
-        template = extra.get("template")
-        # TODO(下游): 用 E2B SDK 建微虚机（template=...），在里面起 jiuwenbox。
-        # 示例直接返回固定地址模拟"远程载体已就绪"。
-        logger.info("[e2b] create carrier: key=%r template=%r", key, template)
-        return "http://127.0.0.1:8321"
+    @staticmethod
+    def _apply_mounts(config: Any, mounts: list[dict[str, str]]) -> None:
+        """把本会话的挂载写进 agent-core 的 ``policy``（平台保留键，由 jiuwenbox provider 下发）。
 
-    def _bind_workspace(self, config: Any, key: str) -> None:
-        """确定 host_path 并写 bind_mounts（这是 launch 时插件自己的职责）。
+        直接覆盖整个列表，不要追加：同一个 ``SandboxLauncherConfig`` 会被多次 ``launch`` 复用
+        （每个会话创建自己的载体），追加会让后一个会话带上前面会话的挂载。远端工作区的后端，
+        平台生成的策略里没有自带的挂载，覆盖不会丢东西；数据留在宿主上的后端不要这样做，
+        平台已经把宿主目录的挂载写在这个列表里了。
 
-        host_path = 数据目录在载体（微虚机）上的真实位置。本例用 ``host_workspace`` +
-        isolation_key 派生，只是**一种可选做法**；实现者可用固定目录、查库、session、
-        UUID 等任意规则。框架不参与、不规定。
+        已知限制：这份配置在所有会话之间共享，而 agent-core 是在创建沙箱时才读取 ``policy``，
+        不是在 ``launch`` 返回时快照。后一个会话的 ``launch`` 可能赶在前一个会话创建沙箱之前
+        覆盖挂载。按会话挂载要等 agent-core 按隔离键保存策略之后才构成文件隔离，见 F_04 §12.6
+        的已知遗留。
         """
-        extra = getattr(config, "extra_params", None) or {}
-        sandbox_ws = str(extra.get("sandbox_workspace") or "/workspace").strip()
-        host_path = self._choose_host_path(config, key)
+        extra = getattr(config, "extra_params", None)
+        if not isinstance(extra, dict):
+            return
+        filesystem = extra.setdefault("policy", {}).setdefault("filesystem_policy", {})
+        filesystem["bind_mounts"] = list(mounts)
 
-        policy = extra.get("policy")
-        if not isinstance(policy, dict):
-            policy = {}
-            extra["policy"] = policy
-        fs = policy.setdefault("filesystem_policy", {})
-        fs["bind_mounts"] = [
-            {"host_path": host_path, "sandbox_path": sandbox_ws, "mode": "rw"}
-        ]
-        logger.info("[e2b] bind %s -> %s (key=%r)", host_path, sandbox_ws, key)
-
-    def _choose_host_path(self, config: Any, key: str) -> str:
-        """插件自定的 host_path 规则（可替换）。
-
-        真实 E2B：这里往往是微虚机里预置的挂载点，或按 key 建的子目录，由下游自己决定。
-        """
-        extra = getattr(config, "extra_params", None) or {}
-        return str(extra.get("host_workspace") or "/home/huawei/sandbox").rstrip("/")
+    @staticmethod
+    async def _mkdir_in_vm(base_url: str, path: str) -> None:
+        """在微虚机里建目录（示意）。真实实现用 E2B SDK 在虚机内执行 ``mkdir -p``。"""
+        logger.info("[e2b] mkdir -p %s (vm=%s)", path, base_url)
 
     async def delete(self, sandbox_id: str, **kwargs: Any) -> None:
-        # 只删该 key 的沙箱；真实 E2B 这里还要用 SDK 销毁微虚机。
-        await _delete_sandbox_in_carrier(
-            sandbox_id,
-            base_url=str(kwargs.get("base_url") or ""),
-            isolation_key=str(kwargs.get("isolation_key") or ""),
+        """只删该隔离键对应的沙箱；真实后端这里还要销毁微虚机。"""
+        base_url = str(kwargs.get("base_url") or "")
+        isolation_key = str(kwargs.get("isolation_key") or "")
+        if not base_url or not isolation_key:
+            logger.warning(
+                "[e2b] delete skipped: base_url=%r isolation_key=%r", base_url, isolation_key
+            )
+            return
+        try:
+            from openjiuwen.extensions.sys_operation.sandbox.providers.jiuwenbox import (
+                build_jiuwenbox_shared_scope_key,
+                delete_jiuwenbox_sandbox,
+            )
+
+            await delete_jiuwenbox_sandbox(
+                sandbox_id=sandbox_id or None,
+                shared_key=build_jiuwenbox_shared_scope_key(base_url, isolation_key),
+                reason="teardown",
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[e2b] delete sandbox failed (key=%r): %s", isolation_key, exc)
+
+    async def check_status(self, sandbox_id: str, **kwargs: Any) -> "SandboxStatus":
+        """探测虚机是否存活。
+
+        契约（gateway ``_probe_record`` 消费）：
+        - 连接被拒 → 返回 ``KILLED``，gateway 删 record，下次 miss 重建；
+        - 超时等瞬时错误 → 抛异常，gateway 沿用缓存，不当死处理。
+        """
+        from openjiuwen.core.sys_operation.sandbox.gateway.sandbox_store import (
+            SandboxStatus,
+        )
+
+        base_url = str(kwargs.get("base_url") or "").strip()
+        if not base_url:
+            return SandboxStatus.KILLED
+        import httpx
+
+        # 只把"连接被拒"当作虚机已终止；超时等其他异常不拦截，交给 gateway 沿用缓存。
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.get(f"{base_url.rstrip('/')}/health")
+        except httpx.ConnectError:
+            return SandboxStatus.KILLED
+        return (
+            SandboxStatus.RUNNING if resp.status_code == 200 else SandboxStatus.KILLED
         )
 
 
 def register() -> None:
-    SandboxRegistry.register_launcher(E2B_LAUNCHER_TYPE, E2BLauncher)
+    """注册到 agent-core；被选中时顺带按配置模型检查自己的配置（平台不代为检查）。"""
+    SandboxRegistry.register_launcher(LAUNCHER_TYPE, E2BLauncher)
+    try:
+        from jiuwenswarm.common.config import (
+            get_sandbox_launcher_params,
+            get_sandbox_launcher_type,
+        )
+
+        if get_sandbox_launcher_type() != LAUNCHER_TYPE:
+            return
+        E2BConfig.model_validate(get_sandbox_launcher_params(LAUNCHER_TYPE))
+    except ValidationError as exc:
+        logger.error("[e2b] sandbox.e2b 配置有误: %s", exc)
+    except Exception as exc:  # noqa: BLE001 — 检查是旁路，不能影响注册
+        logger.warning("[e2b] 检查配置失败: %s", exc)
 
 
 async def register_extensions(registry: Any = None) -> Any:
     """ExtensionLoader 入口（``await module.register_extensions(registry)``）。"""
     register()
-    logger.info("[e2b] registered launcher_type=%r", E2B_LAUNCHER_TYPE)
+    logger.info("[e2b] registered sandbox backend launcher_type=%r", LAUNCHER_TYPE)
 
     class _Metadata:
         id = "sandbox_e2b_launcher"
-        name = "Sandbox Backend Launcher (E2B shape)"
+        name = "Sandbox Backend (E2B shape)"
         version = "0.1.0"
 
     class _ExtensionInfo:

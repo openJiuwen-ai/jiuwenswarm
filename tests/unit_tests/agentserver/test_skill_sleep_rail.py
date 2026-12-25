@@ -595,6 +595,42 @@ class TestSkillSleepRail(unittest.TestCase):
             rail._alias_ts -= _SKILL_DIR_ALIAS_TTL_SEC + 1.0
             self.assertEqual(rail._skill_dir_aliases(), {})
 
+    def test_directory_name_resolves_without_frontmatter_scan(self) -> None:
+        """Directory-style names hit the listing index; no SKILL.md is read.
+
+        The frontmatter alias scan reads every SKILL.md and runs on the event
+        loop, so it must stay off the path of names that are directory names.
+        """
+        with TemporaryDirectory() as tmp:
+            skills = Path(tmp) / "skills"
+            for name, title in (("beer", "Beer Styles"), ("pptx-craft", "PPTX Craft")):
+                (skills / name).mkdir(parents=True)
+                (skills / name / "SKILL.md").write_text(
+                    f"---\nname: {title}\n---\n", encoding="utf-8"
+                )
+            # Same folded name as a real skill, but no SKILL.md: not a match.
+            (skills / "wine").mkdir()
+            _counter, runner, rail = self._rail(tmp)
+            runner.current_skills_dirs.return_value = [skills]
+
+            with patch(
+                "jiuwenswarm.agents.harness.common.rails.skill_sleep_rail."
+                "_frontmatter_display_name",
+                side_effect=AssertionError("frontmatter scan on a directory name"),
+            ):
+                self.assertEqual(rail._normalize_skill_identity("beer"), "beer")
+                # Case variants map onto the real directory name.
+                self.assertEqual(rail._normalize_skill_identity("PPTX-Craft"), "pptx-craft")
+            self.assertIsNone(rail._alias_cache)
+            # The listing index is cached like the alias table.
+            self.assertEqual(runner.current_skills_dirs.call_count, 1)
+
+            # A directory without SKILL.md and display titles fall through to
+            # the alias scan, as before.
+            self.assertEqual(rail._normalize_skill_identity("wine"), "wine")
+            self.assertEqual(rail._normalize_skill_identity("PPTX Craft"), "pptx-craft")
+            self.assertIsNotNone(rail._alias_cache)
+
     def test_skill_dir_aliases_directory_names_win_over_frontmatter(self) -> None:
         """Directory names must never be preempted by frontmatter aliases.
 

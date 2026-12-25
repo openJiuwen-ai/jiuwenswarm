@@ -56,6 +56,12 @@ _MEM_TREND_INTERVAL_S = float(
 _MEM_WARN_PCT = float(
     os.environ.get("JIUWENSWARM_MEM_WARN_PCT", "0.85")
 )
+#: 系统可用内存占比告警阈值（0~1）。整机内存耗尽会拖垮同机所有进程
+#: （含宿主渲染进程与 sidecar 自身），此时进程 RSS 占比可能并不高，
+#: 只盯 RSS 会漏报；可用内存低于阈值是比 RSS 更早、更直接的死亡前兆。
+_MEM_AVAIL_WARN_PCT = float(
+    os.environ.get("JIUWENSWARM_MEM_AVAIL_WARN_PCT", "0.10")
+)
 #: 主循环 watchdog 阈值原始值（秒）：<=0 关闭。正数会在
 #: ``_resolve_watchdog_threshold`` 里钳到不少于 2 倍心跳间隔，避免配置
 #: 调小后把健康进程判死。
@@ -73,6 +79,10 @@ def _resolve_watchdog_threshold(raw: float, heartbeat_interval: float) -> float:
 
 #: 默认 120s：覆盖本次事故 231s 的永久停摆，又高于 118s 的启动/长工具
 #: 窗口，避免把正常长任务误杀。需要更快止血时用 env 调小（下限 2s）。
+#:
+#: 阈值比的是“进程在运行、但心跳不动”的时长，不是墙钟差：宿主休眠期间整个
+#: 进程冻结，Windows 的 ``time.monotonic`` 却照走，按墙钟差判会在唤醒瞬间
+#: 误杀健康进程（见 ``_AwakeStallClock``）。
 #:
 #: 能力边界：本 watchdog 依赖 Python 采样线程获得 GIL，只覆盖释放 GIL 的
 #: 停摆（锁等待/同步 IO/用户态持锁）；主线程在持 GIL 的 C 调用中死循环时，
@@ -106,6 +116,31 @@ _ring: deque[tuple[float, str]] = deque(maxlen=_RING_SIZE)
 #: 最近一次心跳的 monotonic 时刻；None 表示尚未起跳或监控已停止。
 #: 心跳协程每拍更新，watchdog 在采样线程里读它判断主循环是否停摆。
 _last_heartbeat: float | None = None
+
+
+class _AwakeStallClock:
+    """累计“采样线程在走、心跳不动”的时长；每拍最多计一个采样周期，休眠多久都只算一拍。"""
+
+    def __init__(self) -> None:
+        self._beat: float | None = None
+        self._last_tick: float | None = None
+        self.stalled_s = 0.0
+
+    def tick(self, now: float, beat: float | None) -> float:
+        if beat is None or beat != self._beat:
+            self.stalled_s = 0.0
+            since = beat
+        else:
+            since = self._last_tick
+        self._beat = beat
+        self._last_tick = now
+        if since is not None:
+            self.stalled_s += min(max(now - since, 0.0), _SAMPLE_INTERVAL_S)
+        return self.stalled_s
+
+
+#: watchdog 判死用的停摆计时，采样线程启动时重置。
+_stall_clock = _AwakeStallClock()
 #: 挂载期预解析的日志目录。停摆时刻不再走 get_logs_dir 的 path provider
 #: 扩展回调，避免 watchdog 取证被用户态锁/长 IO 拖死。
 _watchdog_logs_dir: Path | None = None
@@ -128,6 +163,18 @@ def set_stall_reporter(reporter: Optional[Callable[[float, float], None]]) -> No
     """注册/清除停摆告警上报回调；传 ``None`` 清除。幂等。"""
     global _stall_reporter
     _stall_reporter = reporter
+
+
+#: 低内存告警上报回调，签名 ``(avail_mb: float, total_mb: float) -> None``。
+#: 约定与 ``_stall_reporter`` 相同：在内存趋势协程中被同步调用，
+#: 实现必须非阻塞（内部自行调度发送）。
+_memory_alert_reporter: Optional[Callable[[float, float], None]] = None
+
+
+def set_memory_alert_reporter(reporter: Optional[Callable[[float, float], None]]) -> None:
+    """注册/清除低内存告警上报回调；传 ``None`` 清除。幂等。"""
+    global _memory_alert_reporter
+    _memory_alert_reporter = reporter
 
 
 # ---------------------------------------------------------------------------
@@ -224,11 +271,11 @@ def _format_full_stack(frame: Any) -> str:
     return "".join(traceback.format_stack(frame)).strip()
 
 
-def _mem_stats() -> tuple[float, float]:
-    """返回 (进程RSS MB, 系统总内存 MB)。
+def _mem_stats() -> tuple[float, float, float]:
+    """返回 (进程RSS MB, 系统总内存 MB, 系统可用内存 MB)。
 
     psutil 优先（项目已有依赖）；psutil 不可用或运行时受限（如容器/沙箱
-    权限不足）时回退读 /proc。失败返回 (0, 0)。
+    权限不足）时回退读 /proc。失败返回 (0, 0, 0)。
     """
     try:
         try:
@@ -236,8 +283,10 @@ def _mem_stats() -> tuple[float, float]:
 
             proc = psutil.Process()
             rss_mb = proc.memory_info().rss / (1024 * 1024)
-            total_mb = psutil.virtual_memory().total / (1024 * 1024)
-            return rss_mb, total_mb
+            sys_vm = psutil.virtual_memory()
+            total_mb = sys_vm.total / (1024 * 1024)
+            avail_mb = sys_vm.available / (1024 * 1024)
+            return rss_mb, total_mb, avail_mb
         except Exception:
             # psutil 不可用或运行时受限（容器/沙箱里 AccessDenied、
             # NoSuchProcess、virtual_memory() 失败等），一律回退 /proc 路径
@@ -248,15 +297,16 @@ def _mem_stats() -> tuple[float, float]:
                     if len(parts) >= 2:
                         info[parts[0].rstrip(":")] = int(parts[1])  # kB
             total_mb = info.get("MemTotal", 0) / 1024
+            avail_mb = info.get("MemAvailable", 0) / 1024
             rss_mb = 0.0
             with open("/proc/self/status", encoding="utf-8") as f:
                 for line in f:
                     if line.startswith("VmRSS:"):
                         rss_mb = int(line.split()[1]) / 1024  # kB → MB
                         break
-            return rss_mb, total_mb
+            return rss_mb, total_mb, avail_mb
     except Exception:
-        return 0.0, 0.0
+        return 0.0, 0.0, 0.0
 
 
 def _logs_dir() -> Path:
@@ -346,21 +396,6 @@ def _cancel_faulthandler_watchdog() -> None:
         pass
 
 
-def _stall_exceeded(
-    now: float,
-    last_beat: float | None,
-    threshold: float,
-) -> bool:
-    """距上次心跳是否已超过 watchdog 阈值。
-
-    纯判断，方便单测：``threshold <= 0`` 关闭；心跳尚未起跳（None）时
-    不判死，避免启动阶段误杀。
-    """
-    if threshold <= 0 or last_beat is None:
-        return False
-    return now - last_beat >= threshold
-
-
 def _dump_loop_stall(gap: float) -> None:
     """把停摆现场落盘：结构化 jsonl + 全线程栈。
 
@@ -374,14 +409,17 @@ def _dump_loop_stall(gap: float) -> None:
         frames = _all_thread_frames()
         frame = frames.get(main_id) if main_id is not None else None
         stack = _format_full_stack(frame) if frame is not None else ""
-        rss_mb, _total_mb = _mem_stats()
+        rss_mb, _total_mb, _avail_mb = _mem_stats()
         record = {
             "event": "loop_stall_watchdog",
             "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
             "pid": os.getpid(),
             "gap_s": round(gap, 3),
+            # gap_s 是墙钟差（含休眠）；判死依据是 awake_stall_s
+            "awake_stall_s": round(_stall_clock.stalled_s, 3),
             "threshold_s": round(_WATCHDOG_THRESHOLD_S, 3),
             "rss_mb": round(rss_mb, 1),
+            "avail_mb": round(_avail_mb, 1),
             "main_thread_stack": stack,
         }
         with open(logs_dir / "loop_stall.jsonl", "a", encoding="utf-8") as fh:
@@ -414,14 +452,18 @@ def _watchdog_check(
     dump_fn: Callable[[float], None] | None = None,
     exit_fn: Callable[[int], None] | None = None,
 ) -> bool:
-    """采样线程每拍调用：心跳超时则落盘并退出进程。
+    """采样线程每拍调用：主循环在进程运行期间停摆超阈值则落盘并退出进程。
 
+    ``threshold <= 0`` 关闭；心跳尚未起跳（None）时不判死，避免启动阶段误杀。
     返回是否触发，便于单测注入 dump/exit；生产路径不会返回 True
     （exit_fn 默认 os._exit）。
     """
     last_beat = _last_heartbeat
-    if last_beat is None or not _stall_exceeded(
-        now, last_beat, _WATCHDOG_THRESHOLD_S
+    stalled_s = _stall_clock.tick(now, last_beat)
+    if (
+        last_beat is None
+        or _WATCHDOG_THRESHOLD_S <= 0
+        or stalled_s < _WATCHDOG_THRESHOLD_S
     ):
         return False
     gap = now - last_beat
@@ -437,43 +479,67 @@ async def memory_trend_loop() -> None:
     """内存趋势日志：每 ``_MEM_TREND_INTERVAL_S`` 打一条 RSS 走势。
 
     正常时 info 一条，delta 供人工判断趋势（只涨不落多半是异常）；
-    占比超过 ``_MEM_WARN_PCT`` 时升级 warning（OOM 前兆）。
+    进程 RSS 占比超过 ``_MEM_WARN_PCT`` 时升级 warning（OOM 前兆）；
+    系统可用内存占比低于 ``_MEM_AVAIL_WARN_PCT`` 时升级 warning 并通过
+    ``_memory_alert_reporter`` 上报宿主——整机内存耗尽会拖垮同机所有进程，
+    是比进程 RSS 更早、更直接的死亡前兆。
     进程被 OOM-kill 时本日志永久停更，正好作为死后时间戳佐证。
     """
     last_rss = 0.0
     while True:
         await asyncio.sleep(_MEM_TREND_INTERVAL_S)
-        rss_mb, total_mb = _mem_stats()
+        rss_mb, total_mb, avail_mb = _mem_stats()
         if total_mb <= 0:
             logger.warning("[MemTrend] 内存信息读取失败（已忽略本轮）")
             continue
         pct = rss_mb / total_mb
+        avail_pct = avail_mb / total_mb
         delta_mb = rss_mb - last_rss if last_rss else 0.0
         last_rss = rss_mb
-        if pct >= _MEM_WARN_PCT:
+        extra = {
+            "mem_rss_mb": round(rss_mb, 1),
+            "mem_total_mb": round(total_mb, 1),
+            "mem_avail_mb": round(avail_mb, 1),
+        }
+        # avail 读取失败为 0，此时不判低内存，避免把采集失败误报成内存紧张
+        if 0 < avail_pct < _MEM_AVAIL_WARN_PCT:
             logger.warning(
-                "[MemTrend] rss=%.0fMB total=%.0fMB pct=%.1f%% delta=%.0fMB（占比超阈值，疑似OOM前兆）",
+                "[MemTrend] rss=%.0fMB total=%.0fMB avail=%.0fMB（可用占比%.1f%%，低于%.0f%%，整机内存紧张，疑似OOM前兆） delta=%.0fMB",
                 rss_mb,
                 total_mb,
+                avail_mb,
+                avail_pct * 100,
+                _MEM_AVAIL_WARN_PCT * 100,
+                delta_mb,
+                extra={**extra, "mem_pct": round(pct * 100, 1), "mem_avail_pct": round(avail_pct * 100, 1)},
+            )
+            # 通知宿主（如 AgentWebSocketServer → 网关推送）。
+            # 回调必须非阻塞；异常只记日志，绝不能影响趋势协程本身。
+            reporter = _memory_alert_reporter
+            if reporter is not None:
+                try:
+                    reporter(avail_mb, total_mb)
+                except Exception:
+                    logger.exception("[MemTrend] 低内存上报回调失败（已忽略）")
+        elif pct >= _MEM_WARN_PCT:
+            logger.warning(
+                "[MemTrend] rss=%.0fMB total=%.0fMB avail=%.0fMB pct=%.1f%% delta=%.0fMB（占比超阈值，疑似OOM前兆）",
+                rss_mb,
+                total_mb,
+                avail_mb,
                 pct * 100,
                 delta_mb,
-                extra={
-                    "mem_rss_mb": round(rss_mb, 1),
-                    "mem_total_mb": round(total_mb, 1),
-                    "mem_pct": round(pct * 100, 1),
-                },
+                extra={**extra, "mem_pct": round(pct * 100, 1)},
             )
         else:
             logger.info(
-                "[MemTrend] rss=%.0fMB total=%.0fMB pct=%.1f%% delta=%.0fMB",
+                "[MemTrend] rss=%.0fMB total=%.0fMB avail=%.0fMB pct=%.1f%% delta=%.0fMB",
                 rss_mb,
                 total_mb,
+                avail_mb,
                 pct * 100,
                 delta_mb,
-                extra={
-                    "mem_rss_mb": round(rss_mb, 1),
-                    "mem_total_mb": round(total_mb, 1),
-                },
+                extra=extra,
             )
 
 
@@ -532,7 +598,7 @@ class StackSampler:
 
     @classmethod
     def start(cls) -> None:
-        global _sampler_thread
+        global _sampler_thread, _stall_clock
         if not _ENABLED:
             return
         # 正常在运行时 ensure() 会直接返回、不会走到这里；若残留旧线程
@@ -542,6 +608,7 @@ class StackSampler:
                 _sampler_thread.join(timeout=_SAMPLE_INTERVAL_S + 0.5)
             _sampler_thread = None
         _stop_sampler.clear()
+        _stall_clock = _AwakeStallClock()
         _sampler_thread = threading.Thread(
             target=cls._run,
             name="agent-server-loop-stack-sampler",
@@ -604,11 +671,21 @@ class StackSampler:
     def _run(cls) -> None:
         # 每次醒来先检查停止信号；stop_event_loop_monitor() 置位后下一拍退出
         while not _stop_sampler.is_set():
+            slept_at = time.monotonic()
             time.sleep(_SAMPLE_INTERVAL_S)
             try:
                 # watchdog 放在采样/日志之前：_emit 与 except 分支都会走
                 # logging，主线程持 logging 锁停摆时不能让它们挡在判死前面。
-                _watchdog_check(time.monotonic())
+                woke_at = time.monotonic()
+                _watchdog_check(woke_at)
+                if woke_at - slept_at >= _STALL_THRESHOLD_S:
+                    # 采样线程自己也断拍：不是主循环单独卡住。只写缓冲，随
+                    # _emit 的停摆窗口一起输出，避免把休眠当成停摆去排查。
+                    mark = (
+                        f"<进程整体冻结 {woke_at - slept_at:.1f}s：采样线程同时断拍，"
+                        "宿主休眠/挂起或主线程长时间持 GIL>"
+                    )
+                    _ring.append((slept_at, mark))
                 ts, sig = cls._sample()
                 if sig is not None:
                     _ring.append((ts, sig))

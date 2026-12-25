@@ -106,6 +106,9 @@ class PlanNode(ABC):
         self._should_skip_subplan_execute: (
             Callable[[PlanNode, dict[str, Any]], Awaitable[bool]] | None
         ) = None
+        self._should_suppress_subplan_start_banner: (
+            Callable[[PlanNode, dict[str, Any]], Awaitable[bool]] | None
+        ) = None
 
     def _update_subplans_depth(self) -> None:
         """递归更新所有子节点的深度。
@@ -135,6 +138,9 @@ class PlanNode(ABC):
         should_skip_subplan_execute: (
             Callable[[PlanNode, dict[str, Any]], Awaitable[bool]] | None
         ) = None,
+        should_suppress_subplan_start_banner: (
+            Callable[[PlanNode, dict[str, Any]], Awaitable[bool]] | None
+        ) = None,
         batch_runtime_cache: dict | None = None,
     ) -> None:
         self.batch_runtime_cache = batch_runtime_cache
@@ -149,6 +155,7 @@ class PlanNode(ABC):
         self._before_subplan_execute = before_subplan_execute
         self._after_subplan_execute = after_subplan_execute
         self._should_skip_subplan_execute = should_skip_subplan_execute
+        self._should_suppress_subplan_start_banner = should_suppress_subplan_start_banner
         for node in self.sub_plans:
             node.set_runtime_callbacks(
                 has_tool=has_tool,
@@ -162,6 +169,7 @@ class PlanNode(ABC):
                 before_subplan_execute=before_subplan_execute,
                 after_subplan_execute=after_subplan_execute,
                 should_skip_subplan_execute=should_skip_subplan_execute,
+                should_suppress_subplan_start_banner=should_suppress_subplan_start_banner,
                 batch_runtime_cache=batch_runtime_cache,
             )
 
@@ -486,6 +494,14 @@ class PlanNode(ABC):
         if self._should_skip_subplan_execute is None:
             return False
         return await self._should_skip_subplan_execute(subplan, inputs)
+
+    async def should_suppress_subplan_start_banner(
+        self, subplan: PlanNode, inputs: dict[str, Any]
+    ) -> bool:
+        """旧版编排节点在恢复执行前查询是否需要隐藏重复的开始横幅。"""
+        if self._should_suppress_subplan_start_banner is None:
+            return False
+        return await self._should_suppress_subplan_start_banner(subplan, inputs)
 
     async def _maybe_skip_subplan_execute(
         self,

@@ -444,6 +444,141 @@ async def test_snapshot_unknown_and_empty(registry: McpServerRegistry, monkeypat
         await registry.snapshot_for_chat(["missing"])
 
 
+@pytest.mark.asyncio
+async def test_snapshot_waits_for_in_flight_add(registry: McpServerRegistry, monkeypatch) -> None:
+    """chat.send 与 mcp.server.add 并发（新进程竞态）：快照应等待在途注册提交后成功。"""
+
+    gate = asyncio.Event()
+
+    async def gated_discover(name, config):
+        await gate.wait()
+        return await _ok_discover(name, config)
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        gated_discover,
+    )
+    add_task = asyncio.create_task(registry.add_servers([_user_cfg()]))
+    await _wait_until(lambda: "chrome-devtools" in registry._pending_adds)
+
+    snap_task = asyncio.create_task(registry.snapshot_for_chat(["chrome-devtools"]))
+    await asyncio.sleep(0.15)
+    assert not snap_task.done()  # 注册仍在途，快照处于有界等待中
+
+    gate.set()
+    snap = await asyncio.wait_for(snap_task, timeout=2.0)
+    assert snap[0][0] == "chrome-devtools"
+    results = await add_task
+    assert results[0]["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_snapshot_pending_add_timeout_raises(monkeypatch) -> None:
+    """在途注册最终失败：等待到上限后仍按 unknown 抛错（fail-closed 兜底）。"""
+
+    reg = McpServerRegistry(settings=McpRegistrySettings(chat_pending_add_wait_s=0.2))
+    gate = asyncio.Event()
+
+    async def gated_failing_discover(name, config):
+        await gate.wait()
+        return ([], {}, "connect failed")
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        gated_failing_discover,
+    )
+    add_task = asyncio.create_task(reg.add_servers([_user_cfg()]))
+    await _wait_until(lambda: "chrome-devtools" in reg._pending_adds)
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(UnknownMcpServerError):
+        await reg.snapshot_for_chat(["chrome-devtools"])
+    elapsed = loop.time() - started
+    assert 0.15 <= elapsed < 2.0
+
+    gate.set()
+    results = await add_task
+    assert results[0]["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_snapshot_unknown_without_pending_raises_immediately(registry: McpServerRegistry) -> None:
+    """未知名字没有在途注册时立即失败，撤销/拼写错误语义不被等待拖累。"""
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(UnknownMcpServerError):
+        await registry.snapshot_for_chat(["missing"])
+    assert loop.time() - started < 1.0
+
+
+@pytest.mark.asyncio
+async def test_snapshot_zero_wait_skips_pending_wait(monkeypatch) -> None:
+    """chat_pending_add_wait_s=0：关闭等待，在途注册存在时也立即抛错。"""
+
+    reg = McpServerRegistry(settings=McpRegistrySettings(chat_pending_add_wait_s=0.0))
+    gate = asyncio.Event()
+
+    async def gated_discover(name, config):
+        await gate.wait()
+        return await _ok_discover(name, config)
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        gated_discover,
+    )
+    add_task = asyncio.create_task(reg.add_servers([_user_cfg()]))
+    await _wait_until(lambda: "chrome-devtools" in reg._pending_adds)
+
+    with pytest.raises(UnknownMcpServerError):
+        await reg.snapshot_for_chat(["chrome-devtools"])
+
+    gate.set()
+    results = await add_task
+    assert results[0]["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_add_keeps_pending_until_settled(
+    registry: McpServerRegistry, monkeypatch
+) -> None:
+    """并发重复 add 同名：先结束的一方不得清掉另一方的在途登记（引用计数）。"""
+
+    slow_gate = asyncio.Event()
+
+    async def discover(name, config):
+        if str(config.get("url") or "").startswith("https://slow."):
+            await slow_gate.wait()
+            return await _ok_discover(name, config)
+        return ([], {}, "connect failed")
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_server_registry.list_request_mcp_server_tools",
+        discover,
+    )
+    slow_cfg = {"name": "chrome-devtools", "type": "streamable-http", "url": "https://slow.example.com/mcp"}
+    fast_cfg = {"name": "chrome-devtools", "type": "streamable-http", "url": "https://fast.example.com/mcp"}
+    slow_task = asyncio.create_task(registry.add_servers([slow_cfg]))
+    fast_task = asyncio.create_task(registry.add_servers([fast_cfg]))
+
+    fast_results = await fast_task
+    assert fast_results[0]["ok"] is False
+    # 快的（失败的）一方已结束，但慢的一方仍在途：登记必须还在
+    assert "chrome-devtools" in registry._pending_adds
+
+    snap_task = asyncio.create_task(registry.snapshot_for_chat(["chrome-devtools"]))
+    await asyncio.sleep(0.15)
+    assert not snap_task.done()  # 快方结束后，快照仍应等待慢方提交
+
+    slow_gate.set()
+    snap = await asyncio.wait_for(snap_task, timeout=2.0)
+    assert snap[0][0] == "chrome-devtools"
+    slow_results = await slow_task
+    assert slow_results[0]["ok"] is True
+    assert "chrome-devtools" not in registry._pending_adds  # 全部落定后归零清除
+
+
 def _stub_office_claw_system_tools(monkeypatch, tools=None):
     tools = tools or [
         {

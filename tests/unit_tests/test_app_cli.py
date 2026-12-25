@@ -3,7 +3,10 @@ import sys
 from types import SimpleNamespace
 
 from jiuwenswarm.channels.acp.app_acp import run_acp
-from jiuwenswarm.common.e2a.constants import E2A_RESPONSE_KIND_ACP_PROMPT_RESULT
+from jiuwenswarm.common.e2a.constants import (
+    E2A_RESPONSE_KIND_ACP_PROMPT_RESULT,
+    E2A_RESPONSE_KIND_E2A_CHUNK,
+)
 from jiuwenswarm.common.e2a.models import E2AProvenance, E2AResponse, utc_now_iso
 
 
@@ -134,3 +137,59 @@ def test_run_acp_passes_agent_server_url(monkeypatch):
         "--gateway-url",
         "ws://127.0.0.1:18092",
     ]
+
+
+def build_ack_chunk(jsonrpc_id, request_id, session_id):
+    return E2AResponse(
+        response_id=f"{request_id}:1",
+        request_id=request_id,
+        jsonrpc_id=jsonrpc_id,
+        sequence=1,
+        is_final=False,
+        status="in_progress",
+        response_kind=E2A_RESPONSE_KIND_E2A_CHUNK,
+        timestamp=utc_now_iso(),
+        provenance=E2AProvenance(
+            source_protocol="e2a",
+            converter="test",
+            converted_at=utc_now_iso(),
+            details={},
+        ),
+        channel="acp",
+        session_id=session_id,
+        is_stream=True,
+        body={
+            "event_type": "chat.invocation_ack",
+            "ack_only": True,
+            "accepted_request_id": request_id,
+        },
+    )
+
+
+def test_run_acp_ack_only_chunk_prints_result_instead_of_hanging(monkeypatch):
+    captured = {}
+    response = build_ack_chunk("rpc-ack", "req-ack", "sess-ack")
+    fake_proc = FakeProc([json.dumps(response.to_dict(), ensure_ascii=False) + "\n"])
+
+    monkeypatch.setattr("subprocess.Popen", lambda cmd, **kwargs: fake_proc)
+    monkeypatch.setattr(
+        "jiuwenswarm.channels.acp.app_acp.write_json_stdout",
+        lambda payload: captured.setdefault("output", payload),
+    )
+
+    exit_code = run_acp(
+        SimpleNamespace(
+            agent_server_url=None,
+            session_id="sess-ack",
+            args=["continue"],
+        )
+    )
+
+    assert exit_code == 0
+    output = captured.get("output")
+    assert isinstance(output, dict)
+    assert output.get("id") == "rpc-ack"
+    result = output.get("result")
+    assert isinstance(result, dict)
+    assert result.get("ack_only") is True
+    assert result.get("accepted_request_id") == "req-ack"

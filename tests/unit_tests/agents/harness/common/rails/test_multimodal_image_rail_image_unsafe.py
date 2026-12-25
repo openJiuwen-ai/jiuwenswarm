@@ -79,6 +79,60 @@ def _unsafe_error() -> Exception:
     )
 
 
+def _maas_image_sensitive_error() -> Exception:
+    return Exception(
+        "[181001] model call failed, reason: openAI API async stream error: "
+        "PermissionDeniedError: Error code: 403 - Input image may contain sensitive "
+        "information. Modify the request and try again."
+    )
+
+
+def _multiline_agentarts_error() -> Exception:
+    """agent-core 包装后的错误文本可能按行拼接，两个关键词不在同一行。"""
+
+    return Exception(
+        "BadRequestError: Error code: 400\n"
+        "the content of image_url.url\nfield is unsafe"
+    )
+
+
+def _read_file_image_message_with_literal_newlines() -> dict[str, Any]:
+    """压缩 / JSON 渲染后的单行形态：``Image file read`` 前缀 + 字面量 ``\\n`` 元信息。"""
+
+    return {
+        "role": "user",
+        "content": [
+            {
+                "type": "text",
+                "text": (
+                    "Image file read: E:\\imgs\\w2006_p28_0.png\\nformat: png\\n"
+                    "size_bytes: 5960"
+                ),
+            },
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,BBBB"}},
+        ],
+    }
+
+
+def _read_file_image_message_with_real_newlines() -> dict[str, Any]:
+    """真实 ReadFileTool 输出形态：真换行 + 多行元信息。"""
+
+    return {
+        "role": "user",
+        "content": [
+            {
+                "type": "text",
+                "text": (
+                    "Image file read: E:\\imgs\\w2006_p28_0.png\nformat: png\n"
+                    "size_bytes: 5960\ndimensions: 10x10\n"
+                    "Image bytes are attached as multimodal input and omitted from this tool result."
+                ),
+            },
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,BBBB"}},
+        ],
+    }
+
+
 def _texts(message: dict[str, Any]) -> list[str]:
     return [
         str(part["text"])
@@ -116,6 +170,81 @@ def test_on_model_exception_strips_images_and_retries_once() -> None:
     # read_file 注入的图：路径说明行保留，像素块换成省略说明。
     assert "Image loaded from read_file: E:\\imgs\\w2006_p28_0.png" in _texts(messages[1])
     assert "[image omitted: unsafe]" in _texts(messages[1])
+
+
+def test_on_model_exception_recognizes_maas_image_sensitive_403() -> None:
+    """MaaS 403 图片审核与 AgentArts 400 走同一条摘图重试路径。
+
+    真实 read_file 说明行使用 ``Image file read`` 前缀且元信息以字面量 ``\\n``
+    存放；摘图前建立的黑名单必须拿到干净路径，否则模型重读同一张图会二次 403。
+    """
+
+    messages = [_reference_image_message(), _read_file_image_message_with_literal_newlines()]
+    ctx, retries = _ctx(messages, exception=_maas_image_sensitive_error())
+    rail = MultimodalImageRail(enable_image_multimodal=True)
+
+    asyncio.run(rail.on_model_exception(ctx))
+
+    assert retries == [0.0]
+    assert not _has_image_block(messages[0])
+    assert not _has_image_block(messages[1])
+    assert "[image #1 omitted: unsafe]" in _texts(messages[0])
+    assert "[image omitted: unsafe]" in _texts(messages[1])
+    blocked = unsafe_image_paths(ctx=ctx)
+    assert blocked is not None
+    assert "/tmp/a.png" in blocked
+    assert "E:\\imgs\\w2006_p28_0.png" in blocked
+
+
+def test_on_model_exception_recognizes_multiline_agentarts_error() -> None:
+    """错误文本跨行时仍命中：识别词不能因两个关键词分行而漏降级。"""
+
+    messages = [_reference_image_message()]
+    ctx, retries = _ctx(messages, exception=_multiline_agentarts_error())
+    rail = MultimodalImageRail(enable_image_multimodal=True)
+
+    asyncio.run(rail.on_model_exception(ctx))
+
+    assert retries == [0.0]
+    assert not _has_image_block(messages[0])
+    assert "[image #1 omitted: unsafe]" in _texts(messages[0])
+    blocked = unsafe_image_paths(ctx=ctx)
+    assert blocked is not None
+    assert "/tmp/a.png" in blocked
+
+
+def test_on_model_exception_blacklists_real_newline_read_file_path() -> None:
+    """真实 read_file 输出（真换行 + 多行元信息）也能取到黑名单路径。"""
+
+    messages = [_read_file_image_message_with_real_newlines()]
+    ctx, retries = _ctx(messages, exception=_maas_image_sensitive_error())
+    rail = MultimodalImageRail(enable_image_multimodal=True)
+
+    asyncio.run(rail.on_model_exception(ctx))
+
+    assert retries == [0.0]
+    assert not _has_image_block(messages[0])
+    assert "[image omitted: unsafe]" in _texts(messages[0])
+    blocked = unsafe_image_paths(ctx=ctx)
+    assert blocked is not None
+    assert "E:\\imgs\\w2006_p28_0.png" in blocked
+
+
+def test_on_model_exception_ignores_plain_403() -> None:
+    """普通鉴权 / 代理 403 不带图片审核措辞，不得触发摘图重试。"""
+
+    messages = [_reference_image_message()]
+    ctx, retries = _ctx(
+        messages,
+        exception=Exception("PermissionDeniedError: Error code: 403 - permission denied"),
+    )
+    rail = MultimodalImageRail(enable_image_multimodal=True)
+
+    asyncio.run(rail.on_model_exception(ctx))
+
+    assert retries == []
+    assert _has_image_block(messages[0])
+    assert "[image #1 attached]" in _texts(messages[0])
 
 
 def test_on_model_exception_retries_only_once() -> None:
@@ -236,3 +365,70 @@ def test_unsafe_paths_are_visible_without_ctx() -> None:
     mark_unsafe_image_paths(SimpleNamespace(extra={}, agent=None), ["/tmp/a.png"], agent=agent)
 
     assert unsafe_image_paths(agent=agent) == ["/tmp/a.png"]
+
+
+def _base_model_error(message: str) -> Exception:
+    from openjiuwen.core.common.exception.codes import StatusCode
+    from openjiuwen.core.common.exception.errors import build_error
+
+    return build_error(StatusCode.MODEL_CALL_FAILED, error_msg=message)
+
+
+def test_base_error_agentarts_unsafe_keeps_code_and_event_classification() -> None:
+    """AgentArts 400 图片拦截：不覆盖 BaseError.code，最终错误帧仍命中 image_url_unsafe。"""
+
+    from jiuwenswarm.server.utils.stream_utils import (
+        build_chat_error_event,
+        default_internal_error_code,
+    )
+
+    exc = _base_model_error(str(_unsafe_error()))
+    original_code = exc.code
+    original_str = str(exc)
+    original_dict = exc.to_dict()
+    ctx, retries = _ctx([_reference_image_message()], exception=exc)
+    rail = MultimodalImageRail(enable_image_multimodal=True)
+
+    asyncio.run(rail.on_model_exception(ctx))
+
+    assert retries == [0.0]
+    assert exc.code == original_code
+    assert isinstance(exc.code, int)
+    assert str(exc) == original_str
+    assert exc.to_dict() == original_dict
+    event = build_chat_error_event(
+        exc,
+        str(exc),
+        default_code=default_internal_error_code(str(exc)),
+    )
+    assert event["code"] == "image_url_unsafe"
+
+
+def test_base_error_maas_403_keeps_code_and_not_forced_image_unsafe() -> None:
+    """MaaS 403 仍触发摘图重试，但不得通过覆写 code 强加 image_url_unsafe 分类。"""
+
+    from jiuwenswarm.server.utils.stream_utils import (
+        build_chat_error_event,
+        default_internal_error_code,
+    )
+
+    exc = _base_model_error(str(_maas_image_sensitive_error()))
+    original_code = exc.code
+    original_str = str(exc)
+    original_dict = exc.to_dict()
+    ctx, retries = _ctx([_reference_image_message()], exception=exc)
+    rail = MultimodalImageRail(enable_image_multimodal=True)
+
+    asyncio.run(rail.on_model_exception(ctx))
+
+    assert retries == [0.0]
+    assert exc.code == original_code
+    assert isinstance(exc.code, int)
+    assert str(exc) == original_str
+    assert exc.to_dict() == original_dict
+    event = build_chat_error_event(
+        exc,
+        str(exc),
+        default_code=default_internal_error_code(str(exc)),
+    )
+    assert event["code"] == "internal_error"

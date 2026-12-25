@@ -352,7 +352,7 @@ sequenceDiagram
     S->>A: 执行（workspace 配额门禁 / thinking 注入 / MCP 池）
     A-->>S: AgentResponseChunk × N
 
-    S->>E: e2a_response_from_agent_chunk（5 条分派规则，HITL 特判非终态）
+    S->>E: e2a_response_from_agent_chunk（6 条分派规则，HITL/ACK-only 特判非终态）
     E-->>S: E2AResponse(kind/status/sequence/is_final)
     S->>E: e2a_response_to_acp_jsonrpc_response（投影；不适用返回 None）
     E-->>S: ACP session/update 形状
@@ -423,7 +423,7 @@ store.get(key) / store.set(key, value) / store.delete(key)   # 明文进出
 # ── e2a（全路径导入，无门面） ──
 from jiuwenswarm.common.e2a.gateway_normalize import (
     message_to_e2a_or_fallback,     # 入站唯一正门
-    e2a_response_from_agent_chunk,  # chunk → E2AResponse（5 条分派规则）
+    e2a_response_from_agent_chunk,  # chunk → E2AResponse（6 条分派规则）
     e2a_response_to_agent_chunk,    # 逆向
 )
 from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request

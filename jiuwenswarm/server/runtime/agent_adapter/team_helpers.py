@@ -51,7 +51,7 @@ from jiuwenswarm.server.runtime.session.session_metadata import (
 )
 from jiuwenswarm.server.runtime.session.session_history import append_history_record
 from jiuwenswarm.agents.harness.team.handlers.team_monitor_handler import TeamMonitorHandler
-from jiuwenswarm.server.utils.stream_utils import parse_stream_chunk
+from jiuwenswarm.server.utils.stream_utils import build_chat_error_event, parse_stream_chunk
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.server.runtime.agent_adapter.evolution_helpers import (
     EvolutionProgressStatus,
@@ -635,10 +635,10 @@ async def _prepare_first_team_request(
             AgentResponseChunk(
                 request_id=request_id,
                 channel_id=channel_id,
-                payload={
-                    "event_type": "chat.error",
-                    "error": "Team runtime is not active, please restart the task",
-                },
+                payload=build_chat_error_event(
+                    {"code": "team_runtime_inactive"},
+                    "Team runtime is not active, please restart the task",
+                ),
                 is_complete=False,
             ),
             _team_processing_done_chunk(request_id, channel_id, session_id),
@@ -1452,6 +1452,8 @@ def _broadcast_event(
     tm = get_team_manager(channel_id)
     if event and event.get("event_type") == 'team.error':
         event.update({"event_type": "chat.error"})
+        if not str(event.get("code") or "").strip():
+            event["code"] = "team_member_error"
     tm.broadcast_event(session_id, event)
     # Track team-building events so chat.final can be gated correctly.
     if (not tm.has_seen_team_events(session_id)) and event.get("event_type") in _TEAM_BUILDING_EVENT_TYPES:
@@ -2047,6 +2049,16 @@ _ASK_USER_RESEND_MAX = max(
 )
 
 
+async def _resend_sleep(seconds: float) -> None:
+    """Indirection over ``asyncio.sleep`` so tests can gate watchdog ticks.
+
+    The resend interval is wall-clock paced; tests that must not depend on
+    event-loop scheduling latency (loaded CI workers) monkeypatch this hook
+    with a deterministically released gate instead.
+    """
+    await asyncio.sleep(seconds)
+
+
 async def _resend_ask_user_loop(
     channel_id: str | None,
     session_id: str,
@@ -2061,7 +2073,7 @@ async def _resend_ask_user_loop(
     """
     request_id = str(event.get("request_id") or "")
     for attempt in range(1, _ASK_USER_RESEND_MAX + 1):
-        await asyncio.sleep(_ASK_USER_RESEND_INTERVAL_S)
+        await _resend_sleep(_ASK_USER_RESEND_INTERVAL_S)
         logger.warning(
             "[TeamHelpers] ask_user card not answered; resending:"
             " channel_id=%s session_id=%s request_id=%s attempt=%s/%s",
@@ -2742,7 +2754,10 @@ async def process_team_message_stream(
         yield AgentResponseChunk(
             request_id=rid,
             channel_id=channel_id,
-            payload={"event_type": "chat.error", "error": str(exc)},
+            payload=build_chat_error_event(
+                {"code": "team_create_failed"},
+                str(exc),
+            ),
             is_complete=False,
         )
         yield AgentResponseChunk(
@@ -2800,7 +2815,16 @@ async def process_team_message_stream(
                 "display_level": slash_result.get("display_level"),
             }
             payload = (
-                {"event_type": "chat.error", "error": content, **slash_meta}
+                {
+                    "event_type": "chat.error",
+                    "code": str(
+                        slash_result.get("code")
+                        or slash_result.get("error_code")
+                        or "team_slash_command_failed"
+                    ),
+                    "error": content,
+                    **slash_meta,
+                }
                 if result_type == "error"
                 else {"event_type": "chat.final", "content": content, **slash_meta}
             )
@@ -2836,7 +2860,16 @@ async def process_team_message_stream(
                 "display_level": slash_result.get("display_level"),
             }
             payload = (
-                {"event_type": "chat.error", "error": content, **slash_meta}
+                {
+                    "event_type": "chat.error",
+                    "code": str(
+                        slash_result.get("code")
+                        or slash_result.get("error_code")
+                        or "team_slash_command_failed"
+                    ),
+                    "error": content,
+                    **slash_meta,
+                }
                 if result_type == "error"
                 else {"event_type": "chat.final", "content": content, **slash_meta}
             )
@@ -3007,6 +3040,7 @@ async def process_team_message_stream(
                             channel_id=channel_id,
                             payload={
                                 "event_type": "chat.error",
+                                "code": "team_interact_failed",
                                 "error": error_msg,
                             },
                             is_complete=False,
@@ -3253,7 +3287,10 @@ async def process_team_message_stream(
             yield AgentResponseChunk(
                 request_id=rid,
                 channel_id=channel_id,
-                payload={"event_type": "chat.error", "error": str(exc)},
+                payload=build_chat_error_event(
+                    {"code": "team_internal_error"},
+                    str(exc),
+                ),
                 is_complete=False,
             )
 
@@ -3551,6 +3588,7 @@ async def _consume_stream_with_query(
                         session_id,
                         {
                             "event_type": "chat.error",
+                            "code": "team_interact_failed",
                             "error": error_msg,
                             "reason": reason,
                             "session_id": session_id,

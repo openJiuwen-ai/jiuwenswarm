@@ -1325,6 +1325,30 @@ def read_default_headers() -> dict[str, str] | None:
     return parse_default_headers(read_default_headers_raw())
 
 
+def read_default_headers_live() -> dict[str, str] | None:
+    """Read the latest Formula-B default_headers, bypassing the sealed overlay.
+
+    Mid-request credential re-auth must observe a rotation that happened after
+    ``_bind_request_env_overlay`` sealed the request snapshot. Same aliases and
+    fallback as :func:`read_default_headers_raw`, but through
+    :func:`read_env_live`: the live tip wins and an absent live key does not
+    fall back to the sealed overlay.
+    """
+    for env_key in _DEFAULT_HEADERS_ALIASES:
+        raw = read_env_live(env_key, "")
+        if raw.strip():
+            return parse_default_headers(raw.strip())
+    api_key = read_env_live("API_KEY", "").strip()
+    if api_key and api_key != "huawei-maas-session":
+        return None
+    for env_key in _DEFAULT_HEADERS_FALLBACK_ALIASES:
+        raw = read_env_live(env_key, "")
+        text = raw.strip()
+        if text.startswith("{") and text.endswith("}"):
+            return parse_default_headers(text)
+    return None
+
+
 def is_sensitive_env_name(name: str) -> bool:
     lower = name.lower()
     return (

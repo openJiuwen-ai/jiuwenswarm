@@ -3,6 +3,7 @@
 from __future__ import annotations
 import logging
 from typing import Any
+from jiuwenswarm.server.runtime.agent_adapter.abort_marker_scrub import scrub_abort_markers
 from jiuwenswarm.server.runtime.agent_adapter.refusal_text_scrub import is_refusal_scrub_control
 from jiuwenswarm.server.runtime.agent_adapter.todo_close_text_hold import is_todo_close_control
 from jiuwenswarm.agents.harness.common.tools.deepresearch.deepresearch_rewrite_fast_path import (
@@ -14,13 +15,19 @@ from jiuwenswarm.agents.harness.common.tools.deepresearch.deepresearch_rewrite_h
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
     convert_interactions_to_ask_user_question,
 )
+from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
+    TURN_COMPLETE_STREAM_TYPE,
+)
 from jiuwenswarm.server.runtime.agent_adapter.subagent_stream import try_handle_subagent_chunk
 from jiuwenswarm.server.utils.stream_utils import (
     build_chat_error_event,
     build_tool_result_payload,
+    default_internal_error_code,
+    extract_chat_error_message,
     normalize_context_usage_payload,
     parse_ask_user_question_payload,
 )
+from jiuwenswarm.common.chat_final import strip_outbound_reply_envelope
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.server.runtime.agent_adapter.deep.pure_helpers import (
     _extract_usage_metadata,
@@ -137,6 +144,20 @@ def _drain_final_content_to_deltas(
     if parsed.get("event_type") != "chat.final":
         return []
     content = str(parsed.get("content") or "")
+    # agent-core abort placeholders are context-integrity devices, not replies.
+    # Scrub before the empty/dedup checks so a marker-only final is treated as
+    # (scrubbed) content rather than being forwarded verbatim to the bubble.
+    scrubbed = scrub_abort_markers(content)
+    if scrubbed != content:
+        content = scrubbed
+        parsed["content"] = scrubbed
+    # 出站回复信封是协议外衣，不是可见正文：重路由/去重前先去掉正文两端标记。
+    # 仅含信封 → 空串（等同空 final 丢弃）；包裹实质正文 → 只把去壳后的纯正文送达；
+    # 正文中间提及标记不受端锚定剥离影响。
+    normalized = strip_outbound_reply_envelope(content)
+    if normalized != content:
+        content = normalized
+        parsed["content"] = normalized
     stripped = content.strip()
     if not stripped:
         return []
@@ -195,6 +216,7 @@ def _fast_path_chunks(
         payload = {
             "event_type": "chat.error",
             "error": f"改写失败（{code}）：{result.message}",
+            "code": code,
             "status": "error",
             "error_code": code,
         }
@@ -433,10 +455,13 @@ def _parse_stream_chunk(
 
             if chunk_type == ERROR_EVENT_TYPE:
                 err_payload = payload if isinstance(payload, dict) else {}
+                code = str(err_payload.get("code") or "execution_error")
+                message = str(err_payload.get("message") or err_payload.get("error") or "execution error")
                 return {
                     "event_type": ERROR_EVENT_TYPE,
-                    "code": err_payload.get("code", "execution_error"),
-                    "message": err_payload.get("message", "execution error"),
+                    "code": code,
+                    "error": message,
+                    "message": message,
                     "goal": err_payload.get("goal"),
                 }
 
@@ -467,7 +492,12 @@ def _parse_stream_chunk(
                             ),
                             "任务执行失败",
                         )
-                    return build_chat_error_event({}, error or "任务执行失败")
+                    metadata = (payload.get("metadata") if isinstance(payload, dict)
+                                else getattr(payload, "metadata", None))
+                    error = error or "任务执行失败"
+                    return build_chat_error_event(
+                        metadata, error, default_code=default_internal_error_code(error)
+                    )
                 if inner_val == "task_interaction":
                     # native-harness ask_user interrupts
                     # surface here without __interaction__ payloads reaching
@@ -540,8 +570,11 @@ def _parse_stream_chunk(
             if chunk_type == "answer":
                 if isinstance(payload, dict):
                     if payload.get("result_type") == "error":
+                        message = payload.get("output", "未知错误")
                         return build_chat_error_event(
-                            payload, payload.get("output", "未知错误")
+                            payload,
+                            message,
+                            default_code=default_internal_error_code(message),
                         )
                     output = payload.get("output", {})
                     if isinstance(output, dict) and output.get("result_type") == "error":
@@ -549,8 +582,11 @@ def _parse_stream_chunk(
                             "[interface_deep] nested_answer_error_detected output=%s",
                             output.get("output", "未知错误"),
                         )
+                        message = output.get("output", "未知错误")
                         return build_chat_error_event(
-                            output, output.get("output", "未知错误")
+                            output,
+                            message,
+                            default_code=default_internal_error_code(message),
                         )
                     content = (
                         output.get("output", "") if isinstance(output, dict) else str(output)
@@ -640,12 +676,12 @@ def _parse_stream_chunk(
                 )
 
             if chunk_type == "error":
-                error_msg = (
-                    payload.get("error", str(payload))
-                    if isinstance(payload, dict)
-                    else str(payload)
+                message = extract_chat_error_message(payload)
+                return build_chat_error_event(
+                    payload,
+                    message,
+                    default_code=default_internal_error_code(message),
                 )
-                return build_chat_error_event(payload, error_msg)
 
             if chunk_type == "retry_notification":
                 if isinstance(payload, dict):
@@ -704,6 +740,17 @@ def _parse_stream_chunk(
                     }
                 return None
 
+            # TurnFinalizerRail 的回合终态帧（S3 契约 §5.2）：透传 outcome 与
+            # payload。钩子在 answer 帧之前写入，适配层流循环先暂存、待本回合
+            # chat.final（失败回合为错误终态帧）出站后再转发（J12）。
+            if chunk_type == TURN_COMPLETE_STREAM_TYPE:
+                if isinstance(payload, dict):
+                    return {
+                        "event_type": TURN_COMPLETE_STREAM_TYPE,
+                        **payload,
+                    }
+                return None
+
             if chunk_type == "thinking":
                 return {
                     "event_type": "chat.processing_status",
@@ -717,6 +764,11 @@ def _parse_stream_chunk(
                 if isinstance(payload, dict) and payload.get("todo_meta") is not None:
                     result["todo_meta"] = payload["todo_meta"]
                 return result
+
+            if (chunk_type in ("task.start", "task.complete", "task.update")
+                    and isinstance(payload, dict) and payload.get("source") == "todo"):
+                from jiuwenswarm.common.flash_task_snapshot import flash_task_payload
+                return flash_task_payload(chunk_type, payload)
 
             if chunk_type == "task.start":
                 if isinstance(payload, dict):
@@ -923,10 +975,13 @@ def _parse_stream_chunk(
             if interaction_evt == ERROR_EVENT_TYPE:
                 err_payload = chunk.get("payload")
                 err_payload = err_payload if isinstance(err_payload, dict) else {}
+                code = str(err_payload.get("code") or "execution_error")
+                message = str(err_payload.get("message") or err_payload.get("error") or "execution error")
                 return {
                     "event_type": ERROR_EVENT_TYPE,
-                    "code": err_payload.get("code", "execution_error"),
-                    "message": err_payload.get("message", "execution error"),
+                    "code": code,
+                    "error": message,
+                    "message": message,
                     "goal": err_payload.get("goal"),
                 }
             if chunk.get("result_type") == "error":
@@ -934,15 +989,21 @@ def _parse_stream_chunk(
                     "[interface_deep] top_level_chunk_error_detected output=%s",
                     chunk.get("output", "未知错误"),
                 )
-                return build_chat_error_event(chunk, chunk.get("output", "未知错误"))
+                message = chunk.get("output", "未知错误")
+                return build_chat_error_event(
+                    chunk, message, default_code=default_internal_error_code(message)
+                )
             output_payload = chunk.get("output")
             if isinstance(output_payload, dict) and output_payload.get("result_type") == "error":
                 logger.warning(
                     "[interface_deep] nested_chunk_error_detected output=%s",
                     output_payload.get("output", "未知错误"),
                 )
+                message = output_payload.get("output", "未知错误")
                 return build_chat_error_event(
-                    output_payload, output_payload.get("output", "未知错误")
+                    output_payload,
+                    message,
+                    default_code=default_internal_error_code(message),
                 )
             output = chunk.get("output", "")
             if output:

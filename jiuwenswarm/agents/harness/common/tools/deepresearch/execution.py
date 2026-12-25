@@ -20,6 +20,7 @@ from typing import Any, Awaitable, Callable, Literal, Mapping
 
 from openjiuwen.core.foundation.tool import tool
 
+from jiuwenswarm.common.mcp_call_timeout_patch import mark_cancel_translated_to_result
 from jiuwenswarm.common.schema.ask_user import (
     AskUserResponse,
     AskUserResponseError,
@@ -1299,13 +1300,18 @@ async def _guard_user_stop(
 ) -> Any:
     """工具级用户停止守卫（修复点1b）。
 
-    外部 task.cancel() 在工具 await 点注入 CancelledError 时，转译为
-    stopped 业务终态（phase 回落 new 并保留 conversation_id）：历史中
-    呈现可续跑口径并保留 checkpoint 认领能力，而不是落入 ability_manager
-    的通用 [Interrupted] 分支（拿不到 conversation_id，模型无从引导用户
-    续跑）。CancelledError 被吞掉后 ReAct 循环正常收敛；会话级取消仍由
-    react_agent 的外部取消处理器兜底。
+    CancelledError 落在研究执行 await 点时转译为 stopped 业务终态
+    （phase 回落 new 并保留 conversation_id）：快照保留可续跑口径与
+    checkpoint 认领能力，而不是落入 ability_manager 的通用 [Interrupted]
+    分支（拿不到 conversation_id，模型无从引导用户续跑）。SDK 内部停止
+    （无任务取消请求）吞掉 CancelledError 后 ReAct 循环正常收敛。外部
+    task.cancel() 不在此归零取消计数：Task.cancelling() 是
+    turn_finalizer_rail / acp_output_tools 的取消信号，守卫也无法区分
+    用户停止与会话级取消/断连；改为在任务上记录转译级别，由 AM 期限入口
+    仅豁免该级别的重抛（见 mark_cancel_translated_to_result）。
     """
+    task = asyncio.current_task()
+    pending = task.cancelling() if task is not None else 0
     try:
         return await awaitable
     except asyncio.CancelledError:
@@ -1316,7 +1322,13 @@ async def _guard_user_stop(
             context.tool_call_id,
             conversation_id,
         )
-        return _stopped_result(context, state, conversation_id)
+        result = _stopped_result(context, state, conversation_id)
+        # 仅确认本次转译的单次取消：任务取消计数保留（收尾判定与 ACP 取消
+        # 检测仍可见），AM 期限入口对恰好该级别的取消豁免重抛，停止指引得以
+        # 送达模型。已有取消、更高级别的重复取消和工具期限语义保持原样。
+        if task is not None and task.cancelling() == pending + 1:
+            mark_cancel_translated_to_result(task)
+        return result
 
 
 def _query_matches_stopped_claim(query: str, state: Mapping[str, Any]) -> bool:

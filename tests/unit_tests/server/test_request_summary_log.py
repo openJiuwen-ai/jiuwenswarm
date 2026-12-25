@@ -21,7 +21,7 @@ from jiuwenswarm.server.request_summary_log import (
 
 @pytest.fixture(autouse=True)
 def _reset_toggle_cache():
-    """开关/级别 TTL 缓存在每个用例前后清空，避免用例间串味。"""
+    """每个用例前后把开关/级别快照重建为默认值，避免用例间串味。"""
     rsl.reset_request_summary_cache()
     yield
     rsl.reset_request_summary_cache()
@@ -338,20 +338,20 @@ def test_emit_request_summary_never_raises(
 
 
 def _disable_by_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    from jiuwenswarm.gateway.config.logging import access as logging_access
+    """把「配置里关掉汇总」的效果注入快照。
 
-    monkeypatch.setattr(
-        logging_access,
-        "get_logging_config_section_sync",
-        lambda: {"request_summary": {"enabled": False}},
-        raising=True,
-    )
+    开关不再惰性读配置（那样会在请求收尾的 loop 线程上死锁，
+    见 2026-12-15 事故 E-1215-1456-a84c），所以这里直接把配置喂给
+    快照刷新入口，而不是 patch 同步读取函数。
+    """
+    rsl.refresh_request_summary_snapshot({"request_summary": {"enabled": False}})
 
 
 def test_emit_request_summary_disabled_by_env(
     monkeypatch: pytest.MonkeyPatch, caplog
 ) -> None:
     monkeypatch.setenv(rsl._ENV_ENABLED, "0")
+    rsl.refresh_request_summary_snapshot(None)
     with caplog.at_level(logging.INFO, logger="jiuwenswarm.server.request_summary"):
         emit_request_summary({"rid": "req-off", "total_ms": 1.0})
     assert not caplog.records
@@ -379,12 +379,18 @@ def test_emit_request_summary_env_true_overrides_config(
 
 def test_summary_level_prefers_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(rsl._ENV_LEVEL, "warning")
+    rsl.refresh_request_summary_snapshot(None)
     assert rsl._summary_level() == logging.WARNING
 
 
-def test_toggle_cache_resolves_once_within_ttl(
+def test_emit_does_not_read_config_on_the_emit_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """回归：emit 路径不得触碰同步配置读取（run_awaitable 的死锁入口）。
+
+    2026-12-15 事故里，请求收尾的 finally 同步读配置 → 临时线程 join()
+    → 主循环死锁 → faulthandler 150s 后 _exit(1)。
+    """
     from jiuwenswarm.gateway.config.logging import access as logging_access
 
     calls: list[int] = []
@@ -400,13 +406,21 @@ def test_toggle_cache_resolves_once_within_ttl(
         _fake_section,
         raising=True,
     )
-    assert rsl._summary_enabled() is False
-    assert rsl._summary_enabled() is False
-    # TTL 内只解析一次，避免逐条汇总都走同步配置读取（临时线程）。
-    assert calls == [1]
     rsl.reset_request_summary_cache()
+    emit_request_summary({"rid": "req-noread", "total_ms": 1.0})
+    assert calls == []
+
+
+def test_snapshot_refresh_is_cheap_and_repeatable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """快照读不随调用次数变化，且刷新后立即生效。"""
+    monkeypatch.delenv(rsl._ENV_ENABLED, raising=False)
+    rsl.refresh_request_summary_snapshot({"request_summary": {"enabled": False}})
     assert rsl._summary_enabled() is False
-    assert calls == [1, 1]
+    assert rsl._summary_enabled() is False
+    rsl.refresh_request_summary_snapshot({"request_summary": {"enabled": True}})
+    assert rsl._summary_enabled() is True
 
 
 # ---------------------------------------------------------------------------
@@ -498,3 +512,64 @@ def test_non_chat_request_leaves_hitl_registration_alone(
     _emit(_chat_request("rid-rpc", "sess-3", method="mcp.server.list"), t0_wall=1005.0)
     assert collector._hitl_asks["sess-3"] == ("rid-ask", 1000.0)
     assert "hitl_wait_total_ms" not in captured[-1]
+
+
+def _build_steer_summary(control_outcome: dict | None) -> dict:
+    return build_summary_payload(
+        request=_chat_request("steer-1", "sess-steer", method="chat.steer"),
+        pipeline_status="ok",
+        pipeline_error=None,
+        error_class="none",
+        t0_monotonic=10.0,
+        t_end_monotonic=10.0026,
+        t0_wall=10.0,
+        perf=None,
+        control_outcome=control_outcome,
+    )
+
+
+def test_build_summary_payload_renders_control_outcome() -> None:
+    """控制类请求的业务结局单独成字段，pipeline 平面的 status 语义不变。"""
+    payload = _build_steer_summary(
+        {"status": "not_applied", "reason": "RUN_NOT_ACTIVE", "supported": None}
+    )
+    assert payload["status"] == "ok"
+    assert payload["semantic_status"] == "not_applied"
+    assert payload["semantic_reason"] == "RUN_NOT_ACTIVE"
+    assert "semantic_supported" not in payload
+
+
+def test_build_summary_payload_renders_capability_probe() -> None:
+    payload = _build_steer_summary(
+        {"status": "capability", "reason": "RUN_NOT_ACTIVE", "supported": False}
+    )
+    assert payload["semantic_status"] == "capability"
+    assert payload["semantic_supported"] is False
+    assert payload["semantic_reason"] == "RUN_NOT_ACTIVE"
+
+
+def test_build_summary_payload_omits_absent_control_outcome_fields() -> None:
+    payload = _build_steer_summary({"status": "accepted"})
+    assert payload["semantic_status"] == "accepted"
+    assert "semantic_reason" not in payload
+    assert "semantic_supported" not in payload
+    plain = _build_steer_summary(None)
+    assert not any(key.startswith("semantic_") for key in plain)
+
+
+def test_pipeline_summary_consumes_recorded_control_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """流水线出口读取 handler 记录的业务结局，且只读取一次。"""
+    from jiuwenswarm.perf.collector import PerfCollector
+
+    captured = _capture_summary(monkeypatch, PerfCollector())
+    rsl.record_control_outcome(status="not_applied", reason="RUN_NOT_ACTIVE")
+
+    _emit(_chat_request("steer-1", "sess-steer", method="chat.steer"), t0_wall=1000.0)
+    assert captured[-1]["semantic_status"] == "not_applied"
+    assert captured[-1]["semantic_reason"] == "RUN_NOT_ACTIVE"
+
+    _emit(_chat_request("steer-2", "sess-steer", method="chat.steer"), t0_wall=1001.0)
+    assert "semantic_status" not in captured[-1]
+    assert rsl.consume_control_outcome() is None

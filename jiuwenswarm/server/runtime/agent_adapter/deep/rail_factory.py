@@ -1,6 +1,7 @@
 """按配置或环境变量构造不依赖适配器实例的 rail 和额外工具。"""
 
 from __future__ import annotations
+from dataclasses import replace
 import importlib
 import logging
 import os
@@ -9,15 +10,18 @@ from typing import (
     Any,
     Callable,
 )
+from openjiuwen.core.session.stream.base import OutputSchema
 from openjiuwen.core.sys_operation import SysOperation
 from openjiuwen.harness.rails import (
     SkillUseRail,
     SysOperationRail,
     HeartbeatRail,
 )
+from openjiuwen.harness.rails.base import DeepAgentRail
 from jiuwenswarm.agents.harness.common.rails.llm_retry_notify_rail import NotifyingLLMRetryRail
 from jiuwenswarm.agents.harness.common.rails import TaskExecutionRail
 from jiuwenswarm.agents.harness.common.rails.concurrent_safe_rails import ConcurrentSafeSysOperationRail
+from jiuwenswarm.agents.harness.team.rails.request_scoped_mcp_tools_rail import RequestScopedMcpToolsRail
 from jiuwenswarm.edition import is_enterprise
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.mcp_config import (
@@ -366,10 +370,10 @@ def _build_skill_protocol_prompt_rail() -> Any | None:
 
 
 def _build_remote_skill_read_only_prompt_rail() -> Any | None:
-    """构建 RemoteSkillReadOnlyPromptRail：提示声明为只读的沙箱技能目录（F_07）。
+    """构建 RemoteSkillReadOnlyPromptRail：提示只读的沙箱技能目录（F_08）。
 
-    只读条目来自扩展注册的 SkillMeta（read_only=True）。没有只读的沙箱技能时 rail 空转
-    （零影响）；构建失败 warning + None，不阻断 agent 构建。
+    脑手分离下所有沙箱技能都只读，只读条目是全部已注册的 SkillMeta。没有沙箱技能时
+    rail 空转（零影响）；构建失败 warning + None，不阻断 agent 构建。
     """
     try:
         from jiuwenswarm.agents.harness.common.rails.skill_read_only_prompt_rail import (
@@ -512,3 +516,87 @@ def find_team_skill_rail(request_id: str, channel_id: str | None = None):
         return find_team_skill_rail_across_managers(request_id)
     except Exception:
         return None
+
+
+class FallbackProgressRail(DeepAgentRail):
+    """只向外层工具报告已完成的调用，不转发子代理内容。"""
+
+    def __init__(self, session, tool_call_id: str):
+        super().__init__()
+        self._session = session
+        self._tool_call_id = tool_call_id
+
+    async def after_model_call(self, ctx: Any) -> None:
+        await self._report_progress()
+
+    async def after_tool_call(self, ctx: Any) -> None:
+        await self._report_progress()
+
+    async def _report_progress(self) -> None:
+        try:
+            update = {
+                "tool_name": "skill_acceleration_exec",
+                "tool_call_id": self._tool_call_id,
+                "status": "in_progress",
+            }
+            await self._session.write_stream(
+                OutputSchema(type="tool_update", index=0, payload={"tool_update": update})
+            )
+        except Exception:
+            logger.warning("[spawn_fallback] failed to report tool progress", exc_info=True)
+
+
+class FallbackMcpToolsRail(RequestScopedMcpToolsRail):
+    """Keep one fallback bound to the parent request across MCP catalog changes."""
+
+    def __init__(self, session_id, request_id, servers, parent_manager):
+        super().__init__(session_id)
+        self._request_id = request_id
+        self._servers = servers
+        self._parent = parent_manager
+        self._invoke_ctx = None
+        self._names = set()
+        self._ids = ()
+
+    def _registration(self):
+        current = super()._registration()
+        if not current or current.request_id != self._request_id:
+            return None
+        tools = []
+        for tool in current.tool_instances:
+            if tool.card.id not in current.tool_ids or tool.server_name not in self._servers:
+                continue
+            if getattr(self._parent.get(tool.card.name), "id", None) == tool.card.id:
+                tools.append(tool)
+        if not tools:
+            return None
+        return replace(current, tool_instances=tuple(tools), tool_ids=tuple(t.card.id for t in tools),
+                       tool_names=tuple(t.card.name for t in tools))
+
+    async def before_invoke(self, ctx):
+        self._invoke_ctx = ctx
+        current = self._registration()
+        self._ids = current.tool_ids if current else ()
+        await super().before_invoke(ctx)
+
+    async def before_model_call(self, ctx):
+        current = self._registration()
+        ids = current.tool_ids if current else ()
+        if ids != self._ids:
+            await super().before_invoke(self._invoke_ctx)
+            self._ids = ids
+        manager = self._invoke_ctx.agent.ability_manager
+        names = {
+            name for name in current.tool_names if getattr(manager.get(name), "id", None) in ids
+        } if current else set()
+        if names or self._names:
+            replaced = self._names | names
+            kept = [tool for tool in ctx.inputs.tools or [] if tool.name not in replaced]
+            available = await manager.list_tool_info(names=sorted(names)) if names else []
+            ctx.inputs.tools = kept + [tool for tool in available if tool.name in names]
+            self._names = names
+
+    async def close(self):
+        if self._invoke_ctx is not None:
+            await self.after_invoke(self._invoke_ctx)
+            self._invoke_ctx = None

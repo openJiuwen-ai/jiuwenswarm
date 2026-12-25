@@ -304,6 +304,55 @@ def test_nested_stream_completion_waits_for_facade_post_processing():
     assert _normalize_nested_stream_chunk(terminal) is None
 
 
+def test_nested_ack_only_frame_stays_sentinel():
+    """ACK-only 受理帧只结束本请求，facade 仍需等自己的后处理。"""
+    from jiuwenswarm.common.schema.agent import AgentResponseChunk
+    from jiuwenswarm.server.runtime.agent_adapter.interface import (
+        _normalize_nested_stream_chunk,
+    )
+
+    ack = AgentResponseChunk(
+        request_id="req-ack",
+        channel_id="web",
+        payload={
+            "event_type": "chat.invocation_ack",
+            "ack_only": True,
+            "accepted_request_id": "req-ack",
+        },
+        is_complete=True,
+    )
+
+    assert _normalize_nested_stream_chunk(ack) is None
+
+
+def test_ack_only_stream_sentinel_detection_without_a2ui_suppression():
+    """默认路径（suppress_a2ui_stream=False）也要认出 ACK 受理帧。"""
+    from jiuwenswarm.common.schema.agent import AgentResponseChunk
+    from jiuwenswarm.server.runtime.agent_adapter.interface import (
+        _is_ack_only_stream_sentinel,
+    )
+
+    ack = AgentResponseChunk(
+        request_id="req-ack",
+        channel_id="web",
+        payload={
+            "event_type": "chat.invocation_ack",
+            "ack_only": True,
+            "accepted_request_id": "req-ack",
+        },
+        is_complete=True,
+    )
+    assert _is_ack_only_stream_sentinel(ack) is True
+
+    normal_final = AgentResponseChunk(
+        request_id="req-final",
+        channel_id="web",
+        payload={"event_type": "chat.final", "content": "done"},
+        is_complete=True,
+    )
+    assert _is_ack_only_stream_sentinel(normal_final) is False
+
+
 def test_nested_terminal_event_remains_visible_without_closing_stream():
     """A meaningful terminal event is retained while the facade owns completion."""
     from jiuwenswarm.common.schema.agent import AgentResponseChunk

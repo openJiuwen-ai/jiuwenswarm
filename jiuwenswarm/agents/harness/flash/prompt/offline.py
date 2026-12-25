@@ -8,12 +8,12 @@
 离线入口 ``assemble`` —— 与运行时共用同一实现，保证零漂移。
 
 v2 覆盖（确定性、平台无关）：safety / response / tools / todo / subagent 五域，
-共 14 段（见 :data:`SNAPSHOT_DOMAINS` 与 registry ``FLASH_PROMPT_REGISTRY``）。
+外加 persona 域已定稿的可复现静态常量（020 执行优先级 / 210 路径与权限）。
 
 v2 仍排除（各自原因）：
-- **persona 域**：identity 源正文依赖 ``sys.platform`` / shell 环境 / 配置目录 / 沙箱
-  开关，跨 dev/CI 不可复现。待 registry 的 ``PromptRenderContext.extra`` 支持显式平台
-  注入后再纳入快照（其 flash 自有常量 020/200/220/400 随该域一并覆盖）。
+- **persona 域的平台相关正文**：identity 源正文及其派生（workspace_model /
+  output_placement / execution_principles）依赖 ``sys.platform`` / shell 环境 / 配置
+  目录 / 沙箱开关，跨 dev/CI 不可复现，仍未纳入快照。
 - **relay_merge / skill**：归 relay（relay TS 内容）或内容动态，留待后续重构步纳入。
 
 本模块在 CI（``agent_shield`` 存在）下可直接 import。

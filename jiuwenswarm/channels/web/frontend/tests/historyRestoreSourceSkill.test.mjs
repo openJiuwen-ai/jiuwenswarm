@@ -183,3 +183,39 @@ test('unanswered permission ask stays pending when run did not continue', () => 
   assert.equal(pendingAskUser.request_id, 'tool-call-1#1');
   assert.equal(pendingAskUser.source, 'permission_interrupt');
 });
+
+test('history replay restores chat.system_notice as system message', () => {
+  const { messages } = parseHistoryJsonFileToTimelinePreview(
+    [
+      {
+        role: 'assistant',
+        event_type: 'chat.system_notice',
+        notice_id: 'n-browser-1',
+        request_id: 'runtime_notice:n-browser-1',
+        content: 'Cloud browser recreated.',
+        timestamp: 1757800200,
+      },
+      {
+        role: 'assistant',
+        event_type: 'chat.system_notice',
+        request_id: 'runtime_notice:fallback-2',
+        content: '[alice] Session refreshed.',
+        timestamp: 1757800201,
+      },
+      {
+        role: 'assistant',
+        event_type: 'chat.system_notice',
+        content: '   ',
+        timestamp: 1757800202,
+      },
+    ],
+    'notice-session',
+  );
+  assert.equal(messages.length, 2);
+  assert.equal(messages[0].role, 'system');
+  assert.equal(messages[0].id, 'n-browser-1');
+  assert.equal(messages[0].content, 'Cloud browser recreated.');
+  assert.equal(messages[1].role, 'system');
+  assert.equal(messages[1].id, 'runtime_notice:fallback-2');
+  assert.equal(messages[1].content, '[alice] Session refreshed.');
+});

@@ -44,12 +44,36 @@ def _needs_default(value: str) -> bool:
 
 
 def _try_create(root: Path, subdirs: Iterable[str]) -> bool:
+    """候选根可用性判定：与显式值同一契约（mkdir + 写探测）。
+
+    mkdir 通过≠可写（Windows ACL 拒写文件的场景 CreateDirectory 不报错），
+    候选根若只做纯 mkdir 校验，回退终点仍可能落在一个不可写目录上。
+    """
+    return all(_is_writable_dir(root / sub) for sub in subdirs)
+
+
+def _is_writable_dir(path: Path) -> bool:
+    """探测目录可创建且可写：mkdir 通过后还要试写探测文件。
+
+    Windows 上「已存在但无写权限」的目录，mkdir(exist_ok=True) 可能静默通过
+    （ACL 拒绝写文件的场景 CreateDirectory 并不报错），必须实际写入一个探测
+    文件才能暴露拒绝访问。BUG20261212437992 复现环境即此类：``D:\\tmp`` 已
+    存在但当前用户无写权限，openjiwen_runtime Settings 在 import 期写该目录
+    抛 PermissionError 炸掉 sidecar 进程（UI 呈现为 OA.05000050「服务不可用」）。
+    """
+    # 探测文件名带 pid：固定名会截断/删除目录内恰巧同名的既有文件
+    probe = path / f".jiuwenswarm-write-probe-{os.getpid()}"
     try:
-        for sub in subdirs:
-            (root / sub).mkdir(parents=True, exist_ok=True)
+        path.mkdir(parents=True, exist_ok=True)
+        probe.write_text("", encoding="utf-8")
+        return True
     except OSError:
         return False
-    return True
+    finally:
+        try:
+            probe.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def ensure_runtime_work_dirs(
@@ -66,7 +90,24 @@ def ensure_runtime_work_dirs(
         # gets these variables from its launcher.
         return {}
 
-    missing = [(key, sub) for key, sub in RUNTIME_DIR_VARS if _needs_default(env.get(key, ""))]
+    missing: list[tuple[str, str]] = []
+    unwritable: set[str] = set()
+    for key, sub in RUNTIME_DIR_VARS:
+        value = env.get(key, "")
+        if _needs_default(value):
+            missing.append((key, sub))
+            continue
+        # 仅探测 Windows 语义下的绝对路径；普通相对路径由 openjiwen_runtime 按
+        # 其项目根解析创建，在进程 cwd 试建目录既测不准又有副作用。
+        if PureWindowsPath(value.strip()).is_absolute() and not _is_writable_dir(
+            Path(value.strip())
+        ):
+            # 显式设置的绝对路径也可能不可写：openjiwen_runtime Settings 会在
+            # import 期 mkdir 该目录，PermissionError 会炸掉整个 sidecar 进程
+            # （BUG20261212437992：DEPLOY_DIR 指向无写权限的 D:\tmp）。这里先行
+            # 拦截，改走候选根回退，让服务先起来。
+            unwritable.add(key)
+            missing.append((key, sub))
     if not missing:
         return {}
 
@@ -76,7 +117,15 @@ def ensure_runtime_work_dirs(
             applied = {key: str(root / sub) for key, sub in missing}
             for key, value in applied.items():
                 original = env.get(key, "").strip()
-                if original:
+                if not original:
+                    continue
+                if key in unwritable:
+                    _logger.warning(
+                        "[runtime_work_dirs] %s=%s 无写权限，已改用 %s；"
+                        "请将该目录设置为当前用户可写的绝对路径，或修正对应环境变量后重启。",
+                        key, original, value,
+                    )
+                else:
                     _logger.warning(
                         "[runtime_work_dirs] %s=%s 在 Windows 上不是绝对路径，会被解析到安装盘根目录，已改用 %s",
                         key, original, value,

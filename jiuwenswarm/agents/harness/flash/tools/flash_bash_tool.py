@@ -27,6 +27,7 @@ from jiuwenswarm.agents.harness.common.read_file_image_support import (
     build_read_file_image_kwargs,
 )
 from jiuwenswarm.agents.harness.common.tools.command_tools import (
+    _apply_pip_isolation_to_inputs,
     _build_subprocess_env,
     _windows_not_found_hint,
 )
@@ -97,10 +98,14 @@ class FlashBashTool(BashTool):
         )
 
     def _hardened_inputs(self, inputs: Dict[str, Any]) -> Dict[str, Any]:
-        """Return a copy of *inputs* with hardened env on Windows.
+        """Return a copy of *inputs* with hardened env and pip isolation.
 
-        Only injects when the caller did not provide an explicit environment,
-        so skill-injected env vars (e.g. a deliberately full PATH) still win.
+        Python/pip/uv commands are rewritten to the isolated runtime venv;
+        pip-mutating commands and explicit install destination overrides raise
+        RuntimeError when isolation fails (callers turn that into a failed
+        ToolOutput). On Windows the hardened subprocess env is injected only
+        when the caller did not provide an explicit environment and the
+        isolation hook did not already rewrite the command.
 
         沙箱（SANDBOX）短路：远端/沙箱的命令在 Linux 载体上执行，Windows 工具
         目录 PATH 硬化不仅无效，还会把宿主 Windows 路径注入沙箱 PATH，导致沙箱
@@ -108,15 +113,29 @@ class FlashBashTool(BashTool):
         全部退化为 `command not found`（Exit 127）。判断依据与
         ``_history_recording_enabled`` 一致的 ``self._operation.mode``。
         """
-        if os.name != "nt":
-            return inputs
         if getattr(self._operation, "mode", None) == OperationMode.SANDBOX:
             return inputs
-        if inputs.get("environment") or inputs.get("env"):
+        command = inputs.get("command")
+        if not isinstance(command, str) or not command.strip():
             return inputs
+
+        hardened, err = _apply_pip_isolation_to_inputs(
+            inputs, include_env=True, inject_env_for_explicit=False
+        )
+        if err:
+            raise RuntimeError(err)
+        if hardened is not inputs:
+            return hardened
+        if os.name != "nt":
+            return hardened
+        # Preserve baseline Windows PATH hardening for benign commands without
+        # an explicit environment (explicit environments are merged later by
+        # the BashTool safety hook so skill-injected env still wins).
+        if inputs.get("environment") or inputs.get("env"):
+            return hardened
         merged = _build_subprocess_env(None)
         if not merged:
-            return inputs
+            return hardened
         new_inputs = dict(inputs)
         new_inputs["environment"] = merged
         return new_inputs
@@ -159,7 +178,10 @@ class FlashBashTool(BashTool):
         return FlashBashTool._annotate_not_found(inputs, chunk)
 
     async def invoke(self, inputs: Dict[str, Any], **kwargs: Any) -> ToolOutput:
-        hardened = self._hardened_inputs(inputs)
+        try:
+            hardened = await asyncio.to_thread(self._hardened_inputs, inputs)
+        except Exception as exc:  # noqa: BLE001 - fail closed on isolation errors
+            return ToolOutput(success=False, error=str(exc))
         parsed = self._parse_inputs(hardened)
         record_history = self._history_recording_enabled(parsed)
         if record_history:
@@ -173,7 +195,11 @@ class FlashBashTool(BashTool):
         self, inputs: Dict[str, Any], **kwargs: Any
     ) -> AsyncIterator[ToolOutput]:
         """Stream variant that also hardens PATH and annotates the final chunk."""
-        hardened = self._hardened_inputs(inputs)
+        try:
+            hardened = await asyncio.to_thread(self._hardened_inputs, inputs)
+        except Exception as exc:  # noqa: BLE001 - fail closed on isolation errors
+            yield ToolOutput(success=False, error=str(exc))
+            return
         parsed = self._parse_inputs(hardened)
         record_history = self._history_recording_enabled(parsed)
         if record_history:

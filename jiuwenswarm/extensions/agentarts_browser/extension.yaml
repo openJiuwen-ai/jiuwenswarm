@@ -1,0 +1,7 @@
+id: agentarts_browser
+name: AgentArts Cloud Browser Provider
+version: 0.1.0
+description: Session-scoped Huawei Cloud AgentArts cloud browser runtime resource provider
+author: jiuwenswarm
+min_jiuwenswarm_version: "0.2.3"
+dependencies: {}

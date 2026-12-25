@@ -173,6 +173,40 @@ def test_should_skip_live_template_reconcile() -> None:
     assert not should_skip_live_template_reconcile({"team_name": "oc_team_x"})
 
 
+def test_build_swarm_sop_hint_layers_topology_and_roles() -> None:
+    hint = build_swarm_sop_hint("team-collab-sop")
+    assert "不要在 build_team 上传 topology" in hint
+    assert "roles/" in hint
+    assert "update_task(reviewer=[一名不是该任务 assignee" in hint
+    assert "最后一环" in hint
+    assert "contract-verifier" in hint
+    assert "Do not pass topology" not in hint
+
+
+def test_swarm_sop_language_reads_team_spec_and_config() -> None:
+    from jiuwenswarm.server.runtime.swarm_skill_session import swarm_sop_language
+
+    assert swarm_sop_language({}, None) == "cn"
+    assert swarm_sop_language({}, None, team_spec={"language": "en"}) == "en"
+    assert swarm_sop_language({}, None, config={"preferred_language": "english"}) == "english"
+    assert swarm_sop_language({"language": "cn"}, None, config={"preferred_language": "en"}) == "cn"
+    hint = build_swarm_sop_hint(
+        "team-collab-sop",
+        language=swarm_sop_language({}, None, team_spec={"language": "en"}),
+    )
+    assert "Do not pass topology" in hint
+    assert "不要在 build_team 上传 topology" not in hint
+
+
+def test_build_swarm_sop_hint_english() -> None:
+    hint = build_swarm_sop_hint("team-collab-sop", language="en")
+    assert "Do not pass topology" in hint
+    assert "Map roles/" in hint
+    assert "update_task(reviewer=[a member_name" in hint
+    assert "last stage as its own task" in hint
+    assert "contract-verifier" in hint
+
+
 def test_inject_swarm_sop_into_params_idempotent() -> None:
     params = {"content": "do the work"}
     inject_swarm_sop_into_params(params, "team-collab-sop")

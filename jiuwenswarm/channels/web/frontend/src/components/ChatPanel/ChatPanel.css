@@ -2190,6 +2190,34 @@ overflow: hidden;
   line-height: 1.7;
 }
 
+.perm-warning-risks {
+  margin-top: 8px;
+  padding: 12px;
+  background: rgba(var(--color-feedback-danger-rgb), 0.05);
+  border: 1px solid rgba(var(--color-feedback-danger-rgb), 0.15);
+  border-radius: 8px;
+}
+
+.perm-warning-risks-title {
+  margin: 0 0 8px 0 !important;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-feedback-danger);
+}
+
+.perm-warning-risks-list {
+  margin: 0;
+  padding-left: 18px;
+  list-style-type: disc;
+}
+
+.perm-warning-risks-list li {
+  margin: 4px 0;
+  font-size: 11px;
+  color: var(--color-chat-supporting-text);
+  line-height: 1.6;
+}
+
 .perm-warning-footer {
   display: flex;
   align-items: center;

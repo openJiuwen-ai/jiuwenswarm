@@ -7,8 +7,8 @@
 | 类型 | spec |
 | 编号 / slug | S_14 / subagent-dispatch-channels-and-host-integration |
 | 关联模块（agent-core 仓，机制主体） | `openjiuwen/harness/rails/subagent/subagent_rail.py`（`SubagentRail` @31、priority=95 @42、`_REFRESHABLE_TOOL_NAMES` @44、`_partition_runtime_subagents` @344、`uninit` @199）、`openjiuwen/harness/tools/subagent/session_tools.py`（`SessionsSpawnTool` @235、`SessionsCancelTool` @124、`SessionToolkit` @40）、`openjiuwen/harness/task_loop/session_spawn_executor.py`（`SessionSpawnExecutor` @33）、`openjiuwen/harness/tools/subagent/thinking_hook.py`（进程级 hook 注册表）、`openjiuwen/harness/tools/subagent/task_tool.py`（`_invoke_subagent` @362——被 patch 的窄缝）、`openjiuwen/harness/tools/subagent/subagent_tools.py`（runtime 三工具，语义归 [[S_12]]） |
-| 关联模块（jiuwenswarm 仓，装配与变体） | `jiuwenswarm/agents/harness/common/rails/browser_task_prompt_rail.py`（`BrowserTaskPromptRail` @39）、`jiuwenswarm/agents/harness/flash/rails/flash_subagent_rail.py`（`FlashSubagentRail` @179）、`jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_build_subagent_rail` @9860、`_resolve_enable_subagent_runtime` @10848、`_session_has_live_subagent_runtime` @3437、`release_subagent_runtime_for_session` @3468、statusline 注入 @4696-4716）、`jiuwenswarm/server/runtime/agent_adapter/interface_code.py`（`_RAIL_BUILD_NAMES` @287）、`jiuwenswarm/server/runtime/agent_adapter/code_agent_rail.py`（`AgentTool` @174、`CodeAgentRail` @369）、`jiuwenswarm/server/runtime/agent_adapter/statusline_setup_agent.py`、`jiuwenswarm/agents/harness/common/tools/subagent_executor/execution_timeout.py`（`run_subagent_with_timeout` @308）、`jiuwenswarm/server/runtime/debug_trace/task_tool_patch.py`、`jiuwenswarm/server/runtime/debug_trace/subagent_capture.py`、`jiuwenswarm/perf/subagent_hooks.py` |
-| 最近一次修订日期 | 2026-11-20（CR-4：error 分支兜底同口径截断；CR-5：锚点校准至 @308 系） |
+| 关联模块（jiuwenswarm 仓，装配与变体） | `jiuwenswarm/agents/harness/common/rails/browser_task_prompt_rail.py`（`BrowserTaskPromptRail` @39）、`jiuwenswarm/agents/harness/flash/rails/flash_subagent_rail.py`（`FlashSubagentRail` @179）、`jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_build_subagent_rail` @9860、`_resolve_enable_subagent_runtime` @10848、`_session_has_live_subagent_runtime` @3437、`release_subagent_runtime_for_session` @3468、statusline 注入 @4696-4716）、`jiuwenswarm/server/runtime/agent_adapter/interface_code.py`（`_RAIL_BUILD_NAMES` @287）、`jiuwenswarm/server/runtime/agent_adapter/code_agent_rail.py`（`AgentTool` @174、`CodeAgentRail` @369）、`jiuwenswarm/server/runtime/agent_adapter/statusline_setup_agent.py`、`jiuwenswarm/agents/harness/common/tools/subagent_executor/execution_timeout.py`（`run_subagent_with_timeout` @330）、`jiuwenswarm/server/runtime/debug_trace/task_tool_patch.py`、`jiuwenswarm/server/runtime/debug_trace/subagent_capture.py`、`jiuwenswarm/perf/subagent_hooks.py` |
+| 最近一次修订日期 | 2026-12-15（CR-4：error 分支兜底同口径截断；CR-5：锚点校准至 @308 系；CR-6：取消中委托的父会话粒度拦截与超龄降级表述校准，`run_subagent_with_timeout` 锚点刷新至 @330） |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -155,3 +155,20 @@ runtime 通道（`subagent_spawn` / `subagent_wait`）的执行语义归 [[S_12]
 - 上游：[[S_11]]（创建汇聚点——本 spec 各通道在创建完成后接管分发与执行边界）、[[S_12]]（runtime 模式的执行语义：状态机 / turn 超时 / 镜像流；本 spec 只管注册选择）
 - 下游：无（本域出口 spec）
 - 跨域：[[S_13]]（授权 wiring 与审批在通道工具上生效）；server 域 [[S_03]]（debug_trace 目录整体架构，本 spec 只管其子代理分发语义）；harness 域 [[S_07]]-[[S_10]]（可靠性 rails，与子代理通道正交）
+
+## 取消中的委托与新调用
+
+同一父会话在子代理超时或取消后可能新建另一个实例重跑，旧调用仍会写入工作区。
+普通 TaskTool 与调试捕获路径传入父会话标识。自定义工具缺少父 Session 时从已有请求上下文取值，仍缺失则回落到子会话标识。
+
+仅被要求取消且尚未退出的委托执行协程参与同父重试检查，退出后由原完成回调移除。
+已知通道或工作区不同则互不阻塞。正常并行、成功和交互中断不登记。
+只剩 abort 或 controller.stop 收尾时允许新实例执行，清理任务仍受原全局积压保护。
+保留 1 秒宽限及实例退役规则，不补发取消。拦截按父会话粒度生效：旧执行未退出前，
+同父会话、且通道与工作区未已知不同的新委托（不区分是否同范围重试）都会被拒绝；登记超过
+`_PENDING_EXECUTION_MAX_AGE_SECONDS`（默认 600 秒）仍未退出时降级为告警放行，
+避免单个卡死协程永久禁用该父会话的委托能力，登记项仍由完成回调观测移除。
+
+保护范围限于本进程登记的调用。协程退出无法证明调度器、子进程或远端工具已停止。
+回归见 tests/unit_tests/agentserver/test_subagent_execution_timeout.py。
+详见 ../bugfix/B_23_parent-delegation-pending-cleanup.md。

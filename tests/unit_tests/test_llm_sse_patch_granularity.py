@@ -260,6 +260,7 @@ def test_stream_logs_request_before_send(
         model_client_config=SimpleNamespace(
             api_base="https://modelarts-maas.cn/v1",
             stream_idle_timeout=60,
+            stream_first_chunk_timeout=180,
         ),
         model_config=SimpleNamespace(model_name="glm-5.3"),
     )
@@ -281,6 +282,7 @@ def test_stream_logs_request_before_send(
     assert "model=glm-5.3" in line
     assert "host=modelarts-maas.cn" in line
     assert "idle_timeout=60" in line
+    assert "first_chunk_timeout=180" in line
 
     # 失败也必须留下 end 汇总，不能只在正常结束时打
     end = next(

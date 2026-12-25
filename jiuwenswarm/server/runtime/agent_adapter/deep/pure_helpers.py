@@ -46,6 +46,7 @@ from jiuwenswarm.server.runtime.agent_adapter.evolution_helpers import (
     push_evolution_published,
     push_evolution_status,
 )
+from jiuwenswarm.common.chat_final import has_visible_chat_final_text
 from jiuwenswarm.common.config import (
     get_config,
     get_evolution_review_trigger_enabled,
@@ -118,6 +119,27 @@ def _session_adapter_lock_has_waiters(lock: asyncio.Lock) -> bool:
     # asyncio.Lock has no public waiter inspection; keep the lock if a reconnect is queued on it.
     waiters = getattr(lock, "_waiters", None)
     return any(not waiter.cancelled() for waiter in list(waiters or ()))
+
+
+def _loop_running_elsewhere(loop: asyncio.AbstractEventLoop | None) -> bool:
+    """Whether ``loop`` is still running but is not the running loop (another thread drives it)."""
+    if loop is None or loop is asyncio.get_running_loop():
+        return False
+    return loop.is_running()
+
+
+_CROSS_LOOP_ERROR_MARKERS = (
+    "is bound to a different event loop",
+    "attached to a different loop",
+)
+
+
+def _is_cross_loop_error(exc: BaseException) -> bool:
+    """Whether *exc* is asyncio refusing an object created or bound on another event loop."""
+    if not isinstance(exc, RuntimeError):
+        return False
+    message = str(exc)
+    return any(marker in message for marker in _CROSS_LOOP_ERROR_MARKERS)
 
 
 def _get_a2x_config(config_base: dict[str, Any]) -> dict[str, Any]:
@@ -616,6 +638,12 @@ def _reset_runtime_cron_context(
         )
 
         _reset("send_file", reset_send_file_request_context)
+    if tokens.turn_finalizer is not None:
+        from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
+            reset_turn_request,
+        )
+
+        _reset("turn_finalizer", reset_turn_request)
     _reset("shell", reset_shell_session_id)
     _reset("bound", _CRON_TOOL_BOUND.reset)
     _reset("a2a_policy_id", _RUNTIME_TOOL_A2A_POLICY_ID.reset)
@@ -1006,7 +1034,9 @@ def _should_fill_reasoning_only_empty_final(
         return False
     if parsed.get("event_type") != "chat.final":
         return False
-    if str(parsed.get("content") or "").strip():
+    # 仅含出站协议信封等同于空可见回复；必须在 drain 重路由前识别，
+    # 否则信封会被当作正文改写成 chat.delta 上屏。
+    if has_visible_chat_final_text(parsed.get("content")):
         return False
     if not had_reasoning_output:
         return False
@@ -1097,14 +1127,27 @@ def _parse_goal_slash_intent(query: str) -> dict[str, Any] | None:
     return {"action": "set", "objective": args}
 
 
+_SUBAGENT_APPROVAL_SOURCES = frozenset({"subagent_skill_load", "subagent_tool_permission"})
+
+
 def _is_subagent_approval_answer(request_id: str, params: Any) -> bool:
     """子代理委托审批应答：显式 source 或 request_id 前缀（兼容旧通道）。"""
     source = str(params.get("source") or "").strip() if isinstance(params, dict) else ""
-    if source in {"subagent_skill_load", "subagent_tool_permission"}:
+    if source in _SUBAGENT_APPROVAL_SOURCES:
         return True
     return isinstance(request_id, str) and request_id.startswith(
         ("subagent_skill_load_", "subagent_tool_permission_")
     )
+
+
+def resolve_subagent_approval_source(request_id: str, params: Any) -> str:
+    """Resolve the approval source for phase marking (never hardcode one kind)."""
+    source = str(params.get("source") or "").strip() if isinstance(params, dict) else ""
+    if source in _SUBAGENT_APPROVAL_SOURCES:
+        return source
+    if isinstance(request_id, str) and request_id.startswith("subagent_skill_load_"):
+        return "subagent_skill_load"
+    return "subagent_tool_permission"
 
 
 def _resolve_subagent_approval_answer(

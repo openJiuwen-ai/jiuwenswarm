@@ -272,6 +272,7 @@ from jiuwenswarm.llm_sse_patch import (
     apply_glm_tool_xml_sanitize_patch,
     apply_huawei_maas_span_id_patch,
     apply_openai_auth_header_patch,
+    apply_openai_auth_reauth_patch,
     apply_openai_response_assembly_patch,
     remove_openai_response_assembly_patch,
 )
@@ -281,6 +282,9 @@ apply_openai_auth_header_patch()
 apply_glm_tool_xml_sanitize_patch()
 apply_huawei_maas_span_id_patch()
 apply_before_model_http_hook_patch()
+# Outermost model-egress wrapper: a mid-run 401 refreshes the MaaS credential
+# from the live tip and replays the same request once.
+apply_openai_auth_reauth_patch()
 
 
 def _should_apply_sse_invoke_patch() -> bool:
@@ -424,6 +428,11 @@ async def _run(host: str, port: int) -> None:
         await _run_with_telemetry(host, port, telemetry_lifecycle)
     finally:
         await telemetry_lifecycle.stop()
+        from jiuwenswarm.server.runtime.runtime_resource_lifecycle import (
+            shutdown_runtime_resources,
+        )
+
+        await shutdown_runtime_resources()
 
 
 async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None:
@@ -456,7 +465,6 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
     logger.info("[AgentServer] starting: ws://%s:%s", host, port)
 
     from jiuwenswarm.perf.config import init_perf_summary_config
-    from jiuwenswarm.perf.timing_log import emit_timing
 
     init_perf_summary_config()
 
@@ -574,6 +582,19 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
                 exc_info=True,
             )
 
+    if is_enterprise():
+        try:
+            from jiuwenswarm.server.runtime.workspace.usage_report_wiring import (
+                wire_workspace_usage_repository,
+            )
+
+            wire_workspace_usage_repository()
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[AgentServer] workspace_quota_usage report wiring skipped",
+                exc_info=True,
+            )
+
     try:
         from jiuwenswarm.server.runtime.workspace.usage_reconciler import (
             start_usage_reconciler,
@@ -593,6 +614,11 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
         host=host,
         port=port
     )
+    from jiuwenswarm.server.runtime.runtime_resource_lifecycle import (
+        start_configured_runtime_resources,
+    )
+
+    await start_configured_runtime_resources()
     if link_mtls.enforced:
         await server.start(listen=False)
     else:
@@ -652,7 +678,6 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
         link_mtls_enforced=link_mtls.enforced,
     )
 
-    emit_timing("agent.process.startup", _startup_total_ms(), status="ok")
     if link_mtls.enforced:
         logger.info("[AgentServer] ready: https://%s:%s/api/v1; plaintext WS disabled  "
                     "[startup] startup_total_ms=%.0f",
@@ -718,6 +743,12 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
             )
 
             await stop_usage_reconciler()
+            if is_enterprise():
+                from jiuwenswarm.server.runtime.workspace.usage_report_wiring import (
+                    unwire_workspace_usage_repository,
+                )
+
+                unwire_workspace_usage_repository()
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "[AgentServer] workspace usage reconciler stop failed: %s", exc
