@@ -27,6 +27,19 @@ def session_type_from_metadata(meta: dict[str, Any]) -> str:
     return "chat"
 
 
+def _int_or_zero(value: Any) -> int:
+    """Return zero for unconvertible fields whose missing-value default is zero."""
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def session_pin_order(meta: dict[str, Any]) -> int:
+    """Use the same order for pinned session sorting and Web projection."""
+    return _int_or_zero(meta.get("pin_order", 0))
+
+
 def to_session_info(meta: dict[str, Any], *, for_tui: bool = False) -> dict[str, Any]:
     """Return public session fields, retaining the original metadata fields for TUI."""
     stored_tags = meta.get("tags")
@@ -47,14 +60,14 @@ def to_session_info(meta: dict[str, Any], *, for_tui: bool = False) -> dict[str,
         "tags": tags,
         "created_at": meta.get("created_at", 0),
         "last_message_at": meta.get("last_message_at", 0),
-        "message_count": int(meta.get("message_count", 0)),
+        "message_count": _int_or_zero(meta.get("message_count", 0)),
         "mode": str(meta.get("mode", "unknown")),
         "type": session_type_from_metadata(meta),
         **({"npc_session": True} if is_npc_session(meta) else {}),
         "team_name": str(meta.get("team_name", "")),
         "agent_group_name": str(meta.get("agent_group_name", "")),
         "pinned": bool(meta.get("pinned", False)),
-        "pin_order": int(meta.get("pin_order", 0)),
+        "pin_order": session_pin_order(meta),
         "project_dir": str(meta.get("project_dir", "")),
         "project_id": str(meta.get("project_id", "")),
         "cron_id": str(meta.get("cron_id", "")),

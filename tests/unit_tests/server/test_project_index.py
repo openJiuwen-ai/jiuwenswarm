@@ -59,6 +59,26 @@ def test_cold_build_then_page_only(root, monkeypatch):
     assert reference[4][0]["sessions"][0]["tags"] == []
 
 
+@pytest.mark.parametrize("indexed", [False, True])
+def test_invalid_pin_order_keeps_pinned_sessions_visible(root, monkeypatch, indexed):
+    sessions = paths.get_agent_sessions_dir()
+    for sid, pin_order in (("a", "invalid"), ("b", "2")):
+        path = sessions / sid / "metadata.json"
+        lc.atomic_json(path, {**json.loads(path.read_bytes()), "pinned": True, "pin_order": pin_order})
+
+    if indexed:
+        idx._build(root)
+        monkeypatch.setattr(pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan"))
+    else:
+        monkeypatch.setattr(idx, "_rows", lambda directory: None)
+
+    items = pq.load_pinned_sessions()["sessions"]
+    tied = [path.name for path in sessions.iterdir() if path.name in {"a", "p"}]
+    assert [item["session_id"] for item in items] == [*tied, "b"]
+    assert [item["pin_order"] for item in items] == [0, 0, 2]
+    assert json.loads((sessions / "a" / "metadata.json").read_bytes())["pin_order"] == "invalid"
+
+
 def test_dirty_updates_and_logical_deletion(root, monkeypatch):
     idx._build(root)
     with lc.resource_lock("session", "a"):

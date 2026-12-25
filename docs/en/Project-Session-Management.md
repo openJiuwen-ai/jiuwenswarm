@@ -99,6 +99,8 @@ Used by `ProjectInfo.git` and Git status-style responses.
 
 For Web clients, `session.list`, `project.get_sessions`, `project.pinned_sessions` and `project.get_cron_sessions` return this structure for each session. `session.archived.list` adds archive details to each entry. These lists omit internal fields such as `delivery_context` and `channel_metadata`.
 
+In the Web session list, if a stored `message_count` or `pin_order` cannot be converted to an integer, only that field defaults to `0`. Pinned sessions use the same default for sorting. Listing sessions does not write this default back to storage.
+
 | Field | Type | Description |
 |-------|------|-------------|
 | `session_id` | string | Unique session ID |
