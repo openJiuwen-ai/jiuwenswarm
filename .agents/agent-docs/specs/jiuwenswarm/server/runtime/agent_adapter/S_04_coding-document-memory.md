@@ -67,6 +67,16 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 - 企业版按当前租户绑定部署侧 HTTP 凭据。缺少凭据时跳过本轮记忆，不启动个人服务。
 - 企业 HTTP 的 `agent_id` 取 bot，`user_id` 取 tenant_key。HTTP 适配器以稳定用户键作为远端 session，业务会话和 Pod 切换均不改变记忆归属。不同集群的隔离依赖部署方分配独立服务和持久化目录。项目键仍遵循现有规则。只保证回写成功后可检索，切换会话不会同步等待异步回写。
 
+## Work 视频记忆
+
+视频装配失败时，监听器以相同身份和访问控制重试一次纯文本配置，不重新发现视频目录。纯文本服务也失败时仍报告启动错误。已保存的 Embedding 维度与当前索引不一致时仅跳过该覆盖，保留宿主向量配置及 Portal 修正入口。视频工具补注册和提示词同步失败不影响已初始化的文本工具。日志不记录模型密钥或原始异常内容。
+
+个人版内置 HTTP 在 JiuwenMemory 提供 `configure_video_models` 且启用视频归档时挂载三项独立配置。视频理解与 ASR 按已保存项覆盖宿主缺省，`video_vision` 不再作为文本模型开放。Embedding 沿用当前索引维度，未保存覆盖时保留现有向量配置，保存后重启生效。配置读写沿用主模型的主体校验，覆盖和加密凭据按组织、用户隔离。没有外部导入授权时仅绑定专用媒体目录，不扩大会话或工作区的访问范围。
+
+内置 HTTP 监听器复用 SDK 的视频、ASR 和媒体目录配置，自动生成的会话上传目录绑定采用监听器认证主体和插件的 Agent、会话坐标。显式目录沿用原授权。外置服务独立维护视频配置，`file:///` 始终由服务端解析，不自动上传。
+
+Work 在 HTTP 初始化后按服务和适配器共同支持的能力补注册 `agent_memory_video_submit` 和 `agent_memory_video_status` 并同步提示词。旧版 JiuwenMemory 0.2.2 或服务未声明能力时保持原有工具集。Code 和 Team 不增加视频工具。
+
 ## Local 首次连接与配置修复
 
 当前 HTTP 回退版本不进入下列保留的 Local 实现。遗留 `mode: local`、`connection: local` 和安装 ID 不启用 Local；插件仍解析托管 HTTP 地址及凭据。

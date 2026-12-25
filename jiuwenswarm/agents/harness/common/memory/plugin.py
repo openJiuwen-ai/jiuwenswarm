@@ -127,7 +127,8 @@ def memory_http_server_options(
 ) -> dict[str, Any]:
     """Keep legacy model configuration for the server, not client transport settings."""
     options = get_jiuwen_builtin_config(mutable_config(host_config))
-    return {name: options[name] for name in ("sdk", "identity_org", "user_id") if name in options}
+    keys = ("sdk", "identity_org", "user_id", "agent_id", "session_id")
+    return {name: options[name] for name in keys if name in options}
 
 
 def mutable_config(value: Any) -> Any:
