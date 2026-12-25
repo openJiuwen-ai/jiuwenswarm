@@ -105,12 +105,16 @@ test('invalid detail_params do not become translation options', () => {
 test('only model output truncation gets the output limit guidance', () => {
   for (const reason of ['length', 'max_tokens']) {
     const raw = `[181001] model call failed, reason: model hit its output limit (finish_reason=${reason}, output_tokens=256) before completing the response`;
+    const localized = `[181001] 模型调用失败，原因: model hit its output limit (finish_reason=${reason}, output_tokens=256) before completing the response`;
     assert.equal(describeChatError({}, raw, t), '<chat.modelOutputLimit>');
+    assert.equal(describeChatError({}, localized, t), '<chat.modelOutputLimit>');
   }
   for (const raw of [
     '[181001] model call failed, reason: connection timed out',
     '[181001] model call failed, reason: invalid max_tokens parameter',
     '[181001] model call failed, reason: model hit its output limit (finish_reason=error, output_tokens=256)',
+    '[181001] 模型调用失败，原因: connection timed out',
+    '[181001] 模型调用失败，原因: model hit its output limit (finish_reason=error, output_tokens=256)',
   ]) {
     assert.equal(describeChatError({}, raw, t), raw);
   }

@@ -12259,13 +12259,16 @@ class JiuWenSwarmDeepAdapter:
             logger.warning("[JiuWenSwarmDeepAdapter] MemoryForbiddenRail create failed: %s", exc)
             return None
 
-    @staticmethod
     def _build_model_anomaly_detection_rail(
+        self,
         config_base: dict[str, Any] | None = None,
     ) -> ModelAnomalyDetectionRail | None:
         from jiuwenswarm.common.model_retry import build_model_anomaly_detection_rail
 
-        return build_model_anomaly_detection_rail(config_base)
+        return build_model_anomaly_detection_rail(
+            config_base,
+            ui_language=self._resolve_user_facing_runtime_language(),
+        )
 
     @staticmethod
     def _build_cron_budget_rail():
@@ -16657,7 +16660,12 @@ class JiuWenSwarmDeepAdapter:
                 )
         circuit_breaker_rail = getattr(self, "_circuit_breaker_rail", None)
         if circuit_breaker_rail is not None:
-            circuit_breaker_rail.set_language(resolved_language)
+            circuit_breaker_rail.set_language(self._resolve_user_facing_runtime_language())
+        model_anomaly_detection_rail = getattr(self, "_model_anomaly_detection_rail", None)
+        if model_anomaly_detection_rail is not None:
+            set_ui_language = getattr(model_anomaly_detection_rail, "set_ui_language", None)
+            if callable(set_ui_language):
+                set_ui_language(self._resolve_user_facing_runtime_language())
         stage_timer.mark("rail_setters")
 
         eternal_conversation_rail = getattr(self, "_eternal_conversation_rail", None)
@@ -20625,6 +20633,11 @@ class JiuWenSwarmDeepAdapter:
                         if isinstance(output, dict):
                             output = output.get("output") or output.get("message") or ""
                         error_text = str(output) if output else "task failed"
+                        from jiuwenswarm.common.execution_guard_messages import (
+                            localize_execution_guard_user_error,
+                        )
+
+                        error_text = localize_execution_guard_user_error(error_text)
                         continue
                     if chunk.type == "llm_output" and is_model_retry_payload(chunk.payload):
                         continue
@@ -22957,13 +22970,17 @@ class JiuWenSwarmDeepAdapter:
             pending_usage = usage_projection.drain()
             if pending_usage is not None:
                 yield pending_usage
+            from jiuwenswarm.common.execution_guard_messages import (
+                localize_execution_guard_user_error,
+            )
+
             yield AgentResponseChunk(
                 request_id=rid,
                 channel_id=cid,
                 payload={
                     "event_type": "chat.error",
                     "request_id": rid,
-                    "error": str(exc),
+                    "error": localize_execution_guard_user_error(str(exc)),
                     "error_type": type(exc).__name__,
                     **({"code": exc.code} if isinstance(getattr(exc, "code", None), str) else {}),
                 },
@@ -23263,17 +23280,32 @@ class JiuWenSwarmDeepAdapter:
                 or _get("detail")
                 or default_message
             )
-            return str(error_type), str(message)
+            from jiuwenswarm.common.execution_guard_messages import (
+                localize_execution_guard_user_error,
+            )
+
+            return str(error_type), localize_execution_guard_user_error(str(message))
 
         if normalized_type == "controller_output" and payload is not None:
             error = task_failure_text(payload)
-            return ("task_failed", error) if error is not None else None
+            if error is None:
+                return None
+            from jiuwenswarm.common.execution_guard_messages import (
+                localize_execution_guard_user_error,
+            )
+
+            return "task_failed", localize_execution_guard_user_error(error)
 
         if normalized_type == "answer" and _get("result_type") == "error":
             out = _get("output")
             if isinstance(out, dict):
                 out = out.get("output")
-            return "answer_error", (str(out) if out else "task failed")
+            from jiuwenswarm.common.execution_guard_messages import (
+                localize_execution_guard_user_error,
+            )
+
+            message = str(out) if out else "task failed"
+            return "answer_error", localize_execution_guard_user_error(message)
 
         if normalized_type == ERROR_EVENT_TYPE:
             return _failure("execution_error", "execution error")
@@ -23798,12 +23830,15 @@ class JiuWenSwarmDeepAdapter:
         parent_session_id: str | None = None,
     ) -> dict | SubagentStreamEvent | None:
         """Pure SDK parsing for consumers with explicit projection ownership."""
-        return JiuWenSwarmDeepAdapter._parse_stream_chunk(
+        parsed = JiuWenSwarmDeepAdapter._parse_stream_chunk(
             chunk,
             _has_streamed_content=has_streamed_content,
             _stage=stage,
             _parent_session_id=parent_session_id,
         )
+        from jiuwenswarm.common.execution_guard_messages import localize_parsed_guard_payload
+
+        return localize_parsed_guard_payload(parsed)
 
     @staticmethod
     def project_subagent_updated_for_web(projection: dict) -> dict:

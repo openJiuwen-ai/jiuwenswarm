@@ -162,6 +162,33 @@ def test_resolved_runtime_language_uses_enterprise_provider():
         assert resolved_runtime_language() == "cn"
 
 
+def test_resolved_ui_language_follows_preference_not_session():
+    """User-facing copy stays on the interface language when the turn is locked."""
+    from jiuwenswarm.common.execution_guard_messages import (
+        localize_execution_guard_user_error,
+    )
+    from jiuwenswarm.common.i18n import resolved_runtime_language, resolved_ui_language
+    from jiuwenswarm.common.model_retry import resolve_ui_runtime_language
+    from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
+
+    english = (
+        "[153001] context execution error, reason: "
+        "Detected that the model fell into repeated tool calls; "
+        "this task has been automatically aborted."
+    )
+    with bind_preferred_language_memo(
+        user_id=None,
+        language="en",
+        session_language="en",
+        preference_language="zh",
+    ):
+        assert resolved_ui_language() == "zh"
+        assert resolved_runtime_language() == "en"
+        assert resolve_ui_runtime_language() == "cn"
+        localized = localize_execution_guard_user_error(english)
+    assert "检测到模型陷入重复工具调用，已自动中止本次任务。" in localized
+
+
 def test_prefer_mcp_does_not_pin_chinese_when_turn_language_is_missing():
     from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
 
