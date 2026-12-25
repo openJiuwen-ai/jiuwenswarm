@@ -47,6 +47,12 @@
 - `event.event_input` 是输入。匹配条件只用事件允许的字段。仅观察或加工结果时，调用一次 `await next_handler(event)`，保留原动作的失败和取消结果。只有契约允许且确需拦截时才直接返回该事件规定的结果。
 - `ops` 提供本次调用能用的接口。以 `ops.package_metadata` 和 `ops.session_context` 为准，不缓存跨事件的 Ops。会话数据按会话分开，持久化优先用宿主提供的存储接口，不写进安装目录。
 
+### 调整 Work 或 Code 的主代理
+
+在 agentserver 域订阅 `agent.spec.build`，匹配条件用 `{}`、`{"mode": "work"}` 或 `{"mode": "code"}`。在 USER Handler 中调用一次 `output = await next_handler(event)`，直接设置 `output.spec.max_iterations` 等字段，最后返回原来的 `output`。添加组件时，将同步无参工厂写入 `output.rail_factories` 或 `output.tool_factories`，工具名称要与键一致。无需调用额外的 Ops。不要记录完整 Spec，它可能包含模型凭据。
+
+新建会话或完整重载后检查效果。禁用插件后再次完整重载，核对默认值和组件是否恢复。
+
 ## 留下实现依据
 
 `README.md` 面向使用者，发布双语说明时提供对应的 `README_EN.md`。

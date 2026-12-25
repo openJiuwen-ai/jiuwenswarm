@@ -17,7 +17,7 @@ parameters during conversion; providers only materialize that selection.
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Any
 
@@ -26,11 +26,8 @@ from openjiuwen.core.single_agent import AgentCard
 from openjiuwen.harness.schema.build_context import BuildContext
 from openjiuwen.harness.schema.config import SubAgentConfig
 from openjiuwen.harness.schema.deep_agent_spec import (
-    BuiltinToolSpec,
     DeepAgentSpec,
-    ModelSpec,
     ProgressiveToolSpec,
-    RailSpec,
     SubAgentSpec,
     SysOperationSpec,
     WorkspaceSpec,
@@ -39,6 +36,9 @@ from openjiuwen.harness.schema.deep_agent_spec import (
     register_tool_provider,
 )
 
+from jiuwenswarm.agents.harness.common.spec import (
+    AgentBuildArtifacts, AgentBuildContext, check_rail_tool_names, extension_components, model_spec,
+)
 from jiuwenswarm.agents.harness.common.subagent_roster import (
     SubagentRoster,
     roster_to_specs,
@@ -62,9 +62,6 @@ CODE_SUBAGENT_BUNDLE = "jiuwenswarm.code.subagent_bundle"
 CODE_SUBAGENT_ITEM = "jiuwenswarm.code.subagent_item"
 CODE_SKILL_RETRIEVAL_TOOLKIT = "skill_retrieval"
 
-_CODE_RAIL_DECLARATION = RailSpec(type=CODE_RAIL_BUNDLE)
-_CODE_TOOL_DECLARATION = BuiltinToolSpec(type=CODE_TOOL_BUNDLE)
-
 
 @lru_cache(maxsize=16)
 def compile_code_tool_names(
@@ -81,32 +78,33 @@ def compile_code_tool_names(
     return tuple(names)
 
 
-@dataclass
-class CodeBuildArtifacts:
-    """Live objects materialized by the code capability providers."""
-
-    rails: list[Any] = field(default_factory=list)
-    tools: list[Any] = field(default_factory=list)
-    subagents: list[Any] = field(default_factory=list)
+# Preserve the public name for callers constructing an explicit Code context.
+CodeBuildArtifacts = AgentBuildArtifacts
 
 
 @dataclass
-class CodeBuildContext(BuildContext):
+class CodeBuildContext(AgentBuildContext):
     """Non-serializable runtime values used while materializing a code spec."""
 
-    adapter: Any = None
     mode: str = "code"
-    config_base: dict[str, Any] = field(default_factory=dict)
-    react_config: dict[str, Any] = field(default_factory=dict)
     tool_owner_id: str = ""
-    session_id: str = ""
-    channel_id: str | None = None
-    artifacts: CodeBuildArtifacts = field(default_factory=CodeBuildArtifacts)
+    spec_mode = "code"
+    bundles = {"rails": CODE_RAIL_BUNDLE, "tools": CODE_TOOL_BUNDLE}
     # Preset sub-agents declared at conversion time, one spec each; ``None``
     # when the sub-agents ride the single bundle spec instead.
     subagent_roster: SubagentRoster | None = None
     subagent_config_snapshot: dict[str, Any] | None = None
     product_config_snapshot: bool = False
+
+
+def extension_tool_names(spec: DeepAgentSpec | None) -> set[str]:
+    """Select only the tools contributed by packages, excluding Code's base tools."""
+    return {
+        name
+        for bundle in getattr(spec, "tools", None) or ()
+        if getattr(bundle, "type", None) == CODE_TOOL_BUNDLE
+        for name in bundle.params.get("extension_names", ())
+    }
 
 
 def _require_code_context(context: BuildContext | None) -> CodeBuildContext:
@@ -153,6 +151,8 @@ def _build_code_rail_bundle(
             mode="ptc" if ctx.mode == "ptc" else "code",
         )
     ctx.artifacts.rails = list(rails or [])
+    ctx.artifacts.rails.extend(extension_components(ctx, "rails", params, ctx.artifacts.rails))
+    check_rail_tool_names(ctx, ctx.artifacts.rails)
     return ctx.artifacts.rails
 
 
@@ -207,6 +207,10 @@ def _build_code_tool_bundle(
     adapter._materialize_tool_retrieval_spec_tools(  # pylint: disable=protected-access
         agent_id, tools, ctx.config_base
     )
+    # Check names against the complete built-in set, including late providers.
+    for tool in extension_components(ctx, "tools", params, tools):
+        tools.append(tool)
+        register_tool(tool, agent_id)
     return [tool.card for tool in tools if getattr(tool, "card", None) is not None]
 
 
@@ -346,14 +350,6 @@ def register_code_spec_providers() -> None:
     _PROVIDERS_REGISTERED = True
 
 
-def _model_spec(model: Model) -> ModelSpec:
-    """Copy the adapter-selected default model into the serializable spec shape."""
-    return ModelSpec(
-        model_client_config=model.model_client_config,
-        model_request_config=model.model_config,
-    )
-
-
 def _sys_operation_spec(
     sys_operation: Any, sys_operation_card: Any
 ) -> SysOperationSpec:
@@ -389,6 +385,7 @@ def convert_code_config_to_deep_agent_spec(
     channel_id: str | None = None,
     mode: str = "code",
     reuse_owned_config: bool = False,
+    context: CodeBuildContext | None = None,
 ) -> tuple[DeepAgentSpec, CodeBuildContext]:
     """Convert one resolved config snapshot into a standard spec.
 
@@ -402,8 +399,8 @@ def convert_code_config_to_deep_agent_spec(
     config_snapshot["react"] = react_snapshot
     mode_config = config_snapshot.get("modes", {}).get("code", {})
     mode_config = mode_config if isinstance(mode_config, dict) else {}
-    configured_rails = [] if eval_mode else list(mode_config.get("rails") or [])
-    configured_tools = [] if eval_mode else list(mode_config.get("tools") or [])
+    configured_rails = () if eval_mode else mode_config.get("rails") or ()
+    configured_tools = () if eval_mode else mode_config.get("tools") or ()
     configured_subagents = react_snapshot.get("subagents")
     configured_subagents = (
         deepcopy(configured_subagents) if isinstance(configured_subagents, dict) else {}
@@ -412,18 +409,18 @@ def convert_code_config_to_deep_agent_spec(
     subagent_factory_kwargs: dict[str, Any] = {"subagents": configured_subagents}
     if max_iterations is not None:
         subagent_factory_kwargs["max_iterations"] = max_iterations
-    context = CodeBuildContext(
+    context = context or CodeBuildContext(
         adapter=adapter,
         mode=mode,
-        config_base=config_snapshot,
-        react_config=react_snapshot,
-        product_config_snapshot=reuse_owned_config,
         tool_owner_id=adapter._tool_owner_id(),  # pylint: disable=protected-access
         session_id=session_id,
         channel_id=channel_id,
         language=language,
         project_dir=project_dir,
     )
+    context.config_base = config_snapshot
+    context.react_config = react_snapshot
+    context.product_config_snapshot = reuse_owned_config
     subagent_event_kwargs: dict[str, Any] = {}
     rail_event_kwargs: dict[str, Any] = {}
     subagent_specs = None
@@ -478,18 +475,12 @@ def convert_code_config_to_deep_agent_spec(
                 )
             ]
     spec = DeepAgentSpec(
-        model=_model_spec(model),
+        model=model_spec(model),
         card=card,
         system_prompt=system_prompt,
-        rails=[_CODE_RAIL_DECLARATION.model_copy(update={"params": {"configured_rails": configured_rails}})],
+        rails=[context.rail_bundle(configured_rails)],
         tools=[] if eval_mode else [
-            _CODE_TOOL_DECLARATION.model_copy(update={
-                "params": {
-                    "configured_tools": configured_tools,
-                    "include_multimodal": True,
-                    "include_skill_retrieval": True,
-                },
-            })
+            context.tool_bundle(configured_tools, options={"include_multimodal": True, "include_skill_retrieval": True})
         ],
         # ``None`` rather than an empty list: no sub-agent, no SubagentRail.
         subagents=[] if eval_mode else subagent_specs or None,

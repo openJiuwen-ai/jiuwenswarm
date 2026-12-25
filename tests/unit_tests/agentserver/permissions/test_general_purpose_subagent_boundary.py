@@ -125,7 +125,7 @@ def test_reload_config_uses_explicit_gp_and_disables_core_injection() -> None:
     with patch.object(
         adapter, "_build_configured_subagents", return_value=(None, True)
     ):
-        config = adapter._make_deep_agent_config(
+        config = adapter._prepare_reload_candidate(
             model=model,
             config={"max_iterations": 3},
             config_base={"react": {}},
@@ -160,6 +160,13 @@ async def test_cold_create_passes_only_explicit_gp(
     }
     ordinary, sys_operation = _RailA(), MagicMock()
     created = MagicMock(ensure_initialized=AsyncMock())
+    delegates = []
+
+    def build(ctx):
+        interface_deep.work_agent_spec._build_work_rail_bundle(ctx.artifacts.effective_spec.rails[0].params, ctx)
+        delegates.extend(interface_deep.work_agent_spec._build_work_subagent_bundle({}, ctx))
+        return created
+
     monkeypatch.setattr(interface_deep, "get_config", lambda: config)
 
     with (
@@ -167,7 +174,7 @@ async def test_cold_create_passes_only_explicit_gp(
         patch.object(adapter, "_refresh_multimodal_configs"),
         patch.object(adapter, "_create_model", return_value=MagicMock()),
         patch.object(adapter, "_try_init_a2x_client", AsyncMock()),
-        patch.object(adapter, "_get_tool_cards", AsyncMock(return_value=[])),
+        patch.object(adapter, "_get_tool_cards_sync", return_value=[]),
         patch.object(adapter, "_build_agent_rails", return_value=[ordinary]),
         patch.object(adapter, "_create_sys_operation", return_value=sys_operation),
         patch.object(adapter, "_build_configured_subagents", return_value=(None, True)),
@@ -176,18 +183,18 @@ async def test_cold_create_passes_only_explicit_gp(
         patch.object(adapter, "_load_active_packages", AsyncMock()),
         patch.object(adapter, "load_user_rails", AsyncMock()),
         patch.object(
-            interface_deep, "create_deep_agent", return_value=created
+            interface_deep.work_agent_spec, "build_work_agent", side_effect=build
         ) as create,
     ):
         await adapter.create_instance()
 
-    kwargs = create.call_args.kwargs
-    spec = _gp(kwargs["subagents"])
-    assert kwargs["add_general_purpose_agent"] is False
+    ctx, = create.call_args.args
+    spec = _gp(delegates)
+    assert ctx.artifacts.effective_spec.add_general_purpose_agent is False
     assert spec.max_iterations == 1000
     assert spec.rails is not None and spec.rails[1] is ordinary
-    assert spec.workspace is kwargs["workspace"]
-    assert spec.sys_operation is kwargs["sys_operation"] is sys_operation
+    assert spec.workspace is ctx.workspace
+    assert spec.sys_operation is ctx.sys_operation is sys_operation
 
 
 def _build_gp(

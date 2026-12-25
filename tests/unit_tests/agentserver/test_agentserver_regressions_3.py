@@ -125,13 +125,12 @@ async def test_default_code_create_syncs_symphony_before_rail_startup(
         _registered_rails=[],
     )
     adapter = interface_code.JiuwenSwarmCodeAdapter()
-    context = CodeBuildContext(
-        adapter=adapter,
-        config_base=config_base,
-        react_config=config_base["react"],
-        tool_owner_id="code-symphony-owner",
-    )
-    built_spec = SimpleNamespace(build=lambda _context: instance)
+
+    def snapshot(base, config, _model, *, context: CodeBuildContext):
+        context.config_base = base
+        context.react_config = config
+        context.tool_owner_id = "code-symphony-owner"
+        return SimpleNamespace(build=lambda _context: instance), context
 
     monkeypatch.setattr(interface_code, "get_config", lambda: config_base)
     monkeypatch.setattr(interface_deep.Runner, "resource_mgr", resource_manager)
@@ -149,11 +148,7 @@ async def test_default_code_create_syncs_symphony_before_rail_startup(
         "_create_sys_operation",
         lambda: SimpleNamespace(id="code-symphony-sysop"),
     )
-    monkeypatch.setattr(
-        adapter,
-        "_build_code_spec_snapshot",
-        MagicMock(return_value=(built_spec, context)),
-    )
+    monkeypatch.setattr(adapter, "_build_code_spec_snapshot", snapshot)
 
     monkeypatch.setattr(adapter, "_seed_runtime_cwd", MagicMock())
     monkeypatch.setattr(adapter, "_ensure_cron_tools_registered", MagicMock())

@@ -162,8 +162,19 @@ modes:
     # (the is_proactive switch is retired).
     memory:
       enabled: true
-    rails: []
-    tools: []
+    rails: [SkillUseRail, TaskPlanningRail]
+    tools:
+      - read_pdf
+      - read_docx
+      - read_spreadsheet
+      - read_pptx
+      - inspect_archive
+      - extract_archive
+      - diff_files
+      - web_paid_search
+      - web_free_search
+      - web_fetch_webpage
+      - skill_toolkit
 
   code:
     rails:
@@ -209,10 +220,20 @@ modes:
 | Path | Description |
 |------|-------------|
 | `modes.agent` | Unified Agent mode: passive memory; planning / subagent / evolution capabilities are assembled at runtime and no longer forked by plan/fast |
+| `modes.agent.rails` | Dynamic Work rails. Permission, security and mode switching retain their own rules. |
+| `modes.agent.tools` | Dynamic Work tools. Paid search also requires a valid key. Multimodal tools, phone tools and capability search retain their own settings. |
 | `modes.code.rails` | Dynamic safety rails for Code mode (fixed rails are hardcoded) |
 | `modes.code.tools` | Dynamic tool whitelist for Code mode (`coding_memory_*` and `send_file_to_user` are registered at runtime) |
 | `modes.code.embedding_config` | Code-mode-specific embedding config (empty = use global) |
 | `modes.team.<name>` | Team mode definition: team name, lifecycle, leader/agents config |
+
+Work Normal and Plan share these lists. Omitting a list or setting it to `null` selects the defaults shown above. Use `[]` to disable that group of dynamic components. A full configuration reload applies changes to existing sessions.
+
+In `agent.spec.build`, both Work and Code expose dynamic configuration keys in `configured_rails` and `configured_tools`. For example, check for `web_fetch_webpage` in the declaration. The registered tool is named `fetch_webpage`.
+
+An extension can set `output.spec.system_prompt` to `None` to restore the current mode's default prompt. Work checks for duplicate rails by instance type. If `TaskPlanningRail` is enabled, returning another instance under a different factory name causes the build or full reload to fail.
+
+In Work and Code, extension tools cannot use names registered by rails. Both modes reserve `get_current_goal` and `submit_goal_report` for session startup even when the task loop is disabled. They also reserve `todo_write` when the task planning rail is enabled. A name conflict causes the initial build or full reload to fail.
 
 ### Channel Default Mode
 

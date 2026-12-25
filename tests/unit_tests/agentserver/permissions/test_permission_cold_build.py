@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -102,6 +103,12 @@ class _ColdBuild:
 
 @pytest.fixture
 async def cold(tmp_path, monkeypatch):
+    async with build_cold_host(tmp_path, monkeypatch) as host:
+        yield host
+
+
+@asynccontextmanager
+async def build_cold_host(tmp_path, monkeypatch, *, real_components: bool = False):
     adapter = interface_deep.JiuWenSwarmDeepAdapter()
     adapter_cleanup = adapter.cleanup
     adapter.mark_as_session_scoped(f"cold-{tmp_path.name}")
@@ -123,39 +130,37 @@ async def cold(tmp_path, monkeypatch):
     for name in ("set_checkpoint", "_try_init_a2x_client", "_load_active_packages", "load_user_rails"):
         monkeypatch.setattr(adapter, name, AsyncMock())
 
-    # Keep the actual rail assembly owner and every permission/stream/ask builder.
-    for name in (
-        "runtime_prompt", "response_prompt", "multimodal_image", "task_planning", "security",
-        "model_anomaly_detection", "heartbeat", "circuit_breaker", "avatar", "memory_forbidden",
-        "subagent", "eternal_conversation", "filesystem", "skill", "skill_retrieval_prompt",
-        "symphony_orchestration", "work_agent_mode", "work_plan_approval",
-    ):
-        monkeypatch.setattr(adapter, f"_build_{name}_rail", lambda **_kwargs: None)
-    monkeypatch.setattr(interface_deep, "_build_context_processor_rail", lambda **_kwargs: None)
+    if not real_components:
+        # Keep the actual rail assembly owner and every permission/stream/ask builder.
+        for name in (
+            "runtime_prompt", "response_prompt", "multimodal_image", "task_planning", "security",
+            "model_anomaly_detection", "heartbeat", "circuit_breaker", "avatar", "memory_forbidden",
+            "subagent", "eternal_conversation", "filesystem", "skill", "skill_retrieval_prompt",
+            "symphony_orchestration", "work_agent_mode", "work_plan_approval",
+        ):
+            monkeypatch.setattr(adapter, f"_build_{name}_rail", lambda **_kwargs: None)
+        monkeypatch.setattr(interface_deep, "_build_context_processor_rail", lambda **_kwargs: None)
 
     def create_model(_config):
         adapter._model = h.model
         return h.model
 
-    async def tool_cards(owner):
+    def tool_cards(owner, *, registered=None, **_kwargs):
         assert adapter._instance is None
         adapter._register_agent_owned_tool(h.tool, owner)
+        if registered is not None:
+            registered.append(h.tool)
         adapter._register_agent_owned_tool(h.shared_tool, owner)
         assert Runner.resource_mgr.get_tool(h.tool.card.id) is h.tool
         h.events.append("tool_registered_before_instance")
         return [h.tool.card, h.shared_tool.card]
 
     monkeypatch.setattr(adapter, "_create_model", create_model)
-    monkeypatch.setattr(adapter, "_get_tool_cards", tool_cards)
-    original_factory = interface_deep.create_deep_agent
+    if not real_components:
+        monkeypatch.setattr(adapter, "_get_tool_cards_sync", tool_cards)
     original_builder = interface_deep.build_permission_rail
     original_configure = DeepAgent.configure
     original_ensure = DeepAgent.ensure_initialized
-
-    def factory(*args, **kwargs):
-        instance = original_factory(*args, **kwargs)
-        h.instances.append(instance)
-        return instance
 
     def builder(*args, **kwargs):
         h.helper_calls.append(dict(kwargs))
@@ -163,13 +168,15 @@ async def cold(tmp_path, monkeypatch):
 
     def configure(instance, *args, **kwargs):
         h.events.append("configure")
-        return original_configure(instance, *args, **kwargs)
+        result = original_configure(instance, *args, **kwargs)
+        if instance not in h.instances:
+            h.instances.append(instance)
+        return result
 
     async def ensure(instance, *args, **kwargs):
         h.events.append("ensure")
         return await original_ensure(instance, *args, **kwargs)
 
-    monkeypatch.setattr(interface_deep, "create_deep_agent", factory)
     monkeypatch.setattr(interface_deep, "build_permission_rail", builder)
     monkeypatch.setattr(DeepAgent, "configure", configure)
     monkeypatch.setattr(DeepAgent, "ensure_initialized", ensure)
@@ -288,13 +295,13 @@ async def test_cold_registration_policy_change_installs_latest_version(cold, mon
 async def test_cold_failure_removes_owned_tool_and_real_callbacks(cold, monkeypatch, failure):
     h = cold
     if failure == "tool_discovery":
-        discover = h.adapter._get_tool_cards
+        discover = h.adapter._get_tool_cards_sync
 
-        async def failed_discovery(owner):
-            await discover(owner)
+        def failed_discovery(owner, **kwargs):
+            discover(owner, **kwargs)
             raise RuntimeError("discovery failure")
 
-        monkeypatch.setattr(h.adapter, "_get_tool_cards", failed_discovery)
+        monkeypatch.setattr(h.adapter, "_get_tool_cards_sync", failed_discovery)
     elif failure == "permission_prepare":
         monkeypatch.setattr(interface_deep, "build_permission_rail", Mock(side_effect=RuntimeError("prepare failure")))
     else:
@@ -307,11 +314,15 @@ async def test_cold_failure_removes_owned_tool_and_real_callbacks(cold, monkeypa
         monkeypatch.setattr(DeepAgent, "ensure_initialized", fail_ensure)
     with pytest.raises(RuntimeError, match="failure"):
         await h.create()
-    assert h.events[0] == "tool_registered_before_instance"
+    if failure == "permission_prepare":
+        assert "tool_registered_before_instance" not in h.events
+    else:
+        assert h.events[0] == "tool_registered_before_instance"
     assert h.adapter._permission_state.permission_isolated
     assert h.adapter._permission_state.permission_cleanup_complete
     assert Runner.resource_mgr.get_tool(h.tool.card.id) is None
-    assert Runner.resource_mgr.get_tool(h.shared_tool.card.id) is h.shared_tool
+    expected_shared = None if failure == "permission_prepare" else h.shared_tool
+    assert Runner.resource_mgr.get_tool(h.shared_tool.card.id) is expected_shared
     for instance in h.instances:
         assert instance.configured_rails() == []
         assert h.callbacks(instance) == []
@@ -324,7 +335,7 @@ async def test_smart_prewarm_binds_workspace_before_real_child_build(cold, monke
     h = cold
     stages = []
     original_bind = interface_deep.bind_session_runtime_workspace
-    original_capture, original_tools = h.adapter._capture_permission_version, h.adapter._get_tool_cards
+    original_capture, original_tools = h.adapter._capture_permission_version, h.adapter._get_tool_cards_sync
 
     def bind(**kwargs):
         stages.append("bind")
@@ -335,14 +346,14 @@ async def test_smart_prewarm_binds_workspace_before_real_child_build(cold, monke
         stages.append("capture")
         return original_capture(profile)
 
-    async def tools(*args):
-        assert stages == ["bind"]
+    def tools(*args, **kwargs):
+        assert stages[0] == "bind" and "capture" in stages
         stages.append("tools")
-        return await original_tools(*args)
+        return original_tools(*args, **kwargs)
 
     monkeypatch.setattr(interface_deep, "bind_session_runtime_workspace", bind)
     monkeypatch.setattr(h.adapter, "_capture_permission_version", capture)
-    monkeypatch.setattr(h.adapter, "_get_tool_cards", tools)
+    monkeypatch.setattr(h.adapter, "_get_tool_cards_sync", tools)
     monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(h.root / "tasks"))
     monkeypatch.setenv("JIUWENSWARM_TASK_REGISTRY_DIR", str(h.root / "registry"))
     project = h.root / "project"
@@ -358,6 +369,7 @@ async def test_smart_prewarm_binds_workspace_before_real_child_build(cold, monke
     sid = h.adapter._parent_session_id
     await parent.prepare_session(session_id=sid, channel_id="web", mode="agent",
                                  project_dir=str(project) if explicit else None)
+    assert stages.count("tools") == 1
     paths = h.adapter._permission_runtime_paths
     assert paths is not None
     assert paths.is_projectless is not explicit
