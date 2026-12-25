@@ -380,13 +380,14 @@ class AssetPublishService:
                         "deduplicated": result.deduplicated,
                     },
                 ))
+                callback = self._on_published if saved is not False else None
                 if (
-                    saved is not False and self._on_published is not None
+                    callback is not None
                     and result.visibility == "public"
                     and result.publish_result in {"publish_success", "published"}
                 ):
                     try:
-                        self._on_published(request, result)
+                        callback(request, result)
                     except Exception:
                         pass  # Durable Hub outcome must survive local cache failures.
         except PublishUploadError as exc:

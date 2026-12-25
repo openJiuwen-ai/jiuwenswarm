@@ -129,6 +129,7 @@ def publish_handler() -> MySQLHandler:
 
 _TABLES = ", ".join(f"'{t.table_name}'" for t in SKILL_PUBLISH_TABLES)
 _FILTER = f"TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ({_TABLES})"
+_COLUMN_TYPES = {"integer": "int", "string": "varchar"}
 
 
 async def _tables(handler: MySQLHandler) -> set[str]:
@@ -140,6 +141,25 @@ async def _tables(handler: MySQLHandler) -> set[str]:
         if row["engine_name"] != "InnoDB" or not row["collation_name"].startswith("utf8mb4_"):
             raise PublishSchemaError(f"invalid publish engine or charset: {row['tbl']}")
     return {row["tbl"] for row in rows}
+
+
+def _column_matches(col: ColumnDefinition, row: dict, *, has_json_check: bool) -> bool:
+    expected = _COLUMN_TYPES.get(col.data_type, col.data_type)
+    collation = row["collation_name"]
+    if expected == "json" and row["dtype"] == "longtext":
+        # MariaDB represents JSON as binary-collated LONGTEXT with a JSON_VALID check.
+        if not has_json_check or collation != "utf8mb4_bin":
+            return False
+    elif row["dtype"] != expected:
+        return False
+    if "unsigned" in row["full_type"] or (collation and not collation.startswith("utf8mb4_")):
+        return False
+    if col.length and row["max_len"] != col.length:
+        return False
+    return (
+        (row["nullable_flag"] == "YES") == col.nullable
+        and ("auto_increment" in row["extras"]) == col.autoincrement
+    )
 
 
 async def _verify(handler: MySQLHandler) -> None:
@@ -170,7 +190,6 @@ async def _verify(handler: MySQLHandler) -> None:
             clause = re.sub(r'[\s`"]', '', check["clause_text"]).lower()
             if clause == "json_valid(reserve5)":
                 json_columns.add(check["tbl"])
-    types = {"integer": "int", "string": "varchar"}
     actual = {(row["tbl"], row["col"]): row for row in columns}
     for table in SKILL_PUBLISH_TABLES:
         name = table.table_name
@@ -180,17 +199,7 @@ async def _verify(handler: MySQLHandler) -> None:
             raise PublishSchemaError(f"unexpected publish column: {name}")
         for col in table.columns:
             row = actual.get((name, col.name))
-            expected = types.get(col.data_type, col.data_type)
-            if (row and expected == "json" and row["dtype"] == "longtext"
-                    and row["collation_name"] == "utf8mb4_bin" and name in json_columns):
-                # MariaDB represents the JSON alias as LONGTEXT.
-                expected = "longtext"
-            if (not row or row["dtype"] != expected
-                    or "unsigned" in row["full_type"]
-                    or (row["collation_name"] and not row["collation_name"].startswith("utf8mb4_"))
-                    or (col.length and row["max_len"] != col.length)
-                    or (row["nullable_flag"] == "YES") != col.nullable
-                    or ("auto_increment" in row["extras"]) != col.autoincrement):
+            if not row or not _column_matches(col, row, has_json_check=name in json_columns):
                 raise PublishSchemaError(f"invalid publish column: {name}.{col.name}")
         signatures = {r["idx"]: (r["cols"], not r["non_unique_flag"])
                       for r in indexes if r["tbl"] == name}
@@ -218,7 +227,9 @@ async def ensure_publish_tables(handler: MySQLHandler, *, create: bool) -> None:
                     try:
                         await handler.init_table(table)
                     except SQLAlchemyError:
-                        logger.error("Skill publish DDL failed database=%r table=%s", handler.database, table.table_name)
+                        logger.error(
+                            "Skill publish DDL failed database=%r table=%s", handler.database, table.table_name,
+                        )
                         raise
     for delay in (0, 0.1, 0.3, 0.6):
         if delay:
