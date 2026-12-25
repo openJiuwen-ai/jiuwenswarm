@@ -8,7 +8,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import re
 import shutil
 from pathlib import Path
 
@@ -24,6 +27,7 @@ from agent_gateway.common.tenant_key import (  # noqa: F401  # pylint: disable=w
 )
 
 __all__ = [
+    "TENANT_EXPERT_SEED_DIRS_ENV",
     "normalize_tenant_key_part",
     "build_tenant_key",
     "get_agent_workspace_relative_dir",
@@ -31,6 +35,8 @@ __all__ = [
     "get_agent_sessions_relative_dir",
     "get_multi_tenant_user_workspace_dir",
     "seed_tenant_agent_workspace",
+    "seed_tenant_expert_packages",
+    "tenant_expert_seed_update_needed",
 ]
 
 
@@ -185,3 +191,153 @@ def seed_tenant_agent_workspace(tenant_root: Path) -> None:
     if added:
         logger.info("seed_tenant_agent_workspace: %s -> %s", ", ".join(added), workspace)
     _seed_tenant_mcp_builtins(workspace, template_workspace)
+    seed_tenant_expert_packages(workspace)
+
+
+TENANT_EXPERT_SEED_DIRS_ENV = "JIUWENSWARM_TENANT_EXPERT_SEED_DIRS"
+_EXPERT_PACKAGE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _configured_expert_seed_dirs() -> tuple[Path, ...]:
+    """Return configured seed directories containing prepackaged expert templates."""
+    raw = os.getenv(TENANT_EXPERT_SEED_DIRS_ENV, "").strip()
+    if not raw:
+        return ()
+    dirs: list[Path] = []
+    for entry in raw.split(os.pathsep):
+        cleaned = entry.strip()
+        if cleaned:
+            dirs.append(Path(cleaned))
+    return tuple(dirs)
+
+
+def _discover_seed_expert_packages() -> list[tuple[str, Path]]:
+    """Scan configured seed directories for immediate child expert packages with manifest.json."""
+    discovered: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+    for seed_dir in _configured_expert_seed_dirs():
+        try:
+            root_real = seed_dir.resolve(strict=True)
+        except OSError:
+            continue
+        if not root_real.is_dir():
+            continue
+        try:
+            entries = sorted(root_real.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for child in entries:
+            pkg_id = child.name
+            if pkg_id in seen or pkg_id.startswith(".") or not _EXPERT_PACKAGE_ID_RE.match(pkg_id):
+                continue
+            try:
+                child_real = child.resolve(strict=True)
+                child_real.relative_to(root_real)
+                manifest_real = (child_real / "manifest.json").resolve(strict=True)
+                manifest_real.relative_to(child_real)
+            except (OSError, ValueError):
+                continue
+            if not child_real.is_dir() or not manifest_real.is_file():
+                continue
+            seen.add(pkg_id)
+            discovered.append((pkg_id, child_real))
+    return discovered
+
+
+def _load_marketplace_entries(registry_path: Path) -> list[dict]:
+    if not registry_path.is_file():
+        return []
+    try:
+        raw = json.loads(registry_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if isinstance(raw, dict) and isinstance(raw.get("plugins"), list):
+        return [item for item in raw["plugins"] if isinstance(item, dict)]
+    return []
+
+
+def tenant_expert_seed_update_needed(workspace: Path) -> bool:
+    """Fast check returning True when any configured seed expert is missing from ``workspace``."""
+    packages = _discover_seed_expert_packages()
+    if not packages:
+        return False
+    templates_root = Path(workspace) / "plugins" / "agent_templates"
+    local_root = templates_root / "local"
+    registered = {
+        item.get("id")
+        for item in _load_marketplace_entries(templates_root / "marketplace.json")
+        if isinstance(item.get("id"), str)
+    }
+    return any(
+        not (local_root / pkg_id).exists() or pkg_id not in registered
+        for pkg_id, _ in packages
+    )
+
+
+def seed_tenant_expert_packages(workspace: Path) -> list[str]:
+    """Idempotently seed prepackaged expert templates from ``JIUWENSWARM_TENANT_EXPERT_SEED_DIRS``."""
+    import portalocker
+    import tempfile
+
+    packages = _discover_seed_expert_packages()
+    if not packages:
+        return []
+    templates_root = Path(workspace) / "plugins" / "agent_templates"
+    local_root = templates_root / "local"
+    local_root.mkdir(parents=True, exist_ok=True)
+    lock_path = templates_root / ".experts_seed.lock"
+    seeded: list[str] = []
+    try:
+        with portalocker.Lock(str(lock_path), timeout=30):
+            registry_path = templates_root / "marketplace.json"
+            entries = _load_marketplace_entries(registry_path)
+            registered = {item.get("id") for item in entries if isinstance(item.get("id"), str)}
+            registry_dirty = False
+            for pkg_id, source in packages:
+                target = local_root / pkg_id
+                if not target.exists():
+                    try:
+                        with tempfile.TemporaryDirectory(dir=local_root) as tmp:
+                            staged = Path(tmp) / pkg_id
+                            shutil.copytree(source, staged, symlinks=False)
+                            try:
+                                staged.replace(target)
+                            except OSError:
+                                if not target.exists():
+                                    raise
+                        seeded.append(pkg_id)
+                    except OSError as exc:
+                        logger.warning(
+                            "seed_tenant_agent_workspace: copy expert %s failed: %s",
+                            pkg_id,
+                            exc,
+                        )
+                        continue
+                if target.exists() and pkg_id not in registered:
+                    entries.append({"id": pkg_id, "source": "local", "installed": True})
+                    registered.add(pkg_id)
+                    registry_dirty = True
+            if registry_dirty:
+                tmp_path: Path | None = None
+                try:
+                    with tempfile.NamedTemporaryFile(
+                        mode="w",
+                        encoding="utf-8",
+                        dir=templates_root,
+                        prefix=".marketplace.",
+                        suffix=".tmp",
+                        delete=False,
+                    ) as stream:
+                        tmp_path = Path(stream.name)
+                        json.dump({"plugins": entries}, stream, ensure_ascii=False, indent=2)
+                        stream.write("\n")
+                    tmp_path.replace(registry_path)
+                    tmp_path = None
+                finally:
+                    if tmp_path is not None:
+                        tmp_path.unlink(missing_ok=True)
+    except (OSError, portalocker.exceptions.LockException) as exc:
+        logger.warning("seed_tenant_agent_workspace: expert seeding failed: %s", exc)
+    if seeded:
+        logger.info("seed_tenant_agent_workspace: seeded experts %s -> %s", ", ".join(seeded), local_root)
+    return seeded
