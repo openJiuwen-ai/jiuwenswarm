@@ -109,7 +109,23 @@ _MEMBER_ROLES: tuple[str, ...] = ("leader", "teammate")
 _SKILL_RAIL_TYPES: frozenset[str] = frozenset({CORE_SKILL_USE, TEAM_SKILL_USE})
 
 
-def _external_team_publish_url(channel_id: str | None) -> str:
+def _has_external_team_members(spec: Any) -> bool:
+    """Return True when the TeamSpec includes any cross-process external CLI member."""
+    if getattr(getattr(spec, "leader", None), "cli_agent", None):
+        return True
+    if getattr(spec, "external_cli_agents", None):
+        return True
+    return any(
+        isinstance(member, ExternalCliMemberSpec)
+        for member in (getattr(spec, "predefined_members", None) or ())
+    )
+
+
+def _external_team_publish_url(
+    channel_id: str | None,
+    *,
+    team_name: str | None = None,
+) -> str:
     """Resolve the Gateway relay used by external CLI team members."""
     configured_url = os.getenv("TEAM_EVENT_GATEWAY_WS_URL", "").strip()
     from jiuwenswarm.enterprise import is_enterprise
@@ -117,13 +133,20 @@ def _external_team_publish_url(channel_id: str | None) -> str:
     if is_enterprise():
         from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 
+        context = f" (team={team_name or 'unknown'}, channel={channel_id or 'web'})"
         endpoint = configured_url or os.getenv("WEB_SERVER_DEFAULT_GATEWAY_WS", "").strip()
         parsed = urlsplit(endpoint)
         if parsed.scheme not in {"ws", "wss"} or not parsed.hostname:
-            raise ValueError("Enterprise team members require a configured Gateway WebSocket endpoint")
+            raise ValueError(
+                "Enterprise team members require a configured Gateway WebSocket endpoint"
+                + context
+            )
         group, bot, user = TenantContext.current_triple()
         if not all((group, bot, user)):
-            raise ValueError("Enterprise team relay requires the active group, bot, and user")
+            raise ValueError(
+                "Enterprise team relay requires the active group, bot, and user"
+                + context
+            )
         query = dict(parse_qsl(parsed.query, keep_blank_values=True))
         query.update(group_id=group, bot_id=bot, user_id=user)
         path = parsed.path.rstrip("/") or "/ws"
@@ -146,16 +169,37 @@ def _external_team_publish_url(channel_id: str | None) -> str:
 
 def _ensure_external_team_transport(spec: Any, channel_id: str | None) -> None:
     """Give cross-process CLI members a live event path back to Gateway."""
-    if spec.external_transport is not None:
-        from jiuwenswarm.enterprise import is_enterprise
+    from jiuwenswarm.enterprise import is_enterprise
 
+    if spec.external_transport is not None:
         if spec.external_transport.type == "hybrid" and is_enterprise():
             params = dict(spec.external_transport.params)
-            params["external_publish_url"] = _external_team_publish_url(channel_id)
+            params["external_publish_url"] = _external_team_publish_url(
+                channel_id,
+                team_name=getattr(spec, "team_name", None),
+            )
             spec.external_transport = spec.external_transport.model_copy(update={"params": params})
         return
 
-    publish_url = _external_team_publish_url(channel_id)
+    if is_enterprise() and not _has_external_team_members(spec):
+        try:
+            publish_url = _external_team_publish_url(
+                channel_id,
+                team_name=getattr(spec, "team_name", None),
+            )
+        except ValueError as exc:
+            logger.debug(
+                "[swarm.assembly] skipping external team relay for in-process team '%s': %s",
+                getattr(spec, "team_name", "unknown"),
+                exc,
+            )
+            return
+    else:
+        publish_url = _external_team_publish_url(
+            channel_id,
+            team_name=getattr(spec, "team_name", None),
+        )
+
     spec.external_transport = TransportSpec(
         type="hybrid",
         params={
@@ -687,7 +731,6 @@ def enrich_team_spec_for_swarm(
     if scheduled_inprocess and "enable_fork" not in spec.model_fields_set:
         spec.enable_fork = True
     register_swarm_providers()
-    _ensure_external_team_transport(spec, channel_id)
 
     # Point openjiuwen's single Skill library at the platform-owned directory
     # before any team / member / rail resolves it. Without this openjiuwen falls
@@ -859,6 +902,8 @@ def enrich_team_spec_for_swarm(
         else:
             _apply_agent_group(spec, agent_group_name, agent_group_package)
             base.memory_experts = tuple(spec.metadata.pop("memory_experts", ()))
+
+    _ensure_external_team_transport(spec, channel_id)
 
     from jiuwenswarm.agents.harness.common.skill_register import prepend_unique_skill_dirs
 
