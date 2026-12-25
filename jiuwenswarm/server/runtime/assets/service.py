@@ -44,6 +44,7 @@ from jiuwenswarm.server.runtime.assets.contract import (
     AssetKind,
     build_export_filename,
     is_windows_reserved_stem,
+    normalize_asset_kind,
     parse_export_params,
     parse_import_params,
     parse_stage_local_params,
@@ -238,6 +239,52 @@ def export_asset(
 
 
 _ENTERPRISE_IMPORT_KINDS = frozenset({AssetKind.AGENT_TEMPLATE, AssetKind.AGENT_GROUP})
+
+# v0.2.11 发布说明公示的专家/专家团导出方法名：与统一资产导出 assets.export
+# 等价。保留为薄别名，避免按发行说明调用的客户端收到不支持的方法。
+EXPORT_ALIAS_KINDS: dict[str, str] = {
+    "agent_templates.export_local": "agent_template",
+    "agent_groups.export_local": "agent_group",
+}
+
+
+def _normalize_export_alias_params(kind: str, params: Any) -> dict[str, Any]:
+    """把 ``*.export_local`` 入参归一为 ``assets.export`` 契约。
+
+    别名已锁定 kind，入参里的 ``kind`` 若与别名不一致则拒绝；``id`` 是包管理
+    目录 RPC 的惯用键，兼容为统一契约的 ``local_id``。
+    """
+    if not isinstance(params, dict):
+        raise ValueError(f"kind={kind} export params must be an object")
+    normalized = dict(params)
+    if "local_id" not in normalized and "id" in normalized:
+        normalized["local_id"] = normalized.pop("id")
+    declared_kind = normalized.pop("kind", None)
+    if declared_kind is not None and normalize_asset_kind(declared_kind) is not AssetKind(kind):
+        raise ValueError(f"{kind} export kind mismatch: {declared_kind!r}")
+    normalized["kind"] = kind
+    return normalized
+
+
+def export_asset_alias(
+    method: str,
+    params: Any,
+    *,
+    session_id: str = "",
+    user_id: str = "",
+) -> dict[str, Any]:
+    """执行 ``agent_templates.export_local`` / ``agent_groups.export_local``。
+
+    与 ``assets.export`` 共用定位、打包、短效下载签发与错误收敛，只固定 kind。
+    """
+    kind = EXPORT_ALIAS_KINDS.get(method)
+    if kind is None:
+        raise ValueError(f"unsupported export alias method: {method}")
+    return export_asset(
+        _normalize_export_alias_params(kind, params),
+        session_id=session_id,
+        user_id=user_id,
+    )
 
 
 def import_asset(params: Any) -> dict[str, Any]:

@@ -104,6 +104,8 @@ from jiuwenswarm.server.handlers.session import (
     handle_session_unarchive,
 )
 from jiuwenswarm.server.handlers.assets import (
+    handle_agent_groups_export_local,
+    handle_agent_templates_export_local,
     handle_assets_export,
     handle_assets_import,
     handle_assets_stage_url,
@@ -237,6 +239,9 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.ASSETS_EXPORT: handle_assets_export,
     ReqMethod.ASSETS_IMPORT: handle_assets_import,
     ReqMethod.ASSETS_STAGE_URL: handle_assets_stage_url,
+    # v0.2.11 发布说明公示的专家/专家团导出方法名，与 assets.export 共用编排层。
+    ReqMethod.AGENT_TEMPLATES_EXPORT_LOCAL: handle_agent_templates_export_local,
+    ReqMethod.AGENT_GROUPS_EXPORT_LOCAL: handle_agent_groups_export_local,
     # 企业版 HTTP：与 WS ``_handle_lifecycle_request`` 同契约，否则
     # Gateway mapped 路由南向落到 agentserver 时 HANDLERS 缺项 → HTTP_METHOD_NOT_HANDLED。
     ReqMethod.SESSION_ARCHIVE: handle_session_archive,

@@ -93,3 +93,29 @@ async def handle_assets_stage_url(ctx: RequestContext) -> None:
         await _finish(ctx, "assets.stage_url", False, converge_error_payload(exc))
         return
     await _finish(ctx, "assets.stage_url", True, payload)
+
+
+async def _handle_export_alias(ctx: RequestContext, method: str) -> None:
+    request = ctx.request
+    try:
+        payload = await asyncio.to_thread(
+            service.export_asset_alias,
+            method,
+            request.params or {},
+            session_id=str(request.session_id or ""),
+            user_id=str(request.user_id or ""),
+        )
+    except Exception as exc:  # noqa: BLE001 入口统一收敛，异常不出栈
+        await _finish(ctx, method, False, converge_error_payload(exc))
+        return
+    await _finish(ctx, method, True, payload)
+
+
+async def handle_agent_templates_export_local(ctx: RequestContext) -> None:
+    """agent_templates.export_local：v0.2.11 发布说明别名，等价 assets.export(kind=agent_template)。"""
+    await _handle_export_alias(ctx, "agent_templates.export_local")
+
+
+async def handle_agent_groups_export_local(ctx: RequestContext) -> None:
+    """agent_groups.export_local：v0.2.11 发布说明别名，等价 assets.export(kind=agent_group)。"""
+    await _handle_export_alias(ctx, "agent_groups.export_local")

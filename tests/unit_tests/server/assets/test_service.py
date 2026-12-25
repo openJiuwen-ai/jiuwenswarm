@@ -1068,3 +1068,84 @@ def test_ws_adapter_error_convergence_and_passthrough(workspace, isolated_regist
     assert _run(swarm._handle_assets_package_request(
         _make_ws_request(ReqMethod.SESSION_ASSETS_LIST, {})
     )) is None
+
+
+# ------------------------------------------------- 发布说明 export_local 别名
+
+
+def test_handler_export_aliases_match_release_note(workspace, isolated_registry, agent_source, monkeypatch):
+    from jiuwenswarm.server.handlers.assets import (
+        handle_agent_groups_export_local,
+        handle_agent_templates_export_local,
+    )
+
+    monkeypatch.setattr(
+        service, "_build_export_download_info",
+        lambda *args, **kwargs: {"download_url": "/file-api/download?token=fake"},
+    )
+    isolated_registry.register_asset_adapter(_FakeAdapter(source_dir=agent_source))
+    isolated_registry.register_asset_adapter(_FakeAdapter(kind=AssetKind.AGENT_GROUP, source_dir=agent_source))
+
+    ctx = _make_ctx({"local_id": "my-expert"}, session_id="sess-9", metadata={"trace-id": "t-9"})
+    _run(handle_agent_templates_export_local(ctx))
+    response = ctx.sink.responses[0]
+    assert response.ok is True
+    assert response.metadata == {"trace-id": "t-9"}
+    assert response.payload["filename"] == "my-expert.zip"
+
+    # 包管理目录 RPC 惯用的 id 键兼容为统一契约的 local_id
+    ctx = _make_ctx({"id": "my-expert"})
+    _run(handle_agent_templates_export_local(ctx))
+    assert ctx.sink.responses[0].ok is True
+    assert ctx.sink.responses[0].payload["filename"] == "my-expert.zip"
+
+    ctx = _make_ctx({"local_id": "my-group"})
+    _run(handle_agent_groups_export_local(ctx))
+    assert ctx.sink.responses[0].ok is True
+    assert ctx.sink.responses[0].payload["filename"] == "my-group.zip"
+
+    # 别名已锁定 kind：显式传入不匹配的 kind 拒绝为 INVALID_PARAMS
+    ctx = _make_ctx({"kind": "agent_group", "local_id": "my-expert"})
+    _run(handle_agent_templates_export_local(ctx))
+    assert ctx.sink.responses[0].ok is False
+    assert ctx.sink.responses[0].payload["code"] == "INVALID_PARAMS"
+
+
+def test_ws_adapter_export_aliases(workspace, isolated_registry, agent_source, monkeypatch):
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
+
+    monkeypatch.setattr(
+        service, "_build_export_download_info",
+        lambda *args, **kwargs: {"download_url": "/file-api/download?token=fake"},
+    )
+    isolated_registry.register_asset_adapter(_FakeAdapter(source_dir=agent_source))
+    isolated_registry.register_asset_adapter(_FakeAdapter(kind=AssetKind.AGENT_GROUP, source_dir=agent_source))
+    swarm = interface_module.JiuWenSwarm()
+
+    from_template = _run(swarm._handle_assets_package_request(
+        _make_ws_request(ReqMethod.AGENT_TEMPLATES_EXPORT_LOCAL, {"local_id": "my-expert"}, user_id="user-ws")
+    ))
+    assert from_template.ok is True
+    assert from_template.payload["filename"] == "my-expert.zip"
+
+    from_group = _run(swarm._handle_assets_package_request(
+        _make_ws_request(ReqMethod.AGENT_GROUPS_EXPORT_LOCAL, {"id": "my-group"})
+    ))
+    assert from_group.ok is True
+    assert from_group.payload["filename"] == "my-group.zip"
+
+    # 入参里的 kind 与别名不一致 → INVALID_PARAMS（与 HTTP 入口同错同码）
+    mismatch = _run(swarm._handle_assets_package_request(
+        _make_ws_request(
+            ReqMethod.AGENT_TEMPLATES_EXPORT_LOCAL,
+            {"kind": "agent_group", "local_id": "my-expert"},
+        )
+    ))
+    assert mismatch.ok is False
+    assert mismatch.payload["code"] == "INVALID_PARAMS"
+
+
+def test_export_asset_alias_rejects_unknown_method(workspace, isolated_registry):
+    with pytest.raises(ValueError, match="unsupported export alias method"):
+        service.export_asset_alias("agent_templates.unknown", {"local_id": "x"})
