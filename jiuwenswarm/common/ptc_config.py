@@ -14,10 +14,11 @@ from jiuwenswarm.common.permission_mode import permission_profile
 PTC_ENABLED_ENV_VAR = "JIUWENSWARM_PTC_ENABLED"
 PTC_STORE_ENABLED_ENV_VAR = "JIUWENSWARM_PTC_STORE_ENABLED"
 _PTC_MANIFEST = Path(__file__).resolve().parents[1] / "resources" / "ptc-v8-manifest.json"
+_PTC_SOURCE_MANIFEST = Path(__file__).resolve().parents[2] / "packages" / "ptc-v8-native" / "Cargo.toml"
 
 
 def _default_ptc_enabled() -> bool:
-    return _PTC_MANIFEST.is_file()
+    return _PTC_MANIFEST.is_file() or _PTC_SOURCE_MANIFEST.is_file()
 
 
 PTC_DEFAULT_ENABLED = _default_ptc_enabled()

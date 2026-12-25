@@ -14171,7 +14171,19 @@ class JiuWenSwarmDeepAdapter:
                 and getattr(self, "_external_harness_binding", None) is None)
 
     def _session_permission_selection(self) -> dict[str, Any] | None:
-        if not self._allows_session_permission_selection():
+        from jiuwenswarm.agents.harness.ptc.config import is_ptc_mode
+        from jiuwenswarm.enterprise import is_enterprise
+
+        # PTC requires the selected Full Access profile at both admission and
+        # runtime assembly, even though Smart permissions are unavailable in PTC.
+        ptc_session = (
+            is_ptc_mode(getattr(self, "_session_instance_mode", None))
+            and getattr(self, "_is_session_scoped_adapter", False)
+            and getattr(self, "_channel_id", None) == "web"
+            and getattr(self, "_external_harness_binding", None) is None
+            and not is_enterprise()
+        )
+        if not ptc_session and not self._allows_session_permission_selection():
             return None
         from jiuwenswarm.server.runtime.session.lifecycle import raw_metadata
 

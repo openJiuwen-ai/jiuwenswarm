@@ -98,3 +98,20 @@ test('Team creation seeds the real session without replacing a newer binding', (
     useSessionStore.setState({ sessions });
   }
 });
+
+test('PTC creation immediately retains the confirmed full access permission', () => {
+  const id = 'created-ptc-permission';
+  const store = useSessionStore.getState();
+  const sessions = store.sessions;
+  const selection = { profile: 'full_access', revision: 0 };
+  try {
+    registerCreatedConversation(id, { mode: 'ptc', selectedModelName: null }, 0, 'hello', {
+      permission_selection: selection,
+    });
+    assert.deepEqual(store.getRuntime(id).permissionSelection, selection);
+  } finally {
+    store.removeRuntime(id);
+    useChatStore.getState().removeRuntime(id);
+    useSessionStore.setState({ sessions });
+  }
+});

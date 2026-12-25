@@ -1,4 +1,5 @@
 import { resolveComposerPermissionProfile, supportsSessionPermissionControl } from './config/permissionProfiles';
+import { parsePtcEnabled } from './config/chatConfig';
 import { MemoryPage } from './features/memory/MemoryPage';
 import { applyMemorySnapshot, getMemoryRevision, useMemoryEnabled } from './features/memory/featureConfig';
 import { gatewayFetch } from './services/gatewayFetch';
@@ -2775,11 +2776,17 @@ function AppContent({
   const fetchConfig = useCallback(async (attempt = 0): Promise<boolean> => {
     const revision = ++configRequestRevisionRef.current;
     const contextEpoch = browserClientCapabilities.getEpoch();
+    let missingPtcCapability = false;
     setConfigError(null);
     try {
       const memoryRevision = getMemoryRevision();
       const config = await request<Record<string, unknown>>('config.get');
       if (contextEpoch !== browserClientCapabilities.getEpoch() || revision !== configRequestRevisionRef.current) return false;
+      if (parsePtcEnabled(config) === undefined) {
+        missingPtcCapability = true;
+        throw new Error('config.get did not return the PTC capability');
+      }
+      setServerConfig(config);
       applyMemorySnapshot(config.memory_portal_enabled, memoryRevision);
       // 企业版设置页没有 A2UI 开关，config.get 又只在进页时拉一次。展示侧恒开，
       // 避免管理面已开但页面仍按旧的 false 把 <a2ui-json> 当纯文本。个人版仍跟配置。
@@ -2830,7 +2837,6 @@ function AppContent({
         // 一次（设置页保存/重连都会重跑），无此守卫会把显式拨关翻回开启。
         useSessionStore.getState().setSwarmflowActive(NEW_CONVERSATION_ID, true);
       }
-      setServerConfig(config);
       setConfigError(null);
       setConfigReady(true);
       if (!modelSetupGuideEvaluatedRef.current) {
@@ -2843,11 +2849,12 @@ function AppContent({
       return true;
     } catch (error) {
       if (contextEpoch !== browserClientCapabilities.getEpoch() || revision !== configRequestRevisionRef.current) return false;
-      // 冷启动/重启窗口内，首个客户端能力快照到达前的请求没有插件凭证，
-      // 可能被插件策略拒绝；按退避重试，不要立刻渲染成配置错误。
-      if (!browserClientCapabilities.hasUsableDeclarations()
+      // A transient socket failure can also occur after declarations arrive.
+      // Retry config.get so a lost response cannot leave PTC unresolved.
+      const retryable = (error as Partial<WebError> | null)?.retriable === true;
+      if ((missingPtcCapability || retryable || !browserClientCapabilities.hasUsableDeclarations())
         && attempt < CONFIG_RETRY_DELAYS_MS.length) {
-        if (browserClientCapabilities.isAwaitingDeclarations()) {
+        if (!missingPtcCapability && browserClientCapabilities.isAwaitingDeclarations()) {
           await waitForFirstDeclarations(CONFIG_RETRY_DELAYS_MS[attempt]);
         } else {
           await new Promise((resolve) => window.setTimeout(resolve, CONFIG_RETRY_DELAYS_MS[attempt]));
@@ -6423,7 +6430,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                         boundTeamPermission={boundTeamPermission}
                         pendingPermissionChange={mode === 'agent' && !!permissionDraft}
                         permissionControlPending={permissionControlsPending.has(sessionId)}
-                        ptcEnabled={serverConfig?.ptc_enabled === 'true'}
+                        ptcEnabled={parsePtcEnabled(serverConfig)}
                         ptcRequiresFullAccess={serverConfig?.ptc_requires_full_access !== 'false'}
                         heartbeatPanelOpen={heartbeatPanelOpen}
                         onToggleHeartbeatPanel={handleToggleHeartbeatPanel}

@@ -154,6 +154,33 @@ async def test_ptc_create_preparation_failure_precedes_session_claim(monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("profile,allowed", [("full_access", True), ("default", False)])
+async def test_ptc_create_uses_selected_web_profile(monkeypatch, tmp_path, profile, allowed):
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.agents.harness.ptc import config as ptc
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: False)
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: {
+        "ptc": {"enabled": True}, "permissions": {"enabled": True},
+    })
+    monkeypatch.setattr(ptc, "PTC_GATEWAY_SUPPORTED", True)
+    ready = AsyncMock(side_effect=RuntimeError("native preparation reached"))
+    monkeypatch.setattr(ptc, "ensure_ptc_runtime_ready", ready)
+    with pytest.raises(RuntimeError if allowed else SessionProvisionError) as error:
+        await _provisioner(state).prepare_session_create(_input(mode="ptc.work.normal", permissions_profile=profile))
+    if allowed:
+        assert str(error.value) == "native preparation reached"
+        ready.assert_awaited_once()
+    else:
+        assert error.value.code == ptc.PTC_REQUIRES_FULL_ACCESS
+        ready.assert_not_awaited()
+    assert not state.events
+
+
+@pytest.mark.asyncio
 async def test_app_role_create_persists_configuration_and_disables_prewarm(monkeypatch, tmp_path):
     from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 

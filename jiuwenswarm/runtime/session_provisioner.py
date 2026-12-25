@@ -878,10 +878,25 @@ class RuntimeSessionProvisioner:
             from jiuwenswarm.agents.harness.ptc.config import (
                 PTCRequestGateError,
                 ensure_ptc_runtime_ready,
+                is_ptc_mode,
+                resolve_ptc_session_config,
                 validate_ptc_request_gate,
             )
 
-            ptc_gate_failure = validate_ptc_request_gate(canonical_mode)
+            from jiuwenswarm.common.permission_mode import PERMISSION_PROFILES
+            from jiuwenswarm.enterprise import is_enterprise
+
+            chosen_profile = provision_input.permissions_profile
+            if (is_ptc_mode(canonical_mode) and channel_id == "web" and final_work_mode in {"work", "code"}
+                    and execution_profile == "default" and not is_enterprise()
+                    and isinstance(chosen_profile, str) and chosen_profile in PERMISSION_PROFILES):
+                config = resolve_ptc_session_config({
+                    "channel_id": "web",
+                    "permission_selection": {"profile": chosen_profile, "revision": 0},
+                })
+                ptc_gate_failure = validate_ptc_request_gate(canonical_mode, config)
+            else:
+                ptc_gate_failure = validate_ptc_request_gate(canonical_mode)
             if ptc_gate_failure is not None:
                 gate_code, gate_message = ptc_gate_failure
                 raise SessionProvisionError(gate_message, code=gate_code)
