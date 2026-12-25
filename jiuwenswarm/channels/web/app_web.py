@@ -602,8 +602,21 @@ _AUTH_SESSION_COOKIE = "jiuwenswarm_auth"
 _AUTH_SESSION_PATTERN = re.compile(r"[A-Za-z0-9_.~-]+")
 
 
+class _WebHTTPServer(ThreadingHTTPServer):
+    """Threading HTTP server with a larger listen backlog for concurrent web clients."""
+
+    request_queue_size = max(128, ThreadingHTTPServer.request_queue_size)
+
+
 class _SpaStaticHandler(SimpleHTTPRequestHandler):
     """Static file handler with SPA fallback to index.html."""
+
+    _CHAT_STREAM_ROUTES = frozenset({
+        "/api/v1/chat/completions",
+        "/api/v1/chat/send",
+        "/api/v1/chat/resume",
+    })
+    _CHAT_STREAM_TIMEOUT = 360
 
     _TOP_LEVEL_DOCUMENT_CSP = "frame-ancestors 'none'"
     builtin_conflicts: tuple[dict[str, str], ...] = ()
@@ -1063,11 +1076,14 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     remaining -= len(chunk)
             else:
                 conn.request(self.command, path or self.path, body=body, headers=forward_headers)
+            if urlparse(path or self.path).path in self._CHAT_STREAM_ROUTES and conn.sock is not None:
+                conn.sock.settimeout(self._CHAT_STREAM_TIMEOUT)
             resp = conn.getresponse()
+            content_type = resp.getheader("Content-Type", "").partition(";")[0].strip().lower()
             streaming = (
                 stream_sse
                 and self.command != "HEAD"
-                and resp.getheader("Content-Type", "").startswith("text/event-stream")
+                and content_type == "text/event-stream"
             )
             # ``stream_response`` forces chunked forwarding for callers whose
             # upstream body may be large (e.g. file downloads) — ``resp.read()``
@@ -1081,9 +1097,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             self.send_response(resp.status, resp.reason)
             document_policy = self._host_document_policy()
             for key, value in resp.getheaders():
-                if key.lower() in self._HOP_BY_HOP_HEADERS:
+                lower_key = key.lower()
+                if lower_key in self._HOP_BY_HOP_HEADERS or lower_key in {"server", "date"}:
                     continue
-                if key.lower() == "content-security-policy" and value == document_policy:
+                if streaming and lower_key == "content-length":
+                    continue
+                if lower_key == "content-security-policy" and value == document_policy:
                     continue  # end_headers sends this policy once for the outer origin.
                 self.send_header(key, value)
             if streaming:
@@ -1114,7 +1133,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             elif self.command != "HEAD":
                 self.wfile.write(resp_body)
         except Exception as exc:  # noqa: BLE001
-            self.log_error("proxy http error: %s", exc)
+            self.log_error("proxy http error: %s headers_sent=%s", type(exc).__name__, headers_sent)
             if not headers_sent:
                 self._write_proxy_error(502, "proxy http error")
         finally:
@@ -1736,7 +1755,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if dispatch_portal_proxy(self, same_origin=same_origin):
             return True
         if self._is_api_route() or self._is_extension_asset_route():
-            self._proxy_http()
+            self._proxy_http(stream_sse=True)
             return True
         if self._is_extension_transfer_route():
             self._proxy_http(stream_body=True)
@@ -4336,7 +4355,7 @@ def main() -> None:
         name="skill-upload-cleanup",
         daemon=True,
     ).start()
-    server = ThreadingHTTPServer((args.host, args.port), handler)
+    server = _WebHTTPServer((args.host, args.port), handler)
     office_listener = None
     # The add-ins change this machine, so only a server that is this machine's alone offers them: the desktop's, or
     # one that listens on the loopback only (jiuwenswarm-start and jiuwenswarm-web by default; a deployment for
