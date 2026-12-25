@@ -46,8 +46,10 @@ const type = (value) => act(async () => {
   setter.call(input(), value);
   input().dispatchEvent(new window.Event('input', { bubbles: true }));
 });
-const enter = (isComposing = false) => act(async () => {
-  input().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing }));
+const enter = (init = {}) => act(async () => {
+  const event = new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init });
+  input().dispatchEvent(event);
+  assert.equal(event.defaultPrevented, true, 'Enter in the path field must not submit the parent form');
 });
 
 async function mount(t, primary = '', directories = []) {
@@ -65,7 +67,7 @@ async function mount(t, primary = '', directories = []) {
   await act(async () => root.render(createElement(Form)));
   return async () => {
     let result;
-    await act(async () => { result = draft.resolve(); });
+    await act(async () => { result = draft.picking ? null : draft.resolve(); });
     return result;
   };
 }
@@ -76,7 +78,9 @@ test('manual entry needs no picker, keeps focus and includes the pending path on
   await click('enter-path');
   assert.equal(document.activeElement, input());
   await type(' /srv/api ');
-  await enter(true);
+  await enter({ isComposing: true });
+  assert.equal(input().value, ' /srv/api ');
+  await enter({ keyCode: 229 });
   assert.equal(input().value, ' /srv/api ');
   await enter();
   assert.equal(input().value, '');
@@ -117,8 +121,10 @@ test('remote cancellation leaves manual entry available; a late picker cannot ov
   window.request = () => new Promise((resolve) => { finish = resolve; });
   await click('add-directory');
   assert.equal(get('add-directory').disabled, true);
+  assert.equal(await submit(), null);
   await click('enter-path');
   await type('/srv/manual');
+  assert.deepEqual(await submit(), { primary: '/srv/manual', directories: [] });
   await enter();
   await act(async () => finish({ path: '/stale' }));
   assert.deepEqual(await submit(), { primary: '/srv/manual', directories: [] });

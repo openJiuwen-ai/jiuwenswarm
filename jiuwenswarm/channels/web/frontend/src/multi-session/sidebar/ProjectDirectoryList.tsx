@@ -81,7 +81,7 @@ export function ProjectDirectoryList({
     setPrimary(next.primary);
     setDirectories(next.directories);
     setError(null);
-    setManualPath(manualPath === null ? null : '');
+    setManualPath((current) => current === null ? null : '');
   }
 
   function openManual() {
@@ -195,10 +195,11 @@ export function ProjectDirectoryList({
                 setError(null);
               }}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  addManualPath();
-                }
+                if (event.key !== 'Enter') return;
+                // Never submit the project form while confirming an IME candidate.
+                event.preventDefault();
+                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                addManualPath();
               }}
             />
             <button type="button" className="conversation-project-directories__button"
