@@ -82,7 +82,12 @@ def _live_client(name: str) -> Any | None:
         for sid, res in getattr(tool_mgr, "_mcp_server_resources", {}).items():
             if getattr(res.config, "server_name", "") == name:
                 server_ids.append(sid)
+    from jiuwenswarm.common.mcp_config import mcp_owner_prefix
+
+    owner = mcp_owner_prefix()
     for sid in server_ids:
+        if owner and not str(sid).startswith(owner):
+            continue
         client = tool_mgr.get_mcp_client(sid)
         if client is not None and _session_of(client) is not None:
             return client

@@ -838,7 +838,12 @@ def get_mcp_tools(name: str) -> list[dict[str, Any]]:
                     server_ids.append(sid)
         tools: list[dict[str, Any]] = []
         seen: set[str] = set()
+        from jiuwenswarm.common.mcp_config import mcp_owner_prefix
+
+        owner = mcp_owner_prefix()
         for sid in server_ids:
+            if owner and not str(sid).startswith(owner):
+                continue
             for tid in tool_mgr.get_mcp_tool_ids(sid):
                 tool = getattr(tool_mgr, "_tools", {}).get(tid)
                 if tool is None or not hasattr(tool, "card"):

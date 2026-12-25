@@ -307,7 +307,10 @@ def build_mcp_server_config(
         if params:
             payload["params"] = params
 
-    if server_id_scope and "server_id" not in payload:
+    owner = mcp_owner_prefix()
+    if owner:
+        payload["server_id"] = _stable_mcp_server_id(server_id_scope or "jiuwenswarm", name, payload)
+    elif server_id_scope and "server_id" not in payload:
         payload["server_id"] = _stable_mcp_server_id(server_id_scope, name, payload)
 
     return McpServerConfig(**payload)
@@ -1143,6 +1146,16 @@ async def prewarm_connected_mcps(
         return False if report_status else None
 
 
+def mcp_owner_prefix() -> str:
+    """Return a deterministic tenant prefix for MCP server IDs in multi-tenant mode."""
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+    owner = TenantContext.current_tenant_key()
+    if not owner:
+        return ""
+    return "tenant_" + hashlib.sha256(owner.encode()).hexdigest()[:20] + "_"
+
+
 def _stable_mcp_server_id(scope: str, name: str, payload: dict[str, Any]) -> str:
     stable_payload = {
         key: value
@@ -1158,7 +1171,7 @@ def _stable_mcp_server_id(scope: str, name: str, payload: dict[str, Any]) -> str
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
     safe_scope = _safe_id_part(scope, default="scope")
     safe_name = _safe_id_part(name, default="server")
-    return f"mcp_{safe_scope}_{safe_name}_{digest}"
+    return mcp_owner_prefix() + f"mcp_{safe_scope}_{safe_name}_{digest}"
 
 
 def _safe_id_part(value: str, *, default: str) -> str:
@@ -1170,6 +1183,7 @@ __all__ = [
     "build_enabled_mcp_server_configs",
     "build_mcp_credential_resolver",
     "build_mcp_server_config",
+    "mcp_owner_prefix",
     "resolve_connectors",
     "classify_probe_failure",
     "extract_enabled_mcp_server_entries",
