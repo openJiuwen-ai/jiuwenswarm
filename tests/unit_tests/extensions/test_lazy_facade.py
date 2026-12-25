@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import builtins
 
 _HEAVY_PREFIXES = (
     "jiuwenswarm.extensions.loader",
@@ -22,18 +23,19 @@ _HEAVY_PREFIXES = (
 )
 
 
-def _probe_import(module: str) -> list[str]:
+def _probe_import(module: str, prefixes: tuple[str, ...] = _HEAVY_PREFIXES) -> list[str]:
     """子进程导入 module，返回其中被连带加载的重链模块名。"""
     code = (
         "import sys\n"
         f"import {module}\n"
-        "heavy = [m for m in sys.modules if m.startswith(" + repr(_HEAVY_PREFIXES) + ")]\n"
+        "heavy = [m for m in sys.modules if m.startswith(" + repr(prefixes) + ")]\n"
         "print('\\n'.join(heavy))\n"
     )
     result = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,
         text=True,
+        encoding='utf-8',
         timeout=120,
     )
     assert result.returncode == 0, result.stderr
@@ -88,19 +90,28 @@ def test_tools_bash_tool_safety_import_does_not_drag_toolkits() -> None:
     # agentserver 模块导入只直接用 bash_tool_safety 子模块：不该连带
     # memory_tools / send_file / symphony 工具箱（skill_toolkits 有
     # flash/team/swarm 直连子模块导入，不在此约束内）。
-    heavy = _probe_import("jiuwenswarm.agents.harness.common.tools.bash_tool_safety")
-    unexpected = [
-        m
-        for m in heavy
-        if m.startswith(
-            (
-                "jiuwenswarm.agents.harness.common.tools.memory_tools",
-                "jiuwenswarm.agents.harness.common.tools.send_file_to_user",
-                "jiuwenswarm.agents.harness.common.tools.symphony_toolkits",
-            )
-        )
-    ]
-    assert unexpected == []
+    tool_package = "jiuwenswarm.agents.harness.common.tools"
+    blocked = tuple(f"{tool_package}.{name}" for name in (
+        "memory_tools", "send_file_to_user", "symphony_toolkits"
+    ))
+    assert _probe_import(f"{tool_package}.bash_tool_safety", blocked) == []
+
+
+def test_missing_context_evolver_preserves_tool_decorator(monkeypatch) -> None:
+    from jiuwenswarm.agents.harness.common import tools
+
+    original_import = builtins.__import__
+
+    def import_without_context_evolver(name, *args, **kwargs):
+        if name.startswith("openjiuwen.extensions.context_evolver"):
+            raise ImportError(name)
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_context_evolver)
+    values = tools._load_openjiuwen_reexports()
+    assert callable(values.pop("tool"))
+    assert all(value is None for value in values.values())
+
 
 
 def test_app_agentserver_prewarms_span_context_for_record_factory() -> None:

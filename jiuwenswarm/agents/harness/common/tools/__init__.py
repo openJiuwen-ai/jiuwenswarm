@@ -38,7 +38,7 @@ _LAZY_EXPORTS: dict[str, str] = {
 
 # Re-export deep openjiuwen symbols at ≤3-layer depth so task_tools.py can comply
 # with the G.IMP import-depth lint rule without creating additional files.
-# 与原 eager 版一致：整组要么全部导入成功，要么 ImportError 时全部回退 None。
+# 与原 eager 版一致：tool 与 context_evolver 分别处理可选依赖缺失。
 _OPENJIUWEN_EXPORTS = (
     "tool",
     "ce_config",
@@ -76,8 +76,15 @@ __all__ = [
 
 
 def _load_openjiuwen_reexports() -> dict[str, Any]:
+    values: dict[str, Any] = dict.fromkeys(_OPENJIUWEN_EXPORTS)
     try:
         from openjiuwen.core.foundation.tool.tool import tool
+    except ImportError:
+        pass
+    else:
+        values["tool"] = tool
+
+    try:
         from openjiuwen.extensions.context_evolver.core import config as ce_config
         from openjiuwen.extensions.context_evolver.core.file_connector.json_file_connector import (
             JSONFileConnector,
@@ -86,20 +93,21 @@ def _load_openjiuwen_reexports() -> dict[str, Any]:
             AddMemoryRequest,
             TaskMemoryService,
         )
-        return {
-            "tool": tool,
-            "ce_config": ce_config,
-            "JSONFileConnector": JSONFileConnector,
-            "TaskMemoryService": TaskMemoryService,
-            "AddMemoryRequest": AddMemoryRequest,
-        }
     except ImportError:
-        return {name: None for name in _OPENJIUWEN_EXPORTS}
+        pass
+    else:
+        values.update(
+            ce_config=ce_config,
+            JSONFileConnector=JSONFileConnector,
+            TaskMemoryService=TaskMemoryService,
+            AddMemoryRequest=AddMemoryRequest,
+        )
+    return values
 
 
 def __getattr__(name: str) -> Any:
     if name in _OPENJIUWEN_EXPORTS:
-        # 整组一次加载并全部缓存（与 eager 版"整组成败一致"语义对齐）
+        # 首次访问时加载并缓存可选导出
         values = _load_openjiuwen_reexports()
         for exported_name, value in values.items():
             globals()[exported_name] = value

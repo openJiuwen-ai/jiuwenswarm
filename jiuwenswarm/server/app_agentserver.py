@@ -48,16 +48,19 @@ from jiuwenswarm.common.utils import (
 from jiuwenswarm.edition import is_enterprise
 from jiuwenswarm.common.version import __version__
 
-# 预热日志记录工厂（utils._sanitizing_record_factory）依赖的 request_id 提供者：
-# 该工厂在每条记录创建时惰性导入 openjiuwen...span_context，进程首条日志会在
-# logger.info 内部同步支付 openjiuwen.core.foundation.llm→mcp→anyio 整链
-# （本地/113 实测均为秒级）。此处先导入，使该成本显式落在导入段而非首条日志内。
+# Pin the core log directory before the record factory imports span_context.
+from jiuwenswarm.common.openjiuwen_logging import _pin_openjiuwen_log_path
+
+_openjiuwen_log_root = get_logs_dir() / "openjiuwen"
+_openjiuwen_log_root.mkdir(parents=True, exist_ok=True)
+_pin_openjiuwen_log_path(_openjiuwen_log_root)
+
 try:
     from openjiuwen.extensions.observability.span_context import (  # noqa: F401
         get_current_request_id,
     )
-except Exception:  # noqa: BLE001
-    pass
+except ImportError:
+    logger.debug("[startup] span_context prewarm unavailable", exc_info=True)
 
 _t_first_log = time.perf_counter()
 logger.info(
