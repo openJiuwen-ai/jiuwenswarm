@@ -83,6 +83,10 @@ _SKILL_REFRESH_ENV_DEFAULTS = {
     "SKILL_REFRESH_TTL_SECONDS": "30",
 }
 
+# 已下线的出厂技能：新版本不再随模板下发，但存量用户工作区可能仍留有拷贝。
+# SkillManager 初始化时按名清理目录与账本记录，避免被模型继续加载。
+_RETIRED_BUILTIN_SKILLS = frozenset({"delayed-restart-app"})
+
 
 def apply_skill_refresh_env_defaults() -> None:
     for key, value in _SKILL_REFRESH_ENV_DEFAULTS.items():
@@ -695,6 +699,9 @@ class SkillManager:
         self._state: dict[str, Any] = self._load_state()
         self._source_registry = SourceRegistry()
         self._register_builtin_skill_sources()
+        # 先清理已下线的出厂技能，避免存量工作区副本被当成未登记技能再次补登记。
+        self._retired_cleanup_failed: set[str] = set()
+        self._remove_retired_builtin_skills()
         # 把手动拷入 skills 目录、未经任何安装流程登记的本地技能，自动补登记到
         # local_skills，使其与"导入本地技能"完全等价（可展示/卸载/查看详情/禁用）。
         # 必须先于企业版 builtin 清理执行，避免未登记的手工技能与历史 builtin
@@ -7044,6 +7051,8 @@ class SkillManager:
         for child in self._skills_dir.iterdir():
             if not child.is_dir() or child.name.startswith("_"):
                 continue
+            if child.name in getattr(self, "_retired_cleanup_failed", set()):
+                continue
             md = self._try_find_skill_file(child)
             if md is None:
                 continue
@@ -7132,7 +7141,14 @@ class SkillManager:
         removed = True
         roots = [self._skills_dir, *self._get_mirror_skills_dirs()]
         for root in roots:
-            entity_path = _safe_child_path(root, entity_dir, "skill")
+            try:
+                entity_path = _safe_child_path(root, entity_dir, "skill")
+            except ValueError as exc:
+                logger.warning(
+                    "[SkillManager] 技能实体路径非法或越界，跳过删除: %s", exc
+                )
+                removed = False
+                continue
             if entity_path.is_dir():
                 removed = _safe_rmtree(entity_path) and removed
         return removed
@@ -7164,6 +7180,67 @@ class SkillManager:
         if isinstance(configs, dict):
             for name in removed_names - remaining_names:
                 configs.pop(name, None)
+
+    @_state_transactional
+    def _remove_retired_builtin_skills(self) -> None:
+        """清理已下线出厂技能在存量用户工作区中的目录与账本记录。
+
+        非 builtin 来源记录（prebuilt / user / local 等）认领的同名实体一律保留；
+        目录清理失败的技能保留账本记录等待下次启动重试，且不参与本次的未登记补登记。
+        """
+        raw_records = [
+            *self._state.get("installed_plugins", []),
+            *self._state.get("local_skills", []),
+        ]
+        records = [record for record in raw_records if isinstance(record, dict)]
+        protected_entities = self._collect_non_builtin_entities(records)
+        protected_names = {
+            str(record.get("name") or "").strip()
+            for record in records
+            if not self._is_builtin_installation_record(record)
+        }
+        failed: set[str] = set()
+        removable: set[str] = set()
+        for name in sorted(_RETIRED_BUILTIN_SKILLS):
+            if name in protected_entities or name in protected_names:
+                continue
+            if not self._remove_skill_entity_copies(name):
+                failed.add(name)
+                logger.warning("[SkillManager] 已下线技能目录清理失败，保留记录等待重试: %s", name)
+                continue
+            removable.add(name)
+        self._retired_cleanup_failed = failed
+        if not removable:
+            return
+
+        def _drop_retired(entries: Any) -> list[Any]:
+            if not isinstance(entries, list):
+                return []
+            kept: list[Any] = []
+            for record in entries:
+                if not isinstance(record, dict):
+                    kept.append(record)
+                    continue
+                if str(record.get("name") or "").strip() not in removable:
+                    kept.append(record)
+            return kept
+
+        plugins = self._state.get("installed_plugins", [])
+        local_skills = self._state.get("local_skills", [])
+        kept_plugins = _drop_retired(plugins)
+        kept_local = _drop_retired(local_skills)
+        changed = kept_plugins != plugins or kept_local != local_skills
+        self._state["installed_plugins"] = kept_plugins
+        self._state["local_skills"] = kept_local
+
+        configs = self._state.get("skill_configs")
+        if isinstance(configs, dict):
+            for name in removable:
+                if name in configs:
+                    configs.pop(name, None)
+                    changed = True
+        if changed:
+            self._save_state()
 
     @_state_transactional
     def _remove_enterprise_builtin_skills(self) -> None:
