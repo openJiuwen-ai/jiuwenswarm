@@ -221,9 +221,8 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
   }, [sessionId, t]);
 
   useEffect(() => {
-    // 首次进入空间页强制 du：进程内用量缓存可能仍为 0（尚未校准），
-    // 否则用量条会短暂/一直显示空用量，与树上真实内容不符。
-    void loadUsage({ forceRefresh: true });
+    // 首次进入走 Gateway 用量缓存；缓存未命中时 Gateway 再向 Agent 查询。
+    void loadUsage();
     void loadDir(ROOT_KEY, true);
   }, [loadDir, loadUsage]);
 
