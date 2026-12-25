@@ -31,7 +31,19 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from shutil import which
-from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, ClassVar, List, Optional, Tuple, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Callable,
+    ClassVar,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Tuple,
+    cast,
+)
 
 import yaml
 from openjiuwen.core.context_engine.schema.config import CompressionRecallConfig, ContextEngineConfig
@@ -867,7 +879,13 @@ from jiuwenswarm.common.config import (
     resolve_string_or_list_config,
 )
 from jiuwenswarm.common.mcp_config import (
+    CHAT_DISCOVERY_STATUS_INTERRUPTED,
+    CHAT_DISCOVERY_STATUS_FAILED,
+    CHAT_DISCOVERY_STATUS_OK,
+    CHAT_DISCOVERY_STATUS_TIMEOUT,
+    ChatConnectorDiscoveryOutcome,
     CONNECTOR_DISCOVERY_FAILED,
+    CONNECTOR_DISCOVERY_TIMEOUT,
     CONNECTOR_NO_TOOLS,
     CONNECTOR_RUNTIME_PARAMS_INVALID,
     MCP_REGISTRY_REQUEST_TOOL_ID_PREFIX,
@@ -878,6 +896,9 @@ from jiuwenswarm.common.mcp_config import (
     build_mcp_server_config,
     clear_agent_office_claw_tool_ids,
     close_request_mcp_discovery,
+    chat_discovery_prep_enabled,
+    chat_discovery_settings,
+    drain_request_mcp_connector_discovery,
     ensure_mcp_transport_patches,
     extract_enabled_mcp_server_entries,
     extract_office_claw_mcp,
@@ -1199,6 +1220,15 @@ def _validate_call_goal_rail_contract(rails: list) -> None:
         )
 
 
+def _mcp_registry_chat_error_code(exc: Exception) -> str:
+    """McpRegistryChatError 的 chat.error code 归类。
+
+    会话忙（extensions/pptx_session_scope 的会话 MCP 锁等待超时，异常文本带
+    jiuwen_session_busy 标记）上报专用码，relay-claw 侧据此直接归类为会话忙，
+    不再依赖文案兜底；其余注册面错误保持 mcp_registry_error。"""
+    return "jiuwen_session_busy" if "jiuwen_session_busy" in str(exc) else "mcp_registry_error"
+
+
 class JiuWenSwarmDeepAdapter:
 
     # auto_harness / agent_ws_server 通过 getattr(类, ...) 查找，拆分后需挂回类属性。
@@ -1428,6 +1458,16 @@ class JiuWenSwarmDeepAdapter:
         self._stream_content_run_kind: str | None = None
         # In-flight asyncio tasks per session (stream/non-stream agent runs).
         self._session_agent_tasks: dict[str, set[asyncio.Task[Any]]] = {}
+        # 会话中断纪元：_stop_session_interrupt_work 每次自增。chat prep（锁外
+        # 连接器发现）据此感知「发现期间被 interrupt」——包括发现任务已全部
+        # 完成、无可取消任务的窄竞态窗。
+        self._session_interrupt_epoch: dict[str, int] = {}
+        # chat prep 的发现结果暂存：(request_id, server_name) → (outcome, config)。
+        # 锁内 _append_request_mcp_server_tools 优先消费；请求收尾统一清理
+        # （discard_prepared_connector_discovery），防止请求早夭导致泄漏。
+        self._prepared_connector_discovery: dict[
+            tuple[str, str], tuple[ChatConnectorDiscoveryOutcome, dict[str, Any]],
+        ] = {}
         self._task_planning_rail: TaskPlanningRail | None = None
         self._context_assemble_rail: ContextAssembleRail | None = None
         self._context_assemble_mode: str | None = None
@@ -2578,6 +2618,9 @@ class JiuWenSwarmDeepAdapter:
         sid = _session_adapter_key(session_id)
         lock = self._session_adapter_lock(sid)
         if request is not None:
+            # prep 启用时此处的 eager 预取任务会由 prep 的 drain 复用（in-flight
+            # 或已完成均不重复建连），因此保留：预取提前启动可与 adapter 创建
+            # 重叠，是旧路径的既有优化。
             start_request_mcp_discovery(request)
         emit_timing("session_prepare_start", request_id=getattr(request, "request_id", None), session_id=sid)
         lock_requested_at = time.monotonic()
@@ -4165,16 +4208,41 @@ class JiuWenSwarmDeepAdapter:
         skip_office_claw: bool = False,
     ) -> str:
         # Also cover direct callers and profiles updated during registry discovery.
-        start_request_mcp_discovery(request)
+        # prep 已离线发现的连接器不再重复预取（exclude_names）。
+        prepared_names = self._prepared_connector_names(request.request_id)
+        start_request_mcp_discovery(request, exclude_names=prepared_names)
         for server_name, server_config in request_mcp_servers.items():
             if server_name == "office-claw" and skip_office_claw:
                 continue
+            prepared = self._pop_prepared_connector_discovery(request.request_id, server_name, server_config)
+            if prepared is not None and prepared.status != CHAT_DISCOVERY_STATUS_OK:
+                # prep 阶段已失败/超时：不重试发现（重试会把长等待退化回锁内），
+                # 记入 unavailable_connectors，本轮继续（目录注解会告知模型）。
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] request-scoped MCP connector prep %s: "
+                    "request_id=%s server=%s error=%s",
+                    prepared.status, request.request_id, server_name, prepared.error,
+                )
+                if server_name != "office-claw":
+                    buffers.unavailable_connectors[server_name] = (
+                        CONNECTOR_DISCOVERY_TIMEOUT
+                        if prepared.status == CHAT_DISCOVERY_STATUS_TIMEOUT
+                        else CONNECTOR_DISCOVERY_FAILED
+                    )
+                continue
             try:
-                pending = take_request_mcp_discovery(request.request_id, server_name, server_config)
-                emit_timing("mcp_connector_start", request_id=request.request_id, server=server_name,
-                            prefetched=pending is not None)
-                tool_defs, params = await (pending or list_request_mcp_server_tools(server_name, server_config))
-                emit_timing("mcp_connector_end", request_id=request.request_id, server=server_name)
+                if prepared is not None:
+                    tool_defs = prepared.tool_defs
+                    params = prepared.params
+                    emit_timing("mcp_connector_start", request_id=request.request_id, server=server_name,
+                                prefetched=True)
+                    emit_timing("mcp_connector_end", request_id=request.request_id, server=server_name)
+                else:
+                    pending = take_request_mcp_discovery(request.request_id, server_name, server_config)
+                    emit_timing("mcp_connector_start", request_id=request.request_id, server=server_name,
+                                prefetched=pending is not None)
+                    tool_defs, params = await (pending or list_request_mcp_server_tools(server_name, server_config))
+                    emit_timing("mcp_connector_end", request_id=request.request_id, server=server_name)
             except Exception as exc:
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] request-scoped MCP connector discovery failed: "
@@ -4206,6 +4274,189 @@ class JiuWenSwarmDeepAdapter:
                 env = params.get("env") if isinstance(params.get("env"), dict) else {}
                 invocation_id = str(env.get("OFFICE_CLAW_INVOCATION_ID") or "").strip()
         return invocation_id
+
+    def _track_session_discovery_tasks(self, session_id: str, tasks: Iterable[asyncio.Task]) -> None:
+        """prep 发现任务挂到会话中断注册表：chat.interrupt 经
+        _cancel_session_agent_tasks 取消它们，实现「停止可打断发现」。"""
+        sid = _resolve_interrupt_session_id(session_id)
+        bucket = self._session_agent_tasks.setdefault(sid, set())
+        for task in tasks:
+            if task is not None and not task.done():
+                bucket.add(task)
+
+    def _untrack_session_discovery_tasks(self, session_id: str, tasks: Iterable[asyncio.Task]) -> None:
+        sid = _resolve_interrupt_session_id(session_id)
+        bucket = self._session_agent_tasks.get(sid)
+        if bucket is None:
+            return
+        for task in tasks:
+            if task is not None:
+                bucket.discard(task)
+        if not bucket:
+            self._session_agent_tasks.pop(sid, None)
+
+    def _pop_prepared_connector_discovery(
+        self,
+        request_id: str,
+        server_name: str,
+        server_config: Mapping[str, Any],
+    ) -> ChatConnectorDiscoveryOutcome | None:
+        """取走 prep 暂存结果；配置在 prep 与注册之间发生变化时不复用（防错配）。"""
+        stash = getattr(self, "_prepared_connector_discovery", None)
+        if not stash:
+            return None
+        entry = stash.pop((str(request_id), str(server_name)), None)
+        if entry is None:
+            return None
+        outcome, prepared_config = entry
+        if prepared_config != dict(server_config or {}):
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] mcp prep config drifted; ignore stash: "
+                "request_id=%s server=%s",
+                request_id, server_name,
+            )
+            return None
+        return outcome
+
+    def _prepared_connector_names(self, request_id: str) -> set[str]:
+        """prep 已覆盖的连接器名（供锁内 start_request_mcp_discovery 跳过）。"""
+        stash = getattr(self, "_prepared_connector_discovery", None)
+        if not stash:
+            return set()
+        return {name for (rid, name) in stash if rid == str(request_id)}
+
+    def discard_prepared_connector_discovery(self, request_id: str) -> None:
+        """请求收尾清理 prep 暂存（正常消费/中断/异常路径都要清，防泄漏）。"""
+        stash = getattr(self, "_prepared_connector_discovery", None)
+        if not stash:
+            return
+        rid = str(request_id)
+        for key in [key for key in stash if key[0] == rid]:
+            stash.pop(key, None)
+
+    def _resolve_prep_connector_configs(self, request: AgentRequest) -> dict[str, dict[str, Any]]:
+        """与 register_request_scoped_office_claw_mcp 同源的连接器集合推导。
+
+        prep 与锁内注册必须看到同一批内联连接器：本函数只做「提取 + 企业模板
+        过滤 + legacy office-claw 剔除」，不发现、不建连。"""
+        server_list = extract_mcp_server_list(request.params)
+        raw_config = extract_office_claw_mcp(request.params)
+        request_mcp_servers = extract_request_mcp_servers(request.params) or {}
+        if server_list is not None:
+            request_mcp_servers, _dropped = _leftover_request_mcp_servers(
+                request_mcp_servers, server_list,
+            )
+        if is_enterprise():
+            buffers = _RequestMcpToolBuffers()
+            request_mcp_servers = self._filter_request_mcp_servers_by_enterprise_template(
+                request, request_mcp_servers, buffers,
+                skip_office_claw=raw_config is not None,
+            )
+        if raw_config is not None:
+            # legacy office_claw_mcp 走 identity-pinned 路径（schema 进程缓存，
+            # 无每请求重复发现成本），不参与 prep。
+            request_mcp_servers.pop("office-claw", None)
+        return {
+            str(name): dict(config or {})
+            for name, config in (request_mcp_servers or {}).items()
+            if str(name or "").strip()
+        }
+
+    async def prepare_request_mcp_connector_discovery(self, request: AgentRequest) -> bool:
+        """锁外连接器发现（chat prep）。返回 False = 本轮已被 interrupt，调用方
+        应终止（用户停止/新消息抢占期间不该继续装工具、进 runner）。
+
+        发现不触碰适配器共享状态，本就不需要会话 MCP 生命周期锁保护；把它挪到
+        acquire 锁之前，锁内只剩 stash 命中与安装（毫秒级），同一会话的并发请求
+        不再被长发现期误伤（jiuwen_session_busy 只应出现在上一轮真正运行时）。
+        任何 prep 异常都降级为「未准备」，锁内走既有发现路径，行为不变。
+        """
+        if not chat_discovery_prep_enabled():
+            return True
+        try:
+            prep_configs = self._resolve_prep_connector_configs(request)
+        except Exception:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] mcp prep plan failed; falling back to "
+                "in-lock discovery: request_id=%s session_id=%s",
+                request.request_id, request.session_id, exc_info=True,
+            )
+            return True
+        if not prep_configs:
+            return True
+        sid = _resolve_interrupt_session_id(request.session_id)
+        epoch_bucket = getattr(self, "_session_interrupt_epoch", {}) or {}
+        epoch_before = epoch_bucket.get(sid, 0)
+        started_at = time.monotonic()
+        emit_timing("mcp_prep_start", request_id=request.request_id, session_id=request.session_id)
+        try:
+            outcomes = await drain_request_mcp_connector_discovery(
+                request,
+                prep_configs,
+                register_tasks=lambda tasks: self._track_session_discovery_tasks(
+                    request.session_id, tasks,
+                ),
+                unregister_tasks=lambda tasks: self._untrack_session_discovery_tasks(
+                    request.session_id, tasks,
+                ),
+            )
+        except asyncio.CancelledError:
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] mcp prep cancelled: request_id=%s session_id=%s",
+                request.request_id, request.session_id,
+            )
+            raise
+        except Exception:
+            # 兑现 docstring 承诺：prep 任何异常都降级为「未准备」，锁内走既有
+            # 发现路径，本轮不失败（检视意见）。发现任务已由 drain 的 finally
+            # 取消回收并注销中断注册表；半途 stash 一并清理。
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] mcp prep failed; falling back to "
+                "in-lock discovery: request_id=%s session_id=%s",
+                request.request_id, request.session_id, exc_info=True,
+            )
+            self.discard_prepared_connector_discovery(request.request_id)
+            return True
+        stash = getattr(self, "_prepared_connector_discovery", None)
+        if stash is None:
+            stash = self._prepared_connector_discovery = {}
+        for name, outcome in outcomes.items():
+            stash[(str(request.request_id), name)] = (outcome, prep_configs[name])
+        elapsed_ms = (time.monotonic() - started_at) * 1000
+        status_counts = Counter(outcome.status for outcome in outcomes.values())
+        epoch_after = dict(getattr(self, "_session_interrupt_epoch", {}) or {}).get(sid, 0)
+        interrupted = (
+            status_counts.get(CHAT_DISCOVERY_STATUS_INTERRUPTED, 0) > 0
+            or epoch_after != epoch_before
+        )
+        emit_timing(
+            "mcp_prep_end",
+            request_id=request.request_id,
+            session_id=request.session_id,
+            connectors=len(prep_configs),
+            ok=status_counts.get(CHAT_DISCOVERY_STATUS_OK, 0),
+            timeout=status_counts.get(CHAT_DISCOVERY_STATUS_TIMEOUT, 0),
+            failed=status_counts.get(CHAT_DISCOVERY_STATUS_FAILED, 0),
+            interrupted=status_counts.get(CHAT_DISCOVERY_STATUS_INTERRUPTED, 0),
+            elapsed_ms=round(elapsed_ms, 1),
+        )
+        if interrupted:
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] mcp prep interrupted: request_id=%s "
+                "session_id=%s connectors=%s elapsed_ms=%.1f",
+                request.request_id, request.session_id, len(prep_configs), elapsed_ms,
+            )
+            return False
+        logger.info(
+            "[JiuWenSwarmDeepAdapter] mcp prep completed: request_id=%s session_id=%s "
+            "connectors=%s ok=%s timeout=%s failed=%s elapsed_ms=%.1f",
+            request.request_id, request.session_id, len(prep_configs),
+            status_counts.get(CHAT_DISCOVERY_STATUS_OK, 0),
+            status_counts.get(CHAT_DISCOVERY_STATUS_TIMEOUT, 0),
+            status_counts.get(CHAT_DISCOVERY_STATUS_FAILED, 0),
+            elapsed_ms,
+        )
+        return True
 
     def _install_staged_request_mcp_tools(self, buffers: _RequestMcpToolBuffers) -> None:
         """Install a fully discovered generation without yielding to another request."""
@@ -4355,7 +4606,11 @@ class JiuWenSwarmDeepAdapter:
                 )
             if request_mcp_servers and (server_names or office_claw_config is not None):
                 # Tool profiles can inject connectors after the initial request hook.
-                start_request_mcp_discovery(request)
+                # prep 已覆盖的连接器不再重复预取。
+                start_request_mcp_discovery(
+                    request,
+                    exclude_names=self._prepared_connector_names(request.request_id),
+                )
             if server_names:
                 invocation_id = await self._append_registry_mcp_server_tools(
                     request, server_names, buffers,
@@ -14544,6 +14799,11 @@ class JiuWenSwarmDeepAdapter:
     ) -> list[dict[str, Any]]:
         """Per-session teardown: rail abort, shell kill, cancelled tool collection."""
         sid = _resolve_interrupt_session_id(session_id)
+        # 会话中断纪元 +1：chat prep（锁外连接器发现）据此感知「发现期间被
+        # interrupt」，包括发现任务已全部完成、无可取消任务的窄竞态窗。
+        epoch_bucket = getattr(self, "_session_interrupt_epoch", None)
+        if epoch_bucket is not None:
+            epoch_bucket[sid] = epoch_bucket.get(sid, 0) + 1
         cancelled_tasks = await self._cancel_session_agent_tasks(sid)
         cancelled_tool_results = self._collect_cancelled_tools_for_session(
             session_id,
@@ -17723,6 +17983,7 @@ class JiuWenSwarmDeepAdapter:
             )
 
             request_mcp = None
+            prepared_ok = True
             try:
                 # Session preparation can yield while cancellation begins.
                 stopping_error = await get_team_stopping_error(request, inputs.get("query"))
@@ -17733,22 +17994,42 @@ class JiuWenSwarmDeepAdapter:
                     )
                 if (chat_startup.mock_checkpoint.get() is None
                         and not is_team_control_continuation(request, inputs.get("query"))):
-                    try:
-                        emit_timing(
-                            "mcp_register_start", request_id=request.request_id, session_id=request.session_id,
-                        )
-                        request_mcp = await session_adapter.register_request_scoped_office_claw_mcp(request)
-                        emit_timing(
-                            "mcp_register_end", request_id=request.request_id, session_id=request.session_id,
-                        )
-                    except McpRegistryChatError as mcp_err:
-                        return AgentResponse(
-                            request_id=request.request_id,
-                            channel_id=request.channel_id,
-                            ok=False,
-                            payload={"code": "mcp_registry_error", "error": str(mcp_err)},
-                            metadata=request.metadata,
-                        )
+                    # 能力探测：测试替身 / 内嵌旧变体的 session adapter 可能未
+                    # 提供 prep（缺失时保持旧行为——锁内直接发现）。
+                    prepare = getattr(session_adapter, "prepare_request_mcp_connector_discovery", None)
+                    if prepare is not None:
+                        prepared_ok = await prepare(request)
+                    if prepared_ok:
+                        try:
+                            emit_timing(
+                                "mcp_register_start", request_id=request.request_id, session_id=request.session_id,
+                            )
+                            request_mcp = await session_adapter.register_request_scoped_office_claw_mcp(request)
+                            emit_timing(
+                                "mcp_register_end", request_id=request.request_id, session_id=request.session_id,
+                            )
+                        except McpRegistryChatError as mcp_err:
+                            return AgentResponse(
+                                request_id=request.request_id,
+                                channel_id=request.channel_id,
+                                ok=False,
+                                payload={
+                                    "code": _mcp_registry_chat_error_code(mcp_err),
+                                    "error": str(mcp_err),
+                                },
+                                metadata=request.metadata,
+                            )
+                if not prepared_ok:
+                    # prep 期间被 interrupt（用户停止/新消息抢占）：本轮终止。
+                    # 不发 chat.error——前端已经过 interrupt_result 收尾；此处仅
+                    # 以可观测的终态响应结束流。
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        channel_id=request.channel_id,
+                        ok=False,
+                        payload={"code": "chat_interrupted", "error": "任务已停止"},
+                        metadata=request.metadata,
+                    )
                 with bind_active_office_claw_mcp_tools(
                     request_mcp.tool_ids if request_mcp is not None else ()
                 ):
@@ -17760,6 +18041,9 @@ class JiuWenSwarmDeepAdapter:
                 _LLM_TRACE_ITERATION.reset(_early_trace_iter)
                 _LLM_TRACE_MODEL_NAME.reset(_early_trace_model)
                 try:
+                    discard = getattr(session_adapter, "discard_prepared_connector_discovery", None)
+                    if discard is not None:
+                        discard(request.request_id)
                     if chat_startup.mock_checkpoint.get() is None:
                         await session_adapter.cleanup_request_scoped_office_claw_mcp(request_mcp)
                 finally:
@@ -18716,42 +19000,56 @@ class JiuWenSwarmDeepAdapter:
                             payload=stopping_error, is_complete=True, metadata=request.metadata or {},
                         ))
                     else:
+                        prepared_ok = True
                         try:
                             if not is_team_control_continuation(request, inputs.get("query")):
-                                emit_timing(
-                                    "mcp_register_start", request_id=request.request_id,
-                                    session_id=request.session_id,
+                                # 能力探测：测试替身 / 内嵌旧变体的 session adapter
+                                # 可能未提供 prep（缺失时保持旧行为）。
+                                prepare = getattr(
+                                    session_adapter, "prepare_request_mcp_connector_discovery", None,
                                 )
-                                request_mcp = await session_adapter.register_request_scoped_office_claw_mcp(request)
-                                emit_timing(
-                                    "mcp_register_end", request_id=request.request_id,
-                                    session_id=request.session_id,
-                                )
+                                if prepare is not None:
+                                    prepared_ok = await prepare(request)
+                                # prepared_ok=False：prep 期间被 interrupt（用户停止/
+                                # 新消息抢占）——对齐取消惯例静默收尾：跳过注册与
+                                # runner、不补发终态帧（前端已经过 interrupt_result
+                                # 关闭；CancelledError 分支同理不产帧）。
+                                if prepared_ok:
+                                    emit_timing(
+                                        "mcp_register_start", request_id=request.request_id,
+                                        session_id=request.session_id,
+                                    )
+                                    request_mcp = await session_adapter.register_request_scoped_office_claw_mcp(request)
+                                    emit_timing(
+                                        "mcp_register_end", request_id=request.request_id,
+                                        session_id=request.session_id,
+                                    )
                         except McpRegistryChatError as mcp_err:
                             terminal_chunks.append(AgentResponseChunk(
                                 request_id=request.request_id,
                                 channel_id=request.channel_id,
                                 payload={
                                     "event_type": "chat.error",
-                                    "code": "mcp_registry_error",
+                                    "code": _mcp_registry_chat_error_code(mcp_err),
                                     "error": str(mcp_err),
                                 },
                                 is_complete=True,
                                 metadata=request.metadata or {},
                             ))
                         else:
-                            await chat_startup.join_todo_commit(request)
-                            with bind_active_office_claw_mcp_tools(
-                                request_mcp.tool_ids if request_mcp is not None else ()
-                            ):
-                                async with aclosing(
-                                    session_adapter.process_message_stream_impl(request, inputs)
-                                ) as stream:
-                                    async for chunk in stream:
-                                        if chunk.is_complete and chunk.request_id == request.request_id:
-                                            terminal_chunks.append(chunk)
-                                        else:
-                                            yield chunk
+                            if prepared_ok:
+                                await chat_startup.join_todo_commit(request)
+                                with bind_active_office_claw_mcp_tools(
+                                    request_mcp.tool_ids if request_mcp is not None else ()
+                                ):
+                                    async with aclosing(
+                                        session_adapter.process_message_stream_impl(request, inputs)
+                                    ) as stream:
+                                        async for chunk in stream:
+                                            if chunk.is_complete and chunk.request_id == request.request_id:
+                                                terminal_chunks.append(chunk)
+                                            else:
+                                                yield chunk
                 finally:
                     _LLM_TRACE_SESSION_ID.reset(_early_trace_sid)
                     reset_log_session_id(_early_log_sid)
@@ -18759,6 +19057,9 @@ class JiuWenSwarmDeepAdapter:
                     _LLM_TRACE_ITERATION.reset(_early_trace_iter)
                     _LLM_TRACE_MODEL_NAME.reset(_early_trace_model)
                     await session_adapter.cleanup_request_scoped_office_claw_mcp(request_mcp)
+                    discard = getattr(session_adapter, "discard_prepared_connector_discovery", None)
+                    if discard is not None:
+                        discard(request.request_id)
                     await close_request_mcp_discovery(request.request_id)
                 # The child has finished its steering scope and this request's
                 # MCP resources are released. Unrelated idle-session maintenance
@@ -22987,6 +23288,4 @@ class JiuWenSwarmDeepAdapter:
         self._rsi_harness_install_id = installation_id
         self._rsi_harness_config_path = config_path
         return {"status": "ACTIVE", "resources": record.refs}
-
-
 
