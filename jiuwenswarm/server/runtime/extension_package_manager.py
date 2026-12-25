@@ -3354,6 +3354,30 @@ def _build_agent_group_card(
     return card
 
 
+def _is_registered_external_harness_template_enabled(provider_name: str) -> bool:
+    """Return True when a third-party registered External Harness template is installed and allowed."""
+    from openjiuwen.harness_providers import available_providers
+
+    if not provider_name or provider_name in {"native", "native_v2"}:
+        return False
+    if provider_name not in available_providers():
+        return False
+    if _agent_group_catalog_bound() and not _package_allowed("agent_template", provider_name):
+        return False
+    if not is_agent_template_installed(provider_name):
+        return False
+    resolved = _resolve_agent_template_definition_dir(provider_name)
+    if resolved is None:
+        return False
+    manifest = read_package_manifest(resolved[0]) or {}
+    runtime = manifest.get("runtime")
+    return (
+        manifest.get("package_type") == "agent_template"
+        and isinstance(runtime, dict)
+        and runtime.get("provider_name") == provider_name
+    )
+
+
 def disabled_agent_group_runtimes(package: Any) -> list[str]:
     """Read current switches before selecting an expert team."""
     from openjiuwen.agent_teams.external import external_cli_agent_spec_from_template
@@ -3367,7 +3391,12 @@ def disabled_agent_group_runtimes(package: Any) -> list[str]:
         if external is None:
             continue
         name = external.cli_agent
-        if switches.get(f"external_cli_agent_{name}_enabled") != "true" and name not in disabled:
+        switch_key = f"external_cli_agent_{name}_enabled"
+        if switch_key in switches:
+            enabled = switches.get(switch_key) == "true"
+        else:
+            enabled = _is_registered_external_harness_template_enabled(name)
+        if not enabled and name not in disabled:
             disabled.append(name)
     return disabled
 
