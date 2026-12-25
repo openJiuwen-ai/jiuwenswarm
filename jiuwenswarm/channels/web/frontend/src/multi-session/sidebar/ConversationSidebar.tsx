@@ -35,7 +35,7 @@ import { toggleSessionPin } from './useSidebarMenu';
 import {
   isLikelyAbsolutePath,
 } from '../../features/workspace/projectDirectoryPicker';
-import { ProjectDirectoryList, ProjectNameField } from './ProjectDirectoryList';
+import { ProjectDirectoryList, ProjectNameField, useProjectDirectories } from './ProjectDirectoryList';
 import { toDisplaySessionTitle } from '../../utils/documentMessage';
 import './ConversationSidebar.css';
 import '../dialogs/dialogs.css';
@@ -592,10 +592,9 @@ function ProjectCreateDialog({
 }) {
   const { t } = useTranslation();
   const [name, setName] = useState('');
-  const [projectDir, setProjectDir] = useState('');
-  const [additionalDirs, setAdditionalDirs] = useState<string[]>([]);
+  const folders = useProjectDirectories();
   const projectName = name.trim();
-  const canSubmit = Boolean(projectName);
+  const canSubmit = Boolean(projectName) && !folders.picking;
 
   return (
     <div
@@ -609,7 +608,8 @@ function ProjectCreateDialog({
         onSubmit={(event) => {
           event.preventDefault();
           if (canSubmit) {
-            onSubmit(projectName, projectDir.trim(), additionalDirs.filter((path) => path.trim()));
+            const next = folders.resolve();
+            if (next) onSubmit(projectName, next.primary, next.directories);
           }
         }}
       >
@@ -636,9 +636,7 @@ function ProjectCreateDialog({
           placeholder={t('multiSession.project.namePlaceholder')}
           autoFocus
         />
-        <ProjectDirectoryList primary={projectDir} onPrimaryChange={setProjectDir}
-          primaryTestId="multi-session-project-create-dialog-path"
-          directories={additionalDirs} onChange={setAdditionalDirs} />
+        <ProjectDirectoryList draft={folders} primaryTestId="multi-session-project-create-dialog-path" />
         {error ? (
           <div className="conversation-path-dialog__error" data-testid="multi-session-project-create-dialog-error">
             {error}

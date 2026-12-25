@@ -51,7 +51,12 @@ In both personal and enterprise editions, Gateway forwards `session.list`, `sess
 
 ### Use multiple folders in one project
 
-Choose **Create project** from the sidebar or the project menu in the chat composer. Enter a project name and select **Add folder**. The first folder becomes the primary working directory. You can add more folders or provide only a name to have WorkSwarm create a default directory.
+Choose **Create project** from the sidebar or the project menu in the chat composer. Enter a project name. The first folder you add becomes the primary working directory. If you provide only a name, WorkSwarm creates a default directory.
+
+- **Choose folder** opens the system picker on the machine running the service.
+- **Enter path manually** lets you supply an absolute path on that machine, such as `/srv/projects/api` on a remote server. Press Enter or select **Add** to add each folder. The field stays open for the next path. **Create project** and **Save** also include the last path you typed.
+
+If the picker does not appear, switch directly to **Enter path manually**. Any later result from the previous picker is ignored.
 
 ![Edit project with the promotion action visible on the hovered folder](../images/web-project-folders.png)
 
