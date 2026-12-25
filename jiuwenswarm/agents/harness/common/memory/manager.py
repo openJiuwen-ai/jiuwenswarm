@@ -7,12 +7,13 @@ import os
 import io
 import json
 import sqlite3
-import aiosqlite
 import struct
 import asyncio
 import datetime
 from typing import List, Optional, Dict, Any, Set
 from dataclasses import dataclass
+
+import aiosqlite
 
 from jiuwenswarm.common.sqlite_config import normalize_journal_mode
 
