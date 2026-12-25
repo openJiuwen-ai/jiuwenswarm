@@ -257,6 +257,7 @@ async def test_budget_rail_force_finish_consumed(guard_enabled, cron_ctx):
     assert "output" in result
     assert result.get("result_type") == "answer"
     assert result.get("code") == "CRON_BUDGET_EXCEEDED"
+    assert "[cron_guard]" in result["output"]
 
 
 @pytest.mark.asyncio
