@@ -1,5 +1,6 @@
 [
   { "id": "conversation.input.above", "display": "list", "scopes": ["session"], "maxVisible": 3, "agentServer": {} },
+  { "id": "conversation.input.mode.menu", "display": "list", "scopes": ["application"], "rootComponents": ["ModeItem"], "strictRoot": true, "agentServer": {} },
   { "id": "conversation.input.below", "display": "list", "scopes": ["session", "draft"], "maxVisible": 2, "agentServer": {} },
   { "id": "conversation.input.footer.actions", "display": "list", "scopes": ["draft"], "maxVisible": 3 },
   { "id": "conversation.input.model.before", "display": "list", "scopes": ["session"], "maxVisible": 3, "agentServer": { "limitToVisible": true } },

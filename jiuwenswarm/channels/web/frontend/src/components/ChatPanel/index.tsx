@@ -42,6 +42,7 @@ import {
   AgentMode,
   MediaItem,
   type ChatInputProvenance,
+  type ChatModeOption,
   type ChatSendOptions,
   Message,
   UserAnswer,
@@ -161,6 +162,7 @@ interface ChatPanelProps {
     content: string,
     mediaItems?: MediaItem[],
     options?: ChatSendOptions | ChatInputProvenance,
+    modeOption?: ChatModeOption,
   ) => void | Promise<string | void>;
   onEnsureSession: (initialTitle?: string) => Promise<string | null>;
   onForkSession: (
@@ -377,7 +379,7 @@ export function AgentActivityCard({
   onContinueQueuedSessionMessages,
 }: {
   isProcessing: boolean;
-  onSendTask?: (content: string, mediaItems?: MediaItem[], options?: ChatSendOptions) => void;
+  onSendTask?: (content: string, mediaItems?: MediaItem[], options?: ChatSendOptions | ChatModeOption) => void;
   onContinueQueuedSessionMessages?: (sessionId: string) => void | Promise<void>;
 }) {
   const [expanded, setExpanded] = useState(true);
@@ -436,7 +438,7 @@ export function AgentActivityCard({
     // 触发下一条队列任务
     const nextTask = onSendTask && useChatStore.getState().claimQueuedTask(sid);
     if (nextTask) {
-      onSendTask?.(nextTask.content, nextTask.mediaItems);
+      onSendTask?.(nextTask.content, nextTask.mediaItems, nextTask.modeOption);
     }
   };
 
@@ -2088,8 +2090,9 @@ export const ChatPanel = React.memo(function ChatPanel({
   );
 
   const handleSendMessage = useCallback(
-    async (content: string, mediaItems?: MediaItem[], options?: ChatSendOptions | ChatInputProvenance) => {
-      const queued = options && 'queuedTaskId' in options;
+    async (content: string, mediaItems?: MediaItem[], options?: ChatSendOptions | ChatModeOption) => {
+      const queued = options && 'queuedTaskId' in options ? options : undefined;
+      const modeOption = options && 'package_id' in options ? options : undefined;
       // Capture submission provenance before awaiting the history flush.
       const nextInput = queued ? null : takeNextInputSubmission(content);
       // From here the prompt counts as sent: a mode switch must not overtake it
@@ -2108,7 +2111,7 @@ export const ChatPanel = React.memo(function ChatPanel({
       if (queued || !nextInput) {
         setIsSending(true);
         try {
-          return Boolean(await onSendMessage(content, mediaItems, options));
+          return Boolean(await onSendMessage(content, mediaItems, queued, modeOption));
         } finally {
           endPromptSubmit(submittingSessionId);
         }
@@ -2122,7 +2125,7 @@ export const ChatPanel = React.memo(function ChatPanel({
       setIsSending(true);
       let sending: ReturnType<typeof onSendMessage>;
       try {
-        sending = onSendMessage(content, mediaItems, nextInput.provenance);
+        sending = onSendMessage(content, mediaItems, nextInput.provenance, modeOption);
       } catch (error) {
         endPromptSubmit(submittingSessionId);
         nextInput.settle(false);

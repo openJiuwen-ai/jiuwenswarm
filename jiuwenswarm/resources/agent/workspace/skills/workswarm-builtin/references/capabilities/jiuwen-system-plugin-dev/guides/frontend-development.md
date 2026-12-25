@@ -25,6 +25,7 @@
 | 会话输入框上方、下方、模型选择器前 | `conversation.input.above`、`conversation.input.below`、`conversation.input.model.before` |
 | 会话右侧 | `conversation.panel.right`。宿主组件用 `Panel` 作根并提供正文。嵌入网页直接用 `Iframe` 作根。两者都只能放在根节点，不能相互嵌套 |
 | 左侧主导航及内容页 | `application.menu` 和 `application.menu.main` 分别声明，使用同一包、同一实例键。内容页可用普通组件树或 `Iframe` |
+| 聊天输入框的模式菜单 | `conversation.input.mode.menu` 使用应用级 `ModeItem`。在 AgentServer 成员中声明选项，选中后普通 WebSocket 提问会携带 `chat_mode_option.package_id` 和 `chat_mode_option.instance_key`。Gateway 成员应仅消费属于本插件的标记。 |
 | 任务模式菜单及内容页 | `task.mode.menu` 以 `ModeItem` 为根，点击后打开同包、同实例键的 `task.mode.main` |
 | 应用入口、侧栏底部 | `application.entry`、`application.sidebar.footer` |
 | 设置 | [`application.settings`](#接入设置页)，菜单、分组和设置项分别声明 |

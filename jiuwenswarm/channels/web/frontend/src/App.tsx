@@ -172,6 +172,7 @@ import {
   MediaItem,
   type Permission,
   type ChatInputProvenance,
+  type ChatModeOption,
   type ChatSendOptions,
   UserAnswer,
   ModelEntry,
@@ -4664,6 +4665,7 @@ function AppContent({
     content: string,
     mediaItems?: MediaItem[],
     options?: ChatSendOptions | ChatInputProvenance,
+    modeOption?: ChatModeOption,
   ) => {
     const currentSessionId = sessionIdRef.current;
     if (!currentSessionId) return;
@@ -4929,7 +4931,7 @@ function AppContent({
           queueOrAddGoalObjectiveMessage(newSid, messageContent);
           setGoalObjective(newSid, messageContent);
         } else {
-          chatSent = await sendMessage(messageContent, newSid, mediaItems, undefined, provenance);
+          chatSent = await sendMessage(messageContent, newSid, mediaItems, undefined, provenance, modeOption);
           if (chatSent !== true) {
             restoreUnsentInput(newSid, messageContent);
           }
@@ -5004,7 +5006,7 @@ function AppContent({
       }
     }
     disposeInFlightHistoryHandles(currentSessionId);
-    const sent = await sendMessage(content, currentSessionId, mediaItems, undefined, provenance);
+    const sent = await sendMessage(content, currentSessionId, mediaItems, undefined, provenance, modeOption);
     if (sent === true) {
       const sessionState = useSessionStore.getState();
       const session =

@@ -61,6 +61,7 @@ import {
   GoalAction,
   Message,
   ChatInputProvenance,
+  ChatModeOption,
 } from '../types';
 import {
   isAskUserSkipOrCancelDisposition,
@@ -208,6 +209,7 @@ import {
   emitSubagentSignal,
   emitToolCallSignal,
   emitToolDoneSignal,
+  isChatModeOptionAvailable,
   resetHostPanelSignals,
 } from '../features/webui';
 import { clearConversationPluginPanelTabs } from '../features/webui/react/pluginPanelTabsStore';
@@ -829,6 +831,7 @@ interface UseWebSocketReturn {
     mediaItems?: MediaItem[],
     options?: ChatSendOptions,
     provenance?: ChatInputProvenance,
+    modeOption?: ChatModeOption,
   ) => Promise<boolean>;
   sendStructuredChatContent: (content: unknown, sessionId: string) => Promise<void>;
   interrupt: (
@@ -2300,7 +2303,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     if (!sendMessageRef.current) return;
     const nextTask = useChatStore.getState().claimQueuedTask(sessionId);
     if (nextTask) {
-      sendMessageRef.current(nextTask.content, sessionId, nextTask.mediaItems ?? []);
+      sendMessageRef.current(
+        nextTask.content, sessionId, nextTask.mediaItems ?? [], undefined, undefined, nextTask.modeOption,
+      );
     }
   }, []);
 
@@ -2315,6 +2320,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         input_origin: 'manual_free_text',
         assistance_origin: 'none',
       },
+      modeOption?: ChatModeOption,
     ): Promise<boolean> => {
       const sessionState = useSessionStore.getState();
       const sessionMetadata = sessionState.currentSession?.session_id === sessionId
@@ -2329,7 +2335,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       if (promptWaitsForModeSwitch(sessionId, useChatStore.getState().getRuntime(sessionId)?.modeSwitchPending)) {
         if (options?.queuedTaskId) return false;
         if (!content.trim() && !mediaItems.length) return false;
-        useChatStore.getState().addToTaskQueue(sessionId, content, mediaItems);
+        useChatStore.getState().addToTaskQueue(sessionId, content, mediaItems, modeOption);
         return true;
       }
       if (!options?.queuedTaskId && selectedExpertTeamId(sessionId)) {
@@ -2369,6 +2375,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           return false;
         }
       }
+      const chatModeParams = (option?: ChatModeOption) =>
+        option && (!webUIRuntime || isChatModeOptionAvailable(webUIRuntime, option))
+          ? { chat_mode_option: option }
+          : {};
       const taskId = options?.queuedTaskId;
       if (taskId) {
         const store = useChatStore.getState();
@@ -2386,6 +2396,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // Keep this request's ACK/errors separate from the original chat's lifecycle.
         await sendQueuedTaskInput(sessionId, taskId, request, {
           mode: resolveOutgoingMode(sessionId, 'agent'),
+          ...chatModeParams(queuedTask?.modeOption),
           ...useSessionStore.getState().getModelSelectionPayload(sessionId),
           ...getSessionWorkContext(sessionId),
         });
@@ -2681,6 +2692,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(outgoingMediaItems ? { media_items: outgoingMediaItems } : {}),
           ...(outgoingFiles ? { files: outgoingFiles } : {}),
           mode: outgoingMode,
+          ...chatModeParams(modeOption),
           ...useSessionStore.getState().getOutgoingModelParams(sessionId),
           ...workContext,
           skills: selectedSkillsForRequest,
@@ -2782,6 +2794,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       closeActiveTeamLeaderMessages,
       clearConnectionPresentationForUserAction,
       drainTaskQueueIfIdle,
+      webUIRuntime,
       markPendingAgentGroupBinding,
       persistDocuments,
       persistMedia,
