@@ -134,7 +134,12 @@ def test_agent_template_runtime_and_form_accept_registered_third_party_provider(
         epm.agent_template_runtime({"runtime": {"provider_name": "unregistered_engine", "config": {}}})
 
     with pytest.raises(ValueError, match="runtime.provider_name must be one of"):
+        epm.agent_template_runtime({"runtime": {"provider_name": "dsh", "config": {}}})
+
+    with pytest.raises(ValueError, match="runtime.provider_name must be one of"):
         epm._require_form_runtime({"runtime": {"provider_name": "unregistered_engine", "config": {}}})
+
+    assert epm._is_registered_external_harness_template_enabled("dsh") is False
 
 
 def test_provider_discovery_failure_fails_closed_without_raising(

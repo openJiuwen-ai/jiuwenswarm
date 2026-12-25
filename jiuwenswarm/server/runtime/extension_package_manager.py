@@ -296,15 +296,16 @@ def read_plugin_package_config(pkg_dir: Path) -> dict[str, Any]:
 
 
 def _allowed_external_harness_providers() -> frozenset[str]:
-    """Return built-in plus registered third-party External Harness providers."""
+    """Return host-supported built-in plus registered third-party External Harness providers."""
     allowed = set(_EXTERNAL_HARNESS_PROVIDERS)
     try:
         from jiuwenswarm.common.custom_agent_runtime import activate_custom_agent_paths
-        from openjiuwen.harness_providers import available_providers
+        from openjiuwen.harness_providers import PROVIDER_NAMES, available_providers
 
         activate_custom_agent_paths()
+        builtin_sdk_providers = frozenset(PROVIDER_NAMES)
         for name in available_providers():
-            if name and name not in {"native", "native_v2"}:
+            if name and name not in builtin_sdk_providers:
                 allowed.add(name)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
@@ -3382,7 +3383,7 @@ def _is_registered_external_harness_template_enabled(
     allowed_providers: frozenset[str] | None = None,
 ) -> bool:
     """Return True when a third-party registered External Harness template is installed and allowed."""
-    if not provider_name or provider_name in {"native", "native_v2"}:
+    if not provider_name or provider_name in _EXTERNAL_HARNESS_PROVIDERS:
         return False
     providers = (
         allowed_providers
