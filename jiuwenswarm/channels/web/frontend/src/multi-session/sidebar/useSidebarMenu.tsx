@@ -32,7 +32,7 @@ import { DeleteDialog } from '../dialogs/Dialogs';
 import { ProjectArchiveDialog, resolveProjectArchiveSessionCount } from './ProjectArchiveDialog';
 import { projectCreateErrorKey } from './projectCreateErrors';
 import { isLikelyAbsolutePath } from '../../features/workspace/projectDirectoryPicker';
-import { ProjectDirectoryList, ProjectNameField } from './ProjectDirectoryList';
+import { ProjectDirectoryList, ProjectNameField, useProjectDirectories } from './ProjectDirectoryList';
 import type { SidebarMenuItem } from './SidebarMenu.types';
 import { getProjectMenuItems, getSessionMenuItems } from './sidebarMenuSchema';
 import DeleteIcon from '../../assets/work-mode/delete.svg?react';
@@ -217,8 +217,8 @@ function RenameDialog({
 }) {
   const { t } = useTranslation();
   const [value, setValue] = useState(initialValue);
-  const [primary, setPrimary] = useState(project?.primary ?? '');
-  const [directories, setDirectories] = useState(project?.directories ?? []);
+  const folders = useProjectDirectories(project?.primary, project?.directories);
+  const { primary, directories } = folders;
 
   const NameInput = project ? ProjectNameField : 'input';
   return (
@@ -229,11 +229,16 @@ function RenameDialog({
         onSubmit={(event) => {
           event.preventDefault();
           const trimmed = value.trim();
-          if (trimmed && (!project?.primary || primary.trim())) {
-            const changed = project && directories !== project.directories;
-            onSubmit(trimmed, changed ? directories.filter((path) => path.trim()) : undefined,
-              project && primary.trim() !== project.primary ? primary.trim() : undefined);
+          if (!trimmed || folders.picking) return;
+          if (!project) {
+            onSubmit(trimmed);
+            return;
           }
+          const next = folders.resolve();
+          if (!next || (project.primary && !next.primary)) return;
+          onSubmit(trimmed,
+            next.directories !== project.directories ? next.directories : undefined,
+            next.primary !== project.primary ? next.primary : undefined);
         }}
       >
         {project && <button type="button" className="conversation-path-dialog__close" aria-label={t('common.close')} onClick={onCancel}>
@@ -250,8 +255,11 @@ function RenameDialog({
           maxLength={200}
           autoFocus
         />
-        {project ? <ProjectDirectoryList primary={primary} onPrimaryChange={setPrimary} primaryTestId="multi-session-project-edit-primary" requireDirectory={Boolean(project.primary)} directoryInfo={project.directoryInfo} directories={directories} onChange={setDirectories} /> : null}
-        {project && (primary !== project.primary || directories.length !== project.directories.length
+        {project && (
+          <ProjectDirectoryList draft={folders} primaryTestId="multi-session-project-edit-primary"
+            requireDirectory={Boolean(project.primary)} directoryInfo={project.directoryInfo} />
+        )}
+        {project && (folders.manualPath?.trim() || primary !== project.primary || directories.length !== project.directories.length
           || directories.some((path, i) => path !== project.directories[i])) && (
           <p className="project-editor__hint" role="status">{t('multiSession.project.newChatsOnly')}</p>
         )}
@@ -260,7 +268,7 @@ function RenameDialog({
           {onRemove && <button type="button" className="conversation-project-remove-action" onClick={onRemove}
             data-testid="multi-session-project-edit-remove">{t('multiSession.project.removeProject')}</button>}
           <button type="button" onClick={onCancel} data-testid="multi-session-path-dialog-cancel">{t('multiSession.project.cancel')}</button>
-          <button type="submit" disabled={!value.trim() || (!!project?.primary && !primary.trim())} data-testid="multi-session-path-dialog-confirm">{t(project ? 'common.save' : 'multiSession.project.confirm')}</button>
+          <button type="submit" disabled={folders.picking || !value.trim() || (!!project?.primary && !primary.trim())} data-testid="multi-session-path-dialog-confirm">{t(project ? 'common.save' : 'multiSession.project.confirm')}</button>
         </div>
       </form>
     </div>

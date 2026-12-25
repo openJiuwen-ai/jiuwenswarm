@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type InputHTMLAttributes } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Folder, FolderPlus, X } from 'lucide-react';
+import { ChevronUp, Folder, FolderPlus, Keyboard, X } from 'lucide-react';
 import type { ProjectDirectory } from '../../features/workspace/projectTypes';
 import { getDirectoryName, isLikelyAbsolutePath, selectProjectDirectory } from '../../features/workspace/projectDirectoryPicker';
 
@@ -14,55 +14,100 @@ export function ProjectNameField(props: InputHTMLAttributes<HTMLInputElement>) {
   );
 }
 
+// Windows picker paths and typed paths may differ in case or separators.
+function directoryKey(path: string) {
+  const normalized = /^[a-z]:[\\/]|^\\\\/i.test(path) ? path.replace(/\\/g, '/').toLowerCase() : path;
+  return normalized.replace(/\/+$/, '');
+}
+
+export function useProjectDirectories(initialPrimary = '', initialDirectories: string[] = []) {
+  const [primary, setPrimary] = useState(initialPrimary);
+  const [directories, setDirectories] = useState(initialDirectories);
+  const [manualPath, setManualPath] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  function resolve(path = manualPath?.trim()) {
+    if (!path) return { primary, directories };
+    if (!isLikelyAbsolutePath(path)) {
+      setError('multiSession.project.absolutePathError');
+      return null;
+    }
+    const key = directoryKey(path);
+    if ([primary, ...directories].some((item) => item && directoryKey(item) === key)) {
+      setError('multiSession.project.duplicateDirectory');
+      return null;
+    }
+    return primary ? { primary, directories: [...directories, path] } : { primary: path, directories };
+  }
+
+  function reset() {
+    setPrimary(initialPrimary);
+    setDirectories(initialDirectories);
+    setManualPath(null);
+    setPicking(false);
+    setError(null);
+  }
+
+  return {
+    primary, setPrimary, directories, setDirectories, manualPath, setManualPath,
+    picking, setPicking, error, setError, resolve, reset,
+  };
+}
+
 export function ProjectDirectoryList({
-  primary,
-  onPrimaryChange,
+  draft,
   primaryTestId,
-  directories,
-  onChange,
   requireDirectory = false,
   directoryInfo,
 }: {
-  primary: string;
-  onPrimaryChange: (path: string) => void;
+  draft: ReturnType<typeof useProjectDirectories>;
   primaryTestId: string;
-  directories: string[];
-  onChange: (directories: string[]) => void;
   requireDirectory?: boolean;
   directoryInfo?: ProjectDirectory[];
 }) {
   const { t } = useTranslation();
-  const [picking, setPicking] = useState(false);
-  const [manualPath, setManualPath] = useState<string | null>(null);
-  const [pickerError, setPickerError] = useState<'unsupported' | 'failed' | null>(null);
+  const { primary, setPrimary, directories, setDirectories, manualPath, setManualPath,
+    picking, setPicking, error, setError } = draft;
+  const input = useRef<HTMLInputElement>(null);
   const revision = useRef(0);
   useEffect(() => () => { revision.current += 1; }, []);
   const headingId = useId();
   const paths = primary ? [primary, ...directories] : directories;
 
   function add(path: string) {
-    // Windows folder selection and manual entry may use different separators or case.
-    const key = (value: string) => /^[a-z]:[\\/]|^\\\\/i.test(value)
-      ? value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-      : value.replace(/\/+$/, '');
-    if (paths.some((value) => key(value) === key(path))) return;
-    if (!primary) onPrimaryChange(path);
-    else onChange([...directories, path]);
+    const next = draft.resolve(path);
+    if (!next) return;
+    setPrimary(next.primary);
+    setDirectories(next.directories);
+    setError(null);
+    setManualPath(manualPath === null ? null : '');
+  }
+
+  function openManual() {
+    // A native dialog may still return after switching to manual entry.
+    revision.current += 1;
+    setPicking(false);
+    setError(null);
+    setManualPath(manualPath ?? '');
+    input.current?.focus();
   }
 
   async function browse() {
-    const startedAt = revision.current;
+    const startedAt = ++revision.current;
     setPicking(true);
-    setPickerError(null);
+    setManualPath(null);
+    setError(null);
     try {
       const result = await selectProjectDirectory();
       if (startedAt !== revision.current) return;
       if (result.ok) {
         add(result.path);
-        setManualPath(null);
       } else if (result.reason !== 'cancelled') {
         setManualPath('');
-        setPickerError(result.reason);
+        setError(result.reason === 'unsupported'
+          ? 'multiSession.project.directoryPickerUnsupported'
+          : 'multiSession.project.directoryPickerFailed');
       }
     } finally {
       if (startedAt === revision.current) setPicking(false);
@@ -70,23 +115,24 @@ export function ProjectDirectoryList({
   }
 
   function remove(index: number) {
+    setError(null);
     if (index === 0) {
-      onPrimaryChange(directories[0] ?? '');
-      onChange(directories.slice(1));
+      setPrimary(directories[0] ?? '');
+      setDirectories(directories.slice(1));
     } else {
-      onChange(directories.filter((_, i) => i !== index - 1));
+      setDirectories(directories.filter((_, i) => i !== index - 1));
     }
   }
 
   const pendingPath = manualPath?.trim() ?? '';
   function addManualPath() {
-    if (!isLikelyAbsolutePath(pendingPath)) return;
+    if (!pendingPath) return;
     add(pendingPath);
-    setManualPath(null);
+    input.current?.focus();
   }
 
   return (
-    <fieldset className="project-folders" disabled={picking} aria-labelledby={headingId}>
+    <fieldset className="project-folders" aria-labelledby={headingId}>
       <div id={headingId} className="project-folders__header">{t('multiSession.project.sourceFolders')}</div>
       <ul className="project-folders__list">
         {paths.map((path, index) => {
@@ -97,67 +143,83 @@ export function ProjectDirectoryList({
               <Folder size={17} aria-hidden />
               <span className="project-folders__details" title={path}>
                 {name}
+                {path !== name && <small className="project-folders__path" data-testid="multi-session-project-directory-path">{path}</small>}
                 {info?.available === false && <small role="status">{t('multiSession.project.workspaceDirectoryMissing')}</small>}
               </span>
               {index === 0 && paths.length > 1 && <span className="project-folders__badge">{t('multiSession.project.primaryDirectory')}</span>}
               {index > 0 && (
-                <button type="button" className="project-folders__promote" data-testid="multi-session-project-promote-directory"
+                <button type="button" disabled={picking} className="project-folders__promote" data-testid="multi-session-project-promote-directory"
                   aria-label={name + ' · ' + t('multiSession.project.makePrimary')}
                   onClick={() => {
-                    onPrimaryChange(path);
-                    onChange(directories.map((item, i) => i === index - 1 ? primary : item));
+                    setPrimary(path);
+                    setDirectories(directories.map((item, i) => i === index - 1 ? primary : item));
                   }}>
                   {t('multiSession.project.makePrimary')}
                 </button>
               )}
               <button type="button" className="project-folders__remove" data-testid="multi-session-project-remove-directory"
                 aria-label={name + ' · ' + t('multiSession.project.removeDirectory')}
-                title={t('multiSession.project.removeDirectory')} disabled={requireDirectory && paths.length === 1}
+                title={t('multiSession.project.removeDirectory')} disabled={picking || (requireDirectory && paths.length === 1)}
                 onClick={() => remove(index)}>
                 <X size={15} aria-hidden />
               </button>
             </li>
           );
         })}
-        <li>
-          <button type="button" className="project-folders__add" data-testid="multi-session-project-add-directory" onClick={() => void browse()}>
+        <li className="project-folders__options">
+          <button type="button" className="project-folders__add" data-testid="multi-session-project-add-directory"
+            disabled={picking || Boolean(pendingPath)} onClick={() => void browse()}>
             <FolderPlus size={17} aria-hidden />
-            {t(picking ? 'multiSession.project.waitingForFolder' : 'multiSession.project.addDirectory')}
+            {t(picking ? 'multiSession.project.waitingForFolder' : 'multiSession.project.browseDirectory')}
+          </button>
+          <button type="button" className="project-folders__manual" data-testid="multi-session-project-enter-path"
+            aria-expanded={manualPath !== null} onClick={openManual}>
+            <Keyboard size={17} aria-hidden />
+            {t('multiSession.project.enterPath')}
           </button>
         </li>
       </ul>
       {manualPath !== null && (
-        <div className="conversation-project-directories__row">
-          <input
-            className="conversation-path-dialog__input"
-            aria-label={t('multiSession.project.pathPlaceholder')}
-            placeholder={t('multiSession.project.pathPlaceholder')}
-            data-testid="multi-session-project-manual-directory"
-            autoFocus
-            value={manualPath}
-            onChange={(event) => setManualPath(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                addManualPath();
-              }
-            }}
-          />
-          <button type="button" className="conversation-project-directories__button"
-            data-testid="multi-session-project-confirm-directory"
-            disabled={!isLikelyAbsolutePath(pendingPath)} onClick={addManualPath}>
-            {t('multiSession.project.addDirectory')}
-          </button>
-          <button type="button" className="conversation-project-directories__button"
-            onClick={() => setManualPath(null)}>
-            {t('common.cancel')}
-          </button>
-        </div>
+        <>
+          <div className="conversation-project-directories__row">
+            <input
+              ref={input}
+              className="conversation-path-dialog__input"
+              aria-label={t('multiSession.project.pathPlaceholder')}
+              placeholder={t('multiSession.project.pathPlaceholder')}
+              data-testid="multi-session-project-manual-directory"
+              autoFocus
+              value={manualPath}
+              onChange={(event) => {
+                setManualPath(event.target.value);
+                setError(null);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  addManualPath();
+                }
+              }}
+            />
+            <button type="button" className="conversation-project-directories__button"
+              data-testid="multi-session-project-confirm-directory" disabled={!pendingPath} onClick={addManualPath}>
+              {t('multiSession.project.addPath')}
+            </button>
+            <button type="button" className="project-folders__remove" data-testid="multi-session-project-collapse-path"
+              aria-label={t('multiSession.project.collapsePath')} disabled={Boolean(pendingPath)}
+              onClick={() => { setManualPath(null); setError(null); }}>
+              <ChevronUp size={16} aria-hidden />
+            </button>
+          </div>
+          <p className="project-editor__hint" data-testid="multi-session-project-path-hint">
+            {t('multiSession.project.pathHint')}
+          </p>
+        </>
       )}
-      {pickerError && manualPath !== null && (
-        <span role="alert">{t(pickerError === 'unsupported'
-          ? 'multiSession.project.directoryPickerUnsupported'
-          : 'multiSession.project.directoryPickerFailed')}</span>
+      {error && (
+        <span className="conversation-path-dialog__error" role="alert" data-testid="multi-session-project-path-error">
+          {t(error)}
+        </span>
       )}
     </fieldset>
   );
