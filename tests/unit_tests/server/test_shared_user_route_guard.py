@@ -1,3 +1,5 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -130,3 +132,28 @@ def test_routed_connector_setup_requires_matching_authenticated_user_route():
         params={"session_id": "sess_1"},
     )
     assert ExecutionRequests._skips_session_lifecycle_guard(with_session_param) is False
+
+    bad_params = SimpleNamespace(
+        req_method=ReqMethod.MCP_CONNECT,
+        session_id="shared_user_alice_example_com",
+        user_id="alice@example.com",
+        channel_id="web",
+        params=None,
+    )
+    assert ExecutionRequests._skips_session_lifecycle_guard(bad_params) is False
+
+
+def test_project_session_inventory_excludes_shared_user_dirs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    from jiuwenswarm.server.runtime.session import session_archive as sa
+
+    sessions_dir = tmp_path / "sessions"
+    (sessions_dir / "shared_user_alice").mkdir(parents=True)
+    (sessions_dir / "sess_visible").mkdir(parents=True)
+    monkeypatch.setattr(sa, "get_agent_sessions_dir", lambda: sessions_dir)
+    monkeypatch.setattr(lc, "state", lambda _kind, _sid: {})
+    monkeypatch.setattr(lc, "raw_metadata", lambda _sid: {"project_id": "proj_1"})
+
+    inventory = SessionArchiveService.project_session_inventory("proj_1")
+    assert [item.session_id for item in inventory] == ["sess_visible"]

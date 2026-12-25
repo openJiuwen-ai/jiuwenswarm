@@ -4289,12 +4289,13 @@ class ExecutionRequests:
 
     # The gateway uses these envelopes for placement only. Keep real task and
     # project checks, tenant binding and owner checks in the normal pipeline.
+    # team.list keeps its dedicated _team_list_guard_session_id path (which
+    # passes "" to guard), and team.quota.get is already in unguarded_methods.
     _ROUTED_CATALOG_READS = frozenset({
         "agent_templates.list", "agent_templates.show",
         "agent_templates.file.list", "agent_templates.file.read",
         "agent_groups.list", "agent_groups.show",
         "agent_groups.file.list", "agent_groups.file.read",
-        "team.list", "team.quota.get",
         "mcp.list", "mcp.show", "mcp.sources.providers",
         "models.list", "locale.get_conf",
     })
