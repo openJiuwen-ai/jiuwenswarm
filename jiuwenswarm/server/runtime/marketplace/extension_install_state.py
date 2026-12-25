@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
-import tempfile
 import time
-from dataclasses import asdict, dataclass, replace
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 import portalocker
+
+from openjiuwen.core.extension.install_state import InstallState
+from agent_gateway.common.extension_packages import STATE_VERSION, save_records
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,8 @@ class ExtensionInstallRecord:
     error: str = ""
     #: Content fingerprint used to reject the same id+version with different bytes.
     digest: str = ""
+    #: Hub content update time (Unix ms); 0 when unknown or locally installed.
+    update_time: int = 0
 
     @classmethod
     def from_dict(cls, value: dict) -> "ExtensionInstallRecord | None":
@@ -67,6 +72,7 @@ class ExtensionInstallRecord:
         active = value.get("active")
         enabled = value.get("enabled")
         status = value.get("status")
+        raw_update_time = value.get("update_time")
         return cls(
             package_id=package_id.strip(),
             version=version.strip(),
@@ -80,6 +86,7 @@ class ExtensionInstallRecord:
             status=status if status in _PACKAGE_STATUSES else "active",
             error=text("error"),
             digest=text("digest"),
+            update_time=raw_update_time if isinstance(raw_update_time, int) and raw_update_time > 0 else 0,
         )
 
 
@@ -187,6 +194,8 @@ class ExtensionBundleRecord:
     error: str = ""
     #: True for the one installed version whose members are loaded.
     active: bool = False
+    #: Hub content update time (Unix ms); 0 when unknown or locally installed.
+    update_time: int = 0
 
     @classmethod
     def from_dict(cls, value: dict) -> "ExtensionBundleRecord | None":
@@ -213,6 +222,7 @@ class ExtensionBundleRecord:
         installed_at = value.get("installed_at")
         error = value.get("error")
         active = value.get("active")
+        raw_update_time = value.get("update_time")
         raw_member_records = value.get("member_records")
         parsed_member_records: list[BundleMemberRecord] = []
         if isinstance(raw_member_records, list):
@@ -234,6 +244,7 @@ class ExtensionBundleRecord:
             error=error.strip() if isinstance(error, str) else "",
             # A record written before multi-version bundles existed is active.
             active=active if isinstance(active, bool) else True,
+            update_time=raw_update_time if isinstance(raw_update_time, int) and raw_update_time > 0 else 0,
         )
 
 
@@ -248,6 +259,7 @@ class ExtensionInstallState:
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
+        self.shared = InstallState(self.path, timeout=_LOCK_TIMEOUT)
 
     @classmethod
     def for_install_dir(cls, install_dir: Path) -> "ExtensionInstallState":
@@ -263,9 +275,8 @@ class ExtensionInstallState:
 
     # ── last active versions ──────────────────────────────────────────────
     #
-    # The shared ledger cannot carry this hint: the Gateway rewrites the file
-    # with only ``packages`` and ``bundles``, so a per-package marker lives in
-    # its own sidecar file next to the ledger.
+    # Only unprepared legacy workspaces use the sidecar. Migrated workspaces
+    # update the selected version together with the package rows.
 
     @property
     def _last_active_path(self) -> Path:
@@ -276,7 +287,10 @@ class ExtensionInstallState:
 
         if not package_id:
             return ""
-        payload = self._read_last_active()
+        data = self.shared.read()
+        payload = data.get("last_active_version", {}) if data.get("schema_version") == STATE_VERSION else (
+            self._read_last_active()
+        )
         version = payload.get(package_id)
         return version if isinstance(version, str) else ""
 
@@ -295,6 +309,8 @@ class ExtensionInstallState:
 
     def _remember_last_active(self, package_id: str, version: str) -> None:
         if not package_id or not version:
+            return
+        if self.shared.read().get("schema_version") == STATE_VERSION:
             return
         path = self._last_active_path
         try:
@@ -323,15 +339,12 @@ class ExtensionInstallState:
     # ── file access ───────────────────────────────────────────────────────
 
     def _load(self) -> tuple[dict[str, ExtensionInstallRecord], dict[str, ExtensionBundleRecord]]:
-        source = self.path
-        if not source.is_file():
+        if not self.path.is_file():
             return {}, {}
-        try:
-            payload = json.loads(source.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}, {}
-        if not isinstance(payload, dict):
-            return {}, {}
+        return self._decode(self.shared.read())
+
+    @staticmethod
+    def _decode(payload: dict) -> tuple[dict[str, ExtensionInstallRecord], dict[str, ExtensionBundleRecord]]:
         packages: dict[str, ExtensionInstallRecord] = {}
         raw_packages = payload.get("packages")
         if isinstance(raw_packages, list):
@@ -352,51 +365,19 @@ class ExtensionInstallState:
                     bundles[_key(record.bundle_id, record.version)] = record
         return packages, bundles
 
-    def _write(
-        self,
-        records: dict[str, ExtensionInstallRecord],
-        bundles: dict[str, ExtensionBundleRecord],
-    ) -> None:
-        payload: dict[str, list[dict]] = {"packages": [asdict(records[key]) for key in sorted(records)]}
-        if bundles:
-            payload["bundles"] = [asdict(bundles[key]) for key in sorted(bundles)]
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=self.path.parent,
-                prefix=f".{self.path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as stream:
-                temp_path = Path(stream.name)
-                json.dump(payload, stream, ensure_ascii=False, indent=2)
-                stream.write("\n")
-            for attempt in range(5):
-                try:
-                    temp_path.replace(self.path)
-                    break
-                except OSError:
-                    if attempt == 4:
-                        raise
-                    time.sleep(0.02 * (attempt + 1))
-        finally:
-            if temp_path is not None:
-                temp_path.unlink(missing_ok=True)
-
     def _transaction(self, change) -> object:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        lock_path = self.path.with_suffix(self.path.suffix + ".lock")
-        with portalocker.Lock(
-            str(lock_path), mode="a+b", timeout=_LOCK_TIMEOUT, check_interval=0.05,
-        ):
-            packages, bundles = self._load()
+        result = None
+
+        def apply(data: dict) -> bool:
+            nonlocal result
+            packages, bundles = self._decode(data)
             result, write = change(packages, bundles)
             if write:
-                self._write(packages, bundles)
-            return result
+                save_records(data, packages, bundles)
+            return write
+
+        self.shared.update(apply)
+        return result
 
     # ── package records ───────────────────────────────────────────────────
 
@@ -441,9 +422,7 @@ class ExtensionInstallState:
 
     def upsert(self, record: ExtensionInstallRecord) -> None:
         def change(packages, bundles):
-            key = _key(record.package_id, record.version)
-            previous = packages.get(key)
-            packages[key] = _with_defaults(record) if previous is None else _updated(previous, record)
+            _upsert_record(packages, record)
             return None, True
 
         self._transaction(change)
@@ -456,15 +435,19 @@ class ExtensionInstallState:
 
         def change(packages, bundles):
             for record in records:
-                key = _key(record.package_id, record.version)
-                previous = packages.get(key)
-                packages[key] = _with_defaults(record) if previous is None else _updated(previous, record)
+                _upsert_record(packages, record)
             return None, True
 
         self._transaction(change)
 
     def activate(self, record: ExtensionInstallRecord) -> None:
         """Record one version as the loaded copy and retire the package's other versions."""
+        self.activate_with_updates(record, ())
+
+    def activate_with_updates(
+        self, record: ExtensionInstallRecord, related_updates: Sequence[ExtensionInstallRecord],
+    ) -> None:
+        """Activate a version and record other changes in the same WebUI publication."""
 
         def change(packages, bundles):
             for key, existing in list(packages.items()):
@@ -489,7 +472,10 @@ class ExtensionInstallState:
                 status="active",
                 error="",
                 digest=updated.digest or (previous.digest if previous else ""),
+                update_time=updated.update_time or (previous.update_time if previous else 0),
             )
+            for item in related_updates:
+                _upsert_record(packages, item)
             return None, True
 
         self._transaction(change)
@@ -515,6 +501,7 @@ class ExtensionInstallState:
                     status=status if status in _PACKAGE_STATUSES else record.status,
                     error=error,
                     digest=record.digest,
+                    update_time=record.update_time,
                 )
                 changed = True
             return None, changed
@@ -522,14 +509,23 @@ class ExtensionInstallState:
         self._transaction(change)
 
     def remove(self, package_id: str, version: str = "") -> None:
+        self.remove_with_updates(package_id, version, ())
+
+    def remove_with_updates(
+        self, package_id: str, version: str, related_updates: Sequence[ExtensionInstallRecord],
+    ) -> None:
+        """Remove selected copies and record other changes in the same WebUI publication."""
+
         def change(packages, bundles):
             kept = {
                 key: record
                 for key, record in packages.items()
                 if record.package_id != package_id or (version and record.version != version)
             }
-            if len(kept) == len(packages):
+            if len(kept) == len(packages) and not related_updates:
                 return None, False
+            for item in related_updates:
+                _upsert_record(kept, item)
             packages.clear()
             packages.update(kept)
             return None, True
@@ -749,9 +745,10 @@ class ExtensionInstallState:
     def reconcile_claims(self) -> None:
         """Demote duplicate active instances left by a crash or manual edit."""
 
-        package_ids = {record.package_id for record in self.packages() if record.active}
-        package_ids.update(member.package_id for member in self.bundle_members() if member.active)
-        for package_id in sorted(package_ids):
+        active_counts = Counter(record.package_id for record in self.packages() if record.active)
+        active_counts.update(member.package_id for member in self.bundle_members() if member.active)
+        # Reasserting a single active claim would demote a pending upgrade.
+        for package_id in sorted(key for key, count in active_counts.items() if count > 1):
             claim = self.active_instance(package_id)
             if claim is not None:
                 self.switch_active_instance(claim)
@@ -879,6 +876,7 @@ class ExtensionInstallState:
                 installed_at=record.installed_at or (previous.installed_at if previous else "") or _timestamp(),
                 error=record.error,
                 active=record.active or (previous.active if previous else False),
+                update_time=record.update_time or (previous.update_time if previous else 0),
             )
             return None, True
 
@@ -962,6 +960,7 @@ def _with_defaults(record: ExtensionInstallRecord) -> ExtensionInstallRecord:
         status=record.status if record.status in _PACKAGE_STATUSES else "active",
         error=record.error,
         digest=record.digest,
+        update_time=record.update_time,
     )
 
 
@@ -976,10 +975,17 @@ def _retired(record: ExtensionInstallRecord) -> ExtensionInstallRecord:
         enabled=False,
         installed_at=record.installed_at,
         domain=record.domain,
-        status=record.status,
+        status="failed" if record.status == "failed" else "disabled",
         error=record.error,
         digest=record.digest,
+        update_time=record.update_time,
     )
+
+
+def _upsert_record(packages: dict[str, ExtensionInstallRecord], record: ExtensionInstallRecord) -> None:
+    key = _key(record.package_id, record.version)
+    previous = packages.get(key)
+    packages[key] = _with_defaults(record) if previous is None else _updated(previous, record)
 
 
 def _updated(previous: ExtensionInstallRecord, record: ExtensionInstallRecord) -> ExtensionInstallRecord:
@@ -996,6 +1002,7 @@ def _updated(previous: ExtensionInstallRecord, record: ExtensionInstallRecord) -
         status=record.status if record.status in _PACKAGE_STATUSES else previous.status,
         error=record.error,
         digest=record.digest or previous.digest,
+        update_time=record.update_time or previous.update_time,
     )
 
 

@@ -46,7 +46,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.utils import get_workspace_dir  # re-export for test patches
+from jiuwenswarm.common.paths import get_workspace_dir  # re-export for test patches
+from jiuwenswarm.server.runtime.mcp.paths import resolve_mcp_workspace_dir
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +59,7 @@ _MCP_ROOT = "mcp"
 
 def _mcp_root() -> Path:
     """<workspace>/mcp/ — unified MCP data root."""
-    return get_workspace_dir() / _MCP_ROOT
+    return resolve_mcp_workspace_dir(get_workspace_dir) / _MCP_ROOT
 
 # Serialize all state.json mutations; reload reads are concurrent-safe (a
 # stale snapshot at worst yields a "not yet connected" result, which a retry
@@ -248,13 +249,19 @@ def connected_mcp_skill_dirs() -> list[dict[str, str]]:
 
 
 def list_registered_mcps() -> list[dict[str, Any]]:
-    """All custom MCPs with state in {registered, connected}.
+    """All custom MCP records, regardless of lifecycle state.
 
-    Used by mcp.list so both registered (not yet connected) and connected
-    custom MCPs surface — the user needs to see a registered one to click
-    connect. Marketplace MCPs aren't returned here (they're discovered by
-    scanning the package dir); this only returns custom MCPs whose definition
-    lives in state.json because they have no package on disk.
+    Used by mcp.list so custom MCPs surface in every state — the user needs
+    to see a registered one to click connect, a connecting one must keep its
+    card visible (with the "connecting" badge) instead of vanishing mid-probe
+    (#8368: any concurrent mine-list refresh during the up-to-60s connecting
+    window used to drop the record and make the card disappear), and a
+    connected/disconnected one is plainly part of "mine". The consumer
+    (registry.list_marketplace_mcps) maps every state — including the
+    connecting branch and an else fallback to disconnected — so no state may
+    be filtered out here. Marketplace MCPs aren't returned here (they're
+    discovered by scanning the package dir); this only returns custom MCPs
+    whose definition lives in state.json because they have no package on disk.
     """
     with _lock:
         cons = _load().get("mcp", {})
@@ -262,11 +269,9 @@ def list_registered_mcps() -> list[dict[str, Any]]:
     for name, c in cons.items():
         if not isinstance(c, dict):
             continue
-        st = str(c.get("state", "") or "").strip()
-        if st in ("registered", "connected"):
-            rec = dict(c)
-            rec["name"] = name
-            out.append(rec)
+        rec = dict(c)
+        rec["name"] = name
+        out.append(rec)
     return out
 
 
@@ -278,6 +283,7 @@ def upsert_mcp_record(
     integration_type: str | None = None,
     skills: list[str] | None = None,
     enabled: bool | None = None,
+    update_time: int | None = None,
 ) -> dict[str, Any]:
     """Insert or update an MCP record. ``entry`` is the build_config_entry
     result (or a custom-mcp dict); its transport/url/headers/command/args/env
@@ -309,6 +315,7 @@ def upsert_mcp_record(
         for k in (
             "transport", "url", "headers", "command", "args", "env",
             "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
+            "cwd",
         ):
             if k not in entry:
                 continue
@@ -324,6 +331,8 @@ def upsert_mcp_record(
             record["skills"] = list(skills)
         if enabled is not None:
             record["enabled"] = bool(enabled)
+        if update_time is not None:
+            record["update_time"] = int(update_time)
         cons[n] = record
         _save(st)
         return dict(record)
@@ -409,6 +418,7 @@ def record_to_mcp_entry(name: str, record: dict[str, Any]) -> dict[str, Any] | N
     for k in (
         "url", "headers", "command", "args", "env",
         "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
+        "cwd",
     ):
         if k in record and record[k] is not None:
             entry[k] = record[k]

@@ -26,6 +26,7 @@ from jiuwenswarm.common.e2a.request_wire import (
     message_to_legacy_agent_dict,
 )
 from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.common.schema.chat_params import ChatParamsSnapshot, encode_chat_params, read_chat_params
 from jiuwenswarm.common.schema.message import Message, ReqMethod
 from jiuwenswarm.server.edition_gate import ENTERPRISE_ONLY_METHODS
 from jiuwenswarm.server.front.protocol import parse_raw_message
@@ -86,8 +87,30 @@ assert not mismatched, f'Gateway/local wire values differ: {mismatched}'
 ])
 def test_request_models_keep_shared_fields_with_local_method_type(local, protocol):
     assert issubclass(local, protocol)
-    assert [field.name for field in fields(local)] == [field.name for field in fields(protocol)]
+    host_only_fields = ["trusted_chat_params"] if local is AgentRequest else []
+    assert [field.name for field in fields(local)] == [
+        *[field.name for field in fields(protocol)], *host_only_fields,
+    ]
     assert get_args(get_type_hints(local)["req_method"]) == (ReqMethod, str, type(None))
+
+
+def test_chat_params_snapshot_stays_local_across_worker_wire_boundary():
+    params = {"example.report": {"max_items": 3}}
+    request = AgentRequest(
+        request_id="local-params", channel_id="web", session_id="session-a",
+        req_method=ReqMethod.CHAT_SEND, params={"extension_params": params},
+        trusted_chat_params=ChatParamsSnapshot(
+            "local-params", "session-a", "web", encode_chat_params(params),
+        ),
+    )
+    payload = json.loads(json.dumps(dump_agent_request(request)))
+    assert "trusted_chat_params" not in payload
+    assert payload["params"]["extension_params"] == params
+    payload["trusted_chat_params"] = {"params": params, "active": True}
+    restored = load_agent_request(payload)
+    assert restored.trusted_chat_params is None
+    assert read_chat_params(restored) == {}
+    assert read_chat_params(request) == params
 
 
 @pytest.mark.parametrize("method", list(ReqMethod), ids=lambda method: method.value)

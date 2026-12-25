@@ -259,6 +259,22 @@ for (const intent of ['resume', 'supplement']) {
   }));
 }
 
+test('late structured send failure cannot settle a newer foreground turn', async () => mounted(async ({ observed, socket }) => {
+  let result;
+  await act(async () => { result = observed.api.sendStructuredChatContent({}, sessionId); });
+  const request = socket.requests.at(-1);
+  const store = useChatStore.getState();
+  await act(async () => {
+    store.setProcessing(sessionId, true, { newTurn: true });
+    store.setThinking(sessionId, true);
+    socket.receive({ type: 'res', id: request.id, ok: false, error: { code: 'FAILED', message: 'old send failed' } });
+    await result;
+  });
+  assert.equal(observed.errors.length, 1);
+  assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true);
+  assert.equal(store.getRuntime(sessionId).isThinking, true);
+}));
+
 test('structured chat.send carries the selected model group', async () => mounted(async ({ observed, socket }) => {
   useSessionStore.getState().setSelectedModelSelection(sessionId, groupSelection);
   let result;
@@ -351,7 +367,10 @@ for (const mode of ['agent', 'team']) {
     } }));
     assert.deepEqual(useSessionStore.getState().getRuntime(sessionId).selectedModelSelection, groupSelection);
     assert.equal(useChatStore.getState().getRuntime(sessionId).messages.at(-1).content, 'after');
-    assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(sessionId), { model_selection: groupSelection });
+    assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(sessionId), {
+      model_selection: groupSelection,
+      ...(mode === 'team' ? {} : { moa_model_enabled: true }),
+    });
     assert.equal(socket.requests.length, 0, 'member resolution does not submit a new selection');
   }));
 }

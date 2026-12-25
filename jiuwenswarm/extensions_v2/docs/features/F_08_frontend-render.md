@@ -9,8 +9,8 @@
 | 关联计划 | EXTV2-08 前端槽位渲染与复杂面板 |
 | 所属模块 | `jiuwenswarm/channels/web/frontend/src/features/webui/` |
 | 设计依据 | [F_06 渲染服务](F_06_render-service.md)、[F_07 界面项与上行交互](F_07_ui-contributions.md) |
-| 最近一次修订日期 | 2026-11-30 |
-| 方案状态 | 新链路已接入生产页面并承接全部 15 个已登记槽位，同时支持会话与全局槽位范围；旧链路与旧 action 组件已删除；真实插件联调与浏览器验收待整批验证 |
+| 最近一次修订日期 | 2026-12-19 |
+| 方案状态 | 新链路已接入生产页面，支持会话、应用与页内草稿作用域；旧链路与旧 action 组件已删除；真实插件联调与浏览器验收待整批验证 |
 
 ## 1. 问题与目标
 
@@ -95,7 +95,8 @@ flowchart LR
 | 槽位 | 模式 | 页面位置 |
 | --- | --- | --- |
 | `conversation.input.above` | `list` | `ChatPanel` 消息列表下方、输入区上方 |
-| `conversation.input.below` | `single` | 输入区下方 |
+| `conversation.input.below` | `list` | 欢迎页草稿或已有会话的输入区下方 |
+| `conversation.input.footer.actions` | `list` | 新会话工作栏右端 |
 | `conversation.panel.right` | `list` | `App` 主区域右侧工作区，插件经加号空白页签选择后成为页签 |
 | `conversation.header.title.after` | `list` | 会话标题之后，最多显示 2 个实例 |
 | `conversation.header.actions` | `list` | 会话头部操作区，最多显示 3 个实例 |
@@ -148,7 +149,7 @@ React 宿主接口：
 4. 应用卸载时 `dispose()`，释放运行时与消费者；旧链路已删除，运行时是唯一订阅方。
 
 当前状态：`main.tsx` 用 `WebUIAppRoot` 创建唯一运行时，并由 `WebUIEntryHost` 承接 `application.entry`；
-15 个已登记槽位全部由 `WebUIHost` 承载，位置为：ChatPanel（输入区、头部）、MessageItem（单轮内容、meta）、
+已登记槽位由 `WebUIHost` 承载，位置为：ChatPanel（输入区、头部）、MessageItem（单轮内容、meta）、
 ToolPanel（右侧页签，经空白页签选择）、SettingsPageLayout（设置页）、SessionSidebar（应用菜单与底部用户入口）、ConversationSidebar（任务功能区）、
 `WebUIPageHost`（菜单主页面与任务页面）。
 
@@ -200,12 +201,16 @@ ToolPanel（右侧页签，经空白页签选择）、SettingsPageLayout（设�
 3. 渲染提交后，确认组件在 effect 中以 `{ revision, localFrameId }` 上报显示；同一帧的显示确认不会再次执行适配器。
 4. `StrictMode` 的挂载/卸载与宿主重复挂载按消费者句柄独立处理，不泄漏范围所有权。
 
+页内插件通过事件总线统一记录处理器异常。组件交互失败时保留当前画面，业务提示由插件自行绘制。视图启动失败时，宿主先终止本次初始化的写入权限，再撤下该挂载地址的页内记录，释放节点绑定与展示位置。插件自行取消请求导致初始化失败时同样清理。宿主已卸载的旧视图不会清理后续挂载。入口宿主据此关闭空弹窗，避免没有内容的对话框继续阻塞工作台。服务端错误帧、文件组件的操作反馈和 React 渲染错误边界仍独立生效。
+
 <a id="44-会话与全局槽位的挂载"></a>
+<a id="45-会话与全局槽位的挂载"></a>
 
-### 4.5 会话与全局槽位的挂载
+### 4.5 会话、应用和草稿槽位的挂载
 
-前端在 `catalog/slots.ts` 与后端 `SLOT_SPECS` 中同步登记范围与展示模式。`WebUIHost` 从
-`WebUICatalog` 读取定义；会话槽位使用 `WebUISlotProvider` 提供的真实会话 ID，应用槽位不要求会话。
+前端和包发布器从[槽位目录](../../../resources/extensions_v2/webui/slots.json)读取允许的作用域。AgentServer 只登记含 `agentServer` 的槽位，并排除 `draft`。会话槽位使用 `WebUISlotProvider` 提供的真实会话 ID。
+新会话由 `ChatPanel` 根据现有草稿身份挂载页内视图。草稿与应用均无会话 ID，槽位位置不同，新增实例配额按作用域分别计算。运行时根据帧的实际来源校验作用域，仅向页内视图派发草稿就绪事件。切换工作模式会重新挂载草稿视图，离开草稿后释放旧实例。
+输入框内容和技能位置仍由编辑器和聊天状态管理。仅输入框下方的草稿槽位提供 `ops.conversationInput.setDraft`，由 `InputArea` 替换全部文字、清空技能节点与会话中的已选技能，并显式清空技能位置，避免替换前后文字相同时沿用旧位置。附件独立管理，保持不变。插件自行选择提示词和展示条件。跨视图绘制时，处理器从目标视图的挂载读取当前编辑器绑定，避免实例的首次绘制顺序影响填写权限。
 范围及目标字段见 [F_06 第 3.2 节](F_06_render-service.md#32-数据模型)，上行参数见
 [F_07 第 4.3 节](F_07_ui-contributions.md#43-请求与回执)。
 
@@ -216,7 +221,7 @@ ToolPanel（右侧页签，经空白页签选择）、SettingsPageLayout（设�
 切换会话时保持已有实例和页面，避免侧栏入口闪烁。示例任务入口只处理导航，不读写会话工作台状态。
 `App` 在查看聊天期间保留当前应用范围页面的挂载，仅隐藏容器；返回同一入口继续使用原实例或 iframe。
 隐藏期间不额外挂载任务侧栏，打开其他插件页面时释放原页面，不维护多页面缓存。
-其余 9 个槽位默认使用会话范围；设置范围见 [S_18](../specs/S_18_settings-location.md)。
+下表比较可与服务端通信的两种作用域。设置范围见 [S_18](../specs/S_18_settings-location.md)。
 
 | 行为 | 会话槽位 | 全局槽位 |
 | --- | --- | --- |
@@ -303,6 +308,11 @@ Iframe 的 URL 校验允许相对路径与 HTTP(S) 地址。基本沙盒为
 | F-08-V-08 | Iframe 加载、非激活、错误及同源 URL | 组件 JSDOM 回归；浏览器另验证实际交互 | 加载提示不拦截鼠标；错误与非激活时卸载 iframe；相对与绝对同源地址均不开放同源权限 |
 | F-08-V-09 | 已挂载包热重载 | 运行时与传输测试 | 收到 clear 后的 `extensions.v2.installed`，只为该包重发 `ui.ready`，无需浏览器刷新 |
 | F-08-V-10 | 全页槽位连续 replace | `test:webui-renderer` 与 `test:webui-components` | `keep-mounted` 槽位更新 props 但保留适配器本地状态；rebuild 槽位仍按新 `localFrameId` 重建 |
+
+**新会话草稿槽位**。Chrome 159 使用真实 `ChatPanel`、`InputArea`、注册器和模拟传输加载测试视图。输入框下方的视图可写入纯文本，工作栏视图无写入权限，工作模式切换后重新绘制，切换到已有会话后草稿视图释放，返回新会话时保留原有文字。通过技能插入事件选中技能并添加文本附件后，点击测试插件的快捷任务，原文字被替换，技能标签、已选技能和位置记录均已清空，附件仍存在。模拟输入法组合事件期间可以替换文字。模拟发送等待回执时写入的文字会被原发送成功后的清理流程清空。模拟传输只收到已有会话的就绪通知。
+页内实例测试覆盖跨作用域访问、重连、过期调用和独立配额，编辑器测试覆盖技能节点清除、相同文字替换和空字符串，包发布和 AgentServer 目录测试核对两端可用范围。未连接真实 Gateway 或验证多服务切换。
+
+**页内处理器异常**。Chrome 159 使用测试插件验证了点击抛错、首次绘制前抛错和绘制后启动失败。点击失败后按钮仍可见，入口启动失败后没有错误占位，弹窗关闭且工作台可操作。普通处理器异常各记录一次，取消操作沿用事件总线的静默处理。页内实例测试覆盖插件自行取消请求、并行初始化失败后迟到的渲染和同槽位其他包的正常展示。
 
 ### 8.2 验证入口
 

@@ -74,7 +74,7 @@ test('unknown props and invalid tokens are rejected', () => {
 test('children and actions follow the component rule', () => {
   const leafCatalog = createCatalog({
     components: [{ name: 'leaf', props: {}, allowChildren: false }],
-    slots: [{ id: DEMO_SLOT, display: 'list' }],
+    slots: [{ id: DEMO_SLOT, display: 'list', scopes: ['session'] }],
   });
   const childrenOnLeaf = processRenderFrame(
     demoRenderFrame({ root: { component: 'leaf', props: {}, children: [{ component: 'leaf', props: {} }] } }),
@@ -231,7 +231,7 @@ test('open_when is accepted and trimmed only on conversation.panel.right replace
     ],
     slots: [
       ...demoCatalog.listSlots(),
-      { id: 'conversation.panel.right', display: 'list', rootComponents: ['Panel'], strictRoot: true },
+      { id: 'conversation.panel.right', display: 'list', scopes: ['session'], rootComponents: ['Panel'], strictRoot: true },
     ],
   });
   const rightProtocol = createProtocolPipeline(rightPanelCatalog);

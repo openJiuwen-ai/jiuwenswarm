@@ -178,6 +178,22 @@ class _SyncActivityEmitter:
         for activity in pending:
             await self._emit_activity(activity)
 
+    async def emit_final_todos(self, todos: list[dict[str, str]]) -> None:
+        """Forward a host-side todo_write result after the child stream has drained."""
+        from openjiuwen.harness.subagent_runtime.models import SubagentActivity
+
+        await self._emit_activity(SubagentActivity(
+            subagent_id=self._subagent_id,
+            task_id=self._subagent_id,
+            seq=0,  # Assigned by the same per-subagent registry as streamed activities.
+            kind="tool_result",
+            tool_name="todo_write",
+            summary="todo_write",
+            todo_snapshot=todos,
+            at_ms=time.time() * 1000,
+            ok=True,
+        ))
+
     async def _emit_activity(self, activity: Any) -> None:
         try:
             from openjiuwen.core.session.stream.base import OutputSchema
@@ -381,6 +397,9 @@ async def _invoke_with_event_forwarding(
         raise
     unregister_cua_execution(cua_execution)
     await _stop_heartbeat(heartbeat)
+    final_todos = getattr(task_tool, "final_todo_snapshot", None)
+    if final_todos is not None:
+        await emitter.emit_final_todos(final_todos)
     await emit_status(SubagentStatus.completed(), include_avatar=True)
     return result
 

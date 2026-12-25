@@ -355,7 +355,10 @@ class SessionInputGuard(AgentRail):
                         and metadata.get("jiuwenswarm_request_ids") == request_ids
                     ):
                         context.pop_messages(size=1)
+            from jiuwenswarm.server.runtime.session.context_snapshot import stage_history_inputs
+
             context.history_recovery_covered = set(getattr(context, "history_recovery_covered", ())) | consumed
+            stage_history_inputs(session, consumed)
 
     def _retain_undelivered_reply(self, ctx, parts) -> None:
         """Keep a hidden answer as reference data, not a completed assistant turn.

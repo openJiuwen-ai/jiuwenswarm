@@ -95,6 +95,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
+from urllib.parse import urlsplit
 
 import httpx
 import requests
@@ -103,7 +104,7 @@ from agent_gateway.common.volcengine_endpoints import normalize_ark_api_base
 from jiuwenswarm.agents.harness.common.tools import vllm_omni_gen
 from jiuwenswarm.agents.harness.common.tools.ssl_config import get_requests_verify
 from jiuwenswarm.common.minimax_video_models import minimax_h3_variant
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.common.volcengine_endpoints import normalize_ark_api_base
 
 logger = logging.getLogger(__name__)
@@ -113,6 +114,8 @@ MODELARK = "modelark"
 DASHSCOPE = "dashscope"
 VLLM_OMNI = "vllm-omni"
 NATIVE_BACKENDS = (MINIMAX, MODELARK, DASHSCOPE, VLLM_OMNI)
+# Standard OpenAI Images API (/images/generations + /images/edits) for non-OpenRouter endpoints.
+OPENAI = "openai"
 # OpenRouter-style API (any non-native endpoint); Design drives it through this module.
 OPENROUTER = "openrouter"
 # Backends that also serve self-deployed endpoints: no API key or model name required.
@@ -152,6 +155,8 @@ _MODELARK_MAX_POLL_SECONDS = 300
 _MODELARK_MAX_REFERENCE_IMAGES = 14
 
 _DASHSCOPE_HOST = re.compile(r"^dashscope(-intl)?\.aliyuncs\.com$", re.IGNORECASE)
+# Model Studio documents <workspace-id or token-plan>.<region>.maas.aliyuncs.com.
+_MODEL_STUDIO_MAAS_HOST = re.compile(r"^[a-z0-9-]+\.[a-z0-9-]+\.maas\.aliyuncs\.com$", re.IGNORECASE)
 _DASHSCOPE_CN_BASE = "https://dashscope.aliyuncs.com/api/v1"
 _DASHSCOPE_INTL_BASE = "https://dashscope-intl.aliyuncs.com/api/v1"
 _DASHSCOPE_REGION_BASES = (_DASHSCOPE_CN_BASE, _DASHSCOPE_INTL_BASE)
@@ -251,10 +256,9 @@ class VideoRequest:
 class ImageOptions:
     """Optional image inputs beyond prompt and aspect ratio.
 
-    ``size`` ("W*H" / "WxH" / "1K"/"2K") overrides the aspect-ratio default; every native
-    backend sends an explicit WxH as the output dimensions. ``reference_image_uris``
-    (http(s) URLs or data: URIs) are honoured by ModelArk, DashScope and vLLM-Omni and
-    ignored by MiniMax.
+    ``size`` ("W*H" / "WxH" / "1K"/"2K" / "auto") overrides the aspect-ratio default.
+    ``reference_image_uris`` (http(s) URLs or data: URIs) are honoured by MiniMax,
+    ModelArk, DashScope, vLLM-Omni, OpenAI and OpenRouter.
     ``extra`` holds vLLM-Omni request fields.
     """
 
@@ -264,7 +268,15 @@ class ImageOptions:
 
 
 def _host_of(api_base: str) -> str:
-    return re.sub(r"^https?://", "", api_base.strip(), flags=re.IGNORECASE).split("/", 1)[0].split(":", 1)[0]
+    base = api_base.strip()
+    try:
+        return urlsplit(base if "://" in base else f"//{base}").hostname or ""
+    except ValueError:
+        return ""
+
+
+_OPENROUTER_HOST = re.compile(r"(^|\.)openrouter\.ai$", re.IGNORECASE)
+_OPENAI_HOST = re.compile(r"^api\.openai\.com$", re.IGNORECASE)
 
 
 def backend_from_protocol(protocol: str, api_base: str) -> str | None:
@@ -281,8 +293,29 @@ def backend_from_protocol(protocol: str, api_base: str) -> str | None:
         return MINIMAX
     if _MODELARK_HOST.match(host):
         return MODELARK
-    if _DASHSCOPE_HOST.match(host):
+    if _DASHSCOPE_HOST.fullmatch(host) or _MODEL_STUDIO_MAAS_HOST.fullmatch(host):
         return DASHSCOPE
+    return None
+
+
+def image_backend_from_protocol(protocol: str, api_base: str) -> str | None:
+    """Return the image-generation backend for a saved protocol and API URL, or None.
+
+    Extends ``backend_from_protocol`` with the standard OpenAI Images API backend
+    (``/images/generations`` and ``/images/edits``) when ``protocol == "openai"``
+    or the host is ``api.openai.com``, while keeping OpenRouter endpoints
+    (``openrouter.ai``) on the OpenRouter chat-completions path even for
+    ``openai/*`` models whose family prefix is ``"openai"``.
+    """
+    native = backend_from_protocol(protocol, api_base)
+    if native is not None:
+        return native
+    saved = (protocol or "").strip().lower()
+    host = _host_of(api_base)
+    if saved == OPENROUTER or _OPENROUTER_HOST.search(host):
+        return None
+    if saved == OPENAI or _OPENAI_HOST.fullmatch(host):
+        return OPENAI
     return None
 
 
@@ -294,6 +327,11 @@ def detect_backend(protocol_env: str, api_base: str) -> str | None:
     vendor's hosts.
     """
     return backend_from_protocol(os.environ.get(protocol_env, ""), api_base)
+
+
+def detect_image_backend(protocol_env: str, api_base: str) -> str | None:
+    """Return the image-generation backend for the configured slot, or None."""
+    return image_backend_from_protocol(os.environ.get(protocol_env, ""), api_base)
 
 
 async def generate_image(
@@ -312,6 +350,8 @@ async def generate_image(
         return await _dashscope_generate_image(target, prompt, aspect_ratio, save_dir, opts)
     if target.backend == VLLM_OMNI:
         return await _vllm_omni_generate_image(target, prompt, aspect_ratio, save_dir, opts)
+    if target.backend == OPENAI:
+        return await _openai_generate_image(target, prompt, aspect_ratio, save_dir, opts)
     if target.backend == OPENROUTER:
         return await _openrouter_generate_image(target, prompt, aspect_ratio, save_dir, opts)
     return f"[ERROR]: unknown generation backend: {target.backend!r}"
@@ -1070,18 +1110,22 @@ async def _modelark_check_video(target: GenerationTarget, task_id: str, save_dir
 # DashScope
 # --------------------------------------------------------------------------- #
 
-def _dashscope_base(api_base: str) -> str:
+def dashscope_generation_base(api_base: str) -> str:
     """The native ``/api/v1`` base; chat presets carry the OpenAI ``compatible-mode`` URL."""
     base = api_base.strip().rstrip("/")
     if not base:
         return _DASHSCOPE_CN_BASE
-    if _DASHSCOPE_HOST.match(_host_of(base)) and not re.search(r"/api/v\d+$", base):
+    host = _host_of(base)
+    if _MODEL_STUDIO_MAAS_HOST.fullmatch(host):
+        parsed = urlsplit(base if "://" in base else f"https://{base}")
+        return parsed._replace(path="/api/v1", query="", fragment="").geturl()
+    if _DASHSCOPE_HOST.fullmatch(host) and not re.search(r"/api/v\d+$", base):
         return _DASHSCOPE_INTL_BASE if "dashscope-intl" in base.lower() else _DASHSCOPE_CN_BASE
     return base
 
 
 def _dashscope_candidate_bases(api_base: str) -> list[str]:
-    primary = _dashscope_base(api_base)
+    primary = dashscope_generation_base(api_base)
     if primary not in _DASHSCOPE_REGION_BASES:
         return [primary]
     return [primary, *[base for base in _DASHSCOPE_REGION_BASES if base != primary]]
@@ -1743,3 +1787,146 @@ async def _openrouter_check_video(target: GenerationTarget, task_id: str, save_d
             return await _openrouter_finish(_OpenRouterJob(client, base, headers, task_id), job, save_dir)
     except (httpx.HTTPError, ssl.SSLError) as exc:
         return f"[ERROR]: checking OpenRouter video job {task_id} failed: {exc!r}"
+
+
+# --------------------------------------------------------------------------- #
+# OpenAI Images API (/images/generations + /images/edits)
+# --------------------------------------------------------------------------- #
+
+_OPENAI_IMAGE_TIMEOUT = 600
+_OPENAI_MAX_REFERENCE_IMAGES = 16
+_MIME_BY_EXT = {"png": "image/png", "webp": "image/webp", "jpg": "image/jpeg"}
+
+
+def _openai_image_size(size: str | None) -> str | None:
+    """Pass through explicit ``WxH`` dimensions or ``auto``; otherwise omit."""
+    raw = str(size or "").strip()
+    if raw.lower() == "auto":
+        return "auto"
+    parsed = parse_size(raw)
+    return f"{parsed[0]}x{parsed[1]}" if parsed else None
+
+
+async def _openai_upload_from_uri(
+    client: httpx.AsyncClient, uri: str, index: int
+) -> tuple[str, bytes, str] | None:
+    value = str(uri or "").strip()
+    if not value:
+        return None
+    raw: bytes | None = None
+    if value.startswith("data:"):
+        _, _, b64_payload = value.partition(",")
+        try:
+            raw = base64.b64decode(b64_payload)
+        except ValueError:
+            return None
+    elif value.startswith(("http://", "https://")):
+        download = await client.get(value, follow_redirects=True, timeout=120)
+        if download.status_code != 200 or not download.content:
+            return None
+        raw = download.content
+    else:
+        local = Path(value).expanduser()
+        if not local.is_file():
+            return None
+        try:
+            raw = local.read_bytes()
+        except OSError:
+            return None
+    if not raw:
+        return None
+    ext = _image_extension(raw)
+    return (f"reference_{index}.{ext}", raw, _MIME_BY_EXT[ext])
+
+
+async def _openai_generate_image(
+    target: GenerationTarget, prompt: str, aspect_ratio: str, save_dir: str | None, options: ImageOptions
+) -> str:
+    base = target.api_base.strip().rstrip("/")
+    headers = {"Authorization": f"Bearer {target.api_key}", "Accept": "application/json"}
+    resolved_size = _openai_image_size(options.size)
+    prompt_text = (
+        prompt
+        if resolved_size and resolved_size != "auto"
+        else (f"{prompt}\n\n(Aspect ratio: {aspect_ratio})" if aspect_ratio else prompt)
+    )
+    refs = list(options.reference_image_uris[:_OPENAI_MAX_REFERENCE_IMAGES])
+    try:
+        async with httpx.AsyncClient(timeout=_OPENAI_IMAGE_TIMEOUT, verify=get_requests_verify()) as client:
+            if refs:
+                uploads: list[tuple[str, bytes, str]] = []
+                for idx, uri in enumerate(refs):
+                    loaded = await _openai_upload_from_uri(client, uri, idx)
+                    if loaded is not None:
+                        uploads.append(loaded)
+                    else:
+                        logger.warning(
+                            "[generate_visual] OpenAI edit skipped unreadable reference (%d/%d): %s",
+                            idx + 1, len(refs), str(uri)[:120],
+                        )
+                if not uploads:
+                    return "[ERROR]: OpenAI image edit failed: reference images were provided but none could be read."
+                field_name = "image" if len(uploads) == 1 else "image[]"
+                form_data: dict[str, str] = {"model": target.model, "prompt": prompt_text, "n": "1"}
+                if resolved_size:
+                    form_data["size"] = resolved_size
+                files = [(field_name, upload) for upload in uploads]
+                logger.info(
+                    "[generate_visual] OpenAI edit model=%s size=%s refs=%d",
+                    target.model, resolved_size or "auto", len(uploads),
+                )
+                resp = await client.post(f"{base}/images/edits", headers=headers, data=form_data, files=files)
+            else:
+                body: dict[str, Any] = {"model": target.model, "prompt": prompt_text, "n": 1}
+                if resolved_size:
+                    body["size"] = resolved_size
+                logger.info(
+                    "[generate_visual] OpenAI create model=%s size=%s",
+                    target.model, resolved_size or "auto",
+                )
+                resp = await client.post(f"{base}/images/generations", headers=headers, json=body)
+
+            if resp.status_code != 200:
+                return f"[ERROR]: OpenAI image generation failed: {_openrouter_error_detail(resp)}"
+            try:
+                payload = resp.json()
+            except ValueError:
+                return (
+                    "[ERROR]: OpenAI image generation returned a non-JSON response: "
+                    f"{resp.status_code} {resp.text[:300]}"
+                )
+            if isinstance(payload, dict) and payload.get("error"):
+                return f"[ERROR]: OpenAI image generation failed: {_openrouter_error_detail(resp)}"
+
+            items = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(items, list) or not items:
+                return f"[ERROR]: OpenAI returned no images. Response: {str(payload)[:300]}"
+
+            saved: list[str] = []
+            for index, item in enumerate(items):
+                if not isinstance(item, dict):
+                    continue
+                b64_val = item.get("b64_json")
+                url_val = item.get("url")
+                if isinstance(b64_val, str) and b64_val.strip():
+                    raw = base64.b64decode(b64_val)
+                elif isinstance(url_val, str) and url_val.strip():
+                    download = await client.get(url_val.strip(), follow_redirects=True, timeout=120)
+                    if download.status_code != 200:
+                        return (
+                            "[ERROR]: OpenAI image was generated but downloading it failed: "
+                            f"{download.status_code}"
+                        )
+                    raw = download.content
+                else:
+                    continue
+                dest = _save_path(save_dir, "generated_images", _image_filename(index, raw))
+                dest.write_bytes(raw)
+                saved.append(str(dest))
+    except (httpx.HTTPError, ssl.SSLError) as exc:
+        return f"[ERROR]: OpenAI image generation request failed: {exc!r}"
+    except (OSError, ValueError) as exc:
+        return f"[ERROR]: failed to save OpenAI image: {exc!r}"
+    if not saved:
+        return f"[ERROR]: OpenAI returned no images. Response: {str(payload)[:300]}"
+    return "Image generated successfully!\nSaved to: " + ", ".join(saved)

@@ -22,7 +22,7 @@ from jiuwenswarm.instance_manager.config import (
     PORT_TYPES,
     validate_instance_name,
 )
-from jiuwenswarm.common.utils import get_user_home
+from jiuwenswarm.common.paths import get_user_home
 
 logger = logging.getLogger(__name__)
 

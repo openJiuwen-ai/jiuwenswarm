@@ -135,6 +135,15 @@ SKILL_RETRIEVAL_PROMPT = "swarm.skill_retrieval_prompt"
 SYMPHONY_ORCHESTRATION_PROMPT = "swarm.symphony_orchestration_prompt"
 HEARTBEAT = "swarm.heartbeat"
 SESSION_MESSAGING_ROUTE = "swarm.session_messaging_route"
+TEAM_LEADER_TRACE_NAME = "swarm.team_leader_trace_name"
+
+
+@harness_element(kind=ElementKind.RAIL, name=TEAM_LEADER_TRACE_NAME,
+                 description="Report the enterprise resource name on Team leader spans.")
+def _build_team_leader_trace_name_rail(params: dict[str, Any], context: SwarmBuildContext) -> Any:
+    from jiuwenswarm.agents.harness.team.rails.team_leader_trace_name import TeamLeaderTraceNameRail
+
+    return TeamLeaderTraceNameRail() if context.role == "leader" else None
 
 
 @harness_element(
@@ -744,6 +753,7 @@ __all__ = [
     "SYMPHONY_ORCHESTRATION_PROMPT",
     "HEARTBEAT",
     "SESSION_MESSAGING_ROUTE",
+    "TEAM_LEADER_TRACE_NAME",
     "TEAM_PERMISSION",
     "TEAM_PERMISSION_POLICY",
 ]
@@ -813,7 +823,7 @@ class TeamPermissionInput(ConstructionInput):
     permissions_config: dict[str, Any] = param_field(
         default_factory=dict,
         description="Full permission config dict (as consumed by "
-        "openjiuwen.harness.security.permission_engine.PermissionEngine).",
+        "the openjiuwen tool permission manager).",
     )
 
 
@@ -829,7 +839,7 @@ def _build_team_permission_rail(params: dict[str, Any], context: Any) -> Any | N
     Thin swarm provider: reads ``permissions_config`` from ``RailSpec.params``
     (baked by config_specs) and runtime handles from ``BuildContext.extras``
     (injected by AgentConfigurator). The actual permission logic —
-    openjiuwen.harness.security.permission_engine.PermissionEngine,
+    the openjiuwen tool permission manager,
     openjiuwen.agent_teams.rails.team_permission_rail.TeamPermissionRail,
     openjiuwen.agent_teams.rails.team_permission_rail.TeamApprovalOrchestrator —
     lives in openjiuwen.
@@ -860,7 +870,13 @@ def _build_team_permission_rail(params: dict[str, Any], context: Any) -> Any | N
             context, session.installed_permissions, backend, get_permissions_override(context) or {},
         )
 
-    if backend is None or messager is None or not inp.permissions_config.get("enabled"):
+    # Normal team permission rail: gated by the agent_shield permission compose rules.
+    if backend is None or messager is None:
+        return None
+
+    from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import permission_rail_required
+
+    if not permission_rail_required(inp.permissions_config):
         return None
 
     from openjiuwen.agent_teams.rails.team_permission_rail import (

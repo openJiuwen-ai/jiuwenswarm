@@ -5,7 +5,7 @@ r"""JiuwenSwarm PyInstaller 打包配置。
 构建前请先：
 1. 安装依赖: uv sync --extra dev
 2. 构建前端: cd jiuwenswarm/channels/web/frontend && npm run build
-3. 执行平台 wrapper: .\scripts\build-exe.ps1 或 bash scripts/build-macos.sh
+3. 执行平台 wrapper: .\scripts\build-exe.ps1 或 bash scripts/build-macos.sh / scripts/build-electron-exe.sh
 """
 
 import glob
@@ -39,7 +39,7 @@ def is_ptc_packaging_enabled():
 
 
 ptc_packaging_requested = is_ptc_packaging_enabled()
-ptc_packaging_enabled = sys.platform == "win32" and ptc_packaging_requested
+ptc_packaging_enabled = sys.platform in {"win32", "darwin"} and ptc_packaging_requested
 
 SPEC_DIR = os.path.abspath(globals().get("SPECPATH", os.getcwd()))
 project_root = os.path.abspath(os.path.join(SPEC_DIR, os.pardir))
@@ -59,6 +59,7 @@ if not runtime_config_path.is_file() or runtime_config_path.read_text(encoding="
 DATA_FILE_PATTERNS = ["**/*.yaml", "**/*.yml", "**/*.json", "**/*.md"]
 EXTENSION_DATA_FILE_PATTERNS = ["**/*.py", *DATA_FILE_PATTERNS]
 EXCLUDED_RESOURCE_DIRS = (
+    "builtin_extension_pks",  # Staged together with the build digests below.
     os.path.join("agent", "workspace", "skills", "project-maintainer"),
 )
 OPENJIUWEN_DATA_EXCLUDES = [
@@ -165,6 +166,15 @@ datas = webview_datas + [
     (os.path.join(project_root, "jiuwenswarm", "channels", "web", "frontend", "dist"), "jiuwenswarm/channels/web/frontend/dist"),
 ]
 datas += computer_use_datas
+# Bilibili's native CPU engine is prepared at build time; Tiny stays on demand.
+try:
+    _bilibili_builder = runpy.run_path(os.path.join(project_root, "scripts", "prepare_bilibili_transcription.py"))
+    _bilibili_wheel = _bilibili_builder["prepare"](Path(project_root))
+    datas.append((str(_bilibili_wheel), "jiuwenswarm/resources/bilibili-transcription"))
+except (OSError, ValueError) as _bilibili_error:
+    import logging
+
+    logging.getLogger(__name__).warning("Bilibili native runtime was not bundled: %s", _bilibili_error)
 if sys.platform in ("darwin", "win32"):
     datas += collect_data_files("computer_use", includes=["*.pyi", "py.typed"])
 if sys.platform == "darwin":
@@ -177,8 +187,12 @@ _identity_helper = runpy.run_path(os.path.join(project_root, "jiuwenswarm", "com
 _identity_helper["write_build_identity"](_identity_file, Path(project_root))
 datas.append((str(_identity_file), "jiuwenswarm"))
 _build_metadata_file = Path(_identity_directory.name, "build-metadata.json")
-build_config_module["write_build_metadata"](_build_metadata_file, build_config.version)
+build_config_module["write_build_metadata"](
+    _build_metadata_file, build_config.version,
+    builtin_dir=Path(project_root, "jiuwenswarm", "resources", "builtin_extension_pks"),
+)
 datas.append((str(_build_metadata_file), "jiuwenswarm/resources"))
+datas.append((str(_build_metadata_file.parent / "builtin_extension_pks"), "jiuwenswarm/resources/builtin_extension_pks"))
 _playwright_mcp_resource_dir = os.path.join(
     project_root,
     "jiuwenswarm",
@@ -249,13 +263,27 @@ datas += collect_data_files(
 )
 datas += collect_data_files("jiuwenswarm.common.i18n", includes=["catalog/*.yaml"])
 datas += collect_data_files("agent_gateway", include_py_files=False)
-# Portal HTML is read through importlib.resources and is not a Python import.
+# PromptRegistry and Portal read these resources through importlib.resources.
+memory_prompt_datas = collect_data_files("jiuwen_memory.construction", includes=["prompts.yaml"])
+if not memory_prompt_datas:
+    # Older SDKs read prompts from configuration only and ship no YAML.
+    from jiuwen_memory.construction.prompt_registry import PromptRegistry
+
+    if hasattr(PromptRegistry, "get_or_default"):
+        raise SystemExit("PyInstaller could not collect jiuwen_memory/construction/prompts.yaml")
+datas += memory_prompt_datas
 datas += collect_data_files("jiuwen_memory_entry.portal", include_py_files=False)
+# Newer Memory packages ship an optional onboarding skill; HTTP 0.2.2 does not require it.
+memory_skill_datas = collect_data_files(
+    "jiuwen_memory_adapter.continuity", includes=["skills/jiuwen-memory/SKILL.md"],
+)
+datas += memory_skill_datas
 # The HTTP entry adds core to sys.path and imports files such as config_loader by bare name.
 datas += collect_data_files("jiuwen_memory_entry.core", include_py_files=True, includes=["**/*.py"])
 # Gateway reads the product version from the frozen WorkSwarm distribution metadata.
 datas += copy_metadata("workswarm")
-datas += copy_metadata("agent-gateway", recursive=True)
+gateway_bundle = runpy.run_path(os.path.join(SPEC_DIR, "verify_gateway_adapter_bundle.py"))
+datas += copy_metadata(gateway_bundle["gateway_distribution_name"](), recursive=True)
 datas += copy_metadata("fastmcp", recursive=True)
 datas += copy_metadata("mcp", recursive=True)
 datas += copy_metadata("openjiuwen", recursive=True)
@@ -398,8 +426,10 @@ hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_s
     *collect_submodules("jiuwenswarm.extensions.app_market"),
     "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",
     "jiuwenswarm.gateway.channel_manager.web.speech_handlers",
+    "jiuwenswarm.gateway.channel_manager.web.updater_handlers",
     "jiuwenswarm.common.service_errors",
     "jiuwenswarm.common.speech",
+    "jiuwenswarm.common.voice.input_stream",
     "jiuwenswarm.runtime.tool_calls",
     "jiuwenswarm.server.runtime.video_task.files",
     "loguru",
@@ -411,6 +441,21 @@ hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_s
 ] + openjiuwen_submodules + symphony_submodules + gateway_adapter_submodules + runtime_worker_submodules + cli_channel_submodules
 hiddenimports += gateway_submodules
 
+if sys.platform == "win32":
+    # portalocker 的 Windows 计时锁（LockFileEx 路径）在运行期延迟导入
+    # pywin32 的纯 Python 引导模块；pywintypes/winerror/win32con 经
+    # pywin32 的 .pth 路径（win32\lib\）挂载，PyInstaller 的模块图可能
+    # 无法自动发现（DLL 已由二进制收集，模块缺进 PYZ 会在迁移文件锁处
+    # 抛 ModuleNotFoundError 并导致迁移 300s 超时），显式声明兜底。
+    hiddenimports += [
+        "pywintypes",
+        "winerror",
+        "win32con",
+        "win32api",
+        "win32file",
+        "win32timezone",  # GetFileInformationByHandle loads this when converting timestamps.
+    ]
+
 # 排除不需要的模块以减小体积（pandas 为 pymilvus/openjiuwen 所需，不可排除）
 excludes = [
     "tkinter",
@@ -421,6 +466,12 @@ excludes = [
     "setuptools",
     "_distutils_hack",
     "distutils",
+    # cffi 2.x 的 distutils 垫片仅在 cffi 运行时编译路径使用（冻结应用不做
+    # 运行时编译）；其顶层 `import distutils` 会触发 PyInstaller 内置
+    # hook-distutils 的别名逻辑与上面的 excludes 冲突（ValueError: Target
+    # module "distutils" already imported as "ExcludedModule"），随 setuptools
+    # 一并排除。
+    "cffi._shimmed_dist_utils",
     "pkg_resources",
     # External CLI SDKs and their native executables are optional runtimes.
     # Frozen Windows builds install verified wheels under the application directory on demand.
@@ -458,27 +509,33 @@ _bundled_binaries = []
 _upx_exclude = []
 
 if ptc_packaging_enabled:
-    _ptc_spec = importlib.util.find_spec("jiuwenswarm_ptc_v8")
+    # A single-segment maturin module-name is installed as a wrapper package:
+    # ``jiuwenswarm_ptc_v8/__init__.py`` imports the actual extension from the
+    # same package. Resolve the submodule so PyInstaller receives the native
+    # binary rather than the wrapper's ``__init__.py``.
+    _ptc_native_module = "jiuwenswarm_ptc_v8"
+    _ptc_spec = importlib.util.find_spec(_ptc_native_module)
     if _ptc_spec is None or not _ptc_spec.origin or not os.path.isfile(_ptc_spec.origin):
         raise SystemExit(
-            "PTC packaging is enabled, but jiuwenswarm_ptc_v8 is not installed "
+            "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 native module is not installed "
             "in the PyInstaller environment."
         )
-    _ptc_package_dir = os.path.dirname(_ptc_spec.origin)
-    _ptc_binary_candidates = sorted(
-        glob.glob(os.path.join(_ptc_package_dir, "jiuwenswarm_ptc_v8*.pyd"))
-    )
-    if not _ptc_binary_candidates:
+    _ptc_submodule = f"{_ptc_native_module}.{_ptc_native_module}"
+    _ptc_binary_spec = importlib.util.find_spec(_ptc_submodule)
+    if _ptc_binary_spec is None or not _ptc_binary_spec.origin:
         raise SystemExit(
-            "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 .pyd "
+            "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 native extension "
+            "could not be resolved from its wrapper package."
+        )
+    _ptc_binary = Path(_ptc_binary_spec.origin)
+    if not _ptc_binary.is_file():
+        raise SystemExit(
+            "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 native extension "
             "was not found in the PyInstaller environment."
         )
-    _ptc_binary = _ptc_binary_candidates[0]
-    hiddenimports.extend(
-        ["jiuwenswarm_ptc_v8", "jiuwenswarm_ptc_v8.jiuwenswarm_ptc_v8"]
-    )
-    _bundled_binaries.append((_ptc_binary, "jiuwenswarm_ptc_v8"))
-    _upx_exclude.append(os.path.basename(_ptc_binary))
+    hiddenimports.extend((_ptc_native_module, _ptc_submodule))
+    _bundled_binaries.append((str(_ptc_binary), "jiuwenswarm_ptc_v8"))
+    _upx_exclude.append(_ptc_binary.name)
 
 # Gateway discovers extension directories and loads extension.py from disk.
 # Keep physical Python sources as well as package data and hidden imports.

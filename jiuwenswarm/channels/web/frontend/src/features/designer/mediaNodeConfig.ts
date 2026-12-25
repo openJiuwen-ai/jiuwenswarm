@@ -131,7 +131,16 @@ export function resolveMediaPromptForToolbar(
       ? String((raw.generate as { prompt?: unknown }).prompt ?? '')
       : '';
   const rootPrompt = typeof raw.prompt === 'string' ? raw.prompt : '';
-  const directorTask = typeof raw.director_task === 'string' ? raw.director_task : '';
+  // Music nodes do not run a subagent, and their handler does not read
+  // director_task. The stored boilerplate ("User-added music agent…" or the
+  // AI-team BGM task) is only a fallback for this toolbar, so hide it.
+  const pipeline = typeof raw.pipeline === 'string' ? raw.pipeline.trim() : '';
+  const directorTask =
+    pipeline === 'music'
+      ? ''
+      : typeof raw.director_task === 'string'
+        ? raw.director_task
+        : '';
   const origin =
     raw.generate && typeof raw.generate === 'object'
       ? (raw.generate as { prompt_origin?: unknown }).prompt_origin

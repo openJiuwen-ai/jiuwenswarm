@@ -24,7 +24,7 @@ from tests.unit_tests.runtime.test_runtime_service import FakeAgentManager, Fake
 def isolated_agent_dirs(tmp_path, monkeypatch):
     sessions = tmp_path / "agent" / "sessions"
     sessions.mkdir(parents=True)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: sessions)
 
 
 QUESTION = {"event_type": "chat.ask_user_question", "request_id": "q-1", "source": "ask_user_interrupt",

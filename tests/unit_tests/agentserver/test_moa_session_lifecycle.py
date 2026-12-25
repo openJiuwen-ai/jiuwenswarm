@@ -49,8 +49,10 @@ def router(monkeypatch):
         if "model" in kwargs:
             metadata[session_id]["model"] = kwargs["model"]
     monkeypatch.setattr(session_metadata, "update_session_metadata", update)
-    def select(sid, selection):
+    def select(sid, selection, **kwargs):
         metadata.setdefault(sid, {})["model_selection"] = deepcopy(selection)
+        if "moa_model_enabled" in kwargs:
+            metadata[sid]["moa_model_enabled"] = kwargs["moa_model_enabled"]
     monkeypatch.setattr(session_metadata, "update_session_model_selection", select)
     def patch(sid, fields):
         if sid not in metadata:
@@ -111,6 +113,76 @@ async def test_first_turn_group_precedes_build_and_restores_history(router):
     assert metadata["chat-a"]["moa_enabled"] is True
     assert metadata["chat-a"]["model_selection"]["id"] == GROUP["id"]
     warmup.assert_awaited_once_with(deep_agent=child._instance, session_id="chat-a", history_before_request_id="current")
+
+
+@pytest.mark.asyncio
+async def test_failover_group_keeps_frozen_snapshot_and_access(router, monkeypatch):
+    parent, config, metadata, built, warmup = router
+    failover = SimpleNamespace(
+        model=object(), fingerprint="failover-fp", model_group_id=GROUP["id"],
+    )
+    calls = []
+    access = Mock(return_value=True)
+
+    def resolve_failover(snapshot, selection, **kwargs):
+        calls.append((snapshot, selection, kwargs))
+        return failover
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.model_group_failover.resolve_model_group_failover",
+        resolve_failover,
+    )
+    child = await parent._get_or_create_session_adapter(
+        "chat-failover", model_selection=GROUP, moa_model_enabled=False,
+        moa_can_access=access,
+    )
+
+    assert child is built[0]
+    assert child.build_overrides["moa_enabled"] is False
+    assert child.build_overrides["moa_model_enabled"] is False
+    assert child.build_overrides["moa_model_selection"]["id"] == GROUP["id"]
+    assert child.build_overrides["moa_config_snapshot"] == config
+    assert child.build_overrides["moa_can_access"] is access
+    assert metadata["chat-failover"]["moa_enabled"] is False
+    assert metadata["chat-failover"]["moa_model_enabled"] is False
+    assert calls and calls[0][0] == config
+    assert calls[0][1].id == GROUP["id"]
+    assert calls[0][2]["can_access"] is access
+    warmup.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_busy_failover_session_rejects_toggle_but_accepts_same_selection(router, monkeypatch):
+    parent, config, metadata, built, _ = router
+    failover = SimpleNamespace(
+        model=object(), fingerprint="failover-fp", model_group_id=GROUP["id"],
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.model_group_failover.resolve_model_group_failover",
+        lambda *_args, **_kwargs: failover,
+    )
+    child = await parent._get_or_create_session_adapter(
+        "chat-busy-failover", model_selection=GROUP, moa_model_enabled=False,
+    )
+    child._model_group_failover = failover
+    child.busy = True
+
+    assert await parent._get_or_create_session_adapter(
+        "chat-busy-failover", model_selection=GROUP, moa_model_enabled=False,
+    ) is child
+    with pytest.raises(RuntimeError, match="cannot change while the session is executing"):
+        await parent._get_or_create_session_adapter(
+            "chat-busy-failover", model_selection=GROUP, moa_model_enabled=True,
+        )
+    with pytest.raises(RuntimeError, match="cannot change while the session is executing"):
+        await parent._get_or_create_session_adapter(
+            "chat-busy-failover", model_selection={**GROUP, "id": "group-b"},
+            moa_model_enabled=False,
+        )
+    assert len(built) == 1
+    assert child.build_overrides["moa_enabled"] is False
+    assert child.build_overrides["moa_config_snapshot"] == config
+    assert metadata["chat-busy-failover"]["moa_model_enabled"] is False
 
 
 @pytest.mark.asyncio
@@ -663,8 +735,15 @@ async def test_restored_selection_drives_moa_independently_of_archival_bool(rout
 
 
 @pytest.mark.asyncio
-async def test_restored_group_switches_verifier_on_new_task_but_retains_it_for_approval(router, monkeypatch):
-    parent, config, metadata, _, _ = router
+async def test_restored_group_switches_verifier_on_new_task_but_retains_it_for_approval(
+    router, monkeypatch, tmp_path,
+):
+    from openjiuwen.harness.moa import VerifierConfig
+    from openjiuwen.harness.moa.skillopt import PolicyEdit
+
+    from jiuwenswarm.server.runtime import moa_policy
+
+    parent, config, metadata, _, warmup = router
     primary = config["models"]["defaults"][0]
     primary["model_client_config"].update({
         "client_provider": "OpenAI", "api_base": "https://example.test/v1", "api_key": "fixture-key",
@@ -676,24 +755,69 @@ async def test_restored_group_switches_verifier_on_new_task_but_retains_it_for_a
     config["models"]["groups"][0]["routes"].append({"route_id": "reference", "model_id": "model-b"})
     monkeypatch.setattr(moa_runtime, "resolve_moa_settings", resolve_moa_settings)
     monkeypatch.setattr("jiuwenswarm.common.config.get_crypto_provider", lambda: None)
-    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
-    metadata["restored"] = {"moa_enabled": True, "model_selection": GROUP}
+    monkeypatch.setattr(moa_policy, "get_user_workspace_dir", lambda: tmp_path)
+    store = moa_policy.ConsultationPolicyStore()
+    session_id = "restored"
+    metadata[session_id] = {"moa_enabled": True, "model_selection": GROUP}
+    create_child = parent._new_session_scoped_adapter
+    runtimes = []
 
-    fallback_settings, _, fallback_fingerprint = resolve_moa_settings(config, GROUP)
-    assert fallback_settings["verifier"]["type"] == "group_model"
-    fallback = await parent._get_or_create_session_adapter("restored")
-    assert fallback._moa_fingerprint == fallback_fingerprint
-    assert await parent._get_or_create_session_adapter("restored") is fallback
+    def new_child(sid):
+        assert sid == session_id
+        child = create_child(sid)
+        create_instance = child.create_instance
 
-    monkeypatch.setenv("TYPESAFE_API_KEY", "fixture-jev-key")
-    assert await parent._get_or_create_session_adapter("restored", retain_moa_snapshot=True) is fallback
-    fallback.cleanup.assert_not_awaited()
-    jev_settings, _, jev_fingerprint = resolve_moa_settings(config, GROUP)
-    assert jev_settings["verifier"]["type"] == "jev"
-    next_task = await parent._get_or_create_session_adapter("restored")
-    assert next_task is not fallback and next_task._moa_fingerprint == jev_fingerprint
-    fallback.cleanup.assert_awaited_once()
-    assert metadata["restored"]["model_selection"] == GROUP
+        async def create(overrides, **kwargs):
+            await create_instance(overrides, **kwargs)
+            child._moa_runtime = await moa_runtime.build_moa_runtime(
+                overrides["moa_config_snapshot"], overrides["moa_model_selection"],
+            )
+            runtimes.append(child._moa_runtime)
+            child.cleanup.side_effect = child._moa_runtime.aclose
+
+        child.create_instance = create
+        return child
+
+    parent._new_session_scoped_adapter = new_child
+    try:
+        monkeypatch.setenv("TYPESAFE_API_KEY", "fixture-jev-key")
+        initial = await parent._get_or_create_session_adapter(session_id)
+        initial_runtime = initial._moa_runtime
+        assert initial_runtime.config.mode == "jev_routed"
+        shared_path = str(store.directory.resolve())
+        assert initial_runtime.config.consultation_skill_dir == shared_path
+        assert store.publish(1, PolicyEdit("early_direction", "check_then_consult"))
+        published = store.read()
+
+        monkeypatch.delenv("TYPESAFE_API_KEY")
+        assert await parent._get_or_create_session_adapter(session_id, retain_moa_snapshot=True) is initial
+        initial.cleanup.assert_not_awaited()
+        fallback = await parent._get_or_create_session_adapter(session_id)
+        assert fallback is not initial
+        assert fallback._moa_runtime.config.mode == "verifier_routed"
+        expected_path = shared_path if hasattr(VerifierConfig, "consultation_on_demand") else None
+        assert fallback._moa_runtime.config.consultation_skill_dir == expected_path
+        assert fallback._moa_fingerprint != initial._moa_fingerprint
+        assert await parent._get_or_create_session_adapter(session_id) is fallback
+        initial.cleanup.assert_awaited_once()
+        assert store.read() == published
+
+        monkeypatch.setenv("TYPESAFE_API_KEY", "fixture-jev-key")
+        assert await parent._get_or_create_session_adapter(session_id, retain_moa_snapshot=True) is fallback
+        fallback.cleanup.assert_not_awaited()
+        restored = await parent._get_or_create_session_adapter(session_id)
+        assert restored is not initial and restored is not fallback
+        assert restored._moa_runtime.config.mode == "jev_routed"
+        assert restored._moa_runtime.config.consultation_skill_dir == shared_path
+        assert restored._moa_fingerprint == initial._moa_fingerprint
+        fallback.cleanup.assert_awaited_once()
+        assert metadata[session_id]["model_selection"] == GROUP
+        assert store.read() == published
+        assert store.revision_hint() == 2
+        assert [call.kwargs["session_id"] for call in warmup.await_args_list] == [session_id] * 3
+    finally:
+        for runtime in runtimes:
+            await runtime.aclose()
 
 
 @pytest.mark.asyncio
@@ -888,7 +1012,10 @@ async def test_login_model_switch_preserves_stable_routing_and_persists(
     saved = json.loads(path.read_text(encoding="utf-8"))
     if model_name == "free-glm":
         assert parent._resolve_model_for_request(request).model_config.model_name == "free-glm"
-        assert saved == {**saved_metadata, "model_selection": None, "model": "free-glm", "moa_enabled": False}
+        assert saved == {
+            **saved_metadata, "model_selection": None, "model": "free-glm",
+            "moa_enabled": False, "moa_model_enabled": True,
+        }
     else:
         assert saved == saved_metadata
         configured = object()

@@ -5,6 +5,7 @@ import {
   canUseSlashCommand,
   getWebSlashCommandsForMode,
   hasUnfinishedGoal,
+  isSlashCommandArgsAllowed,
   isSlashCommandDisabledByGoal,
   resolvePlanGoalInterlock,
   resolveSlashCommandDescription,
@@ -128,4 +129,71 @@ test('only /plan is disabled in the picker while a goal is unfinished', () => {
   assert.equal(isSlashCommandDisabledByGoal('PLAN', true), true);
   assert.equal(isSlashCommandDisabledByGoal('compact', true), false);
   assert.equal(isSlashCommandDisabledByGoal('plan', false), false);
+});
+
+
+// ── allowed_args 与企业版 team 矩阵（批次一） ─────────────────────
+
+test('allowed_args undefined keeps the legacy unrestricted behavior', () => {
+  assert.equal(isSlashCommandArgsAllowed('', undefined), true);
+  assert.equal(isSlashCommandArgsAllowed('anything goes', undefined), true);
+  assert.equal(shouldExecuteRegisteredSlashCommand('compact', 'extra', 'agent'), true);
+});
+
+test('compact allowed_args [] accepts only the standalone command', () => {
+  assert.equal(isSlashCommandArgsAllowed('', []), true);
+  assert.equal(isSlashCommandArgsAllowed('   ', []), true);
+  assert.equal(isSlashCommandArgsAllowed('list', []), false);
+  assert.equal(
+    shouldExecuteRegisteredSlashCommand('compact', '', 'agent', { enterprise: true, allowedArgs: [] }),
+    true,
+  );
+  assert.equal(
+    shouldExecuteRegisteredSlashCommand('compact', 'list', 'agent', { enterprise: true, allowedArgs: [] }),
+    false,
+  );
+});
+
+test('an unchecked enterprise command is sent as ordinary text', () => {
+  assert.equal(
+    shouldExecuteRegisteredSlashCommand('compact', '', 'agent', { enterprise: true, allowedArgs: null }),
+    false,
+  );
+  assert.equal(
+    shouldExecuteRegisteredSlashCommand('compact', '', 'team', { enterprise: true, allowedArgs: null }),
+    false,
+  );
+});
+
+test('non-empty allowed_args require a checked first token', () => {
+  assert.equal(isSlashCommandArgsAllowed('list', ['list', 'show']), true);
+  assert.equal(isSlashCommandArgsAllowed('SHOW jira', ['list', 'show']), true);
+  assert.equal(isSlashCommandArgsAllowed('add', ['list', 'show']), false);
+  assert.equal(isSlashCommandArgsAllowed('', ['list', 'show']), false);
+});
+
+test('enterprise team exposes checked commands while personal team stays closed', () => {
+  const commands = [{ name: 'compact' }, { name: 'fork' }];
+
+  assert.equal(supportsWebSlashCommands('team', true), true);
+  assert.deepEqual(getWebSlashCommandsForMode(commands, 'team', true), commands);
+  assert.equal(
+    shouldExecuteRegisteredSlashCommand('compact', '', 'team', { enterprise: true, allowedArgs: [] }),
+    true,
+  );
+  // fork/plan 仍只允许独立命令。
+  assert.equal(
+    shouldExecuteRegisteredSlashCommand('fork', 'title', 'team', { enterprise: true, allowedArgs: undefined }),
+    false,
+  );
+
+  assert.equal(supportsWebSlashCommands('team'), false);
+  assert.deepEqual(getWebSlashCommandsForMode(commands, 'team'), []);
+  assert.equal(shouldExecuteRegisteredSlashCommand('compact', '', 'team'), false);
+  assert.equal(shouldExecuteRegisteredSlashCommand('compact', '', 'team', { enterprise: false }), false);
+
+  // 单 Agent 两个版本都保持可用。
+  assert.equal(supportsWebSlashCommands('agent', true), true);
+  assert.equal(supportsWebSlashCommands('agent'), true);
+  assert.equal(shouldExecuteRegisteredSlashCommand('compact', '', 'agent', { enterprise: true, allowedArgs: [] }), true);
 });

@@ -5,11 +5,12 @@
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import CancelledError, Future, wait
-from functools import wraps
 import threading
-from typing import Any, Callable
-
+from collections.abc import Callable
+from concurrent.futures import CancelledError, Future, wait
+from contextvars import Context, copy_context
+from functools import wraps
+from typing import Any
 
 _ASYNC_METHODS = (
     "register", "unregister", "unregister_namespace", "unregister_by_tags", "unregister_event",
@@ -35,6 +36,7 @@ class CallbackRegistryOwner:
         self._closed = False
         self._pending: set[Future] = set()
         self._tasks: set[asyncio.Task] = set()
+        self._submissions: list[tuple[Future, Context, Callable, tuple, dict]] = []
         for name in _ASYNC_METHODS:
             method = getattr(framework, name, None)
             if callable(method):
@@ -65,16 +67,13 @@ class CallbackRegistryOwner:
             self._require_open()
             if asyncio.get_running_loop() is self._loop:
                 return await method(*args, **kwargs)
-            coroutine = self._invoke_async(method, args, kwargs)
+            future: Future = Future()
             with self._state_lock:
                 if self._closed:
-                    coroutine.close()
                     raise RuntimeError("Worker callback registry owner is closed")
-                try:
-                    future = asyncio.run_coroutine_threadsafe(coroutine, self._loop)
-                except RuntimeError:
-                    coroutine.close()
-                    raise
+                if not self._submissions:
+                    self._loop.call_soon_threadsafe(self._flush_submissions)
+                self._submissions.append((future, copy_context(), method, args, kwargs))
                 self._pending.add(future)
             future.add_done_callback(self._forget)
             return await asyncio.wrap_future(future)
@@ -82,16 +81,47 @@ class CallbackRegistryOwner:
         setattr(invoke, "_worker_callback_registry_owner", self)
         return invoke
 
-    async def _invoke_async(self, method: Callable, args: tuple, kwargs: dict) -> Any:
-        self._require_open()
-        task = asyncio.current_task()
-        if task is not None:
+    def _flush_submissions(self) -> None:
+        """One wakeup per burst. Keep the original context and result of each SDK call."""
+        with self._state_lock:
+            batch, self._submissions = self._submissions, []
+        for future, context, method, args, kwargs in batch:
+            if future.cancelled():
+                continue
+            operation = self._invoke_async(future, method, args, kwargs)
+            try:
+                task = context.run(self._loop.create_task, operation)
+            except Exception as exc:  # noqa: BLE001 - any scheduling failure must reject the future
+                operation.close()
+                if future.set_running_or_notify_cancel():
+                    future.set_exception(exc)
+                continue
             self._tasks.add(task)
-        try:
-            return await method(*args, **kwargs)
-        finally:
-            if task is not None:
-                self._tasks.discard(task)
+            task.add_done_callback(lambda done, target=future: self._complete(target, done))
+            future.add_done_callback(lambda result, child=task: self._cancel_child(result, child))
+
+    def _cancel_child(self, future: Future, task: asyncio.Task) -> None:
+        if future.cancelled() and not self._closed:
+            if not task.done() and not self._loop.is_closed():
+                self._loop.call_soon_threadsafe(task.cancel)
+
+    def _complete(self, future: Future, task: asyncio.Task) -> None:
+        self._tasks.discard(task)
+        if task.cancelled():
+            future.cancel()
+            return
+        error = task.exception()
+        if future.set_running_or_notify_cancel():
+            if error is None:
+                future.set_result(task.result())
+            else:
+                future.set_exception(error)
+
+    async def _invoke_async(self, future: Future, method: Callable, args: tuple, kwargs: dict) -> Any:
+        if future.cancelled():
+            raise asyncio.CancelledError
+        self._require_open()
+        return await method(*args, **kwargs)
 
     def _wrap_sync(self, method: Callable) -> Callable:
         @wraps(method)
@@ -143,6 +173,7 @@ class CallbackRegistryOwner:
                 return
             self._closed = True
             pending = tuple(self._pending)
+            self._submissions.clear()
         for future in pending:
             future.cancel()
         tasks = tuple(self._tasks)

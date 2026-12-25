@@ -197,6 +197,8 @@ async function submitWelcomeDraft(harness, route = 'chat') {
   });
   const submissions = [];
   const submit = loadCallback(path, 'handleSubmit', {
+    submittingSessionsRef: { current: new Set() }, setSubmittingSessions() {}, permissionChangeWaitsForIdle: false,
+    i18n: { language: 'en' }, normalizePreferenceLanguage: language => language, useSessionStore,
     composerDisabled: false, isListening: false, isTranscribing: false, modelGroupSendBlocked: false,
     ptcDisabledReadOnly: false, ptcNeedsFullAccess: false,
     enterprise: route === 'enterprise-design', isInterruptible: false,

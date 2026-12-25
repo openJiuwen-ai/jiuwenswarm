@@ -8,6 +8,8 @@ Smart Approval reduces repetitive permission prompts for tool use in single-agen
 
 Smart Approval never grants lasting access to a tool and cannot override an explicit `deny` rule.
 
+A denied tool call does not run. If the agent can remove the unsafe part within your existing instructions, it can propose a narrower action. Each new call goes through the permission checks again. Changing tools does not authorize the same denied action. If you asked to confirm first, the agent must still wait.
+
 ## Where it applies
 
 | Scenario | Smart Approval | Notes |
@@ -17,7 +19,7 @@ Smart Approval never grants lasting access to a tool and cannot override an expl
 | Personal Web, native Work/Code normal Team | New sessions | Autonomous Teams with an in-process native Leader and native teammates. Mixed Teams use their existing permission profiles. |
 | Scheduled, Plan/Design, external or distributed Team; clusters | Not supported | Start a supported session before selecting Smart Approval. |
 
-Smart Approval also requires Human-in-the-Team (HITT), Bridge, and external CLI capabilities to be disabled. Their configuration is preserved: a new Team that does not meet these conditions uses ordinary approval with a notice. HITT is enabled by default for new Web Teams and must be explicitly disabled to use Smart Approval. Approval is selected before the Team starts, protecting the first tool call.
+At Team startup, the server evaluates the final Team specification, including scheduling, runtime placement, roster, and available capabilities. The draft picker saves your preferred profile. If the final specification is ineligible, the Team starts with ordinary approval and a notice, with its configured capabilities intact. The approval mode set at startup applies to the first tool call.
 
 “Not supported” refers only to Smart Approval; the underlying mode remains available.
 
@@ -33,15 +35,19 @@ The permission menu next to the Web message box offers these profiles:
 | **Smart Approval** | Applies your existing rules and reviews eligible requests in the context of your task. It asks you whenever your judgment is needed. |
 | **Full Access** | Disables the tool-permission boundary, allowing tools to run without approval. This carries significantly more risk and is not Smart Approval. |
 
-Profile changes take effect on the **next conversation turn**.
+### When permission profile changes take effect in the WebUI
 
-To enable Smart Approval for a Team, select it before starting the conversation. If you change the profile of a running Smart Team, the change takes effect on the next user turn after pending work and approvals finish. Team permission cards identify the member and show the tool parameters; they offer **Allow once** and **Reject**. Approval comes from your answer to that exact card. A Leader's message or approval tool call cannot approve a teammate's Smart Approval request. New user messages update the shared task intent and invalidate earlier approvals that no longer match it.
+- **Single agent**. A profile change applies on the next conversation turn.
+- **New personal Work/Code Team in normal mode**. Choose Default, Smart Approval, or Full Access before sending the first message. Full Access requires confirmation. The server determines Smart Approval eligibility from the final Team specification.
+- **Existing Team**. The picker stays visible after the first message. Its label shows the profile this browser recorded when the conversation was created. All three options are disabled, even when the Team is idle. Sessions without a saved choice show **Profile not recorded**. To choose a different profile, start a new Team in normal mode. The picker is also read-only for Plan and scheduled Teams.
+
+Team permission cards identify the member, show the tool parameters, and offer **Allow once** and **Reject**. Smart Approval uses your answer to the specific card. A Leader's message or approval tool call cannot authorize a teammate's Smart Approval request. New user messages update the shared task intent and invalidate earlier approvals that no longer match it.
 
 Members sharing a workspace can use evidence of completed native file writes in that workspace. For supported local foreground Bash calls, Smart Approval can analyze explicit paths with an empty environment overlay or with only the platform-generated Git identity. Other custom overlays retain partial path evidence.
 
 Smart Approval also works without JiuwenBox. Local execution uses the same approval logic; it does not add a Team-specific requirement for human approval. When JiuwenBox is enabled, its existing protection against falling back to host execution remains effective. Pausing expires outstanding cards. A new message can resume the same Team in the running server. After a worker restart, send a new message to continue the same native Smart Team. Coordination tools keep their fast path. Calls that need the earlier user intent require a new approval card because the recovered context can omit later instructions.
 
-With Smart Approval, native Team setup, member registration (including installed native experts), task creation, viewing, claiming and verification, and normal teammate shutdown use the fast path by default. The fast path also covers named in-team messages, title or description edits and standalone additions of prerequisites to a single task, expert catalog queries, workspace lock listings and local file history, and listing, reading, or cancelling the Leader’s own background tasks. Forced shutdown, broadcasts, and task cancellation from the team board follow the regular approval policy. When any member runs Bash or writes a file, Smart Approval evaluates that tool call separately against its permissions and the user’s task.
+With Smart Approval, native Team setup, member registration (including installed native experts), task creation, viewing, claiming and verification, and normal teammate shutdown use the fast path by default. The fast path also covers named in-team messages, title or description edits and standalone additions of prerequisites to a single task, expert catalog queries, workspace lock listings and local file history, and listing, reading, or cancelling the Leader’s own background tasks. For local team workspaces, the default fast path also lets a member request a lock or release their own lock using a relative key or an absolute key within the current team workspace. Conflicts return to the member. Explicit approval rules still apply. A lock grants no file access. Forced shutdown, broadcasts, and task cancellation from the team board follow the regular approval policy. When any member runs Bash or writes a file, Smart Approval evaluates that tool call separately against its permissions and the user’s task.
 
 In a running Team, a confirmed answer closes only the card it belongs to. If delivery is explicitly rejected and the original card is still pending, the card stays open.
 
@@ -181,7 +187,15 @@ The reviewer returns only `outcome`, `reason_code`, and `rationale`. Manual disp
 
 Validated approval reasons are preserved in full, without masking paths or secret values or truncating the text, and displayed as plain text. Session history and denial feedback that share these fields also retain the complete reason. Audit records continue to use their existing independent redaction rules.
 
-Complete normalized call arguments and trusted user intent share a 64 KiB UTF-8 JSON budget, checked before and after secret-value redaction. Oversized evidence requires manual review without truncation. This budget does not increase the retained intent window; longer accepted requests can add model cost and latency.
+Sensitive information is redacted on a best effort basis before review; coverage is not guaranteed. Redaction limitations or markers alone do not force human review. The reviewer still evaluates the concrete action, authorization and remaining risks. Verified Team member and recipient context helps distinguish member-local instructions from global restrictions; shared user instructions remain visible. This context does not grant permission.
+
+A delegated goal can cover related setup, implementation, verification, and cleanup steps with narrow scope and proportionate risk. Explicit confirmation requirements still apply. Smart Approval assesses the command, arguments, working directory and visible effects. Missing script contents alone do not require human review. Routine project edits and cleanup can support a task. Process ownership, destructive scope and sensitive transfers still require separate checks.
+
+In Team Code without a bound project, members have separate working directories and share a deliverables directory. The SDK workspace holds private member data. Displayed paths do not expand file permissions.
+
+Team reviews may include the current assignment title and body for relevance only. Task descriptions cannot grant permission. After best-effort redaction, the body is limited to 4,096 UTF-8 bytes. Longer bodies retain a prefix ending at a complete code point and carry a truncation flag.
+
+Complete normalized call arguments, trusted user intent and Host reviewer context share a 64 KiB UTF-8 JSON budget, checked before and after secret-value redaction. Optional task context uses only the remaining space. The body can be shortened further or optional fields omitted. If required evidence alone exceeds the budget, human review is still required. This budget does not increase the retained intent window; longer accepted requests can add model cost and latency.
 
 ## What you will see
 

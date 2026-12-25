@@ -21,6 +21,7 @@ description: 串联 JiuwenSwarm AI coding 的需求澄清、设计、开发、�
 
 ## 阶段路由
 
+- 本地默认 `jiuwenswarm-start` 用例异常、卡顿、资源增长或需提前准备观测时，使用 [jw-diagnose](../jw-diagnose/SKILL.md)。仅定位时交付证据和结论，已授权修复时将运行版本、异常边界与回归场景交给 `jw-dev`。
 - 目标、范围或关键方案未明确：使用 [jw-design](../jw-design/SKILL.md)，形成可评审的方案。
   用户只要求计划或设计时停在该阶段；进入实现必须符合用户已给出的授权。
 - 已有确认方案或明确的开发任务：使用 [jw-dev](../jw-dev/SKILL.md)，执行实现、测试与开发记忆维护。
@@ -63,5 +64,5 @@ description: 串联 JiuwenSwarm AI coding 的需求澄清、设计、开发、�
 
 ## 文档元数据与索引
 
-遵循 [作者、设计关联与索引规则](../jw-design/references/document-metadata.md)：受管文档以 frontmatter 标注 Git author，移除 owner；新 F 平铺在 features/，F/B 显式声明 designs。
+遵循 [作者、设计关联与索引规则](../jw-design/references/document-metadata.md)：受管文档以 frontmatter 标注 Git author，移除 owner；新 F 平铺在 feature-impl/，F/B 显式声明 designs。
 文档收尾遵循 [只读检查与必要同步](../jw-design/references/document-metadata.md#同步与索引)：只读任务使用 `--check`；仅改既有正文或链接，检查退出 0 即可收尾，不执行无变化的写入同步。新建、改名、迁移、元数据或实际过期索引仍在既有授权范围内同步；失败先定位，不扩大写入范围。技能维护本身不以资产同步为收尾前置条件。

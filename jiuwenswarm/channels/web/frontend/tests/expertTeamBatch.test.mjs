@@ -66,6 +66,14 @@ beforeEach(() => {
   globalThis.batchRequest = async () => ({ results: [] });
 });
 
+function createPickerRoot(t) {
+  const root = createRoot(document.getElementById('root'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+  });
+  return root;
+}
+
 test('a failed list refresh preserves successful RPC results and retries only failed groups', async () => {
   for (const name of ['a', 'b', 'c']) store.getState().toggle('s', name);
   const results = [
@@ -99,8 +107,8 @@ test('a failed list refresh preserves successful RPC results and retries only fa
   }
 });
 
-test('the first selected group is previewed as owner and existing owners remain fixed', async () => {
-  const root = createRoot(document.getElementById('root'));
+test('the first selected group is previewed as owner and existing owners remain fixed', async (t) => {
+  const root = createPickerRoot(t);
   const groups = ['a', 'b'].map((name) => ({ id: name, name, displayName: name }));
   const props = { sessionId: 'new', groups, loading: false, loadError: false,
     ensureSession: async () => 'real', onCancel: () => {} };
@@ -125,7 +133,6 @@ test('the first selected group is previewed as owner and existing owners remain 
   assert.equal(owner.getAttribute('data-variant'), 'b');
   assert.equal(owner.disabled, true);
   assert.equal(owner.getAttribute('aria-checked'), 'true');
-  await act(async () => root.unmount());
 });
 
 test('draft confirmation moves progress to the real session, deduplicates clicks, and keeps only failures selected', async () => {
@@ -167,19 +174,21 @@ test('a timed-out request keeps the selection for a safe server-side deduplicate
   assert.deepEqual(store.getState().runtimes.s.selected, []);
 });
 
-test('picker supports multiple checkboxes and cancel has no creation side effects', async () => {
+test('picker supports multiple checkboxes and cancel has no creation side effects', async (t) => {
   let ensured = 0;
   let sent = 0;
   let cancelled = 0;
   globalThis.batchRequest = async () => { sent++; return { results: [] }; };
-  const root = createRoot(document.getElementById('root'));
+  const root = createPickerRoot(t);
   const groups = ['a', 'b'].map((name) => ({ id: name, name, displayName: name }));
   await act(async () => root.render(React.createElement(Picker, {
     sessionId: 'new', groups, loading: false, loadError: false,
     ensureSession: async () => { ensured++; return 'real'; }, onCancel: () => { cancelled++; },
   })));
   const items = [...document.querySelectorAll('[role="menuitemcheckbox"]')];
-  assert.equal(document.querySelector('[data-testid="chat-panel-expert-batch-picker"]').firstElementChild, items[0]);
+  const picker = document.querySelector('[data-testid="chat-panel-expert-batch-picker"]');
+  // Avoid formatting React's DOM object graph when an assertion fails.
+  assert.ok(picker.firstElementChild === items[0], 'The first picker child should be the first expert team item');
   await act(async () => { items[0].click(); items[1].click(); });
   assert.deepEqual(items.map((item) => item.getAttribute('aria-checked')), ['true', 'true']);
   assert.equal(document.querySelector('[data-testid="chat-panel-expert-batch-confirm"]').textContent, '确定（2）');
@@ -189,11 +198,12 @@ test('picker supports multiple checkboxes and cancel has no creation side effect
   assert.equal(ensured, 0);
   assert.equal(sent, 0);
   assert.deepEqual(store.getState().runtimes.new.selected, []);
-  await act(async () => root.unmount());
 });
 
-test('real locale resources render readable loading and confirmation labels in both languages', async () => {
-  const root = createRoot(document.getElementById('root'));
+test('real locale resources render readable loading and confirmation labels in both languages', async (t) => {
+  const root = createPickerRoot(t);
+  const previousLanguage = i18next.language;
+  t.after(() => i18next.changeLanguage(previousLanguage));
   for (const [language, confirm, loading] of [
     ['zh', '确定（1）', '正在拉起专家团…'],
     ['en', 'Confirm (1)', 'Starting expert teams…'],
@@ -212,12 +222,10 @@ test('real locale resources render readable loading and confirmation labels in b
     } }));
     assert.equal(document.querySelector('[data-testid="chat-panel-expert-batch-confirm"]').textContent, loading);
   }
-  await act(async () => root.unmount());
-  await i18next.changeLanguage('zh');
 });
 
-test('picker uses catalog icons and falls back on missing or broken images without losing selection', async () => {
-  const root = createRoot(document.getElementById('root'));
+test('picker uses catalog icons and falls back on missing or broken images without losing selection', async (t) => {
+  const root = createPickerRoot(t);
   const groups = [
     { id: 'business', name: 'business', displayName: '商业策划', avatarUrl: '/catalog/business.png' },
     { id: 'tech', name: 'tech', displayName: '技术洞察', avatarUrl: null },
@@ -232,7 +240,7 @@ test('picker uses catalog icons and falls back on missing or broken images witho
   assert.equal(document.querySelector('[data-testid="chat-panel-expert-batch-avatar"][data-variant="tech"]').textContent, '技');
   await act(async () => business.click());
   await act(async () => business.querySelector('img').dispatchEvent(new dom.window.Event('error')));
-  assert.equal(business.querySelector('img'), null);
+  assert.ok(!business.querySelector('img'), 'The broken avatar image should be removed');
   assert.equal(business.querySelector('[data-testid="chat-panel-expert-batch-avatar"]').textContent, '商');
   assert.equal(business.getAttribute('aria-checked'), 'true');
   // Updating a catalog icon can retry the new URL instead of permanently
@@ -241,7 +249,6 @@ test('picker uses catalog icons and falls back on missing or broken images witho
     ...props, groups: [{ ...groups[0], avatarUrl: '/catalog/business-new.png' }, groups[1]],
   })));
   assert.equal(business.querySelector('img').getAttribute('src'), '/catalog/business-new.png');
-  await act(async () => root.unmount());
 });
 
 test('only failures create conversation bubbles, including failed session creation', async () => {
@@ -265,8 +272,8 @@ test('only failures create conversation bubbles, including failed session creati
   assert.equal(globalThis.batchMessages.length, 1);
 });
 
-test('confirmation closes the picker and results stay out of the selection panel', async () => {
-  const root = createRoot(document.getElementById('root'));
+test('confirmation closes the picker and results stay out of the selection panel', async (t) => {
+  const root = createPickerRoot(t);
   let closed = 0;
   globalThis.batchRequest = async () => ({ results: [
     {agent_group_name: 'a', status: 'failed', error: 'unavailable'},
@@ -280,7 +287,6 @@ test('confirmation closes the picker and results stay out of the selection panel
   await act(async () => document.querySelector('[data-testid="chat-panel-expert-batch-confirm"]').click());
   assert.equal(closed, 1);
   assert.equal(globalThis.batchMessages.length, 1);
-  assert.equal(document.querySelector('[data-testid="chat-panel-expert-batch-results"]'), null);
-  assert.equal(document.querySelector('[data-testid="chat-panel-expert-batch-error"]'), null);
-  await act(async () => root.unmount());
+  assert.ok(!document.querySelector('[data-testid="chat-panel-expert-batch-results"]'), 'The picker should hide results');
+  assert.ok(!document.querySelector('[data-testid="chat-panel-expert-batch-error"]'), 'The picker should hide error');
 });

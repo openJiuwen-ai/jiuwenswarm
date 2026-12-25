@@ -231,7 +231,7 @@ jiuwenswarm/agents/harness/common/tools/symphony_toolkits.py linxiaoyu
 jiuwenswarm/agents/harness/common/rails/symphony/ linxiaoyu
 jiuwenswarm/channels/web/frontend/src/components/CronPanel/ lishuqi
 jiuwenswarm/common/cron_session.py lishuqi
-jiuwenswarm/common/cron_team_completion.py lishuqi
+jiuwenswarm/agents/harness/team/round_completion.py lishuqi
 gateway/cron/ lishuqi
 jiuwenswarm/runtime/cron/ lishuqi
 jiuwenswarm/__init__.py lishuqi

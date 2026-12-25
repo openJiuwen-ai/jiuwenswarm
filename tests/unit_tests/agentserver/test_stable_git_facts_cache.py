@@ -23,11 +23,11 @@ def _make_runner(calls: list[list[str]], *, is_repo: bool = True) -> callable:
     def _run(args: list[str]) -> str:
         calls.append(args)
         if args[:2] == ["rev-parse", "--is-inside-work-tree"]:
-            return "true" if is_repo else ""
+            return "true\n/repo/.git" if is_repo else "false"
         if args[:2] == ["config", "user.name"]:
             return "alan"
-        if args[0] == "rev-parse" and "--verify" in args:
-            return "abc123" if args[-1] == "origin/master" else ""
+        if args[0] == "for-each-ref":
+            return "refs/heads/main\nrefs/remotes/origin/master"
         if args[:2] == ["rev-parse", "--absolute-git-dir"]:
             return "/repo/.git"
         return ""
@@ -46,12 +46,12 @@ def test_stable_facts_are_resolved_once_per_project() -> None:
 
     assert first.is_repo is True
     assert first.user_name == "alan"
-    # origin/main is probed first and misses, origin/master answers.
+    # Preserve remote priority even when the local ref sorts first.
     assert first.main_branch == "origin/master"
     # Resolved via git, so it is right for a subdirectory, worktree or submodule.
     assert first.head_file.endswith("HEAD")
-    # is-inside-work-tree + user.name + two probes + git-dir, then nothing.
-    assert len(calls) == 5
+    # One combined checkout probe, user.name and one filtered ref query.
+    assert len(calls) == 3
 
 
 def test_non_repo_skips_the_remaining_probes() -> None:
@@ -63,7 +63,7 @@ def test_non_repo_skips_the_remaining_probes() -> None:
     assert facts.is_repo is False
     assert facts.user_name == ""
     assert facts.main_branch == ""
-    assert calls == [["rev-parse", "--is-inside-work-tree"]]
+    assert calls == [["rev-parse", "--is-inside-work-tree", "--absolute-git-dir"]]
 
 
 def test_distinct_projects_are_cached_separately() -> None:
@@ -96,3 +96,54 @@ def test_cached_facts_are_immutable() -> None:
 
     with pytest.raises(Exception):
         facts.user_name = "someone-else"
+
+
+def test_concurrent_subdirectories_share_one_checkout_probe():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    calls = []
+    runner = _make_runner(calls)
+    start = Barrier(8)
+
+    def resolve(index):
+        start.wait(timeout=5)
+        return _resolve_stable_git_facts("git", f"/repo/{index % 2}", runner)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(resolve, range(8)))
+    assert all(result.main_branch == "origin/master" for result in results)
+    assert [args[0] for args in calls].count("rev-parse") == 2
+    assert [args[0] for args in calls].count("config") == 1
+    assert [args[0] for args in calls].count("for-each-ref") == 1
+
+
+def test_git_probe_failure_can_retry():
+    def fail(args):
+        raise OSError("unavailable")
+
+    with pytest.raises(OSError):
+        _resolve_stable_git_facts("git", "/repo", fail)
+    assert not interface_deep._GIT_PROBES
+    assert _resolve_stable_git_facts("git", "/repo", _make_runner([])).is_repo
+
+
+def test_runtime_yaml_round_trip_and_serialization_failure(tmp_path, monkeypatch):
+    import yaml
+
+    adapter = object.__new__(interface_deep.JiuWenSwarmDeepAdapter)
+    adapter._agent_name = "项目助手"
+    adapter._moa_enabled = False
+    monkeypatch.setattr(adapter, "_resolve_runtime_state_model", lambda lang: "yes")
+    monkeypatch.setattr(interface_deep, "get_model_names", lambda: ["demo: one", "第二个模型"])
+    path = tmp_path / "state.yaml"
+    monkeypatch.setattr(interface_deep, "get_runtime_state_path", lambda sid: path)
+    adapter._write_runtime_state("code", "en", "web")
+    original = path.read_bytes()
+    data = yaml.safe_load(original)
+    assert data["agent"] == "项目助手"
+    assert data["model"] == "yes"
+    assert data["available_models"] == ["demo: one", "第二个模型"]
+    monkeypatch.setattr(interface_deep, "get_model_names", lambda: [object()])
+    adapter._write_runtime_state("code", "en", "web")
+    assert path.read_bytes() == original

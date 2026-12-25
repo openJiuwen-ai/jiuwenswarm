@@ -238,7 +238,7 @@ def external_cli_site_packages(cli_agent: str) -> Path:
 
 def _runtime_site_packages(cli_agent: str) -> Path:
     if _is_frozen_windows():
-        from jiuwenswarm.common.utils import get_user_workspace_dir
+        from jiuwenswarm.common.paths import get_user_workspace_dir
 
         return (
             get_user_workspace_dir()

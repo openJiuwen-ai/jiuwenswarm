@@ -242,6 +242,7 @@ def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]
         "locks": _locks(
             cfg,
             meta,
+            pipeline=pipeline,
             clip_plates=plates,
             covered=_covered_names(slots, env["graph"]),
         ),
@@ -391,6 +392,7 @@ def _locks(
     cfg: dict[str, Any],
     meta: dict[str, Any],
     *,
+    pipeline: str = "",
     clip_plates: tuple[bool, bool] = (False, False),
     covered: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
@@ -401,6 +403,10 @@ def _locks(
     has to shoot from several sides). The production bible stays with the image
     nodes that draw it.
 
+    ``bgm_lock`` belongs strictly to the film-wide music node: clips and other
+    non-music members never receive it so BGM mood/instrumentation cannot leak
+    into shot prompts.
+
     Wardrobe stays, minus the characters whose own sheet is attached: a clip
     whose cast is only partly drawn — someone walking out of frame has no sheet
     in this call — still needs the words, and an agent with no wardrobe facts
@@ -410,6 +416,8 @@ def _locks(
     hidden: set[str] = set()
     if scene_plate:
         hidden.add("spatial_lock")
+    if pipeline != "music":
+        hidden.add("bgm_lock")
     locks: dict[str, Any] = {}
     for source in (meta, cfg):
         for key, value in source.items():

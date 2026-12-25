@@ -27,10 +27,8 @@ The tool reproduces the original bootstrap entry (52469f4c
 ``_bootstrap_graph_with_director``): the ``require_llm`` gate, the whole
 chain under ``use_preferred_designer_model`` (the session's UI-selected
 model), and — because the chat surface is async (accept-and-trigger) — the
-tool ITSELF pushes the canvas events: per-stage
-``designer.leader.activity`` frames while the chain runs (the old
-``on_progress`` contract) and one ``designer.graph.updated`` frame the
-moment the composed graph is saved.
+tool itself pushes a ``designer.graph.updated`` frame the moment the
+composed graph is saved.
 """
 
 from __future__ import annotations
@@ -131,26 +129,8 @@ class DesignerAuthoringRail(DeepAgentRail):
         )
         from jiuwenswarm.server.runtime.design.team_bridge import (
             push_graph_update,
-            push_leader_activity,
         )
         from jiuwenswarm.server.runtime.designer.graph_store import DesignerGraphStore
-
-        def _stage_emitter(channel_id: str, session_id: str):
-            # The chain's ``_stage`` helper calls back synchronously; schedule
-            # the async gateway push on the running loop so each step reaches
-            # the canvas peek live (the original bootstrap's on_progress).
-            import asyncio as _asyncio
-
-            def emit(kind: str, text: str, tool: str = "") -> None:
-                try:
-                    loop = _asyncio.get_running_loop()
-                except RuntimeError:
-                    return
-                loop.create_task(
-                    push_leader_activity(channel_id, session_id, kind, text, tool)
-                )
-
-            return emit
 
         async def _autorun(**kwargs: Any) -> str:
             prompt = str(kwargs.get("prompt") or "").strip()
@@ -188,7 +168,6 @@ class DesignerAuthoringRail(DeepAgentRail):
                     composed = await run_director_chain(
                         graph,
                         prompt=prompt,
-                        on_stage=_stage_emitter(channel_id, self._session_id),
                     )
             except DirectorChainError as exc:
                 return f"error: {exc.user_message}\n{AUTORUN_FAILURE_HINT}"

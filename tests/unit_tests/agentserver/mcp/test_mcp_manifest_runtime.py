@@ -83,7 +83,7 @@ def test_builtin_list_skips_invalid_package_without_hiding_valid_package(
     items = registry.list_marketplace_mcps("builtin")
 
     assert [item["name"] for item in items] == ["valid"]
-    assert items[0]["source"] == "built_in"
+    assert items[0]["source"] == "builtin"
     assert any("broken" in str(call) for call in warning.call_args_list)
 
 

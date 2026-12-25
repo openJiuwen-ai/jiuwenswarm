@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { after, test } from 'node:test';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -54,7 +55,11 @@ const vite = await createServer({
       return code.replace("import.meta.glob<BundledPluginModule>('../../../../../extensions/*/frontend/index.tsx', { eager: true })", '{}');
     },
   }],
-  resolve: { dedupe: ['react', 'react-dom', 'react-i18next', 'i18next', 'zustand'] },
+  resolve: {
+    dedupe: ['react', 'react-dom', 'react-i18next', 'i18next', 'zustand'],
+    // vite.config.ts resolves @webui-resources, but this harness disables the config file.
+    alias: { '@webui-resources': fileURLToPath(new URL('../../../../resources/extensions_v2/webui', import.meta.url)) },
+  },
   cacheDir: 'node_modules/.cache/enterprise-ui-visibility/vite',
   server: { middlewareMode: true, hmr: false, watch: null },
   define: { 'import.meta.env.DEV': false },
@@ -72,6 +77,8 @@ try {
     vite.ssrLoadModule('/src/features/historyRestore.ts'),
     vite.ssrLoadModule('/src/services/webClient.ts'),
     vite.ssrLoadModule('/src/components/ChatPanel/slashCommands/registry.ts'),
+    vite.ssrLoadModule('/src/edition.ts'),
+    vite.ssrLoadModule('/src/components/ChatPanel/slashCommands/semantics.ts'),
   ]);
 } finally {
   await vite.close();
@@ -80,6 +87,8 @@ const [
   { ConversationSidebar }, { useWorkspaceStore }, { ChatPanel }, { ToolPanel },
   { useChatStore }, { useSessionStore }, { useAuthStore },
   { parseHistoryJsonFileToTimelinePreview }, { webClient }, { findSlashCommand },
+  { isEnterprise },
+  { supportsWebSlashCommands, getWebSlashCommandsForMode, shouldExecuteRegisteredSlashCommand },
 ] = modules;
 const i18n = i18next.createInstance();
 await i18n.init({
@@ -284,6 +293,27 @@ function renderToolPanel(props = {}) {
   });
 }
 
+for (const edition of ['enterprise', 'personal']) {
+  for (const mode of ['agent', 'team']) {
+    test(`${edition} ${mode} keeps native tabs and only offers WebUI tabs in personal edition`, () =>
+      withChatTools(edition, async ({ render, byId }) => {
+        const sid = `panel-${edition}-${mode}`;
+        useChatStore.getState().ensureRuntime(sid);
+        useSessionStore.getState().ensureRuntime(sid);
+        useSessionStore.getState().setMode(sid, mode);
+        useChatStore.getState().setActiveSessionId(sid);
+        await render(renderToolPanel({ teamAreaExpanded: true, singleAgentPanelExpanded: true }));
+        assert.ok(byId('tool-panel-tab'));
+        const add = byId('tool-panel-tab-add');
+        assert.equal(Boolean(add), edition === 'personal');
+        if (add) {
+          await act(async () => add.click());
+          assert.ok(byId('webui-panel-home-title'));
+        }
+      }));
+  }
+}
+
 test('reopening a promoted team shows the roster before any tasks or member events', () =>
   withChatTools('enterprise', async ({ render, byId }) => {
     const sid = 'browser-team-42';
@@ -435,4 +465,38 @@ test('reopening reconciles partial DB rows with the most recent member lifecycle
     assert.deepEqual(roster.teamMembers.map(item => item.member_id).sort(), ['back', 'restarted']);
     assert.deepEqual(roster.teamDepartedMembers.map(item => item.member_id).sort(), ['former', 'left', 'removed']);
     assert.ok(byId('tool-panel-team-members-pane').textContent.includes('@restarted'));
+  }));
+
+test('enterprise team keeps checked slash commands available while personal team stays closed', () =>
+  withChatTools('enterprise', async ({ render }) => {
+    const sid = 'ui-session-a';
+    useSessionStore.getState().setMode(sid, 'team');
+    await render(createElement(ChatPanel, { promptSuggestionBox, onSendMessage: noop, isProcessing: false }));
+
+    // 企业版 team 与普通会话共用命令目录：已勾选的 compact（无参数）可执行。
+    assert.equal(isEnterprise(), true);
+    assert.equal(supportsWebSlashCommands('team', isEnterprise()), true);
+    assert.deepEqual(getWebSlashCommandsForMode([{ name: 'compact' }], 'team', isEnterprise()), [{ name: 'compact' }]);
+    assert.equal(
+      shouldExecuteRegisteredSlashCommand('compact', '', 'team', { enterprise: isEnterprise(), allowedArgs: [] }),
+      true,
+    );
+    // 未勾选的命令（目录里没有）按普通文本发送，不执行。
+    assert.equal(
+      shouldExecuteRegisteredSlashCommand('compact', '', 'team', { enterprise: isEnterprise(), allowedArgs: null }),
+      false,
+    );
+    // 已勾选命令带未勾选参数同样不执行（compact 无参数）。
+    assert.equal(
+      shouldExecuteRegisteredSlashCommand('compact', 'extra', 'team', { enterprise: isEnterprise(), allowedArgs: [] }),
+      false,
+    );
+    assert.ok(findSlashCommand('compact'));
+
+    // 个人版 team 保持历史行为：全部关闭。
+    window.__JIUWENSWARM_EDITION__ = 'personal';
+    assert.equal(isEnterprise(), false);
+    assert.equal(supportsWebSlashCommands('team', isEnterprise()), false);
+    assert.deepEqual(getWebSlashCommandsForMode([{ name: 'compact' }], 'team', isEnterprise()), []);
+    assert.equal(shouldExecuteRegisteredSlashCommand('compact', '', 'team', { enterprise: isEnterprise() }), false);
   }));

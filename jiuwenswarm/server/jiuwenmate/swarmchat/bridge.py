@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from openjiuwen.agent_teams.schema.conversation import ConversationMessage
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.jiuwenmate.swarmchat.membership import colleague_members, require_membership
 from jiuwenswarm.server.jiuwenmate.swarmchat.port import converted
 from jiuwenswarm.server.runtime.group_service import (

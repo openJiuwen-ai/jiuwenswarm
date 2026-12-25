@@ -1,14 +1,29 @@
 /**
  * 主页欢迎区的品牌位置：欢迎语与吉祥物（Gateway S_08 第 3.3 节）。
- * 外观插件可以替换品牌名、后半句与吉祥物；没有提供者或图片加载失败时显示宿主默认。
+ * 外观插件可以设置欢迎语、品牌和吉祥物。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ImgHTMLAttributes,
+} from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSplashGateOpen } from '../../features/webui/react/splashGateContext';
+import { useContentActivity } from '../../features/webui/renderer/ContentActivity';
 import beeFlyingIcon from '../../assets/bee-flying.webp';
 import beeStaticIcon from '../../assets/bee-static.png';
 import {
-  DEFAULT_BRAND_NAME, parseColor, readableHighlight, useAppearancePart, useBrandIdentity, welcomeSuffix,
+  DEFAULT_BRAND_NAME,
+  parseColor,
+  readableHighlight,
+  useAppearancePart,
+  useBrandIdentity,
+  welcomeSuffix,
 } from '../../features/webui';
 
 export const BEE_ANIMATION_DURATION = 4536;
@@ -48,25 +63,90 @@ function useHighlightStyle(highlight: readonly string[] | undefined): CSSPropert
   }, [highlight, background]);
 }
 
-/** Brand name plus a per-mode suffix; packages may replace either part (Gateway S_08 section 3.3). */
+/** The brand name and the per-mode welcome text; a page package may leave either of them empty. */
 export function WelcomeHeading({ workMode }: { workMode: string }) {
   const { t, i18n } = useTranslation();
   const identity = useBrandIdentity();
   const welcome = useAppearancePart('welcome');
-  const suffix = welcomeSuffix(welcome ?? undefined, workMode, i18n.language)
-    ?? t(workMode === 'design' ? 'chat.welcomeSuffix.design' : 'chat.welcomeSuffix.work');
   const highlight = useHighlightStyle(welcome?.highlight);
   // The second half takes the same colour only when the package asks for the whole line.
   const suffixStyle = welcome?.highlightScope === 'line' ? highlight : undefined;
+  const brand = identity?.name ?? DEFAULT_BRAND_NAME;
+  const suffix = welcomeSuffix(welcome ?? undefined, workMode, i18n.language)
+    ?? t(workMode === 'design' ? 'chat.welcomeSuffix.design' : 'chat.welcomeSuffix.work');
+  if (brand === '' && suffix === '') return null;
 
   return (
     <>
-      <span className="chat-welcome__heading-highlight" data-testid="chat-panel-welcome-heading-brand"
-        data-variant={highlight ? 'custom' : 'default'} style={highlight}>
-        {identity?.name ?? DEFAULT_BRAND_NAME}
-      </span>
-      <span data-testid="chat-panel-welcome-heading-suffix" data-variant={suffixStyle ? 'custom' : 'default'}
-        style={suffixStyle}>{suffix}</span>
+      {brand !== '' && (
+        <span className="chat-welcome__heading-highlight" data-testid="chat-panel-welcome-heading-brand"
+          data-variant={highlight ? 'custom' : 'default'} style={highlight}>
+          {brand}
+        </span>
+      )}
+      {suffix !== '' && (
+        <span
+          data-testid="chat-panel-welcome-heading-suffix"
+          data-variant={suffixStyle ? 'custom' : 'default'}
+          style={suffixStyle}
+        >
+          {suffix}
+        </span>
+      )}
+    </>
+  );
+}
+
+// Decode the still before mounting the animation. Changing a playing image's src can replay its first frame.
+function EntryMascot({
+  imageProps,
+  animation,
+  still,
+  duration,
+}: {
+  imageProps: Omit<ImgHTMLAttributes<HTMLImageElement>, 'onError'> & { onError?: () => void };
+  animation: string;
+  still: string;
+  duration: number;
+}) {
+  const [phase, setPhase] = useState<'preparing' | 'loading' | 'playing' | 'done'>('preparing');
+  const stillRef = useRef<HTMLImageElement>(null);
+
+  async function prepareStill(image: HTMLImageElement) {
+    try {
+      await image.decode();
+    } catch {
+      if (stillRef.current === image) imageProps.onError?.();
+      return;
+    }
+    if (stillRef.current === image) setPhase('loading');
+  }
+
+  useEffect(() => {
+    if (phase !== 'playing') return;
+    const timer = setTimeout(() => setPhase('done'), duration);
+    return () => clearTimeout(timer);
+  }, [phase, duration]);
+
+  const finished = phase === 'done';
+  return (
+    <>
+      {(phase === 'loading' || phase === 'playing') && (
+        <img
+          {...imageProps}
+          src={animation}
+          data-testid="chat-panel-welcome-banner"
+          onLoad={() => setPhase('playing')}
+        />
+      )}
+      <img
+        {...imageProps}
+        ref={stillRef}
+        src={still}
+        data-testid={finished ? 'chat-panel-welcome-banner' : 'chat-panel-welcome-banner-still'}
+        style={finished ? undefined : { visibility: 'hidden' }}
+        onLoad={(event) => void prepareStill(event.currentTarget)}
+      />
     </>
   );
 }
@@ -89,48 +169,55 @@ export function WelcomeMascot({
   const mascot = useAppearancePart('mascot');
   const [failedMascot, setFailedMascot] = useState<string | null>(null);
   const custom = mascot && failedMascot !== mascot.src ? mascot : null;
-  const hoverMs = custom ? custom.hoverMs ?? 0 : BEE_ANIMATION_DURATION;
+  const hoverMs = custom ? (custom.hoverMs ?? 0) : BEE_ANIMATION_DURATION;
 
-  const handleMouseEnter = useCallback(() => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    onTrigger();
+  const gateOpen = useSplashGateOpen();
+  const contentActive = useContentActivity();
+  const welcomeVisible = gateOpen && contentActive;
+  const playOn = custom?.playOn ?? 'hover';
+  function playOnHover() {
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
     if (hoverMs <= 0) return;
     setIsPlaying(true);
     timerRef.current = setTimeout(() => {
       setIsPlaying(false);
       timerRef.current = null;
     }, hoverMs);
-  }, [onTrigger, hoverMs]);
+  }
 
   useEffect(() => {
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
-  }, []);
-
-  // A different mascot starts still, whatever the previous one was doing.
-  useEffect(() => {
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = null;
     setIsPlaying(false);
-  }, [custom?.src, custom?.hoverSrc]);
+    return () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+      timerRef.current = null;
+    };
+  }, [welcomeVisible, playOn, hoverMs, custom?.src, custom?.hoverSrc]);
 
-  const src = custom
-    ? (isPlaying && custom.hoverSrc ? custom.hoverSrc : custom.src)
-    : (isPlaying ? beeFlyingIcon : beeStaticIcon);
-  return (
-    <img
-      className={custom ? `${className} chat-welcome__banner--mascot` : className}
-      src={src}
-      alt={altText}
-      data-testid="chat-panel-welcome-banner"
-      data-variant={custom ? 'custom' : 'default'}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={onLeave}
-      onError={custom ? () => setFailedMascot(custom.src) : undefined}
-    />
-  );
+  const imageProps = {
+    className: custom ? `${className} chat-welcome__banner--mascot` : className,
+    alt: altText,
+    'data-variant': custom ? 'custom' : 'default',
+    onMouseEnter: () => {
+      onTrigger();
+      if (playOn === 'hover') playOnHover();
+    },
+    onMouseLeave: onLeave,
+    onError: custom ? () => setFailedMascot(custom.src) : undefined,
+  };
+  if (welcomeVisible && playOn === 'enter' && custom?.hoverSrc && custom.hoverSrc !== custom.src) {
+    return (
+      <EntryMascot
+        key={JSON.stringify([custom.src, custom.hoverSrc, hoverMs])}
+        imageProps={imageProps}
+        animation={custom.hoverSrc}
+        still={custom.src}
+        duration={hoverMs}
+      />
+    );
+  }
+
+  const still = custom?.src ?? beeStaticIcon;
+  const animation = custom ? custom.hoverSrc : beeFlyingIcon;
+  const src = isPlaying && animation ? animation : still;
+  return <img key={custom?.src} {...imageProps} src={src} data-testid="chat-panel-welcome-banner" />;
 }

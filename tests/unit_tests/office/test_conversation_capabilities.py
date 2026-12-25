@@ -22,7 +22,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions import permissions_laye
 from jiuwenswarm.common.config import get_config, update_config
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.agents.harness.common.rails import runtime_prompt_rail
 from jiuwenswarm.runtime import checkpointer
 from jiuwenswarm.server.runtime import managed_memory_http

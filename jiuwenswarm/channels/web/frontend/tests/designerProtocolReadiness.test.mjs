@@ -59,7 +59,7 @@ test('workflow run and node regenerate both stay kind-scoped', async () => {
     useDesignerStore: { getState: () => ({ domainGraph: graph, flushSave: async () => {} }) },
     designerGraphClient: { startRun: async params => { calls.push(params); return { run: null }; } },
     designerRunFailureMessage: () => null,
-    DESIGNER_LEADER_NODE_ID: 'leader', DESIGNER_RUN_STATUS_RUNNING: 'running',
+    DESIGNER_RUN_STATUS_RUNNING: 'running',
   };
   const { useDesignerRunStore: store } = load('designerRunStore', context, 'useDesignerRunStore');
   await store.getState().advance(graph);

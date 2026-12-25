@@ -19,13 +19,15 @@ class ModelOptionsError(ValueError):
 
 
 def _validate_connection(entry: dict[str, Any]) -> None:
+    from jiuwenswarm.common.config import get_config
+    from jiuwenswarm.common.model_config_validation import apply_global_model_stream_timeouts
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
         build_model_from_entry,
     )
 
     try:
         build_model_from_entry(
-            dict(entry.get("model_client_config") or {}),
+            apply_global_model_stream_timeouts(entry.get("model_client_config") or {}, get_config()),
             dict(entry.get("model_config_obj") or {}),
         )
     except Exception:  # noqa: BLE001 - configuration errors may contain credentials

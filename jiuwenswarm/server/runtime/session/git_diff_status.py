@@ -410,7 +410,7 @@ def _discover_sub_agent_workspaces(session_id: str, add_root: Callable[[Any], No
     ``_read_agent_history`` can pick up the sub-agent's ``.agent_history``
     entries.
     """
-    from jiuwenswarm.common.utils import get_agent_workspace_dir
+    from jiuwenswarm.common.paths import get_agent_workspace_dir
 
     from jiuwenswarm.common.paths import get_sub_agents_dir
 

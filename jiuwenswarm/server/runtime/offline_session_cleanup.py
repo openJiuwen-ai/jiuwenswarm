@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from jiuwenswarm.runtime.service import AgentRuntime
@@ -19,12 +20,26 @@ async def delete_offline_session(
     session_id: str,
 ) -> SessionDeleteResult:
     """Delete a local orphan through Runtime without attempting remote KVC work."""
+    from jiuwenswarm.server.runtime import tool_revert_runtime
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+    from jiuwenswarm.server.runtime.session.session_archive import SessionArchiveService
+
+    try:
+        lc.validate_id(session_id)
+    except lc.LifecycleError as exc:
+        return SessionDeleteResult.failure(session_id, code=exc.code, message=str(exc))
+
     runtime = AgentRuntime(participant_registry=RuntimeParticipantRegistry())
     try:
-        result = await runtime.delete_session(
-            channel_id=channel_id,
-            session_id=session_id,
-        )
+        if (await asyncio.to_thread(lc.session_delete_pending, session_id)
+                or await tool_revert_runtime.has_stored_session(session_id)):
+            service = SessionArchiveService(runtime)
+            try:
+                result = await service.delete_offline_and_wait(session_id, channel_id)
+            finally:
+                await service.close()
+        else:
+            result = await runtime.delete_session(channel_id=channel_id, session_id=session_id)
     except BaseException:
         try:
             await runtime.close()

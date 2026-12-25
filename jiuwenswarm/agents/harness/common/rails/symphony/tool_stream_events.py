@@ -14,7 +14,7 @@ from jiuwenswarm.agents.harness.common.tool_progress_context import (
     bind_tool_progress,
     reset_tool_progress,
 )
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 
 class SymphonyToolStreamHandler:

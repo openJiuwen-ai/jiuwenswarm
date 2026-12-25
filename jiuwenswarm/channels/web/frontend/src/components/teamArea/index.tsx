@@ -5,13 +5,16 @@
 import { useMemo } from 'react';
 import { useChatStore, useSessionStore, useTodoStore } from '../../stores';
 import { normalizeTaskStatus } from './shared';
+import { withMemberExecutionState } from './taskProgress';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 
 export function useTaskPlanningMetrics() {
   const activeSessionId = useOrganizationConversationKey(useChatStore(s => s.activeSessionId));
   const todos = useTodoStore(s => s.runtimes[activeSessionId ?? '']?.todos ?? []);
   const teamTaskEvents = useSessionStore(s => s.runtimes[activeSessionId ?? '']?.teamTaskEvents ?? []);
-  const teamTasks = useSessionStore(s => s.runtimes[activeSessionId ?? '']?.teamTasks ?? []);
+  const rawTasks = useSessionStore(s => s.runtimes[activeSessionId ?? '']?.teamTasks ?? []);
+  const members = useSessionStore(s => s.runtimes[activeSessionId ?? '']?.teamMembers ?? []);
+  const teamTasks = useMemo(() => withMemberExecutionState(rawTasks, members), [rawTasks, members]);
 
   const totalTasks = useMemo(() => {
     if (teamTasks.length > 0) return teamTasks.length;

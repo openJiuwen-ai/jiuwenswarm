@@ -6,7 +6,10 @@ from typing import Any
 
 import pytest
 
-from jiuwenswarm.common.utils import get_agent_skills_dir, get_agent_workspace_dir
+from jiuwenswarm.common.paths import (
+    get_agent_skills_dir,
+    get_agent_workspace_dir,
+)
 from jiuwenswarm.server.runtime.skill.skill_prebuilt import is_skill_prebuilt_tenant
 
 

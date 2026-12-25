@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppWindow, HelpCircle, CircleCheck, Clock3, CircleAlert, RefreshCw } from 'lucide-react';
+import { AppWindow, FileText, Loader2, HelpCircle, CircleCheck, Clock3, CircleAlert, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { instructionErrorKey } from '../../features/appInstructionErrors';
 import { FormDrawer, Input, Textarea } from '../ui';
 import {
   beginHubOAuth,
@@ -11,10 +12,13 @@ import {
   type OAuthProvider,
 } from '../../utils/gitcodeOAuth';
 import { PUBLISH_RESTORE_KEY, useAssetPublish } from '../../hooks/useAssetPublish';
+import { useAssetPublishMode } from '../../hooks/useAssetPublishMode';
+import { agentContextKey, useEnterpriseContext } from '../../services/enterpriseContext';
+import { useChatStore } from '../../stores/chatStore';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { canRetrySkillPack, localRecordState, validateMetadata, publishTimestamp } from '../../features/assetPublishState';
 import { publishIssueKey } from '../../features/assetPublishErrors';
-import type { AssetPublishOpenRequest, AssetReference, PublishMetadata } from '../../types/assetPublish';
+import type { AssetPublishOpenRequest, AssetReference, PublishError, PublishMetadata } from '../../types/assetPublish';
 import gitcodeIcon from '../../assets/settings/channels/gitcode.png';
 import githubIcon from '../../assets/settings/channels/GitHub.svg';
 import './style.css';
@@ -328,6 +332,7 @@ const messages = {
   },
 };
 type MessageKey = keyof typeof messages.en;
+const isMessageKey = (key: string): key is MessageKey => Object.hasOwn(messages.en, key);
 function hubHost(value?: string): string {
   if (!value) return '';
   try {
@@ -350,13 +355,55 @@ function AssetPublishDrawer({
   const text = (key: MessageKey) => messages[i18n.language.startsWith('zh') ? 'zh' : 'en'][key];
   const isApp = reference.kind === 'app';
   const publishReference: AssetReference = { kind: reference.kind, local_id: reference.local_id };
-  const state = useAssetPublish(publishReference, restored);
+  const authMode = useAssetPublishMode();
+  const enterprise = useEnterpriseContext();
+  const workspace = enterprise ? agentContextKey(enterprise.selected) : undefined;
+  const skillContext = enterprise && reference.kind === 'skill';
+  const activeSession = useChatStore((s) => (skillContext ? s.activeSessionId : null));
+  const [opened] = useState(() => ({ workspace, activeSession }));
+  // Keep a draft on its original Agent and conversation, including during auth-mode resolution.
+  const routeChanged = skillContext && authMode === 'keycloak' &&
+    (enterprise.contextSwitching || opened.workspace !== workspace || opened.activeSession !== activeSession);
+  useEffect(() => {
+    if (routeChanged) onClose();
+  }, [routeChanged, onClose]);
+  const publishSessionId = authMode === 'keycloak' && activeSession?.startsWith('web_') && activeSession.length > 4
+    ? activeSession : undefined;
+  const state = useAssetPublish(
+    publishReference, restored, routeChanged ? null : authMode ?? null, enterprise?.user.user_id,
+    workspace, publishSessionId,
+  );
+  const canReview = authMode === 'keycloak' ? Boolean(enterprise?.user.user_id) : state.loggedIn;
+  const instructionError = instructionErrorKey(state.error);
+  const failureText = (key: string) => text(isMessageKey(key) ? key : 'requestFailed');
+  const authErrorText = (key: string) => {
+    switch (key) {
+      case 'authRequired':
+        return authMode === 'keycloak' ? t('assetPublish.auth.signInRequired') : undefined;
+      case 'publishCredentialRequired':
+        return t('assetPublish.auth.signInRequired');
+      case 'publishIdentityMismatch':
+        return t('assetPublish.auth.identityMismatch');
+      case 'publishForbidden':
+        return t('assetPublish.auth.forbidden');
+      case 'publishHubMisconfigured':
+        return t('assetPublish.auth.hubMisconfigured');
+      case 'publishAudienceMismatch':
+        return t('assetPublish.auth.audienceMismatch');
+      case 'publishModeUnsupported':
+        return t('assetPublish.auth.modeUnsupported');
+      case 'publishAuthUnavailable':
+        return t('assetPublish.auth.unavailable');
+      default:
+        return undefined;
+    }
+  };
   const dateText = (value: string | number | undefined) => {
     const time = publishTimestamp(value);
     return Number.isFinite(time) ? new Date(time).toLocaleString(i18n.language) : '';
   };
   const issueText = (value: unknown) => {
-    const issue = value as { code?: string; message?: string; path?: string };
+    const issue = value as PublishError & { path?: string };
     const code = typeof value === 'string' ? value : issue?.code;
     if (isApp && typeof code === 'string' && code.toUpperCase() === 'VERSION_CONFLICT') {
       return text('appVersionConflict');
@@ -390,14 +437,29 @@ function AssetPublishDrawer({
         .map(([key, item]) => `${key}: ${typeof item === 'object' ? JSON.stringify(item) : String(item)}`);
       if (summary.length) return summary.join(', ');
     }
-    if (code && known[code]) return known[code][zh ? 0 : 1] + (issue?.path ? ` (${issue.path})` : '');
     const safeKey = publishIssueKey(code || value);
+    const authError = authErrorText(safeKey);
+    if (authError) return authError;
+    if (code && known[code]) return known[code][zh ? 0 : 1] + (issue?.path ? ` (${issue.path})` : '');
     // Connector validation errors can contain credential details in the Hub message.
     if (safeKey === 'undefinedPlaceholder' || safeKey === 'invalidAgentMcp') return text(safeKey);
-    // Prefer the Hub's own guidance when it is short enough; it is more specific than any code table.
+    // Resolve saved upload reasons in the current UI language, including after a language switch.
+    for (const reason of [issue?.detail_key, code]) {
+      if (!reason || !/^[a-zA-Z0-9_]+$/.test(reason)) continue;
+      const key = `assetPublish.hubErrors.${reason}`;
+      if (i18n.exists(key)) {
+        const { field, limit, index, used } = issue.detail_params ?? {};
+        return t(key, { field, limit, index, used });
+      }
+      if (reason === issue.detail_key) {
+        const fallback = publishIssueKey(reason);
+        if (fallback !== 'requestFailed') return failureText(fallback);
+      }
+    }
+    // Custom OAuth Hubs may supply guidance without a translatable error code.
     const reported = typeof issue?.message === 'string' ? issue.message.trim() : '';
-    if (reported) return reported;
-    return safeKey === 'requestFailed' ? text('requestFailed') : text(safeKey);
+    if (reported && (safeKey !== 'hubRequestFailed' || zh === /[\u3400-\u9fff]/.test(reported))) return reported;
+    return failureText(safeKey);
   };
   const panel = useRef<HTMLElement | null>(null);
   const [review, setReview] = useState(false);
@@ -673,7 +735,7 @@ function AssetPublishDrawer({
                 form="asset-publish-form"
                 className="asset-publish-primary"
                 data-testid="asset-publish-prepare"
-                disabled={invalid || state.busy || !state.loggedIn || !state.description?.can_publish}
+                disabled={invalid || state.busy || !canReview || !state.description?.can_publish}
               >
                 {text(state.busy ? 'busy' : 'prepare')}
               </button>
@@ -689,22 +751,34 @@ function AssetPublishDrawer({
               >
                 {text('edit')}
               </button>
-              <button
-                type="button"
-                className="asset-publish-primary"
-                data-testid="asset-publish-commit"
-                disabled={state.busy || !state.draft?.can_submit || !!state.draft?.errors?.length || !state.loggedIn}
-                onClick={() => {
-                  void state.commit();
-                }}
-              >
-                {text(state.busy ? 'busy' : state.attempted ? 'retry' : 'commit')}
-              </button>
+              {state.pack ? (
+                <button
+                  type="button"
+                  className="asset-publish-primary"
+                  data-testid="asset-publish-run-pack"
+                  disabled={state.busy || !canReview}
+                  onClick={() => void state.prepare(true)}
+                >
+                  {t(state.busy ? 'assetPublish.packRunning' : 'assetPublish.packRun')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="asset-publish-primary"
+                  data-testid="asset-publish-commit"
+                  disabled={state.busy || !state.draft?.can_submit || !!state.draft?.errors?.length || !state.loggedIn}
+                  onClick={() => {
+                    void state.commit();
+                  }}
+                >
+                  {text(state.busy ? 'busy' : state.attempted ? 'retry' : 'commit')}
+                </button>
+              )}
             </>
           )}
           {showResult && (
             <>
-              {reference.kind === 'skillpack' && state.record && canRetrySkillPack(state.record) ? (
+              {authMode === 'gitcode' && reference.kind === 'skillpack' && state.record && canRetrySkillPack(state.record) ? (
                 <button
                   type="button"
                   data-testid="asset-publish-retry-pack"
@@ -774,7 +848,24 @@ function AssetPublishDrawer({
           )}
         </div>
       </section>
-      {state.loggedIn ? (
+      {authMode === 'keycloak' ? (
+        <section className="asset-publish-account-card" data-testid="asset-publish-account-card">
+          <div className="asset-publish-account-copy">
+            <strong className="asset-publish-provider-identity">{t('assetPublish.auth.portalAccount')}</strong>
+            {enterprise?.user.display_name && <span>{enterprise.user.display_name}</span>}
+            {state.description?.hub_url && (
+              <span data-testid="asset-publish-destination">{hubHost(state.description.hub_url)}</span>
+            )}
+            {!state.loggedIn && (
+              <span data-testid="asset-publish-portal-sign-in-required">{t('assetPublish.auth.signInRequired')}</span>
+            )}
+          </div>
+        </section>
+      ) : authMode === undefined ? (
+        <p role="alert" className="text-danger">{t('assetPublish.auth.unavailable')}</p>
+      ) : authMode === null ? (
+        <section className="asset-publish-login" role="status">{t('assetPublish.auth.checking')}</section>
+      ) : state.loggedIn ? (
         <section className="asset-publish-account-card" data-testid="asset-publish-account-card">
           <div className="asset-publish-account-copy">
             <strong className="asset-publish-provider-identity">
@@ -862,7 +953,12 @@ function AssetPublishDrawer({
       )}
       {state.error && (
         <p role="alert" className="text-danger" data-testid="asset-publish-error">
-          {text(isApp && state.error === 'versionConflict' ? 'appVersionConflict' : (state.error as MessageKey))}
+          {instructionError
+            ? t(instructionError)
+            : state.error === 'packFailed'
+              ? t('assetPublish.packFailed')
+              : authErrorText(state.error) ??
+                failureText(isApp && state.error === 'versionConflict' ? 'appVersionConflict' : state.error)}
         </p>
       )}
       {!review && !showResult && (
@@ -977,8 +1073,18 @@ function AssetPublishDrawer({
           ))}
         </form>
       )}
-      {review && !showResult && (
-        <section data-testid="asset-publish-review">
+      {review && !showResult && state.pack && (
+        <section className="asset-publish-pack" data-testid="asset-publish-pack-instructions" aria-busy={state.busy}>
+          <h3>
+            {state.busy ? <Loader2 size={18} className="animate-spin" aria-hidden="true" /> : <FileText size={18} aria-hidden="true" />}
+            {t('assetPublish.packTitle')}
+          </h3>
+          <p>{t('assetPublish.packNotice')}</p>
+          <pre tabIndex={0}>{state.pack.text}</pre>
+        </section>
+      )}
+      {review && !showResult && !state.pack && (
+        <section className={isApp ? 'asset-publish-app-review' : undefined} data-testid="asset-publish-review">
           <h3 data-testid="asset-publish-review-title">{text('check')}</h3>
           <p data-testid="asset-publish-review-visibility">
             {text('visibility')}: {text(state.metadata.visibility)}
@@ -986,7 +1092,7 @@ function AssetPublishDrawer({
           {state.draft && (
             <>
               {renderPackMembers()}
-              <p data-testid="asset-publish-package-summary">
+              <p className="asset-publish-package-summary" data-testid="asset-publish-package-summary">
                 {state.draft.package_name} · {state.draft.version}
                 {!state.draft.members && ` · ${state.draft.size_bytes} bytes`}
               </p>
@@ -1062,7 +1168,7 @@ function AssetPublishDrawer({
           </footer>
         </section>
       )}
-      {state.loggedIn && (
+      {canReview && (
         <details
           className="asset-publish-records-fold"
           data-testid="asset-publish-records-fold"

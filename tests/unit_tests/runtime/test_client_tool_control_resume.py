@@ -36,7 +36,7 @@ from tests.unit_tests.runtime.test_runtime_service import (
 def isolated_agent_dirs(tmp_path, monkeypatch):
     sessions = tmp_path / "agent" / "sessions"
     sessions.mkdir(parents=True)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: sessions)
 
 
 def _client_request(call_id: str) -> dict:

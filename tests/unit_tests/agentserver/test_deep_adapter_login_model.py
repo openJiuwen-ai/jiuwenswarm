@@ -14,7 +14,7 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmD
 REF = "d8699b326b88c40dc63e2834eb0c74da"
 SCOPED = {
     E2A_MODEL_AUTH_PARAM_KEY: {
-        "api_base": "https://apig.example.com/v1",
+        "api_base": "https://apig.test/v1",
         "api_key": "id-user",
         "credential_ref": REF,
     }
@@ -113,7 +113,7 @@ def test_scoped_credentials_build_the_model_with_this_users_token(adapter, monke
     assert built["model_name"] == "glm-5"
     assert built["api_key"] == placeholder_api_key(REF)
     assert login_credentials._lookup(REF).token == "id-user"
-    assert built["api_base"] == "https://apig.example.com/v1"
+    assert built["api_base"] == "https://apig.test/v1"
 
 
 @pytest.mark.parametrize(

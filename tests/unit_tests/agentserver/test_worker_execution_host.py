@@ -175,6 +175,64 @@ async def test_execution_minimum_requires_observation_and_releases_startup_prior
 
 
 @pytest.mark.asyncio
+async def test_team_broadcast_waits_for_regular_push_and_detaches(monkeypatch) -> None:
+    from jiuwenswarm.enterprise.team import push_fanout
+    from jiuwenswarm.server.worker.lifecycle import _forward_team_pushes
+
+    queue = asyncio.Queue()
+    detach = Mock()
+    monkeypatch.setattr(push_fanout, "attach", lambda: queue)
+    monkeypatch.setattr(push_fanout, "detach", detach)
+    host = object.__new__(WorkerExecutionHost)
+    entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    frames = []
+
+    async def send(data: str) -> None:
+        frames.append(json.loads(data))
+        if len(frames) == 1:
+            entered.set()
+            await release.wait()
+        else:
+            finished.set()
+
+    host.bind_event_sink(SimpleNamespace(send=send), asyncio.Lock())
+    regular = asyncio.create_task(host.send_push({"request_id": "chat", "channel_id": "web", "payload": {}}))
+    team = {"request_id": "team", "body": {"event_type": "team.update"}}
+    queue.put_nowait(team)
+    relay = asyncio.create_task(_forward_team_pushes(host))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        assert queue.empty()
+        assert [frame["request_id"] for frame in frames] == ["chat"]
+        release.set()
+        assert await asyncio.wait_for(regular, timeout=2)
+        await asyncio.wait_for(finished.wait(), timeout=2)
+        assert frames[1:] == [team]
+    finally:
+        regular.cancel()
+        relay.cancel()
+        await asyncio.gather(regular, relay, return_exceptions=True)
+    detach.assert_called_once_with(queue)
+
+
+@pytest.mark.asyncio
+async def test_waiting_push_does_not_cross_a_sink_rebind() -> None:
+    host = object.__new__(WorkerExecutionHost)
+    old, new = SimpleNamespace(send=AsyncMock()), SimpleNamespace(send=AsyncMock())
+    lock = asyncio.Lock()
+    host.bind_event_sink(old, lock)
+    async with lock:
+        pending = asyncio.create_task(host.send_push_wire({"request_id": "old"}))
+        await asyncio.sleep(0)
+        host.bind_event_sink(new, asyncio.Lock())
+    assert not await asyncio.wait_for(pending, timeout=2)
+    old.send.assert_not_awaited()
+    new.send.assert_not_awaited()
+    assert await host.send_push_wire({"request_id": "new"})
+    new.send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_host_unary_projects_real_runtime_events_to_event_sink():
     host = object.__new__(WorkerExecutionHost)
     request = AgentRequest(

@@ -5,13 +5,20 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import inspect
+import logging
+import os
 import uuid
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar
 
 from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.runtime.events import RuntimeEvent
+
+logger = logging.getLogger(__name__)
+
 from jiuwenswarm.runtime.session.execution_registry import SessionExecutionRegistry
 from jiuwenswarm.runtime.session.model import (
     AnswerInFlightError,
@@ -42,6 +49,47 @@ _TEAM_WORK_KINDS = {
     SessionWorkKind.TEAM_CONTROL,
     SessionWorkKind.TEAM_BACKGROUND,
 }
+
+
+def _cancel_await_chain(task: asyncio.Task[Any] | None) -> str:
+    """Describe suspended Python frames without logging locals or payloads."""
+    if task is None:
+        return "no_task"
+    parts: list[str] = []
+    try:
+        current = task.get_coro()
+        for _ in range(32):
+            if inspect.iscoroutine(current):
+                frame, child = current.cr_frame, current.cr_await
+            elif inspect.isasyncgen(current):
+                frame, child = current.ag_frame, current.ag_await
+            elif inspect.isgenerator(current):
+                frame, child = current.gi_frame, current.gi_yieldfrom
+            elif type(current).__name__ in ("async_generator_asend", "async_generator_athrow"):
+                # Native async generator wrappers expose no public await link.
+                child = next((obj for obj in gc.get_referents(current) if inspect.isasyncgen(obj)), None)
+                if child is None:
+                    parts.append(type(current).__name__)
+                    break
+                current = child
+                continue
+            else:
+                parts.append(type(current).__name__)
+                break
+            if frame is None:
+                parts.append("closed")
+                break
+            code = frame.f_code
+            parts.append(f"{os.path.basename(code.co_filename)}:{frame.f_lineno}:{code.co_name}")
+            if child is None:
+                break
+            current = child
+        else:
+            parts.append("...")
+    except Exception:
+        # Diagnostics must never change cancellation handling.
+        parts.append("unavailable")
+    return " -> ".join(parts)
 
 
 @dataclass(slots=True)
@@ -90,6 +138,10 @@ class RuntimeSessionCoordinator:
         self._generations: dict[str, int] = {}
         self._accepting = True
         self._lock = asyncio.Lock()
+        # 执行 id → 该 run 的消费者队列。取消"尚未运行的执行"时，producer 永不
+        # 启动、终止项无人投递，消费者会在 queue.get() 上挂死（dispatch 僵尸，
+        # R-088 族的启动窗口变体）——由 cancel_execution 直接投递终止项唤醒。
+        self._stream_queues: dict[str, asyncio.Queue] = {}
 
     async def register_session(
         self,
@@ -132,6 +184,7 @@ class RuntimeSessionCoordinator:
         timeout_error: str = "execution deadline exceeded",
         team: TeamExecutionDetails | None = None,
         control_outcome: Callable[[T], bool | None] | None = None,
+        channel_id: str = "default",
         permission_delivery: AgentRequest | None = None,
     ) -> T:
         """Run owned work, retaining a Team question when its delivery is rejected."""
@@ -139,8 +192,10 @@ class RuntimeSessionCoordinator:
         team_target = None
         if work_kind is SessionWorkKind.TEAM_CONTROL and team is not None and team.control_id:
             team_target = self._control_target(record, (team.control_id,))
-        handle = self._new_execution(record, request_id, work_kind, team=team,
-                                     channel_id=permission_delivery.channel_id if permission_delivery else "default")
+        handle = self._new_execution(
+            record, request_id, work_kind, team=team,
+            channel_id=permission_delivery.channel_id if permission_delivery else channel_id,
+        )
         handle.permission_delivery = permission_delivery
         handle.retain_owner_task = wait_for_terminal
         value = await self._run_unary(
@@ -447,6 +502,23 @@ class RuntimeSessionCoordinator:
             record, request_id
         ) or self._control_parent(record, request_id) is not None
 
+    def retain_web_approval(self, session_id: str, entry: dict) -> None:
+        """Bind a failed snapshot write to the live execution that emitted the pause."""
+        record = self._sessions.get(session_id)
+        card = entry["card"]
+        owner = self._control_parent(record, card["request_id"]) if record else None
+        if owner is not None and self._in_execution_lineage(owner, card["execution_id"]):
+            identity = {key: card[key] for key in ("source", "execution_id", "request_id", "interrupt_id")}
+            owner.local_web_approvals[card["request_id"]] = {**entry, "card": identity}
+
+    def local_web_approval(self, session_id: str, control_id: str) -> dict | None:
+        """Never reuse a fallback from an earlier execution or an answer in flight."""
+        record = self._sessions.get(session_id)
+        if record is None or self._is_control_claimed(record, control_id):
+            return None
+        owner = self._control_parent(record, control_id)
+        return owner.local_web_approvals.get(control_id) if owner else None
+
     def recoverable_control(
         self, session_id: str, request_id: str, execution_id: str,
     ) -> SessionExecutionSnapshot | None:
@@ -547,6 +619,19 @@ class RuntimeSessionCoordinator:
         root = None if parent is None else self._ancestor_of_kind(parent, SessionWorkKind.HEARTBEAT)
         return root.work_kind if root is not None else None
 
+    def _record_stream_controls(
+        self, handle: SessionExecutionHandle, control_ids: frozenset[str], item: object,
+    ) -> None:
+        self._registry.mark_awaiting_control(handle, control_ids)
+        if (
+            (handle.root_work_kind or handle.work_kind) is SessionWorkKind.CHAT_STREAM
+            and isinstance(item, RuntimeEvent)
+            and item.waits_for_user_input
+        ):
+            handle.user_input_ids |= control_ids
+        else:
+            handle.user_input_ids -= control_ids
+
     async def deliver_control_stream(
         self,
         session_id: str,
@@ -590,7 +675,7 @@ class RuntimeSessionCoordinator:
                         control_ids = interaction_ids(item) if interaction_ids else frozenset()
                         if control_ids:
                             reissued.update(control_ids)
-                            self._registry.mark_awaiting_control(handle, control_ids)
+                            self._record_stream_controls(handle, control_ids, item)
                             self._refresh_control_gate(record)
                         yield item
                 finally:
@@ -653,6 +738,8 @@ class RuntimeSessionCoordinator:
         self, parent: SessionExecutionHandle, claimed: frozenset[str], *, was_waiting: bool
     ) -> None:
         parent.waiting_control_ids -= claimed
+        for control_id in claimed:
+            parent.local_web_approvals.pop(control_id, None)
         if was_waiting or parent.state is SessionExecutionState.WAITING_FOR_CONTROL:
             if parent.waiting_control_ids:
                 self._registry.mark_waiting(parent)
@@ -768,15 +855,22 @@ class RuntimeSessionCoordinator:
         details: TeamExecutionDetails,
         interaction_ids: Callable[[T], frozenset[str]] | None = None,
         control_outcome: Callable[[T], bool | None] | None = None,
+        terminal_error: Callable[[T], str | None] | None = None,
         channel_id: str = "default",
         permission_delivery: AgentRequest | None = None,
+        team_work_active: Callable[[str, int], bool] | None = None,
     ) -> AsyncIterator[T]:
         """Run a Team stream with explicit Team execution ownership.
 
         Args:
+            terminal_error: Classify a terminal business failure without changing delivery.
             control_outcome: Classifies a Team control's delivery receipt.
                 True retires its question immediately; False retains it.
                 None uses normal completion when no receipt was observed.
+            team_work_active: Reports whether a Team round or background
+                stream still owns the Session. A persistent response owner
+                stays RUNNING instead of completing when its foreground
+                stream ends while that work is active.
         """
         if work_kind not in _TEAM_WORK_KINDS:
             raise ValueError("non-Team work must use run_stream")
@@ -807,6 +901,8 @@ class RuntimeSessionCoordinator:
             channel_id=channel_id,
             team=details,
             control_outcome=control_outcome,
+            terminal_error=terminal_error,
+            team_work_active=team_work_active,
         )
         async with aclosing(stream):
             async for item in stream:
@@ -827,6 +923,8 @@ class RuntimeSessionCoordinator:
         channel_id: str = "default",
         team: TeamExecutionDetails | None = None,
         control_outcome: Callable[[T], bool | None] | None = None,
+        terminal_error: Callable[[T], str | None] | None = None,
+        team_work_active: Callable[[str, int], bool] | None = None,
     ) -> AsyncIterator[T]:
         """Run the shared stream lifecycle for generic and Team entry points."""
         record = self._require_open_session(session_id)
@@ -842,6 +940,7 @@ class RuntimeSessionCoordinator:
             team=team,
         )
         queue: asyncio.Queue[_StreamItem] = asyncio.Queue(self._stream_buffer_size)
+        self._stream_queues[handle.execution_id] = queue
 
         async def produce() -> None:
             self._registry.mark_running(handle)
@@ -849,11 +948,14 @@ class RuntimeSessionCoordinator:
             stream: AsyncIterator[T] | None = None
             terminal_item: _StreamItem | None = None
             delivery_outcome: bool | None = None
+            failure_reason: str | None = None
             target_answered = False
             try:
                 candidate = operation(handle)
                 stream = await candidate if inspect.isawaitable(candidate) else candidate
                 async for item in stream:
+                    if terminal_error is not None and failure_reason is None:
+                        failure_reason = terminal_error(item)
                     if work_kind is SessionWorkKind.TEAM_CONTROL and control_outcome is not None:
                         outcome = control_outcome(item)
                         # An accepted answer stays delivered even if later work fails.
@@ -872,7 +974,7 @@ class RuntimeSessionCoordinator:
                     if control_ids and not (
                         handle.team is not None and handle.team.observation_only
                     ):
-                        self._registry.mark_awaiting_control(handle, control_ids)
+                        self._record_stream_controls(handle, control_ids, item)
                         self._refresh_control_gate(record)
                     await queue.put(_StreamItem(value=item))
             except asyncio.CancelledError as exc:
@@ -898,10 +1000,52 @@ class RuntimeSessionCoordinator:
                     )
                 elif handle.waiting_control_ids:
                     self._registry.mark_waiting(handle)
-                else:
+                elif failure_reason is not None:
                     self._registry.mark_terminal(
-                        handle, SessionExecutionState.SUCCEEDED
+                        handle, SessionExecutionState.FAILED, error=failure_reason,
                     )
+                else:
+                    team_work_pending = False
+                    is_persistent_team_owner = (
+                        team is not None
+                        and team.waiter_kind is TeamWaiterKind.PERSISTENT
+                        and not team.observation_only
+                    )
+                    if is_persistent_team_owner and team_work_active is not None:
+                        try:
+                            team_work_pending = bool(
+                                team_work_active(handle.session_id, handle.generation)
+                            )
+                        except Exception:
+                            logger.warning(
+                                "[Coordinator] team_work_active probe failed: "
+                                "session_id=%s execution_id=%s request_id=%s generation=%s",
+                                handle.session_id,
+                                handle.execution_id,
+                                handle.request_id,
+                                handle.generation,
+                                exc_info=True,
+                            )
+                            team_work_pending = False
+                    if team_work_pending:
+                        # The foreground short stream ended after handing the
+                        # round to its background runner/session_live stream. Keep
+                        # the persistent response owner RUNNING so its terminal
+                        # fact does not publish a versioned idle frame while the
+                        # Team round is still active; round release parks it via
+                        # mark_session_waiting_for_input.
+                        logger.info(
+                            "[Coordinator] team_stream_deferred_terminal session_id=%s "
+                            "execution_id=%s request_id=%s generation=%s",
+                            handle.session_id,
+                            handle.execution_id,
+                            handle.request_id,
+                            handle.generation,
+                        )
+                    else:
+                        self._registry.mark_terminal(
+                            handle, SessionExecutionState.SUCCEEDED
+                        )
                 terminal_item = _StreamItem(done=True)
             finally:
                 if stream is not None:
@@ -938,16 +1082,49 @@ class RuntimeSessionCoordinator:
                 yield item.value
             await scheduled
         finally:
+            self._stream_queues.pop(handle.execution_id, None)
             if not completed_normally and not scheduled.done():
-                await self.cancel_execution(
+                logger.warning(
+                    "[Coordinator] producer_cancel_requested execution_id=%s session_id=%s "
+                    "handle_state=%s",
+                    handle.execution_id, session_id, handle.state.value,
+                )
+                cascade = asyncio.ensure_future(self.cancel_execution(
                     session_id,
                     execution_id=handle.execution_id,
-                )
+                ))
+                try:
+                    # 兜底级联必须独立于消费者任务的取消语义完成：消费者可能被
+                    # 二次取消（chat.cancel 与 WORKER_CLOSED 清算竞速、双击停止），
+                    # 裸 await 会被再次打断，producer 的终态标记随之丢失
+                    # （R-088 串轮根因之一）。shield 保证级联跑完；二次取消时
+                    # 级联转后台继续，取消语义按原样向上还原。
+                    await asyncio.shield(cascade)
+                except asyncio.CancelledError:
+                    if not cascade.done():
+                        logger.warning(
+                            "[Coordinator] producer cascade detached under cancellation: "
+                            "execution_id=%s session_id=%s",
+                            handle.execution_id, session_id,
+                        )
+                        cascade.add_done_callback(self._consume_task)
+                    raise
+                except Exception:
+                    logger.exception(
+                        "[Coordinator] producer cascade failed: execution_id=%s session_id=%s",
+                        handle.execution_id, session_id,
+                    )
             if scheduled.done():
                 try:
                     scheduled.result()
                 except (asyncio.CancelledError, Exception):
                     pass
+            logger.warning(
+                "[Coordinator] producer_finished execution_id=%s session_id=%s "
+                "completed_normally=%s task_done=%s handle_state=%s",
+                handle.execution_id, session_id, completed_normally,
+                scheduled.done(), handle.state.value,
+            )
 
     async def cancel_execution(
         self,
@@ -988,10 +1165,40 @@ class RuntimeSessionCoordinator:
         timed_out_set = set(timed_out)
         cancelled = 0
         for handle in handles:
+            if handle.execution_id in timed_out_set:
+                frames = handle.task.get_stack(limit=1) if handle.task is not None else []
+                logger.warning(
+                    "[Coordinator] cancel_pending session_id=%s request_id=%s execution_id=%s "
+                    "generation=%s state=%s task_frame=%s await_chain=%s",
+                    session_id, handle.request_id, handle.execution_id, handle.generation,
+                    handle.state.value, frames[0].f_code.co_name if frames else None,
+                    _cancel_await_chain(handle.task),
+                )
             if handle.execution_id not in timed_out_set and not handle.state.terminal:
                 self._registry.mark_terminal(handle, SessionExecutionState.CANCELLED)
+                # 排队取消窗口：produce 任务尚未创建（handle.task is None），它的
+                # 终止项永远不会投递，消费者会在 queue.get() 上挂死成 dispatch
+                # 僵尸——由这里直接补投终止项唤醒。produce 已启动的情形交给其
+                # 自身的 CancelledError 分支，避免双重终止项。
+                if handle.task is None:
+                    queue = self._stream_queues.pop(handle.execution_id, None)
+                    if queue is not None:
+                        queue.put_nowait(_StreamItem(
+                            error=asyncio.CancelledError(
+                                f"execution {handle.execution_id} cancelled before start"
+                            ),
+                            done=True,
+                        ))
             if handle.state is SessionExecutionState.CANCELLED:
                 cancelled += 1
+        logger.warning(
+            "[Coordinator] cancel_execution session_id=%s request_id=%s execution_id=%s "
+            "generation=%s matched=%s direct=%s scheduled=%s timed_out=%s cancelled=%s "
+            "final_states=%s",
+            session_id, request_id, execution_id, generation,
+            len(handles), len(direct), len(work), timed_out, cancelled,
+            {handle.execution_id: handle.state.value for handle in handles},
+        )
         record = self._sessions.get(session_id)
         if record is not None:
             self._refresh_session_state(record)
@@ -1107,9 +1314,34 @@ class RuntimeSessionCoordinator:
                 and handle.team.waiter_kind is TeamWaiterKind.PERSISTENT
                 and handle.state is SessionExecutionState.RUNNING
             ):
-                handle.state = SessionExecutionState.WAITING_FOR_INPUT
+                # Park through the registry so the before_change sink commits
+                # the durable waiting_for_input fact; a direct assignment
+                # would skip the fact commit and the versioned idle frame.
+                self._registry.mark_waiting_for_input(handle)
+                logger.info(
+                    "[Coordinator] team_round_parked session_id=%s generation=%s execution_id=%s request_id=%s",
+                    session_id, generation, handle.execution_id, handle.request_id,
+                )
         record = self._sessions.get(session_id)
         if record is not None and record.generation == generation:
+            self._refresh_session_state(record)
+
+    def pause_waiting_for_input(self, session_id: str) -> None:
+        """S2/R-033 收敛：单 agent pause 生效后，提交 waiting_for_input 事实。
+
+        与 mark_session_waiting_for_input 同族但不限 team PERSISTENT——
+        pause 的收敛分支（skip_coordinator_cancel=True）没有状态生产者，
+        投影停 running 直到 adapter abort 延迟生效。这里通过 registry
+        补投收敛事实（owner=执行创建者 Worker 实例，遵守 owner 围栏）。
+        """
+        for handle in self._registry.select(
+            session_id=session_id,
+            active_only=True,
+        ):
+            if handle.state is SessionExecutionState.RUNNING:
+                self._registry.mark_waiting_for_input(handle)
+        record = self._sessions.get(session_id)
+        if record is not None:
             self._refresh_session_state(record)
 
     def resume_waiting_for_input(self, session_id: str, generation: int) -> None:
@@ -1119,8 +1351,12 @@ class RuntimeSessionCoordinator:
             generation=generation,
             active_only=True,
         ):
-            if handle.state is SessionExecutionState.WAITING_FOR_INPUT:
-                handle.state = SessionExecutionState.RUNNING
+            if (
+                handle.team is not None
+                and handle.team.waiter_kind is TeamWaiterKind.PERSISTENT
+                and not handle.team.observation_only
+            ):
+                self._registry.resume_waiting_for_input(handle)
         record = self._sessions.get(session_id)
         if record is not None and record.generation == generation:
             self._refresh_session_state(record)
@@ -1128,6 +1364,22 @@ class RuntimeSessionCoordinator:
     def get_execution(self, execution_id: str) -> SessionExecutionSnapshot | None:
         handle = self._registry.get(execution_id)
         return None if handle is None else handle.snapshot()
+
+    def can_admit_background_notification(
+        self, session_id: str, generation: int, request_id: str,
+    ) -> bool:
+        """Keep a background notification behind user work and pending controls."""
+        record = self._sessions.get(session_id)
+        if record is None or record.generation != generation:
+            return False
+        if not record.control_ready.is_set() or record.state in {
+            RuntimeSessionState.QUIESCING, RuntimeSessionState.CLOSED,
+        }:
+            return False
+        return not any(
+            row.request_id != request_id
+            for row in self._registry.select(session_id=session_id, generation=generation, active_only=True)
+        )
 
     def snapshot_session(self, session_id: str) -> RuntimeSessionSnapshot | None:
         record = self._sessions.get(session_id)

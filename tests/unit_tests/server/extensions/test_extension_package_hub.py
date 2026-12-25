@@ -69,6 +69,7 @@ class FakeHubAssetPort:
             icon_uri=self.item.icon_uri,
             tags=self.item.tags,
             package_name=self.item.package_name,
+            update_time=1_700_000_000_000,
         )
 
     async def resolve_download(self, request) -> HubResolvedDownload:
@@ -562,7 +563,7 @@ async def test_catalog_list_keeps_hub_card_when_same_named_local_exists(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("installed", [None, False, True])
-async def test_plugin_mine_requires_an_installed_local_package(
+async def test_plugin_mine_includes_local_draft_and_installed_package(
     extension_workspace: Path,
     installed: bool | None,
 ) -> None:
@@ -584,7 +585,7 @@ async def test_plugin_mine_requires_an_installed_local_package(
     direct_cards = catalog.list_plugin_packages({"filter": "mine"})
     legacy_cards = await catalog.list_plugin_packages_with_hub({"filter": "local"}, hub_port=hub)
 
-    expected_ids = ["css-style-editor"] if installed else []
+    expected_ids = ["css-style-editor"]
     assert [card["id"] for card in cards] == expected_ids
     assert [card["id"] for card in direct_cards] == expected_ids
     assert [(card["id"], card["installed"]) for card in legacy_cards] == [
@@ -592,6 +593,34 @@ async def test_plugin_mine_requires_an_installed_local_package(
     ]
     assert hub.list_calls == []
     assert json.loads((local / "manifest.json").read_text(encoding="utf-8")) == manifest
+
+
+@pytest.mark.asyncio
+async def test_plugin_mine_query_filters_local_drafts(extension_workspace: Path) -> None:
+    local = extension_workspace / "plugins" / "plugin_packages" / "local"
+    for package_id, display_name in (
+        ("alpha-plugin", {"zh": "销售洞察", "en": "Sales Insights"}),
+        ("beta-plugin", {"zh": "天气面板", "en": "Weather Panel"}),
+    ):
+        package = local / package_id
+        package.mkdir(parents=True)
+        (package / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "package_type": "plugin",
+                    "id": package_id,
+                    "display_name": display_name,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    cards = await catalog.list_plugin_packages_with_hub(
+        {"filter": "mine", "query": "sales"}
+    )
+
+    assert [card["id"] for card in cards] == ["alpha-plugin"]
+    assert cards.categories == [{"category": "", "count": 1}]
 
 
 @pytest.mark.asyncio
@@ -623,6 +652,9 @@ async def test_plugin_mine_preserves_installed_hub_identity(
     assert [(card["id"], card["packageName"], card["source"], card["installed"]) for card in cards] == (
         [("plugin-asset-uuid", "sales-plugin", "hub", True)] if installed else []
     )
+    if installed:
+        assert cards[0]["version"] == "1.2.3"
+        assert cards[0]["installedVersion"] == "1.2.3"
     assert hub.list_calls == []
 
 
@@ -734,6 +766,24 @@ async def test_remote_show_returns_metadata_without_downloading(
     assert not (
         extension_workspace / "plugins" / collection / "hub_preview"
     ).exists()
+
+
+def test_hub_detail_card_carries_update_time() -> None:
+    detail = HubAssetDetail(
+        kind="plugin",
+        asset_id="sales-pack",
+        version="1.0.0",
+        display_name="销售插件",
+        short_description="",
+        detail_description="",
+        icon_uri="",
+        tags=(),
+        update_time=1_700_000_000_000,
+    )
+
+    card = catalog._hub_card_with_capabilities(detail)
+
+    assert card["update_time"] == 1_700_000_000_000
 
 
 @pytest.mark.asyncio
@@ -1003,11 +1053,10 @@ async def test_install_keeps_prepared_package_when_connectors_pending_and_reuses
         entry["id"]: entry
         for entry in catalog.read_agent_template_marketplace_entries()
     }
-    assert market["sales-expert"] == {
-        "id": "sales-expert",
-        "source": "hub",
-        "installed": False,
-    }
+    assert market["sales-expert"]["id"] == "sales-expert"
+    assert market["sales-expert"]["source"] == "hub"
+    assert market["sales-expert"]["installed"] is False
+    assert market["sales-expert"]["update_time"] == 1_700_000_000_000
 
     state["crm"] = "connected"
     ok, payload = await catalog.install_equipment_from_hub_gated(
@@ -1026,6 +1075,11 @@ async def test_install_keeps_prepared_package_when_connectors_pending_and_reuses
     }
     assert market["sales-expert"]["installed"] is True
     assert market["sales-expert"]["source"] == "hub"
+    # Installing must not replace the Hub content time with the install time.
+    assert market["sales-expert"]["update_time"] == 1_700_000_000_000
+    shown = catalog.show_agent_template("sales-expert")
+    assert shown is not None
+    assert shown["update_time"] == 1_700_000_000_000
 
     catalog.uninstall_agent_template({"id": "sales-expert"})
     cards = await catalog.list_agent_templates_with_hub({}, hub_port=hub)

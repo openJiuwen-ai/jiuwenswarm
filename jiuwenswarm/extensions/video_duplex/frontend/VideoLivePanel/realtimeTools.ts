@@ -22,9 +22,12 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 export function parseRealtimeFunctionCall(event: Record<string, unknown>): RealtimeFunctionCall | null {
   if (event.type !== 'response.function_call_arguments.done') return null;
-  const name = String(event.name || '').trim();
-  const callId = String(event.call_id || '').trim();
-  const argumentsValue = event.arguments;
+  return validateRealtimeFunctionCall(String(event.name || ''), String(event.call_id || ''), event.arguments);
+}
+
+export function validateRealtimeFunctionCall(name: string, callId: string, argumentsValue: unknown): RealtimeFunctionCall | null {
+  name = name.trim();
+  callId = callId.trim();
   const rawArguments =
     typeof argumentsValue === 'string' ? argumentsValue.trim() : JSON.stringify(argumentsValue || {});
   const isDelegate = name === REALTIME_DELEGATE_TOOL_NAME;
@@ -98,7 +101,7 @@ export function createQwenOmniToolOutputEvent(callId: string, output: string): R
   };
 }
 
-export interface QwenOmniToolResultContext {
+export interface RealtimeToolResultContext {
   jobId: string;
   turnId?: string;
   question: string;
@@ -106,7 +109,7 @@ export interface QwenOmniToolResultContext {
 
 export function createQwenOmniToolFollowupEvent(
   brief: RealtimeBrief,
-  context?: QwenOmniToolResultContext,
+  context?: RealtimeToolResultContext,
   replyLanguage?: string,
 ): Record<string, unknown> {
   return {
@@ -127,7 +130,7 @@ export function createQwenOmniToolFollowupEvent(
 export function createQwenOmniBriefOutputEvent(
   callId: string,
   brief: RealtimeBrief,
-  context?: QwenOmniToolResultContext,
+  context?: RealtimeToolResultContext,
 ): Record<string, unknown> {
   return createQwenOmniToolOutputEvent(
     callId,
@@ -164,3 +167,20 @@ import type { RealtimeBrief } from './types.js';
 export type QwenOmniFunctionCall = RealtimeFunctionCall;
 export const parseQwenOmniFunctionCall = parseRealtimeFunctionCall;
 export const QWEN_OMNI_DELEGATE_TOOL_NAME = REALTIME_DELEGATE_TOOL_NAME;
+
+/** Compatibility type for the former tool helper API. */
+export type QwenOmniToolResultContext = RealtimeToolResultContext;
+
+export function createQwenOmniToolResultEvents(
+  callId: string,
+  brief: RealtimeBrief,
+  context?: QwenOmniToolResultContext,
+  replyLanguage?: string,
+): Array<Record<string, unknown>> {
+  return [
+    createQwenOmniBriefOutputEvent(callId, brief, context),
+    createQwenOmniToolFollowupEvent(brief, context, replyLanguage),
+    createQwenOmniResponseEvent(),
+  ];
+}
+

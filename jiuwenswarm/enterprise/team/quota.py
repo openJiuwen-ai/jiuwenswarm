@@ -32,7 +32,7 @@ from agent_gateway.enterprise.team.quota_policy import (
     _now,
     leader_spawn_names,
 )
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 from jiuwenswarm.enterprise.team.control_store import TEAM_ACTIVE_STATUSES, OwnerIdentity
 
 logger = logging.getLogger(__name__)
@@ -167,7 +167,8 @@ def _unleased_user_session_teams(
     if not identity.user_id or not identity.group_id or not identity.bot_id:
         return []
     try:
-        from jiuwenswarm.common.utils import build_tenant_key, get_agent_root_dir
+        from jiuwenswarm.common.paths import get_agent_root_dir
+        from jiuwenswarm.common.utils import build_tenant_key
 
         sessions_dir = get_agent_root_dir(
             build_tenant_key(identity.group_id, identity.bot_id, identity.user_id)

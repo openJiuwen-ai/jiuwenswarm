@@ -36,7 +36,7 @@ class _ws_ctx:
 
     def __enter__(self):
         ws_targets = [
-            "jiuwenswarm.common.utils.get_workspace_dir",
+            "jiuwenswarm.common.paths.get_workspace_dir",
             "jiuwenswarm.server.runtime.mcp.registry.get_workspace_dir",
             "jiuwenswarm.server.runtime.mcp.credential.get_workspace_dir",
             "jiuwenswarm.server.runtime.mcp.state_store.get_workspace_dir",

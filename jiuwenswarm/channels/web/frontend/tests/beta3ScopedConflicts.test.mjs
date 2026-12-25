@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
+import { loadCallback } from './loadProductionCallback.mjs';
 import { fileURLToPath } from 'node:url';
 import { build, transform } from 'esbuild';
 
@@ -17,22 +18,6 @@ async function compile(source) {
 }
 
 const app = read('App.tsx');
-const send = between(app, 'const handleSendMessage = useCallback(',
-  ', [disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, t]);');
-const dependencies = [
-  'sessionIdRef', 'sendMessage', 'useSessionStore', 'useWorkspaceStore', 'useChatStore',
-  'NEW_CONVERSATION_ID', 'isEnterprise', 'route', 'isConversationModelGroupBlocked',
-  'isMultiModelCollaborationEnabled', 'disposeInFlightHistoryHandles', 'restoreUnsentInput',
-  'parsePersistSessionCommand', 'creatingSessionRef', 'submitDesignComposer', 'navigate', 'toast', 't',
-];
-const { createSend } = await compile(`
-  export function createSend(dependencies) {
-    const { ${dependencies.join(', ')} } = dependencies;
-    return ${send};
-  }
-
-`);
-
 function sendFixture({ accepted = true, sessionId = 'session-1', design = false, onRestore } = {}) {
   const sent = [];
   const restored = [];
@@ -50,7 +35,8 @@ function sendFixture({ accepted = true, sessionId = 'session-1', design = false,
     refreshSessionWorkspace: async (session) => { refreshed.push(session.session_id); },
   };
   const creatingSessionRef = { current: false };
-  const fn = createSend({
+  const fn = loadCallback('App.tsx', 'handleSendMessage', {
+    canControlPermission: false, permissionDraftsRef: { current: {} }, permissionRequestsRef: { current: new Map() },
     sessionIdRef: { current: sessionId },
     sendMessage: async (...args) => { sent.push(args); return accepted; },
     useSessionStore: { getState: () => ({ getRuntime: () => ({ mode: 'agent' }),
@@ -89,7 +75,7 @@ for (const accepted of [true, false]) {
   test(`queued send retains its explicit options when the backend acceptance is ${accepted}`, async () => {
     const fixture = sendFixture({ accepted });
     const options = { queuedTaskId: '' };
-    assert.equal(await fixture.fn('queued', undefined, options), undefined);
+    assert.equal(await fixture.fn('queued', undefined, options), accepted ? 'session-1' : undefined);
     assert.deepEqual(fixture.sent, [['queued', 'session-1', undefined, options]]);
     assert.deepEqual(fixture.refreshed, []);
   });
@@ -97,7 +83,7 @@ for (const accepted of [true, false]) {
 
 test('design creation refreshes each project list once and preserves its existing completion contract', async () => {
   const fixture = sendFixture({ sessionId: 'new', design: true });
-  assert.equal(await fixture.fn('draw a poster'), undefined);
+  assert.equal(await fixture.fn('draw a poster'), 'design-1');
   assert.deepEqual(fixture.projectReads, ['projects', 'project-1']);
   assert.deepEqual(fixture.sent, []);
   assert.equal(fixture.creatingSessionRef.current, false);

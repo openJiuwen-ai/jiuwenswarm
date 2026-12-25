@@ -245,6 +245,9 @@ class HubClient(HubAssetPort):
         page: int = 1,
         page_size: int = 100,
         search_keyword: str = "",
+        category_id: str = "",
+        order_by: str = "",
+        desc: bool = True,
     ) -> HubPage:
         normalized_type = str(plugin_type or "").strip()
         if not normalized_type:
@@ -257,6 +260,13 @@ class HubClient(HubAssetPort):
         normalized_query = str(search_keyword or "").strip()
         if normalized_query:
             params["search_keyword"] = normalized_query
+        normalized_category = str(category_id or "").strip()
+        if normalized_category:
+            params["category_id"] = normalized_category
+        normalized_order = str(order_by or "").strip()
+        if normalized_order:
+            params["order_by"] = normalized_order
+            params["desc"] = "true" if desc else "false"
         payload = await self.transport.get_data("/api/v1/plugins", params=params)
         try:
             return HubPage.from_payload(payload)
@@ -409,6 +419,9 @@ class HubClient(HubAssetPort):
             page=request.page,
             page_size=request.page_size,
             search_keyword=request.query,
+            category_id=request.category_id,
+            order_by=request.order_by,
+            desc=request.desc,
         )
         items: list[HubAssetSummary] = []
         for item in page.items:
@@ -426,6 +439,14 @@ class HubClient(HubAssetPort):
                     tags=item.tags,
                     package_name=item.name,
                     category_name=item.category_name,
+                    category_id=item.category_id,
+                    update_time=item.update_time,
+                    publisher_name=item.publisher_name,
+                    install_count=item.install_count,
+                    view_count=item.view_count,
+                    like_count=item.like_count,
+                    star_count=item.star_count,
+                    hot_score=item.hot_score,
                 )
             )
         return HubSearchPage(
@@ -468,6 +489,13 @@ class HubClient(HubAssetPort):
             permissions=detail.permissions,
             has_server_script=detail.has_server_script,
             checksum_sha256=detail.checksum_sha256,
+            update_time=detail.update_time or item.update_time,
+            publisher_name=detail.publisher_name or item.publisher_name,
+            install_count=detail.install_count or item.install_count,
+            view_count=detail.view_count or item.view_count,
+            like_count=detail.like_count or item.like_count,
+            star_count=detail.star_count or item.star_count,
+            hot_score=detail.hot_score or item.hot_score,
         )
 
     async def resolve_download(

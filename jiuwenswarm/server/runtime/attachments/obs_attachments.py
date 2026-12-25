@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 from jiuwenswarm.common.obs_files import AttachmentStore, object_prefix
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.attachments.document_attachments import (
     is_forbidden_document,
 )

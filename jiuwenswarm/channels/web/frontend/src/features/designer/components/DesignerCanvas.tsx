@@ -105,8 +105,7 @@ function DesignerCanvasInner({ graph }: DesignerCanvasProps) {
   const removeNodes = useDesignerStore((state) => state.removeNodes);
   const setSelectedNodeId = useDesignerStore((state) => state.setSelectedNodeId);
   const selectedNodeId = useDesignerStore((state) => state.selectedNodeId);
-  const bootstrapInProgress = useDesignerStore((state) => state.bootstrapInProgress);
-  const canvasLocked = bootstrapInProgress || isDesignerPreviewGraph(graph);
+  const canvasLocked = isDesignerPreviewGraph(graph);
   const editingLocked = useDesignerGraphEditingLocked();
   const canvasTool = useDesignerUiStore((state) => state.canvasTool);
   const setCanvasTool = useDesignerUiStore((state) => state.setCanvasTool);
@@ -395,10 +394,14 @@ function DesignerCanvasInner({ graph }: DesignerCanvasProps) {
             existing: graphRef.current.nodes,
             position,
           });
-          node.output_ref = uploadOutputRef(node.type, stored);
+          // buildNodeFromLibraryAsset may have deduped node.label against an
+          // existing canvas label; carry that same name into output_ref/config
+          // so the assets panel (which reads output_ref.label) still agrees.
+          const storedWithLabel = { ...stored, filename: node.label };
+          node.output_ref = uploadOutputRef(node.type, storedWithLabel);
           node.config = uploadedNodeConfig(
             node.config as Record<string, unknown>,
-            stored,
+            storedWithLabel,
             asset.id,
           ) as DesignerGraphNode['config'];
           addDomainNode(node);

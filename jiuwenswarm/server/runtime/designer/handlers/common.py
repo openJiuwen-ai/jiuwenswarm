@@ -26,7 +26,7 @@ from jiuwenswarm.common.schema.designer_graph import (
     node_config,
     node_pipeline,
 )
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_agent_workspace_dir,  # re-exported; image/compose handlers call it on this module
     get_default_project_session_workspace_dir,
 )
@@ -794,7 +794,7 @@ def note_media_settings_gap(ctx: object, kind: str, where: str) -> str | None:
     Settings > Agent writes only to ``.env``, so reload it first; otherwise a
     slot the user just fixed is reported from stale ``os.environ`` values.
     """
-    from jiuwenswarm.common.utils import get_env_file
+    from jiuwenswarm.common.paths import get_env_file
     from jiuwenswarm.dotenv_early import load_dotenv_runtime
     from jiuwenswarm.server.runtime.designer import media_generation
 
@@ -836,7 +836,7 @@ async def generate_designer_image(
     """
     import asyncio
 
-    from jiuwenswarm.common.utils import get_env_file
+    from jiuwenswarm.common.paths import get_env_file
     from jiuwenswarm.dotenv_early import load_dotenv_runtime
     from jiuwenswarm.server.runtime.designer import media_generation
 
@@ -869,31 +869,16 @@ async def generate_designer_image(
     for attempt in range(1, attempts + 1):
         async with sem:
             try:
-                tool_input = {
-                    "prompt": prompt,
-                    "size": size,
-                    "reference_images": refs or None,
-                }
-                from jiuwenswarm.server.runtime.designer.trajectory import (
-                    current_trajectory_span,
+                image_timeout = media_generation.image_tool_timeout_seconds()
+                result = await asyncio.wait_for(
+                    media_generation.generate_image(
+                        prompt,
+                        size=size,
+                        reference_images=refs or None,
+                        save_dir=save_dir,
+                    ),
+                    timeout=image_timeout,
                 )
-
-                with current_trajectory_span(
-                    action="tool_call",
-                    tool="image_generation",
-                    phase="tool",
-                    detail={"attempt": attempt, "input": tool_input},
-                ):
-                    image_timeout = media_generation.image_tool_timeout_seconds()
-                    result = await asyncio.wait_for(
-                        media_generation.generate_image(
-                            prompt,
-                            size=size,
-                            reference_images=refs or None,
-                            save_dir=save_dir,
-                        ),
-                        timeout=image_timeout,
-                    )
             except asyncio.TimeoutError:
                 last_error = (
                     "image generation timed out after "

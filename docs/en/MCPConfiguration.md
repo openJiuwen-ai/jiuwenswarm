@@ -74,6 +74,30 @@ The `servers` field is a YAML list. An omitted or blank value is treated as an e
 | **sse** | Remote HTTP servers | Server-Sent Events protocol. Suitable for existing HTTP servers |
 | **streamable-http** | Remote HTTP servers (recommended) | HTTP-based streaming protocol with better performance than SSE. Recommended for remote servers |
 
+### Windows troubleshooting: tools are listed but the first call times out
+
+If a local Python `stdio` server responds to `tools/list` but the first call to a numerical tool hangs, check whether the tool imports a module such as `scipy.linalg` inside its handler. On some Windows systems, loading a numerical library for the first time can block while a background thread is reading from the stdin pipe. See the [upstream MCP Python SDK discussion](https://github.com/modelcontextprotocol/python-sdk/issues/2832#issuecomment-4680570691).
+
+If you maintain the **server**, import the submodule the tool uses before starting the `stdio` transport. This example uses the MCP Python SDK and SciPy.
+
+```python
+from mcp.server.fastmcp import FastMCP
+from scipy.linalg import norm
+
+mcp = FastMCP("vector")
+
+
+@mcp.tool()
+def length() -> float:
+    return float(norm([3.0, 4.0]))
+
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")
+```
+
+Start a fresh server process over `stdio`, list the tools, then immediately call `length`. It should return `5.0`. To reproduce the issue on affected systems, move `from scipy.linalg import norm` inside `length` and repeat the test in a fresh process. Setting `OPENBLAS_NUM_THREADS=1` alone may still leave the call blocked.
+
 ---
 
 ## Agent-Side Management Commands

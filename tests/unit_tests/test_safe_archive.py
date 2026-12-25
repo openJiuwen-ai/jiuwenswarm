@@ -537,6 +537,17 @@ def test_extract_single_top_level_file_has_no_root_name(tmp_path):
     assert extracted.root_name is None
 
 
+def test_extract_top_level_file_with_single_dir_has_no_root_name(tmp_path):
+    """顶层文件 + 单个目录属于混合根，不能被当作单根包。"""
+    zip_path = tmp_path / "mixed.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr("pkg/a.txt", "1")
+        archive.writestr("readme.txt", "2")
+    extracted = extract_archive_safely(zip_path, tmp_path / "dest")
+    assert extracted.files == ("pkg/a.txt", "readme.txt")
+    assert extracted.root_name is None
+
+
 def test_extract_converges_corrupt_zip_to_invalid_package(tmp_path):
     zip_path = tmp_path / "broken.zip"
     zip_path.write_bytes(b"PK\x03\x04 not really a zip payload")

@@ -59,28 +59,28 @@ def _get_agent_workspace_dir():
 # leaks str-returning stubs into every later test in the session). Patch
 # only the two attrs we need; restore immediately after importing the
 # module under test so other test modules can collect.
-import jiuwenswarm.common.utils as utils_stub  # noqa: E402
+import jiuwenswarm.common.paths as paths_stub  # noqa: E402
 
-_saved_get_config_file = utils_stub.get_config_file
-_saved_get_agent_workspace_dir = utils_stub.get_agent_workspace_dir
+_saved_get_config_file = paths_stub.get_config_file
+_saved_get_agent_workspace_dir = paths_stub.get_agent_workspace_dir
 
-utils_stub.get_config_file = _get_config_file
-utils_stub.get_agent_workspace_dir = _get_agent_workspace_dir
+paths_stub.get_config_file = _get_config_file
+paths_stub.get_agent_workspace_dir = _get_agent_workspace_dir
 
 from jiuwenswarm.agents.harness.common.memory import external_memory_config as emc  # noqa: E402
 
-utils_stub.get_config_file = _saved_get_config_file
-utils_stub.get_agent_workspace_dir = _saved_get_agent_workspace_dir
+paths_stub.get_config_file = _saved_get_config_file
+paths_stub.get_agent_workspace_dir = _saved_get_agent_workspace_dir
 
 
 @pytest.fixture(autouse=True)
 def _isolate_utils_stubs():
     """Re-apply utils stubs for this module's tests, restore after."""
-    utils_stub.get_config_file = _get_config_file
-    utils_stub.get_agent_workspace_dir = _get_agent_workspace_dir
+    paths_stub.get_config_file = _get_config_file
+    paths_stub.get_agent_workspace_dir = _get_agent_workspace_dir
     yield
-    utils_stub.get_config_file = _saved_get_config_file
-    utils_stub.get_agent_workspace_dir = _saved_get_agent_workspace_dir
+    paths_stub.get_config_file = _saved_get_config_file
+    paths_stub.get_agent_workspace_dir = _saved_get_agent_workspace_dir
 
 
 # ---------------------------------------------------------------------------

@@ -17,8 +17,8 @@ test('selects the backend-owned marketplace filter for each asset page', () => {
   assert.equal(equipmentListFilter('agent', 'mine'), 'mine');
   assert.equal(equipmentListFilter('plugin', 'catalog'), 'builtin+hub');
   assert.equal(equipmentListFilter('plugin', 'mine'), 'mine');
-  assert.equal(equipmentListFilter('mcp', 'catalog'), 'builtin');
-  assert.equal(equipmentListFilter('mcp', 'mine'), 'local');
+  assert.equal(equipmentListFilter('mcp', 'catalog'), 'plaza');
+  assert.equal(equipmentListFilter('mcp', 'mine'), 'mine');
 });
 
 test('normalizes Hub and local package identities without using display names', () => {

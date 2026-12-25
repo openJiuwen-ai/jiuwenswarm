@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 import pytest
 from websockets.asyncio.server import ServerConnection, serve
 
-from agent_gateway.routing.agent_client import WebSocketAgentServerClient
+from agent_gateway.southbound.data.websocket import WebSocketConnection
 from e2a.models import E2AEnvelope
 from e2a.wire_codec import encode_agent_chunk_for_wire, parse_agent_server_wire_chunk
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
@@ -180,7 +180,7 @@ async def test_gateway_keeps_receiving_until_facade_and_execution_complete(
     swarm, request = _completion_stream(monkeypatch, FakeAdapter(), finalize)
     coordinator = RuntimeSessionCoordinator()
     await coordinator.register_session(request.session_id, "web")
-    client = WebSocketAgentServerClient(ping_interval=None)
+    client = WebSocketConnection(ping_interval=None)
     received: list[AgentResponseChunk] = []
 
     async def handle(socket: ServerConnection) -> None:

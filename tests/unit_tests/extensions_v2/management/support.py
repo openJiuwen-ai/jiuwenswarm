@@ -4,12 +4,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from zipfile import ZipFile
 
 from openjiuwen.core.events import Event, ExtensionEventBus
+
+
+async def wait_for_state(ready: Callable[[], bool], description: str, *, timeout: float = 30.0) -> None:
+    """Wait for a visible result without taking ownership of the worker task."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not ready():
+        if loop.time() >= deadline:
+            raise AssertionError(f"Timed out after {timeout:g}s waiting for {description}")
+        await asyncio.sleep(0.1)
 
 
 EMPTY_EXTENSION = """\
@@ -146,6 +157,32 @@ def write_package(
         entry.parent.mkdir(parents=True, exist_ok=True)
         entry.write_text(module_source or EMPTY_EXTENSION, encoding="utf-8")
     return package
+
+
+def browser_zip(
+    directory: Path, name: str, version: str = "1.0.0", *, dependency: str = "", host: str = "",
+    enabled: bool | None = None, valid: bool = True, display_name: dict[str, str] | None = None,
+) -> Path:
+    path = directory / f"{name}-{version}.zip"
+    requires = {}
+    if dependency:
+        requires["packages"] = [{"id": dependency, "version": ">=1.0.0"}]
+    if host:
+        requires["host"] = host
+    document = {
+        "schemaVersion": 1, "package_type": "extension",
+        "package": {"id": name, "version": version, "domain": "webui"},
+        "frontend": {"entry": "assets/index.js"}, "requires": requires,
+    }
+    if display_name:
+        document["display"] = {"name": display_name}
+    if enabled is not None:
+        document["enable"] = enabled
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(document))
+        if valid:
+            archive.writestr("assets/index.js", "export function register() {}")
+    return path
 
 
 def archive_package(root: Path, *, suffix: str = ".zip") -> Path:

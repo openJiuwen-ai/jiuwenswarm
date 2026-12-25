@@ -13,7 +13,19 @@ def test_default_model_config_does_not_set_context_window():
     assert "context_window" not in model_config
 
 
-def test_default_model_group_routing_timeout_matches_single_model():
+def test_default_model_stream_timeouts():
+    repo_root = Path(__file__).resolve().parents[2]
+    config_file = repo_root / "jiuwenswarm" / "resources" / "config.yaml"
+    models = yaml.safe_load(config_file.read_text(encoding="utf-8"))["models"]
+
+    assert models["stream_first_chunk_timeout"] == 300
+    assert models["stream_idle_timeout"] == 180
+    client = models["defaults"][0]["model_client_config"]
+    assert "stream_first_chunk_timeout" not in client
+    assert "stream_idle_timeout" not in client
+
+
+def test_default_model_group_routing_timeouts():
     repo_root = Path(__file__).resolve().parents[2]
     config_file = repo_root / "jiuwenswarm" / "resources" / "config.yaml"
     models = yaml.safe_load(config_file.read_text(encoding="utf-8"))["models"]
@@ -77,6 +89,25 @@ def test_default_round_level_compressor_config_uses_context_ratio():
         assert "tokens_threshold" not in round_level_config
 
 
+def test_default_compressor_configs_enable_streaming():
+    repo_root = Path(__file__).resolve().parents[2]
+    config_files = [
+        repo_root / "jiuwenswarm" / "resources" / "config.yaml",
+        repo_root / "jiuwenswarm" / "resources" / "config.team.distributed.leader.yaml",
+        repo_root / "jiuwenswarm" / "resources" / "config.team.distributed.teammate.yaml",
+    ]
+
+    for config_file in config_files:
+        data = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+        context_config = data["react"]["context_engine_config"]
+        for key in (
+            "dialogue_compressor_config",
+            "current_round_compressor_config",
+            "round_level_compressor_config",
+        ):
+            assert context_config[key]["use_streaming"] is True
+
+
 def test_distributed_team_configs_separate_heartbeat_jobs_and_health_check():
     repo_root = Path(__file__).resolve().parents[2]
     config_files = [
@@ -137,6 +168,7 @@ def test_default_ttse_config_is_disabled():
     assert react["ttse"]["evolve_enabled"] is True
     assert react["ttse"]["inject_enabled"] is True
     assert react["ttse"]["dream_enabled"] is True
+    assert react["ttse"]["review_interval"] == 5
     assert "trajectory_export_enabled" not in react["ttse"]
     assert "trajectory_export_path" not in react["ttse"]
     assert "dream_interval" not in react["ttse"]

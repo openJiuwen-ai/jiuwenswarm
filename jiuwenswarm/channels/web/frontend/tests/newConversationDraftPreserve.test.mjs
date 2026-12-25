@@ -36,6 +36,8 @@ function firstSendFixture(t, overrides = {}) {
   });
   const send = loadCallback('App.tsx', 'handleSendMessage', {
     NEW_CONVERSATION_ID, sessionIdRef, useChatStore, useSessionStore, registerCreatedConversation,
+    permissionDraft: undefined, setPermissionDrafts: noop, canControlPermission: false,
+    permissionDraftsRef: { current: {} }, permissionRequestsRef: { current: new Map() },
     moveConversationDraft, restoreUnsentInput, isEnterprise: () => false, route: { kind: 'chat-new' },
     useWorkspaceStore: { getState: () => ({ workMode: 'chat', upsertSession: noop }) },
     usePlanStore: { getState: () => ({ isActive: () => false, removeRuntime: noop }) },
@@ -110,6 +112,8 @@ for (const keepNewDraft of [false, true]) {
     const submitted = { text: 'first', skillPositions: [{ name: 'original', offset: 2 }], selectedSkills: ['original'] };
     const newer = { text: 'next', skillPositions: [{ name: 'follow-up', offset: 3 }], selectedSkills: ['follow-up'] };
     const wireText = '{{skill:original}}first';
+    chat.setInputValue(NEW_CONVERSATION_ID, submitted.text, submitted.skillPositions);
+    session.addSelectedSkill(NEW_CONVERSATION_ID, 'original');
     const pending = send(wireText, undefined, undefined, submitted);
     if (keepNewDraft) {
       chat.setInputValue(NEW_CONVERSATION_ID, newer.text, newer.skillPositions);
@@ -128,7 +132,7 @@ for (const keepNewDraft of [false, true]) {
   });
 }
 
-// Use the real submit handler so App observes the selection after the welcome editor is cleared.
+// Keep the editor intact until App reports whether the handoff succeeded.
 async function submitWelcomeSkill(fixture, route) {
   const inputRef = { current: document.createElement('div') };
   inputRef.current.innerHTML = '<span contenteditable="false" data-skill="original">original</span> draft';
@@ -138,6 +142,8 @@ async function submitWelcomeSkill(fixture, route) {
   fixture.chat.setInputValue(NEW_CONVERSATION_ID, ' draft', [{ name: 'original', offset: 0 }]);
   let completion;
   const submit = loadCallback(path, 'handleSubmit', {
+    submittingSessionsRef: { current: new Set() }, setSubmittingSessions() {}, permissionChangeWaitsForIdle: false,
+    i18n: { language: 'en' }, normalizePreferenceLanguage: language => language, useSessionStore,
     composerDisabled: false, isListening: false, isTranscribing: false, modelGroupSendBlocked: false,
     ptcDisabledReadOnly: false, ptcNeedsFullAccess: false,
     enterprise: false, isInterruptible: fixture.chat.getRuntime(NEW_CONVERSATION_ID).isProcessing,
@@ -153,11 +159,42 @@ async function submitWelcomeSkill(fixture, route) {
     readComposerText, readComposerSkillPositions, materializeComposerSkills, useChatStore,
     buildSubmitContent: text => text, clearSelectedSkills: fixture.session.clearSelectedSkills,
     NEW_CONVERSATION_ID, promptWaitsForModeSwitch: () => false,
-    onSubmit: (text, media, options) => { completion = fixture.send(text, media, undefined, options?.submittedDraft); },
-    setAttachments: noop, setAttachmentAlerts: noop, setComposerSuggestion: noop,
+    onSubmit: (text, media, options) => {
+      completion = fixture.send(text, media, undefined, options?.submittedDraft);
+      return completion.then(Boolean);
+    },
+    setAttachments: noop, setAttachmentAlerts: noop, setComposerSuggestion: noop, clearAttachmentDrafts: noop,
   });
-  await submit();
-  return { completion, editor: inputRef.current };
+  const finished = submit();
+  if (route === 'design') await finished;
+  return { completion, finished, editor: inputRef.current };
+}
+
+for (const accepted of [true, false]) {
+  test(`welcome handoff consumes the retained prompt only on acceptance (accepted=${accepted})`, async t => {
+    const target = `first-send-${accepted}`;
+    const fixture = firstSendFixture(t, {
+      sendMessage: async (content, sessionId, _media, options) => {
+        assert.equal(content, '{{skill:original}} draft');
+        assert.equal(sessionId, target);
+        assert.deepEqual(options.submittedDraft.selectedSkills, ['original']);
+        assert.equal(fixture.chat.getRuntime(target).inputValue, '');
+        assert.deepEqual(fixture.chat.getRuntime(target).inputSkillPositions, []);
+        assert.deepEqual(fixture.session.getRuntime(target).selectedSkills, []);
+        return accepted;
+      },
+    });
+    const { editor, finished } = await submitWelcomeSkill(fixture, 'chat');
+    assert.equal(readComposerText(editor), ' draft');
+    assert.deepEqual(fixture.session.getRuntime(NEW_CONVERSATION_ID).selectedSkills, ['original']);
+    fixture.finishCreation({ session_id: target });
+    await finished;
+    assert.equal(fixture.sessionIdRef.current, target);
+    assert.equal(fixture.chat.getRuntime(NEW_CONVERSATION_ID).inputValue, '');
+    assert.equal(fixture.chat.getRuntime(target).inputValue, accepted ? '' : ' draft');
+    assert.deepEqual(fixture.chat.getRuntime(target).inputSkillPositions, accepted ? [] : [{ name: 'original', offset: 0 }]);
+    assert.deepEqual(fixture.session.getRuntime(target).selectedSkills, accepted ? [] : ['original']);
+  });
 }
 
 test('a team follow-up typed during welcome session creation stays in the new session draft', async t => {
@@ -189,11 +226,13 @@ test('a welcome goal retains its skill in the created session and sends the orig
     queueOrAddGoalObjectiveMessage: (...args) => queued.push(args),
     setGoalObjective: (...args) => goals.push(args),
   });
-  const { completion, editor } = await submitWelcomeSkill(fixture, 'goal');
-  assert.equal(editor.textContent, '');
+  const { completion, editor, finished } = await submitWelcomeSkill(fixture, 'goal');
+  assert.equal(readComposerText(editor), ' draft');
   assert.ok(completion);
   fixture.finishCreation({ session_id: 'goal-session' });
   assert.equal(await completion, 'goal-session');
+  await finished;
+  assert.equal(editor.textContent, '');
   assert.deepEqual(goals, [['goal-session', '{{skill:original}} draft']]);
   assert.deepEqual(queued, goals);
   assert.deepEqual(fixture.sends, []);
@@ -306,4 +345,24 @@ test('empty drafts preserve the order of skill-only chips when reset', () => {
   useChatStore.getState().setInputValue(NEW_CONVERSATION_ID, '', positions);
   resetNewConversationRuntime({ mode: 'agent', selectedModelName: null });
   assert.deepEqual(useChatStore.getState().getRuntime(NEW_CONVERSATION_ID).inputSkillPositions, positions);
+});
+
+test('Team creation seeds the real session without replacing a newer binding', () => {
+  const id = 'created-team-permission';
+  const store = useSessionStore.getState();
+  const settings = { mode: 'team', selectedModelName: null };
+  const initial = { profile: 'full_access', revision: 0 };
+  const bound = { profile: 'default', revision: 1, bound_team_name: 'team' };
+  const sessions = store.sessions;
+  try {
+    registerCreatedConversation(id, settings, 0, 'hello', { permission_selection: initial });
+    assert.deepEqual(store.getRuntime(id).permissionSelection, initial);
+    store.setSessionPermissionSelection(id, bound);
+    store.setSessionPermissionSelection(id, initial);
+    assert.deepEqual(store.getRuntime(id).permissionSelection, bound);
+  } finally {
+    store.removeRuntime(id);
+    useChatStore.getState().removeRuntime(id);
+    useSessionStore.setState({ sessions });
+  }
 });

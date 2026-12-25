@@ -38,6 +38,8 @@ export interface TeamRosterSnapshot {
   departed_members?: unknown;
   members_source?: string;
   members_live?: boolean;
+  /** The leader's own state; the roster never lists the leader. */
+  leader?: unknown;
 }
 
 export function readSnapshotRoster(

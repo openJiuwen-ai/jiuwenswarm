@@ -250,9 +250,15 @@ class SandboxManager:
         self._policy_epoch = 0
         self._policy_cache_lock = threading.Lock()
         self._resolved_policy_cache: OrderedDict[tuple[int, str, str], SecurityPolicy] = OrderedDict()
-        self._replace_default_policy(
-            self.update_store.resolve(base_policy) if self._policy_updates_enabled else base_policy
-        )
+        # 启动参数（JIUWENBOX_POLICY_PATH / 内置 YAML）是默认策略。
+        # update_policy.yaml 只记录本次进程内的运行时合并，下次启动不读它。
+        if self._policy_updates_enabled and self.update_store.path.is_file():
+            logger.info(
+                "Ignoring persisted default policy at %s; startup policy is %s",
+                self.update_store.path,
+                getattr(self.policy_reader, "policy_path", self.policy_reader),
+            )
+        self._replace_default_policy(base_policy)
 
         self._lock = asyncio.Lock()
         self._create_concurrency = create_concurrency()
@@ -2337,7 +2343,8 @@ class SandboxManager:
         When ``update_default_policy`` is true the (full sandbox) fragment is
         deep-merged into ``self.policy`` and the result is written to
         ``update_policy.yaml`` (single merged document, overwritten each time).
-        On restart that file becomes the default policy when present.
+        The next process start ignores that file and loads
+        ``JIUWENBOX_POLICY_PATH`` (or the bundled YAML) again.
         The warm pool then adopts that policy: parked sandboxes that no longer
         match are discarded and later refills use the new template.
         ``timeout`` changes also restart the idle reaper.

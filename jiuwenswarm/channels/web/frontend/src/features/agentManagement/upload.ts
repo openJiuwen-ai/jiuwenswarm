@@ -40,7 +40,7 @@ export function mapLocalPackageImportError(
   if (/missing README\.md/i.test(text)) {
     return translate(keys.readme);
   }
-  if (/missing\/corrupt manifest\.json/i.test(text)) {
+  if (/missing\/corrupt manifest\.json/i.test(text) || /\bmust contain (?:a )?manifest\.json\b/i.test(text)) {
     return translate(keys.manifest);
   }
   if (keys.persona && /persona/i.test(text)) {

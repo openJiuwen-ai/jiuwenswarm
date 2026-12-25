@@ -11,7 +11,12 @@ export type InfoSection = 'requirement' | 'start' | 'data';
 export type StartStep = 'restart' | 'openPane' | 'connect' | 'trust';
 
 /** The plugin plaza category of every suite card (办公效率). */
-export const SUITE_CATEGORY = 'Office Productivity';
+export const SUITE_CATEGORY = 'Office & Productivity';
+
+/** Hub labels have appeared both with and without "&"; either selects the suites. */
+export function isOfficeSuiteCategory(label: string): boolean {
+  return label.replace(/&/g, '').replace(/\s+/g, ' ').trim().toLowerCase() === 'office productivity';
+}
 
 /**
  * What the detail page shows for each suite: its apps in order, sections and start steps.

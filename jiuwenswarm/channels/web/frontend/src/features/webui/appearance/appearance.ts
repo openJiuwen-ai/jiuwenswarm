@@ -1,21 +1,25 @@
 /**
  * 受控外观的部件校验与下行快照（Gateway S_08 第 2、4 节）。
- * Gateway `webui/appearance.py` 执行同样的规则；两端共用 gatewayAppearanceCases.json。
+ * Gateway 快照保留原有部件协议，页内视图可声明工作台区域与头像。
  */
 
 import { validMediaURL } from '../catalog/components/mediaSurface.ts';
 
 export const WEBUI_APPEARANCE_EVENT = 'webui.appearance';
 
-/** Every part, in snapshot order. */
-export const APPEARANCE_PARTS = ['colors', 'identity', 'welcome', 'mascot'] as const;
+/** Keep the Gateway snapshot vocabulary independent of page-only extensions. */
+const GATEWAY_PARTS = ['colors', 'identity', 'welcome', 'mascot'] as const;
+export const APPEARANCE_PARTS = [...GATEWAY_PARTS, 'replyAvatar', 'subagentAvatar', 'teamMemberAvatars'] as const;
 export type WebUIAppearancePart = (typeof APPEARANCE_PARTS)[number];
 
 /** Work modes the welcome text can address; host defaults cover the rest. */
 export const WELCOME_MODES = ['work', 'code', 'design'] as const;
 export type WebUIWelcomeMode = (typeof WELCOME_MODES)[number];
 
-/** Decorative variables a package may set directly; text and surfaces stay host-owned. */
+/**
+ * Variables a package may set directly (Gateway S_08 §2.2): decorative highlights, the sidebar surfaces, hover
+ * surfaces of the navigation, and the conversation's bubbles and text. Other text and surfaces stay host-owned.
+ */
 export const APPEARANCE_TOKEN_NAMES: readonly string[] = [
   '--color-scrollbar-thumb',
   '--color-sidebar-nav-active',
@@ -25,16 +29,28 @@ export const APPEARANCE_TOKEN_NAMES: readonly string[] = [
   '--color-action-primary-subtle',
   '--color-action-primary-glow',
   '--color-border-accent',
+  '--color-sidebar-surface',
+  '--color-settings-nav-surface',
+  '--color-surface-floating',
+  '--color-sidebar-action-hover',
+  '--color-conversation-active-hover-surface',
+  '--color-icon-btn-hover-surface',
+  '--color-chat-bubble-user',
+  '--color-chat-bubble-assistant',
+  '--color-chat-message-text',
+  '--color-chat-message-meta',
 ];
 
 export const DEFAULT_SURFACE_OPACITY = 0.86;
 export const MAX_NAME_CHARS = 32;
 export const MAX_WELCOME_CHARS = 64;
 export const MIN_HOVER_MS = 500;
-export const MAX_HOVER_MS = 10_000;
+const GATEWAY_MAX_HOVER_MS = 10_000;
+export const MAX_HOVER_MS = 30_000;
 export const MAX_HIGHLIGHT_COLORS = 2;
 const MIN_SURFACE_OPACITY = 0.3;
 const COLOR_FIELDS = ['accent', 'surface', 'surfaceOpacity', 'tokens'];
+const PAGE_COLOR_FIELDS = [...COLOR_FIELDS, 'surfaces'];
 const LANGUAGES = ['zh', 'en'] as const;
 const IMAGE_SUFFIXES = ['.png', '.webp', '.svg', '.gif'];
 const ACCENT = /^#[0-9A-Fa-f]{6}$/;
@@ -46,8 +62,16 @@ const RGBA = new RegExp(`^rgba\\(${CHANNEL},${CHANNEL},${CHANNEL},${ALPHA}\\)$`)
 // Python's unicodedata categories Cc, Zl and Zp.
 const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]/u;
 
-/** The colors part. */
+const BACKGROUND_FIELDS = [
+  'backgroundColor',
+  'backgroundImage',
+  'backgroundPosition',
+  'backgroundSize',
+  'backgroundRepeat',
+] as const;
+type RegionBackground = Partial<Record<(typeof BACKGROUND_FIELDS)[number], string>>;
 export interface WebUIColors {
+  surfaces?: Partial<Record<'sidebar' | 'newConversation', RegionBackground>>;
   accent?: string;
   surface?: 'opaque' | 'translucent';
   surfaceOpacity?: number;
@@ -58,15 +82,24 @@ export type WebUILocalizedText = Readonly<Partial<Record<'zh' | 'en', string>>>;
 
 /** Brand name, logo and tab icon; `favicon` is already filled from `logo` when omitted. */
 export interface WebUIIdentity {
+  /** A page package may set an empty name to leave it out of the welcome line. */
   name?: string;
   logo?: string;
   favicon?: string;
+  sidebarLogo?: string;
+  splash?: {
+    kind: 'image' | 'html';
+    src: string;
+    layout?: 'center' | 'viewport';
+    label?: WebUILocalizedText;
+    poster?: string;
+  };
 }
 
 /** What the welcome highlight colours: the brand name only, or the whole line. */
 export type WebUIHighlightScope = 'brand' | 'line';
 
-/** The second half of the welcome line, and the colour of the brand name before it. */
+/** The second half of the welcome line; a page package may leave a text empty to leave it out. */
 export interface WebUIWelcome {
   default?: WebUILocalizedText;
   modes?: Readonly<Partial<Record<WebUIWelcomeMode, WebUILocalizedText>>>;
@@ -80,19 +113,48 @@ export interface WebUIMascot {
   src: string;
   hoverSrc?: string;
   hoverMs?: number;
+  playOn?: 'hover' | 'enter';
 }
+
+const REPLY_AVATAR_STATES = ['default', 'generating', 'done', 'error', 'question', 'cancelled'] as const;
+export type WebUIReplyAvatar = Partial<Record<(typeof REPLY_AVATAR_STATES)[number], string>>;
+
+const SUBAGENT_AVATAR_STATES = ['default', 'running', 'done', 'error', 'cancelled'] as const;
+const TEAM_AVATAR_STATES = [
+  'default',
+  'running',
+  'done',
+  'error',
+  'question',
+  'cancelled',
+  'restarting',
+  'dormant',
+  'shutdown',
+] as const;
+export type TeamAvatarState = (typeof TEAM_AVATAR_STATES)[number];
+export type WebUITeamAvatar = Partial<Record<TeamAvatarState, string>>;
+export type WebUIMemberAvatar = WebUITeamAvatar & { memberId?: string; role?: 'leader' };
 
 export interface WebUIAppearanceParts {
   colors: WebUIColors;
   identity: WebUIIdentity;
   welcome: WebUIWelcome;
   mascot: WebUIMascot;
+  replyAvatar: WebUIReplyAvatar;
+  subagentAvatar: Partial<Record<(typeof SUBAGENT_AVATAR_STATES)[number], string>>;
+  teamMemberAvatars: WebUIMemberAvatar[];
 }
 
 /** What one `ops.appearance.apply` call sets (a value) or withdraws (null) per part. */
 export type WebUIAppearanceChange = { [P in WebUIAppearancePart]?: WebUIAppearanceParts[P] | null };
 
+export interface AppearanceSource {
+  version: string;
+  activation: string;
+}
+
 export interface WebUIAppearancePartValue<T> {
+  source?: AppearanceSource;
   packageId: string;
   value: T;
 }
@@ -120,12 +182,80 @@ export function validColor(value: unknown): boolean {
   return !!match && match.slice(1, 4).every((channel) => Number(channel) <= 255);
 }
 
+const GRADIENT_FUNCTION = /^(?:repeating-)?(?:linear|radial|conic)-gradient$/i;
+const GRADIENT_VALUE_FUNCTION = /^(?:rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color(?:-mix)?|calc|min|max|clamp)$/i;
+
+// Only a single package image can load a resource. The browser interprets gradient syntax.
+export function backgroundAsset(
+  image: string,
+  accepts: (src: string) => boolean = validImage,
+): string | null | undefined {
+  const value = image.trim();
+  if (value === 'none') return undefined;
+  const path = /^url\(\s*(?:"([^"\\]+)"|'([^'\\]+)'|([^'"\\()\s]+))\s*\)$/i.exec(value);
+  if (path) {
+    const src = path[1] ?? path[2] ?? path[3];
+    return accepts(src) ? src : null;
+  }
+  const firstCall = value.indexOf('(');
+  if (firstCall < 0 || !GRADIENT_FUNCTION.test(value.slice(0, firstCall)) || /[\\;{}'"@]|\/\*/.test(value)) return null;
+  for (const [, name] of value.matchAll(/([-\w]+)\(/g)) {
+    if (!GRADIENT_FUNCTION.test(name) && !GRADIENT_VALUE_FUNCTION.test(name)) return null;
+  }
+  return undefined;
+}
+
+export function appearanceAssets(change: WebUIAppearanceChange): string[] {
+  const assets = [
+    change.identity?.logo,
+    change.identity?.favicon,
+    change.identity?.sidebarLogo,
+    change.identity?.splash?.src,
+    change.identity?.splash?.poster,
+    change.mascot?.src,
+    change.mascot?.hoverSrc,
+    ...Object.values(change.replyAvatar ?? {}),
+    ...Object.values(change.subagentAvatar ?? {}),
+    ...(change.teamMemberAvatars ?? []).flatMap(({ memberId: _id, role: _role, ...states }) => Object.values(states)),
+    ...Object.values(change.colors?.surfaces ?? {}).map(
+      (style) => style.backgroundImage && backgroundAsset(style.backgroundImage),
+    ),
+  ];
+  return assets.filter((url): url is string => Boolean(url));
+}
+
 /** Return a copy of a valid colors part, or null when any rule fails. */
-export function validateColors(value: unknown): WebUIColors | null {
+export function validateColors(value: unknown, page = false): WebUIColors | null {
   if (!isPlainObject(value)) return null;
   const keys = Object.keys(value);
-  if (keys.length === 0 || !onlyKeys(value, COLOR_FIELDS)) return null;
+  if (keys.length === 0 || !onlyKeys(value, page ? PAGE_COLOR_FIELDS : COLOR_FIELDS)) return null;
   const result: { -readonly [K in keyof WebUIColors]: WebUIColors[K] } = {};
+  if ('surfaces' in value) {
+    const surfaces = value.surfaces;
+    if (
+      !isPlainObject(surfaces) ||
+      !Object.keys(surfaces).length ||
+      !onlyKeys(surfaces, ['sidebar', 'newConversation'])
+    )
+      return null;
+    result.surfaces = {};
+    for (const region of ['sidebar', 'newConversation'] as const) {
+      if (!(region in surfaces)) continue;
+      const style = surfaces[region];
+      if (!isPlainObject(style) || !Object.keys(style).length || !onlyKeys(style, BACKGROUND_FIELDS)) return null;
+      const parsed: RegionBackground = {};
+      for (const key of BACKGROUND_FIELDS) {
+        if (!(key in style)) continue;
+        const field = style[key];
+        if (typeof field !== 'string' || !field.trim()) return null;
+        if (key === 'backgroundImage' && backgroundAsset(field) === null) return null;
+        const property = key.replace(/[A-Z]/g, (letter) => '-' + letter.toLowerCase());
+        if (typeof CSS !== 'undefined' && CSS.supports && !CSS.supports(property, field)) return null;
+        parsed[key] = field;
+      }
+      result.surfaces[region] = parsed;
+    }
+  }
   if ('accent' in value) {
     if (typeof value.accent !== 'string' || !ACCENT.test(value.accent)) return null;
     result.accent = value.accent;
@@ -160,12 +290,21 @@ function text(value: unknown, limit: number): string | null {
   return length > 0 && length <= limit && !LINE_BREAKING.test(trimmed) ? trimmed : null;
 }
 
-function localized(value: unknown, limit: number): WebUILocalizedText | null {
+/**
+ * Text that a page package may leave out: a blank string then stands for a part the host does not show.
+ * A Gateway value keeps the rule that text has at least one character.
+ */
+function optionalText(value: unknown, limit: number, page = false): string | null {
+  if (page && typeof value === 'string' && value.trim() === '') return '';
+  return text(value, limit);
+}
+
+function localized(value: unknown, limit: number, page = false): WebUILocalizedText | null {
   if (!isPlainObject(value) || Object.keys(value).length === 0 || !onlyKeys(value, LANGUAGES)) return null;
   const result: Partial<Record<'zh' | 'en', string>> = {};
   for (const language of LANGUAGES) {
     if (!(language in value)) continue;
-    const item = text(value[language], limit);
+    const item = optionalText(value[language], limit, page);
     if (item === null) return null;
     result[language] = item;
   }
@@ -179,13 +318,32 @@ export function validImage(value: unknown): value is string {
   return IMAGE_SUFFIXES.some((suffix) => path.endsWith(suffix));
 }
 
-export function validateIdentity(value: unknown): WebUIIdentity | null {
-  if (!isPlainObject(value) || Object.keys(value).length === 0 || !onlyKeys(value, ['name', 'logo', 'favicon'])) return null;
+export function validateIdentity(value: unknown, page = false): WebUIIdentity | null {
+  const fields = ['name', 'logo', 'favicon'];
+  if (page) fields.push('sidebarLogo', 'splash');
+  if (!isPlainObject(value) || Object.keys(value).length === 0 || !onlyKeys(value, fields)) return null;
   const result: { -readonly [K in keyof WebUIIdentity]: WebUIIdentity[K] } = {};
   if ('name' in value) {
-    const name = text(value.name, MAX_NAME_CHARS);
+    const name = optionalText(value.name, MAX_NAME_CHARS, page);
     if (name === null) return null;
     result.name = name;
+  }
+  if ('sidebarLogo' in value) {
+    if (!validImage(value.sidebarLogo)) return null;
+    result.sidebarLogo = value.sidebarLogo;
+  }
+  if ('splash' in value) {
+    const splash = value.splash;
+    if (!isPlainObject(splash) || !onlyKeys(splash, ['kind', 'src', 'layout', 'label', 'poster'])) return null;
+    const { kind, src, layout, poster, label } = splash;
+    if (typeof src !== 'string' || !validMediaURL(src) || /[?#]/.test(src)) return null;
+    if (kind !== 'image' && kind !== 'html') return null;
+    if (kind === 'image' ? !validImage(src) : !src.endsWith('.html')) return null;
+    if (layout !== undefined && layout !== 'center' && layout !== 'viewport') return null;
+    if (poster !== undefined && !validImage(poster)) return null;
+    const text = label === undefined ? undefined : localized(label, 200);
+    if (text === null || (text && (!text.zh || !text.en))) return null;
+    result.splash = { kind, src, ...(layout && { layout }), ...(poster && { poster }), ...(text && { label: text }) };
   }
   if ('logo' in value) {
     if (!validImage(value.logo)) return null;
@@ -194,20 +352,23 @@ export function validateIdentity(value: unknown): WebUIIdentity | null {
   if ('favicon' in value) {
     if (!validImage(value.favicon)) return null;
     result.favicon = value.favicon;
-  } else if (result.logo !== undefined) {
+  } else if (!page && result.logo !== undefined) {
     result.favicon = result.logo;
   }
   return result;
 }
 
-export function validateWelcome(value: unknown): WebUIWelcome | null {
-  if (!isPlainObject(value) || Object.keys(value).length === 0
-    || !onlyKeys(value, ['default', 'modes', 'highlight', 'highlightScope'])) {
+export function validateWelcome(value: unknown, page = false): WebUIWelcome | null {
+  if (
+    !isPlainObject(value) ||
+    Object.keys(value).length === 0 ||
+    !onlyKeys(value, ['default', 'modes', 'highlight', 'highlightScope'])
+  ) {
     return null;
   }
   const result: { -readonly [K in keyof WebUIWelcome]: WebUIWelcome[K] } = {};
   if ('default' in value) {
-    const item = localized(value.default, MAX_WELCOME_CHARS);
+    const item = localized(value.default, MAX_WELCOME_CHARS, page);
     if (item === null) return null;
     result.default = item;
   }
@@ -217,7 +378,7 @@ export function validateWelcome(value: unknown): WebUIWelcome | null {
     const items: Partial<Record<WebUIWelcomeMode, WebUILocalizedText>> = {};
     for (const mode of WELCOME_MODES) {
       if (!(mode in modes)) continue;
-      const item = localized(modes[mode], MAX_WELCOME_CHARS);
+      const item = localized(modes[mode], MAX_WELCOME_CHARS, page);
       if (item === null) return null;
       items[mode] = item;
     }
@@ -237,34 +398,89 @@ export function validateWelcome(value: unknown): WebUIWelcome | null {
   return result;
 }
 
-export function validateMascot(value: unknown): WebUIMascot | null {
-  if (!isPlainObject(value) || !('src' in value) || !onlyKeys(value, ['src', 'hoverSrc', 'hoverMs'])) return null;
-  if (('hoverSrc' in value) !== ('hoverMs' in value) || !validImage(value.src)) return null;
+export function validateMascot(value: unknown, page = false): WebUIMascot | null {
+  if (!isPlainObject(value) || !('src' in value) || !onlyKeys(value, ['src', 'hoverSrc', 'hoverMs', 'playOn']))
+    return null;
+  if ('hoverSrc' in value !== 'hoverMs' in value || !validImage(value.src)) return null;
   const result: WebUIMascot = { src: value.src };
+  if ('playOn' in value) {
+    if (!page || !('hoverSrc' in value) || (value.playOn !== 'hover' && value.playOn !== 'enter')) return null;
+    result.playOn = value.playOn;
+  }
   if ('hoverSrc' in value) {
     const duration = value.hoverMs;
-    if (typeof duration !== 'number' || !Number.isInteger(duration) || duration < MIN_HOVER_MS || duration > MAX_HOVER_MS
-      || !validImage(value.hoverSrc)) return null;
+    if (
+      typeof duration !== 'number' ||
+      !Number.isInteger(duration) ||
+      duration < MIN_HOVER_MS ||
+      duration > (page ? MAX_HOVER_MS : GATEWAY_MAX_HOVER_MS) ||
+      !validImage(value.hoverSrc)
+    )
+      return null;
     return { ...result, hoverSrc: value.hoverSrc, hoverMs: duration };
   }
   return result;
 }
 
-const PART_VALIDATORS: { [P in WebUIAppearancePart]: (value: unknown) => WebUIAppearanceParts[P] | null } = {
+function validateAvatar<S extends string>(value: unknown, states: readonly S[]): Partial<Record<S, string>> | null {
+  if (!isPlainObject(value) || !Object.keys(value).length || !onlyKeys(value, states)) return null;
+  const result: Partial<Record<S, string>> = {};
+  for (const state of states) {
+    if (!(state in value)) continue;
+    const src = value[state];
+    if (!validImage(src)) return null;
+    result[state] = src;
+  }
+  return result;
+}
+
+function validateMemberAvatars(value: unknown): WebUIMemberAvatar[] | null {
+  if (!Array.isArray(value) || !value.length) return null;
+  const result: WebUIMemberAvatar[] = [];
+  const ids = new Set<string>();
+  for (const entry of value) {
+    if (!isPlainObject(entry)) return null;
+    const { memberId, role, ...states } = entry;
+    if ('role' in entry && (role !== 'leader' || 'memberId' in entry || result.some((item) => item.role === role)))
+      return null;
+    const avatar = validateAvatar(states, TEAM_AVATAR_STATES);
+    if (!avatar) return null;
+    if ('memberId' in entry) {
+      if (typeof memberId !== 'string' || !memberId || memberId.trim() !== memberId || ids.has(memberId)) return null;
+      ids.add(memberId);
+      result.push({ ...avatar, memberId });
+    } else {
+      result.push(role === 'leader' ? { ...avatar, role } : avatar);
+    }
+  }
+  return result;
+}
+
+const PART_VALIDATORS: {
+  [P in WebUIAppearancePart]: (value: unknown, page?: boolean) => WebUIAppearanceParts[P] | null;
+} = {
   colors: validateColors,
   identity: validateIdentity,
   welcome: validateWelcome,
   mascot: validateMascot,
+  replyAvatar: (v) => validateAvatar(v, REPLY_AVATAR_STATES),
+  subagentAvatar: (v) => validateAvatar(v, SUBAGENT_AVATAR_STATES),
+  teamMemberAvatars: validateMemberAvatars,
 };
 
 /**
  * The parts an appearance object sets or withdraws, or null when any rule fails (Gateway S_08 section 1).
  * An object made only of color fields is the colors part.
  */
-export function validateAppearance(value: unknown): WebUIAppearanceChange | null {
+export function validateAppearance(
+  value: unknown,
+  source: 'gateway' | 'page' = 'gateway',
+): WebUIAppearanceChange | null {
   if (!isPlainObject(value)) return null;
+  const page = source === 'page';
+  const allowed: readonly string[] = page ? APPEARANCE_PARTS : GATEWAY_PARTS;
   const keys = Object.keys(value);
-  if (keys.length === 0 || keys.some((key) => !COLOR_FIELDS.includes(key) && !APPEARANCE_PARTS.includes(key as WebUIAppearancePart))) {
+  if (keys.length === 0 || keys.some((key) => !COLOR_FIELDS.includes(key) && !allowed.includes(key))) {
     return null;
   }
   if (keys.every((key) => COLOR_FIELDS.includes(key))) {
@@ -279,7 +495,7 @@ export function validateAppearance(value: unknown): WebUIAppearanceChange | null
       result[part] = null;
       continue;
     }
-    const valid = PART_VALIDATORS[part](value[part]);
+    const valid = PART_VALIDATORS[part](value[part], page);
     if (valid === null) return null;
     result[part] = valid;
   }
@@ -299,7 +515,7 @@ export function readAppearanceFrame(payload: unknown): WebUIAppearanceSnapshot |
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return null;
   if (!isPlainObject(parts)) return null;
   const result: Record<string, WebUIAppearancePartValue<unknown>> = {};
-  for (const part of APPEARANCE_PARTS) {
+  for (const part of GATEWAY_PARTS) {
     if (!(part in parts)) continue;
     const entry = parts[part];
     if (!isPlainObject(entry) || !onlyKeys(entry, ['package_id', 'value'])) return null;

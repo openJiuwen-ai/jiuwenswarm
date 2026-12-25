@@ -7,6 +7,7 @@ import logging
 import math
 import re
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -27,6 +28,38 @@ _MODEL_BOOL_ADAPTER = TypeAdapter(bool)
 _ENV_REFERENCE = re.compile(r"\$\{[^{}]+\}")
 MODEL_STREAM_TIMEOUT_FIELDS = ("stream_first_chunk_timeout", "stream_idle_timeout")
 MODEL_TIMEOUT_FIELDS = ("timeout", *MODEL_STREAM_TIMEOUT_FIELDS)
+
+
+def apply_global_model_stream_timeouts(client: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
+    """Apply single-agent defaults in memory, preserving explicit per-model values.
+
+    Team routing has its own settings and must not use these defaults.
+    """
+    result = dict(client)
+    models = config.get("models")
+    if isinstance(models, Mapping):
+        errors = _global_stream_timeout_errors(models)
+        if errors:
+            raise ValueError("; ".join(errors))
+        for key in MODEL_STREAM_TIMEOUT_FIELDS:
+            if key in models and key not in result:
+                result[key] = models[key]
+    return result
+
+
+def apply_global_stream_timeouts_to_entries(entries: Sequence[Any], config: Mapping[str, Any]) -> list[Any]:
+    """Prepare shared background model entries without changing persisted settings."""
+    result = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            result.append(entry)
+            continue
+        copied = deepcopy(entry)
+        client = copied.get("model_client_config")
+        if isinstance(client, dict):
+            copied["model_client_config"] = apply_global_model_stream_timeouts(client, config)
+        result.append(copied)
+    return result
 
 
 def parse_model_timeout(value: Any) -> float | None:
@@ -62,6 +95,14 @@ def invalid_model_execution_fields(
     if max_tokens is not None and parse_positive_int(max_tokens) is None and not _has_env_reference(max_tokens):
         errors["model_config_obj", "max_tokens"] = "must be a positive integer or null"
     return errors
+
+
+def _global_stream_timeout_errors(models: Mapping[str, Any]) -> list[str]:
+    settings = {key: models[key] for key in MODEL_STREAM_TIMEOUT_FIELDS if key in models}
+    return [
+        f"models.{key} {reason}"
+        for (_, key), reason in invalid_model_execution_fields(settings, {}).items()
+    ]
 
 
 def parse_model_bool(value: Any) -> bool | None:
@@ -325,6 +366,7 @@ def validate_models_config(models: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     if not isinstance(models, dict):
         return ["models must be an object"]
+    errors.extend(_global_stream_timeout_errors(models))
     defaults = models.get("defaults") or []
     agentos = models.get("agentos") or []
     groups = models.get("groups") or []

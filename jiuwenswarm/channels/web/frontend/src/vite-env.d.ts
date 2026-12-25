@@ -1,6 +1,14 @@
 /// <reference types="vite/client" />
 /// <reference types="vite-plugin-svgr/client" />
 
+/**
+ * WebChannel HTTP port baked in at build time (vite define, same source as the
+ * dev ws proxy target). Hosts the loopback /mcp/oauth/callback route used by
+ * host-managed MCP OAuth. Undefined when this bundle was not built through
+ * vite.config.ts; fall back to the page origin in that case.
+ */
+declare const __WEB_CHANNEL_PORT__: number | undefined;
+
 interface ImportMetaEnv {
   readonly VITE_API_BASE?: string;
   readonly VITE_WS_BASE?: string;

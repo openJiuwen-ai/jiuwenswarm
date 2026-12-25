@@ -92,6 +92,42 @@ export function TopAnchorTooltip({ pos, text }: { pos: { left: number; top: numb
   );
 }
 
+/**
+ * 合成新版本按钮（仅技能经验页签渲染）。
+ *
+ * 悬停 tooltip 状态收在本组件内：按钮被卸载（切页签/关闭详情）时组件随之
+ * 卸载，tooltip 随 state 一并丢弃，不再依赖 mouseleave——悬停中卸载时该
+ * 事件不会触发，状态提升到面板层曾导致 fixed tooltip 永久残留。
+ */
+export function SynthesizeNewVersionButton({
+  rebuildLoading,
+  onRebuild,
+}: {
+  rebuildLoading: boolean;
+  onRebuild: () => void;
+}) {
+  const { t } = useTranslation();
+  const [tooltip, setTooltip] = useState<{ left: number; top: number } | null>(null);
+  return (
+    <>
+      <button
+        onClick={onRebuild}
+        disabled={rebuildLoading}
+        onMouseEnter={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          setTooltip({ left: rect.left + rect.width / 2, top: rect.top });
+        }}
+        onMouseLeave={() => setTooltip(null)}
+        className="mb-1 flex items-center justify-center rounded-[16px] font-semibold text-chat-accent bg-card hover:bg-secondary/30 whitespace-nowrap disabled:opacity-50"
+        style={{ width: '118px', lineHeight: '22px', fontSize: '14px' }}
+      >
+        {rebuildLoading ? t('common.processing') : t('skills.actions.synthesizeNewVersion')}
+      </button>
+      {tooltip && <TopAnchorTooltip pos={tooltip} text={t('skills.actions.synthesizeTooltip')} />}
+    </>
+  );
+}
+
 /** 技能类型徽标（团队技能 / 多模态） */
 /** 我的技能卡片右上角的"去试试"按钮，内置 tooltip，复用 useAdaptiveTooltip 保持与其他按钮一致。 */
 export function MySkillGoTryButton({

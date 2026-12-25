@@ -51,7 +51,7 @@ from jiuwenswarm.common.config import (
     get_skill_evolution_enabled,
 )
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
-from jiuwenswarm.common.utils import get_agent_skills_dir
+from jiuwenswarm.common.paths import get_agent_skills_dir
 from jiuwenswarm.server.runtime.skill import load_execution_disabled_skills
 
 logger = logging.getLogger(__name__)
@@ -620,14 +620,20 @@ def _build_context_processor_rail(config: dict[str, Any] | None) -> ContextProce
 
         compressor_cfg = ctx_cfg.get("dialogue_compressor_config", {})
         if isinstance(compressor_cfg, dict) and compressor_cfg:
+            compressor_cfg = dict(compressor_cfg)
+            compressor_cfg.setdefault("use_streaming", True)
             user_processors.append(("DialogueCompressor", compressor_cfg))
 
         current_round_cfg = ctx_cfg.get("current_round_compressor_config", {})
         if isinstance(current_round_cfg, dict) and current_round_cfg:
+            current_round_cfg = dict(current_round_cfg)
+            current_round_cfg.setdefault("use_streaming", True)
             user_processors.append(("CurrentRoundCompressor", current_round_cfg))
 
         round_level_cfg = ctx_cfg.get("round_level_compressor_config", {})
         if isinstance(round_level_cfg, dict) and round_level_cfg:
+            round_level_cfg = dict(round_level_cfg)
+            round_level_cfg.setdefault("use_streaming", True)
             user_processors.append(("RoundLevelCompressor", round_level_cfg))
 
         user_processors.append(symphony_retrieval_compact_processor_spec())

@@ -1,3 +1,5 @@
+export const DEFAULT_RESULT_SPEECH = '请查看任务卡片中的最新结果。';
+import { readableError } from '../duplexErrorDetail';
 /** Model instructions for voice task control; user and result data retain their language. */
 import type { RealtimeBrief } from './types.js';
 import { announceLanguageInstruction, normalizeReplyLanguage } from './replyLanguage.js';
@@ -188,4 +190,51 @@ export function taskResultNotice(brief: RealtimeBrief, question?: string, replyL
     'Report failures or inability to finish honestly. If the task reference is unclear, repeat only explicit summary facts rather than guessing from newer questions.',
     'Do not add actions, file paths or results absent from the summary. Do not read code, citations or long details aloud. Do not call tools for this notification; this restriction ends with the notification and new user requests still require normal tool use.',
   ].join('\n');
+}
+
+export function needsReceiptResponse(output: unknown): boolean {
+  if (!output || typeof output !== 'object') return true;
+  const receipt = output as Record<string, unknown>;
+  if (receipt.error || receipt.success === false || receipt.ok === false
+    || ['failed', 'rejected', 'incomplete', 'unknown'].includes(String(receipt.state || receipt.status))) return true;
+  if (Array.isArray(receipt.receipts)) {
+    const children = receipt.receipts as Array<{ name?: string; receipt?: Record<string, unknown> }>;
+    const writes = children.filter(entry => !['jiuwen_task_query', 'jiuwen_cron_query'].includes(entry.name || ''));
+    return (writes.length ? writes : children).some(entry => needsReceiptResponse(entry.receipt))
+      || !children.length;
+  }
+  // A user query needs its answer; successful writes only update context.
+  return receipt.operation === 'query' || Boolean(receipt.clarification);
+}
+
+export function receiptSpeech(output: unknown): string {
+  const receipt = output as Record<string, unknown> | null;
+  if (receipt?.error || receipt?.clarification) return readableError(receipt.error || receipt.clarification);
+  if (['failed', 'rejected', 'incomplete', 'unknown'].includes(String(receipt?.state || receipt?.status))
+      || receipt?.ok === false || receipt?.success === false) {
+    return readableError(receipt?.message || '本次操作未能确认完成，请查看卡片中的结果。');
+  }
+  if (receipt?.operation === 'query') return readableError(receipt.summary || receipt.message || '查询结果已更新，请查看任务列表。');
+  if (receipt?.state === 'accepted') return '回答已提交，尚未确认任务继续执行。';
+  return '已收到操作回执，请查看卡片中的结果。';
+}
+
+export function spokenAnswerReceiptNotice(answer: string, output: unknown, informationForm: boolean): string {
+  return informationForm
+    ? `[Information form answer receipt] Answer: ${JSON.stringify(answer)}; receipt: ${JSON.stringify(output)}. Briefly report only what this receipt confirms. Accepted means submitted, not completed or resumed. Do not call jiuwen_form_answer again for this receipt.`
+    : needsReceiptResponse(output) ? spokenCardAnswerNotice(answer, output)
+      : `Background context only; do not announce: ${JSON.stringify(output)}`;
+}
+
+export function taskQuestionSpeech(interaction: ApprovalInteraction): string {
+  const speech = (interaction.questions || []).map(q =>
+    [q.question || q.header, ...(q.options || []).map(o => o.label)].filter(Boolean).join('，'),
+  ).join('。') || '任务需要您的确认，请查看问题卡片。';
+  return interaction.source === 'permission_interrupt'
+    ? `${speech}。请在屏幕上的权限卡片中手动操作，语音不能授权。` : speech;
+}
+
+export function lateOperationReceiptNotice(output: unknown): string {
+  return `An earlier Jiuwen operation returned this receipt. `
+    + `Use this receipt as context; respond only to an error, clarification or requested query result: ${JSON.stringify(output)}`;
 }

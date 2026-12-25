@@ -9,6 +9,16 @@ import pytest
 from jiuwenswarm.server.utils.diff_service import MAX_DIFF_SIZE_BYTES, MAX_FILES, DiffService
 
 
+def test_turn_diffs_ignore_mode_changes(monkeypatch):
+    service = DiffService()
+    change = {"event_type": "session.mode_changed", "mode": "team"}
+    history = [change, {"role": "user", "timestamp": 1}, change, {"role": "user", "timestamp": 3}]
+    monkeypatch.setattr(service, "_read_history", lambda sid: history)
+    monkeypatch.setattr(service, "_read_agent_history", lambda sid, project_dir, extra_history_roots: {})
+    assert service._compute_turn_diffs("session", None) == []
+    assert service._find_next_user_time(history, 1) == 3
+
+
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
 

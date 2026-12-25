@@ -22,6 +22,7 @@ from jiuwenswarm.server.runtime.video_task.execution import bind_task_execution
 from jiuwenswarm.server.runtime.video_task.server_adapter import VoiceTaskServerAdapter
 from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
 from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support import until
+from jiuwenswarm.common import paths
 
 
 @pytest.mark.parametrize("finished_before_cancel", [False, True])
@@ -163,8 +164,7 @@ def routed_task_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(bridge, "send_runtime_push", push)
     server_root = tmp_path / "agent-server"
     server_root.mkdir()
-    from jiuwenswarm.common import utils
-    monkeypatch.setattr(utils, "get_agent_root_dir", lambda tenant_key=None: server_root)
+    monkeypatch.setattr(paths, "get_agent_root_dir", lambda tenant_key=None: server_root)
     yield SimpleNamespace(
         store=store, task=task, endpoint=endpoint, request=request, frames=frames,
         acks=acks, handler=handler, push=push, server_root=server_root,
@@ -463,7 +463,7 @@ async def test_checkpoint_ack_can_finish_while_session_is_closing(routed_task, m
 async def test_checkpoint_roundtrip_over_websocket_without_shared_task_database(routed_task, monkeypatch):
     """Use the production client/dispatcher; only server startup and model work are omitted."""
     from websockets.legacy.server import serve
-    from agent_gateway.routing.agent_client import WebSocketAgentServerClient
+    from agent_gateway.southbound.data.websocket import WebSocketConnection
     from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
     from jiuwenswarm.server.runtime.gateway_adapter.base import AdapterRegistry
 
@@ -482,7 +482,7 @@ async def test_checkpoint_roundtrip_over_websocket_without_shared_task_database(
         async for raw in ws:
             await server._handle_message(ws, raw, send_lock)  # pylint: disable=protected-access
 
-    client = WebSocketAgentServerClient()
+    client = WebSocketConnection()
     r.handler.agent_client = client
 
     async def on_push(wire):

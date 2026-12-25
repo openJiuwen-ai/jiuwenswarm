@@ -8,6 +8,7 @@ import time
 from collections.abc import Iterable
 from concurrent.futures import Future
 from contextlib import closing
+from copy import deepcopy
 from dataclasses import dataclass, field
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -20,8 +21,9 @@ from urllib.parse import urlsplit
 import httpx
 
 from jiuwenswarm.common.config import get_config
+from jiuwenswarm.common.memory_config import external_memory_enabled, uses_personal_memory_service
 from jiuwenswarm.common.memory_portal_endpoint import PortalEndpoint, publish_portal_endpoint
-from jiuwenswarm.common.utils import get_agent_root_dir
+from jiuwenswarm.common.paths import get_agent_root_dir
 from jiuwenswarm.enterprise import is_enterprise
 
 logger = logging.getLogger(__name__)
@@ -31,7 +33,9 @@ _READ_TIMEOUT = 5.0
 _SHUTDOWN_TIMEOUT = 5.0
 _REVOCATION_DB = "pending-revocations.sqlite3"
 _WRITE_TICKET_HEADER = "X-Jiuwen-Memory-Write-Ticket"
-_SCOPED_WRITE_PATHS = {"/v1/add", "/v1/batch_add", "/v1/edit_md_file"}
+_SCOPED_WRITE_PATHS = {"/v1/add", "/v1/batch_add", "/v1/edit_md_file", "/v1/delete_md_file"}
+# MD-file writes carry scope inside "context"; other write endpoints use top-level scope.
+_CONTEXT_SCOPED_WRITE_PATHS = {"/v1/edit_md_file", "/v1/delete_md_file"}
 
 
 def _memory_root() -> Path:
@@ -107,7 +111,9 @@ class _ScopedWriteClient:
         payload = kwargs.get("json")
         if target.path not in _SCOPED_WRITE_PATHS or not isinstance(payload, dict):
             return await self._client.post(url, **kwargs)
-        scope_container = payload.get("context") if target.path == "/v1/edit_md_file" else payload
+        scope_container = (
+            payload.get("context") if target.path in _CONTEXT_SCOPED_WRITE_PATHS else payload
+        )
         scope = scope_container.get("scope") if isinstance(scope_container, dict) else None
         if not isinstance(scope, dict):
             return await self._client.post(url, **kwargs)
@@ -276,9 +282,64 @@ def _publish_model_defaults(server: Any, settings: dict[str, Any], org: str, use
     return result["applied"]
 
 
+def _media_settings(
+    host_config: dict[str, Any], options: dict[str, Any], root: Path,
+) -> tuple[dict[str, Any], Any]:
+    from jiuwen_memory_entry.http_server.__main__ import HttpServer
+
+    from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+        _initial_sdk_media_globals,
+        get_jiuwen_memory_scope,
+    )
+    from jiuwenswarm.server.runtime.managed_memory_models import PortalModels
+
+    source = options.get("sdk", {})
+    globals_source = source.get("globals", {})
+    org, user = _memory_identity(options)
+    # Bind auto-discovered uploads to the listener's authenticated identity.
+    jiuwen = {**options, "scope_id": org, "user_id": user, "space": ""}
+    media_config = {**host_config, "memory": {"builtin": {"jiuwen": jiuwen}}}
+    portal_models = None
+    overrides = {}
+    if hasattr(HttpServer, "configure_video_models") and globals_source.get("video_archive") is not False:
+        portal_models = PortalModels(root, get_jiuwen_memory_scope(media_config))
+        overrides = portal_models.media_globals()
+        jiuwen["sdk"] = {**source, "globals": {**globals_source, **overrides}}
+    media = {
+        k: v for k, v in globals_source.items()
+        if k.startswith(("video_", "asr_")) or k == "local_media_roots"
+    }
+    media.update(_initial_sdk_media_globals(media_config))
+    if portal_models is not None:
+        media.update(overrides)
+        portal_models.prepare_archive(media)
+    return media, portal_models
+
+
 def _build_server(host_config: dict[str, Any], options: dict[str, Any], root: Path, key: str) -> Any:
+    from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _merge_config_over_default
+
+    try:
+        media, portal_models = _media_settings(host_config, options, root)
+        sdk = _merge_config_over_default({"globals": media})
+        if portal_models is not None or media or "video_vision" in sdk["llm"]:
+            return _build_configured_server(host_config, options, root, key, sdk, portal_models)
+    except Exception as exc:
+        from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _agent_default_config
+
+        # Never log model configuration or exception text. Retry once without the optional
+        # profile, bypassing adapter auto-discovery of deployment video roots as well.
+        logger.warning("Retrying built-in memory without video (%s)", type(exc).__name__)
+        sdk = _agent_default_config()
+        sdk["globals"]["video_archive"] = False
+    return _build_configured_server(host_config, options, root, key, sdk, None)
+
+
+def _build_configured_server(
+    host_config: dict[str, Any], options: dict[str, Any], root: Path, key: str,
+    sdk: dict[str, Any], portal_models: Any,
+) -> Any:
     from jiuwen_memory_entry.http_server.__main__ import HttpServer, load_config
-    from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _agent_default_config
 
     from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
         _inject_sdk_creds_and_root,
@@ -286,11 +347,9 @@ def _build_server(host_config: dict[str, Any], options: dict[str, Any], root: Pa
     )
     from jiuwenswarm.common.config import _merge_config_dict
 
-    sdk = _agent_default_config()
+    org, user = _memory_identity(options)
     source = options.get("sdk", {})
     globals_source = source.get("globals", {})
-    if "embedder_dim" in globals_source:
-        sdk["globals"]["embedder_dim"] = globals_source["embedder_dim"]
     sdk["globals"].update({
         k: v for k, v in globals_source.items() if k.startswith(("llm_", "embedder_"))
     })
@@ -307,8 +366,8 @@ def _build_server(host_config: dict[str, Any], options: dict[str, Any], root: Pa
     sdk["kv_store"]["default"] = {"target": "sqlite", "params": {"db_path": str(root / "content.sqlite3")}}
     sdk["audit"]["default"]["params"]["db_path"] = str(root / "audit.sqlite3")
     _inject_sdk_creds_and_root(sdk, host_config)
+    embedding_defaults = portal_models.apply(sdk) if portal_models is not None else None
 
-    org, user = _memory_identity(options)
     config = load_config([{"memory_api": sdk}])
     security_runtime = _memory_security(key, org, user)
     if not supports_managed_memory_portal():
@@ -324,12 +383,25 @@ def _build_server(host_config: dict[str, Any], options: dict[str, Any], root: Pa
         server.api.check_configuration_access(owner, security=context, write=operation == "write")
         return True
 
+    llm_instances = document_llm_instances(sdk)
+    if portal_models is not None:
+        # The media panel owns this client, including its key and hot updates.
+        llm_instances = [name for name in llm_instances if name != "video_vision"]
     server = HttpServer.build_personal(
         config,
-        llm_instances=document_llm_instances(sdk),
+        llm_instances=llm_instances,
         authorize=authorize_configuration,
         security_runtime=security_runtime,
     )
+    if portal_models is not None:
+        try:
+            if server.video_library is not None:
+                server.configure_video_models(
+                    portal_models.store, authorize_configuration, embedding_defaults=embedding_defaults,
+                )
+        except BaseException:
+            server.close()
+            raise
     return server
 
 
@@ -375,7 +447,7 @@ class ManagedMemoryHttp:
         self._revocation_lock = Lock()
         self._model_lock = Lock()
         self._model_queue_lock = Lock()
-        self._pending_model: tuple[_Listener, dict[str, Any]] | None = None
+        self._pending_model: tuple[_Listener | None, dict[str, Any]] | None = None
         self._model_worker: Thread | None = None
         self._listener: _Listener | None = None
         self._portal_endpoint: PortalEndpoint | None = None
@@ -433,12 +505,11 @@ class ManagedMemoryHttp:
 
     def schedule_default_model(self, host_config: dict[str, Any]) -> None:
         """Coalesce pending updates without waiting for Memory during chat reload."""
-        settings = _default_model_settings(host_config)
-        listener = self._listener
-        if not settings or listener is None or not listener.inherits_model:
+        if not _default_model_settings(host_config):
             return
         with self._model_queue_lock:
-            self._pending_model = (listener, settings)
+            # Connection resolution reads package configuration, so defer it too.
+            self._pending_model = (self._listener, deepcopy(host_config))
             if self._model_worker is None:
                 self._model_worker = Thread(target=self._drain_model_updates,
                                             name="managed-memory-model", daemon=True)
@@ -458,7 +529,10 @@ class ManagedMemoryHttp:
                     self._model_worker = None
                     return
             try:
-                self._sync_model_settings(*pending)
+                if bundled_memory_uses_local(pending[1]):
+                    _sync_bundled_local_model(pending[1])
+                else:
+                    self._sync_model_settings(pending[0], _default_model_settings(pending[1]))
             except Exception as exc:  # noqa: BLE001 - Isolate Memory failures and log only the exception type.
                 logger.warning("Memory default model update failed (%s)", type(exc).__name__)
 
@@ -686,6 +760,13 @@ def _bundled_memory_plugin_settings(host: dict[str, Any]) -> tuple[dict[str, Any
     return package, overrides
 
 
+def bundled_memory_plugin_options(host: dict[str, Any]) -> dict[str, Any]:
+    """Resolve the same connection and identity options used by the bundled plugin."""
+    from jiuwenswarm.agents.harness.common.memory.plugin import resolve_memory_plugin_options
+
+    return resolve_memory_plugin_options(host, *_bundled_memory_plugin_settings(host))
+
+
 def bundled_memory_http_config() -> tuple[dict[str, Any], dict[str, Any]]:
     from jiuwenswarm.agents.harness.common.memory.plugin import memory_http_server_options
 
@@ -695,12 +776,10 @@ def bundled_memory_http_config() -> tuple[dict[str, Any], dict[str, Any]]:
 
 async def open_bundled_memory_portal(host: dict[str, Any]) -> tuple[str, str]:
     """Issue a browser launch link using the plugin's live listener and personal scope."""
-    from jiuwenswarm.agents.harness.common.memory.plugin import resolve_memory_plugin_options
-
     if not supports_managed_memory_portal():
         raise ImportError("Installed JiuwenMemory does not provide the managed HTTP Portal")
 
-    options = resolve_memory_plugin_options(host, *_bundled_memory_plugin_settings(host))
+    options = await asyncio.to_thread(bundled_memory_plugin_options, host)
     base_url = options["base_url"]
     await asyncio.to_thread(managed_memory_http.ensure_portal_endpoint, base_url, options["api_key"])
     agent = str(options.get("agent_id") or "main_agent")
@@ -721,6 +800,9 @@ async def open_bundled_memory_portal(host: dict[str, Any]) -> tuple[str, str]:
 
 def _bundled_local_access(host: dict[str, Any]) -> dict[str, Any] | None:
     """Describe the Local configuration without starting the service."""
+    if not uses_personal_memory_service():
+        return None
+
     from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
         local_memory_install_id,
         supports_local_memory,
@@ -748,14 +830,20 @@ def bundled_memory_uses_local(host: dict[str, Any]) -> bool:
 
 def bundled_memory_available(host: dict[str, Any]) -> bool:
     """Check whether to mount memory without starting the Local service."""
+    if external_memory_enabled():
+        from jiuwenswarm.agents.harness.common.memory.plugin import external_memory_options
+
+        return external_memory_options(host) is not None
     local = _bundled_local_access(host)
     if local is not None:
         return local["configured"] and local["supported"]
-    return managed_memory_http.status()["running"]
+    return uses_personal_memory_service() and managed_memory_http.status()["running"]
 
 
 def bundled_memory_unavailable_reason(host: dict[str, Any]) -> str:
     """Explain why the bundled memory plugin will not mount on this turn."""
+    if external_memory_enabled():
+        return "no valid external HTTP memory configuration"
     local = _bundled_local_access(host)
     if local is None:
         return "the built-in memory HTTP service is not running"
@@ -768,11 +856,29 @@ def bundled_memory_unavailable_reason(host: dict[str, Any]) -> str:
 
 
 def start_bundled_memory_http() -> None:
-    """Start the personal edition listener for legacy connections."""
-    if not is_enterprise():
+    """Prepare Local credentials or start the legacy personal edition listener."""
+    if uses_personal_memory_service():
         host, options = bundled_memory_http_config()
-        if not bundled_memory_uses_local(host):
+        if bundled_memory_uses_local(host):
+            connection = bundled_memory_plugin_options(host)
+            _sync_bundled_local_model(host, connection["install_id"])
+        else:
             managed_memory_http.start(host, options)
+
+
+def _sync_bundled_local_model(host: dict[str, Any], install_id: str = "") -> None:
+    from jiuwenswarm.agents.harness.common.memory.local_connection import sync_local_memory_default_model
+
+    try:
+        if not install_id:
+            from jiuwenswarm.agents.harness.common.memory.plugin import memory_plugin_default_enabled
+
+            if not memory_plugin_default_enabled():
+                return
+            install_id = bundled_memory_plugin_options(host)["install_id"]
+        sync_local_memory_default_model(host, install_id)
+    except Exception as exc:  # Model failure must not disable an otherwise valid connection.
+        logger.warning("Local memory default model update failed (%s)", type(exc).__name__)
 
 
 async def warm_bundled_memory_http() -> None:
@@ -784,7 +890,7 @@ async def warm_bundled_memory_http() -> None:
     that cost stays off the request path. Any failure is non-fatal: the real
     request still performs its own prefetch.
     """
-    if is_enterprise():
+    if not uses_personal_memory_service():
         return
     from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
         build_jiuwen_memory_provider,
@@ -793,7 +899,6 @@ async def warm_bundled_memory_http() -> None:
     from jiuwenswarm.agents.harness.common.memory.plugin import (
         memory_plugin_default_enabled,
         mutable_config,
-        resolve_memory_plugin_options,
     )
 
     if not memory_plugin_default_enabled():
@@ -801,13 +906,13 @@ async def warm_bundled_memory_http() -> None:
     host = get_config()
     provider = None
     try:
-        options = resolve_memory_plugin_options(host, *_bundled_memory_plugin_settings(host))
+        options = await asyncio.to_thread(bundled_memory_plugin_options, host)
         # Mirror the plugin Rail: select the builtin jiuwen memory and point it at the live listener.
         config = mutable_config(host)
         builtin = config.setdefault("memory", {}).setdefault("builtin", {})
         builtin["provider"] = "jiuwen"
         builtin["jiuwen"] = mutable_config(options)
-        provider = build_jiuwen_memory_provider(config)
+        provider = await asyncio.to_thread(build_jiuwen_memory_provider, config)
     except Exception as exc:  # noqa: BLE001 - warm-up is best effort
         logger.debug("Managed memory warm-up skipped: %s", type(exc).__name__)
         return

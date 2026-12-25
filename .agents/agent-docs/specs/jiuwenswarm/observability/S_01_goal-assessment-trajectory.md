@@ -26,4 +26,4 @@ core 在 agent-core 的 D-20261112-1120-goal-assessment-isolation 及 harness/S_
 6. 保留策略统计评估的物理请求编号偏移，但不把评估输入输出保存成执行 lineage seed。实时、归档、分页及保留 checkpoint 后投影使用相同规则。
 7. 缺少用途标记的旧数据按原始记录处理，不通过 system 文本、工具名称或 JSON 内容猜测用途，不改写用户原轨迹。
 
-实现与验证：[F_20261112_1120_goal-assessment-view](../../../features/F_20261112_1120_goal-assessment-view.md)。
+实现与验证：[F_20261112_1120_goal-assessment-view](../../../feature-impl/F_20261112_1120_goal-assessment-view.md)。

@@ -113,7 +113,9 @@ def test_usage_owner_groups_leader_as_main_and_team_or_nested_agents_as_others()
 @pytest.mark.asyncio
 @pytest.mark.parametrize("is_subagent, category", [(False, "main"), (True, "others")])
 async def test_model_calls_without_usage_remain_in_incomplete_totals(tmp_path, monkeypatch, is_subagent, category):
-    from jiuwenswarm.agents.harness.common.rails.session_token_usage_rail import record_model_token_usage
+    from jiuwenswarm.agents.harness.common.rails.session_token_usage_rail import (
+        record_model_token_usage,
+    )
     from jiuwenswarm.server.runtime.session import lifecycle, session_history
 
     monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
@@ -153,7 +155,9 @@ async def test_model_calls_without_usage_remain_in_incomplete_totals(tmp_path, m
 
 @pytest.mark.asyncio
 async def test_model_call_without_response_does_not_create_usage_ledger(tmp_path, monkeypatch):
-    from jiuwenswarm.agents.harness.common.rails.session_token_usage_rail import record_model_token_usage
+    from jiuwenswarm.agents.harness.common.rails.session_token_usage_rail import (
+        record_model_token_usage,
+    )
     from jiuwenswarm.server.runtime.session import lifecycle, session_history
 
     monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
@@ -172,7 +176,9 @@ async def test_model_call_without_response_does_not_create_usage_ledger(tmp_path
 
 @pytest.mark.asyncio
 async def test_model_usage_uses_agent_build_context_session_id(tmp_path, monkeypatch):
-    from jiuwenswarm.agents.harness.common.rails.session_token_usage_rail import record_model_token_usage
+    from jiuwenswarm.agents.harness.common.rails.session_token_usage_rail import (
+        record_model_token_usage,
+    )
     from jiuwenswarm.server.runtime.session import lifecycle, session_history
 
     monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
@@ -213,7 +219,9 @@ def test_usage_snapshot_converts_existing_wal_without_losing_totals(tmp_path):
 
 def test_public_usage_read_and_write_follow_workspace_journal(tmp_path, monkeypatch):
     import sqlite3
-    from jiuwenswarm.server.runtime.session import session_token_usage as usage, session_history, lifecycle
+
+    from jiuwenswarm.server.runtime.session import lifecycle, session_history
+    from jiuwenswarm.server.runtime.session import session_token_usage as usage
     monkeypatch.setattr(usage, "get_config", lambda: {"workspace_sqlite": {"journal_mode": "DELETE"}})
     monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
     monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path)
@@ -221,3 +229,31 @@ def test_public_usage_read_and_write_follow_workspace_journal(tmp_path, monkeypa
     assert usage.get_session_token_usage("session")["main"]["input_tokens"] == 7
     with sqlite3.connect(tmp_path / "session" / "session_token_usage.sqlite3") as connection:
         assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+
+
+def test_old_ledger_gets_covering_index_only_on_write(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    ledger = SessionTokenUsageLedger(tmp_path, "session")
+    ledger.record("one", "main", 5, None)
+    path = tmp_path / "session_token_usage.sqlite3"
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("DROP INDEX usage_by_category")
+        assert ledger.snapshot()["revision"] == 1
+        assert all(row[1] != "usage_by_category" for row in connection.execute("PRAGMA index_list(usage_events)"))
+    ledger.record("two", "others", None, 7)
+    with closing(sqlite3.connect(path)) as connection:
+        assert any(row[1] == "usage_by_category" for row in connection.execute("PRAGMA index_list(usage_events)"))
+    assert ledger.snapshot()["main"]["input_tokens"] == 5
+    assert ledger.snapshot()["others"]["output_tokens"] == 7
+
+
+def test_missing_ledger_does_not_load_configuration(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.session import session_history
+    from jiuwenswarm.server.runtime.session import session_token_usage as usage
+
+    monkeypatch.setattr(session_history, "get_read_history_path", lambda sid: tmp_path / "history.jsonl")
+    monkeypatch.setattr(usage, "get_config", lambda: pytest.fail("should not read config"))
+    assert usage.get_session_token_usage("session")["revision"] == 0
+    assert not list(tmp_path.iterdir())

@@ -4,9 +4,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from jiuwenswarm.common.schema.chat_params import ChatParamsSnapshot
 
 if TYPE_CHECKING:
     from jiuwenswarm.runtime.service import AgentRuntime
@@ -25,6 +29,19 @@ _CURRENT_RUNTIME_CONTEXT: ContextVar[RuntimeExecutionContext | None] = ContextVa
     "jiuwenswarm_runtime_execution_context",
     default=None,
 )
+
+
+current_chat_params: ContextVar[ChatParamsSnapshot | None] = ContextVar("current_chat_params", default=None)
+
+
+@contextmanager
+def chat_params_scope(snapshot: ChatParamsSnapshot | None) -> Iterator[None]:
+    """Restore the parent request on return, cancellation or a stream yield."""
+    token = current_chat_params.set(snapshot)
+    try:
+        yield
+    finally:
+        current_chat_params.reset(token)
 
 
 def set_runtime_context(
@@ -68,6 +85,8 @@ def get_current_agent_manager() -> AgentManager | None:
 
 __all__ = [
     "RuntimeExecutionContext",
+    "chat_params_scope",
+    "current_chat_params",
     "get_current_agent_manager",
     "get_current_runtime",
     "get_runtime_context",

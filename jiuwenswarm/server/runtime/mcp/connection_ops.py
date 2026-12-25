@@ -18,6 +18,11 @@ from jiuwenswarm.server.runtime.mcp.sanitize import _mask_sensitive_fields
 logger = logging.getLogger(__name__)
 
 
+def _key_error_text(exc: KeyError) -> str:
+    """Unwrap a KeyError message: ``str(KeyError)`` adds another quote layer."""
+    return str(exc.args[0]) if exc.args else str(exc)
+
+
 async def run_mcp_connect_flow(
     services: Any, name: str, *, rollback_on_probe_failure: bool = True
 ) -> dict[str, Any]:
@@ -217,7 +222,7 @@ async def execute_connect(
     except KeyError as exc:
         return False, {
             "type": "connect_failed",
-            "error": str(exc),
+            "error": _key_error_text(exc),
             "code": "MCP_NOT_FOUND",
         }
     except CliConnectError as exc:
@@ -276,14 +281,15 @@ async def execute_wait_auth(
     services: Any, params: dict[str, Any] | None
 ) -> tuple[bool, dict[str, Any]]:
     """Hold-open poll for CLI OAuth completion. Returns ``(ok, payload)``."""
-    from jiuwenswarm.server.runtime.mcp.registry import CliConnectError
+    from jiuwenswarm.server.runtime.mcp.registry import (
+        CliConnectError,
+        validate_mcp_name_path,
+    )
 
     name = ""
     try:
         params = params or {}
-        name = str(params.get("name", "")).strip()
-        if not name:
-            raise ValueError("mcp name is required")
+        name = validate_mcp_name_path(str(params.get("name", "")))
         step_index = int(params.get("step_index", 0) or 0)
         result = await await_cli_auth(services, name, step_index)
         if result.get("type") == "auth_failed":
@@ -405,7 +411,7 @@ async def execute_disconnect(
     except KeyError as exc:
         return False, {
             "type": "disconnect_failed",
-            "error": str(exc),
+            "error": _key_error_text(exc),
             "code": "MCP_NOT_FOUND",
         }
     except ValueError as exc:
@@ -542,7 +548,7 @@ async def execute_delete_custom(
     except KeyError as exc:
         return False, {
             "type": "delete_failed",
-            "error": str(exc),
+            "error": _key_error_text(exc),
             "code": "MCP_NOT_FOUND",
         }
     except ValueError as exc:

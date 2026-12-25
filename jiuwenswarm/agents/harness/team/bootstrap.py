@@ -11,9 +11,7 @@ from typing import Iterator
 
 from jiuwenswarm.common import utils
 from jiuwenswarm.common.paths import get_workspace_root_dir
-from jiuwenswarm.common.utils import (
-    migrate_team_skill_views,
-)
+from jiuwenswarm.common.utils import migrate_team_skill_views
 
 # The SDK exposes process-wide path setters. Serialize their use together with
 # migration and synchronous visibility consumers, including different owners.

@@ -13,6 +13,7 @@ import hashlib
 import os
 import tempfile
 import time
+import uuid
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -94,7 +95,7 @@ class _FakeAdapter:
 def workspace(tmp_path, monkeypatch):
     root = tmp_path / "ws"
     root.mkdir()
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_workspace_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_workspace_dir", lambda: root)
     return root
 
 
@@ -114,8 +115,12 @@ def agent_source(tmp_path):
 
 
 def _stage_upload(zip_name: str, entries: dict[str, str], *, root_name: str | None = "my-expert") -> Path:
-    """把测试 zip 放进受控上传根，模拟 upload-temp 的产物布局。"""
-    upload_dir = assets_upload_root() / "fake-upload"
+    """把测试 zip 放进受控上传根，模拟 upload-temp 的产物布局。
+
+    子目录名沿用 store_staged_package 的 uuid4().hex 落位命名：服务端导入
+    终态自清理按该命名校验，测试夹具与真实布局一致才能验证回收行为。
+    """
+    upload_dir = assets_upload_root() / uuid.uuid4().hex
     upload_dir.mkdir(parents=True, exist_ok=True)
     zip_path = upload_dir / zip_name
     with zipfile.ZipFile(zip_path, "w") as archive:
@@ -533,7 +538,7 @@ def test_import_happy_path_sniffed_kind(workspace, isolated_registry):
     isolated_registry.register_asset_adapter(adapter)
     before = _new_import_workdirs()
 
-    payload = service.import_asset({"path": str(zip_path)})
+    payload = service.import_asset({"path": zip_path.as_posix()})
 
     assert payload == {
         "kind": "agent_template",
@@ -551,7 +556,7 @@ def test_import_explicit_kind_skips_sniff(workspace, isolated_registry):
     zip_path = _stage_upload("pkg.zip", {"data.txt": "x"}, root_name="pkg")
     adapter = _FakeAdapter(marker="expert.json")
     isolated_registry.register_asset_adapter(adapter)
-    payload = service.import_asset({"path": str(zip_path), "kind": "agent_templates"})
+    payload = service.import_asset({"path": zip_path.as_posix(), "kind": "agent_templates"})
     assert payload["kind"] == "agent_template"
     assert payload["id"] == "pkg"
 
@@ -562,7 +567,7 @@ def test_import_rejects_path_outside_upload_root(workspace, isolated_registry, t
         archive.writestr("my-expert/expert.json", "{}")
     isolated_registry.register_asset_adapter(_FakeAdapter())
     with pytest.raises(AssetError) as excinfo:
-        service.import_asset({"path": str(outside)})
+        service.import_asset({"path": outside.as_posix()})
     assert excinfo.value.code == AssetErrorCode.UNSAFE_PATH
 
 
@@ -572,7 +577,7 @@ def test_import_rejects_symlinked_path(workspace, isolated_registry):
     link.symlink_to(real)
     isolated_registry.register_asset_adapter(_FakeAdapter())
     with pytest.raises(AssetError) as excinfo:
-        service.import_asset({"path": str(link)})
+        service.import_asset({"path": link.as_posix()})
     assert excinfo.value.code == AssetErrorCode.UNSAFE_PATH
 
 
@@ -583,7 +588,7 @@ def test_import_rejects_missing_or_non_zip(workspace, isolated_registry):
     isolated_registry.register_asset_adapter(_FakeAdapter())
     for bad in (upload_dir / "gone.zip", upload_dir / "notes.txt"):
         with pytest.raises(AssetError) as excinfo:
-            service.import_asset({"path": str(bad)})
+            service.import_asset({"path": bad.as_posix()})
         assert excinfo.value.code == AssetErrorCode.INVALID_PACKAGE
 
 
@@ -595,7 +600,7 @@ def test_import_rejects_multi_root_package(workspace, isolated_registry):
         archive.writestr("b/f.txt", "2")
     isolated_registry.register_asset_adapter(_FakeAdapter())
     with pytest.raises(AssetError) as excinfo:
-        service.import_asset({"path": str(zip_path)})
+        service.import_asset({"path": zip_path.as_posix()})
     assert excinfo.value.code == AssetErrorCode.INVALID_PACKAGE
 
 
@@ -607,7 +612,7 @@ def test_import_zipslip_raises_internal_code_for_entry_convergence(workspace, is
     isolated_registry.register_asset_adapter(_FakeAdapter())
     before = _new_import_workdirs()
     with pytest.raises(SafeArchiveError) as excinfo:
-        service.import_asset({"path": str(zip_path)})
+        service.import_asset({"path": zip_path.as_posix()})
     assert excinfo.value.code == "UNSAFE_PATH"
     # 失败路径同样回收临时工作目录
     assert _new_import_workdirs() == before
@@ -616,7 +621,7 @@ def test_import_zipslip_raises_internal_code_for_entry_convergence(workspace, is
 def test_import_unsupported_kind_hint(workspace, isolated_registry):
     zip_path = _stage_upload("p.zip", {"manifest.json": "{}"})
     with pytest.raises(AssetError) as excinfo:
-        service.import_asset({"path": str(zip_path), "kind": "plugin"})
+        service.import_asset({"path": zip_path.as_posix(), "kind": "plugin"})
     assert excinfo.value.code == AssetErrorCode.INVALID_PACKAGE
 
 
@@ -624,7 +629,7 @@ def test_import_sniff_no_match(workspace, isolated_registry):
     zip_path = _stage_upload("p.zip", {"unknown.bin": "x"})
     isolated_registry.register_asset_adapter(_FakeAdapter(marker="expert.json"))
     with pytest.raises(AssetError) as excinfo:
-        service.import_asset({"path": str(zip_path)})
+        service.import_asset({"path": zip_path.as_posix()})
     assert excinfo.value.code == AssetErrorCode.INVALID_PACKAGE
 
 
@@ -634,8 +639,29 @@ def test_import_conflict_propagates(workspace, isolated_registry):
         _FakeAdapter(conflict_code=AssetErrorCode.ALREADY_EXISTS)
     )
     with pytest.raises(AssetError) as excinfo:
-        service.import_asset({"path": str(zip_path)})
+        service.import_asset({"path": zip_path.as_posix()})
     assert excinfo.value.code == AssetErrorCode.ALREADY_EXISTS
+
+
+def test_import_terminal_state_discards_staged_package(workspace, isolated_registry):
+    # 成功终态后服务端自清理暂存子目录（与 skills.import_upload 服务端
+    # 终态回收同构），不再依赖前端 discard 或 TTL
+    zip_path = _stage_upload("pkg.zip", {"expert.json": "{}"})
+    staged_dir = zip_path.parent
+    isolated_registry.register_asset_adapter(_FakeAdapter())
+    service.import_asset({"path": zip_path.as_posix()})
+    assert not staged_dir.exists()
+
+
+def test_import_failure_discards_staged_package(workspace, isolated_registry):
+    # 业务失败终态（无 manifest）同样回收暂存子目录；前端超时/断连不释放
+    # 暂存包时由本清理兜底，不再残留到 TTL
+    zip_path = _stage_upload("pkg.zip", {"data.txt": "x"})
+    staged_dir = zip_path.parent
+    isolated_registry.register_asset_adapter(_FakeAdapter(marker="expert.json"))
+    with pytest.raises(AssetError):
+        service.import_asset({"path": zip_path.as_posix()})
+    assert not staged_dir.exists()
 
 
 # --------------------------------------------------------------- stage_local
@@ -834,7 +860,7 @@ def test_handler_import_ok_and_error(workspace, isolated_registry):
 
     zip_path = _stage_upload("my-expert.zip", {"expert.json": "{}"})
     isolated_registry.register_asset_adapter(_FakeAdapter())
-    ctx = _make_ctx({"path": str(zip_path)})
+    ctx = _make_ctx({"path": zip_path.as_posix()})
     _run(handle_assets_import(ctx))
     response = ctx.sink.responses[0]
     assert response.ok is True
@@ -872,7 +898,7 @@ def test_service_roundtrip_export_then_import(workspace, isolated_registry, agen
     staged_zip = staged / exported["filename"]
     staged_zip.write_bytes(Path(captured["file_path"]).read_bytes())
 
-    payload = service.import_asset({"path": str(staged_zip)})
+    payload = service.import_asset({"path": staged_zip.as_posix()})
     assert payload == {
         "kind": "agent_template",
         "id": "my-expert",
@@ -939,7 +965,7 @@ def test_ws_adapter_export_then_import(workspace, isolated_registry, agent_sourc
     staged_zip.write_bytes(Path(captured["file_path"]).read_bytes())
 
     resp = _run(swarm._handle_assets_package_request(
-        _make_ws_request(ReqMethod.ASSETS_IMPORT, {"path": str(staged_zip)})
+        _make_ws_request(ReqMethod.ASSETS_IMPORT, {"path": staged_zip.as_posix()})
     ))
     assert resp.ok is True
     assert resp.payload == {

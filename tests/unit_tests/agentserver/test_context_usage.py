@@ -143,7 +143,7 @@ async def test_manual_compact_saves_context_when_token_statistics_fail(monkeypat
     context_engine.compress_context = AsyncMock(return_value={"result": "compressed", "compact_summary": "summary"})
     adapter._count_full_context_tokens = AsyncMock(side_effect=measurements)
     save_snapshot = AsyncMock()
-    monkeypatch.setattr(context_snapshot, "save_context_snapshot", save_snapshot)
+    monkeypatch.setattr(context_snapshot, "commit_context", save_snapshot)
     session = object()
 
     result = await adapter.compress_context("session-1", session=session)

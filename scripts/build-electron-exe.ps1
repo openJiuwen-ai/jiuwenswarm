@@ -1,10 +1,12 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 # JiuwenSwarm Electron 打包脚本 (Windows)
 # 用法:
+# 变更版本后，先在仓库根目录执行 python scripts/build_config.py --sync 和 uv lock，核对锁文件后再打包。
 #   正式版:  .\scripts\build-electron-exe.ps1
 #   测试版:  .\scripts\build-electron-exe.ps1 -Test
 #   前端测试: .\scripts\build-electron-exe.ps1 -Test -FrontendOnly
 #   仅目录包: .\scripts\build-electron-exe.ps1 -NoSign -SkipInstaller
+#   外层已锁定、安装并校验依赖: .\scripts\build-electron-exe.ps1 -UsePreparedDependencies
 #   复用后端: .\scripts\build-electron-exe.ps1 -NoSign -SkipInstaller -ReuseBackend
 #
 # 打包流程:
@@ -27,7 +29,8 @@ param(
     [switch]$Test,
     [switch]$FrontendOnly,
     [switch]$SkipInstaller,
-    [switch]$ReuseBackend
+    [switch]$ReuseBackend,
+    [switch]$UsePreparedDependencies
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,6 +42,7 @@ $PreviousProcessorArchitecture = $env:PROCESSOR_ARCHITECTURE
 $env:PROCESSOR_ARCHITECTURE = "AMD64"
 Import-Module (Join-Path $PSScriptRoot "build-ptc-v8.psm1") -Force
 $PtcBuildEnabled = Get-PtcBuildEnabled
+$PtcRuntimeEnabled = $false
 
 try {
 
@@ -546,8 +550,13 @@ Write-Host "PTC native packaging: $PtcBuildEnabled" -ForegroundColor Gray
 
 # ── 1. Install Python dependencies ────────────────────────────────────────────
 if (-not $FrontendOnly) {
-    Write-Host "`n[1/6] Installing Python dependencies for Windows x64..." -ForegroundColor Yellow
-    uv sync --locked --extra dev --extra cua --python-platform x86_64-pc-windows-msvc
+    if ($UsePreparedDependencies) {
+        Write-Host "`n[1/6] Using prepared Python dependencies..." -ForegroundColor Yellow
+        uv run --no-sync python -c "from importlib.metadata import version; print('JiuwenMemory', version('jiuwenmemory'))"
+    } else {
+        Write-Host "`n[1/6] Installing Python dependencies for Windows x64..." -ForegroundColor Yellow
+        uv sync --locked --extra dev --extra cua --python-platform x86_64-pc-windows-msvc
+    }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if ($PtcBuildEnabled) {
         $PtcPythonPath = (uv run --no-sync python -c "import sys; print(sys.executable)").Trim()
@@ -639,6 +648,7 @@ if ($FrontendOnly) {
     Write-Host "`n[4/6] Skipping PyInstaller (FrontendOnly)" -ForegroundColor Gray
 } elseif ($ReuseBackend -and (Test-Path (Join-Path $BackendDist $BuildExecutableNameWindows))) {
     Write-Host "`n[4/6] Reusing existing PyInstaller backend: $BackendDist" -ForegroundColor Yellow
+    $PtcRuntimeEnabled = Test-Path -LiteralPath (Join-Path $BackendDist ".ptc-enabled") -PathType Leaf
 } else {
     Write-Host "`n[4/6] Running PyInstaller (backend)..." -ForegroundColor Yellow
     # Use an extended local path when collecting deeply nested runtime data.
@@ -647,8 +657,17 @@ if ($FrontendOnly) {
     # the root lockfile; do not let uv run resync it away before PyInstaller.
     uv run --no-sync pyinstaller scripts\jiuwenswarm.spec --noconfirm --distpath $CollectDir
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $PtcRuntimeEnabled = $PtcBuildEnabled
     if (-not (Test-Path (Join-Path $BackendDist $BuildExecutableNameWindows))) {
         throw "PyInstaller output not found: $BackendDist\$BuildExecutableNameWindows"
+    }
+
+    # Persist the capability on the PyInstaller output for subsequent -ReuseBackend builds.
+    $PtcMarkerPath = Join-Path $BackendDist ".ptc-enabled"
+    if ($PtcRuntimeEnabled) {
+        Set-Content -LiteralPath $PtcMarkerPath -Value "PTC native runtime enabled`n" -Encoding ASCII
+    } elseif (Test-Path -LiteralPath $PtcMarkerPath -PathType Leaf) {
+        Remove-Item -LiteralPath $PtcMarkerPath -Force
     }
 
     # Verify the actual frozen runtime, not only the source configuration
@@ -730,6 +749,7 @@ if ($FrontendOnly) {
     } else {
         Write-Warning "gitcode-cli has no bundled Windows binary; the GitCode connector will use its existing pip fallback"
     }
+
 }
 
 # Also check reused backends so an older bundle with missing Memory modules
@@ -802,8 +822,13 @@ New-Item -ItemType Directory -Path $AppDir -Force | Out-Null
 # Copy the mature Electron desktop shell (main.cjs, preload.cjs, launch.cjs, target_mcp_wrapper.cjs)
 Write-Host "  Copying Electron desktop shell..." -ForegroundColor Gray
 Copy-Item -Path (Join-Path $DesktopDir "main.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "ptc_runtime.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "update_shutdown.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "startup_store.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "startup_surface.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "startup_preload.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "cdp_port.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "logging_dir.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "browser_panels.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "app_market_windows.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "app_market_resources.cjs") -Destination $AppDir -Force
@@ -840,6 +865,14 @@ if (-not $FrontendOnly) {
     $BackendDir = Join-Path $ElectronAppDir "resources\backend"
     New-Item -ItemType Directory -Path $BackendDir -Force | Out-Null
     Copy-Item -Path (Join-Path $BackendDist "*") -Destination $BackendDir -Recurse -Force
+
+    # Mirror the capability recorded by the backend build or recovered from its marker.
+    $PtcMarkerPath = Join-Path $BackendDir ".ptc-enabled"
+    if ($PtcRuntimeEnabled) {
+        Set-Content -LiteralPath $PtcMarkerPath -Value "PTC native runtime enabled`n" -Encoding ASCII
+    } else {
+        Remove-Item -LiteralPath $PtcMarkerPath -Force -ErrorAction SilentlyContinue
+    }
 
     # Node/uv 运行时绑进后端 exe 目录（resources\backend），与 Python 独立包
     # （dist\<包名>\runtime\...）同一契约：冻结入口统一在 <后端 exe 目录>\runtime\
@@ -918,8 +951,10 @@ if ($FrontendOnly) {
 $RequiredFiles = @(
     (Join-Path $ElectronAppDir $ShellExeName),
     (Join-Path $AppDir "main.cjs"),
+    (Join-Path $AppDir "ptc_runtime.cjs"),
     (Join-Path $AppDir "update_shutdown.cjs"),
     (Join-Path $AppDir "cdp_port.cjs"),
+    (Join-Path $AppDir "logging_dir.cjs"),
     (Join-Path $AppDir "browser_downloads.cjs"),
     (Join-Path $AppDir "browser_download_bubble.cjs"),
     (Join-Path $AppDir "display_media_picker.cjs"),
@@ -936,6 +971,9 @@ $RequiredFiles = @(
 )
 if (-not $FrontendOnly) {
     $RequiredFiles += Join-Path $BackendDir $BuildExecutableNameWindows
+    if ($PtcRuntimeEnabled) {
+        $RequiredFiles += Join-Path $BackendDir ".ptc-enabled"
+    }
     if (Test-Truthy $BundleNode) {
         $RequiredFiles += Join-Path $BackendDir "runtime\node-runtime\node.exe"
     }
@@ -955,14 +993,50 @@ foreach ($RequiredFile in $RequiredFiles) {
 # deliberately re-signed with the WorkSwarm release certificate.
 if ($DoSign) {
     Write-Host "  Signing assembled Electron PE payloads..." -ForegroundColor Yellow
-    Invoke-CodeSigning `
-        -Root $ElectronAppDir `
-        -ResolvedSignTool $ResolvedSignToolPath `
-        -CertificateThumbprint $SigningCertificateThumbprint `
-        -TimestampServer $TimestampUrl `
-        -ForceResignPaths @($ShellExePath)
+    $WheelStage = $null
+    try {
+        if (-not $FrontendOnly) {
+            $Resources = Join-Path $BackendDir "_internal\jiuwenswarm\resources"
+            $WheelHelper = Join-Path $ProjectRoot "scripts\sign_transcription.py"
+            # Include wheel binaries in the existing PE signing and verification pass.
+            $WheelStage = (New-Item -ItemType Directory -Path $ElectronAppDir -Name ([IO.Path]::GetRandomFileName()) -ErrorAction Stop).FullName
+            uv run --no-sync python $WheelHelper $Resources --stage $WheelStage
+            if ($LASTEXITCODE -ne 0) { throw "Cannot stage transcription wheel for signing" }
+        }
+        Invoke-CodeSigning `
+            -Root $ElectronAppDir `
+            -ResolvedSignTool $ResolvedSignToolPath `
+            -CertificateThumbprint $SigningCertificateThumbprint `
+            -TimestampServer $TimestampUrl `
+            -ForceResignPaths @($ShellExePath)
+        if ($WheelStage) {
+            foreach ($Binary in Get-ChildItem -LiteralPath $WheelStage -File) {
+                if (-not (Test-EmbeddedAuthenticodeSignature -Path $Binary.FullName)) {
+                    throw "Unsigned transcription binary: $($Binary.Name)"
+                }
+            }
+            uv run --no-sync python $WheelHelper $Resources --repack $WheelStage
+            if ($LASTEXITCODE -ne 0) { throw "Cannot rebuild signed transcription wheel" }
+        }
+    } finally {
+        if ($WheelStage) {
+            Remove-Item -LiteralPath $WheelStage -Recurse -Force
+        }
+    }
 } else {
     Write-Host "  Skipping PE signing (unsigned local build)." -ForegroundColor Yellow
+}
+if ($PtcRuntimeEnabled) {
+    $PtcVerifier = Join-Path $ProjectRoot "scripts\verify_ptc_bundle.py"
+    $PtcVerifyProcess = Start-Process `
+        -FilePath (Join-Path $BackendDir $BuildExecutableNameWindows) `
+        -ArgumentList @("`"$PtcVerifier`"") `
+        -Wait `
+        -PassThru `
+        -NoNewWindow
+    if ($PtcVerifyProcess.ExitCode -ne 0) {
+        throw "Frozen PTC native bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
+    }
 }
 if ((-not $FrontendOnly) -and (Test-Truthy $BundleNode)) {
     Write-NodeRuntimeManifest -DistDir $BackendDir

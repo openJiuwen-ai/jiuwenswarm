@@ -94,6 +94,22 @@ def test_upsert_preserves_omitted_secret_and_encrypts_rotation(catalog_state, mo
     assert saved["model_client_config"]["api_key"] == "enc:new"
 
 
+def test_new_model_does_not_depend_on_config_template(catalog_state, monkeypatch):
+    def missing_template():
+        raise RuntimeError("template not found")
+
+    monkeypatch.setattr("jiuwenswarm.common.paths.find_config_template_path", missing_template)
+    saved = config_module.upsert_model_resource({
+        "model_id": "mdl_no_template", "model_client_config": {
+            "model_name": "new-model", "client_provider": "OpenAI",
+            "api_base": "https://example.com/v1", "api_key": "test-key",
+        },
+    })
+
+    assert saved["model_id"] == "mdl_no_template"
+    assert any(entry["model_id"] == "mdl_no_template" for entry in catalog_state["models"]["defaults"])
+
+
 def test_upsert_honours_explicit_non_default_on_singleton_group(catalog_state):
     """#6853: is_default:false must survive the models.upsert round trip."""
     saved = config_module.upsert_model_resource({
@@ -398,7 +414,7 @@ async def test_corrupt_session_does_not_block_delete(tmp_path, monkeypatch, cont
     directory = tmp_path / "broken-session"
     directory.mkdir()
     (directory / "metadata.json").write_text(content, encoding="utf-8")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: tmp_path)
     monkeypatch.setattr("jiuwenswarm.common.model_catalog.get_config", lambda: {"models": {
         "defaults": [{"model_id": "mdl_a", "model_client_config": {"model_name": "a"}}],
     }})
@@ -418,8 +434,8 @@ async def test_corrupt_session_does_not_block_delete(tmp_path, monkeypatch, cont
 def test_corrupt_cron_reference_file_returns_explicit_error(tmp_path, monkeypatch):
     path = tmp_path / "cron.json"
     path.write_text('{"jobs":', encoding="utf-8")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: tmp_path / "sessions")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_cron_jobs_path", lambda: path)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_cron_jobs_path", lambda: path)
     with pytest.raises(ModelSelectionError) as caught:
         ModelCatalog({"models": {}}).find_references(ModelSelection(type="model", id="mdl_a"))
     assert caught.value.code == "MODEL_RUNTIME_UNAVAILABLE"
@@ -549,7 +565,7 @@ async def test_enterprise_session_selection_rejects_unknown_template_id(monkeypa
         lambda session_id, selection: persisted.append((session_id, selection)),
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
         lambda: tmp_path / "sessions",
     )
     channel = SimpleNamespace(send_response=AsyncMock())
@@ -679,9 +695,41 @@ def test_model_selection_read_rides_out_metadata_replacement(tmp_path, monkeypat
 
     assert store.get_session_model_selection("design_race") == ModelSelection.model_validate(selection)
 
+    replacement = metadata_path.with_suffix(".tmp")
+    replacement.write_text(json.dumps({"model_selection": {"type": "model", "id": "new"}}), encoding="utf-8")
+    replacement.replace(metadata_path)
     denials["left"] = store._SHARING_RETRY_ATTEMPTS
     with pytest.raises(ModelSelectionError, match="cannot read the session's model selection"):
         store.get_session_model_selection("design_race")
+
+
+def test_model_selection_reuses_only_unchanged_metadata(tmp_path, monkeypatch):
+    import json
+
+    store = import_module("jiuwenswarm.common.model_selection_store")
+    monkeypatch.setattr(store, "get_agent_sessions_dir", lambda: tmp_path)
+    metadata_path = tmp_path / "selection_cache" / "metadata.json"
+    metadata_path.parent.mkdir()
+
+    def publish(model_id):
+        replacement = metadata_path.with_suffix(".tmp")
+        replacement.write_text(json.dumps({"model_selection": {"type": "model", "id": model_id}}), encoding="utf-8")
+        replacement.replace(metadata_path)
+
+    read_text = store._read_text_ride_out_sharing
+    reads = []
+
+    def count_read(path):
+        reads.append(path)
+        return read_text(path)
+
+    monkeypatch.setattr(store, "_read_text_ride_out_sharing", count_read)
+    publish("first")
+    store.get_session_model_selection("selection_cache").id = "caller-mutation"
+    assert store.get_session_model_selection("selection_cache").id == "first"
+    publish("other")
+    assert store.get_session_model_selection("selection_cache").id == "other"
+    assert reads == [metadata_path, metadata_path]
 
 
 def test_gateway_resolver_rejects_all_disabled_routes(catalog_state):

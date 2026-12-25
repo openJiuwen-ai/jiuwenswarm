@@ -1,0 +1,1244 @@
+[
+ {
+  "case_id": "R-001",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；Team 模型重试事件父提交仍夹在 chat.delta；修复侧成为独立 notice，正常正文保持分离。原 GitHub 报告的 Gemini 实流未重跑。"
+ },
+ {
+  "case_id": "R-002",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-003",
+  "ledger_status": "尚未执行",
+  "verdict": "已修复验证",
+  "reason": "契约面核验（源码级）：southbound/data/websocket.py:175 _message_queues + 清理路径（:445/:460）存在；泄漏行为需连接级压测定案"
+ },
+ {
+  "case_id": "R-004",
+  "ledger_status": "测试环境阻塞",
+  "verdict": "不可运行",
+  "reason": "测试环境阻塞；补齐历史依赖后重跑预算耗尽工作流用例；pytest 收集因环境未注册 anyio marker 失败，未到业务断言。"
+ },
+ {
+  "case_id": "R-005",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-006",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-007",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-008",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-009",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-010",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；上位特性下的 Cron 立即运行子项。真实 metadata 回调施加旧 idle，父提交清 busy，修复侧继续显示 busy。"
+ },
+ {
+  "case_id": "R-011",
+  "ledger_status": "局部或受控复现",
+  "verdict": "已修复验证",
+  "reason": "局部或受控复现（对照通过）；仅覆盖此企业能力总单的 Team 暂停看板子项：历史冻结状态父提交未恢复，修复侧恢复。企业 Team 全链仍需联调。"
+ },
+ {
+  "case_id": "R-012",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；锁定历史依赖后运行真实 CircuitBreakerRail：暂停工具调用 10 次父提交错误强制结束本轮，修复提交保持可继续。"
+ },
+ {
+  "case_id": "R-013",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-014",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-015",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），这条是能力/方案单。保持在指定验收范围，先从 Issue 拆出可观察子场景并确认含该能力的部署版本。"
+ },
+ {
+  "case_id": "R-016",
+  "ledger_status": "仅定位到候选",
+  "verdict": "仍复现失败",
+  "reason": "W6 REPRO：快速连发第 2 轮未收敛（idle 停在 rev4）、finals=0，机制待定案（待派单）"
+ },
+ {
+  "case_id": "R-017",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-018",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-019",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-020",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-021",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-022",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-023",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-024",
+  "ledger_status": "仅修复侧或对照不足",
+  "verdict": "修复侧验证（对照不足）",
+  "reason": "修复侧通过、原现场未跑；Summary 收尾关联回归在修复侧通过；旧版夹具引用不存在的监听入口。原单次日恢复及运行 16 小时未运行。"
+ },
+ {
+  "case_id": "R-025",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-026",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-027",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-028",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-029",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-030",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-031",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-032",
+  "ledger_status": "尚未执行",
+  "verdict": "已修复验证",
+  "reason": "对照测试 test_team_pause_merge 6 断言通过"
+ },
+ {
+  "case_id": "R-033",
+  "ledger_status": "局部或受控复现",
+  "verdict": "仍复现失败",
+  "reason": "S2 REPRO：pause 后 30s 未收到 is_processing=false（douran 重构后新现，待派单）"
+ },
+ {
+  "case_id": "R-034",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-035",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-036",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-037",
+  "ledger_status": "仅修复侧或对照不足",
+  "verdict": "修复侧验证（对照不足）",
+  "reason": "修复侧通过、原现场未跑；修复侧验证跨 Team 选择仍保留背景活动；父提交缺测试夹具导出的 API。原主/子团多会话按钮现场待跑。"
+ },
+ {
+  "case_id": "R-038",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-039",
+  "ledger_status": "测试环境阻塞",
+  "verdict": "已修复验证",
+  "reason": "W14 FIXED：双 cancel 并发收敛 idle rev4"
+ },
+ {
+  "case_id": "R-040",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-041",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；锁定该提交所需历史 Core/Protocol 后，稳定模型与 Cron 选择五组用例父提交失败、修复提交全通过。原报告生产 Cron 实流未重跑。"
+ },
+ {
+  "case_id": "R-042",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；只拿到候选提交引用，尚未证实该差异对应用户所报症状。需先核对差异并构造行为断言。"
+ },
+ {
+  "case_id": "R-043",
+  "ledger_status": "报告 SHA 机制复现",
+  "verdict": "已修复验证",
+  "reason": "报告 SHA 机制复现；按报告 SHA 执行实际 WorkerEventStore 和订阅方法。缺 false、分段 final 且 execution 已从快照移出时 busy=tr"
+ },
+ {
+  "case_id": "R-044",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；只拿到候选提交引用，尚未证实该差异对应用户所报症状。需先核对差异并构造行为断言。"
+ },
+ {
+  "case_id": "R-045",
+  "ledger_status": "测试环境阻塞",
+  "verdict": "不可运行",
+  "reason": "测试环境阻塞；已在历史 0.2.8 修复点试跑调度状态用例，检出中的 message.py 有语法错误，未到调度断言。"
+ },
+ {
+  "case_id": "R-046",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；只拿到候选提交引用，尚未证实该差异对应用户所报症状。需先核对差异并构造行为断言。"
+ },
+ {
+  "case_id": "R-047",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-048",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-049",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-050",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-051",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；锁定历史依赖后执行实际 Team pause 收尾方法：父提交六组场景中四组未在业务消费结束后发布终态，修复提交六组全通过。左侧列表绘制未跑。"
+ },
+ {
+  "case_id": "R-052",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-053",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-054",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-055",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "契约面不在公共 develop 源码（无 StreamDeltaCoalescer/攒批桶命名命中）；原报告为企业构建组件"
+ },
+ {
+  "case_id": "R-056",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；这条是能力/方案单。保持在指定验收范围，先从 Issue 拆出可观察子场景并确认含该能力的部署版本。"
+ },
+ {
+  "case_id": "R-057",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；只拿到候选提交引用，尚未证实该差异对应用户所报症状。需先核对差异并构造行为断言。"
+ },
+ {
+  "case_id": "R-058",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；只拿到候选提交引用，尚未证实该差异对应用户所报症状。需先核对差异并构造行为断言。"
+ },
+ {
+  "case_id": "R-059",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-060",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-061",
+  "ledger_status": "尚未执行",
+  "verdict": "已修复验证",
+  "reason": "套件覆盖（12-08 清点 A）：sessionInput 全轮用例 + team completion 投影套件（今日全绿）"
+ },
+ {
+  "case_id": "R-062",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-063",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-064",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；这条是能力/方案单。保持在指定验收范围，先从 Issue 拆出可观察子场景并确认含该能力的部署版本。"
+ },
+ {
+  "case_id": "R-065",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；只拿到候选提交引用，尚未证实该差异对应用户所报症状。需先核对差异并构造行为断言。"
+ },
+ {
+  "case_id": "R-066",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；对应另一条历史修复线，实际 Team pause 收尾六组用例父提交四组失败、修复提交全通过。报告的真实点击暂停及外部工具卡死仍需端到端重跑。"
+ },
+ {
+  "case_id": "R-067",
+  "ledger_status": "仅修复侧或对照不足",
+  "verdict": "修复侧验证（对照不足）",
+  "reason": "修复侧通过、原现场未跑；修复侧 Team 预检拒绝后的 processing 收尾用例通过；父提交没有该用例调用的预检函数，不能把导入失败算成症状复现。"
+ },
+ {
+  "case_id": "R-068",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-069",
+  "ledger_status": "测试环境阻塞",
+  "verdict": "不可运行",
+  "reason": "测试环境阻塞；按历史 uv.lock 补齐 Core 后重跑 soft-stop 错误码用例；两侧 Core 的 Windows 路径 docstring 在测试进程中触发 "
+ },
+ {
+  "case_id": "R-070",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-071",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；只拿到候选提交引用，尚未证实该差异对应用户所报症状。需先核对差异并构造行为断言。"
+ },
+ {
+  "case_id": "R-072",
+  "ledger_status": "尚未执行",
+  "verdict": "已修复验证",
+  "reason": "S1 FIXED：busy rev3→idle rev4 单调收敛"
+ },
+ {
+  "case_id": "R-073",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-074",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-075",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-076",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-077",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-078",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-079",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；旧 idle 快照在父提交关闭本地 busy，修复侧不降级；并验证 Worker 的流式 busy 不因空 execution ledger 被清掉。"
+ },
+ {
+  "case_id": "R-080",
+  "ledger_status": "局部或受控复现",
+  "verdict": "已修复验证",
+  "reason": "局部或受控复现（对照通过）；同修复涉及的旧 idle 压掉执行态已再现；白屏与首条回复未做真实页面对照。"
+ },
+ {
+  "case_id": "R-081",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；只拿到候选提交引用，尚未证实该差异对应用户所报症状。需先核对差异并构造行为断言。"
+ },
+ {
+  "case_id": "R-082",
+  "ledger_status": "局部或受控复现",
+  "verdict": "仍复现失败",
+  "reason": "S2 REPRO 同上"
+ },
+ {
+  "case_id": "R-083",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；只拿到候选提交引用，尚未证实该差异对应用户所报症状。需先核对差异并构造行为断言。"
+ },
+ {
+  "case_id": "R-084",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-085",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-086",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；发起执行后注入旧 idle，真实 metadata 回调父提交把 busy 改为 false，修复侧保持 true。浏览器按钮绘制未跑。"
+ },
+ {
+  "case_id": "R-087",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-088",
+  "ledger_status": "尚未执行",
+  "verdict": "已修复验证",
+  "reason": "级联 shield + 排队取消补投终止项 + E2A 形状修复后 8 次采样干净；15:30 串轮归因 douran 回归窗口（解析错误杀死轮流→死轮上下文污染），机制已随修复消除"
+ },
+ {
+  "case_id": "R-089",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "派发台账契约面未在公共 develop 命中（ledger 命中为无关文件）"
+ },
+ {
+  "case_id": "R-090",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "delivery-ledger 契约面未在公共 develop 命中；原报告 GMK asm/2026121 企业构建"
+ },
+ {
+  "case_id": "R-091",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-092",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-093",
+  "ledger_status": "局部或受控复现",
+  "verdict": "已修复验证",
+  "reason": "局部或受控复现（对照通过）；历史源码的带 request_id 非法 answers source 从无校验变为准入前拒绝。本次环境旧 Protocol 缺包，未启动完整接口。"
+ },
+ {
+  "case_id": "R-094",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-095",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-096",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-097",
+  "ledger_status": "局部或受控复现",
+  "verdict": "已修复验证",
+  "reason": "局部或受控复现（对照通过）；受控实际 Web hook 中，拒绝后父提交没有错误提示节点，修复侧提示失败原因并允许重试。真实审批后队列投递子项未跑。"
+ },
+ {
+  "case_id": "R-098",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-099",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-100",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "S13 同上"
+ },
+ {
+  "case_id": "R-101",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；只拿到候选提交引用，尚未证实该差异对应用户所报症状。需先核对差异并构造行为断言。"
+ },
+ {
+  "case_id": "R-102",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-103",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；只拿到候选提交引用，尚未证实该差异对应用户所报症状。需先核对差异并构造行为断言。"
+ },
+ {
+  "case_id": "R-104",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-105",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-106",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；已停止后喂入旧 busy，真实 App 回调父提交重新点亮，修复侧保持 idle。现场人工节点、stop ACK 由 fixture 给定。"
+ },
+ {
+  "case_id": "R-107",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；实际 Web HTTP 逻辑受控注入取消回执。父提交 in_progress/pending 未变，修复后均 cancelled。"
+ },
+ {
+  "case_id": "R-108",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；上位功能下的 AG-UI 终态契约：实际 facade/wire 回环父提交末帧缺 is_complete，修复侧通过。"
+ },
+ {
+  "case_id": "R-109",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-110",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；只拿到候选提交引用，尚未证实该差异对应用户所报症状。需先核对差异并构造行为断言。"
+ },
+ {
+  "case_id": "R-111",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-112",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-113",
+  "ledger_status": "仅修复侧或对照不足",
+  "verdict": "修复侧验证（对照不足）",
+  "reason": "修复侧通过、原现场未跑；修复侧 chatStore 能清理归档后的旧状态；父提交无该方法，未跑到实际归档 API，不将缺方法算症状复现。"
+ },
+ {
+  "case_id": "R-114",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-115",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；实际 WebClient 收 idle + interrupted，父提交误发 WORKER_EXECUTION_INTERRUPTED；修复侧不发。"
+ },
+ {
+  "case_id": "R-116",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-117",
+  "ledger_status": "尚未执行",
+  "verdict": "已修复验证",
+  "reason": "S6 FIXED：强杀收敛 interrupted(worker_exited) rev4"
+ },
+ {
+  "case_id": "R-118",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "S7 同上"
+ },
+ {
+  "case_id": "R-119",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-120",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；只拿到候选提交引用，尚未证实该差异对应用户所报症状。需先核对差异并构造行为断言。"
+ },
+ {
+  "case_id": "R-121",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-122",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-123",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-124",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；锁定历史 Gateway/Core/Protocol 后，普通会话繁忙时保留已应用模型选择的五种参数用例父提交四例失败、修复提交五例通过。"
+ },
+ {
+  "case_id": "R-125",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-126",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "S5 FIXED：未知 intent ok=False 拒绝"
+ },
+ {
+  "case_id": "R-127",
+  "ledger_status": "局部或受控复现",
+  "verdict": "已修复验证",
+  "reason": "S5 同上"
+ },
+ {
+  "case_id": "R-128",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "输出治理门契约面未在公共 develop 命中"
+ },
+ {
+  "case_id": "R-129",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "ui_recheck 元素判定 PASS（badge 刷新后持久）"
+ },
+ {
+  "case_id": "R-130",
+  "ledger_status": "局部或受控复现",
+  "verdict": "已修复验证",
+  "reason": "S6 同上"
+ },
+ {
+  "case_id": "R-131",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-132",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；实跑历史读接口遇到 append 尾行半截，父提交报 HISTORY_RESTORE_FAILED，修复侧等待写完后重试并读取两条。"
+ },
+ {
+  "case_id": "R-133",
+  "ledger_status": "仅定位到候选",
+  "verdict": "已修复验证",
+  "reason": "套件覆盖（12-08 清点 A）：test_runtime_service.py:3860 恢复忙错误面（套件绿）"
+ },
+ {
+  "case_id": "R-134",
+  "ledger_status": "局部或受控复现",
+  "verdict": "已修复验证",
+  "reason": "局部或受控复现（对照通过）；历史源码断言确认 chat.error 缺思考收尾，修复侧通过；未运行错误后的真实动画。"
+ },
+ {
+  "case_id": "R-135",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-136",
+  "ledger_status": "局部或受控复现",
+  "verdict": "已修复验证",
+  "reason": "局部或受控复现（对照通过）；关联提交的非法 answers 恢复路径已局部复现；报告要求不传 mode，原 RPC 入口未重跑。"
+ },
+ {
+  "case_id": "R-137",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "交付台账 e2a.error 白名单契约面未在公共 develop 命中"
+ },
+ {
+  "case_id": "R-138",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；只拿到候选提交引用，尚未证实该差异对应用户所报症状。需先核对差异并构造行为断言。"
+ },
+ {
+  "case_id": "R-139",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-140",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-141",
+  "ledger_status": "尚未执行",
+  "verdict": "已修复验证",
+  "reason": "取证：服务端四环全通（事实/失败记录/查询链路/last_turn_error）；ui_recheck 元素判定 PASS"
+ },
+ {
+  "case_id": "R-142",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；按旧签名适配后，父提交 6 组澄清问题无法恢复，修复侧 6 组通过并最终 idle。83% 长稳现场未重跑。"
+ },
+ {
+  "case_id": "R-143",
+  "ledger_status": "局部或受控复现",
+  "verdict": "已修复验证",
+  "reason": "W10 FIXED：pause→resume 循环后收敛 idle rev4"
+ },
+ {
+  "case_id": "R-144",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；真实 Cron live 客户端重放同一 processing=false；父提交去重后未收尾，修复侧再次收尾但不重复注入。"
+ },
+ {
+  "case_id": "R-145",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "同 R-137（受门丢帧未喂交付台账 liveness）"
+ },
+ {
+  "case_id": "R-146",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "同 R-137"
+ },
+ {
+  "case_id": "R-147",
+  "ledger_status": "尚未执行",
+  "verdict": "已修复验证",
+  "reason": "historyRefreshQueue + historyRecordReassembler 套件绿 + BUG-6 requestId 去重修复"
+ },
+ {
+  "case_id": "R-148",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-149",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-150",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），这条是能力/方案单。保持在指定验收范围，先从 Issue 拆出可观察子场景并确认含该能力的部署版本。"
+ },
+ {
+  "case_id": "R-151",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-152",
+  "ledger_status": "仅修复侧或对照不足",
+  "verdict": "修复侧验证（对照不足）",
+  "reason": "修复侧通过、原现场未跑；修复侧时钟校正起始标识用例通过。父提交缺新 marker API，未完全模拟旧 stop 的错误。"
+ },
+ {
+  "case_id": "R-153",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-154",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；真实 App canActivate 早退路径父提交泄漏 gate，修复侧释放并允许处理积压事件。"
+ },
+ {
+  "case_id": "R-155",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-156",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；真实 hook 父提交提前结算 Goal 分段，同请求不同序列 final 误去重；锁定网关分支另证明并行 Goal 退出补发为零。两段均为受控场景。"
+ },
+ {
+  "case_id": "R-157",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；真实 metadata 回调，实时 idle 后返回陈旧 busy，父提交亮起，修复侧保持 idle。"
+ },
+ {
+  "case_id": "R-158",
+  "ledger_status": "局部或受控复现",
+  "verdict": "已修复验证",
+  "reason": "局部或受控复现（对照通过）；执行实际 Team 审批分支，父提交等待 session idle 再续跑，修复侧 approve 同轮继续。输出租约 UT 在该环境因 async fixtu"
+ },
+ {
+  "case_id": "R-159",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-160",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），这条是能力/方案单。保持在指定验收范围，先从 Issue 拆出可观察子场景并确认含该能力的部署版本。"
+ },
+ {
+  "case_id": "R-161",
+  "ledger_status": "仅修复侧或对照不足",
+  "verdict": "修复侧验证（对照不足）",
+  "reason": "修复侧通过、原现场未跑；修复侧真实估算存取函数重载后保留执行进度。父提交缺持久化函数，未重跑完整停止和浏览器刷新。"
+ },
+ {
+  "case_id": "R-162",
+  "ledger_status": "局部或受控复现",
+  "verdict": "已修复验证",
+  "reason": "S7 FIXED：断线重连 metadata 权威对账 + 收敛"
+ },
+ {
+  "case_id": "R-163",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；锁定历史依赖后，实际 nested completion 五种载荷在父提交全部失败、修复提交全部通过；此前投射/归一化分支也复现无 event_type 的业务"
+ },
+ {
+  "case_id": "R-164",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-165",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；实际历史恢复函数带企业审批历史，父提交丢计划正文，修复侧保留。"
+ },
+ {
+  "case_id": "R-166",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；真实 Worker 订阅在收到卸载错误且 handler 未退休时返回 busy，修复侧返回 idle；重装 UI 另有源码断言。"
+ },
+ {
+  "case_id": "R-167",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），这条是能力/方案单。保持在指定验收范围，先从 Issue 拆出可观察子场景并确认含该能力的部署版本。"
+ },
+ {
+  "case_id": "R-168",
+  "ledger_status": "仅定位到候选",
+  "verdict": "不可运行",
+  "reason": "仅定位到候选提交，需历史构建/夹具；需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-169",
+  "ledger_status": "尚未执行",
+  "verdict": "已修复验证",
+  "reason": "S8 FIXED：goal 终态收敛 idle rev4"
+ },
+ {
+  "case_id": "R-170",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-171",
+  "ledger_status": "尚未执行",
+  "verdict": "已修复验证",
+  "reason": "套件覆盖（12-08 清点 A）：team completion 投影套件（今日全绿）+ S13"
+ },
+ {
+  "case_id": "R-172",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；Worker 快照 4 组，Team 已结束、handler 仍收尾，父提交 3 组错误 busy，修复侧全部通过。"
+ },
+ {
+  "case_id": "R-173",
+  "ledger_status": "测试环境阻塞",
+  "verdict": "不可运行",
+  "reason": "测试环境阻塞；用 release/0.2.10 按报告时间定位近邻提交。CI 日构建 SHA 未核实，报告原始日志 HTTP 401，尚未跑完整两种模式四轮序列。"
+ },
+ {
+  "case_id": "R-174",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；真实 App session-return 入口的企业 Team 两个用例，父提交协调失败，修复后通过；企业 live 现场未重跑。"
+ },
+ {
+  "case_id": "R-175",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-176",
+  "ledger_status": "尚未执行",
+  "verdict": "已修复验证",
+  "reason": "套件覆盖（12-08 清点 A）：webClientRuntimeAck 跨轮 revision 单调用例（今日 60/60）"
+ },
+ {
+  "case_id": "R-177",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；服务器 idle、本地 Team busy 的恢复路径前后对照成立。未跑旅行规划专家团。"
+ },
+ {
+  "case_id": "R-178",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-179",
+  "ledger_status": "报告 SHA 机制复现",
+  "verdict": "已修复验证",
+  "reason": "报告 SHA 机制复现；报告 SHA 的实际 TUI watchdog 方法在伪时钟推进 800 秒、连接仍在线且无进度帧时持续重排，状态始终 responding；断线对照不再重排。"
+ },
+ {
+  "case_id": "R-180",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-181",
+  "ledger_status": "尚未执行",
+  "verdict": "已修复验证",
+  "reason": "Gateway 补丁 B（状态帧 session 桶广播）+ 双连接脚本 PASS"
+ },
+ {
+  "case_id": "R-182",
+  "ledger_status": "仅修复侧或对照不足",
+  "verdict": "修复侧验证（对照不足）",
+  "reason": "修复侧通过、原现场未跑；修复后真实历史读取检查通过，父提交没有新测试调用的持久化入口。尚未做 CUA 停止后重启。"
+ },
+ {
+  "case_id": "R-183",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-184",
+  "ledger_status": "局部或受控复现",
+  "verdict": "已修复验证",
+  "reason": "局部或受控复现（对照通过）；修复侧恢复器可接管 orphan Team。当前上游按锁定 Core 运行真实 Worker 强杀和业务心跳卡死，两次都由新 Worker 接续原团队并通过；历"
+ },
+ {
+  "case_id": "R-185",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-186",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），这条是能力/方案单。保持在指定验收范围，先从 Issue 拆出可观察子场景并确认含该能力的部署版本。"
+ },
+ {
+  "case_id": "R-187",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-188",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-189",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），需要报告指定端或能力的历史构建、复现数据与真实入口；通用处理态 fixture 不能替代该路径。"
+ },
+ {
+  "case_id": "R-190",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-191",
+  "ledger_status": "仅修复侧或对照不足",
+  "verdict": "修复侧验证（对照不足）",
+  "reason": "修复侧通过、原现场未跑；修复侧真实 Todo store 只终结 in_progress 状态；父提交无该入口，未重跑断模型后的完整 UI。"
+ },
+ {
+  "case_id": "R-192",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-193",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；实际 hook 历史对照中，父提交成功 final/finished 后残留错误，修复后清除；错误轮 false 仍保留失败提示。"
+ },
+ {
+  "case_id": "R-194",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；真实 Web 历史合并入口在旧快照恢复时丢正文/画布，修复后保留。"
+ },
+ {
+  "case_id": "R-195",
+  "ledger_status": "尚未执行",
+  "verdict": "仍复现失败",
+  "reason": "W6 REPRO 同上"
+ },
+ {
+  "case_id": "R-196",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-197",
+  "ledger_status": "局部或受控复现",
+  "verdict": "已修复验证",
+  "reason": "局部或受控复现（对照通过）；实际 prepare_history_record：本应存秒的 timestamp 被 extra 毫秒值覆盖。已排除既有错号候选；未重跑完整生产流写盘。"
+ },
+ {
+  "case_id": "R-198",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "web_connect.py cron_session_stream 处理存在（:1805/:2191）；行为判定需 cron 生产流"
+ },
+ {
+  "case_id": "R-199",
+  "ledger_status": "局部或受控复现",
+  "verdict": "已修复验证",
+  "reason": "局部或受控复现（对照通过）；两条实际生成的同请求 final 均超预算，分别切 13/14 片，但共用同一 record_id；不同 id 控制正常。当前证明冲突键，未跑浏览器最终交叉拼接"
+ },
+ {
+  "case_id": "R-200",
+  "ledger_status": "报告 SHA 机制复现",
+  "verdict": "已修复验证",
+  "reason": "报告 SHA 机制复现；工单 SHA 上运行真实 RuntimeSessionCoordinator。资源同样时，缓冲满后关闭导致下一轮 0.5 秒仍未开始；空缓冲对照返回 next。"
+ },
+ {
+  "case_id": "R-201",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-202",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；历史真实 IPC 碰到构建指纹变化：父版已观察到不完整退休后带错退出且整组超过本次限时，修复侧五个参数用例通过。"
+ },
+ {
+  "case_id": "R-203",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ },
+ {
+  "case_id": "R-204",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），报告形态依赖企业环境或对应通道。需还原当时 Server/Gateway/Web 配套版本、租户及原帧时序。"
+ },
+ {
+  "case_id": "R-205",
+  "ledger_status": "历史行为对照",
+  "verdict": "已修复验证",
+  "reason": "历史行为对照（机制级证据）；历史真实文件 lease 延迟释放，父版本三个参数用例提前失败，修复后三组均通过。"
+ },
+ {
+  "case_id": "R-206",
+  "ledger_status": "局部或受控复现",
+  "verdict": "已修复验证",
+  "reason": "S13/verify_team_two_rounds ALL-FIXED：两轮 busy→版本化 idle"
+ },
+ {
+  "case_id": "R-207",
+  "ledger_status": "尚未执行",
+  "verdict": "不可运行",
+  "reason": "环境阻塞（12-08 清点 C 分类），尚未找到经验证的修复 SHA 或可运行原始报告对应的输入/故障夹具。文档给出邻近提交供继续定位。"
+ }
+]

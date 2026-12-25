@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowRight, LogOut } from 'lucide-react';
+import { ArrowRight, UserRound } from 'lucide-react';
 
 import { settingsActionIcons } from '../../../../assets/settings';
 import freeModelIcon from '../../../../assets/settings/models/free.svg';
@@ -151,12 +151,12 @@ export function FreeModelsSettings({ onSaved }: { onSaved?: () => void }) {
               type="button"
               className="free-models-card__icon-btn"
               onClick={() => requestLogin('account')}
-              aria-label={t('auth.huawei.logout')}
-              title={t('auth.huawei.logout')}
+              aria-label={t('auth.huawei.accountTitle')}
+              title={t('auth.huawei.accountTitle')}
               data-testid="settings-free-models-account"
               data-state="signed-in"
             >
-              <LogOut aria-hidden />
+              <UserRound aria-hidden />
             </button>
           </div>
         </article>

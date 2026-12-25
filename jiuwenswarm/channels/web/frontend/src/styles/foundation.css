@@ -1,8 +1,8 @@
 :root {
   /* Typography */
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
-  --font-body: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
-  --font-display: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
+  --font-body: system-ui, "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
+  --font-display: var(--font-body);
 
   /* Shape */
   --radius-sm: 6px;

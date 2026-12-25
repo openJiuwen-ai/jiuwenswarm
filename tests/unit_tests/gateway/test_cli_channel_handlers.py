@@ -2,6 +2,8 @@
 
 import asyncio
 import copy
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from e2a.agent_models import AgentResponse
@@ -14,7 +16,6 @@ from agent_gateway.channel_manager.tui.tui_connect import (
     build_cli_route_binding,
     register_cli_handlers,
 )
-from agent_gateway.routing.agent_client import WebSocketAgentServerClient
 from agent_gateway.heartbeat import HeartbeatServiceUnavailableError
 
 from tests.unit_tests.gateway.config_routing_harness import make_config_routing_client
@@ -1175,9 +1176,12 @@ def test_model_meta_index_field_matches_raw_defaults_position():
 # ── 单用户 AgentServer 不可达时的本地回落（P2 遗留修复回归） ──────────────────
 # Front 控制面 RPC（session.list/color_set/preview）离线时不得由 Gateway 顶替。
 
-def _offline_local_client() -> WebSocketAgentServerClient:
-    """server_ready=False 的本地 WebSocketAgentServerClient（共享目录单用户）。"""
-    return WebSocketAgentServerClient()  # server_ready defaults to False
+def _offline_local_client() -> SimpleNamespace:
+    return SimpleNamespace(
+        server_ready=False,
+        shared_directory_layout=True,
+        send_request=AsyncMock(side_effect=RuntimeError("AgentServer is offline")),
+    )
 
 
 def _assert_control_method_unavailable(server: FakeGatewayServer) -> None:

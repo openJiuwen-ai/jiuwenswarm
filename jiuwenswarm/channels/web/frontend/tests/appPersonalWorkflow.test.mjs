@@ -104,6 +104,8 @@ test('enterprise first send reports ordinary session creation through failure ev
   context.isMultiModelCollaborationEnabled = () => false;
   context.setStartingFirstConversation = (pending) => progress.push(pending);
   context.restoreUnsentInput = (...args) => restored.push(args);
+  context.permissionDraft = undefined;
+  context.isRuntimeCapacityError = () => false;
   context.isWorkspaceQuotaError = () => false;
   context.setCreateErrorNotice = (error) => errors.push(error);
   context.createConversationSession = (_request, params) => {

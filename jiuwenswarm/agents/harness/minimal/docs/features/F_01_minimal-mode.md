@@ -26,12 +26,13 @@ design_note: 依据跨仓 docs_design/F-极简模式开发/02_方案/01_JiuwenSw
 
 # 独立 minimal 后端模式
 
-创建日期：2026-11-26；修订日期：2026-12-02。
+创建日期：2026-11-26；修订日期：2026-12-17。
 当前契约见 [S_01_minimal-mode](../specs/S_01_minimal-mode.md)。
 
 ## 目标与调用方式
 
-增加独立于 Code/Work 的 MinimalAdapter，用一句系统提示词和三个工具完成编码任务。
+增加独立于 Code/Work 的 MinimalAdapter，用一句系统提示词和精简工具完成编码任务。
+独立适配器引入时仅提供 bash、read_file、skill_tool；当前工具集以 S_01 为准，扩展说明见本文 2026-12-17 修订。
 SDK、Gateway 或 BenchRunner 在创建会话和发送消息时显式传入 `mode="minimal"`。
 模式不随 `work_mode` 改变，只接受正式模式名 `minimal`。
 
@@ -42,8 +43,8 @@ SDK、Gateway 或 BenchRunner 在创建会话和发送消息时显式传入 `mod
 
 - `minimal/spec.py` 统一首次创建与重载时的能力装配；`interface_minimal.py` 承接宿主会话。
   不从 CodeAdapter 继承，避免通过开关逐项关闭 Code 能力时遗漏初始化或重载路径。
-- 复用 SDK 的 BashTool、ReadFileTool、SkillTool 实现及参数，保留 Bash 后台执行。
-  三项工具仅调整本模式实例的说明，明确 Shell 操作、按需读取及 Skill 附件与补读的分工。
+- 独立适配器引入时复用 SDK 的 BashTool、ReadFileTool、SkillTool 实现及参数，保留 Bash 后台执行。
+  这三项工具仅调整本模式实例的说明，明确 Shell 操作、按需读取及 Skill 附件与补读的分工。
   公共 read_file 分页、行号和图片处理由 agent-core 修复，不在宿主复制实现。
 - 系统提示词只保留一句身份说明。环境信息沿用已有附件；本轮明确选择的 Skill 完整正文
   合并成一条 `<skill>` 补充 user 消息，放在任务之后，同轮工具循环只追加一次。
@@ -304,3 +305,13 @@ minimal 实现、Facade、审批入口、依赖固定值及上述受测用例未
 对照明确出现 WinError 206（路径过长），不是 minimal 装配或本次 Core 固定值引入的同类失败。
 使用仓内短临时目录再跑该组，122 通过、34 失败（33 项 FileNotFoundError、1 项 PermissionError）。
 这组 Windows 文件系统相关失败保留为验证限制，未计入上述 507 项通过，也未修改上游 Symphony 实现或断言。
+
+## 2026-12-17：补充文件编辑与搜索工具
+
+在原有 bash、read_file、skill_tool 基础上新增 edit_file、glob、write_file；非 Windows 另外注册 grep，
+Windows 使用 bash 搜索。既有 AgentsMdPromptRail 继续提供 read_project_instructions。
+当前完整工具集以 [S_01_minimal-mode](../specs/S_01_minimal-mode.md) 为准。
+
+新增文件工具直接复用 SDK 的实现、参数及默认说明，并绑定会话现有的 SysOperation 和权限链。
+bash 和 read_file 的说明根据当前平台选择内容搜索工具；系统提示词仍保持原有一句身份说明。
+本文历史验证段落中的“三工具”等清单和测试数字对应当时版本，不作为当前工具集描述。

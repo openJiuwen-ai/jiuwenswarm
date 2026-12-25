@@ -19,7 +19,7 @@ from types import ModuleType
 
 import pytest
 
-from jiuwenswarm.common.utils import get_builtin_skills_dir
+from jiuwenswarm.common.paths import get_builtin_skills_dir
 
 _SKILL_CREATOR = "skill-creator-normal"
 

@@ -13,6 +13,7 @@ import {
   type FetchServicePatch,
   type FetchProvider,
   type FetchRunRecord,
+  type KnowledgeMaintenanceOptions,
   type PersonalContextConfig,
   type PersonalContextStatus,
   pcApi,
@@ -79,6 +80,7 @@ interface PersonalContextState {
   setMasterEnabled: (enabled: boolean) => Promise<void>;
   setStrategyProfile: (profile: PersonalContextConfig['strategy_profile']) => Promise<void>;
   setMaxContextSize: (sizeMb: number) => Promise<void>;
+  setKnowledgeMaintenance: (patch: KnowledgeMaintenanceOptions) => Promise<void>;
   selectModel: (modelIndex: number) => Promise<void>;
 
   createService: (service: FetchServiceConfig) => Promise<void>;
@@ -95,12 +97,14 @@ interface PersonalContextState {
    *  reauthorize=true 时强制重新发起授权（飞书已授权后再次授权需传）。 */
   authorizeProvider: (
     provider: string,
-    credentials?: Record<string, string>,
+    credentials?: Record<string, string> | { cancel: true },
     reauthorize?: boolean,
   ) => Promise<AuthorizationResult>;
   /** 派生：provider 是否已授权（飞书/github/gitcode 走 authByProvider 真实态，其余无需授权）。 */
   isProviderAuthorized: (provider: FetchProvider) => boolean;
 }
+
+let bilibiliAuthGeneration = 0;
 
 function preserveSavedCapacity(
   config: PersonalContextConfig,
@@ -109,7 +113,12 @@ function preserveSavedCapacity(
 ): PersonalContextConfig {
   return state.capacityWriteGeneration === generationAtStart
     ? config
-    : { ...config, max_context_size_mb: state.config.max_context_size_mb };
+    : {
+      ...config, max_context_size_mb: state.config.max_context_size_mb,
+      maintenance_enabled: state.config.maintenance_enabled,
+      maintenance_max_directories: state.config.maintenance_max_directories,
+      maintenance_max_documents: state.config.maintenance_max_documents,
+    };
 }
 
 export const usePersonalContextStore = create<PersonalContextState>((set, get) => ({
@@ -404,6 +413,26 @@ export const usePersonalContextStore = create<PersonalContextState>((set, get) =
     }
   },
 
+  setKnowledgeMaintenance: async (patch) => {
+    const fields = Object.keys(patch);
+    const pending = (value: boolean) => Object.fromEntries(fields.map((key) => [key, value]));
+    set({ pendingWrites: { ...get().pendingWrites, ...pending(true) } });
+    try {
+      const saved = await pcApi.patchConfig(patch);
+      const applied = Object.fromEntries(fields.map((key) => [key, saved[key as keyof KnowledgeMaintenanceOptions]]));
+      set((state) => ({
+        config: { ...state.config, ...applied },
+        capacityWriteGeneration: state.capacityWriteGeneration + 1,
+      }));
+    } catch (error) {
+      set((state) => ({ capacityWriteGeneration: state.capacityWriteGeneration + 1 }));
+      get().reconcileConfig();
+      throw error;
+    } finally {
+      set({ pendingWrites: { ...get().pendingWrites, ...pending(false) } });
+    }
+  },
+
   selectModel: async (modelIndex) => {
     const capacityGenerationAtStart = get().capacityWriteGeneration;
     set({ pendingWrites: { ...get().pendingWrites, model_index: true } });
@@ -520,8 +549,11 @@ export const usePersonalContextStore = create<PersonalContextState>((set, get) =
   },
 
   loadAuthStatus: async (provider) => {
+    if (provider === 'bilibili' && get().pendingWrites['auth:bilibili']) return;
+    const generation = provider === 'bilibili' ? ++bilibiliAuthGeneration : 0;
     try {
       const result = await pcApi.getAuthStatus(provider);
+      if (provider === 'bilibili' && generation !== bilibiliAuthGeneration) return;
       set({ authByProvider: { ...get().authByProvider, [provider]: result } });
     } catch {
       // 静默；授权状态读取失败不阻塞主流程
@@ -529,20 +561,24 @@ export const usePersonalContextStore = create<PersonalContextState>((set, get) =
   },
 
   authorizeProvider: async (provider, credentials, reauthorize) => {
+    const generation = provider === 'bilibili' ? ++bilibiliAuthGeneration : 0;
     set({ pendingWrites: { ...get().pendingWrites, [`auth:${provider}`]: true } });
     try {
       const result = await pcApi.authorizeProvider(provider, credentials, reauthorize);
+      if (provider === 'bilibili' && generation !== bilibiliAuthGeneration) return result;
       set({ authByProvider: { ...get().authByProvider, [provider]: result } });
       return result;
     } finally {
-      const next = { ...get().pendingWrites };
-      delete next[`auth:${provider}`];
-      set({ pendingWrites: next });
+      if (provider !== 'bilibili' || generation === bilibiliAuthGeneration) {
+        const next = { ...get().pendingWrites };
+        delete next[`auth:${provider}`];
+        set({ pendingWrites: next });
+      }
     }
   },
 
   isProviderAuthorized: (provider) => {
-    if (provider === 'feishu' || provider === 'github' || provider === 'gitcode') {
+    if (provider === 'feishu' || provider === 'github' || provider === 'gitcode' || provider === 'bilibili') {
       return get().authByProvider[provider]?.state === 'authorized';
     }
     return true;

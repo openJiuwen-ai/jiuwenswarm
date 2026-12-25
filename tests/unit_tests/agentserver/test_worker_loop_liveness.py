@@ -48,10 +48,10 @@ class _Connection(IpcConnection):
         self.messages: asyncio.Queue[dict] = asyncio.Queue()
         self.closed = False
 
-    async def recv(self) -> dict:
+    async def recv_frame(self, *, forwarding: bool = False) -> tuple[dict, int]:
         frame = await self.messages.get()
         self._record_frame(frame)
-        return frame
+        return frame, 0
 
     async def send(self, frame) -> None:
         pass

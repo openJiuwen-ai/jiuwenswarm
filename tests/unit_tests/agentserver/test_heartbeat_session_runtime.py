@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from jiuwenswarm.agents.harness.code.rails.heartbeat import runtime as heartbeat_module
+from jiuwenswarm.agents.harness.code.rails.heartbeat import execution as heartbeat_execution
 from jiuwenswarm.agents.harness.code.rails.heartbeat.models import HeartbeatSchedule
 from jiuwenswarm.agents.harness.code.rails.heartbeat.runtime import HeartbeatRailRuntime
 from jiuwenswarm.agents.harness.code.rails.heartbeat.session_resolver import (
@@ -308,14 +309,20 @@ async def test_heartbeat_adopts_original_session_and_records_execution(
         assert execution.state.value == "succeeded"
         (request,) = chain.agent.requests
         assert execution.request_id == request.request_id
+        assert execution.channel_id == request.channel_id == "web"
         assert request.session_id == SESSION
         assert request.metadata["automation"]["job_id"] == chain.job.id
         chain.manager.begin_foreground_chat.assert_not_awaited()
         chain.manager.end_foreground_chat.assert_not_awaited()
         chain.manager.pin_agent.assert_called_once_with(chain.agent)
         pushes = [call.args[0] for call in chain.server.send_push.await_args_list]
-        assert pushes[0]["payload"]["is_processing"] is True
-        assert pushes[-1]["payload"]["is_processing"] is False
+        processing = [
+            push["payload"]["is_processing"]
+            for push in pushes
+            if push["payload"]["event_type"] == "chat.processing_status"
+        ]
+        assert processing[0] is True
+        assert processing[-1] is False
         assert all(push["session_id"] == SESSION for push in pushes)
     finally:
         await _finish(chain)
@@ -342,6 +349,23 @@ async def test_managed_user_preempts_heartbeat_without_waiting_in_its_lane(
         }
         assert not chain.heartbeat.admission.is_user_active(SESSION)
         assert not chain.heartbeat.execution.active_session_ids()
+    finally:
+        await _finish(chain)
+
+
+async def test_active_heartbeat_recovers_dispatched_prompt_after_edit(make_chain):
+    chain = await make_chain(behavior="block")
+    try:
+        await chain.heartbeat.scheduler._tick_once()
+        await asyncio.wait_for(chain.agent.entered.wait(), 2)
+        (execution,) = _executions(chain)
+        await chain.heartbeat.store.update_job(chain.job.id, {"prompt": "next run"})
+        service = chain.heartbeat.execution
+        start = service.heartbeat_start(execution.request_id)
+        assert start["content"] == chain.job.prompt
+        assert start["automation"]["run_id"] == execution.request_id
+        await service.cancel(execution.request_id)
+        assert service.heartbeat_start(execution.request_id) is None
     finally:
         await _finish(chain)
 
@@ -386,14 +410,16 @@ async def test_cancel_and_close_drain_agent_and_persist_same_terminal_state(
     "behavior,timeout,error",
     [
         ("fail", 10, "model failed"),
-        ("block", 0.02, "timed out"),
-        ("ask_ended", 0.02, "timed out"),
+        ("block", 1, "timed out"),
+        ("ask_ended", 1, "timed out"),
     ],
 )
 async def test_error_and_timeout_are_failed_in_both_runtime_and_store(
     make_chain, behavior, timeout, error
 ):
     chain = await make_chain(behavior=behavior, timeout=timeout)
+    # Exercise agent cleanup, without spending the deadline on equipment disk I/O.
+    chain.runtime._restore_chat_send_equipment = AsyncMock()
     try:
         await chain.heartbeat.scheduler._tick_once()
         result = await _settle(chain)
@@ -401,6 +427,7 @@ async def test_error_and_timeout_are_failed_in_both_runtime_and_store(
         assert result.run_state.last_run_status == execution.state.value == "failed"
         assert error in result.run_state.last_error
         assert error in execution.error
+        assert chain.agent.entered.is_set()
         assert chain.agent.closed.is_set()
         assert not chain.heartbeat.execution.active_session_ids()
     finally:
@@ -1364,6 +1391,114 @@ async def test_question_after_followup_parks_heartbeat_is_dropped_loudly(
         await _finish(chain)
 
 
+@pytest.mark.parametrize(("behavior", "expected_status"), [("success", "succeeded"), ("emit_error", "failed")])
+async def test_web_heartbeat_notifies_after_committing_run_result(make_chain, behavior, expected_status):
+    chain = await make_chain(behavior=behavior)
+    reads = []
+
+    async def read_job_on_notification(message):
+        if message["payload"].get("event_type") == "heartbeat.run.finished":
+            job = await chain.heartbeat.store.get_job(chain.job.id)
+            reads.append((message, job))
+        return True
+
+    chain.server.send_push.side_effect = read_job_on_notification
+    try:
+        await chain.heartbeat.scheduler._tick_once()
+        await _settle(chain)
+
+        [(message, job)] = reads
+        assert message["channel_id"] == "web"
+        assert message["session_id"] == SESSION
+        assert message["metadata"]["automation"]["job_id"] == chain.job.id
+        assert message["metadata"]["automation"]["run_id"] == message["request_id"]
+        assert message["payload"]["request_id"] == message["request_id"]
+        assert job.run_count == 1
+        assert job.run_state.last_run_status == expected_status
+    finally:
+        await _finish(chain)
+
+
+async def test_web_heartbeat_notifies_once_when_queue_promotion_retries(make_chain, monkeypatch):
+    chain = await make_chain(behavior="block", concurrency_policy="queue")
+    promote = chain.heartbeat.store.promote_queued_run
+    attempts = 0
+    notices = []
+    queued_finished = asyncio.Event()
+
+    async def fail_first_promotion(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("queue promotion temporarily unavailable")
+        return await promote(*args, **kwargs)
+
+    async def read_job_on_notification(message):
+        if message["payload"].get("event_type") == "heartbeat.run.finished":
+            job = await chain.heartbeat.store.get_job(chain.job.id)
+            notices.append((message["request_id"], job.run_count, job.run_state.last_run_status))
+            if len(notices) == 2:
+                queued_finished.set()
+        return True
+
+    monkeypatch.setattr(chain.heartbeat.store, "promote_queued_run", fail_first_promotion)
+    chain.server.send_push.side_effect = read_job_on_notification
+    try:
+        await chain.heartbeat.scheduler._tick_once()
+        await asyncio.wait_for(chain.agent.entered.wait(), 2)
+        first_id = chain.agent.requests[0].request_id
+        queued = await chain.heartbeat.scheduler.trigger_run_now(chain.job.id)
+        assert queued["queued"]
+
+        chain.agent.release.set()
+        await asyncio.wait_for(queued_finished.wait(), 10)
+        result = await _settle(chain)
+        assert attempts >= 2
+        assert notices == [(first_id, 1, "succeeded"), (queued["run_id"], 2, "succeeded")]
+        assert result.run_count == 2
+    finally:
+        chain.agent.release.set()
+        await _finish(chain)
+
+
+async def _stalled_notification(_request):
+    await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize(
+    ("notification_failure", "diagnostic"),
+    [
+        (None, "Web completion push was not delivered"),
+        (OSError("connection closed"), "Web completion push failed"),
+        (_stalled_notification, "Web completion push failed"),
+    ],
+    ids=["no-delivery", "transport-error", "timeout"],
+)
+async def test_web_notification_failure_does_not_retry_finalization(
+    make_chain, monkeypatch, caplog, notification_failure, diagnostic,
+):
+    chain = await make_chain()
+    scheduler = chain.heartbeat.scheduler
+    monkeypatch.setattr(heartbeat_execution, "_WEB_NOTIFICATION_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(scheduler, "on_run_finished", AsyncMock(wraps=scheduler.on_run_finished))
+    monkeypatch.setattr(
+        chain.server,
+        "push_heartbeat_run_finished",
+        AsyncMock(side_effect=notification_failure, return_value=False),
+    )
+    try:
+        await scheduler._tick_once()
+        result = await _settle(chain)
+        assert result.run_count == 1
+        assert result.run_state.last_run_status == "succeeded"
+        scheduler.on_run_finished.assert_awaited_once()
+        chain.server.push_heartbeat_run_finished.assert_awaited_once()
+        assert diagnostic in caplog.text
+        assert "durable finalization failed" not in caplog.text
+    finally:
+        await _finish(chain)
+
+
 async def test_session_cleanup_waits_for_heartbeat_run_finalization(make_chain):
     chain = await make_chain()
     finalizing = asyncio.Event()
@@ -1486,10 +1621,16 @@ async def test_late_cancel_does_not_interrupt_durable_finalization(make_chain):
         run_id = current.run_state.current_run_id
         assert run_id is not None
         assert not await chain.heartbeat.execution.cancel(run_id)
+        response = await chain.heartbeat.scheduler.cancel_run(chain.job.id)
+        assert response["cancel_status"] == "failed"
         assert chain.heartbeat.execution.has_active_run(run_id)
         assert (await chain.heartbeat.store.get_job(chain.job.id)).run_state.current_run_id == run_id
 
-        release_finalization.set()
+        # Let natural completion win while cancel waits for cleanup.
+        chain.heartbeat.execution._cancel_timeout_seconds = 2
+        asyncio.get_running_loop().call_soon(release_finalization.set)
+        assert not await chain.heartbeat.execution.cancel(run_id)
+        assert not chain.heartbeat.execution.has_active_run(run_id)
         result = await _settle(chain)
         assert result.run_state.last_run_status == "succeeded"
     finally:
@@ -1626,7 +1767,7 @@ def delete_chain(make_chain, tmp_path, monkeypatch):
         monkeypatch.setattr(module, "get_agent_root_dir", lambda: root)
     for module in (lc, sm, session_archive):
         monkeypatch.setattr(module, "get_agent_sessions_dir", lambda: active)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: active)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: active)
     # This fixture owns metadata synchronously; legacy read migrations must
     # not enqueue background writes racing the direct Runtime delete tests.
     monkeypatch.setattr(

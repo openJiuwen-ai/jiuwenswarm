@@ -50,7 +50,10 @@ class ToolCategory(NamedTuple):
 
     def description_for(self, language: str) -> str:
         """Localize navigation without changing names or membership."""
-        return (self.description_en or self.description) if language == "en" else self.description
+        from jiuwenswarm.common.i18n import to_runtime_language
+
+        runtime = to_runtime_language(language) or "cn"
+        return (self.description_en or self.description) if runtime == "en" else self.description
 
 
 # The static category table — flat names, no hierarchy. Category lines are

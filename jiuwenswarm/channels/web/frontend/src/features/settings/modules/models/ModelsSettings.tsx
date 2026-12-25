@@ -16,6 +16,10 @@ import {
   type SettingsTabDefinition,
 } from '../../components';
 import { useSettingsServices } from '../../services/SettingsServicesProvider';
+import {
+  MODEL_LIST_RECOVERY_CODES,
+  MODEL_LIST_RECOVERY_DELAYS_MS,
+} from '../../../../services/modelCatalogRecovery';
 import { FreeModelsSettings } from './FreeModelsSettings';
 import { ModelDialog } from './ModelDialog';
 import { ModelGroupDialog } from './ModelGroupDialog';
@@ -23,6 +27,7 @@ import { ModelGroupsSettings } from './ModelGroupsSettings';
 import { parseVendorCatalog, withoutGenerationOnlyPresets } from './modelAdapters';
 import { formatModelMetadata, getModelDisplayName } from './modelPresentation';
 import { MultimodalModelsSettings } from './MultimodalModelsSettings';
+import { VectorModelSettings } from './VectorModelSettings';
 import { JevSettings } from './JevSettings';
 import {
   extractModelSelectionReferences,
@@ -51,11 +56,6 @@ const MODEL_REFRESH_MESSAGES = {
   failed: 'settingsPanel.models.refreshFailed',
   unavailable: 'settingsPanel.models.refreshUnavailable',
 } as const;
-
-const MODEL_LIST_RECOVERY_DELAYS_MS = [1000, 2000, 4000, 10000];
-const MODEL_LIST_RECOVERY_CODES = new Set([
-  'WORKER_CLOSED', 'WORKER_UNSTABLE', 'RUNTIME_WARMING', 'RUNTIME_FAILED', 'SERVICE_UNAVAILABLE',
-]);
 
 type ModelConfirmation =
   | { type: 'delete-model'; model: ModelEntry; message: string }
@@ -143,7 +143,7 @@ export function buildModelResourcePayload(model: ModelEntry): Record<string, unk
   };
 }
 
-export type ModelSettingsTabId = 'models' | 'groups' | 'jev' | 'multimodal';
+export type ModelSettingsTabId = 'models' | 'groups' | 'jev' | 'multimodal' | 'vector';
 
 type ModelsSettingsProps = {
   tabs: readonly SettingsTabDefinition<ModelSettingsTabId>[];
@@ -789,6 +789,8 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
         <JevSettings disabled={disabled} />
         ) : activeTab === 'multimodal' ? (
         <MultimodalModelsSettings disabled={disabled} />
+        ) : activeTab === 'vector' ? (
+        <VectorModelSettings disabled={disabled} />
         ) : (
         <ModelGroupsSettings
           models={models}

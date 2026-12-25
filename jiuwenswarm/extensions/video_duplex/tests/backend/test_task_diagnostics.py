@@ -64,7 +64,7 @@ def test_jsonl_rotation_is_serialized_across_processes(tmp_path):
 
 
 def test_task_trace_writes_correlated_record_without_full_results(tmp_path, monkeypatch):
-    monkeypatch.setattr(diagnostics, "get_user_workspace_dir", lambda: tmp_path / ".jiuwenswarm")
+    monkeypatch.setattr(diagnostics, "get_video_logs_dir", lambda: tmp_path / ".jiuwenswarm" / "logs" / "video")
     receipt = diagnostics.receipt_state({
         "call_id": "call-1",
         "tool_result": {"state": "accepted", "job_id": "job-1", "result": "long code"},
@@ -72,7 +72,7 @@ def test_task_trace_writes_correlated_record_without_full_results(tmp_path, monk
         "frame_data_url": "data:image/jpeg;base64,private",
     })
     diagnostics.trace_task("task_rpc_completed", rpc_request_id="rpc-1", receipt=receipt)
-    record = json.loads((tmp_path / ".jiuwenswarm/logs/duplex-task-trace.jsonl").read_text(encoding="utf-8"))
+    record = json.loads((tmp_path / ".jiuwenswarm/logs/video/duplex-task-trace.jsonl").read_text(encoding="utf-8"))
     assert record["rpc_request_id"] == "rpc-1"
     assert record["receipt"]["call_id"] == "call-1"
     assert record["receipt"]["tool_result"] == {"state": "accepted", "job_id": "job-1"}
@@ -84,7 +84,7 @@ def test_task_trace_writes_correlated_record_without_full_results(tmp_path, monk
 
 
 def test_task_trace_disk_failure_does_not_interrupt_control(tmp_path, monkeypatch):
-    monkeypatch.setattr(diagnostics, "get_user_workspace_dir", lambda: tmp_path / ".jiuwenswarm")
+    monkeypatch.setattr(diagnostics, "get_video_logs_dir", lambda: tmp_path / ".jiuwenswarm" / "logs" / "video")
 
     def fail(*args, **kwargs):
         raise OSError("disk full")

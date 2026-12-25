@@ -71,6 +71,59 @@ async def test_recovery_rejection_preserves_code_and_team_activity(monkeypatch, 
     assert _event_types(chunks) == ([] if running else ["chat.processing_status"])
 
 
+@pytest.mark.asyncio
+async def test_preset_mcp_unavailable_reaches_error_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preset registration failures keep code and names on both error wires."""
+    from jiuwenswarm.runtime.events import RuntimeEvent
+    from jiuwenswarm.runtime.mcp_unavailable import RequestedMcpUnavailable
+
+    monkeypatch.setattr(team_manager, "_team_manager", team_manager.TeamManager())
+    preset = RequestedMcpUnavailable(["preset-mcp-demo"], ["preset-mcp-demo"])
+    plain = RuntimeError("connection refused")
+
+    chunks = [
+        chunk
+        async for chunk in _team_preflight_failure_chunks("req_2", "web", "sess_a", preset)
+    ]
+    assert chunks[0].payload == {
+        "event_type": "chat.error",
+        "error": str(preset),
+        "code": "enterprise_preset_mcp_unavailable",
+        "mcp_names": ["preset-mcp-demo"],
+    }
+    plain_chunks = [
+        chunk
+        async for chunk in _team_preflight_failure_chunks("req_2", "web", "sess_a", plain)
+    ]
+    assert plain_chunks[0].payload == {
+        "event_type": "chat.error",
+        "error": "connection refused",
+    }
+
+    event = RuntimeEvent.error(
+        request_id="req_2",
+        channel_id="web",
+        session_id="sess_a",
+        error=preset,
+    )
+    assert event.payload == {
+        "event_type": "runtime.error",
+        "error": str(preset),
+        "code": "enterprise_preset_mcp_unavailable",
+        "mcp_names": ["preset-mcp-demo"],
+    }
+    plain_event = RuntimeEvent.error(
+        request_id="req_2",
+        channel_id="web",
+        session_id="sess_a",
+        error=plain,
+    )
+    assert plain_event.payload == {
+        "event_type": "runtime.error",
+        "error": "connection refused",
+    }
+
+
 def test_team_active_work_tracks_admitted_turns(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(team_manager, "_team_manager", None)
     assert team_manager.team_session_has_active_work("sess_a") is False

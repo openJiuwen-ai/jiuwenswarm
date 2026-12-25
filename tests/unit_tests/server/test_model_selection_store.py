@@ -97,6 +97,8 @@ def test_read_waits_for_atomic_replacement_and_returns_committed_selection(sessi
         "session_id": "session-a", "project_id": "default", "work_mode": "work",
         "model_selection": {"type": "model", "id": "mdl_old"},
     })
+    # A warm cache must still wait for the active writer.
+    assert store.get_session_model_selection("session-a").id == "mdl_old"
     context = multiprocessing.get_context("spawn")
     entered, release = context.Event(), context.Event()
     writer = None

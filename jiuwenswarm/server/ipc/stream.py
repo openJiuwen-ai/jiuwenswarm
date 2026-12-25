@@ -37,6 +37,8 @@ from jiuwenswarm.server.ipc.protocol import (
     KIND_REQUEST,
     KIND_REQUEST_DONE,
     KIND_REQUEST_DONE_ACK,
+    KIND_SNAPSHOT,
+    KIND_WIRE,
     MAX_FRAME_BYTES,
     decode_frame,
     encode_frame,
@@ -62,6 +64,13 @@ _SEND_PENDING_MESSAGES = 256
 _SEND_PENDING_BYTES = 64 * 1024 * 1024
 _PRIORITY_SEND_MESSAGES = 8
 _PRIORITY_SEND_BYTES = 1024 * 1024
+
+
+def _uses_reserved_credit(message: dict[str, Any]) -> bool:
+    # Snapshots and receipts must reach the pump even when Gateway output stalls.
+    return is_priority_message(message) or message.get("kind") == KIND_SNAPSHOT or (
+        message.get("kind") == KIND_REQUEST_DONE_ACK and message.get("acknowledged") is True
+    )
 
 
 def endpoint_address(path: str) -> str:
@@ -405,6 +414,14 @@ class IpcConnection:
         raise NotImplementedError
 
     async def recv(self) -> dict[str, Any]:
+        message, _ = await self.recv_frame()
+        return message
+
+    async def recv_frame(self, *, forwarding: bool = False) -> tuple[dict[str, Any], int]:
+        """Return the message and any receive credit deferred until forwarding ends."""
+        raise NotImplementedError
+
+    def release_credit(self, size: int) -> None:
         raise NotImplementedError
 
     async def close(self) -> None:
@@ -539,7 +556,17 @@ class _BufferedConnection(IpcConnection):
         self._pending_bytes += size
         self._pending_ready.set()
 
-    async def _recv(self) -> dict[str, Any]:
+    def release_credit(self, size: int) -> None:
+        self._loop.call_soon_threadsafe(self._return_forward_credit, size)
+
+    def _return_forward_credit(self, size: int) -> None:
+        try:
+            self._credits.consumed(size)
+        except (IpcError, OSError, RuntimeError) as exc:
+            self._fail_reader(exc)
+
+    async def _recv(self, *, forwarding: bool) -> tuple[dict[str, Any], int]:
+        self._start_reader()
         self._receiving_since = time.monotonic()
         try:
             async with self._receive_lock:
@@ -552,10 +579,14 @@ class _BufferedConnection(IpcConnection):
                         result, size, received_at = self._pending.popleft()
                         self._pending_bytes -= size
                         self._pending_space.set()
+                        self._last_delivered_rx = received_at
+                        if forwarding and result.get("kind") in (KIND_WIRE, KIND_REQUEST_DONE):
+                            if not self._credits.enabled:
+                                raise IpcError("forwarding requires negotiated receive credits")
+                            return result, size
                         if not self._credits.is_control(result):
                             self._credits.consumed(size)
-                        self._last_delivered_rx = received_at
-                        return result
+                        return result, 0
                     if self._reader_error is not None:
                         raise self._reader_error
                     self._pending_ready.clear()
@@ -659,7 +690,7 @@ class StreamConnection(_BufferedConnection):
             if message.get("ipc_flow_control") == FLOW_CAPABILITY:
                 initial_hello = self._credits.advertise()
         control = initial_hello or self._credits.is_control(message)
-        priority = is_priority_message(message)
+        priority = _uses_reserved_credit(message)
         with self._encoded_send(message, control=control) as frame:
             capacity_since = self._loop.time()
             while True:
@@ -697,12 +728,8 @@ class StreamConnection(_BufferedConnection):
         self.send_direct(message)
         await self._writer.drain()
 
-    async def recv(self) -> dict[str, Any]:
-        return await on_loop(self._loop, self._receive())
-
-    async def _receive(self) -> dict[str, Any]:
-        self._start_reader()
-        return await self._recv()
+    async def recv_frame(self, *, forwarding: bool = False) -> tuple[dict[str, Any], int]:
+        return await on_loop(self._loop, self._recv(forwarding=forwarding))
 
     async def _read_loop(self) -> None:
         try:
@@ -784,7 +811,7 @@ class PipeConnection(_BufferedConnection):
             if message.get("ipc_flow_control") == FLOW_CAPABILITY:
                 initial_hello = self._credits.advertise()
         control = initial_hello or self._credits.is_control(message)
-        priority = is_priority_message(message)
+        priority = _uses_reserved_credit(message)
         with self._encoded_send(message, control=control) as frame:
             capacity_since = self._loop.time()
             while True:
@@ -890,19 +917,15 @@ class PipeConnection(_BufferedConnection):
             raise IpcError("ipc pipe frame length mismatch")
         return decode_frame(body)
 
-    async def recv(self) -> dict[str, Any]:
+    async def recv_frame(self, *, forwarding: bool = False) -> tuple[dict[str, Any], int]:
         try:
-            return await on_loop(self._loop, self._receive())
+            return await on_loop(self._loop, self._recv(forwarding=forwarding))
         except asyncio.CancelledError:
             await self.close()
             raise
         except (EOFError, OSError) as exc:
             await self.close()
             raise ConnectionError("ipc connection closed") from exc
-
-    async def _receive(self) -> dict[str, Any]:
-        self._start_reader()
-        return await self._recv()
 
     async def close(self) -> None:
         await on_loop(self._loop, self._close())

@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from agent_gateway.common.mode_matrix import deprecate_mode, is_single_agent_mode, is_team_mode
+from jiuwenswarm.common.eval_mode import is_normal_mode
 
 from jiuwenswarm.common.file_download_token import build_verified_asset_download_info
 from jiuwenswarm.common.projectless_workspace import get_registered_projectless_task_root
@@ -153,7 +154,7 @@ class SessionWorkspaceFiles:
         mode = deprecate_mode(metadata.get("mode")) if metadata else ""
         if is_team_mode(mode) or metadata.get("team_name"):
             return SessionFileWorkspace("unsupported", message="Team workspace browsing is not supported yet")
-        if metadata and not is_single_agent_mode(mode):
+        if metadata and not (is_normal_mode(mode) or is_single_agent_mode(mode)):
             return SessionFileWorkspace("unsupported", message="This session mode does not support workspace browsing")
         if not metadata and paths is None:
             return SessionFileWorkspace("unavailable", message="The session has no workspace binding yet")

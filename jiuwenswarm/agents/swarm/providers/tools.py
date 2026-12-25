@@ -180,7 +180,7 @@ def _workspace_root(ctx: SwarmBuildContext) -> str | None:
 
 def _skill_library_dir(ctx: SwarmBuildContext) -> Path:
     """Return the one physical Skill library this context reads."""
-    from jiuwenswarm.common.utils import get_agent_skills_dir
+    from jiuwenswarm.common.paths import get_agent_skills_dir
 
     raw = getattr(ctx, "global_skills_dir", None)
     return Path(raw).expanduser() if raw else get_agent_skills_dir()
@@ -365,7 +365,7 @@ def _build_skill_toolkit_tools() -> list[Any]:
     at the shared agent workspace rather than at the member workspace — a
     member workspace holds a visibility document, never Skill sources.
     """
-    from jiuwenswarm.common.utils import get_agent_workspace_dir
+    from jiuwenswarm.common.paths import get_agent_workspace_dir
 
     try:
         manager = SkillManager(workspace_dir=str(get_agent_workspace_dir()))
@@ -385,6 +385,28 @@ def skill_retrieval_toolkit_for_context(
     if isinstance(existing, SkillRetrievalToolkit):
         return existing
 
+    if getattr(ctx, "skill_retrieval_prepare_error", None):
+        raise ValueError(ctx.skill_retrieval_prepare_error)
+    toolkit = _new_member_toolkit(ctx, auto_build_index=True)
+    ctx.skill_retrieval_toolkit = toolkit
+    return toolkit
+
+
+async def prepare_member_toolkit(ctx: SwarmBuildContext) -> None:
+    """Prepare a single binding for both the member's rail and its tool."""
+    if not is_skill_retrieval_enabled(ctx.config):
+        return
+    try:
+        ctx.skill_retrieval_toolkit = await SkillRetrievalToolkit.create_async(
+            lambda: _new_member_toolkit(ctx, auto_build_index=False), auto_build_index=True,
+        )
+    except Exception as exc:
+        # Do not let a synchronous factory retry a failed scan on the host loop.
+        ctx.skill_retrieval_prepare_error = str(exc) or type(exc).__name__
+        logger.warning("[swarm.skill_retrieval] preparation failed", exc_info=True)
+
+
+def _new_member_toolkit(ctx: SwarmBuildContext, *, auto_build_index: bool) -> SkillRetrievalToolkit:
     member_scope = str(
         getattr(ctx, "member_card_id", None)
         or getattr(ctx, "member_name", None)
@@ -392,7 +414,7 @@ def skill_retrieval_toolkit_for_context(
         or "member"
     )
     from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import skill_sources_from_directories
-    toolkit = SkillRetrievalToolkit(
+    return SkillRetrievalToolkit(
         skill_directories=lambda: [str(_skill_library_dir(ctx))],
         disabled_skills=lambda: load_execution_disabled_skills(skills_dir=_skill_library_dir(ctx)),
         visible_skill_names=lambda: visible_skill_names_for_list_skill(ctx),
@@ -406,10 +428,8 @@ def skill_retrieval_toolkit_for_context(
             ctx.config,
             model=(getattr(ctx, "extras", None) or {}).get("_parent_model"),
         ),
-        auto_build_index=True,
+        auto_build_index=auto_build_index,
     )
-    ctx.skill_retrieval_toolkit = toolkit
-    return toolkit
 
 
 def _build_user_todo_tools() -> list[Any]:
