@@ -29,6 +29,17 @@ export interface ApplicationPluginSettingsProps {
   onManifestChanged: () => void;
 }
 
+export interface ApplicationPluginBeforeTurnContext {
+  sessionId: string;
+  newSession?: boolean;
+  agentTemplateName?: string | null;
+}
+
+export interface ApplicationPluginTaskComposerProps {
+  sessionId: string | null;
+  agentTemplateName?: string | null;
+}
+
 export interface ApplicationPluginTaskInputActionProps {
   fallback: ReactNode;
   eligible: boolean;

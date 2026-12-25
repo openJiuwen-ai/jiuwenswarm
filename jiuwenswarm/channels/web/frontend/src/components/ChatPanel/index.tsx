@@ -110,7 +110,10 @@ import {
   type LocalFilePick,
 } from '../../features/workspace/localFilePicker';
 import { useDesktopLocalFilePickerReady, useWelcomeBubblePosition } from '../../hooks';
-import { flushApplicationConversationHistory } from '../../applicationPlugins/ApplicationPluginOutlet';
+import {
+  applicationPluginBeforeTurn,
+  flushApplicationConversationHistory,
+} from '../../applicationPlugins/ApplicationPluginOutlet';
 import { beginPromptSubmit, endPromptSubmit, queueDrainsInMode } from '../../features/sessionMode/modeSwitchGate';
 import { toast } from '../ui/Toast/toastStore';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
@@ -2098,7 +2101,10 @@ export const ChatPanel = React.memo(function ChatPanel({
       const submittingSessionId = activeSessionId;
       beginPromptSubmit(submittingSessionId);
       try {
-        if (activeSessionId) await flushApplicationConversationHistory(activeSessionId);
+        if (activeSessionId) {
+          await flushApplicationConversationHistory(activeSessionId);
+          await applicationPluginBeforeTurn({ sessionId: activeSessionId, newSession: false });
+        }
       } catch (error) {
         endPromptSubmit(submittingSessionId);
         nextInput?.settle(false);
