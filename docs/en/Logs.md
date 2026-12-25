@@ -259,6 +259,8 @@ When retiring a blocked Worker, the Supervisor reserves time within the existing
 
 Set `logging` in `config/config.yaml` within the data directory. The two active settings below are present in the default template. To use an optional setting, uncomment it and its parent keys.
 
+Save this file as UTF-8. If the logging configuration cannot be decoded, the log readers warn and use the default paths and levels.
+
 ```yaml
 logging:
   level: INFO                  # Default minimum level for managed files

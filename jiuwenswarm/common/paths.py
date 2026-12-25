@@ -1108,7 +1108,7 @@ def _read_configured_log_dirs() -> dict[str, Path | None]:
     config = get_user_workspace_dir() / "config" / "config.yaml"
     try:
         content = config.read_text(encoding="utf-8") if config.is_file() else ""
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         warn_logging_config("cannot read %s; logs go to the default directories (%s)", config, exc)
         return dirs
     section = _logging_section_text(content)
@@ -1392,7 +1392,7 @@ def _read_configured_log_levels(workspace: Path) -> ConfiguredLogLevels:
     config = workspace / "config" / "config.yaml"
     try:
         content = config.read_text(encoding="utf-8") if config.is_file() else ""
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         warn_logging_config("cannot read %s; logs use the default levels (%s)", config, exc)
         return ConfiguredLogLevels()
     try:
