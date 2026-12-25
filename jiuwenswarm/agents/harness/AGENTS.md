@@ -82,7 +82,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 | 兼容 shim | `todo_compat.py` 对 openjiuwen stock 工具的 monkeypatch 层，在 `interface_deep` import 时执行，时序敏感 [[S_01]] |
 | 四阶段 | deepresearch 的 stage 常量与节点→阶段映射，只落全 completed 项 [[S_06]] |
 | per-call 重试预算 | 重试计数挂在请求 `ctx.extra["_llm_retry_counts"]` 而非 rail 实例（实例复用不带状态），peek 与 consume 分离 [[S_07]] |
-| 溢出恢复链 | 413 等溢出错误触发 force_compact 后**无论成败一律 request_retry(0)**，连续溢出达阈值实例级熔断 [[S_07]] |
+| 溢出恢复链 | 413 等溢出错误触发 force_compact 设置成功后才 request_retry(0)，连续溢出达阈值实例级熔断 [[S_07]] |
 | 请求体预算 | 单次请求图片总字节的出厂上限 6 MiB：配置缺项回落到该值、显式 0 才是不限（[[S_22]] N12）；flash `read_file` 单图上限 1 MB、单次最多附带 8 张图。区别于 token 溢出——请求体超限的 413 由 `MultimodalImageRail` 摘图后纯文本重试一次、不走 force_compact（[[S_22]] N13） |
 | 循环断路器（非恢复型） | CircuitBreakerRail 阈值命中即 force-finish 会话，**没有 OPEN/HALF_CLOSED 恢复态**——恢复靠新会话 [[S_08]] |
 | 裸错误前缀 | 工具结果文本以 `[ERROR]:` 开头且无结构化错误时的判定通道；功能前缀必须经 `register_plain_error_prefix` 注册，准入标准"失败独有" [[S_08]] |
@@ -130,7 +130,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 | `PlanApprovalInterruptRail` | `code/rails/code_plan_approval_interrupt_rail.py` | [[S_04]] | 审批门：审批、模式恢复、Web「执行」延迟收尾在一次中断+恢复内闭环 |
 | `FlashTodoRail` | `flash/rails/flash_todo_rail.py` | [[S_05]] | flash 侧统一工具的独立挂载 rail + 步骤声明守卫（N22）+ 任务段事件（N23） |
 | `NotifyingLLMRetryRail` / `TeamMemberNotifyingLLMRetryRail` | `common/rails/llm_retry_notify_rail.py` | [[S_07]] | LLM 调用重试 rail：四原因分流（含平台 MaaS 401 `auth_transient`，独立 2×5/10s 预算）、per-call 预算、退避 jitter、通知 best-effort；TeamMember 变体加 404 三标记全命中规则 |
-| `ContextOverflowRecoveryRail` | `common/rails/context_overflow_recovery_rail.py` | [[S_07]] | 上下文溢出恢复：force_compact + threshold_override 0.85，无论成败一律 retry(0)，连续溢出实例级熔断 |
+| `ContextOverflowRecoveryRail` | `common/rails/context_overflow_recovery_rail.py` | [[S_07]] | 上下文溢出恢复：force_compact + threshold_override 0.85，设置成功后才 retry(0)，连续溢出实例级熔断 |
 | `CircuitBreakerRail` | `common/rails/execution_guard/circuit_breaker_rail.py` | [[S_08]] | 工具循环断路器（非恢复型）：四检测器先中先断，critical 命中即 force-finish；默认关 |
 | `ConcurrentSafeSysOperationRail` / `ConcurrentSafeTaskPlanningRail` | `common/rails/concurrent_safe_rails.py` | [[S_09]] | 并发安全：注册前查表 + binding 双因子 + 三段式原子注册；deep 侧 task_planning 一律用其子类 |
 | `WorkspaceQuotaRail` | `common/rails/workspace_quota_rail.py` | [[S_10]] | 配额门禁 rail（env `WORKSPACE_QUOTA_ENABLED`，默认关）：命令 7 工具满额拒绝 + du 卸线程池 |
@@ -240,8 +240,8 @@ agents/harness/
     先想清楚属于哪类。
 13. **per-call 重试预算挂在请求 ctx**：重试计数存 `ctx.extra["_llm_retry_counts"]`，
     rail 实例跨请求复用不带状态；peek 与 consume 分离，改预算口径必须保持这一归属 [[S_07]]。
-14. **溢出恢复首次盲重试保留，之后未变小即熔断**：首个 413/溢出仍 `request_retry(0)`
-    并把 compact 标志置上；重试 payload 与上次相同（压缩没产生替换）直接熔断，
+14. **溢出恢复仅在压缩可用时重试，之后未变小即熔断**：成功设置 compact 标志后才 `request_retry(0)`，
+    否则清掉状态并保留原异常；重试 payload 与上次相同（压缩没产生替换）直接熔断，
     不再耗完 `max_recovery_attempts`。同名键识别 processor 用非 isinstance 判定，
     连续溢出计数在实例级 [[S_07]]。
 15. **断路器默认关且只断不恢复**：`execution_guard.circuit_breaker` 默认 false，

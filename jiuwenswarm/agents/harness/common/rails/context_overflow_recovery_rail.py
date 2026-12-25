@@ -178,7 +178,7 @@ class ContextOverflowRecoveryRail(DeepAgentRail):
         2. **SessionMemory** — force an incremental notes update (bypass trigger_tokens).
         3. **FullCompact** — set ``force_compact`` flag so the next ``get_context_window``
            unconditionally triggers FullCompact (bypass ``trigger_total_tokens``).
-        4. **Retry** — call ``ctx.request_retry()`` to re-enter the LLM call.
+        4. **Retry** — re-enter the LLM call only after compaction has been requested.
         5. **Circuit-break** — after ``max_recovery_attempts`` consecutive failures,
            or as soon as a retry would resend the exact same payload (compaction
            produced no replacement), stop retrying and let the exception propagate
@@ -495,7 +495,7 @@ class ContextOverflowRecoveryRail(DeepAgentRail):
                        f"(attempt {self._consecutive_overflow_count}/{self._max_recovery_attempts}) "
                        f"actual_tokens={actual_tokens} limit_tokens={limit_tokens}")
 
-        # 首次盲重试保留一次；若重试的 payload 与上次完全相同，说明压缩没有产生
+        # 成功请求压缩后，若重试的 payload 与上次完全相同，说明压缩没有产生
         # 任何替换，原样重发只会得到同样的 400——直接熔断，不耗完剩余次数。
         fingerprint = self._payload_fingerprint(ctx)
         extra = getattr(ctx, "extra", None)
@@ -523,6 +523,9 @@ class ContextOverflowRecoveryRail(DeepAgentRail):
             ctx.request_retry(delay_seconds=0)
             logger.info("[ContextOverflowRecovery] Recovery actions taken, requesting retry")
         else:
+            self._consecutive_overflow_count = 0
+            if isinstance(extra, dict):
+                extra.pop(_OVERFLOW_FP_KEY, None)
             logger.warning("[ContextOverflowRecovery] Compaction unavailable; skipping unchanged retry")
 
     # ------------------------------------------------------------------

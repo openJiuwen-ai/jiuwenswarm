@@ -46,8 +46,8 @@
 - **N8（TeamMember 404 全标记命中）**：`TeamMemberNotifyingLLMRetryRail` 额外认定的 async-stream 404 传输错误要求 `_MEMBER_NETWORK_404_MARKERS`（`async stream error` / `notfounderror` / `error code: 404`）**全部**命中。agent-core wrapper 措辞漂移即静默禁用该规则（有意设计：宁漏勿滥），通用六标记重试不受影响。
 - **N9（溢出检测三级判定）**：`_is_context_overflow_error` 判定序——① `status_code == 413` 直接判；② `status_code == 400` 且命中七关键词之一；③ 无 `status_code` 且命中关键词；另：`"error code: 400"` + `"modelarts.81001"` + 关键词三条件组合。400 单独不判（参数错 / 权限错同码，必须靠词消歧）。
 - **N10（溢出处理优先权）**：`priority = 100`，高于 StreamEventRail（80）与 ContextAssembleRail / ContextProcessorRail（均 85，context_engineer 域）——溢出恢复必须**先于**流处理与上下文工程 rails 处理 `on_model_exception`，否则压缩动作会晚于其它 rail 的错误消费。
-- **N11（恢复动作与阈值）**：恢复 = `set_force_compact(True)` + `set_overflow_threshold_override(limit × RECOVERY_THRESHOLD_RATIO)`，比例恒 0.85（压缩后上下文至多占窗口 85%，留 15% 给输出）。`limit` 三级解析：异常文本解析值 → `deep_config.context_window_limit_tokens` → `None`（FullCompactProcessor 用默认 `trigger_total_tokens`）。**首次盲重试保留**：无论 force_compact 设置成败一律 `ctx.request_retry(delay_seconds=0)`；此后 `payload_fingerprint`（消息数 + 各条角色/长度 + 图片块数，存 `ctx.extra["_overflow_payload_fp"]`）**必须严格变小或变化**——连续两次相同说明压缩没有产生替换，原样重发只会得到同样的溢出，直接熔断，不再耗完剩余次数。processor 识别用**同名键**（`processor_type() == "FullCompactProcessor"`）而非 isinstance：`forked.activate()` 会把注册键覆盖为 forked 类，其实例不继承原始类，isinstance 漏判。
-- **N12（连续溢出计数三态）**：`_consecutive_overflow_count` 是 **rail 实例级**（跨 ctx / 跨 session 共享，装配层每 agent 一实例）。归零时机恰两处：`after_model_call` 且 `ctx.exception is None`（成功即清）；`_circuit_break` 的 error 事件**写出成功后**（写出失败只 warning、计数保留，下轮再熔断报）。超过 `max_recovery_attempts`（构造默认 2，装配层传 3）→ 熔断：发 `context_overflow_circuit_break` error 事件（建议 `/compact` 或新会话）、不再 retry。
+- **N11（恢复动作与阈值）**：恢复 = `set_force_compact(True)` + `set_overflow_threshold_override(limit × RECOVERY_THRESHOLD_RATIO)`，比例恒 0.85（压缩后上下文至多占窗口 85%，留 15% 给输出）。`limit` 三级解析：异常文本解析值 → `deep_config.context_window_limit_tokens` → `None`（FullCompactProcessor 用默认 `trigger_total_tokens`）。**仅在成功设置 force_compact 后发起** `ctx.request_retry(delay_seconds=0)`；压缩器不可用时清理计数与指纹，保留原异常（#7125）。重试后 `payload_fingerprint`（消息数 + 各条角色/长度 + 图片块数，存 `ctx.extra["_overflow_payload_fp"]`）**必须严格变小或变化**——连续两次相同说明压缩没有产生替换，原样重发只会得到同样的溢出，直接熔断，不再耗完剩余次数。processor 识别用**同名键**（`processor_type() == "FullCompactProcessor"`）而非 isinstance：`forked.activate()` 会把注册键覆盖为 forked 类，其实例不继承原始类，isinstance 漏判。
+- **N12（连续溢出计数三态）**：`_consecutive_overflow_count` 是 **rail 实例级**（跨 ctx / 跨 session 共享，装配层每 agent 一实例）。归零时机：压缩器不可用时立即清除计数及当前指纹；`after_model_call` 且 `ctx.exception is None`（成功即清）；`_circuit_break` 的 error 事件**写出成功后**（写出失败只 warning、计数保留，下轮再熔断报）。超过 `max_recovery_attempts`（构造默认 2，装配层传 3）→ 熔断：发 `context_overflow_circuit_break` error 事件（建议 `/compact` 或新会话）、不再 retry。
 - **N13（冷启动水位播种）**：warmup 优先采用 Session 中已恢复的目标 context，包含显式空消息列表。目标 context 缺失时才从请求之前的历史恢复，并把该 context 同步到同一 Session，使首次模型调用的池命中重载继续使用这份状态。其他 context 和非 context 字段保留。从磁盘回灌历史（`warmup_session_context`）的消息没有 `usage_metadata`，占用计数为 0，主动预压缩会整段跳过。恢复时一次性称重并写入 `context._jiuwenswarm_warmup_prompt_tokens`：取 `request_summaries.jsonl` 最近一条有值 `bottleneck.llm[].input_tokens`（单次调用值，**不得**取累加的 `summary.tokens.input`）与本次回灌消息计数（`count_context_tokens`，restore 只算一次）的 `max`。`_last_prompt_tokens` 先读 usage，取不到才回落播种值；热路径不发生全量 tokenize。成功调用后删除该属性，回到 usage 主路径。
 - **N14（平台 MaaS 401 有界重试）**：仅当模型端点命中平台托管网关（`_resolve_api_base()` 命中 `huaweicloud-agentarts.com` / `agentarts`）且异常链中存在带 401 状态码的 `AuthenticationError` 时归 `auth_transient`。端点解析优先用构造参数 `api_base`；未传时用 `local_env_config.read_env("API_BASE" / "OPENAI_BASE_URL" / "OPENAI_API_BASE")` 读 Track B tip（与模型工厂同一平面）——不能直接读 `os.environ`：OfficeClaw sidecar 的 launchEnv 只带 Track A 键，`pop_track_b_bare_from_environ` 会把 `API_BASE` 等业务镜像键从 `os.environ` 摘除。预算固定 2 次、退避 5s/10s，独立于 `max_retries` 与其它三键；不计 jitter。重试耗尽后**不发** `llm_retry_exhausted` error 事件，异常原样上抛，由 relay-claw 归因 OA.05002008 并给出「云端鉴权临时失败，请稍后重试」——rail 自己再写一条 error 会与该终态文案竞争。第三方自配 Key 的 401、平台 403 均不重试；本单 Key 未变化时重试命中云端自愈窗口，Key 真轮换时本轮复用同一 client，重试不保证拿到新 Key。
 - **N15（轮内 401 重放优先于 auth_transient）**：模型 HTTP 出口捕获平台 MaaS 的 `AuthenticationError` 401 时，先由 `llm_sse_patch` 从 live tip（`read_default_headers_live`，绕过已封存的请求 overlay）重读 Authorization。快照确实变化且流式调用尚未产出 chunk 时，重放本次模型请求一次，成功后本 rail 不再看到异常；凭证未变（同一把 key 被网关拒）或已有 chunk 产出时不重放，仍按 N14 的 `auth_transient` 2×5s/10s 重试。详见 bugfix B_16。
@@ -89,7 +89,7 @@
 | 成员 | 契约 |
 |---|---|
 | `__init__(max_recovery_attempts=2)` | 装配层（deep `interface_deep.py:9651` / code callable）均传 3 |
-| `on_model_exception(ctx)` | N9 检测 → N12 计数 → N11 恢复 + `request_retry(0)`；payload 指纹未变时熔断 |
+| `on_model_exception(ctx)` | N9 检测 → N12 计数 → N11 恢复成功后 `request_retry(0)`；payload 指纹未变时熔断 |
 | `after_model_call(ctx)` | `ctx.exception is None` 时清零（N12），并删除播种值（N13）与 `ctx.extra["_overflow_payload_fp"]` |
 | `_parse_token_limits(exc)` | 三家格式：Anthropic `N tokens > M`、华为 `prompt length N ... maximum input length M`、OpenAI `maximum context length is M`（actual 为 None）→ `(actual, limit)` |
 | `_resolve_threshold_override(ctx, parsed)` | N11 三级解析 |
@@ -147,7 +147,7 @@
 - **P1 装配**：deep / flash / code 单代理共用 `deep/rail_factory.py` 的 `_build_llm_retry_rail`。SkillTurbo 从同一配置节取参，swarm 经 `_llm_retry_params` 向成员工厂投影并构建 `TeamMemberNotifyingLLMRetryRail`。溢出 rail 经 deep `_build_context_overflow_recovery_rail(3)` 或 code `_FIXED_RAIL_NAMES` 挂载。
 - **P2 retry 判定**：模型调用抛异常 → 父类框架触发 `on_model_exception` → N2 分流 → `_peek_retry`（N3）→ 通知（N5）→ `_request_retry_or_reset`：未耗尽则 `counts+1` + mirror + `ctx.request_retry(delay)`（delay 走 `backoff_delay(count)` + jitter，N6/N7；`auth_transient` 走固定 5s/10s，N14）；耗尽走 N4。
 - **P3 通知双形态**：will_retry → `retry_notification`（P2 内）；耗尽 → `error` + `llm_retry_exhausted`（`auth_transient` 除外，N14）。
-- **P4 溢出检测与恢复**：`on_model_exception`（priority 100 先跑，N10）→ N9 检测 → 计数 +1 → payload 指纹未变则熔断（N11）→ 未超限 → N11 恢复（force_compact + override）→ `request_retry(0)`。
+- **P4 溢出检测与恢复**：`on_model_exception`（priority 100 先跑，N10）→ N9 检测 → 计数 +1 → payload 指纹未变则熔断（N11）→ 未超限 → N11 恢复（force_compact + override）→ 成功设置压缩标志后 `request_retry(0)`。
 - **P5 溢出熔断**：payload 指纹重复或计数超 `max_recovery_attempts` → `_circuit_break`：error 事件 + 计数归零（N12）。
 - **P6 成功归零**：`after_model_call` 且无异常 → `_consecutive_overflow_count = 0`、清 payload 指纹与 warmup 播种值（N13）；重试 rail 同一时机清零本 ctx 预算（N1）。
 
@@ -163,7 +163,7 @@
 | session 不可写 | session None / 无 `write_stream` | 通知静默跳过（N5） |
 | write_stream 抛错 | 任何通知路径 | `logger.warning` 吞掉，主链不受影响 |
 | 非溢出异常 | N9 不中 | 溢出 rail 直接 return |
-| compact 失败 | 找不到 processor / 无 `set_force_compact` | 返回 False 但**仍** `request_retry(0)`（N11），日志 warning |
+| compact 失败 | 找不到 processor / 无 `set_force_compact` | 记录 warning，清除计数与指纹，保留原异常（N11/N12） |
 | limit 解析全失败 | 三家正则不中且无 config | `threshold_override=None`，FullCompact 用默认阈值，仍走恢复 |
 | 连续溢出超限 | 计数 > `max_recovery_attempts` | 熔断：error 事件 + 不 retry（N12） |
 | 重试 payload 未变小 | 与上次溢出的 payload 指纹相同 | 熔断：error 事件 + 不 retry（N11），总尝试次数 ≤ 2 | `test_repeated_payload_overflow_circuit_breaks_after_first_retry`、`test_changed_payload_after_compact_retries_again` |

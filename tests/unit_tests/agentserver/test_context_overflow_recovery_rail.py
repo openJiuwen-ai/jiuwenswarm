@@ -9,7 +9,7 @@ proactive compaction hook added for flash mode.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -434,11 +434,25 @@ def test_resolve_model_context_limit_uses_512k_model_window():
 
 
 @pytest.mark.asyncio
-async def test_overflow_without_compactor_does_not_retry():
-    rail = ContextOverflowRecoveryRail(max_recovery_attempts=3)
-    ctx = _make_overflow_ctx(messages=[SimpleNamespace(role="user", content="oversized payload")])
-    ctx.exception = _overflow_error()
+@pytest.mark.parametrize("processors", [[], [SimpleNamespace(processor_type=lambda: "FullCompactProcessor")]])
+async def test_unavailable_compaction_clears_recovery_state(processors):
+    rail = ContextOverflowRecoveryRail(max_recovery_attempts=1)
+    written = AsyncMock()
+    messages = [SimpleNamespace(role="user", content="oversized payload")]
 
-    await rail.on_model_exception(ctx)
+    for _ in range(2):
+        ctx = _make_overflow_ctx(messages=messages, session=SimpleNamespace(write_stream=written))
+        ctx.context._processors = processors
+        ctx.exception = _overflow_error()
 
-    ctx.request_retry.assert_not_called()
+        await rail.on_model_exception(ctx)
+
+        ctx.request_retry.assert_not_called()
+        assert rail._consecutive_overflow_count == 0
+        assert "_overflow_payload_fp" not in ctx.extra
+        written.assert_not_awaited()
+
+    recovered = _make_overflow_ctx(messages=messages, processor=_FakeFullCompactProcessor())
+    recovered.exception = _overflow_error()
+    await rail.on_model_exception(recovered)
+    recovered.request_retry.assert_called_once_with(delay_seconds=0)
