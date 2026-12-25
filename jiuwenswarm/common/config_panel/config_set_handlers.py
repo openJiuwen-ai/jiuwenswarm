@@ -65,6 +65,7 @@ from jiuwenswarm.common.config import (
     coerce_subtask_depth,
     get_config,
     get_config_raw,
+    get_default_models,
     get_team_code_todo_reminder_disabled,
     resolve_env_vars,
     replace_teams_in_config,

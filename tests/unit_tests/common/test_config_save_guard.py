@@ -59,3 +59,31 @@ async def test_config_get_exposes_revision_that_matches_disk(config_files):
     payload = channel.send_response.call_args.kwargs["payload"]
     assert payload["config_revision"] == handlers._config_revision()
     assert payload["config_revision"]
+
+
+def test_empty_models_guard_uses_the_real_default_model_reader():
+    """The empty-models guard must read on-disk defaults, not raise NameError."""
+    from jiuwenswarm.common import config as config_module
+
+    assert handlers.get_default_models is config_module.get_default_models
+
+
+@pytest.mark.asyncio
+async def test_empty_models_list_cannot_wipe_configured_models(
+    config_files, monkeypatch
+):
+    monkeypatch.setattr(handlers, "build_models_defaults_from_frontend", lambda raw: [])
+    monkeypatch.setattr(
+        handlers, "get_default_models", lambda raw=None: [{"name": "keep-me"}]
+    )
+    channel = SimpleNamespace(send_response=AsyncMock())
+
+    await handlers.config_save_all_handler(
+        channel, None, "save-empty-models", {"models": []}, None
+    )
+
+    response = channel.send_response.call_args.kwargs
+    assert response["ok"] is False
+    assert response["code"] == "BAD_REQUEST"
+    assert "refusing to replace configured models" in response["error"]
+    assert config_files.read_text(encoding="utf-8") == "UNRELATED_SETTING=preserved\n"
