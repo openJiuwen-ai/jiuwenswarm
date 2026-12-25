@@ -30,18 +30,23 @@ from typing import Any, Callable
 
 from jiuwenswarm.common.runtime_platform import is_harmony_runtime as _is_harmony_runtime
 from jiuwenswarm.common.paths import get_workspace_dir  # re-export for test patches
+from jiuwenswarm.server.runtime.mcp.paths import resolve_mcp_workspace_dir
 from jiuwenswarm.server.runtime.mcp.package_manifest import resolve_mcp_package
 
 logger = logging.getLogger(__name__)
 
 
+def _mcp_workspace_dir() -> Path:
+    return resolve_mcp_workspace_dir(get_workspace_dir)
+
+
 def _packages_dir() -> Path:
     """Marketplace 包目录：<workspace>/mcp/mcp_builtins/."""
-    return get_workspace_dir() / "mcp" / "mcp_builtins"
+    return _mcp_workspace_dir() / "mcp" / "mcp_builtins"
 
 
 def _hub_packages_dir() -> Path:
-    return get_workspace_dir() / "mcp" / "mcp_hub"
+    return _mcp_workspace_dir() / "mcp" / "mcp_hub"
 
 
 # Auth processes started in non-blocking mode (authWaitForExit). Keyed by MCP
@@ -273,7 +278,7 @@ def _binary_dir_from_package() -> str | None:
     if not binary or not binary.is_file():
         return None
 
-    staging = get_workspace_dir() / "mcp" / ".cli_bin" / "gitcode"
+    staging = _mcp_workspace_dir() / "mcp" / ".cli_bin" / "gitcode"
     staging.mkdir(parents=True, exist_ok=True)
 
     if sys.platform == "win32":

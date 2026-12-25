@@ -2996,6 +2996,89 @@ def test_enhanced_install_skips_component_confirmed_by_live_mcp(
     assert written["mcp"]["rea"]["env"]["REA_CUTTER_COMMAND"] == "D:/tools/cutter.exe"
 
 
+def test_enhanced_install_default_workspace_keeps_mcp_state_on_tenant_root(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    process_workspace = tmp_path / "process-workspace"
+    tenant_workspace = tmp_path / "tenant-workspace"
+    tenant_state = tenant_workspace / "mcp" / "state.json"
+    tenant_state.parent.mkdir(parents=True)
+    tenant_state.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "mcp": {
+                    "rea": {
+                        "transport": "stdio",
+                        "command": "node.exe",
+                        "args": ["rea-agents@6.8.0", "mcp"],
+                        "env": {"PATH": "C:/Windows"},
+                        "state": "connected",
+                    }
+                },
+                "mounts": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    components = {
+        "java": {
+            "id": "java",
+            "display_name": "Java",
+            "install_mode": "managed",
+            "default_selected": True,
+        },
+    }
+    seen: dict[str, object] = {"install": []}
+
+    monkeypatch.setattr(rea_setup, "get_workspace_dir", lambda: process_workspace)
+    monkeypatch.setattr(
+        rea_setup,
+        "resolve_mcp_workspace_dir",
+        lambda _getter=None: tenant_workspace,
+    )
+    monkeypatch.setattr(rea_setup, "_manifest_components", lambda: components)
+    monkeypatch.setattr(rea_setup, "resolve_node_runtime", lambda *_args: object())
+
+    def fake_install(workspace=None, *_args, **_kwargs):
+        seen["install"].append(workspace)
+        seen["install_record"] = rea_setup.rea_mcp_record(workspace)
+        return {
+            "env": {"JAVA_HOME": "D:/tools/java"},
+            "results": [
+                {
+                    "id": "java",
+                    "ok": True,
+                    "state": "installed",
+                    "path": "D:/tools/java",
+                }
+            ],
+        }
+
+    def fake_scan(workspace=None, **_kwargs):
+        seen["scan"] = workspace
+        return {"ready": True, "workspace": str(workspace) if workspace else None}
+
+    monkeypatch.setattr(rea_setup, "install_managed_enhancements", fake_install)
+    monkeypatch.setattr(
+        rea_setup,
+        "_verify_component",
+        lambda *_args: {"ok": True, "detail": "verified"},
+    )
+    monkeypatch.setattr(rea_setup, "scan_rea_setup", fake_scan)
+
+    result = rea_setup.install_enhanced_components(selected_ids=["java"])
+
+    assert seen["install"] == [None]
+    assert isinstance(seen["install_record"], dict)
+    assert seen["scan"] is None
+    assert result["scan"]["ready"] is True
+    written = json.loads(tenant_state.read_text(encoding="utf-8"))
+    assert written["mcp"]["rea"]["env"]["JAVA_HOME"] == "D:/tools/java"
+    assert not (process_workspace / "mcp" / "state.json").exists()
+
+
 def test_enhanced_install_scopes_component_detection_to_registered_env(
     tmp_path: Path,
     monkeypatch,
@@ -3704,6 +3787,86 @@ def test_reset_removes_only_workswarm_rea_configuration(tmp_path: Path) -> None:
     assert "harmonyos-mcp" in state["mcp"]
     assert not (workspace / "rea").exists()
     assert not list((workspace / "mcp").glob("state.json.rea-setup-*.bak"))
+
+
+def _write_rea_state(state_path: Path) -> None:
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "mcp": {
+                    "rea": {"transport": "stdio", "command": "node", "state": "connected"},
+                    "harmonyos-mcp": {"transport": "stdio", "command": "npx"},
+                },
+                "mounts": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_personal_reset_without_workspace_still_removes_managed_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.common.paths import get_workspace_dir
+
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    workspace = get_workspace_dir()
+    state_path = workspace / "mcp" / "state.json"
+    _write_rea_state(state_path)
+    managed_tool = workspace / "rea" / "tools" / "jadx" / "bridge.jar"
+    managed_tool.parent.mkdir(parents=True)
+    managed_tool.write_bytes(b"jar")
+
+    result = rea_setup.reset_rea_setup()
+
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert result["removed_record"] is True
+    assert result["removed_managed_tools"] is True
+    assert "rea" not in state["mcp"]
+    assert not (workspace / "rea").exists()
+
+
+def test_enterprise_reset_clears_tenant_state_without_deleting_shared_rea(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.common.paths import get_agent_workspace_dir, get_workspace_dir
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    TenantContext.clear()
+    process_workspace = get_workspace_dir()
+    shared_tool = process_workspace / "rea" / "tools" / "jadx" / "bridge.jar"
+    shared_tool.parent.mkdir(parents=True)
+    shared_tool.write_bytes(b"jar")
+
+    try:
+        with TenantContext.scoped(
+            "tenant-a", group_id="org-a", bot_id="agent-1", user_id="user-a"
+        ):
+            tenant_state = get_agent_workspace_dir() / "mcp" / "state.json"
+            _write_rea_state(tenant_state)
+            (tenant_state.parent / "state.json.rea-setup-1.bak").write_text("{}", encoding="utf-8")
+            result = rea_setup.reset_rea_setup()
+            state = json.loads(tenant_state.read_text(encoding="utf-8"))
+            assert result["removed_record"] is True
+            assert result["removed_managed_tools"] is False
+            assert "rea" not in state["mcp"]
+            assert "harmonyos-mcp" in state["mcp"]
+            assert not list(tenant_state.parent.glob("state.json.rea-setup-*.bak"))
+
+        with TenantContext.scoped(
+            "tenant-b", group_id="org-b", bot_id="agent-1", user_id="user-b"
+        ):
+            tenant_b_state = get_agent_workspace_dir() / "mcp" / "state.json"
+            _write_rea_state(tenant_b_state)
+            assert json.loads(tenant_b_state.read_text(encoding="utf-8"))["mcp"]["rea"]["state"] == "connected"
+
+        assert shared_tool.is_file()
+        assert (process_workspace / "rea").is_dir()
+    finally:
+        TenantContext.clear()
 
 
 def test_configure_component_writes_validated_json_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

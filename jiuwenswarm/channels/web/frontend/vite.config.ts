@@ -1804,10 +1804,49 @@ function devFileContentApi(): Plugin {
               return
             }
 
-            const tmpDir = path.join(os.tmpdir(), 'jiuwenswarm_asset_upload')
-            fs.mkdirSync(tmpDir, { recursive: true })
-            const safeName = path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, '_')
-            const tempPath = path.join(tmpDir, `${Date.now()}_${safeName}`)
+            // 与后端 staging.store_staged_package 同契约：必须落受控上传根
+            // <数据根>/profile/agent/workspace/temp/asset_uploads/<uuid>/<原名>，
+            // assets.import 只接受该根内路径，落 os.tmpdir 会被拒为 ASSET_UNSAFE_PATH。
+            const baseName = path.basename(filename.replace(/\\/g, '/'))
+            const rejectUpload = (status: number, code: string, message: string) => {
+              res.statusCode = status
+              res.setHeader('content-type', 'application/json; charset=utf-8')
+              res.end(JSON.stringify({ code, message, error: message }))
+            }
+            // 与后端 contract.is_illegal_filename 对齐：':' 与 Windows 保留名（含带扩展名形态）一并拒绝。
+            if (!baseName || baseName === '.' || baseName === '..' || /[:\0]/.test(baseName)
+              || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(baseName)) {
+              rejectUpload(400, 'ASSET_UNSAFE_PATH', '文件名非法')
+              return
+            }
+            if (!baseName.toLowerCase().endsWith('.zip')) {
+              rejectUpload(400, 'ASSET_INVALID_PACKAGE', '资产包仅支持 .zip 格式')
+              return
+            }
+            // 上限随后端 safe_archive.ArchiveLimits.zip_bytes（默认 50MB），后端调整需同步。
+            if (fileBuffer.length > 50 * 1024 * 1024) {
+              rejectUpload(413, 'ASSET_LIMIT_EXCEEDED', '压缩包体积超限')
+              return
+            }
+            // 前提：两端数据根一致——resolveProjectRootDir 优先 JIUWENSWARM_ROOT/PROJECT_ROOT，
+            // 后端只读 JIUWENSWARM_DATA_DIR；单独把前者指到别处时导入仍会被后端拒。
+            const uploadRoot = path.join(projectRootDir, 'profile', 'agent', 'workspace', 'temp', 'asset_uploads')
+            // 对齐 store_staged_package 写前 TTL 回收（staging.prune_stale_entries：
+            // lstat mtime 超 3600s，尽力而为，symlink 只删链接本身）。
+            try {
+              const cutoffMs = Date.now() - 3600 * 1000
+              for (const entry of fs.readdirSync(uploadRoot, { withFileTypes: true })) {
+                const child = path.join(uploadRoot, entry.name)
+                try {
+                  if (fs.lstatSync(child).mtimeMs > cutoffMs) continue
+                  if (entry.isDirectory()) fs.rmSync(child, { recursive: true, force: true })
+                  else fs.unlinkSync(child)
+                } catch { /* 单条失败不阻塞本次上传 */ }
+              }
+            } catch { /* 上传根尚不存在则跳过 */ }
+            const uploadDir = path.join(uploadRoot, randomUUID().replace(/-/g, ''))
+            fs.mkdirSync(uploadDir, { recursive: true })
+            const tempPath = path.join(uploadDir, baseName)
             fs.writeFileSync(tempPath, fileBuffer)
 
             res.statusCode = 200

@@ -165,8 +165,9 @@ def _load_runtime_state() -> Mapping[str, Any]:
     import json  # pylint: disable=import-outside-toplevel
 
     from jiuwenswarm.common.paths import get_workspace_dir
+    from jiuwenswarm.server.runtime.mcp.paths import resolve_mcp_workspace_dir
 
-    state_path = get_workspace_dir() / "mcp" / "state.json"
+    state_path = resolve_mcp_workspace_dir(get_workspace_dir) / "mcp" / "state.json"
     try:
         with state_path.open("r", encoding="utf-8-sig") as state_file:
             state = json.load(state_file)

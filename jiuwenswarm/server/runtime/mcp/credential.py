@@ -35,7 +35,11 @@ from typing import Any
 
 from jiuwenswarm.common.paths import get_workspace_dir
 
-from jiuwenswarm.server.runtime.mcp.paths import load_json, package_roots
+from jiuwenswarm.server.runtime.mcp.paths import (
+    load_json,
+    package_roots,
+    resolve_mcp_workspace_dir,
+)
 from jiuwenswarm.server.runtime.mcp.package_manifest import (
     McpPackageManifest,
     resolve_mcp_package,
@@ -170,7 +174,7 @@ def _decrypt_payload(blob: dict[str, Any]) -> dict[str, str]:
 
 
 def _mcp_root() -> Path:
-    return get_workspace_dir() / "mcp"
+    return resolve_mcp_workspace_dir(get_workspace_dir) / "mcp"
 
 
 def _packages_dir() -> Path:
@@ -344,7 +348,11 @@ class CredentialStore:
     """
 
     def __init__(self, *, workspace_dir: Path | None = None) -> None:
-        self._workspace = workspace_dir if workspace_dir is not None else get_workspace_dir()
+        self._workspace = (
+            workspace_dir
+            if workspace_dir is not None
+            else resolve_mcp_workspace_dir(get_workspace_dir)
+        )
         self._root = self._workspace / "mcp" / "credentials"
         self._root.mkdir(parents=True, exist_ok=True)
         # MCPs whose on-disk file is still legacy plaintext and should be

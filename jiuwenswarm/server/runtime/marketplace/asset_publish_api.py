@@ -99,7 +99,11 @@ def resolve_local_asset(kind: str, local_id: str):
         from .hub_install_state import HubInstallStateStore
         from .asset_mcp_publish_converter import CustomMcpSource
 
-        record = HubInstallStateStore(get_workspace_dir() / "mcp").get(local_id)
+        from jiuwenswarm.server.runtime.mcp.paths import resolve_mcp_workspace_dir
+
+        record = HubInstallStateStore(
+            resolve_mcp_workspace_dir(get_workspace_dir) / "mcp"
+        ).get(local_id)
         package_id = record.package_id if record and record.kind == "mcp" else local_id
         package = registry.resolve_package(package_id)
         if package is not None:

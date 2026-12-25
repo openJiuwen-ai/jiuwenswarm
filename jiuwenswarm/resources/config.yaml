@@ -1045,6 +1045,7 @@ email_settings:
   port: ${EMAIL_PORT:-587}
 
 embed:
+  embed_enabled: ${EMBED_ENABLED:-true}
   embed_api_key: ${EMBED_API_KEY}
   embed_base_url: ${EMBED_API_BASE}
   embed_model: ${EMBED_MODEL}
