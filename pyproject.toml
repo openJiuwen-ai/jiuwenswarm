@@ -141,7 +141,6 @@ harmony = [
     "gitcode-api>=1.2.20",
 ]
 a2a = ["a2a-sdk[http-server]==1.0.0"]
-ssh = ["asyncssh>=2.14.0,<2.24"]
 desktop = ["pywebview>=5.4,<7"]
 dev = ["pyinstaller>=6.0.0", "pywebview>=5.4,<7", "packaging>=23.0"]
 tui = ["workswarm-tui==0.2.10"]  # build-config: tui-dependency
@@ -157,7 +156,6 @@ test = [
     "packaging>=23.0",
     "a2a-sdk[http-server]==1.0.0",
     "cryptography>=44.0.0",
-    "asyncssh>=2.14.0,<2.24",
     "pytest>=8.3.5",
     "pytest-asyncio>=1.0.0",
     "pytest-html>=4.1.1",
@@ -273,7 +271,6 @@ test = [
     "packaging>=23.0",
     "a2a-sdk[http-server]==1.0.0",
     "cryptography>=44.0.0",
-    "asyncssh>=2.14.0,<2.24",
     "pytest>=8.3.5",
     "pytest-asyncio>=1.0.0",
     "pytest-html>=4.1.1",
