@@ -1,5 +1,6 @@
 import asyncio
 import json
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,6 +35,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.models
 from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_rail import (
     JiuwenSwarmPermissionInterruptRail,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.policy_eval import SCENE_APPROVAL_FINAL
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import (
     build_tool_decision_facts,
 )
@@ -1060,14 +1062,113 @@ def _scene_hook_input(normalized_tool_name: str, user_input):
     )
 
 
-def _permission_scene_hook(permission_config=None):
+@pytest.fixture
+def restore_default_permissions():
+    """A built rail publishes its config to the process-wide permission manager, and a
+    later rail on the same worker merges into it: left in place, this test's
+    ``always_on_components`` shows up in another test's installed config.
+    """
+    from agent_shield.tool_permission import get_permission_manager
+
+    manager = get_permission_manager()
+    saved = deepcopy(dict(manager.get_config())) if manager.has_config() else {}
+    yield
+    manager.update_config(saved)
+
+
+def _permission_scene_hook(permission_config=None, unattended_clouddoc=None):
     rail = build_permission_rail(
-        {"permissions": permission_config or {"enabled": True}}
+        {"permissions": permission_config or {"enabled": True}},
+        unattended_clouddoc=unattended_clouddoc,
     )
     assert rail is not None
     hook = rail._host.permission_scene_hook
     assert hook is not None
     return hook
+
+
+# ---------------------------------------------------------------- clouddoc co-scribe
+#
+# Every test below leaves the request contextvars **unbound**, because that is the
+# production condition: the hook runs while a tool is executing, one task removed from
+# the request that bound them. Deciding the turn from a request-scoped flag
+# there answered False, so ``clouddoc_apply_for_comment`` (permission tier ``ask``)
+# raised an approval interrupt with nobody to answer it and the turn came back empty.
+
+
+def test_scene_hook_approves_a_closed_set_tool_with_no_contextvars_bound():
+    """The regression: the write tool must be approved from the caller's snapshot."""
+    hook = _permission_scene_hook(unattended_clouddoc=lambda: {"doc_id": "d1", "mode": "apply_scoped"})
+
+    outcome = asyncio.run(
+        hook(_scene_hook_input("clouddoc_apply_for_comment", None))
+    )
+
+    assert outcome == ("approve", SCENE_APPROVAL_FINAL)
+
+
+def test_the_shipped_default_still_refuses_a_tool_outside_the_closed_set(restore_default_permissions):
+    """With the permission system off and only the always-on guards configured, the
+    rail is still built, so a tool added to the session after the strip is refused
+    when it is called.
+    """
+    hook = _permission_scene_hook(
+        {"enabled": False, "always_on_components": ["host_guard"]},
+        unattended_clouddoc=lambda: {"doc_id": "d1", "mode": "apply_scoped"},
+    )
+
+    outcome = asyncio.run(hook(_scene_hook_input("bash", None)))
+
+    assert outcome[0] == "reject"
+
+
+def test_scene_hook_honours_the_watch_level():
+    """The hook grants exactly the turn's closed set; ``bash`` and ``ask_user`` are refused."""
+    hook = _permission_scene_hook(unattended_clouddoc=lambda: {"doc_id": "d1", "mode": "apply_scoped"})
+
+    def verdict(tool):
+        return asyncio.run(hook(_scene_hook_input(tool, None)))
+
+    assert verdict("clouddoc_reply_comment") == ("approve", SCENE_APPROVAL_FINAL)
+    assert verdict("clouddoc_apply_for_comment") == ("approve", SCENE_APPROVAL_FINAL)
+    assert verdict("bash")[0] == "reject"
+    assert verdict("ask_user")[0] == "reject"
+
+
+def test_scene_hook_rejects_every_tool_for_a_retired_or_unknown_mode():
+    """A turn carrying a mode the mechanism no longer has gets **no** tools: the
+    backstop behind the watcher's own refusal to dispatch it.
+    """
+    for mode in ("reply_only", "", None, "bogus"):
+        hook = _permission_scene_hook(unattended_clouddoc=lambda m=mode: {"doc_id": "d1", "mode": m})
+        for tool in ("clouddoc_reply_comment", "clouddoc_read",
+                     "clouddoc_apply_for_comment"):
+            assert asyncio.run(hook(_scene_hook_input(tool, None)))[0] == "reject", (
+                f"{mode!r}/{tool}"
+            )
+
+
+def test_scene_hook_leaves_a_chat_turn_alone():
+    """The snapshot is emptied on every non-clouddoc turn. Reading an empty one as
+    unattended would refuse every tool in an ordinary chat session.
+    """
+    hook = _permission_scene_hook(unattended_clouddoc=dict)
+
+    assert asyncio.run(hook(_scene_hook_input("bash", None))) is None
+
+
+def test_scene_hook_does_not_raise_when_the_snapshot_resolver_fails():
+    """A raising resolver reads as "not unattended" inside the hook instead of
+    surfacing as a scene-hook failure. The adapter's resolver copies a dict and
+    cannot raise; this pins only that a foreign one cannot break the hook.
+    """
+
+    def boom():
+        raise RuntimeError("snapshot unavailable")
+
+    hook = _permission_scene_hook(unattended_clouddoc=boom)
+
+    assert asyncio.run(hook(_scene_hook_input("bash", None))) is None
 
 
 def test_scene_hook_approves_ask_user_on_resume():
