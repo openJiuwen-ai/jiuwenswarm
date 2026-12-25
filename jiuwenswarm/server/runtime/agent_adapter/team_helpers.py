@@ -5669,12 +5669,12 @@ async def _process_team_message_stream(
                 await begin_team_user(session_id)
                 user_admitted = True
             # Interactive Team input keeps its original direct delivery path.
-            # Heartbeat admission tracks only the active-iteration fact; it
-            # must not use TeamManager round ownership as a steer admission gate.
+            # TeamManager round ownership is independent of Heartbeat admission
+            # or Team MCP auth: register it for every interactive request so
+            # round release always parks the persistent response owner.
             # Register before delivery: a fast resume (e.g. plan skip) may
             # emit its final before interact() acknowledges the submission.
-            if admission is not None or mcp_turn is not None:
-                _ensure_interactive_round(terminal_armed=is_first_request)
+            _ensure_interactive_round(terminal_armed=is_first_request)
             return
         if is_bounded_user_request and admission is not None:
             await admission.begin_bounded_team_user(session_id)
@@ -5723,10 +5723,6 @@ async def _process_team_message_stream(
                     rid,
                     generation=generation,
                 )
-            return
-        if admission is None:
-            if not accepted and mcp_turn is not None:
-                await _release_team_round(team_manager, session_id, rid, generation=generation)
             return
         if not accepted:
             await _complete_user_submission(accepted=False)
