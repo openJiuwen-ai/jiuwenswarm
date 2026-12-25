@@ -25,6 +25,8 @@ import json
 import math
 import os
 import re
+import shutil
+import stat
 import sys
 import threading
 import time
@@ -196,6 +198,59 @@ def get_registered_projectless_task_root(
     if not safe_session:
         return None
     return _read_registered_root(get_projectless_tasks_dir(), safe_session, _registry_path(safe_session))
+
+
+def delete_evaluation_workspace(session_id: str) -> None:
+    """Remove a verified, single-use evaluation binding after its writers stop."""
+    safe_session = slugify(session_id, fallback="default")
+    binding = _registry_path(safe_session)
+    with _BINDING_LOCKS[hash(binding) % len(_BINDING_LOCKS)]:
+        try:
+            info = binding.lstat()
+        except FileNotFoundError:
+            # A task with an explicit project has no projectless binding.
+            return
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("ambiguous evaluation binding")
+        record = json.loads(binding.read_text(encoding="utf-8"))
+        raw = record.get("root_dir") if isinstance(record, dict) else None
+        if not isinstance(raw, str) or not raw:
+            raise ValueError("invalid evaluation workspace record")
+        root = Path(raw)
+        tasks = get_projectless_tasks_dir()
+        if (
+            root.parent.parent != tasks
+            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", root.parent.name)
+            or not re.fullmatch(r"chat-[1-9][0-9]*", root.name)
+        ):
+            raise ValueError("unsafe evaluation workspace path")
+        if root.resolve() != root or root.is_symlink() or root.parent.is_symlink():
+            raise ValueError("unsafe evaluation workspace path")
+        try:
+            root_info = root.lstat()
+        except FileNotFoundError:
+            # Retry after the tree was removed but unlinking its binding failed.
+            root_info = None
+        if root_info is not None:
+            metadata = root / _METADATA_FILENAME
+            marker = root / _SESSION_MARKER
+            if (
+                not stat.S_ISDIR(root_info.st_mode)
+                or not stat.S_ISREG(metadata.lstat().st_mode)
+                or not stat.S_ISREG(marker.lstat().st_mode)
+            ):
+                raise ValueError("unverified evaluation workspace")
+            if _read_session_marker(root) != safe_session:
+                raise ValueError("unverified evaluation workspace")
+            meta = json.loads(metadata.read_text(encoding="utf-8"))
+            if not isinstance(meta, dict) or meta.get("session_id") != session_id or meta.get("chat_id") != root.name:
+                raise ValueError("evaluation workspace owner mismatch")
+            if not os.path.samestat(root_info, root.lstat()) or not os.path.samestat(info, binding.lstat()):
+                raise ValueError("evaluation workspace changed during deletion")
+            shutil.rmtree(root)
+        if not os.path.samestat(info, binding.lstat()):
+            raise ValueError("evaluation binding changed during deletion")
+        binding.unlink()
 
 
 def allocate_task_workspace(
