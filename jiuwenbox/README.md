@@ -683,6 +683,8 @@ network:
 
 ## Lite runtime
 
+Commands and file operations in one Lite sandbox can overlap up to the engine's `max_concurrent` limit. They share a workspace. Callers must order conflicting writes. Stop and cleanup cancel all outstanding calls. Unconfirmed engine cleanup blocks workspace reuse.
+
 The default `process` runtime keeps one long-lived daemon per sandbox and runs
 background commands as additional child processes. The optional `lite` runtime
 takes a different approach: every command runs in a fresh isolated process that

@@ -5,7 +5,7 @@ Design reference: LiteRuntime implementation design v4, section 11.
 
 The adapter is the only jiuwenbox code that talks to the engine, and it does
 so exclusively through the ``LiteSandboxEngine`` contract. All per-sandbox
-runtime state (policy, lock, inflight count, cancel event) lives here; the
+runtime state (policy, active cancellation events) lives here; the
 SandboxManager never sees it. Four methods (exec + three file helpers plus
 search) are the only paths that call ``engine.run()``.
 """
@@ -169,13 +169,24 @@ def _sandbox_backing_root(sandbox_id: str, deployment: Deployment | None = None)
 class _LiteState:
     """Per-sandbox adapter state. Object identity is the generation token."""
 
-    inflight: int = 0
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    cancel: asyncio.Event | None = None
+    active: set[asyncio.Event] = field(default_factory=set)
+    cleanup_failed: bool = False
     resolution: ResolutionSession | None = None
     # Once closing, no new command is accepted, but the object stays in
     # _states until cleanup confirms the in-flight run was reclaimed.
     closing: bool = False
+
+    @property
+    def inflight(self) -> int:
+        return len(self.active)
+
+    def close(self) -> None:
+        """Close admission and signal both running and slot-waiting calls."""
+        self.closing = True
+        if self.resolution is not None:
+            self.resolution.cancelled = True
+        for event in self.active:
+            event.set()
 
 
 class LiteRuntime(RuntimeAdapter):
@@ -382,12 +393,7 @@ class LiteRuntime(RuntimeAdapter):
         state = self._states.get(sandbox_id)
         if state is None:
             return
-        state.closing = True
-        resolution = state.resolution
-        if resolution is not None:
-            resolution.cancelled = True
-        if state.cancel is not None:
-            state.cancel.set()
+        state.close()
         deadline = time.monotonic() + min(timeout, CLEANUP_WAIT_SECONDS)
         while state.inflight > 0 and time.monotonic() < deadline:
             await asyncio.sleep(CLEANUP_POLL_SECONDS)
@@ -404,39 +410,35 @@ class LiteRuntime(RuntimeAdapter):
     # 4. exec — the only direct engine.run() call site
     # ------------------------------------------------------------------ #
     async def exec(self, sandbox_id: str, request: RuntimeExecRequest) -> ExecResult:
-        """Run one command: serialize per sandbox, re-check state, count inflight."""
+        """Run one command: let the engine bound concurrent executions."""
         state = self._states.get(sandbox_id)
         if state is None or state.closing or state.resolution is not None:
             raise SandboxNotFoundError(f"Sandbox '{sandbox_id}' not found")
 
-        async with state.lock:
-            if self._states.get(sandbox_id) is not state or state.closing:
-                raise SandboxStateError(
-                    f"sandbox '{sandbox_id}' was stopped or replaced while queued"
-                )
-            ev = asyncio.Event()
-            state.cancel = ev
-            state.inflight += 1
-            try:
-                result = await self._engine_for(sandbox_id).run(
-                    self._policies[sandbox_id],
-                    CommandRequest(
-                        argv=tuple(request.command),
-                        cwd=request.workdir,
-                        env=dict(request.env or {}),
-                        stdin=request.stdin_data or b"",
-                        timeout_seconds=request.timeout,
-                    ),
-                    cancel=ev,
-                )
-                if _status_value(result.status) == "cleanup_error":
-                    # Reclamation was NOT confirmed: close intake and mark the
-                    # workspace pending so no later run can overlap leftovers.
-                    state.closing = True
-                    self._pending[_workspace_of(sandbox_id, self._deployment)] = sandbox_id
-            finally:
-                state.inflight -= 1
-                state.cancel = None
+        # State is confined to one event loop. No await between lookup and
+        # registration, or during retirement. create() fences live generations.
+        ev = asyncio.Event()
+        state.active.add(ev)
+        try:
+            result = await self._engine_for(sandbox_id).run(
+                self._policies[sandbox_id],
+                CommandRequest(
+                    argv=tuple(request.command),
+                    cwd=request.workdir,
+                    env=dict(request.env or {}),
+                    stdin=request.stdin_data or b"",
+                    timeout_seconds=request.timeout,
+                ),
+                cancel=ev,
+            )
+            if _status_value(result.status) == "cleanup_error" or not result.cleanup_complete:
+                state.cleanup_failed = True
+                state.close()
+                self._pending[_workspace_of(sandbox_id, self._deployment)] = sandbox_id
+                if _status_value(result.status) != "cleanup_error":
+                    raise SandboxStateError(f"run {result.run_id} cleanup unconfirmed")
+        finally:
+            state.active.remove(ev)
         return to_exec_result(result)
 
     # ------------------------------------------------------------------ #
@@ -471,21 +473,20 @@ class LiteRuntime(RuntimeAdapter):
         """Cancel, wait for inflight to drain, then drop cached state.
 
         Never deletes the workspace — that is the user's project directory.
-        The engine already reclaimed its per-run temp resources. The state is
-        removed only once inflight reaches zero; otherwise it is kept so the
+        State is dropped only once all calls drain and engine cleanup is
+        confirmed. Otherwise it is retained so the
         unconfirmed run remains observable via ``_pending``.
         """
         state = self._states.get(sandbox_id)
         if state is not None:
-            state.closing = True
-            resolution = state.resolution
-            if resolution is not None:
-                resolution.cancelled = True
-            if state.cancel is not None:
-                state.cancel.set()
+            state.close()
             deadline = time.monotonic() + CLEANUP_WAIT_SECONDS
             while state.inflight > 0 and time.monotonic() < deadline:
                 await asyncio.sleep(CLEANUP_POLL_SECONDS)
+            if self._states.get(sandbox_id) is not state:
+                return
+            if state.cleanup_failed:
+                raise SandboxStateError(f"cleanup for sandbox '{sandbox_id}' unconfirmed")
             if state.inflight > 0:
                 self._pending[_workspace_of(sandbox_id, self._deployment)] = sandbox_id
                 raise SandboxStateError(
@@ -510,7 +511,7 @@ class LiteRuntime(RuntimeAdapter):
         stdin: bytes = b"",
         timeout: float | None = None,
     ) -> ExecResult:
-        """Single file-op entry: reuse exec so lock/recheck/inflight apply."""
+        """Single file-op entry: share exec admission and cancellation."""
         return await self.exec(
             sandbox_id,
             RuntimeExecRequest(command=argv, stdin_data=stdin, timeout=timeout),

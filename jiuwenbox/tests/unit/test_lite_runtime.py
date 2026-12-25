@@ -362,7 +362,7 @@ class TestLifecycle:
             assert (r.exit_code, r.stdout) == (0, "echo hi")
             assert len(fake.calls) == 1
             st = rt._states["sb1"]  # noqa
-            assert st.inflight == 0 and st.cancel is None
+            assert st.inflight == 0 and not st.active
 
             await rt.stop("sb1")
             assert await rt.is_running("sb1") is False
@@ -1485,7 +1485,7 @@ class TestConcurrency:
         assert len(paths) == 8, "workspace paths must be distinct per sandbox"
 
     @pytest.mark.asyncio
-    async def test_c2_same_sandbox_exec_is_serialized(self):
+    async def test_c2_same_sandbox_exec_overlaps(self):
         active = 0
         peak = 0
 
@@ -1505,7 +1505,7 @@ class TestConcurrency:
             results = await asyncio.gather(*(rt.exec("solo", cc_request()) for _ in range(6)))
 
         assert len(results) == 6
-        assert peak == 1, f"same-sandbox exec overlapped (peak={peak})"
+        assert peak == 6, f"same-sandbox exec serialized (peak={peak})"
 
     @pytest.mark.asyncio
     async def test_c3_stop_drains_inflight_then_create_succeeds(self):
@@ -1638,3 +1638,91 @@ class TestConcurrency:
         assert rt._policies == {}  # noqa
         assert rt._engines == {}  # noqa
         assert rt._pending == {}  # noqa
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["stop", "cleanup"])
+async def test_close_signals_all_runs_after_individual_cancellation(tmp_path, action):
+    ready = asyncio.Event()
+    events = []
+
+    async def block(policy, command, cancel):
+        events.append(cancel)
+        if len(events) == 4:
+            ready.set()
+        await cancel.wait()
+        return RunResult("r", "cancelled")
+
+    dep = cc_dep(str(tmp_path / "backing"))
+    rt = LiteRuntime(dep, engine=CcFakeEngine(dep, block))
+    await rt.create("solo", cc_policy_file(tmp_path))
+    state = rt._states["solo"]
+    tasks = [asyncio.create_task(rt.exec("solo", cc_request())) for _ in range(4)]
+    await asyncio.wait_for(ready.wait(), 2)
+    tasks[0].cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await tasks[0]
+    assert state.inflight == 3
+    assert len(set(events)) == 4 and not any(event.is_set() for event in events)
+    await asyncio.wait_for(getattr(rt, action)("solo"), 2)
+    assert all(event.is_set() for event in events[1:])
+    results = await asyncio.gather(*tasks[1:], return_exceptions=True)
+    assert all(isinstance(result, SandboxStateError) for result in results)
+    assert state.inflight == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,complete", [("cleanup_error", True), ("exited", False)])
+async def test_unconfirmed_cleanup_cancels_peer_and_fences_workspace(tmp_path, status, complete):
+    started = asyncio.Event()
+
+    async def fail_one(policy, command, cancel):
+        if not started.is_set():
+            started.set()
+            await cancel.wait()
+            return RunResult("peer", "cancelled")
+        return RunResult("failed", status, cleanup_complete=complete)
+
+    dep = cc_dep(str(tmp_path / "backing"))
+    rt = LiteRuntime(dep, engine=CcFakeEngine(dep, fail_one))
+    policy = cc_policy_file(tmp_path)
+    await rt.create("solo", policy)
+    peer = asyncio.create_task(rt.exec("solo", cc_request()))
+    await asyncio.wait_for(started.wait(), 2)
+    with pytest.raises(SandboxStateError, match="cleanup"):
+        await asyncio.wait_for(rt.exec("solo", cc_request()), 2)
+    with pytest.raises(SandboxStateError, match="cancelled"):
+        await asyncio.wait_for(peer, 2)
+    assert rt._states["solo"].inflight == 0
+    with pytest.raises(SandboxStateError, match="cleanup"):
+        await rt.cleanup("solo")
+    with pytest.raises(SandboxStateError, match="unconfirmed"):
+        await rt.create("solo", policy)
+
+
+@pytest.mark.asyncio
+async def test_stop_cancels_engine_slot_waiters(tmp_path, monkeypatch):
+    dep = cc_dep(str(tmp_path / "backing"))
+    rt = LiteRuntime(dep)
+    await rt.create("solo", cc_policy_file(tmp_path))
+    engine = rt._engine_for("solo")
+    saturated = asyncio.Event()
+    started = []
+
+    async def execute(payload, data, stop):
+        started.append(payload["id"])
+        if len(started) == dep.max_concurrent:
+            saturated.set()
+        await stop.wait()
+        return RunResult(payload["id"], "cancelled")
+
+    monkeypatch.setattr(engine, "_compile", lambda *args: "")
+    monkeypatch.setattr(engine, "_execute", execute)
+    tasks = [asyncio.create_task(rt.exec("solo", cc_request())) for _ in range(dep.max_concurrent + 2)]
+    await asyncio.wait_for(saturated.wait(), 2)
+    assert rt._states["solo"].inflight == len(tasks)
+    await asyncio.wait_for(rt.stop("solo"), 2)
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert all(isinstance(result, SandboxStateError) for result in results)
+    assert len(started) == dep.max_concurrent
+    assert rt._states["solo"].inflight == 0
