@@ -30,7 +30,7 @@ def _policy():
         "tools": {"bash": "ask", "read_file": "allow"},
         "file_guard": {"enabled": False},
         "owner_scopes": {"web": {"principal": {"tools": {"bash": "deny"}}}},
-        "auto": {"reviewer_timeout_ms": 4321},
+        "auto": {"reviewer_timeout_ms": 4321, "intent_max_turn_chars": 8000, "intent_max_total_chars": 24000},
     }
 
 
@@ -57,6 +57,8 @@ def test_initial_snapshot_is_copied_and_host_reloads_shared_overlays(tmp_path, o
     assert rail.base_rail.installed_permission_config() == expected
     assert rail.installed_permission_config() == expected
     assert rail.auto_options["reviewer_timeout_ms"] == 4321
+    assert rail.auto_options["intent_max_turn_chars"] == 8000
+    assert rail.auto_options["intent_max_total_chars"] == 24000
 
     snapshot["tools"]["bash"] = "allow"
     snapshot["owner_scopes"]["web"]["principal"]["tools"]["bash"] = "allow"
