@@ -3047,6 +3047,13 @@
       "noMatchingSkills": "没有匹配的技能",
       "noMatchingCommandsOrSkills": "没有匹配的指令或技能"
     },
+    "slashArgs": {
+      "section": "参数 · {{command}}",
+      "mcp": {
+        "list": "查看 MCP 列表（含未启用）",
+        "show": "查看已启用的 MCP，指定名称查看详情与工具"
+      }
+    },
     "placeholder": "需要帮你做些什么？输入“/”快速引用技能及指令",
     "placeholderCompacting": "压缩进行中，暂时无法发送消息",
     "modelNotConfigured": "还没有配置可用的模型。请在「设置 → 模型」里配置一个模型，或登录获取限时免费模型。",
