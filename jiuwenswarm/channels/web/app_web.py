@@ -2858,6 +2858,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         download_name: str | None = None,
     ) -> None:
         """Stream a token-verified legacy single-user file with Range support."""
+        headers_sent = False
         try:
             file_size = os.path.getsize(file_path)
             file_name = os.path.basename(str(download_name or "").replace("\\", "/"))
@@ -2903,6 +2904,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             if byte_range is not None:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
             self.end_headers()
+            headers_sent = True
             if self.command != "HEAD":
                 with open(file_path, "rb") as file_handle:
                     file_handle.seek(start)
@@ -2915,6 +2917,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                         remaining -= len(chunk)
         except Exception as exc:  # noqa: BLE001
             self.log_error("file download error: %s", exc)
+            if headers_sent:
+                # Status line and headers are already on the wire; a second response
+                # would be appended to the body and corrupt the download (#8053).
+                return
             self._write_json(500, {"error": "download_failed", "detail": str(exc)})
 
     def _proxy_file_download(self, token: str, *, inline: bool = False) -> bool:
