@@ -502,7 +502,7 @@ def _bump_rebind_gen(session_id: str) -> None:
 # 会话标题自动生成的截取长度
 _TITLE_MAX_LEN = 50
 # Skip internal directories (including .prewarm) and transient probe sessions.
-_NON_LISTABLE_SESSION_PREFIXES = (".", "health_check_", "heartbeat_")
+_NON_LISTABLE_SESSION_PREFIXES = (".", "health_check_", "heartbeat_", "shared_user_")
 _DELIVERY_KIND_SERVER_PUSH = "server_push"
 # user_id 白名单: 仅允许字母数字及 _-, 拒绝路径遍历字符
 _SAFE_USER_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")

@@ -803,6 +803,8 @@ def parse_ids(params: dict, *, delete: bool = False) -> list[str]:
     if not ids:
         raise LifecycleError("BAD_REQUEST", "session_ids is required")
     result = list(dict.fromkeys(validate_id(value) for value in ids))
+    if any(sid.startswith("shared_user_") for sid in result):
+        raise LifecycleError("BAD_REQUEST", "internal route is not a session")
     if len(result) > 100:
         raise LifecycleError("BAD_REQUEST", "at most 100 distinct IDs are allowed")
     return result

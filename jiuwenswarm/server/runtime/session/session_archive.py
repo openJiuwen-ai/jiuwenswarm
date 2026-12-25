@@ -1484,6 +1484,8 @@ class SessionArchiveService:
         ``session_paths`` escape guard.  Permission errors propagate —
         callers must keep this inside their per-item isolation.
         """
+        if directory.name.startswith("shared_user_"):
+            return False
         if not directory.is_dir() or directory.is_symlink():
             return False
         return directory.resolve().parent == root_resolved
@@ -1626,7 +1628,12 @@ class SessionArchiveService:
         for directory in active_root.iterdir() if active_root.exists() else ():
             sid = directory.name
             try:
-                if sid in listed or not directory.is_dir() or directory.is_symlink():
+                if (
+                    sid in listed
+                    or sid.startswith("shared_user_")
+                    or not directory.is_dir()
+                    or directory.is_symlink()
+                ):
                     continue
                 value = lc.state("session", sid)
                 if not lc.logically_archived(value):
