@@ -340,9 +340,10 @@ class Supervisor:
             except ChildProcessError:
                 return complete, oom
             if pid == 0:
-                if time.monotonic() >= end:
+                remaining = end - time.monotonic()
+                if remaining <= 0:
                     return False, oom
-                time.sleep(0.01)
+                time.sleep(min(0.01, remaining))
 
     def run(self) -> dict:
         stage, code, limit = None, None, None
@@ -357,8 +358,12 @@ class Supervisor:
         except Exception:
             complete, oom = False, self.oom
         finally:
-            self.registry.close()
-            self.resources.close()
+            try:
+                self.registry.close()
+            except OSError:
+                pass
+            if not self.resources.close():
+                complete = False
             self.watched.close()
             self.stack.close()
         if status == "resource_limit":

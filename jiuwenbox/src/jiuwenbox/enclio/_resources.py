@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import select
 import time
@@ -11,7 +12,9 @@ from pathlib import Path
 from jiuwenbox.supervisor import cgroup
 from jiuwenbox.supervisor.cgroup import CgroupLimitsLike
 
-from ._linux import kill_pidfd, pidfd_alive
+from ._linux import kill_pidfd
+
+_CGROUP_RETRY_SECONDS = 0.02
 
 
 def possible_groups(run_id: str, limits: CgroupLimitsLike) -> list[Path]:
@@ -40,42 +43,117 @@ def _verify_limits(handle: cgroup.CgroupHandle, policy: CgroupLimitsLike) -> Non
         raise ValueError("pid_limit_mismatch")
 
 
-def cleanup(paths: list[Path], tracked: list[int], seconds: float, lifetime: int | None) -> bool:
-    end = time.monotonic() + seconds
-    for fd in reversed(tracked):
-        kill_pidfd(fd)
-    while True:
-        clean = True
-        for path in paths:
-            try:
-                events = path / "cgroup.events"
-                if events.is_file():
-                    if "populated 0" not in events.read_text().splitlines():
-                        (path / "cgroup.kill").write_text("1")
-                        clean = False
-                        continue
-                elif (path / "cgroup.procs").read_text().strip():
-                    # v1 PIDs are only inspected here. Numeric PID reuse is
-                    # avoided by killing registered trees via their pidfds.
+def _clean_cgroups(paths: list[Path]) -> bool:
+    clean = True
+    for path in paths:
+        try:
+            events = path / "cgroup.events"
+            if events.is_file():
+                if "populated 0" not in events.read_text().splitlines():
+                    (path / "cgroup.kill").write_text("1")
                     clean = False
                     continue
-                path.rmdir()
-            except FileNotFoundError:
-                clean &= not path.exists()
-            except OSError:
+            elif (path / "cgroup.procs").read_text().strip():
+                # v1 PIDs are only inspected here. Numeric PID reuse is
+                # avoided by killing registered trees via their pidfds.
                 clean = False
-        # 判断 lifetime fd 是否可读，写端对应的是supervisor的proxy_writer，只有在两种情况下变可读：
-        # 一种是有新数据到，但在代码上不会使用这个管道发送数据，所以这种情况不会发生；
-        # 一种是写端已关闭，supervisor -> proxy -> worker，supervisor创建后会主动关闭，
-        # 而proxy和worker会持有写端，只有在proxy退出、worker全部退出的情况下，管道进入关闭状态
-        proxy_gone = lifetime is None or bool(select.select([lifetime], [], [], 0)[0])
-        # 由于 tracked 只登记了进程 bwrap/proxy/沙箱init，并没有登记 proxy worker，
-        # 所以需要通过 lifetime 管道的可读来判断 proxy worker 的状态
-        if clean and proxy_gone and not any(pidfd_alive(fd) for fd in tracked):
-            return True
-        if time.monotonic() >= end:
+                continue
+            path.rmdir()
+        except FileNotFoundError:
+            clean &= not path.exists()
+        except OSError:
+            clean = False
+    return clean
+
+
+def cleanup(paths: list[Path], tracked: list[int], seconds: float, lifetime: int | None) -> bool:
+    end = time.monotonic() + seconds
+    unconfirmed = False
+    for fd in reversed(tracked):
+        try:
+            kill_pidfd(fd)
+        except OSError:
+            unconfirmed = True
+
+    pending_pidfds: set[int] = set(tracked)
+    proxy_gone = lifetime is None
+    poller: select.poll | None = None
+    if pending_pidfds or not proxy_gone:
+        try:
+            poller = select.poll()
+        except OSError:
+            unconfirmed = True
+            pending_pidfds.clear()
+            proxy_gone = True
+        else:
+            for fd in list(pending_pidfds):
+                try:
+                    poller.register(fd, select.POLLIN)
+                except OSError:
+                    unconfirmed = True
+                    pending_pidfds.discard(fd)
+            if lifetime is not None:
+                # Register POLLHUP only (not POLLIN): POLLIN alone only proves
+                # data was written, whereas POLLHUP proves all write ends
+                # (proxy + every worker) have closed.
+                try:
+                    poller.register(lifetime, select.POLLHUP)
+                except OSError:
+                    unconfirmed = True
+                    proxy_gone = True
+
+    def _unregister(fd: int) -> None:
+        if poller is None:
+            return
+        try:
+            poller.unregister(fd)
+        except (KeyError, OSError):
+            pass
+
+    def _drain_events(timeout_ms: int) -> None:
+        nonlocal proxy_gone, unconfirmed
+        if poller is None or (not pending_pidfds and proxy_gone):
+            return
+        try:
+            events = poller.poll(timeout_ms)
+        except OSError:
+            # Stop polling on fatal poll() errors (e.g. seccomp EPERM) while
+            # letting the loop finish any remaining cgroup cleanup and return False.
+            unconfirmed = True
+            pending_pidfds.clear()
+            proxy_gone = True
+            return
+        for fd, revents in events:
+            if lifetime is not None and fd == lifetime:
+                if revents & select.POLLHUP:
+                    proxy_gone = True
+                    _unregister(fd)
+                elif revents & (select.POLLERR | select.POLLNVAL):
+                    unconfirmed = True
+                    proxy_gone = True
+                    _unregister(fd)
+            elif fd in pending_pidfds:
+                if revents & (select.POLLERR | select.POLLNVAL):
+                    unconfirmed = True
+                    pending_pidfds.discard(fd)
+                    _unregister(fd)
+                elif revents & select.POLLIN:
+                    pending_pidfds.discard(fd)
+                    _unregister(fd)
+
+    while True:
+        _drain_events(0)
+        cgroups_clean = _clean_cgroups(paths)
+        if cgroups_clean and proxy_gone and not pending_pidfds:
+            return not unconfirmed
+        remaining = end - time.monotonic()
+        if remaining <= 0:
             return False
-        time.sleep(0.02)
+        if pending_pidfds or not proxy_gone:
+            wait_seconds = min(remaining, _CGROUP_RETRY_SECONDS) if not cgroups_clean else remaining
+            _drain_events(max(1, math.ceil(wait_seconds * 1000)))
+        else:
+            time.sleep(min(remaining, _CGROUP_RETRY_SECONDS))
 
 
 class RunResources:
@@ -97,8 +175,19 @@ class RunResources:
     def cleanup(self, seconds: float) -> bool:
         return cleanup(self.paths, self.tracked, seconds, self.lifetime)
 
-    def close(self) -> None:
-        for fd in self.tracked:
-            os.close(fd)
-        if self.lifetime is not None:
-            os.close(self.lifetime)
+    def close(self) -> bool:
+        """Close every owned FD individually without raising; return False if any close failed."""
+        closed_ok = True
+        tracked, self.tracked = self.tracked, []
+        lifetime, self.lifetime = self.lifetime, None
+        for fd in tracked:
+            try:
+                os.close(fd)
+            except OSError:
+                closed_ok = False
+        if lifetime is not None:
+            try:
+                os.close(lifetime)
+            except OSError:
+                closed_ok = False
+        return closed_ok

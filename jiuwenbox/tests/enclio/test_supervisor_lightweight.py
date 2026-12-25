@@ -618,3 +618,287 @@ def test_v10_decode_run_payload_rejects_malformed_inputs(mutator):
     mutator(raw)
     with pytest.raises(ValueError):
         decode_run_payload(raw)
+
+
+# ---------------------------------------------------------------------------
+# Event-driven cleanup() tests (select.poll + cgroup retry)
+# ---------------------------------------------------------------------------
+def test_cleanup_wakes_immediately_on_lifetime_pipe_close():
+    import threading
+    from jiuwenbox.enclio._resources import cleanup
+
+    r_fd, w_fd = os.pipe()
+    try:
+        def close_soon():
+            time.sleep(0.003)
+            os.close(w_fd)
+
+        closer = threading.Thread(target=close_soon, daemon=True)
+        closer.start()
+        t0 = time.monotonic()
+        ok = cleanup([], [], 1.0, r_fd)
+        elapsed = time.monotonic() - t0
+        closer.join(timeout=1.0)
+        assert ok is True
+        # Must wake on POLLHUP without hitting a 20ms fixed sleep.
+        assert elapsed < 0.015, f"cleanup took too long ({elapsed*1000:.2f}ms)"
+    finally:
+        os.close(r_fd)
+
+
+def test_cleanup_returns_false_on_timeout_when_lifetime_still_open():
+    from jiuwenbox.enclio._resources import cleanup
+
+    r_fd, w_fd = os.pipe()
+    try:
+        t0 = time.monotonic()
+        ok = cleanup([], [], 0.03, r_fd)
+        elapsed = time.monotonic() - t0
+        assert ok is False
+        assert 0.025 <= elapsed < 0.2
+    finally:
+        os.close(r_fd)
+        os.close(w_fd)
+
+
+def test_cleanup_retries_cgroup_v2_and_writes_kill(monkeypatch, tmp_path):
+    import shutil
+    import threading
+    from jiuwenbox.enclio._resources import cleanup
+
+    cg_dir = tmp_path / "cg-v2"
+    cg_dir.mkdir()
+    events = cg_dir / "cgroup.events"
+    kill_file = cg_dir / "cgroup.kill"
+    events.write_text("populated 1\n", encoding="utf-8")
+    kill_file.write_text("0", encoding="utf-8")
+
+    orig_rmdir = Path.rmdir
+
+    def cgroupfs_rmdir(self):
+        # Real Linux cgroupfs allows rmdir() on a dir containing virtual control files.
+        if self == cg_dir:
+            shutil.rmtree(self)
+            return
+        orig_rmdir(self)
+
+    monkeypatch.setattr(Path, "rmdir", cgroupfs_rmdir)
+
+    def settle():
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            if kill_file.exists() and kill_file.read_text(encoding="utf-8").strip() == "1":
+                events.write_text("populated 0\n", encoding="utf-8")
+                return
+            time.sleep(0.002)
+
+    t = threading.Thread(target=settle, daemon=True)
+    t.start()
+    ok = cleanup([cg_dir], [], 0.5, None)
+    t.join(timeout=1.0)
+    assert ok is True
+    assert not cg_dir.exists()
+
+
+def test_cleanup_poll_permission_error_returns_false_and_still_cleans_cgroups(monkeypatch, tmp_path):
+    import select
+    import shutil
+    from jiuwenbox.enclio import _resources
+
+    cg_dir = tmp_path / "cg-empty"
+    cg_dir.mkdir()
+    (cg_dir / "cgroup.events").write_text("populated 0\n", encoding="utf-8")
+    r_fd, w_fd = os.pipe()
+
+    orig_rmdir = Path.rmdir
+
+    def cgroupfs_rmdir(self):
+        if self == cg_dir:
+            shutil.rmtree(self)
+            return
+        orig_rmdir(self)
+
+    class FailingPoller:
+        def register(self, fd, mask):
+            pass
+
+        def unregister(self, fd):
+            pass
+
+        def poll(self, timeout_ms):
+            raise PermissionError("seccomp EPERM on poll")
+
+    monkeypatch.setattr(Path, "rmdir", cgroupfs_rmdir)
+    monkeypatch.setattr(select, "poll", lambda: FailingPoller())
+    try:
+        ok = _resources.cleanup([cg_dir], [], 0.1, r_fd)
+        assert ok is False
+        # Other doable cleanup (empty cgroup rmdir) still ran.
+        assert not cg_dir.exists()
+    finally:
+        os.close(r_fd)
+        os.close(w_fd)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "linux", reason="requires Linux SOCK_SEQPACKET")
+async def test_collect_preserves_cleanup_error_when_resources_cleanup_raises():
+    from jiuwenbox.enclio._linux import socket_pair
+
+    dep = Deployment(runtime_mounts=(Mount("/usr", "/usr", mode="ro"),), python=sys.executable)
+    engine = LiteSandboxEngine(dep)
+    control, peer = socket_pair()
+    registry, registered = socket_pair()
+    with control, peer, registry, registered:
+        control.setblocking(False)
+        registry.setblocking(False)
+        registered.close()
+        stdout, stderr = asyncio.StreamReader(), asyncio.StreamReader()
+        stdout.feed_eof()
+        stderr.feed_eof()
+
+        async def waited():
+            return 0
+
+        process = SimpleNamespace(
+            stdin=SimpleNamespace(close=lambda: None), stdout=stdout, stderr=stderr, wait=waited,
+        )
+
+        def broken_cleanup(seconds):
+            raise PermissionError("simulated poll EPERM")
+
+        resources = SimpleNamespace(cleanup=broken_cleanup)
+        peer.send(json.dumps({
+            "status": "exited", "exit_code": 0, "command_started": True, "cleanup_complete": True,
+        }).encode())
+        result = await engine._collect(
+            process, None, control, registry, resources,
+            SimpleNamespace(run_id="poll-eperm-test", deadline=None), b"", time.monotonic() + 1, asyncio.Event(),
+        )
+    assert (result.status, result.initial_status, result.command_started, result.cleanup_complete) == (
+        "cleanup_error", "exited", True, False,
+    ), result
+
+
+def test_cleanup_pollnval_does_not_busy_loop(monkeypatch):
+    import select
+    from jiuwenbox.enclio import _resources
+
+    poll_calls = 0
+    r_fd, w_fd = os.pipe()
+
+    class InvalidFdPoller:
+        def __init__(self):
+            self.registered = set()
+
+        def register(self, fd, mask):
+            self.registered.add(fd)
+
+        def unregister(self, fd):
+            self.registered.discard(fd)
+
+        def poll(self, timeout_ms):
+            nonlocal poll_calls
+            poll_calls += 1
+            return [(fd, select.POLLNVAL) for fd in list(self.registered)]
+
+    monkeypatch.setattr(select, "poll", lambda: InvalidFdPoller())
+    try:
+        t0 = time.monotonic()
+        ok = _resources.cleanup([], [], 0.05, r_fd)
+        elapsed = time.monotonic() - t0
+        assert ok is False
+        assert poll_calls == 1, f"expected single poll call, got {poll_calls}"
+        assert elapsed < 0.02
+    finally:
+        os.close(r_fd)
+        os.close(w_fd)
+
+
+def test_cleanup_lifetime_pollin_without_pollhup_does_not_confirm_exit():
+    from jiuwenbox.enclio._resources import cleanup
+
+    r_fd, w_fd = os.pipe()
+    try:
+        # Write 1 byte while keeping write end open -> POLLIN without POLLHUP.
+        os.write(w_fd, b"x")
+        assert cleanup([], [], 0.03, r_fd) is False
+
+        # Once write end closes (even with unread byte still buffered), POLLHUP confirms exit.
+        os.close(w_fd)
+        w_fd = -1
+        t0 = time.monotonic()
+        assert cleanup([], [], 0.5, r_fd) is True
+        assert (time.monotonic() - t0) < 0.015
+    finally:
+        os.close(r_fd)
+        if w_fd >= 0:
+            os.close(w_fd)
+
+
+def test_run_resources_close_continues_after_ebadf_and_returns_false():
+    import errno
+    from jiuwenbox.enclio._resources import RunResources
+
+    r1, w1 = os.pipe()
+    r2, w2 = os.pipe()
+    os.close(w1)
+    # Invalidate the first FD before close() is called.
+    os.close(r1)
+
+    resources = RunResources("close-ebadf", CgroupLimits())
+    resources.tracked = [r1, r2]
+    resources.lifetime = w2
+
+    assert resources.close() is False
+    # Remaining valid FDs (r2 and w2) must still have been closed.
+    for fd in (r2, w2):
+        with pytest.raises(OSError) as exc_info:
+            os.fstat(fd)
+        assert exc_info.value.errno == errno.EBADF
+    # Subsequent close() is an idempotent no-op.
+    assert resources.close() is True
+
+
+@pytest.mark.asyncio
+async def test_execute_e2e_invalid_lifetime_fd_preserves_cleanup_error_and_blocks_later_runs(
+    vm_engine, vm_policy, monkeypatch,
+):
+    orig_collect = vm_engine._collect
+
+    async def collect_with_invalid_lifetime(
+        proc, supervisor_fd, channel, registry, resources, payload, data, startup_deadline, stop,
+    ):
+        orig_cleanup = resources.cleanup
+
+        def invalidate_then_cleanup(seconds):
+            if resources.lifetime is not None:
+                os.close(resources.lifetime)
+            return orig_cleanup(seconds)
+
+        resources.cleanup = invalidate_then_cleanup
+        return await orig_collect(
+            proc, supervisor_fd, channel, registry, resources, payload, data, startup_deadline, stop,
+        )
+
+    monkeypatch.setattr(vm_engine, "_collect", collect_with_invalid_lifetime)
+
+    res = await vm_engine.run(vm_policy, CommandRequest(("/bin/true",)))
+    assert (res.status, res.initial_status, res.command_started, res.cleanup_complete) == (
+        "cleanup_error",
+        "exited",
+        True,
+        False,
+    ), res
+    assert vm_engine._cleanup_failed is True
+
+    later = await vm_engine.run(vm_policy, CommandRequest(("/bin/true",)))
+    assert (later.status, later.error_stage, later.error_code, later.command_started) == (
+        "setup_error",
+        "engine",
+        "cleanup_required",
+        False,
+    ), later
+
+
+
