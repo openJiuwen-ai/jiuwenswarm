@@ -1,7 +1,7 @@
 import { gatewayFetch } from '../../services/gatewayFetch';
 import { GatewayImage, GatewayVideo, GatewayFrame } from '../../features/webui/client/GatewayResources';
-import { useEffect, useState } from 'react';
-import { AlertCircle, LoaderCircle } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertCircle, ExternalLink, LoaderCircle, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { CodePreview } from './CodePreview';
@@ -17,6 +17,12 @@ import {
   previewKind,
   type PreviewKind,
 } from './filePreviewModel';
+import {
+  HTML_PREVIEW_OPEN_LINK_MESSAGE,
+  buildSandboxedHtmlPreviewDocument,
+  createPreviewBridgeToken,
+  resolveAllowedExternalLink,
+} from './htmlPreviewBridge';
 
 export type PreviewArtifact = {
   id: string;
@@ -28,6 +34,8 @@ export type PreviewArtifact = {
 };
 
 type TextKind = Extract<PreviewKind, 'markdown' | 'text' | 'code' | 'json' | 'jsonl'>;
+
+const HTML_PREVIEW_MAX_BYTES = 10 * 1024 * 1024;
 
 function Notice({ children }: { children: string }) {
   return (
@@ -95,6 +103,123 @@ function TextPreview({ artifact, kind }: { artifact: PreviewArtifact; kind: Text
   );
 }
 
+function isOpenLinkMessage(data: unknown, token: string): data is { href: string } {
+  if (typeof data !== 'object' || data === null || Object.getPrototypeOf(data) !== Object.prototype) return false;
+  const message = data as Record<string, unknown>;
+  return message.type === HTML_PREVIEW_OPEN_LINK_MESSAGE && message.token === token && typeof message.href === 'string';
+}
+
+function HtmlPreview({ artifact, url }: { artifact: PreviewArtifact; url: string }) {
+  const { t } = useTranslation();
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [state, setState] = useState<{ srcDoc: string; token: string; error: boolean; loading: boolean; oversize: boolean }>({
+    srcDoc: '',
+    token: '',
+    error: false,
+    loading: true,
+    oversize: false,
+  });
+  const [blockedExternalUrl, setBlockedExternalUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const bridgeToken = createPreviewBridgeToken();
+    setState({ srcDoc: '', token: '', error: false, loading: true, oversize: false });
+    setBlockedExternalUrl(null);
+    void gatewayFetch(url, { cache: 'no-store', signal: controller.signal })
+      .then(async response => {
+        if (response.status === 413) throw new Error('file_too_large');
+        if (!response.ok) throw new Error('read_failed');
+        const bytes = await response.arrayBuffer();
+        if (bytes.byteLength > HTML_PREVIEW_MAX_BYTES) throw new Error('file_too_large');
+        return decodeTextBytes(bytes);
+      })
+      .then(html => {
+        if (!controller.signal.aborted)
+          setState({ srcDoc: buildSandboxedHtmlPreviewDocument(html, bridgeToken), token: bridgeToken, error: false, loading: false, oversize: false });
+      })
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted)
+          setState({ srcDoc: '', token: '', error: true, loading: false, oversize: err instanceof Error && err.message === 'file_too_large' });
+      });
+    return () => controller.abort();
+  }, [artifact.id, url]);
+  useEffect(() => {
+    const token = state.token;
+    if (!token) return;
+    const onMessage = (event: MessageEvent) => {
+      const frame = iframeRef.current?.contentWindow;
+      // The sandboxed srcdoc frame always posts from the opaque origin "null".
+      if (!frame || event.source !== frame || event.origin !== 'null') return;
+      if (!isOpenLinkMessage(event.data, token)) return;
+      const safeHref = resolveAllowedExternalLink(event.data.href, window.location.origin);
+      if (!safeHref) return;
+      // The click in the frame also activates this page; with "noopener" a successful
+      // open still returns null, so only a missing activation means the popup was blocked.
+      const activated = (navigator.userActivation as UserActivation | undefined)?.isActive;
+      const opened = window.open(safeHref, '_blank', 'noopener,noreferrer');
+      setBlockedExternalUrl(opened || activated ? null : safeHref);
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [state.token]);
+  if (state.loading)
+    return (
+      <div className="flex min-h-[240px] items-center justify-center gap-2 text-sm text-text-muted" data-testid="artifact-text-preview-status" data-variant="loading">
+        <LoaderCircle className="animate-spin" size={16} />
+        {t('common.loading')}
+      </div>
+    );
+  if (state.error) return <Notice>{state.oversize ? t('artifacts.previewTooLarge') : t('artifacts.previewFailed')}</Notice>;
+  return (
+    <div className="flex h-full min-h-0 w-full flex-col">
+      {blockedExternalUrl ? (
+        <div
+          className="flex shrink-0 items-center gap-2 border-b border-border bg-secondary px-3 py-2 text-xs text-text"
+          role="status"
+          data-testid="artifact-html-blocked-link-banner"
+        >
+          <AlertCircle size={14} className="shrink-0 text-text-muted" />
+          <span className="shrink-0">{t('artifacts.externalLinkBlocked')}</span>
+          <span className="min-w-0 flex-1 truncate text-text-muted" title={blockedExternalUrl}>
+            {blockedExternalUrl}
+          </span>
+          <a
+            href={blockedExternalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex shrink-0 items-center gap-1 text-text-link hover:underline"
+            data-testid="artifact-html-open-blocked-link"
+            onClick={() => setBlockedExternalUrl(null)}
+          >
+            <ExternalLink size={13} />
+            {t('artifacts.openExternalLink')}
+          </a>
+          <button
+            type="button"
+            className="inline-flex shrink-0 items-center text-text-muted hover:text-text"
+            title={t('artifacts.dismissExternalLink')}
+            aria-label={t('artifacts.dismissExternalLink')}
+            data-testid="artifact-html-dismiss-blocked-link"
+            onClick={() => setBlockedExternalUrl(null)}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      ) : null}
+      <div className="min-h-0 flex-1">
+        <iframe
+          ref={iframeRef}
+          title={artifact.name}
+          srcDoc={state.srcDoc}
+          sandbox={HTML_PREVIEW_SANDBOX}
+          className="block h-full min-h-full w-full border-0 bg-transparent"
+          data-testid="artifact-html-preview"
+        />
+      </div>
+    </div>
+  );
+}
+
 export function FilePreview({
   artifact,
   onPresentationStructureInvalidChange,
@@ -116,15 +241,7 @@ export function FilePreview({
     case 'jsonl':
       return <TextPreview artifact={artifact} kind={kind} />;
     case 'html':
-      return (
-        <iframe
-          title={artifact.name}
-          src={url}
-          sandbox={HTML_PREVIEW_SANDBOX}
-          className="block h-full min-h-full w-full border-0 bg-transparent"
-          data-testid="artifact-html-preview"
-        />
-      );
+      return <HtmlPreview artifact={artifact} url={url} />;
     case 'image':
       return (
         <div className="flex h-full min-h-0 w-full items-center justify-center overflow-hidden" data-testid="artifact-image-preview-frame">
