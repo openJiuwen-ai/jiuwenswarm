@@ -55,7 +55,7 @@ def _prune() -> None:
             del _attempts[flow]
 
 
-def start(provider: str, host: str) -> tuple[int, dict]:
+def start(provider: str, host: str, *, owner: str = "") -> tuple[int, dict]:
     if os.getenv("TEAM_SKILLS_HUB_AUTH_MODE", "gitcode").strip().lower() != "gitcode":
         return 403, {"error": "AUTH_MODE_UNSUPPORTED"}
     if provider not in _PROVIDERS:
@@ -72,7 +72,13 @@ def start(provider: str, host: str) -> tuple[int, dict]:
     redirect_to = f"http://{callback_host}/oauth/hub/callback?{urlencode({'flow': flow})}"
     with _lock:
         _prune()
-        _attempts[flow] = {"provider": provider, "claim": claim, "created": time.monotonic(), "status": "pending"}
+        _attempts[flow] = {
+            "provider": provider,
+            "claim": claim,
+            "owner": owner,
+            "created": time.monotonic(),
+            "status": "pending",
+        }
     authorize_url = f"{base}/api/v1/auth/oauth/{provider}/start?{urlencode({'redirect_to': redirect_to})}"
     return 200, {"authorize_url": authorize_url, "flow": flow, "claim": claim}
 
@@ -128,13 +134,15 @@ def complete(query: dict[str, str]) -> tuple[int, dict]:
     return 200, {"status": outcome["status"]}
 
 
-def result(flow: str, claim: str) -> tuple[int, dict]:
+def result(flow: str, claim: str, *, owner: str = "") -> tuple[int, dict]:
     if os.getenv("TEAM_SKILLS_HUB_AUTH_MODE", "gitcode").strip().lower() != "gitcode":
         return 403, {"error": "AUTH_MODE_UNSUPPORTED"}
     with _lock:
         _prune()
         attempt = _attempts.get(flow)
-        if not attempt or not claim or not hmac.compare_digest(attempt["claim"], claim):
+        if not attempt or not hmac.compare_digest(str(attempt.get("owner", "")), owner):
+            return 404, {"error": "unknown_flow"}
+        if not claim or not hmac.compare_digest(attempt["claim"], claim):
             return 404, {"error": "unknown_flow"}
         if attempt["status"] in {"pending", "processing"}:
             return 200, {"status": "pending"}
