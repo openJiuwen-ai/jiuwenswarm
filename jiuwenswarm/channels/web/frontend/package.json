@@ -18,6 +18,7 @@
     "test:video-duplex": "node ../../../extensions/video_duplex/tests/frontend/testSupport.mjs",
     "test:editable-combobox": "esbuild src/components/SessionSidebar/EditableCombobox.tsx --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/editable-combobox/EditableCombobox.mjs && node --test tests/editableCombobox.test.mjs",
     "test:ttse-work-mode": "node scripts/test-ttse-work-mode.mjs",
+    "test:application-plugin-http-rpc": "esbuild src/applicationPlugins/httpRpcCore.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/application-plugin-http-rpc/httpRpcCore.mjs && node --test tests/applicationPluginHttpRpc.test.mjs",
     "test:plugin-replacement": "node --test tests/pluginReplacement.test.mjs",
     "test:system-plugin-conflict": "node --test tests/systemPluginConflict.test.mjs",
     "test:multimodal-model-dialog": "node --test tests/multimodalModelDialog.test.mjs",
