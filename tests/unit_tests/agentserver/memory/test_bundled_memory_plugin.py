@@ -1527,6 +1527,36 @@ def test_external_team_membership_requires_a_supported_mode_and_transport(tmp_pa
         assert (team_memory_members._team_membership_config(ctx) is not None) == (edition == "enterprise")
 
 
+@pytest.mark.parametrize("profile,shared", [("work", True), ("team", True), ("code", False), ("other", False)])
+def test_enterprise_memory_session_by_profile(tmp_path, monkeypatch, profile: str, shared: bool):
+    from runpy import run_path
+
+    from jiuwenswarm.extensions.sdk.plugin_runtime import PluginRuntimeServices
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("JIUWEN_MEMORY_EXTERNAL_ENABLED", "true")
+    monkeypatch.setenv("JIUWEN_MEMORY_API_KEY", "deployment-key")
+    monkeypatch.setenv("JIUWEN_MEMORY_BASE_URL", "http://cluster-memory:8137")
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path / "pod"))
+    tenant = build_tenant_key("group", "bot", "user")
+    host = SimpleNamespace(team_binding={"team": "team-one"}, team_enabled=lambda: True)
+    with TenantContext.scoped(tenant, group_id="group", bot_id="bot", user_id="user"):
+        plugin.ensure_memory_plugin_installed()
+        package = packages.resolve_plugin_runtime_dir(plugin.MEMORY_PLUGIN_ID)
+        factory = run_path(str(package / "rails/memory_rail.py"))["MemoryRailFactory"]
+        for session_id in ("chat-a", "chat-b"):
+            runtime = PluginRuntimeServices(
+                plugin_id=plugin.MEMORY_PLUGIN_ID, session_id=session_id, member_card_id="main",
+                profile=profile, services={"memory_context": host},
+            )
+            options = factory.prepare_plugin_context(runtime)
+            config = {"memory": {"builtin": {"jiuwen": options}}}
+            assert jiuwen_rail_builder.get_jiuwen_memory_scope(config) == {
+                "org": "group", "space": "bot", "user": "user", "agent": "main_agent",
+                "session": "" if shared else session_id,
+            }
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["agent.work.normal", "agent.code.normal"])
 async def test_enterprise_plugin_uses_native_scope_across_sessions(tmp_path, monkeypatch, mode):
