@@ -1733,6 +1733,11 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             and self.headers.get_all("X-Forwarded-Proto", []) == ["https"]
         )
         same_origin = self._is_same_origin_request("https" if trusted_https else "http")
+        if not same_origin and not trusted_https:
+            # An external HTTPS reverse proxy terminates TLS upstream, so the peer
+            # is not loopback and the browser Origin uses https; retry with https,
+            # still requiring the Origin host to match the Host header.
+            same_origin = self._is_same_origin_request("https")
         if dispatch_portal_proxy(self, same_origin=same_origin):
             return True
         if self._is_api_route() or self._is_extension_asset_route():
