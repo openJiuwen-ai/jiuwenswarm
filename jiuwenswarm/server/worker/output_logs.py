@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Bound directly inherited Worker stderr without a Front-owned output pipe."""
+"""Maintain Worker stderr and the process-owned fault log in the background."""
 
 from __future__ import annotations
 
@@ -15,9 +15,11 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, TextIO
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +28,8 @@ _LOG_PREFIX = r"runtime-worker-[0-9a-f]{32}(?:-(?P<owner>[0-9a-f]{32}))?"
 _LOG_NAME = re.compile(_LOG_PREFIX + r"\.(?:stderr|stdout)(?:_\d{8}_\d{6}_\d+)?\.log")
 _TEMP_NAME = re.compile(_LOG_PREFIX + r"\.(?:stderr|stdout)_\d{8}_\d{6}_\d+\.tmp")
 _DUMP_NAME = re.compile(r"supervisor-\d+-\d+\.txt")
+_FAULT_LOG_MAX_BYTES = 5 * 1024 * 1024
+_ROTATION_INTERVAL = 5.0
 _rotation: WorkerLogRotation | None = None
 
 
@@ -276,14 +280,81 @@ def prune_worker_logs(
     _prune(dumps, max_bytes=max_bytes, backup_count=backup_count)
 
 
+class _FaultLog:
+    """Keep maintenance independent of heartbeat delivery and handler shutdown."""
+
+    def __init__(self, output: TextIO) -> None:
+        self._output: TextIO | None = output
+        self._lock = threading.Lock()
+        self._last_warning = float("-inf")
+
+    def detach(self) -> None:
+        with self._lock:
+            self._output = None
+
+    def check_size(self) -> None:
+        try:
+            # Pin this open file, even if diagnostics close or the path is replaced.
+            # Never hold the lifecycle lock across disk I/O.
+            with self._lock:
+                if self._output is None:
+                    return
+                fd = os.dup(self._output.fileno())
+            try:
+                if os.fstat(fd).st_size > _FAULT_LOG_MAX_BYTES and self._output is not None:
+                    os.ftruncate(fd, 0)
+            finally:
+                os.close(fd)
+        except Exception:  # noqa: BLE001 - a fault file failure must not stop stderr rotation
+            now = time.monotonic()
+            if now - self._last_warning >= 60:
+                self._last_warning = now
+                logger.warning("[Worker] fault log maintenance failed", exc_info=True)
+
+    def run(self, stopped: threading.Event) -> None:
+        """Standalone Workers may have no parent-managed stderr."""
+        while not stopped.wait(_ROTATION_INTERVAL):
+            self.check_size()
+
+
+@contextmanager
+def maintain_worker_fault_log(output: TextIO) -> Iterator[None]:
+    """Maintain only this Worker's fault file for the lifetime of its handler."""
+    fault = _FaultLog(output)
+    rotation = _rotation
+    if rotation is not None:
+        rotation.fault_log = fault
+        try:
+            yield
+        finally:
+            rotation.fault_log = None
+            fault.detach()
+        return
+
+    stopped = threading.Event()
+    thread = threading.Thread(target=fault.run, args=(stopped,), name="worker-fault-log", daemon=True)
+    try:
+        thread.start()
+    except (OSError, RuntimeError):
+        logger.warning("[Worker] fault log maintenance could not start", exc_info=True)
+    try:
+        yield
+    finally:
+        stopped.set()
+        fault.detach()
+        if thread.is_alive():
+            thread.join(timeout=0.2)
+
+
 class WorkerLogRotation:
     """Copy/truncate stderr in the Worker, including while Front is detached."""
 
     def __init__(
         self, path: Path, *, max_bytes: int, backup_count: int,
-        interval: float = 5.0, retention_interval: float = 60.0,
+        interval: float = _ROTATION_INTERVAL, retention_interval: float = 60.0,
     ) -> None:
         self.path = path
+        self.fault_log: _FaultLog | None = None
         if max_bytes < 4:
             raise ValueError("Worker log size must fit a UTF-8 character")
         if backup_count <= 0 or interval <= 0 or retention_interval <= 0:
@@ -378,6 +449,9 @@ class WorkerLogRotation:
         last_retention = float("-inf")
         last_warning = float("-inf")
         while not self._stopped.is_set():
+            fault = self.fault_log
+            if fault is not None:
+                fault.check_size()
             try:
                 self.rotate()
                 now = time.monotonic()
@@ -398,7 +472,7 @@ class WorkerLogRotation:
 
 def start_worker_log_rotation(
     *, max_bytes: int | None = None, backup_count: int | None = None,
-    interval: float = 5.0, retention_interval: float = 60.0,
+    interval: float = _ROTATION_INTERVAL, retention_interval: float = 60.0,
 ) -> WorkerLogRotation | None:
     """Start retention only for the actual stderr file supplied by the parent."""
     global _rotation

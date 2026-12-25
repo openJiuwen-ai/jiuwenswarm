@@ -42,7 +42,7 @@ The default data directory is `~/.jiuwenswarm`. If `JIUWENSWARM_DATA_DIR` is set
    │  ├─ security.log
    │  ├─ moa_jev.log
    │  ├─ moa_reference.log
-   │  └─ worker-<PID>-<time>.fault.log      Python thread stacks captured on fatal Worker errors
+   │  └─ worker-<PID>-<time>.fault.log      Worker fault tracebacks, cleared in the background above 5 MiB
    ├─ channel/                              Web, command-line, and desktop clients
    │  ├─ channel.log
    │  ├─ web/
