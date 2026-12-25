@@ -1443,12 +1443,17 @@ async def _sync_external_harness_model(
         return
     harness = getattr(io, "harness", None)
     card = getattr(harness, "card", None)
-    capabilities = getattr(card, "capabilities", frozenset()) or frozenset()
     model_sel_cap = getattr(HarnessCapability, "MODEL_SELECTION", None)
     endpoint_cap = getattr(HarnessCapability, "ENDPOINT_MODELS", None)
     if not model_sel_cap or not endpoint_cap:
         return
-    if model_sel_cap not in capabilities or endpoint_cap not in capabilities:
+    supports = getattr(card, "supports", None)
+    if callable(supports):
+        has_caps = bool(supports(model_sel_cap)) and bool(supports(endpoint_cap))
+    else:
+        capabilities = getattr(card, "capabilities", frozenset()) or frozenset()
+        has_caps = model_sel_cap in capabilities and endpoint_cap in capabilities
+    if not has_caps:
         return
     set_model_fn = getattr(io, "set_model", None) or getattr(harness, "set_model", None)
     if not callable(set_model_fn):
@@ -1476,20 +1481,26 @@ async def _sync_external_harness_model(
     if not model_name:
         return
     from openjiuwen.harness_protocol import ModelSelection
-    from openjiuwen.harness_protocol import ModelEndpoint
 
-    endpoint = (
-        ModelEndpoint(
-            provider=client_provider or None,
-            api_base=api_base or None,
-            api_key=api_key or None,
-        )
-        if (api_base or api_key or client_provider)
-        else None
-    )
+    endpoint = None
+    if api_base or api_key or client_provider:
+        try:
+            from openjiuwen.harness_protocol import ModelEndpoint
+
+            endpoint = ModelEndpoint(
+                provider=client_provider or None,
+                api_base=api_base or None,
+                api_key=api_key or None,
+            )
+        except Exception as exc:
+            logger.debug(
+                "External Harness endpoint unavailable for %s: %s",
+                provider_name,
+                _visible_error(exc, "endpoint unavailable"),
+            )
     try:
         selection = ModelSelection(model=model_name, endpoint=endpoint)
-    except TypeError:
+    except (TypeError, ValueError):
         selection = ModelSelection(model=model_name)
     try:
         await set_model_fn(selection)
@@ -1719,7 +1730,14 @@ async def process_external_harness_stream(
         return
 
     if not resume:
-        await _sync_external_harness_model(adapter, request, io)
+        try:
+            await _sync_external_harness_model(adapter, request, io)
+        except Exception as exc:
+            logger.warning(
+                "External Harness model sync skipped for session %s: %s",
+                request.session_id,
+                _visible_error(exc, "model sync failed"),
+            )
 
     try:
         receipt = await io.send(query)

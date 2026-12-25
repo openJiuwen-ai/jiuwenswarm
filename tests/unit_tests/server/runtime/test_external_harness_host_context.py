@@ -1,13 +1,14 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 """Unit tests for External Harness host metadata and dynamic model endpoint sync."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
 
-from openjiuwen.harness_protocol import HarnessCapability
+from openjiuwen.harness_protocol import HarnessCapability, HarnessState
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.server.runtime.agent_adapter import external_harness_helpers as helpers
 
@@ -124,3 +125,63 @@ async def test_sync_external_harness_model_calls_set_model_for_third_party_provi
     io_no_cap = _FakeIO(frozenset({HarnessCapability.MODEL_SELECTION}))
     await helpers._sync_external_harness_model(adapter, SimpleNamespace(), io_no_cap)
     assert recorded == []
+
+    # Cards exposing ``supports()`` are honored without needing a raw capabilities set.
+    recorded.clear()
+
+    class _SupportsIO:
+        def __init__(self):
+            supported = {HarnessCapability.MODEL_SELECTION, HarnessCapability.ENDPOINT_MODELS}
+            self.harness = SimpleNamespace(
+                card=SimpleNamespace(supports=lambda cap: cap in supported)
+            )
+
+        async def set_model(self, selection):
+            recorded.append(selection)
+
+    await helpers._sync_external_harness_model(adapter, SimpleNamespace(), _SupportsIO())
+    assert len(recorded) == 1
+    assert recorded[0].model == "qwen-max"
+
+
+@pytest.mark.asyncio
+async def test_process_external_harness_stream_continues_when_model_sync_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[object] = []
+
+    class _StreamIO:
+        state = HarnessState.IDLE
+
+        def __init__(self):
+            self.harness = SimpleNamespace(card=SimpleNamespace(capabilities=frozenset()))
+
+        async def send(self, query):
+            sent.append(query)
+            return None
+
+    async def _boom(adapter, request, io):
+        raise RuntimeError("transient sync failure")
+
+    monkeypatch.setattr(helpers, "_ensure_external_harness", lambda adapter, request: _async_return(_StreamIO()))
+    monkeypatch.setattr(helpers, "_sync_external_harness_model", _boom)
+
+    req = SimpleNamespace(
+        request_id="req-1",
+        channel_id="web",
+        session_id="sess-1",
+        params={},
+        metadata={},
+    )
+    chunks = [
+        chunk
+        async for chunk in helpers.process_external_harness_stream(
+            SimpleNamespace(), req, {"query": "hello"}
+        )
+    ]
+    assert sent == ["hello"]
+    assert chunks  # emits error/completion chunk rather than raising out of the stream
+
+
+async def _async_return(value):
+    return value
