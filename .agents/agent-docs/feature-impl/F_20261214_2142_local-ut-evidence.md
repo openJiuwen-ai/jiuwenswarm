@@ -16,6 +16,10 @@ files:
   - tests/unit_tests/server/test_archive_lifecycle.py
 designs: []
 design_note: 方案在用户会话中确认，直接授权实现；无独立设计文档。
+migration_source: .agents/agent-docs/features/F_20261214_2142_local-ut-evidence.md
+migration_revision: 820a14fbfc0c5a326388ae3e0d128aaa6c448a4c
+migration_blob: 09f1e9fe427a171c49f5663b790785e40d1da000
+migration_sha256: e37ee66958f9568a7a710d11db868a15012b33f23c77a4701e08aaf09b12b6ae
 ---
 
 # 本地全量 UT 证明与 fork 证据分支门禁
