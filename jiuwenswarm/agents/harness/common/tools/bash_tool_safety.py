@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import os
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -313,6 +314,112 @@ def _contains_unquoted_semicolon(command: str) -> bool:
     return False
 
 
+def _windows_oem_encoding() -> str:
+    """Return the Windows OEM code page used as the default shell hint.
+
+    Returns:
+        A Python codec name such as ``cp936`` or ``utf-8``.
+    """
+    if os.name != "nt":
+        return "utf-8"
+    try:
+        import ctypes
+
+        codepage = int(ctypes.windll.kernel32.GetOEMCP())
+    except Exception:
+        return "utf-8"
+    if codepage == 65001:
+        return "utf-8"
+    name = f"cp{codepage}"
+    try:
+        import codecs
+
+        codecs.lookup(name)
+    except LookupError:
+        return "utf-8"
+    return name
+
+
+def _locked_output_encoding(
+        resolved_shell: str, *, windows: bool | None = None,
+) -> str | None:
+    """Return the code page hint for a Windows shell.
+
+    Windows PowerShell 5.1 and cmd emit the OEM console code page, while
+    PowerShell 7 (``pwsh``) emits UTF-8.  Bash/sh use auto-detection.
+
+    Args:
+        resolved_shell: Resolved shell name.
+        windows: Override for platform checks in tests.
+
+    Returns:
+        A codec name, or ``None`` when auto-detection should decide.
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    if not windows:
+        return None
+    if resolved_shell == "pwsh":
+        return "utf-8"
+    if resolved_shell in {"powershell", "cmd"}:
+        return _windows_oem_encoding()
+    return None
+
+
+def _merged_output_options(
+        options: Any, resolved_shell: str, *,
+        windows: bool | None = None,
+) -> Any:
+    """Attach a locked output encoding to SDK shell options when needed.
+
+    Args:
+        options: Caller-supplied options mapping or ``None``.
+        resolved_shell: Resolved shell name.
+        windows: Override for platform checks in tests.
+
+    Returns:
+        Original options when no lock is needed, otherwise a merged copy.
+    """
+    encoding = _locked_output_encoding(resolved_shell, windows=windows)
+    if encoding is None:
+        return options
+    if isinstance(options, dict) and options.get("encoding"):
+        return options
+    merged = dict(options) if isinstance(options, dict) else {}
+    merged["encoding"] = encoding
+    return merged
+
+
+def _resolve_plan_shell(command: str, shell_type: Any) -> str:
+    """Resolve the shell name used by a shell operation call.
+
+    ``pwsh`` is reported separately from Windows PowerShell 5.1 so the
+    decoder can use the right code page hint.
+
+    Args:
+        command: Command text passed to the shell operation.
+        shell_type: Shell type string or enum value.
+
+    Returns:
+        Resolved shell name, falling back to the raw selector.
+    """
+    raw = getattr(shell_type, "value", shell_type)
+    value = str(raw or "auto")
+    try:
+        from openjiuwen.core.sys_operation.local import shell_operation
+        from openjiuwen.core.sys_operation.shell import ShellType
+
+        plan, _, resolved = shell_operation.ShellOperation._resolve_execution_plan(
+            command, ShellType.from_str(value),
+        )
+        if resolved == "powershell" and isinstance(plan, (list, tuple)):
+            if plan and Path(str(plan[0])).stem.lower() == "pwsh":
+                return "pwsh"
+        return resolved
+    except Exception:
+        return value.strip().lower()
+
+
 def _patch_shell_execution_plan() -> None:
     import openjiuwen.core.sys_operation.local.shell_operation as shell_module
 
@@ -321,11 +428,14 @@ def _patch_shell_execution_plan() -> None:
     if getattr(original, "jiuwenswarm_semicolon_routing_wrapped", False):
         return
 
-    def resolve_execution_plan(command: str, shell_type: Any) -> tuple[list[str] | str, bool, str]:
+    def resolve_execution_plan(
+            command: str, shell_type: Any,
+    ) -> tuple[list[str] | str, bool, str]:
         plan, use_shell, resolved_shell = original(command, shell_type)
-        if resolved_shell != "cmd" or getattr(shell_type, "value", shell_type) != "auto":
+        if resolved_shell != "cmd" or (
+                getattr(shell_type, "value", shell_type) != "auto"
+        ):
             return plan, use_shell, resolved_shell
-
         if not _contains_unquoted_semicolon(command):
             return plan, use_shell, resolved_shell
 
@@ -335,10 +445,71 @@ def _patch_shell_execution_plan() -> None:
             return [exe, "-lc", normalized], False, "bash"
 
         ps_exe = shell_module._available_powershell()
-        return [ps_exe, "-NoProfile", "-NonInteractive", "-Command", command], False, "powershell"
+        return (
+            [ps_exe, "-NoProfile", "-NonInteractive", "-Command", command],
+            False,
+            "powershell",
+        )
 
     resolve_execution_plan.jiuwenswarm_semicolon_routing_wrapped = True
     operation_cls._resolve_execution_plan = staticmethod(resolve_execution_plan)
+
+
+def _patch_shell_output_encoding() -> None:
+    """Attach the shell code page hint to SDK shell operation options."""
+    import openjiuwen.core.sys_operation.local.shell_operation as shell_module
+
+    operation_cls = shell_module.ShellOperation
+    original_execute = operation_cls.execute_cmd
+    if getattr(original_execute, "jiuwenswarm_output_encoding_wrapped", False):
+        return
+    original_stream = operation_cls.execute_cmd_stream
+
+    async def execute_cmd(self: Any, command: str, *args: Any, **kwargs: Any):
+        resolved = _resolve_plan_shell(command, kwargs.get("shell_type", "auto"))
+        kwargs["options"] = _merged_output_options(
+            kwargs.get("options"), resolved,
+        )
+        return await original_execute(self, command, *args, **kwargs)
+
+    async def execute_cmd_stream(
+            self: Any, command: str, *args: Any, **kwargs: Any,
+    ):
+        resolved = _resolve_plan_shell(command, kwargs.get("shell_type", "auto"))
+        kwargs["options"] = _merged_output_options(
+            kwargs.get("options"), resolved,
+        )
+        async for item in original_stream(self, command, *args, **kwargs):
+            yield item
+
+    execute_cmd.jiuwenswarm_output_encoding_wrapped = True
+    execute_cmd_stream.jiuwenswarm_output_encoding_wrapped = True
+    operation_cls.execute_cmd = execute_cmd
+    operation_cls.execute_cmd_stream = execute_cmd_stream
+
+
+def _patch_shell_output_decoder() -> None:
+    """Replace the SDK output decoder with byte-level UTF-16/GBK detection.
+
+    The pinned openjiuwen version only ships the UTF-8-first heuristic.
+    Patch both module-local imports in ``utils`` and the original symbols
+    in ``output_encoding`` so every shell handler uses the new decoder.
+    """
+    from openjiuwen.core.sys_operation.local import output_encoding
+    from openjiuwen.core.sys_operation.local import utils as utils_module
+
+    from jiuwenswarm.agents.harness.common.tools.shell_output_encoding import (
+        ShellIncrementalDecoder,
+        decode_shell_output,
+    )
+
+    if getattr(utils_module, "_jiuwenswarm_shell_output_decoder", False):
+        return
+    utils_module.decode_command_output = decode_shell_output
+    utils_module.IncrementalCommandDecoder = ShellIncrementalDecoder
+    output_encoding.decode_command_output = decode_shell_output
+    output_encoding.IncrementalCommandDecoder = ShellIncrementalDecoder
+    utils_module._jiuwenswarm_shell_output_decoder = True
 
 
 def install_shell_tool_safety_hooks() -> None:
@@ -355,6 +526,8 @@ def install_shell_tool_safety_hooks() -> None:
 
     _patch_tool_class(BashTool, "bash")
     _patch_shell_execution_plan()
+    _patch_shell_output_encoding()
+    _patch_shell_output_decoder()
 
     try:
         from openjiuwen.harness.tools.shell.powershell._tool import PowerShellTool
@@ -369,12 +542,17 @@ def install_shell_tool_safety_hooks() -> None:
 def _on_bash_tool_loaded(module: Any) -> None:
     _patch_tool_class(module.BashTool, "bash")
     _patch_shell_execution_plan()
+    _patch_shell_output_encoding()
+    _patch_shell_output_decoder()
     global _installed
     _installed = True
 
 
 def _on_powershell_tool_loaded(module: Any) -> None:
     _patch_tool_class(module.PowerShellTool, "powershell")
+    _patch_shell_execution_plan()
+    _patch_shell_output_encoding()
+    _patch_shell_output_decoder()
 
 
 def register_shell_safety_import_hook() -> None:

@@ -10,7 +10,10 @@ from jiuwenswarm.agents.harness.common.tools.bash_tool_safety import (
     _check_script_safety,
     _ensure_bash_background_card,
     _ensure_powershell_background_card,
+    _locked_output_encoding,
+    _merged_output_options,
     _patch_tool_class,
+    _resolve_plan_shell,
     _shell_mismatch,
     _wrap_invoke,
     _pre_execute_shell_command,
@@ -309,7 +312,10 @@ def test_install_routes_semicolon_command_to_powershell_without_bash(monkeypatch
     install_shell_tool_safety_hooks()
     plan, use_shell, resolved_shell = shell_module.ShellOperation._resolve_execution_plan(command, ShellType.AUTO)
 
-    assert plan == [r"C:\Windows\powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command]
+    assert plan == [
+        r"C:\Windows\powershell.exe", "-NoProfile", "-NonInteractive",
+        "-Command", command,
+    ]
     assert use_shell is False
     assert resolved_shell == "powershell"
 
@@ -422,3 +428,68 @@ async def test_mcp_exec_command_blocks_unsafe_script(tmp_path) -> None:
         operation=MagicMock(),
     )
     assert "[SCRIPT_SAFETY]" in result
+
+
+def test_locked_output_encoding_locks_windows_shells(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import jiuwenswarm.agents.harness.common.tools.bash_tool_safety as mod
+
+    monkeypatch.setattr(mod, "_windows_oem_encoding", lambda: "cp936")
+    assert _locked_output_encoding("powershell", windows=True) == "cp936"
+    assert _locked_output_encoding("pwsh", windows=True) == "utf-8"
+    assert _locked_output_encoding("cmd", windows=True) == "cp936"
+    assert _locked_output_encoding("bash", windows=True) is None
+    assert _locked_output_encoding("sh", windows=True) is None
+    assert _locked_output_encoding("powershell", windows=False) is None
+
+
+def test_resolve_plan_shell_distinguishes_pwsh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import openjiuwen.core.sys_operation.local.shell_operation as shell_module
+
+    monkeypatch.setattr(
+        shell_module.ShellOperation,
+        "_resolve_execution_plan",
+        staticmethod(
+            lambda command, shell_type: (
+                [r"C:\Program Files\PowerShell\7\pwsh.exe",
+                 "-Command", command],
+                False,
+                "powershell",
+            )
+        ),
+    )
+    assert _resolve_plan_shell("echo 1", "powershell") == "pwsh"
+
+    monkeypatch.setattr(
+        shell_module.ShellOperation,
+        "_resolve_execution_plan",
+        staticmethod(
+            lambda command, shell_type: (
+                [r"C:\Windows\powershell.exe",
+                 "-Command", command],
+                False,
+                "powershell",
+            )
+        ),
+    )
+    assert _resolve_plan_shell("echo 1", "powershell") == "powershell"
+
+
+def test_merged_output_options_preserves_caller_encoding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import jiuwenswarm.agents.harness.common.tools.bash_tool_safety as mod
+
+    monkeypatch.setattr(mod, "_windows_oem_encoding", lambda: "cp936")
+    explicit = {"encoding": "latin-1", "chunk_size": 512}
+    assert _merged_output_options(
+        explicit, "powershell", windows=True,
+    ) is explicit
+    merged = _merged_output_options(
+        {"chunk_size": 512}, "powershell", windows=True,
+    )
+    assert merged == {"chunk_size": 512, "encoding": "cp936"}
+    assert _merged_output_options(None, "bash", windows=True) is None
