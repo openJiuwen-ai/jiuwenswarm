@@ -73,6 +73,10 @@ When `allowed_tools` is set, the agent receives those tools when this skill is l
 - **`allowed_tools`**: Tool names to enable for this skill.
 - **Body**: Woven into the agent’s prompt at runtime.
 
+### Replacing a VibeSkill attachment
+
+In a SkillCreate session, delete the original attachment before uploading a revised ZIP with the same filename. Deleting a directly imported attachment clears its filename from `direct_imported_skills` and preserves your edits in `skill/`. The agent receives the paths to the new ZIP and its extracted files as reference material.
+
 ---
 
 ## 5. How skills installed via SkillNet are used in Claw

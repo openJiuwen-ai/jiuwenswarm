@@ -472,6 +472,8 @@ Standard 模式会额外调用 `ChannelManager.create_agent_session()`，再由 
 
 语义说明：目标不存在记入 `notFound`，HTTP 仍为 200；非法请求（空 `items`、缺身份字段、未知 type）返回 400，session 不存在返回 404。仅清理 session workspace 内资源与 `resource_state.json`，不删除 OBS 原始上传源，也不擦除 timeline。
 
+在 SkillCreate 会话中，首次通过 `directImport` 导入的包可能只剩文件名记录。按 `skill` 或 `file` 删除该附件时，服务会清除对应的 `direct_imported_skills` 记录并把该项列入 `deleted`，保留 `skill/` 下的编辑内容。删除完成后，在同一会话上传同名 ZIP，Agent 会收到新包和解压目录的路径，可以读取新内容。
+
 文件树转换规则：
 
 - 后端 `dir` 转成前端 `type: "directory"`。

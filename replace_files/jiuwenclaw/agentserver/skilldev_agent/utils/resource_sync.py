@@ -250,6 +250,13 @@ def _delete_file_or_skill(
         state[state_key] = _sorted_entries(remaining)
         removed_anything = True
 
+    # Direct imports leave only a shared filename marker. Release it for both
+    # upload routes without touching the user's working copy under skill/.
+    imported = state.get(STATE_DIRECT_IMPORTED, [])
+    if isinstance(imported, list) and filename in imported:
+        state[STATE_DIRECT_IMPORTED] = [name for name in imported if name != filename]
+        removed_anything = True
+
     return "deleted" if removed_anything else "notFound"
 
 
