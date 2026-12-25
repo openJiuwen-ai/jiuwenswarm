@@ -109,3 +109,21 @@ async def test_tenant_agent_pool_seeds_new_experts_on_cached_manager_hit(
 
     target = tenant_root / "agent" / "workspace" / "plugins" / "agent_templates" / "local" / "gamma-expert"
     assert (target / "manifest.json").is_file()
+
+
+def test_seed_skips_package_containing_escaping_symlink(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed_dir = tmp_path / "experts"
+    pkg_dir = _make_expert_pkg(seed_dir, "bad-link-expert")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    (pkg_dir / "leak.txt").symlink_to(outside)
+
+    monkeypatch.setenv(tenant_paths.TENANT_EXPERT_SEED_DIRS_ENV, str(seed_dir))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    assert tenant_paths.seed_tenant_expert_packages(workspace) == []
+    assert not (workspace / "plugins" / "agent_templates" / "local" / "bad-link-expert").exists()

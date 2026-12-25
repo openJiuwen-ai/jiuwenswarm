@@ -211,6 +211,21 @@ def _configured_expert_seed_dirs() -> tuple[Path, ...]:
     return tuple(dirs)
 
 
+def _has_escaping_symlink(package_root: Path) -> bool:
+    """Return True if any entry inside ``package_root`` resolves outside it."""
+    for current_root, dirs, files in os.walk(package_root, followlinks=False):
+        base = Path(current_root)
+        for name in (*dirs, *files):
+            entry = base / name
+            if not entry.is_symlink():
+                continue
+            try:
+                entry.resolve(strict=True).relative_to(package_root)
+            except (OSError, ValueError):
+                return True
+    return False
+
+
 def _discover_seed_expert_packages() -> list[tuple[str, Path]]:
     """Scan configured seed directories for immediate child expert packages with manifest.json."""
     discovered: list[tuple[str, Path]] = []
@@ -238,6 +253,8 @@ def _discover_seed_expert_packages() -> list[tuple[str, Path]]:
             except (OSError, ValueError):
                 continue
             if not child_real.is_dir() or not manifest_real.is_file():
+                continue
+            if _has_escaping_symlink(child_real):
                 continue
             seen.add(pkg_id)
             discovered.append((pkg_id, child_real))
