@@ -167,10 +167,16 @@ def _build_swarm_context_from_seed(seed: dict[str, Any]) -> SwarmBuildContext:
     ``from_spawn_payload`` / ``recover_from_session`` restore the provider build
     context after deserialization.
     """
-    return SwarmBuildContext.from_seed(
-        seed,
-        config=get_config(),
+    from functools import partial
+    from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import (
+        delivery_verification_card_for_team,
     )
+
+    context = SwarmBuildContext.from_seed(seed, config=get_config())
+    context.extras["team.delivery_verification_sysop_factory"] = partial(
+        delivery_verification_card_for_team, project_dir=context.project_dir,
+    )
+    return context
 
 
 def register_swarm_providers() -> None:

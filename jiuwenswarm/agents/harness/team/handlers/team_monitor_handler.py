@@ -163,6 +163,10 @@ class TeamMonitorHandler(BaseMonitorHandler):
     # Collect loop — consumes monitor.events()
     # ------------------------------------------------------------------
 
+    def delivery_events(self):
+        """Expose the dedicated delivery stream without mixing it into member messages."""
+        return self._monitor.delivery_events()
+
     async def _collect_events(self) -> None:
         """后台任务：收集 Monitor 事件."""
         try:

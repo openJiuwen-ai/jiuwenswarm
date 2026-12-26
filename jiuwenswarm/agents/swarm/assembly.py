@@ -19,6 +19,7 @@ purely from the config source plus provider name references.
 
 from __future__ import annotations
 
+from functools import partial
 import logging
 from pathlib import Path
 from typing import Any
@@ -216,6 +217,13 @@ def enrich_team_spec_for_swarm(
 
     named_teammates = _mount_named_teammate_runtime_rails(spec)
 
+    from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import (
+        delivery_verification_card_for_team,
+    )
+
+    base.extras["team.delivery_verification_sysop_factory"] = partial(
+        delivery_verification_card_for_team, project_dir=project_dir,
+    )
     spec.build_context = base
     # Carry a serializable seed alongside the live context so members rebuilt
     # across a serialization boundary (spawned teammate, distributed remote,
