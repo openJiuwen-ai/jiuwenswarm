@@ -208,6 +208,46 @@ async def test_personal_portal_models_persist_and_activate(tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_worker_warms_managed_http_before_first_session(tmp_path, monkeypatch):
+    from jiuwenswarm.common import config as host_config
+    from jiuwenswarm.server.runtime import memory_service
+    from jiuwenswarm.server.worker import lifecycle
+
+    config = {"memory": {"plugin": {"enabled": True}, "builtin": {"jiuwen": {
+        "mode": "http", "sdk": {"embedder": {"default": "hashing"}, "globals": {"embedder_dim": 64},
+                               "extractor": {"default": "keyword"}, "llm": {"default": "echo"}},
+    }}}}
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    monkeypatch.delenv("JIUWEN_MEMORY_EXTERNAL_ENABLED", raising=False)
+    monkeypatch.setattr(host_config, "get_config_raw", lambda: config)
+    monkeypatch.setattr(host_config, "get_config", lambda: config)
+    monkeypatch.setattr(plugin, "get_config", lambda: config)
+    monkeypatch.setattr(managed, "_memory_root", lambda: tmp_path / "memory")
+    listener = managed.ManagedMemoryHttp()
+    monkeypatch.setattr(managed, "managed_memory_http", listener)
+    monkeypatch.setattr(memory_service, "bundled_memory_service", memory_service.BundledMemoryService())
+    send = httpx.AsyncClient.send
+    searches = []
+
+    async def observe(client, request, **kwargs):
+        response = await send(client, request, **kwargs)
+        if request.url.path == "/v1/search":
+            searches.append((str(request.url), response.status_code))
+        return response
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", observe)
+    try:
+        await lifecycle._prepare_bundled_memory_service()
+        address = listener.status()["base_url"]
+        assert searches == [(f"{address}/v1/search", 200)]
+        options = await plugin.system_memory_options(config)
+        assert options["base_url"] == address
+        assert len(searches) == 1
+    finally:
+        await asyncio.to_thread(listener.stop)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("scene", ["agent", "code", "team"])
 async def test_explicit_http_uses_real_managed_http(tmp_path, monkeypatch, scene):
 

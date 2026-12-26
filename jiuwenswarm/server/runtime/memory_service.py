@@ -32,9 +32,7 @@ class BundledMemoryService:
         if not uses_personal_memory_service():
             return None
         from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import get_jiuwen_builtin_config
-        from jiuwenswarm.agents.harness.common.memory.plugin import (
-            memory_http_server_options, plugin_uses_local_memory,
-        )
+        from jiuwenswarm.agents.harness.common.memory.plugin import plugin_uses_local_memory
 
         settings = get_jiuwen_builtin_config(config)
         if plugin_uses_local_memory(settings):
@@ -44,12 +42,10 @@ class BundledMemoryService:
 
             return await local_memory_service.prepare(config, settings)
 
-        from .managed_memory_http import managed_memory_http
+        from .managed_memory_http import managed_memory_http, start_bundled_memory_http
 
         if not managed_memory_http.status()["running"]:
-            start = asyncio.create_task(asyncio.to_thread(
-                managed_memory_http.start, config, memory_http_server_options(config),
-            ))
+            start = asyncio.create_task(asyncio.to_thread(start_bundled_memory_http, host=config))
             try:
                 await asyncio.shield(start)
             except asyncio.CancelledError:

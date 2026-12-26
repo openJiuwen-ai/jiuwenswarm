@@ -826,10 +826,11 @@ def bundled_memory_plugin_options(host: dict[str, Any]) -> dict[str, Any]:
     return resolve_memory_plugin_options(host)
 
 
-def bundled_memory_http_config() -> tuple[dict[str, Any], dict[str, Any]]:
+def bundled_memory_http_config(*, host: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     from jiuwenswarm.agents.harness.common.memory.plugin import memory_http_server_options
 
-    host = get_config()
+    if host is None:
+        host = get_config()
     return host, memory_http_server_options(host)
 
 
@@ -902,17 +903,17 @@ def bundled_memory_available(host: dict[str, Any]) -> bool:
     return uses_personal_memory_service() and managed_memory_http.status()["running"]
 
 
-def start_bundled_memory_http() -> None:
-    """Prepare Local credentials or start the legacy personal edition listener."""
+def start_bundled_memory_http(*, host: dict[str, Any] | None = None) -> None:
+    """Start the personal HTTP listener using the service owner's configuration."""
     if uses_personal_memory_service():
-        host, options = bundled_memory_http_config()
+        host, options = bundled_memory_http_config(host=host)
         if bundled_memory_uses_local(host):
             # Local startup requires the plugin's async service owner.
             return
         managed_memory_http.start(host, options)
 
 
-async def warm_bundled_memory_http() -> None:
+async def warm_bundled_memory_http(*, host: dict[str, Any] | None = None) -> None:
     """Run one read-only query so the first user turn avoids cold index cost.
 
     The first ``/v1/search`` after the listener starts pays the backend's
@@ -932,9 +933,10 @@ async def warm_bundled_memory_http() -> None:
         mutable_config,
     )
 
-    if not memory_plugin_default_enabled():
+    if not await asyncio.to_thread(memory_plugin_default_enabled):
         return
-    host = get_config()
+    if host is None:
+        host = await asyncio.to_thread(get_config)
     if bundled_memory_uses_local(host):
         return
     provider = None

@@ -329,7 +329,7 @@ async def _start_worker_runtime(
 
 async def _prepare_bundled_memory_service() -> None:
     """Warm an enabled bundled memory transport without delaying Worker readiness."""
-    from jiuwenswarm.common.memory_config import bundled_memory_enabled
+    from jiuwenswarm.common.memory_config import bundled_memory_enabled, uses_personal_memory_service
 
     if not await asyncio.to_thread(bundled_memory_enabled):
         return
@@ -337,7 +337,13 @@ async def _prepare_bundled_memory_service() -> None:
     from jiuwenswarm.server.runtime.memory_service import bundled_memory_service
 
     try:
-        await bundled_memory_service.prepare(await asyncio.to_thread(get_config))
+        config = await asyncio.to_thread(get_config)
+        local = await bundled_memory_service.prepare(config)
+        if local is None and uses_personal_memory_service():
+            from jiuwenswarm.server.runtime.managed_memory_http import warm_bundled_memory_http
+
+            # Release the preparation lock before the optional read so sessions can proceed.
+            await warm_bundled_memory_http(host=config)
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - optional memory must not fail Worker startup
