@@ -5,7 +5,7 @@ Design reference: LiteRuntime implementation design v4, section 11.
 
 The adapter is the only jiuwenbox code that talks to the engine, and it does
 so exclusively through the ``LiteSandboxEngine`` contract. All per-sandbox
-runtime state (policy, lock, inflight count, cancel event) lives here; the
+runtime state (policy, active cancellation events) lives here; the
 SandboxManager never sees it. Four methods (exec + three file helpers plus
 search) are the only paths that call ``engine.run()``.
 """
@@ -169,13 +169,25 @@ def _sandbox_backing_root(sandbox_id: str, deployment: Deployment | None = None)
 class _LiteState:
     """Per-sandbox adapter state. Object identity is the generation token."""
 
-    inflight: int = 0
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    cancel: asyncio.Event | None = None
+    active: set[asyncio.Event] = field(default_factory=set)
+    cleanup_failed: bool = False
     resolution: ResolutionSession | None = None
     # Once closing, no new command is accepted, but the object stays in
-    # _states until cleanup confirms the in-flight run was reclaimed.
+    # _states until all calls drain. _pending guards workspace reuse.
     closing: bool = False
+
+    @property
+    def inflight(self) -> int:
+        """Count running calls and calls waiting for an engine slot."""
+        return len(self.active)
+
+    def close(self) -> None:
+        """Close admission and signal both running and slot-waiting calls."""
+        self.closing = True
+        if self.resolution is not None:
+            self.resolution.cancelled = True
+        for event in self.active:
+            event.set()
 
 
 class LiteRuntime(RuntimeAdapter):
@@ -382,12 +394,7 @@ class LiteRuntime(RuntimeAdapter):
         state = self._states.get(sandbox_id)
         if state is None:
             return
-        state.closing = True
-        resolution = state.resolution
-        if resolution is not None:
-            resolution.cancelled = True
-        if state.cancel is not None:
-            state.cancel.set()
+        state.close()
         deadline = time.monotonic() + min(timeout, CLEANUP_WAIT_SECONDS)
         while state.inflight > 0 and time.monotonic() < deadline:
             await asyncio.sleep(CLEANUP_POLL_SECONDS)
@@ -404,39 +411,35 @@ class LiteRuntime(RuntimeAdapter):
     # 4. exec — the only direct engine.run() call site
     # ------------------------------------------------------------------ #
     async def exec(self, sandbox_id: str, request: RuntimeExecRequest) -> ExecResult:
-        """Run one command: serialize per sandbox, re-check state, count inflight."""
+        """Run one command: let the engine bound concurrent executions."""
         state = self._states.get(sandbox_id)
         if state is None or state.closing or state.resolution is not None:
             raise SandboxNotFoundError(f"Sandbox '{sandbox_id}' not found")
 
-        async with state.lock:
-            if self._states.get(sandbox_id) is not state or state.closing:
-                raise SandboxStateError(
-                    f"sandbox '{sandbox_id}' was stopped or replaced while queued"
-                )
-            ev = asyncio.Event()
-            state.cancel = ev
-            state.inflight += 1
-            try:
-                result = await self._engine_for(sandbox_id).run(
-                    self._policies[sandbox_id],
-                    CommandRequest(
-                        argv=tuple(request.command),
-                        cwd=request.workdir,
-                        env=dict(request.env or {}),
-                        stdin=request.stdin_data or b"",
-                        timeout_seconds=request.timeout,
-                    ),
-                    cancel=ev,
-                )
-                if _status_value(result.status) == "cleanup_error":
-                    # Reclamation was NOT confirmed: close intake and mark the
-                    # workspace pending so no later run can overlap leftovers.
-                    state.closing = True
-                    self._pending[_workspace_of(sandbox_id, self._deployment)] = sandbox_id
-            finally:
-                state.inflight -= 1
-                state.cancel = None
+        # State is confined to one event loop. No await between lookup and
+        # registration, or during retirement. create() fences live generations.
+        ev = asyncio.Event()
+        state.active.add(ev)
+        try:
+            result = await self._engine_for(sandbox_id).run(
+                self._policies[sandbox_id],
+                CommandRequest(
+                    argv=tuple(request.command),
+                    cwd=request.workdir,
+                    env=dict(request.env or {}),
+                    stdin=request.stdin_data or b"",
+                    timeout_seconds=request.timeout,
+                ),
+                cancel=ev,
+            )
+            if _status_value(result.status) == "cleanup_error" or not result.cleanup_complete:
+                state.cleanup_failed = True
+                state.close()
+                self._pending[_workspace_of(sandbox_id, self._deployment)] = sandbox_id
+                if _status_value(result.status) != "cleanup_error":
+                    raise SandboxStateError(f"run {result.run_id} cleanup unconfirmed")
+        finally:
+            state.active.remove(ev)
         return to_exec_result(result)
 
     # ------------------------------------------------------------------ #
@@ -471,30 +474,34 @@ class LiteRuntime(RuntimeAdapter):
         """Cancel, wait for inflight to drain, then drop cached state.
 
         Never deletes the workspace — that is the user's project directory.
-        The engine already reclaimed its per-run temp resources. The state is
-        removed only once inflight reaches zero; otherwise it is kept so the
-        unconfirmed run remains observable via ``_pending``.
+        Keep live calls registered until they drain. After that, logical
+        deletion can finish even if the engine could not confirm reclamation.
+        In that case _pending continues to block workspace reuse.
         """
         state = self._states.get(sandbox_id)
         if state is not None:
-            state.closing = True
-            resolution = state.resolution
-            if resolution is not None:
-                resolution.cancelled = True
-            if state.cancel is not None:
-                state.cancel.set()
+            state.close()
             deadline = time.monotonic() + CLEANUP_WAIT_SECONDS
             while state.inflight > 0 and time.monotonic() < deadline:
                 await asyncio.sleep(CLEANUP_POLL_SECONDS)
+            if self._states.get(sandbox_id) is not state:
+                return
+            workspace = _workspace_of(sandbox_id, self._deployment)
             if state.inflight > 0:
-                self._pending[_workspace_of(sandbox_id, self._deployment)] = sandbox_id
+                self._pending[workspace] = sandbox_id
                 raise SandboxStateError(
                     f"cleanup for sandbox '{sandbox_id}' unconfirmed: "
                     f"{state.inflight} run(s) still in flight"
                 )
-            # Reclamation is confirmed: honour create()'s promise that the
-            # workspace becomes reusable once the previous run is reclaimed.
-            self._pending.pop(_workspace_of(sandbox_id, self._deployment), None)
+            if state.cleanup_failed:
+                # exec() already fenced this workspace. Let Manager finish deletion.
+                logger.warning(
+                    "Lite sandbox %s drained with unconfirmed cleanup; workspace reuse blocked",
+                    sandbox_id,
+                )
+            else:
+                # A prior drain timeout is now resolved.
+                self._pending.pop(workspace, None)
             self._states.pop(sandbox_id, None)
         self._policies.pop(sandbox_id, None)
         self._engines.pop(sandbox_id, None)
@@ -510,7 +517,7 @@ class LiteRuntime(RuntimeAdapter):
         stdin: bytes = b"",
         timeout: float | None = None,
     ) -> ExecResult:
-        """Single file-op entry: reuse exec so lock/recheck/inflight apply."""
+        """Single file-op entry: share exec admission and cancellation."""
         return await self.exec(
             sandbox_id,
             RuntimeExecRequest(command=argv, stdin_data=stdin, timeout=timeout),
@@ -527,17 +534,14 @@ class LiteRuntime(RuntimeAdapter):
     ) -> RuntimeFileOpResult:
         policy = self._policies.get(sandbox_id)
         _check_path(sandbox_path, policy)
-        script = (
-            'mkdir -p -- "$(dirname -- "$1")" && cat > "$1"'
-            if mkdir_parents
-            else 'cat > "$1"'
-        )
-        if mode is not None:
-            script += f' && chmod {mode:o} "$1"'
         try:
             r = await self._run_helper(
                 sandbox_id,
-                ["bash", "-c", script, "lite-write", sandbox_path],
+                [
+                    "python3", "-I", "-S", "-c", _WRITE_FILE_SCRIPT, "lite-write",
+                    sandbox_path, "1" if mkdir_parents else "0",
+                    f"{mode:o}" if mode is not None else "", str(len(content)),
+                ],
                 stdin=content,
             )
         except SandboxStateError as exc:
@@ -873,6 +877,60 @@ def _map_list_result(r: ExecResult) -> RuntimeFileOpResult:
 # ---------------------------------------------------------------------- #
 # Sandbox-side helper scripts (python3 -S, stdlib only)
 # ---------------------------------------------------------------------- #
+_WRITE_FILE_SCRIPT = r'''
+import os, stat, sys, tempfile
+
+_, path, parents, mode, size = sys.argv[1:]
+if mode and not 0 <= int(mode, 8) <= 0o777:
+    sys.exit("only ordinary permission bits are supported")
+parent = os.path.dirname(path)
+if parents == "1":
+    os.makedirs(parent, exist_ok=True)
+fd, tmp = tempfile.mkstemp(dir=parent, prefix=".lite-write-")
+try:
+    with os.fdopen(fd, "wb") as out:
+        if sys.platform == "linux" and "system.posix_acl_access" in os.listxattr(fd):
+            sys.exit("atomic replacement with an inherited ACL is not supported")
+        remaining = int(size)
+        while remaining:
+            chunk = sys.stdin.buffer.read(min(remaining, 65536))
+            if not chunk:
+                sys.exit("incomplete file upload")
+            out.write(chunk)
+            remaining -= len(chunk)
+        out.flush()
+        # Another upload may have replaced the destination while stdin was streaming.
+        try:
+            old = os.lstat(path)
+        except FileNotFoundError:
+            old = None
+        if old is not None:
+            if stat.S_ISDIR(old.st_mode):
+                sys.exit(45)
+            if not stat.S_ISREG(old.st_mode) or old.st_nlink != 1:
+                sys.exit("atomic write requires a regular file with one link")
+            if not os.access(path, os.W_OK):
+                sys.exit(13)
+
+            if sys.platform == "linux" and "system.posix_acl_access" in os.listxattr(path):
+                sys.exit("atomic replacement of a file with an ACL is not supported")
+
+            created = os.fstat(fd)
+            if (created.st_uid, created.st_gid) != (old.st_uid, old.st_gid):
+                os.fchown(fd, old.st_uid, old.st_gid)
+            permissions = old.st_mode & 0o777
+        else:
+            mask = os.umask(0o077)
+            os.umask(mask)
+            permissions = 0o666 & ~mask
+        os.fchmod(fd, int(mode, 8) if mode else permissions)
+    os.replace(tmp, path)
+    tmp = None
+finally:
+    if tmp is not None:
+        os.unlink(tmp)
+'''
+
 # Explicit exit-code protocol for read: 44 missing, 45 is-directory. The
 # caller strips base64 whitespace before strict decoding (GNU base64 folds
 # at 76 columns by default).

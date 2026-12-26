@@ -726,6 +726,9 @@ create request takes precedence over the policy field. Accepted values are
 
 - One-shot execution: each `exec` builds a fresh isolation process; there is no
   warm pool and no daemon to keep alive between calls.
+- Commands and file operations can run concurrently in one sandbox. When uploads
+  target the same file, the last successful replacement wins. If order matters,
+  wait for each write to finish before starting the next.
 - Persistent files: the sandbox workspace is created on the host and reused
   across commands, so file changes made by one command are visible to the next.
   Files outside the authorized policy are not visible inside the sandbox.
