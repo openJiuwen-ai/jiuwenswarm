@@ -1025,21 +1025,16 @@ class TeamManager:
             )
             return False
         frame_request_id = str(event.get("request_id") or "").strip()
-        resumed_at_entry = bool(terminal and current_round and current_round.resumed_workflows)
+        ordinary_idle = terminal and event.get("reason") in {"team.completed", "team.idle"}
         # A close-up attributed to the parked request may arrive during
         # replay. Unattributed error and stream-exit terminals must still pass.
         if (
-            resumed_at_entry and current_round is not None
+            ordinary_idle and current_round is not None
             and frame_request_id == current_round.request_id
         ):
             # The monitor updates its state before queuing a delta. If its
             # consumer is behind, the leader's final idle may arrive first.
-            handler = self.get_workflow_handler(session_id)
-            runs = handler.get_run_states() if handler is not None else {}
-            if any(
-                run_id not in runs or not runs[run_id].is_terminal
-                for run_id in current_round.resumed_workflows
-            ):
+            if self._has_running_resumed_workflows(session_id, current_round):
                 self.hold_idle(session_id, {"rid": event.get("rid"), "member_count": event.get("member_count")})
                 return False
         if terminal and frame_request_id:
@@ -1251,11 +1246,25 @@ class TeamManager:
         # new user/Heartbeat round from installing a waiter in the middle of
         # the previous round's final broadcast.
         if terminal and current_round is not None:
-            # Waiter backpressure can let resume race an already accepted idle.
-            if resumed_at_entry or not current_round.resumed_workflows:
-                await self.finish_round(session_id, expected_round=current_round)
-            else:
+            # A different run can resume while this terminal waits for a full
+            # waiter queue. Re-read both the round membership and monitor state
+            # after delivery; the entry snapshot may now be stale.
+            if (
+                ordinary_idle
+                and self._active_rounds.get(session_id) is current_round
+                and self._has_running_resumed_workflows(session_id, current_round)
+            ):
                 self.hold_idle(session_id, {"rid": event.get("rid"), "member_count": event.get("member_count")})
+                await self.broadcast_event(session_id, {
+                    "event_type": "chat.processing_status",
+                    "session_id": session_id,
+                    "request_id": current_round.request_id,
+                    "rid": event.get("rid"),
+                    "is_processing": True,
+                    "is_complete": False,
+                }, channel_id=channel_id)
+            else:
+                await self.finish_round(session_id, expected_round=current_round)
         elif current_round is not None and not current_round.defer_terminal_release:
             self._observe_interactive_round_event(
                 session_id,
@@ -1263,6 +1272,20 @@ class TeamManager:
                 event,
             )
         return bool(waiters)
+
+    def _has_running_resumed_workflows(
+        self,
+        session_id: str,
+        current_round: _ActiveTeamRound,
+    ) -> bool:
+        if not current_round.resumed_workflows:
+            return False
+        handler = self.get_workflow_handler(session_id)
+        runs = handler.get_run_states() if handler is not None else {}
+        return any(
+            run_id not in runs or not runs[run_id].is_terminal
+            for run_id in current_round.resumed_workflows
+        )
 
     @staticmethod
     def _is_terminal_team_task(event: dict[str, Any]) -> bool:
@@ -1532,20 +1555,17 @@ class TeamManager:
         """Reopen a parked interaction on its original persistent Team stream."""
         stream = self.get_stream_task(session_id)
         generation = self._stream_task_generations.get(session_id)
-        if (
-            self.get_workflow_handler(session_id) is not handler
-            or stream is None
-            or stream.done()
-            or stream.cancelling()
-            or generation is None
-            or not self.generation_matches(session_id, generation)
-            or session_id in self._terminal_delete_sessions
-            or session_id in self._stopping_requests
-        ):
+        if self.get_workflow_handler(session_id) is not handler:
+            return
+        if stream is None or stream.done() or stream.cancelling():
+            return
+        if generation is None or not self.generation_matches(session_id, generation):
+            return
+        if session_id in self._terminal_delete_sessions or session_id in self._stopping_requests:
             return
         current = self._active_rounds.get(session_id)
         if current is not None:
-            if current.request_id == request_id and not current.defer_terminal_release:
+            if not current.defer_terminal_release:
                 current.resumed_workflows.add(run_id)
             return
         if (
