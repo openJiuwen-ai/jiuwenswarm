@@ -1123,6 +1123,13 @@ def _instantiate_memory_provider(
                 return None
             return await super().open_portal()
 
+        def _needs_local_session(self, tool_name: str) -> bool:
+            if options.get("connection") != "local":
+                return False
+            if tool_name == "agent_memory_continuity_task":
+                return True
+            return tool_name == "agent_memory_video_submit" and scene == "agent" and self._video_tools_enabled()
+
         async def handle_tool_call(self, tool_name: str, args: dict) -> str:
             if not memory_tool_allowed(tool_name):
                 from jiuwenswarm.common.i18n import t
@@ -1138,7 +1145,7 @@ def _instantiate_memory_provider(
                 missing_project = not project and not legacy_document
                 if tool_name in _PROJECT_TOOLS and (scene == "code" or missing_project):
                     args = {**args, "project": default_project}
-                if options.get("connection") == "local" and tool_name == "agent_memory_continuity_task":
+                if self._needs_local_session(tool_name):
                     from openjiuwen.core.session import get_current_session
 
                     session = get_current_session()
@@ -1146,6 +1153,16 @@ def _instantiate_memory_provider(
                     session_id = session.get_session_id() if session is not None else (
                         turn[0] if turn is not None else None
                     )
+                    if tool_name == "agent_memory_video_submit":
+                        from jiuwenswarm.server.runtime.attachments.memory_video import submit_chat_video
+
+                        result = await submit_chat_video(
+                            self._ensure_client(), self.bound_scope(), session_id, args,
+                            local_home=options.get("local_home"),
+                        )
+                        if result is not None:
+                            return result
+                        return _normalize_legacy_tool_error(await super().handle_tool_call(tool_name, args))
                     result = await super().handle_tool_call(tool_name, args, host_session_id=session_id)
                     return _normalize_legacy_tool_error(result)
                 return _normalize_legacy_tool_error(await super().handle_tool_call(tool_name, args))
