@@ -73,3 +73,20 @@ export function shouldMarkCronUnreadFromFinal(cronMeta: {
   if (status === 'running' || status === 'awaiting_approval') return false;
   return CRON_TERMINAL_STATUSES.has(status);
 }
+
+/**
+ * cron 推送的 chat.final 是否仍可作为语音朗读内容。
+ * 失败轮或占位帧的 content 可能是模型原始异常文本（status=failed），
+ * 只能作为错误提示展示，不能送入 TTS 朗读。
+ * 跳过（skipped，前置条件不满足等）同样是终态，其 final 也可能是占位或
+ * 说明文本，一并按不朗读处理；非终态（无 status）仍按正常收尾朗读。
+ */
+export function shouldSpeakCronFinal(
+  cronMeta: Record<string, unknown> | null | undefined,
+): boolean {
+  if (!cronMeta || typeof cronMeta !== 'object') return true;
+  if (cronMeta.is_placeholder === true) return false;
+  const status = typeof cronMeta.status === 'string' ? cronMeta.status.trim().toLowerCase() : '';
+  // 与 shouldMarkCronUnreadFromFinal 的终态集合对齐：只有 succeeded 或空 status 值得朗读。
+  return status === '' || status === 'succeeded';
+}
