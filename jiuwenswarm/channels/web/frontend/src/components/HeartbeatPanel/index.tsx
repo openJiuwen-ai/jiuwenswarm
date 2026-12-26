@@ -28,7 +28,11 @@ import type {
   HeartbeatRunNowResult,
   HeartbeatTaskUI,
 } from '../../types/heartbeat';
-import { summarizeHeartbeatSchedule } from './heartbeatScheduleConvert';
+import {
+  scheduleFormToDto,
+  summarizeHeartbeatSchedule,
+  type HeartbeatScheduleFormValue,
+} from './heartbeatScheduleConvert';
 import {
   heartbeatRunNowMessageKey,
   heartbeatCancelMessageKey,
@@ -43,7 +47,6 @@ import HeartbeatTaskDrawer, {
   jobToHeartbeatTaskForm,
   type HeartbeatTaskFormValue,
 } from './HeartbeatTaskDrawer';
-import { scheduleFormToDto } from './heartbeatScheduleConvert';
 import ConfirmDialog from '../CronPanel/ConfirmDialog';
 import SimpleSelect from '../CronPanel/SimpleSelect';
 import { useClickOutside } from '../CronPanel/useClickOutside';
@@ -51,6 +54,14 @@ import { useClickOutside } from '../CronPanel/useClickOutside';
 interface HeartbeatPanelProps {
   sessionId: string;
   onClose: () => void;
+}
+
+function sameSchedule(initial: HeartbeatScheduleFormValue, current: HeartbeatScheduleFormValue): boolean {
+  if (initial.kind !== current.kind) return false;
+  if (current.kind === 'interval') return initial.intervalSeconds === current.intervalSeconds;
+  if (initial.timezone !== current.timezone) return false;
+  if (current.kind === 'cron') return initial.cronExpr.trim() === current.cronExpr.trim();
+  return initial.onceDate === current.onceDate && initial.onceTime === current.onceTime;
 }
 
 function heartbeatJobToUI(job: HeartbeatJobDTO): HeartbeatTaskUI {
@@ -334,12 +345,14 @@ export default function HeartbeatPanel({ sessionId, onClose }: HeartbeatPanelPro
   const submitDrawer = useCallback(
     async (value: HeartbeatTaskFormValue) => {
       if (!drawer) return;
-      setDrawer({ ...drawer, form: value, submitting: true, error: null });
+      // Keep the opening form as the comparison point if the request needs a retry.
+      setDrawer({ ...drawer, submitting: true, error: null });
+      const includeSchedule = drawer.mode === 'create' || !sameSchedule(drawer.form.schedule, value.schedule);
       const payload = {
         name: value.name.trim(),
         prompt: value.prompt.trim(),
-        schedule: scheduleFormToDto(value.schedule),
-        timezone: value.schedule.timezone,
+        // Either field reschedules the job. An unchanged one-shot time may also contain seconds hidden by the form.
+        ...(includeSchedule ? { schedule: scheduleFormToDto(value.schedule), timezone: value.schedule.timezone } : {}),
         concurrency_policy: value.concurrencyPolicy,
         max_runs: value.maxRuns,
         ...(drawer.mode === 'edit' ? { session_deleted_policy: value.sessionDeletedPolicy } : {}),
