@@ -66,7 +66,7 @@ import { PermissionWarningDialog } from './PermissionWarningDialog';
 import ChatModelSelector from './ChatModelSelector';
 import DesignerModelSelector from '../../features/designer/components/DesignerModelSelector';
 import { getTeamSessionLive, subscribeTeamSessionLive, teamFollowUpLiveReady } from '../../services/sessionLive';
-import { getTeamQuota } from '../../services/teamApi';
+import { getTeamQuota, TEAM_QUOTA_INT32_MAX } from '../../services/teamApi';
 import { ENTERPRISE_ATTACHMENT_MAX_BYTES } from '../../services/obsUpload';
 import { designLandingModelProblem } from '../../features/designer/designLandingDraft';
 import { FileIcon } from '../FileIcon';
@@ -1303,11 +1303,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           setTeamCreateBlocked(true);
           return;
         }
-        const parts = [t('teams.quota', { used: userUsed, limit: userLimit, default: quota.teams.default })];
-        if (quota.org && orgLimit > 0) {
-          parts.push(t('teams.orgQuota', { used: orgUsed, limit: orgLimit }));
-        }
-        setTeamQuotaHint(parts.join(' · '));
+        // 用户面仅展示用户配额用量；组织配额仍保留拦截行为。
+        setTeamQuotaHint(
+          t('teams.quota', {
+            used: userUsed,
+            limit: userLimit === TEAM_QUOTA_INT32_MAX ? t('teams.unlimited') : userLimit,
+          }),
+        );
         setTeamCreateBlocked(false);
       })
       .catch(() => {
