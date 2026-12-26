@@ -96,7 +96,8 @@ def test_trace_recorder_helper_is_inert_when_disabled() -> None:
     assert worker_service._trace_lifecycle(None) is None
 
 
-def test_agent_ready_records_wait_before_closing_root(monkeypatch) -> None:
+@pytest.mark.parametrize("entry", ["agent_ready", "runtime_base_ready"])
+def test_ready_records_wait_before_closing_root(monkeypatch, entry: str) -> None:
     from jiuwenswarm.server.worker import signals as worker_signals
 
     class _Handle:
@@ -128,13 +129,35 @@ def test_agent_ready_records_wait_before_closing_root(monkeypatch) -> None:
 
     recorder = _Recorder()
     monkeypatch.setattr(worker_signals, "_trace_recorder", lambda: recorder)
-    worker_signals.RuntimeSignalSink(_Holder()).agent_ready()
+    getattr(worker_signals.RuntimeSignalSink(_Holder()), entry)()
 
     started = [call[1] for call in recorder.calls if call[0] == "start"]
     assert "startup.post.agent_ready" in started
     ends = [call for call in recorder.calls if call[0] == "end"]
     assert ends[-1][1] is recorder.startup_handle
     assert ends[-1][2] == "success"
+
+
+def test_runtime_base_ready_closes_worker_startup_root(trace_env: Path) -> None:
+    """The bound on_ready hook (runtime_base_ready) must finish the startup root."""
+    from jiuwenswarm.server.worker.gateway_bridge import ConnHolder
+    from jiuwenswarm.server.worker.signals import RuntimeSignalSink
+
+    clock = ClockBase()
+    clock.mark("config")
+    recorder = lifecycle.attach_runtime_trace(
+        role="worker", settings=_settings(), clock=clock, worker_instance="instance"
+    )
+    assert recorder is not None
+    recorder.last_stage_mono = time.monotonic_ns() - 1_000_000
+
+    RuntimeSignalSink(ConnHolder()).runtime_base_ready()
+    lifecycle.shutdown_runtime_trace(deadline_mono=time.monotonic() + 2)
+
+    rows = _rows(_database(trace_env))
+    by_name = {row[0]: row for row in rows}
+    assert by_name["startup"][1] == "success"
+    assert "startup.post.agent_ready" in by_name
 
 
 def test_stage_name_mapping_covers_runtime_stages() -> None:

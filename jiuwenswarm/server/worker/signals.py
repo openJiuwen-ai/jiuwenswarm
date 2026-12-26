@@ -49,8 +49,6 @@ class RuntimeSignalSink:
 
     def agent_ready(self) -> None:
         """Compatibility hook for the required execution preparation barrier."""
-        self._record_agent_ready_wait()
-        self._finish_startup("success", None)
         self.execution_min_ready()
 
     def execution_min_ready(self) -> None:
@@ -60,6 +58,12 @@ class RuntimeSignalSink:
     def runtime_base_ready(self) -> None:
         """Release legacy admission; request-specific preparation is still pending."""
         first_ready = not self._agent_ready
+        if first_ready:
+            # The trace startup root must close on the readiness hook that
+            # runtime_bootstrap actually binds (on_ready -> runtime_base_ready),
+            # not only on the legacy agent_ready entry.
+            self._record_agent_ready_wait()
+            self._finish_startup("success", None)
         self._agent_ready = True
         self._runtime_phase = (
             "FULLY_WARM" if self._fully_warm else "EXECUTION_MIN_READY"
