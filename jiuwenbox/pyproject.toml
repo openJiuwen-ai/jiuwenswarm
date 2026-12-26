@@ -16,7 +16,7 @@ dependencies = [
     "fastapi>=0.115,<1.0",
     "uvicorn[standard]>=0.30,<1.0",
     "python-multipart>=0.0.31,<0.1",  # CVE-2026-42561 MultipartParser DoS
-    "mcp>=1.28.1,<2",
+    "mcp>=1.30.0,<2",  # CVE-2026-59950 等 6 项 mcp 簇（2026-12-24 CVE 整改）
 ]
 
 [project.optional-dependencies]
@@ -53,3 +53,13 @@ markers = [
 [tool.ruff]
 src = ["src"]
 line-length = 100
+
+[tool.uv]
+# CVE 整改传递依赖下界（2026-12-24）：复验发现锁内 pyjwt/certifi/cryptography/anyio 低于文档修复基线
+constraint-dependencies = [
+    "pyjwt>=2.14.0,<3",          # CVE-2026-48522 等 20 项
+    "certifi>=2026.10.18",       # CVE-2026-144304
+    "cryptography>=50.0.0,<51",  # CVE-2026-69247
+    "anyio>=4.14.2,<4.15",       # CVE-2026-63374 等 2 项
+    "click>=8.5.1,<9",           # CVE-2026-7246（issue8594 确认漏洞版本 8.3.1；对齐 jiuwenswarm 主锁 8.5.1，2026-12-25 补录）
+]
