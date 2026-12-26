@@ -71,6 +71,69 @@ def test_window_bounds_order_and_isolation():
     assert window.replay("missing") == []
 
 
+def test_max_sessions_evicts_least_recently_used():
+    window = FrontStateReplay(window_limit=3, max_sessions=2)
+    window.record("s1", {"seq": 1})
+    window.record("s2", {"seq": 2})
+    window.record("s3", {"seq": 3})
+
+    assert window.replay("s1") == []
+    assert window.replay("s2") == [{"seq": 2}]
+    assert window.replay("s3") == [{"seq": 3}]
+
+
+def test_record_and_replay_refresh_session_recency():
+    window = FrontStateReplay(window_limit=3, max_sessions=2)
+    window.record("s1", {"seq": 1})
+    window.record("s2", {"seq": 2})
+    # Recording another frame on s1 refreshes its recency, so s2 is evicted next.
+    window.record("s1", {"seq": 3})
+    window.record("s3", {"seq": 4})
+
+    assert window.replay("s2") == []
+    assert window.replay("s1") == [{"seq": 1}, {"seq": 3}]
+    assert window.replay("s3") == [{"seq": 4}]
+
+    # Replaying s1 refreshes its recency, so s3 is evicted next.
+    assert window.replay("s1") == [{"seq": 1}, {"seq": 3}]
+    window.record("s4", {"seq": 5})
+
+    assert window.replay("s3") == []
+    assert window.replay("s1") == [{"seq": 1}, {"seq": 3}]
+    assert window.replay("s4") == [{"seq": 5}]
+
+
+def test_max_sessions_boundary_and_invalid_inputs():
+    with pytest.raises(ValueError, match="max_sessions"):
+        FrontStateReplay(max_sessions=0)
+    with pytest.raises(ValueError, match="max_sessions"):
+        FrontStateReplay(max_sessions=-1)
+
+    window = FrontStateReplay(window_limit=2, max_sessions=1)
+    window.record("s1", {"seq": 1})
+    # Invalid session_id or non-dict wire must not evict existing sessions.
+    window.record("", {"seq": 2})
+    window.record("   ", {"seq": 3})
+    window.record("s2", "not-a-dict")  # type: ignore[arg-type]
+    assert window.replay("s1") == [{"seq": 1}]
+
+    window.record("s2", {"seq": 4})
+    assert window.replay("s1") == []
+    assert window.replay("s2") == [{"seq": 4}]
+
+
+def test_forget_frees_slot_before_eviction():
+    window = FrontStateReplay(window_limit=2, max_sessions=2)
+    window.record("s1", {"seq": 1})
+    window.record("s2", {"seq": 2})
+    window.forget("s1")
+    window.record("s3", {"seq": 3})
+
+    assert window.replay("s1") == []
+    assert window.replay("s2") == [{"seq": 2}]
+    assert window.replay("s3") == [{"seq": 3}]
+
+
 def test_push_failure_keeps_frame_and_replay_delivers(isolated_sessions):
     forwarder = RecordingForwarder(failures=1)
     admission = ExecutionAdmission(readiness=object(), forwarder=forwarder)
