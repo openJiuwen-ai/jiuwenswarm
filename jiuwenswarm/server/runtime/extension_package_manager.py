@@ -295,6 +295,26 @@ def read_plugin_package_config(pkg_dir: Path) -> dict[str, Any]:
     return config
 
 
+def _allowed_external_harness_providers() -> frozenset[str]:
+    """Return host-supported built-in plus registered third-party External Harness providers."""
+    allowed = set(_EXTERNAL_HARNESS_PROVIDERS)
+    try:
+        from jiuwenswarm.common.custom_agent_runtime import activate_custom_agent_paths
+        from openjiuwen.harness_providers import PROVIDER_NAMES, available_providers
+
+        activate_custom_agent_paths()
+        builtin_sdk_providers = frozenset(PROVIDER_NAMES)
+        for name in available_providers():
+            if name and name not in builtin_sdk_providers:
+                allowed.add(name)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "[extension_package_manager] failed to load registered harness providers: %s",
+            exc,
+        )
+    return frozenset(allowed)
+
+
 def agent_template_runtime(
     manifest: AgentTemplateSpec | AgentTemplateCard | dict[str, Any],
 ) -> RuntimeSpec | None:
@@ -305,6 +325,8 @@ def agent_template_runtime(
     Which providers this host runs is host policy, checked here.
     """
     from openjiuwen.harness.resources import AgentTemplateCard, AgentTemplateSpec, RuntimeSpec
+
+    allowed_providers = _allowed_external_harness_providers()
 
     if isinstance(manifest, AgentTemplateSpec):
         runtime = manifest.runtime
@@ -320,9 +342,9 @@ def agent_template_runtime(
         raw_runtime = manifest.get("runtime")
         if (
             isinstance(raw_runtime, dict)
-            and raw_runtime.get("provider_name") not in _EXTERNAL_HARNESS_PROVIDERS
+            and raw_runtime.get("provider_name") not in allowed_providers
         ):
-            allowed = ", ".join(sorted(_EXTERNAL_HARNESS_PROVIDERS))
+            allowed = ", ".join(sorted(allowed_providers))
             raise ValueError(
                 f"runtime.provider_name must be one of: {allowed}; got {raw_runtime.get('provider_name')!r}"
             )
@@ -332,8 +354,8 @@ def agent_template_runtime(
 
     if runtime is None:
         return None
-    if runtime.provider_name not in _EXTERNAL_HARNESS_PROVIDERS:
-        allowed = ", ".join(sorted(_EXTERNAL_HARNESS_PROVIDERS))
+    if runtime.provider_name not in allowed_providers:
+        allowed = ", ".join(sorted(allowed_providers))
         raise ValueError(
             f"runtime.provider_name must be one of: {allowed}; got {runtime.provider_name!r}"
         )
@@ -2281,8 +2303,9 @@ def _require_form_runtime(params: dict) -> dict[str, Any] | None:
     if not isinstance(runtime, dict):
         raise ValueError("missing or invalid runtime")
     provider_name = runtime.get("provider_name")
-    if provider_name not in _EXTERNAL_HARNESS_PROVIDERS:
-        allowed = ", ".join(sorted(_EXTERNAL_HARNESS_PROVIDERS))
+    allowed_providers = _allowed_external_harness_providers()
+    if provider_name not in allowed_providers:
+        allowed = ", ".join(sorted(allowed_providers))
         raise ValueError(
             f"runtime.provider_name must be one of: {allowed}; got {provider_name!r}"
         )
@@ -3328,20 +3351,67 @@ def _build_agent_group_card(
     return card
 
 
+def _is_registered_external_harness_template_enabled(
+    provider_name: str,
+    *,
+    allowed_providers: frozenset[str] | None = None,
+) -> bool:
+    """Return True when a third-party registered External Harness template is installed and allowed."""
+    if not provider_name or provider_name in _EXTERNAL_HARNESS_PROVIDERS:
+        return False
+    providers = (
+        allowed_providers
+        if allowed_providers is not None
+        else _allowed_external_harness_providers()
+    )
+    if provider_name not in providers:
+        return False
+    if _agent_group_catalog_bound() and not _package_allowed("agent_template", provider_name):
+        return False
+    if not is_agent_template_installed(provider_name):
+        return False
+    resolved = _resolve_agent_template_definition_dir(provider_name)
+    if resolved is None:
+        return False
+    manifest = read_package_manifest(resolved[0]) or {}
+    runtime = manifest.get("runtime")
+    return (
+        manifest.get("package_type") == "agent_template"
+        and isinstance(runtime, dict)
+        and runtime.get("provider_name") == provider_name
+    )
+
+
 def disabled_agent_group_runtimes(package: Any) -> list[str]:
     """Read current switches before selecting an expert team."""
     from openjiuwen.agent_teams.external import external_cli_agent_spec_from_template
     from jiuwenswarm.common.config import get_config
-    from jiuwenswarm.common.config_panel.external_cli_read import flatten_external_cli_agents_for_config_panel
+    from jiuwenswarm.common.config_panel.external_cli_read import (
+        EXTERNAL_CLI_AGENT_KINDS,
+        flatten_external_cli_agents_for_config_panel,
+    )
 
     switches = flatten_external_cli_agents_for_config_panel(get_config())
+    allowed_providers: frozenset[str] | None = None
     disabled: list[str] = []
     for template in package.templates.values():
         external = external_cli_agent_spec_from_template(template)
         if external is None:
             continue
         name = external.cli_agent
-        if switches.get(f"external_cli_agent_{name}_enabled") != "true" and name not in disabled:
+        switch_key = f"external_cli_agent_{name}_enabled"
+        if name in EXTERNAL_CLI_AGENT_KINDS:
+            enabled = switches.get(switch_key) == "true"
+        elif switches.get(switch_key) == "true":
+            enabled = True
+        else:
+            if allowed_providers is None:
+                allowed_providers = _allowed_external_harness_providers()
+            enabled = _is_registered_external_harness_template_enabled(
+                name,
+                allowed_providers=allowed_providers,
+            )
+        if not enabled and name not in disabled:
             disabled.append(name)
     return disabled
 
