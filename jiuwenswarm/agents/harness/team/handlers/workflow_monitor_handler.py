@@ -72,6 +72,9 @@ class WorkflowMonitorHandler(BaseMonitorHandler):
         # cancelled on team pause and a resume relaunch re-broadcasts the
         # waiting state — a per-loop table would re-pop the same request_id.
         self.seen_human_waiting: set[str] = set()
+        # A tree-view resume continues the request that owned the pause.
+        # Keep this across consumer restarts, never across handler replacement.
+        self.paused_round_owners: dict[str, str] = {}
         # Mirrored activity rows per member (tool_call_id/type keys), owned by
         # the consumer for the same replay-dedup reason as seen_agent.
         self.seen_activity: dict[str, set[tuple[str, str]]] = {}

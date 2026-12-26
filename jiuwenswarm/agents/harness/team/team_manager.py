@@ -418,6 +418,8 @@ class _ActiveTeamRound:
     # stopped）。收尾探测据此区分「本回合正在汇报 flow 结果」与「上一回合遗留
     # 的终态 run」；标记随回合对象生灭，不跨回合。
     saw_flow_terminal: bool = False
+    # A resumed workflow can replay its journal before any agent becomes busy.
+    resumed_workflows: set[str] = field(default_factory=set)
     # Terminal replays must not hide execution that continued after the flow.
     continued_after_flow: bool = False
     open_archive_tasks: set[str] = field(default_factory=set)
@@ -1023,6 +1025,18 @@ class TeamManager:
             )
             return False
         frame_request_id = str(event.get("request_id") or "").strip()
+        ordinary_idle = terminal and event.get("reason") in {"team.completed", "team.idle"}
+        # A close-up attributed to the parked request may arrive during
+        # replay. Unattributed error and stream-exit terminals must still pass.
+        if (
+            ordinary_idle and current_round is not None
+            and frame_request_id == current_round.request_id
+        ):
+            # The monitor updates its state before queuing a delta. If its
+            # consumer is behind, the leader's final idle may arrive first.
+            if self._has_running_resumed_workflows(session_id, current_round):
+                self.hold_idle(session_id, {"rid": event.get("rid"), "member_count": event.get("member_count")})
+                return False
         if terminal and frame_request_id:
             # A terminal frame that carries a request_id declares which round
             # it belongs to. Compare that against the round state (#7303):
@@ -1081,6 +1095,9 @@ class TeamManager:
         if not terminal and current_round is not None:
             current_round.terminal_armed = True
         if current_round is not None and self._is_workflow_terminal_event(event):
+            workflow = event.get("workflow")
+            if isinstance(workflow, dict):
+                current_round.resumed_workflows.discard(str(workflow.get("id") or ""))
             # 见证即记录：无论有没有 waiter，本回合看到 flow 终态就置位，
             # 收尾探测（team_round_finishing_after_flow）据此关联回合与 run。
             current_round.saw_flow_terminal = True
@@ -1229,7 +1246,25 @@ class TeamManager:
         # new user/Heartbeat round from installing a waiter in the middle of
         # the previous round's final broadcast.
         if terminal and current_round is not None:
-            await self.finish_round(session_id, expected_round=current_round)
+            # A different run can resume while this terminal waits for a full
+            # waiter queue. Re-read both the round membership and monitor state
+            # after delivery; the entry snapshot may now be stale.
+            if (
+                ordinary_idle
+                and self._active_rounds.get(session_id) is current_round
+                and self._has_running_resumed_workflows(session_id, current_round)
+            ):
+                self.hold_idle(session_id, {"rid": event.get("rid"), "member_count": event.get("member_count")})
+                await self.broadcast_event(session_id, {
+                    "event_type": "chat.processing_status",
+                    "session_id": session_id,
+                    "request_id": current_round.request_id,
+                    "rid": event.get("rid"),
+                    "is_processing": True,
+                    "is_complete": False,
+                }, channel_id=channel_id)
+            else:
+                await self.finish_round(session_id, expected_round=current_round)
         elif current_round is not None and not current_round.defer_terminal_release:
             self._observe_interactive_round_event(
                 session_id,
@@ -1237,6 +1272,20 @@ class TeamManager:
                 event,
             )
         return bool(waiters)
+
+    def _has_running_resumed_workflows(
+        self,
+        session_id: str,
+        current_round: _ActiveTeamRound,
+    ) -> bool:
+        if not current_round.resumed_workflows:
+            return False
+        handler = self.get_workflow_handler(session_id)
+        runs = handler.get_run_states() if handler is not None else {}
+        return any(
+            run_id not in runs or not runs[run_id].is_terminal
+            for run_id in current_round.resumed_workflows
+        )
 
     @staticmethod
     def _is_terminal_team_task(event: dict[str, Any]) -> bool:
@@ -1496,6 +1545,58 @@ class TeamManager:
                 True,
             )
 
+    def resume_workflow_round(
+        self,
+        session_id: str,
+        request_id: str,
+        run_id: str,
+        handler: Any,
+    ) -> None:
+        """Reopen a parked interaction on its original persistent Team stream."""
+        stream = self.get_stream_task(session_id)
+        generation = self._stream_task_generations.get(session_id)
+        if self.get_workflow_handler(session_id) is not handler:
+            return
+        if stream is None or stream.done() or stream.cancelling():
+            return
+        if generation is None or not self.generation_matches(session_id, generation):
+            return
+        if session_id in self._terminal_delete_sessions or session_id in self._stopping_requests:
+            return
+        current = self._active_rounds.get(session_id)
+        if current is not None:
+            if not current.defer_terminal_release:
+                current.resumed_workflows.add(run_id)
+            return
+        if (
+            self.last_terminal_broadcast(session_id) != request_id
+            or not self.is_round_ended_request(session_id, request_id)
+        ):
+            return
+
+        # Start with fresh completion state. The paused round already released
+        # its admission lease, and resume does not submit another user query.
+        try:
+            self.begin_round(session_id, request_id, generation=generation, terminal_armed=True)
+        except Exception:
+            # begin_round installs ownership before the synchronous Runtime
+            # commit. A failed commit must not strand a phantom active round.
+            self._active_rounds.pop(session_id, None)
+            logger.exception(
+                "[TeamManager] workflow round resume failed: session_id=%s request_id=%s run_id=%s",
+                session_id, request_id, run_id,
+            )
+            return
+        self._active_rounds[session_id].resumed_workflows.add(run_id)
+        self._round_ended_requests[session_id].discard(request_id)
+        # Tree-view resume does not wake the idle leader. Another pause or
+        # stop may need to park the round without a second native idle.
+        self.hold_idle(session_id, {})
+        logger.info(
+            "[TeamManager] resumed parked workflow round: session_id=%s request_id=%s run_id=%s generation=%s",
+            session_id, request_id, run_id, generation,
+        )
+
     def round_mcp_turn(
         self, session_id: str, generation: int | None, tenant: str | None,
     ) -> TeamMcpTurn | None:
@@ -1630,6 +1731,7 @@ class TeamManager:
                     exc_info=True,
                 )
         self._active_rounds.pop(session_id, None)
+        self._held_idle.pop(session_id, None)
         # Mark the round as the session's last ended one even when it never
         # delivered a terminal frame (interrupt / abort releases): a stale
         # record from an earlier round would otherwise make the inter-round
@@ -1880,6 +1982,11 @@ class TeamManager:
         self._held_idle[session_id] = marker
 
     def pop_held_idle(self, session_id: str) -> dict[str, Any] | None:
+        # During replay another resumed run can be active before its first
+        # agent appears. A sibling pause must leave its idle marker in place.
+        current = self._active_rounds.get(session_id)
+        if current is not None and current.resumed_workflows:
+            return None
         return self._held_idle.pop(session_id, None)
 
     def get_background_task_controller(self, session_id: str) -> BackgroundTaskController:
