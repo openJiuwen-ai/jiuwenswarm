@@ -201,6 +201,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261214_1650_stream-cancel-late-output](jiuwenswarm/server/runtime/agent_adapter/B_20261214_1650_stream-cancel-late-output.md) | B | 单 Agent 停止后迟到的输出阻塞生产者退出 | zhongxiaotian | 无独立 D：修复已有的流式执行清理逻辑，沿用 ExecutionDriver 的取消和输出所有权约定。 |
 | [B_20261216_1529_a4p-hot-reload](jiuwenswarm/server/runtime/agent_adapter/B_20261216_1529_a4p-hot-reload.md) | B | 个人版 A4P 开关保存后会话仍沿用旧值 | yukuanj | 无独立 D：修复既有 Web 配置保存与下一轮请求的行为不一致，无独立设计。 |
+| [B_20261225_1839_team-compact-leader-context](jiuwenswarm/server/runtime/agent_adapter/B_20261225_1839_team-compact-leader-context.md) | B | 企业版 Team 模式手动压缩误用外层空壳上下文 | hanxinyang | 无独立 D：修复团队会话手动压缩与用量快照取错上下文对象的问题，沿用既有手动压缩和团队 leader 上下文契约，无独立设计。 |
 
 <a id="module-agent-server"></a>
 
