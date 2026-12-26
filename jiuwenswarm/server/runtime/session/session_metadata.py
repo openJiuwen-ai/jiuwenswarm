@@ -174,7 +174,7 @@ def _merge_pending_fields(metadata: dict[str, Any], pending: dict, cached: dict 
     merged = metadata.copy()
     revision = _history_revision(metadata)
     for field, value in pending.items():
-        if field in {"history_revision", "tags"}:
+        if field in {"history_revision", "tags", "extension_data"}:
             continue
         field_revision = value[2] if len(value) > 2 else 0
         if field in _HISTORY_PROJECTION_FIELDS and field_revision < revision:
@@ -222,6 +222,26 @@ def patch_session_metadata(session_id: str, fields: dict[str, Any]) -> dict[str,
     written = _write_metadata_sync(session_id, metadata, options)
     _refresh_written_cache(session_id, written, options)
     return written
+
+
+def patch_extension_data(session_id: str, fields: dict[str, Any]) -> None:
+    """Merge shared extension fields into the latest stored session under its lifecycle locks."""
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    project_id = lc.project_id_for(lc.raw_metadata(session_id))
+    with lc.resource_lock("project", project_id), lc.resource_lock("session", session_id):
+        lc.guard(session_id, project_id)
+        lc.write_guard(session_id)
+        path = lc.resolve_session(session_id) / "metadata.json"
+        with _FILE_LOCK:
+            current = lc.read_json(path)
+            if not current:
+                raise FileNotFoundError(f"session not found: {session_id}")
+            if lc.project_id_for(current) != project_id:
+                raise RuntimeError("session project changed during metadata update")
+            current.setdefault("extension_data", {}).update(fields)
+            _atomic_write_metadata(path, current)
+        invalidate_session_metadata_view(session_id)
 
 
 def record_session_turn_error(
@@ -1452,6 +1472,9 @@ def _write_metadata_unfenced(
         # Recheck after merging so partial writes follow the current binding.
         to_write = to_write.copy()
         if current:
+            # A queued platform snapshot may predate a plugin update.
+            if "extension_data" in current:
+                to_write["extension_data"] = current["extension_data"]
             same_project = current.get("project_id") == to_write.get("project_id")
             if same_project and options.merge_fields is None and current.get("workspace_snapshot"):
                 to_write["workspace_snapshot"] = current["workspace_snapshot"]
@@ -1919,6 +1942,7 @@ def init_session_metadata(
     permission_selection: dict[str, Any] | None = None,
     session_equipment: dict[str, Any] | None = None,
     workspace_snapshot: dict[str, Any] | None = None,
+    extension_data: dict[str, Any] | None = None,
 ) -> None:
     """初始化会话元数据(同步写,确保创建后立即可读)
 
@@ -2001,6 +2025,8 @@ def init_session_metadata(
         metadata["workspace_snapshot"] = workspace_snapshot
     if session_equipment is not None:
         metadata["session_equipment"] = copy.deepcopy(session_equipment)
+    if extension_data:
+        metadata["extension_data"] = extension_data
     # 配额门禁：metadata.json 落盘前检查（对齐 !7494；覆盖 designer/rename 等
     # 不经 session.create bootstrap 预检的调用方）。
     try:

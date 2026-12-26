@@ -79,6 +79,7 @@ generated: true
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [scripts](#module-scripts) |
+| [session-management](#module-session-management) |
 | [team-agent](#module-team-agent) |
 | [skill-management](#module-skill-management) |
 | [symphony-integration](#module-symphony-integration) |
@@ -117,6 +118,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_24_chat-params](jiuwenswarm/extensions_v2/S_24_chat-params.md) | S | chat.params 聊天自定义参数契约 | 刘瑜 | — |
+| [S_28_session-create](jiuwenswarm/extensions_v2/S_28_session-create.md) | S | session.create 会话创建事件 | 刘瑜 | — |
 
 <a id="module-agent-server"></a>
 
@@ -135,6 +137,7 @@ generated: true
 |---|---|---|---|---|
 | [S_24_chat-params](jiuwenswarm/extensions_v2/S_24_chat-params.md) | S | chat.params 聊天自定义参数契约 | 刘瑜 | — |
 | [S_26_session-measure](jiuwenswarm/extensions_v2/S_26_session-measure.md) | S | session.measure / ops.session.measure 会话用量变化通知契约 | 刘瑜 | — |
+| [S_28_session-create](jiuwenswarm/extensions_v2/S_28_session-create.md) | S | session.create 会话创建事件 | 刘瑜 | — |
 
 <a id="module-extension-webui"></a>
 
@@ -695,6 +698,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_02_clip-order-video-references](jiuwenswarm/server/runtime/designer/S_02_clip-order-video-references.md) | S | 镜头顺序与视频参考的边界 | Huang, Zeyu | — |
+<a id="module-session-management"></a>
+
+## session-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_28_session-create](jiuwenswarm/extensions_v2/S_28_session-create.md) | S | session.create 会话创建事件 | 刘瑜 | — |
+
 <a id="module-skill-management"></a>
 
 ## skill-management

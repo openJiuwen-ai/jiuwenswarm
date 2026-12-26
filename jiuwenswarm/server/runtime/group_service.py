@@ -566,6 +566,7 @@ class GroupService:
                 persist_session_supplied=True,
                 mode="team",
                 team_hint=True,
+                is_group_chat=True,
                 title=name,
                 user_id=user_id,
             )

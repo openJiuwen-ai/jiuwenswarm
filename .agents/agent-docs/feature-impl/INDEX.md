@@ -180,6 +180,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261215_1040_chat-params](F_20261215_1040_chat-params.md) | F | chat.params 聊天自定义参数特性与实施 | 刘瑜 | 无独立 D：2026-12-15 确认 chat.params 方案，2026-12-21 确认用 ops.request.params() 读取本次请求的最终扩展参数。 |
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
+| [F_20261224_1026_session-create](F_20261224_1026_session-create.md) | F | 会话创建前的插件扩展点 | 刘瑜 | [D-20261223-1209-session-create](../designs/active/D_20261223_1209_session-create/design.md) |
 
 <a id="module-agent-runtime-applications-manager-identity_center"></a>
 
@@ -330,6 +331,7 @@ generated: true
 | [F_20261219_1650_webui_plugin_conflicts](F_20261219_1650_webui_plugin_conflicts.md) | F | WebUI 系统插件冲突检测与处理 | lizhiyuan | 无独立 D：沿用系统插件冲突检测设计和 S_02 管理接口，补充 WebUI 独立插件的选版、处理及发布规则。 |
 | [F_20261223_1231_extension-skill-register](F_20261223_1231_extension-skill-register.md) | F | 扩展事件 skill.register 跨仓实现与验证归档 | yangzequ | D-20261223-1055-extension-skill-register（非本仓或待定位） |
 | [F_20261223_2119_extension-rail-register](F_20261223_2119_extension-rail-register.md) | F | 扩展事件 rail.register 宿主接入与文档同步归档 | yangzequ | D-20261222-1956-extension-rail-register（非本仓或待定位） |
+| [F_20261224_1026_session-create](F_20261224_1026_session-create.md) | F | 会话创建前的插件扩展点 | 刘瑜 | [D-20261223-1209-session-create](../designs/active/D_20261223_1209_session-create/design.md) |
 
 <a id="module-extension-webui"></a>
 
@@ -1191,6 +1193,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
 | [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
+| [F_20261224_1026_session-create](F_20261224_1026_session-create.md) | F | 会话创建前的插件扩展点 | 刘瑜 | [D-20261223-1209-session-create](../designs/active/D_20261223_1209_session-create/design.md) |
 
 <a id="module-symphony-integration"></a>
 
