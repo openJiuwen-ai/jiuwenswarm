@@ -536,6 +536,12 @@ async def execute_import_local(
                 "code": "MCP_BAD_REQUEST",
             }
         item = await asyncio.to_thread(import_local_mcp, path)
+        try:
+            from jiuwenswarm.server.runtime.mcp.marketplace import _notify_asset_scan_operation
+
+            _notify_asset_scan_operation()
+        except Exception:  # noqa: BLE001 - scan trigger must never break import
+            pass
         return True, {"type": "imported", **item}
     except ValueError as exc:
         return False, {

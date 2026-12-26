@@ -254,10 +254,10 @@ class AssetPublishService:
         if asset_kind is None:
             return None
         try:
-            from jiuwenswarm.common.asset_scan import scan_publish_artifact
+            from jiuwenswarm.common.asset_scan import enqueue_publish_artifact_scan
 
             artifact_bytes = await asyncio.to_thread(Path(package.artifact_path).read_bytes)
-            return await scan_publish_artifact(
+            return await enqueue_publish_artifact_scan(
                 asset_kind=asset_kind,
                 asset_id=f"{identity.package_name}@{identity.version}",
                 name=identity.package_name,

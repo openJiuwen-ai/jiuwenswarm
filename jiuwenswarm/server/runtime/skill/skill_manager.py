@@ -1900,6 +1900,7 @@ class SkillManager:
                 ASSET_KIND_SKILL,
                 ASSET_KIND_SWARMSKILL,
                 attach_asset_scan_fields,
+                skill_scan_root_ids,
             )
 
             kind = ASSET_KIND_SWARMSKILL if meta.get("skill_type") == SKILL_TYPE_SWARM else ASSET_KIND_SKILL
@@ -1907,7 +1908,7 @@ class SkillManager:
                 meta,
                 kind,
                 str(meta.get("name") or ""),
-                root_ids=("agent_skills", "mcp_bundled_skills"),
+                root_ids=skill_scan_root_ids(),
             )
         except Exception:  # noqa: BLE001 - scan metadata must never break list/detail
             logger.debug("[skills] attach asset scan fields failed", exc_info=True)
@@ -4518,7 +4519,10 @@ class SkillManager:
                             },
                         }
 
-                return await asyncio.to_thread(_extract_and_install_clawhub)
+                clawhub_result = await asyncio.to_thread(_extract_and_install_clawhub)
+                if isinstance(clawhub_result, dict) and clawhub_result.get("success"):
+                    self._notify_asset_scan_operation()
+                return clawhub_result
 
         except SkillRpcError as exc:
             result = {"success": False, "detail": str(exc), "code": exc.code}
@@ -5508,9 +5512,9 @@ class SkillManager:
                 )
                 publish_scan: dict[str, Any] | None = None
                 try:
-                    from jiuwenswarm.common.asset_scan import scan_publish_artifact
+                    from jiuwenswarm.common.asset_scan import enqueue_publish_artifact_scan
 
-                    publish_scan = await scan_publish_artifact(
+                    publish_scan = await enqueue_publish_artifact_scan(
                         asset_kind="skill",
                         asset_id=f"{publish_name}@{plugin_version}:{checksum_sha256[:12]}",
                         name=publish_name,
@@ -5846,6 +5850,7 @@ class SkillManager:
             return
 
         skill_name = result["skill_name"]
+        self._notify_asset_scan_operation()
         hook = self._skillnet_install_complete_hook
         if hook is not None:
             try:
@@ -13056,6 +13061,7 @@ class SkillManager:
                     author=author,
                     source_type="prebuilt",
                 )
+            self._notify_asset_scan_operation()
             return {
                 "ok": True,
                 "skill_name": str(record.get("name") or skill_name).strip(),
@@ -13154,6 +13160,7 @@ class SkillManager:
                 if value is not None:
                     skill_payload[key] = value
             self._promote_market_display_name(skill_payload)
+            self._notify_asset_scan_operation()
             return {"success": True, "skill": skill_payload}
         except SkillNameConflictError as exc:
             return self._source_error("skill_name_conflict", str(exc))

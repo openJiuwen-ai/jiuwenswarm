@@ -1048,7 +1048,6 @@ def import_local_mcp(path: str) -> dict[str, str]:
             raise
         finally:
             shutil.rmtree(staging_parent, ignore_errors=True)
-    _notify_asset_scan_operation()
     return {"id": package_id, "package_name": package_id}
 
 

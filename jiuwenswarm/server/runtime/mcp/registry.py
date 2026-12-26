@@ -518,7 +518,7 @@ def _attach_mcp_scan_fields(
             root_ids=root_ids or ("mcp.local", "mcp.hub", "mcp.builtin"),
         )
     except Exception:  # noqa: BLE001 - scan metadata must never break MCP APIs
-        _logger.debug("[mcp.registry] attach asset scan fields failed", exc_info=True)
+        logger.debug("[mcp.registry] attach asset scan fields failed", exc_info=True)
     return payload
 
 
@@ -1228,7 +1228,10 @@ def _install_bundled_skills_safe(name: str) -> list[str]:
         from jiuwenswarm.server.runtime.mcp.skill_installer import (
             install_mcp_skills,
         )
-        return install_mcp_skills(name).get("installed", [])
+        installed = install_mcp_skills(name).get("installed", [])
+        if installed:
+            _notify_asset_scan_operation()
+        return installed
     except Exception as exc:  # noqa: BLE001
         logger.warning("[mcp.registry] skill install '%s' failed: %s", name, exc)
         return []
