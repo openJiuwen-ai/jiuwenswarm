@@ -456,9 +456,8 @@ def test_convert_hub_app_keeps_one_registration_and_directory(tmp_path, monkeypa
     )
     assert removed["removed_files"] is True
     assert not source_dir.exists()
-    archive = Path(removed["preserved_dir"])
-    assert (archive / "data" / "save.json").is_file()
-    assert (archive / ".git").is_dir()
+    assert removed["preserved_dir"] == ""
+    assert not (source_dir.parent / ".app-archive").exists()
 
 
 def test_download_again_after_conversion_uses_a_new_id(tmp_path, monkeypatch):
@@ -767,7 +766,8 @@ def test_delete_waits_for_conversion_and_registration_stays_removed(tmp_path):
     assert source.is_dir()
 
 
-def test_update_preserves_data_git_and_project_binding(tmp_path):
+@pytest.mark.parametrize("locked", [False, True])
+def test_update_preserves_data_git_and_project_binding(tmp_path, monkeypatch, locked):
     payload_v1 = _app_zip("1.0.0", "v1", wrapper_icon=True)
     manager = _manager(tmp_path)
     port = FakePort(payload_v1, version="1.0.0")
@@ -814,9 +814,19 @@ def test_update_preserves_data_git_and_project_binding(tmp_path):
         ))
     assert manager.storage.load_install_record(app_id)["artifact_sha256"] == port.checksum
     port2.base_url = HUB_URL
+    archive = destination.parent / ".app-archive"
+    historical = archive / "gomoku-previous"
+    historical.mkdir(parents=True)
+    ops = tmp_path / "ops"
+    if locked:
+        def fail_cleanup(path):
+            raise PermissionError("locked")
+
+        monkeypatch.setattr(hub_install, "_remove_tree", fail_cleanup)
     updated = asyncio.run(
         hub_install.update_hub_app(
             manager=manager,
+            operation_dir=ops,
             app_id=app_id,
             owner_id=OWNER,
             hub_port=port2,
@@ -824,10 +834,14 @@ def test_update_preserves_data_git_and_project_binding(tmp_path):
         )
     )
     assert updated["updated"] is True
-    backup = Path(updated["backup_dir"])
-    assert (backup / "assets" / "app.js").read_text(encoding="utf-8") == "local edit"
-    assert (backup / "new-resource.txt").read_text(encoding="utf-8") == "untracked"
-    assert (backup / "data" / "save.json").is_file()
+    assert "backup_dir" not in updated
+    if locked:
+        assert len(list(archive.iterdir())) == 2
+        monkeypatch.undo()
+        assert len(hub_install.recover_interrupted_operations(ops, manager.storage)) == 1
+    assert not list(ops.glob("*.json"))
+    assert list(archive.iterdir()) == [historical]
+    assert not (destination / "new-resource.txt").exists()
     assert (destination / "data" / "save.json").read_text(encoding="utf-8") == "{}"
     assert (destination / ".git" / "HEAD").is_file()
     manifest = manager.service.get_app(app_id)
@@ -1134,6 +1148,40 @@ def test_recovery_rolls_back_a_partial_owned_install(tmp_path):
     assert not (ops / "job.json").exists()
 
 
+@pytest.mark.parametrize("temporary", [False, True])
+def test_recovery_cleans_only_temporary_backups_after_commit(tmp_path, temporary):
+    manager = _manager(tmp_path)
+    root = (tmp_path / "apps").resolve()
+    destination = root / "gomoku"
+    destination.mkdir(parents=True)
+    ops = tmp_path / "ops"
+    app_id = "hub-review"
+    operation = hub_install._prepare_operation(ops, "job", app_id, root, destination, "update")
+    release = operation["release_id"]
+    backup = root / ".app-archive" / f"gomoku-{release}"
+    backup.mkdir(parents=True)
+    manifest = AppManifest(
+        app_id=app_id, name="gomoku", version="2.0.0", run_type="static",
+        work_dir=str(destination), owner_id=OWNER, source="hub", artifact_sha256="b" * 64,
+    )
+    record = {
+        "owner_id": OWNER, "release_id": release, "version": manifest.version,
+        "artifact_sha256": manifest.artifact_sha256, "work_dir": str(destination),
+    }
+    hub_install._mark_release(destination, release)
+    manager.storage.save_manifest(app_id, manifest)
+    manager.storage.save_install_record(app_id, record)
+    operation.update(record=record, backup=str(backup), old_identity=hub_install._directory_identity(backup))
+    if temporary:
+        operation["temporary_backup"] = True
+    hub_install._write_operation(ops, operation)
+
+    assert len(hub_install.recover_interrupted_operations(ops, manager.storage)) == 1
+    assert backup.exists() is not temporary
+    assert hub_install._owns_release(destination, release)
+    assert not (ops / "job.json").exists()
+
+
 def test_recovery_rolls_back_same_version_with_a_new_digest(tmp_path):
     manager = _manager(tmp_path)
     root = (tmp_path / "apps").resolve()
@@ -1292,7 +1340,7 @@ def test_list_apps_flags_missing_work_dir(tmp_path):
 
 
 @pytest.mark.parametrize("cleanup_fails", [False, True])
-def test_uninstall_keeps_files_by_default_and_archives_on_cleanup(tmp_path, monkeypatch, cleanup_fails):
+def test_uninstall_keeps_files_by_default_and_removes_without_archiving(tmp_path, monkeypatch, cleanup_fails):
     payload = _app_zip()
     manager = _manager(tmp_path)
     port = FakePort(payload)
@@ -1320,7 +1368,7 @@ def test_uninstall_keeps_files_by_default_and_archives_on_cleanup(tmp_path, monk
     assert destination.is_dir()
     assert manager.service.get_app(app_id) is None
 
-    # Reinstall into a clean root, then explicit cleanup archives user data.
+    # Reinstall into a clean root, then explicitly remove all files.
     result = asyncio.run(
         hub_install.install_hub_app(
             manager=manager,
@@ -1352,8 +1400,8 @@ def test_uninstall_keeps_files_by_default_and_archives_on_cleanup(tmp_path, monk
     assert removed["work_dir"] == str(destination)
     assert removed["cleanup_warning"] == ("Application files are locked" if cleanup_fails else "")
     assert removed["cleanup_code"] == ("filesystem_busy" if cleanup_fails else "")
-    archived = Path(removed["preserved_dir"])
-    assert (archived / "data" / "save.json").is_file()
+    assert removed["preserved_dir"] == ""
+    assert not (destination.parent / ".app-archive").exists()
     assert manager.service.get_app(app_id) is None
     assert manager.storage.load_install_record(app_id) is None
 
@@ -1501,7 +1549,7 @@ def test_local_delete_keep_files_only_unregisters(tmp_path):
     assert manager.service.get_app(app_id) is None
 
 
-def test_local_delete_clean_removes_app_owned_dir_and_archives_data(tmp_path, monkeypatch):
+def test_local_delete_clean_removes_app_owned_dir_including_data(tmp_path, monkeypatch):
     install_root = tmp_path / "apps"
     monkeypatch.setenv("APP_MARKET_INSTALL_ROOT", str(install_root))
     manager = _manager(tmp_path)
@@ -1525,8 +1573,8 @@ def test_local_delete_clean_removes_app_owned_dir_and_archives_data(tmp_path, mo
     assert result["removed_files"] is True
     assert result["project_retained"] is True
     assert not source.exists()
-    preserved = Path(result["preserved_dir"])
-    assert (preserved / "data" / "save.json").is_file()
+    assert result["preserved_dir"] == ""
+    assert not (source.parent / ".app-archive").exists()
     assert manager.service.get_app(app_id) is None
 
 
@@ -1566,7 +1614,8 @@ def test_local_delete_clean_removes_read_only_files(tmp_path):
     assert result["removed_files"] is True
     assert result["cleanup_warning"] == ""
     assert not source.exists()
-    assert (Path(result["preserved_dir"]) / "data" / "save.json").is_file()
+    assert result["preserved_dir"] == ""
+    assert not (source.parent / ".app-archive").exists()
 
 
 def test_local_delete_clean_does_not_follow_directory_links(tmp_path):
@@ -1752,7 +1801,8 @@ def test_local_delete_deregisters_even_if_cleanup_fails(tmp_path, monkeypatch, e
     assert result["cleanup_code"] == cleanup_code
     assert result["work_dir"] == str(source)
     assert (source / "index.html").is_file()
-    assert (Path(result["preserved_dir"]) / "data" / "save.json").is_file()
+    assert result["preserved_dir"] == ""
+    assert not (source.parent / ".app-archive").exists()
 
 
 def test_rewrite_entry_version_matches_the_hub_scan_window(tmp_path):

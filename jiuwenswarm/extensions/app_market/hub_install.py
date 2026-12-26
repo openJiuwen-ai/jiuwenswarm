@@ -570,12 +570,35 @@ def _same_release(value: Any, record: dict[str, Any]) -> bool:
     )
 
 
-def _recover_operation(operation: dict[str, Any], storage: Any) -> None:
+def _cleanup_update_backup(operation: dict[str, Any], operation_dir: Path | None) -> None:
+    """Only remove the original directory set aside by this update."""
+    destination = _operation_destination(operation)
+    backup = Path(operation["backup"])
+    expected = destination.parent / ".app-archive" / f"{destination.name}-{operation['release_id']}"
+    if backup != expected or backup.parent.resolve() != destination.parent / ".app-archive":
+        raise ValueError("Unexpected update backup path")
+    # A retry must never roll back a subsequent update or uninstall.
+    if not operation.get("cleanup_only"):
+        operation["cleanup_only"] = True
+        _write_operation(operation_dir, operation)
+    if not backup.exists() and not backup.is_symlink():
+        return
+    if not operation["old_identity"] or _directory_identity(backup) != operation["old_identity"]:
+        raise ValueError("Update backup directory changed during cleanup")
+    _remove_tree(backup)
+
+
+def _recover_operation(operation: dict[str, Any], storage: Any, operation_dir: Path | None) -> None:
     destination = _operation_destination(operation)
     app_id = operation["app_id"]
     release_id = operation["release_id"]
     if not re.fullmatch(r"hub-[a-z0-9-]+", app_id):
         raise ValueError("Invalid application id in install operation")
+    temporary = operation["kind"] == "update" and operation.get("temporary_backup") is True
+    if temporary and operation.get("cleanup_only"):
+        _cleanup_update_backup(operation, operation_dir)
+        _cleanup_stage(operation)
+        return
     record = operation.get("record")
     if record is not None:
         manifest = storage.load_manifest(app_id)
@@ -589,6 +612,8 @@ def _recover_operation(operation: dict[str, Any], storage: Any) -> None:
             and _same_release(manifest, record)
             and _same_release(installed, record)
         )
+        if committed and temporary:
+            _cleanup_update_backup(operation, operation_dir)
         if not committed:
             if operation["kind"] == "update":
                 old_identity = operation["old_identity"]
@@ -630,7 +655,7 @@ def _recover_after_failure(
 ) -> None:
     """Roll back a failed step, keeping the journal if rollback itself fails."""
     try:
-        _recover_operation(operation, storage)
+        _recover_operation(operation, storage, operation_dir)
     except Exception:  # noqa: BLE001 - preserve the original install error
         logger.exception(
             "Failed to recover app operation %s; journal retained for startup recovery",
@@ -651,7 +676,9 @@ def recover_interrupted_operations(
             if not isinstance(operation, dict) or "release_id" not in operation:
                 logger.warning("Retaining app journal without release ownership: %s", path.name)
                 continue
-            _recover_operation(operation, storage)
+            if operation.get("temporary_backup") and operation.get("job_id") != path.stem:
+                raise ValueError("Update journal name does not match its job")
+            _recover_operation(operation, storage, operation_dir)
             path.unlink()
             recovered.append(operation)
         except Exception:  # noqa: BLE001 - recovery must not block startup
@@ -1046,7 +1073,6 @@ async def update_hub_app(
                     raise AppInstallError("app_operation_conflict", "Failed to stop application instances")
         _reject_busy_editor(current, editor_is_busy)
 
-        # Keep the old working tree intact in the backup, including any user edits.
         await asyncio.to_thread(_copy_preserved_paths, destination, staged.destination)
         _reject_busy_editor(current, editor_is_busy)
         if _directory_identity(destination) != old_identity:
@@ -1061,6 +1087,7 @@ async def update_hub_app(
         operation.update(
             record=new_record,
             backup=str(backup),
+            temporary_backup=True,
             old_identity=old_identity,
             old_manifest=asdict(current),
             old_record=record,
@@ -1119,10 +1146,14 @@ async def update_hub_app(
             raise AppInstallError("app_artifact_changed", str(exc)) from exc
         raise
 
-    _cleanup_stage(operation)
-    _remove_operation(operation_dir, operation["job_id"])
+    try:
+        await asyncio.to_thread(_cleanup_update_backup, operation, operation_dir)
+        _cleanup_stage(operation)
+        _remove_operation(operation_dir, operation["job_id"])
+    except (OSError, RuntimeError, ValueError):
+        logger.exception("Failed to clean up committed app update %s", operation["job_id"])
     progress("done")
-    return {"app_id": app_id, "version": detail.version, "updated": True, "backup_dir": str(backup)}
+    return {"app_id": app_id, "version": detail.version, "updated": True}
 
 
 def _updated_record(
@@ -1287,8 +1318,7 @@ def _cleanup_error_code(error: Exception) -> str:
 def _cleanup_uninstalled_files(
     manifest: AppManifest,
     record: dict[str, Any] | None,
-) -> tuple[str, str, str, str]:
-    preserved_dir = ""
+) -> tuple[str, str, str]:
     try:
         if not record:
             raise AppInstallError("install_path_conflict", "Cannot verify ownership of installation directory")
@@ -1305,84 +1335,60 @@ def _cleanup_uninstalled_files(
             raise AppInstallError("install_path_conflict", "Cannot verify ownership of installation directory")
         reason = _protected_directory_reason(work_dir)
         if reason:
-            return "", "", reason, "protected_directory"
+            return "", reason, "protected_directory"
         if not _owns_release(work_dir, release_id):
             raise AppInstallError("install_path_conflict", "Cannot verify ownership of installation directory")
-        if any((work_dir / name).exists() or (work_dir / name).is_symlink() for name in ("data", ".git")):
-            archive = _archive_root(install_root) / f"{work_dir.name}-{uuid.uuid4().hex}"
-            archive.mkdir()
-            _copy_preserved_paths(work_dir, archive)
-            preserved_dir = str(archive)
-        if not _owns_release(work_dir, release_id):
-            raise AppInstallError("install_path_conflict", "Application directory changed during uninstall")
         _remove_tree(work_dir)
     except (OSError, RuntimeError, ValueError) as exc:
         logger.warning("Local cleanup failed after uninstalling %s: %s", manifest.app_id, exc)
         code = _cleanup_error_code(exc)
-        return "", preserved_dir, str(exc) or "Local application files could not be removed", code
-    return str(work_dir), preserved_dir, "", ""
+        return "", str(exc) or "Local application files could not be removed", code
+    return str(work_dir), "", ""
 
 
-def cleanup_local_app_files(manifest: AppManifest, storage: MarketStorage) -> tuple[str, str, str, str]:
+def cleanup_local_app_files(manifest: AppManifest, storage: MarketStorage) -> tuple[str, str, str]:
     """Remove a local app program directory after explicit user confirmation.
 
-    Returns ``(removed_dir, preserved_dir, cleanup_warning, cleanup_code)``.
+    Returns ``(removed_dir, cleanup_warning, cleanup_code)``.
     Local apps may point at a user source directory, so the caller must have
-    confirmed the deletion; ``data`` and ``.git`` are archived first. The
+    confirmed deletion of all files, including ``data`` and ``.git``. The
     install root, archive directories, protected directories and directories
     still used by another registration are always kept.
     """
     if not manifest.work_dir:
-        return "", "", "", ""
+        return "", "", ""
     work_dir = Path(manifest.work_dir).expanduser()
-    preserved_dir = ""
     try:
         if not work_dir.exists() and not work_dir.is_symlink():
-            return "", "", "", ""
+            return "", "", ""
         install_root = default_install_root(os.environ.get("APP_MARKET_INSTALL_ROOT", ""))
         identity = _directory_identity(work_dir)
-        under_install_root = work_dir.is_relative_to(install_root)
         archived = any(part.casefold() == ".app-archive" for part in work_dir.parts)
         if not identity:
             return (
-                "",
                 "",
                 f"The application directory could not be verified and was kept: {work_dir}",
                 "unverified_directory",
             )
         if install_root.is_relative_to(work_dir) or archived:
-            return "", "", "The application install root or archive directory cannot be removed", "protected_directory"
+            return "", "The application install root or archive directory cannot be removed", "protected_directory"
         reason = _protected_directory_reason(work_dir)
         if reason:
-            return "", "", reason, "protected_directory"
+            return "", reason, "protected_directory"
         if storage.has_overlapping_work_dir(work_dir):
             return (
-                "",
                 "",
                 "The application directory is still used by another application",
                 "directory_in_use",
             )
-        if any((work_dir / name).exists() or (work_dir / name).is_symlink() for name in ("data", ".git")):
-            archive_root = _archive_root(install_root if under_install_root else work_dir.parent)
-            archive = archive_root / f"{work_dir.name}-{uuid.uuid4().hex}"
-            archive.mkdir()
-            _copy_preserved_paths(work_dir, archive)
-            preserved_dir = str(archive)
         if _directory_identity(work_dir) != identity:
             raise AppInstallError("install_path_conflict", "Application directory changed during cleanup")
-        if storage.has_overlapping_work_dir(work_dir):
-            return (
-                "",
-                preserved_dir,
-                "The application directory is still used by another application",
-                "directory_in_use",
-            )
         _remove_tree(work_dir)
     except (OSError, RuntimeError, ValueError) as exc:
         logger.warning("Local app cleanup failed for %s: %s", manifest.app_id, exc)
         code = _cleanup_error_code(exc)
-        return "", preserved_dir, str(exc) or "Local application files could not be removed", code
-    return str(work_dir), preserved_dir, "", ""
+        return "", str(exc) or "Local application files could not be removed", code
+    return str(work_dir), "", ""
 
 
 async def uninstall_hub_app(
@@ -1405,19 +1411,19 @@ async def uninstall_hub_app(
     if not await manager.service.delete_app(app_id) or manager.service.get_app(app_id) is not None:
         raise AppInstallError("app_operation_conflict", "Failed to remove application from App Market")
 
-    removed_dir = preserved_dir = cleanup_warning = cleanup_code = ""
+    removed_dir = cleanup_warning = cleanup_code = ""
     if remove_files and manifest.work_dir and manager.storage.contains_local_app(Path(manifest.work_dir)):
         cleanup_warning = "The installation directory is still used by a local application"
         cleanup_code = "directory_in_use"
     elif remove_files:
-        removed_dir, preserved_dir, cleanup_warning, cleanup_code = await asyncio.to_thread(
+        removed_dir, cleanup_warning, cleanup_code = await asyncio.to_thread(
             _cleanup_uninstalled_files, manifest, record,
         )
     return {
         "app_id": app_id,
         "removed_files": bool(removed_dir),
         "removed_dir": removed_dir,
-        "preserved_dir": preserved_dir,
+        "preserved_dir": "",
         "project_retained": True,
         "work_dir": manifest.work_dir,
         "cleanup_warning": cleanup_warning,
