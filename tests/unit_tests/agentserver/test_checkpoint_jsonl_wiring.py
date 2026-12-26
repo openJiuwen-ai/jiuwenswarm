@@ -1229,7 +1229,7 @@ async def test_jsonl_default_segment_bytes_delegates_to_sdk_without_injecting_ov
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ):
-    """Without YAML/env override, conf omits max_segment_bytes and inherits agent-core default."""
+    """Without YAML/env override, conf omits max_segment_bytes and inherits the 8 MiB SDK default."""
     from openjiuwen.core.session.checkpointer.jsonl import DEFAULT_MAX_SEGMENT_BYTES
 
     default_dir = tmp_path / "default_seg_cp"
@@ -1243,6 +1243,7 @@ async def test_jsonl_default_segment_bytes_delegates_to_sdk_without_injecting_ov
     cp = await checkpoint_db.create_or_reuse_checkpointer("jsonl", conf)
     try:
         assert cp.options.max_segment_bytes == DEFAULT_MAX_SEGMENT_BYTES
+        assert cp.options.max_segment_bytes == 8 * 1024 * 1024
     finally:
         await _close_checkpointer_if_possible(cp)
 
