@@ -458,12 +458,6 @@ async def _handle_session_lifecycle_action(
         for sid in ids:
             try:
                 result = await service.session(sid, action, request.channel_id or "")
-                if (
-                    action == "delete"
-                    and isinstance(result, dict)
-                    and result.get("ok", True)
-                ):
-                    await purge_team_occupancy_after_session_delete(sid)
                 results.append(result)
             except lc.LifecycleError as exc:
                 results.append(

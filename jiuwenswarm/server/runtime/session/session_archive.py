@@ -56,6 +56,39 @@ def _run_lifecycle_io(func, *args, **kwargs):
     return _finish_before_unlock(asyncio.to_thread(func, *args, **kwargs))
 
 
+async def _release_deleted_session_quota(session_id: str, metadata: dict) -> None:
+    """Release only the deleted Cluster session's occupancy, including on recovery."""
+    from agent_gateway.common.mode_matrix import is_team_mode
+    from jiuwenswarm.common.edition import is_enterprise
+
+    if not is_enterprise() or not is_team_mode(metadata.get("mode")):
+        return
+
+    from jiuwenswarm.enterprise.team.session_cleanup import purge_team_for_deleted_session
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+    from jiuwenswarm.runtime.session_delete import TEAM_DELETION_GATE
+    from jiuwenswarm.server.runtime.team_binding_store import get_team_binding_store
+
+    # A restarted finalizer may only have the persisted session owner.
+    owner = str(metadata.get("user_id") or "").strip()
+    caller = TenantContext.current_user_id()
+    if not (caller or owner) or (caller and owner and caller != owner):
+        return
+
+    team_name = str(metadata.get("team_name") or "").strip()
+    async with TEAM_DELETION_GATE.mutation_lock(team_name):
+        binding = await _run_lifecycle_io(get_team_binding_store().get, team_name)
+        shared = binding is not None and any(sid != session_id for sid in binding.session_ids)
+        # Never look up a purge target by the display name, which can be reused.
+        await _run_lifecycle_io(
+            purge_team_for_deleted_session,
+            session_id=session_id,
+            owner_user_id=caller or owner,
+            require_owner=True,
+            session_only=shared,
+        )
+
+
 def _session_project_id(session_id: str) -> str:
     return lc.project_id_for(lc.raw_metadata(session_id))
 
@@ -769,7 +802,7 @@ class SessionArchiveService:
                 )
             # Persist this boundary before mailbox cleanup so a retry after
             # deletion never repeats destructive Runtime work or reopens FIFO.
-            await _run_lifecycle_io(
+            operation = await _run_lifecycle_io(
                 lc.update,
                 "session",
                 session_id,
@@ -819,6 +852,7 @@ class SessionArchiveService:
         mailbox = self._session_message_service()
         if mailbox is not None:
             await mailbox.on_target_deleted(session_id)
+        await _release_deleted_session_quota(session_id, operation.get("delete_metadata") or {})
         payload = dict(session_id=session_id, ok=True, project_id=project_id)
         await _run_lifecycle_io(
             lc.complete, "session", session_id, deleted=True, result=payload
