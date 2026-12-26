@@ -134,6 +134,7 @@ class MemoryPortalService:
                 async with self._lock:
                     await self._configure(config)
                     if not portal_enabled(config):
+                        logger.info("Memory Portal open refused: portal or builtin memory disabled")
                         return {**result, "status": "disabled", "code": "not_enabled"}
                     local_operator = (
                         get_jiuwen_builtin_mode(config) == "local" and not is_enterprise()
@@ -145,6 +146,9 @@ class MemoryPortalService:
                         agent_id = memory_provider_identity(config)["agent_id"]
                         install_id = local_memory_install_id(get_jiuwen_builtin_config(config))
                         if not install_id:
+                            logger.warning(
+                                "Memory Portal open unavailable: no local memory install id configured"
+                            )
                             return {**result, "status": "unavailable", "code": "portal_unavailable"}
                         result["agent"] = agent_id
                         url = await asyncio.to_thread(
@@ -159,6 +163,10 @@ class MemoryPortalService:
                         result["agent"] = record.agent
                         url = await record.open_portal()
                     if not url:
+                        logger.warning(
+                            "Memory Portal open unavailable: resolved no portal URL for agent %s",
+                            result.get("agent") or "<none>",
+                        )
                         return {**result, "status": "unavailable", "code": "portal_unavailable"}
                     parsed = urlsplit(url)
                     has_credentials = bool(parsed.username or parsed.password)
@@ -203,9 +211,16 @@ class MemoryPortalService:
                         url = parsed._replace(scheme="", netloc="").geturl()
                     return {**result, "status": "ready", "url": url}
         except (ImportError, AttributeError):
+            logger.warning("Memory Portal open unavailable: memory portal dependencies missing")
             return {**result, "status": "unavailable", "code": "dependency_unavailable"}
         except TimeoutError:
             return {**result, "status": "unavailable", "code": "timeout"}
+        except ValueError as exc:
+            # Subsystem ValueErrors carry fixed, secret-free messages that name
+            # the refused precondition (listener not running, endpoint changed,
+            # malformed URLs); logging them turns silent refusals diagnosable.
+            logger.warning("Memory Portal open refused (%s)", exc)
+            return {**result, "status": "unavailable", "code": "portal_unavailable"}
         except Exception as exc:
             # URLs, launch tokens and model/service keys must not enter logs or errors.
             logger.warning("Memory Portal request failed (%s)", type(exc).__name__)
