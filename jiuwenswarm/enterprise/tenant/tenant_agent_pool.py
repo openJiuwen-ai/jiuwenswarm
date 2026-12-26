@@ -23,6 +23,9 @@ from jiuwenswarm.enterprise.tenant.tenant_paths import (
     seed_tenant_agent_workspace,
 )
 from jiuwenswarm.enterprise import is_enterprise
+from jiuwenswarm.enterprise.capabilities.workspace.asset_reconciler import (
+    ControlPlaneAssetSync,
+)
 from jiuwenswarm.enterprise.tenant.async_lru_cache import AsyncLRUCache
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.server.runtime.agent_manager import AgentManager
@@ -130,6 +133,7 @@ class TenantAgentPool:
         self._global_lock = asyncio.Lock()
         # 强引用 put_nowait 触发的 dispose Task，避免 asyncio 弱引用导致 cleanup 未跑完被 GC。
         self._dispose_tasks: set[asyncio.Task[None]] = set()
+        self._asset_sync = ControlPlaneAssetSync()
         if is_enterprise():
             logger.info(
                 "[TenantAgentPool] enterprise cache limits: max_size=%s ttl_seconds=%s",
@@ -171,6 +175,7 @@ class TenantAgentPool:
             )
         self._locks.clear()
         self._lock_loops.clear()
+        self._asset_sync.reset_cache()
 
     async def touch_manager_if_same(
         self, tenant_key: str, manager: AgentManager
@@ -333,6 +338,33 @@ class TenantAgentPool:
 
         return extract_triple(request)
 
+    async def _reconcile_tenant_workspace_assets(
+        self,
+        tenant_key: str,
+        *,
+        group_id: str | None = None,
+        bot_id: str | None = None,
+        user_id: str | None = None,
+        force: bool = False,
+    ) -> None:
+        """Converge tenant workspace assets from control-plane PG desired state."""
+        if not is_enterprise() or not self._asset_sync.is_enabled():
+            return
+        resolved_group = group_id or TenantContext.current_group_id()
+        resolved_bot = bot_id or TenantContext.current_bot_id() or "default"
+        resolved_user = user_id or TenantContext.current_user_id()
+        if not resolved_group or not resolved_user:
+            return
+        tenant_root = get_multi_tenant_user_workspace_dir(tenant_key)
+        workspace = tenant_root / "agent" / "workspace"
+        await self._asset_sync.reconcile_workspace(
+            workspace,
+            tenant_id=resolved_group,
+            user_id=resolved_user,
+            assistant_id=resolved_bot,
+            force=force,
+        )
+
     async def _ensure_agent_manager(self, tenant_key: str) -> AgentManager:
         """确保 ``tenant_key`` 对应的 AgentManager 已创建（双检锁 + LRU）."""
         cache_key = tenant_key
@@ -342,6 +374,7 @@ class TenantAgentPool:
             if cached is not None:
                 if is_enterprise():
                     await self._ensure_tenant_mcp_builtins(tenant_key)
+                    await self._reconcile_tenant_workspace_assets(tenant_key)
                 return cached
 
             logger.info(
@@ -353,6 +386,7 @@ class TenantAgentPool:
             if is_enterprise():
                 tenant_root = get_multi_tenant_user_workspace_dir(tenant_key)
                 await asyncio.to_thread(seed_tenant_agent_workspace, tenant_root)
+                await self._reconcile_tenant_workspace_assets(tenant_key, force=True)
 
             manager = AgentManager()
             await self._agent_wrappers.put(cache_key, manager)
@@ -546,6 +580,7 @@ class TenantAgentPool:
         await self._agent_wrappers.clear()
         self._locks.clear()
         self._lock_loops.clear()
+        self._asset_sync.reset_cache()
         logger.info("[TenantAgentPool] Cleanup complete")
 
     def iter_agent_managers_nowait(self) -> list[AgentManager]:

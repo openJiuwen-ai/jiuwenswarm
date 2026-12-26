@@ -95,6 +95,12 @@ location ^~ /manager-api/v1/user-console/ {
     rewrite ^/manager-api/(.*)$ /api/$1 break;
     proxy_pass $web_server_target;
 }
+location ^~ /manager-api/v1/workspace-assets/admin { return 404; }
+location ^~ /manager-api/v1/workspace-assets/internal { return 404; }
+location ^~ /manager-api/v1/workspace-assets/ {
+    rewrite ^/manager-api/(.*)$ /api/$1 break;
+    proxy_pass $web_server_target;
+}
 location = /manager-api { return 404; }
 location ^~ /manager-api/ { return 404; }
 location = /file-api { return 307 /file-api/; }
@@ -145,6 +151,11 @@ if [ "${JIUWENSWARM_EDITION:-personal}" = "enterprise" ]; then
     fi
     cat >> "$CONF" <<EOF_MANAGER
 location ^~ /manager-api/v1/user-console/ {
+    ${manager_proxy}
+}
+location ^~ /manager-api/v1/workspace-assets/admin { return 404; }
+location ^~ /manager-api/v1/workspace-assets/internal { return 404; }
+location ^~ /manager-api/v1/workspace-assets/ {
     ${manager_proxy}
 }
 location = /manager-api { return 404; }

@@ -14,6 +14,11 @@ import { isEnterprise } from '../edition';
 import { resolveUserId } from '../utils/userId';
 import { WebHttpClient } from './webHttpClient';
 import { readStoredSessionId } from './authClient';
+import { managerAuthenticatedFetch } from '../auth/manager/authSession';
+import {
+  dispatchEnterpriseControlPlaneAssetRequest,
+  isEnterpriseControlPlaneAssetMethod,
+} from '../features/workspaceAssets/controlPlaneBridge';
 import i18n from '../i18n';
 import { appendRuntimeScopeQuery } from './runtimeScope';
 import { withExpertUiLanguage } from './expertUiLanguage';
@@ -391,6 +396,11 @@ class WebClient {
     params?: Record<string, unknown>,
     options: WebRequestOptions = {},
   ): Promise<T> {
+    if (isEnterprise() && isEnterpriseControlPlaneAssetMethod(method)) {
+      return dispatchEnterpriseControlPlaneAssetRequest<T>(method, params ?? {}, {
+        fetcher: (input, init) => managerAuthenticatedFetch(input, init ?? {}),
+      });
+    }
     await this.ensureReady();
     await this.waitForClientContext();
 

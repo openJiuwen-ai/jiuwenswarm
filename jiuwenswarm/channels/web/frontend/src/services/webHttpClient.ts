@@ -36,6 +36,10 @@ export {
 import { hasManagerSessionCredentials, getManagerAccessToken, managerAuthenticatedFetch } from '../auth/manager/authSession';
 import { isLoginAuthSimulateEnabled } from '../auth/config';
 import { classifyCronLiveEvent, waitForCronHistory } from '../features/cron/cronLiveEvent';
+import {
+  dispatchEnterpriseControlPlaneAssetRequest,
+  isEnterpriseControlPlaneAssetMethod,
+} from '../features/workspaceAssets/controlPlaneBridge';
 import { setTeamSessionLive } from './sessionLive';
 import { useChatStore } from '../stores/chatStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -890,6 +894,11 @@ export class WebHttpClient {
     params?: Record<string, unknown>,
     options: WebRequestOptions = {}
   ): Promise<T> {
+    if (isEnterprise() && isEnterpriseControlPlaneAssetMethod(method)) {
+      return dispatchEnterpriseControlPlaneAssetRequest<T>(method, params ?? {}, {
+        fetcher: (input, init) => this.authenticatedFetch(input, init ?? {}),
+      });
+    }
     await this.ensureReady();
     if (this.state !== 'ready') {
       throw this.createWebError(
@@ -1189,13 +1198,15 @@ export class WebHttpClient {
 
   private async openConnection(): Promise<void> {
     const requestId = this.generateRequestId();
-    this.connectAbort = new AbortController();
+    const controller = new AbortController();
+    this.connectAbort = controller;
+    const timer = window.setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
     const url = `${getGatewayHttpBase().replace(/\/+$/, '')}/connection/status`;
     try {
       const response = await this.authenticatedFetch(url, {
         method: 'GET',
         headers: this.identityHeaders(requestId, {}),
-        signal: this.connectAbort.signal,
+        signal: controller.signal,
       });
       const unwrapped = unwrapHttpUnary(await this.readJson(response), response.status);
       if (!unwrapped.ok) {
@@ -1222,8 +1233,11 @@ export class WebHttpClient {
       }
       throw this.asWebError(error, requestId, true);
     } finally {
-      this.connectAbort = null;
-      this.connectPromise = null;
+      window.clearTimeout(timer);
+      if (this.connectAbort === controller) {
+        this.connectAbort = null;
+        this.connectPromise = null;
+      }
     }
   }
 
