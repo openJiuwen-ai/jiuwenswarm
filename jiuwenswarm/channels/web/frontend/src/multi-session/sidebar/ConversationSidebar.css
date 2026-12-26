@@ -1228,9 +1228,9 @@
 .project-folders__options {
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-between;
 }
 .project-folders__options button { background: transparent; text-align: start; }
+.project-folders__add { flex-grow: 1; }
 .project-folders__manual { color: var(--color-text-secondary); font-size: 13px; }
 .project-folders__options button:disabled,
 .conversation-project-directories__button:disabled { opacity: .5; cursor: default; }
