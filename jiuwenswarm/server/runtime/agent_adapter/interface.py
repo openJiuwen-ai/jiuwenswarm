@@ -3184,6 +3184,8 @@ class JiuWenSwarm:
             ReqMethod.ASSETS_IMPORT,
             ReqMethod.ASSETS_STAGE_LOCAL,
             ReqMethod.ASSETS_STAGE_URL,
+            ReqMethod.AGENT_TEMPLATES_EXPORT_LOCAL,
+            ReqMethod.AGENT_GROUPS_EXPORT_LOCAL,
         ):
             return None
         return await self._get_management_requests().handle_assets_package_request(request)

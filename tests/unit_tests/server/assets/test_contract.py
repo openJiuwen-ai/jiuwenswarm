@@ -19,11 +19,13 @@ from jiuwenswarm.server.runtime.assets.contract import (
 
 
 def test_req_method_members_registered() -> None:
-    """assets.export / assets.import 已注册进 ReqMethod。"""
+    """assets.export / assets.import 及发布说明的 export_local 别名已注册进 ReqMethod。"""
     from jiuwenswarm.common.schema.message import ReqMethod
 
     assert ReqMethod.ASSETS_EXPORT.value == "assets.export"
     assert ReqMethod.ASSETS_IMPORT.value == "assets.import"
+    assert ReqMethod.AGENT_TEMPLATES_EXPORT_LOCAL.value == "agent_templates.export_local"
+    assert ReqMethod.AGENT_GROUPS_EXPORT_LOCAL.value == "agent_groups.export_local"
 
 
 def test_kind_enum_is_fixed_five_kinds() -> None:
