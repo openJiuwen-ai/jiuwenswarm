@@ -26,7 +26,7 @@ designs: [D-20261223-1209-session-create]
 ## 1. 创建调用链
 
 1. 客户端使用原有的 `session.create` 或 `POST /api/v1/sessions`。创建请求和回执格式保持不变。
-2. `RuntimeSessionProvisioner` 在原有创建校验通过后，按解析出的 `mode`、`work_mode` 检查插件订阅。所有模式都可匹配，集群旧别名仍映射为规范模式名。预热条件独立计算。无匹配时不构造事件。独立群聊 `group.create` 通过内部 `is_group_chat` 标记保留自己的生命周期。
+2. `RuntimeSessionProvisioner` 在原有创建校验通过后，统一用 `deprecate_mode(canonical_mode)` 得到事件的 `mode`，与 `work_mode` 一起匹配订阅并传给 Handler。原有路由和预热仍使用原来的模式值。无匹配时不构造事件。独立群聊 `group.create` 通过内部 `is_group_chat` 标记保留自己的生命周期。
 3. `AgentManager` 沿用原有的创建令牌判重。有匹配订阅时，相同令牌的请求串行通过创建检查，避免异步 Handler 等待期间另一请求重复执行。
 4. 仅当已分配 ID 且需要首次写入时，`before_create` 绑定 `SessionContext` 并触发事件。USER 和可选 BUILTIN 可以继续或拒绝，默认 CORE 返回 `True`。创建事件将 Handler 异常转换为拒绝，避免通用总线跳过失败的检查。
 5. 完整事件链放行后，平台将插件提交的字段交给 `init_session_metadata`，与原有元数据一起首次落盘。集群随后沿用 `_prepare_create_owner` 和 TeamManager 的 `prepare_session_switch`。拒绝时丢弃暂存字段，跳过团队准备，走既有清理路径。插件自己的外部操作由插件管理。
@@ -43,6 +43,7 @@ designs: [D-20261223-1209-session-create]
 ## 3. 验证
 
 - [创建测试](../../../tests/unit_tests/runtime/test_session_create_provisioner.py)覆盖预热命中、集群准备前保存、仅订阅时不生成空字段、并发重试和拒绝后释放占用。
+- 在隔离 Worker 上通过 HTTP 和 WebSocket 验证 Code 模式下的 `agent.plan`、`code.plan`、`agent.code.plan` 均命中同一个精确订阅。用同一令牌并发提交新旧名称，放行时只创建一次，拒绝时两次请求均失败且无存档。
 - 在隔离进程中验证 Work、Code 下单 Agent、集群和 PTC 的普通及计划模式，另含 Design 和独立 Normal，共 14 种。按原有条件启用 PTC、创建 Design 项目。无订阅均可创建，通配订阅首次保存前各触发一次，同令牌重试不重复触发。换成拒绝插件后，14 种均无存档。
 - 同时安装三个插件。订阅 `{}` 的 Handler 仅在 `agent.code.plan` 写入字段，另外两个插件分别以 `work_mode=code`、`mode=team.design` 匹配 6 种和 1 种模式。
 - [元数据测试](../../../tests/unit_tests/extensions_v2/test_session_metadata.py)核对空写入、同名键覆盖、对象整体替换、写入空值、平台字段保持不变，以及旧快照写回时保留最新的扩展数据。

@@ -200,6 +200,22 @@ async def test_team_create_hook_precedes_metadata_and_team_prepare(creation_poli
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["agent.plan", "code.plan", "agent.code.plan"])
+async def test_create_hook_matches_code_plan_aliases(creation_policy, mode):
+    bus, provisioner, _ = creation_policy
+    calls = []
+
+    async def observe(event, ops, next_handler):
+        calls.append(event.event_input.mode)
+        return await next_handler(event)
+
+    bus.register_event_handler("session.create", observe, {"mode": "agent.code.plan"})
+    prepared = await provisioner.prepare_session_create(_input(mode=mode, work_mode="code"))
+    assert calls == ["agent.code.plan"]
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["agent", "agent.work.plan", "normal"])
 async def test_create_hook_runs_once_on_concurrent_retry(creation_policy, mode):
     bus, provisioner, path = creation_policy

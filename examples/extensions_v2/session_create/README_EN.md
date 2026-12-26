@@ -21,7 +21,7 @@ The host stages the fields during `session.create` and includes them in the firs
 
 The default `{}` matches every mode created through `session.create`. Each Team session triggers the event once for the main session. Group chats use the separate `group.create` lifecycle.
 
-Use `{"work_mode": "code"}` to match all Code sessions or `{"mode": "agent.code.plan"}` to match single-agent Code Plan sessions. You can also keep `{}` and decide when to write inside your handler.
+Use `{"work_mode": "code"}` to match all Code sessions or `{"mode": "agent.code.plan"}` to match single-agent Code Plan sessions. In Code mode, the legacy names `agent.plan` and `code.plan` also match this subscription. The handler receives `agent.code.plan` in all three cases. You can also keep `{}` and decide when to write inside your handler.
 
 ```python
 async def on_create(self, event, ops, next_handler):

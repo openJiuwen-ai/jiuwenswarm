@@ -1007,8 +1007,7 @@ class RuntimeSessionProvisioner:
             if not provision_input.is_group_chat:
                 from jiuwenswarm.server.runtime.session.create_events import select_create_handler
 
-                # Normalize legacy Team aliases for matching without changing routing or prewarm.
-                event_mode = deprecate_mode(canonical_mode) if resolved.is_team else canonical_mode
+                event_mode = deprecate_mode(canonical_mode)
                 before_create = select_create_handler(provision_input, event_mode, final_work_mode)
 
             if explicit_tui_session:

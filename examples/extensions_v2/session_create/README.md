@@ -21,7 +21,7 @@ async def on_create(self, event, ops, next_handler):
 
 默认的 `{}` 匹配所有通过 `session.create` 新建的会话。集群按主会话触发一次。独立群聊使用 `group.create`，有自己的生命周期。
 
-只关注 Code 工作模式时，将注册条件改为 `{"work_mode": "code"}`。只关注单 Agent 的 Code Plan 时，可使用 `{"mode": "agent.code.plan"}`。也可以保留 `{}`，在自己的 Handler 中决定何时写入。
+只关注 Code 工作模式时，将注册条件改为 `{"work_mode": "code"}`。只关注单 Agent 的 Code Plan 时，可使用 `{"mode": "agent.code.plan"}`。在 Code 下，旧名称 `agent.plan` 和 `code.plan` 也会命中这个订阅，Handler 收到的模式统一为 `agent.code.plan`。也可以保留 `{}`，在自己的 Handler 中决定何时写入。
 
 ```python
 async def on_create(self, event, ops, next_handler):
