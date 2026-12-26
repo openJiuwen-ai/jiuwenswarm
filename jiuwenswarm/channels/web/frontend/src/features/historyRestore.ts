@@ -67,6 +67,7 @@ const ALLOWED_ASSISTANT_EVENT_TYPES = new Set([
   'chat.final',
   'chat.tool_call',
   'chat.tool_result',
+  'chat.ptc_activity',
   'chat.usage_summary',
   'chat.file',
   'chat.subtask_update',
