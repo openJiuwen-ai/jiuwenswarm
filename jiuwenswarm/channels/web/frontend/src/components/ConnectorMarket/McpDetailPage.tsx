@@ -11,6 +11,7 @@ import { Unlink2, Trash2, Wrench, Terminal, AlertCircle, Info, ExternalLink, Pen
 // 用在"删除"上不对，见下方按钮渲染处的 icon 条件。
 import { detailCacheKey, useConnectorStore } from '../../stores/connectorStore';
 import { Button, DetailPromptChip, DetailSection, EntityHeader, PageCard } from '../ui';
+import { MarkdownRenderer } from '../MarkdownRenderer';
 import { ConnectTokenModal } from './ConnectTokenModal';
 import { CliAuthModal } from './CliAuthModal';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -681,7 +682,12 @@ export function McpDetailPage({
           titleTestId="connector-market-mcp-detail-basic-info-title"
           title={t('connectorMarket.detail.sections.basicInfo')}
         >
-          <p>{detail?.description ?? connector.description ?? ''}</p>
+          {/* Hub 详情是 Markdown。普通 <p> 会把换行收成空格，# 和代码围栏也会原样显示。 */}
+          <MarkdownRenderer
+            content={detail?.description ?? connector.description ?? ''}
+            className="chat-text chat-markdown"
+            testId="connector-market-mcp-detail-basic-info"
+          />
         </DetailSection>
 
         {updatedAt && (
