@@ -56,7 +56,7 @@ async def _register_resources(channel: socket.socket, resources: RunResources) -
         except BlockingIOError:
             ready = loop.create_future()
 
-            def readable() -> None:
+            def readable(ready: "asyncio.Future[None]" = ready) -> None:
                 if not ready.done():
                     ready.set_result(None)
 
