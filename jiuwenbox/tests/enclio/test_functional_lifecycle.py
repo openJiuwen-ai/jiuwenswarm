@@ -13,7 +13,7 @@ import pytest
 from test_functional_boundaries import command, successful
 from quality_observation import TREE_HOLD, counters, wait_until
 
-from jiuwenbox.enclio import CommandRequest, Endpoint, LiteSandboxEngine, Mount, Network
+from jiuwenbox.enclio import Endpoint, LiteSandboxEngine, Mount, Network
 
 
 pytestmark = pytest.mark.asyncio
