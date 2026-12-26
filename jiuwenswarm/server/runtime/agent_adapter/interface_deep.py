@@ -3227,6 +3227,7 @@ class JiuWenSwarmDeepAdapter:
         )
         self._avatar_rail: Any = None
         self._memory_forbidden_rail: Any = None
+        self._clouddoc_file_guard_rail: Any = None
         self._tool_cards = None
         self._evolution_watcher_tasks: set[asyncio.Task] = set()
         self._ttse_cleanup_tasks: set[asyncio.Task] = set()
@@ -13108,6 +13109,17 @@ class JiuWenSwarmDeepAdapter:
         return CronStorageRail(is_cron_session, lambda: self._sys_operation_card)
 
     @staticmethod
+    def _build_clouddoc_file_guard_rail() -> Any | None:
+        """Build the guard that keeps generic tools off co-scribe's files and documents."""
+        try:
+            from jiuwenswarm.clouddoc.host.file_guard import CloudDocFileGuardRail
+
+            return CloudDocFileGuardRail()
+        except Exception as exc:  # noqa: BLE001 - a missing guard must not stop assembly
+            logger.warning("[JiuWenSwarmDeepAdapter] CloudDocFileGuardRail create failed: %s", exc)
+            return None
+
+    @staticmethod
     def _build_memory_forbidden_rail() -> Any | None:
         """Build the execution-time sensitive-memory write guard."""
         try:
@@ -13736,6 +13748,7 @@ class JiuWenSwarmDeepAdapter:
             _RailBuildInfo("_cron_budget_rail", self._build_cron_budget_rail),
             _RailBuildInfo("_avatar_rail", self._build_avatar_rail),
             _RailBuildInfo("_memory_forbidden_rail", self._build_memory_forbidden_rail),
+            _RailBuildInfo("_clouddoc_file_guard_rail", self._build_clouddoc_file_guard_rail),
             _RailBuildInfo("_cron_storage_rail", self._build_cron_storage_rail),
             *([] if self._leaves_out(Capability.SUBAGENTS) else [_RailBuildInfo(
                 "_subagent_rail",
@@ -14937,6 +14950,8 @@ class JiuWenSwarmDeepAdapter:
             rails_list.append(self._avatar_rail)
         if self._memory_forbidden_rail is not None:
             rails_list.append(self._memory_forbidden_rail)
+        if self._clouddoc_file_guard_rail is not None:
+            rails_list.append(self._clouddoc_file_guard_rail)
         if not self._permission_state.permission_update_in_progress and self._permission_rail is not None:
             self._bind_skill_read_roots()
             rails_list.append(self._permission_rail)

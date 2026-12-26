@@ -141,3 +141,17 @@ def test_every_permission_rail_build_carries_the_snapshot():
     for call in re.finditer(r"self\._permission_rail = build_permission_rail\(", src):
         body = src[call.end(): src.index("\n            )", call.end())]
         assert "unattended_clouddoc=self._clouddoc.turn_snapshot" in body
+
+
+def test_the_file_guard_is_in_the_build_table_and_survives_a_reload():
+    """The rail table builds it once; a hot reload re-collects the adapter's rails
+    from ``_get_current_agent_rails``, and a rail missing there is dropped from the
+    agent until the session is rebuilt.
+    """
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep
+
+    adapter = interface_deep.JiuWenSwarmDeepAdapter
+    reload_src = inspect.getsource(adapter._get_current_agent_rails)
+    assert "rails_list.append(self._clouddoc_file_guard_rail)" in reload_src
+    table_src = inspect.getsource(interface_deep)
+    assert '_RailBuildInfo("_clouddoc_file_guard_rail", self._build_clouddoc_file_guard_rail)' in table_src
