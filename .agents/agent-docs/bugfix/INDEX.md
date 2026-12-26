@@ -1719,6 +1719,7 @@ generated: true
 | [B_20261222_1803_knowledge-memory-theme-background](jiuwenswarm/channels/web/frontend/B_20261222_1803_knowledge-memory-theme-background.md) | B | 主题壁纸下知识页与记忆管理页不显示背景 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 的半透明派生，知识页改读已有的表面变量，记忆页把同一组变量传给内嵌的 Portal 文档，无独立 D。 |
 | [B_20261222_1818_capacity-notice-on-session-create](jiuwenswarm/channels/web/frontend/B_20261222_1818_capacity-notice-on-session-create.md) | B | 并发名额已满时新建对话只提示创建失败，不给容量原因 | wangmingqi | 无独立 D：只在 Web 界面给已有的容量类错误补一条可辨认的提示，不改前后端契约，无独立设计。 |
 | [B_20261224_2002_symphony-mermaid-labels](jiuwenswarm/channels/web/B_20261224_2002_symphony-mermaid-labels.md) | B | 编排流程图遇到带引号的节点标签时回退为源码 | lin-xiaoyu | 无独立 D：修复既有编排工具结果的前端展示，沿用 planned_graph 数据格式，无独立设计。 |
+| [B_20261227_0617_quoted-mermaid-fences](jiuwenswarm/channels/web/frontend/B_20261227_0617_quoted-mermaid-fences.md) | B | Markdown 引用块内已闭合的 Mermaid 图只显示源码 | taozhenyu | 无独立 D：修复现有 Markdown 图表渲染器对围栏闭合状态的判断，沿用原有分派规则，无独立设计。 |
 
 <a id="module-unclassified"></a>
 

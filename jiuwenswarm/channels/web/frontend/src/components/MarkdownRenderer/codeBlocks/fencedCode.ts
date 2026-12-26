@@ -27,14 +27,38 @@ function getCodeLanguage(className: string): string | null {
   return language || null;
 }
 
+function expandQuoteTabs(line: string): string {
+  if (!line.includes('\t')) return line;
+  // Markdown indentation uses four-column tab stops, including the quote markers.
+  return line.replace(/^[ >\t]+/, prefix => {
+    let expanded = '';
+    for (const char of prefix) {
+      expanded += char === '\t' ? ' '.repeat(4 - (expanded.length % 4)) : char;
+    }
+    return expanded;
+  });
+}
+
 export function isCompleteCodeFence(contentLines: string[], node?: PositionedMarkdownNode): boolean {
   const startLine = node?.position?.start?.line;
   const endLine = node?.position?.end?.line;
   if (!startLine || !endLine) return false;
 
-  const opener = contentLines[startLine - 1];
-  const closer = contentLines[endLine - 1];
+  let opener = contentLines[startLine - 1];
+  let closer = contentLines[endLine - 1];
   if (!opener || !closer) return false;
+
+  // Source lines retain blockquote markers. An extra '>' in the body is literal code.
+  const quotePrefix = /^ {0,3}> ?/;
+  if (quotePrefix.test(opener)) {
+    opener = expandQuoteTabs(opener);
+    closer = expandQuoteTabs(closer);
+    do {
+      if (!quotePrefix.test(closer)) return false;
+      opener = opener.replace(quotePrefix, '');
+      closer = closer.replace(quotePrefix, '');
+    } while (quotePrefix.test(opener));
+  }
 
   const openMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(opener);
   if (!openMatch) return false;
