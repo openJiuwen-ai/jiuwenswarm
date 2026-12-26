@@ -18,6 +18,7 @@ from openjiuwen.harness.rails import SecurityRail
 from openjiuwen.harness.rails.context_engineer.context_processor_rail import ContextProcessorRail
 
 from jiuwenswarm.agents.harness.common.rails import (
+    ContentModerationCommitRail,
     ContextOverflowRecoveryRail,
     JiuSwarmStreamEventRail,
     ResponsePromptRail,
@@ -266,6 +267,19 @@ def _build_context_overflow_recovery_rail() -> ContextOverflowRecoveryRail | Non
         logger.warning('[JiuWenClawDeepAdapter] ContextOverflowRecoveryRail create failed: %s', exc)
         recovery_rail = None
     return recovery_rail
+
+
+def _build_content_moderation_commit_rail() -> ContentModerationCommitRail | None:
+    """Build ContentModerationCommitRail for gateway content-moderation blocks."""
+    try:
+        moderation_rail = ContentModerationCommitRail()
+        logger.info('[JiuWenClawDeepAdapter] ContentModerationCommitRail create success')
+    except Exception as exc:
+        logger.warning(
+            '[JiuWenClawDeepAdapter] ContentModerationCommitRail create failed: %s', exc
+        )
+        moderation_rail = None
+    return moderation_rail
 
 
 def _build_security_rail() -> SecurityRail | None:

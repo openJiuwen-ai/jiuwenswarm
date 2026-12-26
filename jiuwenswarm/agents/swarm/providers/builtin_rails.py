@@ -26,6 +26,9 @@ from openjiuwen.agent_teams.harness.manifest import (
 )
 
 from jiuwenswarm.agents.harness.common.rails.avatar_rail import AvatarPromptRail
+from jiuwenswarm.agents.harness.common.rails.content_moderation_commit_rail import (
+    ContentModerationCommitRail,
+)
 from jiuwenswarm.agents.harness.common.rails.llm_retry_notify_rail import (
     TeamMemberNotifyingLLMRetryRail,
 )
@@ -50,6 +53,7 @@ TEAM_ACCEL_SYS = "swarm.team_accel_sys"
 STREAM_EVENT = "swarm.stream_event"
 AVATAR_PROMPT = "swarm.avatar_prompt"
 WORKSPACE_QUOTA = "swarm.workspace_quota"
+CONTENT_MODERATION = "swarm.content_moderation"
 TEAM_MEMBER_LLM_RETRY = "swarm.team_member_llm_retry"
 
 
@@ -126,6 +130,12 @@ harness_element(
     description="Blocks bash/exec when workspace quota is exhausted.",
     builder=WorkspaceQuotaRail,
 )
+harness_element(
+    kind=ElementKind.RAIL,
+    name=CONTENT_MODERATION,
+    description="Commits ReAct rounds only after the next model call passes gateway moderation.",
+    builder=ContentModerationCommitRail,
+)
 
 
 @harness_element(
@@ -148,5 +158,6 @@ __all__ = [
     "STREAM_EVENT",
     "AVATAR_PROMPT",
     "WORKSPACE_QUOTA",
+    "CONTENT_MODERATION",
     "TEAM_MEMBER_LLM_RETRY",
 ]

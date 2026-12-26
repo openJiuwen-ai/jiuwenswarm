@@ -343,6 +343,9 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         # 上下文溢出兜底：413/ModelArts.81001 input-token-limit 时
         # 由该 rail 设置 force_compact 并在重试前压缩上下文。正常请求不触发。
         "_context_overflow_recovery_rail",
+        # 风控延迟提交闸门：每轮先 pending，下一轮调用通过才提交；被敏感拦截
+        # 则摘掉 pending 轮并结束任务。正常请求不触发。
+        "_content_moderation_commit_rail",
         # 重试耗尽要发 chat.error：SDK 原版 rail 不通知，长任务失败时用户只看到“完成”。
         "_llm_retry_rail",
         # _filesystem_rail: SlimSysOperationRail（flash override），init() 注册

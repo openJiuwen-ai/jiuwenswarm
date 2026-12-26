@@ -20,6 +20,14 @@ from jiuwenswarm.server.runtime.session.session_history import (
     _write_records_to_path,
     flush_session_history,
 )
+from jiuwenswarm.server.runtime.session.moderation_state import (
+    ModerationState,
+    content_fingerprint,
+    is_summary_invalidated,
+    load_moderation_state,
+    normalize_message_content,
+    save_moderation_state,
+)
 
 if TYPE_CHECKING:
     from openjiuwen.harness import DeepAgent
@@ -121,6 +129,15 @@ def fork_session(
                 )
         except Exception as exc:
             logger.warning("fork: failed to add forked_from to history: %s", exc)
+
+    # A fork inherits the transcript; carry the commit boundary and dropped
+    # fingerprints too so restore skips the same content in the new session.
+    try:
+        moderation = load_moderation_state(source_session_id)
+        if moderation.has_state():
+            save_moderation_state(target_session_id, moderation)
+    except Exception as exc:
+        logger.warning("fork: failed to copy moderation state: %s", exc)
 
     from jiuwenswarm.server.runtime.session.session_metadata import (
         _current_timestamp,
@@ -752,8 +769,14 @@ def redo_session_files(
 
 def _build_context_messages_from_history(
     history_records: list[dict[str, Any]],
+    *,
+    session_id: str | None = None,
 ) -> tuple[list[Any], int]:
     """Convert history.jsonl records into a list of openjiuwen BaseMessage.
+
+    Records whose content was dropped by ``ContentModerationCommitRail`` are
+    skipped here, and compact summaries written before the drop are dropped:
+    reinjecting either would send the blocked content through the gateway again.
 
     history.json stores raw streaming events, NOT clean messages.
     A single user turn produces many records across multiple LLM API calls:
@@ -799,19 +822,64 @@ def _build_context_messages_from_history(
     context_messages: list[Any] = []
     skipped = 0
     reasoning_buffer: list[str] = []
+    reasoning_request_ids: set[str] = set()
     current_tool_calls: list[dict[str, Any]] = []
     # Track all tool_call_ids that have been emitted in AssistantMessages.
     # Used to detect orphaned tool_results (e.g. ask_user's preliminary
     # empty result that arrives before the actual chat.tool_call event).
     emitted_tool_call_ids: set[str] = set()
 
+    moderation_state: ModerationState = ModerationState()
+    if session_id:
+        try:
+            moderation_state = load_moderation_state(session_id)
+        except Exception:  # corruption must not block warmup/rewind
+            logger.warning(
+                "load_moderation_state failed for %s; falling back to empty state",
+                session_id,
+                exc_info=True,
+            )
+    excluded_hashes = set(moderation_state.excluded_hashes)
+    excluded_by_request = {
+        request_id: set(hashes)
+        for request_id, hashes in moderation_state.excluded_hashes_by_request.items()
+    }
+    excluded_tool_call_ids = set(moderation_state.excluded_tool_call_ids)
+    excluded_request_ids = set(moderation_state.excluded_request_ids)
+    excluded_final_request_ids = set(moderation_state.excluded_final_request_ids)
+
+    def _excluded(role_name: str, text: str, request_id: str = "") -> bool:
+        if not text:
+            return False
+        fingerprint = content_fingerprint(role_name, text)
+        if not fingerprint:
+            return False
+        if request_id:
+            bucket = excluded_by_request.get(request_id)
+            if bucket and fingerprint in bucket:
+                return True
+        return fingerprint in excluded_hashes
+
+    def _reasoning_excluded(text: str, request_id: str = "") -> bool:
+        if not text:
+            return False
+        request_ids = set(reasoning_request_ids)
+        if request_id:
+            request_ids.add(request_id)
+        if request_ids:
+            return any(_excluded("assistant_reasoning", text, rid) for rid in request_ids)
+        return _excluded("assistant_reasoning", text)
+
     def _flush_pending_assistant() -> None:
         """Create an AssistantMessage from buffered reasoning + tool_calls."""
-        nonlocal reasoning_buffer, current_tool_calls
+        nonlocal reasoning_buffer, current_tool_calls, reasoning_request_ids
         reasoning = "".join(reasoning_buffer).strip()
         tool_calls = current_tool_calls
         reasoning_buffer = []
         current_tool_calls = []
+        if _reasoning_excluded(reasoning):
+            reasoning = ""
+        reasoning_request_ids = set()
         if not reasoning and not tool_calls:
             return
         # Record emitted tool_call_ids for orphan detection
@@ -826,16 +894,20 @@ def _build_context_messages_from_history(
     for record in history_records:
         event_type = (record.get("event_type") or "").strip()
         role = (record.get("role") or "").strip().lower()
+        record_request_id = str(record.get("request_id") or "").strip()
         content = record.get("content", "")
         if isinstance(content, list):
-            content = " ".join(
-                str(p) for p in content
-                if isinstance(p, str) or (isinstance(p, dict) and p.get("type") == "text")
-            )
+            content = normalize_message_content(content)
         content = str(content)
 
         # ── User message ──
         if role == "user":
+            if record_request_id and record_request_id in excluded_request_ids:
+                skipped += 1
+                continue
+            if _excluded("user", content, record_request_id):
+                skipped += 1
+                continue
             if content.strip():
                 source_kind = str(record.get("channel_id") or "history").strip()
                 context_messages.append(UserMessage(
@@ -854,11 +926,15 @@ def _build_context_messages_from_history(
             continue
 
         if event_type == "chat.reasoning":
+            # Reasoning is streamed in chunks; compare the assembled text at
+            # flush time because the rail records one whole-message fingerprint.
             # New reasoning after tool_calls → flush previous LLM call
             if current_tool_calls and reasoning_buffer == []:
                 _flush_pending_assistant()
             if content:
                 reasoning_buffer.append(content)
+                if record_request_id:
+                    reasoning_request_ids.add(record_request_id)
 
         elif event_type == "chat.tool_call":
             tc = record.get("tool_call", {})
@@ -869,6 +945,14 @@ def _build_context_messages_from_history(
             tc_id = tc.get("tool_call_id", "")
             tc_args = tc.get("arguments", "")
             if not tc_name or not tc_id:
+                skipped += 1
+                continue
+            if tc_id in excluded_tool_call_ids:
+                if record_request_id and record_request_id in excluded_final_request_ids:
+                    # Blocked tool-call round: its streamed reasoning belongs to
+                    # the discarded output, not the committed prefix.
+                    reasoning_buffer = []
+                    reasoning_request_ids.clear()
                 skipped += 1
                 continue
             if isinstance(tc_args, dict):
@@ -885,6 +969,9 @@ def _build_context_messages_from_history(
             tc_id = record.get("tool_call_id", "")
             result_content = str(record.get("result", ""))
             if not tc_id:
+                skipped += 1
+                continue
+            if tc_id in excluded_tool_call_ids:
                 skipped += 1
                 continue
             # Check if this tool_result has a matching tool_call — either
@@ -909,10 +996,24 @@ def _build_context_messages_from_history(
 
         elif event_type == "chat.final":
             # Final text response — flush any pending state first
+            if (
+                (record_request_id and record_request_id in excluded_final_request_ids)
+                or _excluded("assistant", content, record_request_id)
+            ):
+                # Drop the paired reasoning and tool calls too: they belong to
+                # the same dropped assistant round.
+                reasoning_buffer = []
+                reasoning_request_ids.clear()
+                current_tool_calls = []
+                skipped += 1
+                continue
             if current_tool_calls:
                 _flush_pending_assistant()
             reasoning = "".join(reasoning_buffer).strip()
             reasoning_buffer = []
+            reasoning_request_ids.clear()
+            if reasoning and _reasoning_excluded(reasoning, record_request_id):
+                reasoning = ""
             if content.strip() or reasoning:
                 context_messages.append(AssistantMessage(
                     content=content.strip() if content.strip() else "",
@@ -920,12 +1021,26 @@ def _build_context_messages_from_history(
                 ))
 
         elif event_type == "context.compact_summary":
+            if (
+                is_summary_invalidated(moderation_state, record)
+                or _excluded("assistant", content, record_request_id)
+                or _excluded("user", content, record_request_id)
+            ):
+                skipped += 1
+                continue
             if current_tool_calls:
                 _flush_pending_assistant()
             if content.strip():
                 context_messages.append(UserMessage(content=content))
 
         elif event_type == "context.rewind_summary":
+            if (
+                is_summary_invalidated(moderation_state, record)
+                or _excluded("assistant", content, record_request_id)
+                or _excluded("user", content, record_request_id)
+            ):
+                skipped += 1
+                continue
             if current_tool_calls:
                 _flush_pending_assistant()
             if content.strip():
@@ -1180,7 +1295,9 @@ def _warmup_history_messages(
             truncated,
         )
 
-    context_messages, skipped = _build_context_messages_from_history(history_records)
+    context_messages, skipped = _build_context_messages_from_history(
+        history_records, session_id=session_id
+    )
     if not context_messages:
         logger.info(
             "warmup_session_context: no rebuildable messages in history for %s", session_id
@@ -1327,7 +1444,9 @@ async def rewind_session_context(
         )
 
     # --- 2. Convert history.json records → openjiuwen BaseMessage list ---
-    context_messages, skipped = _build_context_messages_from_history(history_records)
+    context_messages, skipped = _build_context_messages_from_history(
+        history_records, session_id=session_id
+    )
 
     # If conversation ends with an AssistantMessage, append a synthetic
     # continuation user message so the next API call has proper role

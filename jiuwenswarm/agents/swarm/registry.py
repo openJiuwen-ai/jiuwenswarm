@@ -144,6 +144,7 @@ TEAM_ACCEL_SYS = _builtin_rails.TEAM_ACCEL_SYS
 STREAM_EVENT = _builtin_rails.STREAM_EVENT
 AVATAR_PROMPT = _builtin_rails.AVATAR_PROMPT
 WORKSPACE_QUOTA = _builtin_rails.WORKSPACE_QUOTA
+CONTENT_MODERATION = _builtin_rails.CONTENT_MODERATION
 TEAM_MEMBER_LLM_RETRY = _builtin_rails.TEAM_MEMBER_LLM_RETRY
 
 # Generic rails provided + registered by openjiuwen (referenced by bare name).
@@ -257,6 +258,7 @@ __all__ = [
     "SECURITY",
     "HEARTBEAT",
     "AVATAR_PROMPT",
+    "CONTENT_MODERATION",
     "TEAM_MEMBER_LLM_RETRY",
     "CODE_EXTRA_TOOLS",
     "CODE_RUNTIME_PROMPT",

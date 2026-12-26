@@ -438,6 +438,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.adapter_types import (
 )
 from jiuwenswarm.server.runtime.agent_adapter.deep.adapter_statics import (
     _browser_runtime_enabled,
+    _build_content_moderation_commit_rail,
     _build_context_overflow_recovery_rail,
     _build_disabled_tools_rail,
     _build_eternal_conversation_rail,
@@ -1218,6 +1219,7 @@ class JiuWenSwarmDeepAdapter:
     _build_response_prompt_rail = staticmethod(_build_response_prompt_rail)
     _build_stream_event_rail = staticmethod(_build_stream_event_rail)
     _build_context_overflow_recovery_rail = staticmethod(_build_context_overflow_recovery_rail)
+    _build_content_moderation_commit_rail = staticmethod(_build_content_moderation_commit_rail)
     _build_security_rail = staticmethod(_build_security_rail)
     _build_eternal_conversation_rail = staticmethod(_build_eternal_conversation_rail)
     _is_acp_tool_profile = staticmethod(_is_acp_tool_profile)
@@ -9825,6 +9827,12 @@ class JiuWenSwarmDeepAdapter:
             _RailBuildInfo("_security_rail", self._build_security_rail),
             _RailBuildInfo("_heartbeat_rail", _build_heartbeat_rail),
             _RailBuildInfo("_context_overflow_recovery_rail", self._build_context_overflow_recovery_rail),
+            # 风控延迟提交闸门：每轮先 pending，下一轮调用通过才提交；
+            # 下一轮被敏感拦截则摘掉 pending 轮并结束任务。priority 95。
+            _RailBuildInfo(
+                "_content_moderation_commit_rail",
+                self._build_content_moderation_commit_rail,
+            ),
             _RailBuildInfo(
                 "_llm_retry_rail",
                 _build_llm_retry_rail,

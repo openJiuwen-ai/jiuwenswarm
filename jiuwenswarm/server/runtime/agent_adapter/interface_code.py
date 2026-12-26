@@ -484,6 +484,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         "PermissionInterruptRail",
         "ContextProcessorRail",
         "ContextOverflowRecoveryRail",
+        "ContentModerationCommitRail",
         "NotifyingLLMRetryRail",
         "SysOperationRail", "CodingMemoryRail",
         "CodingArtifactPostProcessRail",
@@ -797,6 +798,11 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             _RailBuildInfo(
                 "_context_overflow_recovery_rail",
                 self._build_context_overflow_recovery_rail,
+            ),
+            # 风控延迟提交闸门：overflow 之后判定，摘掉 pending 轮后结束任务。
+            _RailBuildInfo(
+                "_content_moderation_commit_rail",
+                self._build_content_moderation_commit_rail,
             ),
             _RailBuildInfo("_code_task_planning_rail", self._build_code_task_planning_rail),
             _RailBuildInfo("_code_agent_rail", self._build_code_agent_rail),
