@@ -209,6 +209,7 @@ export async function waitForShareImageJobDownload(
       status = await fetchShareImageJobStatus(initialStatus.job_id, request);
     } catch (error) {
       if (!(error instanceof TypeError) && !(error instanceof Error && error.message === 'share_export_status_timeout')) throw error;
+      if (now() >= deadline) throw new Error('share_export_download_start_timeout');
       continue;
     }
     if (status.job_id !== initialStatus.job_id) throw new Error('share_export_job_id_mismatch');
