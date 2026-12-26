@@ -860,11 +860,17 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
     }
     // 选中真实项目时以项目自身模式为准；未选项目时用当前定时任务有效模式（work/code）。
     const submittingWorkMode = value.workMode ?? activeWorkMode;
+    // 「单次」排班（年份为固定值的 7 段式）必须显式下发 delete_after_run：调度器只认这个字段
+    // 决定"执行后标记过期、不再排下一次"。手动创建此前从不带该字段，点「立即执行」后计划
+    // 不被消费、到点还会再跑一次，与对话创建（agent 侧传 deleteAfterRun）行为不一致（#7919）。
+    // 非单次排班不下发该 key，保留后端"改排程时重置 delete_after_run"的既有语义。
+    const oneShot = cronExprToSchedule(value.cronExpr.trim())?.kind === 'once';
     try {
       await webRequest<{ job: CronJobDTO }>('cron.job.create', {
         name: value.name.trim(),
         description: value.description.trim(),
         cron_expr: value.cronExpr.trim(),
+        ...(oneShot ? { delete_after_run: true } : {}),
         timezone: value.timezone,
         targets: value.targets.trim() || 'web',
         enabled: value.enabled,
@@ -934,11 +940,15 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       showCronError(t('cron.errors.quotaReached', { max: maxJobsPerUser }));
       return;
     }
+    // 同 submitCreate：「单次」排班要显式带上 delete_after_run，否则改排程时后端会把它重置为
+    // false，编辑过的单次任务又退回"立即执行后到点再跑一次"（#7919）。
+    const oneShot = cronExprToSchedule(value.cronExpr.trim())?.kind === 'once';
     try {
       const patch = {
         name: value.name.trim(),
         description: value.description.trim(),
         cron_expr: value.cronExpr.trim(),
+        ...(oneShot ? { delete_after_run: true } : {}),
         timezone: value.timezone,
         targets: value.targets.trim() || 'web',
         enabled: value.enabled,
