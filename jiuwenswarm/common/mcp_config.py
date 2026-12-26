@@ -1166,6 +1166,20 @@ async def discard_probed_mcp(name: str, *, server_id: str | None = None) -> None
         logger.warning("[mcp-config] discard probed MCP '%s' failed: %s", name, exc)
 
 
+async def _settle_connecting_connector(mcp_registry: Any, name: str, *, probe_ok: bool) -> None:
+    """Settle one connecting MCP without letting a registry failure abort the prewarm.
+
+    The settle call sat outside the per-probe try and the gather had no
+    return_exceptions, so one failing settle hid every other connector's readiness
+    (#7991). Best-effort by contract: log and move on.
+    """
+    try:
+        await asyncio.to_thread(mcp_registry.settle_connecting_mcp, name, probe_ok=probe_ok)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "[mcp-prewarm] settling '%s' failed: %s: %s", name, type(exc).__name__, exc,
+        )
+
 async def prewarm_connected_mcps(
     *, report_status: bool = False, settle_connecting: bool = False
 ) -> bool | None:
@@ -1242,9 +1256,7 @@ async def prewarm_connected_mcps(
                         "(will lazy-connect on first chat)", name, reason,
                     )
                 if mcp_registry is not None and name in connecting_set:
-                    await asyncio.to_thread(
-                        mcp_registry.settle_connecting_mcp, name, probe_ok=ok
-                    )
+                    await _settle_connecting_connector(mcp_registry, name, probe_ok=ok)
                 return ok
 
         # Concurrent probes bounded by semaphore — all MCPs start in parallel
