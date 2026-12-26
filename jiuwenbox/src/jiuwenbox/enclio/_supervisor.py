@@ -210,6 +210,7 @@ class Supervisor:
                 "id": self.payload["id"], "command": command, "env": env,
                 "proxy_fd": proxy_channel,
                 "startup": self.config["startup"], "identity": plan["identity"],
+                "filesystem_json": plan["filesystem_json"],
             })
             start.callback(os.close, init_data)
             bwrap.command = [

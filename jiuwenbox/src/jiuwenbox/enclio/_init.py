@@ -3,21 +3,72 @@
 
 import errno
 import importlib.util
+import json
 import mmap
 import os
+import posixpath
 import resource
 import select
 import signal
 import socket
 import sys
 
-_spec = importlib.util.spec_from_file_location("_linux", os.path.join(os.path.dirname(__file__), "_linux.py"))
+_base = os.path.dirname(__file__)
+_spec = importlib.util.spec_from_file_location("_linux", os.path.join(_base, "_linux.py"))
 if _spec is None or _spec.loader is None:
     raise ImportError("trusted Linux bootstrap is unavailable")
 _linux = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_linux)
+_landlock_path = os.path.join(os.path.dirname(_base), "supervisor", "landlock_launcher.py")
+_landlock_spec = importlib.util.spec_from_file_location("_landlock", _landlock_path)
+if _landlock_spec is None or _landlock_spec.loader is None:
+    raise ImportError("trusted Landlock helper is unavailable")
+_landlock = importlib.util.module_from_spec(_landlock_spec)
+_landlock_spec.loader.exec_module(_landlock)
 PROXY_PORT, PR_SET_DUMPABLE = _linux.PROXY_PORT, _linux.PR_SET_DUMPABLE
 close_extra, prctl, send_fd, unpack = _linux.close_extra, _linux.prctl, _linux.send_fd, _linux.unpack
+
+
+def _write_roots(filesystem_json: str) -> list[str]:
+    """Return policy-granted write roots plus bwrap's sandbox-local tmpfs paths."""
+    data = json.loads(filesystem_json)
+    raw_paths: list[object] = ["/tmp", "/dev", "/dev/shm", "/run"]
+    raw_paths.extend(data.get("read_write") or [])
+    for key in ("directories", "files"):
+        for entry in data.get(key) or []:
+            raw_paths.append(entry if isinstance(entry, str) else entry.get("path"))
+    for mount in data.get("bind_mounts") or []:
+        if mount.get("mode", "ro") == "rw":
+            raw_paths.append(mount.get("sandbox_path"))
+    for entry in data.get("bind_root_entries") or []:
+        if entry.get("mode", "ro") == "rw":
+            raw_paths.append(entry.get("sandbox_path"))
+    for device in data.get("device") or []:
+        raw_paths.append(device.get("sandbox_path"))
+
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_paths:
+        if not isinstance(raw, str) or not raw.startswith("/"):
+            continue
+        path = posixpath.normpath(raw)
+        if path.startswith("//"):
+            path = "/" + path.lstrip("/")
+        if path == "/jiuwenbox" or path.startswith("/jiuwenbox/"):
+            continue
+        if path not in seen:
+            seen.add(path)
+            result.append(path)
+    return result
+
+
+def _apply_write_confinement(filesystem_json: str) -> None:
+    _landlock.apply_landlock({
+        "compatibility": "hard_requirement",
+        "write_only": True,
+        "read_only": [],
+        "read_write": _write_roots(filesystem_json),
+    })
 
 
 def _verify_view(payload: dict) -> None:
@@ -77,6 +128,17 @@ def _run(payload: dict, channel: socket.socket) -> None:
             pass
         channel.send(f"Ecwd{exc.errno or errno.EIO}".encode("ascii"))
         return
+    try:
+        _apply_write_confinement(payload["filesystem_json"])
+    except Exception as exc:
+        try:
+            os.write(
+                2,
+                f"failed to apply sandbox write confinement: {exc}\n".encode("utf-8", "replace"),
+            )
+        except OSError:
+            pass
+        raise
     if payload["proxy_fd"] >= 0:
         _handoff(payload["proxy_fd"], payload["id"], payload["startup"])
     pidfd = os.pidfd_open(os.getpid())

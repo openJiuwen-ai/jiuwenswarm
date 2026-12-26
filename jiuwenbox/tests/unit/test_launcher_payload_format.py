@@ -4,8 +4,11 @@
 from __future__ import annotations
 
 import binascii
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -90,3 +93,54 @@ print("ok")
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Landlock is Linux-only")
+def test_process_launcher_file_rule_does_not_widen_to_parent() -> None:
+    """A file-granularity rule must only authorize the declared file itself."""
+    base = Path("/var/tmp")
+    if not base.is_dir() or not os.access(base, os.W_OK):
+        pytest.skip("no writable /var/tmp for non-/tmp confinement probe")
+    root = Path(tempfile.mkdtemp(prefix="jiuwenbox-launcher-file-rule-", dir=base))
+    allowed, sibling = root / "allowed.txt", root / "sibling.txt"
+    allowed.write_text("original", encoding="utf-8")
+    sibling.write_text("original", encoding="utf-8")
+    policy = SecurityPolicy.model_validate({
+        "landlock": {"compatibility": "best_effort"},
+        "filesystem_policy": {"files": [str(allowed)]},
+    })
+    encoded = encode_landlock_launcher_payload(policy)
+    decoded = _decode_payload(encoded)
+    assert str(allowed) in decoded["read_write"]
+    script = r"""
+import sys
+sys.path.insert(0, sys.argv[1])
+from jiuwenbox.supervisor.landlock import detect_landlock_abi
+from jiuwenbox.supervisor.landlock_launcher import _decode_payload, apply_landlock
+if detect_landlock_abi() <= 0:
+    sys.exit(77)
+allowed, sibling = sys.argv[3], sys.argv[4]
+payload = _decode_payload(sys.argv[2])
+apply_landlock(payload)
+with open(allowed, "w") as handle:
+    handle.write("updated")
+try:
+    with open(sibling, "w") as handle:
+        handle.write("changed")
+except PermissionError:
+    pass
+else:
+    raise AssertionError("file rule widened write access to its parent directory")
+"""
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(_SRC_ROOT), encoded, str(allowed), str(sibling)],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        if result.returncode == 77:
+            pytest.skip("Landlock is unavailable on this kernel")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert allowed.read_text(encoding="utf-8") == "updated"
+        assert sibling.read_text(encoding="utf-8") == "original"
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

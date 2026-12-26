@@ -30,6 +30,7 @@ import binascii
 import ctypes
 import marshal
 import os
+import stat
 import sys
 import time
 import types
@@ -217,17 +218,12 @@ def _fail_or_continue(payload: dict, message: str) -> bool:
 
 
 def _rule_anchor_path(path: str) -> str:
-    """Landlock path-beneath rules must be anchored on a directory fd.
+    """Anchor the exact declared object; a file must not authorize its parent.
 
-    For file mounts such as /etc/resolv.conf, fall back to the parent
-    directory (e.g. /etc) so rule installation remains valid.
+    Shared by Lite write-only confinement and the ProcessRuntime launcher
+    payload, so file-granularity rules never widen to the parent directory.
     """
-    if os.path.isdir(path):
-        return path
-
-    normalized = path.rstrip("/") or "/"
-    parent = os.path.dirname(normalized) or "/"
-    return parent
+    return path
 
 
 def _add_rule(ruleset_fd: int, path: str, access: int) -> None:
@@ -235,13 +231,17 @@ def _add_rule(ruleset_fd: int, path: str, access: int) -> None:
         return
 
     anchor_path = _rule_anchor_path(path)
-    if not os.path.exists(anchor_path):
-        return
-
     fd = os.open(anchor_path, os.O_PATH | os.O_CLOEXEC, 0o600)
     try:
         rule = LandlockPathBeneathAttr()
-        rule.allowed_access = access
+        # Landlock rejects directory-only rights on files. Keep file rights
+        # instead of widening the rule to the parent directory.
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            rule.allowed_access = access
+        else:
+            rule.allowed_access = access & (READ_FILE | WRITE_FILE | EXECUTE | TRUNCATE)
+        if not rule.allowed_access:
+            return
         rule.parent_fd = fd
         ret = _syscall(
             LANDLOCK_ADD_RULE,
@@ -265,13 +265,15 @@ def apply_landlock(payload: dict) -> None:
         _fail_or_continue(payload, "Landlock is not supported")
         return
     read_only_access, read_write_access = _access_masks(abi)
+    write_only = bool(payload.get("write_only"))
+    handled_access = read_write_access & ~read_only_access if write_only else read_write_access
 
     if prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
         _fail_or_continue(payload, "Failed to set no_new_privs")
         return
 
     attr = LandlockRulesetAttr()
-    attr.handled_access_fs = read_write_access
+    attr.handled_access_fs = handled_access
     ruleset_fd = _syscall(
         LANDLOCK_CREATE_RULESET,
         ctypes.addressof(attr),
@@ -283,11 +285,15 @@ def apply_landlock(payload: dict) -> None:
         return
 
     try:
+        axes = (
+            (("read_write", handled_access),)
+            if write_only
+            else (("read_only", read_only_access), ("read_write", read_write_access))
+        )
         try:
-            for path in payload["read_only"]:
-                _add_rule(ruleset_fd, path, read_only_access)
-            for path in payload["read_write"]:
-                _add_rule(ruleset_fd, path, read_write_access)
+            for axis, access in axes:
+                for path in payload.get(axis, ()):
+                    _add_rule(ruleset_fd, path, access)
         except OSError as exc:
             _fail_or_continue(payload, str(exc))
             return
