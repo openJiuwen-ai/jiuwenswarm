@@ -2123,7 +2123,7 @@ def _nest_preview_tree(entries: list[tuple[str, int]]) -> list[dict]:
     """Build the file tree JSON from package-relative files."""
     root: dict[str, Any] = {}
     for rel, size in entries:
-        if any(part.startswith(".") for part in rel.split("/")):
+        if not _is_visible_package_path(rel):
             continue
         node = root
         parts = rel.split("/")
@@ -2708,6 +2708,8 @@ def _hub_asset_kind(kind: str) -> HubAssetKind:
         return "agent_group"
     if kind == _PLUGIN_PACKAGE_KIND:
         return "plugin"
+    if kind == "system_plugin":
+        return "system_plugin"
     raise ValueError(f"unknown Hub asset kind: {kind}")
 
 
@@ -4242,6 +4244,32 @@ def _build_file_tree_from_zip(body: bytes, package_root: str) -> list[dict]:
     return _nest_preview_tree(entries)
 
 
+def _redacted_text_download_url(rel: str, data: bytes) -> str | None:
+    """Return a redacted text data URL, or None when the bytes are not UTF-8 text."""
+    if b"\x00" in data:
+        return None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    redacted = _redact_preview_content(text, Path(rel).suffix)
+    encoded = base64.b64encode(redacted.encode("utf-8")).decode("ascii")
+    return f"data:text/plain;charset=utf-8;base64,{encoded}"
+
+
+def _sample_is_binary(full_path: Path) -> bool:
+    """Return whether the first chunk of a large file looks binary."""
+    with full_path.open("rb") as handle:
+        sample = handle.read(8192)
+    if b"\x00" in sample:
+        return True
+    try:
+        sample.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return exc.start < max(0, len(sample) - 3)
+    return False
+
+
 def _read_previewable_file_from_zip(
     body: bytes, package_root: str, rel_path: str
 ) -> dict:
@@ -4269,6 +4297,9 @@ def _read_previewable_file_from_zip(
     if size > _MAX_PREVIEW_FILE_BYTES:
         raise ValueError(f"file too large: {rel} ({size} bytes)")
     if not _is_previewable_file(rel):
+        text_url = _redacted_text_download_url(rel, data)
+        if text_url is not None:
+            return {"path": rel, "content": None, "download_url": text_url}
         encoded = base64.b64encode(data).decode("ascii")
         return {
             "path": rel,
@@ -4306,11 +4337,12 @@ async def _load_hub_preview_archive(
     hub_port: HubAssetPort | None = None,
     downloader: Any = None,
     detail: HubAssetDetail | None = None,
+    package_type: str | None = None,
 ) -> _HubPreviewArchive:
     """Download a Hub package ZIP for preview without installing or extracting it."""
     hub_asset_kind = _hub_asset_kind(kind)
     kind_label = hub_asset_kind
-    package_type = hub_asset_kind
+    package_type = package_type or hub_asset_kind
     asset_id = reject_package_name(identifier, kind_label)
     port = hub_port or create_package_hub_port(hub_asset_kind)
     if detail is None:
@@ -4402,13 +4434,19 @@ def _read_previewable_file(pkg_dir: Path, rel_path: str) -> dict:
     if not _is_visible_package_path(rel):
         raise ValueError(f"file not previewable: {rel}")
     full_path = _reject_preview_path_symlink(pkg_dir, rel)
+    size = full_path.stat().st_size
     if not _is_previewable_file(rel):
+        if size <= _MAX_PREVIEW_FILE_BYTES:
+            text_url = _redacted_text_download_url(rel, full_path.read_bytes())
+            if text_url is not None:
+                return {"path": rel, "content": None, "download_url": text_url}
+        elif not _sample_is_binary(full_path):
+            raise ValueError(f"file too large: {rel} ({size} bytes)")
         return {
             "path": rel,
             "content": None,
             "download_url": _local_file_download_url(full_path),
         }
-    size = full_path.stat().st_size
     if full_path.suffix.lower() == ".pdf":
         return {
             "path": rel,

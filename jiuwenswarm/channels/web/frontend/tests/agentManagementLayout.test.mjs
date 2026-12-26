@@ -625,7 +625,11 @@ test('unsupported expert files remain selectable and show the unsupported previe
       files: [{ relativePath: 'runtime.bin', kind: 'file', previewable: false }],
       filesStatus: 'success',
       selectedFilePath: 'runtime.bin',
-      fileContent: null,
+      fileContent: {
+        relativePath: 'runtime.bin',
+        content: null,
+        downloadUrl: 'data:application/octet-stream;base64,AAE=',
+      },
       fileStatus: 'success',
       onBack() {},
       onSelectFile() {},
@@ -644,7 +648,7 @@ test('unsupported expert files remain selectable and show the unsupported previe
     '[data-testid="agent-management-file-preview-content-download-btn"]',
   );
   assert.ok(downloadButton, '不支持预览的文件也应展示下载按钮');
-  assert.equal(downloadButton.disabled, true);
+  assert.equal(downloadButton.disabled, false);
 });
 
 test('expert PDF files render through the shared browser preview', async () => {
