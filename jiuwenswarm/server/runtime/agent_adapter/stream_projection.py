@@ -457,12 +457,14 @@ class StreamResponsePipeline:
                         self.request.params,
                     ),
                 )
-                yield AgentResponseChunk(
+                error_chunk = AgentResponseChunk(
                     request_id=self.rid,
                     channel_id=self.cid,
                     payload=error_payload,
                     is_complete=False,
                 )
+                for masked in mask_reasoning_frames(self, error_chunk):
+                    yield masked
             else:
                 if isinstance(data, AgentResponseChunk):
                     async with aclosing(self._project_chunk(data)) as stream:

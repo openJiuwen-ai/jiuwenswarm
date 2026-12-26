@@ -329,17 +329,14 @@ def is_restorable_history_record(record: Any) -> bool:
 
 
 def _sanitize_history_record_for_wire(record: Any) -> dict[str, Any]:
-    """Sanitize one history record, collapsing if it exceeds the per-record budget.
-
-    Secrets in reasoning text are masked here as well, so a record replayed to
-    a client shows the same text the client saw while the turn was streaming.
-    """
+    """Sanitize one history record, collapsing if it exceeds the per-record budget."""
     if not isinstance(record, dict):
         return {"content": _sanitize_history_wire_value(record), "truncated": True}
     sanitized = _sanitize_history_wire_value({key: value for key, value in record.items() if key != "_session_append"})
     if not isinstance(sanitized, dict):
         return {"content": str(sanitized), "truncated": True}
     _restore_mcp_app_block(record, sanitized)
+    # Mask reasoning text on the way out, as the live frames were.
     sanitized = mask_reasoning_record(sanitized)
     if _json_wire_size(sanitized) <= _HISTORY_WIRE_RECORD_MAX_BYTES:
         return sanitized

@@ -196,7 +196,7 @@ generated: true
 | [B_20261216_1641_clip-order-video-references](jiuwenswarm/server/runtime/designer/B_20261216_1641_clip-order-video-references.md) | B | 修复重跑背景音乐后镜头被串联为视频参考 | Huang, Zeyu | 无独立 D：修复现有分镜排序与画布素材输入的语义冲突，沿用镜头独立生成的约定，无独立设计。 |
 | [B_20261217_1611_design-media-worker-timeouts](jiuwenswarm/server/runtime/designer/B_20261217_1611_design-media-worker-timeouts.md) | B | 修复 Design 长程任务 Agent 遗漏超时覆写 | Huang, Zeyu | 无独立 D：修复已有媒体生成流程的超时配置，沿用各模型的执行时限，无独立设计。 |
 | [B_20261218_1013_web-unanswered-clarification-admission](jiuwenswarm/server/runtime/B_20261218_1013_web-unanswered-clarification-admission.md) | B | Unanswered clarification blocks fresh Web chat input | Chu Phan Hien | 无独立 D：Restores existing fresh-input and explicit-answer semantics using the existing continuation recovery path. No independent design or wire contract change. |
-| [B_20261226_1237_reasoning-secret-mask](jiuwenswarm/server/B_20261226_1237_reasoning-secret-mask.md) | B | 对话界面的思考内容原样显示模型复述的密码和密钥，AgentServer 出站思考文本增加敏感信息脱敏 | yuzengjie01 | 无独立 D：修复只落在 AgentServer 出站展示副本，不改变模型上下文与历史落盘，属于局部新增能力，未单独立项设计文档 |
+| [B_20261226_1237_reasoning-secret-mask](jiuwenswarm/server/B_20261226_1237_reasoning-secret-mask.md) | B | 对话界面的思考内容原样显示模型复述的密码和密钥，AgentServer 出站思考文本增加敏感信息脱敏 | yuzengjie01 | 无独立 D：只在 AgentServer 出站展示副本上脱敏，不改模型上下文与历史落盘，属于局部修复，无独立设计文档 |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
 

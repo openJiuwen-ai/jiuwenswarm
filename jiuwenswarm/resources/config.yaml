@@ -1228,15 +1228,10 @@ clouddoc:
     max_insert_chars: 2000
     max_edits: 10
 
-# 思考内容脱敏（默认关闭）。开启后，发给界面的思考文本（实时 chat.reasoning 帧、
-# 历史回放里的 reasoning_content）中出现的密码、密钥、令牌、连接串口令、
-# 手机号、邮箱等会替换为 ＊＊＊＊。
-# 开启方式二选一：把下面的 enabled 改为 true，或设置环境变量
-# JIUWENSWARM_REASONING_SECRET_MASK_ENABLED=true（环境变量优先，
-# 适合 config.yaml 只读的部署）。
-# 只改展示副本：历史文件照常记录原文，送给模型的上下文不受影响，
-# 最终回答不经过这层脱敏。
-# 思考文本的显示会比模型输出滞后一小段（需等少量后续文本到齐才能判定）。
+# 思考内容脱敏（默认关闭）。开启后，发给界面的思考文本（实时思考帧和历史回放）
+# 中的密码、密钥、令牌等会替换为 ＊＊＊＊；历史文件、模型上下文和最终回答不变。
+# 开启方式二选一：把 enabled 改为 true，或设置环境变量
+# JIUWENSWARM_REASONING_SECRET_MASK_ENABLED=true（环境变量优先）。
 reasoning_secret_mask:
   enabled: false
 
