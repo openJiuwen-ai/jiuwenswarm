@@ -187,6 +187,11 @@ async def execute_show(
         }
 
 
+# Keep the combined server budget below the 180-second install client budget.
+INSTALL_DOWNLOAD_TIMEOUT_SECONDS = 120.0
+INSTALL_CONNECT_TIMEOUT_SECONDS = 30.0
+
+
 async def execute_install(
     services: Any,
     params: dict[str, Any] | None,
@@ -210,12 +215,32 @@ async def execute_install(
         }
         if manager is not None:
             install_kwargs["manager"] = manager
-        item = await install_hub_mcp(asset_id, **install_kwargs)
+        item = await asyncio.wait_for(
+            install_hub_mcp(asset_id, **install_kwargs),
+            timeout=INSTALL_DOWNLOAD_TIMEOUT_SECONDS,
+        )
         name = str(item.get("name") or "").strip()
         try:
-            connect = await run_mcp_connect_flow(
-                services, name, rollback_on_probe_failure=False
+            connect = await asyncio.wait_for(
+                run_mcp_connect_flow(services, name, rollback_on_probe_failure=False),
+                timeout=INSTALL_CONNECT_TIMEOUT_SECONDS,
             )
+        except TimeoutError:
+            from jiuwenswarm.server.runtime.mcp.registry import cancel_connect
+
+            cancel_connect(name)
+            logger.warning("[mcp] install connection timed out: name=%s", name)
+            connect = {
+                "type": "connect_failed",
+                "error": "Connection timed out; package remains installed. Retry mcp.connect.",
+                "code": "MCP_INTERNAL",
+                "name": name,
+            }
+        except asyncio.CancelledError:
+            from jiuwenswarm.server.runtime.mcp.registry import cancel_connect
+
+            cancel_connect(name)
+            raise
         except CliConnectError as cli_exc:
             connect = {
                 "type": "connect_failed",
@@ -238,6 +263,13 @@ async def execute_install(
                 "name": name,
             }
         return True, {"type": "installed", "item": item, "connect": connect}
+    except TimeoutError:
+        logger.warning("[mcp] package installation timed out: id=%s", asset_id)
+        return False, {
+            "type": "install_failed",
+            "error": "Package installation timed out. Check installation status before retrying.",
+            "code": "MCP_INTERNAL",
+        }
     except (KeyError, ValueError) as exc:
         return False, {
             "type": "install_failed",
