@@ -97,6 +97,11 @@ interface MarketplacePageProps {
   connectorSources?: ConnectorSourceProvider[];
   selectedConnectorSourceId?: string;
   onConnectorSourceChange?: (sourceId: string) => void;
+  /** Enterprise only: sources-providers is still in flight. Personal edition leaves false. */
+  connectorSourcesLoading?: boolean;
+  /** Enterprise only: sources-providers failed. Personal edition leaves false. */
+  connectorSourcesError?: boolean;
+  onRetryConnectorSources?: () => void;
 }
 
 /** 服务端分页每页数量。 */
@@ -145,6 +150,9 @@ export function MarketplacePage({
   connectorSources = [],
   selectedConnectorSourceId = '',
   onConnectorSourceChange,
+  connectorSourcesLoading = false,
+  connectorSourcesError = false,
+  onRetryConnectorSources,
 }: MarketplacePageProps) {
   const { t, i18n } = useTranslation();
   const enterpriseEdition = isEnterprise();
@@ -232,6 +240,7 @@ export function MarketplacePage({
   const installConnector = useConnectorStore((s) => s.installPackage);
   const busyMap = useConnectorStore((s) => s.busyMap);
   const connectorIsLoading = useConnectorStore((s) => s.isLoading);
+  const catalogListFailed = useConnectorStore((s) => s.catalogListFailed);
   const connectorListMeta = useConnectorStore((s) => s.listMeta) ?? {
     catalog: EMPTY_LIST_META,
     mine: EMPTY_LIST_META,
@@ -321,6 +330,11 @@ export function MarketplacePage({
     if (refreshing) return;
     setRefreshing(true);
     try {
+      // Source discovery failed: refresh must retry sources, not the blocked catalogue load.
+      if (enterpriseEdition && topTab === 'mcp' && connectorSourcesError) {
+        onRetryConnectorSources?.();
+        return;
+      }
       await onRefresh();
     } finally {
       setRefreshing(false);
@@ -636,12 +650,39 @@ export function MarketplacePage({
 
   const refreshNonceRef = useRef(refreshNonce);
   const systemRefreshNonceRef = useRef(refreshNonce);
+  const enterpriseMcpPlaza = enterpriseEdition && topTab === 'mcp';
   const enterpriseCatalogBlocked =
     enterpriseEdition
     && isMcpList
     && topTab !== 'my'
-    && connectorSources.length > 0
-    && !selectedConnectorSourceId;
+    && (
+      connectorSourcesLoading
+      || connectorSourcesError
+      || (connectorSources.length > 0 && !selectedConnectorSourceId)
+    );
+  const enterprisePlazaWaiting =
+    enterpriseMcpPlaza
+    && (
+      !canLoad
+      || connectorSourcesLoading
+      || connectorIsLoading
+      || (!connectorSourcesError && connectorSources.length > 0 && !selectedConnectorSourceId)
+    );
+  const enterprisePlazaFailed =
+    enterpriseMcpPlaza
+    && !enterprisePlazaWaiting
+    && (connectorSourcesError || Boolean(catalogListFailed));
+  const retryEnterprisePlaza = () => {
+    if (connectorSourcesError) {
+      onRetryConnectorSources?.();
+      return;
+    }
+    void loadConnectorList?.(mcpListFilter, {
+      params: listParams,
+      sourceId: selectedConnectorSourceId || undefined,
+      refresh: true,
+    });
+  };
 
   useEffect(() => {
     // A request sent while the socket is down or the declaration is pending can
@@ -1126,6 +1167,26 @@ export function MarketplacePage({
         </div>
       </div>
 
+      {/* 来源失败但旧卡片仍在时，空态重试不会出现，这里单独给出重试。 */}
+      {enterpriseMcpPlaza && connectorSourcesError && !connectorSourcesLoading && !isEmpty && (
+        <div className="page-shell">
+          <div
+            className="flex items-center gap-3 flex-wrap text-sm text-text-muted"
+            data-testid="connector-market-sources-error"
+          >
+            <span>{t('connectorMarket.empty.sourceUnavailable')}</span>
+            <button
+              type="button"
+              onClick={() => onRetryConnectorSources?.()}
+              data-testid="connector-market-sources-retry"
+              className="h-8 rounded-[16px] border border-border px-3 text-xs text-text hover:bg-secondary/40"
+            >
+              {t('common.retry')}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 企业版连接器广场：与技能广场一致，展示当前目录源页签（单源也显示）。 */}
       {topTab === 'mcp' && connectorSources.length > 0 && (
         <div className="page-shell">
@@ -1452,20 +1513,37 @@ export function MarketplacePage({
             id="connector-market-empty"
             className="col-span-full"
             text={
-                activeIsLoading
-                  ? t(
-                      topTab === 'my'
-                        ? myKind === 'mcp'
-                          ? 'connectorMarket.empty.loadingMyMcp'
-                          : 'connectorMarket.empty.loadingMyPlugin'
-                        : topTab === 'mcp'
-                          ? 'connectorMarket.empty.loadingMcp'
-                          : 'connectorMarket.empty.loadingPlugin',
-                    )
-                  : topTab === 'my'
-                    ? t(myKind === 'mcp' ? 'connectorMarket.empty.myMcp' : 'connectorMarket.empty.myPlugin')
-                    : t('connectorMarket.empty.searchNoResult')}
-          />
+                enterpriseMcpPlaza
+                  ? enterprisePlazaWaiting
+                    ? t('connectorMarket.empty.loadingMcp')
+                    : enterprisePlazaFailed
+                      ? t('connectorMarket.empty.sourceUnavailable')
+                      : t('connectorMarket.empty.searchNoResult')
+                  : activeIsLoading
+                    ? t(
+                        topTab === 'my'
+                          ? myKind === 'mcp'
+                            ? 'connectorMarket.empty.loadingMyMcp'
+                            : 'connectorMarket.empty.loadingMyPlugin'
+                          : topTab === 'mcp'
+                            ? 'connectorMarket.empty.loadingMcp'
+                            : 'connectorMarket.empty.loadingPlugin',
+                      )
+                    : topTab === 'my'
+                      ? t(myKind === 'mcp' ? 'connectorMarket.empty.myMcp' : 'connectorMarket.empty.myPlugin')
+                      : t('connectorMarket.empty.searchNoResult')}
+          >
+            {enterprisePlazaFailed ? (
+              <button
+                type="button"
+                onClick={retryEnterprisePlaza}
+                data-testid="connector-market-empty-retry"
+                className="h-8 rounded-[16px] border border-border px-3 text-xs text-text hover:bg-secondary/40"
+              >
+                {t('common.retry')}
+              </button>
+            ) : null}
+          </EmptyState>
         )}
         {hasMoreMarketItems ? (
           <div
