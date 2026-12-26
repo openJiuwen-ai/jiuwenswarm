@@ -167,3 +167,52 @@ def test_post_with_negative_content_length_returns_400(tmp_path):
             assert payload == {"error": "invalid_content_length"}
             connection.close()
     assert seen == [], "the upstream must not be contacted when Content-Length is negative"
+
+
+def test_event_stream_case_insensitive_content_type_and_header_dedup(tmp_path):
+    """SSE proxy matches parameterized/mixed-case MIME types and strips duplicate Server/Date/Content-Length."""
+    from jiuwenswarm.channels.web.app_web import _WebHTTPServer
+
+    assert _WebHTTPServer.request_queue_size >= 128
+
+    release = threading.Event()
+
+    class _ParameterizedSseUpstream(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args) -> None:  # noqa: A002 - base signature
+            pass
+
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Type", "Text/Event-Stream; charset=utf-8")
+            self.send_header("Content-Length", "99999")
+            self.end_headers()
+            self.wfile.write(FIRST_EVENT)
+            self.wfile.flush()
+            release.wait(5)
+            self.wfile.write(SECOND_EVENT)
+
+    try:
+        with _serve(_ParameterizedSseUpstream) as upstream_port:
+            handler = partial(
+                type(
+                    "_ApiProxy",
+                    (_SpaStaticHandler,),
+                    {"api_target": f"http://127.0.0.1:{upstream_port}"},
+                ),
+                directory=str(tmp_path),
+            )
+            with _serve(handler) as port:
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                connection.request("GET", "/api/v1/chat/events")
+                response = connection.getresponse()
+                assert response.status == 200
+                assert response.getheader("Connection") == "close"
+                assert response.getheader("Content-Length") is None
+                assert len(response.headers.get_all("Server") or []) == 1
+                assert len(response.headers.get_all("Date") or []) == 1
+                assert response.read(len(FIRST_EVENT)) == FIRST_EVENT
+                release.set()
+                assert response.read() == SECOND_EVENT
+                connection.close()
+    finally:
+        release.set()
