@@ -59,6 +59,79 @@ async def test_empty_todo_list_is_emitted_to_clear_frontend():
     assert session.outputs[-1].payload == {"todos": [], "session_id": "sess-1"}
 
 
+class _SnapshotTodoTool:
+    def __init__(self, todos):
+        self._todos = todos
+
+    async def load_todos(self, session_id: str):
+        assert session_id == "conv-1"
+        return self._todos
+
+
+@pytest.mark.asyncio
+async def test_after_invoke_publishes_final_todo_snapshot():
+    # The task loop mirrors a completed task into todo.json through
+    # TaskPlanningRail._sync_todos_from_plan, without any todo_write call.
+    # The progress tab must still learn the final state when the turn ends,
+    # otherwise it keeps the stale in_progress row and the terminal settle
+    # flips it to cancelled.
+    from openjiuwen.core.single_agent.rail.base import InvokeInputs
+
+    class _CompletedTodo:
+        id = "step-1"
+        content = "Ship the fix"
+        description = ""
+        activeForm = "Shipping the fix"
+        status = "completed"
+
+    rail = _TestRail()
+    rail.install_todo_tool(_SnapshotTodoTool([_CompletedTodo()]))
+    session = _FakeSession()
+    rail._conversation_ids["sess-1"] = "conv-1"
+
+    ctx = SimpleNamespace(
+        session=session,
+        extra={"__jiuwenswarm_session_id__": "sess-1"},
+        inputs=InvokeInputs(query="go", conversation_id="conv-1"),
+    )
+    await rail.after_invoke(ctx)
+
+    todo_outputs = [
+        output for output in session.outputs if getattr(output, "type", "") == "todo.updated"
+    ]
+    assert len(todo_outputs) == 1
+    assert todo_outputs[0].payload == {
+        "todos": [
+            {
+                "id": "step-1",
+                "content": "Ship the fix",
+                "description": "",
+                "activeForm": "Shipping the fix",
+                "status": "completed",
+            }
+        ],
+        "session_id": "conv-1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_after_invoke_skips_todo_snapshot_without_conversation_id():
+    from openjiuwen.core.single_agent.rail.base import InvokeInputs
+
+    rail = _TestRail()
+    rail.install_todo_tool(_SnapshotTodoTool([]))
+    session = _FakeSession()
+
+    ctx = SimpleNamespace(
+        session=session,
+        extra={},
+        inputs=InvokeInputs(query="go", conversation_id=""),
+    )
+    await rail.after_invoke(ctx)
+
+    assert [getattr(output, "type", "") for output in session.outputs] == []
+
+
 @pytest.mark.asyncio
 async def test_context_usage_reports_input_tokens_instead_of_reply_total(monkeypatch):
     class _UsageMetadata:
