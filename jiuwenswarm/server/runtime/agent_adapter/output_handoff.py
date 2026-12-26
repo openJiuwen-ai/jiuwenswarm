@@ -17,6 +17,12 @@ class OutputHandoff:
     it must never resend input, steal a lease, or abort the previous round.
     """
 
+    # Timeout for waiting on the previous reader to drain. close() sets
+    # drained, but a reader that died without unwinding (exception mid-stream,
+    # task cancelled, host crash) never closes; without a bound the next
+    # interrupt dispatch would hang forever on wait().
+    WAIT_TIMEOUT_SECONDS = 30.0
+
     def __init__(self, owner: Any, stream: Any) -> None:
         self.owner = owner
         self.stream = stream
@@ -24,8 +30,16 @@ class OutputHandoff:
         self._iterator = aiter(stream)
         self._close_error: BaseException | None = None
 
-    async def wait(self) -> None:
-        await self.drained.wait()
+    async def wait(self, timeout: float | None = None) -> None:
+        if timeout is None:
+            timeout = self.WAIT_TIMEOUT_SECONDS
+        try:
+            await asyncio.wait_for(self.drained.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            # Bounded fallback: release the barrier so later dispatches do not
+            # pile up behind a dead reader, then surface the failure upstream.
+            self.drained.set()
+            raise
         if self._close_error is not None:
             raise RuntimeError(
                 "Previous output owner failed to close"
