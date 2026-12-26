@@ -169,6 +169,10 @@
     {
       "digest": "1fb5ed33c2b00a3a3dc60e20fccbe9a1998f0cddaf8414fc8e4e28acb07a1a1e",
       "revision": "8460a3cc7d2efa4fc7c877e410dc47153744033d"
+    },
+    {
+      "digest": "90c8e13a72f35ea02f08f3eb985c1bb7f8d74bb76afca5e919fb28af0e29f08b",
+      "revision": "c00546704a147e0364155407a446d2f5a50cdf01"
     }
   ],
   "swarmskill-creator": [
