@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { transform } from 'esbuild';
+import { loadCallback } from './loadProductionCallback.mjs';
+import { fileURLToPath } from 'node:url';
+import { build, transform } from 'esbuild';
 
 const read = (path) => fs.readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 function between(source, start, end) {
@@ -16,23 +18,7 @@ async function compile(source) {
 }
 
 const app = read('App.tsx');
-const send = between(app, 'const handleSendMessage = useCallback(',
-  ', [disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, t]);');
-const dependencies = [
-  'sessionIdRef', 'sendMessage', 'useSessionStore', 'useWorkspaceStore', 'useChatStore',
-  'NEW_CONVERSATION_ID', 'isEnterprise', 'route', 'isConversationModelGroupBlocked',
-  'isMultiModelCollaborationEnabled', 'disposeInFlightHistoryHandles', 'restoreUnsentInput',
-  'parsePersistSessionCommand', 'creatingSessionRef', 'submitDesignComposer', 'navigate', 'toast', 't',
-];
-const { createSend } = await compile(`
-  export function createSend(dependencies) {
-    const { ${dependencies.join(', ')} } = dependencies;
-    return ${send};
-  }
-
-`);
-
-function sendFixture({ accepted = true, sessionId = 'session-1', design = false } = {}) {
+function sendFixture({ accepted = true, sessionId = 'session-1', design = false, onRestore } = {}) {
   const sent = [];
   const restored = [];
   const refreshed = [];
@@ -49,7 +35,8 @@ function sendFixture({ accepted = true, sessionId = 'session-1', design = false 
     refreshSessionWorkspace: async (session) => { refreshed.push(session.session_id); },
   };
   const creatingSessionRef = { current: false };
-  const fn = createSend({
+  const fn = loadCallback('App.tsx', 'handleSendMessage', {
+    canControlPermission: false, permissionDraftsRef: { current: {} }, permissionRequestsRef: { current: new Map() },
     sessionIdRef: { current: sessionId },
     sendMessage: async (...args) => { sent.push(args); return accepted; },
     useSessionStore: { getState: () => ({ getRuntime: () => ({ mode: 'agent' }),
@@ -61,7 +48,7 @@ function sendFixture({ accepted = true, sessionId = 'session-1', design = false 
     route: { kind: sessionId === 'new' ? 'chat-new' : 'chat-session' },
     isConversationModelGroupBlocked: () => false, isMultiModelCollaborationEnabled: () => true,
     disposeInFlightHistoryHandles: () => {},
-    restoreUnsentInput: (...args) => restored.push(args),
+    restoreUnsentInput: onRestore ?? ((...args) => restored.push(args)),
     parsePersistSessionCommand: (content) => ({ content, persistSession: false }),
     creatingSessionRef,
     submitDesignComposer: async () => ({ projectId: 'project-1', sessionId: 'design-1' }),
@@ -80,7 +67,7 @@ test('existing conversation returns its accepted session identity and refreshes 
 test('rejected send returns no accepted session and restores the unsent input', async () => {
   const fixture = sendFixture({ accepted: false });
   assert.equal(await fixture.fn('keep this draft'), undefined);
-  assert.deepEqual(fixture.restored, [['session-1', 'keep this draft']]);
+  assert.deepEqual(fixture.restored, [['session-1', 'keep this draft', undefined]]);
   assert.deepEqual(fixture.refreshed, []);
 });
 
@@ -88,7 +75,7 @@ for (const accepted of [true, false]) {
   test(`queued send retains its explicit options when the backend acceptance is ${accepted}`, async () => {
     const fixture = sendFixture({ accepted });
     const options = { queuedTaskId: '' };
-    assert.equal(await fixture.fn('queued', undefined, options), undefined);
+    assert.equal(await fixture.fn('queued', undefined, options), accepted ? 'session-1' : undefined);
     assert.deepEqual(fixture.sent, [['queued', 'session-1', undefined, options]]);
     assert.deepEqual(fixture.refreshed, []);
   });
@@ -96,7 +83,7 @@ for (const accepted of [true, false]) {
 
 test('design creation refreshes each project list once and preserves its existing completion contract', async () => {
   const fixture = sendFixture({ sessionId: 'new', design: true });
-  assert.equal(await fixture.fn('draw a poster'), undefined);
+  assert.equal(await fixture.fn('draw a poster'), 'design-1');
   assert.deepEqual(fixture.projectReads, ['projects', 'project-1']);
   assert.deepEqual(fixture.sent, []);
   assert.equal(fixture.creatingSessionRef.current, false);
@@ -109,6 +96,15 @@ test('ordinary conversation sends preserve the develop input provenance', async 
     prompt_suggestion: { suggestion_id: 'suggestion-1', edited: false } };
   assert.equal(await fixture.fn('hello', undefined, provenance), 'session-1');
   assert.deepEqual(fixture.sent, [['hello', 'session-1', undefined, undefined, provenance]]);
+});
+
+test('rejected editor sends carry their original draft through provenance and restoration', async () => {
+  const fixture = sendFixture({ accepted: false });
+  const submittedDraft = { text: 'hello', skillPositions: [{ name: 'one', offset: 2 }], selectedSkills: ['one'] };
+  const provenance = { input_origin: 'manual_free_text', assistance_origin: 'none' };
+  await fixture.fn('{{skill:one}}hello', undefined, provenance, submittedDraft);
+  assert.deepEqual(fixture.sent, [['{{skill:one}}hello', 'session-1', undefined, { submittedDraft }, provenance]]);
+  assert.deepEqual(fixture.restored, [['session-1', '{{skill:one}}hello', submittedDraft]]);
 });
 
 const messageItem = read('components/ChatPanel/MessageItem.tsx');
@@ -216,13 +212,46 @@ const { createRestore } = await compile(`
     return restoreUnsentInput;
   }
 `);
-test('rejected input restores the store and notifies the mounted composer', () => {
-  const writes = [];
-  const events = [];
-  const restoreInput = createRestore({ getState: () => ({ setInputValue: (...args) => writes.push(args) }) },
-    { dispatchEvent: (event) => events.push(event) }, CustomEvent);
-  restoreInput('saved', 'keep my draft');
-  assert.deepEqual(writes, [['saved', 'keep my draft']]);
-  assert.equal(events[0].type, 'chat-input-sync');
-  assert.deepEqual(events[0].detail, { sessionId: 'saved', value: 'keep my draft' });
+const { outputFiles } = await build({
+  entryPoints: [fileURLToPath(new URL('../src/stores/chatStore.ts', import.meta.url))],
+  bundle: true, write: false, platform: 'node', format: 'esm',
+  define: { 'import.meta.env.DEV': 'false' },
 });
+const { useChatStore } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`);
+
+test('rejected input restores the store and notifies the mounted composer', t => {
+  const store = useChatStore.getState();
+  store.ensureRuntime('saved');
+  t.after(() => store.removeRuntime('saved'));
+  const events = [];
+  const restoreInput = createRestore(useChatStore, { dispatchEvent: event => events.push(event) }, CustomEvent);
+  restoreInput('saved', 'keep my draft');
+  assert.equal(store.getRuntime('saved').inputValue, 'keep my draft');
+  assert.deepEqual(events.map(event => event.type), ['chat-input-before-restore', 'chat-input-sync']);
+  assert.equal(events[0].cancelable, true);
+  assert.deepEqual(events[1].detail, { sessionId: 'saved', value: 'keep my draft' });
+});
+
+for (const [name, nextDraft] of [
+  ['new text', { inputValue: 'a second message', inputSkillPositions: [] }],
+  ['whitespace', { inputValue: '  ', inputSkillPositions: [] }],
+  ['a saved skill chip', { inputValue: '', inputSkillPositions: [{ name: 'review', offset: 0 }] }],
+]) {
+  test(`a delayed rejection preserves ${name} entered after submitting`, async t => {
+    const store = useChatStore.getState();
+    store.ensureRuntime('session-1');
+    t.after(() => store.removeRuntime('session-1'));
+    const events = [];
+    const restoreInput = createRestore(useChatStore, { dispatchEvent: event => events.push(event) }, CustomEvent);
+    let rejectSend;
+    const accepted = new Promise((resolve) => { rejectSend = () => resolve(false); });
+    const fixture = sendFixture({ accepted, onRestore: restoreInput });
+    const submission = fixture.fn('first message');
+    store.setInputValue('session-1', nextDraft.inputValue, nextDraft.inputSkillPositions);
+    rejectSend();
+    assert.equal(await submission, undefined);
+    assert.equal(store.getRuntime('session-1').inputValue, nextDraft.inputValue);
+    assert.deepEqual(store.getRuntime('session-1').inputSkillPositions, nextDraft.inputSkillPositions);
+    assert.deepEqual(events, []);
+  });
+}
