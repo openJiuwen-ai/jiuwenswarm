@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { chatRoutePath, parseChatRoute, type ChatRoute } from './route';
+import { chatRouteUrl, parseChatRoute, type ChatRoute } from './route';
 
 export function useChatRoute() {
   const [route, setRoute] = useState<ChatRoute>(() => parseChatRoute(window.location.pathname) ?? { kind: 'chat-new' });
@@ -10,7 +10,7 @@ export function useChatRoute() {
   }, []);
   const navigate = useCallback((next: ChatRoute, options?: { replace?: boolean }) => {
     const method = options?.replace ? 'replaceState' : 'pushState';
-    window.history[method](null, '', chatRoutePath(next));
+    window.history[method](null, '', chatRouteUrl(next));
     setRoute(next);
   }, []);
   return { route, navigate };

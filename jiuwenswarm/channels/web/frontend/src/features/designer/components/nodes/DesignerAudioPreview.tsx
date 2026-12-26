@@ -76,12 +76,21 @@ type DesignerAudioPreviewProps = {
 export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
   const { t } = useTranslation();
   const audioRef = useRef<HTMLAudioElement>(null);
+  // Whether the user wants sound right now. Kept across a src swap (a rerun
+  // publishing a new track remounts the <audio key={src}>) so the click that
+  // landed just before the swap resumes on the new element instead of being
+  // swallowed by the remount (#8144).
+  const wantPlayRef = useRef(false);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [peaks, setPeaks] = useState<number[]>(emptyPeaks);
 
   useEffect(() => {
+    setPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+
     const audio = audioRef.current;
     if (!audio) return undefined;
 
@@ -93,15 +102,28 @@ export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
     };
     const onTimeUpdate = () => setCurrentTime(audio.currentTime || 0);
     const onPlay = () => setPlaying(true);
-    const onPause = () => setPlaying(false);
+    const onPause = () => {
+      setPlaying(false);
+      // A pause on the element that is still mounted on screen came from outside
+      // the component (the canvas pauses other media when another node starts
+      // playing), so the play intent is over. A pause during a src-swap remount
+      // must keep it, or the click would be lost (#8144).
+      if (audioRef.current === audio && audio.isConnected) wantPlayRef.current = false;
+    };
     const onEnded = () => {
+      wantPlayRef.current = false;
       setPlaying(false);
       setCurrentTime(0);
     };
+    const resumePlayback = () => {
+      if (!wantPlayRef.current) return;
+      void audio.play().catch(() => {
+        wantPlayRef.current = false;
+        setPlaying(false);
+      });
+    };
 
-    setPlaying(!audio.paused);
-    setCurrentTime(audio.currentTime || 0);
-    syncDuration();
+    if (audio.readyState >= 1) syncDuration();
 
     audio.addEventListener('loadedmetadata', syncDuration);
     audio.addEventListener('durationchange', syncDuration);
@@ -109,6 +131,8 @@ export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
     audio.addEventListener('play', onPlay);
     audio.addEventListener('pause', onPause);
     audio.addEventListener('ended', onEnded);
+    if (audio.readyState >= 2) resumePlayback();
+    else audio.addEventListener('canplay', resumePlayback, { once: true });
     return () => {
       audio.removeEventListener('loadedmetadata', syncDuration);
       audio.removeEventListener('durationchange', syncDuration);
@@ -116,13 +140,8 @@ export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
       audio.removeEventListener('play', onPlay);
       audio.removeEventListener('pause', onPause);
       audio.removeEventListener('ended', onEnded);
+      audio.removeEventListener('canplay', resumePlayback);
     };
-  }, [src]);
-
-  useEffect(() => {
-    setPlaying(false);
-    setCurrentTime(0);
-    setDuration(0);
   }, [src]);
 
   useEffect(() => {
@@ -146,11 +165,14 @@ export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
     const audio = audioRef.current;
     if (!audio) return;
     if (audio.paused) {
+      wantPlayRef.current = true;
       void audio.play().catch(() => {
+        wantPlayRef.current = false;
         setPlaying(false);
       });
       return;
     }
+    wantPlayRef.current = false;
     audio.pause();
   }, []);
 
@@ -160,6 +182,7 @@ export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
       data-testid="designer-node-audio-preview"
     >
       <audio
+        key={src}
         ref={audioRef}
         className="designer-node__audio-element"
         src={src}

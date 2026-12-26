@@ -362,7 +362,8 @@ async def test_gateway_websocket_runtime_harness_sdk(tmp_path, monkeypatch, orig
     from jiuwenswarm.common.schema.agent import AgentResponse, AgentResponseChunk
     from jiuwenswarm.common.schema.message import Message
     from agent_gateway.message_handler.message_handler import MessageHandler
-    from agent_gateway.routing.agent_client import WebSocketAgentServerClient
+    from agent_gateway.southbound.data.websocket import WebSocketConnection
+    from tests._support.null_session_login_bindings import NullSessionLoginBindings
     from jiuwenswarm.runtime.service import AgentRuntime
     from jiuwenswarm.runtime.events import RuntimeEvent
     from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
@@ -452,9 +453,9 @@ async def test_gateway_websocket_runtime_harness_sdk(tmp_path, monkeypatch, orig
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    client = WebSocketAgentServerClient()
+    client = WebSocketConnection()
     monkeypatch.setattr(MessageHandler, "_instance", None)
-    gateway = MessageHandler(client)
+    gateway = MessageHandler(client, session_login_bindings=NullSessionLoginBindings())
     gateway._sync_agentos_cron_jobs = AsyncMock()
     gateway._broadcast_task_global_running = AsyncMock()
     gateway._trigger_before_chat_request_hook = AsyncMock()
@@ -470,7 +471,7 @@ async def test_gateway_websocket_runtime_harness_sdk(tmp_path, monkeypatch, orig
     def message(rid, streaming, **params):
         return Message(
             id=rid, type="req", channel_id="web", session_id=sid, timestamp=0,
-            req_method=ReqMethod.CHAT_SEND, is_stream=streaming, ok=True,
+            req_method=ReqMethod.CHAT_SEND.value, is_stream=streaming, ok=True,
             params={"query": "run the gate", "mode": "agent", **params},
         )
 

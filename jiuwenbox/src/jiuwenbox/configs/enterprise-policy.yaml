@@ -1,3 +1,4 @@
+# Keep shared fields (filesystem_policy, process, syscall, network.egress) in sync with lite-policy.yaml.
 # Policy schema version. Currently only version 1 is supported.
 version: 1
 
@@ -5,7 +6,13 @@ version: 1
 name: "server-enterprise"
 
 # Environment variables injected into every process running inside the sandbox.
-environment: {}
+environment:
+  # 用户 site 根指向镜像内置共享安装根：PYTHONUSERBASE 供 pip --user 定位；
+  # PYTHONPATH 保证 sitecustomize.py（zipfile 权限归一化补丁）随解释器启动被自动导入，
+  # 即使 CLI 包装命令覆盖了 PYTHONUSERBASE 也不失效。current 为镜像内版本无关符号链接；
+  # /opt 已按只读挂入沙箱，文件可见。
+  PYTHONUSERBASE: "/opt/jiuwenbox-pip"
+  PYTHONPATH: "/opt/jiuwenbox-pip/current/site-packages"
 
 # Filesystem access rules. Paths are sandbox-visible absolute paths.
 filesystem_policy:
@@ -81,6 +88,9 @@ filesystem_policy:
     - host_path: "/etc/host.conf"
       sandbox_path: "/etc/host.conf"
       mode: "ro"
+    - host_path: "/etc/pip.conf"
+      sandbox_path: "/etc/pip.conf"
+      mode: "ro"
     - host_path: "/etc/ssl/certs"
       sandbox_path: "/etc/ssl/certs"
       mode: "ro"
@@ -103,18 +113,25 @@ filesystem_policy:
 
 # Process identity inside the sandbox.
 process:
-  # User name to run as. If the user cannot be resolved, runtime falls back to nobody-style IDs.
-  run_as_user: sandbox
+  # Must match a user that exists in Dockerfile.sandbox (``app`` uid 1000).
+  # ``sandbox`` is absent there → resolve fails → uid 65534 (nobody) →
+  # Permission denied on /home/app/... (HTTP 409). Aligned with origin/dev-stable.
+  run_as_user: app
 
-  # Group name to run as. If the group cannot be resolved, runtime falls back to nobody-style IDs.
-  run_as_group: sandbox
+  # Same as run_as_user.
+  run_as_group: app
 
 # Linux namespace isolation controlled by bubblewrap.
 namespace:
   # user:
   #   true: create a new user namespace
   #   false: reuse the current user namespace
-  user: true
+  # Enterprise/k8s (origin/dev-stable): keep false. With user:true, bwrap's
+  # single-id userns map makes host-owned parents (/home/app) show up as
+  # root/nobody inside the sandbox and blocks traversal to bind-mounted
+  # workspaces (write_file → Permission denied / HTTP 409). Container
+  # isolation already covers the multi-tenant boundary here.
+  user: false
 
   # pid:
   #   true: create a new PID namespace

@@ -5,6 +5,7 @@
 import asyncio
 from concurrent.futures import Future, wait
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -106,6 +107,50 @@ async def test_cleanup_cancellation_preserves_original_startup_error(
     assert caught.value is original
     with pytest.raises(RuntimeError, match="owner is closed"):
         worker_callback_framework.has_subscribers("event")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing_app_services", [True, False])
+async def test_worker_does_not_bind_front_http_port(
+    monkeypatch, missing_app_services, worker_callback_framework,
+):
+    from jiuwenswarm.agents.harness.common.rails import session_token_usage_rail
+    from jiuwenswarm.common import config, credentials
+    from jiuwenswarm.extensions_v2 import assembly
+    from jiuwenswarm.server import agent_http_server
+
+    start_http = AsyncMock()
+    server = SimpleNamespace(
+        app_services=None if missing_app_services else object(), start=AsyncMock(), stop=AsyncMock(),
+    )
+
+    async def construct(_host, _port, *, on_constructed, telemetry):
+        await on_constructed(server)
+        return server
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "enforce")
+    monkeypatch.setattr(config, "start_config_warm_up", lambda: None)
+    monkeypatch.setattr(config, "get_config_raw", lambda: {})
+    monkeypatch.setattr(credentials, "prewarm_from_config", lambda _config: None)
+    monkeypatch.setattr(lifecycle, "_cold_load_logging_levels", AsyncMock())
+    monkeypatch.setattr(lifecycle, "_start_profile_prewarm", lambda _runtime: None)
+    monkeypatch.setattr(lifecycle.runtime_backend, "preload_runtime_backend", lambda: None)
+    monkeypatch.setattr(lifecycle.runtime_bootstrap, "construct_runtime_server", construct)
+    monkeypatch.setattr(lifecycle.runtime_bootstrap, "bind_runtime_signals", lambda *_args: None)
+    monkeypatch.setattr(lifecycle.telemetry, "install_runtime_observability", lambda _server: None)
+    monkeypatch.setattr(assembly, "install_extensions", AsyncMock())
+    monkeypatch.setattr(session_token_usage_rail, "install_session_token_usage_subagent_hook", lambda: None)
+    monkeypatch.setattr(lifecycle.capabilities, "start_optional_preparation", AsyncMock())
+    monkeypatch.setattr(agent_http_server, "start_http_if_enabled", start_http)
+
+    runtime = await lifecycle.start_worker_runtime("127.0.0.1", 18000, SimpleNamespace())
+    try:
+        start_http.assert_not_awaited()
+    finally:
+        for task in list(runtime.background_tasks):
+            task.cancel()
+        await asyncio.gather(*runtime.background_tasks, return_exceptions=True)
 
 
 @pytest.mark.asyncio

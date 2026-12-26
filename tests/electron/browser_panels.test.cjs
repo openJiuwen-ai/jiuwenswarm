@@ -3,7 +3,8 @@ const { test } = require('node:test');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { panelIdentity, evictionCandidates, createTargetHandler } = require('../../jiuwenswarm/channels/desktop/electron/browser_panels.cjs');
+const vm = require('node:vm');
+const { panelIdentity, hasLiveLease, evictionCandidates, createTargetHandler } = require('../../jiuwenswarm/channels/desktop/electron/browser_panels.cjs');
 const { acquireTarget, filterServerMessage, blockedToolResponse } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
 
 test('both Electron packagers include the browser panel runtime', () => {
@@ -41,6 +42,69 @@ test('dead owners are reclaimed, one live owner still protects a shared connecti
   assert.equal(page.leases.size, 1);
   page.leases.delete('live');
   assert.equal(evictionCandidates(views, '', '').length, 1);
+});
+
+test('existing endpoint heartbeat reconciles dead leases without clearing another live owner', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');
+  const states = source.slice(source.indexOf('function currentBrowserState(entry)'),
+    source.indexOf('function emitLayoutInvalidated()'));
+  const publisher = source.slice(source.indexOf('function startBrowserEndpointsPublisher()'),
+    source.indexOf('function stopBrowserEndpointsPublisher()'));
+  const alive = new Set([1, 2, 3]);
+  const first = { ...entry({ leases: new Map([['a', 1]]) }), ...panelIdentity('session', 'alice') };
+  const second = { ...entry({ leases: new Map([['b1', 2], ['b2', 3]]) }), ...panelIdentity('session', 'bob') };
+  const events = [];
+  let tick;
+  let writes = 0;
+  const context = {
+    hasCdp: true, browserTargetResolver: {}, browserEndpointsTimer: null,
+    BROWSER_ENDPOINTS_HEARTBEAT_MS: 10000,
+    browserViews: new Map([[first.panelId, first], [second.panelId, second]]),
+    browserPanelIdentities: new Map([[first.panelId, first], [second.panelId, second]]),
+    sessionLastUrls: new Map(),
+    hasLiveLease: value => hasLiveLease(value, pid => alive.has(pid)),
+    mainWindow: { isDestroyed: () => false, webContents: { send: (channel, value) => events.push({ channel, value }) } },
+    writeBrowserEndpointsFile: () => { writes += 1; },
+    clearInterval() {},
+    setInterval(callback, interval) {
+      assert.equal(interval, 10000);
+      tick = callback;
+      return { unref() {} };
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(states + publisher, context);
+  context.emitBrowserPanels();
+  events.length = 0;
+  context.startBrowserEndpointsPublisher();
+  tick();
+  assert.equal(events.length, 0);
+  alive.delete(2);
+  tick();
+  assert.equal(events.length, 0);
+  alive.delete(1);
+  // A read may already prune the dead lease before the publisher runs.
+  assert.equal(context.currentBrowserState(first).busy, false);
+  tick();
+  assert.equal(writes, 4);
+  assert.equal(events.length, 1);
+  assert.equal(events.at(-1).channel, 'browser:panels-changed');
+  assert.equal(events.at(-1).value.find(value => value.memberId === 'alice').busy, false);
+  assert.equal(events.at(-1).value.find(value => value.memberId === 'bob').busy, true);
+  assert.equal(first.leases.size, 0);
+  assert.equal(second.leases.size, 1);
+  alive.delete(3);
+  tick();
+  assert.equal(events.at(-1).value.find(value => value.memberId === 'bob').busy, false);
+  assert.equal(events.length, 2);
+  tick();
+  assert.equal(events.length, 2);
+  second.leases.set('b3', 4);
+  alive.add(4);
+  context.emitBrowserPanels();
+  assert.equal(events.at(-1).value.find(value => value.memberId === 'bob').busy, true);
+  tick();
+  assert.equal(events.length, 3);
 });
 
 test('SDK run-code tools are listed; close/install/tab management remain shell-owned', () => {

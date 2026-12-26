@@ -1,3 +1,4 @@
+import { gatewayFetch } from '../../services/gatewayFetch';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -65,8 +66,11 @@ export function LogsPanel({ isConnected: _isConnected }: LogsPanelProps) {
   const fetchLogs = useCallback(async () => {
     setLoading(true);
     try {
-      const filePath = encodeURIComponent('agent/.logs/ws-dev.log');
-      const response = await fetch(`/file-api/file-content?path=${filePath}`);
+      const filePath = encodeURIComponent('logs/channel/web/ws-dev.log');
+      // tail_bytes keeps the per-poll transfer bounded: the server returns only
+      // the trailing 256 KiB regardless of how large ws-dev.log has grown, and
+      // parseJsonlTail still takes the last 300 lines from that window.
+      const response = await gatewayFetch(`/file-api/file-content?path=${filePath}&tail_bytes=262144`);
       if (!response.ok) {
         const detail = await response.text();
         throw new Error(`${t('logsPanel.errors.readLogs')} (HTTP ${response.status})${detail ? `: ${detail.slice(0, 120)}` : ''}`);
@@ -85,7 +89,7 @@ export function LogsPanel({ isConnected: _isConnected }: LogsPanelProps) {
   const fetchWsDebugConfig = useCallback(async () => {
     setWsConfigLoading(true);
     try {
-      const response = await fetch('/file-api/ws-debug-config');
+      const response = await gatewayFetch('/file-api/ws-debug-config');
       if (!response.ok) {
         throw new Error(`${t('logsPanel.errors.readDebugConfig')} (HTTP ${response.status})`);
       }
@@ -102,7 +106,7 @@ export function LogsPanel({ isConnected: _isConnected }: LogsPanelProps) {
     const nextValue = !wsDisableCompress;
     setWsConfigLoading(true);
     try {
-      const response = await fetch('/file-api/ws-debug-config', {
+      const response = await gatewayFetch('/file-api/ws-debug-config', {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -165,7 +169,7 @@ export function LogsPanel({ isConnected: _isConnected }: LogsPanelProps) {
           <div>
             <h2 data-testid="logs-panel-title" className="text-lg font-semibold">{t('logsPanel.title')}</h2>
             <p data-testid="logs-panel-source" className="text-sm text-text-muted mt-1">
-              {t('logsPanel.dataSource')}: <span className="mono text-xs">agent/.logs/ws-dev.log</span>
+              {t('logsPanel.dataSource')}: <span className="mono text-xs">logs/channel/web/ws-dev.log</span>
             </p>
           </div>
           <div data-testid="logs-panel-actions" className="flex items-center gap-2">

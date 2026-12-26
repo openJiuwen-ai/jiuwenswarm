@@ -16,11 +16,15 @@ def execution_target(metadata: dict) -> dict:
         if not is_single_agent_mode(mode):
             raise ValueError("Full-duplex supports single-agent Work/Code chats and Design projects")
         work_mode = "code" if is_code_profile_mode(mode) else "work"
-    return {
+    target = {
         "mode": mode, "work_mode": work_mode,
         **{key: metadata[key] for key in ("project_id", "project_dir", "model_name", "model_selection")
            if metadata.get(key)},
     }
+    # Session metadata persists the selected model as "model".
+    if not target.get("model_name") and metadata.get("model"):
+        target["model_name"] = metadata["model"]
+    return target
 
 
 async def resolve_execution_target(client, owner: str, scope: str) -> dict:
@@ -32,6 +36,6 @@ async def resolve_execution_target(client, owner: str, scope: str) -> dict:
     session = scope.removeprefix("task-duplex:")
     metadata = await task_agent_query(client, ReqMethod.SESSION_GET_METADATA,
                                      {"session_id": session}, session, owner)
-    if not metadata or str(metadata.get("user_id") or "").strip() != owner:
+    if not metadata or metadata.get("archived") or str(metadata.get("user_id") or "").strip() != owner:
         raise ValueError("Conversation is unavailable to this user")
     return execution_target(metadata)

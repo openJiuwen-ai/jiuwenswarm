@@ -1,7 +1,16 @@
 /// <reference types="vite/client" />
 /// <reference types="vite-plugin-svgr/client" />
 
+/**
+ * WebChannel HTTP port baked in at build time (vite define, same source as the
+ * dev ws proxy target). Hosts the loopback /mcp/oauth/callback route used by
+ * host-managed MCP OAuth. Undefined when this bundle was not built through
+ * vite.config.ts; fall back to the page origin in that case.
+ */
+declare const __WEB_CHANNEL_PORT__: number | undefined;
+
 interface ImportMetaEnv {
+  readonly VITE_PRODUCT_VERSION?: string;
   readonly VITE_API_BASE?: string;
   readonly VITE_WS_BASE?: string;
   readonly VITE_PLATFORM?: string;
@@ -11,7 +20,6 @@ interface ImportMetaEnv {
   readonly VITE_WEB_HTTP_BASE?: string;
   readonly VITE_JIUWENSWARM_EDITION?: string;
   readonly VITE_LOGIN_AUTH_SIMULATE?: string;
-  readonly VITE_API_PREFIX?: string;
 }
 
 interface ImportMeta {
@@ -32,11 +40,13 @@ interface Window {
   __JIUWEN_LOGIN_ENTRY_URL__?: string;
   __JIUWEN_WEB_TRANSPORT__?: string;
   __JIUWENSWARM_EDITION__?: string;
+  __WORKSPACE_QUOTA_ENABLED__?: string;
   /** Set by desktop_app.py after the webview page loads. */
   __JIUWEN_DESKTOP__?: boolean;
   /** Set by desktop_app.py when OS file-drag accept handlers are injected. */
   __JIUWEN_DESKTOP_DND__?: boolean;
   jiuwenDesktop?: import('./types/electron').JiuwenElectronDesktopApi;
+  jiuwenPresentation?: import('./features/webui/presentation/protocol').PresentationWindowApi;
   pywebview?: {
     api?: {
       paste_clipboard?: () => Promise<void>;

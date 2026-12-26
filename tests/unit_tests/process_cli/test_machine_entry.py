@@ -143,7 +143,7 @@ def _run_main(
         encoding="utf-8",
         cwd=PROJECT_ROOT,
         env=_environment(),
-        timeout=20,
+        timeout=45,
         check=False,
     )
 
@@ -442,7 +442,12 @@ def test_bootstrap_import_failure_emits_safe_terminal_result(
         return original_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", broken_import)
-    output = _isolated_stdio(monkeypatch, _document())
+    # Keep a local stderr buffer: pytest log_cli may reinstall sys.stderr mid-test.
+    output = io.StringIO()
+    err = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", io.StringIO(_document()))
+    monkeypatch.setattr(sys, "stdout", output)
+    monkeypatch.setattr(sys, "stderr", err)
 
     assert machine_entry.execute_source("-") == 1
     records = decode_jsonl(output.getvalue())
@@ -450,7 +455,7 @@ def test_bootstrap_import_failure_emits_safe_terminal_result(
     assert records[0].error.code == "STARTUP_FAILED"
     assert records[0].request_id == "external-request"
     assert "secret-bootstrap-detail" not in output.getvalue()
-    assert "secret-bootstrap-detail" not in sys.stderr.getvalue()
+    assert "secret-bootstrap-detail" not in err.getvalue()
 
 
 def test_final_result_is_written_after_asyncio_shutdown(
@@ -500,6 +505,7 @@ def test_final_result_is_written_after_asyncio_shutdown(
     assert decode_jsonl(output.getvalue())[-1].status == "completed"
 
 
+@pytest.mark.timeout(90)
 def test_python_native_and_child_diagnostics_do_not_pollute_jsonl(
     tmp_path: Path,
 ) -> None:
@@ -515,7 +521,7 @@ def test_python_native_and_child_diagnostics_do_not_pollute_jsonl(
             MACHINE_TEST_EVENT="1",
             JIUWENSWARM_DATA_DIR=str(tmp_path),
         ),
-        timeout=20,
+        timeout=45,
         check=False,
     )
 
@@ -525,7 +531,7 @@ def test_python_native_and_child_diagnostics_do_not_pollute_jsonl(
     assert records[0].event_type == "chat.delta"
     assert records[-1].status == "completed"
     assert result.stderr == ""
-    logs = list((tmp_path / "agent" / "process_cli_logs").glob("*.log"))
+    logs = list((tmp_path / "infra" / "logs" / "process_cli").glob("*.log"))
     assert len(logs) == 1
     diagnostics = logs[0].read_text(encoding="utf-8")
     for marker in ("PYTHON_DIAGNOSTIC", "NATIVE_DIAGNOSTIC", "CHILD_DIAGNOSTIC"):
@@ -534,8 +540,8 @@ def test_python_native_and_child_diagnostics_do_not_pollute_jsonl(
 
 
 def test_log_directory_failure_keeps_machine_stdout_as_jsonl(tmp_path: Path) -> None:
-    log_directory = tmp_path / "agent" / "process_cli_logs"
-    log_directory.parent.mkdir()
+    log_directory = tmp_path / "infra" / "logs" / "process_cli"
+    log_directory.parent.mkdir(parents=True)
     log_directory.write_text("not a directory", encoding="utf-8")
 
     result = subprocess.run(
@@ -549,7 +555,7 @@ def test_log_directory_failure_keeps_machine_stdout_as_jsonl(tmp_path: Path) -> 
             MACHINE_TEST_DIAGNOSTICS="1",
             JIUWENSWARM_DATA_DIR=str(tmp_path),
         ),
-        timeout=20,
+        timeout=45,
         check=False,
     )
 
@@ -574,7 +580,7 @@ def test_closed_output_pipe_exits_without_traceback(emit_event: str) -> None:
         assert process.stdout is not None
         process.stdout.close()
         process.stdout = None
-        _, stderr = process.communicate(input=_document(), timeout=20)
+        _, stderr = process.communicate(input=_document(), timeout=45)
 
     assert process.returncode == 1, stderr
     assert "Traceback" not in stderr

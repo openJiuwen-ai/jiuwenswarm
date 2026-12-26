@@ -5,7 +5,8 @@ slug: <kebab-slug>        # 必须等于文件夹名的 slug 段（小写、连�
 status: draft             # draft|in-review|in-testing|completed|failed|rejected
 stage: testing            # Independent testing document stage, outside the design lifecycle
 author: null              # Filled from the repository Git identity on creation.
-author_email: null        # Filled together with author.
+author_email: null  # Use the creator Git email on creation.
+author_pending: true
 reviewers: []             # Fill actual reviewers when review starts; never invent approval
 created: YYYY-MM-DD
 updated: YYYY-MM-DD

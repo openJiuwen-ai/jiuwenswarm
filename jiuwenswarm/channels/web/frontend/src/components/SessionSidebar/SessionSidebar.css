@@ -7,7 +7,8 @@
 .sidebar {
   grid-area: nav;
   width: 100%;
-  height: 100vh;
+  /* Follow the grid cell so the shell's 100dvh fallback also bounds the rail. */
+  height: 100%;
   border-right: 1px solid var(--color-border-default);
   background: var(--color-sidebar-surface);
   display: flex;
@@ -23,9 +24,9 @@
    ============================================ */
 
 .sidebar--icon-rail {
-  width: 72px;
-  max-width: 72px;
-  min-width: 72px;
+  width: var(--mode-rail-width);
+  max-width: var(--mode-rail-width);
+  min-width: var(--mode-rail-width);
   flex-shrink: 0;
   align-items: center;
   padding: 0;
@@ -34,9 +35,27 @@
 }
 
 .shell--agent-management .sidebar--icon-rail {
-  width: 72px;
-  max-width: 72px;
-  min-width: 72px;
+  width: var(--mode-rail-width);
+  max-width: var(--mode-rail-width);
+  min-width: var(--mode-rail-width);
+}
+
+/* Keep the logo and footer fixed while the main navigation scrolls. */
+.icon-rail-scroll {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.icon-rail-scroll::-webkit-scrollbar {
+  display: none;
 }
 
 /* Logo in icon rail — SVG handles gradient + mark */
@@ -52,6 +71,8 @@
 
 .icon-rail-logo img {
   display: block;
+  /* A package logo keeps its proportions inside the host's square. */
+  object-fit: contain;
 }
 
 /* Nav items in icon rail */
@@ -108,6 +129,11 @@
   color: var(--color-text-primary);
 }
 
+.icon-rail-nav-item:focus-visible {
+  outline: 2px solid var(--color-action-primary);
+  outline-offset: 2px;
+}
+
 /* hover 与选中态同色（--color-sidebar-nav-active） */
 .icon-rail-nav-item:hover {
   background: var(--color-sidebar-nav-active);
@@ -119,6 +145,80 @@
 
 .icon-rail-nav-item--active:hover {
   background: var(--color-sidebar-nav-active);
+}
+
+.icon-rail-overflow {
+  position: relative;
+  flex-shrink: 0;
+}
+
+/* AnchoredMenu portals this to document.body and sets its fixed position. */
+.icon-rail-overflow-menu {
+  box-sizing: border-box;
+  z-index: 1500;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 184px;
+  max-width: 248px;
+  max-height: min(70vh, 420px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 10px;
+  background: var(--color-surface-popover);
+  box-shadow: var(--effect-shadow-lg);
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border-default) transparent;
+}
+
+.icon-rail-overflow-menu::-webkit-scrollbar {
+  width: 6px;
+}
+
+.icon-rail-overflow-menu::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.icon-rail-overflow-menu::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--color-border-default);
+}
+
+.icon-rail-overflow-menu .icon-rail-nav-item {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 34px;
+  margin: 0;
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.icon-rail-overflow-menu .icon-rail-nav-item__icon {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+
+.icon-rail-overflow-menu .icon-rail-nav-item__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+}
+
+.icon-rail-overflow-menu .webui-host-instance {
+  width: 100%;
+  flex-shrink: 0;
 }
 
 /* Spacer pushes bottom items down */
@@ -135,7 +235,7 @@
 .enterprise-context-popover {
   position: absolute;
   z-index: 1500;
-  left: 72px;
+  left: 100%;
   bottom: 12px;
   width: 280px;
   padding: 12px;
@@ -146,7 +246,7 @@
 }
 .enterprise-context-popover__user { margin: 0 2px 8px; padding: 4px 4px 10px; border-bottom: 1px solid var(--color-border-default); color: var(--color-text-primary); font-size: 13px; font-weight: 600; }
 .enterprise-context-popover__user small { display: block; margin-top: 4px; color: var(--color-text-secondary); font-size: 11px; font-weight: 400; }
-.enterprise-context-popover label { display: block; margin-top: 8px; color: var(--color-text-secondary); font-size: 11px; }
+.enterprise-context-popover label { display: block; margin-top: 10px; color: var(--color-text-secondary); font-size: 11px; }
 .enterprise-context-popover__modes {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -175,9 +275,9 @@
   background: var(--color-surface-card);
   color: var(--color-text-primary);
   font-weight: 600;
-  box-shadow: var(--effect-shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.06));
+  box-shadow: var(--effect-shadow-sm);
 }
-.enterprise-context-popover__mode-check { color: #16a34a; font-size: 12px; font-weight: 700; line-height: 1; }
+.enterprise-context-popover__mode-check { color: var(--color-feedback-success); font-size: 12px; font-weight: 700; line-height: 1; }
 .enterprise-context-popover__mode:disabled,
 .enterprise-context-popover__input:disabled,
 .enterprise-context-popover__apply:disabled { cursor: wait; opacity: 0.65; }
@@ -212,13 +312,12 @@
   font-size: 12px;
   text-align: center;
 }
-.enterprise-context-popover__apply { background: var(--color-surface-card); color: var(--color-text-primary); }
-.enterprise-context-popover__apply:hover:not(:disabled) { border-color: var(--color-action-primary); color: var(--color-action-primary); }
 .enterprise-context-popover__logout { margin-top: 8px; color: var(--color-feedback-danger); }
 .enterprise-context-popover__logout:hover { background: color-mix(in srgb, var(--color-feedback-danger) 8%, transparent); border-color: var(--color-feedback-danger); }
+.enterprise-context-popover__apply { background: var(--color-surface-card); color: var(--color-text-primary); }
+.enterprise-context-popover__apply:hover:not(:disabled) { border-color: var(--color-action-primary); color: var(--color-action-primary); }
 .enterprise-context-popover__status { margin-top: 10px; color: var(--color-text-secondary); font-size: 11px; }
 .enterprise-context-popover__error { margin-top: 10px; color: var(--color-feedback-danger); font-size: 11px; line-height: 1.45; }
-.enterprise-context-popover label { display: block; margin-top: 10px; color: var(--color-text-secondary); font-size: 11px; }
 .editable-combobox {
   position: relative;
   margin-top: 5px;
@@ -314,4 +413,69 @@
 .editable-combobox__option--active,
 .editable-combobox__option:hover {
   background: var(--color-surface-hover);
+}
+
+/* ============================================
+   WebUI user entry (application.sidebar.footer)
+   ============================================ */
+
+/* Slot container: keep the entries centered and clear of the window edge.
+   The host renders a column flex box; horizontal centering needs align-items. */
+.icon-rail-user-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 100%;
+  padding-bottom: 12px;
+}
+
+/* Every contribution keeps the rail item width and clips only its own content;
+   the host must not clip the slot as a whole. */
+.icon-rail-user-slot > .webui-host-instance {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+  max-width: var(--mode-rail-width);
+  max-height: 48px;
+  overflow: hidden;
+}
+
+/* Dropdown trigger: same footprint as the rail nav items. */
+.icon-rail-user-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  color: var(--color-text-primary);
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.icon-rail-user-trigger:hover,
+.icon-rail-user-trigger[aria-expanded='true'] {
+  background: var(--color-sidebar-nav-active);
+}
+
+.icon-rail-user-trigger:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
+/* Avatar ring keeps the image readable on the sidebar surface. */
+.icon-rail-user-avatar {
+  box-shadow: 0 0 0 1px var(--color-border-default);
+}
+
+/* Signed-out placeholder keeps the rail rhythm. */
+.icon-rail-user-signin {
+  width: 48px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  font-size: 12px;
 }

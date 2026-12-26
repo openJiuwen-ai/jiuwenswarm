@@ -7,7 +7,7 @@ import type { ProjectInfo, Session, WorkMode } from '../types';
 import { useChatStore } from './chatStore';
 import { useSessionStore } from './sessionStore';
 import { useCronStore } from './cronStore';
-import { parseChatRoute } from '../multi-session/routing/route';
+import { chatRouteUrl, parseChatRoute } from '../multi-session/routing/route';
 
 export const PROJECT_SESSION_PAGE_SIZE = 10;
 const DEFAULT_PROJECT_ID = 'default';
@@ -55,8 +55,8 @@ interface WorkspaceState {
   loadPinnedSessions: (refreshEpoch?: number) => Promise<void>;
   setSelectedProject: (project: ProjectInfo | null) => void;
   toggleProjectExpanded: (projectId: string) => void;
-  createProject: (name: string, projectDir: string) => Promise<ProjectInfo>;
-  renameProject: (projectId: string, name: string) => Promise<void>;
+  createProject: (name: string, projectDir: string, additionalDirs?: string[]) => Promise<ProjectInfo>;
+  renameProject: (projectId: string, name: string, additionalDirs?: string[], primary?: string, expectedRevision?: string) => Promise<void>;
   pinProject: (projectId: string, pinned: boolean) => Promise<void>;
   removeProject: (projectId: string) => Promise<ProjectRemoveResult>;
   hideProjectLocally: (projectId: string) => void;
@@ -512,8 +512,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     },
   })),
 
-  createProject: async (name, projectDir) => {
-    const projectId = (await projectRegistryClient.create(name, projectDir, get().workMode)).project_id;
+  createProject: async (name, projectDir, additionalDirs) => {
+    const projectId = (await projectRegistryClient.create(name, projectDir, get().workMode, additionalDirs)).project_id;
     await get().loadProjects();
     // 用同一目录 + work_mode 创建项目会恢复被隐藏的同名项目，其定时任务
     // 重新回到 cron 列表（默认停用）；cron 缓存必须跟着刷一次。
@@ -527,8 +527,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     return project;
   },
 
-  renameProject: async (projectId, name) => {
-    await projectRegistryClient.rename(projectId, name);
+  renameProject: async (projectId, name, additionalDirs, primary, expectedRevision) => {
+    await projectRegistryClient.rename(projectId, name, additionalDirs, primary, expectedRevision);
     await get().loadProjects();
   },
 
@@ -634,7 +634,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     // 项目菜单没有单会话菜单的当前路由回调，批量归档也必须退出已移除的会话。
     const route = parseChatRoute(window.location.pathname);
     if (route?.kind === 'chat-session' && ids.has(route.sessionId)) {
-      window.history.replaceState(null, '', '/chat/new');
+      window.history.replaceState(null, '', chatRouteUrl({ kind: 'chat-new' }));
       window.dispatchEvent(new PopStateEvent('popstate'));
     }
     for (const id of ids) useSessionStore.getState().removeSession(id);

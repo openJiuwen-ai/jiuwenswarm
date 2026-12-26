@@ -4,7 +4,6 @@ import { isDesignerGraphEditingLocked, isDesignerLeaderBusy } from './designerGr
 import { useDesignerStore } from './designerStore';
 
 export function useDesignerGraphEditingLocked(): boolean {
-  const bootstrapInProgress = useDesignerStore((state) => state.bootstrapInProgress);
   const graph = useDesignerStore((state) => state.domainGraph);
   const nodeStates = useDesignerRunStore((state) => state.nodeStates);
   const runStatus = useDesignerRunStore((state) => state.run?.status ?? null);
@@ -13,7 +12,6 @@ export function useDesignerGraphEditingLocked(): boolean {
     sessionId ? isDesignerLeaderBusy(state.runtimes[sessionId]) : false,
   );
   return isDesignerGraphEditingLocked({
-    bootstrapInProgress,
     leaderBusy,
     graph,
     nodeStates,

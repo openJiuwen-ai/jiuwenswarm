@@ -15,7 +15,7 @@ from openjiuwen.core.session.checkpointer.checkpointer import CheckpointerConfig
 from openjiuwen.core.session.checkpointer.persistence import PersistenceCheckpointerProvider
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.sqlite_config import normalize_journal_mode, workspace_sqlite_journal_mode
-from jiuwenswarm.common.utils import get_checkpoint_dir
+from jiuwenswarm.common.paths import get_checkpoint_dir
 from jiuwenswarm.enterprise import is_enterprise
 
 logger = logging.getLogger(__name__)
@@ -185,7 +185,10 @@ async def _enterprise_db_client() -> tuple[str, Any] | None:
             "refusing to fall back to local SQLite"
         )
 
-    from openjiuwen_runtime.foundation.db.utils import is_mysql, is_postgresql
+    from openjiuwen_runtime.foundation.db.utils import (
+        is_mysql,
+        is_postgresql,
+    )
 
     # CHECKPOINT_DB_TYPE overrides; otherwise align with enterprise deploy (GATEWAY_DB_TYPE).
     db_type = (

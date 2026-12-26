@@ -20,6 +20,7 @@ from jiuwenswarm.office import runtime
 from jiuwenswarm.office.assets import MAX_ASSET_BYTES, OfficeAssetStore, PublishOfficeAssetTool, referenced_handles
 from jiuwenswarm.office.contract import load_contract
 from tests.unit_tests.office.conftest import POWERPOINT_PACKAGE
+from jiuwenswarm.common import paths
 
 PNG = b"\x89PNG\r\n\x1a\nimage-bytes"
 
@@ -39,14 +40,13 @@ def _pptx(names: list[str]) -> bytes:
 @pytest.fixture
 def project(tmp_path, monkeypatch, sessions):
     """The conversation ``deck-a``'s project, the agent workspace and its uploads are where files may come from."""
-    from jiuwenswarm.common import utils
     from jiuwenswarm.server.runtime.session import session_metadata
 
     project = tmp_path / "project"
     project.mkdir()
     monkeypatch.setattr(session_metadata, "get_session_metadata",
                         lambda sid, **_: {"project_dir": str(project)} if sid == "deck-a" else {})
-    monkeypatch.setattr(utils, "get_agent_workspace_dir", lambda: tmp_path / "workspace")
+    monkeypatch.setattr(paths, "get_agent_workspace_dir", lambda: tmp_path / "workspace")
     return project
 
 

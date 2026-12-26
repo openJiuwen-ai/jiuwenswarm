@@ -1,18 +1,36 @@
 import { matchesAssetName } from '../../features/assetNameSearch';
-import { InstallationFilterSelect, matchesInstallation, type InstallationFilter } from '../marketplace/InstallationFilterSelect';
+import {
+  CatalogSortSelect,
+  CatalogSourceFilterSelect,
+  catalogInstalledValue,
+  catalogSourceValues,
+  type CatalogSortValue,
+  type CatalogSourceFilter,
+} from '../marketplace/CatalogFilterSelects';
 import { catalogCacheOf } from '../../features/catalogCache';
+import type { CatalogListParams } from '../../features/equipmentListParams';
 import { CatalogCacheNotice } from '../marketplace/CatalogCacheNotice';
+import { equipmentListFilter, isPresetConnectorSource } from '../../features/equipmentMarketplace';
+import { isEnterprise } from '../../edition';
+import { useEnterpriseContext } from '../../services/enterpriseContext';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { RefreshCw } from 'lucide-react';
+import { canRegisterCustomConnector } from './connectorPermissions';
 // 深引入而非 ../ui barrel：本组件经 esbuild 独立打包进测试
 import { LoadingSpinner } from '../ui/LoadingSpinner/LoadingSpinner';
 import { useConnectorStore } from '../../stores/connectorStore';
 import { usePluginPackageStore } from '../../stores/pluginPackageStore';
-import { connectorApi } from '../../services/connectorApi';
-import { pluginPackagesApi } from '../../services/pluginPackagesApi';
-import { localizedText, type PluginPackageSummary } from '../../types/pluginPackage';
+import { useSystemPluginStore } from '../../stores/systemPluginStore';
+import { localizedText } from '../../types/localized';
+import type { SystemPluginSummary } from '../../types/systemPlugin';
+import type { ConnectorSourceProvider } from '../../services/connectorApi';
+import type { PluginPackageSummary } from '../../types/pluginPackage';
 import { MarketCard } from './MarketCard';
 import { MyMarketCard } from './MyMarketCard';
+import { SystemPluginSwitch } from './SystemPluginSwitch';
+import { ConfirmDialog } from './ConfirmDialog';
+import { hasOtherEnabledSystemPlugin } from './systemPluginConflict';
 import { ConnectTokenModal } from './ConnectTokenModal';
 import { CliAuthModal } from './CliAuthModal';
 import type { ConnectorConnectResponse, ConnectorSummary } from '../../types/connector';
@@ -25,9 +43,25 @@ import {
 import { useClickOutside } from './useClickOutside';
 import { usePendingConnectorFlow, PendingConnectorModals } from './usePendingConnectorFlow';
 import { PageToolbarSearch, PageHeader, CategoryTabs, Tabs, EmptyState } from '../ui';
+import { OfficeSuiteCard } from '../../features/officeAddins/OfficeSuite';
+import {
+  isOfficeSuiteCategory,
+  type SuiteId,
+  type SuiteStatus,
+  type Suites,
+} from '../../features/officeAddins/officeAddins';
+import { toast } from '../ui/Toast/toastStore';
 
 export type MarketKind = 'plugin' | 'mcp';
+// 应用市场（原 'app' tab）已提升为侧边栏一级入口（AppMarketPage），扩展页不再承载。
+export type PluginKind = 'agent' | 'system';
 export type TopTab = MarketKind | 'my';
+// “我的扩展”二级菜单：插件拆成 Agent 插件、系统插件，与连接器并列。
+type MyExtensionTab = PluginKind | 'mcp';
+
+type MyPluginEntry =
+  | { kind: 'agent'; pkg: PluginPackageSummary }
+  | { kind: 'system'; pkg: SystemPluginSummary };
 // 状态筛选：'pending' 对应不可用态（插件未安装或MCP未连接/绑定MCP未连接），'available' 对应
 // 可用态。2026-08-15 去除全局启用/禁用后不再有第三个"disabled"筛选项，见
 // state-model-rectification-v2-remove-global-toggle.md。
@@ -37,64 +71,154 @@ interface MarketplacePageProps {
   onTopTabChange: (tab: TopTab) => void;
   myKind: MarketKind;
   onMyKindChange: (kind: MarketKind) => void;
+  pluginKind: PluginKind;
+  onPluginKindChange: (kind: PluginKind) => void;
   onOpenConnectorDetail: (name: string) => void;
   onOpenPluginDetail: (id: string) => void;
+  /** 桌面端 Office 加载项套件的状态，网页端为 null（见 ConnectorMarket/index.tsx）。 */
+  officeSuites: Suites | null;
+  onOpenOfficeSuite: (suite: SuiteId) => void;
+  onOpenSystemPluginDetail: (id: string) => void;
   /** "会话使用"点击——跳新会话并顺带打开这个扩展的会话内启用开关，跟详情页顶部"使用"按钮
    * 是同一条 onUseExtension 通道（见 ConnectorMarket/index.tsx），这里需要知道点的是卡片列表
    * 里的哪一个，所以带上 kind/id。 */
-  onUse: (payload: { kind: 'plugin' | 'mcp'; id: string }) => void;
+  onUse?: (payload: { kind: 'plugin' | 'mcp'; id: string }) => void;
   onCreateManual: () => void;
   onCreateWithSkill: () => void;
-  onCreateWithUpload: () => void;
+  onCreateWithUpload: (kind?: 'plugin' | 'mcp') => void;
   onRegisterCustomMcp: () => void;
+  /** 主动刷新当前列表；Hub 目录走后端后台刷新，不阻塞 UI。 */
+  onRefresh: () => Promise<void>;
+  /** 点击刷新时递增，用于重跑带搜索词的直连查询。 */
+  refreshNonce: number;
+  /** False while the socket is down or the client declaration is not ready yet. */
+  canLoad?: boolean;
+  /** Enterprise multi-source catalogue tabs (D-08). Personal edition leaves empty. */
+  connectorSources?: ConnectorSourceProvider[];
+  selectedConnectorSourceId?: string;
+  onConnectorSourceChange?: (sourceId: string) => void;
+  /** Enterprise only: sources-providers is still in flight. Personal edition leaves false. */
+  connectorSourcesLoading?: boolean;
+  /** Enterprise only: sources-providers failed. Personal edition leaves false. */
+  connectorSourcesError?: boolean;
+  onRetryConnectorSources?: () => void;
 }
 
-// 2026-08-07：backend-requests.md 需求8 已解决——plugin_packages.list/show 现在真的下发单值
-// category 字段（对齐专家与插件装备-前端接口(3).md v1.5）。插件的 category 是 manifest 里的
-// 自由字符串，不是后端定死的固定枚举，没法用一份写死的 tab 列表。这里改成前端自己统计：拿当前
-// 已加载的 packages，按 category 出现频次从高到低取前 N 个作为独立 tab，其余（含空 category）
-// 一律归进"其他"——"其他"这个 tab 只在真的有条目落在它里面时才显示，避免空 tab。
-//
-// 2026-08-10：MCP 那边原来用的是一份写死的固定枚举（`CONNECTOR_CATEGORIES`），用户指出这不对——
-// MCP 接口文档里 `category` 也是后端下发的自由字符串（"预留字段，前端可按此分组但不依赖"，预置
-// 多为空串、自定义为 "custom"），跟插件的 category 是同一种"后端不保证固定取值"的字段，不该有
-// 两套不一致的处理方式。改成和插件同一套统计逻辑（见下方 `mcpTopCategories`），`CONNECTOR_
-// CATEGORIES` 这个写死的枚举已从 types/connector.ts 删除。
-const CATEGORY_TOP_N = 6;
-
-/** 首批渲染数量；触底后每批追加同数量（列表数据在内存中，这里做增量展示）。 */
-const MARKET_BATCH_SIZE = 30;
+/** 服务端分页每页数量。 */
+const CATALOG_PAGE_SIZE = 30;
+/** 目录默认排序；与来源筛选一样，切页签时恢复。 */
+const DEFAULT_CATALOG_SORT: CatalogSortValue = { sort_by: 'hot_score', order: 'desc' };
+/** Fallback metadata for test harnesses that stub the stores without pagination state. */
+const EMPTY_LIST_META = {
+  total: 0,
+  page: 1,
+  pageSize: CATALOG_PAGE_SIZE,
+  hasMore: false,
+  degraded: false,
+  truncated: false,
+  categories: [] as Array<{ category: string; count: number }>,
+};
 /** 触底判定余量：距滚动底部不足该像素即视为到底。 */
 const LOAD_MORE_THRESHOLD_PX = 40;
 
+
+/** 系统插件与 Agent 插件可能同 id，批量选择键加前缀区分。 */
+function systemSelectId(pkg: { id: string }): string {
+  return `system:${pkg.id}`;
+}
 
 export function MarketplacePage({
   topTab,
   onTopTabChange,
   myKind,
   onMyKindChange,
+  pluginKind,
+  onPluginKindChange,
   onOpenConnectorDetail,
   onOpenPluginDetail,
+  officeSuites,
+  onOpenOfficeSuite,
+  onOpenSystemPluginDetail,
   onUse,
   onCreateManual,
   onCreateWithSkill,
   onCreateWithUpload,
   onRegisterCustomMcp,
+  onRefresh,
+  refreshNonce,
+  canLoad = true,
+  connectorSources = [],
+  selectedConnectorSourceId = '',
+  onConnectorSourceChange,
+  connectorSourcesLoading = false,
+  connectorSourcesError = false,
+  onRetryConnectorSources,
 }: MarketplacePageProps) {
   const { t, i18n } = useTranslation();
+  const enterpriseEdition = isEnterprise();
+  const enterpriseContext = useEnterpriseContext();
+  const canRegisterCustom = canRegisterCustomConnector(
+    enterpriseEdition,
+    enterpriseContext?.selected?.allow_custom_connector,
+  );
+
+  const systemPluginTags = (pkg: SystemPluginSummary): string[] => {
+    const source = pkg.source === 'hub'
+      ? t('connectorMarket.systemPlugin.sourceHub')
+      : pkg.source === 'builtin'
+        ? t('connectorMarket.sourceFilter.builtin')
+        : pkg.source === 'local'
+          ? t('connectorMarket.systemPlugin.sourceLocal')
+          : '';
+    const isBundle = pkg.kind === 'bundle';
+    const status = isBundle
+      ? t(`connectorMarket.systemPlugin.overall.${pkg.overallStatus ?? 'not-installed'}`)
+      : t(
+        pkg.active
+          ? 'connectorMarket.systemPlugin.statusActive'
+          : pkg.installed
+            ? pkg.enabled
+              ? 'connectorMarket.systemPlugin.statusInstalled'
+              : 'connectorMarket.systemPlugin.statusDisabled'
+            : 'connectorMarket.systemPlugin.statusAvailable',
+      );
+    return Array.from(new Set([
+      t('connectorMarket.systemPlugin.badge'),
+      ...(isBundle
+        ? [
+          t('connectorMarket.systemPlugin.bundleBadge'),
+          t('connectorMarket.systemPlugin.bundleMembers', { count: pkg.membersCount ?? 0 }),
+        ]
+        : []),
+      source,
+      status,
+      ...pkg.tags.map((tag) => localizedText(tag, i18n.language)),
+    ].filter((tag): tag is string => Boolean(tag))));
+  };
+
   const [category, setCategory] = useState<string>('all');
   const [pluginCategory, setPluginCategory] = useState<string>('all');
   const [query, setQuery] = useState('');
-  const [marketConnectorResults, setMarketConnectorResults] = useState<ConnectorSummary[] | null>(null);
-  const [marketPluginResults, setMarketPluginResults] = useState<PluginPackageSummary[] | null>(null);
-  const [marketSearchLoading, setMarketSearchLoading] = useState(false);
-  const marketSearchRevisionRef = useRef(0);
+  const [appliedQuery, setAppliedQuery] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<CatalogSourceFilter>('all');
+  const [sortValue, setSortValue] = useState<CatalogSortValue>(DEFAULT_CATALOG_SORT);
+  const effectiveSortValue = useMemo<CatalogSortValue>(() => (
+    topTab === 'my' && (sortValue.sort_by === 'hot_score' || sortValue.sort_by === 'install_count')
+      ? { sort_by: 'update_time', order: 'desc' }
+      : sortValue
+  ), [topTab, sortValue]);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchAction, setBatchAction] = useState<'delete' | 'enable' | 'disable' | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [checkingSystemInstallId, setCheckingSystemInstallId] = useState<string | null>(null);
+  const [pendingSystemInstallId, setPendingSystemInstallId] = useState<string | null>(null);
   const createMenuRef = useRef<HTMLDivElement>(null);
   useClickOutside(createMenuRef, () => setCreateMenuOpen(false));
   const scrollRef = useRef<HTMLDivElement>(null);
   const marketSentinelRef = useRef<HTMLDivElement | null>(null);
-  const [marketVisibleCount, setMarketVisibleCount] = useState(MARKET_BATCH_SIZE);
 
   const [tokenTarget, setTokenTarget] = useState<{
     name: string;
@@ -112,9 +236,20 @@ export function MarketplacePage({
   const builtinConnectors = useConnectorStore((s) => s.builtinConnectors);
   const myConnectors = useConnectorStore((s) => s.myConnectors);
   const connectAction = useConnectorStore((s) => s.connect);
+  const cancelConnectAction = useConnectorStore((s) => s.cancelConnectAction);
   const installConnector = useConnectorStore((s) => s.installPackage);
   const busyMap = useConnectorStore((s) => s.busyMap);
   const connectorIsLoading = useConnectorStore((s) => s.isLoading);
+  const catalogListFailed = useConnectorStore((s) => s.catalogListFailed);
+  const catalogSourceId = useConnectorStore((s) => s.catalogSourceId);
+  const connectorListMeta = useConnectorStore((s) => s.listMeta) ?? {
+    catalog: EMPTY_LIST_META,
+    mine: EMPTY_LIST_META,
+  };
+  const loadConnectorList = useConnectorStore((s) => s.loadList);
+  const uninstallConnectors = useConnectorStore((s) => s.uninstallPackages);
+  const connectConnectors = useConnectorStore((s) => s.connectMany);
+  const disconnectConnectors = useConnectorStore((s) => s.disconnectMany);
 
   // packages/localPackages：现在跟 MCP 侧一样由后端 filter 参数分好（builtin/local，见
   // ConnectorMarket/index.tsx 的 load() 和 pluginPackageStore.ts 头注释），"插件广场"用
@@ -122,7 +257,12 @@ export function MarketplacePage({
   // 传 undefined 拿混合列表、靠前端 pkg.source 二次过滤是遗留写法，2026-08-19 对齐 MCP 侧改掉。
   const packages = usePluginPackageStore((s) => s.packages);
   const localPackages = usePluginPackageStore((s) => s.localPackages);
-  const [installationFilter, setInstallationFilter] = useState<InstallationFilter>('all');
+  const pluginListMeta = usePluginPackageStore((s) => s.listMeta) ?? {
+    packages: EMPTY_LIST_META,
+    mine: EMPTY_LIST_META,
+  };
+  const loadPluginList = usePluginPackageStore((s) => s.loadList);
+  const uninstallPlugins = usePluginPackageStore((s) => s.uninstallMany);
   const pluginInstallingIds = usePluginPackageStore(s => s.installingIds);
   const installed = usePluginPackageStore((s) => s.installed);
   const pluginConnectionStateMap = usePluginPackageStore((s) => s.connectionStateMap);
@@ -130,40 +270,77 @@ export function MarketplacePage({
   const pluginIsLoading = usePluginPackageStore((s) => s.isLoading);
   const pluginInstallPendingMap = usePluginPackageStore((s) => s.installPendingMap);
   const clearPluginInstallPending = usePluginPackageStore((s) => s.clearInstallPending);
+  const discardImportedPlugin = usePluginPackageStore((s) => s.discardImported);
 
-  useEffect(() => {
-    const searchQuery = query.trim();
-    const isMarketplace = topTab === 'plugin' || topTab === 'mcp';
-    const revision = ++marketSearchRevisionRef.current;
-    if (!isMarketplace || !searchQuery) {
-      setMarketConnectorResults(null);
-      setMarketPluginResults(null);
-      setMarketSearchLoading(false);
+  const systemCatalog = useSystemPluginStore((s) => s.catalog);
+  const systemMine = useSystemPluginStore((s) => s.mine);
+  const systemBusyIds = useSystemPluginStore((s) => s.busyIds);
+  const systemInstallingIds = useSystemPluginStore((s) => s.installingIds);
+  const systemLoading = useSystemPluginStore((s) => s.loading);
+  const systemListMeta = useSystemPluginStore((s) => s.listMeta);
+  const loadSystemCatalog = useSystemPluginStore((s) => s.loadCatalog);
+  const loadSystemMine = useSystemPluginStore((s) => s.loadMine);
+  const installSystemPlugin = useSystemPluginStore((s) => s.install);
+  const uninstallSystemPlugins = useSystemPluginStore((s) => s.uninstallMany);
+  const setSystemPluginEnabled = useSystemPluginStore((s) => s.setEnabled);
+  const setSystemPluginEnabledMany = useSystemPluginStore((s) => s.setEnabledMany);
+
+  const systemPluginHeaderAction = (pkg: SystemPluginSummary) => {
+    if (!pkg.installed) return undefined;
+    const packageId = pkg.packageId || pkg.id;
+    const action = pkg.enabled
+      ? t('connectorMarket.systemPlugin.disable')
+      : t('connectorMarket.systemPlugin.enable');
+    return (
+      <span data-testid="connector-market-system-plugin-enabled" title={action}>
+        <SystemPluginSwitch
+          packageId={packageId}
+          checked={pkg.enabled}
+          disabled={!!systemBusyIds[pkg.id] || !!systemBusyIds[packageId]}
+          onChange={(enable) => setSystemPluginEnabled(packageId, enable)}
+        />
+      </span>
+    );
+  };
+
+  const requestSystemPluginInstall = async (installId: string, packageId: string) => {
+    if (checkingSystemInstallId) return;
+    setCheckingSystemInstallId(installId);
+    let hasConflict = false;
+    try {
+      hasConflict = await hasOtherEnabledSystemPlugin(packageId);
+    } catch {
+      // Conflict discovery is advisory; a transient catalog failure must not block installation.
+    } finally {
+      setCheckingSystemInstallId(null);
+    }
+    if (hasConflict) {
+      setPendingSystemInstallId(installId);
       return;
     }
+    await installSystemPlugin(installId);
+  };
 
-    setMarketSearchLoading(true);
-    const timer = window.setTimeout(() => {
-      const search = topTab === 'mcp'
-        ? connectorApi.list('builtin', searchQuery)
-        : pluginPackagesApi.list('builtin+hub', searchQuery);
-      void search
-        .then((items) => {
-          if (revision !== marketSearchRevisionRef.current) return;
-          if (topTab === 'mcp') setMarketConnectorResults(items as ConnectorSummary[]);
-          else setMarketPluginResults(items as PluginPackageSummary[]);
-        })
-        .catch(() => {
-          if (revision !== marketSearchRevisionRef.current) return;
-          if (topTab === 'mcp') setMarketConnectorResults([]);
-          else setMarketPluginResults([]);
-        })
-        .finally(() => {
-          if (revision === marketSearchRevisionRef.current) setMarketSearchLoading(false);
-        });
-    }, 500);
+  // Server-side search: debounce the input, then refetch page 1 through list.query.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setAppliedQuery(query.trim()), 400);
     return () => window.clearTimeout(timer);
-  }, [query, topTab]);
+  }, [query]);
+
+  const handleRefreshClick = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      // Source discovery failed: refresh must retry sources, not the blocked catalogue load.
+      if (enterpriseEdition && topTab === 'mcp' && connectorSourcesError) {
+        onRetryConnectorSources?.();
+        return;
+      }
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   // 派生 MCP 卡片态（见 mcpState.ts）。busy 用 busyMap[name]。这份 map 供下方 MCP 卡片渲染 +
   // statusFilter 共用，避免每个渲染点各自内联判断。
@@ -178,14 +355,30 @@ export function MarketplacePage({
     return map;
   }, [connectors, busyMap]);
 
+  function handleConnectorUpdatePlaceholder() {
+    // TODO(mcp.update): wire enterprise upgrade RPC; install on already-installed early-returns.
+    toast.open({
+      content: t('connectorMarket.card.updateNotSupportedYet'),
+      variant: 'info',
+      duration: 4,
+      testId: 'connector-market-toast',
+    });
+  }
+
   async function handleConnectorQuickAdd(identifier: string) {
     const connector = connectors.find((c) => c.id === identifier || c.runtimePackageName === identifier);
     // 已连接不重复 connect；connecting 态也跳过（正在连）。
+    // hasUpdate 短路不放在这里：本函数被「我的MCP」与广场共用，「我的MCP」按钮仍是
+    // 连接/安装，不能被更新占位挡住。更新 toast 只在广场卡片 onQuickAdd 按 hasUpdate 分流。
     if (!connector) return;
     const cs = mcpCardStates[connector.runtimePackageName];
     const action = nextMcpQuickAction(connector.installed, cs);
     if (action === 'install') {
-      const response = await installConnector(connector.id);
+      const response = await installConnector(connector.id, {
+        sourceId: connector.sourceId || selectedConnectorSourceId || undefined,
+        versionId: connector.version,
+        packageName: connector.runtimePackageName || connector.name,
+      });
       const connectResult = response?.connect;
       const connectName = connectResult?.name ?? connector.runtimePackageName;
       if (connectResult?.credentialsRequired) {
@@ -230,8 +423,12 @@ export function MarketplacePage({
       const id = pendingInstallIdRef.current;
       if (!id) return;
       pendingInstallIdRef.current = null;
-      clearPluginInstallPending(id);
-      void installPlugin(id);
+      clearPluginInstallPending(id, true);
+      void installPlugin(id).then((outcome) => {
+        // 连接续跑成功后补装仍失败时，上传导入的副本会滞留（mine 不展示且占住 id）；
+        // discardImported 只对本次上传标记过的 id 生效，普通安装不受影响。
+        if (outcome.status === 'failed') void discardImportedPlugin(id, { silent: true });
+      });
     },
     () => {
       // 依赖 connector 自动连接失败/被取消：清掉这条 pending 记录。不清的话下面这个 effect 会
@@ -239,7 +436,11 @@ export function MarketplacePage({
       // flow 一结束 active 变 false 就重新触发，直接死循环狂打 mcp.connect（2026-08-31 修）。
       const id = pendingInstallIdRef.current;
       pendingInstallIdRef.current = null;
-      if (id) clearPluginInstallPending(id);
+      if (!id) return;
+      clearPluginInstallPending(id);
+      // pending 的包尚 installed=false、在「我的」里不可见；中止后若不回滚，它既用不了也挡住
+      // 下次上传（already exists）。仅回滚本次上传导入的副本，见 store.discardImported。
+      void discardImportedPlugin(id);
     },
   );
 
@@ -256,184 +457,552 @@ export function MarketplacePage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pluginInstallPendingMap]);
 
-  // 分类 tab 只在"MCP广场"用，统计源直接是 builtinConnectors（filter=builtin 的结果，恒为
-  // built_in），不再需要按 source 过滤——后端已经按 filter 分好了。
-  const mcpTopCategories = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const connector of builtinConnectors) {
-      const cat = connector.category.trim();
-      if (!cat) continue;
-      counts.set(cat, (counts.get(cat) ?? 0) + 1);
-    }
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([key]) => key)
-      .slice(0, CATEGORY_TOP_N);
-  }, [builtinConnectors]);
+  // 分类 tab 由服务端 facet 驱动：命名分类原样展示，空分类（category=""）归入"其他"。
+  const categoryTabs = useMemo(
+    () =>
+      buildCategoryTabs(
+        connectorListMeta.catalog.categories,
+        t('connectorMarket.categories.all'),
+        t('connectorMarket.categories.other'),
+        (key) => t(`connectorMarket.categories.${key}`, key),
+      ),
+    [connectorListMeta.catalog.categories, t],
+  );
 
-  const mcpTopCategorySet = useMemo(() => new Set(mcpTopCategories), [mcpTopCategories]);
+  const pluginCategoryTabs = useMemo(
+    () =>
+      buildCategoryTabs(
+        pluginListMeta.packages.categories,
+        t('connectorMarket.categories.all'),
+        t('connectorMarket.categories.other'),
+        (key) => t(`connectorMarket.categories.${key}`, key),
+      ),
+    [pluginListMeta.packages.categories, t],
+  );
 
-  const categoryTabs = useMemo(() => {
-    const hasOther = builtinConnectors.some((connector) => !mcpTopCategorySet.has(connector.category.trim()));
-    const tabs = [
-      { value: 'all', label: t('connectorMarket.categories.all') },
-      ...mcpTopCategories.map((key) => ({ value: key, label: t(`connectorMarket.categories.${key}`, key) })),
-    ];
-    if (hasOther) tabs.push({ value: 'other', label: t('connectorMarket.categories.other') });
-    return tabs;
-  }, [builtinConnectors, mcpTopCategories, mcpTopCategorySet, t]);
+  const systemCategoryTabs = useMemo(
+    () =>
+      buildCategoryTabs(
+        systemListMeta?.catalog?.categories ?? [],
+        t('connectorMarket.categories.all'),
+        t('connectorMarket.categories.other'),
+        (key) => t(`connectorMarket.categories.${key}`, key),
+      ),
+    [systemListMeta?.catalog?.categories, t],
+  );
 
-  const pluginTopCategories = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const pkg of packages) {
-      const cat = pkg.category.trim();
-      if (!cat) continue;
-      counts.set(cat, (counts.get(cat) ?? 0) + 1);
-    }
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([key]) => key)
-      .slice(0, CATEGORY_TOP_N);
-  }, [packages]);
+  // 列表内容、过滤（来源/分类/搜索）与排序都由服务端完成，这里只按当前 tab 取对应桶。
+  // Source options and ranking sorts differ per scope; a tab switch starts from the
+  // defaults instead of carrying the previous tab's filters or order.
+  useEffect(() => {
+    setSourceFilter('all');
+    setSortValue(DEFAULT_CATALOG_SORT);
+    setCategory('all');
+  }, [topTab, myKind, pluginKind]);
 
-  const pluginTopCategorySet = useMemo(() => new Set(pluginTopCategories), [pluginTopCategories]);
-
-  const pluginCategoryTabs = useMemo(() => {
-    const hasOther = packages.some((pkg) => !pluginTopCategorySet.has(pkg.category.trim()));
-    const tabs = [
-      { value: 'all', label: t('connectorMarket.categories.all') },
-      ...pluginTopCategories.map((key) => ({ value: key, label: t(`connectorMarket.categories.${key}`, key) })),
-    ];
-    if (hasOther) tabs.push({ value: 'other', label: t('connectorMarket.categories.other') });
-    return tabs;
-  }, [packages, pluginTopCategories, pluginTopCategorySet, t]);
+  // Agent and system catalogues have different category sets; do not carry a
+  // selection across the sub-tabs.
+  useEffect(() => {
+    setPluginCategory('all');
+  }, [pluginKind]);
 
   const filteredConnectors = useMemo(() => {
     if (topTab === 'my' ? myKind !== 'mcp' : topTab !== 'mcp') return [];
-    const q = query.trim().toLowerCase();
-    // "我的MCP"vs"MCP广场"现在由后端 filter 参数分好（builtin/local，见 connectorStore.ts
-    // 头注释），前端不用再按 source 二次过滤——2026-08-17 用户已确认按 MCP 接口文档 v2 实现，
-    // 2026-08-10"我的 vs 广场只看 source、与连接状态无关"的旧结论作废：一个已连接的预置 MCP
-    // 现在会同时出现在两个 tab 里。分类筛选（category）只在"广场"视角适用，"我的"没有分类 tab。
-    const base = topTab === 'my'
-      ? myConnectors
-      : q
-        ? marketConnectorResults ?? []
-        : builtinConnectors;
-    return base.filter((connector) => {
-      if (!matchesInstallation(connector.installed, installationFilter)) return false;
-      if (topTab !== 'my' && category !== 'all') {
-        const cat = connector.category.trim();
-        if (category === 'other' ? mcpTopCategorySet.has(cat) : cat !== category) return false;
-      }
-
-      if (topTab === 'my' && q && !matchesAssetName(query, [connector.displayName])) return false;
-      return true;
-    });
-  }, [
-    builtinConnectors,
-    myConnectors,
-    topTab,
-    myKind,
-    category,
-    mcpTopCategorySet,
-    query,
-    mcpCardStates,
-    installationFilter,
-    marketConnectorResults,
-  ]);
+    return topTab === 'my' ? myConnectors : builtinConnectors;
+  }, [builtinConnectors, myConnectors, topTab, myKind]);
 
   const filteredPlugins = useMemo(() => {
-    if (topTab === 'my' ? myKind !== 'plugin' : topTab !== 'plugin') return [];
-    const q = query.trim().toLowerCase();
-    // "我的插件"vs"插件广场"现在也由后端 filter 参数分好（builtin/local，见上面 packages/
-    // localPackages 的注释），跟 filteredConnectors 同款，不用再按 pkg.source 二次过滤。分类
-    // 筛选（category）只在"广场"视角适用，"我的"没有分类 tab。
-    const base = topTab === 'my'
-      ? localPackages
-      : q
-        ? marketPluginResults ?? []
-        : packages;
-    return base.filter((pkg) => {
-      if (!matchesInstallation(!!installed[pkg.id], installationFilter)) return false;
+    if (topTab === 'my') {
+      if (myKind !== 'plugin' || pluginKind !== 'agent') return [];
+      return localPackages;
+    }
+    if (topTab !== 'plugin' || pluginKind !== 'agent') return [];
+    return packages;
+  }, [localPackages, packages, topTab, myKind, pluginKind]);
+
+  const isAgentPluginTab =
+    (topTab === 'plugin' && pluginKind === 'agent')
+    || (topTab === 'my' && myKind === 'plugin' && pluginKind === 'agent');
+  const isSystemPluginTab =
+    (topTab === 'plugin' && pluginKind === 'system')
+    || (topTab === 'my' && myKind === 'plugin' && pluginKind === 'system');
+  // System plugins have no builtin assets in "mine" yet; hide the option and
+  // fall back to all until the backend starts exposing them.
+  const mineBuiltinSupported = !(topTab === 'my' && isSystemPluginTab);
+
+  // 桌面端 Office 加载项套件：状态接口每列出一个套件就出一张本地卡片，置顶，不依赖 Hub。
+  // 不是插件包（安装发生在本机系统和 Office 里，不在 agent 服务端），但跟插件卡片走同一套
+  // 搜索/安装状态/分类筛选；已安装的同时出现在"我的扩展 / 插件"里。
+  // 加载项只属于本机（相当于来源 local），来源筛选选中 builtin/hub/preset 时不展示，
+  // 避免看起来像内置或市场插件。
+  const officeCards = useMemo(() => {
+    if (!officeSuites || !isAgentPluginTab) return [];
+    if (topTab === 'my') {
+      if (sourceFilter !== 'all' && sourceFilter !== 'local') return [];
+    } else if (sourceFilter === 'builtin' || sourceFilter === 'hub') {
+      return [];
+    }
+    return (Object.entries(officeSuites) as [SuiteId, SuiteStatus][]).filter(([suite, status]) => {
+      if (topTab === 'my' && !status.installed) return false;
+      if (topTab !== 'my' && sourceFilter === 'installed' && !status.installed) return false;
+      if (topTab !== 'my' && sourceFilter === 'uninstalled' && status.installed) return false;
       if (topTab !== 'my' && pluginCategory !== 'all') {
-        const cat = pkg.category.trim();
-        if (pluginCategory === 'other' ? pluginTopCategorySet.has(cat) : cat !== pluginCategory) return false;
+        // Office suites carry a fixed named category; the "other" bucket means uncategorized.
+        if (pluginCategory === 'other' || !isOfficeSuiteCategory(pluginCategory)) return false;
       }
-
-      if (topTab === 'my' && !matchesAssetName(query, [localizedText(pkg.displayName, i18n.language)])) return false;
-      return true;
+      return matchesAssetName(query, [t(`officeAddins.suites.${suite}.title`), t(`officeAddins.suites.${suite}.what`)]);
     });
-  }, [
-    installationFilter,
-    packages,
-    localPackages,
-    topTab,
-    myKind,
-    pluginCategory,
-    pluginTopCategorySet,
-    installed,
-    pluginConnectionStateMap,
-    query,
-    marketPluginResults,
-    i18n.language,
-  ]);
+  }, [officeSuites, isAgentPluginTab, topTab, sourceFilter, pluginCategory, query, t]);
 
-  // 当前实际展示的那份列表（四个渲染分支互斥，取其一即可），分页条/总数/isEmpty 都基于它算。
+  const filteredSystemPlugins = useMemo(() => {
+    if (!isSystemPluginTab) return [];
+    return topTab === 'my' ? systemMine : systemCatalog;
+  }, [isSystemPluginTab, topTab, systemCatalog, systemMine]);
+
+  const filteredMyPlugins = useMemo<MyPluginEntry[]>(() => {
+    if (topTab !== 'my' || myKind !== 'plugin') return [];
+    if (pluginKind === 'system') {
+      return filteredSystemPlugins.map((pkg) => ({ kind: 'system' as const, pkg }));
+    }
+    return filteredPlugins.map((pkg) => ({ kind: 'agent' as const, pkg }));
+  }, [topTab, myKind, pluginKind, filteredPlugins, filteredSystemPlugins]);
+
+  // 当前实际展示的列表，分页条/总数/isEmpty 都基于它算。
   const activeKindForEmpty: MarketKind = topTab === 'my' ? myKind : topTab === 'mcp' ? 'mcp' : 'plugin';
   const activeList =
     topTab === 'my'
       ? myKind === 'mcp'
         ? filteredConnectors
-        : filteredPlugins
+        : filteredMyPlugins
       : topTab === 'mcp'
         ? filteredConnectors
-        : filteredPlugins;
-  const isEmpty = activeList.length === 0;
-  // 列表为空时要分清"数据还没回来"和"回来了但真的没有"——首次/切 tab 的非静默 loadList() 会把
-  // 对应 store 的 isLoading 短暂置 true，10s 静默轮询不影响它（见两个 store 的 loadList 实现），
-  // 用它区分空态文案该显示"加载中"还是"没有找到匹配的结果"。
-  const activeIsLoading = topTab !== 'my' && query.trim()
-    ? marketSearchLoading
-    : activeKindForEmpty === 'mcp'
-      ? connectorIsLoading
-      : pluginIsLoading;
+        : pluginKind === 'system'
+          ? filteredSystemPlugins
+          : filteredPlugins;
+  const isEmpty = activeList.length === 0 && officeCards.length === 0;
+  const activeCacheItems = topTab === 'my'
+    ? myKind === 'mcp'
+      ? myConnectors
+      : pluginKind === 'system'
+        ? systemMine
+        : localPackages
+    : topTab === 'mcp'
+      ? builtinConnectors
+      : pluginKind === 'system'
+        ? systemCatalog
+        : packages;
+  // 列表为空时要分清"数据还没回来"和"回来了但真的没有"——非静默 loadList() 会把对应 store 的
+  // isLoading 短暂置 true，静默轮询不影响它（见两个 store 的 loadList 实现），用它区分空态文案。
+  const activeIsLoading = activeKindForEmpty === 'mcp'
+    ? connectorIsLoading
+    : topTab === 'my' && myKind === 'plugin'
+      ? pluginKind === 'agent' ? pluginIsLoading : systemLoading
+      : pluginKind === 'system'
+        ? systemLoading
+        : pluginIsLoading;
 
-  // 切换 tab/子筛选/分类/状态筛选/搜索词都会让 activeList 变成一份新列表，统一回到首批
-  //（对齐原分页的重置行为，同款处理见 CronPanel/index.tsx 的"搜索内容变化时重置回第 1 页"）。
+  // 服务端分页：MCP、Agent 插件和系统插件列表都走 page/page_size/has_more。
+  const isMcpList = topTab === 'mcp' || (topTab === 'my' && myKind === 'mcp');
+  const isAgentPluginList = isAgentPluginTab;
+  const isSystemPluginList = isSystemPluginTab;
+  const myExtensionTab: MyExtensionTab = myKind === 'mcp' ? 'mcp' : pluginKind;
+  const scope = topTab === 'my' ? 'mine' : 'catalog';
+  const mcpListFilter = equipmentListFilter('mcp', scope);
+  const pluginListFilter: 'plaza' | 'mine' = scope === 'mine' ? 'mine' : 'plaza';
+  const listFilter = isMcpList ? mcpListFilter : pluginListFilter;
+  // Category tabs only exist on the catalogue tabs; "mine" must not inherit a stale selection.
+  const activeCategory = topTab === 'my' || (enterpriseEdition && isMcpList)
+    ? 'all'
+    : isMcpList
+      ? category
+      : pluginKind === 'agent' || pluginKind === 'system'
+        ? pluginCategory
+        : 'all';
+
+  const listParams = useMemo<CatalogListParams>(() => {
+    const sourceValues = sourceFilter === 'builtin' && !mineBuiltinSupported
+      ? []
+      : catalogSourceValues(sourceFilter);
+    const installed = catalogInstalledValue(sourceFilter);
+    return {
+      filter: listFilter,
+      ...(sourceValues.length > 0 ? { source: sourceValues } : {}),
+      ...(installed === undefined ? {} : { installed }),
+      ...(activeCategory && activeCategory !== 'all' ? { category: activeCategory } : {}),
+      ...(appliedQuery ? { query: appliedQuery } : {}),
+      sort_by: effectiveSortValue.sort_by,
+      order: effectiveSortValue.order,
+      page: 1,
+      page_size: CATALOG_PAGE_SIZE,
+    };
+  }, [listFilter, sourceFilter, mineBuiltinSupported, activeCategory, appliedQuery, effectiveSortValue]);
+
+  // "我的扩展"提供 builtin/local/hub/preset 来源；市场页专用的安装态过滤不能带进来。
   useEffect(() => {
-    setMarketVisibleCount(MARKET_BATCH_SIZE);
-  }, [topTab, myKind, category, pluginCategory, query, installationFilter]);
+    if (topTab !== 'my') return;
+    if (
+      sourceFilter === 'installed'
+      || sourceFilter === 'uninstalled'
+      || (sourceFilter === 'builtin' && !mineBuiltinSupported)
+    ) {
+      setSourceFilter('all');
+    }
+  }, [topTab, sourceFilter, mineBuiltinSupported]);
 
-  const hasMoreMarketItems = marketVisibleCount < activeList.length;
-  const visibleConnectors = filteredConnectors.slice(0, marketVisibleCount);
-  const visiblePlugins = filteredPlugins.slice(0, marketVisibleCount);
+  const refreshNonceRef = useRef(refreshNonce);
+  const systemRefreshNonceRef = useRef(refreshNonce);
+  const enterpriseMcpPlaza = enterpriseEdition && topTab === 'mcp';
+  const enterpriseCatalogBlocked =
+    enterpriseEdition
+    && isMcpList
+    && topTab !== 'my'
+    && (
+      connectorSourcesLoading
+      || connectorSourcesError
+      || (connectorSources.length > 0 && !selectedConnectorSourceId)
+    );
+  // catalogSourceId is written only after a successful catalogue fetch for that
+  // source. Until then the plaza must keep the loading empty state: sources can
+  // already be ready while the list effect has not started, and isLoading is
+  // still false in that gap.
+  const enterpriseCatalogPending =
+    enterpriseMcpPlaza
+    && !connectorSourcesLoading
+    && !connectorSourcesError
+    && Boolean(selectedConnectorSourceId)
+    && (catalogSourceId ?? null) !== selectedConnectorSourceId
+    && !catalogListFailed;
+  const enterprisePlazaWaiting =
+    enterpriseMcpPlaza
+    && (
+      !canLoad
+      || connectorSourcesLoading
+      || connectorIsLoading
+      || enterpriseCatalogPending
+      || (!connectorSourcesError && connectorSources.length > 0 && !selectedConnectorSourceId)
+    );
+  const enterprisePlazaFailed =
+    enterpriseMcpPlaza
+    && !enterprisePlazaWaiting
+    && (connectorSourcesError || Boolean(catalogListFailed));
+  const retryEnterprisePlaza = () => {
+    if (connectorSourcesError) {
+      onRetryConnectorSources?.();
+      return;
+    }
+    void loadConnectorList?.(mcpListFilter, {
+      params: listParams,
+      sourceId: selectedConnectorSourceId || undefined,
+      refresh: true,
+    });
+  };
 
-  const appendNextMarketBatch = useCallback(() => {
-    setMarketVisibleCount((count) => Math.min(count + MARKET_BATCH_SIZE, activeList.length));
-  }, [activeList.length]);
+  useEffect(() => {
+    // A request sent while the socket is down or the declaration is pending can
+    // only fail; the effect re-runs once `canLoad` turns true.
+    if (
+      !canLoad
+      || (!isMcpList && !isAgentPluginList && !isSystemPluginList)
+      || enterpriseCatalogBlocked
+    ) return;
+    const refresh = isSystemPluginList
+      ? refreshNonce !== systemRefreshNonceRef.current
+      : refreshNonce !== refreshNonceRef.current;
+    if (isSystemPluginList) systemRefreshNonceRef.current = refreshNonce;
+    else refreshNonceRef.current = refreshNonce;
+    setSelectedIds(new Set());
+    const sourceId = enterpriseEdition && isMcpList && topTab !== 'my'
+      ? selectedConnectorSourceId || undefined
+      : undefined;
+    if (isMcpList) {
+      void loadConnectorList?.(mcpListFilter, { params: listParams, sourceId, refresh });
+    } else if (isAgentPluginList) {
+      void loadPluginList?.(pluginListFilter, { params: listParams, refresh });
+    } else if (topTab === 'my') {
+      void loadSystemMine({ params: listParams, refresh });
+    } else {
+      void loadSystemCatalog({ params: listParams, refresh });
+    }
+  }, [
+    listParams,
+    isMcpList,
+    isAgentPluginList,
+    isSystemPluginList,
+    enterpriseCatalogBlocked,
+    refreshNonce,
+    canLoad,
+    mcpListFilter,
+    pluginListFilter,
+    enterpriseEdition,
+    topTab,
+    selectedConnectorSourceId,
+    loadConnectorList,
+    loadPluginList,
+    loadSystemCatalog,
+    loadSystemMine,
+  ]);
 
-  // 时间戳节流：滚动/IntersectionObserver 高频触发，100ms 内只允许追加一次
-  //（三层机制对齐 CatalogPage/GroupCatalogPage/PickerListRegion）。
-  const lastAppendAtRef = useRef(0);
-  const tryAppendMarketBatch = useCallback(() => {
-    const now = performance.now();
-    if (now - lastAppendAtRef.current < 100) return;
-    lastAppendAtRef.current = now;
-    appendNextMarketBatch();
-  }, [appendNextMarketBatch]);
+  const serverMeta = isMcpList
+    ? connectorListMeta[topTab === 'my' ? 'mine' : 'catalog']
+    : isAgentPluginList
+      ? pluginListMeta[topTab === 'my' ? 'mine' : 'packages']
+      : isSystemPluginList
+        ? systemListMeta?.[topTab === 'my' ? 'mine' : 'catalog'] ?? EMPTY_LIST_META
+        : EMPTY_LIST_META;
+  const hasMoreMarketItems = (isMcpList || isAgentPluginList || isSystemPluginList) && serverMeta.hasMore;
+
+  // 滚动触底改为请求下一页并追加；服务端 has_more 决定是否还有数据。
+  const loadMore = useCallback(async () => {
+    if (loadingMore || !hasMoreMarketItems) return;
+    setLoadingMore(true);
+    try {
+      const nextParams = { ...listParams, page: (serverMeta.page || 1) + 1 };
+      const sourceId = enterpriseEdition && isMcpList && topTab !== 'my'
+        ? selectedConnectorSourceId || undefined
+        : undefined;
+      if (isMcpList) {
+        await loadConnectorList?.(mcpListFilter, { params: nextParams, append: true, silent: true, sourceId });
+      } else if (isAgentPluginList) {
+        await loadPluginList?.(pluginListFilter, { params: nextParams, append: true, silent: true });
+      } else if (topTab === 'my') {
+        await loadSystemMine({ params: nextParams, append: true, silent: true });
+      } else {
+        await loadSystemCatalog({ params: nextParams, append: true, silent: true });
+      }
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [
+    loadingMore,
+    hasMoreMarketItems,
+    listParams,
+    serverMeta.page,
+    isMcpList,
+    isAgentPluginList,
+    isSystemPluginList,
+    mcpListFilter,
+    pluginListFilter,
+    loadConnectorList,
+    loadPluginList,
+    loadSystemCatalog,
+    loadSystemMine,
+    enterpriseEdition,
+    topTab,
+    selectedConnectorSourceId,
+  ]);
+
+  const visibleConnectors = filteredConnectors;
+  const visiblePlugins = filteredPlugins;
+  const visibleSystemPlugins = filteredSystemPlugins;
+  const visibleMyPlugins = filteredMyPlugins;
+
+  // 批量选择只在"我的扩展"提供；内置资产不可删，系统插件要已安装才可操作。
+  const selectableIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (topTab !== 'my') return ids;
+    if (myKind === 'mcp') {
+      for (const connector of filteredConnectors) {
+        const preset = enterpriseEdition && isPresetConnectorSource(connector.source);
+        if (connector.source !== 'built_in' && !preset) ids.add(connector.id);
+      }
+    } else if (pluginKind === 'agent') {
+      for (const pkg of filteredPlugins) {
+        if (pkg.installed || pkg.source === 'local') ids.add(pkg.id);
+      }
+    } else {
+      for (const pkg of filteredSystemPlugins) {
+        if (pkg.installed) ids.add(systemSelectId(pkg));
+      }
+    }
+    return ids;
+  }, [topTab, myKind, pluginKind, filteredConnectors, filteredPlugins, filteredSystemPlugins, enterpriseEdition]);
+
+  const allSelectableSelected =
+    selectableIds.size > 0 && Array.from(selectableIds).every((id) => selectedIds.has(id));
+
+  const toggleSelectAll = useCallback(() => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (allSelectableSelected) {
+        for (const id of selectableIds) next.delete(id);
+      } else {
+        for (const id of selectableIds) next.add(id);
+      }
+      return next;
+    });
+  }, [allSelectableSelected, selectableIds]);
+
+  const toggleSelected = useCallback((id: string) => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  // Filtering or searching a full list (notably system plugins) can hide an already
+  // selected card. Drop those ids so the batch count never exceeds the visible selection.
+  useEffect(() => {
+    if (!selectionMode) return;
+    setSelectedIds((current) => {
+      const next = new Set([...current].filter((id) => selectableIds.has(id)));
+      return next.size === current.size ? current : next;
+    });
+  }, [selectableIds, selectionMode]);
+
+  const exitSelectionMode = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  }, []);
+
+  // 切换“我的扩展”内的资源类型时退出批量选择，避免把上一类的 id 带到另一类。
+  useEffect(() => {
+    exitSelectionMode();
+  }, [topTab, myKind, pluginKind, exitSelectionMode]);
+
+  // In selection mode a card click toggles; non-deletable cards stay inert.
+  const activateCard = (id: string, open: () => void) => () => {
+    if (!selectionMode) {
+      open();
+      return;
+    }
+    if (selectableIds.has(id)) toggleSelected(id);
+  };
+
+  const batchItemId = (
+    item: ConnectorSummary | PluginPackageSummary | SystemPluginSummary | MyPluginEntry,
+  ): string => {
+    if ('pkg' in item) {
+      return item.kind === 'system' ? systemSelectId(item.pkg) : item.pkg.id;
+    }
+    return item.id;
+  };
+
+  const selectedMcpConnectors = filteredConnectors.filter((connector) => selectedIds.has(connector.id));
+  const selectedAgentPlugins = filteredPlugins.filter((pkg) => selectedIds.has(pkg.id));
+  const selectedSystemPlugins = filteredSystemPlugins.filter((pkg) => selectedIds.has(systemSelectId(pkg)));
+  const hasTogglableSelection = myKind === 'mcp'
+    ? selectedMcpConnectors.length > 0
+    : pluginKind === 'system' && selectedSystemPlugins.length > 0;
+  const selectedConnectedCount = myKind === 'mcp'
+    ? selectedMcpConnectors.filter((connector) =>
+        connector.connectionState === 'connected' || connector.connectionState === 'connecting').length
+    : pluginKind === 'system'
+      ? selectedSystemPlugins.filter((pkg) => pkg.enabled).length
+      : 0;
+  const batchToggleCount = myKind === 'mcp'
+    ? selectedMcpConnectors.length
+    : pluginKind === 'system'
+      ? selectedSystemPlugins.length
+      : 0;
+
+  const handleBatchAction = async (action: 'delete' | 'enable' | 'disable') => {
+    if (!selectedIds.size) return;
+    setBatchAction(null);
+    // Batch actions only run on the server-paged catalogues (MCP, Agent and system plugins).
+    const page = serverMeta.page || 1;
+    // D12：当前页全部删除且不是第 1 页时，回退一页重新拉取。
+    const pageItems = activeList.slice((page - 1) * serverMeta.pageSize);
+    const clearingPage = action === 'delete'
+      && pageItems.length > 0
+      && pageItems.every((item) => selectedIds.has(batchItemId(item)));
+    const targetPage = clearingPage && page > 1 ? page - 1 : page;
+    const sourceId = enterpriseEdition && isMcpList && topTab !== 'my'
+      ? selectedConnectorSourceId || undefined
+      : undefined;
+    if (myKind === 'mcp') {
+      if (action === 'delete') {
+        // 已连接/连接中的先停用再删除，避免删除后运行态仍持有旧连接。
+        const connected = selectedMcpConnectors
+          .filter((connector) =>
+            connector.connectionState === 'connected' || connector.connectionState === 'connecting')
+          .map((connector) => connector.runtimePackageName);
+        if (connected.length) await disconnectConnectors?.(connected);
+        await uninstallConnectors?.(
+          selectedMcpConnectors.map((connector) =>
+            enterpriseEdition && connector.source !== 'hub'
+              ? connector.runtimePackageName
+              : connector.id,
+          ),
+          { sourceId },
+        );
+      } else if (action === 'enable') {
+        await connectConnectors?.(selectedMcpConnectors.map((connector) => connector.runtimePackageName));
+      } else {
+        await disconnectConnectors?.(selectedMcpConnectors.map((connector) => connector.runtimePackageName));
+      }
+    } else if (myKind === 'plugin') {
+      if (action === 'delete') {
+        if (pluginKind === 'agent') {
+          if (selectedAgentPlugins.length) await uninstallPlugins?.(selectedAgentPlugins.map((pkg) => pkg.id));
+        } else if (selectedSystemPlugins.length) {
+          await uninstallSystemPlugins?.(
+            selectedSystemPlugins.map((pkg) => pkg.packageId || pkg.id),
+          );
+        }
+      } else if (pluginKind === 'system' && selectedSystemPlugins.length) {
+        await setSystemPluginEnabledMany?.(
+          selectedSystemPlugins.map((pkg) => pkg.packageId || pkg.id),
+          action === 'enable',
+        );
+      }
+    }
+    exitSelectionMode();
+    if (targetPage !== page) {
+      const params = { ...listParams, page: targetPage };
+      if (isMcpList) await loadConnectorList?.(mcpListFilter, { params, silent: true, sourceId });
+      else if (isSystemPluginList) {
+        if (topTab === 'my') await loadSystemMine({ params, silent: true });
+        else await loadSystemCatalog({ params, silent: true });
+      } else await loadPluginList?.(pluginListFilter, { params, silent: true });
+    }
+  };
+
+  const batchConfirm = useMemo(() => {
+    if (!batchAction) return null;
+    const isSystem = myKind === 'plugin' && pluginKind === 'system';
+    if (batchAction === 'delete') {
+      if (isSystem) {
+        return {
+          title: t('connectorMarket.batch.uninstallSystemTitle'),
+          message: selectedConnectedCount > 0
+            ? t('connectorMarket.batch.uninstallSystemEnabledMessage', { count: selectedIds.size })
+            : t('connectorMarket.batch.uninstallSystemMessage', { count: selectedIds.size }),
+          confirmLabel: t('connectorMarket.batch.uninstall'),
+        };
+      }
+      return {
+        title: t('connectorMarket.batch.deleteTitle'),
+        message: selectedConnectedCount > 0
+          ? t('connectorMarket.batch.deleteConnectedMessage', { count: selectedIds.size })
+          : t('connectorMarket.batch.deleteMessage', { count: selectedIds.size }),
+        confirmLabel: t('connectorMarket.batch.delete'),
+      };
+    }
+    if (myKind === 'mcp') {
+      const key = batchAction === 'enable' ? 'connect' : 'disconnect';
+      return {
+        title: t(`connectorMarket.batch.${key}Title`),
+        message: t(`connectorMarket.batch.${key}Message`, { count: batchToggleCount }),
+        confirmLabel: t(`connectorMarket.batch.${key}`),
+      };
+    }
+    return {
+      title: t(`connectorMarket.batch.${batchAction}Title`),
+      message: t(`connectorMarket.batch.${batchAction}Message`, { count: batchToggleCount }),
+      confirmLabel: t(`connectorMarket.batch.${batchAction}`),
+    };
+  }, [batchAction, myKind, pluginKind, selectedConnectedCount, selectedIds.size, batchToggleCount, t]);
 
   // 第 2 层滚动触底兜底（IntersectionObserver 为主路径）：快速滑动越过哨兵时覆盖。
   const handleListScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el || !hasMoreMarketItems) return;
-    if (el.scrollTop + el.clientHeight >= el.scrollHeight - LOAD_MORE_THRESHOLD_PX) tryAppendMarketBatch();
-  }, [hasMoreMarketItems, tryAppendMarketBatch]);
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - LOAD_MORE_THRESHOLD_PX) void loadMore();
+  }, [hasMoreMarketItems, loadMore]);
 
-  // 第 1 层主路径：底部加载组件（哨兵）进入视口即追加下一批；rootMargin 提前
-  // LOAD_MORE_THRESHOLD_PX 触发。jsdom 等无布局环境没有 IntersectionObserver，
-  // 跳过（由 onScroll + 兜底 effect 覆盖）。hasMore 翻转时哨兵会卸载/重挂，
-  // 依赖带上它让 observer 重新挂到新节点。
+  // 第 1 层主路径：底部加载组件（哨兵）进入视口即请求下一页。
   useEffect(() => {
     if (typeof IntersectionObserver === 'undefined') return;
     const root = scrollRef.current;
@@ -441,23 +1010,22 @@ export function MarketplacePage({
     if (!root || !sentinel) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) tryAppendMarketBatch();
+        if (entries.some((entry) => entry.isIntersecting)) void loadMore();
       },
       { root, rootMargin: `0px 0px ${LOAD_MORE_THRESHOLD_PX}px 0px` },
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [hasMoreMarketItems, tryAppendMarketBatch]);
+  }, [hasMoreMarketItems, loadMore]);
 
-  // 第 3 层兜底：首批没撑出滚动条（大屏/卡片较小）时 onScroll 永不触发、哨兵恒在
-  // 视口内但 IntersectionObserver 不会再回调（已处于相交态），这里持续追加直到
-  // 出现滚动条或加载完。clientHeight === 0（无布局，如 jsdom）时跳过，避免误判。
+  // 第 3 层兜底：一页没撑出滚动条（大屏/卡片较小）时 onScroll 永不触发、哨兵恒在视口内
+  // 但 IntersectionObserver 不会再回调（已处于相交态），这里继续请求直到出现滚动条。
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || !hasMoreMarketItems) return;
     if (el.clientHeight === 0 || el.scrollHeight > el.clientHeight) return;
-    appendNextMarketBatch();
-  }, [hasMoreMarketItems, appendNextMarketBatch, marketVisibleCount]);
+    void loadMore();
+  }, [hasMoreMarketItems, loadMore, serverMeta.page]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="connector-market-marketplace">
@@ -480,7 +1048,11 @@ export function MarketplacePage({
               value={topTab}
               onChange={onTopTabChange}
               items={[
-                ...(['plugin', 'mcp', 'my'] as const).map((tab) => ({
+                // Enterprise hides the plugin plaza; personal keeps plugin / mcp / my.
+                ...(enterpriseEdition
+                  ? (['mcp', 'my'] as const)
+                  : (['plugin', 'mcp', 'my'] as const)
+                ).map((tab) => ({
                   value: tab,
                   label: t(tab === 'my' ? 'connectorMarket.tabs.my' : `connectorMarket.tabs.${tab}Market`),
                 })),
@@ -489,7 +1061,25 @@ export function MarketplacePage({
           </div>
 
           <div className="flex items-center gap-3">
-            <InstallationFilterSelect value={installationFilter} onChange={setInstallationFilter} />
+            {isMcpList || isAgentPluginList || isSystemPluginList ? (
+              <>
+                <CatalogSourceFilterSelect
+                  variant={topTab === 'my' ? 'mine' : 'plaza'}
+                  value={sourceFilter}
+                  onChange={setSourceFilter}
+                  showBuiltin={!enterpriseEdition && mineBuiltinSupported}
+                  showPreset={enterpriseEdition}
+                />
+                {/* 企业版连接器广场 / 我的扩展不展示排序入口。 */}
+                {!enterpriseEdition && (
+                  <CatalogSortSelect
+                    value={effectiveSortValue}
+                    onChange={setSortValue}
+                    showRanking={topTab !== 'my'}
+                  />
+                )}
+              </>
+            ) : null}
             <PageToolbarSearch
               wrapperTestId="connector-market-search"
               inputTestId="connector-market-search-input"
@@ -498,8 +1088,33 @@ export function MarketplacePage({
               onClear={() => setQuery('')}
               placeholder={topTab === 'my' ? t('common.searchName') : t(`connectorMarket.search.${topTab}`)}
             />
+            {topTab === 'my' && selectableIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => (selectionMode ? exitSelectionMode() : setSelectionMode(true))}
+                aria-pressed={selectionMode}
+                data-testid="connector-market-batch-manage"
+                data-variant={selectionMode ? 'exit' : 'enter'}
+                className="h-8 flex-shrink-0 rounded-[16px] px-3 text-xs text-text-muted hover:bg-secondary/40 hover:text-text"
+              >
+                {t(selectionMode ? 'connectorMarket.batch.exit' : 'connectorMarket.batch.manage')}
+              </button>
+            )}
+            {topTab !== 'my' && (
+              <button
+                type="button"
+                onClick={() => { void handleRefreshClick(); }}
+                disabled={refreshing}
+                data-testid="connector-market-refresh"
+                title={t(refreshing ? 'common.refreshing' : 'common.refresh')}
+                aria-label={t(refreshing ? 'common.refreshing' : 'common.refresh')}
+                className="inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-[16px] text-text-muted hover:bg-secondary/40 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4${refreshing ? ' animate-spin' : ''}`} aria-hidden="true" />
+              </button>
+            )}
 
-            {topTab === 'my' && (
+            {topTab === 'my' && (myKind === 'plugin' || canRegisterCustom) && (
               <div className="relative" ref={createMenuRef}>
                 <button
                   type="button"
@@ -545,13 +1160,24 @@ export function MarketplacePage({
                         />
                       </>
                     ) : (
-                      <MenuItem
-                        label={t('connectorMarket.create.registerMcp')}
-                        onClick={() => {
-                          setCreateMenuOpen(false);
-                          onRegisterCustomMcp();
-                        }}
-                      />
+                      <>
+                        <MenuItem
+                          label={t('connectorMarket.create.registerMcp')}
+                          onClick={() => {
+                            setCreateMenuOpen(false);
+                            onRegisterCustomMcp();
+                          }}
+                        />
+                        {!enterpriseEdition && (
+                          <MenuItem
+                            label={t('connectorMarket.create.uploadMcp')}
+                            onClick={() => {
+                              setCreateMenuOpen(false);
+                              onCreateWithUpload('mcp');
+                            }}
+                          />
+                        )}
+                      </>
                     )}
                   </div>
                 )}
@@ -561,8 +1187,62 @@ export function MarketplacePage({
         </div>
       </div>
 
-      {/* 2026-08-29 MCP 广场目前都不带 tag（category 多为空），分类 tab 行先隐藏——去掉 false 即恢复 */}
-      {false && topTab === 'mcp' && categoryTabs.length > 1 && (
+      {/* 来源失败但旧卡片仍在时，空态重试不会出现，这里单独给出重试。 */}
+      {enterpriseMcpPlaza && connectorSourcesError && !connectorSourcesLoading && !isEmpty && (
+        <div className="page-shell">
+          <div
+            className="flex items-center gap-3 flex-wrap text-sm text-text-muted"
+            data-testid="connector-market-sources-error"
+          >
+            <span>{t('connectorMarket.empty.sourceUnavailable')}</span>
+            <button
+              type="button"
+              onClick={() => onRetryConnectorSources?.()}
+              data-testid="connector-market-sources-retry"
+              className="h-8 rounded-[16px] border border-border px-3 text-xs text-text hover:bg-secondary/40"
+            >
+              {t('common.retry')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 企业版连接器广场：与技能广场一致，展示当前目录源页签（单源也显示）。 */}
+      {topTab === 'mcp' && connectorSources.length > 0 && (
+        <div className="page-shell">
+          <div
+            className="flex items-center gap-2 flex-wrap min-w-0"
+            role="tablist"
+            aria-label={t('connectorMarket.sources.tabsLabel')}
+            data-testid="connector-market-source-tabs"
+          >
+            {connectorSources.map((source) => {
+              const active = selectedConnectorSourceId === source.source_id;
+              return (
+                <button
+                  key={source.source_id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => onConnectorSourceChange?.(source.source_id)}
+                  className={`px-4 text-sm font-medium ${
+                    active
+                      ? 'rounded-[8px] bg-secondary h-8 text-text'
+                      : 'text-text-muted hover:text-text'
+                  }`}
+                  data-testid="connector-market-source-tab"
+                  data-source-id={source.source_id}
+                >
+                  {source.display_name?.trim() || source.source_id}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Enterprise connector plaza keeps the 17g layout: source tabs only, no category row. */}
+      {!enterpriseEdition && topTab === 'mcp' && categoryTabs.length > 1 && (
         <div className="page-shell">
           <CategoryTabs
             items={categoryTabs}
@@ -574,7 +1254,50 @@ export function MarketplacePage({
         </div>
       )}
 
-      {topTab === 'plugin' && pluginCategoryTabs.length > 1 && (
+      {/* 我的扩展：插件在二级菜单直接拆成 Agent 插件与系统插件，与连接器并列。 */}
+      {topTab === 'my' && (
+        <div className="page-shell">
+          <CategoryTabs<MyExtensionTab>
+            items={
+              enterpriseEdition
+                ? [{ value: 'mcp', label: t('connectorMarket.tabs.mcp') }]
+                : [
+                    { value: 'agent', label: t('connectorMarket.tabs.agentPlugin') },
+                    { value: 'system', label: t('connectorMarket.tabs.systemPlugin') },
+                    { value: 'mcp', label: t('connectorMarket.tabs.mcp') },
+                  ]
+            }
+            value={myExtensionTab}
+            onChange={(value) => {
+              if (value === 'mcp') {
+                onMyKindChange('mcp');
+                return;
+              }
+              onMyKindChange('plugin');
+              onPluginKindChange(value);
+            }}
+            wrapperTestId="connector-market-my-kind-tabs"
+            itemTestId="connector-market-my-kind-tab"
+          />
+        </div>
+      )}
+
+      {topTab === 'plugin' && (
+        <div className="page-shell">
+          <CategoryTabs<PluginKind>
+            items={[
+              { value: 'agent', label: t('connectorMarket.tabs.agentPlugin') },
+              { value: 'system', label: t('connectorMarket.tabs.systemPlugin') },
+            ]}
+            value={pluginKind}
+            onChange={onPluginKindChange}
+            wrapperTestId="connector-market-plugin-kind-tabs"
+            itemTestId="connector-market-plugin-kind-tab"
+          />
+        </div>
+      )}
+
+      {topTab === 'plugin' && pluginKind === 'agent' && pluginCategoryTabs.length > 1 && (
         <div className="page-shell">
           <CategoryTabs
             items={pluginCategoryTabs}
@@ -586,24 +1309,25 @@ export function MarketplacePage({
         </div>
       )}
 
-      {topTab === 'my' && (
+      {topTab === 'plugin' && pluginKind === 'system' && systemCategoryTabs.length > 1 && (
         <div className="page-shell">
-          <CategoryTabs<MarketKind>
-            items={[
-              { value: 'plugin', label: t('connectorMarket.tabs.plugin') },
-              { value: 'mcp', label: t('connectorMarket.tabs.mcp') },
-            ]}
-            value={myKind}
-            onChange={onMyKindChange}
-            wrapperTestId="connector-market-my-kind-tabs"
-            itemTestId="connector-market-my-kind-tab"
+          <CategoryTabs
+            items={systemCategoryTabs}
+            value={pluginCategory}
+            onChange={setPluginCategory}
+            wrapperTestId="connector-market-system-category-tabs"
+            itemTestId="connector-market-system-category-tab"
           />
         </div>
       )}
 
-          <CatalogCacheNotice cache={catalogCacheOf(topTab === 'my' ? (myKind === 'mcp' ? myConnectors : localPackages) : topTab === 'mcp' ? builtinConnectors : packages)} />
+      {/* 应用市场（原 'app' tab）入口见侧边栏 AppMarketPage；这里只渲染插件/MCP 列表 */}
+          <CatalogCacheNotice cache={catalogCacheOf(activeCacheItems)} />
           <div ref={scrollRef} className="page-scroll min-h-0 flex-1 overflow-y-auto" onScroll={handleListScroll}>
             <div className="card-grid-auto" data-testid="connector-market-card-list">
+        {officeCards.map(([suite, status]) => (
+          <OfficeSuiteCard key={suite} suite={suite} status={status} onOpen={() => onOpenOfficeSuite(suite)} />
+        ))}
         {topTab === 'my'
           ? myKind === 'mcp'
             ? visibleConnectors.map((connector) => {
@@ -611,37 +1335,112 @@ export function MarketplacePage({
                 // "我的MCP"卡片列表可达性：customize（我的MCP）恒可达，built_in 一旦不是从未
                 // 连接过的 idle 态也可达——见 mcpState.ts deriveMcpAvailability。
                 const { installed: mcpInstalled } = deriveMcpAvailability(connector.installed, cs);
+                // Preset card chrome is enterprise-only (personal never receives mcp_template cards).
+                const isPreset = enterpriseEdition && isPresetConnectorSource(connector.source);
+                const conflicted = enterpriseEdition && connector.conflictWithPreset === true;
                 return (
                   <MyMarketCard
                     key={connector.id}
                     title={connector.displayName}
-                    description={connector.description ?? ''}
+                    tags={
+                      isPreset
+                        ? [t('connectorMarket.filters.preset')]
+                        : conflicted
+                          ? [t('connectorMarket.presetConflict.tag')]
+                          : undefined
+                    }
+                    description={
+                      conflicted
+                        ? t('connectorMarket.presetConflict.notice')
+                        : (connector.description ?? '')
+                    }
                     iconUrl={connector.icon ?? undefined}
-                    state={cs}
+                    state={isPreset ? 'connected' : cs}
                     busyKind={busyMap[connector.id] ?? busyMap[connector.runtimePackageName]}
-                    onOpenDetail={() => onOpenConnectorDetail(connector.id)}
-                    canOpenDetail={mcpInstalled}
-                    onUse={() => onUse({ kind: 'mcp', id: connector.runtimePackageName })}
-                    onQuickInstall={cs === 'connected' ? undefined : () => handleConnectorQuickAdd(connector.id)}
+                    onOpenDetail={
+                      activateCard(connector.id, () => onOpenConnectorDetail(connector.id))
+                    }
+                    canOpenDetail={selectionMode || mcpInstalled || isPreset}
+                    selection={selectionMode ? {
+                      selected: selectedIds.has(connector.id),
+                      disabled: conflicted || !selectableIds.has(connector.id),
+                      onToggle: () => toggleSelected(connector.id),
+                    } : undefined}
+                    onUse={
+                      conflicted
+                        ? undefined
+                        : onUse
+                          ? () => onUse?.({ kind: 'mcp', id: connector.runtimePackageName })
+                          : undefined
+                    }
+                    onQuickInstall={
+                      // Conflicted leftovers stay uninstallable from detail, but
+                      // must not fall through to MarketCard's idle/error connect button.
+                      isPreset || conflicted || cs === 'connected'
+                        ? undefined
+                        : () => handleConnectorQuickAdd(connector.id)
+                    }
                     quickAction={mcpInstalled ? 'connect' : 'install'}
+                    hideConnectedAction={isPreset || conflicted ? !onUse : undefined}
+                    onCancelConnect={
+                      isPreset
+                        ? undefined
+                        : () => void cancelConnectAction(connector.runtimePackageName)
+                    }
                   />
                 );
               })
-            : visiblePlugins.map((pkg) => {
+            : visibleMyPlugins.map((entry) => {
+                if (entry.kind === 'system') {
+                  const pkg = entry.pkg;
+                  return (
+                    <MyMarketCard
+                      key={`system-${pkg.id}`}
+                      title={localizedText(pkg.displayName, i18n.language)}
+                      tags={systemPluginTags(pkg)}
+                      description={localizedText(pkg.displayDescription, i18n.language)}
+                      iconUrl={pkg.avatar || undefined}
+                      state={systemInstallingIds[pkg.id] ? 'connecting' : pkg.installed ? 'connected' : 'idle'}
+                      busyKind="install"
+                      actionDisabled={!!systemBusyIds[pkg.id]}
+                      onOpenDetail={activateCard(systemSelectId(pkg), () => onOpenSystemPluginDetail(pkg.id))}
+                      selection={selectionMode ? {
+                        selected: selectedIds.has(systemSelectId(pkg)),
+                        disabled: !selectableIds.has(systemSelectId(pkg)),
+                        onToggle: () => toggleSelected(systemSelectId(pkg)),
+                      } : undefined}
+                      headerAction={selectionMode ? undefined : systemPluginHeaderAction(pkg)}
+                      hideConnectedAction
+                      onQuickInstall={() => { void installSystemPlugin(pkg.id); }}
+                      quickAction="install"
+                    />
+                  );
+                }
+                const pkg = entry.pkg;
                 const pluginInstalled = !!installed[pkg.id];
                 const pluginConnected = (pluginConnectionStateMap[pkg.id] ?? 'disconnected') === 'connected';
+                const tags = Array.from(new Set([
+                  t('connectorMarket.tabs.agentPlugin'),
+                  ...(pkg.tags ?? []).map((tag) => localizedText(tag, i18n.language)),
+                ]));
                 return (
                   <MyMarketCard
-                    key={pkg.id}
+                    key={`agent-${pkg.id}`}
                     title={localizedText(pkg.displayName, i18n.language)}
-                    tags={(pkg.tags ?? []).map(tag => localizedText(tag, i18n.language))}
+                    tags={tags}
                     description={localizedText(pkg.displayDescription, i18n.language)}
                     iconUrl={pkg.avatar || undefined}
                     state={pluginInstallingIds[pkg.id] ? 'connecting' : pluginInstalled ? 'connected' : 'idle'}
                     busyKind="install"
+                    actionMode="use"
                     actionDisabled={!!pluginInstallingIds[pkg.id]}
-                    onOpenDetail={() => onOpenPluginDetail(pkg.id)}
-                    onUse={() => pluginConnected ? onUse({ kind: 'plugin', id: pkg.runtimePackageName }) : onOpenPluginDetail(pkg.id)}
+                    onOpenDetail={activateCard(pkg.id, () => onOpenPluginDetail(pkg.id))}
+                    selection={selectionMode ? {
+                      selected: selectedIds.has(pkg.id),
+                      disabled: !selectableIds.has(pkg.id),
+                      onToggle: () => toggleSelected(pkg.id),
+                    } : undefined}
+                    onUse={onUse ? () => (pluginConnected ? onUse({ kind: 'plugin', id: pkg.runtimePackageName }) : onOpenPluginDetail(pkg.id)) : undefined}
                     // 触发条件要跟着卡片态走，不能只看 installed——"已安装但 MCP 未连接"这个
                     // 组合下 derivePluginCardState 也会算出 'idle'（见该函数注释），"+"按钮同样
                     // 要能点（点击后重新触发安装，对应按钮矩阵"已安装+未连接：+号"这一格）。
@@ -666,13 +1465,58 @@ export function MarketplacePage({
                     state={cs}
                     busyKind={busyMap[connector.id] ?? busyMap[connector.runtimePackageName]}
                     canOpenDetail
-                    onOpenDetail={() => onOpenConnectorDetail(connector.id)}
-                    onQuickAdd={() => handleConnectorQuickAdd(connector.id)}
-                    quickAction={mcpInstalled ? 'connect' : 'install'}
-                    onUse={() => onUse({ kind: 'mcp', id: connector.runtimePackageName })}
+                    onOpenDetail={
+                      activateCard(connector.id, () => onOpenConnectorDetail(connector.id))
+                    }
+                    selection={selectionMode ? {
+                      selected: selectedIds.has(connector.id),
+                      disabled: !selectableIds.has(connector.id),
+                      onToggle: () => toggleSelected(connector.id),
+                    } : undefined}
+                    onQuickAdd={() => {
+                      if (connector.hasUpdate) {
+                        handleConnectorUpdatePlaceholder();
+                        return;
+                      }
+                      void handleConnectorQuickAdd(connector.id);
+                    }}
+                    quickAction={
+                      connector.hasUpdate ? 'update' : mcpInstalled ? 'connect' : 'install'
+                    }
+                    onCancelConnect={() => void cancelConnectAction(connector.runtimePackageName)}
+                    onUse={onUse ? () => onUse({ kind: 'mcp', id: connector.runtimePackageName }) : undefined}
                   />
                 );
               })
+            : pluginKind === 'system'
+              ? visibleSystemPlugins.map((pkg) => (
+                <MarketCard
+                  key={pkg.id}
+                  title={localizedText(pkg.displayName, i18n.language)}
+                  tags={systemPluginTags(pkg)}
+                  description={localizedText(pkg.displayDescription, i18n.language)}
+                  iconUrl={pkg.avatar || undefined}
+                  // 与 agent 插件卡片一致：安装中显示“安装中…”加载态，而不是仅禁用按钮。
+                  state={
+                    systemInstallingIds[pkg.id] || checkingSystemInstallId === pkg.id
+                      ? 'connecting'
+                      : pkg.installed ? 'connected' : 'idle'
+                  }
+                  busyKind="install"
+                  actionDisabled={
+                    !!systemBusyIds[pkg.id]
+                    || checkingSystemInstallId === pkg.id
+                    || pendingSystemInstallId === pkg.id
+                  }
+                  canOpenDetail
+                  onOpenDetail={() => onOpenSystemPluginDetail(pkg.id)}
+                  onQuickAdd={() => {
+                    void requestSystemPluginInstall(pkg.id, pkg.packageId || pkg.id);
+                  }}
+                  headerAction={systemPluginHeaderAction(pkg)}
+                  hideConnectedAction
+                />
+              ))
             : visiblePlugins.map((pkg) => {
                 const pluginInstalled = !!installed[pkg.id];
                 const pluginConnected = (pluginConnectionStateMap[pkg.id] ?? 'disconnected') === 'connected';
@@ -687,9 +1531,15 @@ export function MarketplacePage({
                     busyKind="install"
                     actionDisabled={!!pluginInstallingIds[pkg.id]}
                     canOpenDetail
-                    onOpenDetail={() => onOpenPluginDetail(pkg.id)}
-                    onUse={() => pluginConnected ? onUse({ kind: 'plugin', id: pkg.runtimePackageName }) : onOpenPluginDetail(pkg.id)}
+                    onOpenDetail={activateCard(pkg.id, () => onOpenPluginDetail(pkg.id))}
+                    selection={selectionMode ? {
+                      selected: selectedIds.has(pkg.id),
+                      disabled: !selectableIds.has(pkg.id),
+                      onToggle: () => toggleSelected(pkg.id),
+                    } : undefined}
+                    onUse={onUse ? () => (pluginConnected ? onUse({ kind: 'plugin', id: pkg.runtimePackageName }) : onOpenPluginDetail(pkg.id)) : undefined}
                     // 同款修正：不能只看 installed，见上面"我的插件"卡片同名 prop 的注释。
+                    // Marketplace installation can resume pending connector setup.
                     onQuickAdd={() => {
                       if (derivePluginCardState(pluginInstalled, pluginConnected) !== 'connected')
                         installPlugin(pkg.id);
@@ -702,20 +1552,37 @@ export function MarketplacePage({
             id="connector-market-empty"
             className="col-span-full"
             text={
-                activeIsLoading
-                  ? t(
-                      topTab === 'my'
-                        ? myKind === 'mcp'
-                          ? 'connectorMarket.empty.loadingMyMcp'
-                          : 'connectorMarket.empty.loadingMyPlugin'
-                        : topTab === 'mcp'
-                          ? 'connectorMarket.empty.loadingMcp'
-                          : 'connectorMarket.empty.loadingPlugin',
-                    )
-                  : topTab === 'my'
-                    ? t(myKind === 'mcp' ? 'connectorMarket.empty.myMcp' : 'connectorMarket.empty.myPlugin')
-                    : t('connectorMarket.empty.searchNoResult')}
-          />
+                enterpriseMcpPlaza
+                  ? enterprisePlazaWaiting
+                    ? t('connectorMarket.empty.loadingMcp')
+                    : enterprisePlazaFailed
+                      ? t('connectorMarket.empty.sourceUnavailable')
+                      : t('connectorMarket.empty.searchNoResult')
+                  : activeIsLoading
+                    ? t(
+                        topTab === 'my'
+                          ? myKind === 'mcp'
+                            ? 'connectorMarket.empty.loadingMyMcp'
+                            : 'connectorMarket.empty.loadingMyPlugin'
+                          : topTab === 'mcp'
+                            ? 'connectorMarket.empty.loadingMcp'
+                            : 'connectorMarket.empty.loadingPlugin',
+                      )
+                    : topTab === 'my'
+                      ? t(myKind === 'mcp' ? 'connectorMarket.empty.myMcp' : 'connectorMarket.empty.myPlugin')
+                      : t('connectorMarket.empty.searchNoResult')}
+          >
+            {enterprisePlazaFailed ? (
+              <button
+                type="button"
+                onClick={retryEnterprisePlaza}
+                data-testid="connector-market-empty-retry"
+                className="h-8 rounded-[16px] border border-border px-3 text-xs text-text hover:bg-secondary/40"
+              >
+                {t('common.retry')}
+              </button>
+            ) : null}
+          </EmptyState>
         )}
         {hasMoreMarketItems ? (
           <div
@@ -731,6 +1598,82 @@ export function MarketplacePage({
         ) : null}
         </div>
       </div>
+
+      {selectionMode && (
+        <div
+          className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center"
+          data-testid="connector-market-batch-bar"
+        >
+          <div className="pointer-events-auto flex items-center gap-2 rounded-[20px] border border-border bg-card px-4 py-2 shadow-lg">
+            <span className="text-xs text-text-muted" data-testid="connector-market-batch-count">
+              {t('connectorMarket.batch.selected', { count: selectedIds.size })}
+            </span>
+            <button
+              type="button"
+              onClick={toggleSelectAll}
+              aria-pressed={allSelectableSelected}
+              data-testid="connector-market-batch-select-all"
+              data-variant={allSelectableSelected ? 'clear' : 'all'}
+              className="h-8 rounded-[16px] px-3 text-xs text-text-muted hover:bg-secondary/40 hover:text-text"
+            >
+              {t(allSelectableSelected ? 'connectorMarket.batch.clearAll' : 'connectorMarket.batch.selectAll')}
+            </button>
+            {hasTogglableSelection && (
+              <>
+                <button
+                  type="button"
+                  disabled={!selectedIds.size}
+                  onClick={() => setBatchAction('enable')}
+                  data-testid="connector-market-batch-enable"
+                  className="h-8 rounded-[16px] border border-border px-3 text-xs text-text hover:bg-secondary/40 disabled:opacity-50"
+                >
+                  {t(myKind === 'mcp' ? 'connectorMarket.batch.connect' : 'connectorMarket.batch.enable')}
+                </button>
+                <button
+                  type="button"
+                  disabled={!selectedIds.size}
+                  onClick={() => setBatchAction('disable')}
+                  data-testid="connector-market-batch-disable"
+                  className="h-8 rounded-[16px] border border-border px-3 text-xs text-text hover:bg-secondary/40 disabled:opacity-50"
+                >
+                  {t(myKind === 'mcp' ? 'connectorMarket.batch.disconnect' : 'connectorMarket.batch.disable')}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              disabled={!selectedIds.size}
+              onClick={() => setBatchAction('delete')}
+              data-testid="connector-market-batch-delete"
+              className="h-8 rounded-[16px] bg-danger px-4 text-xs text-text-inverse disabled:opacity-50"
+            >
+              {t(myKind === 'plugin' && pluginKind === 'system'
+                ? 'connectorMarket.batch.uninstall'
+                : 'connectorMarket.batch.delete')}
+            </button>
+            <button
+              type="button"
+              onClick={exitSelectionMode}
+              data-testid="connector-market-batch-cancel"
+              className="h-8 rounded-[16px] px-3 text-xs text-text-muted hover:bg-secondary/40 hover:text-text"
+            >
+              {t('connectorMarket.common.cancel')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {batchAction && batchConfirm && (
+        <ConfirmDialog
+          title={batchConfirm.title}
+          message={batchConfirm.message}
+          confirmLabel={batchConfirm.confirmLabel}
+          onCancel={() => setBatchAction(null)}
+          onConfirm={() => {
+            void handleBatchAction(batchAction);
+          }}
+        />
+      )}
 
       {tokenTarget && (
         <ConnectTokenModal
@@ -752,9 +1695,36 @@ export function MarketplacePage({
         />
       )}
 
+      {pendingSystemInstallId && (
+        <ConfirmDialog
+          title={t('connectorMarket.systemPlugin.multiEnableTitle')}
+          message={t('connectorMarket.systemPlugin.multiEnableMessage')}
+          confirmLabel={t('connectorMarket.systemPlugin.multiEnableConfirm')}
+          onCancel={() => setPendingSystemInstallId(null)}
+          onConfirm={() => {
+            const installId = pendingSystemInstallId;
+            setPendingSystemInstallId(null);
+            void installSystemPlugin(installId);
+          }}
+        />
+      )}
+
       <PendingConnectorModals flow={pluginInstallFlow} />
     </div>
   );
+}
+
+function buildCategoryTabs(
+  facets: Array<{ category: string; count: number }>,
+  allLabel: string,
+  otherLabel: string,
+  labelFor: (category: string) => string,
+): Array<{ value: string; label: string }> {
+  const named = facets.filter((entry) => entry.category);
+  const tabs = [{ value: 'all', label: allLabel }];
+  for (const entry of named) tabs.push({ value: entry.category, label: labelFor(entry.category) });
+  if (facets.some((entry) => !entry.category)) tabs.push({ value: 'other', label: otherLabel });
+  return tabs;
 }
 
 function MenuItem({ label, onClick }: { label: string; onClick: () => void }) {

@@ -80,8 +80,9 @@ def configure(path: str | None) -> None:
         try:
             _t0 = time.perf_counter()
             handle.write(
-                "# start_ms elapsed_ms sandbox_id step\n"
+                "# start_ms elapsed_ms abs_ms sandbox_id step\n"
                 "# start_ms is monotonic milliseconds since collection was enabled.\n"
+                "# abs_ms is CLOCK_MONOTONIC milliseconds and is comparable across processes.\n"
                 "# Nested steps share the timeline; do not add a parent to its children.\n"
             )
             _file = handle
@@ -133,6 +134,7 @@ def _write(step: str, sandbox_id: str, start: float, end: float) -> None:
     line = (
         f"{(start - _t0) * 1000:.3f}\t"
         f"{(end - start) * 1000:.3f}\t"
+        f"{start * 1000:.3f}\t"
         f"{sandbox_id}\t"
         f"{step}\n"
     )

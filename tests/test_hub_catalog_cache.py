@@ -113,7 +113,9 @@ async def test_disk_public_only_and_safe_metadata(tmp_path):
     await cache.close()
     cache = HubCatalogCache(path)
     data, state = cache.read('public', loader)
-    assert data['items'] == [{'asset_id': 'ok'}]
+    # Unsafe values are blanked, not dropped: the allowed key set must stay stable.
+    assert data['items'] == [{'asset_id': 'ok', 'icon': ''}]
+    assert 'secret' not in json.dumps(data)
     data, state = cache.read('private', loader, public=False)
     assert data is None
     await cache.close()
@@ -130,6 +132,58 @@ async def test_corrupt_disk_and_valid_empty(tmp_path):
     data, state = cache.read('empty', empty)
     assert data['items'] == [] and state['state'] == 'fresh' and state['complete']
     await cache.close()
+
+@pytest.mark.asyncio
+async def test_asset_catalog_cache_preserves_update_time_and_category_id(tmp_path, monkeypatch):
+    import jiuwenswarm.server.runtime.marketplace.hub_catalog_cache as module
+    from jiuwenswarm.server.runtime.marketplace.hub_asset_port import (
+        HubAssetSummary,
+        HubSearchPage,
+    )
+    cache = HubCatalogCache(tmp_path / 'cache.sqlite')
+    monkeypatch.setattr(module, 'get_hub_catalog_cache', lambda: cache)
+
+    class Port:
+        base_url = 'https://public.test'
+
+        async def search_assets(self, request):
+            item = HubAssetSummary(
+                kind='mcp',
+                asset_id='one',
+                display_name='One',
+                short_description='',
+                public_latest_version='1.0',
+                icon_uri='',
+                tags=(),
+                package_name='one',
+                category_name='Office & Productivity',
+                category_id='office-productivity',
+                update_time=1_700_000_000_000,
+                publisher_name='OpenJiuwen',
+                install_count=7,
+                view_count=42,
+                like_count=3,
+                star_count=1,
+                hot_score=12.5,
+            )
+            return HubSearchPage((item,), 1, request.page, 100)
+
+    port = Port()
+    await module.cached_asset_catalog(port, 'mcp', preload=True)
+    await asyncio.sleep(.01)
+    items, state = await module.cached_asset_catalog(port, 'mcp')
+
+    assert len(items) == 1 and state['state'] == 'fresh'
+    assert items[0].category_id == 'office-productivity'
+    assert items[0].update_time == 1_700_000_000_000
+    assert items[0].publisher_name == 'OpenJiuwen'
+    assert items[0].install_count == 7
+    assert items[0].view_count == 42
+    assert items[0].like_count == 3
+    assert items[0].star_count == 1
+    assert items[0].hot_score == 12.5
+    await cache.close()
+
 
 @pytest.mark.asyncio
 async def test_asset_preload_extends_all_pages_and_deduplicates(tmp_path, monkeypatch):
@@ -222,6 +276,63 @@ async def test_recommend_cache_fills_signed_icons_before_persist(tmp_path, monke
     })
     assert hit['cache']['state'] == 'fresh'
     assert hit['skills'][0]['icon_uri'] == data_url
+    await cache.close()
+
+@pytest.mark.asyncio
+async def test_recommend_icon_uri_key_survives_avatar_fill_timeout(tmp_path, monkeypatch):
+    """A card whose avatar is still signed when the fill budget ends may lose its URL, not its key.
+
+    Partial fill mirrors the 20s timeout in HubAvatarCache.fill: converted cards carry a
+    data URL, cancelled cards keep the signed URL that safe_metadata must blank in place.
+    """
+    import jiuwenswarm.server.runtime.marketplace.hub_catalog_cache as module
+    from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
+    path = tmp_path / 'partial-icons.sqlite'
+    cache = HubCatalogCache(path)
+    monkeypatch.setattr(module, 'get_hub_catalog_cache', lambda: cache)
+    manager = SkillManager(workspace_dir=str(tmp_path))
+    monkeypatch.setattr(manager, '_resolve_teamskills_hub_auth_with_env', lambda params: {})
+    signed = 'https://openjiuwen-market.obs.ap-southeast-1.myhuaweicloud.com/skill.png?signature=secret'
+    data_url = 'data:image/webp;base64,dGVzdA=='
+    card_fields = (
+        'asset_id', 'name', 'display_name', 'summary', 'short_desc', 'version', 'latest_version',
+        'updated_at', 'plugin_type', 'skill_type', 'tags', 'score', 'publisher_name', 'author',
+        'install_count', 'like_count', 'view_count', 'icon_uri', 'category_id', 'category_name',
+    )
+
+    async def post(path, **kwargs):
+        return {
+            'items': [
+                {'asset_id': 'converted', 'name': 'Converted', 'plugin_type': 'skill', 'icon_uri': signed},
+                {'asset_id': 'cancelled', 'name': 'Cancelled', 'plugin_type': 'skill', 'icon_uri': signed},
+                {'asset_id': 'no-icon', 'name': 'NoIcon', 'plugin_type': 'skill'},
+            ]
+        }
+
+    async def partial_fill(cards):
+        # Only the first card finishes before the timeout cancels the rest.
+        cards[0]['icon_uri'] = data_url
+
+    monkeypatch.setattr(manager, '_team_skills_hub_http_post_data', post)
+    monkeypatch.setattr(cache.avatars, 'fill', partial_fill)
+    params = {'top_k': 50, 'plugin_type': 'skill', 'cache_mode': 'prefer_cache', '_catalog_anonymous': True}
+    assert (await manager.handle_skills_swarm_skills_hub_recommend(params))['cache']['state'] == 'miss'
+    await asyncio.sleep(.05)
+    hit = await manager.handle_skills_swarm_skills_hub_recommend(params)
+    assert hit['cache']['state'] == 'fresh' and hit['count'] == 3
+    for card in hit['skills']:
+        assert set(card_fields) <= set(card), card['asset_id']
+    icons = {card['asset_id']: card['icon_uri'] for card in hit['skills']}
+    assert icons == {'converted': data_url, 'cancelled': '', 'no-icon': ''}
+    assert 'secret' not in json.dumps(hit)
+    await cache.close()
+
+    # The persisted snapshot must satisfy the same contract after a restart.
+    cache = HubCatalogCache(path)
+    monkeypatch.setattr(module, 'get_hub_catalog_cache', lambda: cache)
+    reloaded = await manager.handle_skills_swarm_skills_hub_recommend(params)
+    assert reloaded['cache']['state'] == 'fresh'
+    assert {card['asset_id']: card['icon_uri'] for card in reloaded['skills']} == icons
     await cache.close()
 
 @pytest.mark.asyncio
@@ -405,10 +516,11 @@ async def test_startup_uses_configured_recommendation_credentials(tmp_path, monk
     cache = HubCatalogCache(tmp_path / 'startup.sqlite')
     monkeypatch.setattr(module, 'get_hub_catalog_cache', lambda: cache)
     monkeypatch.setenv('TEAM_SKILLS_HUB_SYSTEM_TOKEN', 'startup-secret')
+    monkeypatch.setenv('TEAM_SKILLS_HUB_VERIFY_SSL', 'false')
     manager = SkillManager(workspace_dir=str(tmp_path))
-    kinds = []
+    asset_requests = []
     async def asset(port, kind, **kwargs):
-        kinds.append(kind)
+        asset_requests.append((kind, port.transport.verify, kwargs['preload']))
         return [], {}
     async def post(path, **kwargs):
         assert kwargs['headers']['X-System-Token'] == 'startup-secret'
@@ -425,6 +537,11 @@ async def test_startup_uses_configured_recommendation_credentials(tmp_path, monk
             'session_id': 'page',
         })
         assert result['cache']['state'] == 'fresh'
-    assert kinds == ['agent_template', 'agent_group', 'plugin', 'mcp']
+    assert asset_requests == [
+        ('agent_template', False, True),
+        ('agent_group', False, True),
+        ('plugin', True, True),
+        ('mcp', True, True),
+    ]
     assert cache.db.execute('SELECT COUNT(*) FROM catalog').fetchone()[0] == 0
     await cache.close()

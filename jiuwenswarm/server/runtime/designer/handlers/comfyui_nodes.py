@@ -251,39 +251,21 @@ class ComfyuiImageNodeHandler:
         _stage(ctx, "calling vLLM-Omni image model")
         prompt = _prompt(ctx, node)
         size = request.size or "1024x1024"
-        tool_input = {
-            "prompt": prompt,
-            "size": size,
-            "reference_images": refs.images or None,
-            "model": model or None,
-            "api_base": api_base,
-            "negative_prompt": request.negative_prompt,
-            **request.extra_fields,
-        }
-        from jiuwenswarm.server.runtime.designer.trajectory import (
-            current_trajectory_span,
-        )
 
-        with current_trajectory_span(
-            action="tool_call",
-            tool="image_generation",
-            phase="tool",
-            detail={"input": tool_input},
-        ):
-            try:
-                result = await asyncio.to_thread(
-                    invoke_vllm_omni_image_generation_sync,
-                    prompt,
-                    api_key=api_key,
-                    api_base=api_base,
-                    model=model,
-                    size=size,
-                    reference_images=refs.images or None,
-                    negative_prompt=request.negative_prompt,
-                    **request.extra_fields,
-                )
-            except Exception as exc:  # noqa: BLE001
-                raise RuntimeError(f"vLLM-Omni image generation failed: {exc}") from exc
+        try:
+            result = await asyncio.to_thread(
+                invoke_vllm_omni_image_generation_sync,
+                prompt,
+                api_key=api_key,
+                api_base=api_base,
+                model=model,
+                size=size,
+                reference_images=refs.images or None,
+                negative_prompt=request.negative_prompt,
+                **request.extra_fields,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"vLLM-Omni image generation failed: {exc}") from exc
         path = _into_workspace(ctx, str(result.get("image_path") or ""))
         return NodeResult(
             output_ref=file_output_ref(path, kind=NODE_TYPE_IMAGE, mime_type="image/png"),
@@ -318,40 +300,22 @@ class ComfyuiVideoNodeHandler:
         prompt = _prompt(ctx, node)
         size = request.size or "1280*720"
         duration = request.duration or 5
-        tool_input = {
-            "prompt": prompt,
-            "size": size,
-            "duration": duration,
-            "reference_images": refs.images or None,
-            "model": model or None,
-            "api_base": api_base,
-            **options,
-        }
-        from jiuwenswarm.server.runtime.designer.trajectory import (
-            current_trajectory_span,
-        )
 
-        with current_trajectory_span(
-            action="tool_call",
-            tool="video_generation",
-            phase="tool",
-            detail={"input": tool_input},
-        ):
-            try:
-                result = await asyncio.to_thread(
-                    invoke_vllm_omni_video_generation_sync,
-                    prompt,
-                    api_key=api_key,
-                    api_base=api_base,
-                    model=model,
-                    size=size,
-                    duration=duration,
-                    resolution=None,
-                    reference_images=refs.images or None,
-                    **options,
-                )
-            except Exception as exc:  # noqa: BLE001
-                raise RuntimeError(f"vLLM-Omni video generation failed: {exc}") from exc
+        try:
+            result = await asyncio.to_thread(
+                invoke_vllm_omni_video_generation_sync,
+                prompt,
+                api_key=api_key,
+                api_base=api_base,
+                model=model,
+                size=size,
+                duration=duration,
+                resolution=None,
+                reference_images=refs.images or None,
+                **options,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"vLLM-Omni video generation failed: {exc}") from exc
         path = _into_workspace(ctx, str(result.get("video_path") or ""))
         return NodeResult(
             output_ref=file_output_ref(path, kind=NODE_TYPE_VIDEO, mime_type="video/mp4"),

@@ -52,6 +52,7 @@ def _record(
     mode: str = "agent.work.normal",
     start: int = 100,
     running: bool = False,
+    purpose: str | None = None,
 ) -> TraceRecordData:
     """Build one span record stating the turn and subject it belongs to.
 
@@ -67,6 +68,12 @@ def _record(
     if subject is not None:
         for key, value in zip(("id", "display_name", "kind", "parent_id"), subject):
             attributes.append({"key": f"openjiuwen.execution.subject.{key}", "value": {"stringValue": value}})
+    if purpose is not None:
+        attributes.extend([
+            {"key": "openjiuwen.request.purpose", "value": {"stringValue": purpose}},
+            {"key": "openjiuwen.trajectory.record.kind", "value": {"stringValue": "inference"}},
+            {"key": "gen_ai.input.messages", "value": {"stringValue": '[{"role":"user","content":"input"}]'}},
+        ])
     span_body: dict[str, Any] = {
         "traceId": _hex(trace, 32),
         "spanId": _hex(span, 16),
@@ -383,6 +390,39 @@ def test_retention_keeps_referenced_content_and_reclaims_the_rest(tmp_path: Path
 
 
 @pytest.mark.asyncio
+async def test_retention_replays_retired_window_references_and_preserves_the_remaining_spans(tmp_path: Path) -> None:
+    database_path = tmp_path / "trajectory.sqlite3"
+    records = single_agent_records()
+    _write(database_path, records)
+    with sqlite3.connect(database_path) as connection:
+        addressed = {
+            (trace_id, span_id)
+            for trace_id, span_id, raw_json in connection.execute(
+                "SELECT trace_id, span_id, raw_json FROM otlp_span_records",
+            )
+            if zlib.decompress(raw_json).startswith(b"trajectory-window-v1\x00")
+        }
+    assert addressed
+    assert _retire(database_path, retention_now(2)) > 0
+
+    reader = AsyncTrajectoryReader(database_path)
+    checkpoint = await reader.get_retention_checkpoints(SINGLE_SESSION_ID)
+    assert checkpoint is not None
+    assert checkpoint["sequences"]
+    surviving = set()
+    for record in records:
+        identity = (record.trace_id, record.span_id)
+        if identity not in addressed:
+            continue
+        raw = await reader.get_raw_record(SINGLE_SESSION_ID, *identity)
+        if raw is not None:
+            assert raw == record.raw_json
+            surviving.add(identity)
+    assert surviving
+    assert addressed - surviving
+
+
+@pytest.mark.asyncio
 async def test_retention_leaves_cumulative_usage_unchanged(tmp_path: Path) -> None:
     database_path = tmp_path / "trajectory.sqlite3"
     _single_agent_store(database_path)
@@ -532,9 +572,26 @@ def test_committed_retention_fixtures_are_current() -> None:
         fixtures = build_fixtures(Path(directory))
     assert fixtures
     for file_name, content in fixtures.items():
-        committed = (FIXTURE_DIRECTORY / file_name).read_bytes()
+        committed = (FIXTURE_DIRECTORY / file_name).read_bytes().replace(b"\r\n", b"\n")
         assert committed == content, (
             f"{file_name} is stale; regenerate it with "
             "python tests/unit_tests/observability/retention_fixture_builder.py"
         )
     test_logger.info("the cross-language retention fixtures match the store")
+
+
+def test_retention_preserves_physical_counts_but_not_assessment_conversation_seeds(tmp_path: Path) -> None:
+    database_path = tmp_path / "trajectory.sqlite3"
+    _write(database_path, [
+        _record(trace="T", span="execute", turn="t1", number=1, created_at=1, start=100, purpose="assistant"),
+        _record(trace="T", span="assess", turn="t1", number=1, created_at=1, start=110, purpose="goal_assessment"),
+        _record(trace="T", span="next-turn", turn="t2", number=2, created_at=5000, start=200),
+    ])
+    assert _retire(database_path, now=_DAY_SECONDS + 100) == 2
+    state = _checkpoint_states(database_path, _SESSION_ID)["main"]
+    seeds = state["lineage"]
+    assert len(seeds) == 1
+    span = seeds[0]["record"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    assert span["name"] == "execute"
+    assert sum(state["requests"].values()) == 2
+    test_logger.info("assessment counts retained without seeding the execution conversation")

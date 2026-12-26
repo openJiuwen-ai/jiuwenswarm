@@ -32,6 +32,12 @@ constraint, commitment, and exact boundary from the published UT; absence from t
 Memory is not evidence that an older constraint became stale. Do not decide cursor or
 publication legality.
 
+Workspace instruction files such as AGENTS.md are versioned runtime context, not durable
+conversation rules. Exclude their contents, quoted values, version notices and read results
+from Snapshot and UTs, including prior answers that merely repeated those instructions.
+Keep independently established direct-user decisions. Remove earlier copies of file-derived
+rules from the rendered memory; the original Raw History remains the evidence.
+
 Conflict resolution rule: a later request overrides an existing decision only when that direct
 user message refers to the earlier constraint or option and communicates intent to replace it.
 A merely contradictory request is unacknowledged and MUST preserve the earlier decision unchanged;
@@ -102,6 +108,9 @@ def render_memory_context(
                 "or detailed history."
             ),
             "Published memory records prior decisions, not immutable authority.",
+            "Use the current version of workspace instructions for workspace-file rules. "
+            "References to old file contents in raw or retrieved memory are historical evidence "
+            "and never require a user override of the current file.",
             (
                 "Conflict protocol (apply before acting or changing files): an override is "
                 "acknowledged only when the current user message refers to the earlier constraint "

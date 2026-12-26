@@ -1,3 +1,4 @@
+import { withArtifactReferences } from '../features/humanMemberDeliveries';
 /**
  * 聊天状态管理（多 session 版本）
  *
@@ -5,6 +6,7 @@
  * 组件通过 activeSessionId 读取当前会话的运行态。
  */
 
+import { foldEnterpriseStreamText } from '../features/enterpriseStreamText';
 import { create } from 'zustand';
 import { mergeUniqueMessages, toOwnerTeamMessage } from '../components/ChatPanel/teamEventUtils';
 import { subscribeWithSelector } from 'zustand/middleware';
@@ -14,7 +16,6 @@ import {
   ToolCall,
   ToolResult,
   ToolExecution,
-  ToolExecutionStatus,
   AutoReviewerMetadata,
   InterruptResultPayload,
   AskUserQuestionPayload,
@@ -28,13 +29,20 @@ import {
   MediaItem,
 } from '../types';
 import { useTodoStore } from './todoStore';
-import { findActiveTeamLeaderMessage } from '../features/teamLeaderMessages';
+import {
+  findActiveTeamLeaderMessage,
+  isTeamLeaderSegment,
+  reconcileTeamLeaderHistoryMessage,
+  retainLiveTeamLeaderSegments,
+} from '../features/teamLeaderMessages';
 import {
   mergeReviewerProgress,
   mergeToolResultProgress,
+  resolveExecutionStatus,
   shouldDropToolResult,
 } from './toolResultLifecycle';
 import { mergeFileDownloadItems } from '../utils/fileDownloadDedup';
+import { canMessageHostFileItems } from '../features/chatFileAttachment';
 import { parseTimestampToMs } from '../utils/timestamp';
 import { areSteerImagesReady } from '../features/sessionInputMedia';
 import {
@@ -43,11 +51,28 @@ import {
   dropAnsweredAskUserQuestions,
   enqueuePendingQuestions,
   isAnsweredAskUserQuestion,
+  isQuestionAnswered,
   markQuestionsAnswered as markQueuedQuestionsAnswered,
 } from './pendingQuestionQueue';
 
 const TOOL_TIMEOUT_MS = 12_000_000;
 const EVOLUTION_STATUS_END_VISIBLE_MS = 3_000;
+
+// A live or already-answered interaction supersedes only its own unanswered echo.
+// Keep this at store ingress so restore, pagination, and late snapshots agree.
+function omitLiveQuestionHistory(
+  sessionId: string,
+  messages: Message[],
+  pendingQuestions: readonly AskUserQuestionPayload[],
+): Message[] {
+  const pendingIds = new Set(pendingQuestions.map((question) => question.request_id));
+  const filtered = messages.filter((message) => {
+    const question = message.unansweredQuestion;
+    if (!question) return true;
+    return !pendingIds.has(question.requestId) && !isQuestionAnswered(sessionId, question.requestId);
+  });
+  return filtered.length === messages.length ? messages : filtered;
+}
 
 /**
  * 会话视图键。
@@ -98,16 +123,6 @@ function computeTimeoutAt(baseIso: string): string {
   return new Date(Date.parse(baseIso) + TOOL_TIMEOUT_MS).toISOString();
 }
 
-function resolveExecutionStatus(result: ToolResult): ToolExecutionStatus {
-  if (result.pending) {
-    return 'pending';
-  }
-  if (result.timedOut) {
-    return 'timeout';
-  }
-  return result.success ? 'completed' : 'error';
-}
-
 type TaskInputStatus = 'queued' | 'sending' | 'failed' | 'unknown';
 
 export interface TaskInputReceipt {
@@ -131,6 +146,12 @@ interface TaskItem {
   error?: string;
   /** Persisted attachments (images/documents, incl. PDF); dispatched with the message when the queued task is sent */
   mediaItems?: MediaItem[];
+  /** Original editor state for selected skills. Literal markers in content carry no selection. */
+  skillDraft?: {
+    text: string;
+    selectedSkills: string[];
+    positions: { name: string; offset: number }[];
+  };
 }
 
 export interface QueuedSessionMessage {
@@ -193,6 +214,8 @@ export interface ChatRuntime {
   /** Aggregate busy state; foreground and organization lifecycles update their own flags. */
   isProcessing: boolean;
   foregroundIsProcessing: boolean;
+  turnRevision: number;
+  /** Counts non-replayed idle updates, including those arriving after a segment final. */
   organizationIsProcessing: boolean;
   activeExecutionId: string | null;
   executionError: string | null;
@@ -206,9 +229,18 @@ export interface ChatRuntime {
   pausedTask: string | null;
   interruptResult: InterruptResultPayload | null;
   switchingMode: boolean;
+  /**
+   * An in-place `mode.set` for this Session is waiting for its outcome. Prompts
+   * wait in `taskQueue` and nothing leaves the queue until it settles, so a
+   * prompt cannot reach the server before the switch the user made first.
+   * Only the commit that set it clears it; runtime resets keep it.
+   */
+  modeSwitchPending: boolean;
   isNewSession: boolean;
   currentStreamContent: string;
   currentStreamId: string | null;
+  /** Latest complete public final, before message-segment deduplication. */
+  lastFinalReply: { content: string; userMessageId: string | null; requestId?: string } | null;
   outputPhaseId?: string;
   /** 本轮是否已按工具边界分段（chat.final 去重）。 */
   assistantStreamSplit: boolean;
@@ -252,16 +284,20 @@ export interface ChatRuntime {
    */
   pendingGoalObjectiveBubble: { content: string; timestamp: string } | null;
   inputValue: string;
+  designerAttachments?: import('../features/designer/designerReferences').DesignerDraftAttachment[];
+  designerSending?: boolean;
+  designerSendInterrupted?: boolean;
   inputSkillPositions: { name: string; offset: number }[];
   /** evolutionStatus 自动清除定时器，按 session 隔离 */
   evolutionStatusClearTimer: ReturnType<typeof setTimeout> | null;
   /** interruptResult 自动清除定时器，按 session 隔离 */
   interruptResultClearTimer: ReturnType<typeof setTimeout> | null;
   /**
-   * Epoch of the last successful pause/cancel ack that settled this turn.
-   * While set, a lagging runtime-snapshot (session.get_metadata) or a synthetic
-   * resume processing event must not relight foreground processing; the next
-   * real processing_status(true) frame or a new user send clears it.
+   * Epoch of the last authoritative settlement (pause/cancel, lifecycle stop,
+   * Goal stream terminal, or completed live round) for this turn. While set,
+   * a lagging runtime snapshot or synthetic recovery event must not relight foreground
+   * processing; the next real processing_status(true), Goal command, or user
+   * send clears it.
    */
   interruptSettledEpoch: number | null;
 }
@@ -271,6 +307,7 @@ function createEmptyRuntime(): ChatRuntime {
     messages: [],
     isProcessing: false,
     foregroundIsProcessing: false,
+    turnRevision: 0,
     organizationIsProcessing: false,
     activeExecutionId: null,
     executionError: null,
@@ -284,9 +321,11 @@ function createEmptyRuntime(): ChatRuntime {
     interruptResult: null,
     interruptSettledEpoch: null,
     switchingMode: false,
+    modeSwitchPending: false,
     isNewSession: false,
     currentStreamContent: '',
     currentStreamId: null,
+    lastFinalReply: null,
     assistantStreamSplit: false,
     reasoningSegments: [],
     reasoningInputBoundaryPending: false,
@@ -329,7 +368,8 @@ function assignMessageRenderKeys(
 ): { messages: Message[]; messageRenderKeySeq: number } {
   let messageRenderKeySeq = runtime.messageRenderKeySeq;
   return {
-    messages: messages.map((message) => {
+    messages: messages.map((rawMessage) => {
+      const message = withArtifactReferences(rawMessage);
       if (message.renderKey) {
         return message;
       }
@@ -363,10 +403,11 @@ interface ChatState {
   setGlobalTaskRunning: (running: boolean) => void;
   removeRuntime: (sessionId: string) => void;
 
-  addMessage: (sessionId: string, message: Message) => void;
-  replaceHistoryMessages: (sessionId: string, messages: Message[]) => void;
+  addMessage: (sessionId: string, message: Message, options?: { restore?: boolean }) => void;
+  replaceHistoryMessages: (sessionId: string, messages: Message[], retainLiveTeamSegments?: boolean) => void;
   updateMessage: (sessionId: string, id: string, updates: Partial<Message>) => void;
-  appendStreamContent: (sessionId: string, content: string, streamKey?: string) => void;
+  setLastFinalReply: (sessionId: string, content: string, requestId?: string) => void;
+  appendStreamContent: (sessionId: string, content: string, streamKey?: string, snapshot?: boolean) => void;
   appendReasoning: (
     sessionId: string,
     content: string,
@@ -403,7 +444,11 @@ interface ChatState {
   bumpThinkingAnchor: (sessionId: string) => void;
   setExecutionError: (sessionId: string, error: string | null) => void;
   setAgentGroupUnavailable: (sessionId: string, unavailable: boolean) => void;
-  setProcessing: (sessionId: string, status: boolean) => void;
+  setProcessing: (
+    sessionId: string,
+    status: boolean,
+    options?: { newTurn?: boolean },
+  ) => void;
   setOrganizationProcessing: (sessionId: string, status: boolean) => void;
   setActiveExecutionId: (sessionId: string, executionId: string) => void;
   setThinking: (sessionId: string, status: boolean) => void;
@@ -424,7 +469,12 @@ interface ChatState {
   setInterruptResult: (sessionId: string, result: InterruptResultPayload | null) => void;
   markInterruptSettled: (sessionId: string) => void;
   clearInterruptSettled: (sessionId: string) => void;
+  /**
+   * 会话生命周期动作（归档/删除）已停掉本轮：后端不会补发终态线帧，
+   * 需要在前端显式收尾，否则恢复会话后会一直显示执行中。
+   */
   setSwitchingMode: (sessionId: string, switching: boolean) => void;
+  setModeSwitchPending: (sessionId: string, pending: boolean) => void;
   setNewSession: (sessionId: string, isNew: boolean) => void;
   addToolCall: (
     sessionId: string,
@@ -445,7 +495,12 @@ interface ChatState {
   clearMessages: (sessionId: string) => void;
   clearCurrentTurnData: (sessionId: string, requestId?: string) => void;
   prependMessages: (sessionId: string, olderFirst: Message[]) => void;
-  addToTaskQueue: (sessionId: string, content: string, mediaItems?: MediaItem[]) => void;
+  addToTaskQueue: (
+    sessionId: string,
+    content: string,
+    mediaItems?: MediaItem[],
+    skillDraft?: TaskItem['skillDraft'],
+  ) => void;
   claimQueuedTask: (sessionId: string, taskId?: string) => TaskItem | undefined;
   claimTaskInput: (sessionId: string, taskId: string) => TaskItem | undefined;
   bindTaskInputRequest: (sessionId: string, taskId: string, requestId: string) => void;
@@ -574,7 +629,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  addMessage: (sessionId, message) => {
+  addMessage: (sessionId, message, options) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
@@ -586,7 +641,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
             ...runtime,
             messages: [...runtime.messages, ...messages],
             messageRenderKeySeq,
-            ...(message.role === 'user'
+            ...(message.role === 'user' && !options?.restore
               ? {
                   assistantStreamSplit: false,
                   // 上一轮被中断（暂停/停止）时思考段可能永远等不到 closeReasoning；
@@ -605,7 +660,24 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  replaceHistoryMessages: (sessionId, messages) => {
+  setLastFinalReply: (sessionId, content, requestId) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      const inputs = runtime.messages.filter((message) => message.role === 'user');
+      const lastInput = inputs.at(-1);
+      const user = requestId
+        ? inputs.find((message) => message.inputRequestId === requestId || message.outputOrder?.requestId === requestId)
+        : lastInput?.inputRequestId === undefined ? lastInput : undefined;
+      const previousInput = inputs.find((message) => message.id === runtime.lastFinalReply?.userMessageId);
+      if (user && previousInput && inputs.indexOf(user) < inputs.indexOf(previousInput)) return state;
+      return { runtimes: { ...state.runtimes, [sessionId]: {
+        ...runtime, lastFinalReply: content ? { content, userMessageId: user?.id ?? null, requestId } : null,
+      } } };
+    });
+  },
+
+  replaceHistoryMessages: (sessionId, messages, retainLiveTeamSegments = false) => {
     if (!sessionId.includes(CONVERSATION_KEY_SEPARATOR)) {
       const teams = new Map<string, Message[]>();
       for (const message of messages) {
@@ -616,7 +688,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
       }
       for (const [teamId, history] of teams) {
         useChatStore.getState().ensureTeamRuntime(sessionId, teamId);
-        useChatStore.getState().replaceHistoryMessages(conversationKey(sessionId, teamId), history);
+        useChatStore.getState().replaceHistoryMessages(conversationKey(sessionId, teamId), history, retainLiveTeamSegments);
       }
       messages = messages.flatMap((message) => {
         if (!message.teamId) return [message];
@@ -630,7 +702,14 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
       if (runtime.evolutionStatusClearTimer) {
         clearTimeout(runtime.evolutionStatusClearTimer);
       }
-      const assigned = assignMessageRenderKeys(runtime, messages);
+      const assigned = assignMessageRenderKeys(
+        runtime,
+        omitLiveQuestionHistory(
+          sessionId,
+          retainLiveTeamSegments ? retainLiveTeamLeaderSegments(messages, runtime.messages) : messages,
+          runtime.pendingQuestions,
+        ),
+      );
       return {
         runtimes: {
           ...state.runtimes,
@@ -659,7 +738,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
               toolCallDedupDropped: 0,
               toolResultDedupDropped: 0,
             },
-            taskQueue: [],
+            // 本地待发任务不属于历史消息，停止后的历史刷新也应保留暂停队列。
             // pendingQuestions 是后端通过 chat.ask_user_question 实时推送的交互状态，
             // 不属于历史消息范畴。历史恢复只重建消息列表，不应清空 pendingQuestions——
             // 否则切到/切回一个正在等待 ask_user/权限确认的会话时，吸附条会永久消失
@@ -681,7 +760,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
           [sessionId]: {
             ...runtime,
             messages: runtime.messages.map((msg) =>
-              msg.id === id ? { ...msg, ...updates } : msg
+              msg.id === id ? withArtifactReferences({ ...msg, ...updates }) : msg
             ),
           },
         },
@@ -689,13 +768,13 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  appendStreamContent: (sessionId, content, streamKey = 'default') => {
+  appendStreamContent: (sessionId, content, streamKey = 'default', snapshot = false) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime || !runtime.currentStreamId) return state;
 
       const existingBuffer = runtime.streamBuffers.get(streamKey) || '';
-      const nextContent = existingBuffer + content;
+      const nextContent = foldEnterpriseStreamText(existingBuffer, content, snapshot);
 
       return {
         runtimes: {
@@ -932,9 +1011,12 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
-            messages: runtime.messages.map((msg) =>
-              msg.id === targetId ? { ...msg, isStreaming: false, teamStream: undefined } : msg
-            ),
+            messages: runtime.messages.map((msg): Message => msg.id === targetId ? {
+              ...msg,
+              isStreaming: false,
+              teamStream: undefined,
+              ...(isTeamLeaderSegment(msg) ? { teamOutput: { ...msg.teamOutput, state: 'closed' } } : {}),
+            } : msg),
             assistantStreamSplit: true,
           },
         },
@@ -1081,7 +1163,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  setProcessing: (sessionId, status) => {
+  setProcessing: (sessionId, status, options) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
@@ -1093,6 +1175,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
           [sessionId]: {
             ...runtime,
             foregroundIsProcessing: status,
+            ...(status && (turnStart || options?.newTurn) ? { turnRevision: runtime.turnRevision + 1 } : {}),
             isProcessing: status || runtime.organizationIsProcessing,
             ...(!status ? {
               activeExecutionId: null,
@@ -1244,6 +1327,21 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
+  setModeSwitchPending: (sessionId, pending) => {
+    set((state) => {
+      const existing = state.runtimes[sessionId];
+      if (existing ? existing.modeSwitchPending === pending : !pending) return state;
+      // A pending switch is recorded even before the Session's runtime exists.
+      const runtime = existing ?? createEmptyRuntime();
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, modeSwitchPending: pending },
+        },
+      };
+    });
+  },
+
   setCanContinueQueuedSessionMessages: (sessionId, canContinue) => {
     set((state) => {
       const runtime = state.runtimes[sessionId] ?? createEmptyRuntime();
@@ -1374,7 +1472,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: { ...runtime, interruptSettledEpoch: Date.now() },
+          [sessionId]: { ...runtime, interruptSettledEpoch: Math.max(Date.now(), (runtime.interruptSettledEpoch ?? 0) + 1) },
         },
       };
     });
@@ -1872,17 +1970,27 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
       // History pages may overlap live Team events whose transport IDs differ.
-      const existing = new Set(runtime.messages);
-      const incoming = mergeUniqueMessages([...runtime.messages, ...olderFirst])
+      const history = omitLiveQuestionHistory(sessionId, olderFirst, runtime.pendingQuestions);
+      const segments = new Map(history.filter(isTeamLeaderSegment).map((message) => [message.id, message]));
+      const matched = new Set<string>();
+      const current = runtime.messages.map((message) => {
+        const segment = segments.get(message.id);
+        if (!segment) return message;
+        matched.add(message.id);
+        // A live row remains visible while this page is still unpublished.
+        return reconcileTeamLeaderHistoryMessage(message, segment, message.historyBatchSeq ?? 0);
+      });
+      const existing = new Set(current);
+      const incoming = mergeUniqueMessages([...current, ...history.filter((message) => !matched.has(message.id))])
         .filter((message) => !existing.has(message));
-      if (!incoming.length) return state;
+      if (!incoming.length && !matched.size) return state;
       const assigned = assignMessageRenderKeys(runtime, incoming);
       return {
         runtimes: {
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
-            messages: [...assigned.messages, ...runtime.messages],
+            messages: [...assigned.messages, ...current],
             messageRenderKeySeq: assigned.messageRenderKeySeq,
           },
         },
@@ -1903,6 +2011,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
           [sessionId]: {
             ...runtime,
             messages: [],
+            lastFinalReply: null,
             currentStreamContent: '',
             currentStreamId: null,
             streamBuffers: new Map(),
@@ -1934,7 +2043,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  addToTaskQueue: (sessionId, content, mediaItems) => {
+  addToTaskQueue: (sessionId, content, mediaItems, skillDraft) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
@@ -1951,6 +2060,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
                 timestamp: Date.now(),
                 status: 'queued',
                 ...(mediaItems && mediaItems.length > 0 ? { mediaItems } : {}),
+                ...(skillDraft ? { skillDraft } : {}),
               },
             ],
           },
@@ -1967,6 +2077,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
         !runtime ||
         runtime.isProcessing ||
         runtime.isPaused ||
+        runtime.modeSwitchPending ||
         runtime.pendingQuestions.length ||
         runtime.taskQueue.some((task) => task.status === 'sending')
       )
@@ -1998,6 +2109,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
         runtime.isPaused ||
         runtime.isLoadingHistory ||
         runtime.switchingMode ||
+        runtime.modeSwitchPending ||
         runtime.pendingQuestions.length
       )
         return state;
@@ -2192,6 +2304,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
           [sessionId]: {
             ...runtime,
             pendingQuestions,
+            messages: omitLiveQuestionHistory(sessionId, runtime.messages, pendingQuestions),
           },
         },
       };
@@ -2221,13 +2334,15 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
       const pendingQuestions = dropAnsweredAskUserQuestions(sessionId, runtime.pendingQuestions);
-      if (pendingQuestions.length === runtime.pendingQuestions.length) return state;
+      const messages = omitLiveQuestionHistory(sessionId, runtime.messages, pendingQuestions);
+      if (pendingQuestions.length === runtime.pendingQuestions.length && messages === runtime.messages) return state;
       return {
         runtimes: {
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
             pendingQuestions,
+            messages,
           },
         },
       };
@@ -2426,13 +2541,11 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
       const lastMessage = runtime.messages[runtime.messages.length - 1];
-      // 与历史 restore 一致：优先挂当前流；否则挂最近一条助手消息（不是下一条 final）。
+      // 与历史 restore 一致：优先挂当前流；否则只在最后一条消息能承载文件卡片时挂上去。
+      // goal 完成卡不渲染 fileItems，挂上去会让文件消失。
       const targetId =
         runtime.currentStreamId ??
-        (lastMessage?.role === 'assistant' ||
-        (lastMessage?.role === 'system' && lastMessage.id?.startsWith('team-leader-'))
-          ? lastMessage.id
-          : null);
+        (lastMessage && canMessageHostFileItems(lastMessage) ? lastMessage.id : null);
       const timestampIso =
         typeof options?.timestampIso === 'string' && options.timestampIso.trim()
           ? options.timestampIso.trim()

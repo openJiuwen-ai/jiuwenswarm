@@ -1,5 +1,5 @@
 import { type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { EntityHeader, type EntityHeaderAvatar } from '../EntityHeader/EntityHeader';
+import { EntityHeader, type EntityHeaderAvatar, type EntityHeaderTag } from '../EntityHeader/EntityHeader';
 import { useAdaptiveTooltip } from '../../../hooks/useAdaptiveTooltip';
 import './PageCard.css';
 
@@ -11,8 +11,9 @@ export interface PageCardActionProps {
 }
 
 /** 悬停浮现的单个主操作按钮（.page-card__actions，占位在标题行右侧文档流内）。
- *  与 action / actionSlot 的取舍优先级：action > defaultButton > actionSlot，
- *  同时传多个时只渲染最高优先级的一个，其余静默忽略（不做告警）。 */
+ *  与 action 互斥：action 优先，传了 action 时 defaultButton/actionSlot 均忽略。
+ *  defaultButton 与 actionSlot 可同传：两者并排渲染在悬停容器内（actionSlot 在前，
+ *  如「⋯」菜单 + 主按钮），只传其一时行为不变。 */
 export interface PageCardDefaultButton {
   text: string;
   onClick?: (e: MouseEvent<HTMLButtonElement>) => void;
@@ -29,7 +30,9 @@ export interface PageCardProps {
   avatar: PageCardAvatar;
   title: string;
   titleEnd?: ReactNode;
-  label?: string[];
+  /** Optional control rendered before the avatar, e.g. a batch-selection checkbox. */
+  leading?: ReactNode;
+  label?: EntityHeaderTag[];
   action?: PageCardActionProps;
   actionSlot?: ReactNode;
   defaultButton?: PageCardDefaultButton;
@@ -50,6 +53,7 @@ export function PageCard({
   avatar,
   title,
   titleEnd,
+  leading,
   label,
   action,
   actionSlot,
@@ -99,6 +103,7 @@ export function PageCard({
 
   const defaultButtonAction = defaultButton ? (
     <div className="page-card__actions" onClick={(e) => e.stopPropagation()}>
+      {actionSlot}
       <button
         type="button"
         className={['page-card__default-button', defaultButton.className].filter(Boolean).join(' ')}
@@ -138,6 +143,7 @@ export function PageCard({
         avatar={avatar}
         title={title}
         titleEnd={titleEnd}
+        leading={leading}
         tags={hasLabel ? label : undefined}
         actions={actionsHover ? <div className="page-card-actions-hover">{actionNode}</div> : actionNode}
       />

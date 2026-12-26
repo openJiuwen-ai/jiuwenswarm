@@ -8,6 +8,7 @@ import {
   createConversationSession,
   isAlreadyExistsError,
   isRequestTimeoutError,
+  isRuntimeCapacityError,
   parsePersistSessionCommand,
   resolveCreatedSessionId,
 } from '../node_modules/.cache/create-conversation-session/multi-session/state/createConversationSession.js';
@@ -15,6 +16,9 @@ import {
 const fastRetryOptions = {
   metadataPollAttempts: 3,
   metadataPollIntervalMs: 0,
+  noPodRetryWindowMs: 60_000,
+  noPodRetryBaseDelayMs: 0,
+  noPodRetryMaxDelayMs: 0,
   sleep: async () => {},
 };
 
@@ -115,3 +119,171 @@ test('requires create_token and does not swallow non-timeout errors', async () =
     (error) => error.code === 'BAD_REQUEST',
   );
 });
+
+test('NO_POD_AVAILABLE retries within the 30s budget and reuses create_token', async () => {
+  const calls = [];
+  const request = async (method, params) => {
+    calls.push({ method, params: { ...params } });
+    if (calls.length < 3) {
+      const error = new Error('no pod available in scope');
+      error.code = 'NO_POD_AVAILABLE';
+      throw error;
+    }
+    return { session_id: 'web_no_pod', persist_session: false };
+  };
+  const created = await createConversationSession(
+    request,
+    { create_token: 'no-pod-token', mode: 'agent' },
+    fastRetryOptions,
+  );
+  assert.equal(created.session_id, 'web_no_pod');
+  assert.equal(calls.length, 3);
+  assert.deepEqual(
+    calls.map((call) => call.params.create_token),
+    ['no-pod-token', 'no-pod-token', 'no-pod-token'],
+  );
+});
+
+test('NO_POD_AVAILABLE is still recognized when the gateway folds the code', async () => {
+  const calls = [];
+  const request = async () => {
+    calls.push(1);
+    if (calls.length === 1) {
+      const error = new Error('scope service-1 Pod 冷启动中，暂时没有可用 Pod，请稍后再试');
+      error.code = 'SERVICE_UNAVAILABLE';
+      throw error;
+    }
+    return { session_id: 'web_cold' };
+  };
+  const created = await createConversationSession(
+    request,
+    { create_token: 'cold-token' },
+    fastRetryOptions,
+  );
+  assert.equal(created.session_id, 'web_cold');
+  assert.equal(calls.length, 2);
+});
+
+test('only NO_POD_AVAILABLE is retried; other transient-looking errors fail fast', async () => {
+  let calls = 0;
+  const request = async () => {
+    calls += 1;
+    const error = new Error('scope service-1 at concurrency limit (4)');
+    error.code = 'SERVICE_UNAVAILABLE';
+    throw error;
+  };
+  await assert.rejects(
+    () =>
+      createConversationSession(request, { create_token: 'full-token' }, fastRetryOptions),
+    (error) => error.code === 'SERVICE_UNAVAILABLE',
+  );
+  assert.equal(calls, 1);
+});
+
+test('runtime capacity errors are recognized with and without the gateway-folded code', () => {
+  // Gateway folds both SCOPE_FULL and NO_POD_AVAILABLE into SERVICE_UNAVAILABLE.
+  const folded = (message) => {
+    const error = new Error(message);
+    error.code = 'SERVICE_UNAVAILABLE';
+    return error;
+  };
+  assert.equal(isRuntimeCapacityError(folded('scope service-1 at concurrency limit (3)')), true);
+  assert.equal(isRuntimeCapacityError(folded('scope service-1 reached max_pods=2')), true);
+  assert.equal(
+    isRuntimeCapacityError(folded('scope service-1 外部供给池已耗尽（routing 模式），请扩容 StatefulSet 并注册新 Pod')),
+    true,
+  );
+  assert.equal(
+    isRuntimeCapacityError(folded('scope service-1 Pod 冷启动中，暂时没有可用 Pod，请稍后再试')),
+    true,
+  );
+  assert.equal(isRuntimeCapacityError({ code: 'SCOPE_FULL' }), true);
+  assert.equal(isRuntimeCapacityError({ code: 'NO_POD_AVAILABLE' }), true);
+});
+
+test('runtime capacity errors exclude other create failures', () => {
+  const unavailable = new Error('AgentServer is unavailable');
+  unavailable.code = 'SERVICE_UNAVAILABLE';
+  assert.equal(isRuntimeCapacityError(unavailable), false);
+  assert.equal(isRuntimeCapacityError({ code: 'JEV_CONFIGURATION_REQUIRED' }), false);
+  assert.equal(isRuntimeCapacityError({ code: 'WORKSPACE_QUOTA_EXCEEDED' }), false);
+  assert.equal(isRuntimeCapacityError(new Error('session.create failed')), false);
+  assert.equal(isRuntimeCapacityError(undefined), false);
+});
+
+test('scope-full is not retried and still reaches the caller as a capacity error', async () => {
+  let calls = 0;
+  const request = async () => {
+    calls += 1;
+    const error = new Error('scope service-1 at concurrency limit (3)');
+    error.code = 'SERVICE_UNAVAILABLE';
+    throw error;
+  };
+  await assert.rejects(
+    () => createConversationSession(request, { create_token: 'scope-full-token' }, fastRetryOptions),
+    (error) => error.code === 'SERVICE_UNAVAILABLE' && isRuntimeCapacityError(error),
+  );
+  assert.equal(calls, 1);
+});
+
+test('cold start is still reported as a capacity error once the retry budget is exhausted', async () => {
+  const request = async () => {
+    const error = new Error('scope service-1 Pod 冷启动中，暂时没有可用 Pod，请稍后再试');
+    error.code = 'SERVICE_UNAVAILABLE';
+    throw error;
+  };
+  await assert.rejects(
+    () =>
+      createConversationSession(
+        request,
+        { create_token: 'cold-exhausted-token' },
+        { ...fastRetryOptions, noPodRetryWindowMs: 0 },
+      ),
+    (error) => isRuntimeCapacityError(error),
+  );
+});
+
+test('NO_POD_AVAILABLE backoff grows 1s→2s and stays at 2s', async () => {
+  const delays = [];
+  const stop = new Error('stop-after-three');
+  const request = async () => {
+    const error = new Error('NO_POD_AVAILABLE');
+    error.code = 'NO_POD_AVAILABLE';
+    throw error;
+  };
+  await assert.rejects(
+    () =>
+      createConversationSession(request, { create_token: 'backoff-token' }, {
+        noPodRetryWindowMs: 60_000,
+        noPodRetryBaseDelayMs: 1_000,
+        noPodRetryMaxDelayMs: 2_000,
+        sleep: async (ms) => {
+          delays.push(ms);
+          if (delays.length === 3) throw stop;
+        },
+      }),
+    (error) => error === stop,
+  );
+  assert.deepEqual(delays, [1000, 2000, 2000]);
+});
+
+test('NO_POD_AVAILABLE stops retrying once the budget is exhausted', async () => {
+  let calls = 0;
+  const request = async () => {
+    calls += 1;
+    const error = new Error('NO_POD_AVAILABLE');
+    error.code = 'NO_POD_AVAILABLE';
+    throw error;
+  };
+  await assert.rejects(
+    () =>
+      createConversationSession(
+        request,
+        { create_token: 'exhaust-token' },
+        { ...fastRetryOptions, noPodRetryWindowMs: 0 },
+      ),
+    (error) => error.code === 'NO_POD_AVAILABLE',
+  );
+  assert.equal(calls, 1);
+});
+

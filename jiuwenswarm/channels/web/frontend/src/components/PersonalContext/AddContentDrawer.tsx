@@ -15,6 +15,8 @@ import { ChevronDown, ChevronRight, Loader2, X } from 'lucide-react';
 import AddIcon from '../../assets/add.svg?react';
 import ReduceIcon from '../../assets/reduce.svg?react';
 import { usePersonalContextStore } from '../../stores';
+import bilibiliIcon from '../../assets/pcs-bilibili.svg';
+import { normalizeBilibiliProfile } from './bilibiliProfile';
 import {
   type FetchProvider,
   type FetchServiceConfig,
@@ -44,8 +46,12 @@ import {
   validateZhihuColumnUrl,
 } from '../../services/personalContextApi';
 import { requestSettingsModule } from '../../features/settings/settingsNavigation';
-import { selectProjectDirectory } from '../../features/workspace/projectDirectoryPicker';
-import { selectLocalFiles } from '../../features/workspace/localFilePicker';
+import { isProjectDirectoryPickerSupported, selectProjectDirectory } from '../../features/workspace/projectDirectoryPicker';
+import {
+  isDesktopLocalFilePicker,
+  isLocalFilePickerSupported,
+  selectLocalFiles,
+} from '../../features/workspace/localFilePicker';
 import { toast } from '../../components/ui/Toast/toastStore';
 import { Input } from '../ui/Input/Input';
 import { Select } from '../ui/Select/Select';
@@ -65,6 +71,7 @@ const PROVIDER_ICON: Record<FetchProvider, string> = {
   browser_bookmarks: edgeBookmarksIcon,
   zhihu_reader: zhihuIcon,
   toutiao_reader: toutiaoIcon,
+  bilibili: bilibiliIcon,
   feishu: feishuIcon,
   github: githubIcon,
   gitcode: gitcodeIcon,
@@ -154,7 +161,7 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
   // 分支字段
   const [rootDir, setRootDir] = useState(() => (editService?.provider === 'local_files' ? String(editService.source.root_dir ?? '') : ''));
   const [columnUrl, setColumnUrl] = useState(() => (editService?.provider === 'zhihu_reader' ? String(editService.source.column_url ?? '') : ''));
-  const [profileUrl, setProfileUrl] = useState(() => (editService?.provider === 'toutiao_reader' ? String(editService.source.profile_url ?? '') : ''));
+  const [profileUrl, setProfileUrl] = useState(() => (editService?.provider === 'toutiao_reader' || editService?.provider === 'bilibili' ? String(editService.source.profile_url ?? '') : ''));
   const [edgeProfile, setEdgeProfile] = useState(() => (editService?.provider === 'browser_bookmarks' ? String(editService.source.profile ?? '') : ''));
   const [edgeBookmarksPath, setEdgeBookmarksPath] = useState(() => (editService?.provider === 'browser_bookmarks' ? String(editService.source.bookmarks_path ?? '') : ''));
   const [edgeFolderList, setEdgeFolderList] = useState<string[]>(() => (editService?.provider === 'browser_bookmarks' && Array.isArray(editService.source.bookmark_folder_paths) ? (editService.source.bookmark_folder_paths as string[]) : []));
@@ -235,6 +242,9 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
           : submitAttempted
             ? 'personalContext.addContent.zhihu.columnUrlHint'
             : null;
+      case 'bilibili':
+        return normalizeBilibiliProfile(profileUrl) ? null
+          : profileUrl.trim() || submitAttempted ? 'personalContext.bilibili.profileHint' : null;
       case 'toutiao_reader':
         return profileUrl.trim()
           ? validateToutiaoProfileUrl(profileUrl)
@@ -292,6 +302,8 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
   // 提交门禁（严格口径）：按钮禁用与 handleSubmit 提前 return 共用同一判定，避免两处漂移。
   // 不能复用 frequencyErrorKey / sourceErrorKey 等字段级错误——它们带 submitAttempted
   // 过程态豁免（必填为空先不红），按钮禁用必须按「是否真的能提交」判定。
+  const customRangeMissing = !customStart || !customEnd;
+  const customRangeInvalid = getDateRangeError(customStart, customEnd);
   const submitBlocked =
     !isConfigured ||
     (!isEdit && requiresAuth && !authorized) ||
@@ -302,14 +314,18 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
     freqValue > maxFreqValue(freqUnit) ||
     maxItemsBadInput ||
     (maxItems !== null && (maxItems < MAX_ITEMS_MIN || maxItems > MAX_ITEMS_MAX)) ||
-    (timeRange === 'custom' && (!customStart || !customEnd)) ||
+    (timeRange === 'custom' && (customRangeMissing || !!customRangeInvalid)) ||
     (provider === 'local_files' && !rootDir.trim()) ||
     (provider === 'zhihu_reader' && !!validateZhihuColumnUrl(columnUrl)) ||
     (provider === 'toutiao_reader' && !!validateToutiaoProfileUrl(profileUrl)) ||
+    (provider === 'bilibili' && !normalizeBilibiliProfile(profileUrl)) ||
     (provider === 'github' && ('error' in parseGithubRepoUrl(githubRepoUrl) || githubResources.length === 0)) ||
     (provider === 'gitcode' && ('error' in parseGitcodeRepoUrl(gitcodeRepoUrl) || gitcodeResources.length === 0)) ||
     (provider === 'feishu' &&
       (feishuMode === 'wiki_space' ? !feishuWikiSpaceId.trim() : feishuResources.length === 0));
+
+  const customRangeError = customRangeInvalid ??
+    (submitAttempted && customRangeMissing ? 'personalContext.addContent.dateRangeRequired' : null);
 
   const handleSubmit = async () => {
     setSubmitAttempted(true);
@@ -323,6 +339,8 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
       source = { root_dir: rootDir.trim() };
     } else if (provider === 'zhihu_reader') {
       source = { column_url: columnUrl.trim() };
+    } else if (provider === 'bilibili') {
+      source = { profile_url: normalizeBilibiliProfile(profileUrl) ?? profileUrl.trim() };
     } else if (provider === 'toutiao_reader') {
       source = { profile_url: profileUrl.trim() };
     } else if (provider === 'browser_bookmarks') {
@@ -506,6 +524,7 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
 
           {/* provider 分支表单 */}
           <ProviderFields
+            hostPlatform={config.host_platform}
             sourceErrorKey={sourceErrorKey}
             submitAttempted={submitAttempted}
             provider={provider}
@@ -563,11 +582,11 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
                 {timeRange === 'custom' && (
                   <button
                     type="button"
-                    className={`ui-select${submitAttempted && (!customStart || !customEnd) ? ' ui-select--invalid' : ''}`}
+                    className={`ui-select${customRangeError ? ' ui-select--invalid' : ''}`}
                     data-testid="personal-context-date-range"
-                    aria-invalid={submitAttempted && (!customStart || !customEnd)}
+                    aria-invalid={!!customRangeError}
                     aria-describedby={
-                      submitAttempted && (!customStart || !customEnd) ? 'personal-context-date-range-error' : undefined
+                      customRangeError ? 'personal-context-date-range-error' : undefined
                     }
                     style={{ width: '100%' }}
                     onClick={() => setCalendarOpen(true)}
@@ -575,13 +594,13 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
                     {customStart && customEnd ? `${customStart} - ${customEnd}` : t('personalContext.addContent.dateRangePlaceholder')}
                   </button>
                 )}
-                {timeRange === 'custom' && submitAttempted && (!customStart || !customEnd) && (
+                {timeRange === 'custom' && customRangeError && (
                   <div
                     id="personal-context-date-range-error"
                     className="pc-drawer__field-error"
                     data-testid="personal-context-date-range-error"
                   >
-                    {t('personalContext.addContent.dateRangeRequired')}
+                    {t(customRangeError)}
                   </div>
                 )}
               </div>
@@ -724,22 +743,24 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
             {submitting ? <Loader2 className="spin" size={14} /> : t(isEdit ? 'personalContext.addContent.save' : 'personalContext.addContent.submit')}
           </button>
         </footer>
-        <CalendarRangeModal
-          open={calendarOpen}
-          onClose={() => setCalendarOpen(false)}
-          start={customStart}
-          end={customEnd}
-          setStart={setCustomStart}
-          setEnd={setCustomEnd}
-        />
-        <CalendarRangeModal
-          open={feishuCalendarOpen}
-          onClose={() => setFeishuCalendarOpen(false)}
-          start={feishuCalendarStart}
-          end={feishuCalendarEnd}
-          setStart={setFeishuCalendarStart}
-          setEnd={setFeishuCalendarEnd}
-        />
+        {calendarOpen && (
+          <CalendarRangeModal
+            onClose={() => setCalendarOpen(false)}
+            start={customStart}
+            end={customEnd}
+            setStart={setCustomStart}
+            setEnd={setCustomEnd}
+          />
+        )}
+        {feishuCalendarOpen && (
+          <CalendarRangeModal
+            onClose={() => setFeishuCalendarOpen(false)}
+            start={feishuCalendarStart}
+            end={feishuCalendarEnd}
+            setStart={setFeishuCalendarStart}
+            setEnd={setFeishuCalendarEnd}
+          />
+        )}
       </aside>
     </div>
   );
@@ -747,6 +768,7 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
 
 interface ProviderFieldsProps {
   provider: FetchProvider;
+  hostPlatform?: string;
   sourceErrorKey: string | null;
   /** 是否点过「添加」：必填为空的红色校验只在点过后出现（一进来不红）。 */
   submitAttempted: boolean;
@@ -801,6 +823,21 @@ function dateToStartRFC3339(dateStr: string): string {
   return new Date(y, m - 1, d, 0, 0, 0).toISOString();
 }
 
+/**
+ * 校验手输的「YYYY-MM-DD」日期：格式严格（与 dateToStartRFC3339 的 split 同口径，
+ * 带首尾空格判非法）+ Date 回读比对（拒绝 2026-02-30 这类回滚成 3 月 2 日的不存在日期）。
+ * 自由文本输入若不校验，Invalid Date 会在 toISOString() 处抛 RangeError 打断提交。
+ */
+export function isValidDateInput(dateStr: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!match) return false;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  const parsed = new Date(y, m - 1, d, 0, 0, 0);
+  return parsed.getFullYear() === y && parsed.getMonth() === m - 1 && parsed.getDate() === d;
+}
+
 /** end_at 语义为开区间：取所选日期次日的 00:00，这样整日都被包含。 */
 function dateToEndRFC3339(dateStr: string): string {
   const [y, m, d] = dateStr.split('-').map(Number);
@@ -831,7 +868,6 @@ function monthGrid(monthDate: Date): Date[] {
 }
 
 interface CalendarRangeModalProps {
-  open: boolean;
   onClose: () => void;
   start: string;
   end: string;
@@ -839,28 +875,40 @@ interface CalendarRangeModalProps {
   setEnd: (v: string) => void;
 }
 
-function CalendarRangeModal({ open, onClose, start, end, setStart, setEnd }: CalendarRangeModalProps) {
+function getDateRangeError(start: string, end: string): string | null {
+  if ((start && !isValidDateInput(start)) || (end && !isValidDateInput(end))) {
+    return 'personalContext.addContent.dateRangeInvalid';
+  }
+  if (start && end && start > end) return 'personalContext.addContent.dateRangeReversed';
+  return null;
+}
+
+function CalendarRangeModal({ onClose, start, end, setStart, setEnd }: CalendarRangeModalProps) {
   const { t } = useTranslation();
+  // 由调用方条件渲染（open 时才挂载）：leftMonth 的 useState 初始化即「打开时回位」。
+  // 旧实现组件常驻 + `if (!open) return null`，翻月状态跨开关保留——同一次抽屉
+  // 会话内翻月后关闭再打开不回到当前月（B-L9④）。
   const [leftMonth, setLeftMonth] = useState(() => {
     const base = parseISO(start) || new Date();
     return new Date(base.getFullYear(), base.getMonth(), 1);
   });
-  if (!open) return null;
 
   const startDate = parseISO(start);
   const endDate = parseISO(end);
+  const rangeError = getDateRangeError(start, end);
+  const rangeErrorId = rangeError ? 'personal-context-calendar-range-error' : undefined;
 
   const pick = (iso: string) => {
     const picked = parseISO(iso);
     if (!picked) return;
-    if (!start || (start && end)) {
+    if (!startDate || endDate) {
       // 开始新一轮选择：设起点，清空终点
       setStart(iso);
       setEnd('');
       return;
     }
     // 已有起点、无终点
-    if (picked < startDate!) {
+    if (picked < startDate) {
       setStart(iso);
       setEnd('');
       return;
@@ -922,18 +970,27 @@ function CalendarRangeModal({ open, onClose, start, end, setStart, setEnd }: Cal
             <Input
               value={start}
               data-testid="personal-context-calendar-start-input"
+              aria-invalid={!!start && !isValidDateInput(start)}
+              aria-describedby={rangeErrorId}
               onChange={setStart}
               placeholder="YYYY-MM-DD"
             />
             <Input
               value={end}
               data-testid="personal-context-calendar-end-input"
+              aria-invalid={(!!end && !isValidDateInput(end)) || rangeError === 'personalContext.addContent.dateRangeReversed'}
+              aria-describedby={rangeErrorId}
               onChange={setEnd}
               placeholder="YYYY-MM-DD"
             />
           </div>
           <span className="pc-cal__nav-spacer" />
         </div>
+        {rangeError && (
+          <div id={rangeErrorId} data-testid="personal-context-calendar-range-error" className="pc-drawer__field-error">
+            {t(rangeError)}
+          </div>
+        )}
         <div className="pc-cal__nav">
           <button type="button" className="pc-cal__nav-btn" onClick={() => setLeftMonth(addMonths(leftMonth, -1))}>{'<'}</button>
           <div className="pc-cal__months">
@@ -1070,6 +1127,8 @@ function MultiSelectDropdown<T extends string>({ options, selected, labelKey, on
 
 function ProviderFields(props: ProviderFieldsProps) {
   const { t } = useTranslation();
+  const rootDirEditVersion = useRef(0);
+  const edgeBookmarksPathEditVersion = useRef(0);
   /** 路径/文件选择器失败时给出反馈；取消选择保持静默。 */
   const notifyPickerFailure = (result: {
     ok: boolean;
@@ -1171,6 +1230,12 @@ function ProviderFields(props: ProviderFieldsProps) {
     );
   }
 
+  const isWindowsHost = props.hostPlatform === 'win32';
+  const hasNativeDirectoryPicker =
+    typeof window !== 'undefined' && typeof window.pywebview?.api?.select_project_directory === 'function';
+  const canSelectDirectory =
+    hasNativeDirectoryPicker || (isWindowsHost && isProjectDirectoryPickerSupported());
+
   if (provider === 'local_files') {
     return (
       <div className="pc-drawer__field">
@@ -1179,19 +1244,29 @@ function ProviderFields(props: ProviderFieldsProps) {
           value={props.rootDir}
           data-testid="personal-context-local-root-directory"
           invalid={!!props.sourceErrorKey}
-          aria-describedby={props.sourceErrorKey ? 'personal-context-source-error' : undefined}
-          readOnly
+          aria-describedby={props.sourceErrorKey
+            ? 'personal-context-local-root-directory-hint personal-context-source-error'
+            : 'personal-context-local-root-directory-hint'}
+          onChange={(value) => {
+            rootDirEditVersion.current += 1;
+            props.setRootDir(value);
+          }}
           placeholder={t('personalContext.addContent.localFiles.rootDirPlaceholder')}
-          suffix={
+          suffix={canSelectDirectory && (
             <button
               type="button"
               className="pc-drawer__path-btn"
+              data-testid="personal-context-local-root-directory-browse"
               onClick={async () => {
+                const editVersion = rootDirEditVersion.current;
                 const result = await selectProjectDirectory({ initialDir: props.rootDir || undefined });
-                if (result.ok && result.path) props.setRootDir(result.path);
-                else notifyPickerFailure(result);
+                if (result.ok && result.path && editVersion === rootDirEditVersion.current) {
+                  props.setRootDir(result.path);
+                } else if (!result.ok && result.reason === 'unsupported') {
+                  toast.open({ content: t('personalContext.addContent.localFiles.rootDirHint'), variant: 'info' });
+                } else notifyPickerFailure(result);
               }}
-              aria-label="browse"
+              aria-label={t('personalContext.addContent.localFiles.browse')}
             >
               <svg
                 viewBox="0 0 24 24"
@@ -1209,8 +1284,11 @@ function ProviderFields(props: ProviderFieldsProps) {
                 />
               </svg>
             </button>
-          }
+          )}
         />
+        <div className="pc-drawer__field-hint" id="personal-context-local-root-directory-hint" data-testid="personal-context-local-root-directory-hint">
+          {t('personalContext.addContent.localFiles.rootDirHint')}
+        </div>
       </div>
     );
   }
@@ -1231,6 +1309,17 @@ function ProviderFields(props: ProviderFieldsProps) {
     );
   }
 
+  if (provider === 'bilibili') {
+    return <div className="pc-drawer__field">
+      <label>{t('personalContext.bilibili.profileLabel')}</label>
+      <Input value={props.profileUrl} data-testid="personal-context-bilibili-profile-url"
+        invalid={!!props.sourceErrorKey}
+        aria-describedby={props.sourceErrorKey ? 'personal-context-source-error' : undefined}
+        onChange={props.setProfileUrl} placeholder="https://space.bilibili.com/123456" />
+      <div className="pc-drawer__field-hint" data-testid="personal-context-bilibili-source-hint">{t('personalContext.bilibili.sourceHint')}</div>
+    </div>;
+  }
+
   if (provider === 'toutiao_reader') {
     return (
       <div className="pc-drawer__field">
@@ -1248,6 +1337,8 @@ function ProviderFields(props: ProviderFieldsProps) {
   }
 
   if (provider === 'browser_bookmarks') {
+    const canSelectBookmarksFile =
+      isDesktopLocalFilePicker() || (isWindowsHost && isLocalFilePickerSupported());
     return (
       <div className="pc-drawer__fields-group">
         <div className="pc-drawer__field">
@@ -1257,10 +1348,11 @@ function ProviderFields(props: ProviderFieldsProps) {
             data-testid="personal-context-edge-profile"
             onChange={props.setEdgeProfile}
             placeholder={t('personalContext.addContent.edge.profilePlaceholder')}
-            suffix={
+            suffix={canSelectDirectory && (
               <button
                 type="button"
                 className="pc-drawer__path-btn"
+                data-testid="personal-context-edge-profile-browse"
                 onClick={async () => {
                   const result = await selectProjectDirectory({});
                   if (result.ok && result.path) {
@@ -1289,7 +1381,7 @@ function ProviderFields(props: ProviderFieldsProps) {
                   />
                 </svg>
               </button>
-            }
+            )}
           />
           <div className="pc-drawer__field-hint">{t('personalContext.addContent.edge.profileHint')}</div>
         </div>
@@ -1298,16 +1390,22 @@ function ProviderFields(props: ProviderFieldsProps) {
           <Input
             value={props.edgeBookmarksPath}
             data-testid="personal-context-edge-bookmarks-path"
-            readOnly
+            onChange={(value) => {
+              edgeBookmarksPathEditVersion.current += 1;
+              props.setEdgeBookmarksPath(value);
+            }}
             placeholder={t('personalContext.addContent.edge.bookmarksPathPlaceholder')}
-            suffix={
+            suffix={canSelectBookmarksFile && (
               <button
                 type="button"
                 className="pc-drawer__path-btn"
+                data-testid="personal-context-edge-bookmarks-path-browse"
                 onClick={async () => {
+                  const editVersion = edgeBookmarksPathEditVersion.current;
                   const result = await selectLocalFiles(false);
-                  if (result.ok && result.files[0]?.path) props.setEdgeBookmarksPath(result.files[0].path);
-                  else notifyPickerFailure(result);
+                  if (result.ok && result.files[0]?.path && editVersion === edgeBookmarksPathEditVersion.current) {
+                    props.setEdgeBookmarksPath(result.files[0].path);
+                  } else notifyPickerFailure(result);
                 }}
                 aria-label="browse"
               >
@@ -1328,7 +1426,7 @@ function ProviderFields(props: ProviderFieldsProps) {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M15 3v5h5" />
                 </svg>
               </button>
-            }
+            )}
           />
         </div>
         <div className="pc-drawer__field">

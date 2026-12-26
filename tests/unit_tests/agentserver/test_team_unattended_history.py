@@ -151,6 +151,35 @@ async def test_broadcast_event_terminal_without_waiter_returns_false():
 
 
 @pytest.mark.anyio
+async def test_unattended_writer_flushes_text_at_the_next_leader_call(history_records):
+    writer = _writer()
+    await writer.observe({"event_type": "chat.delta", "content": "diagram", "team_output_segment_id": "one"})
+    await writer.observe({"event_type": "chat.llm_call_start", "team_output_segment_id": "one", "llm_start_ts": 17})
+    await writer.observe({"event_type": "chat.delta", "content": "summary", "team_output_segment_id": "two"})
+    await writer.observe({"event_type": "chat.final", "content": "summary", "team_output_segment_id": "two"})
+
+    assert [(record["event_type"], record["content"]) for record in history_records] == [
+        ("chat.final", "diagram"),
+        ("chat.llm_call_start", ""),
+        ("chat.final", "summary"),
+    ]
+    assert [record["extra"]["team_output_segment_id"] for record in history_records] == ["one", "one", "two"]
+    assert history_records[1]["extra"]["llm_start_ts"] == 17
+
+
+@pytest.mark.anyio
+async def test_unattended_writer_does_not_share_live_id_with_the_waiters_suffix(history_records):
+    writer = _writer()
+    await writer.observe({"event_type": "chat.delta", "content": "prefix", "team_output_segment_id": "one"})
+    await writer.handover({"event_type": "chat.delta", "content": "suffix", "team_output_segment_id": "one"})
+    await writer.handover({"event_type": "chat.llm_call_start", "team_output_segment_id": "one"})
+
+    [record] = history_records
+    assert record["content"] == "prefix"
+    assert record["extra"]["team_output_segment_id"] != "one"
+
+
+@pytest.mark.anyio
 async def test_writer_accumulates_delta_and_reasoning_without_records(history_records):
     writer = _writer()
 

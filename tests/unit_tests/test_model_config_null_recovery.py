@@ -1,6 +1,7 @@
 """Legacy YAML must not prevent configuring models through the settings RPCs."""
 
 from copy import deepcopy
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -8,7 +9,7 @@ import pytest
 import yaml
 
 from jiuwenswarm.common import config as config_module
-from jiuwenswarm.common.config_panel import models_handlers, model_resource_handlers
+from jiuwenswarm.common.config_panel import models_handlers, model_resource_handlers, tui_models_handlers
 from jiuwenswarm.common.model_catalog import ModelCatalog
 from jiuwenswarm.common.model_config_validation import validate_models_config
 
@@ -265,6 +266,210 @@ async def test_legacy_replace_resolves_ids_across_null_items(config_file, monkey
     assert stored["defaults"][0]["alias"] == "renamed"
     assert stored["defaults"][0]["model_client_config"]["api_key"] == "${ISSUE_5102_TEST_KEY}"
     assert stored["agentos"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", [False, True])
+async def test_model_sync_round_trips_execution_fields(config_file, monkeypatch, existing):
+    entry = _model()
+    entry["model_client_config"].update({
+        "timeout": "${MODEL_SYNC_TEST_TIMEOUT}",
+        "verify_ssl": True,
+        "stream_first_chunk_timeout": 275.5,
+        "stream_idle_timeout": None,
+        "custom_headers": {"X-Token": "exec:test-header-reference", "X-Env": "${MODEL_SYNC_TEST_HEADER}"},
+        "supports_vision": False,
+    })
+    entry["model_config_obj"] = {"max_tokens": 8192}
+    monkeypatch.setenv("MODEL_SYNC_TEST_TIMEOUT", "365.5")
+    monkeypatch.setenv("MODEL_SYNC_TEST_HEADER", "configured-header")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.credentials.resolver.resolve_credential_ref",
+        lambda *args, **kwargs: "test-resolved-credential",
+    )
+    config_file.write_text(yaml.safe_dump({"models": {"defaults": [entry]}}), encoding="utf-8")
+
+    row = (await _list_models())[0]
+    expected = {
+        "timeout": 365.5,
+        "verify_ssl": True,
+        "stream_first_chunk_timeout": 275.5,
+        "stream_idle_timeout": None,
+        "custom_headers": {"X-Token": "exec:test-header-reference", "X-Env": "configured-header"},
+        "supports_vision": False,
+        "max_tokens": 8192,
+    }
+    assert {key: row[key] for key in expected} == expected
+
+    if existing:
+        row["verify_ssl"] = False
+        row["custom_headers"]["X-Extra"] = "added"
+        expected["verify_ssl"] = False
+        expected["custom_headers"]["X-Extra"] = "added"
+    else:
+        row.pop("model_id")
+        row.pop("origin_index")
+
+    channel = SimpleNamespace(send_response=AsyncMock())
+    reload_config = AsyncMock(side_effect=RuntimeError("reload failed"))
+    await models_handlers.models_replace_all_handler(
+        channel, SimpleNamespace(), "r", {"models": [row]}, "s", on_config_saved=reload_config,
+    )
+    response = channel.send_response.call_args.kwargs
+    assert response["ok"]
+    assert response["payload"] == {"count": 1, "applied_without_restart": False}
+    assert reload_config.await_args.kwargs["reload_options"]["reload_scopes"] == ["model"]
+
+    saved = yaml.safe_load(config_file.read_text(encoding="utf-8"))["models"]["defaults"][0]
+    client = saved["model_client_config"]
+    assert client["timeout"] == ("${MODEL_SYNC_TEST_TIMEOUT}" if existing else 365.5)
+    assert client["custom_headers"]["X-Env"] == ("${MODEL_SYNC_TEST_HEADER}" if existing else "configured-header")
+    refreshed = (await _list_models())[0]
+    assert {key: refreshed[key] for key in expected} == expected
+
+
+@pytest.mark.asyncio
+async def test_model_sync_omits_unset_and_invalid_execution_fields(config_file):
+    valid = _model()
+    legacy = _model("mdl_legacy", "legacy")
+    legacy["model_client_config"].update({
+        "stream_first_chunk_timeout": "invalid",
+        "supports_vision": "false",
+    })
+    config_file.write_text(yaml.safe_dump({"models": {"defaults": [valid, legacy]}}), encoding="utf-8")
+
+    valid_row, legacy_row = await _list_models()
+    assert not valid_row.keys() & {"timeout", "verify_ssl", "supports_vision", "stream_first_chunk_timeout",
+                                   "stream_idle_timeout", "custom_headers"}
+    assert "stream_first_chunk_timeout" not in legacy_row
+    assert legacy_row["supports_vision"] is False
+    runtime_model = config_module.get_config()["models"]["defaults"][1]
+    assert runtime_model["model_client_config"]["supports_vision"] is False
+
+
+@pytest.mark.asyncio
+async def test_model_sync_json_headers_keeps_unedited_references_and_clears_max_tokens(config_file, monkeypatch):
+    entry = _model()
+    entry["model_client_config"].update({
+        "custom_headers": '{"X-Env": "${MODEL_SYNC_HEADER}", "X-Edit": "before"}',
+        "verify_ssl": "${MODEL_SYNC_VERIFY_SSL}",
+        "supports_vision": "${MODEL_SYNC_SUPPORTS_VISION}",
+    })
+    entry["model_config_obj"] = {"max_tokens": 8192}
+    monkeypatch.setenv("MODEL_SYNC_HEADER", "resolved-header")
+    monkeypatch.setenv("MODEL_SYNC_VERIFY_SSL", "false")
+    monkeypatch.setenv("MODEL_SYNC_SUPPORTS_VISION", "false")
+    config_file.write_text(yaml.safe_dump({"models": {"defaults": [entry]}}), encoding="utf-8")
+
+    row = (await _list_models())[0]
+    assert row["verify_ssl"] is False and row["supports_vision"] is False
+    row["custom_headers"]["X-Edit"] = "after"
+    row["custom_headers"] = json.dumps(row["custom_headers"])
+    row["max_tokens"] = None
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await models_handlers.models_replace_all_handler(channel, SimpleNamespace(), "r", {"models": [row]}, "s")
+    assert channel.send_response.call_args.kwargs["ok"]
+
+    saved = yaml.safe_load(config_file.read_text(encoding="utf-8"))["models"]["defaults"][0]
+    client = saved["model_client_config"]
+    assert json.loads(client["custom_headers"]) == {"X-Env": "${MODEL_SYNC_HEADER}", "X-Edit": "after"}
+    assert client["verify_ssl"] == "${MODEL_SYNC_VERIFY_SSL}"
+    assert client["supports_vision"] == "${MODEL_SYNC_SUPPORTS_VISION}"
+    assert "max_tokens" not in saved["model_config_obj"]
+    refreshed = (await _list_models())[0]
+    assert refreshed["custom_headers"] == {"X-Env": "resolved-header", "X-Edit": "after"}
+    assert "max_tokens" not in refreshed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field, value", [
+    ("custom_headers", "[]"),
+    ("timeout", -1),
+    ("timeout", None),
+    ("stream_idle_timeout", "invalid"),
+    ("supports_vision", "invalid"),
+    ("verify_ssl", "invalid"),
+    ("max_tokens", -1),
+])
+async def test_model_sync_rejects_invalid_execution_fields_without_saving(config_file, field, value):
+    config_file.write_text(yaml.safe_dump({"models": {"defaults": [_model()]}}), encoding="utf-8")
+    original = config_file.read_bytes()
+    row = (await _list_models())[0]
+    row[field] = value
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await models_handlers.models_replace_all_handler(channel, SimpleNamespace(), "r", {"models": [row]}, "s")
+    response = channel.send_response.call_args.kwargs
+    assert not response["ok"] and response["code"] == "BAD_REQUEST"
+    assert field in response["error"]
+    assert config_file.read_bytes() == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["models.upsert", "add_model", "update_model"])
+async def test_model_writers_reject_invalid_timeouts_and_max_tokens(config_file, action):
+    existing = _model()
+    config_file.write_text(yaml.safe_dump({"models": {"defaults": [existing]}}), encoding="utf-8")
+    original = config_file.read_bytes()
+    invalid_timeouts = {"timeout": -1, "stream_first_chunk_timeout": 0, "stream_idle_timeout": "invalid"}
+    request_config = {"max_tokens": -2}
+
+    if action == "models.upsert":
+        response = await _resource(action, {"model": {
+            "model_id": existing["model_id"], "model_client_config": invalid_timeouts,
+            "model_config_obj": request_config,
+        }})
+    else:
+        channel = SimpleNamespace(send_response=AsyncMock())
+        await tui_models_handlers.command_model_handler(
+            channel, SimpleNamespace(), "r", {
+                "action": action, "target": "new", "index": 0,
+                "config": {**invalid_timeouts, "model_config_obj": request_config},
+            }, "s", agent_client=SimpleNamespace(send_request=AsyncMock()),
+        )
+        response = channel.send_response.call_args.kwargs
+
+    assert not response["ok"]
+    for field in (*invalid_timeouts, "max_tokens"):
+        assert field in response["error"]
+    assert config_file.read_bytes() == original
+
+
+@pytest.mark.asyncio
+async def test_tui_update_persists_valid_max_tokens_and_disabled_stream_timeout(config_file):
+    existing = _model()
+    config_file.write_text(yaml.safe_dump({"models": {"defaults": [existing]}}), encoding="utf-8")
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await tui_models_handlers.command_model_handler(
+        channel, SimpleNamespace(), "r", {
+            "action": "update_model", "index": 0,
+            "config": {"model_config_obj": {"max_tokens": 1024}, "stream_idle_timeout": None},
+        }, "s", agent_client=SimpleNamespace(send_request=AsyncMock()),
+    )
+    assert channel.send_response.call_args.kwargs["ok"]
+    row = (await _list_models())[0]
+    assert row["max_tokens"] == 1024
+    assert row["stream_idle_timeout"] is None
+
+
+def test_model_migration_backs_up_invalid_execution_fields_and_keeps_valid_settings(config_file, monkeypatch):
+    entry = _model()
+    entry["model_client_config"].update({
+        "timeout": "${MODEL_SYNC_TIMEOUT}", "stream_first_chunk_timeout": 0, "stream_idle_timeout": None,
+    })
+    entry["model_config_obj"] = {"temperature": 0.7, "max_tokens": False}
+    monkeypatch.setenv("MODEL_SYNC_TIMEOUT", "9.5")
+    config_file.write_text(yaml.safe_dump({"models": {"defaults": [entry]}}), encoding="utf-8")
+    original = config_file.read_bytes()
+
+    assert config_module.migrate_model_business_ids()
+    assert not config_module.migrate_model_business_ids()
+    backup, = config_file.parent.glob("config.yaml.models-*.bak")
+    assert backup.read_bytes() == original
+    saved = yaml.safe_load(config_file.read_text(encoding="utf-8"))["models"]["defaults"][0]
+    assert saved["model_client_config"]["timeout"] == "${MODEL_SYNC_TIMEOUT}"
+    assert saved["model_client_config"]["stream_idle_timeout"] is None
+    assert "stream_first_chunk_timeout" not in saved["model_client_config"]
+    assert saved["model_config_obj"] == {"temperature": 0.7}
 
 
 @pytest.mark.asyncio

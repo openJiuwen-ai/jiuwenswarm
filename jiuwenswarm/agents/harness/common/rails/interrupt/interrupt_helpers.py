@@ -18,6 +18,7 @@ from collections.abc import Callable
 from copy import deepcopy
 
 from openjiuwen.core.single_agent.interrupt.response import InterruptKind
+from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY, pending_interrupts
 
 from agent_gateway.common.interrupt_resume import answers_paused_calls
 
@@ -53,8 +54,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.reviewer_redaction impo
     redact_secret_values,
     sanitize_permission_ui_payload,
 )
-from jiuwenswarm.common.utils import logger
-from jiuwenswarm.enterprise import is_enterprise
+from jiuwenswarm.common.paths import logger
 
 SKILL_EVOLUTION_APPROVAL_SCHEMA = "openjiuwen.skill_evolution_approval.v1"
 EVOLUTION_INTERRUPT_SOURCE = "evolution_interrupt"
@@ -82,6 +82,7 @@ _AUTO_REVIEWER_UI_METADATA_KEYS = (
     "remaining_forbidden_actions",
     "reviewer_status",
     "risk_level",
+    "tool_category",
     "user_authorization",
     "user_review_hint",
 )
@@ -90,6 +91,18 @@ _AUTO_REVIEWER_UI_LIST_METADATA_KEYS = frozenset(
 )
 _AUTO_REVIEWER_UI_MAX_LIST_ITEMS = 8
 _AUTO_REVIEWER_UI_MAX_TEXT_LENGTH = 512
+
+
+def has_pending_skill_evolution_approval(agent: Any) -> bool:
+    """Return whether a mounted agent still awaits a Skill evolution answer."""
+    loop_session = getattr(agent, "loop_session", None)
+    if loop_session is None:
+        return False
+    state = loop_session.get_state(INTERRUPTION_KEY)
+    return any(
+        interrupt.kind == InterruptKind.SKILL_EVOLUTION_APPROVAL
+        for interrupt in pending_interrupts(state)
+    )
 
 
 def resolve_permission_workspace_dir(session_id: str | None = None) -> Path:
@@ -102,7 +115,7 @@ def resolve_permission_workspace_dir(session_id: str | None = None) -> Path:
     from jiuwenswarm.common.projectless_workspace import (
         get_registered_projectless_task_root,
     )
-    from jiuwenswarm.common.utils import get_default_project_session_workspace_dir
+    from jiuwenswarm.common.paths import get_default_project_session_workspace_dir
 
     registered = get_registered_projectless_task_root(session_id)
     if registered is not None:
@@ -161,8 +174,8 @@ def has_interrupt_resume_payload(params: Any) -> bool:
     return isinstance(answers, list) and bool(answers)
 
 
-def is_interrupt_resume_payload(params: Any) -> bool:
-    if answers_paused_calls(params):
+def is_interrupt_resume_payload(params: Any, channel_id: str = "") -> bool:
+    if answers_paused_calls(params) or is_subagent_approval_answer(params, channel_id):
         return True
     if not has_interrupt_resume_payload(params):
         return False
@@ -173,6 +186,18 @@ def is_interrupt_resume_payload(params: Any) -> bool:
         isinstance(evolution_meta, dict)
         and evolution_meta.get("approval_transport") == "interrupt"
     )
+
+
+def is_subagent_approval_answer(params: Any, channel_id: str = "") -> bool:
+    """Route delegated subagent answers outside the waiting parent's work lane."""
+    if not has_interrupt_resume_payload(params):
+        return False
+    source = str(params.get("source") or "").strip()
+    if not is_enterprise() and (channel_id != "web" or source != "subagent_tool_permission"):
+        return False
+    return source in {"subagent_skill_load", "subagent_tool_permission"} and str(
+        params["request_id"]
+    ).startswith(source + "_")
 
 
 def build_permission_rail(
@@ -191,6 +216,10 @@ def build_permission_rail(
     browser_runtime_security_profile: Any = None,
     trusted_search_urls: Any = None,
     channel_id: str = "",
+    session_artifact_paths: Any = None,
+    base_rail_factory: Callable[..., Any] | None = None,
+    policy_evaluator_factory: Callable[..., Any] | None = None,
+    unattended_clouddoc: Callable[[], dict[str, Any] | None] | None = None,
 ) -> Any | None:
     """Build openjiuwen PermissionInterruptRail for tool permission checks.
 
@@ -200,9 +229,13 @@ def build_permission_rail(
         model_name: Model name for risk assessment
         session_id: Host identity for User/Session compose and persist
         installed_permissions: Composed initial snapshot for explicit auto mode
+        unattended_clouddoc: Returns this turn's cloud-document authorization
+            snapshot, or None when the turn is not an unattended one. The scene
+            hook runs while a tool is executing, where the request contextvars
+            are no longer bound, so the caller that owns the snapshot supplies it.
 
     Returns:
-        PermissionInterruptRail instance or None if disabled
+        The permission rail, or None when neither full nor always-on checks are configured.
     """
     from openjiuwen.harness.security import (
         PermissionConfirmationRequest,
@@ -213,9 +246,7 @@ def build_permission_rail(
 
     from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import (
         compose_host_effective_permissions,
-    )
-    from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_rail import (
-        JiuwenSwarmPermissionInterruptRail,
+        permission_rail_required,
     )
     from jiuwenswarm.agents.harness.common.rails.permissions.permissions_layers import (
         load_session_permissions,
@@ -226,6 +257,7 @@ def build_permission_rail(
     from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
         SKILLS_REBUILD_SILENT,
         TOOL_PERMISSION_CHANNEL_ID,
+        TOOL_PERMISSION_REQUEST_ID,
     )
     from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import (
         is_auto_permission_enabled,
@@ -236,10 +268,11 @@ def build_permission_rail(
     )
     from jiuwenswarm.common.config import get_config
     from e2a.acp.acp_tool_updates import build_acp_tool_descriptor
-    from jiuwenswarm.common.utils import get_config_file
+    from jiuwenswarm.common.paths import get_config_file
 
     from jiuwenswarm.agents.harness.common.a4p.preflight import unregister_preflight_rail
 
+    bound_channel_id = str(channel_id or "").strip()
     if session_id:
         unregister_preflight_rail(str(session_id).strip())
     inline_permissions = config.get("permissions", {})
@@ -254,13 +287,32 @@ def build_permission_rail(
             raise ValueError("installed_permissions_requires_enabled_auto_mode")
     if enable_auto_permission and not is_auto_permission_enabled(inline_permissions):
         raise ValueError("auto_permission_activation_requires_enabled_auto_mode")
-    logger.info(
+    logger.debug(
         "[InterruptHelpers] build_permission_rail called: enabled=%s session_id=%s",
         inline_permissions.get("enabled", False),
         session_id,
     )
 
-    if not inline_permissions.get("enabled", False):
+    # 权限 rail 一律注册转发类 meta-tool 展开契约（幂等，enabled 与否都注册，
+    # 对齐 dev-stable S_17 装配点契约）：invoke_tool 等转发器的外层判定展开到
+    # 内层真实调用，堵住外层 defaults 放行携带内层命令穿透的绕过路径
+    # （issue #6499）。注册（含 agent_shield 依赖漂移导致的 ImportError）不
+    # 冒泡——按 fail-open 装配契约告警并降级为仅外层判定，rail 照常构建。
+    try:
+        from jiuwenswarm.agents.harness.common.rails.permissions.permission_runtime import (
+            install_meta_tool_expanders,
+        )
+
+        install_meta_tool_expanders()
+    except Exception:
+        logger.warning(
+            "[InterruptHelpers] meta-tool expander registration failed; "
+            "forwarded tools fall back to outer-name-only judgment",
+            exc_info=True,
+        )
+
+    full_permissions = bool(inline_permissions.get("enabled"))
+    if not permission_rail_required(inline_permissions):
         logger.info("[InterruptHelpers] Permission system is disabled, returning None")
         return None
 
@@ -357,11 +409,37 @@ def build_permission_rail(
                     return value.strip()
             return None
 
-        def _resolve_cron_job_id(metadata: dict[str, Any]) -> str:
-            cron = metadata.get("cron") if isinstance(metadata, dict) else None
-            if not isinstance(cron, dict):
+        def _job_id_from_cron_request_id(request_id: str | None) -> str:
+            rid = str(request_id or "").strip()
+            if not rid.startswith("cron-"):
                 return ""
-            return str(cron.get("job_id") or cron.get("jobId") or "").strip()
+            body = rid[len("cron-"):]
+            if body.startswith("session-create-"):
+                body = body[len("session-create-"):]
+            job_part, sep, ts = body.rpartition(":")
+            if sep and ts.isdigit() and job_part.strip():
+                return job_part.strip()
+            return ""
+
+        def _resolve_cron_job_id(
+            metadata: dict[str, Any],
+            *,
+            request_id: str | None = None,
+        ) -> str:
+            cron = metadata.get("cron") if isinstance(metadata, dict) else None
+            if isinstance(cron, dict):
+                job_id = str(cron.get("job_id") or cron.get("jobId") or "").strip()
+                if job_id:
+                    return job_id
+            if isinstance(metadata, dict):
+                job_id = str(metadata.get("cron_id") or "").strip()
+                if job_id:
+                    return job_id
+            return _job_id_from_cron_request_id(
+                request_id
+                or (metadata.get("request_id") if isinstance(metadata, dict) else None)
+                or TOOL_PERMISSION_REQUEST_ID.get()
+            )
 
         async def _request_permission_confirmation(
             req: PermissionConfirmationRequest,
@@ -382,10 +460,25 @@ def build_permission_rail(
 
             session_id = _resolve_session_id(req.ctx)
             execution_context = AUTHORIZATION_EXECUTION_CONTEXTS.get(session_id)
+            if execution_context is None:
+                # Tool ctx session_id can diverge from the host request session;
+                # fall back to the host request id stamped on this asyncio task.
+                # Do not pass the divergent tool session_id as a filter — that
+                # would reject the only correct host context. Colliding
+                # request_ids across sessions fail closed inside the lookup.
+                execution_context = AUTHORIZATION_EXECUTION_CONTEXTS.get_by_request_id(
+                    TOOL_PERMISSION_REQUEST_ID.get()
+                )
+            # A4P gate / attempt / intent tokens are bound on the host session.
+            host_session_id = (
+                execution_context.session_id
+                if execution_context is not None
+                else _effective_session_id(session_id)
+            )
             channel = (
                 execution_context.channel_id
-                if execution_context is not None
-                else (TOOL_PERMISSION_CHANNEL_ID.get() or "web")
+                if execution_context is not None and execution_context.channel_id
+                else (TOOL_PERMISSION_CHANNEL_ID.get() or bound_channel_id or "web")
             )
 
             tool_call = req.tool_call
@@ -401,7 +494,7 @@ def build_permission_rail(
                 )
 
             def _matching_a4p_attempt() -> Any | None:
-                attempt = AUTHORIZATION_EXECUTION_CONTEXTS.get_attempt(session_id)
+                attempt = AUTHORIZATION_EXECUTION_CONTEXTS.get_attempt(host_session_id)
                 if attempt is None or execution_context is None:
                     return None
                 if attempt.request_id != execution_context.request_id or attempt.status == "not_requested":
@@ -435,22 +528,41 @@ def build_permission_rail(
                 )
 
             cron_job_id = ""
-            metadata = execution_context.metadata if execution_context is not None else {}
-            is_cron = channel == "__cron__" or bool(metadata.get("cron"))
+            metadata = (
+                dict(execution_context.metadata)
+                if execution_context is not None and isinstance(execution_context.metadata, dict)
+                else {}
+            )
+            host_request_id = (
+                execution_context.request_id
+                if execution_context is not None
+                else TOOL_PERMISSION_REQUEST_ID.get()
+            )
+            is_cron = (
+                channel == "__cron__"
+                or bool(metadata.get("cron"))
+                or str(host_request_id or "").startswith("cron-")
+            )
             is_interactive_web = bool(
                 execution_context is not None
                 and execution_context.is_interactive_web
             )
 
             def _deny_cron_scope(reason: str) -> PermissionConfirmResponse:
+                from jiuwenswarm.common.i18n import resolved_runtime_language, t
+
                 return PermissionConfirmResponse(
                     approved=False,
                     auto_confirm=False,
                     feedback=(
-                        "[A4P_CRON_SCOPE_DENIED] 定时任务无法使用交互式审批。"
-                        f"job={cron_job_id or 'unknown'} tool={tool_name or 'unknown'}；{reason}。"
-                        "请检查运行上下文中注入的 A4P action/params scope、token 有效期和 "
-                        "agent 绑定；不要原样重试 scope 外调用。"
+                        "[A4P_CRON_SCOPE_DENIED] "
+                        + t(
+                            "a4p.cron_scope_denied",
+                            language=resolved_runtime_language(),
+                            job=cron_job_id or "unknown",
+                            tool=tool_name or "unknown",
+                            reason=reason,
+                        )
                     ),
                 )
 
@@ -462,11 +574,23 @@ def build_permission_rail(
                         resolve_a4p_identity,
                     )
 
+                    # Start from process get_config() (patchable); overlay rail
+                    # snapshot / session bind only when they actually carry a4p.
+                    process_cfg = get_config()
+                    process_cfg = (
+                        dict(process_cfg) if isinstance(process_cfg, dict) else {}
+                    )
                     config = {
-                        **get_config(),
-                        "permissions": _get_installed_permissions(session_id),
+                        **process_cfg,
+                        "permissions": _get_installed_permissions(host_session_id),
                     }
-                    if is_a4p_preauthorization_active(config):
+                    inline_a4p = installed_a4p_config[0]
+                    if isinstance(inline_a4p, dict) and inline_a4p:
+                        config["a4p"] = dict(inline_a4p)
+                    if is_a4p_preauthorization_active(
+                        config,
+                        session_id=host_session_id,
+                    ):
                         agent_name = (
                             execution_context.agent_id
                             if execution_context is not None
@@ -477,7 +601,10 @@ def build_permission_rail(
                             agent_name=agent_name,
                         )
                         runtime = get_a4p_runtime()
-                        cron_job_id = _resolve_cron_job_id(metadata)
+                        cron_job_id = _resolve_cron_job_id(
+                            metadata,
+                            request_id=host_request_id,
+                        )
                         if cron_job_id:
                             token = await runtime.find_valid_cron_intent_token(
                                 cron_job_id=cron_job_id,
@@ -507,13 +634,13 @@ def build_permission_rail(
                                 "请求 metadata.cron.job_id 缺失，无法定位 job 授权"
                             )
 
-                        if not session_id:
+                        if not host_session_id:
                             logger.warning(
                                 "[InterruptHelpers] A4P intent token check skipped: session_id missing"
                             )
                             return "interrupt"
                         token = await runtime.find_valid_intent_token(
-                            session_id=session_id,
+                            session_id=host_session_id,
                             identity=identity,
                             action=tool_name,
                             params=tool_args,
@@ -522,7 +649,7 @@ def build_permission_rail(
                             logger.info(
                                 "[InterruptHelpers] A4P intent token approved tool=%s session=%s",
                                 tool_name,
-                                session_id,
+                                host_session_id,
                             )
                             return PermissionConfirmResponse(
                                 approved=True,
@@ -531,6 +658,9 @@ def build_permission_rail(
                             )
                         attempt = _matching_a4p_attempt()
                         if attempt is not None:
+                            # An approved preflight may have needed no token. Ask for the actual call.
+                            if is_enterprise() and attempt.status == "approved":
+                                return "interrupt"
                             return _deny_a4p_attempt(attempt)
                         return "interrupt"
                 except Exception as exc:
@@ -547,6 +677,22 @@ def build_permission_rail(
                             verification_error=f"A4P token verification failed: {exc}",
                         )
 
+                # Cron is unattended: never fall through to interactive "interrupt".
+                # Without an A4P token path above, ask must fail closed regardless of
+                # permissions.mode — cron sessions do not install a Smart Approval
+                # LLM rail, so "auto" cannot decide; waiting for HITL would hang.
+                if is_cron:
+                    return _deny_cron_scope(
+                        "定时任务无法使用交互式审批；"
+                        "ask 需有效 A4P cron intent token，或将工具设为 allow/deny"
+                    )
+
+            from jiuwenswarm.runtime.client_tools import supports_host_approval
+            if channel == "ag-ui" or not supports_host_approval(req.ctx):
+                return PermissionConfirmResponse(
+                    approved=False, auto_confirm=False,
+                    feedback="[PERMISSION_DENIED] This channel has no human approval interface.",
+                )
             if channel != "acp":
                 return "interrupt"
 
@@ -678,6 +824,16 @@ def build_permission_rail(
 
             perm_ctx = TOOL_PERMISSION_CONTEXT.get()
 
+            # An unattended cloud-document turn has nobody to answer a prompt, so
+            # its decision comes first: before the ask_user bypass, which would
+            # wait for an answer that never comes, and before the perm_ctx early
+            # return, which such a turn always takes.
+            from jiuwenswarm.clouddoc.host.permissions import unattended_scene
+
+            verdict = unattended_scene(inp.normalized_tool_name, unattended_clouddoc)
+            if verdict is not None:
+                return verdict
+
             # ask_user is an interactive control action owned by its dedicated
             # rail, not a Permission decision. Non-Permission continuation
             # routing is handled separately at the Host callback boundary; this
@@ -703,7 +859,7 @@ def build_permission_rail(
                     **({
                         "permission_config": _get_installed_permissions(),
                         "use_installed_permissions": True,
-                        "installed_engine": getattr(inp, "engine", None),
+                        "permission_key": str(getattr(inp, "permission_key", "") or ""),
                     } if enable_auto_permission else {}),
                 )
                 if level == "allow":
@@ -742,6 +898,12 @@ def build_permission_rail(
 
         installed_permission_rail: Any | None = None
         installed_global_permissions = [deepcopy(inline_permissions)]
+        # Enterprise puts a4p on the per-agent config_base; process get_config()
+        # often still has a4p.enabled=False. Keep the rail-build snapshot.
+        _inline_a4p = config.get("a4p")
+        installed_a4p_config = [
+            deepcopy(_inline_a4p) if isinstance(_inline_a4p, dict) else {}
+        ]
 
         def _replace_installed_global_permissions(permissions: dict[str, Any]) -> dict[str, Any]:
             """Publish the global policy installed by the latest session reload."""
@@ -825,6 +987,15 @@ def build_permission_rail(
                 persist_exact_permission_allow_rule,
             )
 
+            profile_options = {}
+            if channel_id == "web" and bound_session_id:
+                from jiuwenswarm.common.permission_mode import read_permission_selection
+                from jiuwenswarm.server.runtime.session import lifecycle
+
+                metadata = lifecycle.raw_metadata(bound_session_id)
+                selection = read_permission_selection(metadata) if metadata.get("channel_id") == "web" else None
+                if selection is not None:
+                    profile_options["session_profile"] = selection["profile"]
             persisted = persist_exact_permission_allow_rule(
                 normalized_name,
                 tool_args,
@@ -836,6 +1007,7 @@ def build_permission_rail(
                 validate_only=validate_only,
                 raise_on_invalid=True,
                 expected_global_permissions=installed_global_permissions[0],
+                **profile_options,
             )
             if persisted and not validate_only and permissions_changed_notifier is not None:
                 try:
@@ -867,20 +1039,38 @@ def build_permission_rail(
             permission_scene_hook=_permission_scene_hook,
         )
 
+        from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_rail import (
+            JiuwenSwarmPermissionInterruptRail,
+        )
         permission_rail_class = JiuwenSwarmPermissionInterruptRail
+        if is_enterprise():
+            from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.permission_bridge import (
+                SkillAuthorizationPermissionRail,
+            )
+
+            permission_rail_class = SkillAuthorizationPermissionRail
         if channel_id == "process_cli":
             from jiuwenswarm.channels.process_cli.permissions import ProcessCliPermissionInterruptRail
             permission_rail_class = ProcessCliPermissionInterruptRail
-        permission_rail = permission_rail_class(
+        # 会话 key（S1/S4）：manager 按 key 寻址；swarm 多会话并发各持独立 key，
+        # 会话结束 uninit → remove_config 只回收本会话登记。
+        from jiuwenswarm.agents.harness.common.rails.permissions.permission_key import (
+            session_permission_key,
+        )
+        permission_rail = (base_rail_factory or permission_rail_class)(
             config=permission_config,
             tool_names=tool_names,
             llm=llm,
             model_name=model_name,
             host=host,
+            permission_key=session_permission_key(bound_session_id),
             exact_persist_callback=(
                 _persist_exact_allow_rule if enable_auto_permission else None
             ),
         )
+        if bound_session_id and isinstance(permission_rail, JiuwenSwarmPermissionInterruptRail):
+            permission_rail.subagent_approvals.session_id = bound_session_id
+            permission_rail.subagent_approvals.bound_channel_id = bound_channel_id
         permission_rail.replace_installed_global_permissions = (
             _replace_installed_global_permissions
         )
@@ -911,9 +1101,6 @@ def build_permission_rail(
                     auto_reviewer = AutoReviewer(
                         client=IsolatedModelReviewerClient(
                             model=reviewer_model,
-                            display_language_getter=lambda: get_config().get(
-                                "preferred_language", "zh"
-                            ),
                         ),
                         timeout_ms=auto_options["reviewer_timeout_ms"],
                         reviewer_output_format=auto_options["reviewer_output_format"],
@@ -934,6 +1121,11 @@ def build_permission_rail(
                 browser_runtime_security_profile=browser_runtime_security_profile,
                 trusted_search_urls=trusted_search_urls,
                 written_permissions=_get_written_permissions,
+                session_artifact_paths=session_artifact_paths,
+                policy_evaluator=(
+                    policy_evaluator_factory(permission_rail, effective_workspace_root)
+                    if policy_evaluator_factory is not None else None
+                ),
             )
             permission_rail.set_trusted_dirs(None)
 
@@ -948,7 +1140,7 @@ def build_permission_rail(
             tool_names,
         )
     except Exception as exc:
-        if not enable_auto_permission:
+        if not enable_auto_permission and full_permissions:
             logger.warning("[InterruptHelpers] PermissionInterruptRail create failed: %s", exc)
             return None
         logger.exception(
@@ -1148,6 +1340,8 @@ def _resolve_interrupt_source(value_obj: Any) -> str:
     The request's kind decides; a request without one (a session paused
     before kinds existed, a rail that declares none) is told by its wording.
     """
+    if _read_skill_approval_card(value_obj) is not None:
+        return "permission_interrupt"
     source = _SOURCE_BY_KIND.get(_interrupt_kind(value_obj))
     if source is not None:
         return source
@@ -1655,22 +1849,30 @@ _PERMANENT_REMEMBER_HINT_RE = re.compile(
 # 企业版不提供 always 档（权限卡「永久记住」/ 演进卡「总是允许」）：写回本地
 # user overlay / approval_overrides 或跨次自动放行，与 Manager 权威源不一致。
 # 个人版仍保留四档权限选项。
-def _default_interrupt_options() -> list[dict[str, str]]:
-    options = [
-        {"value": ALLOW_ONCE, "label": "本次允许", "description": "仅本次授权执行"},
-        {"value": SESSION_ALLOW, "label": "会话内记住", "description": "本次会话内自动放行同类操作"},
-        {"value": REJECT, "label": "拒绝", "description": "拒绝执行此工具"},
-    ]
+def default_permission_options(language: str = "zh") -> list[dict[str, str]]:
+    """Build ordinary permission choices for the active edition."""
+    from jiuwenswarm.common.i18n import t
+
+    actions = [ALLOW_ONCE, SESSION_ALLOW]
     if not is_enterprise():
-        options.insert(
-            2,
-            {
-                "value": ALWAYS_ALLOW,
-                "label": "永久记住",
-                "description": "写回磁盘，所有会话均自动放行",
-            },
-        )
-    return options
+        actions.append(ALWAYS_ALLOW)
+    return [
+        {
+            "value": action,
+            "label": t(f"permission.option.{action}", language=language),
+            "description": t(f"permission.option.{action}.description", language=language),
+        }
+        for action in [*actions, REJECT]
+    ]
+
+
+def single_use_permission_options(options: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Restrict the original permission card to the current invocation."""
+    available = default_permission_options() if options is None else options
+    return [
+        option for option in available
+        if resolve_permission_action(option.get("value") or option.get("label")) in {ALLOW_ONCE, REJECT}
+    ]
 
 
 def _is_always_allow_option(option: dict[str, Any]) -> bool:
@@ -1703,7 +1905,7 @@ def _fallback_interrupt_options(
 ) -> list[dict[str, Any]]:
     return (
         _plan_approval_interrupt_options(source, tool_name, message)
-        or _default_interrupt_options()
+        or default_permission_options()
     )
 
 
@@ -1714,7 +1916,7 @@ def _question_options_from_ui_options(
     message: str,
 ) -> list[dict[str, Any]]:
     if _extract_interrupt_metadata(value_obj).get("process_cli_allow_once_only") is True:
-        return [option for option in _default_interrupt_options() if option["value"] in {ALLOW_ONCE, REJECT}]
+        return single_use_permission_options()
     options = []
     for option in _extract_ui_options(value_obj):
         normalized = _normalize_question_option(option)
@@ -1732,11 +1934,26 @@ def _question_options_from_ui_options(
     return _fallback_interrupt_options(source, tool_name, message)
 
 
+def _read_skill_approval_card(value_obj: Any) -> dict[str, Any] | None:
+    schema = _read_value_field(value_obj, "payload_schema", {})
+    card = schema.get("x-skill-approval-card") if isinstance(schema, dict) else None
+    if isinstance(card, dict) and card.get("kind") == "skill_approval" and card.get("schema_version") == 1:
+        return card
+    return None
+
+
 def _classify_structured_approval(
     value_obj: Any,
     question_data: dict[str, Any],
 ) -> dict[str, Any] | None:
     del question_data
+    card = _read_skill_approval_card(value_obj)
+    if card is not None:
+        payload = {"skill_approval_card": card}
+        interrupt_id = _read_value_field(value_obj, "interrupt_id", None)
+        if isinstance(interrupt_id, str) and interrupt_id:
+            payload["interrupt_id"] = interrupt_id
+        return payload
     metadata = _extract_interrupt_metadata(value_obj)
     source = str(metadata.get("source") or "").strip()
     tool_name = _extract_tool_name(value_obj)

@@ -7,14 +7,19 @@ await build({
   absWorkingDir: root,
   entryPoints: [
     'src/components/ChatPanel/InputArea.tsx',
+    'src/components/ChatPanel/index.tsx',
     'src/stores/index.ts',
     'src/i18n/index.ts',
     'src/features/teamOrganization/featureConfig.ts',
     'src/features/teamOrganization/processing.ts',
     'src/features/teamOrganization/conversation.ts',
-    'src/features/multiModelCollaboration/featureConfig.ts',
+    'src/features/interruptSettleGuard.ts',
+    'src/features/cron/cronProcessingGuard.ts',
     'src/services/webClient.ts',
+    'src/services/obsUpload.ts',
     'src/features/sessionAssets/sessionAssets.ts',
+    'src/features/sessionAssets/attachmentDraftRegistry.ts',
+    'src/features/sessionMode/modeSwitchGate.ts',
   ],
   outbase: 'src',
   outdir: 'node_modules/.cache/input-area-permission-merge',
@@ -23,7 +28,7 @@ await build({
   packages: 'external',
   platform: 'node',
   format: 'esm',
-  loader: { '.css': 'empty', '.svg': 'dataurl', '.png': 'dataurl' },
+  loader: { '.css': 'empty', '.svg': 'dataurl', '.png': 'dataurl', '.webp': 'dataurl' },
   define: { 'import.meta.env': '{"DEV":false}', 'import.meta.glob': '__inputAreaAssetGlob' },
   banner: {
     // Only decorative assets and optional extension discovery need Vite here.
@@ -38,6 +43,7 @@ await build({
         }));
         builder.onLoad({ filter: /.*/, namespace: 'task-action' }, () => ({
           contents: `import { createElement } from 'react';
+            export async function flushApplicationConversationHistory() {}
             export function ApplicationPluginTaskInputActions(props) {
               return props.eligible && !props.hasTextDraft
                 ? createElement('button', { 'data-testid': 'test-duplex-action' }, 'Full-duplex')

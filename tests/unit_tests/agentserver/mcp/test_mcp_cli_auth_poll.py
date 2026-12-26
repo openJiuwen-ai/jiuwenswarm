@@ -57,10 +57,13 @@ class _Poll:
 async def _await(poll: _Poll, *args, **kwargs):
     from types import SimpleNamespace
 
-    from jiuwenswarm.server.handlers.mcp_hub import _await_cli_auth
+    from jiuwenswarm.server.runtime.mcp.connection_ops import await_cli_auth
 
-    with patch("jiuwenswarm.server.handlers.mcp_hub._finalize_cli_auth", poll.finalize):
-        return await _await_cli_auth(SimpleNamespace(), *args, **kwargs)
+    with patch(
+        "jiuwenswarm.server.runtime.mcp.connection_ops.finalize_cli_auth",
+        poll.finalize,
+    ):
+        return await await_cli_auth(SimpleNamespace(), *args, **kwargs)
 
 
 @pytest.mark.anyio

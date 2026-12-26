@@ -9,10 +9,17 @@ import { projectRegistryClient } from '../../features/workspace/projectRegistryC
 import type { ProjectInfo } from '../../features/workspace/projectTypes';
 import type { Session } from '../../types';
 import type { CronJobDTO, CronTaskUI, CronTemplateUI } from '../../types/cron';
-import { CRON_TEMPLATES, KNOWN_TARGET_KEYS, SELECTABLE_TARGET_KEYS } from './constants';
+import {
+  CRON_TEMPLATES,
+  KNOWN_TARGET_KEYS,
+  SELECTABLE_TARGET_KEYS,
+} from './constants';
+import { quotaBlocksEnable } from './cronQuota';
 import { isTeamCronModeValue } from './cronMode';
 import { cronModelPayloadFields } from './cronModelSelection';
 import { normalizeWakeOffsetSeconds } from './cronWakeOffset';
+import { buildCreateTimeoutPayload, buildUpdateTimeoutPayload, initTimeoutFormValue } from './cronTimeout';
+import { createSubmitGuard } from './drawerSubmitGuard';
 import { cronExprToSchedule, summarizeSchedule } from './scheduleConvert';
 import StatusBadge, { BoldRingIcon, RunningIcon } from './StatusBadge';
 import ConfirmDialog from './ConfirmDialog';
@@ -22,12 +29,34 @@ import { useClickOutside } from './useClickOutside';
 import SimpleSelect from './SimpleSelect';
 import { isCronTargetOptionDisabled } from './xiaoyiCronTarget';
 import emptyIllustration from '../../assets/cron-empty.svg';
+import { isEnterprise } from '../../edition';
 import { PageToolbarSearch, toast } from '../ui';
+import './CronPanel.css';
 
 // 任务列表分页：每页条数可选项（默认 20），纯前端本地分页——后端 cron.job.list 目前
 // 一次性返回全部任务、不支持 offset/limit，见 bug002 progress.md 的方案说明
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
 const DEFAULT_PAGE_SIZE = 20;
+const CRON_ERROR_DURATION_SECONDS = 5;
+const CRON_REASON_ERROR_DURATION_SECONDS = 8;
+let cronErrorToastKey: number | null = null;
+
+function showCronError(message: string, duration = CRON_ERROR_DURATION_SECONDS) {
+  cronErrorToastKey = toast.open({
+    id: 'cron-error',
+    content: message,
+    variant: 'error',
+    testId: 'cron-error-toast',
+    duration,
+  });
+}
+
+function clearCronError() {
+  if (cronErrorToastKey !== null) {
+    toast.close(cronErrorToastKey);
+    cronErrorToastKey = null;
+  }
+}
 
 // 页码按钮列表：页数不多时全部展示，页数较多时只展示首页/尾页/当前页前后一页，其余用省略号折叠，
 // 避免页数很多时（比如上百页）把一整行按钮撑爆
@@ -151,6 +180,14 @@ const CRON_HISTORY_UI_ENABLED = false;
 // "执行记录"弹层首屏条数；点击"查看更多"按此步长向后端追加请求（offset 递增）
 const TRIGGERED_SESSIONS_PAGE_SIZE = 10;
 
+export type CronSelectSessionOptions = {
+  /**
+   * 任务推送渠道（对齐 CronJob.targets）。
+   * 个人版非 web 渠道不乐观亮「任务执行」灯，避免网页永远收不到终态。
+   */
+  deliveryChannel?: string;
+};
+
 interface CronPanelProps {
   sessionId: string;
   onCreateViaChat: (initialInputValue: string) => void;
@@ -159,7 +196,11 @@ interface CronPanelProps {
    * 传 Session 对象（如"触发的会话"列表里已有完整数据）或直接传 session_id 字符串
    * （如立即执行返回的 session_id，还没有完整 Session 数据）。
    */
-  onSelectSession: (session: Session | string, seedUserMessage?: string) => void | Promise<void>;
+  onSelectSession: (
+    session: Session | string,
+    seedUserMessage?: string,
+    options?: CronSelectSessionOptions,
+  ) => void | Promise<void>;
 }
 
 type TabKey = 'list' | 'template' | 'history';
@@ -282,6 +323,7 @@ function cronJobToUI(job: CronJobDTO, projects: ProjectInfo[]): CronTaskUI {
     id: job.id,
     name: job.name,
     projectId: job.project_id,
+    workMode: job.work_mode ?? 'work',
     projectName,
     description: job.description,
     modelName: job.model_name ?? null,
@@ -291,6 +333,7 @@ function cronJobToUI(job: CronJobDTO, projects: ProjectInfo[]): CronTaskUI {
     cronExpr: job.cron_expr,
     timezone: job.timezone,
     wakeOffsetSeconds: normalizeWakeOffsetSeconds(job.wake_offset_seconds),
+    timeoutSeconds: initTimeoutFormValue(job),
     enabled: job.enabled,
     expired: job.expired,
     deliveryChannel: job.targets,
@@ -324,13 +367,21 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   const loadCronSessions = useCronStore((s) => s.loadCronSessions);
   // 手动创建未选项目时，后端以此把任务归入 default/default_code（Issue #5713）。
   const currentWorkMode = useWorkspaceStore((s) => s.workMode);
+  // 定时任务仅区分 work 与 code 两种模式；全局切到 design 时归并到 work，避免列表与创建抽屉落空。
+  const activeWorkMode: 'work' | 'code' = currentWorkMode === 'code' ? 'code' : 'work';
 
-  const [jobs, setJobs] = useState<CronTaskUI[]>([]);
+  const [allJobs, setAllJobs] = useState<CronTaskUI[]>([]);
+  const jobs = useMemo(
+    () => allJobs.filter((job) => job.workMode === activeWorkMode),
+    [allJobs, activeWorkMode],
+  );
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [enabledChannels, setEnabledChannels] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // Web 面板配额：来自 cron.job.meta；未配置或读失败时不限制
+  const [maxJobsPerUser, setMaxJobsPerUser] = useState(Number.POSITIVE_INFINITY);
+  const [quotaMetaFallback, setQuotaMetaFallback] = useState(false);
 
   const [activeTab, setActiveTab] = useState<TabKey>('list');
   const [search, setSearch] = useState('');
@@ -357,6 +408,9 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   const [rowMenuDirection, setRowMenuDirection] = useState<'up' | 'down'>('down');
   const rowMenuRef = useRef<HTMLDivElement>(null);
   const rowMenuPortalRef = useRef<HTMLDivElement>(null);
+  // 删除确认从行内菜单打开，菜单卸载后焦点无处可依；记住"更多"按钮，关闭弹窗时还焦
+  const rowMenuTriggerRef = useRef<HTMLElement | null>(null);
+  const confirmRestoreRef = useRef<HTMLElement | null>(null);
   // "触发的会话" / "预览"弹层：从"更多"菜单里的按钮打开，菜单关闭后弹层独立存在。
   // 与"更多"菜单一样 portal 到 body（fixed 定位）：absolute 弹层会被 overflow-x-auto 的
   // 表格容器裁剪（表格底部一行 + 横向滚动时必现）。锚点复用"更多"按钮的 rect，
@@ -364,6 +418,8 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   const [sessionsPopoverJobId, setSessionsPopoverJobId] = useState<string | null>(null);
   const [sessionsPopoverAnchor, setSessionsPopoverAnchor] = useState<DOMRect | null>(null);
   const [sessionsPopoverDirection, setSessionsPopoverDirection] = useState<'up' | 'down'>('down');
+  const sessionsRequestGeneration = useRef(0);
+  useEffect(() => () => { sessionsRequestGeneration.current += 1; }, []);
   const sessionsPopoverPortalRef = useRef<HTMLDivElement>(null);
   const [previewPopoverJobId, setPreviewPopoverJobId] = useState<string | null>(null);
   const [previewPopoverAnchor, setPreviewPopoverAnchor] = useState<DOMRect | null>(null);
@@ -374,6 +430,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
     setRowMenuAnchor(null);
   }, []);
   const closeSessionsPopover = useCallback(() => {
+    sessionsRequestGeneration.current += 1;
     setSessionsPopoverJobId(null);
     setSessionsPopoverAnchor(null);
   }, []);
@@ -418,6 +475,8 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   }, [previewPopoverJobId, closePreviewPopover]);
   const [triggeredSessions, setTriggeredSessions] = useState<Record<string, Session[]>>({});
   const [triggeredSessionsLoading, setTriggeredSessionsLoading] = useState<Record<string, boolean>>({});
+  // 首屏拉取失败与「确实没有记录」必须区分：失败时保留错误态并提供重试，不能落成空列表
+  const [triggeredSessionsError, setTriggeredSessionsError] = useState<Record<string, boolean>>({});
   // 执行记录分页：首屏只取最近 10 条，"查看更多"按 offset 追加（后端 get_cron_sessions
   // 原生支持 limit/offset 并返回 total，按 last_user_message_at 倒序即"最近在前"）
   const [triggeredSessionsTotal, setTriggeredSessionsTotal] = useState<Record<string, number>>({});
@@ -437,6 +496,14 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
     | { mode: 'edit'; initial: CronTaskFormValue; jobId: string }
     | null
   >(null);
+
+  // 抽屉提交中标记：cron.job.create/update 走 WebSocket（超时上限 15s），期间"确认"按钮必须
+  // 禁用，否则慢响应窗口内重复点击会发出第二个独立请求，创建出两个同名任务（对齐
+  // HeartbeatPanel 的 drawer.submitting 机制）。tryBegin 同步拦截兜底同一事件循环内的
+  // 双击（state 置位要等下一次渲染才反映到 disabled），state 驱动按钮禁用态；
+  // 拦截语义抽在 drawerSubmitGuard.ts，由 tests/cronDrawerSubmitGuard.test.mjs 锁定。
+  const [drawerSubmitting, setDrawerSubmitting] = useState(false);
+  const drawerSubmitGuard = useRef(createSubmitGuard()).current;
 
   const [confirmState, setConfirmState] = useState<{ type: 'delete' | 'stop' | 'runNow'; job: CronTaskUI } | null>(
     null,
@@ -542,7 +609,6 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       const silent = options?.silent ?? false;
       if (!silent) {
         setLoading(true);
-        setError(null);
       }
       try {
         const payload = await webRequest<{ jobs: CronJobDTO[] }>('cron.job.list');
@@ -554,14 +620,14 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
         // cron.job.list 请求本身不依赖项目列表（仅本地映射需要）：先发请求再等
         // projects，挂载时才能与 project.list 真正并行；对传数组的调用方是 no-op
         const projectList = await projectListInput;
-        setJobs(allJobs.map((j) => cronJobToUI(j, projectList)));
+        setAllJobs(allJobs.map((j) => cronJobToUI(j, projectList)));
       } catch (loadError) {
         if (silent) {
           return;
         }
         const message = loadError instanceof Error ? loadError.message : t('cron.errors.loadJobs');
-        setError(message);
-        setJobs([]);
+        showCronError(message);
+        setAllJobs([]);
       } finally {
         if (!silent) {
           setLoading(false);
@@ -579,6 +645,29 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       return visible;
     } catch {
       return [];
+    }
+  }, []);
+
+  const loadJobMeta = useCallback(async () => {
+    // 个人版不限制启用个数：不应用配额、不展示配额提示
+    if (!isEnterprise()) {
+      setMaxJobsPerUser(Number.POSITIVE_INFINITY);
+      setQuotaMetaFallback(false);
+      return;
+    }
+    try {
+      const meta = await webRequest<{ max_jobs_per_user?: number }>('cron.job.meta');
+      const raw = meta?.max_jobs_per_user;
+      if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+        setMaxJobsPerUser(Math.floor(raw));
+        setQuotaMetaFallback(false);
+      } else {
+        setMaxJobsPerUser(Number.POSITIVE_INFINITY);
+        setQuotaMetaFallback(false);
+      }
+    } catch {
+      setMaxJobsPerUser(Number.POSITIVE_INFINITY);
+      setQuotaMetaFallback(false);
     }
   }, []);
 
@@ -624,11 +713,11 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
     void (async () => {
       // 首开关键路径（issue #4885）：cron.job.list 请求不依赖 project.list 的
       // 结果（只有 loadJobs 里的本地映射需要），两者并行把关键路径从两个串行
-      // 往返压到一个；channel.get 只影响推送下拉选项，一并并行
+      // 往返压到一个；channel.get / cron.job.meta 一并并行
       const projectsPromise = loadProjects();
-      await Promise.all([loadJobs(projectsPromise), loadChannels()]);
+      await Promise.all([loadJobs(projectsPromise), loadChannels(), loadJobMeta()]);
     })();
-  }, [loadChannels, loadJobs, loadProjects]);
+  }, [loadChannels, loadJobMeta, loadJobs, loadProjects]);
 
   // 供轮询/可见性刷新的静默重拉使用：始终指向最新的 projects，避免定时器闭包拿到挂载时
   // 的旧值（projects 是异步加载的，轮询早于它变化时也不该被锁死在空数组上）
@@ -681,12 +770,6 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
     return () => window.clearTimeout(timer);
   }, [success]);
 
-  useEffect(() => {
-    if (!error) return;
-    const timer = window.setTimeout(() => setError(null), 2000);
-    return () => window.clearTimeout(timer);
-  }, [error]);
-
   const filteredJobs = useMemo(
     () =>
       jobs.filter(
@@ -700,7 +783,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   // 搜索内容变化时重置回第 1 页，避免搜索结果变少后停留在一个已经越界的页码上看到空白
   useEffect(() => {
     setCurrentPage(1);
-  }, [search]);
+  }, [search, activeWorkMode]);
 
   const totalPages = useMemo(
     () => Math.max(1, Math.ceil(filteredJobs.length / pageSize)),
@@ -749,20 +832,50 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   const runningCount = useMemo(() => jobs.filter((j) => jobStatusKey(j) === 'running').length, [jobs]);
   const pausedCount = useMemo(() => jobs.filter((j) => jobStatusKey(j) === 'paused').length, [jobs]);
   const expiredCount = useMemo(() => jobs.filter((j) => jobStatusKey(j) === 'expired').length, [jobs]);
+  // 配额按用户全量（跨 work/code）启用且未过期任务计数，不跟当前模式列表过滤口径混用
+  const quotaRunningCount = useMemo(
+    () => allJobs.filter((j) => jobStatusKey(j) === 'running').length,
+    [allJobs],
+  );
+  // 仅企业版启用配额；个人版 maxJobsPerUser=Infinity，quotaFull 恒为 false
+  const quotaEnforced = isEnterprise() && Number.isFinite(maxJobsPerUser);
+  const quotaFull = quotaEnforced && quotaRunningCount >= maxJobsPerUser;
 
   async function handleCreateSubmit(value: CronTaskFormValue) {
-    // 选中真实项目时以项目自身模式为准；未选项目时用当前 UI 模式。
-    const submittingWorkMode = value.workMode
-      ?? (currentWorkMode === 'code' || currentWorkMode === 'work' ? currentWorkMode : null);
+    if (!drawerSubmitGuard.tryBegin()) return;
+    setDrawerSubmitting(true);
+    try {
+      await submitCreate(value);
+    } finally {
+      drawerSubmitGuard.end();
+      setDrawerSubmitting(false);
+    }
+  }
+
+  async function submitCreate(value: CronTaskFormValue) {
+    if (quotaBlocksEnable(value.enabled, false, quotaFull)) {
+      showCronError(t('cron.errors.quotaReached', { max: maxJobsPerUser }));
+      return;
+    }
+    // 选中真实项目时以项目自身模式为准；未选项目时用当前定时任务有效模式（work/code）。
+    const submittingWorkMode = value.workMode ?? activeWorkMode;
+    // 「单次」排班（年份为固定值的 7 段式）必须显式下发 delete_after_run：调度器只认这个字段
+    // 决定"执行后标记过期、不再排下一次"。手动创建此前从不带该字段，点「立即执行」后计划
+    // 不被消费、到点还会再跑一次，与对话创建（agent 侧传 deleteAfterRun）行为不一致（#7919）。
+    // 非单次排班不下发该 key，保留后端"改排程时重置 delete_after_run"的既有语义。
+    const oneShot = cronExprToSchedule(value.cronExpr.trim())?.kind === 'once';
     try {
       await webRequest<{ job: CronJobDTO }>('cron.job.create', {
         name: value.name.trim(),
         description: value.description.trim(),
         cron_expr: value.cronExpr.trim(),
+        ...(oneShot ? { delete_after_run: true } : {}),
         timezone: value.timezone,
         targets: value.targets.trim() || 'web',
         enabled: value.enabled,
         wake_offset_seconds: normalizeWakeOffsetSeconds(value.wakeOffsetSeconds),
+        // 执行超时秒数（对应后端 CronJob.timeout_seconds）：留空(undefined)不下发，后端按默认 3600
+        timeout_seconds: buildCreateTimeoutPayload(value.timeoutSeconds),
         // 始终显式带上 project_dir（未选项目传空串），不能省略这个 key——后端
         // gateway/channel_manager/web/app_web_handlers.py 的 _cron_job_create 用
         // "key 是否存在"区分"用户显式选了默认项目"（key 存在、值为空串，不可覆盖）和
@@ -786,6 +899,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
         mode: value.mode,
         session_id: sessionId,
       });
+      clearCronError();
       setSuccess(t('cron.success.created'));
       setDrawer(null);
       setActiveTab('list');
@@ -803,20 +917,42 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       // 提交时也能看到后端到底为什么拒绝，而不是无从下手。
       const reason = createError instanceof Error ? createError.message.trim() : '';
       const message = reason ? t('cron.errors.createFailedWithReason', { reason }) : t('cron.errors.createFailed');
-      setError(message);
+      showCronError(message, reason ? CRON_REASON_ERROR_DURATION_SECONDS : CRON_ERROR_DURATION_SECONDS);
     }
   }
 
   async function handleEditSubmit(jobId: string, value: CronTaskFormValue) {
+    if (!drawerSubmitGuard.tryBegin()) return;
+    setDrawerSubmitting(true);
+    try {
+      await submitEdit(jobId, value);
+    } finally {
+      drawerSubmitGuard.end();
+      setDrawerSubmitting(false);
+    }
+  }
+
+  async function submitEdit(jobId: string, value: CronTaskFormValue) {
+    const existing = jobs.find((j) => j.id === jobId);
+    const alreadyRunning = !!existing && jobStatusKey(existing) === 'running';
+    if (quotaBlocksEnable(value.enabled, alreadyRunning, quotaFull)) {
+      showCronError(t('cron.errors.quotaReached', { max: maxJobsPerUser }));
+      return;
+    }
+    // 同 submitCreate：「单次」排班要显式带上 delete_after_run，否则改排程时后端会把它重置为
+    // false，编辑过的单次任务又退回"立即执行后到点再跑一次"（#7919）。
+    const oneShot = cronExprToSchedule(value.cronExpr.trim())?.kind === 'once';
     try {
       const patch = {
         name: value.name.trim(),
         description: value.description.trim(),
         cron_expr: value.cronExpr.trim(),
+        ...(oneShot ? { delete_after_run: true } : {}),
         timezone: value.timezone,
         targets: value.targets.trim() || 'web',
         enabled: value.enabled,
         wake_offset_seconds: normalizeWakeOffsetSeconds(value.wakeOffsetSeconds),
+        timeout_seconds: buildUpdateTimeoutPayload(value.timeoutSeconds), // int=设置；null=清除覆盖回到后端默认 3600
         // 同 handleCreateSubmit：稳定选择随名称一并下发，避免重名模型执行期反查失败
         ...cronModelPayloadFields(value),
         mode: value.mode,
@@ -826,6 +962,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
         patch,
         session_id: sessionId,
       });
+      clearCronError();
       setSuccess(t('cron.success.updated'));
       setDrawer(null);
       await loadJobs(projects);
@@ -837,7 +974,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       // "更新任务失败"（见 bugfix 2026072401/bug010 第2轮分析）。
       const reason = updateError instanceof Error ? updateError.message.trim() : '';
       const message = reason ? t('cron.errors.updateFailedWithReason', { reason }) : t('cron.errors.updateFailed');
-      setError(message);
+      showCronError(message, reason ? CRON_REASON_ERROR_DURATION_SECONDS : CRON_ERROR_DURATION_SECONDS);
     }
   }
 
@@ -846,6 +983,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
     setConfirmBusy(true);
     try {
       await webRequest<{ job: CronJobDTO }>('cron.job.toggle', { id: confirmState.job.id, enabled: false });
+      clearCronError();
       setSuccess(t('cron.success.statusUpdated'));
       await loadJobs(projects);
       // 停止也会经 store.update_job 刷新 updated_at、把任务顶到列表最前面，同"新建/编辑"一样跳回第 1 页
@@ -853,7 +991,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       void reloadCronStore();
     } catch (toggleError) {
       const message = toggleError instanceof Error ? toggleError.message : t('cron.errors.toggleFailed');
-      setError(message);
+      showCronError(message);
     } finally {
       setConfirmBusy(false);
       setConfirmState(null);
@@ -862,8 +1000,13 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
 
   // "启动"（恢复已暂停任务）是低风险操作，不需要像"停止"那样二次确认弹窗
   async function handleStart(job: CronTaskUI) {
+    if (quotaBlocksEnable(true, false, quotaFull)) {
+      showCronError(t('cron.errors.quotaReached', { max: maxJobsPerUser }));
+      return;
+    }
     try {
       await webRequest<{ job: CronJobDTO }>('cron.job.toggle', { id: job.id, enabled: true });
+      clearCronError();
       setSuccess(t('cron.success.statusUpdated'));
       await loadJobs(projects);
       // 同上：启动也会把任务顶到列表最前面，跳回第 1 页
@@ -871,7 +1014,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       void reloadCronStore();
     } catch (toggleError) {
       const message = toggleError instanceof Error ? toggleError.message : t('cron.errors.toggleFailed');
-      setError(message);
+      showCronError(message);
     }
   }
 
@@ -896,10 +1039,15 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
         useCronStore.getState().setLastRunSessionId(confirmState.job.id, result.session_id);
         try {
           const reused = result.reused_pending_session || result.awaiting_approval;
-          await onSelectSession(result.session_id, reused ? undefined : job.description || job.name);
+          await onSelectSession(
+            result.session_id,
+            reused ? undefined : job.description || job.name,
+            { deliveryChannel: job.deliveryChannel },
+          );
         } catch {
           throw new Error(t('cron.errors.sessionOpenFailed'));
         }
+        clearCronError();
         toast.open({
           id: 'cron-run-now-success',
           content: t('cron.success.runNow'),
@@ -924,6 +1072,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
         });
       } else {
         // 后端未返回 session_id：面板不卸载，local state 提示生命周期足够
+        clearCronError();
         setSuccess(t('cron.success.runNow'));
       }
       // 刷新左侧栏该定时任务下展开的 session 列表（project.get_cron_sessions）
@@ -933,18 +1082,25 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       }
     } catch (runNowError) {
       const message = runNowError instanceof Error ? runNowError.message : t('cron.errors.runNowFailed');
-      setError(message);
+      showCronError(message);
     } finally {
       setConfirmBusy(false);
       setConfirmState(null);
     }
   }
 
+  // 删除成功后原行已从列表移除，弹窗关闭时无法还原到原「更多」按钮，退到首行
+  const focusFallbackAfterDelete = useCallback(
+    () => tableRef.current?.querySelector<HTMLElement>('[data-testid="cron-job-more-btn"]') ?? null,
+    [],
+  );
+
   async function handleDeleteConfirm() {
     if (!confirmState || confirmBusy) return;
     setConfirmBusy(true);
     try {
       await webRequest<{ deleted: boolean }>('cron.job.delete', { id: confirmState.job.id });
+      clearCronError();
       setSuccess(t('cron.success.deleted'));
       await loadJobs(projects);
       void reloadCronStore();
@@ -953,7 +1109,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       const message = code === 'SESSION_BUSY'
         ? t('cron.errors.deleteSessionBusy')
         : (deleteError instanceof Error ? deleteError.message : t('cron.errors.deleteFailed'));
-      setError(message);
+      showCronError(message);
     } finally {
       setConfirmBusy(false);
       setConfirmState(null);
@@ -978,30 +1134,39 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   // `sess_...`，工作面板目前只认 `sess_` 前缀的会话可以跳转（App.tsx 多处判断），这部分不是
   // 我们这次要修的范围——能跳的正常跳，跳不了的属于已知限制，等负责这块的同事处理。
   async function openSessionsPopover(job: CronTaskUI, anchorRect: DOMRect) {
+    const generation = ++sessionsRequestGeneration.current;
+    setTriggeredSessionsLoadingMore((prev) => ({ ...prev, [job.id]: false }));
     setSessionsPopoverDirection(resolvePopoverDirection(anchorRect, 300));
     setSessionsPopoverAnchor(anchorRect);
     closePreviewPopover();
     setSessionsPopoverJobId(job.id);
     setTriggeredSessionsLoading((prev) => ({ ...prev, [job.id]: true }));
+    setTriggeredSessionsError((prev) => ({ ...prev, [job.id]: false }));
     try {
       // 首屏只取最近 10 条（后端按 last_user_message_at 倒序）
       const payload = await projectRegistryClient.getCronSessions(
         job.projectId || 'default', job.id, TRIGGERED_SESSIONS_PAGE_SIZE, 0,
       );
+      if (generation !== sessionsRequestGeneration.current) return;
       const firstPage = payload.sessions || [];
       setTriggeredSessions((prev) => ({ ...prev, [job.id]: firstPage }));
       setTriggeredSessionsFetched((prev) => ({ ...prev, [job.id]: firstPage.length }));
       setTriggeredSessionsTotal((prev) => ({ ...prev, [job.id]: payload.total ?? firstPage.length }));
     } catch {
+      if (generation !== sessionsRequestGeneration.current) return;
       setTriggeredSessions((prev) => ({ ...prev, [job.id]: [] }));
       setTriggeredSessionsFetched((prev) => ({ ...prev, [job.id]: 0 }));
       setTriggeredSessionsTotal((prev) => ({ ...prev, [job.id]: 0 }));
+      setTriggeredSessionsError((prev) => ({ ...prev, [job.id]: true }));
     } finally {
-      setTriggeredSessionsLoading((prev) => ({ ...prev, [job.id]: false }));
+      if (generation === sessionsRequestGeneration.current) {
+        setTriggeredSessionsLoading((prev) => ({ ...prev, [job.id]: false }));
+      }
     }
   }
 
   async function loadMoreTriggeredSessions(job: CronTaskUI) {
+    const generation = sessionsRequestGeneration.current;
     const fetched = triggeredSessionsFetched[job.id] ?? 0;
     if (triggeredSessionsLoadingMore[job.id] || fetched >= (triggeredSessionsTotal[job.id] ?? 0)) {
       return;
@@ -1011,6 +1176,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       const payload = await projectRegistryClient.getCronSessions(
         job.projectId || 'default', job.id, TRIGGERED_SESSIONS_PAGE_SIZE, fetched,
       );
+      if (generation !== sessionsRequestGeneration.current) return;
       const more = payload.sessions || [];
       setTriggeredSessionsFetched((prev) => ({ ...prev, [job.id]: fetched + more.length }));
       // 排序键(last_user_message_at)可能在弹层打开期间被更新，offset 页整体右移时会
@@ -1025,7 +1191,9 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
     } catch {
       // 追加失败保留已加载部分，按钮仍在，可重试
     } finally {
-      setTriggeredSessionsLoadingMore((prev) => ({ ...prev, [job.id]: false }));
+      if (generation === sessionsRequestGeneration.current) {
+        setTriggeredSessionsLoadingMore((prev) => ({ ...prev, [job.id]: false }));
+      }
     }
   }
 
@@ -1044,7 +1212,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       setPreviewRuns((prev) => ({ ...prev, [job.id]: payload.next || [] }));
     } catch (previewError) {
       const message = previewError instanceof Error ? previewError.message : t('cron.errors.previewFailed');
-      setError(message);
+      showCronError(message);
       setPreviewRuns((prev) => ({ ...prev, [job.id]: [] }));
     } finally {
       setPreviewLoading((prev) => ({ ...prev, [job.id]: false }));
@@ -1209,6 +1377,15 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
                 >
                   {t('cron.table.stop')}
                 </button>
+              ) : quotaFull ? (
+                <span
+                  className="text-sm text-text-muted/50 cursor-not-allowed select-none"
+                  title={t('cron.errors.quotaReached', { max: maxJobsPerUser }) ?? undefined}
+                  data-testid="cron-job-start-btn"
+                  data-variant="disabled"
+                >
+                  {t('cron.table.start')}
+                </span>
               ) : (
                 <button
                   onClick={() => void handleStart(job)}
@@ -1227,6 +1404,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
                       return;
                     }
                     const rect = e.currentTarget.getBoundingClientRect();
+                    rowMenuTriggerRef.current = e.currentTarget;
                     setRowMenuDirection(window.innerHeight - rect.bottom >= 150 ? 'down' : 'up');
                     setRowMenuAnchor(rect);
                     setRowMenuJobId(job.id);
@@ -1242,7 +1420,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
                   createPortal(
                     <div
                       ref={rowMenuPortalRef}
-                      className="w-28 rounded-lg border border-border bg-card py-1.5 shadow-lg"
+                      className="cron-popover-menu w-28 rounded-lg border border-border bg-card py-1.5 shadow-lg"
                       style={
                         rowMenuDirection === 'up'
                           ? {
@@ -1285,6 +1463,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
                       </button>
                       <button
                         onClick={() => {
+                          confirmRestoreRef.current = rowMenuTriggerRef.current;
                           closeRowMenu();
                           setConfirmState({ type: 'delete', job });
                         }}
@@ -1315,7 +1494,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
               createPortal(
                 <div
                   ref={sessionsPopoverPortalRef}
-                  className="w-64 rounded-lg border border-border bg-card py-1.5 shadow-lg"
+                  className="cron-popover-menu w-64 rounded-lg border border-border bg-card py-1.5 shadow-lg"
                   style={
                     sessionsPopoverDirection === 'up'
                       ? {
@@ -1389,7 +1568,24 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
                         : t('cron.table.viewMore', { count: (triggeredSessionsTotal[job.id] ?? 0) - (triggeredSessionsFetched[job.id] ?? 0) })}
                     </button>
                   )}
-                  {!triggeredSessionsLoading[job.id] && (triggeredSessions[job.id]?.length ?? 0) === 0 && (
+                  {!triggeredSessionsLoading[job.id] && triggeredSessionsError[job.id] && (
+                    <div
+                      className="flex items-center justify-between gap-2 px-3 py-2 text-sm text-text-muted"
+                      data-testid="cron-sessions-popover-error"
+                    >
+                      <span>{t('cron.table.sessionsLoadFailed')}</span>
+                      <button
+                        type="button"
+                        onClick={() => void openSessionsPopover(job, sessionsPopoverAnchor)}
+                        className="shrink-0 text-xs text-cron-action-link hover:underline"
+                        data-testid="cron-sessions-popover-retry"
+                      >
+                        {t('cron.table.retry')}
+                      </button>
+                    </div>
+                  )}
+                  {!triggeredSessionsLoading[job.id] && !triggeredSessionsError[job.id]
+                    && (triggeredSessions[job.id]?.length ?? 0) === 0 && (
                     <div className="px-3 py-2 text-sm text-text-muted" data-testid="cron-sessions-popover-empty">
                       {t('cron.table.noTriggeredSessions')}
                     </div>
@@ -1401,7 +1597,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
               createPortal(
                 <div
                   ref={previewPopoverPortalRef}
-                  className="w-64 rounded-lg border border-border bg-card py-1.5 shadow-lg"
+                  className="cron-popover-menu w-64 rounded-lg border border-border bg-card py-1.5 shadow-lg"
                   style={
                     previewPopoverDirection === 'up'
                       ? {
@@ -1472,7 +1668,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
     // 翻转 → 高度又变 → 在临界宽度附近来回抖动（x 滚动条快速切换闪烁的根源）
     <div
       ref={panelRef}
-      className="flex-1 min-h-0 relative overflow-y-auto [scrollbar-gutter:stable]"
+      className="cron-panel flex-1 min-h-0 relative overflow-y-auto [scrollbar-gutter:stable]"
       onScroll={closeRowPopovers}
       data-testid="cron-panel"
       data-session-id={sessionId}
@@ -1483,14 +1679,6 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
           data-testid="cron-success-toast"
         >
           <div className="bg-ok px-4 py-2 text-sm text-text-inverse rounded-lg shadow-lg animate-rise">{success}</div>
-        </div>
-      )}
-      {error && (
-        <div
-          className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20"
-          data-testid="cron-error-toast"
-        >
-          <div className="bg-danger px-4 py-2 text-sm text-text-inverse rounded-lg shadow-lg animate-rise">{error}</div>
         </div>
       )}
 
@@ -1640,47 +1828,55 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
           </div>
         </div>
 
-        {/* 任务总数统计行；任务列表/执行历史都显示，"任务总数"字号跟任务列表表格正文一致（text-sm），
-            不用 text-lg 那么突出。任务列表额外带运行中/已暂停/过期三个分类计数（StatPill，复刻自
-            阶段1 demo）——这是任务本身状态的完整三态，不依赖后端。"运行失败"属于执行历史维度
-            （某一次执行的结果），不属于任务列表，不会出现在这里，见 backend-requests.md #1。
-            执行历史目前没有真实执行记录数据（tab 本身也被 CRON_HISTORY_UI_ENABLED 隐藏），先只保留
-            总数展示，不编造假的分类计数。空状态页面不显示这一行 */}
-        {(activeTab === 'list' || activeTab === 'history') && jobs.length > 0 && (
-          <div className="mb-4 flex items-center gap-3" data-testid="cron-stats-row">
-            <span className="text-sm font-bold text-text-strong" data-testid="cron-stats-total">
-              {t('cron.stats.total', { count: jobs.length })}
-            </span>
-            {activeTab === 'list' && (
-              <>
-                <StatPill
-                  icon={
-                    <span className="text-cron-running">
-                      <RunningIcon size={15} />
-                    </span>
-                  }
-                  label={t('cron.status.running')}
-                  count={runningCount}
-                />
-                <StatPill
-                  icon={
-                    <span className="text-text-muted">
-                      <BoldRingIcon />
-                    </span>
-                  }
-                  label={t('cron.status.paused')}
-                  count={pausedCount}
-                />
-                <StatPill
-                  icon={
-                    <span className="text-warn">
-                      <BoldRingIcon />
-                    </span>
-                  }
-                  label={t('cron.status.expired')}
-                  count={expiredCount}
-                />
-              </>
+        {/* 任务总数统计行；有任务时展示总数与（列表 tab）状态计数。列表 tab 常驻配额提示，
+            即使空列表也显示，方便用户创建前知晓上限。执行历史无配额提示。 */}
+        {(activeTab === 'list' || (activeTab === 'history' && jobs.length > 0)) && (
+          <div className="mb-4 flex flex-col gap-2" data-testid="cron-stats-row">
+            {jobs.length > 0 && (
+              <div className="flex items-center gap-3">
+                <span className="text-sm font-bold text-text-strong" data-testid="cron-stats-total">
+                  {t('cron.stats.total', { count: jobs.length })}
+                </span>
+                {activeTab === 'list' && (
+                  <>
+                    <StatPill
+                      icon={
+                        <span className="text-cron-running">
+                          <RunningIcon size={15} />
+                        </span>
+                      }
+                      label={t('cron.status.running')}
+                      count={runningCount}
+                    />
+                    <StatPill
+                      icon={
+                        <span className="text-text-muted">
+                          <BoldRingIcon />
+                        </span>
+                      }
+                      label={t('cron.status.paused')}
+                      count={pausedCount}
+                    />
+                    <StatPill
+                      icon={
+                        <span className="text-warn">
+                          <BoldRingIcon />
+                        </span>
+                      }
+                      label={t('cron.status.expired')}
+                      count={expiredCount}
+                    />
+                  </>
+                )}
+              </div>
+            )}
+            {activeTab === 'list' && quotaEnforced && (
+              <p className="text-xs text-text-muted" data-testid="cron-quota-hint">
+                {t('cron.stats.quotaHint', { max: maxJobsPerUser, running: quotaRunningCount })}
+                {quotaMetaFallback
+                  ? ` ${t('cron.stats.quotaMetaFallback', { default: maxJobsPerUser })}`
+                  : null}
+              </p>
             )}
           </div>
         )}
@@ -1887,7 +2083,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
           <CronTaskDrawer
             mode={drawer.mode}
             initial={drawer.initial}
-            projects={projects}
+            projects={projects.filter((project) => (project.work_mode || 'work') === activeWorkMode)}
             targetOptions={targetOptions}
             onClose={() => setDrawer(null)}
             onSwitchToManual={
@@ -1905,6 +2101,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
               if (drawer.mode === 'edit') void handleEditSubmit(drawer.jobId, value);
               else void handleCreateSubmit(value);
             }}
+            submitting={drawerSubmitting}
           />
         )}
 
@@ -1916,6 +2113,8 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
             onConfirm={() => void handleDeleteConfirm()}
             onCancel={() => setConfirmState(null)}
             loading={confirmBusy}
+            restoreFocusRef={confirmRestoreRef}
+            restoreFocusFallback={focusFallbackAfterDelete}
           />
         )}
 

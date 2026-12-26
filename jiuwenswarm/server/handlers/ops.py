@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import Any
 
 from jiuwenswarm.common.schema.agent import AgentResponse
@@ -45,12 +46,25 @@ async def _reset_requested_browser_runtime_if_available(
     display_mode = str(params.get("display_mode") or "").strip().lower()
     profile_name = str(params.get("profile_name") or "").strip()
     if callable(reset_runtime) and display_mode and profile_name:
-        return await reset_runtime(
-            browser_key=str(params.get("browser_key") or "").strip(),
+        browser_key = str(params.get("browser_key") or "").strip()
+        binary = str(params.get("browser_binary") or "").strip()
+        count = await reset_runtime(
+            browser_key=browser_key,
             profile_name=profile_name,
             display_mode=display_mode,
-            browser_binary=str(params.get("browser_binary") or "").strip(),
+            browser_binary=binary,
         )
+        # Gateway sends the old default identity when the global display mode
+        # or Chrome path changes. Reset owned chat instances in that mode only.
+        default_profile = (os.getenv("BROWSER_PROFILE_NAME") or "jiuwenclaw").strip()
+        if not browser_key and profile_name == default_profile:
+            from jiuwenswarm.agents.harness.common.session_browser import managed_session_keys
+
+            for key in managed_session_keys():
+                count += await reset_runtime(
+                    browser_key=key, profile_name=key, display_mode=display_mode, browser_binary=binary,
+                )
+        return count
     return await _reset_active_browser_runtimes_if_available(browser_move)
 
 
@@ -206,6 +220,14 @@ async def handle_agent_reload_config(ctx: RequestContext) -> None:
 
             # 网关带来的快照可能比本进程里刚改过的 a4p 配置旧，以本进程为准。
             config_payload = {**config_payload, "a4p": get_a4p_config()}
+        from jiuwenswarm.server.runtime.memory_portal import get_memory_portal_service
+
+        try:
+            await get_memory_portal_service().configure(
+                config_payload if isinstance(config_payload, dict) and "memory" in config_payload else get_config()
+            )
+        except Exception as exc:  # Portal failures must not block Agent configuration reload.
+            logger.warning("Memory Portal configuration update failed (%s)", type(exc).__name__)
         should_reload_agents = not reload_scopes or bool(reload_scopes & _AGENT_RELOAD_SCOPES)
 
         should_warm_tokenizers = True

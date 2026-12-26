@@ -25,6 +25,7 @@ Layout::
           "integration_type": "remote-mcp|stdio-mcp|cli",
           "state": "connected|disconnected",
           "enabled": false,        # TUI-only default switch; web ignores
+          "is_default": false,     # web session default-equipment switch
           "server_id_scope": "mcp:<name>",
           "skills": ["..."]        # cli/skill-only
         }
@@ -45,7 +46,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.utils import get_workspace_dir  # re-export for test patches
+from jiuwenswarm.common.paths import get_workspace_dir  # re-export for test patches
+from jiuwenswarm.server.runtime.mcp.paths import resolve_mcp_workspace_dir
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +59,7 @@ _MCP_ROOT = "mcp"
 
 def _mcp_root() -> Path:
     """<workspace>/mcp/ — unified MCP data root."""
-    return get_workspace_dir() / _MCP_ROOT
+    return resolve_mcp_workspace_dir(get_workspace_dir) / _MCP_ROOT
 
 # Serialize all state.json mutations; reload reads are concurrent-safe (a
 # stale snapshot at worst yields a "not yet connected" result, which a retry
@@ -247,13 +249,19 @@ def connected_mcp_skill_dirs() -> list[dict[str, str]]:
 
 
 def list_registered_mcps() -> list[dict[str, Any]]:
-    """All custom MCPs with state in {registered, connected}.
+    """All custom MCP records, regardless of lifecycle state.
 
-    Used by mcp.list so both registered (not yet connected) and connected
-    custom MCPs surface — the user needs to see a registered one to click
-    connect. Marketplace MCPs aren't returned here (they're discovered by
-    scanning the package dir); this only returns custom MCPs whose definition
-    lives in state.json because they have no package on disk.
+    Used by mcp.list so custom MCPs surface in every state — the user needs
+    to see a registered one to click connect, a connecting one must keep its
+    card visible (with the "connecting" badge) instead of vanishing mid-probe
+    (#8368: any concurrent mine-list refresh during the up-to-60s connecting
+    window used to drop the record and make the card disappear), and a
+    connected/disconnected one is plainly part of "mine". The consumer
+    (registry.list_marketplace_mcps) maps every state — including the
+    connecting branch and an else fallback to disconnected — so no state may
+    be filtered out here. Marketplace MCPs aren't returned here (they're
+    discovered by scanning the package dir); this only returns custom MCPs
+    whose definition lives in state.json because they have no package on disk.
     """
     with _lock:
         cons = _load().get("mcp", {})
@@ -261,11 +269,9 @@ def list_registered_mcps() -> list[dict[str, Any]]:
     for name, c in cons.items():
         if not isinstance(c, dict):
             continue
-        st = str(c.get("state", "") or "").strip()
-        if st in ("registered", "connected"):
-            rec = dict(c)
-            rec["name"] = name
-            out.append(rec)
+        rec = dict(c)
+        rec["name"] = name
+        out.append(rec)
     return out
 
 
@@ -277,6 +283,7 @@ def upsert_mcp_record(
     integration_type: str | None = None,
     skills: list[str] | None = None,
     enabled: bool | None = None,
+    update_time: int | None = None,
 ) -> dict[str, Any]:
     """Insert or update an MCP record. ``entry`` is the build_config_entry
     result (or a custom-mcp dict); its transport/url/headers/command/args/env
@@ -303,10 +310,20 @@ def upsert_mcp_record(
         if "enabled" not in record and prior is None:
             record["enabled"] = False
         # Merge the entry's transport/connection fields (placeholders kept).
-        for k in ("transport", "url", "headers", "command", "args", "env",
-                  "timeout_s", "server_id_scope"):
-            if k in entry:
-                record[k] = entry[k]
+        # None / "" clears optional fields so edit forms can wipe timeout /
+        # dynamic_token_url instead of leaving the previous value behind.
+        for k in (
+            "transport", "url", "headers", "command", "args", "env",
+            "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
+            "cwd",
+        ):
+            if k not in entry:
+                continue
+            value = entry[k]
+            if value is None or value == "":
+                record.pop(k, None)
+            else:
+                record[k] = value
         record["state"] = state
         if integration_type is not None:
             record["integration_type"] = integration_type
@@ -314,6 +331,8 @@ def upsert_mcp_record(
             record["skills"] = list(skills)
         if enabled is not None:
             record["enabled"] = bool(enabled)
+        if update_time is not None:
+            record["update_time"] = int(update_time)
         cons[n] = record
         _save(st)
         return dict(record)
@@ -353,6 +372,25 @@ def set_mcp_state(name: str, *, state: str) -> None:
         _save(st)
 
 
+def set_mcp_state_if(name: str, *, expected: str, state: str) -> bool:
+    """Flip state only when the record is still in ``expected``.
+
+    Lets a startup probe settle a ``connecting`` record without overwriting a
+    connect that completed while the probe was in flight.
+    """
+    n = str(name or "").strip()
+    if not n:
+        raise ValueError("mcp name is required")
+    with _lock:
+        st = _load()
+        rec = (st.get("mcp") or {}).get(n)
+        if not isinstance(rec, dict) or rec.get("state") != expected:
+            return False
+        rec["state"] = str(state or "").strip()
+        _save(st)
+        return True
+
+
 def record_to_mcp_entry(name: str, record: dict[str, Any]) -> dict[str, Any] | None:
     """Convert a state.json MCP record into an mcp.servers-shaped dict.
 
@@ -377,8 +415,11 @@ def record_to_mcp_entry(name: str, record: dict[str, Any]) -> dict[str, Any] | N
     entry: dict[str, Any] = {"name": n}
     transport = record.get("transport") or "streamable-http"
     entry["transport"] = transport
-    for k in ("url", "headers", "command", "args", "env",
-              "timeout_s", "server_id_scope"):
+    for k in (
+        "url", "headers", "command", "args", "env",
+        "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
+        "cwd", "description",
+    ):
         if k in record and record[k] is not None:
             entry[k] = record[k]
     # enabled is TUI-only; carry it through so TUI's loader can filter on it.
@@ -408,6 +449,67 @@ def set_mcp_enabled(name: str, *, enabled: bool) -> None:
         _save(st)
 
 
+def list_default_mcps() -> list[str]:
+    """Names of live MCPs flagged ``is_default`` (web session default set).
+
+    Only ``state`` in {connected, connecting} records qualify — a default
+    flag on a disconnected/registered MCP is inert (skipped at restore time;
+    ``reconcile_session_mcp`` failure isolation is the backstop).
+    """
+    with _lock:
+        cons = _load().get("mcp", {})
+    out: list[str] = []
+    for name, c in cons.items():
+        if not isinstance(c, dict):
+            continue
+        if c.get("is_default") is True and c.get("state") in ("connected", "connecting"):
+            out.append(name)
+    return sorted(out)
+
+
+def list_default_flagged_mcps() -> list[str]:
+    """Names of ALL records flagged ``is_default`` (any state).
+
+    For the settings UI: a default-flagged MCP whose connection dropped must
+    still show as "default but unavailable", not silently vanish.
+    """
+    with _lock:
+        cons = _load().get("mcp", {})
+    return sorted(
+        name
+        for name, c in cons.items()
+        if isinstance(c, dict) and c.get("is_default") is True
+    )
+
+
+def replace_default_mcps(names: list[str]) -> None:
+    """Atomically replace the whole ``is_default`` set under one lock.
+
+    Clears ``is_default`` on every record not in ``names`` and sets it on
+    every record in ``names``. Raises ``KeyError`` for a name with no
+    state.json record (validation of connect state is the caller's job).
+    """
+    with _lock:
+        st = _load()
+        cons = st.get("mcp", {})
+        wanted = {str(n or "").strip() for n in names if str(n or "").strip()}
+        missing = wanted - set(cons)
+        if missing:
+            raise KeyError(f"mcp not found in state: {sorted(missing)}")
+        changed = False
+        for name, rec in cons.items():
+            if not isinstance(rec, dict):
+                continue
+            target = name in wanted
+            # Missing key reads as None, which covers the "set a new flag"
+            # case; the single branch below handles both set and clear.
+            if rec.get("is_default") is not target:
+                rec["is_default"] = target
+                changed = True
+        if changed:
+            _save(st)
+
+
 __all__ = [
     "read_mcp_state",
     "get_mcp_record",
@@ -415,12 +517,16 @@ __all__ = [
     "list_truly_connected_mcps",
     "list_connecting_mcps",
     "list_tui_enabled_mcps",
+    "list_default_mcps",
+    "list_default_flagged_mcps",
     "connected_mcp_skill_dirs",
     "list_registered_mcps",
     "upsert_mcp_record",
     "remove_mcp_record",
     "set_mcp_state",
+    "set_mcp_state_if",
     "set_mcp_enabled",
+    "replace_default_mcps",
     "record_to_mcp_entry",
 ]
 

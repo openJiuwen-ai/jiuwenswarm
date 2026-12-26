@@ -94,6 +94,12 @@ def test_wan_model_params_are_all_top_level() -> None:
     assert request.extra_params == {}
 
 
+@pytest.mark.parametrize("kind", ["image", "video", "audio"])
+def test_imported_upload_uses_reference_handler_before_file_selection(kind: str) -> None:
+    node = _upload_node("ref", kind, None)
+    assert resolve_handler_key(node) == "user_reference"
+
+
 def test_comfyui_nodes_dispatch_to_their_own_handlers() -> None:
     video = _video_node()
     image = {**video, "type": "image", "config": {**video["config"], "role": "image"}}

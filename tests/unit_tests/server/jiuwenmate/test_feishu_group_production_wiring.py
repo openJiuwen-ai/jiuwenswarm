@@ -8,14 +8,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
-from jiuwenswarm.common.schema.agent import AgentRequest
-from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
 from agent_gateway.channel_manager.persistent_events import FeishuInboundEvent as GatewayFeishuEvent, InboundDisposition as GatewayDisposition
 from agent_gateway.channel_manager.channel_manager import ChannelManager
 from agent_gateway.channel_manager.im_platforms.feishu.feishu_connect import FeishuChannel, FeishuConfig
 from agent_gateway.message_handler.message_handler import MessageHandler
+
+from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.jiuwenmate.feishu_group_fanout import (
     FeishuBinding,
     FeishuInboundEvent,
@@ -55,7 +55,7 @@ async def test_group_membership_push_returns_a_correlated_response():
     await handler._handle_agent_server_push(build_server_push_wire({
         "request_id": "query-1", "channel_id": "feishu", "payload": payload,
     }))
-    await asyncio.gather(*handler._feishu_group_inspect_tasks)
+    await asyncio.gather(*handler._fire_and_forget_tasks)
     envelope = handler.agent_client.send_request.await_args.args[0]
     assert envelope.method == "jiuwenmate.group.response"
     assert envelope.params["query_id"] == "query-1" and envelope.params["status"] == "left"
@@ -84,7 +84,7 @@ async def test_group_inspect_returns_the_push_lock_before_feishu_responds():
     await asyncio.wait_for(started.wait(), timeout=1)
     await asyncio.wait_for(push, timeout=1)
     release.set()
-    await asyncio.gather(*handler._feishu_group_inspect_tasks)
+    await asyncio.gather(*handler._fire_and_forget_tasks)
     handler.agent_client.send_request.assert_awaited()
 
 

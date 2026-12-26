@@ -14,13 +14,14 @@ import pytest
 from jiuwenswarm.extensions.sdk.skill_source import (
     ArtifactDescriptor,
     ProviderInvocationContext,
+    SkillDownloadError,
     SkillRef,
     SkillSearchRequest,
     SkillSearchResult,
     SkillSourceProvider,
     SourceConfig,
 )
-from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
+from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager, SkillNameConflictError
 from jiuwenswarm.server.runtime.skill.skill_prebuilt import (
     SkillPrebuiltItem,
     SkillPrebuiltSyncResult,
@@ -49,6 +50,42 @@ class _StubSkillSourceProvider(SkillSourceProvider):
         context: ProviderInvocationContext,
     ) -> ArtifactDescriptor:
         raise NotImplementedError
+
+
+class _CodedSearchError(RuntimeError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class _InstallProbeProvider(_StubSkillSourceProvider):
+    def __init__(self, *, download_url: str = "https://example.com/skill.zip", error: Exception | None = None):
+        super().__init__("hub-a")
+        self.download_allowed_hosts = ("example.com",)
+        self.download_url = download_url
+        self.error = error
+        self.downloaded = False
+
+    async def get_artifact(
+        self,
+        skill_ref: SkillRef,
+        version_id: str,
+        context: ProviderInvocationContext,
+    ) -> ArtifactDescriptor:
+        del context
+        return ArtifactDescriptor(
+            source_id=self.source_id,
+            skill_id=skill_ref.skill_id,
+            version_id=version_id,
+            download_url=self.download_url,
+        )
+
+    async def download_artifact(self, descriptor: ArtifactDescriptor, download_policy=None) -> bytes:
+        del descriptor, download_policy
+        self.downloaded = True
+        if self.error is not None:
+            raise self.error
+        return b"PK\x03\x04"
 
 
 def _write_skill(workspace: Path, name: str) -> Path:
@@ -387,11 +424,11 @@ def test_enterprise_builtin_skill_can_toggle_but_not_uninstall(
     assert skill_dir.is_dir()
 
 
-def test_personal_builtin_skill_can_uninstall(
+def test_personal_builtin_skill_cannot_uninstall(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """个人版内置（builtin）与 develop 一致：安装副本可卸载。"""
+    """个人版内置（builtin）安装副本也不可卸载。"""
     monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
     workspace = tmp_path / "tenant"
     manager = SkillManager(workspace_dir=str(workspace))
@@ -409,42 +446,11 @@ def test_personal_builtin_skill_can_uninstall(
             {"name": "docx-pro", "origin": record["origin"]}
         )
     )
-    assert uninstall_result.get("success") is True
-    assert not skill_dir.is_dir()
-    assert manager.list_skill_installations() == []
-
-
-def test_enterprise_web_install_and_uninstall_use_workspace_state(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    workspace = tmp_path / "tenant"
-    manager = SkillManager(
-        workspace_dir=str(workspace),
-        service_id="service-a",
-        agent_id="agent-a",
-    )
-    source_url = "https://skills.example/user-skill.zip"
-    monkeypatch.setattr(
-        manager,
-        "_download_web_skill_bytes",
-        lambda _url: _skill_archive("user-skill", "1.0.0"),
-    )
-
-    installed = asyncio.run(manager.handle_skills_web_install({"url": source_url}))
-
-    assert installed["success"] is True
-    assert (workspace / "skills" / "user-skill" / "SKILL.md").is_file()
-    record = manager.list_skill_installations()[0]
-    assert record["source_type"] == "user"
-    assert record["origin"] == source_url
-    assert record["version"] == "1.0.0"
-
-    removed = asyncio.run(manager.handle_skills_web_uninstall({"name": "user-skill"}))
-
-    assert removed == {"success": True, "name": "user-skill"}
-    assert not (workspace / "skills" / "user-skill").exists()
-    assert manager.list_skill_installations() == []
+    assert uninstall_result["success"] is False
+    assert uninstall_result["error_code"] == "prebuilt_not_removable"
+    assert uninstall_result["detail"] == "内置技能不允许删除"
+    assert skill_dir.is_dir()
+    assert manager.list_skill_installations()
 
 
 def test_enterprise_uninstall_uses_origin_and_persisted_entity_directory(tmp_path: Path) -> None:
@@ -456,10 +462,11 @@ def test_enterprise_uninstall_uses_origin_and_persisted_entity_directory(tmp_pat
     )
     # 模拟刷新后重建管理器，市场名、登记名、磁盘目录名彼此不同。
     restored = SkillManager(workspace_dir=str(tmp_path), service_id="svc", agent_id="agent")
-    result = asyncio.run(restored.handle_skills_web_uninstall(
-        {"name": "中文技能", "origin": "customhub:asset-1"}
-    ))
-    assert result == {"success": True, "name": "internal-name"}
+    result = asyncio.run(restored.handle_skills_uninstall_batch({
+        "items": [{"name": "中文技能", "origin": "customhub:asset-1"}],
+    }))
+    assert result["success"] is True
+    assert result["results"][0]["success"] is True
     assert not skill_dir.exists()
     assert restored.list_skill_installations() == []
 
@@ -476,7 +483,7 @@ def test_enterprise_uninstall_allows_blank_source_type(tmp_path: Path) -> None:
     state_file.write_text(json.dumps(state), encoding="utf-8")
 
     restored = SkillManager(workspace_dir=str(tmp_path), service_id="svc", agent_id="agent")
-    result = asyncio.run(restored.handle_skills_web_uninstall({"name": "local-skill"}))
+    result = asyncio.run(restored.handle_skills_uninstall({"name": "local-skill"}))
 
     assert result == {"success": True, "name": "local-skill"}
     assert not skill_dir.exists()
@@ -488,7 +495,7 @@ def test_enterprise_web_uninstall_still_rejects_prebuilt(tmp_path: Path) -> None
     skill_dir = _write_skill(tmp_path, "managed-skill")
     _record_prebuilt(manager)
 
-    result = asyncio.run(manager.handle_skills_web_uninstall({"name": "managed-skill"}))
+    result = asyncio.run(manager.handle_skills_uninstall({"name": "managed-skill"}))
 
     assert result["success"] is False
     assert result["error_code"] == "prebuilt_not_removable"
@@ -511,18 +518,18 @@ def test_enterprise_web_uninstall_still_rejects_builtin(
         version="1.0.0",
     )
 
-    result = asyncio.run(manager.handle_skills_web_uninstall({"name": "docx-pro"}))
+    result = asyncio.run(manager.handle_skills_uninstall({"name": "docx-pro"}))
 
     assert result["success"] is False
     assert result["error_code"] == "prebuilt_not_removable"
     assert skill_dir.is_dir()
 
 
-def test_personal_web_uninstall_allows_builtin(
+def test_personal_web_uninstall_rejects_builtin(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """个人版 web 卸载入口：builtin 安装副本可卸（与 handle_skills_uninstall 对齐）。"""
+    """个人版 web 卸载入口：builtin 安装副本不可卸。"""
     monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
     manager = SkillManager(workspace_dir=str(tmp_path), service_id="svc", agent_id="agent")
     skill_dir = _write_skill(tmp_path, "docx-pro")
@@ -534,22 +541,57 @@ def test_personal_web_uninstall_allows_builtin(
         version="1.0.0",
     )
 
-    result = asyncio.run(manager.handle_skills_web_uninstall({"name": "docx-pro"}))
+    result = asyncio.run(manager.handle_skills_uninstall({"name": "docx-pro"}))
 
-    assert result == {"success": True, "name": "docx-pro"}
-    assert not skill_dir.is_dir()
-    assert manager.list_skill_installations() == []
+    assert result["success"] is False
+    assert result["error_code"] == "prebuilt_not_removable"
+    assert result["error_message"] == "内置技能不允许删除"
+    assert skill_dir.is_dir()
+    assert manager.list_skill_installations()
 
 
 def test_enterprise_uninstall_does_not_fall_back_from_unknown_origin(tmp_path: Path) -> None:
     manager = SkillManager(workspace_dir=str(tmp_path), service_id="svc", agent_id="agent")
     skill_dir = _write_skill(tmp_path, "user-skill")
     manager.record_skill_installation(name="user-skill", source_type="user", origin="customhub:asset-1")
-    result = asyncio.run(manager.handle_skills_web_uninstall(
-        {"name": "user-skill", "origin": "customhub:missing"}
-    ))
+    result = asyncio.run(manager.handle_skills_uninstall_batch({
+        "items": [{"name": "user-skill", "origin": "customhub:missing"}],
+    }))
     assert result["success"] is False
+    assert result["results"][0]["error_code"] == "not_found"
     assert skill_dir.exists()
+
+
+def test_skills_uninstall_does_not_fall_back_from_unknown_origin(tmp_path: Path) -> None:
+    """Gateway skills.uninstall：未知 origin 不得回退按名称误删（#8297）。"""
+    manager = SkillManager(workspace_dir=str(tmp_path), service_id="svc", agent_id="agent")
+    skill_dir = _write_skill(tmp_path, "sds-contract-skill")
+    manager.record_skill_installation(
+        name="sds-contract-skill",
+        source_type="user",
+        origin="sds-fixture:sds-contract-skill",
+    )
+
+    missed = asyncio.run(
+        manager.handle_skills_uninstall(
+            {"name": "sds-contract-skill", "origin": "unknown-sds-b5b0917b69e0"}
+        )
+    )
+    assert missed["success"] is False
+    assert missed["error_code"] == "not_found"
+    assert skill_dir.is_dir()
+    assert [row["origin"] for row in manager.list_skill_installations()] == [
+        "sds-fixture:sds-contract-skill"
+    ]
+
+    removed = asyncio.run(
+        manager.handle_skills_uninstall(
+            {"name": "sds-contract-skill", "origin": "sds-fixture:sds-contract-skill"}
+        )
+    )
+    assert removed["success"] is True
+    assert not skill_dir.exists()
+    assert manager.list_skill_installations() == []
 
 
 def test_web_uninstall_rejects_non_string_name(tmp_path: Path) -> None:
@@ -558,7 +600,7 @@ def test_web_uninstall_rejects_non_string_name(tmp_path: Path) -> None:
     skill_dir = _write_skill(tmp_path, "user-skill")
     manager.record_skill_installation(name="user-skill", source_type="user", origin="hub:asset-1")
 
-    result = asyncio.run(manager.handle_skills_web_uninstall({"name": ["user-skill"]}))
+    result = asyncio.run(manager.handle_skills_uninstall({"name": ["user-skill"]}))
 
     assert result["success"] is False
     assert result["error_code"] == "invalid_params"
@@ -572,13 +614,155 @@ def test_web_uninstall_rejects_non_string_origin_without_name_fallback(tmp_path:
     manager.record_skill_installation(name="user-skill", source_type="user", origin="hub:asset-1")
 
     result = asyncio.run(
-        manager.handle_skills_web_uninstall({"name": "user-skill", "origin": {}})
+        manager.handle_skills_uninstall({"name": "user-skill", "origin": {}})
     )
 
     assert result["success"] is False
     assert result["error_code"] == "invalid_params"
     assert skill_dir.exists()
     assert [row["name"] for row in manager.list_skill_installations()] == ["user-skill"]
+
+
+def test_skills_list_promotes_market_display_name_for_source_install(
+    tmp_path: Path,
+) -> None:
+    """企业技能源安装只落 market_display_name 时，skills.list 仍应返回广场中文名。"""
+    workspace = tmp_path / "tenant"
+    manager = SkillManager(workspace_dir=str(workspace), service_id="svc", agent_id="agent")
+    _write_skill(workspace, "primary-school-tutoring-team")
+    manager.record_skill_installation(
+        name="primary-school-tutoring-team",
+        source_type="user",
+        origin="swarmskillhub:asset-primary",
+        source="swarmskillhub",
+        source_id="swarmskillhub",
+        skill_id="asset-primary",
+        version_id="v1",
+        version="1.0.0",
+        market_display_name="小学生课程辅导团队",
+    )
+
+    record = manager.list_skill_installations()[0]
+    assert record["display_name"] == "小学生课程辅导团队"
+    assert record["market_display_name"] == "小学生课程辅导团队"
+
+    payload = asyncio.run(manager.handle_skills_list({}))
+    listed = next(
+        item
+        for item in payload["skills"]
+        if item.get("name") == "primary-school-tutoring-team"
+    )
+    assert listed["market_display_name"] == "小学生课程辅导团队"
+    assert listed["display_name"] == "小学生课程辅导团队"
+
+    detail = asyncio.run(
+        manager.handle_skills_get({"name": "primary-school-tutoring-team"})
+    )
+    assert detail["display_name"] == "小学生课程辅导团队"
+    assert detail["market_display_name"] == "小学生课程辅导团队"
+
+
+def test_hub_local_display_name_wins_over_market_on_list(tmp_path: Path) -> None:
+    """单机 Hub 的 local_skills.display_name 优先于账本 market_display_name。"""
+    workspace = tmp_path / "tenant"
+    manager = SkillManager(workspace_dir=str(workspace), service_id="svc", agent_id="agent")
+    _write_skill(workspace, "dev-coder")
+    manager._add_local_skill(
+        {
+            "name": "dev-coder",
+            "display_name": "AI辅助研发-编码开发",
+            "source": "teamskillshub",
+            "origin": "teamskillshub:dev-coder",
+        }
+    )
+    manager.record_skill_installation(
+        name="dev-coder",
+        source_type="user",
+        origin="teamskillshub:dev-coder",
+        source="teamskillshub",
+        market_display_name="广场别名不应覆盖Hub名",
+    )
+
+    payload = asyncio.run(manager.handle_skills_list({}))
+    listed = next(item for item in payload["skills"] if item.get("name") == "dev-coder")
+    assert listed["display_name"] == "AI辅助研发-编码开发"
+
+
+def test_record_keeps_non_slug_display_name_when_market_updates(
+    tmp_path: Path,
+) -> None:
+    """账本已有 Hub 定制 display_name（≠上一版广场名）时，再次带 market 更新不得覆盖。"""
+    workspace = tmp_path / "tenant"
+    manager = SkillManager(workspace_dir=str(workspace), service_id="svc", agent_id="agent")
+    _write_skill(workspace, "dev-coder")
+    manager.record_skill_installation(
+        name="dev-coder",
+        source_type="user",
+        origin="teamskillshub:dev-coder",
+        source="teamskillshub",
+        market_display_name="广场初装名",
+    )
+    plugins = manager._state["installed_plugins"]
+    plugins[0]["display_name"] = "AI辅助研发-编码开发"
+    manager._save_state()
+
+    manager.record_skill_installation(
+        name="dev-coder",
+        source_type="user",
+        origin="teamskillshub:dev-coder",
+        source="teamskillshub",
+        market_display_name="广场更新别名",
+    )
+    record = manager.list_skill_installations()[0]
+    assert record["display_name"] == "AI辅助研发-编码开发"
+    assert record["market_display_name"] == "广场更新别名"
+
+
+def test_record_refreshes_display_name_when_equal_to_previous_market(
+    tmp_path: Path,
+) -> None:
+    """企业源广场改名后 force 重装：display_name 仍为上一版广场名时应刷新为新标题。"""
+    workspace = tmp_path / "tenant"
+    manager = SkillManager(workspace_dir=str(workspace), service_id="svc", agent_id="agent")
+    _write_skill(workspace, "primary-school-tutoring-team")
+    manager.record_skill_installation(
+        name="primary-school-tutoring-team",
+        source_type="user",
+        origin="swarmskillhub:asset-primary",
+        source="swarmskillhub",
+        source_id="swarmskillhub",
+        skill_id="asset-primary",
+        version_id="v1",
+        version="1.0.0",
+        market_display_name="广场初装名",
+    )
+    first = manager.list_skill_installations()[0]
+    assert first["display_name"] == "广场初装名"
+    assert first["market_display_name"] == "广场初装名"
+
+    manager.record_skill_installation(
+        name="primary-school-tutoring-team",
+        source_type="user",
+        origin="swarmskillhub:asset-primary",
+        source="swarmskillhub",
+        source_id="swarmskillhub",
+        skill_id="asset-primary",
+        version_id="v2",
+        version="2.0.0",
+        market_display_name="广场改名后标题",
+    )
+    record = manager.list_skill_installations()[0]
+    assert record["market_display_name"] == "广场改名后标题"
+    assert record["display_name"] == "广场改名后标题"
+
+    payload = asyncio.run(manager.handle_skills_list({}))
+    listed = next(
+        item
+        for item in payload["skills"]
+        if item.get("name") == "primary-school-tutoring-team"
+    )
+    assert listed["display_name"] == "广场改名后标题"
+    assert listed["market_display_name"] == "广场改名后标题"
 
 
 def test_source_install_rejects_string_force_before_fetch(
@@ -655,7 +839,7 @@ def test_skills_update_rejects_non_string_params(tmp_path: Path) -> None:
 
 
 def test_enterprise_uninstall_resolves_origin_kept_only_on_local_skills(tmp_path: Path) -> None:
-    """旧 skillhub 把 origin 只写在 local_skills，网页仍按该 origin 卸载。"""
+    """旧 skillhub 把 origin 只写在 local_skills，批量卸载仍按该 origin 删除。"""
     manager = SkillManager(workspace_dir=str(tmp_path), service_id="svc", agent_id="agent")
     skill_dir = _write_skill(tmp_path, "employment-rights-team")
     manager.record_skill_installation(
@@ -678,12 +862,12 @@ def test_enterprise_uninstall_resolves_origin_kept_only_on_local_skills(tmp_path
     state_file.write_text(json.dumps(state), encoding="utf-8")
 
     restored = SkillManager(workspace_dir=str(tmp_path), service_id="svc", agent_id="agent")
-    result = asyncio.run(restored.handle_skills_web_uninstall({
-        "name": "employment-rights-team",
-        "origin": "skillhub:8",
+    result = asyncio.run(restored.handle_skills_uninstall_batch({
+        "items": [{"name": "employment-rights-team", "origin": "skillhub:8"}],
     }))
 
-    assert result == {"success": True, "name": "employment-rights-team"}
+    assert result["success"] is True
+    assert result["results"][0]["success"] is True
     assert not skill_dir.exists()
     assert restored.list_skill_installations() == []
     assert restored.get_local_skills() == []
@@ -720,12 +904,12 @@ def test_enterprise_uninstall_falls_back_when_only_local_skills_exist(
     state_file.write_text(json.dumps(state), encoding="utf-8")
 
     restored = SkillManager(workspace_dir=str(tmp_path), service_id="svc", agent_id="agent")
-    result = asyncio.run(restored.handle_skills_web_uninstall({
-        "name": "demo-skill",
-        "origin": "local:demo-skill",
+    result = asyncio.run(restored.handle_skills_uninstall_batch({
+        "items": [{"name": "demo-skill", "origin": "local:demo-skill"}],
     }))
 
-    assert result == {"success": True, "name": "demo-skill"}
+    assert result["success"] is True
+    assert result["results"][0]["success"] is True
     assert any("only local_skills has skill" in item for item in warnings)
     assert not skill_dir.exists()
     assert restored.list_skill_installations() == []
@@ -757,12 +941,12 @@ def test_enterprise_uninstall_fallback_keeps_other_origin_plugin_row(
     state_file.write_text(json.dumps(state), encoding="utf-8")
 
     restored = SkillManager(workspace_dir=str(tmp_path), service_id="svc", agent_id="agent")
-    result = asyncio.run(restored.handle_skills_web_uninstall({
-        "name": "demo-skill",
-        "origin": "local:demo-skill",
+    result = asyncio.run(restored.handle_skills_uninstall_batch({
+        "items": [{"name": "demo-skill", "origin": "local:demo-skill"}],
     }))
 
-    assert result == {"success": True, "name": "demo-skill"}
+    assert result["success"] is True
+    assert result["results"][0]["success"] is True
     assert not skill_dir.exists()
     assert restored.get_local_skills() == []
     remaining = restored.list_skill_installations()
@@ -791,38 +975,13 @@ def test_enterprise_uninstall_does_not_fallback_when_local_name_mismatches(
     state_file.write_text(json.dumps(state), encoding="utf-8")
 
     restored = SkillManager(workspace_dir=str(tmp_path), service_id="svc", agent_id="agent")
-    result = asyncio.run(restored.handle_skills_web_uninstall({
-        "name": "demo-skill",
-        "origin": "skillhub:8",
+    result = asyncio.run(restored.handle_skills_uninstall_batch({
+        "items": [{"name": "demo-skill", "origin": "skillhub:8"}],
     }))
 
     assert result["success"] is False
-    assert result["error_code"] == "not_found"
+    assert result["results"][0]["error_code"] == "not_found"
     assert skill_dir.exists()
-
-
-def test_enterprise_web_uninstall_logs_when_skill_is_not_installed(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    warnings: list[str] = []
-
-    def _capture_warning(message: str, *args: object, **_kwargs: object) -> None:
-        warnings.append(message % args if args else message)
-
-    monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.skill.skill_manager.logger.warning",
-        _capture_warning,
-    )
-    manager = SkillManager(workspace_dir=str(tmp_path), service_id="svc", agent_id="agent")
-    result = asyncio.run(manager.handle_skills_web_uninstall({
-        "name": "missing-skill",
-        "origin": "local:missing-skill",
-    }))
-
-    assert result["success"] is False
-    assert result["error_code"] == "not_found"
-    assert any("web uninstall not found" in item and "missing-skill" in item for item in warnings)
 
 
 def test_enterprise_skills_list_does_not_wait_for_marketplace_sync(
@@ -1093,3 +1252,114 @@ def test_async_skill_handler_acquires_state_lock_off_event_loop(
     assert result["success"] is True
     assert len(lock_threads) >= 2
     assert all(thread_id != event_loop_thread for thread_id in lock_threads)
+
+
+def _register_install_probe(manager: SkillManager, provider: _InstallProbeProvider) -> None:
+    manager.register_skill_source_provider(
+        SourceConfig(
+            source_id="hub-a",
+            provider_type="stub",
+            capabilities=frozenset({"search", "get_artifact"}),
+        ),
+        provider,
+    )
+
+
+def test_source_install_maps_download_and_descriptor_errors(tmp_path: Path) -> None:
+    manager = SkillManager(workspace_dir=str(tmp_path))
+    cases = [
+        (
+            _InstallProbeProvider(download_url=""),
+            "artifact_descriptor_invalid",
+            False,
+        ),
+        (
+            _InstallProbeProvider(error=SkillDownloadError("network_error", "404")),
+            "artifact_download_failed",
+            True,
+        ),
+        (
+            _InstallProbeProvider(error=SkillDownloadError("checksum_mismatch", "sha")),
+            "artifact_checksum_mismatch",
+            True,
+        ),
+        (
+            _InstallProbeProvider(error=SkillDownloadError("not_zip", "not zip")),
+            "invalid_package",
+            True,
+        ),
+    ]
+    for provider, code, downloaded in cases:
+        manager = SkillManager(workspace_dir=str(tmp_path / code))
+        _register_install_probe(manager, provider)
+        result = asyncio.run(manager.handle_skills_source_install({
+            "source_id": "hub-a",
+            "skill_id": "asset-1",
+            "version_id": "v1",
+        }))
+        assert result["success"] is False
+        assert result["error_code"] == code
+        assert provider.downloaded is downloaded
+
+
+def test_source_install_maps_prebuilt_overwrite_to_skill_name_conflict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = SkillManager(workspace_dir=str(tmp_path))
+
+    async def _conflict(**_kwargs: object) -> tuple[object, object, object]:
+        raise SkillNameConflictError("cannot overwrite prebuilt skill with user: demo")
+
+    monkeypatch.setattr(manager, "_fetch_verified_source_artifact", _conflict)
+    result = asyncio.run(manager.handle_skills_source_install({
+        "source_id": "hub-a",
+        "skill_id": "asset-1",
+        "version_id": "v2",
+        "force": True,
+    }))
+    assert result["success"] is False
+    assert result["error_code"] == "skill_name_conflict"
+
+
+def test_source_search_maps_incomplete_item_and_keeps_unavailable(tmp_path: Path) -> None:
+    manager = SkillManager(workspace_dir=str(tmp_path))
+
+    class _SearchProvider(_StubSkillSourceProvider):
+        def __init__(self, exc: Exception) -> None:
+            super().__init__("hub-a")
+            self.exc = exc
+
+        async def search(self, request, context):
+            del request, context
+            raise self.exc
+
+    manager.register_skill_source_provider(
+        SourceConfig(
+            source_id="hub-a",
+            provider_type="stub",
+            capabilities=frozenset({"search", "get_artifact"}),
+        ),
+        _SearchProvider(_CodedSearchError("source_response_invalid", "item 缺少 name")),
+    )
+    invalid = asyncio.run(manager.handle_skills_source_search({
+        "source_id": "hub-a",
+        "q": "demo",
+    }))
+    assert invalid["success"] is False
+    assert invalid["error_code"] == "source_response_invalid"
+
+    manager = SkillManager(workspace_dir=str(tmp_path / "down"))
+    manager.register_skill_source_provider(
+        SourceConfig(
+            source_id="hub-a",
+            provider_type="stub",
+            capabilities=frozenset({"search", "get_artifact"}),
+        ),
+        _SearchProvider(RuntimeError("无法连接 SwarmSkillHub")),
+    )
+    unavailable = asyncio.run(manager.handle_skills_source_search({
+        "source_id": "hub-a",
+    }))
+    assert unavailable["success"] is False
+    assert unavailable["error_code"] == "source_unavailable"

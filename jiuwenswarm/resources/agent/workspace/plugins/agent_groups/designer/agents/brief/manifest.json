@@ -7,7 +7,7 @@
   },
   "description": "把用户需求写成可执行的创作大纲，并交回文本产物。",
   "persona": {
-    "dir": "persona"
+    "dir": "./persona"
   },
   "tools": [
     {

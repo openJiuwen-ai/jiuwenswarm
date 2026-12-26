@@ -1,3 +1,4 @@
+import { useModelConfigSave } from '../../services/useModelConfigSave';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { VendorFetchModelsResult, VendorPreset, VendorPresetMap } from '../../../../types';
@@ -10,6 +11,8 @@ import { ModelNameField } from '../models/ModelNameField';
 import { ModelProviderSelect } from '../models/ModelProviderSelect';
 import { ContextWindowField } from '../models/ContextWindowField';
 import { parseContextWindowTokens } from '../models/contextWindow';
+import { useCustomModelDiscovery } from '../models/useCustomModelDiscovery';
+import { type ModelConfigDialogExtension } from './modelConfigDialogExtension';
 import {
   CUSTOM_VENDOR_SELECTION,
   findVendorPreset,
@@ -106,6 +109,7 @@ export function MediaModelConfigDialog({
   onSaved,
   onClose,
   titleKey,
+  extension,
 }: {
   modality: ModelConfigurationSlot;
   config: Record<string, unknown>;
@@ -114,6 +118,7 @@ export function MediaModelConfigDialog({
   onSaved: (result: unknown) => void;
   onClose: () => void;
   titleKey?: string;
+  extension?: ModelConfigDialogExtension;
 }) {
   const { t } = useTranslation();
   const { isConnected, request } = useSettingsServices();
@@ -122,14 +127,13 @@ export function MediaModelConfigDialog({
   useFormState(form);
   const values = form.getValues();
   const [catalog, setCatalog] = useState<VendorPresetMap>(EMPTY_VENDOR_CATALOG);
-  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogLoading, setCatalogLoading] = useState(isConnected);
   const [catalogError, setCatalogError] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const { submitting, saveError, setSaveError, persist: persistConfig } = useModelConfigSave(onClose);
   const [testing, setTesting] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [modelOptions, setModelOptions] = useState<string[]>([]);
   const [fetchStatus, setFetchStatus] = useState('');
-  const [saveError, setSaveError] = useState('');
   const [validationFailure, setValidationFailure] = useState<{
     error: string;
     values: MediaModelDraft;
@@ -140,6 +144,18 @@ export function MediaModelConfigDialog({
   const fetchedModelLists = useRef(new Set<string>());
   const preset = findVendorPreset(catalog, values.vendor_selection);
   const custom = values.vendor_selection === CUSTOM_VENDOR_SELECTION;
+  // The topic model keeps its stored key when the key field is left empty on the same connection.
+  const hasSavedTopicKey = modality === 'topic' && config.topic_has_api_key === true
+    && values.api_base === initialValues.api_base && values.vendor_selection === initialValues.vendor_selection;
+  // A saved entry reads as "custom" until the catalog maps it back to its vendor. A cleared key
+  // field still saves with the stored key, so the model list is asked for with that key as well.
+  const customDiscovery = useCustomModelDiscovery({
+    active: custom && !catalogLoading,
+    apiBase: values.api_base,
+    apiKey: hasSavedTopicKey && !values.api_key.trim() ? initialValues.api_key : values.api_key,
+    protocol: 'openai',
+    request,
+  });
   const closeBlocked = submitting || testing;
   // Topic is a chat LLM: probe with the same config.validate_model path as
   // ModelDialog. Vision/audio/video stay form-only (non-chat endpoints).
@@ -149,7 +165,12 @@ export function MediaModelConfigDialog({
     form,
     closeBlocked,
     onClose,
+    additionalChanges: extension?.dirty,
   });
+  const draftChange = extension?.onDraftChange;
+  useEffect(() => {
+    draftChange?.(buildMediaModelConfigUpdates(values, catalog, modality, false));
+  }, [draftChange, values, catalog, modality]);
 
   const describePresetStatus = useCallback(
     (targetPreset: VendorPreset | undefined, apiKey: string, options: readonly string[]) => {
@@ -225,6 +246,7 @@ export function MediaModelConfigDialog({
   };
 
   const updateVendor = (selection: string) => {
+    const previousModelName = form.getValues().model_name;
     invalidateFetchState();
     fetchedModelLists.current.clear();
     if (selection === CUSTOM_VENDOR_SELECTION) {
@@ -239,6 +261,7 @@ export function MediaModelConfigDialog({
         vendor_key: '',
         plan: '',
       });
+      extension?.onModelNameCommit('', previousModelName);
       setModelOptions([]);
       form.clearValidate(['vendor_selection', 'api_base', 'api_key', 'model_name']);
       return;
@@ -250,17 +273,19 @@ export function MediaModelConfigDialog({
       return;
     }
     const nextOptions = normalizeModelOptions(nextPreset.model_options);
+    const modelName = selectProviderDefaultModel(nextPreset.default_model, nextOptions);
     form.setValues({
       vendor_selection: selection,
       api_base: nextPreset.api_base,
       api_key: '',
-      model_name: selectProviderDefaultModel(nextPreset.default_model, nextOptions),
+      model_name: modelName,
       model_input_mode: 'options',
       provider: nextPreset.client_provider,
       endpoint_profile: nextPreset.endpoint_profile ?? '',
       vendor_key: nextPreset.vendor_key,
       plan: nextPreset.plan,
     });
+    extension?.onModelNameCommit(modelName, previousModelName);
     form.clearValidate(['vendor_selection', 'api_base', 'api_key', 'model_name']);
     setModelOptions(nextOptions);
     setFetchStatus(describePresetStatus(nextPreset, '', nextOptions));
@@ -335,8 +360,6 @@ export function MediaModelConfigDialog({
   };
 
   const errors = validateMediaModelDraft(values, catalog, t);
-  const hasSavedTopicKey = modality === 'topic' && config.topic_has_api_key === true
-    && values.api_base === initialValues.api_base && values.vendor_selection === initialValues.vendor_selection;
   if (hasSavedTopicKey && !values.api_key.trim()) {
     delete errors.api_key;
   }
@@ -352,6 +375,7 @@ export function MediaModelConfigDialog({
           value={String(value ?? '')}
           protocol="openai"
           catalog={catalog}
+          loading={catalogLoading}
           includeOpenAIAccount={false}
           disabled={fieldDisabled}
           invalid={Boolean(error)}
@@ -376,6 +400,7 @@ export function MediaModelConfigDialog({
       component: 'input',
       required: true,
       placeholder: t('settingsPanel.fields.api_base.placeholder'),
+      onBlur: customDiscovery.onConnectionFieldBlur,
     });
   }
 
@@ -398,6 +423,7 @@ export function MediaModelConfigDialog({
       const nextOptions = updateModelOptions(nextPreset.model_options);
       setFetchStatus(describePresetStatus(nextPreset, nextValues.api_key, nextOptions));
     },
+    onBlur: customDiscovery.onConnectionFieldBlur,
   });
 
   formItems.push({
@@ -405,25 +431,33 @@ export function MediaModelConfigDialog({
     label: t('settingsPanel.models.model'),
     component: 'custom',
     required: true,
+    onBlur: (_modelName, nextValues) => extension?.onModelNameCommit(nextValues.model_name),
     render: ({ id, value, error, disabled: fieldDisabled, onChange, onBlur }) => (
       <ModelNameField
         id={id}
         value={String(value ?? '')}
         mode={values.model_input_mode}
-        options={modelOptions}
+        options={custom ? customDiscovery.options : modelOptions}
         disabled={fieldDisabled || !values.vendor_selection}
         invalid={Boolean(error)}
-        fetchStatus={fetchStatus}
-        fetching={fetching}
-        showRefresh={Boolean(preset)}
-        fetchDisabled={!isConnected || !preset?.models_endpoint || fetching || submitting || testing}
+        fetchStatus={custom ? customDiscovery.status : fetchStatus}
+        fetchStatusTone={custom ? customDiscovery.statusTone : 'neutral'}
+        fetching={custom ? customDiscovery.fetching : fetching}
+        showRefresh={Boolean(preset) || customDiscovery.supported}
+        fetchDisabled={
+          custom
+            ? !isConnected || customDiscovery.fetching || submitting || testing
+            : !isConnected || !preset?.models_endpoint || fetching || submitting || testing
+        }
         emptyText={t(
-          preset
-            ? (getPresetStatusKey(preset, values.api_key, []) ?? 'settingsPanel.models.noModelResults')
-            : 'settingsPanel.models.noModelResults',
+          custom
+            ? 'settingsPanel.models.customModelsUnavailable'
+            : preset
+              ? (getPresetStatusKey(preset, values.api_key, []) ?? 'settingsPanel.models.noModelResults')
+              : 'settingsPanel.models.noModelResults',
         )}
-        onOpen={openModelList}
-        onFetch={() => void fetchModels()}
+        onOpen={custom ? customDiscovery.ensureLoaded : openModelList}
+        onFetch={() => void (custom ? customDiscovery.refresh() : fetchModels())}
         onChange={onChange}
         onBlur={onBlur}
       />
@@ -450,31 +484,21 @@ export function MediaModelConfigDialog({
     ),
   });
 
-  const persist = async (draft: MediaModelDraft) => {
-    setSubmitting(true);
-    setSaveError('');
-    try {
-      const saveResult = await save(
-        buildMediaModelConfigUpdates(draft, catalog, modality, enableOnSave),
-        `settingsPanel.agent.${modality}`,
-      );
-      onSaved(saveResult);
-      onClose();
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : t('settingsPanel.feedback.saveFailed'));
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const persist = (draft: MediaModelDraft) => persistConfig(async () => {
+    const saveResult = await save(buildMediaModelConfigUpdates(draft, catalog, modality, enableOnSave),
+      `settingsPanel.agent.${modality}`);
+    onSaved(saveResult);
+  });
 
   const confirm = async () => {
+    setSaveError('');
+    const metadataValid = extension?.validate() ?? true;
     if (Object.keys(errors).length) {
       form.validate();
       return;
     }
     const result = form.validate();
-    if (!result.valid) return;
-    setSaveError('');
+    if (!result.valid || !metadataValid) return;
     setValidationFailure(null);
     if (!probeBeforeSave) {
       await persist(result.values);
@@ -520,6 +544,22 @@ export function MediaModelConfigDialog({
     }
   };
 
+  const formProps = {
+    form,
+    disabled: submitting || testing,
+    optionalText: t('common.optional'),
+    showOptional: false,
+    testIdPrefix: 'settings-agent-media-config-dialog',
+    rules: {
+      vendor_selection: [{ validator: () => errors.vendor_selection }],
+      api_base: [{ validator: () => errors.api_base }],
+      api_key: [{ validator: () => errors.api_key }],
+      model_name: [{ validator: () => errors.model_name }],
+      context_window_tokens: [{ validator: () => errors.context_window_tokens }],
+    },
+    items: formItems,
+  };
+
   return (
     <>
       <FormDialog
@@ -541,11 +581,7 @@ export function MediaModelConfigDialog({
         onConfirm={() => void confirm()}
         onCancel={requestClose}
       >
-        {catalogLoading ? (
-          <div className="settings-model-dialog__catalog-status" role="status" aria-live="polite" data-testid="settings-agent-media-config-dialog-catalog-loading">
-            {t('settingsPanel.models.catalogLoadingCustomAvailable')}
-          </div>
-        ) : null}
+        {extension?.render(closeBlocked)}
         {catalogError ? (
           <div
             className="settings-model-dialog__catalog-status settings-model-dialog__catalog-status--error"
@@ -562,20 +598,11 @@ export function MediaModelConfigDialog({
           </div>
         ) : null}
         <Form<MediaModelDraft>
-          form={form}
-          disabled={submitting || testing}
-          optionalText={t('common.optional')}
-          showOptional={false}
-          testIdPrefix="settings-agent-media-config-dialog"
-          rules={{
-            vendor_selection: [{ validator: () => errors.vendor_selection }],
-            api_base: [{ validator: () => errors.api_base }],
-            api_key: [{ validator: () => errors.api_key }],
-            model_name: [{ validator: () => errors.model_name }],
-            context_window_tokens: [{ validator: () => errors.context_window_tokens }],
-          }}
-          items={formItems}
+          {...formProps}
+          renderFields={extension ? formItems.filter((item) => item.name !== 'context_window_tokens').map((item) => item.name) : undefined}
         />
+        {extension?.renderDisplayName(closeBlocked)}
+        {extension ? <Form<MediaModelDraft> {...formProps} renderFields={['context_window_tokens']} /> : null}
         {saveError ? (
           <div className="settings-page__error" role="alert" data-testid="settings-agent-media-config-dialog-error">
             {saveError}

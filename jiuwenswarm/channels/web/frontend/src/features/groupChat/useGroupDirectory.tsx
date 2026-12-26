@@ -4,8 +4,10 @@ import { webClient } from '../../services/webClient';
 import { Dialog } from '../../components/ui/Dialog/Dialog';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
+import { isTransientManagementError, waitForClientContext } from '../../services/extensionsV2Api';
 import { groupChatClient, type GroupInfo } from './client';
 import { MemberPicker } from './MemberPicker';
+import { shouldReloadDirectoryForActiveGroup } from './state';
 
 /** Group list plus the create, rename, pin and delete flows shared by the chat sidebar and the open group. */
 export interface GroupDirectory {
@@ -49,6 +51,11 @@ export function useGroupDirectory({ activeGroupId, onSelect }: {
   const [lastUpdated, setLastUpdated] = useState<GroupInfo | null>(null);
   const pinnedSessions = useWorkspaceStore((state) => state.pinnedSessions);
   const alive = useRef(true);
+  const groupsRef = useRef<GroupInfo[]>(groups);
+  groupsRef.current = groups;
+  const activeGroupIdRef = useRef<string | undefined>(activeGroupId);
+  activeGroupIdRef.current = activeGroupId;
+  const lastReloadedActiveId = useRef<string | undefined>(undefined);
   const selectRef = useRef(onSelect);
   selectRef.current = onSelect;
 
@@ -58,7 +65,15 @@ export function useGroupDirectory({ activeGroupId, onSelect }: {
 
   const reload = useCallback(async () => {
     try {
-      const page = await groupChatClient.list({ limit: 50 });
+      let page;
+      try {
+        page = await groupChatClient.list({ limit: 50 });
+      } catch (reason) {
+        // A client-declarations swap during page load aborts in-flight reads; the list is
+        // still valid, so wait for the swap and read again instead of showing no groups.
+        if (!isTransientManagementError(reason) || !(await waitForClientContext())) throw reason;
+        page = await groupChatClient.list({ limit: 50 });
+      }
       if (!alive.current) return;
       setGroups(page.groups);
       setTotal(page.total);
@@ -69,10 +84,12 @@ export function useGroupDirectory({ activeGroupId, onSelect }: {
 
   useEffect(() => {
     alive.current = true;
+    lastReloadedActiveId.current = activeGroupIdRef.current;
     void reload();
     void useWorkspaceStore.getState().loadPinnedSessions();
     const stop = webClient.onStateChange((state) => {
       if (state !== 'ready') return;
+      lastReloadedActiveId.current = activeGroupIdRef.current;
       void reload();
       void useWorkspaceStore.getState().loadPinnedSessions();
     });
@@ -81,8 +98,15 @@ export function useGroupDirectory({ activeGroupId, onSelect }: {
 
   // Keep the list fresh when the open group changes (new group, member added elsewhere).
   useEffect(() => {
-    if (activeGroupId && !groups.some((item) => item.group_id === activeGroupId)) void reload();
-  }, [activeGroupId, groups, reload]);
+    if (!activeGroupId || groupsRef.current.some((item) => item.group_id === activeGroupId)) {
+      lastReloadedActiveId.current = undefined;
+      return;
+    }
+    if (shouldReloadDirectoryForActiveGroup(activeGroupId, groupsRef.current, lastReloadedActiveId.current)) {
+      lastReloadedActiveId.current = activeGroupId;
+      void reload();
+    }
+  }, [activeGroupId, reload]);
 
   const loadMore = useCallback(() => {
     if (loadingMore) return;
@@ -137,6 +161,7 @@ export function useGroupDirectory({ activeGroupId, onSelect }: {
       void useWorkspaceStore.getState().refreshWorkspaceData();
       if (!alive.current) return;
       setDeleteTarget(null);
+      lastReloadedActiveId.current = targetId;
       setGroups((current) => current.filter((item) => item.group_id !== targetId));
       setTotal((current) => Math.max(0, current - 1));
       if (targetId === activeGroupId) selectRef.current();

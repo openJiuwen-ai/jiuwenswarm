@@ -23,13 +23,9 @@ from jiuwenswarm.agents.harness.common.recommendation.llm_helpers import (
     extract_json_from_response,
     extract_output_text,
 )
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_agent_workspace_dir,
     get_deepagent_user_md_path,
-)
-from jiuwenswarm.server.runtime.session.session_history import load_history_records
-from jiuwenswarm.server.runtime.session.session_metadata import (
-    get_all_sessions_metadata,
 )
 
 _DRIFT_WEIGHTS = (0.4, 0.3, 0.3)
@@ -42,6 +38,11 @@ _MIN_DRIFT_EVIDENCE = 3
 _TOPIC_FETCH_MAX_CHARS = 1_000
 _POLICY_ID = "topic-starter-mvp-v3"
 _V4_SNAPSHOT_SCHEMA = "topic-starter-v4"
+# The v4 history state stores this token under ``schema_version``. The
+# profile_snapshot column mirrors it so snapshot lookups stay an indexed read.
+_V4_STATE_SCHEMA_VERSION = _V4_SNAPSHOT_SCHEMA
+# The projection only needs the two event types it binds; never dump the ledger.
+_PROJECTION_EVENT_QUERY_LIMIT = 1_000
 _ASCII_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]+")
 _EVENT_PAYLOAD_QUERY_FIELDS = frozenset(
     {
@@ -197,6 +198,46 @@ def compute_interest_drift(
         score=round(score, 12),
         should_update=score > _DRIFT_THRESHOLD,
     )
+
+
+def _state_schema_version(snapshot: dict[str, Any]) -> str | None:
+    """The kind marker persisted beside a snapshot; profile rows have none."""
+
+    value = snapshot.get("schema_version")
+    return value if isinstance(value, str) else None
+
+
+def prune_profile_snapshots(connection: sqlite3.Connection) -> int:
+    """Keep the newest profile snapshots and the newest v4 states, drop the rest.
+
+    Runs after every snapshot insert, so the table stays bounded even when no
+    read ever calls the hourly store prune. Legacy rows (schema_version NULL)
+    are treated as profile snapshots; the newest v4 row is backfilled at
+    migration, so the current state is always classified.
+    """
+
+    removed = 0
+    for where, params in (
+        ("schema_version = ?", (_V4_STATE_SCHEMA_VERSION,)),
+        ("schema_version IS NULL", ()),
+    ):
+        rows = connection.execute(
+            f"SELECT version FROM profile_snapshot WHERE {where} "
+            "ORDER BY version DESC",
+            params,
+        ).fetchall()
+        doomed = [
+            (int(row["version"]),)
+            for index, row in enumerate(rows)
+            if index >= _PROFILE_SNAPSHOT_KEEP
+        ]
+        if doomed:
+            connection.executemany(
+                "DELETE FROM profile_snapshot WHERE version = ?",
+                doomed,
+            )
+            removed += len(doomed)
+    return removed
 
 
 class TopicStarterStore:
@@ -387,20 +428,7 @@ class TopicStarterStore:
 
     @staticmethod
     def _prune_profile_snapshots(connection: sqlite3.Connection) -> int:
-        rows = connection.execute(
-            "SELECT version FROM profile_snapshot ORDER BY version DESC"
-        ).fetchall()
-        doomed = [
-            (int(row["version"]),)
-            for index, row in enumerate(rows)
-            if index >= _PROFILE_SNAPSHOT_KEEP
-        ]
-        if doomed:
-            connection.executemany(
-                "DELETE FROM profile_snapshot WHERE version = ?",
-                doomed,
-            )
-        return len(doomed)
+        return prune_profile_snapshots(connection)
 
     @staticmethod
     def _prune_short_intent(connection: sqlite3.Connection) -> int:
@@ -439,6 +467,34 @@ class TopicStarterStore:
                     evidence_until REAL NOT NULL,
                     snapshot_json TEXT NOT NULL
                 )
+                """
+            )
+            columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(profile_snapshot)")
+            }
+            if "schema_version" not in columns:
+                # v4 history rows and profile snapshots share this table. The
+                # column lets a lookup filter by kind without decoding every
+                # document; legacy rows stay NULL and are resolved on first read.
+                connection.execute(
+                    "ALTER TABLE profile_snapshot ADD COLUMN schema_version TEXT"
+                )
+                row = connection.execute(
+                    "SELECT version FROM profile_snapshot "
+                    "WHERE json_extract(snapshot_json, '$.schema_version') = ? "
+                    "ORDER BY version DESC LIMIT 1",
+                    (_V4_STATE_SCHEMA_VERSION,),
+                ).fetchone()
+                if row is not None:
+                    connection.execute(
+                        "UPDATE profile_snapshot SET schema_version = ? WHERE version = ?",
+                        (_V4_STATE_SCHEMA_VERSION, int(row["version"])),
+                    )
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_profile_snapshot_schema
+                ON profile_snapshot(schema_version, version DESC)
                 """
             )
             connection.execute(
@@ -525,16 +581,20 @@ class TopicStarterStore:
             }
             connection.execute(
                 """
-                INSERT INTO profile_snapshot(version, created_at, evidence_until, snapshot_json)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO profile_snapshot(
+                    version, created_at, evidence_until, snapshot_json, schema_version
+                )
+                VALUES (?, ?, ?, ?, ?)
                 """,
                 (
                     version,
                     created_at,
                     float(evidence_until),
                     json.dumps(stored, ensure_ascii=False),
+                    _state_schema_version(stored),
                 ),
             )
+            prune_profile_snapshots(connection)
         return stored
 
     def load_latest_snapshot(self) -> dict[str, Any] | None:
@@ -542,13 +602,19 @@ class TopicStarterStore:
 
         with self._connect() as connection:
             for row in connection.execute(
-                "SELECT snapshot_json FROM profile_snapshot ORDER BY version DESC"
+                "SELECT version, snapshot_json FROM profile_snapshot "
+                "WHERE schema_version IS NULL ORDER BY version DESC"
             ):
                 value = json.loads(row["snapshot_json"])
                 if (
                     isinstance(value, dict)
-                    and value.get("schema_version") == _V4_SNAPSHOT_SCHEMA
+                    and value.get("schema_version") == _V4_STATE_SCHEMA_VERSION
                 ):
+                    # Legacy v4 rows predate the column; classify on first read.
+                    connection.execute(
+                        "UPDATE profile_snapshot SET schema_version = ? WHERE version = ?",
+                        (_V4_STATE_SCHEMA_VERSION, int(row["version"])),
+                    )
                     continue
                 return value if isinstance(value, dict) else None
         return None
@@ -742,16 +808,22 @@ class TopicStarterStore:
         return result
 
     def intervened_prompts(self) -> set[tuple[str, str]]:
-        events = self.list_events()
-        bound_sessions = {
-            str(event.get("slate_id") or ""): str(event.get("session_id") or "")
-            for event in events
-            if event.get("event_type") == "session_bound"
-        }
+        bound_events = self.query_events(
+            event_type="session_bound",
+            limit=_PROJECTION_EVENT_QUERY_LIMIT,
+            newest_first=True,
+        )
+        bound_sessions: dict[str, str] = {}
+        for event in bound_events:
+            slate_id = str(event.get("slate_id") or "")
+            session_id = str(event.get("session_id") or "")
+            bound_sessions[slate_id] = session_id
         result: set[tuple[str, str]] = set()
-        for event in events:
-            if event.get("event_type") != "topic_click":
-                continue
+        for event in self.query_events(
+            event_type="topic_click",
+            limit=_PROJECTION_EVENT_QUERY_LIMIT,
+            newest_first=True,
+        ):
             slate_id = str(event.get("slate_id") or "")
             payload = event.get("payload")
             prompt = str(payload.get("prompt") or "").strip() if isinstance(payload, dict) else ""
@@ -766,42 +838,6 @@ def _read_user_memory() -> str:
         return path.read_text(encoding="utf-8")[:8000] if path.is_file() else ""
     except OSError:
         return ""
-
-
-def collect_user_evidence() -> list[dict[str, Any]]:
-    """Read a bounded user-owned view of existing openJiuwen session history."""
-
-    sessions, _ = get_all_sessions_metadata(limit=_MAX_SESSIONS, offset=0)
-    cutoff = time.time() - _LOOKBACK_SECONDS
-    evidence: list[dict[str, Any]] = []
-    for metadata in sessions:
-        session_id = str(metadata.get("session_id") or "").strip()
-        if not session_id:
-            continue
-        for record in load_history_records(session_id):
-            if str(record.get("role") or "").strip().lower() not in {"user", "human"}:
-                continue
-            content = str(record.get("content") or "").strip()[:_MAX_EVIDENCE_CHARS]
-            if not content:
-                continue
-            try:
-                timestamp = float(record.get("timestamp") or 0.0)
-            except (TypeError, ValueError):
-                timestamp = 0.0
-            if timestamp and timestamp < cutoff:
-                continue
-            record_id = str(record.get("id") or record.get("request_id") or len(evidence))
-            evidence.append(
-                {
-                    "evidence_id": f"{session_id}:{record_id}",
-                    "session_id": session_id,
-                    "content": content,
-                    "timestamp": timestamp,
-                    "source": "user_message",
-                }
-            )
-    evidence.sort(key=lambda item: float(item.get("timestamp") or 0.0))
-    return evidence[-_MAX_EVIDENCE:]
 
 
 async def _invoke_json(agent: Any, prompt: str, conversation_prefix: str) -> dict[str, Any] | None:
@@ -1634,7 +1670,7 @@ class TopicStarterService:
         all_evidence: list[dict[str, Any]],
         user_memory: str,
     ) -> dict[str, Any] | None:
-        snapshot = self.store.load_latest_snapshot()
+        snapshot = await asyncio.to_thread(self.store.load_latest_snapshot)
         evidence_until = float((snapshot or {}).get("evidence_until") or 0.0)
         delta = [
             item
@@ -1814,81 +1850,9 @@ class TopicStarterService:
             curated["drift_reference_evidence_ids"] = list(
                 (snapshot or {}).get("drift_reference_evidence_ids") or []
             )
-        return self.store.save_snapshot(curated, evidence_until=next_until)
-
-    async def get_topic_starters(self, session_id: str) -> dict[str, Any]:
-        intervened_prompts = self.store.intervened_prompts()
-        evidence: list[dict[str, Any]] = []
-        for item in collect_user_evidence():
-            prompt_key = (
-                str(item.get("session_id") or ""),
-                str(item.get("content") or "").strip(),
-            )
-            if prompt_key in intervened_prompts:
-                intervened_prompts.remove(prompt_key)
-                continue
-            evidence.append(item)
-        user_memory = _read_user_memory()
-        profile_required = bool(evidence or user_memory)
-        snapshot = await self._maybe_update_profile(evidence, user_memory)
-        if snapshot is None and profile_required:
-            return {"available": False, "reason": "profile_unavailable"}
-        profile_view = snapshot or {"version": 0, "interests": [], "evidence_labels": []}
-        today = datetime.now(timezone.utc).date().isoformat()
-        search_queries = _project_topic_slots(profile_view, evidence, user_memory)
-        selection_mode = (
-            "personalized_dynamic"
-            if any(slot.get("grounding_required") is True for slot in search_queries)
-            else "generic_dynamic"
+        return await asyncio.to_thread(
+            self.store.save_snapshot, curated, evidence_until=next_until
         )
-        negative_preferences = profile_view.get("negative_preferences")
-        if not isinstance(negative_preferences, list):
-            negative_preferences = []
-        generator_profile_view = {"negative_preferences": negative_preferences}
-        prompt = (
-            "根据冻结画像投影视图为空白新会话生成话题卡。必须严格按下列"
-            "冻结 TopicSlot 的顺序和 intent 分别搜索与输出："
-            f"{json.dumps(search_queries, ensure_ascii=False)}。"
-            "openJiuwen、话题卡、意图类别名是任务描述词，不是用户兴趣，"
-            "禁止作为检索词或话题主题。必须先调用可用的联网搜索工具，"
-            "必要时抓取网页，再根据真实检索结果写展示文案；不得用模型记忆补写最新事实。"
-            "必须避开画像投影视图中的 negative_preferences，不得换一个标题重复推荐同一内容。"
-            "标题不得互相重复。某槽缺少相关联网证据时可省略该槽；"
-            "不得更换槽位 intent，不得借用无关来源凑满四张。"
-            "最外层必须是 JSON 对象，不得直接输出数组，"
-            "格式为 {topics:[...]}；每个话题包含 id、title、prompt、intent、evidence，"
-            "evidence 必须是数组，其中每项至少包含 url、title、"
-            "retrieved_at，可得时补 published_at。\n\n"
-            f"当前日期: {today}\n"
-            f"画像投影视图: {json.dumps(generator_profile_view, ensure_ascii=False)}"
-        )
-        generated = await _invoke_json(self.generator_agent, prompt, "topic-generator")
-        topics, retrieval_health = await _eligible_topics(
-            (generated or {}).get("topics"),
-            search_queries,
-            self.fetch_page,
-        )
-        if len(topics) != 4:
-            return {
-                "available": False,
-                "reason": "insufficient_grounded_topics",
-                "profile_version": int(profile_view.get("version") or 0),
-                "policy_id": _POLICY_ID,
-                "selection_mode": selection_mode,
-                "retrieval_health": retrieval_health,
-            }
-        generated_at = time.time()
-        return {
-            "available": True,
-            "slate_id": f"slate-{uuid.uuid4().hex}",
-            "session_id": session_id,
-            "profile_version": int(profile_view.get("version") or 0),
-            "policy_id": _POLICY_ID,
-            "selection_mode": selection_mode,
-            "retrieval_health": retrieval_health,
-            "generated_at": generated_at,
-            "topics": topics,
-        }
 
     def record_event(self, event: dict[str, Any]) -> bool:
         return self.store.record_event(event)
@@ -1940,9 +1904,10 @@ def _build_topic_starter_agents() -> tuple[Any, Any, Any]:
     search_tools = []
     if any(os.environ.get(name) for name in ("BOCHA_API_KEY", "PERPLEXITY_API_KEY", "SERPER_API_KEY", "JINA_API_KEY")):
         search_tools.append(mcp_paid_search)
-    if str(os.environ.get("FREE_SEARCH_DDG_ENABLED") or "").lower() in {"1", "true", "yes", "on", "enabled"} or str(
-        os.environ.get("FREE_SEARCH_BING_ENABLED") or ""
-    ).lower() in {"1", "true", "yes", "on", "enabled"}:
+    if any(
+        str(os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on", "enabled"}
+        for name in ("FREE_SEARCH_DDG_ENABLED", "FREE_SEARCH_BING_ENABLED")
+    ):
         search_tools.append(mcp_free_search)
     if not search_tools:
         return curator, None, fetch_page

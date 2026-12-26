@@ -1,5 +1,6 @@
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -286,7 +287,8 @@ def test_team_plan_mode_sets_spec_field_without_metadata_package():
     assert "team_plan" not in spec.metadata
 
 
-def test_team_mode_does_not_enable_team_plan():
+@pytest.mark.parametrize("mode", ["team", "code.team"])
+def test_non_plan_team_modes_do_not_enable_team_plan(mode):
     from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
 
@@ -296,22 +298,7 @@ def test_team_mode_does_not_enable_team_plan():
         enable_team_plan=False,
     )
 
-    TeamManager.apply_team_plan_mode(spec, request_metadata={"mode": "team"})
-
-    assert spec.enable_team_plan is False
-
-
-def test_code_team_mode_does_not_enable_team_plan():
-    from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
-    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
-
-    spec = TeamAgentSpec.model_construct(
-        team_name="demo_team",
-        agents={},
-        enable_team_plan=False,
-    )
-
-    TeamManager.apply_team_plan_mode(spec, request_metadata={"mode": "code.team"})
+    TeamManager.apply_team_plan_mode(spec, request_metadata={"mode": mode})
 
     assert spec.enable_team_plan is False
 
@@ -649,21 +636,74 @@ def test_agent_ws_resuming_tool_interrupt_recognizes_evolution_interrupt_approva
     assert not is_interrupt_resume_payload(passive_params)
 
 
-def test_build_inputs_maps_team_plan_confirm_interrupt_answers_to_interactive_input(monkeypatch):
+@pytest.fixture(
+    params=[
+        pytest.param(
+            ("Approve", "", {"approved": True, "auto_confirm": False, "feedback": ""}),
+            id="tui-approve",
+        ),
+        pytest.param(
+            (
+                "plan_execute",
+                "",
+                {"approved": True, "auto_confirm": False, "feedback": "", "plan_execute": True},
+            ),
+            id="execute",
+        ),
+        pytest.param(
+            (
+                "plan_skip",
+                "",
+                {
+                    "approved": False,
+                    "auto_confirm": False,
+                    "feedback": "用户选择跳过本次计划审批，暂不执行，也未提出修改意见。",
+                    "plan_skip": True,
+                },
+            ),
+            id="skip",
+        ),
+        pytest.param(
+            (
+                "plan_revise",
+                "把任务拆得再细一点",
+                {
+                    "approved": False,
+                    "auto_confirm": False,
+                    "feedback": "把任务拆得再细一点",
+                    "plan_revise": True,
+                },
+            ),
+            id="revise",
+        ),
+    ],
+)
+def team_plan_approval_answer(request):
+    """Cover Web plan actions while retaining the TUI approval contract."""
+    return request.param
+
+
+@pytest.mark.parametrize("mode", ["team.work.plan", "team.code.plan"])
+def test_build_inputs_maps_team_plan_confirm_interrupt_answers_to_interactive_input(
+    monkeypatch,
+    mode,
+    team_plan_approval_answer,
+):
     from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
     from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
 
     monkeypatch.setattr(interface_module, "get_config", lambda: {"preferred_language": "zh"})
     monkeypatch.setattr(interface_module, "get_memory_mode", lambda _config: "disabled")
 
-    answers = [{"selected_options": ["Approve"], "custom_input": ""}]
+    selected_option, custom_input, expected_payload = team_plan_approval_answer
+    answers = [{"selected_options": [selected_option], "custom_input": custom_input}]
     request = AgentRequest(
         request_id="req-answer",
         channel_id="tui",
         session_id="team-session",
         params={
             "query": "",
-            "mode": "team.plan",
+            "mode": mode,
             "request_id": "exit_plan_mode_call_1",
             "answers": answers,
             "source": "confirm_interrupt",
@@ -677,16 +717,13 @@ def test_build_inputs_maps_team_plan_confirm_interrupt_answers_to_interactive_in
 
     assert isinstance(inputs["query"], InteractiveInput)
     assert inputs["query"].user_inputs == {
-        "exit_plan_mode_call_1": {
-            "approved": True,
-            "auto_confirm": False,
-            "feedback": "",
-        }
+        "exit_plan_mode_call_1": expected_payload,
     }
     assert raw_query.text is inputs["query"]
 
 
-def test_build_inputs_maps_team_plan_reject_answers_to_interactive_input(monkeypatch):
+@pytest.mark.parametrize("mode", ["team.plan", "team.work.plan", "team.code.plan"])
+def test_build_inputs_maps_team_plan_reject_answers_to_interactive_input(monkeypatch, mode):
     from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
     from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
 
@@ -699,7 +736,7 @@ def test_build_inputs_maps_team_plan_reject_answers_to_interactive_input(monkeyp
         session_id="team-session",
         params={
             "query": "",
-            "mode": "team.plan",
+            "mode": mode,
             "request_id": "exit_plan_mode_call_1",
             "answers": [{"selected_options": ["Reject"], "custom_input": "把任务拆得再细一点"}],
             "source": "confirm_interrupt",
@@ -845,7 +882,12 @@ def test_build_inputs_drops_bare_other_without_custom_input(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_answer_routes_team_plan_confirm_interrupt_to_adapter(monkeypatch):
+@pytest.mark.parametrize("mode", ["team.work.plan", "team.code.plan"])
+async def test_chat_answer_routes_team_plan_confirm_interrupt_to_adapter(
+    monkeypatch,
+    mode,
+    team_plan_approval_answer,
+):
     from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
 
     class FakeAdapter:
@@ -865,6 +907,7 @@ async def test_chat_answer_routes_team_plan_confirm_interrupt_to_adapter(monkeyp
     fake_adapter = FakeAdapter()
     monkeypatch.setattr(interface_module, "create_adapter", lambda _sdk, mode="agent": fake_adapter)
 
+    selected_option, custom_input, _expected_payload = team_plan_approval_answer
     request = AgentRequest(
         request_id="req-answer",
         req_method=ReqMethod.CHAT_ANSWER,
@@ -872,9 +915,9 @@ async def test_chat_answer_routes_team_plan_confirm_interrupt_to_adapter(monkeyp
         session_id="team-session",
         params={
             "query": "",
-            "mode": "team.plan",
+            "mode": mode,
             "request_id": "exit_plan_mode_call_1",
-            "answers": [{"selected_options": ["Approve"], "custom_input": ""}],
+            "answers": [{"selected_options": [selected_option], "custom_input": custom_input}],
             "source": "confirm_interrupt",
             "plan_approval_kind": "plan_approval",
             "plan_content": "# Team Plan",
@@ -890,8 +933,11 @@ async def test_chat_answer_routes_team_plan_confirm_interrupt_to_adapter(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["team.work.plan", "team.code.plan"])
 async def test_process_message_stream_routes_team_plan_confirm_interrupt_as_team_follow_up(
     monkeypatch,
+    mode,
+    team_plan_approval_answer,
 ):
     from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
     from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
@@ -950,15 +996,16 @@ async def test_process_message_stream_routes_team_plan_confirm_interrupt_as_team
         lambda _channel_id: FakeTeamManager(),
     )
 
+    selected_option, custom_input, expected_payload = team_plan_approval_answer
     request = AgentRequest(
         request_id="req-stream-answer",
         channel_id="tui",
         session_id="team-session",
         params={
             "query": "",
-            "mode": "team.plan",
+            "mode": mode,
             "request_id": "exit_plan_mode_call_1",
-            "answers": [{"selected_options": ["Approve"], "custom_input": ""}],
+            "answers": [{"selected_options": [selected_option], "custom_input": custom_input}],
             "source": "confirm_interrupt",
             "plan_approval_kind": "plan_approval",
             "plan_content": "# Team Plan",
@@ -975,10 +1022,12 @@ async def test_process_message_stream_routes_team_plan_confirm_interrupt_as_team
     assert FakeSessionManager.submit_task_calls == []
     assert len(FakeTeamManager.interact_calls) == 0
     assert isinstance(fake_adapter.seen_inputs["query"], InteractiveInput)
-    assert fake_adapter.seen_inputs["query"].user_inputs["exit_plan_mode_call_1"]["approved"] is True
+    assert fake_adapter.seen_inputs["query"].user_inputs == {"exit_plan_mode_call_1": expected_payload}
+    assert request.params["mode"] == mode
     assert chunks[0].payload == {"event_type": "chat.done"}
-    assert chunks[0].is_complete is True
+    assert chunks[0].is_complete is False
     assert chunks[-1].is_complete is True
+    assert sum(chunk.is_complete for chunk in chunks) == 1
 
 
 def test_deliver_control_input_uses_existing_adapter_without_opening_work_turn(monkeypatch):
@@ -1116,144 +1165,104 @@ async def test_process_message_stream_persists_team_ask_user_answer_with_origina
     assert any(chunk.payload.get("event_type") == "chat.final" for chunk in chunks)
 
 
-@pytest.mark.asyncio
-async def test_process_message_stream_routes_web_evolution_interrupt_without_user_history(
-    monkeypatch,
-):
-    from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
-    from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
-
-    class FakeSessionManager:
-        @staticmethod
-        def get_session_id(session_id=None):
-            return session_id or "default"
-
-        @staticmethod
-        async def submit_task(_session_id, task_factory):
-            await task_factory()
-
-    class FakeAdapter:
-        seen_inputs = None
-
-        @staticmethod
-        async def process_message_stream_impl(*_args, **_kwargs):
-            _request, inputs = _args
-            FakeAdapter.seen_inputs = inputs
-            yield AgentResponseChunk(
-                request_id="req-stream-answer",
-                channel_id="web",
-                payload={"event_type": "chat.done"},
-                is_complete=True,
-            )
-
-    history_records = []
-
-    monkeypatch.setattr(interface_module, "SessionManager", FakeSessionManager)
-    monkeypatch.setattr(interface_module, "get_config", lambda: {"preferred_language": "zh"})
-    monkeypatch.setattr(interface_module, "get_memory_mode", lambda _config: "disabled")
-    monkeypatch.setattr(
-        interface_module.JiuWenSwarm,
-        "_ensure_adapter",
-        lambda self, mode="agent": FakeAdapter(),
-    )
-    monkeypatch.setattr(
-        interface_module,
-        "append_history_record",
-        lambda **kwargs: history_records.append(kwargs),
-    )
-
-    request = AgentRequest(
-        request_id="req-stream-answer",
-        channel_id="web",
-        session_id="web-session",
-        params={
-            "query": "",
-            "mode": "agent.plan",
-            "request_id": "call_evolve_1",
-            "answers": [{"selected_options": ["allow_always"], "custom_input": ""}],
-            "source": "evolution_interrupt",
-            "approval_kind": "evolve",
-        },
-        is_stream=True,
-    )
-
-    async def collect_chunks():
-        return [chunk async for chunk in interface_module.JiuWenSwarm().process_message_stream(request)]
-
-    chunks = await collect_chunks()
-
-    assert isinstance(FakeAdapter.seen_inputs["query"], InteractiveInput)
-    assert FakeAdapter.seen_inputs["query"].user_inputs == {
-        "call_evolve_1": {"action": "allow_always"}
-    }
-    assert [record for record in history_records if record["role"] == "user"] == []
-    assert chunks[0].payload == {"event_type": "chat.done"}
-    assert chunks[-1].is_complete is True
-
-
-@pytest.mark.asyncio
-async def test_process_message_stream_keeps_passive_evolution_approval_as_user_history(
-    monkeypatch,
-):
-    from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
-    from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
-
-    class FakeSessionManager:
-        @staticmethod
-        def get_session_id(session_id=None):
-            return session_id or "default"
-
-        @staticmethod
-        async def submit_task(_session_id, task_factory):
-            await task_factory()
-
-    class FakeAdapter:
-        seen_inputs = None
-
-        @staticmethod
-        async def process_message_stream_impl(*_args, **_kwargs):
-            _request, inputs = _args
-            FakeAdapter.seen_inputs = inputs
-            yield AgentResponseChunk(
-                request_id="req-stream-answer",
-                channel_id="web",
-                payload={"event_type": "chat.done"},
-                is_complete=True,
-            )
-
-    history_records = []
-
-    monkeypatch.setattr(interface_module, "SessionManager", FakeSessionManager)
-    monkeypatch.setattr(interface_module, "get_config", lambda: {"preferred_language": "zh"})
-    monkeypatch.setattr(interface_module, "get_memory_mode", lambda _config: "disabled")
-    monkeypatch.setattr(
-        interface_module.JiuWenSwarm,
-        "_ensure_adapter",
-        lambda self, mode="agent": FakeAdapter(),
-    )
-    monkeypatch.setattr(
-        interface_module,
-        "append_history_record",
-        lambda **kwargs: history_records.append(kwargs),
-    )
-
-    request = AgentRequest(
-        request_id="req-stream-answer",
-        channel_id="web",
-        session_id="web-session",
-        params={
-            "query": "",
-            "mode": "agent.plan",
-            "request_id": "regular_evolve_1",
-            "answers": [{"selected_options": ["allow_always"], "custom_input": ""}],
-            "source": "skill_evolution_approval",
-            "approval_schema": "openjiuwen.skill_evolution_approval.v1",
-            "evolution_meta": {
-                "event_kind": "approval",
-                "rail_kind": "regular",
+@pytest.mark.parametrize(
+    ("params", "expected_user_inputs", "expected_first_payload", "expects_user_history"),
+    [
+        pytest.param(
+            {
+                "query": "",
+                "mode": "agent.plan",
+                "request_id": "call_evolve_1",
+                "answers": [{"selected_options": ["allow_always"], "custom_input": ""}],
+                "source": "evolution_interrupt",
                 "approval_kind": "evolve",
             },
-        },
+            {"call_evolve_1": {"action": "allow_always"}},
+            {"event_type": "chat.done"},
+            False,
+            id="interrupt_resume",
+        ),
+        pytest.param(
+            {
+                "query": "",
+                "mode": "agent.plan",
+                "request_id": "regular_evolve_1",
+                "answers": [{"selected_options": ["allow_always"], "custom_input": ""}],
+                "source": "skill_evolution_approval",
+                "approval_schema": "openjiuwen.skill_evolution_approval.v1",
+                "evolution_meta": {
+                    "event_kind": "approval",
+                    "rail_kind": "regular",
+                    "approval_kind": "evolve",
+                },
+            },
+            None,
+            None,
+            True,
+            id="passive_approval",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_process_message_stream_routes_evolution_approval_answers_by_source(
+    monkeypatch,
+    params,
+    expected_user_inputs,
+    expected_first_payload,
+    expects_user_history,
+):
+    """Route evolution approval answers by source.
+
+    Interrupt-resume answers reach the adapter without user history, while
+    passive skill evolution approvals are persisted as user history.
+    """
+    from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
+    from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
+
+    class FakeSessionManager:
+        @staticmethod
+        def get_session_id(session_id=None):
+            return session_id or "default"
+
+        @staticmethod
+        async def submit_task(_session_id, task_factory):
+            await task_factory()
+
+    class FakeAdapter:
+        seen_inputs = None
+
+        @staticmethod
+        async def process_message_stream_impl(*_args, **_kwargs):
+            _request, inputs = _args
+            FakeAdapter.seen_inputs = inputs
+            yield AgentResponseChunk(
+                request_id="req-stream-answer",
+                channel_id="web",
+                payload={"event_type": "chat.done"},
+                is_complete=True,
+            )
+
+    history_records = []
+
+    monkeypatch.setattr(interface_module, "SessionManager", FakeSessionManager)
+    monkeypatch.setattr(interface_module, "get_config", lambda: {"preferred_language": "zh"})
+    monkeypatch.setattr(interface_module, "get_memory_mode", lambda _config: "disabled")
+    monkeypatch.setattr(
+        interface_module.JiuWenSwarm,
+        "_ensure_adapter",
+        lambda self, mode="agent": FakeAdapter(),
+    )
+    monkeypatch.setattr(
+        interface_module,
+        "append_history_record",
+        lambda **kwargs: history_records.append(kwargs),
+    )
+
+    request = AgentRequest(
+        request_id="req-stream-answer",
+        channel_id="web",
+        session_id="web-session",
+        params=params,
         is_stream=True,
     )
 
@@ -1263,7 +1272,15 @@ async def test_process_message_stream_keeps_passive_evolution_approval_as_user_h
     chunks = await collect_chunks()
 
     assert isinstance(FakeAdapter.seen_inputs["query"], InteractiveInput)
-    assert [record for record in history_records if record["role"] == "user"]
+    if expected_user_inputs is not None:
+        assert FakeAdapter.seen_inputs["query"].user_inputs == expected_user_inputs
+    user_history = [record for record in history_records if record["role"] == "user"]
+    if expects_user_history:
+        assert user_history
+    else:
+        assert user_history == []
+    if expected_first_payload is not None:
+        assert chunks[0].payload == expected_first_payload
     assert chunks[-1].is_complete is True
 
 
@@ -1436,9 +1453,10 @@ async def test_process_message_stream_treats_team_plan_confirm_resume_as_team_fo
     assert FakeSessionManager.submit_task_calls == []
     assert len(FakeTeamManager.interact_calls) == 0
     assert chunks[0].payload == {"event_type": "chat.done"}
-    assert chunks[0].is_complete is True
+    assert chunks[0].is_complete is False
     assert chunks[-1].payload == {"is_complete": True}
     assert chunks[-1].is_complete is True
+    assert sum(chunk.is_complete for chunk in chunks) == 1
 
 
 @pytest.mark.asyncio
@@ -1599,7 +1617,7 @@ async def test_deep_adapter_registers_evolution_interrupt_rail_before_skill_evol
 ):
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
-    class FakeSkillEvolutionRail:
+    class FakeUnifiedEvolutionRail:
         pass
 
     class FakeEvolutionInterruptRail:
@@ -1617,6 +1635,10 @@ async def test_deep_adapter_registers_evolution_interrupt_rail_before_skill_evol
         def __init__(self):
             self.registered = []
             self.ability_manager = FakeAbilityManager()
+
+        def add_rail(self, rail):
+            self.registered.append(rail)
+            return self
 
         async def register_rail(self, rail):
             self.registered.append(rail)
@@ -1646,17 +1668,17 @@ async def test_deep_adapter_registers_evolution_interrupt_rail_before_skill_evol
     monkeypatch.setattr(adapter, "_build_task_planning_rail", lambda: None)
     monkeypatch.setattr(adapter, "_handle_memory_rail_by_config", _noop)
     monkeypatch.setattr(adapter, "_handle_external_memory_rail_by_config", _noop)
-    monkeypatch.setattr(interface_deep_module, "SkillEvolutionRail", FakeSkillEvolutionRail)
+    monkeypatch.setattr(interface_deep_module, "UnifiedEvolutionRail", FakeUnifiedEvolutionRail)
     monkeypatch.setattr(interface_deep_module, "EvolutionInterruptRail", FakeEvolutionInterruptRail)
     monkeypatch.setattr(interface_deep_module, "SubagentRail", FakeSubagentRail)
 
     async def _fake_configure(agent, **_kwargs):
         await agent.register_rail(FakeEvolutionInterruptRail())
-        await agent.register_rail(FakeSkillEvolutionRail())
+        await agent.register_rail(FakeUnifiedEvolutionRail())
 
     monkeypatch.setattr(
         interface_deep_module,
-        "configure_skill_evolution_runtime",
+        "configure_unified_evolution_runtime",
         _fake_configure,
     )
 
@@ -1666,10 +1688,10 @@ async def test_deep_adapter_registers_evolution_interrupt_rail_before_skill_evol
     interrupt_index = next(
         index for index, rail in enumerate(registered) if isinstance(rail, FakeEvolutionInterruptRail)
     )
-    skill_evolution_index = next(
-        index for index, rail in enumerate(registered) if isinstance(rail, FakeSkillEvolutionRail)
+    unified_evolution_index = next(
+        index for index, rail in enumerate(registered) if isinstance(rail, FakeUnifiedEvolutionRail)
     )
-    assert interrupt_index < skill_evolution_index
+    assert interrupt_index < unified_evolution_index
 
 
 def test_deep_adapter_build_agent_rails_adds_ask_user_for_agent_modes(monkeypatch):
@@ -1696,12 +1718,12 @@ def test_deep_adapter_build_agent_rails_adds_ask_user_for_agent_modes(monkeypatc
     monkeypatch.setattr(adapter, "_build_response_prompt_rail", lambda: None)
     monkeypatch.setattr(adapter, "_build_task_planning_rail", lambda: None)
     monkeypatch.setattr(adapter, "_build_security_rail", lambda: None)
-    monkeypatch.setattr(adapter, "_build_circuit_breaker_rail", lambda: None)
+    monkeypatch.setattr(adapter, "_build_circuit_breaker_rail", lambda **_kwargs: None)
     monkeypatch.setattr(adapter, "_build_avatar_rail", lambda: None)
     monkeypatch.setattr(adapter, "_build_subagent_rail", lambda **_kwargs: None)
     monkeypatch.setattr(adapter, "_build_skill_rail", lambda **_kwargs: None)
     monkeypatch.setattr(adapter, "_build_skill_retrieval_prompt_rail", lambda: None)
-    monkeypatch.setattr(adapter, "_build_symphony_orchestration_rail", lambda: orchestration_rail)
+    monkeypatch.setattr(adapter, "_build_symphony_orchestration_rail", lambda *, compact=False: orchestration_rail)
     monkeypatch.setattr(adapter, "_build_structured_ask_user_rail", lambda: ask_user_rail)
     monkeypatch.setattr(
         interface_deep_module,
@@ -2006,18 +2028,20 @@ async def test_deep_adapter_reconfigures_plan_evolution_rails_idempotently(
     )
     assert (
         sum(
-            _is_regular_skill_evolution_rail(rail)
+            isinstance(rail, interface_deep_module.UnifiedEvolutionRail)
             for rail in registered
         )
         == 1
     )
-    skill_evolution_rail = next(
-        rail
-        for rail in registered
-        if _is_regular_skill_evolution_rail(rail)
+    assert adapter.evolution_manager is not None
+    assert (
+        adapter.evolution_manager.get_module(interface_deep_module.SKILL_EVOLUTION_MODULE_ID)
+        is not None
     )
-    assert skill_evolution_rail.signal_trigger is False
-    assert skill_evolution_rail.review_trigger is True
+    assert (
+        adapter.evolution_manager.get_module(interface_deep_module.SKILL_CREATE_MODULE_ID)
+        is not None
+    )
 
 
 @pytest.mark.asyncio
@@ -2104,31 +2128,35 @@ async def test_deep_adapter_rebuilds_plan_evolution_rails_when_language_changes(
     monkeypatch.setattr(adapter, "_resolve_runtime_language", lambda: language)
 
     await adapter._ensure_active_evolution_rails_registered()
-    first_rail = adapter._skill_evolution_rail
+    first_rail = adapter._unified_evolution_rail
+    first_manager = adapter.evolution_manager
     assert first_rail is not None
-    assert getattr(first_rail, "_language") == "cn"
+    assert first_manager is not None
+    assert first_manager.language == "cn"
+    assert adapter._evolution_interrupt_rail is not None
+    assert adapter._evolution_interrupt_rail.language == "cn"
 
     language = "en"
     await adapter._ensure_active_evolution_rails_registered()
 
     registered = adapter._instance._registered_rails
-    skill_rails = [
+    unified_rails = [
         rail
         for rail in registered
-        if _is_regular_skill_evolution_rail(rail)
+        if isinstance(rail, interface_deep_module.UnifiedEvolutionRail)
     ]
     interrupt_rails = [
         rail
         for rail in registered
         if isinstance(rail, interface_deep_module.EvolutionInterruptRail)
     ]
-    assert len(skill_rails) == 1
+    assert len(unified_rails) == 1
     assert len(interrupt_rails) == 1
-    assert skill_rails[0] is not first_rail
-    assert getattr(skill_rails[0], "_language") == "en"
-    assert first_rail in adapter._instance.unregistered
-    assert first_rail not in adapter._instance._stale_rails
-    assert adapter._skill_evolution_rail is skill_rails[0]
+    assert unified_rails[0] is first_rail
+    assert adapter.evolution_manager is first_manager
+    assert first_manager.language == "en"
+    assert interrupt_rails[0].language == "en"
+    assert adapter._unified_evolution_rail is unified_rails[0]
     assert adapter._evolution_interrupt_rail is interrupt_rails[0]
 
 
@@ -2362,107 +2390,79 @@ async def test_build_inputs_omits_cwd_when_workspace_dir_unset(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_handle_stream_accepts_team_mode_without_sub_mode(monkeypatch):
-    monkeypatch.setattr(
-        agent_ws_server_module,
-        "encode_agent_chunk_for_wire",
-        fake_encode_agent_chunk_for_wire,
-    )
+    class FakeAgent:
+        def get_instance(self):
+            return self
+
+        async def process_message_stream(self, request):
+            yield AgentResponseChunk(
+                request_id=request.request_id, channel_id=request.channel_id,
+                payload={"event_type": "chat.done"}, is_complete=True,
+            )
+
+    calls = []
+    async def get_agent(channel_id, mode, project_dir=None, sub_mode=None, *, request=None):
+        calls.append((channel_id, mode, sub_mode))
+        return FakeAgent()
+
     server = AgentWebSocketServerHarness()
+    monkeypatch.setattr(server.get_agent_manager(), "get_agent", get_agent)
     fake_ws = FakeWebSocket()
     request = AgentRequest(
-        request_id="req-team",
-        channel_id="feishu",
-        params={"mode": "team", "query": "hello"},
-        is_stream=True,
+        request_id="req-team", channel_id='feishu',
+        params={"mode": 'team', "query": "hello"}, is_stream=True,
     )
-    streamed: list[AgentRequest] = []
-
-    async def fake_stream(incoming, **kwargs):
-        del kwargs
-        streamed.append(incoming)
-        yield RuntimeEvent(
-            request_id=incoming.request_id,
-            channel_id=incoming.channel_id,
-            session_id=incoming.session_id,
-            payload={"event_type": "chat.done"},
-            is_complete=True,
-        )
-
-    monkeypatch.setattr(server._runtime, "stream", fake_stream)
-    async def _no_resume(_request):
-        return None
-
-    monkeypatch.setattr(server, "_open_session_message_resume", _no_resume)
-    monkeypatch.setattr(server, "_skips_session_lifecycle_guard", lambda _request: True)
-
     await server.handle_stream_for_test(fake_ws, request, asyncio.Lock())
 
-    mode, sub_mode, _canonical = resolve_agent_request_mode(request.params.get("mode"))
-    assert streamed == [request]
-    assert mode == "team"
-    assert sub_mode is None
-    assert request.params["mode"] == "team"
-    assert fake_ws.sent == [
-        {
-            "response_id": "req-team",
-            "sequence": 0,
-            "payload": {"event_type": "chat.done"},
-            "is_complete": True,
-        }
-    ]
+    assert calls == [('feishu', 'team', None)], fake_ws.sent
+    assert request.params["mode"] == 'team'
+    from e2a.wire_codec import parse_agent_server_wire_chunk
 
+    assert len(fake_ws.sent) == 1
+    wire = fake_ws.sent[0]
+    assert wire["response_id"] == "req-team"
+    chunk = parse_agent_server_wire_chunk(wire)
+    assert chunk.request_id == "req-team"
+    assert chunk.payload == {"event_type": "chat.done"}
+    assert chunk.is_complete is True
 
 @pytest.mark.asyncio
 async def test_handle_stream_accepts_code_team_sub_mode(monkeypatch):
-    monkeypatch.setattr(
-        agent_ws_server_module,
-        "encode_agent_chunk_for_wire",
-        fake_encode_agent_chunk_for_wire,
-    )
+    class FakeAgent:
+        def get_instance(self):
+            return self
+
+        async def process_message_stream(self, request):
+            yield AgentResponseChunk(
+                request_id=request.request_id, channel_id=request.channel_id,
+                payload={"event_type": "chat.done"}, is_complete=True,
+            )
+
+    calls = []
+    async def get_agent(channel_id, mode, project_dir=None, sub_mode=None, *, request=None):
+        calls.append((channel_id, mode, sub_mode))
+        return FakeAgent()
+
     server = AgentWebSocketServerHarness()
+    monkeypatch.setattr(server.get_agent_manager(), "get_agent", get_agent)
     fake_ws = FakeWebSocket()
     request = AgentRequest(
-        request_id="req-code-team",
-        channel_id="tui",
-        params={"mode": "code.team", "query": "hello"},
-        is_stream=True,
+        request_id="req-team", channel_id='tui',
+        params={"mode": 'code.team', "query": "hello"}, is_stream=True,
     )
-    streamed: list[AgentRequest] = []
-
-    async def fake_stream(incoming, **kwargs):
-        del kwargs
-        streamed.append(incoming)
-        yield RuntimeEvent(
-            request_id=incoming.request_id,
-            channel_id=incoming.channel_id,
-            session_id=incoming.session_id,
-            payload={"event_type": "chat.done"},
-            is_complete=True,
-        )
-
-    monkeypatch.setattr(server._runtime, "stream", fake_stream)
-    async def _no_resume(_request):
-        return None
-
-    monkeypatch.setattr(server, "_open_session_message_resume", _no_resume)
-    monkeypatch.setattr(server, "_skips_session_lifecycle_guard", lambda _request: True)
-
     await server.handle_stream_for_test(fake_ws, request, asyncio.Lock())
 
-    mode, sub_mode, _canonical = resolve_agent_request_mode(request.params.get("mode"))
-    assert streamed == [request]
-    assert mode == "code"
-    assert sub_mode == "team"
-    assert request.params["mode"] == "code.team"
-    assert fake_ws.sent == [
-        {
-            "response_id": "req-code-team",
-            "sequence": 0,
-            "payload": {"event_type": "chat.done"},
-            "is_complete": True,
-        }
-    ]
+    assert calls == [('tui', 'code', 'team')], fake_ws.sent
+    assert request.params["mode"] == 'code.team'
+    from e2a.wire_codec import parse_agent_server_wire_chunk
 
+    assert len(fake_ws.sent) == 1
+    wire = fake_ws.sent[0]
+    assert wire["response_id"] == "req-team"
+    chunk = parse_agent_server_wire_chunk(wire)
+    assert chunk.request_id == "req-team"
+    assert chunk.payload == {"event_type": "chat.done"}
+    assert chunk.is_complete is True
 
 @pytest.mark.asyncio
 async def test_agent_manager_creates_code_adapter_for_code_team(monkeypatch):
@@ -2649,6 +2649,40 @@ def _fake_ttse_agent_instance():
     return FakeInstance()
 
 
+def test_mark_ttse_commit_tool_stays_direct_when_evolve_enabled(monkeypatch):
+    consult = SimpleNamespace(name="ttse_consult", exposure="deferred", declared=None)
+    commit = SimpleNamespace(name="commit_ttse_induction", exposure="deferred", declared=None)
+
+    def _declare(card):
+        def set_declared(value, _card=card):
+            _card.declared = value
+        return set_declared
+
+    consult.set_exposure_declared = _declare(consult)
+    commit.set_exposure_declared = _declare(commit)
+
+    class _Manager:
+        @staticmethod
+        def list():
+            return [consult, commit]
+
+    adapter = interface_deep_module.JiuWenSwarmDeepAdapter()
+    adapter._instance = SimpleNamespace(ability_manager=_Manager())
+    adapter._ttse_rail = object()
+    adapter._config_cache = {
+        "ttse": {"enabled": True, "evolve_enabled": True, "inject_enabled": False},
+    }
+    adapter._config_base_cache = adapter._config_cache
+    monkeypatch.setattr(interface_deep_module, "get_progressive_tool_enabled", lambda _cfg: True)
+    monkeypatch.setattr(interface_deep_module, "get_config", lambda: {})
+
+    adapter._mark_ttse_consult_direct_exposure()
+
+    assert consult.exposure == "deferred"
+    assert commit.exposure is interface_deep_module.ToolExposure.DIRECT
+    assert commit.declared is True
+
+
 def test_ttse_consult_eager_helper_inserts_when_enabled():
     tools = ["tools_search", "invoke_tool", "skill_acceleration_exec"]
     out = interface_deep_module._ensure_ttse_consult_eager_tool(
@@ -2700,13 +2734,19 @@ async def test_deep_adapter_registers_ttse_rail_when_enabled(monkeypatch):
     adapter._context_assemble_rail = "context-assemble-rail"
     adapter._context_assemble_mode = "agent"
 
-    ttse_rail = object()
+    ensure_calls: list[dict[str, object]] = []
+    unconfigure_calls: list[str] = []
+
+    async def _record_ensure(**kwargs):
+        ensure_calls.append(kwargs)
+
+    async def _record_unconfigure():
+        unconfigure_calls.append("unconfigure")
+
     monkeypatch.setattr(adapter, "_handle_memory_rail_by_config", _noop)
     monkeypatch.setattr(adapter, "_handle_external_memory_rail_by_config", _noop)
-    monkeypatch.setattr(adapter, "_ensure_active_evolution_rails_registered", _noop)
-    monkeypatch.setattr(adapter, "_unconfigure_active_evolution_rails", _noop)
-    monkeypatch.setattr(adapter, "_build_ttse_rail", lambda _config: ttse_rail)
-    monkeypatch.setattr(adapter, "_mark_ttse_consult_direct_exposure", lambda: None)
+    monkeypatch.setattr(adapter, "_ensure_active_evolution_rails_registered", _record_ensure)
+    monkeypatch.setattr(adapter, "_unconfigure_active_evolution_rails", _record_unconfigure)
     monkeypatch.setattr(
         interface_deep_module, "_build_context_processor_rail", lambda _config: None
     )
@@ -2723,8 +2763,8 @@ async def test_deep_adapter_registers_ttse_rail_when_enabled(monkeypatch):
 
     await adapter._update_agent_rails()
 
-    assert adapter._ttse_rail is ttse_rail
-    assert adapter._instance.registered.count(ttse_rail) == 1
+    assert ensure_calls == [{"include_skill": False, "include_ttse": True}]
+    assert unconfigure_calls == []
 
 
 @pytest.mark.asyncio
@@ -2789,13 +2829,20 @@ async def test_deep_adapter_unregisters_ttse_rail_when_disabled(monkeypatch):
     adapter._context_assemble_mode = "agent"
     adapter._context_processor_rail = None
 
-    ttse_rail = object()
+    legacy_ttse_rail = object()
+    ensure_calls: list[dict[str, object]] = []
+    unconfigure_calls: list[str] = []
+
+    async def _record_ensure(**kwargs):
+        ensure_calls.append(kwargs)
+
+    async def _record_unconfigure():
+        unconfigure_calls.append("unconfigure")
+
     monkeypatch.setattr(adapter, "_handle_memory_rail_by_config", _noop)
     monkeypatch.setattr(adapter, "_handle_external_memory_rail_by_config", _noop)
-    monkeypatch.setattr(adapter, "_ensure_active_evolution_rails_registered", _noop)
-    monkeypatch.setattr(adapter, "_unconfigure_active_evolution_rails", _noop)
-    monkeypatch.setattr(adapter, "_build_ttse_rail", lambda _config: ttse_rail)
-    monkeypatch.setattr(adapter, "_mark_ttse_consult_direct_exposure", lambda: None)
+    monkeypatch.setattr(adapter, "_ensure_active_evolution_rails_registered", _record_ensure)
+    monkeypatch.setattr(adapter, "_unconfigure_active_evolution_rails", _record_unconfigure)
     monkeypatch.setattr(
         interface_deep_module, "_build_context_processor_rail", lambda _config: None
     )
@@ -2811,8 +2858,10 @@ async def test_deep_adapter_unregisters_ttse_rail_when_disabled(monkeypatch):
     )
 
     await adapter._update_agent_rails()
-    assert adapter._ttse_rail is ttse_rail
+    assert ensure_calls == [{"include_skill": False, "include_ttse": True}]
+    assert unconfigure_calls == []
 
+    adapter._ttse_rail = legacy_ttse_rail
     adapter._config_cache["ttse"] = {"enabled": False}
     monkeypatch.setattr(
         interface_deep_module,
@@ -2821,8 +2870,9 @@ async def test_deep_adapter_unregisters_ttse_rail_when_disabled(monkeypatch):
     )
     await adapter._update_agent_rails()
 
+    assert unconfigure_calls == ["unconfigure"]
     assert adapter._ttse_rail is None
-    assert adapter._instance.unregistered == [ttse_rail]
+    assert adapter._instance.unregistered == [legacy_ttse_rail]
 
 
 @pytest.mark.parametrize("model_available", [True, False])
@@ -2885,7 +2935,16 @@ def test_build_ttse_rail_uses_workspace_bank_path_and_fixed_dream(monkeypatch, t
     assert induce_policy.attempt_timeout_secs == 300.0
     assert induce_policy.total_budget_secs == 300.0
     assert captured["rail"]["model"] == "test-model"
+    assert captured["rail"]["review_trigger"] is True
+    assert captured["rail"]["review_interval"] == 5
     assert captured["rail"]["trajectory_span_processor"] is fake_processor
+
+    adapter._build_ttse_rail({"ttse": {"review_interval": 3}})
+    assert captured["rail"]["review_interval"] == 3
+    adapter._build_ttse_rail({"ttse": {"review_interval": 0}})
+    assert captured["rail"]["review_interval"] == 5
+    adapter._build_ttse_rail({"ttse": {"review_interval": "nope"}})
+    assert captured["rail"]["review_interval"] == 5
 
 
 @pytest.mark.parametrize("model_available", [True, False])
@@ -2948,8 +3007,11 @@ def test_sync_ttse_rail_config_does_not_pass_trajectory_export(monkeypatch, tmp_
         dream_ttl_days = 0
 
     class FakeRail:
+        """Matches the pinned TTSERail: the cadence is a field, with no setter."""
+
         def __init__(self):
             self._ttse_config = FakeCfg()
+            self._review_interval = 9
 
         def apply_runtime_config(self, **kwargs):
             applied.update(kwargs)
@@ -2963,6 +3025,7 @@ def test_sync_ttse_rail_config_does_not_pass_trajectory_export(monkeypatch, tmp_
             "inject_enabled": True,
             "dream_enabled": False,
             "trajectory_export_enabled": True,
+            "review_interval": 5,
         }
     }
     monkeypatch.setattr(interface_deep_module, "get_config", lambda: {})
@@ -2976,6 +3039,36 @@ def test_sync_ttse_rail_config_does_not_pass_trajectory_export(monkeypatch, tmp_
     assert adapter._ttse_rail._ttse_config.dream_min_hours == 24.0
     assert adapter._ttse_rail._ttse_config.dream_ttl_days == 90
     assert adapter._ttse_rail._ttse_config.dream_enabled is False
+    assert adapter._ttse_rail._review_interval == 5
+
+
+def test_sync_ttse_review_interval_prefers_a_public_setter(monkeypatch, tmp_path):
+    seen: list[int] = []
+
+    class FakeCfg:
+        dream_enabled = True
+
+    class FakeRail:
+        def __init__(self):
+            self._ttse_config = FakeCfg()
+            self._review_interval = 9
+
+        def set_review_interval(self, review_interval: int) -> None:
+            seen.append(review_interval)
+
+        def apply_runtime_config(self, **_kwargs):
+            return None
+
+    adapter = interface_deep_module.JiuWenSwarmDeepAdapter()
+    adapter._workspace_dir = str(tmp_path)
+    adapter._ttse_rail = FakeRail()
+    adapter._config_cache = {"ttse": {"review_interval": 3}}
+    monkeypatch.setattr(interface_deep_module, "get_config", lambda: {})
+
+    adapter._sync_ttse_rail_config()
+
+    assert seen == [3]
+    assert adapter._ttse_rail._review_interval == 9
 
 
 def test_build_ttse_rail_wires_embedding_when_complete(monkeypatch, tmp_path):

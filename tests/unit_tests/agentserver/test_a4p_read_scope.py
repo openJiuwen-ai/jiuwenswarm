@@ -37,7 +37,7 @@ async def issue(runtime, actions):
     })
     assert result.intentToken is not None
     runtime.store_intent_token("session", result.intentToken)
-    runtime.store_cron_intent_token("job", result.intentToken)
+    await runtime.store_cron_intent_token("job", result.intentToken)
     return result.intentToken
 
 

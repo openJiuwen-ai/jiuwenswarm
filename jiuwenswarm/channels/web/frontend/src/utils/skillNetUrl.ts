@@ -67,11 +67,52 @@ export type MarketplaceInstallRef = {
 export type LocalSkillOriginRef = {
   name: string;
   origin?: string | null;
+  /** 已安装 workswarm-builtin 的子能力目录名 */
+  catalog_capabilities?: readonly string[];
 };
+
+export const BUILTIN_CATALOG_NAME = "workswarm-builtin";
+
+function installedCatalogCapabilities(localSkills: readonly LocalSkillOriginRef[]): ReadonlySet<string> {
+  for (const local of localSkills) {
+    if (local.name === BUILTIN_CATALOG_NAME) {
+      return new Set(local.catalog_capabilities ?? []);
+    }
+  }
+  return new Set();
+}
+
+/** 广场商品名已是安装中的内置子能力时，返回应打开的本地技能名。 */
+function catalogInstallName(
+  skill: MarketplaceInstallRef,
+  localSkills: readonly LocalSkillOriginRef[],
+  installedNames?: ReadonlySet<string>,
+): string | null {
+  if (!installedCatalogCapabilities(localSkills).has(skill.name)) return null;
+  const catalogPresent =
+    localSkills.some((item) => item.name === BUILTIN_CATALOG_NAME) ||
+    Boolean(installedNames?.has(BUILTIN_CATALOG_NAME));
+  if (!catalogPresent) return null;
+  if (installedNames?.has(skill.name)) return skill.name;
+  return BUILTIN_CATALOG_NAME;
+}
+
+export function builtinCapabilityForMarketplaceSkill(
+  skill: { name: string },
+  localName: string | null,
+): string | undefined {
+  if (localName === BUILTIN_CATALOG_NAME && skill.name && skill.name !== localName) {
+    return skill.name;
+  }
+  return undefined;
+}
 
 /**
  * 解析广场技能对应的本地已安装技能名。
- * ClawHub / TeamSkillsHub / SkillNet 优先按 origin 匹配；再回退到 name。
+ * ClawHub / SkillNet 按 origin 匹配，未命中再回退到 name。
+ * TeamSkillsHub 带有 asset_id 或 identifier 时只认 teamskillshub:<id>，
+ * 同名的另一条商品不能显示为已安装。
+ * 已安装 workswarm-builtin 的子能力按总目录打开。
  */
 export function resolveMarketplaceInstalledLocalName(
   skill: MarketplaceInstallRef,
@@ -101,11 +142,15 @@ export function resolveMarketplaceInstalledLocalName(
       }
     }
   } else if (source === "teamskillshub") {
-    const hubOrigin = normalizeSkillNetUrl(`teamskillshub:${identifier}`);
+    const assetIdentity = String(skill.identifier || skill.asset_id || "").trim();
+    const hubOrigin = normalizeSkillNetUrl(`teamskillshub:${assetIdentity || identifier}`);
     for (const local of localSkills) {
       const origin = local.origin?.trim();
       if (origin && normalizeSkillNetUrl(origin) === hubOrigin) return local.name;
     }
+    // 有独立商品身份时不再按 SKILL.md name 兜底。
+    // 已收入内置总目录的子能力除外：升级后顶层副本被归档，应打开总目录。
+    if (assetIdentity) return catalogInstallName(skill, localSkills, installedNames);
   } else if (source === "skillnet") {
     const url = normalizeSkillNetUrl(identifier);
     for (const local of localSkills) {
@@ -114,6 +159,8 @@ export function resolveMarketplaceInstalledLocalName(
     }
   }
 
+  const viaCatalog = catalogInstallName(skill, localSkills, installedNames);
+  if (viaCatalog) return viaCatalog;
   if (installedNames?.has(skill.name)) return skill.name;
   return null;
 }

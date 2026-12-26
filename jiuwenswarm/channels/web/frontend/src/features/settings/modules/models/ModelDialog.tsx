@@ -10,6 +10,7 @@ import { useSettingsServices } from '../../services/SettingsServicesProvider';
 import { OpenAIAccountSettings, useOpenAIAccountController } from './OpenAIAccountField';
 import { ModelNameField } from './ModelNameField';
 import { ModelProviderSelect } from './ModelProviderSelect';
+import { getPresetApiBasePlaceholder } from './modelVendorLabels';
 import {
   CUSTOM_VENDOR_SELECTION,
   OPENAI_ACCOUNT_SELECTION,
@@ -21,13 +22,17 @@ import {
   normalizeModelOptions,
   rebaseModelDraft,
   reconcileModelReasoning,
+  reconcileModelOutputTokens,
   syncDisplayNameWithModelName,
   type ModelDraft,
   type ModelProtocol,
 } from './modelAdapters';
 import { validateModelDraft } from './modelValidation';
+import { useCustomModelDiscovery } from './useCustomModelDiscovery';
 import { buildReasoningOptions, resolveModelReasoning } from './modelReasoning';
 import { ContextWindowField } from './ContextWindowField';
+import { OutputTokenField } from './OutputTokenField';
+import { getAnthropicOutputTokenCap } from './outputTokens';
 
 type ConnectionFailure = {
   error: string;
@@ -64,22 +69,28 @@ function getModelFetchKey(preset: VendorPreset, apiKey: string): string {
 export function ModelDialog({
   model,
   models,
+  modelsLoading,
+  modelsError,
   catalog,
   catalogLoading,
   catalogError,
   saving,
   onClose,
   onSave,
+  onRetryModels,
   onRetryCatalog,
 }: {
   model?: ModelEntry;
   models: ModelEntry[];
+  modelsLoading: boolean;
+  modelsError: string;
   catalog: VendorPresetMap;
   catalogLoading: boolean;
   catalogError: string;
   saving: boolean;
   onClose: () => void;
   onSave: (model: ModelEntry) => Promise<void>;
+  onRetryModels: () => void;
   onRetryCatalog: () => void;
 }) {
   const { t } = useTranslation();
@@ -90,10 +101,12 @@ export function ModelDialog({
   const [submitting, setSubmitting] = useState(false);
   const [testing, setTesting] = useState(false);
   const [fetching, setFetching] = useState(false);
-  const [modelOptions, setModelOptions] = useState<string[]>([]);
+  const [modelOptions, setModelOptions] = useState<string[]>(() =>
+    normalizeModelOptions(findVendorPreset(catalog, initialValues.vendor_selection)?.model_options ?? []),
+  );
   const [fetchStatus, setFetchStatus] = useState(() => {
     const preset = findVendorPreset(catalog, initialValues.vendor_selection);
-    const options: string[] = [];
+    const options = normalizeModelOptions(preset?.model_options ?? []);
     const statusKey = getPresetStatusKey(preset, initialValues.api_key, options);
     return statusKey ? t(statusKey) : '';
   });
@@ -123,12 +136,25 @@ export function ModelDialog({
   const account = values.vendor_selection === OPENAI_ACCOUNT_SELECTION;
   const preset = findVendorPreset(catalog, values.vendor_selection);
   const custom = values.vendor_selection === CUSTOM_VENDOR_SELECTION;
-  const reasoning = values.vendor_selection
+  // A cleared key field still saves with the stored key while the connection is unchanged,
+  // so the model list is asked for with that key as well.
+  const customDiscovery = useCustomModelDiscovery({
+    active: custom,
+    apiBase: values.api_base,
+    apiKey: hasUnchangedApiKey && !values.api_key.trim() ? initialValues.api_key : values.api_key,
+    protocol: values.protocol,
+    modelId: editingSelf?.model_id,
+    request,
+  });
+  const reasoning = values.vendor_selection && !custom
     ? resolveModelReasoning(catalog, preset, values.model_name, values.protocol)
     : null;
+  const outputTokenCap = values.protocol === 'anthropic'
+    ? getAnthropicOutputTokenCap(values.model_name)
+    : undefined;
   const applyModelDraft = useCallback(
     (draft: ModelDraft): void => {
-      form.setValues(reconcileModelReasoning(draft, catalog));
+      form.setValues(reconcileModelReasoning(reconcileModelOutputTokens(draft), catalog));
       form.clearValidate('reasoning_level');
     },
     [catalog, form],
@@ -157,6 +183,10 @@ export function ModelDialog({
       if (next.alias !== current.alias) form.validate('alias');
     },
   });
+
+  const saveDisabled =
+    !isConnected || modelsLoading || Boolean(modelsError) || submitting || saving || testing || fetching ||
+    catalogLoading || Boolean(catalogError) || !catalog.reasoning || (account && openAIAccount.busy);
 
   const describePresetStatus = (targetPreset: VendorPreset | undefined, apiKey: string, options: readonly string[]) => {
     const statusKey = getPresetStatusKey(targetPreset, apiKey, options);
@@ -197,7 +227,7 @@ export function ModelDialog({
     aliasSyncedFromModelName.current = rebasedValues.model_name;
     catalogBaseline.current = next;
     const nextPreset = findVendorPreset(catalog, next.vendor_selection);
-    const nextOptions: string[] = [];
+    const nextOptions = normalizeModelOptions(nextPreset?.model_options ?? []);
     setModelOptions(nextOptions);
     setFetchStatus(describePresetStatus(nextPreset, next.api_key, nextOptions));
   }, [applyModelDraft, catalog, form, model, t]);
@@ -227,8 +257,8 @@ export function ModelDialog({
     let next = applyVendorSelection(current, selection, catalog);
     const previousModelName = current.model_name.trim();
     const previousSync = aliasSyncedFromModelName.current.trim();
-    // Vendor switch clears model_name; keep display-name auto-follow by clearing a
-    // previously synced alias, otherwise the old name blocks sync after the next select.
+    // Keep an auto-generated display name aligned with the preset default model;
+    // manual display names remain unchanged across provider switches.
     if (!next.model_name.trim()) {
       const alias = current.alias.trim();
       if (!alias || alias === previousModelName || alias === previousSync) {
@@ -236,10 +266,14 @@ export function ModelDialog({
       }
       aliasSyncedFromModelName.current = '';
     } else {
-      aliasSyncedFromModelName.current = next.model_name;
+      const alias = current.alias.trim();
+      if (!alias || alias === previousModelName || alias === previousSync) {
+        next = { ...next, alias: next.model_name };
+      }
+      aliasSyncedFromModelName.current = next.model_name.trim();
     }
     const nextPreset = findVendorPreset(catalog, selection);
-    const nextOptions: string[] = [];
+    const nextOptions = normalizeModelOptions(nextPreset?.model_options ?? []);
     applyModelDraft(next);
     form.clearValidate(['api_key', 'model_name', 'alias']);
     setModelOptions(nextOptions);
@@ -262,6 +296,7 @@ export function ModelDialog({
   };
 
   const validateAndSave = async () => {
+    if (saveDisabled) return;
     if (Object.keys(errors).length) {
       form.validate();
       return;
@@ -301,8 +336,8 @@ export function ModelDialog({
     const currentPreset = findVendorPreset(catalog, currentValues.vendor_selection);
     if (!currentPreset || fetching) return;
     if (!currentPreset.models_endpoint || (currentPreset.models_needs_key && !currentValues.api_key.trim())) {
-      updateModelOptions([]);
-      setFetchStatus(describePresetStatus(currentPreset, currentValues.api_key, []));
+      const nextOptions = updateModelOptions(currentPreset.model_options);
+      setFetchStatus(describePresetStatus(currentPreset, currentValues.api_key, nextOptions));
       return;
     }
     const currentRequestId = ++fetchRequestId.current;
@@ -351,8 +386,8 @@ export function ModelDialog({
     const currentPreset = findVendorPreset(catalog, currentValues.vendor_selection);
     if (!currentPreset) return;
     if (!currentPreset.models_endpoint || (currentPreset.models_needs_key && !currentValues.api_key.trim())) {
-      updateModelOptions([]);
-      setFetchStatus(describePresetStatus(currentPreset, currentValues.api_key, []));
+      const nextOptions = updateModelOptions(currentPreset.model_options);
+      setFetchStatus(describePresetStatus(currentPreset, currentValues.api_key, nextOptions));
       return;
     }
     const fetchKey = getModelFetchKey(currentPreset, currentValues.api_key);
@@ -409,17 +444,30 @@ export function ModelDialog({
       options: protocolOptions,
       onChange: (value) => updateProtocol(value as ModelProtocol),
     });
-    if (custom) {
+    if (custom || !preset?.api_base) {
       formItems.push({
         name: 'api_base',
         label: t('settingsPanel.fields.api_base.title'),
         component: 'input',
         required: true,
-        placeholder: t('settingsPanel.fields.api_base.placeholder'),
+        placeholder: preset
+          ? getPresetApiBasePlaceholder(preset.vendor_key, t)
+          : t('settingsPanel.fields.api_base.placeholder'),
         onChange: () => {
+          form.setFieldValue('kv_cache_affinity', false);
           connectionChanged.current = true;
           invalidateConnectionState();
         },
+        onBlur: customDiscovery.onConnectionFieldBlur,
+      });
+    }
+    if (custom && values.protocol === 'openai') {
+      formItems.push({
+        name: 'kv_cache_affinity',
+        label: t('settingsPanel.models.affinityCapability'),
+        component: 'switch',
+        switchLabel: t('settingsPanel.models.affinityCapability'),
+        description: t('settingsPanel.models.affinityCapabilityDescription'),
       });
     }
     formItems.push({
@@ -441,6 +489,7 @@ export function ModelDialog({
         const nextOptions = updateModelOptions([]);
         setFetchStatus(describePresetStatus(nextPreset, nextValues.api_key, nextOptions));
       },
+      onBlur: customDiscovery.onConnectionFieldBlur,
     });
   }
   formItems.push({
@@ -451,7 +500,7 @@ export function ModelDialog({
     helpTips: t('settingsPanel.models.modelIdHint'),
     onChange: (_modelName, nextValues) => {
       invalidateConnectionState();
-      applyModelDraft(nextValues);
+      applyModelDraft({ ...nextValues, kv_cache_affinity: false });
     },
     onBlur: (_modelName, nextValues) => {
       const previous = aliasSyncedFromModelName.current;
@@ -468,13 +517,13 @@ export function ModelDialog({
         value={String(value ?? '')}
         mode={values.model_input_mode}
         allowCustomValue={Boolean(preset)}
-        options={account ? openAIAccount.modelOptions : modelOptions}
+        options={account ? openAIAccount.modelOptions : custom ? customDiscovery.options : modelOptions}
         disabled={disabled || (account ? !openAIAccount.authenticated : !model && !values.vendor_selection)}
         invalid={Boolean(error)}
-        fetchStatus={account ? openAIAccount.modelStatus : fetchStatus}
-        fetchStatusTone={account ? openAIAccount.modelStatusTone : 'neutral'}
-        fetching={account ? openAIAccount.loadingModels : fetching}
-        showRefresh={account || Boolean(preset)}
+        fetchStatus={account ? openAIAccount.modelStatus : custom ? customDiscovery.status : fetchStatus}
+        fetchStatusTone={account ? openAIAccount.modelStatusTone : custom ? customDiscovery.statusTone : 'neutral'}
+        fetching={account ? openAIAccount.loadingModels : custom ? customDiscovery.fetching : fetching}
+        showRefresh={account || Boolean(preset) || customDiscovery.supported}
         fetchDisabled={
           account
             ? !isConnected ||
@@ -483,13 +532,15 @@ export function ModelDialog({
               openAIAccount.loadingModels ||
               submitting ||
               saving
-            : !isConnected ||
-              !preset?.models_endpoint ||
-              (Boolean(preset?.models_needs_key) && !values.api_key.trim()) ||
-              testing ||
-              fetching ||
-              submitting ||
-              saving
+            : custom
+              ? !isConnected || customDiscovery.fetching || testing || submitting || saving
+              : !isConnected ||
+                !preset?.models_endpoint ||
+                (Boolean(preset?.models_needs_key) && !values.api_key.trim()) ||
+                testing ||
+                fetching ||
+                submitting ||
+                saving
         }
         emptyText={
           account
@@ -498,12 +549,14 @@ export function ModelDialog({
                   ? 'config.openaiAccount.noModelsAvailable'
                   : 'config.openaiAccount.needLoginForModel',
               )
-            : preset
-              ? t(getPresetStatusKey(preset, values.api_key, []) ?? 'settingsPanel.models.noModelResults')
-              : t('settingsPanel.models.noModelResults')
+            : custom
+              ? t('settingsPanel.models.customModelsUnavailable')
+              : preset
+                ? t(getPresetStatusKey(preset, values.api_key, modelOptions) ?? 'settingsPanel.models.noModelResults')
+                : t('settingsPanel.models.noModelResults')
         }
-        onOpen={account ? () => undefined : openModelList}
-        onFetch={() => void (account ? openAIAccount.refreshModels() : fetchModels())}
+        onOpen={account ? () => undefined : custom ? customDiscovery.ensureLoaded : openModelList}
+        onFetch={() => void (account ? openAIAccount.refreshModels() : custom ? customDiscovery.refresh() : fetchModels())}
         onChange={onChange}
         onBlur={onBlur}
       />
@@ -536,6 +589,32 @@ export function ModelDialog({
       />
     ),
   });
+  formItems.push({
+    name: 'max_tokens',
+    label: t('settingsPanel.models.outputTokens'),
+    component: 'custom',
+    required: values.protocol === 'anthropic',
+    helpTips: t('settingsPanel.models.outputTokensHint'),
+    onChange: invalidateConnectionState,
+    render: ({ id, value, error, disabled, onChange, onBlur }) => (
+      <OutputTokenField
+        id={id}
+        value={value}
+        error={error}
+        disabled={disabled}
+        placeholder={t('settingsPanel.models.outputTokensPlaceholder')}
+        presetLabel={t('settingsPanel.models.outputTokensPresets')}
+        unlimitedLabel={t('settingsPanel.models.outputTokensUnlimited')}
+        showUnlimited={values.protocol === 'openai'}
+        maxTokens={outputTokenCap}
+        onChange={(nextValue) => {
+          form.setFieldValue('max_tokens_is_default', false);
+          onChange(nextValue);
+        }}
+        onBlur={onBlur}
+      />
+    ),
+  });
   if (reasoning && reasoning.options.length > 0) {
     formItems.push({
       name: 'reasoning_level',
@@ -555,16 +634,7 @@ export function ModelDialog({
         title={t(model ? 'settingsPanel.models.editModel' : 'settingsPanel.models.addModel')}
         submitting={closeBlocked}
         confirmLoading={testing}
-        confirmDisabled={
-          !isConnected ||
-          saving ||
-          testing ||
-          fetching ||
-          catalogLoading ||
-          Boolean(catalogError) ||
-          !catalog.reasoning ||
-          (account && openAIAccount.busy)
-        }
+        confirmDisabled={saveDisabled}
         confirmLabel={t(
           testing
             ? 'settingsPanel.models.testingConnection'
@@ -578,14 +648,24 @@ export function ModelDialog({
         onConfirm={() => void validateAndSave()}
         onCancel={requestClose}
       >
-        {catalogLoading ? (
+        {modelsError ? (
           <div
-            className="settings-model-dialog__catalog-status"
-            role="status"
-            aria-live="polite"
-            data-testid="settings-model-dialog-catalog-loading"
+            className="settings-model-dialog__catalog-status settings-model-dialog__catalog-status--error"
+            role="alert"
+            data-testid="settings-model-dialog-models-error"
           >
-            {t('settingsPanel.models.catalogLoading')}
+            <span>
+              {t('settingsPanel.models.modelsLoadFailedDraftAvailable')}
+              <small>{modelsError}</small>
+            </span>
+            <Button
+              size="sm"
+              disabled={!isConnected || modelsLoading || testing || submitting || saving}
+              onClick={onRetryModels}
+              data-testid="settings-model-dialog-models-retry-btn"
+            >
+              {t('settingsPanel.feedback.retry')}
+            </Button>
           </div>
         ) : null}
         {catalogError ? (
@@ -610,7 +690,7 @@ export function ModelDialog({
         ) : null}
         <Form<ModelDraft>
           form={form}
-          disabled={testing || submitting || saving || !catalog.reasoning}
+          disabled={testing || submitting || saving}
           optionalText={t('common.optional')}
           showOptional={false}
           testIdPrefix="settings-model-dialog"
@@ -629,6 +709,7 @@ export function ModelDialog({
             api_base: [{ validator: () => errors.api_base }],
             reasoning_level: [{ validator: () => errors.reasoning_level }],
             context_window_tokens: [{ validator: () => errors.context_window_tokens }],
+            max_tokens: [{ validator: () => errors.max_tokens }],
           }}
           items={formItems}
         />

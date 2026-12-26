@@ -49,7 +49,6 @@ from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
     GLOBAL_POOL_TARGET_SIZE,
     HOT_LIST_SOURCE_KIND,
     INPUT_REVISION_RECEIPT_VERSION,
-    NEWS_ONLY_SUCCESSOR,
     POLICY_ID,
     TERMINAL_COMPONENT_IDS,
     InterestFeedback,
@@ -82,7 +81,7 @@ from jiuwenswarm.agents.harness.common.recommendation.topic_short_intent import 
     ShortIntentStateStore,
 )
 from jiuwenswarm.agents.harness.common.recommendation.topic_sources import (
-    CORPUS_VERSION,
+    corpus_version_for_language,
 )
 from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
     TopicStarterStore,
@@ -114,7 +113,6 @@ GenerateFn = Callable[
 RefreshNewsFn = Callable[[ArkBackgroundConfig, str, str], Awaitable[BackgroundGenerationResult]]
 PrepareStateFn = Callable[[ArkBackgroundConfig], Awaitable[str]]
 PrepareShortIntentFn = Callable[[str], Awaitable[str]]
-PrepareOutcomesFn = Callable[[], Awaitable[str]]
 ShortIntentVersionLoader = Callable[[str], int]
 ConfigLoader = Callable[[], ArkBackgroundConfig | None]
 InputRevisionLoader = Callable[[str, str], object]
@@ -183,7 +181,6 @@ class TopicService:
         search_provider_id: str,
         prepare_state: PrepareStateFn | None = None,
         prepare_short_intent: PrepareShortIntentFn | None = None,
-        prepare_outcomes: PrepareOutcomesFn | None = None,
         short_intent_version_loader: ShortIntentVersionLoader | None = None,
         input_revision_loader: InputRevisionLoader | None = None,
         config_loader: ConfigLoader = ArkBackgroundConfig.from_environ,
@@ -191,10 +188,14 @@ class TopicService:
         coordinator: BackgroundGenerationCoordinator | None = None,
         enabled: bool = True,
         history_project_ids_loader: Callable[[], list[str]] = lambda: [],
+        records_loader: Callable[[], dict[str, list[dict]]] | None = None,
+        language_loader: Callable[[], str] = lambda: "zh",
         refresh_news: RefreshNewsFn | None = None,
         hot_list: HotListFeed | None = None,
     ) -> None:
         self.store = store
+        self._language_loader = language_loader
+        self._records_loader = records_loader
         self._generate = generate
         self._refresh_news = refresh_news
         self._hot_list = hot_list if hot_list is not None else HotListFeed(store, now=now)
@@ -206,8 +207,6 @@ class TopicService:
         self._search_provider_id = search_provider_id
         self._prepare_state = prepare_state
         self._prepare_short_intent = prepare_short_intent
-        self._prepare_outcomes = prepare_outcomes
-        self._outcome_task: asyncio.Task[str] | None = None
         self._short_intent_version_loader: ShortIntentVersionLoader
         if short_intent_version_loader is None:
             short_store = ShortIntentStateStore(store)
@@ -291,6 +290,10 @@ class TopicService:
                     self._ark_config = self._config_loader()
                     self._configuration_status = background_configuration_status(self._ark_config)
                 self._accepting_work = True
+                from .topic_history import clear_session_window_cache
+
+                # Seed every scope from one fresh enumeration, not one per scope.
+                clear_session_window_cache()
                 self.schedule_seed("recommendation-enabled")
             return self.configuration_status()
 
@@ -321,7 +324,7 @@ class TopicService:
         async with self._control_lock:
             save_recommendation_controls(enabled=False, deleted=True, now=self._now())
             await self.shutdown()
-            self.store.delete_recommendation_data()
+            await asyncio.to_thread(self.store.delete_recommendation_data)
             self._runs.clear()
             return self.configuration_status()
 
@@ -548,7 +551,7 @@ class TopicService:
 
         ``stocked`` meets it. A project pool that started below four meets it
         too: only opening, dismissing or expiry of its shown cards is a
-        shortfall. A global pool below seven is ``as_written`` while it still
+        shortfall. A global pool below six is ``as_written`` while it still
         holds every card it could offer when written, which answers only the input
         it was written for, and ``short`` once any of them has gone.
         """
@@ -700,7 +703,7 @@ class TopicService:
             short_intent_version=int(
                 self._short_intent_version_loader(context_scope)
             ),
-            negative_preference_version=feedback.version,
+            negative_preference_version=0,
             component_contract_versions={
                 component_id: (
                     "topic-starter-v6-quality-decisions-v2"
@@ -711,7 +714,7 @@ class TopicService:
             },
             model=model,
             generation_config_version=self._generation_config_version(),
-            corpus_version=CORPUS_VERSION,
+            corpus_version=corpus_version_for_language(self._language_loader()),
             document_snapshot_version=f"documents:{local_date}:v2",
             retrieval_config_version=RETRIEVAL_CONFIG_VERSION,
             evidence_extractor_version=EVIDENCE_EXTRACTOR_VERSION,
@@ -728,27 +731,6 @@ class TopicService:
         task.add_done_callback(self._tasks.discard)
         return task
 
-    def _start_outcome_collection(self) -> None:
-        """Label earlier exposures without holding up the pool being prepared.
-
-        Generation reads none of the collector's labels or training records, so
-        the pass runs beside it; one pass at a time, drained by shutdown.
-        """
-        if self._prepare_outcomes is None:
-            return
-        if self._outcome_task is not None and not self._outcome_task.done():
-            return
-        prepare_outcomes = self._prepare_outcomes
-
-        async def collect() -> str:
-            try:
-                return str(await prepare_outcomes() or "")
-            except Exception:  # noqa: BLE001 - labels are retried by the next pass
-                logger.warning("[Topic] outcome collection failed", exc_info=True)
-                return "outcome_collector_failed"
-
-        self._outcome_task = self._track(asyncio.create_task(collect()))
-
     def _reason_not_to_run(
         self,
         *,
@@ -758,6 +740,7 @@ class TopicService:
         work_mode: str = DEFAULT_TOPIC_WORK_MODE,
         receipt: dict[str, str],
         prepared: bool,
+        trigger_key: dict[str, Any] | None = None,
     ) -> str | None:
         """Why the scope owes no run now, or None when it owes one.
 
@@ -765,7 +748,7 @@ class TopicService:
         always runs; an automatic request, and a news-card refresh, run only
         while the pool is short or has input left to consume: before preparation
         an input revision the pool has not consumed, after it a trigger the pool
-        was not written under. A global pool written below seven cards has
+        was not written under. A global pool written below six cards has
         consumed only its own input revision, so a new one runs even after
         preparation.
 
@@ -776,12 +759,15 @@ class TopicService:
 
         if origin == "news_check":
             return None
-        trigger_key = self._trigger_key(
-            context_scope=context_scope,
-            project_id=project_id,
-            work_mode=work_mode,
-            input_revision_receipt=receipt,
-        )
+        if trigger_key is None:
+            # The caller that already holds this run's trigger passes it in; the
+            # key costs a snapshot read and a manifest scan on the store.
+            trigger_key = self._trigger_key(
+                context_scope=context_scope,
+                project_id=project_id,
+                work_mode=work_mode,
+                input_revision_receipt=receipt,
+            )
         manifest_id = self._manifest_id_for_successor_state(trigger_key)
         if manifest_id is None:
             return None
@@ -841,6 +827,39 @@ class TopicService:
             not card_is_news(card) and card.get("category") != _CARRIED_CATEGORY for card in unread
         ) and (not result.cards or any(card_is_news(card) for card in unread))
 
+    def _prepared_gate(
+        self,
+        *,
+        origin: str,
+        context_scope: str,
+        project_id: str | None,
+        work_mode: str,
+        receipt: dict[str, str],
+        evaluate_answer: bool,
+    ) -> tuple[dict[str, Any], str | None, str | None]:
+        """The trigger and answer a prepared scope is judged by.
+
+        Runs on the store thread: the key reads the profile snapshot and the
+        answer scans the newest manifests, both too costly for the worker loop.
+        """
+
+        trigger_key = self._trigger_key(
+            context_scope=context_scope,
+            project_id=project_id,
+            work_mode=work_mode,
+            input_revision_receipt=receipt,
+        )
+        stable_manifest_id = self._manifest_id_for_successor_state(trigger_key)
+        if not evaluate_answer:
+            return trigger_key, stable_manifest_id, None
+        if self._has_rid_abstention_for_trigger(trigger_key):
+            return trigger_key, stable_manifest_id, "abstained"
+        return trigger_key, stable_manifest_id, self._reason_not_to_run(
+            origin=origin, context_scope=context_scope, project_id=project_id,
+            work_mode=work_mode, receipt=receipt, prepared=True,
+            trigger_key=trigger_key,
+        )
+
     async def _prepare_then_generate(
         self,
         *,
@@ -851,47 +870,50 @@ class TopicService:
         work_mode: str = DEFAULT_TOPIC_WORK_MODE,
         visit_id: str,
         receipt: dict[str, str],
+        trigger_key: dict[str, Any] | None = None,
     ) -> str:
         config = self._ark_config
-        previous = self._unsettled_attempt({"generation_trigger_key": self._trigger_key(
+        if trigger_key is None:
+            trigger_key = await asyncio.to_thread(
+                self._trigger_key,
+                context_scope=context_scope,
+                project_id=project_id,
+                work_mode=work_mode,
+                input_revision_receipt=receipt,
+            )
+        previous = await asyncio.to_thread(
+            self._unsettled_attempt,
+            {"generation_trigger_key": trigger_key},
             context_scope=context_scope,
-            project_id=project_id,
-            work_mode=work_mode,
-            input_revision_receipt=receipt)},
-            context_scope=context_scope)
+        )
         if previous is not None:
             return ("abstained" if previous["event_type"] == "background_generation_abstained"
                     else previous["event_type"])
-        self._start_outcome_collection()
         reason = ""
         if config is not None and self._prepare_state is not None:
             reason = await self._prepare_state(config)
         if not reason and self._prepare_short_intent is not None:
             reason = await self._prepare_short_intent(context_scope)
-        trigger_key = self._trigger_key(
+        trigger_key, stable_manifest_id, answer = await asyncio.to_thread(
+            self._prepared_gate,
+            origin=origin,
             context_scope=context_scope,
             project_id=project_id,
             work_mode=work_mode,
-            input_revision_receipt=receipt,
+            receipt=receipt,
+            evaluate_answer=not reason,
         )
-        stable_manifest_id = self._manifest_id_for_successor_state(trigger_key)
-        if not reason and self._has_rid_abstention_for_trigger(trigger_key):
-            return "abstained"
-        answer = None
-        if not reason:
-            answer = self._reason_not_to_run(
-                origin=origin, context_scope=context_scope, project_id=project_id,
-                work_mode=work_mode, receipt=receipt, prepared=True,
-            )
         if answer is not None:
             if (
                 answer == "unchanged" and stable_manifest_id is not None
-                and self._load_input_revision_receipt(
+                and await asyncio.to_thread(
+                    self._load_input_revision_receipt,
                     context_scope=context_scope, manifest_id=stable_manifest_id,
                 ) != receipt
             ):
                 # Preparation folded this input into the trigger the stocked pool was written under.
-                self._record_input_revision_receipt(
+                await asyncio.to_thread(
+                    self._record_input_revision_receipt,
                     context_scope=context_scope, manifest_id=stable_manifest_id, receipt=receipt,
                 )
             if answer == "unchanged" and origin == "news_refresh":
@@ -920,7 +942,8 @@ class TopicService:
             )
             if not isinstance(result.manifest, dict):
                 return result
-            keeps_unread = origin not in {"news_check", "news_refresh"} and self._keeps_unread_cards(
+            keeps_unread = origin not in {"news_check", "news_refresh"} and await asyncio.to_thread(
+                self._keeps_unread_cards,
                 result, trigger_key=trigger_key, receipt=receipt, manifest_id=stable_manifest_id,
             )
             return BackgroundGenerationResult(
@@ -1093,7 +1116,15 @@ class TopicService:
 
         attempt_id = f"background-attempt-{uuid.uuid4().hex}"
         context_token = _GENERATION_ATTEMPT_ID.set(attempt_id)
+        records_token = None
         try:
+            if self._ark_config is not None and self._records_loader is not None:
+                from . import topic_history as history
+
+                # Pin one history snapshot for revision, summaries, short intent
+                # and generation; model stages can separate those reads by minutes.
+                records = await asyncio.to_thread(self._records_loader)
+                records_token = history.set_run_records_snapshot(records)
             return await self._serve_request(
                 slot,
                 request,
@@ -1103,6 +1134,10 @@ class TopicService:
                 answered=answered,
             )
         finally:
+            if records_token is not None:
+                from . import topic_history as history
+
+                history.reset_run_records_snapshot(records_token)
             _GENERATION_ATTEMPT_ID.reset(context_token)
 
     async def _serve_request(
@@ -1116,23 +1151,42 @@ class TopicService:
         answered: str,
     ) -> str:
         normalized_work_mode = normalize_topic_work_mode(work_mode)
+        # The model is the first gate: without it no pool can be written, so
+        # loading history would only delay the state the page is about to
+        # receive. Returning here keeps the usual report path, which still
+        # publishes "missing_configuration" to the page.
+        if self._ark_config is None:
+            return "missing_configuration"
         input_revision = await asyncio.to_thread(
             self._input_revision_loader, context_scope, normalized_work_mode,
         )
         receipt = self._input_revision_receipt(context_scope, input_revision)
         slot.receipt = receipt
-        self._record_observed_input_revision(context_scope, receipt)
+        await asyncio.to_thread(
+            self._record_observed_input_revision, context_scope, receipt,
+        )
+        # One trigger serves this request's gate and preparation; each one would
+        # otherwise decode the profile snapshot and scan the manifests again.
+        trigger_key = await asyncio.to_thread(
+            self._trigger_key,
+            context_scope=context_scope,
+            project_id=project_id,
+            work_mode=normalized_work_mode,
+            input_revision_receipt=receipt,
+        )
         # After a run that wrote, the request behind it is judged like an
         # automatic one: a pool written for this input and still stocked
         # answers it.
         after_write = answered in _WRITTEN_OUTCOMES
-        outcome = self._reason_not_to_run(
+        outcome = await asyncio.to_thread(
+            self._reason_not_to_run,
             origin="lazy_seed" if after_write else request.origin,
             context_scope=context_scope,
             project_id=project_id,
             work_mode=normalized_work_mode,
             receipt=receipt,
             prepared=False,
+            trigger_key=trigger_key,
         )
         if outcome == "unchanged" and after_write:
             return answered
@@ -1149,6 +1203,7 @@ class TopicService:
                     work_mode=normalized_work_mode,
                     visit_id=request.visit_id,
                     receipt=receipt,
+                    trigger_key=trigger_key,
                 )
         return outcome
 
@@ -1160,13 +1215,16 @@ class TopicService:
         """
 
         config = self._ark_config
-        trigger_key = self._trigger_key(
+        trigger_key = await asyncio.to_thread(
+            self._trigger_key,
             context_scope=GLOBAL_NEW_CHAT_SCOPE,
             project_id=None,
             work_mode=DEFAULT_TOPIC_WORK_MODE,
             input_revision_receipt=receipt,
         )
-        manifest_id = self._manifest_id_for_successor_state(trigger_key)
+        manifest_id = await asyncio.to_thread(
+            self._manifest_id_for_successor_state, trigger_key,
+        )
         if config is None:
             return "unchanged"
         if self._refresh_news is None:
@@ -1195,12 +1253,13 @@ class TopicService:
         elif result is not None:
             reason = result.failure_reason
             if not reason:
-                reason = write_terminal_pool(
+                reason = (await asyncio.to_thread(
+                    write_terminal_pool,
                     self.store, result.cards, result.manifest,
                     created_at=time.time(), expected_model=config.expected_model or config.model,
-                ).reason
+                )).reason
             written_id = None if reason else str(result.manifest["manifest_id"])
-        self.store.record_event({
+        await asyncio.to_thread(self.store.record_event, {
             "session_id": "topic-starter-background",
             "slate_id": manifest_id,
             "event_type": NEWS_REFRESH_EVENT_TYPE,
@@ -1219,7 +1278,8 @@ class TopicService:
         if written_id is None:
             logger.info("[Topic] news card kept: %s", cancellation_reason or reason)
             return "news_unchanged"
-        self._record_input_revision_receipt(
+        await asyncio.to_thread(
+            self._record_input_revision_receipt,
             context_scope=GLOBAL_NEW_CHAT_SCOPE, manifest_id=written_id, receipt=receipt,
         )
         if self._accepting_work and self.on_prepared:
@@ -1344,22 +1404,26 @@ class TopicService:
             return results[0]
         return self._track(asyncio.create_task(prepare_history()))
 
+    @staticmethod
     def _candidate_input_changed(
-        self,
         context_scope: str,
         slot: _ScopeRun,
         *,
         work_mode: str = DEFAULT_TOPIC_WORK_MODE,
     ) -> bool:
+        """Whether a queued request makes the in-flight candidate work stale.
+
+        A queued run means another request arrived after this one started; that
+        run judges the input afresh. Comparing revisions here would scan history
+        synchronously on the event loop, so the queued run is the signal.
+        """
+
+        del context_scope, work_mode
         if slot.queued is None:
             return False
         if slot.receipt is None:
             return False
-        normalized_work_mode = normalize_topic_work_mode(work_mode)
-        return self._input_revision_receipt(
-            context_scope,
-            self._input_revision_loader(context_scope, normalized_work_mode),
-        ) != slot.receipt
+        return True
 
     def candidate_generation_ready(
         self,
@@ -1593,7 +1657,9 @@ class TopicService:
             ),
         )
         if not cards:
-            return empty
+            # With the switch off an unavailable corpus must not let the old
+            # personalized pool resurface; the page stays empty instead.
+            return {"cards": []} if preset_only else empty
         # Compare like with like: the rebuilt pool against what the current pool
         # can still serve, not against the one window it currently exposes.
         current_serviceable = len(empty.get("served_card_ids") or empty["cards"])
@@ -1642,6 +1708,8 @@ class TopicService:
 
         normalized_work_mode = normalize_topic_work_mode(work_mode)
         try:
+            # The store rate-limits itself to one prune per hour; keep its single
+            # throttle rather than a second drifting interval here.
             self.store.prune(now=self._now())
         except Exception:  # noqa: BLE001 - serving must not fail on maintenance
             logger.warning("[Topic] store prune failed", exc_info=True)
@@ -1673,6 +1741,23 @@ class TopicService:
         # to the shared lifestyle corpus (or resurface an older cold-start write).
         allow_packaged_presets = normalized_work_mode == DEFAULT_TOPIC_WORK_MODE
         preset_only = not self._accepting_work or self._ark_config is None
+        if not self._accepting_work:
+            from jiuwenswarm.common.edition import is_enterprise
+
+            # Personal work welcome keeps packaged cards while the switch is off.
+            # Enterprise topic recommendation is manager-owned: off means no cards.
+            # Design and code have no preset corpus either way.
+            if is_enterprise() or not allow_packaged_presets:
+                return {
+                    "available": False,
+                    "reason": "disabled",
+                    "preparation_state": "disabled",
+                    "session_id": session_id,
+                    "policy_id": POLICY_ID,
+                    "context_scope": context_scope,
+                    "project_id": project_id,
+                    "work_mode": normalized_work_mode,
+                }
         if allow_packaged_presets and preset_only:
             # Global and project welcome pages both stand on packaged cards while
             # recommendation is off or the background model is unset.

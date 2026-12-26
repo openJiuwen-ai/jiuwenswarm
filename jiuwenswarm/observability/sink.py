@@ -17,6 +17,7 @@ from pathlib import Path
 from jiuwenswarm.observability.config import (
     TrajectoryStoreSettings,
     database_files,
+    remove_database_archives,
     session_database_path,
 )
 from jiuwenswarm.observability.models import (
@@ -39,6 +40,12 @@ _RETENTION_INTERVAL_SECONDS = 3600
 # the retention window. A writer only exists while its session is active, so
 # the per-writer retention pass never reaches a session that went quiet.
 _STALE_DATABASE_SWEEP_INTERVAL_SECONDS = 3600
+# Orphaned archives are only recycled once they have been around for a full
+# sweep period. A schema rebuild briefly removes its database file between
+# writing the archive and recreating the database, and a process crash inside
+# that window leaves the archive as the only copy of the session's old data,
+# so a just-written archive must not be treated as garbage.
+_ORPHAN_ARCHIVE_GRACE_SECONDS = _STALE_DATABASE_SWEEP_INTERVAL_SECONDS
 # One retry keeps the two five-second SQLite busy waits below the default
 # fifteen-second shutdown deadline, including the retry delay.
 _WRITE_RETRY_DELAYS_SECONDS = (0.05,)
@@ -47,6 +54,7 @@ _SESSION_WRITER_IDLE_SECONDS = 300.0
 # and each is small, so frames are drained well past the record batch size
 # rather than left to accumulate a growing lag.
 _MAX_FRAMES_PER_BATCH = 512
+_DROP_WARNING_INTERVAL_SECONDS = 30.0
 
 # What a queued item is, so the router can hand it to the right sink entry
 # point. Three kinds share one queue because they share one routing decision:
@@ -119,6 +127,8 @@ class TrajectoryRecordSink:
         self._dropped_final = 0
         self._stale_ignored = 0
         self._dropped_frames = 0
+        self._reported_drops = 0
+        self._next_drop_warning_at = 0.0
 
     def start(self, *, timeout: float = 10.0) -> None:
         """Initialize SQLite on the writer thread and enable fast consumption.
@@ -178,7 +188,6 @@ class TrajectoryRecordSink:
         with self._state_lock:
             if not self._accepting:
                 self._increment("dropped")
-                logger.warning("Trajectory record dropped because the sink is not accepting records")
                 return
             identity = (
                 str(getattr(record, "trace_id", "") or "").strip().lower(),
@@ -195,13 +204,6 @@ class TrajectoryRecordSink:
             except queue.Full:
                 self._increment("dropped")
                 self._increment("dropped_final")
-                logger.warning(
-                    "Trajectory queue is full; SQLite fan-out dropped the record "
-                    "while other configured exporters remain unaffected: "
-                    "trace_id=%s span_id=%s",
-                    getattr(record, "trace_id", None),
-                    getattr(record, "span_id", None),
-                )
                 return
             self._work_available.set()
         self._increment("accepted")
@@ -278,12 +280,6 @@ class TrajectoryRecordSink:
             except queue.Full:
                 self._increment("dropped")
                 self._increment("dropped_frames")
-                logger.warning(
-                    "Trajectory frame queue is full; the live stream will show a gap "
-                    "until the span's complete output arrives: trace_id=%s span_id=%s",
-                    getattr(record, "trace_id", None),
-                    getattr(record, "span_id", None),
-                )
                 return
             self._work_available.set()
         self._increment("accepted")
@@ -343,6 +339,7 @@ class TrajectoryRecordSink:
                 evicted_provisional=self._evicted_provisional,
                 dropped_final=self._dropped_final,
                 stale_ignored=self._stale_ignored,
+                dropped_frames=self._dropped_frames,
             )
 
     def set_commit_callback(self, on_commit: CommitCallback | None) -> None:
@@ -390,6 +387,7 @@ class TrajectoryRecordSink:
                         self._write_batch(batch, frames)
                 finally:
                     self._writing.clear()
+                self._report_drops()
                 if time.monotonic() >= next_retention_at:
                     try:
                         self._store.delete_expired()
@@ -397,7 +395,39 @@ class TrajectoryRecordSink:
                         logger.exception("Trajectory retention cleanup failed")
                     next_retention_at = time.monotonic() + _RETENTION_INTERVAL_SECONDS
         finally:
-            self._store.close()
+            try:
+                self._report_drops(force=True)
+            finally:
+                self._store.close()
+
+    def _report_drops(self, *, force: bool = False) -> None:
+        """Summarize loss on the writer, never under a producer's state lock.
+
+        Logging can block on a handler lock, rotation or stderr. Even one
+        rate-limited warning on the model callback thread could stall its
+        event loop and heartbeat. Keep exact counters on ingress and perform
+        all overflow logging here, without allocating a queue of warnings.
+        """
+        now = time.monotonic()
+        if not force and now < self._next_drop_warning_at:
+            return
+        with self._stats_lock:
+            dropped = self._dropped
+            final = self._dropped_final
+            frames = self._dropped_frames
+        if dropped == self._reported_drops:
+            return
+        delta = dropped - self._reported_drops
+        self._reported_drops = dropped
+        self._next_drop_warning_at = now + _DROP_WARNING_INTERVAL_SECONDS
+        logger.warning(
+            "Trajectory sink dropped %d records since the last warning "
+            "(total=%d final=%d frames=%d); live output may have gaps",
+            delta,
+            dropped,
+            final,
+            frames,
+        )
 
     def _take_batch(
         self,
@@ -701,6 +731,7 @@ class TrajectorySessionSinkRouter:
             evicted_provisional=sum(item.evicted_provisional for item in child_stats),
             dropped_final=dropped_final + sum(item.dropped_final for item in child_stats),
             stale_ignored=sum(item.stale_ignored for item in child_stats),
+            dropped_frames=sum(item.dropped_frames for item in child_stats),
         )
 
     def set_commit_callback(self, on_commit: CommitCallback | None) -> None:
@@ -747,7 +778,7 @@ class TrajectorySessionSinkRouter:
             raise ValueError("session_id is required")
 
     def commit_session_delete(self, session_id: str) -> None:
-        """Idempotently delete one closed Session database and its sidecars."""
+        """Idempotently delete one closed Session database, sidecars, and archives."""
         resolved = str(session_id or "").strip()
         if not resolved:
             raise ValueError("session_id is required")
@@ -755,6 +786,7 @@ class TrajectorySessionSinkRouter:
         database_path = session_database_path(self.settings.database_path, resolved)
         for candidate in database_files(database_path):
             candidate.unlink(missing_ok=True)
+        remove_database_archives(database_path)
 
     def sweep_stale_databases(self, *, now: float | None = None) -> int:
         """Delete session databases untouched for the whole retention window.
@@ -764,9 +796,15 @@ class TrajectorySessionSinkRouter:
         keeps its file forever. Every commit updates the file's mtime, which
         makes mtime the last write without opening anything.
 
+        Schema archives written for incompatible-database rebuilds follow their
+        session database: each sweep removes the archives of the databases it
+        deletes and recycles archives whose database is already gone, once the
+        archive is older than one sweep period and no live writer holds the
+        session.
+
         Runs on the router thread, the only thread that creates writers, so a
         session cannot gain a writer between the check and the unlink.
-        A retention period of zero disables this sweep.
+        A retention period of zero disables this sweep, archives included.
 
         Args:
             now: Wall-clock seconds to measure age against; defaults to now.
@@ -779,7 +817,8 @@ class TrajectorySessionSinkRouter:
         root = Path(self.settings.database_path)
         if not root.is_dir():
             return 0
-        cutoff = (time.time() if now is None else now) - self.settings.retention_days * 86400
+        current = time.time() if now is None else now
+        cutoff = current - self.settings.retention_days * 86400
         with self._routes_lock:
             live = {
                 session_database_path(root, session_id) for session_id in self._writers
@@ -795,9 +834,32 @@ class TrajectorySessionSinkRouter:
                 continue
             for candidate in database_files(database):
                 candidate.unlink(missing_ok=True)
+            remove_database_archives(database)
             removed += 1
             try:
                 database.parent.rmdir()
+            except OSError:
+                # Other sessions still share this shard directory.
+                pass
+        for archive_dir in root.glob("*/*.schema-*.archive"):
+            # An archive outliving its database (an interrupted deletion, or a
+            # deletion from before archives were swept) has no owner left. Two
+            # guards keep a live rebuild's archive out of this pass: a session
+            # with a writer is in `live` even while its database file is
+            # briefly missing between the archive write and the rebuild, and a
+            # fresh archive is left for a later sweep in case the process died
+            # inside that window and this archive is the only copy left.
+            sibling = archive_dir.parent / archive_dir.name.split(".schema-", 1)[0]
+            if sibling in live or sibling.exists():
+                continue
+            try:
+                if current - archive_dir.stat().st_mtime < _ORPHAN_ARCHIVE_GRACE_SECONDS:
+                    continue
+            except FileNotFoundError:
+                continue
+            remove_database_archives(sibling)
+            try:
+                archive_dir.parent.rmdir()
             except OSError:
                 # Other sessions still share this shard directory.
                 pass

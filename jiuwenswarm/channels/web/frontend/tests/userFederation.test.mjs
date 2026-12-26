@@ -76,7 +76,7 @@ test('portal OIDC callback validates login state and logout clears the OIDC sess
     silent_redirect_uri: 'silent-callback',
     post_logout_redirect_uri: 'logout-callback',
   })) {
-    assert.equal(options[key], `https://example.test/portal/auth/federation/keycloak/${suffix}`);
+    assert.equal(options[key], `https://example.test/auth/federation/keycloak/${suffix}`);
   }
   assert.deepEqual(calls[1], ['signin', { state: { connection_id: 'keycloak' } }]);
   window.location.href = options.redirect_uri;
@@ -103,4 +103,50 @@ test('portal OIDC callback validates login state and logout clears the OIDC sess
   assert.deepEqual(calls.slice(-2), [['signoutCallback', options.post_logout_redirect_uri], ['removeUser']]);
   assert.equal(localStorage.getItem('openjiuwen_oidc_connection'), null);
   assert.equal(localStorage.getItem('openjiuwen_oidc_renew'), null);
+});
+
+test('an accepted external token sets the renew and expiry deadlines independently', async () => {
+  const { outputFiles } = await build({
+    entryPoints: ['src/auth/manager/federationExpiry.ts'], bundle: true, format: 'esm', write: false,
+  });
+  const { tokenSchedule, beginFederatedSession, readFederatedSession } = await import(
+    `data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`
+  );
+  const token = 'header.' + Buffer.from(JSON.stringify({ iat: 1000, exp: 1040, sub: 'employee' })).toString('base64url') + '.signature';
+  assert.deepEqual(tokenSchedule(token), { expiresAt: 1040000, renewAt: 1030000, subject: 'employee' });
+  globalThis.localStorage = storage();
+  beginFederatedSession(token);
+  const first = readFederatedSession();
+  beginFederatedSession(token);
+  assert.notEqual(readFederatedSession().id, first.id);
+  beginFederatedSession(undefined, 1040);
+  assert.equal(readFederatedSession().expiresAt, 1040000);
+  beginFederatedSession();
+  assert.equal(readFederatedSession(), null);
+});
+
+test('stored sessions require a valid id and finite ordered deadlines', async () => {
+  const { outputFiles } = await build({
+    entryPoints: ['src/auth/manager/federationExpiry.ts'], bundle: true, format: 'esm', write: false,
+  });
+  const { readFederatedSession } = await import(
+    `data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`
+  );
+  const key = 'openjiuwen_federated_session';
+  globalThis.localStorage = storage();
+  const valid = { id: 'session', expiresAt: 4000, renewAt: 3000 };
+  for (const raw of [
+    '{', '[]', 'null', '{}', JSON.stringify({ ...valid, id: ' ' }),
+    JSON.stringify({ ...valid, renewAt: '3000' }), JSON.stringify({ ...valid, renewAt: -1 }),
+    JSON.stringify({ ...valid, renewAt: 5000 }), '{"id":"test","renewAt":1,"expiresAt":1e999}',
+  ]) {
+    localStorage.setItem(key, raw);
+    assert.equal(readFederatedSession(), null);
+  }
+  localStorage.setItem(key, JSON.stringify(valid));
+  assert.deepEqual(readFederatedSession(), { ...valid, subject: '' });
+  globalThis.localStorage = { getItem() { throw new Error('storage disabled'); } };
+  assert.equal(readFederatedSession(), null);
+  delete globalThis.localStorage;
+  assert.equal(readFederatedSession(), null);
 });

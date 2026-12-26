@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard
 from jiuwenswarm.runtime.cron.cron_expr import normalize_cron_expr
+from jiuwenswarm.runtime.cron.cron_job_mutations import build_new_cron_job
 from jiuwenswarm.runtime.cron.store import CronJobStore
 from jiuwenswarm.runtime.cron.models import (
     CronJob,
@@ -23,8 +24,9 @@ from jiuwenswarm.runtime.cron.models import (
     normalize_target_channel_id,
 )
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
-from jiuwenswarm.common.utils import get_cron_jobs_path
+from jiuwenswarm.common.paths import get_cron_jobs_path
 from jiuwenswarm.common.host_services import send_runtime_push
+from jiuwenswarm.enterprise import is_enterprise
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +41,6 @@ def resolve_agent_cron_model(raw: Any) -> str | None:
     个人版：配置与登录模型走 :func:`validate_cron_model`；未命中再查本进程
     的 Zen 免费模型缓存。
     """
-    from jiuwenswarm.enterprise import is_enterprise
-
     if is_enterprise():
         if raw is None:
             return None
@@ -111,6 +111,11 @@ def install_gateway_jobs_snapshot(rows: list[Any], *, user_id: str = "") -> int:
 # 无 request_id（单用户 legacy）或回传超时/失败时，run_now 降级为不返回 run_id。
 _gateway_run_acks: dict[str, asyncio.Future[str]] = {}
 _gateway_command_acks: dict[str, asyncio.Future[dict[str, Any]]] = {}
+
+
+def _delete_receipt(job_id: str, status: str, message: str) -> dict[str, Any]:
+    """A delete receipt as ``openjiuwen.harness.tools.cron.delete_receipt`` reads it."""
+    return {"job_id": job_id, "status": status, "deleted": status == "deleted", "message": message}
 
 
 def resolve_gateway_cron_command_ack(command_id: str, result: dict[str, Any]) -> None:
@@ -200,7 +205,7 @@ class CronTools:
         self._gateway_push = gateway_push
         # 只读视图：不落库；create/update/delete/toggle 均经 E2A 转发 Gateway 单源。
         self._local_store = CronJobStore(
-            path=get_cron_jobs_path()
+            path=get_cron_jobs_path(), persist_migration=False,
         )
         # A pending projection only exists to make multiple tool calls in the
         # *same Agent turn* coherent before Gateway has persisted the change.
@@ -414,10 +419,12 @@ class CronTools:
         # legacy shared-directory layout receives no snapshot and retains the
         # historical direct read of Gateway's shared store.
         snapshot = self._snapshot_for_route()
-        if snapshot is None:
-            jobs = {job.id: job for job in await self._local_store.list_jobs()}
-        else:
+        if snapshot is not None:
             jobs = dict(snapshot)
+        elif is_enterprise() or is_agentos_runtime():
+            jobs = {}
+        else:
+            jobs = {job.id: job for job in await self._local_store.list_jobs()}
         jobs.update(self._pending_view_for_route())
         for job_id in self._pending_deletes_for_route():
             jobs.pop(job_id, None)
@@ -438,6 +445,8 @@ class CronTools:
         snapshot = self._snapshot_for_route()
         if snapshot is not None:
             return snapshot.get(normalized_id)
+        if is_enterprise() or is_agentos_runtime():
+            return None
         return await self._local_store.get_job(normalized_id)
 
     @staticmethod
@@ -610,7 +619,12 @@ class CronTools:
             if inherited_model:
                 normalized["model_name"] = inherited_model
         model_name_raw = normalized.get("model_name")
-        if model_name_raw is not None and str(model_name_raw).strip():
+        if normalized.get("model_selection") is not None:
+            # Preserve stable identity; the name is compatibility/display data.
+            model_kw["model_selection"] = normalized["model_selection"]
+            if model_name_raw is not None and str(model_name_raw).strip():
+                model_kw["model_name"] = str(model_name_raw).strip()
+        elif model_name_raw is not None and str(model_name_raw).strip():
             model_kw["model_name"] = resolve_agent_cron_model(model_name_raw)
         # mcp：会话级 MCP 选择（backend 层已继承 chat-session 快照或显式传入），
         # 只做类型规范化（strip/去空/去重），不校验存在性——MCP 断连后 job 应降级运行。
@@ -658,7 +672,12 @@ class CronTools:
         # 保证 agent 创建的任务归属发起会话的用户，web 端按 user_id 隔离时可见。
         # group_id/bot_id：企业版必须带真实路由；空串不再收成 default，
         # Gateway 会用 chat routing 盖回，否则企业创建会因缺身份失败。
-        job = self._local_store.build_job(
+        # ``_local_store`` is the Gateway-owned store in AgentOS mode.  Its
+        # public API intentionally only exposes persisted mutations, and newer
+        # Gateway versions no longer carry the AgentServer-side ``build_job``
+        # convenience method.  Build the validated wire object locally without
+        # coupling this path to a particular Gateway store implementation.
+        job = build_new_cron_job(
             job_id=str(normalized.get("id") or "").strip() or None,
             name=str(normalized.get("name") or "").strip(),
             cron_expr=str(normalized.get("cron_expr") or "").strip(),
@@ -704,7 +723,23 @@ class CronTools:
         if "mode" in normalized_patch:
             normalized_patch["mode"] = normalize_cron_job_mode(normalized_patch.get("mode"))
         if "model_name" in normalized_patch:
-            normalized_patch["model_name"] = resolve_agent_cron_model(normalized_patch.get("model_name"))
+            requested_model = str(normalized_patch.get("model_name") or "").strip()
+            normalized_patch["model_name"] = resolve_agent_cron_model(requested_model)
+            if "model_selection" not in normalized_patch:
+                if not is_enterprise():
+                    from jiuwenswarm.common.model_catalog import ModelCatalog
+
+                    matches = [
+                        model for model in ModelCatalog().list_public_models()
+                        if requested_model and requested_model in {model["model_name"], model["alias"]}
+                    ]
+                    if len(matches) > 1:
+                        raise ValueError("ambiguous model name; select a unique alias or model_selection")
+                    # Aliases can share a canonical name. Preserve the target ID
+                    # rather than letting an equal name retain the previous ID.
+                    normalized_patch["model_selection"] = (
+                        {"type": "model", "id": matches[0]["model_id"]} if matches else None
+                    )
         if "mcp" in normalized_patch:
             # 显式传 null/[] 归 None（清除选择）；元素不规范的非列表值同样归 None。
             normalized_patch["mcp"] = normalize_cron_job_mcp(normalized_patch.get("mcp"))
@@ -717,6 +752,12 @@ class CronTools:
         if existing is None:
             if not remote_gateway:
                 raise KeyError("job not found")
+            if is_agentos_runtime() and {"project_id", "project_dir", "work_mode"}.intersection(normalized_patch):
+                # Without a snapshot, resolve the binding using the Gateway job's work mode.
+                stored = await self.get_job(job_id)
+                if stored is None:
+                    raise KeyError("job not found")
+                existing = CronJob.from_dict(stored)
 
         channel_id_val = self._resolve_channel_id() or "web"
         from jiuwenswarm.server.runtime.session.project_store import resolve_cron_job_patch
@@ -748,31 +789,51 @@ class CronTools:
         result["gateway_mutation_status"] = "submitted"
         return result
 
-    async def delete_job(self, job_id: str) -> Any:
+    async def delete_job(self, job_id: str) -> bool:
+        """Delete a job; ``True`` when Gateway deleted it or the request is on its way, as before.
+
+        Use ``delete_job_receipt`` to tell a confirmed delete from a submitted one.
+        """
+        return (await self.delete_job_receipt(job_id))["status"] != "not_deleted"
+
+    async def delete_job_receipt(self, job_id: str) -> dict[str, Any]:
+        """Delete a job and report what is known about it afterwards.
+
+        ``status`` is ``deleted`` only when Gateway's command acknowledgement says it
+        deleted the job; ``pending`` when the request went out on a transport without
+        acknowledgements, so Gateway persists it later and the job may still exist;
+        ``not_deleted`` when Gateway reported it did not delete the job, or the job is
+        unknown here.
+        """
         existing = await self._view_job(job_id)
         remote_gateway = self._uses_gateway_command_ack()
-        if existing is None:
-            if remote_gateway:
-                result = await self._send("delete", {"job_id": job_id})
-                deleted = bool((result.get("data") or {}).get("deleted"))
-                return deleted
-            # Gateway's AgentOS snapshot is best-effort.  A restarted
-            # AgentServer (or a failed pre-turn sync) must still be able to ask
-            # the Gateway-owned store to delete a real job; Gateway performs
-            # the authoritative existence and ownership checks.
-            if self._agentos_snapshot_unavailable():
-                await self._send("delete", {"job_id": job_id})
-                self._pending_deletes_for_route().add(job_id)
-                return True
+        # Gateway's AgentOS snapshot is best-effort.  A restarted AgentServer (or a
+        # failed pre-turn sync) must still be able to ask the Gateway-owned store to
+        # delete a real job; Gateway performs the authoritative existence and
+        # ownership checks.
+        if existing is None and not remote_gateway and not self._agentos_snapshot_unavailable():
             # 与迁移前 store.delete_job 契约一致：job 不存在时不提交 Gateway，
-            # 返回 False 让调用方可感知（避免 LLM 幻觉 job_id 得到假成功）。
-            return False
-        await self._send("delete", {"job_id": job_id})
-        self._pending_view_for_route().pop(job_id, None)
-        self._pending_deletes_for_route().add(job_id)
-        # 上游 CronToolBackend / wrapper 契约声明 delete 返回 bool；True 表示
-        # 删除请求已提交 Gateway 单源（异步落库），不得返回 dict 破坏单用户兼容。
-        return True
+            # 让调用方可感知（避免 LLM 幻觉 job_id 得到假成功）。
+            return _delete_receipt(job_id, "not_deleted", "job not found")
+        result = await self._send("delete", {"job_id": job_id})
+        data = result.get("data")
+        if result.get("status") == "submitted":
+            receipt = _delete_receipt(
+                job_id, "pending",
+                "delete request submitted to gateway, not confirmed yet; the job may still exist",
+            )
+        elif isinstance(data, dict) and "deleted" in data:
+            receipt = (
+                _delete_receipt(job_id, "deleted", "gateway confirmed the job was deleted")
+                if data.get("deleted")
+                else _delete_receipt(job_id, "not_deleted", "gateway reported the job was not deleted")
+            )
+        else:
+            receipt = _delete_receipt(job_id, "pending", "gateway did not report whether the job was deleted")
+        if receipt["status"] != "not_deleted" and (existing is not None or not remote_gateway):
+            self._pending_view_for_route().pop(job_id, None)
+            self._pending_deletes_for_route().add(job_id)
+        return receipt
 
     async def toggle_job(self, job_id: str, enabled: bool) -> Any:
         existing = await self._view_job(job_id)

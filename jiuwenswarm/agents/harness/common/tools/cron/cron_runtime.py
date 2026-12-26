@@ -22,8 +22,27 @@ from jiuwenswarm.runtime.cron.models import (
 from jiuwenswarm.agents.harness.common.tools.cron.cron_tools import CronToolRoute, CronTools
 from jiuwenswarm.common.schema.message import Message, ReqMethod
 from jiuwenswarm.common.scheduled_task_policy import is_scheduled_task_supported
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 from jiuwenswarm.common.host_services import send_runtime_wake
+
+
+def _force_one_shot_delete_after_run(payload: dict[str, Any]) -> dict[str, Any]:
+    """一次性任务强制下发 delete_after_run=True（#7919）。
+
+    调度器只认这个字段决定「执行后标记过期、不再排下一次」。模型建的一次性任务
+    若不带，点「立即执行」后原计划不被消费、到点还会再跑一次。这里按表达式判定，
+    不看模型是否显式传 deleteAfterRun；非一次性表达式保持原样。
+    """
+    cron_expr = str(payload.get("cron_expr") or "").strip()
+    if not cron_expr:
+        return payload
+    from jiuwenswarm.runtime.cron.cron_expr import is_one_shot_cron_expr
+
+    if is_one_shot_cron_expr(
+        cron_expr, timezone=str(payload.get("timezone") or "Asia/Shanghai")
+    ):
+        payload["delete_after_run"] = True
+    return payload
 
 
 class _CronToolsCronBackend(CronToolBackend):
@@ -134,11 +153,10 @@ class _CronToolsCronBackend(CronToolBackend):
     ) -> dict[str, Any]:
         """创建 cron 时直接复用创建它的 chat-session 的模型配置。
 
-        用户通过对话（chat-session）创建定时任务时，会话当前使用的模型（如免费模型
-        ``mimo-v2.5-free``）已写入会话 metadata 的 ``model`` 字段；这里无条件用该
-        值覆盖 ``model_name``，保证 cron 执行与创建它的会话使用同一模型配置，而不是
-        回退到 config 默认模型（用户自配 key 失效时会 401）。会话无模型 / 模型校验
-        不过时保持原 payload（此时显式传入的 model_name 仍生效），不阻断创建。
+        Prefer the session's stable model_selection so duplicate model names keep
+        their identity. Legacy name-only sessions (including free models) retain
+        the existing name validation and fallback behavior. Model groups are passed
+        through to the shared job builder, which enforces single-model-only cron.
         """
         if context is None:
             return payload
@@ -154,6 +172,23 @@ class _CronToolsCronBackend(CronToolBackend):
             if not isinstance(meta, dict):
                 return payload
             inherited = str(meta.get("model") or "").strip()
+            raw_selection = meta.get("model_selection")
+            if raw_selection is not None:
+                from agent_gateway.common.model_selection import ModelSelection
+
+                try:
+                    selection = ModelSelection.model_validate(raw_selection)
+                except ValueError:
+                    logger.warning(
+                        "[CronRuntimeBridge] invalid session model selection; "
+                        "trying legacy model inheritance: session=%s", session_id,
+                    )
+                else:
+                    out = dict(payload)
+                    out["model_selection"] = selection.model_dump()
+                    if inherited:
+                        out["model_name"] = inherited
+                    return out
             if not inherited:
                 return payload
             from jiuwenswarm.enterprise import is_enterprise
@@ -328,6 +363,7 @@ class _CronToolsCronBackend(CronToolBackend):
         # cron 的会话级 MCP 选择复用创建它的 chat-session 的 MCP 快照
         #（未显式传 mcp 时填充；执行时经 chat.send 的 mcp 字段走 reconcile）。
         payload = self._inherit_session_mcp(payload, context=context)
+        payload = _force_one_shot_delete_after_run(payload)
         logger.info(
             "[CronRuntimeBridge] create_job mapped payload.targets=%s payload.id=%s payload.name=%s",
             payload.get("targets"),
@@ -345,13 +381,17 @@ class _CronToolsCronBackend(CronToolBackend):
         context: CronToolContext | None = None,
     ) -> dict[str, Any]:
         payload = _extract_legacy_params(dict(patch or {}), context=context, require_schedule=False)
+        payload = _force_one_shot_delete_after_run(payload)
         job = await self._with_route(context, self._cron_tools.update_job(job_id, payload))
         return self._to_backend_job(job)
 
     async def delete_job(self, job_id: str) -> bool:
-        # AgentServer→Gateway mutation is asynchronous; True means the delete
-        # request has been submitted to Gateway (single source of truth).
-        return bool(await self._with_route(None, self._cron_tools.delete_job(job_id)))
+        return await self._with_route(None, self._cron_tools.delete_job(job_id))
+
+    async def delete_job_receipt(self, job_id: str) -> dict[str, Any]:
+        # A receipt, not a bool: on a transport without acknowledgements the delete
+        # is only submitted, and the job may still exist until Gateway persists it.
+        return await self._with_route(None, self._cron_tools.delete_job_receipt(job_id))
 
     async def toggle_job(self, job_id: str, enabled: bool) -> dict[str, Any]:
         job = await self._with_route(None, self._cron_tools.toggle_job(job_id, enabled))
@@ -489,11 +529,14 @@ def _extract_legacy_params(
             at_raw = str(schedule.get("at") or "").strip()
             if at_raw:
                 try:
-                    from jiuwenswarm.runtime.cron.cron_expr import iso_to_seven_field_cron
-                    cron_expr = iso_to_seven_field_cron(at_raw, timezone=timezone)
+                    from jiuwenswarm.runtime.cron.cron_expr import iso_to_one_shot_cron
+                    # A DST fall-back instant may come back evaluated in UTC;
+                    # then the job must carry that timezone, not the local one.
+                    cron_expr, timezone = iso_to_one_shot_cron(at_raw, timezone=timezone)
                     logger.info(
-                        "[CronRuntimeBridge] _extract_legacy_params: converted kind=at '%s' to cron_expr='%s'",
-                        at_raw, cron_expr,
+                        "[CronRuntimeBridge] _extract_legacy_params: converted kind=at '%s' "
+                        "to cron_expr='%s' timezone='%s'",
+                        at_raw, cron_expr, timezone,
                     )
                 except Exception as conv_exc:
                     raise ValueError(
@@ -585,6 +628,11 @@ def _extract_legacy_params(
         model_name_raw = data.get("model_name") or payload_block.get("model_name")
         if model_name_raw is not None and str(model_name_raw).strip():
             out["model_name"] = str(model_name_raw).strip()
+
+        for block in (data, payload_block):
+            if "model_selection" in block:
+                out["model_selection"] = block["model_selection"]
+                break
 
         # mcp：透传会话级 MCP 选择（顶层或随 payload 传入）；未显式传时由
         # 调用方继承会话 MCP 快照。保留显式空列表，避免继承覆盖或无法清除选择；

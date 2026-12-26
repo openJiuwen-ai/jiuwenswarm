@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -48,9 +49,11 @@ def _assert_nodes_do_not_overlap(nodes: list) -> None:
 def designer_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stub_director_llm: None
 ) -> DesignerGraphStore:
+    # designer 根经 _designer_root() → paths.get_designer_dir() →
+    # get_agent_root_dir() 派生（函数内局部 import），patch 需落在 paths 层
     monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.designer.graph_store.get_agent_root_dir",
-        lambda: tmp_path,
+        "jiuwenswarm.common.paths.get_agent_root_dir",
+        lambda tenant_key=None: tmp_path,
     )
     return DesignerGraphStore()
 
@@ -62,6 +65,45 @@ def test_graph_store_roundtrip(designer_store: DesignerGraphStore) -> None:
     assert loaded is not None
     assert loaded["graph_id"] == saved["graph_id"]
     assert loaded["project_id"] == "proj_test01"
+
+
+def test_layout_only_save_keeps_stored_prompts_and_output_refs(
+    designer_store: DesignerGraphStore,
+) -> None:
+    graph = make_pipeline_graph(project_id="proj_layout01", prompt="fallback room")
+    saved = designer_store.save_graph(graph)
+    nodes = {str(node["id"]): node for node in saved["nodes"]}
+    scene = nodes["n_scene"]
+    scene["config"] = {
+        **(scene.get("config") or {}),
+        "prompt": "real prompt",
+        "last_wan_prompt": "real prompt",
+        "generate": {"prompt": "real prompt", "aspect_ratio": "16:9"},
+    }
+    scene["output_ref"] = {"kind": "image", "uri": "file:///tmp/scene.png"}
+    saved = designer_store.save_graph(saved)
+
+    stale = deepcopy(saved)
+    stale_nodes = {str(node["id"]): node for node in stale["nodes"]}
+    stale_scene = stale_nodes["n_scene"]
+    stale_scene["config"] = {
+        **(stale_scene.get("config") or {}),
+        "prompt": "fallback room",
+        "last_wan_prompt": "fallback room",
+        "generate": {"prompt": "fallback room"},
+    }
+    stale_scene.pop("output_ref", None)
+    stale_scene["layout"] = {"x": 900, "y": 320, "width": 280, "height": 160}
+
+    merged = designer_store.save_graph(stale, layout_only=True)
+    merged_scene = next(node for node in merged["nodes"] if node["id"] == "n_scene")
+    assert merged_scene["layout"]["x"] == 900
+    assert merged_scene["layout"]["y"] == 320
+    assert merged_scene["config"]["prompt"] == "real prompt"
+    assert merged_scene["config"]["last_wan_prompt"] == "real prompt"
+    assert merged_scene["config"]["generate"]["prompt"] == "real prompt"
+    assert merged_scene["config"]["generate"]["aspect_ratio"] == "16:9"
+    assert merged_scene["output_ref"]["uri"] == "file:///tmp/scene.png"
 
 
 def test_graph_and_run_ids_cannot_escape_their_directories(
@@ -114,6 +156,10 @@ def test_expand_shot_nodes_creates_one_clip_per_shot() -> None:
     expanded = expand_shot_nodes(graph, 3)
     clip_ids = [node["id"] for node in expanded["nodes"] if node_pipeline(node) == NODE_ROLE_CLIP]
     assert clip_ids == ["n_clip_1", "n_clip_2", "n_clip_3"]
+    assert not any(e["source"] in clip_ids and e["target"] in clip_ids for e in expanded["edges"])
+    for node in expanded["nodes"]:
+        if node["id"] in clip_ids:
+            assert set(clip_ids).isdisjoint(node["config"]["inputs"])
     compose = next(node for node in expanded["nodes"] if node["id"] == "n_compose")
     assert node_pipeline(compose) == NODE_ROLE_COMPOSE
     assert (compose.get("config") or {}).get("inputs") == ["n_clip_1", "n_clip_2", "n_clip_3"]
@@ -510,3 +556,50 @@ async def test_subagent_delegate_uses_registered_runner(
         assert text.startswith("FROM_SUBAGENT:")
     finally:
         register_designer_subagent_runner(None)
+
+
+def test_design_rename_conflict_keeps_the_stored_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """design 项目改名撞上同目录同名可见项目时保留原名,不让 project.list 失败。
+
+    设计项目也可以由用户在 design 模式下带真实 ``project_dir`` 创建,目录复用后
+    同目录出现两个可见项目即可触发 rename 冲突。此时必须走「保留原名 + debug
+    日志」的既有降级分支,异常若冒到 ``project.list`` 会让整份列表请求失败。
+    """
+    from jiuwenswarm.server.runtime.gateway_adapter import designer_adapter as adapter
+    from jiuwenswarm.server.runtime.session import project_store, session_metadata
+
+    project = project_store.Project(
+        project_id="proj_design_conflict",
+        name="旧名字",
+        project_dir=str(tmp_path),
+        work_mode="design",
+    )
+
+    def raise_conflict(project_id: str, name: str):
+        raise project_store.ProjectDirConflict(name)
+
+    monkeypatch.setattr(adapter, "_design_sessions", lambda _pid: [{
+        "session_id": "sess_design",
+        "title": "旧画布",
+        "project_id": project.project_id,
+        "work_mode": "design",
+        "created_at": 1,
+    }])
+    monkeypatch.setattr(adapter, "_store", SimpleNamespace(
+        list_graphs_for_project=lambda _pid: [{
+            "graph_id": "graph_design",
+            "project_id": project.project_id,
+            "title": "旧画布",
+            "updated_at": 2,
+            "metadata": {"session_id": "sess_design"},
+        }],
+    ))
+    monkeypatch.setattr(adapter, "_replacement_display_title", lambda *a, **k: "新名字")
+    monkeypatch.setattr(project_store, "rename_project", raise_conflict)
+    monkeypatch.setattr(session_metadata, "update_session_metadata", lambda **k: None)
+    adapter._retitled_design_projects.discard(project.project_id)
+
+    assert adapter.sync_design_display_name(project) is project
+    assert project.name == "旧名字"

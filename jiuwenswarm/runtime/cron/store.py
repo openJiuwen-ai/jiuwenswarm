@@ -10,7 +10,7 @@ from typing import Any, TypeVar
 import portalocker
 
 from agent_gateway.common.work_mode import DEFAULT_WEB_WORK_MODE
-from jiuwenswarm.common.utils import get_cron_jobs_path
+from jiuwenswarm.common.paths import get_cron_jobs_path
 from jiuwenswarm.runtime.cron.cron_job_mutations import (
     _PROACTIVE_TICK_MODE,
     apply_cron_job_patch,
@@ -26,8 +26,16 @@ _T = TypeVar("_T")
 _FILE_LOCK_TIMEOUT_SEC = 10.0
 
 
+class CronStoreDataError(ValueError):
+    """cron_jobs.json 无法安全读取时抛出。
+
+    变更操作（创建/更新/删除）读到损坏或暂时不可读的存储时必须失败，
+    不能把它当成空库写回，否则一次瞬时读取失败就会清空全部定时任务。
+    """
+
+
 class FileCronJobStore:
-    """Persist cron jobs to ~/.jiuwenswarm/agent/home/cron_jobs.json.
+    """Persist cron jobs to the configured Gateway cron file.
 
     并发安全:
       - ``asyncio.Lock``：同进程协程互斥；
@@ -42,10 +50,12 @@ class FileCronJobStore:
         path: Path | None = None,
         *,
         file_lock_timeout: float = _FILE_LOCK_TIMEOUT_SEC,
+        persist_migration: bool = True,
     ) -> None:
         self._path = path or get_cron_jobs_path()
         self._lock = asyncio.Lock()
         self._file_lock_timeout = float(file_lock_timeout)
+        self._persist_migration = persist_migration
 
     @property
     def path(self) -> Path:
@@ -92,7 +102,7 @@ class FileCronJobStore:
                 return []
 
             jobs_raw, changed = migrate_work_mode_on_items(jobs_raw)
-            if changed:
+            if changed and self._persist_migration:
                 data["jobs"] = jobs_raw
                 try:
                     self._write_json_unlocked(data)
@@ -238,7 +248,7 @@ class FileCronJobStore:
         # 完成回写 last_session_id 是并发写入者，读与写分开加锁时后写者会
         # 基于过期快照整条覆盖前者的字段（#4964）。
         def _body() -> CronJob:
-            data = self._read_json_unlocked()
+            data = self._read_json_unlocked(strict=True)
             jobs_raw = data.get("jobs") or []
             if not isinstance(jobs_raw, list):
                 jobs_raw = []
@@ -271,7 +281,7 @@ class FileCronJobStore:
             return False
 
         def _body() -> bool:
-            data = self._read_json_unlocked()
+            data = self._read_json_unlocked(strict=True)
             jobs_raw = data.get("jobs") or []
             if not isinstance(jobs_raw, list):
                 jobs_raw = []
@@ -294,7 +304,7 @@ class FileCronJobStore:
 
     async def disable_project_jobs(self, project_id: str) -> None:
         def body():
-            data = self._read_json_unlocked()
+            data = self._read_json_unlocked(strict=True)
             changed = False
             for job in data.get("jobs", []):
                 if job.get("project_id") == project_id and job.get("enabled", True):
@@ -306,7 +316,7 @@ class FileCronJobStore:
 
     async def _upsert_job(self, job: CronJob) -> None:
         def _body() -> None:
-            data = self._read_json_unlocked()
+            data = self._read_json_unlocked(strict=True)
             jobs_raw = data.get("jobs") or []
             if not isinstance(jobs_raw, list):
                 jobs_raw = []
@@ -337,20 +347,29 @@ class FileCronJobStore:
             if not path.exists():
                 return {"version": 1, "jobs": []}
             raw = path.read_text(encoding="utf-8")
-            data = json.loads(raw) if raw.strip() else {}
+            if not raw.strip():
+                raise ValueError("cron store is empty")
+            data = json.loads(raw)
             if not isinstance(data, dict):
-                if strict:
-                    raise ValueError("cron store must be an object")
-                return {"version": 1, "jobs": []}
+                raise ValueError("cron store must be an object")
             if "version" not in data:
                 data["version"] = 1
             if "jobs" not in data:
                 data["jobs"] = []
+            elif not isinstance(data["jobs"], list):
+                raise ValueError("cron jobs must be an array")
             return data
-        except Exception:
-            if strict:
-                raise
-            return {"version": 1, "jobs": []}
+        except Exception as exc:
+            if not strict:
+                return {"version": 1, "jobs": []}
+            logger.error(
+                "Cron 任务存储读取失败，已拒绝本次变更以保护现有任务: %s (%s)",
+                path,
+                exc,
+            )
+            raise CronStoreDataError(
+                f"cron store cannot be read safely: {path}"
+            ) from exc
 
     def _write_json_unlocked(self, data: dict[str, Any]) -> None:
         path = self._path

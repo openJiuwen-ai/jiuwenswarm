@@ -16,8 +16,7 @@ def history(count):
 @pytest.fixture
 def saved(monkeypatch, tmp_path):
     records = history(12)
-    monkeypatch.setattr(context, "flush_pending_writes", lambda **_: True)
-    monkeypatch.setattr(context, "load_history_records", lambda _: records)
+    monkeypatch.setattr(context, "load_session_history_snapshot", lambda _: records)
     monkeypatch.setattr(context, "resolve_session_dir", lambda _: (tmp_path, None))
     return records
 
@@ -127,9 +126,11 @@ async def test_task_snapshot_is_read_after_compression(saved, monkeypatch):
     await context.prepare_context("chat-a", "alice", tasks)
 
 
-async def test_failed_history_flush_prevents_restore(saved, monkeypatch):
-    monkeypatch.setattr(context, "flush_pending_writes", lambda **_: False)
-    with pytest.raises(RuntimeError, match="finished saving"):
+async def test_history_read_failure_prevents_restore(saved, monkeypatch):
+    def fail(_session):
+        raise OSError("History read failed")
+    monkeypatch.setattr(context, "load_session_history_snapshot", fail)
+    with pytest.raises(OSError, match="History read failed"):
         await context.prepare_context("chat-a", "alice", lambda: {"jobs": []})
 
 
@@ -202,3 +203,13 @@ def test_other_configured_credentials_are_redacted(monkeypatch, name, truncated)
 def test_noncredential_environment_values_preserve_diagnostic_text(monkeypatch):
     monkeypatch.setenv("MODEL_NAME", "model-offline")
     assert safe_error_detail("model-offline: unavailable") == "model-offline: unavailable"
+
+
+def test_restore_prompt_is_stable_when_only_storage_diagnostics_change():
+    package = {"session_id": "chat", "memory": [], "recent_turns": [], "tasks": {"jobs": []},
+               "memory_method": "selected_excerpts", "as_of": "2026-11-30T01:00:00Z"}
+    first = context.render_context(package)
+    second = context.render_context({**package, "memory_method": "cached_excerpts", "as_of": "2026-11-30T02:00:00Z"})
+    assert first == second
+    assert "memory_method" not in first
+    assert "as_of" not in first

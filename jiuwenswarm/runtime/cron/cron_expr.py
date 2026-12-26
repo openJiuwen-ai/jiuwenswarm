@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import math
-from datetime import UTC, datetime
+import re
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -61,12 +62,21 @@ def normalize_cron_expr(raw: str) -> str:
     )
 
 
-def iso_to_seven_field_cron(at_iso: str, *, timezone: str) -> str:
+def iso_to_one_shot_cron(at_iso: str, *, timezone: str) -> tuple[str, str]:
     """Convert ISO8601 datetime into 7-field cron (Quartz format):
-    second minute hour day month dow year.
+    second minute hour day month dow year, plus the timezone to evaluate it in.
+
+    Returns ``(cron_expr, cron_timezone)``.  ``cron_timezone`` is normally the
+    given ``timezone`` and the expression is the local wall clock.  When the
+    instant falls in the hour repeated at a DST fall-back, that wall clock
+    denotes two different instants while a cron expression can only name the
+    first one, so the expression is rendered in UTC and ``cron_timezone`` is
+    ``"UTC"``.  A one-shot job scheduled this way still fires at the exact
+    instant the caller asked for.
 
     If the input has no timezone, interpret it in `timezone`.
-    Reject local times that do not exist during a timezone transition.
+    Reject local times that do not exist during a timezone transition, and
+    local times that are ambiguous because they occur twice.
     """
     s = (at_iso or "").strip()
     if not s:
@@ -83,19 +93,66 @@ def iso_to_seven_field_cron(at_iso: str, *, timezone: str) -> str:
             raise ValueError(
                 f"local time '{s}' does not exist in timezone '{timezone}'"
             )
+        # Probing ambiguity only after the gap check: a nonexistent local time
+        # also reports two different offsets for fold=0 and fold=1.
+        if dt.replace(fold=0).utcoffset() != dt.replace(fold=1).utcoffset():
+            raise ValueError(
+                f"local time '{s}' is ambiguous in timezone '{timezone}': it "
+                "occurs twice when daylight saving time ends; add an explicit "
+                "UTC offset to choose one"
+            )
     else:
         dt = dt.astimezone(tz)
-    return f"{dt.second} {dt.minute} {dt.hour} {dt.day} {dt.month} ? {dt.year}"
+    cron_timezone = timezone
+    if dt.fold == 1:
+        # The local wall clock cannot single out this second occurrence.
+        dt = dt.astimezone(UTC)
+        cron_timezone = "UTC"
+    return (
+        f"{dt.second} {dt.minute} {dt.hour} {dt.day} {dt.month} ? {dt.year}",
+        cron_timezone,
+    )
 
 
-def validate_cron_expression(expr: str, *, timezone: str) -> None:
+def _validation_base_datetime(normalized: str, timezone: str) -> datetime:
+    """Pick a base instant that still validates fixed-year one-shot expressions.
+
+    A fixed year in the past makes ``get_next(now)`` fail even though the
+    expression is perfectly valid, so anchor validation at the earliest year
+    the expression itself names.  Expressions with a wildcard year are
+    validated from now.
+
+    ``get_next()`` returns the first occurrence strictly after the base, so the
+    anchor must sit one second before the first named year: an occurrence at
+    ``00:00:00`` on January 1 (a typical New Year one-shot) would otherwise be
+    skipped and rejected as never matching.
+    """
+    tz = ZoneInfo(timezone)
+    fields = normalized.split()
+    year_field = fields[6] if len(fields) >= 7 else "*"
+    years = [
+        int(token)
+        for token in re.findall(r"\d+", year_field)
+        if 1970 <= int(token) <= 2099
+    ]
+    if years:
+        return datetime(min(years), 1, 1, tzinfo=tz) - timedelta(seconds=1)
+    return datetime.now(tz=tz)
+
+
+def validate_cron_expression(expr: str, *, timezone: str, check_calendar: bool = True) -> None:
     """Validate cron expression (5-field or 7-field Quartz format).
 
     5-field (minute hour day month dow) is auto-normalized to 7-field by prepending
     second=0 and appending year=*.
 
-    Note: for 7-field one-shot with a fixed past year, `croniter.get_next()`
-    can fail; we only validate syntax here.
+    Set check_calendar=False only when reading persisted legacy schedules.
+
+    Syntax alone is not enough: ``croniter.is_valid`` accepts expressions that
+    can never match a real calendar date (e.g. February 31), which then blows
+    up the scheduler with ``CroniterBadDateError``.  Compute one occurrence to
+    reject those up front.  Fixed-year one-shot expressions are anchored at
+    their own year so a past schedule stays valid.
     """
     from croniter import croniter  # type: ignore
 
@@ -108,8 +165,23 @@ def validate_cron_expression(expr: str, *, timezone: str) -> None:
     # Use second_at_beginning=True for Quartz 7-field format
     if not croniter.is_valid(normalized, second_at_beginning=True):
         raise ValueError(f"invalid cron expression: '{raw}'")
-    _ = ZoneInfo(timezone)
-    croniter(normalized, datetime.now(tz=ZoneInfo(timezone)), second_at_beginning=True)
+    if not check_calendar:
+        ZoneInfo(timezone)
+        return
+    base_dt = _validation_base_datetime(normalized, timezone)
+    try:
+        croniter(
+            normalized,
+            base_dt,
+            second_at_beginning=True,
+            max_years_between_matches=_MAX_YEARS_BETWEEN_MATCHES,
+        ).get_next(datetime)
+    except Exception as exc:  # noqa: BLE001 - croniter raises several internal types
+        if not is_croniter_no_next_date(exc):
+            raise
+        raise ValueError(
+            f"cron expression never matches a real calendar date: '{raw}'"
+        ) from exc
 
 
 def is_croniter_no_next_date(exc: Exception) -> bool:
@@ -136,3 +208,24 @@ def next_cron_datetime(cron_expr: str, base_dt: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=base_dt.tzinfo)
     return value
+
+
+def is_one_shot_cron_expr(expr: str, *, timezone: str = "Asia/Shanghai") -> bool:
+    """表达式是否只会触发一次（真一次性）。
+
+    判定与调度器的自然过期语义保持一致：算出第一次触发时刻后，再也算不出第二次
+    就视为一次性。字段白名单会漏掉 ``L`` 日、月份缩写这类合法写法，所以直接问
+    croniter。非法或永不匹配的表达式返回 False，交给既有校验去报错。
+    """
+    try:
+        normalized = normalize_cron_expr(expr)
+        first = next_cron_datetime(
+            normalized, _validation_base_datetime(normalized, timezone)
+        )
+    except Exception:  # noqa: BLE001 - 非法/永不匹配的表达式交给既有校验报错
+        return False
+    try:
+        next_cron_datetime(normalized, first)
+    except Exception as exc:  # noqa: BLE001 - croniter raises several internal types
+        return is_croniter_no_next_date(exc)
+    return False

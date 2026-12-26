@@ -18,10 +18,8 @@ from agent_gateway.extensions.agentos.agentos_router.agent_manager import (
 from agent_gateway.extensions.agentos.agentos_router.models import AgentInfo, AgentStatus
 from agent_gateway.extensions.agentos.agentos_router.router_client import AgentOSRouterClient
 from agent_gateway.extensions.auth.credential_authenticator import AuthContext, AuthResult
-from agent_gateway.extensions.yuanrong_frontend_client import (
-    AgentFileDownloadChunk,
-    SandboxInfo,
-)
+from agent_gateway.routing.container_files import AgentFileDownloadChunk
+from agent_gateway.extensions.agentos.agentos_router.backend import SandboxInfo
 
 
 class _FakeRegistry:
@@ -35,9 +33,9 @@ class _FakeRegistry:
         del service_id, kwargs
 
 
-class _FakeYuanrong:
+class _FileBackend:
     server_ready = True
-    frontend_endpoint = "http://yuanrong.test:8888"
+    frontend_endpoint = "https://backend.test"
     agent_namespace = "default"
 
     async def connect(self, uri: str) -> None:
@@ -64,15 +62,16 @@ class _FakeAuthClient:
         return self.result
 
 
-def _make_router() -> AgentOSRouterClient:
+def _make_router(auth_client: _FakeAuthClient | None = None) -> AgentOSRouterClient:
     manager = AgentManager(
         creating_timeout_seconds=1.0,
         key_fields=("user_id", "agent_type", "session_id"),
     )
     router = AgentOSRouterClient(
-        _FakeYuanrong(),  # type: ignore[arg-type]
+        _FileBackend(),  # type: ignore[arg-type]
         _FakeRegistry(),  # type: ignore[arg-type]
         manager,
+        auth_client=auth_client,
     )
     key = AgentRuntime.build_key(
         manager.key_fields,
@@ -93,10 +92,11 @@ def _make_router() -> AgentOSRouterClient:
     return router
 
 
-def _enable_auth(router: AgentOSRouterClient, result: AuthResult) -> _FakeAuthClient:
+def _authenticated_router(result: AuthResult) -> tuple[AgentOSRouterClient, _FakeAuthClient]:
     auth = _FakeAuthClient(result)
-    router._auth_client = auth  # noqa: SLF001
-    return auth
+    # The Gateway builds its IAM gate during construction. Inject through the
+    # public constructor so the real HTTP and Web handshake policies are used.
+    return _make_router(auth), auth
 
 
 def _file_api_app(router: AgentOSRouterClient):
@@ -134,8 +134,7 @@ async def test_web_auth_preserves_query_identity_when_auth_disabled() -> None:
 
 @pytest.mark.asyncio
 async def test_web_auth_rejects_missing_authenticated_identity() -> None:
-    router = _make_router()
-    _enable_auth(router, AuthResult(success=True, user_id=""))
+    router, _auth = _authenticated_router(AuthResult(success=True, user_id=""))
     result = await router.authenticate_http(
         path="/ws?user_id=claimed-user", headers={"Authorization": "Bearer token"}, channel="web"
     )
@@ -145,8 +144,7 @@ async def test_web_auth_rejects_missing_authenticated_identity() -> None:
 
 @pytest.mark.asyncio
 async def test_authenticate_http_download_ignores_query_token() -> None:
-    router = _make_router()
-    auth = _enable_auth(router, AuthResult(success=True, user_id="iam-user"))
+    router, auth = _authenticated_router(AuthResult(success=True, user_id="iam-user"))
     result = await router.authenticate_http(
         path="/file-api/download?token=file-hmac.signature",
         headers={"Authorization": "Bearer iam-tok"},
@@ -158,16 +156,14 @@ async def test_authenticate_http_download_ignores_query_token() -> None:
 
 @pytest.mark.asyncio
 async def test_file_api_iam_deny_does_not_call_router() -> None:
-    router = _make_router()
-    router.list_container_files = AsyncMock()  # type: ignore[method-assign]
-    _enable_auth(
-        router,
+    router, _auth = _authenticated_router(
         AuthResult(
             success=False,
             error="缺少 token",
             extensions={"error_code": "MISSING_TOKEN"},
         ),
     )
+    router.list_container_files = AsyncMock()  # type: ignore[method-assign]
     app = _file_api_app(router)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -181,10 +177,9 @@ async def test_file_api_iam_deny_does_not_call_router() -> None:
 
 
 @pytest.mark.asyncio
-async def test_file_api_iam_ok_uses_iam_user_id_without_yuanrong_passthrough() -> None:
-    router = _make_router()
+async def test_file_api_iam_ok_uses_iam_user_id_without_token_passthrough() -> None:
+    router, auth = _authenticated_router(AuthResult(success=True, user_id="iam-user"))
     router.list_container_files = AsyncMock(return_value=[])  # type: ignore[method-assign]
-    auth = _enable_auth(router, AuthResult(success=True, user_id="iam-user"))
     app = _file_api_app(router)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -202,12 +197,10 @@ async def test_file_api_iam_ok_uses_iam_user_id_without_yuanrong_passthrough() -
 
 @pytest.mark.asyncio
 async def test_file_api_iam_rejects_user_id_mismatch() -> None:
-    router = _make_router()
-    router.list_container_files = AsyncMock()  # type: ignore[method-assign]
-    _enable_auth(
-        router,
+    router, _auth = _authenticated_router(
         AuthResult(success=True, user_id="iam-user", extensions={"username": "admin"}),
     )
+    router.list_container_files = AsyncMock()  # type: ignore[method-assign]
     app = _file_api_app(router)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -222,19 +215,24 @@ async def test_file_api_iam_rejects_user_id_mismatch() -> None:
 
 
 @pytest.mark.asyncio
-async def test_file_api_iam_accepts_username_as_user_id() -> None:
-    router = _make_router()
-    router.list_container_files = AsyncMock(return_value=[])  # type: ignore[method-assign]
-    _enable_auth(
-        router,
+@pytest.mark.parametrize(
+    "request_params",
+    [
+        pytest.param({"dir": "/home/agentos", "user_id": "admin"}, id="username-as-user-id"),
+        pytest.param({"dir": "/home/agentos"}, id="without-request-user-id"),
+    ],
+)
+async def test_file_api_iam_resolves_username_as_user_id(request_params: dict) -> None:
+    router, _auth = _authenticated_router(
         AuthResult(success=True, user_id="iam-user", extensions={"username": "admin"}),
     )
+    router.list_container_files = AsyncMock(return_value=[])  # type: ignore[method-assign]
     app = _file_api_app(router)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.get(
             "/file-api/list-files",
-            params={"dir": "/home/agentos", "user_id": "admin"},
+            params=request_params,
             headers={"Authorization": "Bearer iam-tok"},
         )
     assert resp.status_code == 200
@@ -243,9 +241,8 @@ async def test_file_api_iam_accepts_username_as_user_id() -> None:
 
 @pytest.mark.asyncio
 async def test_file_api_iam_rejects_header_user_id_mismatch() -> None:
-    router = _make_router()
+    router, _auth = _authenticated_router(AuthResult(success=True, user_id="iam-user"))
     router.list_container_files = AsyncMock()  # type: ignore[method-assign]
-    _enable_auth(router, AuthResult(success=True, user_id="iam-user"))
     app = _file_api_app(router)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -261,9 +258,8 @@ async def test_file_api_iam_rejects_header_user_id_mismatch() -> None:
 
 @pytest.mark.asyncio
 async def test_file_api_iam_rejects_body_user_id_mismatch() -> None:
-    router = _make_router()
+    router, _auth = _authenticated_router(AuthResult(success=True, user_id="iam-user"))
     router.upload_container_file = AsyncMock()  # type: ignore[method-assign]
-    _enable_auth(router, AuthResult(success=True, user_id="iam-user"))
     app = _file_api_app(router)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -278,30 +274,9 @@ async def test_file_api_iam_rejects_body_user_id_mismatch() -> None:
 
 
 @pytest.mark.asyncio
-async def test_file_api_iam_ok_without_request_user_id() -> None:
-    router = _make_router()
-    router.list_container_files = AsyncMock(return_value=[])  # type: ignore[method-assign]
-    _enable_auth(
-        router,
-        AuthResult(success=True, user_id="iam-user", extensions={"username": "admin"}),
-    )
-    app = _file_api_app(router)
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get(
-            "/file-api/list-files",
-            params={"dir": "/home/agentos"},
-            headers={"Authorization": "Bearer iam-tok"},
-        )
-    assert resp.status_code == 200
-    assert router.list_container_files.await_args.kwargs["user_id"] == "admin"
-
-
-@pytest.mark.asyncio
 async def test_file_api_iam_omit_user_id_without_username_is_required() -> None:
-    router = _make_router()
+    router, _auth = _authenticated_router(AuthResult(success=True, user_id="iam-user"))
     router.list_container_files = AsyncMock()  # type: ignore[method-assign]
-    _enable_auth(router, AuthResult(success=True, user_id="iam-user"))
     app = _file_api_app(router)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -317,7 +292,7 @@ async def test_file_api_iam_omit_user_id_without_username_is_required() -> None:
 
 @pytest.mark.asyncio
 async def test_file_api_download_does_not_send_file_token_to_iam() -> None:
-    router = _make_router()
+    router, auth = _authenticated_router(AuthResult(success=True, user_id="user-1"))
     router.download_container_file = AsyncMock(  # type: ignore[method-assign]
         return_value=AgentFileDownloadChunk(
             data=b"report",
@@ -329,7 +304,6 @@ async def test_file_api_download_does_not_send_file_token_to_iam() -> None:
             eof=True,
         )
     )
-    auth = _enable_auth(router, AuthResult(success=True, user_id="user-1"))
     payload = (
         base64.urlsafe_b64encode(
             json.dumps({"path": "/home/agentos/reports/result.txt", "sid": "session-1"}).encode()

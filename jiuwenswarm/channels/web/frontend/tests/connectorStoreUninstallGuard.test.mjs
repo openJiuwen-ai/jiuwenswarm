@@ -78,3 +78,53 @@ test('uninstallPackage ignores a second call while the first is in flight', asyn
   assert.equal(await first, true);
   assert.equal(useConnectorStore.getState().busyMap.amap, undefined);
 });
+
+test('uninstallPackages removes successful items and reports skipped ones', async () => {
+  const card = (id, installed = true) => ({
+    id,
+    name: id,
+    runtimePackageName: id,
+    displayName: id,
+    description: '',
+    category: '',
+    integrationType: 'remote-mcp',
+    connectionState: installed ? 'connected' : 'disconnected',
+    hasBundledSkills: false,
+    source: 'built_in',
+    installed,
+  });
+  useConnectorStore.setState({
+    busyMap: {},
+    connectors: [card('a'), card('b')],
+    builtinConnectors: [card('a'), card('b')],
+    myConnectors: [card('a'), card('b')],
+    detailCache: {},
+    error: null,
+    successMessage: null,
+    noticeMessage: null,
+    loadList: async () => {},
+  });
+  let seenIds;
+  globalThis.__connectorApiStub.uninstall = async (ids) => {
+    seenIds = ids;
+    return {
+      type: 'uninstalled',
+      results: [
+        { id: 'a', package_name: 'a', source: 'local', ok: true },
+        { id: 'b', package_name: 'b', source: 'builtin', ok: false, code: 'MCP_BAD_REQUEST', error: 'built-in cannot be removed' },
+      ],
+    };
+  };
+
+  const results = await useConnectorStore.getState().uninstallPackages(['a', 'b', 'a']);
+
+  assert.deepEqual(seenIds, ['a', 'b']);
+  assert.equal(results.length, 2);
+  const state = useConnectorStore.getState();
+  assert.equal(state.builtinConnectors.find((item) => item.id === 'a').installed, false);
+  assert.equal(state.builtinConnectors.find((item) => item.id === 'b').installed, true);
+  assert.equal(state.myConnectors.some((item) => item.id === 'a'), false);
+  assert.ok(state.error.includes('built-in cannot be removed'));
+  assert.equal(state.noticeMessage, null);
+  assert.equal(state.successMessage, null);
+});

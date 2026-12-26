@@ -47,6 +47,81 @@ var
   CliExtractionStart: Integer;
   CliStage: Integer; // 0: inactive, 1: preserve, 2: extract, 3: initialize, 4: done, 5: prerequisite
   CliHelperRunning: Boolean;
+  ConfirmedLegacyUninstaller: String;
+  LegacyMigrationFailure: String;
+  #ifdef ReplacingElectronNode
+  CliElectronNodeOverlayVerified: Boolean;
+  #endif
+  CliConfigRestoreUnnecessary: Boolean;
+
+function TryRegisteredPerUserInstall(const Subkey: String; var InstallDir: String): Boolean;
+var
+  Uninstaller: String;
+begin
+  Result := False;
+  if not RegQueryStringValue(HKCU, Subkey, 'UninstallString', Uninstaller) then Exit;
+  Uninstaller := Trim(Uninstaller);
+  if (Length(Uninstaller) >= 2) and (Uninstaller[1] = '"') and
+     (Uninstaller[Length(Uninstaller)] = '"') then
+    Uninstaller := Trim(Copy(Uninstaller, 2, Length(Uninstaller) - 2));
+  if not RegQueryStringValue(HKCU, Subkey, 'InstallLocation', InstallDir) then Exit;
+  Result := (Uninstaller <> '') and FileExists(Uninstaller) and
+    (CompareText(RemoveBackslashUnlessRoot(ExtractFileDir(Uninstaller)),
+      RemoveBackslashUnlessRoot(InstallDir)) = 0);
+end;
+
+function MatchesRegisteredPerUserInstall(const NativeSubkey, WowSubkey: String): Boolean;
+var
+  InstallDir: String;
+begin
+  Result := False;
+  if not TryRegisteredPerUserInstall(NativeSubkey, InstallDir) then
+    if not TryRegisteredPerUserInstall(WowSubkey, InstallDir) then Exit;
+  Result := CompareText(RemoveBackslashUnlessRoot(InstallDir),
+    RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) = 0;
+end;
+
+#ifdef ReplacingElectronNode
+function QuarantineVerifiedElectronNodeOverlay(): Boolean;
+var
+  NodeDir, RetainedDir: String;
+  Suffix: Integer;
+begin
+  Result := True;
+  if not CliElectronNodeOverlayVerified then Exit;
+  NodeDir := ExpandConstant('{app}\resources\backend\runtime\node-runtime');
+  if not DirExists(NodeDir) then Exit;
+  Suffix := 0;
+  repeat
+    Suffix := Suffix + 1;
+    RetainedDir := ExpandConstant('{app}\.workswarm-previous-node-') + IntToStr(Suffix);
+  until not DirExists(RetainedDir) and not FileExists(RetainedDir);
+  // Leave the original intact even if it changed since backup or Setup is interrupted.
+  Result := RenameFile(NodeDir, RetainedDir);
+  if Result then Log('[CLI] Retained old Node directory at ' + RetainedDir);
+end;
+#endif
+
+function GetLegacyAdminUninstaller(var ExePath: String): Boolean; forward;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  ExePath: String;
+begin
+  Result := True;
+  if CurPageID <> wpReady then Exit;
+  ConfirmedLegacyUninstaller := '';
+  if not GetLegacyAdminUninstaller(ExePath) then Exit;
+  Result := MsgBox('检测到旧版本（管理员安装，位于 Program Files）。' + #13#10 +
+            '安装新版前将卸载旧版本，期间会弹出权限确认，请点击“是”。' + #13#10 +
+            '若应用正在运行，请先关闭后再继续。' + #13#10 + #13#10 +
+            '是否现在卸载旧版本？',
+            mbConfirmation, MB_YESNO) = IDYES;
+  if Result then
+    ConfirmedLegacyUninstaller := ExePath
+  else
+    Log('User declined legacy uninstall.');
+end;
 
 procedure EnsureCliProgress;
 begin
@@ -192,6 +267,28 @@ begin
   if CliHelperRunning or (CliStage = 1) then begin Cancel := False; Confirm := False; end;
 end;
 
+procedure InitializeHiddenCliStartup(var Startup: TCliStartupInfo);
+begin
+  Startup.Size := SizeOf(Startup);
+  Startup.Reserved := 0;
+  Startup.Desktop := 0;
+  Startup.Title := 0;
+  Startup.X := 0;
+  Startup.Y := 0;
+  Startup.XSize := 0;
+  Startup.YSize := 0;
+  Startup.XChars := 0;
+  Startup.YChars := 0;
+  Startup.Fill := 0;
+  Startup.Flags := 1; // STARTF_USESHOWWINDOW
+  Startup.ShowWindow := SW_HIDE;
+  Startup.ReservedSize := 0;
+  Startup.ReservedData := 0;
+  Startup.Input := 0;
+  Startup.Output := 0;
+  Startup.Error := 0;
+end;
+
 function RunCliProcess(const Filename, Parameters, ProgressPath: String;
   const StartProgress, EndProgress: Integer; var ResultCode: Integer): Boolean;
 var
@@ -221,24 +318,7 @@ begin
     CliProgressContainer.BringToFront;
     SetCliProgress(StartProgress);
     PumpCliMessages;
-    Startup.Size := SizeOf(Startup);
-    Startup.Reserved := 0;
-    Startup.Desktop := 0;
-    Startup.Title := 0;
-    Startup.X := 0;
-    Startup.Y := 0;
-    Startup.XSize := 0;
-    Startup.YSize := 0;
-    Startup.XChars := 0;
-    Startup.YChars := 0;
-    Startup.Fill := 0;
-    Startup.Flags := 1; // STARTF_USESHOWWINDOW
-    Startup.ShowWindow := SW_HIDE;
-    Startup.ReservedSize := 0;
-    Startup.ReservedData := 0;
-    Startup.Input := 0;
-    Startup.Output := 0;
-    Startup.Error := 0;
+    InitializeHiddenCliStartup(Startup);
     if not CliCreateProcess(Filename, '"' + Filename + '" ' + Parameters,
       0, 0, False, $08000000, 0, 0, Startup, Child) then Exit;
     CliCloseHandle(Child.Thread);
@@ -298,26 +378,79 @@ begin
   end;
 end;
 
-function PreserveWindowsCli(const InstallDirectory, Mode: String): Boolean;
+procedure RecordCliInitializationFailure(const ReportPath: String; const ResultCode: Integer);
+var
+  ReportLines, Failure: TArrayOfString;
+  Directory, Path: String;
+begin
+  SetArrayLength(Failure, 1);
+  Failure[0] := '[CLI] Initialize failed (helper result ' + IntToStr(ResultCode) + ').';
+  if LoadStringsFromFile(ReportPath, ReportLines) and (GetArrayLength(ReportLines) > 0) then
+    Failure[0] := Failure[0] + #13#10 + '[CLI] Initialize failure: ' + ReportLines[0];
+  Log(Failure[0]);
+  Directory := ExpandConstant('{localappdata}\WorkSwarm\Logs');
+  Path := AddBackslash(Directory) + 'installer-cli-initialize.log';
+  if ForceDirectories(Directory) and SaveStringsToUTF8File(Path, Failure, False) then
+    Log('[CLI] Initialization failure saved to ' + Path)
+  else
+    Log('[CLI] Could not save initialization failure to ' + Path);
+end;
+
+function RunWindowsCli(const InstallDirectory, Mode, LegacyUninstaller, NativeSubkey, WowSubkey: String): Boolean;
 var
   ScriptPath: String;
   ReportPath: String;
   ProgressPath: String;
   ResultCode: Integer;
   StartProgress, EndProgress: Integer;
+  Parameters, ReplacementFlag, LayoutFlag: String;
+  TimingPath: String;
+  ReadTiming: Boolean;
+  TimingLines: TArrayOfString;
+  ReportLines: TArrayOfString;
+  I: Integer;
+  ReadRestoreCheck: Boolean;
+  #ifdef ReplacingElectronNode
+  VerifiedSource: AnsiString;
+  #endif
 begin
   Result := False;
   ResultCode := -1;
   ScriptPath := ExpandConstant('{tmp}\preserve-windows-cli.ps1');
   if not FileExists(ScriptPath) then
     ExtractTemporaryFile('preserve-windows-cli.ps1');
-  ReportPath := ExpandConstant('{tmp}\workswarm-cli-preservation.log');
+  ReportPath := ExpandConstant('{tmp}\workswarm-cli-') + Mode + '.log';
   ProgressPath := ExpandConstant('{tmp}\workswarm-cli-progress.txt');
   DeleteFile(ProgressPath);
   StartProgress := 0;
   EndProgress := 300;
+  ReplacementFlag := '';
+  #ifdef ReplacingElectronNode
+  if (Mode = 'Preserve') and
+     (CompareText(RemoveBackslashUnlessRoot(InstallDirectory), RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) = 0) then
+  begin
+    CliElectronNodeOverlayVerified := False;
+    if IsExistingPerUserInstallDir() then
+      ReplacementFlag := ' -ReplacingElectronNode'
+    else if not FileExists(ReportPath + '.node-overlay') or DeleteFile(ReportPath + '.node-overlay') then
+      ReplacementFlag := ' -PreparingElectronNodeOverlay';
+  end;
+  #endif
+  TimingPath := ReportPath + '.timing';
+  ReadTiming := not FileExists(TimingPath) or DeleteFile(TimingPath);
+  ReadRestoreCheck := False;
+  LayoutFlag := '';
   if Mode = 'Initialize' then
   begin
+    #ifdef ReplacingElectronNode
+    LayoutFlag := ' -BundledNodeLayout Electron';
+    #elif defined(BundledPythonNode)
+    LayoutFlag := ' -BundledNodeLayout Python';
+    #else
+    LayoutFlag := ' -BundledNodeLayout None';
+    #endif
+    CliConfigRestoreUnnecessary := False;
+    ReadRestoreCheck := not FileExists(ReportPath + '.no-config-restore') or DeleteFile(ReportPath + '.no-config-restore');
     StartProgress := 850;
     EndProgress := 980;
     ShowWindowsCliStatus('Initializing CLI tools...');
@@ -327,27 +460,68 @@ begin
   else
     ShowWindowsCliStatus('Preserving CLI environment...');
   Log('[CLI] Begin ' + Mode);
-  Result := RunCliProcess(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+  Parameters :=
       '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
       ScriptPath + '" -InstallDir "' + RemoveBackslashUnlessRoot(InstallDirectory) +
       '" -Mode ' + Mode + ' -ReportPath "' + ReportPath +
-      '" -ProgressPath "' + ProgressPath + '"',
-      ProgressPath, StartProgress, EndProgress, ResultCode);
+      '" -ProgressPath "' + ProgressPath + '"' + ReplacementFlag + LayoutFlag;
+  if LegacyUninstaller <> '' then
+    Parameters := Parameters + ' -LegacyUninstaller "' + LegacyUninstaller +
+      '" -LegacyNativeSubkey "' + NativeSubkey + '" -LegacyWowSubkey "' + WowSubkey + '"';
+  Result := RunCliProcess(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      Parameters, ProgressPath, StartProgress, EndProgress, ResultCode);
+  #ifdef ReplacingElectronNode
+  if ReplacementFlag = ' -PreparingElectronNodeOverlay' then
+    if Result and LoadStringFromFile(ReportPath + '.node-overlay', VerifiedSource) then
+      CliElectronNodeOverlayVerified := CompareText(Utf8Decode(VerifiedSource),
+        ExpandConstant('{app}\resources\backend\runtime\node-runtime')) = 0;
+  #endif
+  if Result and ReadRestoreCheck then
+    CliConfigRestoreUnnecessary := FileExists(ReportPath + '.no-config-restore');
   Log('[CLI] End ' + Mode + '; success=' + IntToStr(Ord(Result)) +
     '; result code=' + IntToStr(ResultCode));
+  if Result and ReadTiming then
+    if LoadStringsFromFile(TimingPath, TimingLines) then
+      for I := 0 to GetArrayLength(TimingLines) - 1 do
+        Log('[CLI] ' + Mode + ' ' + TimingLines[I]);
   if not Result then
-    if Mode = 'Preserve' then
-      MsgBox('External CLI preservation failed. Installation will stop before cleanup.' +
-        Chr(13) + Chr(10) + 'Details: ' + ReportPath, mbError, MB_OK)
+    if Mode = 'PreserveConfig' then
+    begin
+      LegacyMigrationFailure := 'Legacy configuration backup or uninstall failed (helper result ' + IntToStr(ResultCode) + ').';
+      if (ResultCode > 0) and LoadStringsFromFile(ReportPath, ReportLines) and (GetArrayLength(ReportLines) > 0) then
+        LegacyMigrationFailure := LegacyMigrationFailure + #13#10 + ReportLines[0];
+      Log(LegacyMigrationFailure);
+    end
+    else if Mode = 'Initialize' then
+      RecordCliInitializationFailure(ReportPath, ResultCode)
     else
-      MsgBox('External CLI initialization failed. Recovery copies remain in the user data directory.' +
+      MsgBox('External CLI preservation failed. Installation will stop before cleanup.' +
         Chr(13) + Chr(10) + 'Details: ' + ReportPath, mbError, MB_OK);
+end;
+
+function PreserveWindowsCli(const InstallDirectory, Mode: String): Boolean;
+begin
+  Result := RunWindowsCli(InstallDirectory, Mode, '', '', '');
+end;
+
+function RunBoundedLegacyUninstall(const ExePath, NativeSubkey, WowSubkey: String): Boolean;
+begin
+  Result := RunWindowsCli(ExtractFileDir(ExePath), 'PreserveConfig', ExePath, NativeSubkey, WowSubkey);
+  if Result then
+    Result := not FileExists(ExePath) and not RegKeyExists(HKLM, NativeSubkey) and
+      not RegKeyExists(HKLM, WowSubkey);
 end;
 
 function RestoreWindowsCliConfiguration(const BackendPath: String): Boolean;
 var
   ResultCode: Integer;
 begin
+  if CliConfigRestoreUnnecessary then
+  begin
+    Log('[CLI] Skip RestoreConfiguration; no pending upgrade configuration');
+    Result := True;
+    Exit;
+  end;
   ResultCode := -1;
   ShowWindowsCliStatus('Restoring upgrade settings. Please wait...');
   Log('[CLI] Begin RestoreConfiguration');
@@ -355,8 +529,6 @@ begin
     980, 990, ResultCode);
   Log('[CLI] End RestoreConfiguration; success=' + IntToStr(Ord(Result)) +
     '; result code=' + IntToStr(ResultCode));
-  if not Result then
-    MsgBox('Legacy agent configuration recovery failed. The encrypted snapshot remains in the user data directory.', mbError, MB_OK);
 end;
 
 procedure FinishCliProgress;

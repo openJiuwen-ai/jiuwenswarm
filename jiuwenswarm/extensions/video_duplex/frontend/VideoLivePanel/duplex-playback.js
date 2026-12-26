@@ -68,7 +68,7 @@ class DuplexPlaybackProcessor extends AudioWorkletProcessor {
     this.port.postMessage({
       type: 'drained',
       responseId: this.drain.responseId,
-      playedMs: Math.round(this.playedSamples * 1000 / sampleRate),
+      playedMs: Math.ceil(this.playedSamples * 1000 / sampleRate),
       underrunMs: Math.round(this.underrunSamples * 1000 / sampleRate),
     });
     this.reset();

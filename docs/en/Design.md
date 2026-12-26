@@ -42,14 +42,24 @@ This version only supports **AI video creation based on characters and scenes**:
 
 ## 2. Before you start: what to configure
 
-Design uses several kinds of models. Check the following in the left navigation under "More → Settings" first.
+> **Permissions** — Design always uses full access. Work and Code approval settings do not restrict file access or command execution by the Design team. Use only trusted assets and instructions.
+
+Design uses several kinds of models. Open the model control beside the Design composer to view them under **Model configuration**.
 
 | Model | Used for | Required? | Where to configure |
 |:---|:---|:---|:---|
-| **Default model** | Understanding your request, writing the brief, breaking down shots, making edits | ✅ Required | Settings → Model configuration |
-| **Image generation model** | Generating character sheets, scene sheets, keyframes | Required if you want images | Settings → Agent → "Configure image generation model", and switch on **Image generation** |
-| **Video generation model** | Turning each shot into a video clip | Required if you want video | Settings → Agent → "Configure video generation model", and switch on **Video generation** |
+| **Chat model** | Understanding your request, writing the brief, breaking down shots, making edits | ✅ Required | Settings → Models |
+| **Image generation model** | Generating character sheets, scene sheets, keyframes | Required if you want images | Settings → Models → Multimodal models; select and enable it under Agent → Tools |
+| **Video generation model** | Turning each shot into a video clip | Required if you want video | Settings → Models → Multimodal models; select and enable it under Agent → Tools |
 | **Music model** | Background music for the final cut | Optional | A music node only appears once this is configured |
+
+**Model configuration** has three tabs: **Chat**, **Video generation**, and **Image generation**. Chat contains the limited-time free models and configured chat models. You can select a chat model on the Design landing page; the canvas chat dock displays its existing chat model read-only.
+
+The popover retains the Work model menu's corners, typography, model rows and icon styling, with segmented tabs and compact generation details. The header, tabs and footer stay fixed while only the model list scrolls. Chat keeps its original **Add custom model/model group** entry, which opens ordinary model settings. Generation tabs retain the tool-binding explanation instead of an add or selection action. The help tooltip remains available without changing the pointer to a question mark.
+
+Generation tabs identify the **Currently bound model** and show **Configured** when ready. This view is read-only; change the model under **Agent → Tools**. Design does not save a separate generation selection. A missing generation model shows a warning on the model control and its tab; **Configure** opens the Multimodal models tab directly. A bound but disabled tool retains its model display, with **Enable** opening Agent settings, without a ready badge. Returning from Settings refreshes the configuration. Read failures offer a retry and are displayed separately from missing configuration.
+
+An absent binding shows **Not configured**. A bound model with incomplete execution configuration shows **Missing required fields**. Display names do not affect readiness; the actual model name and API key retain their existing protocol-specific requirements.
 
 > 💡 **Tip:** Video generation uses reference-image-to-video mode. The video models tested so far are MiniMax H3, the Seedance 2.5 series, and the Wan 3.0 series. Image generation currently supports MiniMax, Volcengine / BytePlus ModelArk, Alibaba Cloud Model Studio (DashScope, e.g. the Wan series), and self-hosted vLLM-Omni. Because a reference image has to be sent along, image and video models **relayed through OpenRouter are not supported for now**.
 
@@ -85,6 +95,10 @@ After switching, the sidebar lists all your design projects. You can pin, rename
 2. (Optional) Click "+" to add reference material: at most **3 images, 1 video, and 1 audio file**, each no larger than **6MB**.
 3. (Optional) Pick the default model for this project in the bottom-right corner.
 4. Press Enter or click Send. The page shows "Thinking about how to build the design workflow…", and the canvas appears shortly after.
+
+A single reference image can supply several characters. Identify the people in your description, for example “Ada on the left and Ben on the right.” Each matched character sheet receives the original image. If the image service rejects it, the node reports the error and you can rerun it.
+
+You can also upload a product image or landscape for a video with no people. To use the image as the opening frame, ask to “animate this image.” To use it as a visual reference, ask to “make a video showcasing this product.”
 
 Each design project automatically creates **one project, one session, and one canvas**, bound together. The project name is generated from your description and can be renamed in the sidebar later.
 
@@ -305,7 +319,7 @@ The current design workflow does not generate separate narration; sound in the v
 
 **The run has been going for a long time with no response**
 
-Video generation is asynchronous, and one shot usually takes several minutes. The system waits up to 30 minutes (2 hours for self-hosted vLLM-Omni) before marking a node as failed. You can switch to other pages meanwhile; the state syncs when you come back.
+Video generation is asynchronous, and one shot usually takes several minutes. Video and composition nodes can run for up to 30 minutes per round, or 2 hours with a vLLM-Omni video model. Character and scene image nodes can run for up to 10 minutes per round. The timer starts when the node begins its round and includes prompt preparation and the wait for the model. You can switch to other pages while you wait. The status syncs when you return.
 
 **I deleted a node by accident**
 

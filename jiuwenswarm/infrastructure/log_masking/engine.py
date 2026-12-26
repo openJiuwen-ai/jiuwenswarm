@@ -14,7 +14,10 @@ from typing import Any, ClassVar
 
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.infrastructure.config import settings
-from jiuwenswarm.infrastructure.utils import is_already_masked, masked_with_fp
+from jiuwenswarm.infrastructure.utils import (
+    is_already_masked,
+    masked_with_fp,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -163,7 +166,7 @@ _BUILTIN_RULES: list[CompiledMaskingRule] = [
         "builtin_data_image",
         re.compile(r"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]+"),
         "data:image/*;base64,******",
-        name="DataURI图片",
+        name="Data URI Image",
         priority=10,
     ),
     # --- PII（邮箱 / 手机 / 身份证）：纯掩码，不附指纹 ---
@@ -171,28 +174,29 @@ _BUILTIN_RULES: list[CompiledMaskingRule] = [
         "builtin_email",
         re.compile(r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[A-Za-z]{2,}\b"),
         DEFAULT_REPLACEMENT,
-        name="邮箱",
+        name="Email",
         priority=20,
     ),
     CompiledMaskingRule(
         "builtin_cn_mobile",
         re.compile(r"(?<!\d)(?:\+?86[-\s]?)?1[3-9]\d{9}(?!\d)"),
         DEFAULT_REPLACEMENT,
-        name="手机号",
+        name="Mobile Number",
         priority=30,
     ),
     CompiledMaskingRule(
         "builtin_cn_id_card",
-        re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)"),
+        # 两侧排除字母数字，避免 hex UUID（如 operation_id）中间连续 18 位数字误伤。
+        re.compile(r"(?<![0-9A-Za-z])\d{17}[\dXx](?![0-9A-Za-z])"),
         DEFAULT_REPLACEMENT,
-        name="身份证号",
+        name="ID Card",
         priority=40,
     ),
     CompiledMaskingRule(
         "builtin_kv_sensitive",
         _KV_SENSITIVE_PATTERN,
         _KV_SENSITIVE_REPLACEMENT,
-        name="敏感KV",
+        name="Sensitive KV",
         priority=50,
         with_fingerprint=True,
     ),

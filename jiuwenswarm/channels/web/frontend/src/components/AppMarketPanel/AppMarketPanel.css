@@ -1,0 +1,509 @@
+.app-market-card {
+  height: auto;
+  min-height: 160px;
+}
+
+.app-market-card .entity-header__identity {
+  flex: 1;
+}
+
+.app-market-card-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.app-market-detail-page {
+  display: flex;
+  min-height: 100%;
+  flex-direction: column;
+  gap: 16px;
+  padding-bottom: 24px;
+}
+
+.app-market-detail-card {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 24px;
+}
+
+.app-market-detail__description {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 22px;
+  white-space: pre-wrap;
+}
+
+.app-market-detail__introduction {
+  display: grid;
+  gap: 8px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 22px;
+}
+
+.app-market-detail__introduction blockquote {
+  margin: 0;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--color-border-default);
+}
+
+.app-market-detail__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px 24px;
+  margin: 0;
+}
+
+.app-market-detail__row {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.app-market-detail__label {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.app-market-detail__value {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.app-market-detail__value--mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.app-mcp {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.app-mcp legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  margin-bottom: 10px;
+  color: var(--color-text-primary);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.app-mcp__permissions {
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
+  padding-inline: 16px;
+}
+
+.app-mcp__permission,
+.app-mcp__service {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 14px 0;
+  cursor: pointer;
+}
+
+.app-mcp__permission + .app-mcp__permission {
+  border-top: 1px solid var(--color-border-default);
+}
+
+.app-mcp__glyph,
+.app-mcp__avatar {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  background: var(--color-tag-neutral-surface);
+  color: var(--color-text-weak);
+  border-radius: 9px;
+}
+
+.app-mcp__copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.app-mcp__copy strong {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 21px;
+  color: var(--color-text-primary);
+}
+
+.app-mcp__copy > span,
+.app-mcp__hint,
+.app-mcp__empty,
+.app-mcp__count {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-text-secondary);
+  line-height: 18px;
+}
+
+.app-mcp__count {
+  padding: 1px 8px;
+  background: var(--color-tag-neutral-surface);
+  border-radius: var(--radius-full);
+  white-space: nowrap;
+}
+
+.app-mcp__hint {
+  margin: -4px 0 12px;
+}
+
+.app-mcp__services {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+  gap: 10px;
+}
+
+.app-mcp__service {
+  padding: 10px 14px;
+  gap: 10px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 10px;
+  color: var(--color-text-secondary);
+}
+
+.app-mcp__service strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-mcp__avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.app-mcp__service > svg {
+  width: 24px;
+}
+
+.app-mcp__service input {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--color-border-focus);
+}
+
+.app-mcp__service:hover {
+  border-color: var(--color-border-hover);
+}
+
+.app-mcp__service:has(:checked),
+.app-mcp__service:focus-within {
+  border-color: var(--color-border-accent);
+  background: rgba(var(--color-border-accent-rgb), 0.04);
+}
+
+.app-mcp__permission:has([aria-checked='true']) .app-mcp__glyph {
+  color: var(--color-tag-info-text);
+  background: var(--color-tag-info-surface);
+}
+
+.app-mcp label:has(:disabled) {
+  cursor: not-allowed;
+}
+
+.app-mcp__empty {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--color-tag-neutral-surface);
+}
+
+.app-market-ai-roles {
+  display: grid;
+  gap: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-border-default);
+}
+
+.app-market-ai-role-group {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* Same-team roles are bracketed as one unit so a wrapped grid still reads as a
+   single team instead of a loose card list. */
+.app-market-ai-role-group[data-mode='team'] {
+  padding: 16px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
+  background: var(--color-tag-neutral-surface);
+}
+
+.app-market-ai-role-group__session,
+.app-market-ai-role-card .page-card__body {
+  overflow-wrap: anywhere;
+}
+
+/* Columns follow the declared role count (capped at four) through the custom
+   property set by AppMarketAiRoles; auto-fit drops columns on narrow panes. */
+.app-market-ai-role-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  align-items: stretch;
+  gap: 16px;
+  min-width: 0;
+  max-width: calc(
+    var(--app-market-ai-role-columns, 1) * 300px + (var(--app-market-ai-role-columns, 1) - 1) * 16px
+  );
+}
+
+.app-market-ai-role-grid > .app-market-ai-role-card {
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  cursor: default;
+}
+
+.app-market-ai-role-grid--agent > .app-market-ai-role-card {
+  gap: 12px;
+  padding: 18px;
+}
+
+.app-market-ai-role-card .page-card__body {
+  display: block;
+  white-space: pre-wrap;
+}
+
+.app-market-layout {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  gap: 16px;
+}
+
+.app-market-list {
+  min-width: 0;
+  container: app-list / inline-size;
+}
+
+@container app-list (max-width: 560px) {
+  .app-market-list > .page-shell {
+    width: calc(100% - 32px);
+  }
+
+  .app-market-list > .page-scroll > .card-grid-auto {
+    width: calc(100% - 16px);
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app-market-list .card-grid-auto > .page-card {
+    min-width: 0;
+    padding: 16px;
+  }
+
+  .app-market-list-header > :has(.app-market-resource-actions) {
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .app-market-list-header > :has(.app-market-resource-actions) > div,
+  .app-market-resource-actions,
+  .app-market-search {
+    width: 100%;
+  }
+
+  .app-market-resource-actions .app-market-resources {
+    margin-left: 0;
+    margin-right: auto;
+    white-space: normal;
+  }
+
+  .app-market-list-header .page-toolbar {
+    margin: 12px 0 0;
+    gap: 12px;
+  }
+
+  .app-market-list-header .page-toolbar + * {
+    margin-top: 12px;
+  }
+
+  .app-market-search > div {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+}
+
+.app-market-layout:has(.app-market-browser-pane) .app-market-list {
+  flex: 0 0 380px;
+}
+
+.app-market-layout-expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+}
+
+.app-market-layout-expanded .app-market-list {
+  display: none;
+}
+
+.app-market-layout-expanded .app-market-browser-pane {
+  border: 0;
+  border-radius: 0;
+}
+
+.app-market-browser-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
+  background: var(--color-surface-card);
+}
+
+.app-market-browser-toolbar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-height: 48px;
+  padding: 8px;
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.app-market-browser-viewport {
+  flex: 1;
+  min-height: 0;
+}
+
+
+.app-market-resources {
+  margin-left: auto;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.app-market-resources-note {
+  display: block;
+  font-size: 11px;
+}
+
+
+.app-market-resources-warning {
+  display: block;
+  color: var(--color-feedback-warning);
+  white-space: normal;
+}
+
+.app-market-usage-low { color: var(--color-feedback-success); }
+.app-market-usage-medium { color: var(--color-feedback-warning); }
+.app-market-usage-high { color: var(--color-feedback-danger); }
+.app-market-usage-unknown { color: var(--color-text-muted); }
+
+/* The editor session header shares its row with the right panel's tab bar. Once
+   the panel is widened the chat column can no longer fit the labelled action, so
+   collapse it to its icon instead of letting it spill over the tabs. The width
+   container is owned by `.chat-panel-shell`, not by this component. */
+@container (max-width: 360px) {
+  .app-market-editor-open-preview .ui-button__label {
+    display: none;
+  }
+
+  .app-market-editor-open-preview {
+    width: 32px;
+    padding-inline: 0;
+  }
+}
+
+.app-install {
+  margin-top: 16px;
+  max-height: 60%;
+  flex: 0 0 auto;
+  overflow: auto;
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
+  padding: 14px 16px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--color-text-primary);
+}
+
+.app-install__row,
+.app-install__target,
+.app-install__phase {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.app-install__row {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.app-install__target {
+  min-width: 0;
+  margin-right: auto;
+  overflow-wrap: anywhere;
+}
+
+.app-install__target span:last-child {
+  color: var(--color-text-weak);
+  font-size: 12px;
+}
+
+.app-install__phase {
+  color: var(--color-tag-info-text);
+  font-size: 13px;
+}
+
+.app-install-dialog {
+  display: grid;
+  gap: 20px;
+  padding: 24px;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.app-install-dialog header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.app-install-dialog__notice {
+  display: grid;
+  gap: 6px;
+  background: var(--color-tag-neutral-surface);
+  border-radius: 8px;
+  padding: 12px 16px;
+  font-size: 13px;
+}

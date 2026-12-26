@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from jiuwenswarm.common.file_download_token import (
+    PURPOSE_ASSET_EXPORT,
     PURPOSE_SKILL_CONTENT_IMAGE,
     WebFileDownloadManager,
     build_file_download_info,
@@ -22,6 +23,7 @@ from jiuwenswarm.common.file_download_token import (
 )
 
 __all__ = [
+    "PURPOSE_ASSET_EXPORT",
     "PURPOSE_SKILL_CONTENT_IMAGE",
     "WebFileDownloadManager",
     "build_file_download_info",
@@ -36,7 +38,7 @@ __all__ = [
 
 def _resolve_user_dirs() -> list[Path]:
     """返回用户态业务目录根（注入目录 workspace / sessions / agent workspace + 项目目录）。"""
-    from jiuwenswarm.common.utils import (
+    from jiuwenswarm.common.paths import (
         get_agent_sessions_dir,
         get_agent_workspace_dir,
         get_user_workspace_dir,

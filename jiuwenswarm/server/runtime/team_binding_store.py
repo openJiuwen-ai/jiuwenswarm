@@ -12,14 +12,13 @@ import re
 import threading
 import time
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from openjiuwen.agent_teams.paths import configure_openjiuwen_home, get_agent_teams_home
 
-from jiuwenswarm.common.utils import get_agent_root_dir
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_agent_root_dir, get_workspace_root_dir
 
 TEAM_NAME_RE = re.compile(r"^[^/\\\x00-\x1f\x7f]{1,64}$")
 
@@ -126,9 +125,11 @@ class TeamBindingStore:
 
     def __init__(self, path: Path | None = None) -> None:
         if path is None:
-            configure_openjiuwen_home(get_user_workspace_dir())
+            configure_openjiuwen_home(get_workspace_root_dir())
             self._path = get_agent_teams_home() / "bindings.json"
-            self._migrate_legacy_file(get_agent_root_dir() / "teams" / "bindings.json")
+            from jiuwenswarm.common.paths import get_teams_dir
+
+            self._migrate_legacy_file(get_teams_dir() / "bindings.json")
         else:
             self._path = path
         self._lock = threading.RLock()
@@ -277,6 +278,17 @@ class TeamBindingStore:
             data[normalized_name] = updated
             self._write_unlocked(data)
             return updated
+
+    def clear_team_selection(self, team_name: str) -> None:
+        """Forget the stable model selection of a Team; a Team without one is left alone."""
+        normalized = str(team_name or "").strip()
+        with self._lock:
+            data = self._read_unlocked()
+            binding = data.get(normalized)
+            if binding is None or binding.model_selection is None:
+                return
+            data[normalized] = replace(binding, model_selection=None, updated_at=time.time())
+            self._write_unlocked(data)
 
     def unbind_session(self, *, session_id: str, team_name: str | None = None) -> TeamBinding | None:
         normalized_session = str(session_id or "").strip()

@@ -14,7 +14,6 @@ from contextlib import asynccontextmanager
 
 from jiuwenswarm.common.request_ext import reset_ext, set_current
 from jiuwenswarm.common.schema.agent import AgentResponse
-from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.context import RequestContext, bind_request_tenant
 
 logger = logging.getLogger(__name__)
@@ -25,10 +24,6 @@ Handler = Callable[[RequestContext], Awaitable[None]]
 @asynccontextmanager
 async def _request_tenant_scope(ctx: RequestContext):
     """HTTP 入口：有 Runtime 则绑 Manager+TenantContext；否则仅绑 TenantContext."""
-    # The cluster catalog has no user session or Agent execution to bind.
-    if ctx.request.req_method == ReqMethod.HUB_EXPERT_PACKAGES_CATALOG:
-        yield
-        return
     services = getattr(ctx, "services", None)
     execution_runtime = getattr(services, "execution_runtime", None) if services else None
     if callable(execution_runtime):
@@ -42,10 +37,19 @@ async def _request_tenant_scope(ctx: RequestContext):
             return
 
     from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
-    from jiuwenswarm.enterprise.tenant.tenant_identity import extract_tenant_key
+    from jiuwenswarm.enterprise.tenant.tenant_identity import (
+        extract_tenant_key,
+        extract_triple,
+    )
 
-    # 无完整 Runtime 时仍按请求绑 TenantContext（企业盘路径 / 个人 key）。
-    with TenantContext.scoped(extract_tenant_key(ctx.request)):
+    # 无完整 Runtime 时仍按请求绑 TenantContext（企业盘路径 / 个人 key + 三元组）。
+    group_id, bot_id, user_id = extract_triple(ctx.request)
+    with TenantContext.scoped(
+        extract_tenant_key(ctx.request),
+        group_id=group_id,
+        bot_id=bot_id,
+        user_id=user_id,
+    ):
         yield
 
 

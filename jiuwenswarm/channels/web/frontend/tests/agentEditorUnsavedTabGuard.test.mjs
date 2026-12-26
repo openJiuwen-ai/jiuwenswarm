@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+// B-L4 守护：专家/专家组编辑器顶部页签互切不得静默丢弃未保存草稿——两个编辑器
+// 的 onCreateGroup/onCreateAgent 必须经 confirmEditorSwitch 包裹（dirty 时
+// window.confirm），确认文案 key 双语齐全。
+
+const frontend = fileURLToPath(new URL('../', import.meta.url));
+const panel = 'src/components/AgentManagementPanel/index.tsx';
+
+test('editor tab switches are guarded by confirmEditorSwitch', async () => {
+  const source = await readFile(new URL(`../${panel}`, import.meta.url), 'utf8');
+  assert.ok(
+    /const confirmEditorSwitch = \(dirty: boolean, proceed: \(\) => void\)/.test(source),
+    'confirmEditorSwitch helper must exist',
+  );
+  assert.ok(
+    /onCreateGroup=\{\(\) => confirmEditorSwitch\(/.test(source),
+    'agent editor tab switch must be wrapped',
+  );
+  assert.ok(
+    /JSON\.stringify\(draft\) !== JSON\.stringify\(EMPTY_DRAFT\)/.test(source),
+    'agent draft must be compared against the empty draft',
+  );
+  assert.ok(
+    /onCreateAgent=\{\(\) => confirmEditorSwitch\(/.test(source),
+    'group editor tab switch must be wrapped',
+  );
+  assert.ok(
+    /JSON\.stringify\(groupDraft\) !== JSON\.stringify\(EMPTY_GROUP_DRAFT\)/.test(source),
+    'group draft must be compared against the empty group draft',
+  );
+});
+
+for (const locale of ['zh', 'en']) {
+  test(`unsavedTabConfirm key exists in ${locale}.json`, async () => {
+    const locales = JSON.parse(
+      await readFile(new URL(`../src/i18n/locales/${locale}.json`, import.meta.url), 'utf8'),
+    );
+    const confirm = locales?.agentManagement?.form?.unsavedTabConfirm;
+    assert.equal(typeof confirm, 'string');
+    assert.ok(confirm.length > 0);
+  });
+}

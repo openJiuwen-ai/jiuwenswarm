@@ -24,6 +24,7 @@ package; the claw repo only compiles graph scripts and reads events.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -89,7 +90,7 @@ def _design_member_roster(team_spec: Any) -> list[Any]:
         resolve_agent_group_dir,
         resolve_agent_group_member_display_name,
     )
-    from openjiuwen.agent_teams.external import external_cli_agent_spec_from_template
+    from jiuwenswarm.agents.swarm.assembly import template_external_cli_config
     from openjiuwen.agent_teams.schema.team import (
         ExternalCliMemberSpec,
         TeamMemberSpec,
@@ -118,7 +119,7 @@ def _design_member_roster(team_spec: Any) -> list[Any]:
             member_name,
             fallback=template.agent_card.name or member_name,
         )
-        external_config = external_cli_agent_spec_from_template(template)
+        external_config = template_external_cli_config(team_spec, template)
         if external_config is None:
             roster.append(
                 TeamMemberSpec(
@@ -140,6 +141,26 @@ def _design_member_roster(team_spec: Any) -> list[Any]:
                 )
             )
     return roster
+
+
+def _media_worker_specs(expert_specs: dict[str, Any]) -> dict[str, Any]:
+    """Apply the current media budgets without mutating the session's cached experts."""
+    from jiuwenswarm.server.runtime.designer.media_generation import (
+        image_tool_timeout_seconds,
+        video_tool_timeout_seconds,
+    )
+
+    specs = expert_specs.copy()
+    for members, timeout in (
+        (("clip", "compose"), video_tool_timeout_seconds()),
+        (("character", "scene"), image_tool_timeout_seconds()),
+    ):
+        for name in members:
+            entry = specs.get(name)
+            if entry is not None and entry.spec is not None:
+                spec = entry.spec.model_copy(update={"completion_timeout": timeout})
+                specs[name] = replace(entry, spec=spec)
+    return specs
 
 
 def build_worker_backend(
@@ -164,7 +185,9 @@ def build_worker_backend(
 
     # Only forwarded when non-empty: agent-core builds without the expert-worker
     # feature reject the keyword, and an empty table is the backend default.
-    expert_kwargs: dict[str, Any] = {"expert_specs": expert_specs} if expert_specs else {}
+    expert_kwargs: dict[str, Any] = {}
+    if expert_specs:
+        expert_kwargs["expert_specs"] = _media_worker_specs(expert_specs)
     return TeamWorkerBackend(
         model=None,
         team_name=team_name,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { X, UploadCloud, Info, FileArchive, Loader2 } from 'lucide-react';
@@ -10,14 +10,20 @@ import {
 } from '../../features/workspace/localFilePicker';
 import { useDesktopLocalFilePickerReady } from '../../hooks';
 import { mapLocalPackageImportError } from '../../features/agentManagement/upload';
+import { assetIssueKey, discardAssetPackage, uploadAssetPackage } from '../../features/assetTransfer';
+import { systemPluginApi } from '../../services/extensionsV2Api';
+import { ConfirmDialog } from './ConfirmDialog';
+import { hasOtherEnabledSystemPlugin } from './systemPluginConflict';
 
 interface UploadFileCreateModalProps {
   error?: string | null;
+  /** Selects the copy: plugin package (default) or connector package. */
+  kind?: 'plugin' | 'mcp';
   onCancel: () => void;
   onConfirm: (filePath: string) => void | Promise<void>;
 }
 
-const ACCEPTED_EXTENSIONS = ['.zip', '.tar'];
+const ACCEPTED_EXTENSIONS = ['.zip'];
 const DROP_ZONE_CLASS = 'plugin-upload-dropzone';
 // 跟 ChatPanel/index.tsx 的 markDesktopFileDropZoneActive 同一套节流窗口：desktop_app.py 派发
 // 的 drop 事件坐标不总是准，给命中判定留一小段宽限期。
@@ -31,35 +37,35 @@ function isAcceptedFilename(name: string): boolean {
 function formatFileSize(bytes: number): string {
   if (bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(1024));
+  let i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  // 取整后再判断是否进位：1048575B 按 KB 取一位小数是 1024.0，应显示为 1.0 MB。
+  const rounded = Number((bytes / Math.pow(1024, i)).toFixed(1));
+  if (i < units.length - 1 && rounded >= 1024) i += 1;
   const size = bytes / Math.pow(1024, i);
   return `${size.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-// 对应高保真 3.5 上传文件创建。2026-08-20 用户给出真实接口 plugin_packages.import_local
-// （{path, session_id}）——path 是后端要读的本地文件系统绝对路径，浏览器 <input type=file>/
-// 原生 drag&drop 的 File 对象拿不到这个路径（浏览器安全限制），必须走仓库已有的"本地文件选择"
-// 基础设施（features/workspace/localFilePicker.ts，ChatPanel 附件同一套）：
-// - 点击选择：selectLocalFiles()——桌面端走 pywebview 原生选择框，浏览器端走后端
-//   path.select_files 的原生选择框，两种情况下拿到的 LocalFilePick.path 都是真实绝对路径。
-// - 拖拽：只有桌面壳（pywebview webview）才能拿到路径——操作系统级拖拽由 desktop_app.py 的
-//   原生桥接经 registerDesktopLocalFilesConsumer 异步派发，携带真实 path；纯浏览器/whl 环境下
-//   OS 文件拖拽天然拿不到路径，这里跟 ChatPanel/InputArea.tsx 的 handleFileDragOver 同一个限制
-//   ——非桌面壳直接拒绝（dropEffect='none'），不做"能拖但拖了没用"的假交互。
-// 上一版（同日更早）用浏览器 File 对象 + 假路径糊弄 UI，这版整个换成上面这套真实基础设施。
-export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFileCreateModalProps) {
+// Only native picks have a local path. Stage browser files on confirmation.
+type PackagePick = LocalFilePick | { filename: string; size: number; file: File };
+
+export function UploadFileCreateModal({ error, kind = 'plugin', onCancel, onConfirm }: UploadFileCreateModalProps) {
   const { t } = useTranslation();
-  const [filePick, setFilePick] = useState<LocalFilePick | null>(null);
+  const [filePick, setFilePick] = useState<PackagePick | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [pendingConflictPath, setPendingConflictPath] = useState<string | null>(null);
+  const locked = submitting || pendingConflictPath !== null;
   const desktopReady = useDesktopLocalFilePickerReady();
   const dropAcceptUntilRef = useRef(0);
   const lastDropIdRef = useRef<string | null>(null);
 
-  function acceptPick(pick: LocalFilePick | undefined) {
-    if (!pick) return;
+  const acceptPick = useCallback((pick: PackagePick | undefined) => {
+    if (!pick || locked) return;
+    setUploadError(null);
     if (!isAcceptedFilename(pick.filename)) {
       setInvalid(true);
       setFilePick(null);
@@ -67,10 +73,14 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
     }
     setInvalid(false);
     setFilePick(pick);
-  }
+  }, [locked]);
 
   async function handleBrowse() {
-    if (browsing || filePick) return;
+    if (browsing || filePick || locked) return;
+    if (!desktopReady) {
+      inputRef.current?.click();
+      return;
+    }
     setBrowsing(true);
     try {
       const result = await selectLocalFiles(false);
@@ -81,6 +91,7 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
   }
 
   function handleRemove() {
+    setUploadError(null);
     setFilePick(null);
     setInvalid(false);
   }
@@ -111,7 +122,7 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
       acceptPick(files[0]);
     });
     return unregister;
-  }, [desktopReady]);
+  }, [desktopReady, acceptPick]);
 
   useEffect(() => {
     const onFileDrag = (event: Event) => {
@@ -122,41 +133,83 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
     return () => window.removeEventListener(DESKTOP_FILE_DRAG_EVENT, onFileDrag as EventListener);
   }, []);
 
-  async function handleConfirm() {
-    if (!filePick || submitting) return;
+  function discardBrowserUpload(path: string) {
+    if (filePick && 'file' in filePick) void discardAssetPackage(path);
+  }
+
+  async function submit(confirmedPath?: string) {
+    if (submitting || !filePick) return;
     setSubmitting(true);
+    setUploadError(null);
+    let filePath: string;
     try {
-      await onConfirm(filePick.path);
+      filePath = confirmedPath ?? ('file' in filePick ? await uploadAssetPackage(filePick.file) : filePick.path);
+    } catch (cause) {
+      setUploadError(t(assetIssueKey(cause)));
+      setSubmitting(false);
+      return;
+    }
+
+    let awaitingConfirmation = false;
+    try {
+      if (!confirmedPath && kind !== 'mcp') {
+        // Keep the staged package until the conflict dialog is resolved.
+        const preview = await systemPluginApi.inspectImportPath(filePath).catch(() => null);
+        if (preview?.enabled && (await hasOtherEnabledSystemPlugin(preview.packageId).catch(() => false))) {
+          awaitingConfirmation = true;
+          setPendingConflictPath(filePath);
+          return;
+        }
+      }
+      await onConfirm(filePath);
     } finally {
+      if (!awaitingConfirmation) discardBrowserUpload(filePath);
       setSubmitting(false);
     }
   }
 
-  const displayError = error
+  const displayError = uploadError ?? (error
     ? mapLocalPackageImportError(error, t, {
         readme: 'connectorMarket.upload.missingReadme',
-        manifest: 'connectorMarket.upload.missingManifest',
+        manifest: kind === 'mcp'
+          ? 'connectorMarket.upload.mcpMissingManifest'
+          : 'connectorMarket.upload.missingManifest',
         skillPathNotRelative: 'connectorMarket.upload.skillPathNotRelative',
+        alreadyInstalled: 'connectorMarket.upload.alreadyInstalled',
       })
-    : null;
+    : null);
 
   // createPortal 到 document.body：统一所有连接器市场弹窗的挂载方式，避免 `fixed inset-0` 遮罩
   // 被 index.css 里 `.detail-body > * / .page-scroll > *` 的限宽规则压窄（bug 2026091001-001）。
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay-cron-dialog" data-testid="connector-market-upload-modal">
-      <div className="relative w-[520px] rounded-2xl bg-card p-6 shadow-xl">
+      <div className="relative w-[520px] rounded-2xl bg-card/100 p-6 shadow-xl">
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-[16px] font-semibold leading-6 text-text">{t('connectorMarket.create.withUpload')}</h2>
-          <button type="button" onClick={onCancel} className="text-text-muted hover:text-text" data-testid="connector-market-upload-modal-close">
+          <h2 className="text-[16px] font-semibold leading-6 text-text">
+            {t(kind === 'mcp' ? 'connectorMarket.upload.mcpTitle' : 'connectorMarket.create.withUpload')}
+          </h2>
+          <button type="button" onClick={onCancel} disabled={locked} className="text-text-muted hover:text-text" data-testid="connector-market-upload-modal-close">
             <X size={18} />
           </button>
         </div>
 
         <div className="mb-4 flex gap-2 rounded-lg bg-accent-subtle px-3 py-2.5 text-[12px] leading-[18px] text-text" data-testid="connector-market-upload-modal-hint">
           <Info size={14} className="mt-0.5 shrink-0 text-[color:var(--color-chat-accent)]" />
-          <span>{t('connectorMarket.upload.hint')}</span>
+          <span>{t(kind === 'mcp' ? 'connectorMarket.upload.mcpHint' : 'connectorMarket.upload.hint')}</span>
         </div>
 
+        <input
+          hidden
+          ref={inputRef}
+          data-testid="connector-market-upload-browser-file-input"
+          type="file"
+          accept=".zip"
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            if (file) acceptPick({ filename: file.name, size: file.size, file });
+          }}
+        />
         <div
           onDragOver={(event) => {
             if (!Array.from(event.dataTransfer.types).includes('Files')) return;
@@ -201,6 +254,7 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
                   event.stopPropagation();
                   handleRemove();
                 }}
+                disabled={locked}
                 className="shrink-0 text-text-muted hover:text-text"
                 data-testid="connector-market-upload-remove-file"
               >
@@ -212,7 +266,9 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
           ) : (
             <div className="flex h-full w-full flex-col items-center justify-center gap-2">
               <UploadCloud size={22} />
-              <span className="text-[13px]">{t('connectorMarket.upload.dropHint')}</span>
+              <span className="text-[13px]" data-testid="connector-market-upload-placeholder">
+                {t(desktopReady ? 'connectorMarket.upload.dropHint' : 'connectorMarket.upload.webHint')}
+              </span>
             </div>
           )}
         </div>
@@ -224,13 +280,13 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
         ) : null}
 
         <div className="mt-5 flex justify-end gap-2">
-          <button type="button" onClick={onCancel} className="rounded-lg border border-border px-4 py-1.5 text-[13px] text-text hover:border-border-hover" data-testid="connector-market-upload-cancel">
+          <button type="button" onClick={onCancel} disabled={locked} className="rounded-lg border border-border px-4 py-1.5 text-[13px] text-text hover:border-border-hover" data-testid="connector-market-upload-cancel">
             {t('connectorMarket.common.cancel')}
           </button>
           <button
             type="button"
-            onClick={handleConfirm}
-            disabled={!filePick || submitting}
+            onClick={() => void submit()}
+            disabled={!filePick || locked}
             className="rounded-lg bg-text px-4 py-1.5 text-[13px] text-text-inverse disabled:opacity-60"
             data-testid="connector-market-upload-confirm"
           >
@@ -238,6 +294,21 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
           </button>
         </div>
       </div>
+      {pendingConflictPath && (
+        <ConfirmDialog
+          title={t('connectorMarket.systemPlugin.multiEnableTitle')}
+          message={t('connectorMarket.systemPlugin.multiEnableMessage')}
+          confirmLabel={t('connectorMarket.systemPlugin.multiEnableConfirm')}
+          onCancel={() => {
+            discardBrowserUpload(pendingConflictPath);
+            setPendingConflictPath(null);
+          }}
+          onConfirm={() => {
+            setPendingConflictPath(null);
+            void submit(pendingConflictPath);
+          }}
+        />
+      )}
     </div>,
     document.body,
   );

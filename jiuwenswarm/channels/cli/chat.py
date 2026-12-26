@@ -60,7 +60,7 @@ logger = logging.getLogger(__name__)
 # 基于 get_agent_workspace_dir()（~/.jiuwenswarm/agent/workspace），
 # 跟随 JIUWENSWARM_DATA_DIR 做多实例隔离，与 config.yaml 保持同一基准。
 from agent_gateway.common.mode_matrix import NEW_CANONICAL_MODES  # pylint: disable=wrong-import-order
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 _STATE_FILE = get_agent_workspace_dir() / "cli_trusted_dirs_state.json"
 
@@ -555,6 +555,20 @@ async def _run_interactive_loop(
     def _on_second_sigint() -> None:
         os.kill(os.getpid(), signal.SIGTERM)
 
+    def _reset_interrupt_state() -> None:
+        # A freshly submitted message supersedes a stale Ctrl+C. Resetting the
+        # flag alone is enough on Windows (the handler derives press semantics
+        # from the flag), but on POSIX the handler was upgraded to
+        # _on_second_sigint after the first press and must be re-armed to the
+        # graceful first-press handler, or the next Ctrl+C would SIGTERM the
+        # process without the graceful chat.interrupt path.
+        nonlocal interrupted
+        interrupted = False
+        try:
+            loop.add_signal_handler(signal.SIGINT, _on_first_sigint)
+        except NotImplementedError:
+            pass
+
     # Windows does not support loop.add_signal_handler; fall back to
     # signal.signal so Ctrl+C sets the interrupted flag instead of raising
     # KeyboardInterrupt and skipping the graceful cancel path.
@@ -674,6 +688,10 @@ async def _run_interactive_loop(
                         return 0
                     if not line or line in ("/exit", "/quit", "/q"):
                         return 0
+                    # A freshly submitted message supersedes a stale Ctrl+C:
+                    # the flag was meant for the (already idle) prompt, not
+                    # for the message the user just typed.
+                    _reset_interrupt_state()
                     renderer.reset_streamed_text()
                     await client.send_request({
                         "type": "req",
@@ -703,8 +721,8 @@ async def _run_interactive_loop(
             except Exception:
                 logger.warning("Unexpected error while receiving", exc_info=True)
                 write_stderr(
-                    "Error receiving response. Check ~/.jiuwenswarm/agent/.logs/full.log"
-                    " (gateway errors: gateway.log in the same dir"
+                    "Error receiving response. Check ~/.jiuwenswarm/logs/server/agent_server.log"
+                    " (gateway errors: ~/.jiuwenswarm/logs/gateway/gateway.log"
                     " or $AGENTOS_GATEWAY_LOG_DIR)\n"
                 )
                 return 5
@@ -783,7 +801,7 @@ async def _run_interactive_loop(
                         and isinstance(questions[0], dict)
                         else payload
                     )
-                    options = primary.get("options", [])
+                    options = primary.get("options") or []
                     all_options: list[dict[str, Any]] = [opt for opt in options if isinstance(opt, dict)]
 
                     if options:
@@ -918,6 +936,10 @@ async def _run_interactive_loop(
                         return 0
                     if not line or line in ("/exit", "/quit", "/q"):
                         return 0
+                    # A freshly submitted message supersedes a stale Ctrl+C:
+                    # the flag was meant for the (already idle) prompt, not
+                    # for the message the user just typed.
+                    _reset_interrupt_state()
                     renderer.reset_streamed_text()
                     await client.send_request({
                         "type": "req",
@@ -951,6 +973,10 @@ async def _run_interactive_loop(
                         return 0
                     if not line or line in ("/exit", "/quit", "/q"):
                         return 0
+                    # A freshly submitted message supersedes a stale Ctrl+C:
+                    # the flag was meant for the (already idle) prompt, not
+                    # for the message the user just typed.
+                    _reset_interrupt_state()
                     # Send follow-up message and continue streaming.
                     # Reset the renderer's streamed text so the next
                     # response starts fresh.

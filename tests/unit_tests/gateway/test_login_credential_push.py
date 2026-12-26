@@ -40,61 +40,6 @@ def _refresh_chunk(ref: str = REF) -> SimpleNamespace:
 
 
 @pytest.mark.asyncio
-async def test_refresh_request_is_answered_with_an_update(monkeypatch):
-    seen_refs: list[str] = []
-
-    def _refresh(ref):
-        seen_refs.append(ref)
-        return {"credential_ref": ref, "api_key": "id-new"}
-
-    monkeypatch.setattr("agent_gateway.auth.passthrough.refreshed_credential_for_ref", _refresh)
-    sent: list = []
-
-    assert await _handler(sent)._handle_login_credential_refresh_push(_refresh_chunk()) is True
-
-    assert seen_refs == [REF]
-    assert len(sent) == 1
-    assert sent[0].method == ReqMethod.AUTH_CREDENTIALS_UPDATE.value
-    assert sent[0].params == {"credential_ref": REF, "api_key": "id-new"}
-
-
-@pytest.mark.asyncio
-async def test_refresh_runs_off_the_event_loop(monkeypatch):
-    import threading
-
-    loop_thread = threading.get_ident()
-    ran_in: list[int] = []
-
-    def _refresh(ref):
-        ran_in.append(threading.get_ident())
-        return None
-
-    monkeypatch.setattr("agent_gateway.auth.passthrough.refreshed_credential_for_ref", _refresh)
-    await _handler([])._handle_login_credential_refresh_push(_refresh_chunk())
-    assert ran_in and ran_in[0] != loop_thread
-
-
-@pytest.mark.asyncio
-async def test_failed_refresh_sends_nothing_and_is_still_consumed(monkeypatch):
-    def _boom(ref):
-        raise RuntimeError("exchange service down")
-
-    monkeypatch.setattr("agent_gateway.auth.passthrough.refreshed_credential_for_ref", _boom)
-    sent: list = []
-    assert await _handler(sent)._handle_login_credential_refresh_push(_refresh_chunk()) is True
-    assert sent == []
-
-
-@pytest.mark.asyncio
-async def test_other_pushes_are_not_touched():
-    sent: list = []
-    handler = _handler(sent)
-    assert await handler._handle_login_credential_refresh_push(SimpleNamespace(payload={"event_type": "cron.response"})) is False
-    assert await handler._handle_login_credential_refresh_push(SimpleNamespace(payload=None)) is False
-    assert sent == []
-
-
-@pytest.mark.asyncio
 async def test_agent_server_applies_the_pushed_update():
     from jiuwenswarm.server.context import RequestContext
     from jiuwenswarm.server.handlers.ops import handle_auth_credentials_update
@@ -136,38 +81,8 @@ async def test_agent_server_applies_the_pushed_update():
     assert lc._lookup(REF) is None
 
 
-@pytest.mark.asyncio
-async def test_logout_revokes_the_agent_server_credential(monkeypatch):
-    from agent_gateway.channel_manager.web import web_http_auth
-
-    monkeypatch.setattr(lc, "_ref_key_cache", b"k" * 32)
-    sent: list = []
-    handler = _handler(sent)
-    monkeypatch.setattr(MessageHandler, "try_get_instance", classmethod(lambda cls: handler))
-    await web_http_auth._revoke_agent_server_credential("openid-1")
-    assert len(sent) == 1
-    assert sent[0].params == {"credential_ref": credential_ref_for_user("openid-1"), "revoked": True}
-
-
-@pytest.mark.asyncio
-async def test_logout_revoke_is_best_effort(monkeypatch):
-    from agent_gateway.channel_manager.web import web_http_auth
-
-    monkeypatch.setattr(lc, "_ref_key_cache", b"k" * 32)
-    monkeypatch.setattr(MessageHandler, "try_get_instance", classmethod(lambda cls: None))
-    await web_http_auth._revoke_agent_server_credential("openid-1")  # 没有 AgentServer 连接也不能抛
-
-    handler = object.__new__(MessageHandler)
-
-    async def _down(_env):
-        raise ConnectionError("agent server gone")
-
-    handler._send_non_stream_agent_request = _down
-    monkeypatch.setattr(MessageHandler, "try_get_instance", classmethod(lambda cls: handler))
-    await web_http_auth._revoke_agent_server_credential("openid-1")
-
-
-_AUTH_FAILURE = "Error code: 401 - {'error_msg': 'Incorrect authentication information: frontend authorizer', 'error_code': 'APIG.0305'}"
+_MODEL_FAILURE = "[181001] model call failed, reason: "
+_AUTH_FAILURE = _MODEL_FAILURE + "Error code: 401 - {'error_msg': 'Incorrect authentication information: frontend authorizer', 'error_code': 'APIG.0305'}"
 
 
 def test_errors_are_classified_only_for_sessions_using_a_free_model():
@@ -192,6 +107,61 @@ def test_explicit_upstream_code_is_kept():
     assert payload["code"] == "model_not_configured"
 
 
+@pytest.mark.parametrize(
+    ("diagnostic", "expected"),
+    [
+        ("HTTP 402, HTML error page", "quota_exhausted"),
+        ("Error code: 402 - APIG.9999", "quota_exhausted"),
+        ("免费积分已用完", "quota_exhausted"),
+        ("余额不足", "quota_exhausted"),
+        ('HTTP 405, HTML error page "Example Domain"', "free_model_endpoint_error"),
+        ("HTTP 429, 每分钟额度检查失败", "rate_limited"),
+        ("Error code: 429 - {'error_code': 'APIG.0305'}", "login_required"),
+        ("HTTP 405 - {'error_code': 'APIG.0316'}", "login_required"),
+        ("Error code: 402 - {'error_code': 'APIG.0319'}", "login_required"),
+        ("Error code: 402 - {'error_code': 'APIG.0305', 'message': 'insufficient_quota'}", "quota_exhausted"),
+        ("每分钟额度检查失败", "execution_error"),
+        ("request timed out after 402 seconds", "execution_error"),
+    ],
+)
+def test_generic_chat_model_error_uses_diagnostics_only_for_free_models(diagnostic, expected):
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+    from jiuwenswarm.server.transports.http_sink import _annotate_model_error
+
+    lc.note_session_model("free-session", uses_login_model=True)
+    for annotate in (AgentWebSocketServer._annotate_model_error, _annotate_model_error):
+        payload = {"event_type": "chat.error", "code": "execution_error", "detail": _MODEL_FAILURE + diagnostic}
+        own = dict(payload)
+        annotate(payload, "free-session")
+        annotate(own, "own-model-session")
+        assert payload["code"] == expected
+        assert bool(payload.get("upstream")) == (expected != "execution_error")
+        assert own["code"] == "execution_error" and "upstream" not in own
+
+
+@pytest.mark.parametrize("payload", [
+    {"code": "execution_error", "error": "tool download failed: HTTP 429"},
+    {"error": "tool payment failed: status: 402, 余额不足"},
+    {"code": "execution_error", "error": _MODEL_FAILURE + "HTTP 405", "detail_key": "tool.error"},
+])
+def test_free_model_sessions_keep_unrelated_and_localized_business_errors(payload):
+    from jiuwenswarm.common.auth.chat_model_errors import annotate_chat_model_error
+
+    lc.note_session_model("free-session", uses_login_model=True)
+    original = dict(payload)
+    annotate_chat_model_error(payload, "free-session")
+    assert payload == original
+
+
+def test_typed_model_call_failure_can_use_an_unwrapped_provider_diagnostic():
+    from jiuwenswarm.common.auth.chat_model_errors import annotate_chat_model_error
+
+    lc.note_session_model("free-session", uses_login_model=True)
+    payload = {"code": "181001", "detail": "余额不足"}
+    annotate_chat_model_error(payload, "free-session")
+    assert payload == {"code": "quota_exhausted", "detail": "余额不足", "upstream": True}
+
+
 def test_switching_to_an_own_model_clears_the_flag():
     lc.note_session_model("s", uses_login_model=True)
     lc.note_session_model("s", uses_login_model=False)
@@ -204,7 +174,8 @@ async def test_team_errors_pushed_without_a_request_are_classified(monkeypatch):
 
     lc.note_session_model("team-session", uses_login_model=True)
     captured: list = []
-    monkeypatch.setattr(module, "build_server_push_wire", lambda msg: captured.append(msg) or {"ok": True})
+    monkeypatch.setattr("jiuwenswarm.server.gateway_push.wire.build_server_push_wire",
+                        lambda msg: captured.append(msg) or {"ok": True})
 
     async def _send(_ws, _wire):
         return True

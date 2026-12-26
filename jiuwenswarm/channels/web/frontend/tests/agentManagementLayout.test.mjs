@@ -55,6 +55,10 @@ const groupDetailSource = readFileSync(
   new URL('../src/components/AgentManagementPanel/AgentGroupDetailPage.tsx', import.meta.url),
   'utf8',
 );
+const groupClientSource = readFileSync(
+  new URL('../src/features/agentManagement/groupClient.ts', import.meta.url),
+  'utf8',
+);
 const pluginDetailSource = readFileSync(
   new URL('../src/components/ConnectorMarket/PluginDetailPage.tsx', import.meta.url),
   'utf8',
@@ -69,6 +73,10 @@ const memberPickerSource = readFileSync(
 );
 const agentEditorSource = readFileSync(
   new URL('../src/components/AgentManagementPanel/AgentEditor.tsx', import.meta.url),
+  'utf8',
+);
+const agentTagPickerSource = readFileSync(
+  new URL('../src/components/AgentManagementPanel/AgentTagPicker.tsx', import.meta.url),
   'utf8',
 );
 const pageCardSource = readFileSync(new URL('../src/components/ui/PageCard/PageCard.tsx', import.meta.url), 'utf8');
@@ -98,6 +106,10 @@ const groupUploadSource = readFileSync(
 );
 const inputAreaSource = readFileSync(new URL('../src/components/ChatPanel/InputArea.tsx', import.meta.url), 'utf8');
 const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+// 真实语言包全量内容：下方 init 的内联 resources 只覆盖 agentManagement 骨架键；
+// 涉及其他命名空间的用例（如导出按钮的 assetTransfer.actions.export）在用例内
+// 经 addResourceBundle 全量合入后断言，文案以真实语言包为准。勿把这类键误判为
+// 「测试资源未覆盖」而复制进内联 resources。
 const zhLocale = JSON.parse(readFileSync(new URL('../src/i18n/locales/zh.json', import.meta.url), 'utf8'));
 const enLocale = JSON.parse(readFileSync(new URL('../src/i18n/locales/en.json', import.meta.url), 'utf8'));
 
@@ -155,6 +167,73 @@ test('expert catalog renders inside the standard page shell and toolbar', async 
   assert.match(markup, /data-testid="agent-management-primary-tab"[^>]*data-variant="catalog"/);
   assert.match(markup, /data-testid="agent-management-primary-tab"[^>]*data-variant="mine"/);
   assert.match(markup, /data-testid="agent-management-search"[^>]*class="relative flex-shrink-0"/);
+});
+
+test('expert editor confirms only changed drafts and preserves edits when the switch is declined', async () => {
+  const { AgentManagementPanel, webClient } =
+    await import('../node_modules/.cache/agent-management-layout/AgentManagementPanel.mjs');
+  const { createRoot } = await import('react-dom/client');
+  const { Simulate } = await import('react-dom/test-utils');
+  const { act } = React;
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const originalRequest = webClient.request;
+  const originalConfirm = window.confirm;
+  const originalActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  const originalResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const expert = {
+    id: 'local-reviewer', displayName: 'Existing reviewer', displayDescription: 'Already saved',
+    source: 'local', installed: true, capabilities: { canEdit: true },
+  };
+  webClient.request = async method => {
+    if (method === 'agent_templates.list') return { templates: [expert] };
+    if (method === 'agent_templates.show') return { template: expert };
+    return {};
+  };
+  let confirms = 0;
+  let allowSwitch = false;
+  window.confirm = () => { confirms += 1; return allowSwitch; };
+  const find = id => container.querySelector(`[data-testid="${id}"]`);
+  const click = async id => {
+    const target = find(id);
+    assert.ok(target, id);
+    await act(async () => target.click());
+  };
+  const openEditor = async () => {
+    await click('agent-card');
+    await click('agent-management-detail-edit-btn');
+  };
+  try {
+    const navigationRequest = { requestId: 1, target: 'agent' };
+    await act(async () => root.render(React.createElement(AgentManagementPanel, { key: 'clean', navigationRequest })));
+    await openEditor();
+    assert.equal(find('agent-editor-name').value, 'Existing reviewer');
+    await click('agent-editor-group-tab');
+    assert.equal(confirms, 0);
+    assert.ok(find('agent-group-editor-form'));
+
+    await act(async () => root.render(React.createElement(AgentManagementPanel, { key: 'dirty', navigationRequest })));
+    await openEditor();
+    const name = find('agent-editor-name');
+    await act(async () => Simulate.change(name, { target: { value: 'Unsaved reviewer' } }));
+    await click('agent-editor-group-tab');
+    assert.equal(confirms, 1);
+    assert.equal(find('agent-editor-name').value, 'Unsaved reviewer');
+    allowSwitch = true;
+    await click('agent-editor-group-tab');
+    assert.equal(confirms, 2);
+    assert.ok(find('agent-group-editor-form'));
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    webClient.request = originalRequest;
+    window.confirm = originalConfirm;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = originalActEnvironment;
+    globalThis.ResizeObserver = originalResizeObserver;
+  }
 });
 
 for (const detailStatus of ['loading', 'error']) {
@@ -410,6 +489,115 @@ for (const [source, installed, expected] of [
   });
 }
 
+// 导出按钮可见性与服务端解析口径一致：专家仅覆盖已落地的包（本地包或已安装
+// 的内置/Hub 副本），未安装的货架与 Hub 资产无本地物料；专家团发布目录解析
+// 额外覆盖内置与货架包，仅 Hub 未安装资产隐藏。
+for (const [source, installed, visible] of [
+  ['local', true, true],
+  ['local', false, true],
+  ['builtin', true, true],
+  ['builtin', false, false],
+  ['hub', true, true],
+  ['hub', false, false],
+]) {
+  test(`expert export button for ${source} installed=${installed} is ${visible ? 'visible' : 'hidden'}`, async () => {
+    const { DefinitionDetailPage } =
+      await import('../node_modules/.cache/agent-management-layout/DefinitionDetailPage.mjs');
+    const { JSDOM } = await import('jsdom');
+    // 文案断言（assetTransfer.actions.export）以真实语言包为准：用例内合入，不依赖执行顺序。
+    i18next.addResourceBundle('zh', 'translation', zhLocale, true, true);
+    i18next.addResourceBundle('en', 'translation', enLocale, true, true);
+    const detail = {
+      id: 'test',
+      runtimePackageName: 'test',
+      displayName: 'Test',
+      description: '',
+      source,
+      installed,
+      connectionState: 'connected',
+      tags: [],
+      avatarUrl: null,
+      skills: [],
+      tools: [],
+      rails: [],
+      mcps: [],
+      suggestedPrompts: [],
+      pendingConnectors: [],
+      details: '',
+      prompt: '',
+    };
+    const markup = renderToStaticMarkup(
+      React.createElement(DefinitionDetailPage, {
+        detail,
+        detailStatus: 'ready',
+        detailTab: 'content',
+        fileEntries: [],
+        onBack() {},
+        onUninstall() {},
+      }),
+    );
+    const button = new JSDOM(markup).window.document.querySelector(
+      '[data-testid="agent-management-agent-template-export"]',
+    );
+    assert.equal(Boolean(button), visible);
+    if (button) assert.equal(button.textContent, '导出');
+  });
+}
+
+for (const [source, installed, visible] of [
+  ['local', false, true],
+  ['builtin', false, true],
+  ['hub', true, true],
+  ['hub', false, false],
+]) {
+  test(`group export button for ${source} installed=${installed} is ${visible ? 'visible' : 'hidden'}`, async () => {
+    const { AgentGroupDetailPage } =
+      await import('../node_modules/.cache/agent-management-layout/AgentGroupDetailPage.mjs');
+    const { JSDOM } = await import('jsdom');
+    // 文案断言（assetTransfer.actions.export）以真实语言包为准：用例内合入，不依赖执行顺序。
+    i18next.addResourceBundle('zh', 'translation', zhLocale, true, true);
+    i18next.addResourceBundle('en', 'translation', enLocale, true, true);
+    const detail = {
+      id: 'team-test',
+      displayName: 'Team Test',
+      description: '',
+      source,
+      installed,
+      category: '',
+      avatarUrl: null,
+      tags: [],
+      skills: [],
+      members: [],
+      quickInputs: [],
+      details: '',
+      capabilities: {},
+    };
+    const markup = renderToStaticMarkup(
+      React.createElement(AgentGroupDetailPage, {
+        detail,
+        loadingSummary: null,
+        detailStatus: 'success',
+        detailTab: 'content',
+        files: [],
+        onBack() {},
+        onUninstall() {},
+      }),
+    );
+    const button = new JSDOM(markup).window.document.querySelector(
+      '[data-testid="agent-management-agent-group-export"]',
+    );
+    assert.equal(Boolean(button), visible);
+    if (button) assert.equal(button.textContent, '导出');
+  });
+}
+
+test('create menu keeps upload-create as the only import entry', () => {
+  // 导入资产包复用既有「上传文件创建」入口，不再另设统一导入菜单项
+  assert.match(panelSource, /data-variant="create-by-upload"/);
+  assert.doesNotMatch(panelSource, /import-asset-package/);
+  assert.doesNotMatch(panelSource, /AssetImportDialog/);
+});
+
 test('unsupported expert files remain selectable and show the unsupported preview state', async () => {
   const { DefinitionDetailPage } =
     await import('../node_modules/.cache/agent-management-layout/DefinitionDetailPage.mjs');
@@ -563,18 +751,193 @@ test('empty manual definitions do not synthesize an Other domain tag', () => {
   assert.doesNotMatch(agentDetailSource, /categoryOther/);
 });
 
-test('group card actions keep uninstall in the detail page and install created groups before listing', () => {
-  assert.doesNotMatch(groupCardSource, /onUninstall|data-variant=\{item\.installed \? 'uninstall'/);
-  assert.doesNotMatch(groupCatalogSource, /onUninstall/);
+test('group install success surfaces a top-right global toast (#7803)', () => {
+  // The group install success branch surfaces the shared top-right success
+  // toast with the caller-provided display name, same light-green surface;
+  // the failure path keeps only the error feedback. Create/import call
+  // groupClient.installGroup directly, so no duplicate success toast.
+  // The display name is passed in by the caller (GroupCard/AgentGroupDetailPage)
+  // instead of a post-install lookup through the catalog/mine refs, and the
+  // toast fires after refreshAfterGroupAction so a refresh failure cannot
+  // produce a success-plus-error double prompt.
+  assert.match(panelSource, /const handleInstallGroup = async \(id: string, displayName: string\) => \{/);
+  assert.match(
+    panelSource,
+    /await refreshAfterGroupAction\(id\);\s*(?:\/\/[^\n]*\n\s*)*showActionSuccess\(t\('agentManagement\.group\.states\.installSuccess', \{ name: displayName \}\)\);/,
+  );
+  assert.doesNotMatch(panelSource, /const installedGroup =/);
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.group.states.installSuccess, /\{\{name\}\}/);
+  }
+});
+
+test('group card menu carries edit/uninstall on the mine scope and created groups install before listing', () => {
+  // 「⋯」菜单仅在我的页出现；编辑只开放本地创建的团（与后端 NOT_EDITABLE 一致），
+  // 卸载沿用安装态 + 能力位。详情页的卸载按钮保留。
+  assert.match(groupCardSource, /data-testid="agent-group-card-more"/);
+  assert.match(
+    groupCardSource,
+    /const canEdit = scope === 'mine' && item\.source === 'local' && Boolean\(onEdit\);/,
+  );
+  assert.match(
+    groupCardSource,
+    /const canUninstall = scope === 'mine' && item\.installed && item\.capabilities\.canUninstall && Boolean\(onUninstall\);/,
+  );
+  assert.match(groupCardSource, /testId="agent-group-card-edit"/);
+  assert.match(groupCardSource, /testId="agent-group-card-uninstall"/);
+  assert.match(groupCatalogSource, /onEdit=\{onEdit\}/);
+  assert.match(groupCatalogSource, /onUninstall=\{onUninstall\}/);
   assert.match(groupDetailSource, /data-variant="uninstall"/);
   assert.match(
     panelSource,
     /groupClient\.createGroup\([\s\S]*groupClient\.installGroup\(result\.id\)[\s\S]*loadGroups\('mine'\)/,
   );
-  assert.match(panelSource, /groupClient\.importGroup\(path\)[\s\S]*groupClient\.installGroup\(result\.id\)/);
-  assert.match(panelSource, /client\.createAgent\([\s\S]*handleInstall\(id\)/);
-  assert.match(panelSource, /client\.importAgentTemplate\(path\)[\s\S]*handleInstall\(result\.id, \{\s*suppressInlineError: true,/);
+  // Upload import goes through the unified assets.import entry (explicit
+  // kind) for both channels — the dialog hands over a staged path either way
+  // (browser: upload-temp; desktop: assets.stage_local). Install/rollback
+  // unchanged; legacy per-kind imports are gone.
+  assert.match(
+    panelSource,
+    /importAssetFromPath\(path, kind === 'group' \? 'agent_group' : 'agent_template'\)[\s\S]*groupClient\.installGroup\(result\.id\)/,
+  );
+  assert.match(panelSource, /client\.createAgent\([\s\S]*handleInstall\(id, \{ suppressSuccessToast: true \}\)/);
+  assert.match(
+    panelSource,
+    /importAssetFromPath\(path, kind === 'group'[\s\S]*handleInstall\(result\.id, \{\s*suppressInlineError: true,/,
+  );
+  assert.doesNotMatch(panelSource, /groupClient\.importGroup\(path\)|client\.importAgentTemplate\(path\)/);
+  assert.doesNotMatch(panelSource, /source: 'staged' \| 'local'/);
+  // Contract-coded import failures show precise guidance copy; uncoded errors
+  // keep the generic uploadError fallback with details.
+  assert.match(
+    panelSource,
+    /const issueKey = assetIssueKeyForKind\(error, kind\);[\s\S]*formatActionError\(error, t\(kind === 'group'/,
+  );
 });
+
+test('install success surfaces a top-right global toast and create/import do not double-toast (#7788)', () => {
+  // The installed branch surfaces the shared top-right success toast with the
+  // user-facing display name, using the same light-green surface.
+  assert.match(
+    panelSource,
+    /if \(!options\.suppressSuccessToast\) \{\s*const installedAgent = catalogRef\.current\.find\(item => item\.id === id\);\s*showActionSuccess\(t\('agentManagement\.states\.installSuccess', \{ name: installedAgent\?\.displayName \?\? id \}\)\);/,
+  );
+  // Create and import flows suppress the install toast to avoid double feedback.
+  assert.match(panelSource, /installOutcome = await handleInstall\(id, \{ suppressSuccessToast: true \}\);/);
+  assert.match(panelSource, /suppressInlineError: true,\s*suppressSuccessToast: true,/);
+  // Direct install entry points (card onInstall and detail onInstallAgent) do
+  // not suppress, so they surface the toast.
+  assert.match(panelSource, /onInstall=\{handleInstall\}/);
+  assert.match(panelSource, /onInstallAgent=\{\(id\) => \{ void handleInstall\(id, \{ includeTeamCompatibility: true \}\); \}\}/);
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.states.installSuccess, /\{\{name\}\}/);
+  }
+});
+
+test('group uninstall success surfaces a top-right global toast (#7805)', () => {
+  // The group uninstall success branch surfaces the shared top-right success
+  // toast with the user-facing display name (pendingUninstallGroup.name), same
+  // light-green surface; the failure path keeps only the error feedback.
+  // The toast fires after the catalog/mine refresh and the fromDetail return
+  // logic, so a refresh failure cannot produce a success-plus-error double
+  // prompt nor leave the user on the uninstalled detail page.
+  assert.match(panelSource, /const \{ id, name \} = pendingUninstallGroup;/);
+  assert.match(
+    panelSource,
+    /await Promise\.all\(\[loadGroups\('catalog'\), loadGroups\('mine'\)\]\);\s*if \(fromDetail\) \{[\s\S]*?\}\s*(?:\/\/[^\n]*\n\s*)*showActionSuccess\(t\('agentManagement\.group\.states\.uninstallSuccess', \{ name \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.group.states.uninstallSuccess, /\{\{name\}\}/);
+  }
+});
+
+test('delete expert success surfaces a top-right global toast (#7061)', () => {
+  // Success feedback uses the App-level toast stack anchored top-right,
+  // instead of the inline banner below the toolbar.
+  assert.match(
+    panelSource,
+    /const showActionSuccess = useCallback\(\(message: string\) => \{\s*toast\.open\(\{[\s\S]*variant: 'success',[\s\S]*position: 'right',[\s\S]*testId: 'agent-management-action-notice',/,
+  );
+  // The success surface uses the same light-green semantic background as the
+  // established resource-action toasts (skill install/uninstall, settings).
+  assert.match(
+    panelSource,
+    /style: \{ backgroundColor: 'var\(--color-feedback-success-toast\)' \},/,
+  );
+  // Permanent delete announces success with the deleted expert's name.
+  assert.match(
+    panelSource,
+    /const \{ id, name \} = pendingDeleteAgent;[\s\S]*client\.deleteDefinition\(id\);[\s\S]*showActionSuccess\(t\('agentManagement\.states\.deleteSuccess', \{ name \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.states.deleteSuccess, /\{\{name\}\}/);
+  }
+});
+
+test('manual expert create success surfaces a top-right global toast (#7061)', () => {
+  // Success feedback uses the App-level toast stack anchored top-right,
+  // instead of the inline banner below the toolbar.
+  assert.match(
+    panelSource,
+    /const showActionSuccess = useCallback\(\(message: string\) => \{\s*toast\.open\(\{[\s\S]*variant: 'success',[\s\S]*position: 'right',[\s\S]*testId: 'agent-management-action-notice',/,
+  );
+  // The success surface uses the same light-green semantic background as the
+  // established resource-action toasts (skill install/uninstall, settings).
+  assert.match(
+    panelSource,
+    /style: \{ backgroundColor: 'var\(--color-feedback-success-toast\)' \},/,
+  );
+  // Manual create announces success with the user-facing display name; the
+  // edit path must not replay the create toast. The install outcome is captured
+  // and the toast is gated on a non-failed/non-uncertain install, so a failed
+  // or uncertain install never shows the create-success toast alongside the
+  // error feedback. Anchors tightened to the setView('mine') trailing fragment
+  // instead of a greedy span across the whole try block.
+  assert.match(
+    panelSource,
+    /installOutcome = await handleInstall\(id, \{ suppressSuccessToast: true \}\);/,
+  );
+  assert.match(
+    panelSource,
+    /setView\('mine'\);\s*(?:\/\/[^\n]*\n\s*)*if \(!isEdit && installOutcome !== 'failed' && installOutcome !== 'uncertain'\) \{\s*showActionSuccess\(t\('agentManagement\.states\.createSuccess', \{ name: draft\.name\.trim\(\) \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.states.createSuccess, /\{\{name\}\}/);
+  }
+});
+
+test('import success surfaces a top-right global toast instead of the inline banner (#7061)', () => {
+  // Success feedback uses the App-level toast stack anchored top-right,
+  // instead of the inline banner below the toolbar.
+  assert.match(
+    panelSource,
+    /const showActionSuccess = useCallback\(\(message: string\) => \{\s*toast\.open\(\{[\s\S]*variant: 'success',[\s\S]*position: 'right',[\s\S]*testId: 'agent-management-action-notice',/,
+  );
+  // The success surface uses the same light-green semantic background as the
+  // established resource-action toasts (skill install/uninstall, settings).
+  assert.match(
+    panelSource,
+    /style: \{ backgroundColor: 'var\(--color-feedback-success-toast\)' \},/,
+  );
+  // Import success (both single expert and expert team) uses the global toast
+  // rather than the inline actionNotice banner, reusing the existing
+  // uploadSuccess copy for both kinds.
+  assert.match(
+    panelSource,
+    /setGroupUploadDialogOpen\(false\);\s*\n\s*setView\('mine'\);\s*\n\s*showActionSuccess\(t\(kind === 'group' \? 'agentManagement\.group\.states\.uploadSuccess' : 'agentManagement\.states\.uploadSuccess', \{ id: result\.id \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.ok(messages.agentManagement.states.uploadSuccess);
+    assert.ok(messages.agentManagement.group.states.uploadSuccess);
+  }
+});
+
 
 test('failed expert upload install rolls back the import and shows the error in the upload dialog', () => {
   assert.match(panelSource, /onError: \(message\) => \{ installErrorMessage = message; \}/);
@@ -617,7 +980,7 @@ test('uncertain install errors are classified as transport failures', () => {
     assert.match(installOutcomeSource, new RegExp(`'${code}',`));
   }
   assert.doesNotMatch(installOutcomeSource, /'WS_NOT_READY',/);
-  assert.match(installOutcomeSource, /return INSTALL_TRANSPORT_ERROR_CODES\.has\(code\);/);
+  assert.match(installOutcomeSource, /return INSTALL_TRANSPORT_ERROR_CODES\.has\(String\(code\)\.trim\(\)\);/);
   // The fallback code must not be reintroduced as a blanket-uncertain rule:
   // it also wraps codeless backend rejections, which are definite verdicts.
   assert.doesNotMatch(installOutcomeSource, /agent_management_request_failed/);
@@ -639,7 +1002,7 @@ test('primary management tabs retain tab semantics and chat picker enforces mode
   assert.match(inputAreaSource, /const agentSelectionDisabled = isTeamMode;/);
   assert.match(
     inputAreaSource,
-    /const teamSkillSelectionActive = isTeamMode && selectedSkills\.length > 0;[\s\S]*const agentGroupSelectionDisabled = isAgentMode \|\| agentGroupPickerLocked \|\| teamSkillSelectionActive;/,
+    /const teamSkillSelectionActive = isTeamMode && selectedSkills\.length > 0;[\s\S]*const agentGroupSelectionDisabled = isAgentMode \|\| \(!organizationUiEnabled && agentGroupPickerLocked\) \|\| teamSkillSelectionActive;/,
   );
   assert.match(inputAreaSource, /aria-disabled=\{agentSelectionDisabled\}[\s\S]*disabled=\{agentSelectionDisabled\}/);
   assert.match(
@@ -800,13 +1163,36 @@ test('management pickers expose source tabs and preserve install/connect actions
 });
 
 test('Expert Team chat creation uses the standard new-chat welcome in Agent mode', () => {
-  const groupCreateNavigation = appSource.match(
+  // AgentManagementPanel 有两个入口：JiuwenMate 版用 agent-group-creator，个人版走统一入口
+  // workswarm-builtin；两者都强制单 Agent 模式，且走标准新会话欢迎态（不传 welcomeVariant）。
+  const jiuwenmateGroupCreate = appSource.match(
+    /onCreateGroupViaChat=\{\(\) => \{\s*setIsJiuwenMate\(false\);[\s\S]*?initialSelectedSkills: \['agent-group-creator'\][\s\S]*?\}\}/,
+  )?.[0];
+  assert.ok(jiuwenmateGroupCreate);
+  assert.match(jiuwenmateGroupCreate, /forceMode: 'agent'/);
+  assert.doesNotMatch(jiuwenmateGroupCreate, /welcomeVariant/);
+
+  const personalGroupCreate = appSource.match(
     /onCreateGroupViaChat=\{\(\) => requestSessionNavigation\('new', \{[\s\S]*?\}\)\}/,
   )?.[0];
-  assert.ok(groupCreateNavigation);
-  assert.match(groupCreateNavigation, /initialSelectedSkills: \['agent-group-creator'\]/);
-  assert.match(groupCreateNavigation, /forceMode: 'agent'/);
-  assert.doesNotMatch(groupCreateNavigation, /welcomeVariant/);
+  assert.ok(personalGroupCreate);
+  assert.match(personalGroupCreate, /initialSelectedSkills: \['workswarm-builtin'\]/);
+  assert.match(personalGroupCreate, /forceMode: 'agent'/);
+  assert.doesNotMatch(personalGroupCreate, /welcomeVariant/);
+});
+
+test('Expert/Team chat creation seeds the skill chip before the prompt text', () => {
+  // 预填文案（"帮我创建一个xxx专家…"）与预选技能共用 initialInputValue + initialSelectedSkills，
+  // 必须把 skill chip 的位置记到 offset=0，让它排在文案前，与创建技能的样式一致（#7158）。
+  // 无预选技能时须传 undefined（而非 []），避免覆盖 store 里"文本未变则沿用旧位置"的分支。
+  assert.match(
+    appSource,
+    /const initialSkillPositions = options\.initialSelectedSkills\?\.length[\s\S]*?options\.initialSelectedSkills\.map\(\(name\) => \(\{ name, offset: 0 \}\)\)[\s\S]*?: undefined;/,
+  );
+  assert.match(
+    appSource,
+    /useChatStore\.getState\(\)\.setInputValue\(NEW_CONVERSATION_ID, options\.initialInputValue, initialSkillPositions\);/,
+  );
 });
 
 test('Expert and Expert Team content details use the same full-width markdown layout', () => {
@@ -857,27 +1243,30 @@ test('Expert Team cards and details reuse the Expert visual primitives', () => {
   assert.match(groupDetailSource, /openAssetPublish\(\{\s*kind: 'agent_group',\s*local_id: detail\.id/);
 });
 
-test('installed Expert Team cards offer use while uninstall stays in detail', async () => {
+test('installed Expert Team cards offer use; mine scope adds the ⋯ menu, catalog scope does not', async () => {
   const { GroupCard } = await import('../node_modules/.cache/agent-management-layout/GroupCard.mjs');
   const { JSDOM } = await import('jsdom');
+  const baseProps = {
+    busy: false,
+    onOpen: () => {},
+    onUse: () => {},
+    onInstall: () => {},
+    onEdit: () => {},
+    onUninstall: () => {},
+  };
   const item = {
     id: 'group-1',
     displayName: '测试专家团',
     description: '测试',
     category: '',
+    source: 'local',
     tags: [],
     avatarUrl: null,
     installed: true,
     capabilities: { canUse: true, canInstall: false, canUninstall: true },
   };
   const markup = renderToStaticMarkup(
-    React.createElement(GroupCard, {
-      item,
-      busy: false,
-      onOpen: () => {},
-      onUse: () => {},
-      onInstall: () => {},
-    }),
+    React.createElement(GroupCard, { ...baseProps, item }),
   );
   const card = new JSDOM(markup).window.document;
   const avatar = card.querySelector('[data-testid="agent-management-group-card-avatar"]');
@@ -887,7 +1276,77 @@ test('installed Expert Team cards offer use while uninstall stays in detail', as
   assert.equal(card.querySelectorAll('[data-testid="agent-group-card-action"]').length, 1);
   assert.equal(card.querySelector('[data-testid="agent-group-card-action"]').getAttribute('data-variant'), 'use');
   assert.equal(card.querySelector('[data-variant="uninstall"]'), null);
+  // 默认（无 scope）与广场 scope 不渲染管理菜单
+  assert.equal(card.querySelector('[data-testid="agent-group-card-more"]'), null);
+  const catalogMarkup = renderToStaticMarkup(
+    React.createElement(GroupCard, { ...baseProps, item, scope: 'catalog' }),
+  );
+  assert.equal(
+    new JSDOM(catalogMarkup).window.document.querySelector('[data-testid="agent-group-card-more"]'),
+    null,
+  );
+  // 我的 scope：本地已安装团出现「⋯」菜单触发器，主按钮不受影响
+  const mineMarkup = renderToStaticMarkup(
+    React.createElement(GroupCard, { ...baseProps, item, scope: 'mine' }),
+  );
+  const mineCard = new JSDOM(mineMarkup).window.document;
+  assert.ok(mineCard.querySelector('[data-testid="agent-group-card-more"]'));
+  assert.equal(mineCard.querySelectorAll('[data-testid="agent-group-card-action"]').length, 1);
+  // Hub 来源不可编辑但可卸载：菜单仍在（菜单项门控由源码断言覆盖）
+  const hubMarkup = renderToStaticMarkup(
+    React.createElement(GroupCard, { ...baseProps, item: { ...item, source: 'hub' }, scope: 'mine' }),
+  );
+  assert.ok(new JSDOM(hubMarkup).window.document.querySelector('[data-testid="agent-group-card-more"]'));
   assert.match(groupDetailSource, /data-variant="uninstall"/);
+});
+
+test('Expert Team editing reuses the create form and confirms member drift before saving', () => {
+  // 编辑复用创建表单：mode 切换标题、隐藏创建页签；详情页编辑按钮只认本地来源，
+  // 不要求已安装（编辑改的是包内容，与安装状态无关）。
+  assert.match(groupEditorSource, /mode = 'create'/);
+  assert.match(
+    groupEditorSource,
+    /mode === 'edit' \? \(\s*<span>\{t\('agentManagement\.group\.form\.editTitle'\)\}<\/span>/,
+  );
+  assert.match(groupDetailSource, /detail\.source === 'local' && onEdit \? \(/);
+  assert.match(groupDetailSource, /data-variant="edit"/);
+  // 过期响应守卫：编辑拉详情带 revision，晚到的响应不能把已切走的界面拖回
+  // 编辑态；「新建团」bump revision 使 in-flight 编辑请求作废（对齐 openGroupDetail）。
+  assert.match(panelSource, /const handleGroupEdit = async \(id: string\) => \{\s*const revision = \+\+groupDetailRevisionRef\.current;/);
+  assert.match(panelSource, /const detail = await groupClient\.getGroup\(id\);\s*if \(revision !== groupDetailRevisionRef\.current\) return;\s*setGroupDraft\(groupDetailToDraft\(detail\)\)/);
+  assert.match(panelSource, /const openGroupCreate = \(\) => \{[\s\S]*?groupDetailRevisionRef\.current \+= 1;/);
+  assert.match(panelSource, /groupDetailToDraft\(detail\)/);
+  assert.match(panelSource, /mode=\{groupEditingId \? 'edit' : 'create'\}/);
+  // 保存走 updateGroup 双出参：needsMemberSync 弹确认框，确认后 forceMemberSync 重试；
+  // 成功后回到详情页（origin 强制 mine，不受当前视图影响）。
+  assert.match(panelSource, /groupClient\.updateGroup\(/);
+  assert.match(panelSource, /'needsMemberSync' in outcome/);
+  assert.match(panelSource, /setPendingMemberSync\(outcome\.needsMemberSync\)/);
+  assert.match(panelSource, /handleGroupSave\(\{ forceMemberSync: true \}\)/);
+  assert.match(panelSource, /agent-management-member-sync-confirm/);
+  assert.match(panelSource, /openGroupDetail\(editedId, 'mine'\)/);
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.ok(messages.agentManagement.group.form.editTitle);
+    assert.ok(messages.agentManagement.group.states.updateSuccess);
+    assert.ok(messages.agentManagement.group.memberSync.title);
+    assert.ok(messages.agentManagement.group.memberSync.hint);
+    assert.match(messages.agentManagement.group.memberSync.leaderItem, /\{\{name\}\}/);
+  }
+});
+
+test('Expert Team persona save targets the language face it came from', () => {
+  // CR-004：详情卡回填的 persona 文本来自双语 instruction 的 zh/cn/en 某一面；
+  // 保存必须写回来源语言面（cn 归一为 zh），界面语言只是新建/无来源时的兜底，
+  // 否则英文界面保存会把回填的中文覆盖进 en 面。
+  assert.match(
+    groupClientSource,
+    /draft\.personaLanguage === 'zh' \|\| draft\.personaLanguage === 'cn'\s*\?\s*'zh'/,
+  );
+  assert.match(
+    groupClientSource,
+    /language: options\.language \?\? personaLanguage \?\? getAgentManagementLocale\(\)/,
+  );
 });
 
 test('Expert Team leader badge does not add a redundant status icon', () => {
@@ -915,6 +1374,33 @@ test('Expert Team upload dialog puts Expert first and removes the reference link
     /const typeHint = kind === 'group' \? t\('agentManagement\.group\.form\.uploadHint'\) : t\('agentManagement\.form\.uploadHint'\)/,
   );
   assert.doesNotMatch(groupUploadSource, /uploadHintReference|hint-reference/);
+});
+
+test('Expert Team upload dialog wires both channels through unified staging', () => {
+  // 纯浏览器环境：隐藏 .zip 文件输入 + 拖拽收下 File 对象，确认时经统一
+  // uploadAssetPackage 换暂存路径；桌面本机路径经 stageLocalAssetPackage
+  // （assets.stage_local）复制入同一暂存根。两通道随后共用 onConfirm 链；
+  // 上传/暂存失败就地收敛为 pickerError，导入失败不由对话框 catch（父组件
+  // 按页签细化文案经 error 属性回传，pickerError 渲染优先，不得覆盖）。
+  assert.match(
+    groupUploadSource,
+    /<input\s*\n?\s*ref=\{browserInputRef\}\s*\n?\s*type="file"\s*\n?\s*accept="\.zip"\s*\n?\s*hidden/,
+  );
+  assert.match(groupUploadSource, /data-testid="agent-management-group-upload-browser-file-input"/);
+  assert.match(
+    groupUploadSource,
+    /stagedPath = browserFile[\s\S]*?uploadAssetPackage\(browserFile\)[\s\S]*?stageLocalAssetPackage\(filePick\.path\);[\s\S]*?await onConfirm\(stagedPath, kind\);/,
+  );
+  // 暂存 catch 以 return 收口 → onConfirm 在其 try 之外，导入错误不落 pickerError。
+  assert.match(
+    groupUploadSource,
+    /setPickerError\(t\(assetIssueKey\(error\)\)\);\s*\n\s*setSubmitting\(false\);\s*\n\s*return;/,
+  );
+  assert.match(groupUploadSource, /if \(desktopReady\) \{[\s\S]*?acceptPick\(pickFromDroppedFile\(file\)\);[\s\S]*?acceptBrowserFile\(file\);/);
+  assert.match(groupUploadSource, /setPickerError\(t\(assetIssueKey\(error\)\)\);/);
+  // 新文案中英文齐备
+  assert.ok(zhLocale.agentManagement.form.webUploadInvalidType);
+  assert.ok(enLocale.agentManagement.form.webUploadInvalidType);
 });
 
 test('concurrent Expert installs keep every affected card busy', async () => {
@@ -1243,4 +1729,96 @@ test('expert catalog appends the next batch when the list is scrolled to the bot
 test('expert selection matches Hub identity or runtime package without clearing a missing catalog entry', () => {
   assert.match(inputAreaSource, /item\.id === selectedId \|\| item\.runtimePackageName === selectedId/);
   assert.match(inputAreaSource, /selectedItem &&\s*\(selectedItem\.enabled === false/);
+});
+test('custom domain tag input enforces a max length (#7061)', () => {
+  assert.match(
+    agentTagPickerSource,
+    /import \{ AGENT_CUSTOM_TAG_MAX_LENGTH \} from '\.\.\/\.\.\/features\/agentManagement\/limits';/,
+  );
+  assert.match(agentTagPickerSource, /maxLength=\{AGENT_CUSTOM_TAG_MAX_LENGTH\}/);
+  // Defense in depth: even a programmatic over-long value is rejected on add.
+  assert.match(
+    agentTagPickerSource,
+    /if \(!value \|\| value\.length > AGENT_CUSTOM_TAG_MAX_LENGTH \|\| customTags\.includes\(value\)\) return;/,
+  );
+});
+
+test('legacy over-long custom tags are preserved on display but rejected on edit save (#7061)', () => {
+  // Existing over-long tags render unchanged in the chips (no truncation).
+  assert.match(
+    agentTagPickerSource,
+    /\{customTags\.map\(\(tag\) => \([\s\S]*<span>\{tag\}<\/span>/,
+  );
+  // Edit-save path validates legacy over-long tags before calling updateAgent;
+  // the create path is untouched (new tags already capped by maxLength).
+  assert.match(
+    panelSource,
+    /const overlongTags = draft\.customTags\.filter\(tag => tag\.length > AGENT_CUSTOM_TAG_MAX_LENGTH\);/,
+  );
+  assert.match(
+    panelSource,
+    /if \(overlongTags\.length > 0\) \{\s*setCreateError\(t\('agentManagement\.form\.customTagTooLong',[\s\S]*return;\s*\}\s*await client\.updateAgent/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.form.customTagTooLong, /\{\{max\}\}/);
+    assert.match(messages.agentManagement.form.customTagTooLong, /\{\{tags\}\}/);
+  }
+});
+test('uninstall success surfaces a top-right global toast (#7799)', () => {
+  // The uninstallDefinition success branch surfaces the shared top-right
+  // success toast with the user-facing display name, same light-green surface;
+  // the failure path keeps only the error feedback. The name comes from
+  // pendingUninstallAgent (requestUninstallAgent already falls back to the
+  // detail page displayName), not from a catalog lookup that would degrade to
+  // the internal id when uninstalling from the detail page of an expert that
+  // is not in the catalog list.
+  assert.match(panelSource, /const \{ id, name \} = pendingUninstallAgent;/);
+  assert.match(panelSource, /await handleUninstall\(id, name\);/);
+  assert.match(panelSource, /const handleUninstall = async \(id: string, name: string\) => \{/);
+  assert.match(
+    panelSource,
+    /showActionSuccess\(t\('agentManagement\.states\.uninstallSuccess', \{ name \}\)\);/,
+  );
+  assert.doesNotMatch(panelSource, /const uninstalledAgent = catalogRef\.current\.find/);
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.states.uninstallSuccess, /\{\{name\}\}/);
+  }
+});
+
+test('expert upload installs route queued settles back to the dialog (#8103)', () => {
+  // 上传流程标记 origin 并跟踪 queued 结果：连接器未就绪时窗口保持打开，
+  // 等连接续跑落定，而不是按成功收口。
+  const uploadStart = panelSource.indexOf('const handleUpload =');
+  assert.ok(uploadStart > 0);
+  assert.ok(panelSource.indexOf("origin: 'upload',", uploadStart) > uploadStart);
+  assert.ok(panelSource.indexOf("installQueued = outcome === 'queued';", uploadStart) > uploadStart);
+  // queued 时跳过立即刷新：导入的专家等落定再出现，避免背景列表回滚闪现
+  assert.ok(panelSource.indexOf('if (!installQueued) await loadCatalog();', uploadStart) > uploadStart);
+  assert.match(panelSource, /if \(installQueued\) \{[\s\S]*?\} else if \(installFailed\) \{/);
+  // 连接续跑落定接回上传对话框：成功关窗提示，失败写精确原因，专家确定
+  // 失败回滚导入、结果未知保留。
+  const retryStart = panelSource.indexOf('const retryInstallAfterConnect =');
+  assert.ok(panelSource.indexOf('const failQueuedUploadInstall =') < retryStart);
+  assert.match(panelSource, /if \(job\.origin === 'upload'\) finishUploadSuccess\(job\.id\);/);
+  assert.match(
+    panelSource,
+    /if \(job\.origin === 'upload'\) await failQueuedUploadInstall\(job, friendly, isUncertainInstallError\(error\)\);/,
+  );
+  const settleSlice = panelSource.slice(
+    panelSource.indexOf('const settlePendingInstall ='),
+    panelSource.indexOf('const installFlow ='),
+  );
+  assert.match(settleSlice, /const uncertain = isUncertainTransportCode\(errorCode\);/);
+  assert.match(settleSlice, /await failQueuedUploadInstall\(job, friendly, uncertain\);/);
+  assert.match(settleSlice, /setUploadDialogOpen\(false\);\s*\n\s*setGroupUploadDialogOpen\(false\);\s*\n\s*await loadCatalog\(\);/);
+});
+
+test('agent editor hides third-party harness option in enterprise edition', () => {
+  assert.match(agentEditorSource, /import \{ isEnterprise \} from '\.\.\/\.\.\/edition';/);
+  assert.match(
+    agentEditorSource,
+    /\{!isEnterprise\(\) \? \([\s\S]*?data-testid="agent-editor-external-harness"[\s\S]*?\) : null\}/,
+  );
 });

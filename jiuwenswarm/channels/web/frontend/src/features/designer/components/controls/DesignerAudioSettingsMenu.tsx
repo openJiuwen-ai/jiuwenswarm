@@ -57,22 +57,6 @@ export function DesignerAudioSettingsMenu({ nodeId }: DesignerAudioSettingsMenuP
     setSecondsDraft(String(parts.seconds));
   }, [durationSec]);
 
-  useEffect(() => {
-    if (!open) return undefined;
-    const onPointerDown = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open]);
-
   const summary = (() => {
     if (durationSec === null) return t('designer.mediaSettings.audioDurationDefault');
     const parts = audioDurationParts(durationSec);
@@ -96,6 +80,17 @@ export function DesignerAudioSettingsMenu({ nodeId }: DesignerAudioSettingsMenuP
     setSecondsDraft(String(parts.seconds));
   };
 
+  const applyDrafts = (nextMinutes: string, nextSeconds: string) => {
+    if (editingLocked) return;
+    if (!nextMinutes.trim() && !nextSeconds.trim()) {
+      if (durationSec !== null) updateNodeConfig(nodeId, (config) => withAudioDuration(config, null));
+      return;
+    }
+    const next = parseAudioDurationFields(nextMinutes, nextSeconds);
+    if (next === null || next === durationSec) return;
+    updateNodeConfig(nodeId, (config) => withAudioDuration(config, next));
+  };
+
   const commitDuration = () => {
     if (editingLocked) return;
     if (!minutesDraft.trim() && !secondsDraft.trim()) {
@@ -115,6 +110,32 @@ export function DesignerAudioSettingsMenu({ nodeId }: DesignerAudioSettingsMenuP
     if (next === durationSec) return;
     updateNodeConfig(nodeId, (config) => withAudioDuration(config, next));
   };
+
+  const commitDurationRef = useRef(commitDuration);
+  commitDurationRef.current = commitDuration;
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) {
+        // pointerdown fires before blur; commit before unmounting the inputs.
+        commitDurationRef.current();
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        commitDurationRef.current();
+        setOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
 
   const onFieldBlur = (event: ReactFocusEvent<HTMLInputElement>) => {
     const next = event.relatedTarget;
@@ -171,7 +192,11 @@ export function DesignerAudioSettingsMenu({ nodeId }: DesignerAudioSettingsMenuP
                   disabled={editingLocked}
                   data-testid="designer-media-settings-audio-minutes"
                   aria-label={t('designer.mediaSettings.minuteUnit')}
-                  onChange={(event) => setMinutesDraft(event.target.value)}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setMinutesDraft(value);
+                    applyDrafts(value, secondsDraft);
+                  }}
                   onBlur={onFieldBlur}
                   onKeyDown={onFieldKeyDown}
                 />
@@ -189,7 +214,11 @@ export function DesignerAudioSettingsMenu({ nodeId }: DesignerAudioSettingsMenuP
                   disabled={editingLocked}
                   data-testid="designer-media-settings-audio-seconds"
                   aria-label={t('designer.mediaSettings.secondUnit')}
-                  onChange={(event) => setSecondsDraft(event.target.value)}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setSecondsDraft(value);
+                    applyDrafts(minutesDraft, value);
+                  }}
                   onBlur={onFieldBlur}
                   onKeyDown={onFieldKeyDown}
                 />

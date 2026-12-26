@@ -14,6 +14,20 @@ import {
 
 const BASE = '/api/v1';
 
+test('agent group list is a gateway REST route', () => {
+  const listed = assembleWebRest(
+    'agent_groups.list',
+    { filter: 'builtin+hub', query: 'ppt' },
+    BASE,
+  );
+  assert.equal(listed.verb, 'GET');
+  assert.equal(listed.url, `${BASE}/agent-groups`);
+  assert.equal(listed.query.filter, 'builtin+hub');
+  assert.equal(listed.query.query, 'ppt');
+  const shown = assembleWebRest('agent_groups.show', { id: 'g1' }, BASE);
+  assert.equal(shown.url, `${BASE}/agent-groups/g1`);
+});
+
 test('unknown method is null, no rpc fallback', () => {
   assert.equal(assembleWebRest('command.goal', { session_id: 's1' }, BASE), null);
   assert.equal(assembleWebRest('memory.compute', {}, BASE), null);
@@ -30,11 +44,79 @@ test('session.list is GET query, not H1 /api/sessions', () => {
   assert.equal(assembled.jsonBody, null);
 });
 
+test('session.switch posts the session id in the path', () => {
+  const assembled = assembleWebRest('session.switch', {
+    session_id: 's',
+    previous_session_id: 'prev',
+    previous_mode: 'agent',
+    mode: 'team',
+    view_id: 'view-1',
+  }, BASE);
+  assert.ok(assembled);
+  assert.equal(assembled.verb, 'POST');
+  assert.equal(assembled.url, '/api/v1/sessions/s/actions/switch');
+  assert.equal(assembled.jsonBody.mode, 'team');
+  assert.equal(assembled.jsonBody.previous_session_id, 'prev');
+  assert.equal(assembled.jsonBody.session_id, undefined);
+});
+
 test('session.create keeps client session_id in body', () => {
   const assembled = assembleWebRest('session.create', { session_id: 'web_1' }, BASE);
   assert.ok(assembled);
   assert.equal(assembled.verb, 'POST');
   assert.deepEqual(assembled.jsonBody, { session_id: 'web_1' });
+});
+
+test('topic_starters and prompt_suggestion assemble enterprise HTTP routes', () => {
+  const topicGet = assembleWebRest(
+    'topic_starters.get',
+    { session_id: 'sid', visit_id: 'v1', slate_id: 'slate-1' },
+    BASE,
+  );
+  assert.ok(topicGet);
+  assert.equal(topicGet.verb, 'GET');
+  assert.equal(topicGet.url, '/api/v1/sessions/sid/topic-starters');
+  assert.deepEqual(topicGet.query, { visit_id: 'v1', slate_id: 'slate-1' });
+  assert.equal(topicGet.jsonBody, null);
+
+  const topicEvent = assembleWebRest(
+    'topic_starters.event',
+    { session_id: 'sid', event_type: 'exposed', card_id: 'c1' },
+    BASE,
+  );
+  assert.ok(topicEvent);
+  assert.equal(topicEvent.verb, 'POST');
+  assert.equal(topicEvent.url, '/api/v1/sessions/sid/topic-starters/events');
+  assert.equal(topicEvent.jsonBody.event_type, 'exposed');
+  assert.equal(topicEvent.jsonBody.session_id, undefined);
+
+  const status = assembleWebRest(
+    'topic_starters.status',
+    { include_api_key: true },
+    BASE,
+  );
+  assert.ok(status);
+  assert.equal(status.verb, 'GET');
+  assert.equal(status.url, '/api/v1/topic-starters/status');
+  assert.deepEqual(status.query, { include_api_key: 'true' });
+
+  const selectModel = assembleWebRest(
+    'topic_starters.select_model',
+    { configuration: { model: 'm1', api_key: 'k' } },
+    BASE,
+  );
+  assert.ok(selectModel);
+  assert.equal(selectModel.verb, 'POST');
+  assert.equal(selectModel.url, '/api/v1/topic-starters/actions/select-model');
+  assert.deepEqual(selectModel.jsonBody.configuration, { model: 'm1', api_key: 'k' });
+
+  const promptGet = assembleWebRest(
+    'prompt_suggestion.get',
+    { session_id: 'sid' },
+    BASE,
+  );
+  assert.ok(promptGet);
+  assert.equal(promptGet.url, '/api/v1/sessions/sid/prompt-suggestions');
 });
 
 test('chat.send is completions SSE with query dual-write', () => {
@@ -97,6 +179,24 @@ test('interrupt and answer put session_id in path', () => {
   assert.ok(answer);
   assert.equal(answer.url, '/api/v1/chat/sid/actions/answer');
   assert.deepEqual(answer.jsonBody, { request_id: 'q1', answers: { a: 1 } });
+});
+
+test('swarmflow run controls assemble the gateway REST routes', () => {
+  // 详情面板任务进度的暂停/恢复/停止走企业 HTTP 传输；缺行会在客户端直接
+  // METHOD_NOT_FOUND（兜底文案"请求失败"），请求根本到不了网关。
+  for (const action of ['pause', 'resume', 'stop']) {
+    const assembled = assembleWebRest(
+      `swarmflow.${action}`,
+      { session_id: 'sid', run_id: 'wf_1' },
+      BASE
+    );
+    assert.ok(assembled, `swarmflow.${action} must map to an enterprise HTTP route`);
+    assert.equal(assembled.verb, 'POST');
+    assert.equal(assembled.kind, 'unary');
+    assert.equal(assembled.url, `/api/v1/sessions/sid/swarmflow/actions/${action}`);
+    // session_id 由路径消费，剩余的 run_id 进 JSON body（网关 WS handler 的 params 形态）。
+    assert.deepEqual(assembled.jsonBody, { run_id: 'wf_1' });
+  }
 });
 
 test('missing path placeholder throws, no half url', () => {
@@ -222,9 +322,6 @@ const ENTERPRISE_ASSEMBLE = [
   ['cron.job.preview', 'POST', '/api/v1/cron/jobs/job-1/actions/preview', { id: 'job-1', count: 3 }, 'unary'],
   ['cron.job.run_now', 'POST', '/api/v1/cron/jobs/job-1/actions/run-now', { id: 'job-1' }, 'unary'],
   ['skills.list', 'GET', '/api/v1/skills', {}, 'unary'],
-  ['skills.enterprise.list', 'GET', '/api/v1/skills/enterprise', {}, 'unary'],
-  ['skills.enterprise.install', 'POST', '/api/v1/skills/enterprise/actions/install', { url: 'http://x' }, 'unary'],
-  ['skills.enterprise.uninstall', 'POST', '/api/v1/skills/enterprise/actions/uninstall', { name: 's' }, 'unary'],
   ['skills.marketplace.list', 'GET', '/api/v1/skills/marketplace', {}, 'unary'],
   ['skills.marketplace.add', 'POST', '/api/v1/skills/marketplace', { name: 'm', url: 'http://m' }, 'unary'],
   ['skills.marketplace.remove', 'POST', '/api/v1/skills/marketplace/actions/remove', { name: 'm' }, 'unary'],
@@ -239,10 +336,40 @@ const ENTERPRISE_ASSEMBLE = [
   ['skills.skillnet.evaluate', 'POST', '/api/v1/skills/skillnet/actions/evaluate', { url: 'http://s' }, 'unary'],
   ['skills.evolution.get', 'GET', '/api/v1/skills/evolution', { name: 'evo-1' }, 'unary'],
   ['skills.evolution.save', 'PUT', '/api/v1/skills/evolution', { name: 'evo-1', entries: [] }, 'unary'],
+  ['a4p.config.get', 'GET', '/api/v1/a4p/config', { session_id: 'sid' }, 'unary'],
+  ['a4p.config.update', 'PUT', '/api/v1/a4p/config', { session_id: 'sid', enabled: true }, 'unary'],
+  ['a4p.authorization.pending', 'GET', '/api/v1/a4p/authorization/pending', { session_id: 'sid' }, 'unary'],
+  [
+    'a4p.authorization.complete',
+    'POST',
+    '/api/v1/a4p/authorization/actions/complete',
+    { session_id: 'sid', requestId: 'r1' },
+    'unary',
+  ],
+  [
+    'a4p.authorization.reject',
+    'POST',
+    '/api/v1/a4p/authorization/actions/reject',
+    { session_id: 'sid', requestId: 'r1', reason: 'no' },
+    'unary',
+  ],
+  [
+    'a4p.authorization.reprepare',
+    'POST',
+    '/api/v1/a4p/authorization/actions/reprepare',
+    { session_id: 'sid', requestId: 'r1', selectedActionIndexes: [0] },
+    'unary',
+  ],
+  ['team.list', 'GET', '/api/v1/teams', {}, 'unary'],
+  ['team.history.get', 'GET', '/api/v1/sessions/sid/team/history', { session_id: 'sid', cursor: 0, limit: 500 }, 'unary'],
+  ['team.snapshot', 'GET', '/api/v1/sessions/sid/team/snapshot', { session_id: 'sid', team_name: 'alpha' }, 'unary'],
+  ['team.quota.get', 'GET', '/api/v1/teams/quota', {}, 'unary'],
+  ['team.stop', 'POST', '/api/v1/teams/actions/stop', { team_id: 'tid' }, 'unary'],
+  ['team.delete', 'DELETE', '/api/v1/teams/alpha', { team_name: 'alpha', mode: 'team' }, 'unary'],
 ];
 
 test('every enterprise mapped method assembles verb+url+kind', () => {
-  assert.equal(ENTERPRISE_ASSEMBLE.length, 42);
+  assert.equal(ENTERPRISE_ASSEMBLE.length, 51);
   const seen = new Set();
   for (const [method, verb, url, params, kind] of ENTERPRISE_ASSEMBLE) {
     seen.add(method);
@@ -330,7 +457,6 @@ test('chat.send dual-write and does not clobber both fields', () => {
 
 test('skills static prefixes are not /skills/{name}', () => {
   const prefixes = [
-    ['skills.enterprise.list', '/api/v1/skills/enterprise'],
     ['skills.marketplace.list', '/api/v1/skills/marketplace'],
     ['skills.clawhub.get_token', '/api/v1/skills/clawhub/token'],
     ['skills.skillnet.search', '/api/v1/skills/skillnet/actions/search'],

@@ -5,7 +5,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: #ffffff;
+  background: var(--color-surface-workspace-layer);
   gap: 12px;
   padding: 16px 24px 16px;
 }
@@ -94,6 +94,15 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pc-graph__agent-use {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text-primary);
+  font-size: 14px;
 }
 
 /* 刷新按钮：图标+文字 r999 */
@@ -397,13 +406,13 @@
   white-space: nowrap;
 }
 
-/* 画布区域：铺满主区域，r16 白底 */
+/* 画布区域：铺满主区域，r16；底色由 .pc-panel 提供，主题半透明时不重复叠加 */
 .pc-graph__canvas-wrap {
   position: absolute;
   inset: 0;
   display: flex;
   flex-direction: column;
-  background: #ffffff;
+  background: var(--color-surface-workspace-layer);
   border-radius: 16px;
   overflow: hidden;
 }
@@ -425,7 +434,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #ffffff;
+  background: var(--color-surface-workspace-layer);
 }
 
 /* 图例：主区域底部居中，透明容器水平排布四项 */

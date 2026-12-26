@@ -4,17 +4,19 @@
  * Redesigned sidebar with logo and navigation.
  */
 
-import { useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Ellipsis } from 'lucide-react';
 import './SessionSidebar.css';
 import PlusIcon from '../../assets/sidebar/plus.svg?react';
-import logoIcon from '/logo.svg';
 import SettingsIcon from '../../assets/settings/app-navigation/settings.svg?react';
 import UpdateIcon from '../../assets/sidebar/download-update.svg?react';
 import WorkIcon from '../../assets/工作.svg?react';
+import MemoryIcon from '../../assets/memory.svg?react';
 import SkillDesignIcon from '../../assets/agent-management/agent-skill.svg?react';
 import AgentDesignIcon from '../../assets/智能体.svg?react';
 import PluginIcon from '../../assets/agent-management/extension.svg?react';
+import ReaNavIcon from '../../assets/sidebar/rea.svg';
 import type { SidebarNavKey } from '../../utils/frontendPlatform';
 import type {
   ApplicationPluginContribution,
@@ -22,10 +24,19 @@ import type {
 } from '../../applicationPlugins/types';
 import { EnterpriseContextSwitcher } from './EnterpriseContextSwitcher';
 import { JiuwenMateModeSwitch } from '../../features/jiuwenmate/components/JiuwenMateModeSwitch';
+import {
+  AnchoredMenu,
+  WebUIHost,
+  useAppearancePart,
+  useApplicationMenu,
+  type UnifiedMenuItem,
+} from '../../features/webui';
+import { SidebarBrandLogo } from './SidebarBrandLogo';
 
-type MainNavKey = SidebarNavKey | 'connectorMarket' | ApplicationPluginNavKey;
+type MainNavKey = SidebarNavKey | 'connectorMarket' | 'webui' | ApplicationPluginNavKey;
 
 interface SessionSidebarProps {
+  webUIReady?: boolean;
   activeNav: MainNavKey;
   onNavigate: (nav: MainNavKey) => void;
   onNewSession?: () => void;
@@ -43,7 +54,10 @@ interface NavItem {
   labelKey?: string;
   label?: string;
   icon: React.ReactNode;
+  position?: number;
 }
+
+const MAX_VISIBLE_NAV_ITEMS = 8;
 
 // "扩展"（连接器市场：插件+MCP）导航图标——和 plugin.svg（Harness 插件管理，纯命名撞车、
 // 业务无关）故意区分开，用网格/市场的视觉隐喻而不是拼图块。
@@ -53,6 +67,26 @@ const connectorMarketNavIcon = (
     <rect x="14" y="3" width="7" height="7" rx="1.5" strokeLinecap="round" strokeLinejoin="round" />
     <rect x="3" y="14" width="7" height="7" rx="1.5" strokeLinecap="round" strokeLinejoin="round" />
     <path strokeLinecap="round" strokeLinejoin="round" d="M17.5 14v7m-3.5-3.5h7" />
+  </svg>
+);
+
+const teamNavIcon = (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}>
+    <path
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      d="M18 18.72a8.96 8.96 0 01-12 0m12 0a3.75 3.75 0 00-6 0m6 0A8.96 8.96 0 0012 15.75a8.96 8.96 0 00-6 2.97m12 0A9 9 0 1012 21a8.96 8.96 0 006-2.28zM15 9.75a3 3 0 11-6 0 3 3 0 016 0zm6 3a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0zm-13.5 0a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0z"
+    />
+  </svg>
+);
+
+// "应用市场"导航图标——店面/雨棚隐喻，和"扩展"的网格图标、plugin.svg 区分开。
+const appMarketNavIcon = (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}>
+    <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 10.5V19a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5v-8.5" />
+    <path strokeLinecap="round" strokeLinejoin="round" d="M3 7.5h18v1.75a2.25 2.25 0 0 1-4.5 0 2.25 2.25 0 0 1-4.5 0 2.25 2.25 0 0 1-4.5 0 2.25 2.25 0 0 1-4.5 0Z" />
+    <path strokeLinecap="round" strokeLinejoin="round" d="M9.75 20.5v-4a1.5 1.5 0 0 1 1.5-1.5h1.5a1.5 1.5 0 0 1 1.5 1.5v4" />
+    <path strokeLinecap="round" strokeLinejoin="round" d="M5 7.5 6.7 4.9a2 2 0 0 1 1.68-.9h7.24a2 2 0 0 1 1.68.9L19 7.5" />
   </svg>
 );
 
@@ -89,18 +123,46 @@ const personalContextNavIcon = (
   </svg>
 );
 
+
+const workspaceNavIcon = (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}>
+    <path
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      d="M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z"
+    />
+  </svg>
+);
+
+/** 7519：「我的申请」文档图标，挂在侧栏底部 spacer 下方，不与工作空间共用文件夹。 */
+const approvalsNavIcon = (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}>
+    <path
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
+    />
+  </svg>
+);
+
 const mainNavItems: NavItem[] = [
   { key: 'chat', labelKey: 'nav.work', icon: <WorkIcon aria-hidden /> },
   { key: 'agents', labelKey: 'nav.agent', icon: <AgentDesignIcon aria-hidden /> },
+  { key: 'workspace', labelKey: 'nav.workspace', icon: workspaceNavIcon },
+  { key: 'teams', labelKey: 'nav.teams', icon: teamNavIcon },
   { key: 'skills', labelKey: 'nav.skills', icon: <SkillDesignIcon aria-hidden /> },
+  { key: 'rea', labelKey: 'nav.rea', icon: <img src={ReaNavIcon} alt="" width={16} height={16} /> },
   { key: 'connectorMarket', labelKey: 'nav.connectorMarket', icon: connectorMarketNavIcon },
+  { key: 'appMarket', labelKey: 'nav.appMarket', icon: appMarketNavIcon },
   { key: 'experiments', labelKey: 'nav.experiments', icon: experimentsNavIcon },
   { key: 'personalContext', labelKey: 'nav.personalContext', icon: personalContextNavIcon },
+  { key: 'memory', labelKey: 'nav.memory', icon: <MemoryIcon aria-hidden /> },
   { key: 'settings', labelKey: 'nav.settings', icon: <SettingsIcon aria-hidden /> },
   { key: 'updatepanel', labelKey: 'nav.update', icon: <UpdateIcon aria-hidden /> },
 ];
 
 export function SessionSidebar({
+  webUIReady = true,
   activeNav,
   onNavigate,
   onNewSession,
@@ -112,6 +174,10 @@ export function SessionSidebar({
   onToggleJiuwenMate,
 }: SessionSidebarProps) {
   const { t } = useTranslation();
+  const sidebarStyle = useAppearancePart('colors')?.surfaces?.sidebar;
+  const footerMountOptions = useMemo(() => ({ notifyReady: webUIReady }), [webUIReady]);
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  const overflowTriggerRef = useRef<HTMLButtonElement>(null);
 
   const handleNewSession = useCallback(() => {
     onNavigate('chat');
@@ -120,67 +186,188 @@ export function SessionSidebar({
     }
   }, [onNavigate, onNewSession]);
 
-  const handleNavClick = (nav: MainNavKey) => {
+  const handleNavClick = useCallback((nav: MainNavKey) => {
     onNavigate(nav);
-  };
+  }, [onNavigate]);
 
-  const getNavItemLabel = (item: NavItem) => (item.labelKey ? t(item.labelKey) : item.label || item.key);
-  const applicationPluginItems: NavItem[] = applicationPlugins
-    .filter((plugin) => plugin.enabled !== false)
-    .map((plugin) => ({
-      key: plugin.nav_key as MainNavKey,
-      labelKey: plugin.title_i18n_key,
-      label: plugin.title,
-      icon: <PluginIcon aria-hidden />,
-    }));
-  const visibleMainNavItems = [...mainNavItems, ...applicationPluginItems].filter(
-    (item) => !hiddenNavItems.includes(item.key),
+  const getNavItemLabel = useCallback(
+    (item: NavItem) => (item.labelKey ? t(item.labelKey) : item.label || item.key),
+    [t],
   );
-  // 定时任务（cron）是"任务"区内与会话同级的视图，没有独立的导航图标，
-  // 因此进入定时任务时"任务"导航项也应保持选中态
-  const isNavItemActive = (item: NavItem) => activeNav === item.key || (item.key === 'chat' && activeNav === 'cron');
+  const builtinMenuItems = useMemo<UnifiedMenuItem[]>(() => {
+    const applicationPluginItems: NavItem[] = applicationPlugins
+      .filter((plugin) => plugin.enabled !== false)
+      .map((plugin, index) => ({
+        key: plugin.nav_key as MainNavKey,
+        labelKey: plugin.title_i18n_key,
+        label: plugin.title,
+        icon: <PluginIcon aria-hidden />,
+        position: plugin.position ?? mainNavItems.length + index,
+      }));
+    const allNavItems: NavItem[] = [
+      ...mainNavItems.map((item, index) => ({ ...item, position: index })),
+      ...applicationPluginItems,
+      {
+        key: 'approvals',
+        labelKey: 'nav.approvals',
+        icon: approvalsNavIcon,
+        position: mainNavItems.length + applicationPluginItems.length,
+      },
+    ];
+    return allNavItems
+      .filter((item) => !hiddenNavItems.includes(item.key))
+      .map((item, index) => ({
+        id: item.key,
+        source: 'builtin' as const,
+        // Map builtin positions to a sparse scale so plugin MenuItem entries can sort between them.
+        order: ((item.position ?? (allNavItems.length + index)) + 1) * 100,
+        // 定时任务（cron）是"任务"区内与会话同级的视图，没有独立的导航图标，
+        // 因此进入定时任务时"任务"导航项也应保持选中态
+        active: activeNav === item.key || (item.key === 'chat' && activeNav === 'cron'),
+        label: getNavItemLabel(item),
+        icon: item.icon,
+        onSelect: () => handleNavClick(item.key),
+        meta: {
+          variant: item.key,
+          testId: 'session-sidebar-nav-item',
+          multilineLabel: item.key === 'personalContext',
+          guideTarget: item.key === 'settings' ? 'settings' : undefined,
+          onPointerDownCapture: () => onNavItemPointerDownCapture?.(item.key),
+          onMouseEnter: () => onNavItemHover?.(item.key),
+          onMouseLeave: () => onNavItemHover?.(null),
+        },
+      }));
+  }, [
+    applicationPlugins,
+    hiddenNavItems,
+    activeNav,
+    getNavItemLabel,
+    handleNavClick,
+    onNavItemPointerDownCapture,
+    onNavItemHover,
+  ]);
+
+  const {
+    visibleItems,
+    overflowItems,
+    hasActiveOverflow,
+    policy,
+    markDisplayed,
+    localViews,
+  } = useApplicationMenu({
+    builtinItems: builtinMenuItems,
+    defaultMaxVisible: MAX_VISIBLE_NAV_ITEMS,
+  });
+
+  const showOverflow = policy.enableOverflow && overflowItems.length > 0;
+  const closeOverflow = useCallback(() => setOverflowOpen(false), []);
+
+  useEffect(() => {
+    if (!showOverflow) setOverflowOpen(false);
+  }, [showOverflow]);
+
+  // Acknowledge plugin MenuItem frames only after their respective host surface has committed.
+  useEffect(() => {
+    const visiblePluginKeys = visibleItems
+      .filter((item) => item.source === 'plugin')
+      .map((item) => item.id);
+    if (visiblePluginKeys.length > 0) {
+      markDisplayed(visiblePluginKeys);
+    }
+  }, [visibleItems, markDisplayed]);
+
+  useEffect(() => {
+    if (!overflowOpen) return;
+    const overflowPluginKeys = overflowItems
+      .filter((item) => item.source === 'plugin')
+      .map((item) => item.id);
+    if (overflowPluginKeys.length > 0) {
+      markDisplayed(overflowPluginKeys);
+    }
+  }, [overflowOpen, overflowItems, markDisplayed]);
+
+  const renderMenuItem = (item: UnifiedMenuItem, inOverflow = false) => (
+    <button
+      key={`${item.source}:${item.id}`}
+      type="button"
+      role={inOverflow ? 'menuitem' : undefined}
+      disabled={item.disabled}
+      className={`icon-rail-nav-item disabled:cursor-not-allowed disabled:opacity-50${item.active ? ' icon-rail-nav-item--active' : ''}`}
+      onClick={() => {
+        if (item.disabled) return;
+        if (inOverflow) setOverflowOpen(false);
+        item.onSelect();
+      }}
+      onPointerDownCapture={item.meta?.onPointerDownCapture}
+      onMouseEnter={item.meta?.onMouseEnter}
+      onMouseLeave={item.meta?.onMouseLeave}
+      aria-label={item.label}
+      title={item.label}
+      data-testid={item.meta?.testId ?? 'session-sidebar-nav-item'}
+      data-variant={item.meta?.variant ?? item.id}
+      data-model-setup-guide-target={item.meta?.guideTarget}
+    >
+      <span className="icon-rail-nav-item__icon">{item.icon}</span>
+      <span className={`icon-rail-nav-item__label${item.meta?.multilineLabel ? ' icon-rail-nav-item__label--multiline' : ''}`}>
+        {item.label}
+      </span>
+    </button>
+  );
 
   return (
-    <aside className="sidebar sidebar--icon-rail" data-testid="session-sidebar-rail">
+    <aside style={sidebarStyle} className="sidebar sidebar--icon-rail" data-testid="session-sidebar-rail">
+      {localViews}
       <div className="icon-rail-logo" data-testid="session-sidebar-logo">
-        <img src={logoIcon} alt="Logo" width="28" height="28" />
+        <SidebarBrandLogo />
       </div>
-
-      {showNewSession && (
-        <button
-          className="icon-rail-nav-item"
-          onClick={handleNewSession}
-          data-testid="session-sidebar-new-session-button"
-        >
-          <span className="icon-rail-nav-item__icon">
-            <PlusIcon aria-hidden width="16" height="16" />
-          </span>
-          <span className="icon-rail-nav-item__label">{t('chat.newSession')}</span>
-        </button>
-      )}
-
-      {visibleMainNavItems.map((item) => (
-        <button
-          key={item.key}
-          className={`icon-rail-nav-item${isNavItemActive(item) ? ' icon-rail-nav-item--active' : ''}`}
-          onClick={() => handleNavClick(item.key)}
-          onPointerDownCapture={() => onNavItemPointerDownCapture?.(item.key)}
-          onMouseEnter={() => onNavItemHover?.(item.key)}
-          onMouseLeave={() => onNavItemHover?.(null)}
-          data-testid="session-sidebar-nav-item"
-          data-variant={item.key}
-          data-model-setup-guide-target={item.key === 'settings' ? 'settings' : undefined}
-        >
-          <span className="icon-rail-nav-item__icon">{item.icon}</span>
-          <span
-            className={`icon-rail-nav-item__label${item.key === 'personalContext' ? ' icon-rail-nav-item__label--multiline' : ''}`}
+      <div className="icon-rail-scroll">
+        {showNewSession && (
+          <button
+            className="icon-rail-nav-item"
+            onClick={handleNewSession}
+            data-testid="session-sidebar-new-session-button"
           >
-            {getNavItemLabel(item)}
-          </span>
-        </button>
-      ))}
+            <span className="icon-rail-nav-item__icon">
+              <PlusIcon aria-hidden width="16" height="16" />
+            </span>
+            <span className="icon-rail-nav-item__label">{t('chat.newSession')}</span>
+          </button>
+        )}
 
-      <div className="icon-rail-spacer" />
+        {visibleItems.map((item) => renderMenuItem(item))}
+
+        {showOverflow && (
+          <div className="icon-rail-overflow">
+            <button
+              ref={overflowTriggerRef}
+              type="button"
+              className={`icon-rail-nav-item icon-rail-overflow-trigger${hasActiveOverflow ? ' icon-rail-nav-item--active' : ''}`}
+              onClick={() => setOverflowOpen((open) => !open)}
+              aria-label={t('nav.more')}
+              title={t('nav.more')}
+              aria-expanded={overflowOpen}
+              aria-haspopup="menu"
+              data-testid="session-sidebar-overflow-button"
+            >
+              <span className="icon-rail-nav-item__icon"><Ellipsis size={16} aria-hidden="true" /></span>
+              <span className="icon-rail-nav-item__label">{t('nav.more')}</span>
+            </button>
+            {overflowOpen && (
+              <AnchoredMenu
+                anchorRef={overflowTriggerRef}
+                onClose={closeOverflow}
+                className="icon-rail-overflow-menu"
+                style={sidebarStyle}
+                testId="session-sidebar-overflow-menu"
+              >
+                {overflowItems.map((item) => renderMenuItem(item, true))}
+              </AnchoredMenu>
+            )}
+          </div>
+        )}
+        <div className="icon-rail-spacer" />
+
+      </div>
       {onToggleJiuwenMate ? (
         <JiuwenMateModeSwitch
           active={false}
@@ -189,6 +376,10 @@ export function SessionSidebar({
         />
       ) : null}
       <EnterpriseContextSwitcher />
+      <WebUIHost slotId="application.sidebar.footer" sessionId=""
+        mountOptions={footerMountOptions}
+        className="icon-rail-user-slot" instanceClassName="flex justify-center"
+      />
     </aside>
   );
 }

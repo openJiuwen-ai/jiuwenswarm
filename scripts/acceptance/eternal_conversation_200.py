@@ -31,7 +31,7 @@ from jiuwenswarm.agents.harness.common.rails.eternal_conversation.prompts import
     prompt_hashes,
 )
 from jiuwenswarm.common.config import get_config
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 
 
 WORKLOAD = Path(__file__).with_name("eternal_conversation_200_workload.py")
@@ -1287,7 +1287,8 @@ async def run_quadrant(args: argparse.Namespace, channel: str, mode: str) -> dic
         "skill_source_hash": hashlib.sha256(
             (
                 Path(__file__).parents[2]
-                / "jiuwenswarm/resources/agent/workspace/skills/dynamic-memory-cli/SKILL.md"
+                / "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities"
+                / "dynamic-memory-cli/SKILL.md"
             ).read_bytes()
         ).hexdigest(),
         "acceptance_source": load_json(SOURCE_MANIFEST),

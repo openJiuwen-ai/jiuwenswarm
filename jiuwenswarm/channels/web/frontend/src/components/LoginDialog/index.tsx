@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 
 import { listLoginModels, type LoginModelInfo } from '../../services/authClient';
 import { useAuthStore } from '../../stores/authStore';
+import { writeClipboard } from '../../utils/writeClipboard';
 import { Dialog } from '../ui';
 import './LoginDialog.css';
 
@@ -104,6 +105,19 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
     close();
   }, [close, logout]);
 
+  // openid 是一长串标识，展示用小字 + 一键复制，不占主名称位
+  const [openidCopied, setOpenidCopied] = useState(false);
+  useEffect(() => {
+    if (!openidCopied) return;
+    const timer = window.setTimeout(() => setOpenidCopied(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [openidCopied]);
+
+  const handleCopyOpenid = useCallback(async () => {
+    if (!userId) return;
+    if (await writeClipboard(userId)) setOpenidCopied(true);
+  }, [userId]);
+
   if (!enabled) return null;
 
   const busy = phase !== 'idle';
@@ -180,6 +194,23 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
                   <div className="text-sm text-text truncate" title={displayName}>
                     {displayName}
                   </div>
+                  {userId && (
+                    <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                      <span className="text-[11px] leading-4 text-text-muted shrink-0">
+                        {t('auth.huawei.openidLabel')}
+                      </span>
+                      <span className="text-[11px] leading-4 text-text-muted truncate font-mono" title={userId}>
+                        {userId}
+                      </span>
+                      <button
+                        type="button"
+                        className="text-[11px] leading-4 text-accent hover:underline shrink-0"
+                        onClick={() => void handleCopyOpenid()}
+                      >
+                        {openidCopied ? t('auth.huawei.openidCopied') : t('auth.huawei.openidCopy')}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 

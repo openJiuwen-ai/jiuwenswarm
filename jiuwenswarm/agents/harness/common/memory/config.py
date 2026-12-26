@@ -23,7 +23,10 @@ from agent_gateway.common.mode_matrix import (
 
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.common.sqlite_config import workspace_sqlite_journal_mode
-from jiuwenswarm.common.utils import get_config_file, get_agent_workspace_dir
+from jiuwenswarm.common.paths import (
+    get_config_file,
+    get_agent_workspace_dir,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -237,16 +240,60 @@ def _load_config() -> Dict[str, Any]:
     return config
 
 
-def get_embed_config() -> Dict[str, str]:
+def _parse_embed_enabled(value: Any, default: bool = True) -> bool:
+    """Parse the vector model enabled switch, keeping legacy configs enabled."""
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in {"0", "false", "no", "off", "disabled"}:
+        return False
+    return True
+
+
+def _resolve_embed_enabled(embed_config: Optional[Dict[str, Any]]) -> bool:
+    """Resolve the switch from raw embed config with env fallback."""
+    raw_enabled = embed_config.get("embed_enabled") if isinstance(embed_config, dict) else None
+    if raw_enabled is None or raw_enabled == "":
+        raw_enabled = os.getenv("EMBED_ENABLED", True)
+    return _parse_embed_enabled(raw_enabled, True)
+
+
+def is_embed_enabled(embed_config: Optional[Dict[str, Any]]) -> bool:
+    """Return whether the configured vector model is enabled.
+
+    Accepts both the normalized ``get_embed_config`` payload (``enabled``) and
+    the raw ``config.yaml`` embed section (``embed_enabled``).
+    """
+    if not isinstance(embed_config, dict):
+        return _resolve_embed_enabled({})
+    enabled = embed_config.get("enabled")
+    if "enabled" in embed_config and enabled is not None and enabled != "":
+        return _parse_embed_enabled(enabled, True)
+    return _resolve_embed_enabled(embed_config)
+
+
+def get_embed_config() -> Dict[str, Any]:
     """Get embedding configuration from config file / enterprise DB cache."""
     global _embed_config_db_cache
     if _embed_config_db_cache is not None:
-        return _embed_config_db_cache
+        cached = dict(_embed_config_db_cache)
+        enabled = cached.get("enabled")
+        if enabled is None or enabled == "":
+            embed_config = _load_config().get("embed", {})
+            cached["enabled"] = _resolve_embed_enabled(embed_config)
+        else:
+            cached["enabled"] = _parse_embed_enabled(enabled, True)
+        return cached
 
     config = _load_config()
     embed_config = config.get("embed", {})
+    if not isinstance(embed_config, dict):
+        embed_config = {}
 
     return {
+        "enabled": _resolve_embed_enabled(embed_config),
         "api_key": embed_config.get("embed_api_key"),
         "base_url": embed_config.get("embed_base_url"),
         "model": embed_config.get("embed_model"),
@@ -320,7 +367,8 @@ def create_memory_settings(
 
     settings = MemorySettings()
 
-    settings.model = embed_config.get("model", settings.model)
+    if is_embed_enabled(embed_config):
+        settings.model = embed_config.get("model", settings.model)
 
     if memory_config:
         if "provider" in memory_config:

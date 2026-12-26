@@ -4,15 +4,13 @@ import logging
 import weakref
 
 import pytest
+from e2a.gateway_normalize import build_fallback_e2a
+from e2a.wire_codec import parse_agent_server_wire_unary
 from websockets.exceptions import ConnectionClosed as WebSocketConnectionClosed
 from websockets.exceptions import ConnectionClosedError
-from e2a.wire_codec import parse_agent_server_wire_unary
 
 from jiuwenswarm.agents.harness.common.tools.cron import cron_tools
-from jiuwenswarm.common.e2a.gateway_normalize import (
-    build_fallback_e2a,
-    e2a_from_agent_fields,
-)
+from jiuwenswarm.common.e2a.request_wire import e2a_from_agent_fields
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server import agent_ws_server as agent_ws_server_module
@@ -197,6 +195,43 @@ async def test_handle_message_reports_json_error_when_peer_is_open() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("raw", ["[]", "123", '"x"', "null"])
+async def test_handle_message_reports_parse_error_for_non_object_frame(raw: str) -> None:
+    """顶层非对象的帧必须回单帧解析错误，而不是在旧载荷分支抛 AttributeError。"""
+    ws = FakeWebSocket()
+    await _AgentWsTestHarness.__new__(_AgentWsTestHarness).handle_message_for_test(
+        ws,
+        raw,
+        asyncio.Lock(),
+    )
+
+    assert len(ws.sent) == 1
+    assert ws.sent[0]["status"] == "failed"
+    assert ws.sent[0]["response_kind"] == "e2a.error"
+
+
+@pytest.mark.asyncio
+async def test_handle_message_ignores_reject_send_error_when_peer_is_closed(caplog) -> None:
+    """未知 method 的拒绝帧发送时若连接已关闭，应静默容忍而非抛 ConnectionClosed。"""
+    target_logger = logging.getLogger("jiuwenswarm.server.agent_ws_server")
+    target_logger.addHandler(caplog.handler)
+    caplog.set_level(logging.INFO, logger=target_logger.name)
+    frame = json.dumps(
+        {"method": "__unsupported_method__", "request_id": "r1", "channel_id": "c1"}
+    )
+    try:
+        await _AgentWsTestHarness.__new__(_AgentWsTestHarness).handle_message_for_test(
+            ClosedFakeWebSocket(),
+            frame,
+            asyncio.Lock(),
+        )
+    finally:
+        target_logger.removeHandler(caplog.handler)
+
+    assert "method" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_handle_message_dispatches_registered_gateway_adapter() -> None:
     """Migrated project RPCs must not fall through to generic chat handling."""
     class ProjectListAdapter:
@@ -232,6 +267,65 @@ async def test_handle_message_dispatches_registered_gateway_adapter() -> None:
     response = parse_agent_server_wire_unary(ws.sent[0])
     assert response.ok is True
     assert response.payload == {"projects": [{"project_id": "historical-project"}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "allowed"),
+    [(ReqMethod.CONFIG_GET, True), (ReqMethod.CONFIG_SET, False)],
+)
+async def test_application_config_read_ignores_archived_session(
+    monkeypatch, method, allowed
+) -> None:
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    handled = []
+
+    class ConfigAdapter:
+        methods = frozenset(
+            {ReqMethod.CONFIG_GET.value, ReqMethod.CONFIG_SET.value}
+        )
+
+        async def handle(self, request):
+            handled.append(request)
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=True,
+                payload={"schema": []},
+            )
+
+    def reject_archived(_session_id, _project_id):
+        raise lifecycle.LifecycleError("SESSION_ARCHIVED", "session is archived")
+
+    monkeypatch.setattr(lifecycle, "guard", reject_archived)
+    registry = AdapterRegistry()
+    registry.register(ConfigAdapter())
+    server = _AgentWsTestHarness.__new__(_AgentWsTestHarness)
+    server._adapter_registry = registry
+    monkeypatch.setattr(
+        server, "_skips_session_lifecycle_guard", lambda _request: False
+    )
+    ws = FakeWebSocket()
+    env = e2a_from_agent_fields(
+        request_id=f"req-{method.value}",
+        channel_id="tui",
+        session_id="archived-session",
+        req_method=method,
+        params={"session_id": "archived-session"},
+        is_stream=False,
+        timestamp=0.0,
+    )
+
+    await server.handle_message_for_test(
+        ws, json.dumps(env.to_dict(), ensure_ascii=False), asyncio.Lock()
+    )
+
+    response = parse_agent_server_wire_unary(ws.sent[0])
+    assert response.ok is allowed
+    assert len(handled) == int(allowed)
+    if not allowed:
+        assert response.payload["code"] == "SESSION_ARCHIVED"
 
 
 @pytest.mark.asyncio

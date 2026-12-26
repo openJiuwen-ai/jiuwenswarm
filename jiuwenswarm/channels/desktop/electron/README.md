@@ -6,6 +6,31 @@ an isolated browser `WebContentsView` on the right side of the application.
 
 ## Local files and downloads
 
+App Market HTML entries use one WebContentsView per stable app ID, normally
+hosted in a separate BaseWindow. Windows have WorkSwarm branding and skip taskbar buttons. Minimizing hides
+them; the market's Open / restore action restores the existing page without reload.
+Edit creates an empty conversation in the source conversation’s project, with
+the app source path as an unsent draft and an app tab in the
+right sidebar. Electron moves the same native page into the main window; Open /
+restore moves it back without reloading or changing the app's storage partition.
+Returning to an edit session ensures its native page exists; after manually
+closing the standalone window, the page is recreated using the running app's
+entry and persistent partition. The editor's Reload app preview action reloads
+only the page, without restarting its service or clearing browser storage.
+The regular Web client reuses its sandboxed iframe in both market and editor
+panels, with expand, hide and close actions; it does not use Electron viewport APIs. Apps must allow embedding.
+Manual closing does not stop the service. Successful market stop/delete closes
+only that app's page; storage is not cleared. The main window owns cleanup on exit.
+App windows retain persist:app-market-<appId>, sandbox isolation and no preload or
+Node integration. Pages on the app entry's origin can request pointer lock in
+either view. Standalone app windows can also request fullscreen. Embedded apps
+use the panel's expand control. Permissions are denied by default.
+App windows operate independently of chat sessions and the browser headless
+setting. Saves and NPC checkpoints belong to the
+application. Browser storage follows URL origins and is not merged across Web and
+Electron; changing service ports does not migrate localStorage automatically.
+Regression check: node --test tests/electron/app_market_windows.test.cjs.
+
 Native file drops use the preload's `webUtils.getPathForFile` bridge and the
 shared local-file consumer for chat attachments and connector package imports.
 Directories and virtual files without disk paths remain unsupported.
@@ -66,6 +91,11 @@ resources/backend/jiuwenswarm       # macOS/Linux
 resources/backend/jiuwenswarm.exe   # Windows
 ```
 
+Build Windows EXE and macOS DMG backends with the `openjiuwen` Git revision in the root `pyproject.toml` and `uv.lock`.
+By default, the PyPI `0.1.22` release gives two browser members the same tool ID. To package from PyPI, pin a release containing
+the tool isolation fix, verify it with the two-member regression test, and rebuild the backend with that lock.
+[Desktop packaging guide](../../../../docs/zh/desktop-electron-packaging.md)
+
 The executable must retain the existing `--desktop-run-app` and
 `--desktop-run-web` dispatch flags. The Electron build scripts are independent
 from the current pywebview build scripts. On macOS,
@@ -85,7 +115,7 @@ from selecting the first Electron release. The Electron macOS install helper
 verifies the native architecture and stages a signed, Gatekeeper-approved app before
 quitting, waits for Electron and its backend children/ports, replaces the app,
 and relaunches it. A failed swap restores the previous app. Logs are written to
-`<data-dir>/logs/electron-update.log`. Updates from a mounted DMG or test build
+`<data-dir>/logs/channel/desktop/electron-update.log`. Updates from a mounted DMG or test build
 are rejected; first copy the app into a writable installation directory.
 The old pywebview macOS helper replaces the entire app bundle, independently
 of its UI framework. Validate that migration separately from Electron-to-Electron

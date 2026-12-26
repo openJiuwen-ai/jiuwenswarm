@@ -1,6 +1,7 @@
 import type { Prompt, PromptChoice, PromptOption, PromptQuestion } from '../conversationModel';
 import { copy, toolLabel } from '../copy';
 import type { JsonObject } from '../gatewayClient';
+import type { OpenDocument } from '../sessionFacade';
 import { h } from './dom';
 import { icon } from './icons';
 import { isImeKey } from './ime';
@@ -48,13 +49,16 @@ const OWN_ESCAPE = 'input, textarea, select, [contenteditable]';
  * another key is ignored. It takes no focus of its own accord.
  */
 export function approvalSheet(
-  prompt: Prompt, documents: ReadonlyMap<string, string>, answer: Answer,
+  prompt: Prompt, documents: ReadonlyMap<string, OpenDocument>, answer: Answer,
   now: () => number = () => performance.now(),
 ): Interaction {
   const [question] = prompt.questions;
   let guardStart = now();
   const known = APPROVAL_ORDER.flatMap(value => question.options.filter(option => option.value === value));
-  const choices = known.length ? known : question.options;
+  // Any other choice the backend offers, such as a plan's approve, follows the known ones; always_allow never shows.
+  const others = question.options.filter(option => !APPROVAL_ORDER.includes(option.value ?? '')
+    && option.value !== 'always_allow');
+  const choices = [...known, ...others];
   const choose = once((option: PromptOption) => answer([{ selected: [option] }]));
   const titleId = `approval-${prompt.requestId}`;
   const sheet = h('section', { class: 'sheet approval', role: 'region', 'aria-labelledby': titleId },
@@ -69,7 +73,7 @@ export function approvalSheet(
     h('div', { class: 'sheet-actions' }, ...choices.map(option => {
       const value = option.value ?? '';
       const key = known.length ? copy.approvalKeys[value] : undefined;
-      const tone = value === 'allow_once' ? ' button-primary' : '';
+      const tone = value === 'allow_once' || value === 'approve' ? ' button-primary' : '';
       return h('button', {
         type: 'button', class: `button${tone}`, title: option.description,
         'aria-keyshortcuts': key === 'Esc' ? 'Escape' : key, onclick: () => choose(option),
@@ -94,11 +98,11 @@ export function approvalSheet(
 }
 
 /** The arguments the user most needs to judge a request, in words; the rest stay in the full arguments. */
-function payloadSummary(payload: JsonObject, documents: ReadonlyMap<string, string>): HTMLElement | null {
+function payloadSummary(payload: JsonObject, documents: ReadonlyMap<string, OpenDocument>): HTMLElement | null {
   const rows = Object.entries(payload).flatMap(([key, value]): [string, string][] => {
     const label = copy.payloadLabels[key];
     if (!label || (typeof value !== 'string' && typeof value !== 'number')) return [];
-    return [[label, key === 'target_session_id' ? documents.get(String(value)) || copy.otherConversation : String(value)]];
+    return [[label, key === 'target_session_id' ? documents.get(String(value))?.name || copy.otherConversation : String(value)]];
   });
   if (!rows.length) return null;
   return h('dl', { class: 'approval-payload' }, ...rows.flatMap(([name, value]) => [h('dt', {}, name), h('dd', {}, value)]));

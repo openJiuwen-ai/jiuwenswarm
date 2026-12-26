@@ -1,9 +1,12 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 # JiuwenSwarm Electron 打包脚本 (Windows)
 # 用法:
+# 变更版本后，先在仓库根目录执行 python scripts/build_config.py --sync 和 uv lock，核对锁文件后再打包。
 #   正式版:  .\scripts\build-electron-exe.ps1
 #   测试版:  .\scripts\build-electron-exe.ps1 -Test
 #   前端测试: .\scripts\build-electron-exe.ps1 -Test -FrontendOnly
 #   仅目录包: .\scripts\build-electron-exe.ps1 -NoSign -SkipInstaller
+#   外层已锁定、安装并校验依赖: .\scripts\build-electron-exe.ps1 -UsePreparedDependencies
 #   复用后端: .\scripts\build-electron-exe.ps1 -NoSign -SkipInstaller -ReuseBackend
 #
 # 打包流程:
@@ -26,7 +29,8 @@ param(
     [switch]$Test,
     [switch]$FrontendOnly,
     [switch]$SkipInstaller,
-    [switch]$ReuseBackend
+    [switch]$ReuseBackend,
+    [switch]$UsePreparedDependencies
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,6 +40,9 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 
 $PreviousProcessorArchitecture = $env:PROCESSOR_ARCHITECTURE
 $env:PROCESSOR_ARCHITECTURE = "AMD64"
+Import-Module (Join-Path $PSScriptRoot "build-ptc-v8.psm1") -Force
+$PtcBuildEnabled = Get-PtcBuildEnabled
+$PtcRuntimeEnabled = $false
 
 try {
 
@@ -498,9 +505,10 @@ if ($DoSign) {
 #    （resources\backend），冻结入口 jiuwenswarm_exe_entry.py 会在
 #    <后端 exe 目录>\runtime\ 下查找并前置 PATH，Agent 技能（ppt-creation
 #    等 node 脚本）因此不依赖用户机器的 Node.js。
+Import-Module (Join-Path $PSScriptRoot "build-inno-setup.psm1") -Force
 Import-Module (Join-Path $PSScriptRoot "build-runtimes.psm1") -Force
-$ElectronMinimumNodeVersion = [version]"22.12.0"
-$RuntimeSettings = Get-RuntimeBundleSettings -DefaultNodeVersion "v22.12.0"
+$ElectronMinimumNodeVersion = [version]"22.13.0"
+$RuntimeSettings = Get-RuntimeBundleSettings -DefaultNodeVersion "v22.13.0"
 $BundleNode = $RuntimeSettings.BundleNode
 $BundleUv = $RuntimeSettings.BundleUv
 $NodeVersion = $RuntimeSettings.NodeVersion
@@ -538,12 +546,24 @@ $ShellExeName = "$BuildDisplayName.exe"
 Write-Host "=== WorkSwarm Electron Build ===" -ForegroundColor Cyan
 Write-Host "Project root: $ProjectRoot" -ForegroundColor Gray
 Write-Host "Test: $Test  FrontendOnly: $FrontendOnly`n" -ForegroundColor Gray
+Write-Host "PTC native packaging: $PtcBuildEnabled" -ForegroundColor Gray
 
 # ── 1. Install Python dependencies ────────────────────────────────────────────
 if (-not $FrontendOnly) {
-    Write-Host "`n[1/6] Installing Python dependencies for Windows x64..." -ForegroundColor Yellow
-    uv sync --locked --extra dev --extra cua --python-platform x86_64-pc-windows-msvc
+    if ($UsePreparedDependencies) {
+        Write-Host "`n[1/6] Using prepared Python dependencies..." -ForegroundColor Yellow
+        uv run --no-sync python -c "from importlib.metadata import version; print('JiuwenMemory', version('jiuwenmemory'))"
+    } else {
+        Write-Host "`n[1/6] Installing Python dependencies for Windows x64..." -ForegroundColor Yellow
+        uv sync --locked --extra dev --extra cua --python-platform x86_64-pc-windows-msvc
+    }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if ($PtcBuildEnabled) {
+        $PtcPythonPath = (uv run --no-sync python -c "import sys; print(sys.executable)").Trim()
+        Invoke-PtcNativeBuild -ProjectRoot $ProjectRoot -PythonPath $PtcPythonPath | Out-Null
+    } else {
+        Write-Host "[ptc] Native extension disabled; skipping Rust/V8 build" -ForegroundColor Gray
+    }
 } else {
     Write-Host "`n[1/6] Skipping Python dependencies (FrontendOnly)" -ForegroundColor Gray
 }
@@ -563,6 +583,16 @@ try {
     }
     npm run build
     if ($LASTEXITCODE -ne 0) { $FrontendBuildExit = $LASTEXITCODE; throw "vite build failed" }
+    # Office task pane, served by the desktop at /office/ (inside the frontend dist built above).
+    Push-Location (Join-Path $ProjectRoot "packages\jiuwenswarm-office-addin")
+    try {
+        npm ci --prefer-offline --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { $FrontendBuildExit = $LASTEXITCODE; throw "office add-in npm ci failed" }
+        npm run build:desktop
+        if ($LASTEXITCODE -ne 0) { $FrontendBuildExit = $LASTEXITCODE; throw "office add-in build failed" }
+    } finally {
+        Pop-Location
+    }
 } finally {
     Pop-Location
     if ($null -ne $PreviousElectronEnv) { $env:ELECTRON = $PreviousElectronEnv } else { Remove-Item Env:\ELECTRON -ErrorAction SilentlyContinue }
@@ -618,12 +648,26 @@ if ($FrontendOnly) {
     Write-Host "`n[4/6] Skipping PyInstaller (FrontendOnly)" -ForegroundColor Gray
 } elseif ($ReuseBackend -and (Test-Path (Join-Path $BackendDist $BuildExecutableNameWindows))) {
     Write-Host "`n[4/6] Reusing existing PyInstaller backend: $BackendDist" -ForegroundColor Yellow
+    $PtcRuntimeEnabled = Test-Path -LiteralPath (Join-Path $BackendDist ".ptc-enabled") -PathType Leaf
 } else {
     Write-Host "`n[4/6] Running PyInstaller (backend)..." -ForegroundColor Yellow
-    uv run pyinstaller scripts\jiuwenswarm.spec --noconfirm
+    # Use an extended local path when collecting deeply nested runtime data.
+    $CollectDir = "\\?\$ProjectRoot\dist"
+    # PTC native wheel is installed after uv sync and is intentionally not in
+    # the root lockfile; do not let uv run resync it away before PyInstaller.
+    uv run --no-sync pyinstaller scripts\jiuwenswarm.spec --noconfirm --distpath $CollectDir
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $PtcRuntimeEnabled = $PtcBuildEnabled
     if (-not (Test-Path (Join-Path $BackendDist $BuildExecutableNameWindows))) {
         throw "PyInstaller output not found: $BackendDist\$BuildExecutableNameWindows"
+    }
+
+    # Persist the capability on the PyInstaller output for subsequent -ReuseBackend builds.
+    $PtcMarkerPath = Join-Path $BackendDist ".ptc-enabled"
+    if ($PtcRuntimeEnabled) {
+        Set-Content -LiteralPath $PtcMarkerPath -Value "PTC native runtime enabled`n" -Encoding ASCII
+    } elseif (Test-Path -LiteralPath $PtcMarkerPath -PathType Leaf) {
+        Remove-Item -LiteralPath $PtcMarkerPath -Force
     }
 
     # Verify the actual frozen runtime, not only the source configuration
@@ -633,6 +677,12 @@ if ($FrontendOnly) {
     uv run --no-sync python $GatewayVerifier --executable $FrozenExe
     if ($LASTEXITCODE -ne 0) {
         throw "Frozen Gateway adapter bundle verification failed. See verifier output above."
+    }
+
+    $SwarmResourcesVerifier = Join-Path $ProjectRoot "scripts\verify_swarm_resources_bundle.py"
+    uv run --no-sync python $SwarmResourcesVerifier --executable $FrozenExe
+    if ($LASTEXITCODE -ne 0) {
+        throw "Frozen Swarm resources bundle verification failed. See verifier output above."
     }
 
     $A2UIVerifier = Join-Path $ProjectRoot "scripts\verify_a2ui_bundle.py"
@@ -655,6 +705,17 @@ if ($FrontendOnly) {
         -NoNewWindow
     if ($RsiVerifyProcess.ExitCode -ne 0) {
         throw "Frozen RSI bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
+    }
+
+    $ExtensionsVerifier = Join-Path $ProjectRoot "scripts\verify_gateway_extensions_bundle.py"
+    $ExtensionsVerifyProcess = Start-Process `
+        -FilePath $FrozenExe `
+        -ArgumentList @("`"$ExtensionsVerifier`"") `
+        -Wait `
+        -PassThru `
+        -NoNewWindow
+    if ($ExtensionsVerifyProcess.ExitCode -ne 0) {
+        throw "Frozen Gateway extensions bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
     }
 
     $CuaVerifier = Join-Path $ProjectRoot "scripts\verify_computer_use_bundle.py"
@@ -687,6 +748,18 @@ if ($FrontendOnly) {
         }
     } else {
         Write-Warning "gitcode-cli has no bundled Windows binary; the GitCode connector will use its existing pip fallback"
+    }
+
+}
+
+# Also check reused backends so an older bundle with missing Memory modules
+# cannot silently pass through -ReuseBackend into a new installer.
+if (-not $FrontendOnly) {
+    $FrozenExe = Join-Path $BackendDist $BuildExecutableNameWindows
+    $MemoryVerifier = Join-Path $ProjectRoot "scripts\verify_memory_bundle.py"
+    uv run --no-sync python $MemoryVerifier --executable $FrozenExe
+    if ($LASTEXITCODE -ne 0) {
+        throw "Frozen JiuwenMemory SDK and video tool verification failed. See verifier output above."
     }
 }
 
@@ -749,14 +822,26 @@ New-Item -ItemType Directory -Path $AppDir -Force | Out-Null
 # Copy the mature Electron desktop shell (main.cjs, preload.cjs, launch.cjs, target_mcp_wrapper.cjs)
 Write-Host "  Copying Electron desktop shell..." -ForegroundColor Gray
 Copy-Item -Path (Join-Path $DesktopDir "main.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "ptc_runtime.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "update_shutdown.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "startup_store.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "startup_surface.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "startup_preload.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "cdp_port.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "logging_dir.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "browser_panels.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "app_market_windows.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "app_market_resources.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "browser_downloads.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "browser_download_bubble.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "share_image_export.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "display_media_picker.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "media_device_permissions.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "preload.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "application_presentation.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "application_presentation_children.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "application_transition.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "presentation_preload.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "target_mcp_wrapper.cjs") -Destination $AppDir -Force
 
 # Copy logo for window icon
@@ -780,6 +865,14 @@ if (-not $FrontendOnly) {
     $BackendDir = Join-Path $ElectronAppDir "resources\backend"
     New-Item -ItemType Directory -Path $BackendDir -Force | Out-Null
     Copy-Item -Path (Join-Path $BackendDist "*") -Destination $BackendDir -Recurse -Force
+
+    # Mirror the capability recorded by the backend build or recovered from its marker.
+    $PtcMarkerPath = Join-Path $BackendDir ".ptc-enabled"
+    if ($PtcRuntimeEnabled) {
+        Set-Content -LiteralPath $PtcMarkerPath -Value "PTC native runtime enabled`n" -Encoding ASCII
+    } else {
+        Remove-Item -LiteralPath $PtcMarkerPath -Force -ErrorAction SilentlyContinue
+    }
 
     # Node/uv 运行时绑进后端 exe 目录（resources\backend），与 Python 独立包
     # （dist\<包名>\runtime\...）同一契约：冻结入口统一在 <后端 exe 目录>\runtime\
@@ -858,12 +951,19 @@ if ($FrontendOnly) {
 $RequiredFiles = @(
     (Join-Path $ElectronAppDir $ShellExeName),
     (Join-Path $AppDir "main.cjs"),
+    (Join-Path $AppDir "ptc_runtime.cjs"),
     (Join-Path $AppDir "update_shutdown.cjs"),
     (Join-Path $AppDir "cdp_port.cjs"),
+    (Join-Path $AppDir "logging_dir.cjs"),
     (Join-Path $AppDir "browser_downloads.cjs"),
     (Join-Path $AppDir "browser_download_bubble.cjs"),
     (Join-Path $AppDir "display_media_picker.cjs"),
+    (Join-Path $AppDir "media_device_permissions.cjs"),
     (Join-Path $AppDir "preload.cjs"),
+    (Join-Path $AppDir "application_presentation.cjs"),
+    (Join-Path $AppDir "application_presentation_children.cjs"),
+    (Join-Path $AppDir "application_transition.cjs"),
+    (Join-Path $AppDir "presentation_preload.cjs"),
     (Join-Path $AppDir "dist\index.html"),
     (Join-Path $AppDir "dist\bubble.html"),
     (Join-Path $AppDir "node_modules\@playwright\mcp\package.json"),
@@ -871,6 +971,9 @@ $RequiredFiles = @(
 )
 if (-not $FrontendOnly) {
     $RequiredFiles += Join-Path $BackendDir $BuildExecutableNameWindows
+    if ($PtcRuntimeEnabled) {
+        $RequiredFiles += Join-Path $BackendDir ".ptc-enabled"
+    }
     if (Test-Truthy $BundleNode) {
         $RequiredFiles += Join-Path $BackendDir "runtime\node-runtime\node.exe"
     }
@@ -890,14 +993,50 @@ foreach ($RequiredFile in $RequiredFiles) {
 # deliberately re-signed with the WorkSwarm release certificate.
 if ($DoSign) {
     Write-Host "  Signing assembled Electron PE payloads..." -ForegroundColor Yellow
-    Invoke-CodeSigning `
-        -Root $ElectronAppDir `
-        -ResolvedSignTool $ResolvedSignToolPath `
-        -CertificateThumbprint $SigningCertificateThumbprint `
-        -TimestampServer $TimestampUrl `
-        -ForceResignPaths @($ShellExePath)
+    $WheelStage = $null
+    try {
+        if (-not $FrontendOnly) {
+            $Resources = Join-Path $BackendDir "_internal\jiuwenswarm\resources"
+            $WheelHelper = Join-Path $ProjectRoot "scripts\sign_transcription.py"
+            # Include wheel binaries in the existing PE signing and verification pass.
+            $WheelStage = (New-Item -ItemType Directory -Path $ElectronAppDir -Name ([IO.Path]::GetRandomFileName()) -ErrorAction Stop).FullName
+            uv run --no-sync python $WheelHelper $Resources --stage $WheelStage
+            if ($LASTEXITCODE -ne 0) { throw "Cannot stage transcription wheel for signing" }
+        }
+        Invoke-CodeSigning `
+            -Root $ElectronAppDir `
+            -ResolvedSignTool $ResolvedSignToolPath `
+            -CertificateThumbprint $SigningCertificateThumbprint `
+            -TimestampServer $TimestampUrl `
+            -ForceResignPaths @($ShellExePath)
+        if ($WheelStage) {
+            foreach ($Binary in Get-ChildItem -LiteralPath $WheelStage -File) {
+                if (-not (Test-EmbeddedAuthenticodeSignature -Path $Binary.FullName)) {
+                    throw "Unsigned transcription binary: $($Binary.Name)"
+                }
+            }
+            uv run --no-sync python $WheelHelper $Resources --repack $WheelStage
+            if ($LASTEXITCODE -ne 0) { throw "Cannot rebuild signed transcription wheel" }
+        }
+    } finally {
+        if ($WheelStage) {
+            Remove-Item -LiteralPath $WheelStage -Recurse -Force
+        }
+    }
 } else {
     Write-Host "  Skipping PE signing (unsigned local build)." -ForegroundColor Yellow
+}
+if ($PtcRuntimeEnabled) {
+    $PtcVerifier = Join-Path $ProjectRoot "scripts\verify_ptc_bundle.py"
+    $PtcVerifyProcess = Start-Process `
+        -FilePath (Join-Path $BackendDir $BuildExecutableNameWindows) `
+        -ArgumentList @("`"$PtcVerifier`"") `
+        -Wait `
+        -PassThru `
+        -NoNewWindow
+    if ($PtcVerifyProcess.ExitCode -ne 0) {
+        throw "Frozen PTC native bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
+    }
 }
 if ((-not $FrontendOnly) -and (Test-Truthy $BundleNode)) {
     Write-NodeRuntimeManifest -DistDir $BackendDir
@@ -921,36 +1060,53 @@ if ($SkipInstaller) {
 # ── 6. Build installer (Inno Setup) ───────────────────────────────────────────
 Write-Host "`n[6/6] Building installer (Inno Setup)..." -ForegroundColor Yellow
 
-$IsccPaths = @(
-    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
-    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-    "C:\Program Files\Inno Setup 6\ISCC.exe"
-)
-$Iscc = $IsccPaths | Where-Object { Test-Path $_ } | Select-Object -First 1
+# Compiler discovery and the SHA-256-verified Inno Setup 7 bootstrap are shared
+# with build-exe.ps1 through build-inno-setup.psm1.
+$Iscc = Resolve-InnoSetupCompiler
 if (-not $Iscc) {
-    $Iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+    Install-InnoSetup7
+    $Iscc = Resolve-InnoSetupCompiler
+    if (-not $Iscc) {
+        throw "ISCC.exe was not found after installing Inno Setup 7. Install Inno Setup 7 and rerun the build."
+    }
 }
-if (-not $Iscc) {
-    $Winget = Get-Command winget -CommandType Application -ErrorAction SilentlyContinue
-    if (-not $Winget) {
-        throw "Inno Setup was not found and winget is unavailable. Install Inno Setup 6.7.1 and rerun the build."
+# The Office schema tree is the deepest payload path. Compress it before the
+# Inno Setup 6 MAX_PATH gate so the gate validates the payload that will
+# actually be packed, not the seed layout.
+$PayloadRoot = (Get-InnoSetupSourceRoot -ProjectRoot $ProjectRoot -SourceDir "$BuildDisplayName-Electron").TrimEnd('\')
+$OfficeSchemas = Join-Path $PayloadRoot 'resources\backend\_internal\jiuwenswarm\resources\agent\workspace\skills\workswarm-builtin\references\capabilities\ppt-creation\scripts\opc\schemas'
+if (Test-Path -LiteralPath $OfficeSchemas -PathType Container) {
+    $OfficeSchemas = (Resolve-Path -LiteralPath $OfficeSchemas).ProviderPath
+    $PayloadPrefix = (Resolve-Path -LiteralPath $PayloadRoot).ProviderPath.TrimEnd('\') + '\'
+    if (-not $OfficeSchemas.StartsWith($PayloadPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Office schemas are outside the Electron payload: $OfficeSchemas"
     }
-    # Use the versioned winget manifest and its installer SHA-256 verification.
-    # Never bypass a hash failure or execute an unverified direct download.
-    Write-Host "Installing Inno Setup 6.7.1 through winget..." -ForegroundColor Yellow
-    & $Winget.Source install --id JRSoftware.InnoSetup --exact --version 6.7.1 `
-        --source winget --scope user --silent --disable-interactivity `
-        --accept-package-agreements --accept-source-agreements
-    if ($LASTEXITCODE -ne 0) {
-        throw "Inno Setup installation failed (winget exit code: $LASTEXITCODE)."
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::CreateFromDirectory($OfficeSchemas, "$OfficeSchemas.zip")
+    Remove-Item -LiteralPath $OfficeSchemas -Recurse -Force
+}
+$InnoSupportsLongPaths = Test-InnoSetup7OrNewer -IsccPath $Iscc
+if (-not $InnoSupportsLongPaths) {
+    # Inno Setup 6 fails late ("The system cannot find the path specified")
+    # whenever a payload path exceeds MAX_PATH. The assembled app is final here,
+    # so validate it before invoking the compiler and fail fast with an
+    # actionable message. This gate stays after the -SkipInstaller return above:
+    # directory-only builds must not resolve a compiler or care about payload
+    # path length.
+    $PayloadRoot = Get-InnoSetupSourceRoot -ProjectRoot $ProjectRoot -SourceDir "$BuildDisplayName-Electron"
+    $MaxPathViolation = Find-MaxPathViolation -SourceRoot $PayloadRoot
+    if ($null -ne $MaxPathViolation) {
+        throw (
+            "Inno Setup 6 cannot build this payload: $MaxPathViolation`n" +
+            "Install Inno Setup 7 (no MAX_PATH limit) or move the build tree " +
+            "to a shorter directory so every payload path stays within 260 chars."
+        )
     }
-    $Iscc = $IsccPaths | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if (-not $Iscc) {
-        $Iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
-    }
-    if (-not $Iscc) {
-        throw "winget completed but ISCC.exe was not found. Install Inno Setup 6.7.1 and rerun the build."
-    }
+    Write-Host (
+        "Warning: Inno Setup 7 was not detected; continuing with Inno Setup 6. " +
+        "Inno Setup 6 cannot handle paths longer than MAX_PATH; all current " +
+        "payload paths are within 260 chars, but install Inno Setup 7 to stay safe."
+    ) -ForegroundColor Yellow
 }
 
 Write-Host "Using ISCC: $Iscc" -ForegroundColor Gray
@@ -986,9 +1142,37 @@ if ($DoSign) {
         " /tr $TimestampUrl /td SHA256 /v " + '$f'
     $IsccArguments += "/Scertumsha256=$InnoSignCommand"
 }
-$IsccArguments += "$ProjectRoot\scripts\installer-electron.iss"
-& $Iscc @IsccArguments
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$InnoRoot = $ProjectRoot
+$InnoDrive = $null
+if (-not $InnoSupportsLongPaths) {
+    $LongestSourcePath = Get-ChildItem -LiteralPath $PayloadRoot -File -Recurse |
+        ForEach-Object { $_.FullName.Length } |
+        Measure-Object -Maximum
+    $MaxPayloadRelativePath = $LongestSourcePath.Maximum - $PayloadRoot.TrimEnd('\').Length - 1
+    $IsccArguments += "/DMaxPayloadRelativePath=$MaxPayloadRelativePath"
+    if ($LongestSourcePath.Maximum -gt 249) {
+        $UsedDrives = [System.IO.DriveInfo]::GetDrives().Name
+        $DriveName = 90..68 | ForEach-Object { "$([char]$_):\" } |
+            Where-Object { $_ -notin $UsedDrives } | Select-Object -First 1
+        if (-not $DriveName) {
+            throw 'Inno Setup needs a shorter checkout path or a free drive letter.'
+        }
+        $InnoDrive = $DriveName.TrimEnd('\')
+        & subst.exe $InnoDrive $ProjectRoot
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not map a short Inno Setup path for $ProjectRoot."
+        }
+        $InnoRoot = $DriveName
+    }
+}
+try {
+    $IsccArguments += Join-Path $InnoRoot 'scripts\installer-electron.iss'
+    & $Iscc @IsccArguments
+    $InnoExitCode = $LASTEXITCODE
+} finally {
+    if ($InnoDrive) { & subst.exe $InnoDrive /D }
+}
+if ($InnoExitCode -ne 0) { exit $InnoExitCode }
 
 if (-not (Test-Path -LiteralPath $InstallerPath -PathType Leaf)) {
     throw "Inno Setup completed without creating the expected installer: $InstallerPath"

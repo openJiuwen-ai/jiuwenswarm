@@ -23,6 +23,26 @@ test('normalizes trusted reviewer metadata on a tool result', () => {
   assert.equal(result.reviewer?.decision_source, 'auto_reviewer');
 });
 
+test('only native Team reviewer metadata supplies the action title', () => {
+  const payload = { tool_call: { name: 'view_task', tool_call_id: 'team-view', arguments: {} } };
+  const metadata = { reviewer_status: 'deterministic_allow', risk_level: 'low', action_summary: 'View task A' };
+  const native = normalizeToolCallPayload({
+    ...payload, reviewer_metadata: { ...metadata, tool_category: 'team_coordination' },
+  });
+  assert.equal(native.reviewer?.action_summary, 'View task A');
+  assert.equal(native.reviewer?.risk_level, 'low');
+  assert.equal(normalizeToolCallPayload({ ...payload, reviewer_metadata: metadata }).reviewer?.action_summary, undefined);
+
+  // Team history stores the completed decision on the flat result row.
+  const history = parseHistoryJsonFileToTimelinePreview([
+    { role: 'assistant', event_type: 'chat.tool_call', timestamp: '2026-10-23T00:00:01Z', ...payload },
+    { role: 'assistant', event_type: 'chat.tool_result', timestamp: '2026-10-23T00:00:02Z',
+      tool_name: 'view_task', tool_call_id: 'team-view', result: 'done', success: true,
+      reviewer_metadata: { ...metadata, tool_category: 'team_coordination' } },
+  ], 'team-session');
+  assert.deepEqual(history.executions[0].result.reviewer, native.reviewer);
+});
+
 test('reviewer denial cannot be rendered as a successful tool result', () => {
   const result = normalizeToolResultPayload({
     tool_result: {
@@ -245,6 +265,26 @@ test('restores reviewer status without changing the current final timeline', () 
   assert.equal(preview.executions.length, 1);
   assert.equal(preview.executions[0]?.result?.reviewer?.reviewer_status, 'approved');
   assert.equal(preview.executions[0]?.result?.reviewer?.decision_source, 'auto_reviewer');
+});
+
+test('restores an old progressive rejection as a failed call with the original reason', () => {
+  const error = "Deferred tool 'agent_memory_conclude' must be found with tool_search before it can be called.";
+  const result = {
+    tool_call_id: 'rejected-1', tool_name: 'agent_memory_conclude',
+    raw_output: { error }, rendered_result: error,
+  };
+  const preview = parseHistoryJsonFileToTimelinePreview([
+    { role: 'user', content: 'Remember a fact', timestamp: '2026-11-28T04:00:01Z' },
+    { role: 'assistant', event_type: 'chat.tool_call', timestamp: '2026-11-28T04:00:02Z',
+      event_payload: { tool_call: { id: 'rejected-1', name: 'agent_memory_conclude', arguments: {} } } },
+    { role: 'assistant', event_type: 'chat.tool_result', timestamp: '2026-11-28T04:00:03Z',
+      event_payload: { tool_result: result } },
+  ], 'rejected-session');
+
+  assert.equal(normalizeToolResultPayload(result).success, false);
+  assert.equal(preview.executions.length, 1);
+  assert.equal(preview.executions[0].result.success, false);
+  assert.equal(preview.executions[0].result.result, error);
 });
 
 test('preserves a policy allowance reason through live results and history', () => {

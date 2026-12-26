@@ -14,6 +14,9 @@ from typing import Any, Literal
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.single_agent.interrupt.response import InterruptKind, InterruptRequest
 
+from jiuwenswarm.agents.harness.common.rails.interrupt.permission_options import (
+    ALLOW_ONCE, ALWAYS_ALLOW, REJECT, SESSION_ALLOW, resolve_permission_action,
+)
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_invocation_key import (
     ToolInvocationKeyV1,
     normalize_tool_invocation_text,
@@ -37,6 +40,7 @@ class RootPermissionCard:
     request: InterruptRequest | None = None
     auto_manual: bool = False
     root_context: Any | None = None
+    reserved_payload: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,13 +66,15 @@ class RootPermissionClaim:
 
     card: RootPermissionCard
     quarantined: bool
+    payload: Mapping[str, Any]
 
 
 class RootPermissionQueue:
     """Own pending-card order and one head answer in flight per root session."""
 
     def __init__(self, *, id_factory: Callable[[], str] | None = None) -> None:
-        self._id_factory = id_factory or (lambda: f"tiv_{secrets.token_urlsafe(18)}")
+        # Hex keeps generated IDs from matching the audit secret filter.
+        self._id_factory = id_factory or (lambda: f"tiv_{secrets.token_hex(18)}")
         self._cards: dict[str, RootPermissionCard] = {}
         self._active: dict[tuple[str, str, str, str], str] = {}
         self._pending: dict[tuple[str, str, str], str] = {}
@@ -195,6 +201,8 @@ class RootPermissionQueue:
         self,
         root_session_id: str,
         incoming: InteractiveInput,
+        *,
+        addressed_card: ToolInvocationKeyV1 | None = None,
     ) -> RootPermissionAnswer:
         """Validate and reserve exactly one current head-card answer."""
 
@@ -202,7 +210,7 @@ class RootPermissionQueue:
         if getattr(incoming, "raw_inputs", None) is not None:
             raise RootPermissionQueueError("permission_queue_raw_input_invalid")
         submitted = getattr(incoming, "user_inputs", None)
-        if not isinstance(submitted, Mapping) or len(submitted) != 1:
+        if not isinstance(submitted, Mapping) or len(submitted) != 1 or incoming.interrupt_answers:
             raise RootPermissionQueueError("permission_queue_one_answer_required")
         raw_request_id, raw_payload = next(iter(submitted.items()))
         request_id = _text("card_id", raw_request_id)
@@ -217,10 +225,26 @@ class RootPermissionQueue:
             card = self._cards.get(order[0])
             if card is None or card.state != "pending":
                 raise RootPermissionQueueError("permission_queue_head_invalid")
-            if request_id != card.key.tool_call_id:
+            expected_id = card.key.tool_call_id
+            if addressed_card is not None:
+                if addressed_card != card.key:
+                    raise RootPermissionQueueError("permission_queue_non_head_answer")
+                expected_id = card.key.invocation_id
+            if request_id != expected_id:
                 raise RootPermissionQueueError("permission_queue_non_head_answer")
             payload = _normalize_answer(raw_payload)
-            reserved = replace(card, state="resuming")
+            options = card.request.ui_options if card.request is not None else None
+            if options is not None:
+                if payload["auto_confirm"]:
+                    action = ALWAYS_ALLOW if payload.get("persist_allow") else SESSION_ALLOW
+                else:
+                    action = ALLOW_ONCE if payload["approved"] else REJECT
+                if (payload["auto_confirm"] and not payload["approved"]) or not any(
+                    resolve_permission_action(option.get("value") or option.get("label")) == action
+                    for option in options
+                ):
+                    raise RootPermissionQueueError("permission_queue_action_unavailable")
+            reserved = replace(card, state="resuming", reserved_payload=dict(payload))
             self._cards[card.key.invocation_id] = reserved
             sparse = InteractiveInput()
             sparse.update(card.key.tool_call_id, deepcopy(dict(payload)))
@@ -231,9 +255,9 @@ class RootPermissionQueue:
 
         with self._lock:
             current = self._cards.get(answer.card.key.invocation_id)
-            if current is None or current != answer.card or current.state != "resuming":
+            if current is not answer.card or current.state != "resuming":
                 return
-            self._cards[current.key.invocation_id] = replace(current, state="pending")
+            self._cards[current.key.invocation_id] = replace(current, state="pending", reserved_payload=None)
 
     def claim_answer_for_call(
         self,
@@ -254,20 +278,21 @@ class RootPermissionQueue:
         with self._lock:
             invocation_id = self._pending.get(lookup)
             card = self._cards.get(invocation_id or "")
-            if card is None or card.state != "resuming":
+            if card is None or card.state != "resuming" or card.reserved_payload is None:
                 raise RootPermissionQueueError("permission_queue_answer_not_reserved")
             if card.tool_name != tool_name:
                 raise RootPermissionQueueError("permission_queue_pending_mismatch")
             active_key = _active_key(card.key)
             if active_key in self._active:
                 raise RootPermissionQueueError("permission_queue_duplicate_call")
-            claimed = replace(card, state="active")
+            claimed = replace(card, state="active", reserved_payload=None)
             self._cards[card.key.invocation_id] = claimed
             self._pending.pop(lookup, None)
             self._active[active_key] = card.key.invocation_id
             return RootPermissionClaim(
                 card=claimed,
                 quarantined=card.key.root_session_id in self._quarantined,
+                payload=card.reserved_payload,
             )
 
     def consume_accepted_answer_if_quarantined(
@@ -278,7 +303,7 @@ class RootPermissionQueue:
 
         with self._lock:
             current = self._cards.get(answer.card.key.invocation_id)
-            if current is None or current != answer.card:
+            if current is not answer.card:
                 return False
             if (
                 current.state != "resuming"

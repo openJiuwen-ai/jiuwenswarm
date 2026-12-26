@@ -324,3 +324,37 @@ def test_success_before_dispose_is_removed_and_new_session_is_independent() -> N
     assert new_ledger.contains(
         root_session_id="session-2", url="https://example.invalid/new"
     )
+
+
+def test_paused_team_rejects_late_search_results_and_keeps_completed_sources():
+    from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import TeamSmartPermissionSession
+
+    team = TeamSmartPermissionSession("session-1", 1)
+    ledger = team.trusted_search_urls
+    previous = "https://example.invalid/previous"
+    delayed = "https://example.invalid/delayed"
+    fresh = "https://example.invalid/resumed"
+
+    def bind(invocation_id):
+        bind_trusted_search_producer(
+            ledger=ledger, key=_key(invocation_id=invocation_id),
+            tool_name="free_search", max_results=1,
+        )
+
+    def complete(url):
+        return complete_trusted_search_producer(tool_name="free_search", success=True, urls=[url])
+
+    try:
+        bind("completed")
+        assert complete(previous) == (1, 0)
+        late = copy_context()
+        late.run(bind, "late")
+        team.pause({})
+        assert late.run(complete, delayed) == (0, 0)
+        assert ledger.contains(root_session_id="session-1", url=previous)
+        bind("resumed")
+        assert complete(fresh) == (1, 0)
+        team.close()
+        assert not ledger.sources(root_session_id="session-1")
+    finally:
+        clear_trusted_search_producer()

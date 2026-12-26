@@ -9,6 +9,11 @@ import { finishExpertRequest, isOrganizationProcessing, startExpertRequest } fro
 import { ownerTeamId } from './ownerIdentity';
 export { ownerTeamId } from './ownerIdentity';
 
+export function ownerTeamSnapshotId(sessionId: string): string | undefined {
+  const teams = useTeamSelectorStore.getState().runtimes[sessionId]?.teams;
+  return teams?.find(team => team.is_owner)?.team_id || ownerTeamId(sessionId);
+}
+
 export function expertTeamId(payload: Record<string, unknown>, sessionId: string): string | null {
   const event = (payload.event ?? (payload.payload as Record<string, unknown> | undefined)?.event) as Record<string, unknown> | undefined;
   const teamId = String(payload.team_id || payload.team_name || event?.team_id || event?.team_name || '').trim();

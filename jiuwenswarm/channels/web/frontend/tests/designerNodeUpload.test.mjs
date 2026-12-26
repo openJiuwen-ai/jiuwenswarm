@@ -43,6 +43,10 @@ test('buildUploadedDesignerNode creates an upload-mode node backed by the stored
   assert.equal(node.type, 'image');
   assert.equal(node.config.interaction_mode, 'upload');
   assert.equal(node.config.user_replaced_output, true);
+  // The canvas title, the @ mention list and the assets panel must all read
+  // the same name (GitCode #8066 follow-up): the node label is the file's own
+  // name, not the generic "Image N" counter a blank/manual node gets.
+  assert.equal(node.label, 'cat.png');
   assert.deepEqual(node.config.upload, {
     filename: 'cat.png',
     asset_id: '',
@@ -56,6 +60,19 @@ test('buildUploadedDesignerNode creates an upload-mode node backed by the stored
     label: 'cat.png',
   });
   assert.equal(canReplaceUploadedNode(node), true);
+});
+
+test('buildUploadedDesignerNode dedupes the name against every existing canvas label', () => {
+  const existing = [{ id: 'n_a', type: 'image', label: 'cat.png' }];
+  const node = buildUploadedDesignerNode({
+    kind: 'image',
+    stored,
+    existing,
+    position: { x: 10, y: 20 },
+  });
+  assert.equal(node.label, 'cat-1.png');
+  assert.equal(node.config.upload.filename, 'cat-1.png');
+  assert.equal(node.output_ref.label, 'cat-1.png');
 });
 
 test('uploadedNodeConfig swaps the upload while keeping unrelated config', () => {
@@ -82,6 +99,14 @@ test('storeDesignerUpload rejects files over 32 MB before reading them', async (
     },
   };
   await assert.rejects(storeDesignerUpload(oversized), { message: 'file_too_large' });
+});
+
+test('imported media inputs allow replacement before the first upload', () => {
+  for (const [type, filename] of [['image', 'still.png'], ['video', 'clip.mp4'], ['audio', 'voice.wav']]) {
+    assert.equal(canReplaceUploadedNode({ type, config: { interaction_mode: 'upload', upload: { filename } } }), true);
+    assert.equal(canReplaceUploadedNode({ type, config: { interaction_mode: 'upload' } }), true);
+  }
+  assert.equal(canReplaceUploadedNode({ type: 'text', config: { interaction_mode: 'upload' } }), false);
 });
 
 test('canReplaceUploadedNode rejects generated and chat-reference nodes', () => {

@@ -21,7 +21,11 @@ const BLOCKED_TOOLS = new Set([
 
 function resolveDiagnosticPath(env = process.env, homeDir = os.homedir()) {
   const configured = String(env.PLAYWRIGHT_MCP_DIAGNOSTIC_LOG || '').trim();
-  return configured || path.join(homeDir, '.jiuwenswarm', 'agent', '.logs', 'target_mcp_wrapper.log');
+  if (configured) return configured;
+  // The desktop shell tells where it keeps its logs; without it, the default location of the desktop logs.
+  const desktopLogs = String(env.JIUWENSWARM_DESKTOP_LOG_DIR || '').trim();
+  if (desktopLogs) return path.join(desktopLogs, 'target_mcp_wrapper.log');
+  return path.join(homeDir, '.jiuwenswarm', 'logs', 'channel', 'desktop', 'target_mcp_wrapper.log');
 }
 
 function writeDiagnostic(event, details = {}) {

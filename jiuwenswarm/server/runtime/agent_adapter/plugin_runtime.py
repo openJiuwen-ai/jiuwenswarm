@@ -15,8 +15,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
-import yaml
-
 from agent_gateway.common.mode_matrix import resolve_request_mode
 from jiuwenswarm.extensions.sdk.plugin_runtime import PluginRuntimeServices
 from jiuwenswarm.runtime.request import resolve_agent_request_mode
@@ -37,6 +35,7 @@ class PluginRuntimeHost:
     config: dict
     has_conflicting_turn: Callable[[str], bool]
     wants_attach_goal: Callable[[dict], bool]
+    project_dir: str | None = None
 
 
 @dataclass
@@ -310,7 +309,7 @@ class PluginRuntimeManager:
     def transition_lock(self) -> asyncio.Lock:
         return self._lock
 
-    def _candidate(self, name: str, path: Path, version: str, params: dict, session_id: str) -> PluginCandidate | None:
+    def _candidate(self, name: str, path: Path, params: dict, session_id: str) -> PluginCandidate | None:
         from openjiuwen.harness.resources.extension_loader import load_plugin_package
         from openjiuwen.harness.manifest.meta_elements import _load_class_from_file
 
@@ -318,6 +317,8 @@ class PluginRuntimeManager:
         if not manifest_path.is_file():
             return None
         manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+        raw_version = manifest.get("version")
+        version = raw_version.strip() if isinstance(raw_version, str) else ""
         metadata = manifest.get("metadata") or {}
         if not isinstance(metadata, dict):
             raise ValueError("Plugin metadata must be a mapping")
@@ -361,18 +362,15 @@ class PluginRuntimeManager:
         spec = load_plugin_package(manifest_path)
         if not spec.rails:
             raise ValueError("Runtime plugin must declare at least one Rail")
-        config_path = path / "config.yaml"
-        package_config = {}
-        if config_path.is_file():
-            if not config_path.resolve().is_relative_to(path.resolve()):
-                raise ValueError("Plugin config.yaml must stay inside the package")
-            package_config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        from jiuwenswarm.server.runtime.extension_package_manager import read_plugin_package_config
+
+        package_config = read_plugin_package_config(path)
         config = host.config
         plugin_config = config.get("plugins", {})
         if not isinstance(plugin_config, dict):
             raise ValueError("Host plugins configuration must be a mapping")
         overrides = plugin_config.get(spec.id, {})
-        if not isinstance(package_config, dict) or not isinstance(overrides, dict):
+        if not isinstance(overrides, dict):
             raise ValueError("Plugin configuration must be a mapping")
         services: dict[str, Any] = {}
         if "main_model" in requirements:
@@ -408,8 +406,8 @@ class PluginRuntimeManager:
                     raise ValueError("Plugin preflight must return an options mapping")
                 runtime = runtime.with_options(options)
         # Include business configuration changes without logging credentials.
-        digest = hashlib.sha256(json.dumps({"manifest": manifest, "config": config,
-                                           "package_config": package_config}, sort_keys=True).encode()).hexdigest()
+        fingerprint = {"manifest": manifest, "config": config, "package_config": package_config}
+        digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
         return PluginCandidate(name, version, path, contract, runtime, digest)
 
     async def prepare(self, candidate: PluginCandidate) -> PluginBinding:
@@ -489,10 +487,9 @@ class PluginRuntimeManager:
             if not isinstance(names, list) or not all(isinstance(name, str) and name for name in names):
                 raise ValueError("plugin_names must be a list of non-empty strings")
             for name in names:
-                path = equipment.resolve_plugin_dir(name)
-                version = equipment.read_manifest_version(path)
+                path = equipment.resolve_plugin_runtime_dir(name)
                 try:
-                    candidate = await asyncio.to_thread(self._candidate, name, path, version, params, session_id)
+                    candidate = await asyncio.to_thread(self._candidate, name, path, params, session_id)
                 except Exception as exc:
                     raise ValueError(f"Invalid runtime plugin {name}: {exc}") from exc
                 if candidate is None:
@@ -519,6 +516,23 @@ class PluginRuntimeManager:
             host = self.host
             if changed and (host.has_conflicting_turn(session_id) or host.wants_attach_goal(params)):
                 raise RuntimeError("Plugin runtime change rejected at non-fresh turn")
+            # Legacy plugins still need their version/reload checks. Only skip
+            # adapter mount work when every requested plugin has an active,
+            # preflighted runtime binding and matches its adapter handle.
+            loaded = (
+                host.loaded_plugins
+                if not changed and len(targets) == len(names) else None
+            )
+            if loaded is not None and set(loaded) == set(targets) and all(
+                self.slots[name].binding.state == "active"
+                and loaded[name][1] == candidate.version
+                for name, candidate in targets.items()
+            ):
+                try:
+                    yield True
+                finally:
+                    await self.release_observer()
+                return
             try:
                 async with AsyncExitStack() as stack:
                     for name in dict.fromkeys([*self.slots, *targets]):

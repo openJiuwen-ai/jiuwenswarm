@@ -231,7 +231,6 @@ export const DESIGNER_NODE_STATUS_COMPLETED = 'completed' as const;
 export const DESIGNER_NODE_STATUS_FAILED = 'failed' as const;
 export const DESIGNER_NODE_STATUS_CANCELLED = 'cancelled' as const;
 
-export const DESIGNER_LEADER_NODE_ID = '__leader__' as const;
 export const DESIGNER_ACTIVITY_KIND_THINKING = 'thinking' as const;
 export const DESIGNER_ACTIVITY_KIND_TOOL_CALL = 'tool_call' as const;
 export const DESIGNER_ACTIVITY_KIND_STAGE = 'stage' as const;

@@ -1,96 +1,53 @@
 # Coding Memory
 
-Coding Memory is a dedicated memory system for Code mode that allows the Agent to read, write, and edit persistent code context during coding tasks.
+The built-in AgentServer plugin `agent-memory` handles Work and Code turns. Team creates member memory Rails directly.
 
----
+## Configuration
 
-## Enabling
+Swarm automatically installs and loads this built-in package. It is hidden from the ordinary plugin list. Automatic memory defaults to on. Set `memory.plugin.default_enabled` for new sessions or use `/memory toggle memory_enabled` in the TUI for a session override.
 
-Coding Memory is automatically enabled when switching to Code mode — no additional configuration required. Related settings are in the `modes.code` section of `config/config.yaml`:
+`turn.start` recalls once per turn; `prompt.compose` reuses the cache across model calls. Successful `turn.complete` queues capture. Provider schemas remain model tools. Disable waits for accepted captures and removes owned tools.
 
-```yaml
-modes:
-  code:
-    rails:
-      - FileSystemRail
-      - SkillUseRail
-      - LspRail
-    tools:
-      - web_free_search
-      - web_fetch_webpage
-      - web_paid_search
-      - user_todos
-    embedding_config:
-      model_name: null          # Empty = use global embedding config
-      base_url: null
-      api_key: null
-```
+`modes.code.memory.enabled` still controls the separate `ProjectMemoryRail`; the Portal option only controls its management page.
 
----
+## Tools and Call Flow
 
-## Tools
+| Route | Tool | Main arguments and purpose |
+|---|---|---|
+| Jiuwen | `agent_memory_coding_memory_read` | `md_filename`, optional `offset/limit`; read `USER.md`, `MEMORY.md` or a dated file |
+| Jiuwen | `agent_memory_coding_memory_write` | `content`; extract and classify durable facts, without a topic file path |
+| Jiuwen | `agent_memory_coding_memory_edit` | `md_filename/old_text/new_text`; replace a unique match after reading |
+| Jiuwen | `agent_memory_coding_memory_search` | `query`, optional `top_k` (default 5, range 1–50); search only the current project |
 
-Coding Memory provides three tools, automatically registered by `CodingMemoryRail` within the subprocess:
+Normal Jiuwen turns read the user profile and retrieve project memories. Empty results or search failures fall back to reading the project's `MEMORY.md`. The Code plugin mounts on the main Agent only. When both the user message and assistant reply are nonempty, the completed turn queues `sync_turn`. Heartbeat and cron tasks skip this extraction.
 
-### coding_memory_read
+Work and Code system-plugin shutdown waits for accepted background writes before closing Providers, within the Worker's total shutdown budget. The Team Rail retains its existing write-drain budget. An accepted but unconfirmed write is not reported as successful.
 
-Read current coding memory content.
+Call write or edit tools only when the user explicitly asks to save or change memory. A write response of `{"success": true}` means the service completed the call, including when extraction found no new entries. Successful searches return a list of hits, which can be empty. Failed calls return `success: false` with a reason.
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `query` | string | Search keyword to retrieve relevant coding context |
+## Identity and Storage
 
-Returns matching code snippets and context descriptions.
+The Jiuwen route uses `memory.builtin.jiuwen.agent_id` for Work, Code and Team, defaulting to `main_agent`. Runtime Agent names do not override it. Work and Code share the built-in library; project facts use project keys and team conclusions use team keys.
 
-### coding_memory_write
+The default `main_agent` retains the previous default memory identity. An explicit `agent_id` still takes precedence; change it to `main_agent` if access to that legacy identity is required. Existing data is not migrated or merged automatically.
 
-Write new code context or experience to coding memory.
+Work and Code use the same project key: the canonical path's directory name plus a 12-character digest. Same-named projects at different paths remain separate; no project means `default`. Both modes can share project memories when connected to the same memory store, permitted by the identity filters, and using the same project path. Code tools cannot override this key. Work tools default to the current project and retain explicit coordinates for accessing existing memories.
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `content` | string | Code content or experience to write |
-| `section` | string | Category label (e.g. `architecture`, `bugfix`, `pattern`) |
+| Route | Location |
+|---|---|
+| Native and AutoMemory | `{agent_workspace}/coding_memory/{project_key}/`: topic Markdown and the `MEMORY.md` index |
+| Jiuwen profile | `{root}/USER.md` |
+| Jiuwen project | `{root}/memory/{project_key}/MEMORY.md`, `daily_memory/YYYY-MM-DD.md` |
+| Jiuwen shadow index | `{root}/memory/.shadow/shadow.db` |
 
-### coding_memory_edit
+`{root}` is `agent/memory/managed-http` under the Swarm data directory. Existing data from the built-in service is reused. Old SDK and external HTTP libraries are not automatically migrated or deleted.
 
-Edit an existing coding memory entry.
+## Relationship to legacy memory
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `memory_id` | string | ID of the memory entry to edit |
-| `content` | string | New content |
-| `section` | string | Optional; change the category label |
+Disabling session memory stops recall and capture and removes memory tools on the next turn. Independent MCP connections are unaffected.
 
----
+- [Modes](Modes.md)
+- [Task Memory](TaskMemory.md)
+- [Documentation home](../README.md)
 
-## Relationship to Other Memory Systems
-
-| Memory System | Applicable Modes | Description |
-|--------------|-----------------|-------------|
-| Built-in memory (`write_memory` / `read_memory`) | Agent mode | General conversation memory |
-| Experience memory (`experience_retrieve` / `experience_learn`) | All modes | Task-level experience retrieval and consolidation |
-| Coding memory (`coding_memory_read` / `write` / `edit`) | Code mode | Code context and coding experience |
-
-All three memory systems can coexist in Code mode.
-
----
-
-## Storage
-
-Coding memory data is stored in the `workspace/agent/memory/` directory, sharing the storage path with built-in memory.
-
----
-
-## Sleep-Time Consolidation (Dreaming)
-
-When Dreaming is enabled in Code mode, the system reviews past coding sessions during idle time and automatically extracts reusable experience — debugging root causes, API edge behaviors, design decisions — to `{workspace}/coding_memory/consolidated_{hash}.md`. This is the sleep-time complement to the in-session `coding_memory_*` tools above.
-
-See [Memory → Dreaming: Sleep-Time Memory Consolidation](Memory.md#dreaming-sleep-time-memory-consolidation) for how to enable it and extraction details.
-
----
-
-## See Also
-
-- [Modes](Modes.md) — Mode configuration and switching
-- [Memory](Memory.md) — Built-in memory and external memory
-- [Task Memory](TaskMemory.md) — Task-level experience retrieval
+With Jiuwen Team selected, the entry agent does not load project instructions. Coding responders may retain `ProjectMemoryRail`. Switching back to single-agent Code restores entry-level project instructions according to the existing memory switch.

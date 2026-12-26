@@ -28,6 +28,8 @@ interface TodoState {
   updateTodoStatus: (sessionId: string, id: string, status: TodoStatus) => void;
   removeTodo: (sessionId: string, id: string) => void;
   clearTodos: (sessionId: string) => void;
+  /** 轮次终态兜底：把仍在 in_progress 的 todo 结算为 cancelled，防止任务行 spinner 永久旋转。 */
+  settleRunningTodos: (sessionId: string) => void;
 }
 
 export const useTodoStore = create<TodoState>((set, get) => ({
@@ -163,6 +165,28 @@ export const useTodoStore = create<TodoState>((set, get) => ({
         runtimes: {
           ...state.runtimes,
           [sessionId]: { ...runtime, todos: [] },
+        },
+      };
+    });
+  },
+
+  settleRunningTodos: (sessionId) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      // 未完成的普通步骤保持 pending（诚实反映"未开始"），只结算卡死的执行态；
+      // 后端下一轮的 todo.updated 快照会整体覆盖，不会留下脏状态。
+      if (!runtime?.todos.some((todo) => todo.status === 'in_progress')) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: {
+            ...runtime,
+            todos: runtime.todos.map((todo) =>
+              todo.status === 'in_progress'
+                ? { ...todo, status: 'cancelled' as TodoStatus, updatedAt: new Date().toISOString() }
+                : todo
+            ),
+          },
         },
       };
     });

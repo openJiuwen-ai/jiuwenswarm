@@ -133,7 +133,12 @@ def bind_root_permission_request(
 def reset_root_permission_request(
     token: Token[RootPermissionRequestBinding | None | object],
 ) -> None:
-    _ROOT_BINDING.reset(token)
+    try:
+        _ROOT_BINDING.reset(token)
+    except ValueError:
+        # The response stream may be closed by a cancellation task rather
+        # than the request task that created this binding.
+        pass
 
 
 def current_root_permission_queue() -> RootPermissionQueue | None:
@@ -299,8 +304,6 @@ class RootPermissionQueueRail(AgentRail):
                 tool_name=tool_name,
             )
             card = claim.card
-            if self._answer_claimed is not None:
-                self._answer_claimed(card.key)
         setattr(ctx, TOOL_INVOCATION_CONTEXT_ATTRIBUTE, card.key)
         if user_input is not _UNBOUND:
             if claim.quarantined:
@@ -309,8 +312,10 @@ class RootPermissionQueueRail(AgentRail):
             setattr(
                 ctx,
                 ROOT_PERMISSION_RESUME_ATTRIBUTE,
-                RootPermissionResume(card, user_input),
+                RootPermissionResume(card, claim.payload),
             )
+            if self._answer_claimed is not None:
+                self._answer_claimed(card.key)
             return
         if card.state == "pending":
             if card.request is None:

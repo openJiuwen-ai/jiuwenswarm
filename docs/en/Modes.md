@@ -6,6 +6,10 @@ JiuwenSwarm supports multiple runtime modes, each with its own tool set, permiss
 
 ---
 
+## Normal / Minimal file tools
+
+The independent adapter selected by machine clients with `mode="minimal"` provides `bash`, `read_file`, `edit_file`, `glob`, `write_file`, and `skill_tool`. The existing project-instructions Rail also provides `read_project_instructions`. Non-Windows hosts additionally register `grep`; Windows uses `bash` for content search with matching tool guidance. The added file tools reuse the session's SysOperation and permission checks. Normal here refers to MinimalAdapter, not `code.normal`.
+
 ## Web Frontend Modes
 
 The Web frontend provides two execution modes:
@@ -16,6 +20,16 @@ The Web frontend provides two execution modes:
 | **Cluster mode** | Multi-agent collaboration mode, with a Leader orchestrating multiple specialized agents | Large complex tasks, scenarios requiring multi-role collaboration |
 
 ![Mode Selector](../assets/images/current-ui-en/02-Mode-Selector.png)
+
+### In-conversation mode switch
+
+A conversation that already has messages can switch between Agent and Team mode in place: choose the other mode in the mode selector and the conversation continues in the new mode, keeping its history.
+
+- The switch is committed with the `mode.set` request, and `mode.get` reads the result back when a reply is lost. The server's mode is authoritative.
+- It is refused while the conversation is still running (stop it first), and for conversations bound to an agent group, an external agent, or a scheduled task, and for application role (NPC) conversations, whose form is fixed when they are created.
+- After a Team turn finishes, keeping the conversation open to receive events does not prevent a mode switch.
+- A committed switch increments `mode_revision` in the Session's `metadata.json` and appends a `session.mode_changed` record to `history.jsonl`.
+- It applies to the personal edition over WebSocket. The enterprise edition chooses the mode when a conversation starts: once the conversation has messages the mode selector is locked, and the server refuses `mode.set`. Leaving Auto Harness still starts a new conversation.
 
 ---
 
@@ -95,6 +109,8 @@ set; the cross-layer contract test is
 ---
 
 ## Switching Modes
+
+The commands below retain their channel-specific behavior. In TUI, `/mode` changes the role or plan state within the current work/code environment. Use `/new --work` or `/new --code [directory]` for a different environment; the original session remains available through `/resume`.
 
 Use the following commands during a channel conversation:
 

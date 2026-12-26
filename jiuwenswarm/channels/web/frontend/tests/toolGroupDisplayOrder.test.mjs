@@ -11,7 +11,9 @@ const { I18nextProvider } = await import('react-i18next');
 await build({
   stdin: {
     contents: `export { ToolGroupDisplay } from './src/components/ChatPanel/ToolGroupDisplay';
-      export { TimelineRowStateProvider } from './src/components/ChatPanel/timelineRowState';`,
+      export { TimelineRowStateProvider } from './src/components/ChatPanel/timelineRowState';
+      export { normalizeToolResultPayload } from './src/features/tool-events/toolEventNormalizer';
+      export { parseHistoryJsonFileToTimelinePreview } from './src/features/historyRestore';`,
     resolveDir: process.cwd(),
     loader: 'tsx',
   },
@@ -36,11 +38,11 @@ await build({
   ],
 });
 
-const { ToolGroupDisplay, TimelineRowStateProvider } = await import(
+const { ToolGroupDisplay, TimelineRowStateProvider, normalizeToolResultPayload, parseHistoryJsonFileToTimelinePreview } = await import(
   '../node_modules/.cache/tool-group-display/ToolGroupDisplay.mjs'
 );
 
-async function renderToolGroup() {
+async function renderToolGroup(execution) {
   const i18n = createInstance();
   await i18n.init({
     lng: 'zh',
@@ -52,40 +54,26 @@ async function renderToolGroup() {
           chatUi: {
             toolResult: {
               flowchart: '流程图',
+              running: '执行中...',
+              success: '完成',
+              failed: '失败',
+              timeout: '执行超时',
+              pending: '已接受，执行中...',
+              toolName: '工具名称',
+              arguments: '参数',
+              result: '结果',
+            },
+            toolGroup: {
+              running: '执行中：{{label}}',
+              completed: '已完成：{{label}}',
+              failed: '执行失败：{{label}}',
+              sessionCompleted: '会话已完成',
             },
           },
         },
       },
     },
   });
-  const beamSearch = {
-    language: 'cn',
-    roundIndex: 1,
-    graph: {
-      nodes: [{ id: 'writer', label: '写作技能', status: 'seed' }],
-      edges: [],
-    },
-  };
-  const execution = {
-    toolCallId: 'compose-1',
-    toolCall: {
-      id: 'compose-1',
-      name: 'symphony_compose_graph',
-      arguments: { query: '生成报告' },
-    },
-    result: {
-      toolName: 'symphony_compose_graph',
-      result: '编排完成',
-      success: true,
-      beamSearch,
-      mermaid: 'flowchart LR\nwriter("写作技能")',
-    },
-    status: 'completed',
-    startedAt: '2026-09-01T00:00:00Z',
-    updatedAt: '2026-09-01T00:00:01Z',
-    timeoutAt: '2026-09-01T00:01:00Z',
-  };
-
   return renderToStaticMarkup(
     createElement(
       I18nextProvider,
@@ -93,13 +81,100 @@ async function renderToolGroup() {
       createElement(ToolGroupDisplay, {
         executions: [execution],
         showAvatar: false,
+        teamLayout: true,
       }),
     ),
   );
 }
 
-test('renders the Beam search tree before the flowchart tool result', async () => {
-  const html = await renderToolGroup();
+test('completed tool calls without results do not render a pending detail status', async () => {
+  const execution = {
+    toolCallId: 'call-completed',
+    toolCall: { id: 'call-completed', name: 'powershell', arguments: { command: 'time.sleep(180)' } },
+    status: 'completed',
+    startedAt: new Date(1_700_000_000_000).toISOString(),
+    updatedAt: new Date(1_700_000_000_000).toISOString(),
+  };
+  const html = await renderToolGroup(execution);
+
+  assert.match(html, /data-testid="chat-panel-tool-tree-header-line-text" data-variant="completed"/);
+  assert.match(html, /data-testid="chat-panel-tool-execution-details-status" data-variant="success"/);
+  assert.doesNotMatch(html, /执行中/);
+  assert.doesNotMatch(html, /data-variant="running"/);
+});
+
+test('failed tool calls without results render a failed detail status', async () => {
+  const execution = {
+    toolCallId: 'call-failed',
+    toolCall: { id: 'call-failed', name: 'powershell', arguments: { command: 'exit 1' } },
+    status: 'error',
+    startedAt: new Date(1_700_000_000_000).toISOString(),
+    updatedAt: new Date(1_700_000_000_000).toISOString(),
+  };
+  const html = await renderToolGroup(execution);
+
+  assert.match(html, /data-testid="chat-panel-tool-execution-details-status" data-variant="failed"/);
+  assert.doesNotMatch(html, /执行中/);
+});
+
+test('pending tool calls without results keep the running detail status', async () => {
+  const execution = {
+    toolCallId: 'call-pending',
+    toolCall: { id: 'call-pending', name: 'powershell', arguments: { command: 'time.sleep(180)' } },
+    status: 'pending',
+    startedAt: new Date(1_700_000_000_000).toISOString(),
+    updatedAt: new Date(1_700_000_000_000).toISOString(),
+  };
+  const html = await renderToolGroup(execution);
+
+  assert.match(html, /data-testid="chat-panel-tool-tree-header-line-text" data-variant="running"/);
+  assert.match(html, /data-testid="chat-panel-tool-execution-details-status" data-variant="running"/);
+  assert.match(html, /执行中/);
+});
+
+test('renders the Beam search tree and flowchart from history without live progress', async () => {
+  const call = { tool_call_id: 'compose-1', name: 'symphony_compose_graph', arguments: { query: '生成报告' } };
+  const beamSearch = {
+    language: 'cn',
+    round_index: 2,
+    graph: {
+      nodes: [{ id: 'writer', label: '写作技能', status: 'seed', seed: true }],
+      edges: [],
+    },
+  };
+  const result = {
+    tool_call_id: call.tool_call_id,
+    tool_name: call.name,
+    rendered_result: '编排完成',
+    success: true,
+    raw_output: {
+      beam_search: beamSearch,
+      planned_graph: {
+        graph: {
+          id: 'plan-1',
+          type: 'planned_graph',
+          directed: true,
+          metadata: { status: 'ready' },
+          nodes: { writer: { label: '写作技能' } },
+          edges: [],
+        },
+      },
+    },
+  };
+  const history = parseHistoryJsonFileToTimelinePreview([
+    { role: 'user', content: '生成报告', timestamp: '2026-09-01T00:00:00Z' },
+    { role: 'assistant', event_type: 'chat.tool_call', timestamp: '2026-09-01T00:00:01Z', tool_call: call },
+    { role: 'assistant', event_type: 'chat.tool_result', timestamp: '2026-09-01T00:00:02Z', ...result },
+    { role: 'assistant', event_type: 'chat.final', timestamp: '2026-09-01T00:00:03Z', content: '已完成' },
+  ], 'cluster-beam-session');
+  const [execution] = history.executions;
+  const liveResult = normalizeToolResultPayload(result);
+  assert.equal(execution.status, 'completed');
+  assert.equal(execution.result.beamSearch.roundIndex, 2);
+  assert.deepEqual(execution.result.beamSearch, liveResult.beamSearch);
+  assert.equal(execution.result.mermaid, liveResult.mermaid);
+
+  const html = await renderToolGroup(execution);
   const beamIndex = html.indexOf('data-testid="chat-panel-beam-search-tree"');
   const toolTreeIndex = html.indexOf('data-testid="chat-panel-tool-tree"');
   const flowchartIndex = html.indexOf('data-testid="chat-panel-tool-result-mermaid"');
@@ -114,11 +189,13 @@ test('renders the Beam search tree before the flowchart tool result', async () =
 });
 
 async function renderExpandedResult({ name = 'ask_user', args, result, success = true, pending = false }) {
+  let status = success ? 'completed' : 'error';
+  if (pending) status = 'pending';
   const execution = {
     toolCallId: 'redaction-test',
     toolCall: { id: 'redaction-test', name, arguments: args },
     result: { toolName: name, result, success, pending },
-    status: pending ? 'pending' : success ? 'completed' : 'error',
+    status,
   };
   const before = JSON.stringify(execution);
   const i18n = createInstance();
@@ -130,6 +207,23 @@ async function renderExpandedResult({ name = 'ask_user', args, result, success =
   assert.equal(JSON.stringify(execution), before, 'display must not mutate execution data');
   assert.match(html, /chat-panel-tool-execution-details-result/);
   return html;
+}
+
+for (const explicitFailure of [false, true]) {
+  test(`a ${explicitFailure ? 'current' : 'legacy'} progressive rejection renders a failed card`, async () => {
+    const error = "Deferred tool 'agent_memory_conclude' must be found with tool_search before it can be called.";
+    const normalized = normalizeToolResultPayload({
+      tool_name: 'agent_memory_conclude', raw_output: { error }, rendered_result: error,
+      ...(explicitFailure ? { success: false, status: 'error' } : {}),
+    });
+    const html = await renderExpandedResult({
+      name: normalized.toolName, args: {}, result: normalized.result, success: normalized.success,
+    });
+    assert.match(html, /data-testid="chat-panel-tool-tree-header-line-text" data-variant="failed"/);
+    assert.match(html, /data-testid="chat-panel-tool-execution-details-badge" data-variant="failed"/);
+    assert.doesNotMatch(html, /data-variant="success"/);
+    assert.ok(html.includes(error.replaceAll("'", '&#x27;')));
+  });
 }
 
 for (const args of [

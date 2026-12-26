@@ -118,6 +118,45 @@ async def test_delayed_zen_callback_and_teammate_factory_cannot_restart_stopped_
     assert runtime.background_tasks == set()
 
 
+@pytest.mark.parametrize("defaults_to_web_work", [False, True])
+@pytest.mark.asyncio
+async def test_optional_preparation_only_prewarms_default_web_work(defaults_to_web_work):
+    minimum_ready = asyncio.Event()
+    waiting_for_ready = asyncio.Event()
+
+    async def wait_minimum_ready():
+        waiting_for_ready.set()
+        await minimum_ready.wait()
+
+    registry = SimpleNamespace(
+        register=Mock(), start=Mock(return_value=None), wait_minimum_ready=wait_minimum_ready,
+    )
+    manager = SimpleNamespace(
+        warm_pool=SimpleNamespace(defaults_to_web_work=defaults_to_web_work),
+        sync_prewarm_channels=AsyncMock(),
+    )
+    server = SimpleNamespace(_preparation_registry=registry, get_agent_manager=lambda: manager)
+    runtime = WorkerRuntime(server=server, stop_event=asyncio.Event())
+
+    await capabilities.start_optional_preparation(
+        runtime, SimpleNamespace(degraded=Mock()), SimpleNamespace(stage=Mock()),
+    )
+
+    if not defaults_to_web_work:
+        assert runtime.background_tasks == set()
+        manager.sync_prewarm_channels.assert_not_awaited()
+        return
+
+    task_names = {task.get_name() for task in runtime.background_tasks}
+    assert task_names == {"shell-capabilities-prewarm", "session-pool-prewarm"}
+    try:
+        await asyncio.wait_for(waiting_for_ready.wait(), timeout=1)
+    finally:
+        minimum_ready.set()
+    await asyncio.gather(*runtime.background_tasks)
+    manager.sync_prewarm_channels.assert_awaited_once_with(["web"])
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_readiness_hooks_preserve_base_and_execution_boundaries_for_compatible_servers(legacy):
     hooks = {}
@@ -179,6 +218,9 @@ def shutdown_resources(monkeypatch):
         events.append("kernel.close")
 
     modules = {
+        "jiuwenswarm.server.runtime.agent_adapter.request_completion": SimpleNamespace(
+            drain_completion_announcements=AsyncMock(),
+        ),
         "jiuwenswarm.observability.gateway_hints": SimpleNamespace(
             trajectory_gateway_hint_bridge=SimpleNamespace(unbind=unbind),
         ),
@@ -340,6 +382,16 @@ async def test_service_keeps_same_constructed_owner_for_optional_tasks_and_faile
         if startup_fails:
             raise startup_error
 
+    async def wait_for_stop(stop_event):
+        await stop_event.wait()
+
+    install_extensions = AsyncMock()
+    monkeypatch.setitem(sys.modules, "jiuwenswarm.extensions_v2.assembly", SimpleNamespace(
+        install_extensions=install_extensions, shutdown_extensions=AsyncMock(),
+    ))
+    monkeypatch.setitem(sys.modules, "jiuwenswarm.agents.swarm.group_org_recovery", SimpleNamespace(
+        recovery_loop=wait_for_stop,
+    ))
     monkeypatch.setattr(lifecycle.runtime_backend, "preload_runtime_backend", lambda: None)
     monkeypatch.setattr(lifecycle.runtime_bootstrap, "construct_runtime_server", construct)
     monkeypatch.setattr(lifecycle.runtime_bootstrap, "bind_runtime_signals", lambda *_args: None)
@@ -365,6 +417,7 @@ async def test_service_keeps_same_constructed_owner_for_optional_tasks_and_faile
         owner = await service._runtime_for_shutdown(loader, loaded, timeout=1)
         assert owner is loaded["runtime"] is owners[0]
         assert owner.server is server
+        install_extensions.assert_awaited_once_with(server)
         assert not owner.image_task.done()
         dispatcher.bind_runtime.assert_awaited_once_with(server)
         server.start.assert_awaited_once_with(bind_transport=False)

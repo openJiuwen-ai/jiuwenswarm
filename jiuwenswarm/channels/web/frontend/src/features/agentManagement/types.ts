@@ -97,8 +97,12 @@ export type AgentGroupDetail = AgentGroupCatalogItem & {
   updatedAt: string;
   details: string;
   persona: string;
+  /** persona 来源语言面；保存时作为 language 回传，避免英文界面把回填的中文写进 en 面 */
+  personaLanguage: string;
   leaderId: string;
   quickInputs: string[];
+  /** 团级技能（编辑回填用）；skills 是含成员私有技能的展示合集 */
+  groupSkills: AgentCapability[];
 };
 
 export type AgentGroupDraft = {
@@ -106,6 +110,8 @@ export type AgentGroupDraft = {
   name: string;
   description: string;
   persona: string;
+  /** 编辑回填时带上详情的 personaLanguage；新建留空按界面语言 */
+  personaLanguage?: string;
   category: string;
   tagIds: string[];
   customTags: string[];
@@ -165,6 +171,10 @@ export type McpOption = {
   source: string;
   runtimePackageName?: string;
   hubAssetId?: string;
+  /** Hub / multi-source catalogue id for enterprise install. */
+  sourceId?: string;
+  /** Catalogue latest version; required by enterprise SPI install. */
+  version?: string;
   installed?: boolean;
   icon?: string | null;
 };

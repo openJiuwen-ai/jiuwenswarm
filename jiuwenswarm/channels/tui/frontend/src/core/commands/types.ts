@@ -107,6 +107,7 @@ export interface CommandContext {
   clearTrustedDirs: () => void;
   setCurrentProjectDir: (dir: string) => void;
   getCurrentProjectDir: () => string;
+  getSessionProjectDir?: () => string | undefined;
   // Workspace directory (current working directory)
   getWorkspaceDir: () => string | undefined;
   setInput?: (text: string) => void;

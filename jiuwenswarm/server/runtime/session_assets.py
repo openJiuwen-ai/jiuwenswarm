@@ -52,7 +52,7 @@ from e2a.session_assets import (
     ASSET_SOURCES,
     ASSET_SOURCE_UPLOAD,
 )
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 
 logger = logging.getLogger(__name__)
 

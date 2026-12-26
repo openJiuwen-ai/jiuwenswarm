@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional
 
 from openjiuwen.core.foundation.tool import tool
 
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 from .utils import (
     _outputs_top_level_code_ok,
     execute_device_command,

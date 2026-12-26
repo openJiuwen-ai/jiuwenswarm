@@ -8,7 +8,7 @@ import logging
 from collections.abc import Collection, Iterator, Mapping
 from typing import Any, NamedTuple
 
-from openjiuwen.core.foundation.llm import ToolMessage
+from openjiuwen.core.foundation.llm import ToolCall, ToolMessage
 from openjiuwen.core.foundation.tool import ClientToolResult, ClientToolStatus, default_client_output
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.single_agent.interrupt.response import InterruptKind, interrupt_kind_of
@@ -19,6 +19,7 @@ from openjiuwen.core.single_agent.interrupt.state import (
     pending_interrupts,
 )
 
+from jiuwenswarm.agents.harness.common.rails.ask_user_rail import StructuredAskUserRail
 from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_rail import (
     JiuwenSwarmPermissionInterruptRail,
 )
@@ -108,9 +109,11 @@ async def discard_permission_continuation(
     target_sid: str,
     loop_session_id: str | None,
     frozen_keys: tuple[ToolInvocationKeyV1, ...],
+    *,
+    session: Any | None = None,
 ) -> bool:
-    """Discard one exact Core permission continuation and balance its context."""
-    loop_session = getattr(instance, "_loop_session", None)
+    """Discard an exact continuation in a persistent or caller-restored Session."""
+    loop_session = session if session is not None else getattr(instance, "_loop_session", None)
     if (
         loop_session is None
         or loop_session_id != target_sid
@@ -439,8 +442,10 @@ async def discard_pending_permission_interrupt_for_target(
     return True
 
 
-def unanswered_permission_batch(instance: Any, target_sid: str, loop_session_id: str | None) -> Any | None:
-    """Return the canonical, wholly unanswered permission batch, if present."""
+def unanswered_permission_batch(
+    instance: Any, target_sid: str, loop_session_id: str | None, *, include_ask_user: bool = False,
+) -> Any | None:
+    """Return the canonical, wholly unanswered batch eligible for fresh input."""
     session = getattr(instance, "_loop_session", None)
     if session is None or loop_session_id != target_sid:
         return None
@@ -455,18 +460,26 @@ def unanswered_permission_batch(instance: Any, target_sid: str, loop_session_id:
     smart = any(isinstance(getattr(request, "metadata", None), Mapping)
                 and "tool_invocation_key" in request.metadata for request in requests)
     if not smart:
-        owner = (f"{JiuwenSwarmPermissionInterruptRail.__module__}."
-                 f"{JiuwenSwarmPermissionInterruptRail.__qualname__}")
+        is_question_batch = (
+            include_ask_user
+            and all(call.name == ASK_USER_TOOL_NAME for call in calls)
+            and all(request.interrupt_kind == InterruptKind.ASK_USER for request in requests)
+        )
+        if is_question_batch:
+            rail_type, kind = StructuredAskUserRail, InterruptKind.ASK_USER
+        else:
+            rail_type, kind = JiuwenSwarmPermissionInterruptRail, InterruptKind.PERMISSION
+        owner = f"{rail_type.__module__}.{rail_type.__qualname__}"
         if not requests or any(
-            getattr(request, "interrupt_kind", None) != InterruptKind.PERMISSION
+            getattr(request, "interrupt_kind", None) != kind
             or getattr(request, "interrupt_owner", None) != owner for request in requests
         ):
             return None
         if any(getattr(entry, "is_sub_agent", False) or getattr(entry, "carried_answers", None)
                for entry in interrupted.values()):
             return None
-        # Default approvals have no Smart key. Only Core's exact, unanswered
-        # root calls may be cancelled; never infer identity from display text.
+        # Default approvals and questions have no Smart key. Verify the exact
+        # unanswered root calls before cancelling them.
         for outer_id, entry in interrupted.items():
             call = getattr(entry, "tool_call", None)
             pending = getattr(entry, "interrupt_requests", None)
@@ -497,8 +510,21 @@ def unanswered_permission_batch(instance: Any, target_sid: str, loop_session_id:
     return message
 
 
+def _same_restored_tool_calls(expected: list[ToolCall], actual: list[ToolCall]) -> bool:
+    """Ignore streaming positions omitted by snapshots, preserving every other field.
+
+    ``index`` and ``provider_index`` are streaming-position metadata the history
+    and snapshot payloads drop; the in-memory interruption batch still carries
+    them, so both sides are normalized before comparing.
+    """
+    stream_positions = {"index": None, "provider_index": None}
+    expected_calls = [call.model_copy(update=stream_positions) for call in expected]
+    actual_calls = [call.model_copy(update=stream_positions) for call in actual]
+    return expected_calls == actual_calls
+
+
 async def discard_restored_permission_batch(
-    instance: Any, target_sid: str, loop_session_id: str | None,
+    instance: Any, target_sid: str, loop_session_id: str | None, *, include_ask_user: bool = False,
 ) -> bool:
     """Balance a cold, unanswered batch before the Host admits a fresh user turn.
 
@@ -506,7 +532,7 @@ async def discard_restored_permission_batch(
     calls paused before their tool event; only Core's exact batch can fill that
     gap. This never restores an approval or guesses a completed tool result.
     """
-    message = unanswered_permission_batch(instance, target_sid, loop_session_id)
+    message = unanswered_permission_batch(instance, target_sid, loop_session_id, include_ask_user=include_ask_user)
     if message is None:
         raise RootPermissionQueueError("permission_continuation_state_missing")
     session = instance.loop_session
@@ -526,7 +552,9 @@ async def discard_restored_permission_batch(
         calls = getattr(item, "tool_calls", None) or []
         if any(getattr(call, "id", None) in ids for call in calls):
             existing.append(item)
-    if existing and (len(existing) != 1 or existing[0].tool_calls != message.tool_calls):
+    if existing and (
+        len(existing) != 1 or not _same_restored_tool_calls(message.tool_calls, existing[0].tool_calls)
+    ):
         raise RootPermissionQueueError("permission_continuation_context_mismatch")
     try:
         if not existing:

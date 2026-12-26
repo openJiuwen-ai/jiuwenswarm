@@ -23,6 +23,7 @@ async def test_publish_wire_forwards_user_context_without_echoing_auth(method):
     assert value in _FORWARD_REQ_METHODS and value in _FORWARD_NO_LOCAL_HANDLER_METHODS
     server = object.__new__(AgentWebSocketServer)
     api = SimpleNamespace(
+        auth_mode="gitcode",
         call=AsyncMock(
             return_value={"operation_id": "op", "execution_status": "queued"}
         )

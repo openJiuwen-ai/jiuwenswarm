@@ -16,6 +16,29 @@ export function groupMarketplaceSkills(skills: MarketplacePluginItem[]) {
   return { teamSkills, featuredSkills };
 }
 
+/**
+ * 上传弹窗选择/拖入文件时的即时校验（#8133）：
+ * 超限与非法扩展名在点确认前就给出本地化错误，不再等整条上传链路。
+ */
+export function skillZipSelectionRejection(
+  file: { name: string; size: number },
+  maxBytes: number,
+): { reasonKey: string; params?: Record<string, unknown> } | null {
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.skill.zip')) return { reasonKey: 'skills.errors.uploadSkillZipRejected' };
+  if (!lower.endsWith('.zip')) return { reasonKey: 'skills.errors.uploadZipOnly' };
+  if (file.size > maxBytes) {
+    return {
+      reasonKey: 'skills.errors.skillPackageTooLarge',
+      params: {
+        sizeMB: (file.size / (1024 * 1024)).toFixed(1),
+        limitMB: (maxBytes / (1024 * 1024)).toFixed(1),
+      },
+    };
+  }
+  return null;
+}
+
 /** 刷新会 git pull marketplace，略放宽；普通进页单次 RPC 一般很快。 */
 export const SKILLS_FETCH_TIMEOUT_REFRESH_MS = 60_000;
 export const SKILLS_FETCH_TIMEOUT_NORMAL_MS = 30_000;
@@ -80,6 +103,16 @@ export function resolveSkillFileReference(currentFilePath: string, href: string)
     resolvedParts.push(part);
   }
   return resolvedParts.length > 0 ? resolvedParts.join('/') : null;
+}
+
+/**
+ * SkillHub 详细说明里的包内文件路径保持纯文本。
+ * 外链和页内锚点仍是超链接。
+ */
+export function isSkillDescriptionFileLink(href: string): boolean {
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.startsWith('#')) return false;
+  return !/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(trimmed);
 }
 
 /** 与后端一致：tags/allowed_tools 可能是逗号分隔字符串，统一为 string[] */
@@ -158,7 +191,7 @@ export function isPrebuiltSkill(skill: Pick<SkillItem, 'source_type'>): boolean 
 
 /**
  * 本地技能：磁盘扫描 / 本地导入登记（source=local，或 origin 为 local / local:…）。
- * 与广场用户自装（source_type=user 且 source 为 hub 等）区分，便于单独页签展示。
+ * 与广场安装（source_type=user 且 source 为 hub 等）区分，便于单独页签展示。
  */
 export function isLocalSkill(skill: Pick<SkillItem, 'source' | 'origin'>): boolean {
   const source = String(skill.source || '').trim();
@@ -180,26 +213,72 @@ export function isBuiltinSkill(skill: Pick<SkillItem, 'source_type' | 'source'>)
 
 /**
  * 不展示编辑、卸载的技能（发布见 shouldShowSkillPublish）。
- * - 预置：各版本均管理员托管
- * - 内置：仅企业版托管；个人版与 origin/develop 一致，可编辑/卸载
- * （后端也会拒绝对应 uninstall；启停见 shouldShowEnableSwitch。）
+ * 预置和内置在各版本都由产品托管，不提供编辑和卸载。
+ * 启停见 shouldShowEnableSwitch。
  */
 export function isAdminManagedSkill(
   skill: Pick<SkillItem, 'source_type' | 'source'>,
-  enterpriseEdition = false,
+  _enterpriseEdition = false,
 ): boolean {
   if (isPrebuiltSkill(skill)) return true;
-  return enterpriseEdition && isBuiltinSkill(skill);
+  return isBuiltinSkill(skill);
+}
+
+/**
+ * 通过「上传 Skill」安装的技能。
+ * 企业版直传安装账本写入 ``origin=file-api:upload``；同名再上传会覆盖为同一值。
+ */
+export function isUploadedSkill(skill: Pick<SkillItem, 'origin'>): boolean {
+  return String(skill.origin || '').trim() === 'file-api:upload';
+}
+
+/**
+ * 企业版「上传本地 Skill」入口门禁：只有当前 Agent 配置模板显式开启时才允许。
+ * 服务端强制校验在 agent-gateway（upload_local_skill 策略），此处仅控制入口展示。
+ */
+export function canUploadLocalSkill(
+  enterpriseEdition: boolean,
+  allowLocalSkillUpload: boolean | undefined,
+): boolean {
+  return enterpriseEdition && allowLocalSkillUpload === true;
+}
+
+/**
+ * 企业版「上传本地专家包」入口门禁：只有当前 Agent 配置模板显式开启时才允许。
+ * 服务端强制校验在 agent-gateway（upload_local_expert 策略），此处仅控制入口展示。
+ */
+export function canUploadLocalExpert(
+  enterpriseEdition: boolean,
+  allowLocalExpertUpload: boolean | undefined,
+): boolean {
+  return enterpriseEdition && allowLocalExpertUpload === true;
+}
+
+/**
+ * 企业版「发布 Skill」入口门禁：只有当前 Agent 配置模板显式开启时才允许。
+ * 服务端如需强制校验，应另在发布入口实现；此处只控制入口展示。
+ */
+export function canPublishSkill(
+  enterpriseEdition: boolean,
+  allowSkillPublish: boolean | undefined,
+): boolean {
+  return !enterpriseEdition || allowSkillPublish === true;
 }
 
 /**
  * 是否展示技能详情「发布」入口。
- * 与编辑/卸载一致：非管理员托管技能可发布（企业版仅屏蔽 prebuilt/builtin）。
+ * - 企业版：默认不展示；仅当前 Agent 配置模板显式开启「允许发布 Skill」时，
+ *   对非预置/内置技能展示。
+ * - 单机版：预置和内置不提供发布，用户技能可发布。
  */
 export function shouldShowSkillPublish(
-  skill: Pick<SkillItem, 'source_type' | 'source'>,
+  skill: Pick<SkillItem, 'source_type' | 'source' | 'origin'>,
   enterpriseEdition: boolean,
+  allowSkillPublish = false,
 ): boolean {
+  if (enterpriseEdition) {
+    return allowSkillPublish === true && !isAdminManagedSkill(skill, enterpriseEdition);
+  }
   return !isAdminManagedSkill(skill, enterpriseEdition);
 }
 

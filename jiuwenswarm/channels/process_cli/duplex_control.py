@@ -18,7 +18,7 @@ from jiuwenswarm.channels.process_cli.duplex_protocol import decode_control
 from jiuwenswarm.channels.process_cli.machine_io import OneShotWriter
 from jiuwenswarm.channels.process_cli.protocol import RunStatus, RuntimeErrorInfo
 from jiuwenswarm.common.schema.agent import AgentRequest
-from jiuwenswarm.runtime.events import RuntimeEvent
+from jiuwenswarm.runtime.events import RuntimeEvent, TERMINAL_ERROR_EVENT_TYPES
 from jiuwenswarm.runtime.interaction import InteractionAnswerInput
 
 _INTERACTIONS = frozenset(
@@ -337,7 +337,7 @@ class DuplexController:
             event = item.event
             if event is None:
                 continue
-            if not event.ok or event.event_type in {"chat.error", "runtime.error"}:
+            if not event.ok or event.event_type in TERMINAL_ERROR_EVENT_TYPES:
                 observe(event)
                 return False
             if event.event_type in _INTERACTIONS:
@@ -399,6 +399,17 @@ class DuplexController:
         if self._input_task is not None:
             self._input_task.cancel()
             await asyncio.gather(self._input_task, return_exceptions=True)
+        if self._request is not None:
+            # Answers can hold the Host approval mutex while waiting for an
+            # output owner. Release them before public cancellation needs that
+            # mutex, keeping the root reader available to drain cancellation.
+            answers = [task for operation_id, task in self._streams.items()
+                       if operation_id != self._request.request_id]
+            for task in answers:
+                task.cancel()
+            # Keep these tasks for close_streams to report any close failure.
+            await asyncio.gather(*answers, return_exceptions=True)
+
 
     async def close_streams(self) -> None:
         self._stopping_streams = True

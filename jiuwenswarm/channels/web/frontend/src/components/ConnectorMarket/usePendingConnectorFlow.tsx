@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { equipmentListFilter } from '../../features/equipmentMarketplace';
 import { useConnectorStore } from '../../stores/connectorStore';
 import type { ConnectorConnectResponse, ConnectorSummary } from '../../types/connector';
 import { ConnectTokenModal } from './ConnectTokenModal';
@@ -30,8 +31,9 @@ export interface PendingConnectorFlow {
   active: boolean;
   tokenTarget: { name: string; response: ConnectorConnectResponse } | null;
   authTarget: { name: string; response: ConnectorConnectResponse } | null;
-  /** 开始对这组名单串行连接。 */
-  start: (names: string[]) => void;
+  /** 开始对这组名单串行连接。已有流程在跑（含停在授权弹窗等待用户输入）时拒绝新流程并
+   * 返回 false；调用方据返回值决定要不要点亮本地 busy 态，避免被拒绝的卡片卡在「连接中」。 */
+  start: (names: string[]) => boolean;
   /** 用户主动取消（关闭弹窗）：中止续跑，不调 onAllConnected。 */
   cancel: () => void;
   handleTokenCancel: () => void;
@@ -52,7 +54,12 @@ async function ensurePendingConnector(name: string): Promise<ConnectorConnectRes
   const store = useConnectorStore.getState();
   let connector = findStoredConnector(name);
   if (!connector) {
-    await store.loadList('builtin', { silent: true });
+    // Enterprise catalogue (filter=hub) requires source_id; align with ConnectorMarket
+    // index / MarketplacePage. Personal catalogSourceId stays null → undefined.
+    await store.loadList(equipmentListFilter('mcp', 'catalog'), {
+      silent: true,
+      sourceId: store.catalogSourceId || undefined,
+    });
     connector = findStoredConnector(name);
   }
   const assetId =
@@ -83,9 +90,19 @@ export function usePendingConnectorFlow(
   const [queue, setQueue] = useState<string[] | null>(null);
   const [tokenTarget, setTokenTarget] = useState<{ name: string; response: ConnectorConnectResponse } | null>(null);
   const [authTarget, setAuthTarget] = useState<{ name: string; response: ConnectorConnectResponse } | null>(null);
+  // 单飞守卫（2026-12-09 修并发交错）：一条连接链从 start 起到终结点（连完 / 硬失败 / 用户取消，
+  // 含停在授权弹窗等待输入的窗口）期间拒绝新的 start。两条链并发会交错覆写共享状态——后 start
+  // 的链把 queue 与 token/auth 弹窗顶掉（前一条等在弹窗里的连接器再也没人管）、前一条先收尾还会
+  // 把 onAllConnected 提前打出去，调用方据此认为全部连完而名单里的连接器静默没连。McpPickerDrawer
+  // 的连接按钮只 disable 自己那张卡，用户在 await 窗口内点另一张卡就能触发；部分调用方的
+  // start 调用点（如 AgentManagementPanel.handleReconnect）没有任何 active 检查。守卫用 ref
+  // 不用 state：connectNext 在第一个 await 前就同步 setQueue，commit 后的第二次点击看 state
+  // 也能拦，但不依赖这个批处理时序更稳。
+  const flowBusyRef = useRef(false);
 
   async function connectNext(remaining: string[]) {
     if (remaining.length === 0) {
+      flowBusyRef.current = false;
       setQueue(null);
       onAllConnected();
       return;
@@ -98,6 +115,7 @@ export function usePendingConnectorFlow(
       // 中止续跑，不重复展示错误（同款处理见 McpDetailPage.tsx handleInstall 的既有逻辑）。
       // onAborted 让调用方清掉驱动 effect 的 pending 名单，否则 effect 会反复重启这个流程
       // （2026-08-31 修死循环，见文件头注释）。
+      flowBusyRef.current = false;
       setQueue(null);
       onAborted?.('failed');
       return;
@@ -117,11 +135,15 @@ export function usePendingConnectorFlow(
   }
 
   function start(names: string[]) {
+    if (flowBusyRef.current) return false;
+    flowBusyRef.current = true;
     void connectNext(names);
+    return true;
   }
 
   function cancel() {
-    const wasActive = queue !== null || tokenTarget !== null || authTarget !== null;
+    const wasActive = flowBusyRef.current || queue !== null || tokenTarget !== null || authTarget !== null;
+    flowBusyRef.current = false;
     setQueue(null);
     setTokenTarget(null);
     setAuthTarget(null);

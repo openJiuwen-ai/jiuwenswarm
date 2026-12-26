@@ -114,6 +114,7 @@
 | `components/ConnectorMarket` | `connector-market` | 连接器市场;详情/创建/注册页;各类弹窗;卡片 |
 | `features/settings` | `settings` | 设置页;模块导航;各设置模块;渠道/模型列表/对话框 |
 | `features/auth` | `auth` | 登录页;登出按钮 |
+| `features/webuiExtensionsV2` | `web-extensions` | 页内扩展加载、视图和包生命周期 |
 | `components/subagent` | `subagent` | 子代理面板(紧凑/展开);列表+详情;活动列表 |
 | `components/AgentManagementPanel` | `agent-management` | Agent 管理面板;tabs+搜索+创建菜单 |
 | `components/SessionsPanel` | `sessions-panel` | 会话列表面板 |
@@ -132,6 +133,7 @@
 | `components/ExtensionsHubPanel` | `extensions-hub-panel` | 扩展中心面板 |
 | `components/HarnessPackagePanel` | `harness-package-panel` | harness 包面板 |
 | `components/UpdatePanel` | `update-panel` | 更新面板 |
+| `components/AppMarketPanel` | `app-market` | 应用市场、应用预览与资源展示 |
 | `components/BrowserPanel` | `browser-panel` | 浏览器面板 |
 | `components/DesktopBrowserPane` | `desktop-browser` | Electron 浏览器面板及成员页面切换 |
 | `components/ChannelsPanel` | `channels-panel` | 频道面板 |
@@ -143,6 +145,7 @@
 | `components/ModelProviderIcon` | `model-provider-icon` | 模型供应商图标 |
 | `components/Switch` | `switch` | 通用开关(无透传,调用处编号兜底,自身不加) |
 | `components/ui/PageCard` | `page-card` | 通用卡片;卡片右上角浮现主操作按钮(defaultButton) |
+| `components/ui/EntityHeader` | `entity-header` | 实体头部;标签行与溢出提示 |
 | `features/trajectory` | `trajectory` | 轨迹面板(zip/JSONL 归档流式导入/导出;保留期检查点播种;原始数据检视器;诊断与归因面板 `trajectory-diagnosis-*`) |
 | `features/trajectory` | `single-agent` | 单 Agent 工作台(chat/trajectory 双 tab 切换) |
 | `features/trajectory` | `team-trajectory` | 团队轨迹工作台(泳道视图) |
@@ -159,3 +162,5 @@
 | `features/A4PAuthorizationModal` | `a4p-authorization` | A4P 授权卡片及范围选择 |
 
 | `features/groupChat` | `group-chat` | 群聊创建、成员、公开消息、任务卡片与产物 |
+| `features/webui/presentation` | `webui-presentation` | 应用形态宿主; 悬浮启动器与关闭; 悬浮/桌面容器控制 |
+| `features/toolRevert` | `tool-revert` | 工具撤销抽屉(按轮列出操作);撤销单确认框;撤销结果 |

@@ -1,6 +1,6 @@
 import { createElement, useRef, useState, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
-import { Archive } from 'lucide-react';
+import { Archive, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '../../components/ui';
 import {
@@ -17,6 +17,7 @@ import {
   useCronStore,
   useGoalStore,
   useHarnessStore,
+  usePlanStore,
   useSessionStore,
   useSubagentStore,
   useTodoStore,
@@ -26,8 +27,12 @@ import {
 import type { ProjectInfo, Session } from '../../types';
 import { toDisplaySessionTitle } from '../../utils/documentMessage';
 import { forgetCreatedConversation } from '../state/newConversationLifecycle';
+import { deleteSessionViewport } from '../../features/chatTimeline/sessionViewportCache';
 import { DeleteDialog } from '../dialogs/Dialogs';
 import { ProjectArchiveDialog, resolveProjectArchiveSessionCount } from './ProjectArchiveDialog';
+import { projectCreateErrorKey } from './projectCreateErrors';
+import { isLikelyAbsolutePath } from '../../features/workspace/projectDirectoryPicker';
+import { ProjectDirectoryList, ProjectNameField, useProjectDirectories } from './ProjectDirectoryList';
 import type { SidebarMenuItem } from './SidebarMenu.types';
 import { getProjectMenuItems, getSessionMenuItems } from './sidebarMenuSchema';
 import DeleteIcon from '../../assets/work-mode/delete.svg?react';
@@ -54,7 +59,7 @@ export type SidebarMenuOptions =
     };
 
 type RenameTarget =
-  | { kind: 'project'; id: string; value: string }
+  | { kind: 'project'; id: string; value: string; primary: string; directories: string[]; directoryInfo?: ProjectInfo['directories']; revision?: string }
   | { kind: 'session'; id: string; value: string };
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
@@ -109,11 +114,22 @@ export async function toggleSessionPin(session: Session, translate: Translate): 
   try {
     await useWorkspaceStore.getState().pinSession(session.session_id, !session.pinned);
   } catch (error) {
-    toast.open({
-      content: `${translate('multiSession.project.pinFailed')}: ${error instanceof Error ? error.message : String(error)}`,
-      variant: 'error',
-      wide: true,
-    });
+    // 缺任务标识的存量 cron 会话被后端 FORBIDDEN 拒绝：给出可读原因而不是
+    // 生涩的通用失败文案（会话仍留在原列表，用户不会丢失入口）。
+    const code = getArchiveErrorCode(error);
+    if (code === 'PIN_METADATA_UNREADABLE') {
+      toast.open({ content: translate('multiSession.project.pinMetadataUnreadable'), variant: 'error' });
+    } else if (code === 'FORBIDDEN') {
+      toast.open({
+        content: translate('multiSession.project.errors.pinCronNoIdentity'),
+        variant: 'error',
+      });
+    } else {
+      toast.open({
+        content: `${translate('multiSession.project.pinFailed')}: ${error instanceof Error ? error.message : String(error)}`,
+        variant: 'error',
+      });
+    }
   } finally {
     refreshExpandedCronSessions();
   }
@@ -124,7 +140,6 @@ function openArchiveFailureToast(content: string) {
     content,
     variant: 'error',
     duration: 5,
-    wide: true,
   });
 }
 
@@ -158,7 +173,6 @@ function openArchiveSuccessToast(
     content: options.content,
     icon: createElement(Archive, { 'aria-hidden': true, size: 16, strokeWidth: 1.8 }),
     duration: 5,
-    wide: true,
     actions: [
       {
         label: translate('multiSession.project.archiveView'),
@@ -183,46 +197,79 @@ function openArchiveSuccessToast(
 function RenameDialog({
   title,
   initialValue,
+  project,
   placeholder,
   error,
   onCancel,
   onSubmit,
+  onRemove,
+  hidden = false,
 }: {
   title: string;
   initialValue: string;
+  project?: Extract<RenameTarget, { kind: 'project' }>;
   placeholder: string;
   error?: string | null;
   onCancel: () => void;
-  onSubmit: (value: string) => void;
+  onRemove?: () => void;
+  hidden?: boolean;
+  onSubmit: (value: string, directories?: string[], primary?: string) => void;
 }) {
   const { t } = useTranslation();
   const [value, setValue] = useState(initialValue);
+  const folders = useProjectDirectories(project?.primary, project?.directories);
+  const { primary, directories } = folders;
 
+  const NameInput = project ? ProjectNameField : 'input';
   return (
-    <div className="conversation-path-dialog-backdrop" role="presentation" data-testid="multi-session-path-dialog-backdrop">
+    <div className="conversation-path-dialog-backdrop" style={hidden ? { display: 'none' } : undefined} role="presentation" data-testid="multi-session-path-dialog-backdrop">
       <form
-        className="conversation-path-dialog"
+        className={project ? "conversation-path-dialog project-editor" : "conversation-path-dialog"}
         data-testid="multi-session-path-dialog"
-        onSubmit={(event) => {
+        onSubmit={async (event) => {
           event.preventDefault();
           const trimmed = value.trim();
-          if (trimmed) onSubmit(trimmed);
+          if (!trimmed || folders.busy) return;
+          if (!project) {
+            onSubmit(trimmed);
+            return;
+          }
+          const next = await folders.resolve();
+          if (!next || (project.primary && !next.primary)) return;
+          onSubmit(trimmed,
+            next.directories !== project.directories ? next.directories : undefined,
+            next.primary !== project.primary ? next.primary : undefined);
         }}
       >
+        {project && <button type="button" className="conversation-path-dialog__close" aria-label={t('common.close')} onClick={onCancel}>
+          <X size={16} aria-hidden />
+        </button>}
         <div className="conversation-path-dialog__title" data-testid="multi-session-path-dialog-title">{title}</div>
-        <input
+        <NameInput
+          id="multi-session-path-dialog-input"
           className="conversation-path-dialog__input"
           data-testid="multi-session-path-dialog-input"
+          readOnly={folders.checking}
           value={value}
           onChange={(event) => setValue(event.target.value)}
           placeholder={placeholder}
           maxLength={200}
           autoFocus
         />
+        {project && (
+          <ProjectDirectoryList draft={folders} primaryTestId="multi-session-project-edit-primary"
+            requireDirectory={Boolean(project.primary)} directoryInfo={project.directoryInfo} />
+        )}
+        {project && (folders.manualPath?.trim() || primary !== project.primary || directories.length !== project.directories.length
+          || directories.some((path, i) => path !== project.directories[i])) && (
+          <p className="project-editor__hint" role="status">{t('multiSession.project.newChatsOnly')}</p>
+        )}
         {error ? <div className="conversation-path-dialog__error" data-testid="multi-session-path-dialog-error">{error}</div> : null}
         <div className="conversation-path-dialog__actions" data-testid="multi-session-path-dialog-actions">
+          {onRemove && <button type="button" className="conversation-project-remove-action" onClick={onRemove} disabled={folders.checking}
+            data-testid="multi-session-project-edit-remove">{t('multiSession.project.removeProject')}</button>}
           <button type="button" onClick={onCancel} data-testid="multi-session-path-dialog-cancel">{t('multiSession.project.cancel')}</button>
-          <button type="submit" disabled={!value.trim()} data-testid="multi-session-path-dialog-confirm">{t('multiSession.project.confirm')}</button>
+          <button type="submit" disabled={folders.busy || !value.trim() || (!!project?.primary && !primary.trim())} data-testid="multi-session-path-dialog-confirm">{t(project ? 'common.save' : 'multiSession.project.confirm')}</button>
         </div>
       </form>
     </div>
@@ -325,6 +372,11 @@ export function useSidebarMenu(options: SidebarMenuOptions): {
     useTodoStore.getState().removeRuntime(sessionId);
     useHarnessStore.getState().removeRuntime(sessionId);
     useGoalStore.getState().removeRuntime(sessionId);
+    // Plan 模式的 runtime（active、pendingExplicitEntry）也按 session 挂在内存里，
+    // 侧边栏删除漏掉它会让已删会话的 plan 状态永久残留；App.tsx 的
+    // handleTeamSessionsDeleted 删除路径已包含这条，这里对齐补齐。
+    usePlanStore.getState().removeRuntime(sessionId);
+    deleteSessionViewport(sessionId);
   }
 
   async function archiveSessionAction(session: Session) {
@@ -381,19 +433,24 @@ export function useSidebarMenu(options: SidebarMenuOptions): {
     leaveIfActive(session.session_id);
   }
 
-  async function submitRename(value: string) {
+  async function submitRename(value: string, directories?: string[], primary?: string) {
     if (!renameTarget) return;
     setRenameError(null);
     try {
       if (renameTarget.kind === 'project') {
-        await renameProject(renameTarget.id, value);
+        if ([primary, ...(directories ?? [])].some((path) => path && !isLikelyAbsolutePath(path))) {
+          setRenameError(t('multiSession.project.absolutePathError'));
+          return;
+        }
+        await renameProject(renameTarget.id, value, directories, primary, renameTarget.revision);
       } else {
         await renameSession(renameTarget.id, value);
         refreshExpandedCronSessions();
       }
       setRenameTarget(null);
     } catch (error) {
-      setRenameError(error instanceof Error ? error.message : String(error));
+      const key = projectCreateErrorKey(error);
+      setRenameError(key ? t(key) : error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -413,6 +470,7 @@ export function useSidebarMenu(options: SidebarMenuOptions): {
       const projectId = deleteProjectTarget.project_id;
       if (projectAction === 'delete') {
         const removed = await removeProject(projectId);
+        setRenameTarget((target) => target?.kind === 'project' && target.id === projectId ? null : target);
         if (options.type === 'project') options.onRemoved?.(projectId);
         // 项目下没有定时任务时只提示“项目已移除”；字段缺失（旧网关）沿用原文案。
         toast.open({
@@ -518,7 +576,8 @@ export function useSidebarMenu(options: SidebarMenuOptions): {
     <>
       {renameTarget ? (
         <RenameDialog
-          title={t('multiSession.project.rename')}
+          title={t(renameTarget.kind === 'project' ? 'multiSession.project.editProject' : 'multiSession.project.rename')}
+          project={renameTarget.kind === 'project' ? renameTarget : undefined}
           initialValue={renameTarget.value}
           placeholder={t('multiSession.project.renamePlaceholder')}
           error={renameError}
@@ -526,7 +585,16 @@ export function useSidebarMenu(options: SidebarMenuOptions): {
             setRenameError(null);
             setRenameTarget(null);
           }}
-          onSubmit={(value) => void submitRename(value)}
+          onSubmit={submitRename}
+          hidden={Boolean(deleteProjectTarget)}
+          onRemove={options.type === 'project' && renameTarget.kind === 'project' && !isDefaultProject(options.project)
+            ? () => {
+                setProjectAction('delete');
+                setDeleteProjectError(null);
+                setDeleteProjectNotice(null);
+                setDeleteProjectTarget(options.project);
+              }
+            : undefined}
         />
       ) : null}
       {deleteProjectTarget && projectAction === 'archive' ? (
@@ -617,7 +685,14 @@ export function useSidebarMenu(options: SidebarMenuOptions): {
     pin: () => { void pinProject(project.project_id, !project.pinned); },
     rename: () => {
       setRenameError(null);
-      setRenameTarget({ kind: 'project', id: project.project_id, value: project.name });
+      setRenameTarget({
+        kind: 'project', id: project.project_id, value: project.name,
+        primary: project.directories?.find((folder) => folder.is_primary)?.path ?? project.project_dir,
+        directories: project.directories?.filter((folder) => !folder.is_primary).map((folder) => folder.path)
+          ?? project.additional_dirs ?? [],
+        directoryInfo: project.directories,
+        revision: project.edit_revision,
+      });
     },
     delete: () => {
       setProjectAction('delete');

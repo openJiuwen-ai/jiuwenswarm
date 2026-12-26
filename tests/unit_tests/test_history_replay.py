@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import Mock
@@ -34,6 +35,15 @@ def stored(tmp_path, monkeypatch):
 
 def user(text="question", rid="old", channel="web"):
     return {"role": "user", "request_id": rid, "id": rid, "channel_id": channel, "content": text}
+
+
+def test_restore_stable_file_after_modification_time_is_updated(stored):
+    sid, path, write = stored
+    record = user()
+    write([record])
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns - 2_000_000_000))
+    assert replay.read_history_replay(sid).records == [record]
 
 
 def test_large_audit_events_do_not_become_restored_context(stored, monkeypatch):
@@ -89,6 +99,67 @@ def test_corrupt_line_never_returns_an_earlier_valid_prefix(stored):
         out.write(b'{"role":broken}\n')
     with pytest.raises(replay.HistoryReplayError, match="JSONDecodeError"):
         replay.read_history_replay(sid)
+
+
+def test_truncated_tail_from_concurrent_append_retries_and_converges(stored, monkeypatch):
+    sid, path, write = stored
+    write([user()])
+    appended = user("racing input", "current")
+    line = json.dumps(appended, ensure_ascii=False).encode("utf-8")
+    with path.open("ab") as out:
+        out.write(line[:len(line) // 2])
+    sleeps = []
+
+    def finish_append_during_backoff(_seconds):
+        sleeps.append(_seconds)
+        with path.open("ab") as out:
+            out.write(line[len(line) // 2:])
+
+    monkeypatch.setattr(replay.time, "sleep", finish_append_during_backoff)
+    batch = replay.read_history_replay(sid)
+    assert batch.records == [user(), appended]
+    assert sleeps == [0.05]
+
+
+def test_truncated_tail_does_not_retry_a_cursor_read(stored, monkeypatch):
+    sid, path, write = stored
+    write([user()])
+    cursor = replay.read_history_replay(sid).cursor
+    line = json.dumps(user("racing input", "current")).encode("utf-8")
+    with path.open("ab") as out:
+        out.write(line[:len(line) // 2])
+
+    def no_retry(_seconds):
+        raise AssertionError("cursor reads keep the single-attempt semantics")
+
+    monkeypatch.setattr(replay.time, "sleep", no_retry)
+    with pytest.raises(replay.HistoryReplayError, match="HISTORY_RESTORE_CHANGED"):
+        replay.read_history_replay(sid, cursor=cursor)
+
+
+def test_backoff_releases_the_global_read_slot(stored, monkeypatch):
+    sid, path, write = stored
+    write([user()])
+    appended = user("racing input", "current")
+    line = json.dumps(appended, ensure_ascii=False).encode("utf-8")
+    with path.open("ab") as out:
+        out.write(line[:len(line) // 2])
+    seen = {}
+
+    def inspect_slot_during_backoff(_seconds):
+        first = replay._READ_SLOTS.acquire(blocking=False)
+        second = replay._READ_SLOTS.acquire(blocking=False)
+        seen["all_free"] = first and second
+        for acquired in (first, second):
+            if acquired:
+                replay._READ_SLOTS.release()
+        with path.open("ab") as out:
+            out.write(line[len(line) // 2:])
+
+    monkeypatch.setattr(replay.time, "sleep", inspect_slot_during_backoff)
+    batch = replay.read_history_replay(sid)
+    assert seen["all_free"] is True, "a backing-off reader must hold no read slot"
+    assert batch.records == [user(), appended]
 
 
 def test_voice_cursor_skips_known_text_only_appends_and_reads_only_new_speech(stored, monkeypatch):
@@ -196,7 +267,7 @@ async def test_voice_import_failure_rolls_back_context_snapshot_and_cursor(store
     from openjiuwen.core.context_engine import ContextEngine, ContextEngineConfig
     from openjiuwen.core.context_engine.token.string_length_counter import StringLengthCounter
     from openjiuwen.core.foundation.llm import UserMessage
-    from jiuwenswarm.extensions.video_duplex.backend import conversation_context as sync
+    from jiuwenswarm.server.runtime.session import conversation_context as sync
 
     sid, path, write = stored
     write([user("typed input")])
@@ -229,3 +300,19 @@ async def test_voice_import_failure_rolls_back_context_snapshot_and_cursor(store
     assert [message.content for message in context.get_messages()] == ["typed input", "My project is Cedar"]
     await sync.sync_conversation_context(agent, sid)
     assert len(context.get_messages()) == 2
+
+
+def test_only_current_user_hint_checks_boundary_and_file_identity(tmp_path):
+    path = tmp_path / "history.jsonl"
+    record = {"role": "user", "request_id": "now", "content": "中\n文"}
+    history._append_record_unfenced(path, record)
+    assert json.loads(path.read_bytes()) == record
+    assert replay.is_only_user_turn(path, path.stat(), "now")
+    assert not replay.is_only_user_turn(path, path.stat(), "previous")
+
+    # External writes are not required to call the cache invalidator.
+    with path.open("ab") as stream:
+        stream.write(b'{"role":"assistant"}\n')
+    assert not replay.is_only_user_turn(path, path.stat(), "now")
+    history._append_record_unfenced(path, record)
+    assert not replay.is_only_user_turn(path, path.stat(), "now")

@@ -901,7 +901,7 @@ async def test_server_dispatches_dingtalk_without_personal_chat(monkeypatch):
     server = object.__new__(module.AgentWebSocketServer)
     server._ensure_persistent_group_fanout = AsyncMock(return_value=SimpleNamespace(dingtalk_inbound=inbound))
     sender = AsyncMock()
-    monkeypatch.setattr(module, "send_wire_payload", sender)
+    monkeypatch.setattr("jiuwenswarm.server.agent_ws_server.send_wire_payload", sender)
     request = e2a_to_agent_request(E2AEnvelope(request_id="test-transport", channel="dingtalk",
         method=ReqMethod.JIUWENMATE_DINGTALK_INBOUND.value, params={"event": _event().to_payload()}))
     await server.dispatch_parsed_request(object(), request, asyncio.Lock())
@@ -966,7 +966,7 @@ async def _call(web, method, params):
 
 
 @pytest.mark.asyncio
-async def test_binding_moves_the_legacy_app_into_the_list_and_settings_edits_keep_it(web):
+async def test_binding_moves_the_legacy_app_and_personal_settings_leave_it_untouched(web):
     web.seed({"enabled": True, "client_id": "ordinary", "client_secret": "fake-old", "api_base": "https://example.invalid",
               "last_sender_id": "staff-old"})
     bound = await _call(web, "channel.dingtalk.bind_agent", {
@@ -981,16 +981,20 @@ async def test_binding_moves_the_legacy_app_into_the_list_and_settings_edits_kee
     assert saved["apps"][1]["persistent_agent_id"] == "agent-app-dingtalk"
     edited = await _call(web, "channel.dingtalk.set_conf", {"apps": [
         {"client_id": "ordinary", "allow_from": ["staff-test"], "enabled": True},
-        {"client_id": "app-dingtalk", "enabled": False},
     ]})
     assert edited["ok"] is True
     ordinary, jm = web.saved()["apps"]
     assert ordinary["allow_from"] == ["staff-test"] and ordinary["client_secret"] == "fake-old"
     assert jm["persistent_agent_id"] == "agent-app-dingtalk" and jm["client_secret"] == "fake-secret"
-    assert jm["enabled"] is False
+    assert jm["enabled"] is True
+    refused = await _call(web, "channel.dingtalk.set_conf", {"apps": [
+        {"client_id": "ordinary"}, {"client_id": "app-dingtalk", "enabled": False},
+    ]})
+    assert refused["ok"] is False and refused["code"] == "CHANNEL_BOUND_TO_EMPLOYEE"
+    assert web.saved()["apps"][1]["enabled"] is True
     assert web.cm.configs["dingtalk"] == dict(web.saved())
     listing = await _call(web, "channel.dingtalk.get_conf", {})
-    assert [app["client_id"] for app in listing["payload"]["config"]["apps"]] == ["ordinary", "app-dingtalk"]
+    assert [app["client_id"] for app in listing["payload"]["config"]["apps"]] == ["ordinary"]
 
 
 @pytest.mark.asyncio
@@ -1000,7 +1004,7 @@ async def test_deleting_one_app_keeps_the_others_and_another_app_adds_a_connecti
         {"client_id": "jm-a", "client_secret": "fake", "persistent_agent_id": "agent-jm-a"},
         {"client_id": "jm-b", "client_secret": "fake", "persistent_agent_id": "agent-jm-b"},
     ], "last_sender_id": "staff-old"})
-    assert (await _call(web, "channel.dingtalk.set_conf", {"apps": [{"client_id": "jm-a"}, {"client_id": "jm-b"}]}))["ok"]
+    assert (await _call(web, "channel.dingtalk.set_conf", {"apps": []}))["ok"]
     saved = web.saved()
     assert [app["client_id"] for app in saved["apps"]] == ["jm-a", "jm-b"] and "last_sender_id" not in saved
     # Another app for the same colleague is another connection with its own agent; jm-a stays.
@@ -1057,26 +1061,29 @@ async def test_a_malformed_allowlist_survives_binding_and_blocks_a_client_id_cha
     assert ordinary["allow_from"] == "staff-only" and jm["allow_from"] == []
     # The settings page omits a malformed allowlist; under another client_id it would be an unrestricted new app.
     renamed = await _call(web, "channel.dingtalk.set_conf", {"apps": [
-        {"client_id": "ordinary-new", "client_secret": "fake"}, {"client_id": "app-a"},
+        {"client_id": "ordinary-new", "client_secret": "fake"},
     ]})
     assert renamed["ok"] is False and renamed["code"] == "BAD_REQUEST"
     assert [app["client_id"] for app in web.saved()["apps"]] == ["ordinary", "app-a"]
 
 
 @pytest.mark.asyncio
-async def test_overlapping_restarts_leave_every_saved_app_registered():
-    from agent_gateway.channel_manager.im_platforms.dingtalk.lifecycle import DingTalkChannelSet
+async def test_overlapping_restarts_leave_every_saved_app_registered(monkeypatch):
+    from agent_gateway.application.optional_channels import OptionalChannels
+    from agent_gateway.startup.deployment_profile import DeploymentProfile
 
-    apps = [{"client_id": client_id, "client_secret": "fake", "persistent_agent_id": agent_id}
-            for client_id, agent_id in (("ordinary", ""), ("app-a", "agent-a"), ("app-b", "agent-b"))]
-    gateway, created, stopped = ChannelManager(SimpleNamespace()), [], []
+    apps = [
+        {"enabled": True, "client_id": client_id, "client_secret": "fake", "persistent_agent_id": agent_id}
+        for client_id, agent_id in (("ordinary", ""), ("app-a", "agent-a"), ("app-b", "agent-b"))
+    ]
+    gateway = ChannelManager(SimpleNamespace())
+    started, stopped, updates = [], [], []
     stopping, release = asyncio.Event(), asyncio.Event()
+    keep_running = asyncio.Event()
 
-    def create(settings):
-        channel = DingTalkChannel(DingTalkConfig.model_validate(settings), MagicMock(spec=RobotMessageRouter))
-        channel.start = AsyncMock()
-        created.append(channel)
-        return channel
+    async def start(channel):
+        started.append(channel)
+        await keep_running.wait()
 
     async def stop(channel):
         stopped.append(channel)
@@ -1084,21 +1091,49 @@ async def test_overlapping_restarts_leave_every_saved_app_registered():
             stopping.set()
             await release.wait()
 
-    channels = DingTalkChannelSet(gateway, create_channel=create, stop_channel=stop,
-                                  api_base="https://example.invalid", oapi_base="https://example.invalid")
-    gateway.set_config_callback(lambda conf: channels.restart())
-    await gateway.set_conf("dingtalk", {"apps": apps[:1]})
-    # Binding A is still stopping the old channel when binding B saves A and B.
-    first = asyncio.create_task(gateway.set_conf("dingtalk", {"apps": apps[:2]}))
-    await stopping.wait()
-    second = asyncio.create_task(gateway.set_conf("dingtalk", {"apps": apps}))
-    await settle(lambda: len(gateway.get_conf("dingtalk")["apps"]) == 3)
-    release.set()
-    await asyncio.gather(first, second)
-    registered = gateway.get_channels_by_id("dingtalk")
-    assert sorted(channel.persistent_app_id for channel in registered) == ["app-a", "app-b", "ordinary"]
-    # Every started channel is either still registered or was stopped; none keeps running unregistered.
-    assert all((channel in registered) != (channel in stopped) for channel in created)
+    monkeypatch.setattr(DingTalkChannel, "start", start)
+    monkeypatch.setattr(DingTalkChannel, "stop", stop)
+    channels = OptionalChannels(
+        channel_manager=gateway,
+        message_handler=SimpleNamespace(),
+        im_inbound=object(),
+        im_outbound=object(),
+        agent_server_ext=SimpleNamespace(),
+        web_channel=SimpleNamespace(),
+        initial_channels_conf={},
+        homepage_request_dispatched=asyncio.Event(),
+        schedule_agent_prewarm_sync=MagicMock(),
+        log_stage=MagicMock(),
+        deployment_profile=DeploymentProfile(
+            edition="personal",
+            runtime_profile="",
+            client_mode="websocket",
+            agent_client_type="websocket",
+        ),
+    )
+    channels.install()
+    try:
+        # Changing the default app's credentials forces a restart alongside the new binding.
+        initial_app = {**apps[0], "client_secret": "old-fake"}
+        await gateway.set_conf("dingtalk", {"apps": [initial_app]})
+        await settle(lambda: len(started) == 1)
+        updates.append(asyncio.create_task(gateway.set_conf("dingtalk", {"apps": apps[:2]})))
+        await asyncio.wait_for(stopping.wait(), timeout=2)
+        updates.append(asyncio.create_task(gateway.set_conf("dingtalk", {"apps": apps})))
+        await settle(lambda: len(gateway.get_conf("dingtalk")["apps"]) == 3)
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*updates), timeout=2)
+
+        registered = gateway.get_channels_by_id("dingtalk")
+        assert sorted(channel.persistent_app_id for channel in registered) == ["app-a", "app-b", "ordinary"]
+        await settle(lambda: all(channel in started for channel in registered))
+        assert all((channel in registered) != (channel in stopped) for channel in started)
+    finally:
+        release.set()
+        for update in updates:
+            update.cancel()
+        await asyncio.gather(*updates, return_exceptions=True)
+        await channels.stop_channels()
 
 
 @pytest.mark.parametrize("refuse,code", [("NOT_FOUND", "NOT_FOUND"), (None, "SERVICE_UNAVAILABLE")])

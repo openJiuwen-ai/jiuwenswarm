@@ -1,3 +1,4 @@
+import { sessionEnvironment } from "./session-options.js";
 import type { AutocompleteItem } from "@mariozechner/pi-tui";
 import type { ClientMode } from "../../modes.js";
 import { formatModeForDisplay, isTeamMode } from "../../modes.js";
@@ -8,9 +9,13 @@ import { CommandKind, type CommandContext, type SlashCommand } from "../types.js
 export async function switchMode(
   ctx: CommandContext,
   nextMode: ClientMode,
-  options: { announce?: boolean } = {},
+  options: { announce?: boolean; projectDir?: string } = {},
 ): Promise<boolean> {
   const currentMode = ctx.mode;
+  if (!options.projectDir && sessionEnvironment(currentMode) !== sessionEnvironment(nextMode)) {
+    ctx.addItem(makeItem(ctx.sessionId, "error", "Use /new --work or /new --code [directory] to change the session environment."));
+    return false;
+  }
   if (currentMode !== nextMode && isTeamMode(currentMode) && ctx.hasRunningTeamTasks?.()) {
     const displayNextMode = formatModeForDisplay(nextMode);
     const answers = await ctx.askQuestions(
@@ -35,9 +40,10 @@ export async function switchMode(
     ctx.sendEventOnly("chat.interrupt", { intent: "cancel", mode: currentMode });
   }
 
-  // Update locally before the async round-trip so an immediately following
-  // message is dispatched with the new mode. The backend call remains
-  // best-effort because chat.send also carries the active mode.
+  if (options.projectDir) {
+    await ctx.request("session.rebind_project", { session_id: ctx.sessionId, project_dir: options.projectDir });
+  }
+  // TUI sends the selected mode with the next chat request.
   ctx.setMode(nextMode);
   // 进入 plan 态时标记显式入口（与 /plan 命令一致）。这样随后 chat.send 会携带
   // plan_entry_source=slash_command，放行后端防重入闸门；否则 /mode plan 在
@@ -49,11 +55,6 @@ export async function switchMode(
     ctx.addItem(
       makeItem(ctx.sessionId, "info", `Mode set to ${formatModeForDisplay(nextMode)}`, "m"),
     );
-  }
-  try {
-    await ctx.request("mode.set", { mode: nextMode });
-  } catch {
-    // Some backends still accept mode only on chat.send.
   }
   return true;
 }
@@ -89,22 +90,28 @@ const MODE_ALIASES: Record<string, ClientMode> = {
 };
 
 /** Resolve a user-facing `/mode` token to the canonical runtime mode. */
-export function resolveModeTarget(requestedMode: string): ClientMode | undefined {
-  return MODE_ALIASES[requestedMode.trim()];
+export function resolveModeTarget(requestedMode: string, currentMode?: ClientMode): ClientMode | undefined {
+  const token = requestedMode.trim();
+  if (currentMode && ["agent", "team", "plan", "team.normal"].includes(token)) {
+    const role = token === "plan" ? currentMode.split(".")[0] : token.startsWith("team") ? "team" : "agent";
+    const phase = token === "plan" || currentMode.endsWith(".plan") ? "plan" : "normal";
+    return `${role}.${sessionEnvironment(currentMode)}.${phase}` as ClientMode;
+  }
+  return MODE_ALIASES[token];
 }
 
 /**
  * TUI `/mode` 树形展示；两段分组（agent / team），每段下挂 work / code 两项。
  * `.plan` 段统一走 `/plan` 命令对称退出，不出现在此候选词中。
- * pi-tui `AutocompleteItem` 不支持 `disabled`/`header`，组头 `value` 兜底为组首子项，
- * 即"选中组头 = 切组首"。
+ * Group selections keep the role alias so resolution preserves the current
+ * environment and plan phase. Explicit child entries retain their full mode.
  */
 export function buildModeAutocompleteItems(): AutocompleteItem[] {
   return [
-    { value: "agent.work", label: "agent" },
+    { value: "agent", label: "agent" },
     { value: "agent.work", label: "  agent.work" },
     { value: "agent.code", label: "  agent.code" },
-    { value: "team.work", label: "team" },
+    { value: "team", label: "team" },
     { value: "team.work", label: "  team.work" },
     { value: "team.code", label: "  team.code" },
   ];
@@ -141,7 +148,7 @@ export function createModeCommand(): SlashCommand {
         );
         return;
       }
-      const nextMode = resolveModeTarget(requestedMode);
+      const nextMode = resolveModeTarget(requestedMode, ctx.mode);
       if (!nextMode) {
         ctx.addItem(
           makeItem(

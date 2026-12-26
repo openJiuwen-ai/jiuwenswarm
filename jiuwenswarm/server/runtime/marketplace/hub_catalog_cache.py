@@ -28,8 +28,9 @@ _ALLOWED = frozenset(
         'catalog_kind items skills success query count source category_id category_name plugin_type skill_type '
         'request_id user_id complete has_more total page page_size asset_id kind package_name '
         'display_name short_description public_latest_version icon_uri tags name summary version '
-        'author category native_score updated_at is_team_skill short_desc latest_version score '
-        'publisher_name install_count like_count view_count id description icon groups title'
+        'author category native_score updated_at update_time is_team_skill short_desc latest_version score '
+        'publisher_id publisher_name install_count like_count view_count star_count hot_score '
+        'id description icon groups title'
     ).split()
 )
 
@@ -51,8 +52,10 @@ def safe_metadata(value, depth=0):
     if depth > 8:
         return None
     if isinstance(value, dict):
-        return {k: safe_metadata(v, depth + 1) for k, v in value.items()
-                if k in _ALLOWED and not _unsafe_url_leaf(v)}
+        # Allowed keys always survive with a blanked value instead of being dropped:
+        # cards promise a fixed field set (e.g. icon_uri), and a signed URL that no
+        # longer fits the cache must read as "no icon", not as a missing key.
+        return {k: safe_metadata(v, depth + 1) for k, v in value.items() if k in _ALLOWED}
     if isinstance(value, (list, tuple)):
         return [safe_metadata(v, depth + 1) for v in value[:10000] if not _unsafe_url_leaf(v)]
     if isinstance(value, str):
@@ -238,7 +241,7 @@ def catalog_memory_scope(base_url, credentials, context=None):
 
 
 def get_hub_catalog_cache():
-    from jiuwenswarm.common.utils import get_workspace_dir
+    from jiuwenswarm.common.paths import get_workspace_dir
     path = get_workspace_dir() / 'cache' / 'marketplace' / 'catalog-cache.sqlite'
     key = (str(path), id(asyncio.get_running_loop()))
     if key not in _caches or _caches[key].closed:
@@ -275,7 +278,7 @@ async def cached_asset_catalog(port, kind, *, refresh=False, preload=False):
                 scope = secrets.token_hex(16)
             identity = catalog_memory_scope(base_url, credentials, scope)
 
-    key = json.dumps([identity, kind, 'search_assets_thumbnails_v1', '', 1, 100])
+    key = json.dumps([identity, kind, 'search_assets_thumbnails_v3', '', 1, 100])
 
     async def loader():
         items, seen = [], set()
@@ -325,9 +328,30 @@ async def cached_asset_catalog(port, kind, *, refresh=False, preload=False):
             "icon_uri",
             "package_name",
             "category_name",
+            "category_id",
+            "publisher_name",
         ):
             value = item.get(name)
             fields[name] = value if isinstance(value, str) else ""
+        update_time = item.get('update_time')
+        fields['update_time'] = (
+            update_time
+            if isinstance(update_time, int) and not isinstance(update_time, bool)
+            else 0
+        )
+        for name in ("install_count", "view_count", "like_count", "star_count"):
+            value = item.get(name)
+            fields[name] = (
+                value
+                if isinstance(value, int) and not isinstance(value, bool)
+                else 0
+            )
+        hot_score = item.get('hot_score')
+        fields['hot_score'] = (
+            float(hot_score)
+            if isinstance(hot_score, (int, float)) and not isinstance(hot_score, bool)
+            else 0.0
+        )
         tags = item.get('tags')
         fields['tags'] = tuple(tag for tag in tags if isinstance(tag, str)) if isinstance(tags, (list, tuple)) else ()
         items.append(HubAssetSummary(kind=kind, asset_id=asset_id, **fields))
@@ -360,10 +384,10 @@ async def start_hub_catalog_preload(skill_manager=None):
 
     Skill Plaza home keys are swarmskill/skill × top_k=6 (see useHubMarketplace).
     """
-    from .hub_asset_port import create_default_hub_asset_port
-    port = create_default_hub_asset_port()
+    from .hub_asset_port import create_package_hub_port
+
     for kind in ('agent_template', 'agent_group', 'plugin', 'mcp'):
-        await cached_asset_catalog(port, kind, preload=True)
+        await cached_asset_catalog(create_package_hub_port(kind), kind, preload=True)
     if skill_manager is None:
         return
 

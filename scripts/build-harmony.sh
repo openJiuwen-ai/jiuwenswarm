@@ -100,6 +100,9 @@ if [ ! -d "$JWS_PKG_DIR" ]; then
     exit 1
 fi
 
+# The HNP reuses a Python installation. Replace stale plugins and their digests together.
+python3 "${JIUWENSWARM_REPO}/scripts/build_config.py" --stage-harmony-resources "$JWS_PKG_DIR"
+
 # 拷贝 frontend/dist 到 HNP 的 jiuwenswarm 包内
 FRONTEND_DIST_DEST="${JWS_PKG_DIR}/channels/web/frontend/dist"
 echo "目标路径: $FRONTEND_DIST_DEST"

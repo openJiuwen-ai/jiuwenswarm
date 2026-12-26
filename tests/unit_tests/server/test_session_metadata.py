@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from importlib import import_module
 import threading
 import time
@@ -37,8 +38,40 @@ def sessions_dir(tmp_path, monkeypatch):
 
 
 
+def test_session_lists_skip_prewarm_marker_directory(sessions_dir: Path) -> None:
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        collect_all_sessions_metadata,
+        get_all_sessions_metadata,
+    )
+
+    (sessions_dir / ".prewarm").mkdir()
+    (sessions_dir / "legacy.session").mkdir()
+
+    sessions, total = get_all_sessions_metadata(limit=1)
+    assert total == 1
+    assert [session["session_id"] for session in sessions] == ["legacy.session"]
+    assert [session["session_id"] for session in collect_all_sessions_metadata()] == ["legacy.session"]
+
+
 def _read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_legacy_evaluation_session_reads_as_normal(sessions_dir):
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        get_session_metadata,
+        normalize_switchable_session_mode,
+    )
+
+    session_dir = sessions_dir / "legacy-evaluation"
+    session_dir.mkdir()
+    path = session_dir / "metadata.json"
+    path.write_text(json.dumps({"mode": "minimal", "work_mode": "code"}), encoding="utf-8")
+
+    assert get_session_metadata(session_dir.name, enable_writeback=False)["mode"] == "normal"
+    assert _read_json(path)["mode"] == "minimal"
+    assert normalize_switchable_session_mode("normal") is None
+    assert normalize_switchable_session_mode("minimal") is None
 
 
 @pytest.mark.parametrize("backend", ["server.runtime"])
@@ -110,6 +143,52 @@ class TestAutoTitle:
         assert _auto_title("") == ""
         assert _auto_title("   ") == ""
 
+    @staticmethod
+    def test_strips_upload_block_keeps_user_query():
+        from jiuwenswarm.server.runtime.session.session_metadata import _auto_title
+
+        assert _auto_title("总结\n【上传文档】\n@/x/a.pdf") == "总结"
+
+    @staticmethod
+    def test_pure_upload_uses_basename():
+        from jiuwenswarm.server.runtime.session.session_metadata import _auto_title
+
+        assert _auto_title("【上传文档】\n@/.../todo.json") == "todo.json"
+
+    @staticmethod
+    def test_collapsed_upload_title_uses_basename():
+        from jiuwenswarm.server.runtime.session.session_metadata import _auto_title
+
+        assert _auto_title("【上传文档】 @/.../todo.json") == "todo.json"
+
+    @staticmethod
+    def test_collapsed_upload_after_query_keeps_query():
+        from jiuwenswarm.server.runtime.session.session_metadata import _auto_title
+
+        assert _auto_title("总结 【上传文档】 @/x/a.pdf") == "总结"
+
+    @staticmethod
+    def test_quoted_upload_path_basename():
+        from jiuwenswarm.server.runtime.session.session_metadata import _auto_title
+
+        assert _auto_title('【上传文档】\n@"/u/my brief.pdf"') == "my brief.pdf"
+
+    @staticmethod
+    def test_preserves_inline_upload_marker_in_query():
+        from jiuwenswarm.server.runtime.session.session_metadata import _auto_title
+
+        text = "请解释“【上传文档】”这个词在普通文本中的含义"
+        assert _auto_title(text) == text
+
+    @staticmethod
+    def test_strips_english_upload_and_asset_headers():
+        from jiuwenswarm.server.runtime.session.session_metadata import _auto_title
+
+        assert _auto_title("summarize\n[Uploaded documents]\n@/x/a.pdf") == "summarize"
+        assert _auto_title("[Uploaded documents]\n@/uploads/todo.json") == "todo.json"
+        assert _auto_title("use the fox\n\n[Referenced assets]\n@fox = C:/a/fox.png (image)") == "use the fox"
+        assert _auto_title("用一下狐狸\n\n[引用素材]\n@fox = C:/a/fox.png (image)") == "用一下狐狸"
+
 
 @pytest.mark.parametrize("initialized", [True, False], ids=["existing-session", "implicit-create"])
 @pytest.mark.parametrize(
@@ -128,10 +207,14 @@ class TestAutoTitle:
         ("/debug", "/debug"),
         ("/debug   ", "/debug"),
         ("ordinary message", "ordinary message"),
+        ("总结\n【上传文档】\n@/x/a.pdf", "总结"),
+        ("【上传文档】\n@/.../todo.json", "todo.json"),
+        ("【上传文档】 @/.../todo.json", "todo.json"),
     ],
     ids=[
         "debug", "whitespace", "injected-tags", "truncate", "literal",
         "lookalike", "bare", "bare-spaces", "ordinary",
+        "upload-with-query", "pure-upload", "collapsed-upload",
     ],
 )
 def test_auto_title_strips_only_debug_directive(sessions_dir, initialized, user_content, expected_title):
@@ -312,6 +395,43 @@ class TestUpdateSessionMetadata:
             sessions_dir / "sess_agent_group" / "metadata.json"
         )
         assert data["agent_group_name"] == "sample-expert-group"
+
+    @staticmethod
+    def test_is_paused_overwrite_and_default_unchanged(sessions_dir):
+        """is_paused 覆盖写；未传时不改动已有值。"""
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            init_session_metadata,
+            update_session_metadata,
+        )
+
+        init_session_metadata(session_id="sess_paused", channel_id="web")
+        update_session_metadata(
+            session_id="sess_paused",
+            is_paused=True,
+            touch_last_message_at=False,
+            sync_write=True,
+        )
+        data = _read_json(sessions_dir / "sess_paused" / "metadata.json")
+        assert data["is_paused"] is True
+
+        update_session_metadata(
+            session_id="sess_paused",
+            increment_message_count=True,
+            touch_last_message_at=False,
+            sync_write=True,
+        )
+        data = _read_json(sessions_dir / "sess_paused" / "metadata.json")
+        assert data["is_paused"] is True
+        assert data["message_count"] == 1
+
+        update_session_metadata(
+            session_id="sess_paused",
+            is_paused=False,
+            touch_last_message_at=False,
+            sync_write=True,
+        )
+        data = _read_json(sessions_dir / "sess_paused" / "metadata.json")
+        assert data["is_paused"] is False
 
     @staticmethod
     def test_agent_group_display_identity_is_written_once(sessions_dir):
@@ -1896,15 +2016,17 @@ class TestSyncChatRequestMetadata:
 
     @staticmethod
     def test_creates_metadata_when_missing(sessions_dir, clean_model_env):
-        """不先 init，直接 _sync → 经 sync 兜底新建分支创建"""
+        """不先 init，直接 _sync → 聊天轮次经 sync 兜底新建分支创建"""
         from jiuwenswarm.server.agent_ws_server import _sync_chat_request_metadata
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
         )
+        from jiuwenswarm.common.schema.message import ReqMethod
 
         req = _make_agent_request(
             params={"model_name": "glm-5", "mode": "code", "project_dir": "E:\\newproj"},
             session_id="s_new",
+            req_method=ReqMethod.CHAT_SEND,
         )
         effective = _sync_chat_request_metadata(
             req, "E:\\newproj", "code", explicit_mode_provided=True
@@ -1997,18 +2119,15 @@ class TestSyncChatRequestMetadata:
 
         复现场景：前端拿一个未持久化的临时 session_id 去查 skills.list，
         结果在 agent/sessions 下出现一个只含 metadata.json 的空会话目录。
-        根因：sync 兜底新建分支无条件 mkdir。修复后：is_chat_turn=False 时
-        仍走兜底新建（保留 channel_id 等字段语义），但时间字段不刷新。
-        本用例聚焦「只读 RPC 不该走到 sync」——由 _is_stateless_method_request 短路保证，
-        此处补一层存储层兜底契约：即便只读 RPC 误走到 sync，时间字段也不得被改。
+        根因：sync 兜底新建分支无条件 mkdir。除路由层 `_is_stateless_method_request`
+        短路外，存储层同样不得为非聊天轮次兜底新建会话（GitCode #8868：网关用
+        ``sess_*`` 临时 key 路由无会话 RPC，兜底新建的会话会以"未命名对话"出现在
+        侧边栏）。
         """
         from jiuwenswarm.server.agent_ws_server import _sync_chat_request_metadata
-        from jiuwenswarm.server.runtime.session.session_metadata import (
-            get_session_metadata,
-        )
         from jiuwenswarm.common.schema.message import ReqMethod
 
-        # 不预先 init → 触发 sync 兜底新建分支
+        # 不预先 init → 过去会触发 sync 兜底新建分支
         req = _make_agent_request(
             params={},
             session_id="ghost_readonly",
@@ -2017,14 +2136,8 @@ class TestSyncChatRequestMetadata:
         _sync_chat_request_metadata(req, None, "agent")
         _drain_queue()
 
-        # 兜底新建会建目录（这是 sync 的既定行为，本修复不动该分支），
-        # 但只读 RPC 不应刷新时间到「现在」——last_user_message_at 应等于 created_at，
-        # 而非 chat 时刻。这里只断言只读语义：mode/model 不被默认推断值腐蚀。
-        meta = get_session_metadata("ghost_readonly")
-        assert meta["mode"] == "unknown", \
-            "只读 RPC 未显式携带 mode → 不得用默认推断值腐蚀磁盘 mode"
-        assert meta["model"] == "", \
-            "只读 RPC 未显式携带 model → 不得用进程默认值腐蚀磁盘 model"
+        assert not (sessions_dir / "ghost_readonly").exists(), \
+            "只读 RPC 不得为尚不存在的 session_id 兜底新建会话目录"
 
 
 # ===========================================================================
@@ -2182,6 +2295,59 @@ class TestSessionGetMetadataHandler:
         resp = await TestSessionGetMetadataHandler._adapter_get_metadata("no_such_session")
         assert resp.ok is False
         assert resp.payload["code"] == "NOT_FOUND"
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_is_paused_from_metadata_when_runner_not_paused(
+        registered_channel, sessions_dir, monkeypatch
+    ):
+        """Runner 已非 PAUSED 时，仍以 metadata.is_paused 为真源返回 true。"""
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            init_session_metadata,
+            update_session_metadata,
+        )
+
+        init_session_metadata(session_id="sess_pause_meta", channel_id="web")
+        update_session_metadata(
+            session_id="sess_pause_meta",
+            is_paused=True,
+            touch_last_message_at=False,
+            sync_write=True,
+        )
+
+        async def _not_paused(_sid: str) -> bool:
+            return False
+
+        monkeypatch.setattr(
+            "jiuwenswarm.agents.harness.team.team_manager.is_team_session_paused",
+            _not_paused,
+        )
+        resp = await TestSessionGetMetadataHandler._adapter_get_metadata("sess_pause_meta")
+        assert resp.ok is True
+        assert resp.payload["is_paused"] is True
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_is_paused_true_when_only_runner_paused(
+        registered_channel, sessions_dir, monkeypatch
+    ):
+        """metadata 未落盘时，Runner PAUSED 仍应返回 is_paused=true。"""
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            init_session_metadata,
+        )
+
+        init_session_metadata(session_id="sess_pause_live", channel_id="web")
+
+        async def _paused(_sid: str) -> bool:
+            return True
+
+        monkeypatch.setattr(
+            "jiuwenswarm.agents.harness.team.team_manager.is_team_session_paused",
+            _paused,
+        )
+        resp = await TestSessionGetMetadataHandler._adapter_get_metadata("sess_pause_live")
+        assert resp.ok is True
+        assert resp.payload["is_paused"] is True
 
     @staticmethod
     @pytest.mark.asyncio
@@ -2471,7 +2637,7 @@ class TestSetSessionPinnedSyncWrite:
             set_session_pinned,
         )
 
-        init_session_metadata(session_id="s_pw")  # pinned=False
+        init_session_metadata(session_id="s_pw", channel_id="web")  # pinned=False
 
         result = set_session_pinned("s_pw", True)
         # 不调 _drain_queue():验证返回前已落盘
@@ -2489,7 +2655,7 @@ class TestSetSessionPinnedSyncWrite:
             set_session_pinned,
         )
 
-        init_session_metadata(session_id="s_unpw")
+        init_session_metadata(session_id="s_unpw", channel_id="web")
         set_session_pinned("s_unpw", True)  # 先置顶(同步落盘)
 
         result = set_session_pinned("s_unpw", False)  # 再取消置顶
@@ -2521,7 +2687,7 @@ class TestSetSessionPinnedQueuedWriteRace:
 
         monkeypatch.setattr(sm, "_write_metadata_sync", _delayed_write)
 
-        sm.init_session_metadata(session_id="s_async_pin")
+        sm.init_session_metadata(session_id="s_async_pin", channel_id="web")
         sm.update_session_metadata(session_id="s_async_pin", model="old-queued-write")
         assert old_write_started.wait(5), "old queued write did not start"
 
@@ -2698,6 +2864,7 @@ class TestIdentityPreservation:
         }
         empties: list[str] = []
         stop = threading.Event()
+        first_read = threading.Event()
 
         def reader():
             while not stop.is_set():
@@ -2712,14 +2879,22 @@ class TestIdentityPreservation:
                     continue
                 if not raw.strip():
                     empties.append("empty")
+                first_read.set()
+                if os.name == "nt":
+                    # A pathlib reader denies rename while its handle is open.
+                    # Give the writer a turn before reopening the same file.
+                    stop.wait(0.001)
 
         t = threading.Thread(target=reader, daemon=True)
         t.start()
-        for i in range(60):
-            big["message_count"] = i
-            sm._write_metadata_sync("sess_identity", big)
-        stop.set()
-        t.join(timeout=3)
+        try:
+            assert first_read.wait(timeout=3)
+            for i in range(60):
+                big["message_count"] = i
+                sm._write_metadata_sync("sess_identity", big)
+        finally:
+            stop.set()
+            t.join(timeout=3)
 
         assert empties == [], f"observed {len(empties)} empty/missing reads: write is not atomic"
 
@@ -3228,7 +3403,7 @@ class TestSessionPinOptimization:
     def test_repeated_pin_skips_scan_and_write(self, sessions_dir, monkeypatch):
         from jiuwenswarm.server.runtime.session import session_metadata as sm
 
-        sm.init_session_metadata(session_id="repeat")
+        sm.init_session_metadata(session_id="repeat", channel_id="web")
         assert sm.set_session_pinned("repeat", True) == (True, 1)
         original_read = sm._read_metadata
         reads = []
@@ -3248,7 +3423,7 @@ class TestSessionPinOptimization:
         from jiuwenswarm.server.runtime.session import session_metadata as sm
 
         for sid in ("a", "b", "c"):
-            sm.init_session_metadata(session_id=sid)
+            sm.init_session_metadata(session_id=sid, channel_id="web")
             sm.set_session_pinned(sid, True)
         before = {sid: _read_json(sessions_dir / sid / "metadata.json") for sid in ("a", "b", "c")}
         assert [before[sid]["pin_order"] for sid in ("c", "b", "a")] == [1, 2, 3]
@@ -3264,6 +3439,68 @@ class TestSessionPinOptimization:
             after = _read_json(sessions_dir / sid / "metadata.json")
             assert after["pin_order"] == order
             assert after["last_message_at"] == before[sid]["last_message_at"]
+
+
+class TestSessionPinCronIdentityGuard:
+    """缺 job 身份的 cron 执行会话不得置顶(置顶后三列表盲区)。
+
+    拒绝口径与置顶区准入共用 ``pinned_session_admitted`` 单一谓词:凡置顶区
+    不收的会话一律拒绝,两侧永不漂移。
+    """
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        ("sid", "cron_id", "channel_id", "rejected"),
+        [
+            # __cron___<ts>_<rand>:随机后缀、无 cron_id → 拒绝
+            ("__cron___1770000000000_abc123", "", "__cron__", True),
+            # 有 cron_id → 放行
+            ("__cron___1770000000000_abc123", "job-1", "__cron__", False),
+            # cron_<ts>_<job>:目录名嵌 job id → 放行
+            ("cron_1770000000000_job-1", "", "__cron__", False),
+            # cron_<job>(tick 会话) → 放行
+            ("cron_job-1", "", "__cron__", False),
+            # web 渠道会话 → 放行
+            ("web_1770000000000_x", "", "web", False),
+            # __cron__ 渠道但 id 无 cron 前缀且无 cron_id → 拒绝(畸形存量)
+            ("plain_sid", "", "__cron__", True),
+            # channel_id 落空(init 默认"")但目录名嵌 job id → 放行:cron 分组
+            # 按名字兜底不按渠道过滤,带身份会话置顶后仍可见
+            ("cron_1770000000000_job-blank", "", "", False),
+            # channel_id 落空、无 cron_id、非 job 形态 → 拒绝(渠道缺失不再旁路守卫)
+            ("plain_blank_sid", "", "", True),
+            # channel_id 落空但有 cron_id → 放行(带身份,置顶后仍可见)
+            ("__cron___1770000000001_rnd", "job-2", "", False),
+            # 非 web 非 cron 渠道(tui)无 job 身份 → 拒绝(置顶区只收 web)
+            ("plain_tui_sid", "", "tui", True),
+        ],
+    )
+    def test_pin_guard_by_identity(sessions_dir, sid, cron_id, channel_id, rejected):
+        from jiuwenswarm.server.runtime.session import session_metadata as sm
+
+        sm.init_session_metadata(
+            session_id=sid, channel_id=channel_id, cron_id=cron_id
+        )
+        if rejected:
+            with pytest.raises(sm.SessionPinRejection) as exc_info:
+                sm.set_session_pinned(sid, True)
+            assert exc_info.value.code == "FORBIDDEN"
+            data = _read_json(sessions_dir / sid / "metadata.json")
+            assert data.get("pinned") is not True
+        else:
+            assert sm.set_session_pinned(sid, True) == (True, 1)
+
+    @staticmethod
+    def test_unpin_not_blocked_for_identity_less_cron_session(sessions_dir):
+        """取消置顶不走拒绝分支:即便会话缺身份,unpin 也要放行(修复存量入口)。"""
+        from jiuwenswarm.server.runtime.session import session_metadata as sm
+
+        sid = "__cron___1770000000000_abc123"
+        sm.init_session_metadata(session_id=sid, channel_id="__cron__")
+        # 模拟修复前的存量状态:已被置顶落盘
+        sm.update_session_metadata(session_id=sid, pinned=True, pin_order=1)
+        _drain_queue()
+        assert sm.set_session_pinned(sid, False) == (False, 0)
 
 class TestCanonicalModeBoundary:
     """公共会话数据保持 canonical mode；客户端兼容由 Gateway 出口负责。"""
@@ -3469,3 +3706,147 @@ def test_session_equipment_survives_full_metadata_write(sessions_dir):
 
     assert get_session_equipment("sess_expert", cache_bust=True)["agent_template_name"] == "pkg-a"
     assert _read_json(sessions_dir / "sess_expert" / "metadata.json")["title"] == "renamed"
+
+
+def test_preset_mcp_applied_is_saved_and_kept_when_omitted(sessions_dir):
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        get_session_equipment,
+        init_session_metadata,
+        save_session_equipment,
+    )
+
+    init_session_metadata(
+        session_id="sess_preset",
+        channel_id="web",
+        user_id="user_1",
+        title="preset",
+    )
+    save_session_equipment(
+        "sess_preset",
+        mcp=["preset-a"],
+        preset_mcp_applied=["preset-a", "preset-a", " preset-b "],
+    )
+    assert get_session_equipment("sess_preset")["preset_mcp_applied"] == ["preset-a", "preset-b"]
+    assert get_session_equipment("sess_preset")["mcp"] == ["preset-a"]
+
+    save_session_equipment("sess_preset", plugin_names=["memory"])
+    saved = get_session_equipment("sess_preset", cache_bust=True)
+    assert saved["plugin_names"] == ["memory"]
+    assert saved["preset_mcp_applied"] == ["preset-a", "preset-b"]
+    assert _read_json(sessions_dir / "sess_preset" / "metadata.json")["session_equipment"][
+        "preset_mcp_applied"
+    ] == ["preset-a", "preset-b"]
+
+
+def test_update_creates_metadata_with_session_language(sessions_dir):
+    """metadata 创建分支必须持久化 session_language（issue 7491 补充发现 A）。"""
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        flush_pending_writes,
+        get_session_metadata,
+        update_session_metadata,
+    )
+
+    update_session_metadata(session_id="lang-first", session_language="zh")
+    assert flush_pending_writes(5)
+
+    meta = get_session_metadata("lang-first", cache_bust=True)
+    assert meta["session_language"] == "zh"
+
+
+def test_session_language_is_fixed_on_first_turn(sessions_dir, monkeypatch):
+    """首轮 chat 回合的用户记录固化会话语言；入口解析只读沿用存值。"""
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        bind_preferred_language_memo,
+    )
+    from jiuwenswarm.server.runtime.agent_adapter.interface import (
+        get_session_language,
+    )
+    from jiuwenswarm.server.runtime.session import session_history
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        flush_pending_writes,
+        get_session_metadata,
+    )
+
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: sessions_dir)
+    with bind_preferred_language_memo(user_id=None, language="zh", session_language="zh"):
+        session_history.append_history_record(
+            session_id="lang-fixed",
+            request_id="lang-fixed-r1",
+            channel_id="web",
+            role="user",
+            content="请用中文回答。",
+            timestamp=1.0,
+        )
+    assert session_history.flush_pending_writes(5)
+    assert flush_pending_writes(5)
+
+    meta = get_session_metadata("lang-fixed", cache_bust=True)
+    assert meta["session_language"] == "zh"
+    assert get_session_language("lang-fixed") == "zh"
+
+
+def test_resolve_session_language_is_read_only(sessions_dir, monkeypatch):
+    """入口解析不得产生 metadata 写副作用（issue 7491 CI 回归）。"""
+    from jiuwenswarm.server.runtime.agent_adapter.interface import (
+        get_session_language,
+    )
+    from jiuwenswarm.server.runtime.session import session_metadata as sm
+
+    writes: list[dict] = []
+    monkeypatch.setattr(sm, "update_session_metadata", lambda **kw: writes.append(kw))
+
+    assert get_session_language("lang-readonly") is None
+    assert writes == []
+    assert not (sessions_dir / "lang-readonly" / "metadata.json").exists()
+
+
+@pytest.mark.parametrize("role", ["agent", "team"])
+@pytest.mark.parametrize("phase", ["normal", "plan"])
+def test_rebind_preserves_role_and_phase_when_changing_environment(sessions_dir, role, phase):
+    from jiuwenswarm.server.runtime.session import session_metadata as metadata
+
+    metadata.init_session_metadata(
+        session_id="rebind-mode", channel_id="tui", mode=f"{role}.work.{phase}", work_mode="work",
+    )
+    _drain_queue()
+    before = metadata.get_session_metadata("rebind-mode", cache_bust=True)
+    metadata.rebind_session_project(
+        session_id="rebind-mode", project_id="new", project_dir="/next", work_mode="code",
+    )
+    assert metadata.get_session_metadata("rebind-mode")["mode"] == f"{role}.code.{phase}"
+    # A queued snapshot must not restore the old environment or canonical mode.
+    metadata._write_metadata_sync(
+        "rebind-mode", before, metadata._MetadataWriteOptions(preserve_rebound_fields=True),
+    )
+    saved = metadata.get_session_metadata("rebind-mode", cache_bust=True)
+    assert saved["mode"] == f"{role}.code.{phase}"
+    assert saved["project_dir"] == "/next"
+
+
+@pytest.mark.parametrize("role,other", [("agent", "team"), ("team", "agent")])
+@pytest.mark.parametrize("phase", ["normal", "plan"])
+def test_tui_role_commit_precedes_rebind_and_stale_queue(sessions_dir, monkeypatch, role, other, phase):
+    from queue import Queue
+    from jiuwenswarm.server.runtime.session import session_metadata as metadata
+
+    metadata.init_session_metadata(session_id="role-commit", channel_id="tui",
+                                   mode=f"{role}.work.{phase}", work_mode="work")
+    _drain_queue()
+    queue = Queue()
+    monkeypatch.setattr(metadata, "_METADATA_QUEUE", queue)
+    monkeypatch.setattr(metadata, "_ensure_worker_started", lambda: None)
+    metadata.update_session_metadata(session_id="role-commit", title="Pending title")
+    metadata.sync_session_request_metadata(session_id="role-commit", channel_id="tui",
+                                           mode=f"{other}.work.{phase}", explicit_mode_provided=True)
+    disk = sessions_dir / "role-commit" / "metadata.json"
+    assert json.loads(disk.read_text())["mode"] == f"{other}.work.{phase}"
+    metadata.rebind_session_project(session_id="role-commit", project_id="new",
+                                    project_dir="/next", work_mode="code")
+    while not queue.empty():
+        sid, snapshot, options = queue.get_nowait()
+        metadata._write_queued_metadata(sid, snapshot, options)
+        queue.task_done()
+    saved = json.loads(disk.read_text())
+    assert saved["mode"] == f"{other}.code.{phase}"
+    assert saved["project_dir"] == "/next"
+    assert saved["title"] == "Pending title"

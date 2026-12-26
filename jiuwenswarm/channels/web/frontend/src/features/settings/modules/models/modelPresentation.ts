@@ -1,4 +1,5 @@
 import type { ModelEntry } from '../../../../types';
+import { stripLoginModelSuffix } from '../../../free-models/loginModelName';
 import { displayModelProtocol } from './modelAdapters';
 import type { ModelTranslate } from './modelTranslation';
 import { getVendorLabel } from './modelVendorLabels';
@@ -19,5 +20,5 @@ export function formatModelMetadata(model: ModelEntry, t: ModelTranslate): strin
   }
   const vendorKey = model.vendor_key?.trim();
   const providerLabel = vendorKey ? getVendorLabel(vendorKey, t) : t('settingsPanel.models.customVendor');
-  return [providerLabel, protocolLabel, model.model_name].join(' · ');
+  return [providerLabel, protocolLabel, stripLoginModelSuffix(model.model_name)].join(' · ');
 }

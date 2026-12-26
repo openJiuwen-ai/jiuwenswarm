@@ -28,6 +28,10 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
     HOST_USER_PROMPT_PREFIX_EN,
     HOST_USER_PROMPT_PREFIX_ZH,
 )
+from jiuwenswarm.extensions_v2.event_types.prompt_context import (
+    InstructionFile,
+    PromptContextBlock,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +141,10 @@ class UserTurn:
         text: The user's own words. ``str`` for ordinary turns, ``dict`` for an
             A2UI client event, or an ``InteractiveInput`` resuming an interrupt.
         channel: Originating channel id (``web`` / ``feishu`` / ``cron`` / ...).
-        language: Preferred response language (``zh`` / ``en``).
+        language: Lead-in language (``zh`` / ``en``). The model's final reply is
+            decided in the envelope as ``preferred_response_language``
+            (``auto``, ``zh`` or ``en``; system / cross-session turns keep the
+            configured preference).
         files: ``chat.send`` files mapping (``uploaded_documents`` / ``uploaded_images``).
         trusted_dirs: Directories the client declared as trusted, if any.
         skills: Skill names explicitly selected by the client, if any.
@@ -149,10 +156,14 @@ class UserTurn:
     channel: str
     language: str
     files: dict[str, Any]
+    system_language: str | None = None
+    envelope_response_language: str | None = None
     trusted_dirs: list[str] | None = None
     skills: list[str] | None = None
     metadata: dict[str, Any] | None = None
     origin_kind: str = HOST_USER_ORIGIN_INTERNAL
+    prepared_contexts: tuple[PromptContextBlock, ...] | None = None
+    prepared_instruction_files: tuple[InstructionFile, ...] | None = None
 
     def with_text(self, text: Any) -> "UserTurn":
         """Return a copy carrying rewritten user text, keeping all context."""
@@ -162,6 +173,36 @@ class UserTurn:
     def resolved_skills(self) -> list[str]:
         """Return this turn's explicit selectors using the prompt's rules."""
         return self._resolve_skills(self.text)
+
+    def with_prompt_contexts(
+        self,
+        blocks: list[PromptContextBlock],
+        instruction_files: list[InstructionFile] | None,
+    ) -> "UserTurn":
+        """Return a copy carrying the event-prepared context collection."""
+        return replace(
+            self,
+            prepared_contexts=tuple(blocks),
+            prepared_instruction_files=(
+                None if instruction_files is None else tuple(instruction_files)
+            ),
+        )
+
+    def build_prompt_contexts(self) -> list[PromptContextBlock]:
+        """Build the context blocks that the host exposes to ``prompt.context``."""
+        tz_name, tz = self._resolve_timezone()
+        blocks = [
+            PromptContextBlock(
+                name="currentDate",
+                text=_render_timestamp(datetime.now(tz), tz_name),
+            )
+        ]
+        interaction_context = self._interaction_context_text()
+        if interaction_context:
+            blocks.append(
+                PromptContextBlock(name="interactionContext", text=interaction_context)
+            )
+        return blocks
 
     def render(self) -> Any:
         """Render this turn into the prompt an agent receives.
@@ -175,10 +216,15 @@ class UserTurn:
             build_user_prompt_if_a2ui_event,
         )
 
+        # A2UI events carry no user text for ``auto`` to follow, so a concrete
+        # envelope language wins; otherwise keep the framework language.
+        envelope_language = self._envelope_response_language(self._prompt_channel())
         a2ui_prompt = build_user_prompt_if_a2ui_event(
             self.text,
             channel=self.channel,
-            language=self.language,
+            language=envelope_language
+            if envelope_language in {"zh", "en"}
+            else self.language,
         )
         if a2ui_prompt is not None:
             return a2ui_prompt
@@ -216,20 +262,28 @@ class UserTurn:
         is_system = prompt_channel in _SYSTEM_CHANNELS
         is_agent_session = prompt_channel == "agent_session"
         tz_name, tz = self._resolve_timezone()
-        now = datetime.now(tz)
-        envelope: dict[str, Any] = {
-            "source": "system" if is_system else prompt_channel,
-            "timestamp": _render_timestamp(now, tz_name),
-            "preferred_response_language": self.language,
-            "content": content,
-            "type": (
-                prompt_channel
-                if is_system
-                else "cross_session_message"
-                if is_agent_session
-                else "user input"
-            ),
-        }
+        envelope: dict[str, Any] = {"source": "system" if is_system else prompt_channel}
+        prepared_current_date = self._prepared_context("currentDate")
+        envelope["timestamp"] = (
+            prepared_current_date.text
+            if prepared_current_date is not None and prepared_current_date.text.strip()
+            else _render_timestamp(datetime.now(tz), tz_name)
+        )
+        envelope.update(
+            {
+                "preferred_response_language": self._envelope_response_language(
+                    prompt_channel
+                ),
+                "content": content,
+                "type": (
+                    prompt_channel
+                    if is_system
+                    else "cross_session_message"
+                    if is_agent_session
+                    else "user input"
+                ),
+            }
+        )
         if is_agent_session and self.metadata:
             raw_cross_session = self.metadata.get(SESSION_MESSAGE_INTERNAL_KEY)
             if isinstance(raw_cross_session, dict):
@@ -240,6 +294,11 @@ class UserTurn:
                     "id": str(raw_cross_session.get("source_session_id") or ""),
                     "title": str(raw_cross_session.get("source_title") or ""),
                 }
+                if raw_cross_session.get("reply_requested") is True:
+                    envelope["reply"] = (
+                        "Your final answer of this turn goes back to the source session "
+                        "automatically; do not send it there yourself."
+                    )
         # Scheduled and heartbeat turns carry no user upload.
         if not is_system and not is_agent_session:
             envelope["files_updated_by_user"] = json.dumps(self.files or {}, ensure_ascii=False)
@@ -264,7 +323,50 @@ class UserTurn:
                 )
             elif raw_mcp_app_contexts is not None:
                 logger.warning("[UserTurn] ignored invalid MCP App model context")
+        self._add_prepared_context_carrier(envelope)
         return envelope
+
+    def _uses_content_response_language(self, prompt_channel: str) -> bool:
+        """Whether this turn's envelope follows content when no explicit language is set.
+
+        Cron, heartbeat, ``__cron__`` and cross-session turns have no user
+        instruction for ``auto`` to follow, so the envelope uses the framework
+        language unless a model preference or an explicit ``zh`` / ``en`` applies.
+        """
+        if prompt_channel in _SYSTEM_CHANNELS or prompt_channel in {
+            "agent_session",
+            "__cron__",
+        }:
+            return True
+        return isinstance(self.metadata, dict) and isinstance(
+            self.metadata.get("cron"), dict
+        )
+
+    def _envelope_response_language(self, prompt_channel: str) -> str:
+        """Return envelope ``preferred_response_language``.
+
+        User turns use ``envelope_response_language``, then the model language
+        preference, then ``auto``. System and cross-session turns use a
+        concrete ``zh`` / ``en`` from that same value; otherwise they follow
+        the framework language of this turn.
+        """
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            current_model_response_language,
+        )
+
+        envelope = self.envelope_response_language or current_model_response_language()
+        if self._uses_content_response_language(prompt_channel):
+            if envelope in {"zh", "en"}:
+                return envelope
+            return self.language or "en"
+        return envelope or "auto"
+
+    def with_language(self, language: str) -> "UserTurn":
+        """Return a copy with the lead-in language replaced.
+
+        The model envelope is left as it was set on this turn.
+        """
+        return replace(self, language=language)
 
     def _prompt_channel(self) -> str:
         """Return the model-visible channel for this turn."""
@@ -276,6 +378,10 @@ class UserTurn:
         if isinstance(self.metadata.get(SESSION_MESSAGE_INTERNAL_KEY), dict):
             return "agent_session"
         return self.channel
+
+    def prompt_channel(self) -> str:
+        """Return the model-visible channel for host-side context metadata."""
+        return self._prompt_channel()
 
     def _resolve_timezone(self) -> tuple[str, ZoneInfo]:
         """Return the envelope timezone as ``(name, tzinfo)``.
@@ -311,12 +417,15 @@ class UserTurn:
         """
         if self._prompt_channel() == "agent_session":
             return []
+        from jiuwenswarm.common.builtin_skills import with_builtin_catalog
+        from jiuwenswarm.common.paths import get_agent_skills_dir
+
         if self.skills:
-            return list(self.skills)
+            return with_builtin_catalog(list(self.skills), get_agent_skills_dir())
         if not isinstance(content, str):
             return []
         parsed_skills, _stripped = _handle_skills_use_slash_command(content)
-        return parsed_skills
+        return with_builtin_catalog(parsed_skills, get_agent_skills_dir())
 
     def _sender_fields(self) -> dict[str, str]:
         """Return sender / chat_type fields when the channel reports them."""
@@ -347,6 +456,15 @@ class UserTurn:
         target_skill_type = str(self.metadata.get("target_skill_type") or "").strip()
         if target_skill_type:
             fields["target_skill_type"] = target_skill_type
+        if scene == "use_builtin_capability":
+            capability = str(self.metadata.get("capability") or "").strip()
+            if (
+                capability
+                and capability not in {".", ".."}
+                and not any(char in capability for char in ("/", "\\", ":"))
+            ):
+                fields["capability"] = capability
+                fields["capability_path"] = f"references/capabilities/{capability}/SKILL.md"
         return fields
 
     def _prefer_mcp_field(self) -> dict[str, str]:
@@ -364,21 +482,87 @@ class UserTurn:
         name = str(prefer.get("display_name") or prefer.get("id") or "").strip()
         if not name:
             return {}
-        return {
-            "prefer_mcp": (
+        from jiuwenswarm.common.i18n import try_normalize_preferred_language
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            session_turn_language,
+        )
+
+        # ``self.language`` is the turn / session language (``zh`` / ``en``),
+        # not the interface language. A value that does not normalize follows
+        # the session lock, then this turn's system language — never a hard ``zh``.
+        turn_lang = try_normalize_preferred_language(self.language)
+        if turn_lang is None:
+            turn_lang = (
+                try_normalize_preferred_language(session_turn_language())
+                or try_normalize_preferred_language(self.system_language)
+                or "en"
+            )
+        if turn_lang == "en":
+            directive = (
+                f'For this task, prefer tools or skills from the enabled MCP "{name}"; '
+                "only fall back to other approaches if that MCP is insufficient."
+            )
+        else:
+            directive = (
                 f"本次任务请优先使用已启用的 MCP「{name}」提供的工具或技能来完成；"
                 "若该 MCP 能力不足，再考虑其它方式。"
             )
-        }
+        return {"prefer_mcp": directive}
 
     def _interaction_prefix(self) -> str:
         """Return the interaction-context preamble, or an empty string."""
-        if not self.metadata:
-            return ""
-        interaction_ctx = str(self.metadata.get("interaction_context") or "").strip()
+        prepared_interaction = self._prepared_context("interactionContext")
+        interaction_ctx = (
+            self._interaction_context_text()
+            if self.prepared_contexts is None
+            else prepared_interaction.text
+            if prepared_interaction is not None
+            else ""
+        )
         if not interaction_ctx:
             return ""
         return f"\n{interaction_ctx}\n\n"
+
+    def _interaction_context_text(self) -> str:
+        """Return the unprepared interaction context from request metadata."""
+        if not self.metadata:
+            return ""
+        return str(self.metadata.get("interaction_context") or "").strip()
+
+    def _prepared_context(self, name: str) -> PromptContextBlock | None:
+        """Return one prepared block, or ``None`` when it was deleted."""
+        if self.prepared_contexts is None:
+            return None
+        for block in self.prepared_contexts:
+            if block.name == name:
+                return block
+        return None
+
+    def _add_prepared_context_carrier(self, envelope: dict[str, Any]) -> None:
+        """Project unrecognised prepared blocks without silently dropping them."""
+        if self.prepared_contexts is None:
+            return
+        mapped_names = {"currentDate", "interactionContext"}
+        blocks = [
+            {"name": block.name, "text": block.text}
+            for block in self.prepared_contexts
+            if block.name not in mapped_names
+        ]
+        if not blocks and self.prepared_instruction_files is None:
+            return
+        carrier: dict[str, Any] = {"blocks": blocks}
+        if self.prepared_instruction_files is not None:
+            carrier["instructionFiles"] = [
+                {
+                    "path": item.path,
+                    "kind": item.kind,
+                    "content": item.content,
+                    "parent": item.parent,
+                    "isUnverified": item.isUnverified,
+                }
+                for item in self.prepared_instruction_files
+            ]
+        envelope["prompt_context"] = carrier
 
 
 def _lead_in(channel: str, language: str) -> str:

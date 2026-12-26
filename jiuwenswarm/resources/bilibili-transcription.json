@@ -1,0 +1,330 @@
+{
+  "version": 1,
+  "engine": "pywhispercpp-1.5.1",
+  "language": "zh",
+  "model": {
+    "filename": "ggml-tiny.bin",
+    "size": 77691713,
+    "sha256": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+    "urls": [
+      "https://modelscope.cn/models/cjc1887415157/whisper.cpp/resolve/ac12dbec310c2fd6e67398e808c40d80210ce4d0/ggml-tiny.bin"
+    ]
+  },
+  "runtimes": [
+    {
+      "filename": "pywhispercpp-1.5.1-cp311-cp311-macosx_11_0_arm64.whl",
+      "size": 4179002,
+      "sha256": "4a10b4f9c99123eb6515a98cc972f354d2455884af19856b82cd1c0d6ab2602f",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/39/b3/72672a83031668b4026b52fb0c0855b43ec0cf84444649d8bf3eef52ec89/pywhispercpp-1.5.1-cp311-cp311-macosx_11_0_arm64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/39/b3/72672a83031668b4026b52fb0c0855b43ec0cf84444649d8bf3eef52ec89/pywhispercpp-1.5.1-cp311-cp311-macosx_11_0_arm64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp311-cp311-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+      "size": 4179573,
+      "sha256": "3fd5ce38397f27e1173423f82f14089da2f61a45b2f1fb307a943765f5c56b3e",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/5a/4e/56ac240c213086272e688b24ca7dc757965c56481c4604528b68f4c90082/pywhispercpp-1.5.1-cp311-cp311-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/5a/4e/56ac240c213086272e688b24ca7dc757965c56481c4604528b68f4c90082/pywhispercpp-1.5.1-cp311-cp311-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "size": 4673602,
+      "sha256": "a70839d9a1f569e1e5424f27ed01a32133d658beae4cd1459eb39de1e0483bba",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/72/dc/fb7a441ea45bcc3449f06ad3d6f7f8c6c0705e4a3d62a70f0635c83481b7/pywhispercpp-1.5.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/72/dc/fb7a441ea45bcc3449f06ad3d6f7f8c6c0705e4a3d62a70f0635c83481b7/pywhispercpp-1.5.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp311-cp311-musllinux_1_2_aarch64.whl",
+      "size": 4961611,
+      "sha256": "4cbc1a5f7cca057fd107ac30c879a16f6bd7de0819c5052a22ec87220fedcd36",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/f5/cc/40009106d92941a49e8b9f913ba9b54c2aa607764038571e4e1acc5f2e3b/pywhispercpp-1.5.1-cp311-cp311-musllinux_1_2_aarch64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/f5/cc/40009106d92941a49e8b9f913ba9b54c2aa607764038571e4e1acc5f2e3b/pywhispercpp-1.5.1-cp311-cp311-musllinux_1_2_aarch64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp311-cp311-musllinux_1_2_x86_64.whl",
+      "size": 5450990,
+      "sha256": "2887206b5de45eb2def3117455b479bf82fc65989eb74d0173ec56539f4a854e",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/4f/45/dc5acdf4d48fe57814939c792a9657a8bcd13b1f3325c25ebc2e6f8f9db8/pywhispercpp-1.5.1-cp311-cp311-musllinux_1_2_x86_64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/4f/45/dc5acdf4d48fe57814939c792a9657a8bcd13b1f3325c25ebc2e6f8f9db8/pywhispercpp-1.5.1-cp311-cp311-musllinux_1_2_x86_64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp311-cp311-win32.whl",
+      "size": 1208631,
+      "sha256": "14f9e64979562e2be9f92f0200179c1e7f0e8dd5270beabe40198b8224dfbd12",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/42/b8/c0f87e6802b7b3a111b4ffade72be11c88aa1d9b983dec58e43269bb414b/pywhispercpp-1.5.1-cp311-cp311-win32.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/42/b8/c0f87e6802b7b3a111b4ffade72be11c88aa1d9b983dec58e43269bb414b/pywhispercpp-1.5.1-cp311-cp311-win32.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp311-cp311-win_amd64.whl",
+      "size": 1374701,
+      "sha256": "539fbdc7de1348f16c1fb18802a025bf07340b5f7de1699ff8f7cb60be063145",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/6d/c8/14c922c2b57a7b0ad4a587931b1ba13868f675a51db1f3d1f6e970b4ed2f/pywhispercpp-1.5.1-cp311-cp311-win_amd64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/6d/c8/14c922c2b57a7b0ad4a587931b1ba13868f675a51db1f3d1f6e970b4ed2f/pywhispercpp-1.5.1-cp311-cp311-win_amd64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp312-cp312-macosx_11_0_arm64.whl",
+      "size": 4180193,
+      "sha256": "d929d69b9c9b960114eee2d7ee4a5ec4a3553bcace173c155d951f94f5c835c8",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/b3/c1/09d261e4c71944ee51fb6001cc1f5c5667ebf1f4a46cc79b96397bf72b3b/pywhispercpp-1.5.1-cp312-cp312-macosx_11_0_arm64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/b3/c1/09d261e4c71944ee51fb6001cc1f5c5667ebf1f4a46cc79b96397bf72b3b/pywhispercpp-1.5.1-cp312-cp312-macosx_11_0_arm64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+      "size": 4179842,
+      "sha256": "2f28d7543173082c9d953314ce752588d87a1a2f59a7da440422530480cb4b6a",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/de/90/c3d8f6f76c9ce6b71aa4aca6d6baf063c1f75189b5788546707fa4e5dee5/pywhispercpp-1.5.1-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/de/90/c3d8f6f76c9ce6b71aa4aca6d6baf063c1f75189b5788546707fa4e5dee5/pywhispercpp-1.5.1-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "size": 4675850,
+      "sha256": "973eafb3c27f4bc67f5e13f92491f91cee4ae0dd2d50c1b19c610f34c9ded9d8",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/fe/e2/0509ccac8e2c89489a1b800aa0e45a79ff3a3c86cb7c0a335c81bbebc89b/pywhispercpp-1.5.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/fe/e2/0509ccac8e2c89489a1b800aa0e45a79ff3a3c86cb7c0a335c81bbebc89b/pywhispercpp-1.5.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp312-cp312-musllinux_1_2_aarch64.whl",
+      "size": 4961103,
+      "sha256": "91cad302580d17e397fadcd20f93521e6ab7bb066f0317a210060303aee28154",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/e3/53/530d410708f2131bbd224033f74a3f2c28e3811c8aca30c99b052451d102/pywhispercpp-1.5.1-cp312-cp312-musllinux_1_2_aarch64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/e3/53/530d410708f2131bbd224033f74a3f2c28e3811c8aca30c99b052451d102/pywhispercpp-1.5.1-cp312-cp312-musllinux_1_2_aarch64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp312-cp312-musllinux_1_2_x86_64.whl",
+      "size": 5454043,
+      "sha256": "9a7a116af88bfc064e29ac74648ca1082b7fc110d97e106f429fa6976ea0cec7",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/ac/ec/458ac8f9dd43efdd8b16f0d58c71d13407bc0c7863dfa3382347d1b9db50/pywhispercpp-1.5.1-cp312-cp312-musllinux_1_2_x86_64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/ac/ec/458ac8f9dd43efdd8b16f0d58c71d13407bc0c7863dfa3382347d1b9db50/pywhispercpp-1.5.1-cp312-cp312-musllinux_1_2_x86_64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp312-cp312-win32.whl",
+      "size": 1209356,
+      "sha256": "397dd60fd70f98bdc50c0bcd8a8d4a38d2918cad8714666f448a56a4abf03564",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/8b/4b/dc62c30216e9257e7ebffa8161bf026aa6705ad8388ae4fa545ac5a971f7/pywhispercpp-1.5.1-cp312-cp312-win32.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/8b/4b/dc62c30216e9257e7ebffa8161bf026aa6705ad8388ae4fa545ac5a971f7/pywhispercpp-1.5.1-cp312-cp312-win32.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp312-cp312-win_amd64.whl",
+      "size": 1376077,
+      "sha256": "73a7233a462926ef86aa8d943e1071c2a087a21f78feff16c629385385ab475a",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/5c/cf/fd94fe40ad555906528fcc93b571674cab79a40251d20694aaa8b4a17ecb/pywhispercpp-1.5.1-cp312-cp312-win_amd64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/5c/cf/fd94fe40ad555906528fcc93b571674cab79a40251d20694aaa8b4a17ecb/pywhispercpp-1.5.1-cp312-cp312-win_amd64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp313-cp313-macosx_11_0_arm64.whl",
+      "size": 4180269,
+      "sha256": "bb91f597d5f03f9a0acd97bc02c8e4aaf22e1499ed4439fb2456ea96ae1564c6",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/01/ec/e284dcd0f3e837e67d18a70ece751be19cc880d7b63d3932034713fbd941/pywhispercpp-1.5.1-cp313-cp313-macosx_11_0_arm64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/01/ec/e284dcd0f3e837e67d18a70ece751be19cc880d7b63d3932034713fbd941/pywhispercpp-1.5.1-cp313-cp313-macosx_11_0_arm64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp313-cp313-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+      "size": 4179826,
+      "sha256": "28e0499f88354abbc2c5e60e4e645fe417c43349435f23166b4c115f6f295de1",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/24/27/a3aa9b10e920f136e34ba554e5acbde9883631998286f84b8e347f79a7ad/pywhispercpp-1.5.1-cp313-cp313-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/24/27/a3aa9b10e920f136e34ba554e5acbde9883631998286f84b8e347f79a7ad/pywhispercpp-1.5.1-cp313-cp313-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "size": 4675987,
+      "sha256": "3078c551ae2ee638292333eaa982481c1118306971e4bbe376a24fedf759acf1",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/39/d6/157f5c0b4b35a8671570a93228bb63eb9cc3fa3bd1c35f2e66375f35889c/pywhispercpp-1.5.1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/39/d6/157f5c0b4b35a8671570a93228bb63eb9cc3fa3bd1c35f2e66375f35889c/pywhispercpp-1.5.1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp313-cp313-musllinux_1_2_aarch64.whl",
+      "size": 4961180,
+      "sha256": "09ac27ec0698fcc74fe17fb12a053f0eb43f4b843db53fd2b5c31b867f62bab9",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/4b/03/b45fe1d6619faf5343104f7bafc95ccf0f045718e1808dbf093386dc208b/pywhispercpp-1.5.1-cp313-cp313-musllinux_1_2_aarch64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/4b/03/b45fe1d6619faf5343104f7bafc95ccf0f045718e1808dbf093386dc208b/pywhispercpp-1.5.1-cp313-cp313-musllinux_1_2_aarch64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp313-cp313-musllinux_1_2_x86_64.whl",
+      "size": 5454069,
+      "sha256": "5df300ecd59fc7120967dd0297a0b5a93c32221c315211d0e223bf5afaa09d17",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/df/23/c779d7e84eafaa8023497aa663bf2e57b221e56785816dde13f6d6ba5073/pywhispercpp-1.5.1-cp313-cp313-musllinux_1_2_x86_64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/df/23/c779d7e84eafaa8023497aa663bf2e57b221e56785816dde13f6d6ba5073/pywhispercpp-1.5.1-cp313-cp313-musllinux_1_2_x86_64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp313-cp313-win32.whl",
+      "size": 1209403,
+      "sha256": "48969b2c4a87a1dc16245cededeb0c4240a62ae8fec61ddc8d3a555604dbf94d",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/f7/9a/8409c1b3a0f023ab268bd7e4f073129ef875734e4a00b88e4dec049907a1/pywhispercpp-1.5.1-cp313-cp313-win32.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/f7/9a/8409c1b3a0f023ab268bd7e4f073129ef875734e4a00b88e4dec049907a1/pywhispercpp-1.5.1-cp313-cp313-win32.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp313-cp313-win_amd64.whl",
+      "size": 1376108,
+      "sha256": "d1d31e95972416a089769db2c8db9661c639a1c8be4ecdd97f0712d9e8e77b08",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/53/f8/8649f3d284c673f431fd8455ba86df039163f6c0e1d71b3de9e2ca57c861/pywhispercpp-1.5.1-cp313-cp313-win_amd64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/53/f8/8649f3d284c673f431fd8455ba86df039163f6c0e1d71b3de9e2ca57c861/pywhispercpp-1.5.1-cp313-cp313-win_amd64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp314-cp314-macosx_11_0_arm64.whl",
+      "size": 4181028,
+      "sha256": "068c01596ff3ca8f59aeaedc5fbb279a4348559a6c26a632d63078a7b6979b2a",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/f5/70/22e13b6724324e5d4e94857fb83ea09d276f6e552d83e866ddc36e694ac3/pywhispercpp-1.5.1-cp314-cp314-macosx_11_0_arm64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/f5/70/22e13b6724324e5d4e94857fb83ea09d276f6e552d83e866ddc36e694ac3/pywhispercpp-1.5.1-cp314-cp314-macosx_11_0_arm64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+      "size": 4180770,
+      "sha256": "39813f1cd3b310c32bc98930f0547c8b2d63d17c8dabd21ec19c4ab23d2c7059",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/79/1c/a4a3b2a19610c0b66d495b786105e1876968f3e6b7183375b7f910aee353/pywhispercpp-1.5.1-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/79/1c/a4a3b2a19610c0b66d495b786105e1876968f3e6b7183375b7f910aee353/pywhispercpp-1.5.1-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "size": 4676340,
+      "sha256": "fb9d0ba10ddb7414ec0ce6f8c56d8cb3c0b156e6e68e771418a363af6891b321",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/c8/7f/bee4244647d2cb4ac9cd5a0ff678e5f835b46e3282602421043a869ee828/pywhispercpp-1.5.1-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/c8/7f/bee4244647d2cb4ac9cd5a0ff678e5f835b46e3282602421043a869ee828/pywhispercpp-1.5.1-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp314-cp314-musllinux_1_2_aarch64.whl",
+      "size": 4962680,
+      "sha256": "4183695cec1181aad26f4bf5fca01c1668c99b7de251b5d4fed5954aa90e5d0a",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/0d/58/755b9e76300cce472d37dd1510d2a3c25069de500afab1d5a70e2111aebb/pywhispercpp-1.5.1-cp314-cp314-musllinux_1_2_aarch64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/0d/58/755b9e76300cce472d37dd1510d2a3c25069de500afab1d5a70e2111aebb/pywhispercpp-1.5.1-cp314-cp314-musllinux_1_2_aarch64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp314-cp314-musllinux_1_2_x86_64.whl",
+      "size": 5454220,
+      "sha256": "d809644739c4c3f2a9814e1aa271181d6463122647cf921c13a77a6f1ef1eaec",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/d3/8f/2cc0fbc57a7f6aac4c7fc41aeb343c0ca5fbfd4b3e951837c840f521ca89/pywhispercpp-1.5.1-cp314-cp314-musllinux_1_2_x86_64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/d3/8f/2cc0fbc57a7f6aac4c7fc41aeb343c0ca5fbfd4b3e951837c840f521ca89/pywhispercpp-1.5.1-cp314-cp314-musllinux_1_2_x86_64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp314-cp314t-macosx_11_0_arm64.whl",
+      "size": 4196683,
+      "sha256": "bcc99a210427af4e154429455aace076067b9e9a4effdabf22372fc6838bff5a",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/a4/bc/d3a4acceda1ba0f0063571aa7a7d7c902385431046cfae87823a87ea2fee/pywhispercpp-1.5.1-cp314-cp314t-macosx_11_0_arm64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/a4/bc/d3a4acceda1ba0f0063571aa7a7d7c902385431046cfae87823a87ea2fee/pywhispercpp-1.5.1-cp314-cp314t-macosx_11_0_arm64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp314-cp314t-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+      "size": 4181580,
+      "sha256": "d45230de68c9719a6f5f608f446b52ca5461026875fe2f0059531e939d684d6b",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/6e/f7/4f6facc00c43fdbbbe2a73a9c9c3a50494fd3625df0e70e2c4773aef58f7/pywhispercpp-1.5.1-cp314-cp314t-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/6e/f7/4f6facc00c43fdbbbe2a73a9c9c3a50494fd3625df0e70e2c4773aef58f7/pywhispercpp-1.5.1-cp314-cp314t-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "size": 4675863,
+      "sha256": "f14d615762307a30e86a55e7f688ed62692d276d9f8003dceadca96c467cc0c6",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/84/6a/874889d2cb9fcaa3ae0dd1b97ff1563748d33802a8e46f6dd9f876bc4c54/pywhispercpp-1.5.1-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/84/6a/874889d2cb9fcaa3ae0dd1b97ff1563748d33802a8e46f6dd9f876bc4c54/pywhispercpp-1.5.1-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp314-cp314t-musllinux_1_2_aarch64.whl",
+      "size": 4963296,
+      "sha256": "53474d9a12f3105bb62cbe32eefdbe93bc8c2aa40d541b07f38b99c5f0cecbb1",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/00/5e/973cc2d41b4274277dc208b5d170da08ad118716092ce8efe486581a3cbd/pywhispercpp-1.5.1-cp314-cp314t-musllinux_1_2_aarch64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/00/5e/973cc2d41b4274277dc208b5d170da08ad118716092ce8efe486581a3cbd/pywhispercpp-1.5.1-cp314-cp314t-musllinux_1_2_aarch64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp314-cp314t-musllinux_1_2_x86_64.whl",
+      "size": 5452711,
+      "sha256": "e7a9e722823f5290cdcb90378886b0b4a0b25e2ac1061ef0cd57af304c9358fb",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/85/51/c0f91fd54cb60a4d763b5c950569efb14ec2cb72f3600b45ce230c5dbea2/pywhispercpp-1.5.1-cp314-cp314t-musllinux_1_2_x86_64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/85/51/c0f91fd54cb60a4d763b5c950569efb14ec2cb72f3600b45ce230c5dbea2/pywhispercpp-1.5.1-cp314-cp314t-musllinux_1_2_x86_64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp314-cp314t-win32.whl",
+      "size": 1259996,
+      "sha256": "8813a6d93e13960212e40cbeb2cd5867d4cbf3c1ecdbb2b3d209322437e3b197",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/46/17/85184e35ab877c966f0576fa6b838bd9c8cce51f911b8ae8f997da9f48a5/pywhispercpp-1.5.1-cp314-cp314t-win32.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/46/17/85184e35ab877c966f0576fa6b838bd9c8cce51f911b8ae8f997da9f48a5/pywhispercpp-1.5.1-cp314-cp314t-win32.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp314-cp314t-win_amd64.whl",
+      "size": 1440615,
+      "sha256": "adf381996753bcd805fade64c947011edcba9c030c28a394103d7bf7a9fe525d",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/7b/74/e354da3b9d4f0706c7b86896c7120f42362c19540e637ff1c0171ebcbc92/pywhispercpp-1.5.1-cp314-cp314t-win_amd64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/7b/74/e354da3b9d4f0706c7b86896c7120f42362c19540e637ff1c0171ebcbc92/pywhispercpp-1.5.1-cp314-cp314t-win_amd64.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp314-cp314-win32.whl",
+      "size": 1243794,
+      "sha256": "3a392971d9a080061e4c4e85cf31e5003e8633f42236074bcfb7118b5ba335ec",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/7e/a2/75cc9ffc478b3692f0cd60850c8c0c76f9928eb1c634ada82d1fdc4c870d/pywhispercpp-1.5.1-cp314-cp314-win32.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/7e/a2/75cc9ffc478b3692f0cd60850c8c0c76f9928eb1c634ada82d1fdc4c870d/pywhispercpp-1.5.1-cp314-cp314-win32.whl"
+      ]
+    },
+    {
+      "filename": "pywhispercpp-1.5.1-cp314-cp314-win_amd64.whl",
+      "size": 1417604,
+      "sha256": "de0d52b45a4cce2c47ae5ea55ecc16ad7f41b9145d3a98aa799d8dcec4ca3bb5",
+      "urls": [
+        "https://mirrors.aliyun.com/pypi/packages/15/fd/f5519784457b4f7ba068edf79ec3efe46799f77fa3d9f36718fe527f5770/pywhispercpp-1.5.1-cp314-cp314-win_amd64.whl",
+        "https://mirrors.huaweicloud.com/repository/pypi/packages/15/fd/f5519784457b4f7ba068edf79ec3efe46799f77fa3d9f36718fe527f5770/pywhispercpp-1.5.1-cp314-cp314-win_amd64.whl"
+      ]
+    }
+  ]
+}

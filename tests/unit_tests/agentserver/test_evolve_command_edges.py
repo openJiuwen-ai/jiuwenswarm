@@ -21,12 +21,12 @@ from jiuwenswarm.runtime.symphony.llm import SYMPHONY_LLM_CONFIG_REF_KEY
 def _assert_symphony_request_model_context(inputs: dict) -> None:
     run = inputs["run"]
     assert run["kind"] == "normal"
-    # The session-messaging route extra may ride along; it has dedicated tests
-    # in test_session_messaging.py. Here we only pin the model-reference contract.
-    assert set(run["context"]["extra"]) == {
+    # Other per-invocation resources may ride along in this extensible mapping.
+    # Keep the required host metadata without pinning unrelated extra keys.
+    assert {
         SYMPHONY_LLM_CONFIG_REF_KEY,
         SESSION_MESSAGING_ROUTE_EXTRA_KEY,
-    }
+    } <= set(run["context"]["extra"])
     reference = run["context"]["extra"][SYMPHONY_LLM_CONFIG_REF_KEY]
     assert isinstance(reference, str)
     assert len(reference) == 64
@@ -226,7 +226,7 @@ async def test_evolve_slash_allows_team_without_lazy_registering(monkeypatch):
 async def test_evolve_slash_lazy_init_registers_active_review_rails(monkeypatch, auto_save):
     monkeypatch.delenv("EVOLUTION_REVIEW_TRIGGER", raising=False)
 
-    class _FakeSkillEvolutionRail:
+    class _FakeUnifiedEvolutionRail:
         pass
 
     class _FakeEvolutionInterruptRail:
@@ -238,6 +238,10 @@ async def test_evolve_slash_lazy_init_registers_active_review_rails(monkeypatch,
     class _FakeInstance:
         def __init__(self):
             self.registered: list[object] = []
+
+        def add_rail(self, rail):
+            self.registered.append(rail)
+            return self
 
         async def register_rail(self, rail):
             self.registered.append(rail)
@@ -252,7 +256,8 @@ async def test_evolve_slash_lazy_init_registers_active_review_rails(monkeypatch,
 
     adapter = JiuWenSwarmDeepAdapter()
     adapter._instance = _FakeInstance()  # pylint: disable=protected-access
-    adapter._config_cache = {  # pylint: disable=protected-access
+    adapter._config_base_cache = {  # pylint: disable=protected-access
+        "permissions": {"enabled": not auto_save},
         "react": {
             "evolution": {
                 "skill_evolution": True,
@@ -265,7 +270,7 @@ async def test_evolve_slash_lazy_init_registers_active_review_rails(monkeypatch,
     adapter._default_model_name = "default-model"  # pylint: disable=protected-access
     adapter._model = object()  # pylint: disable=protected-access
 
-    monkeypatch.setattr(interface_deep_module, "SkillEvolutionRail", _FakeSkillEvolutionRail)
+    monkeypatch.setattr(interface_deep_module, "UnifiedEvolutionRail", _FakeUnifiedEvolutionRail)
     monkeypatch.setattr(interface_deep_module, "EvolutionInterruptRail", _FakeEvolutionInterruptRail)
     monkeypatch.setattr(interface_deep_module, "SubagentRail", _FakeSubagentRail)
     monkeypatch.setattr(adapter, "_resolve_runtime_language", lambda: "en")
@@ -276,11 +281,11 @@ async def test_evolve_slash_lazy_init_registers_active_review_rails(monkeypatch,
     async def _fake_configure(agent, **kwargs):
         configure_calls.append(kwargs)
         await agent.register_rail(_FakeEvolutionInterruptRail())
-        await agent.register_rail(_FakeSkillEvolutionRail())
+        await agent.register_rail(_FakeUnifiedEvolutionRail())
 
     monkeypatch.setattr(
         interface_deep_module,
-        "configure_skill_evolution_runtime",
+        "configure_unified_evolution_runtime",
         _fake_configure,
     )
 
@@ -290,20 +295,23 @@ async def test_evolve_slash_lazy_init_registers_active_review_rails(monkeypatch,
     registered = adapter._instance.registered  # pylint: disable=protected-access
     assert len(registered) == 2
     assert isinstance(registered[0], _FakeEvolutionInterruptRail)
-    assert isinstance(registered[1], _FakeSkillEvolutionRail)
-    assert configure_calls == [
-        {
-            "skills_dir": str(interface_deep_module.get_agent_skills_dir()),
-            "llm": adapter._model,  # pylint: disable=protected-access
-            "model": "default-model",
-            "signal_trigger": False,
-            "review_trigger": True,
-            "auto_save": auto_save,
-            "disabled_skills": ["disabled-demo"],
-            "language": "en",
-            "trajectory_span_processor": get_trajectory_span_processor(),
-        }
-    ]
+    assert isinstance(registered[1], _FakeUnifiedEvolutionRail)
+    assert len(configure_calls) == 1
+    manager = configure_calls[0]["manager"]
+    modules = configure_calls[0]["modules"]
+    assert manager.language == "en"
+    assert manager.auto_save is auto_save
+    assert manager.trajectory_span_processor is get_trajectory_span_processor()
+    skill_evo = next(
+        mod for mod in modules if isinstance(mod, interface_deep_module.SkillEvolutionModule)
+    )
+    skill_create = next(
+        mod for mod in modules if isinstance(mod, interface_deep_module.SkillCreateModule)
+    )
+    assert skill_evo._model == "default-model"  # pylint: disable=protected-access
+    assert skill_evo.auto_save is auto_save
+    assert skill_evo._disabled_skills == frozenset({"disabled-demo"})  # pylint: disable=protected-access
+    assert skill_create is not None
 
 
 def test_sync_active_evolution_review_agent_after_reload_restores_retained_rail(monkeypatch):

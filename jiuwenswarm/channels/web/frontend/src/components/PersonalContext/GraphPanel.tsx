@@ -26,6 +26,7 @@ import {
   type LayoutNode,
 } from '../SkillGraphPanel/skillGraphLayout';
 import { usePersonalContextStore } from '../../stores';
+import { PersonalContextAgentUseSwitch } from './AgentUseSwitch';
 import {
   type ContextEdge,
   type ContextNode,
@@ -385,12 +386,12 @@ export function PersonalContextGraphPanel({
   const collectionEnabled = status?.collection_enabled === true;
   const emptyHintKey = hasRunningFetch
     ? 'personalContext.info.collecting'
-    : !hasEnabledService
-      ? 'personalContext.info.serviceDisabled'
-      : !collectionEnabled
-        ? 'personalContext.info.fetchingDisabled'
-        : !hasFetchServices
-          ? 'personalContext.info.noServices'
+    : !hasFetchServices
+      ? 'personalContext.info.noServices'
+      : !hasEnabledService
+        ? 'personalContext.info.serviceDisabled'
+        : !collectionEnabled
+          ? 'personalContext.info.fetchingDisabled'
           : 'personalContext.info.noGraph';
 
   // 拉图
@@ -1251,6 +1252,15 @@ export function PersonalContextGraphPanel({
           <p className="pc-graph__toolbar-subtitle">{t('personalContext.info.graphSubtitle')}</p>
         </div>
         <div className="pc-graph__actions">
+          {(config.master_enabled ?? (config.collection_enabled || config.agent_use_enabled)) && (
+            <label className="pc-graph__agent-use" data-testid="personal-context-graph-agent-use">
+              <span data-testid="personal-context-graph-agent-use-label">{t('settingsPanel.fields.agent_use_enabled.title')}</span>
+              <PersonalContextAgentUseSwitch
+                isConnected={isConnected}
+                testId="personal-context-graph-agent-use-switch"
+              />
+            </label>
+          )}
           <button
             type="button"
             className="pc-graph__refresh"

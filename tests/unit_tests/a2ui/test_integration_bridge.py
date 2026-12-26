@@ -23,6 +23,15 @@ from jiuwenswarm.server.runtime.a2ui.integration import (
 )
 
 
+@pytest.mark.asyncio
+async def test_plain_text_skips_a2ui_config(monkeypatch):
+    monkeypatch.setattr(integration, "_get_runtime_a2ui_config", lambda: pytest.fail("unexpected config lookup"))
+    assert build_user_prompt_if_a2ui_event("hello", channel="web", language="en") is None
+    assert await integration.finalize_assistant_response_if_a2ui(
+        "answer", channel="web", user_query="hello", request_id="plain", repair_call=None,
+    ) == "answer"
+
+
 def test_a2ui_channel_policy_is_web_only():
     """A2UI should only be active for the controlled Web channel."""
     assert is_a2ui_channel("web") is True
@@ -470,6 +479,28 @@ def test_split_a2ui_stream_content_suppresses_two_character_tag_prefix():
     split = _split_a2ui_stream_content("", "现在为你展示结果。\n\n<a")
 
     assert split == ("现在为你展示结果。\n\n", "<a")
+
+
+def test_split_a2ui_stream_content_suppresses_fenced_a2ui_block_prefix():
+    """A markdown ```a2ui-json fence must be suppressed before opening brackets leak."""
+    from jiuwenswarm.server.runtime.agent_adapter.interface import _split_a2ui_stream_content
+
+    split = _split_a2ui_stream_content(
+        "注册表单设计如下，可直接交互填写。\n\n",
+        "```a2ui-json\n[\n  {\n",
+    )
+
+    assert split == ("", "```a2ui-json\n[\n  {\n")
+
+
+def test_split_a2ui_stream_content_suppresses_partial_fenced_a2ui_marker():
+    """A split ```a2ui fence header should activate suppression immediately, without matching ```a."""
+    from jiuwenswarm.server.runtime.agent_adapter.interface import _split_a2ui_stream_content
+
+    split = _split_a2ui_stream_content("注册表单设计如下。\n\n", "```a2")
+    assert split == ("", "```a2")
+    assert _split_a2ui_stream_content("说明：\n\n", "```a") is None
+    assert _split_a2ui_stream_content("说明：\n\n", "```awk\n{print $1}\n```") is None
 
 
 def test_a2ui_pending_render_delta_stays_open():

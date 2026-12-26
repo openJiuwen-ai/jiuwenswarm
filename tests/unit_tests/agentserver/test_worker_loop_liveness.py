@@ -23,7 +23,7 @@ import pytest
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
 from jiuwenswarm.server.ipc.protocol import IpcError, KIND_HEARTBEAT, KIND_WIRE, encode_frame
 from jiuwenswarm.server.ipc import stream as stream_module
-from jiuwenswarm.server.ipc.stream import PipeConnection
+from jiuwenswarm.server.ipc.stream import IpcConnection, PipeConnection
 from jiuwenswarm.server.lifecycle import Readiness, ReadinessState
 from jiuwenswarm.server.supervisor import runtime_supervisor as module
 from jiuwenswarm.server.supervisor.runtime_supervisor import RuntimeSupervisor
@@ -42,13 +42,19 @@ def _capture_supervisor_logs(caplog):
         module.logger.removeHandler(caplog.handler)
 
 
-class _Connection:
+class _Connection(IpcConnection):
     def __init__(self) -> None:
+        super().__init__()
         self.messages: asyncio.Queue[dict] = asyncio.Queue()
         self.closed = False
 
-    async def recv(self) -> dict:
-        return await self.messages.get()
+    async def recv_frame(self, *, forwarding: bool = False) -> tuple[dict, int]:
+        frame = await self.messages.get()
+        self._record_frame(frame)
+        return frame, 0
+
+    async def send(self, frame) -> None:
+        pass
 
     async def close(self) -> None:
         self.closed = True
@@ -109,7 +115,7 @@ async def test_health_failure_publishes_restart_decision_before_completing_reque
         retiring.set()
         await release_retirement.wait()
 
-    async def schedule_restart(failure_reason) -> bool:
+    async def schedule_restart(failure_reason, *, reason_code="ipc_eof") -> bool:
         restarts.append(failure_reason)
         return False
 
@@ -231,21 +237,38 @@ async def test_pipe_close_releases_idle_reader_without_peer_close() -> None:
         await asyncio.gather(receiving, return_exceptions=True)
 
 
-def test_heartbeat_does_not_postpone_stalled_worker_stack_dump(monkeypatch) -> None:
+def test_heartbeat_reports_stall_context_only_when_loop_beat_ages(monkeypatch) -> None:
+    from jiuwenswarm.server.worker.service import _install_heartbeat_fast_path
+
     clock = SimpleNamespace(now=10.0)
-    calls = []
     monkeypatch.setattr(diagnostics, "time", SimpleNamespace(monotonic=lambda: clock.now))
-    monkeypatch.setattr(diagnostics, "_enabled", True)
-    monkeypatch.setattr(diagnostics, "_last_arm", 0.0)
-    monkeypatch.setattr(diagnostics.faulthandler, "dump_traceback_later", calls.append)
-    diagnostics.arm_stall_dump(beat_age=0.0)
-    clock.now = 20.0
-    diagnostics.arm_stall_dump(beat_age=10.0)
-    clock.now = 30.0
-    diagnostics.arm_stall_dump(beat_age=20.0)
-    assert calls == [25.0]
-    diagnostics.arm_stall_dump(beat_age=0.0)
-    assert calls == [25.0, 25.0]
+    beat = LoopBeat()
+    sampled = []
+    context = {"operation": "request", "method": "chat.send"}
+
+    def snapshot():
+        sampled.append(beat.age)
+        return context
+
+    monkeypatch.setattr(beat, "stall_context", snapshot)
+    responders = []
+    sent = []
+    conn = SimpleNamespace(set_heartbeat_responder=responders.append, send_direct=sent.append)
+    _install_heartbeat_fast_path(conn, beat)
+    respond, = responders
+
+    respond({"probe_id": "healthy"})
+    clock.now += 5.0
+    respond({"probe_id": "stalled"})
+    beat.beat()
+    respond({"probe_id": "recovered"})
+
+    assert sampled == [5.0]
+    assert sent == [
+        heartbeat_reply(0.0, probe_id="healthy"),
+        heartbeat_reply(5.0, stall_context=context, probe_id="stalled"),
+        heartbeat_reply(0.0, probe_id="recovered"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -425,12 +448,13 @@ async def test_legacy_pongs_keep_worker_outside_stall_detection(
 
 
 @pytest.mark.asyncio
-async def test_business_frame_proves_the_worker_loop_ran() -> None:
+async def test_buffered_business_frame_does_not_override_reported_stall() -> None:
     supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
     async with _running(supervisor) as (conn, _pump):
         await conn.messages.put(_pong(beat_age=30.0))
         stalled = time.monotonic() - 30.0
         await _until(lambda: abs(supervisor._worker_last_beat - stalled) < 1.0)
+        reported = supervisor._worker_last_beat
 
         await conn.messages.put(
             {
@@ -440,6 +464,9 @@ async def test_business_frame_proves_the_worker_loop_ran() -> None:
                 "payload": {"request_id": "r1"},
             }
         )
+        await _until(conn.messages.empty)
+        assert supervisor._worker_last_beat == reported
+        await conn.messages.put(_pong(beat_age=0.0))
         await _until(lambda: supervisor._worker_last_beat > stalled + 5.0)
 
 
@@ -490,7 +517,7 @@ async def test_business_stall_logs_running_business_and_retains_thresholds(age, 
         assert "_run_ffmpeg" in caplog.text
         assert "must-never-be-logged" not in caplog.text
         assert module._WORKER_STALL_WARN == 30 and module._WORKER_STALL_RESTART == 180
-        supervisor._note_worker_beat({"kind": KIND_WIRE})
+        supervisor._note_worker_beat(_pong(0.0))
         assert supervisor._worker_stall_context == {}
 
 

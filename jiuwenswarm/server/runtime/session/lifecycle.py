@@ -19,15 +19,15 @@ from typing import Any, Iterator
 
 from agent_gateway.common.work_mode import SUPPORTED_WORK_MODES
 from jiuwenswarm.server.runtime.session.project_store import file_lock
+from jiuwenswarm.common import paths
 
 _HELD_LOCKS = threading.local()
 logger = logging.getLogger(__name__)
 
 
 def get_agent_sessions_dir() -> Path:
-    from jiuwenswarm.common import utils
 
-    return utils.get_agent_sessions_dir()
+    return paths.get_agent_sessions_dir()
 
 
 def get_agent_root_dir() -> Path:
@@ -97,6 +97,22 @@ def _read_text_ride_out_sharing(path: Path) -> str:
             time.sleep(min(0.001 * attempt, 0.01))
 
 
+def _replace_ride_out_sharing(source: Path, destination: Path) -> None:
+    """Retry a transient Windows sharing violation during atomic publication."""
+    for attempt in range(_SHARING_RETRY_ATTEMPTS):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError as exc:
+            if (
+                os.name != "nt"
+                or getattr(exc, "winerror", None) not in {5, 32, 33}
+                or attempt == _SHARING_RETRY_ATTEMPTS - 1
+            ):
+                raise
+            time.sleep(min(0.001 * (attempt + 1), 0.01))
+
+
 def read_json(path: Path) -> dict:
     if not path.exists():
         return {}
@@ -108,19 +124,23 @@ def read_json(path: Path) -> dict:
 
 def atomic_json(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    # Do not repeat the resource filename in the temporary path. Session IDs
+    # can already be long enough that the final resource path is close to
+    # Windows' legacy MAX_PATH limit; duplicating it here made the temporary
+    # path exceed the limit and surfaced as FileNotFoundError from Path.open.
+    temporary = path.with_name(f".{uuid.uuid4().hex}.tmp")
     try:
         with temporary.open("x", encoding="utf-8") as stream:
             json.dump(value, stream, ensure_ascii=False)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        _replace_ride_out_sharing(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
 
 @contextmanager
-def resource_lock(kind: str, resource_id: str) -> Iterator[None]:
+def resource_lock(kind: str, resource_id: str, *, blocking: bool = True) -> Iterator[None]:
     path = resource_path(kind, resource_id)
     held = getattr(_HELD_LOCKS, "paths", None)
     if held is None:
@@ -128,7 +148,7 @@ def resource_lock(kind: str, resource_id: str) -> Iterator[None]:
     if path in held:
         yield
         return
-    with file_lock(path):
+    with file_lock(path, blocking=blocking):
         held.add(path)
         try:
             yield
@@ -164,6 +184,10 @@ def save_locked(kind: str, resource_id: str, value: dict) -> None:
             / f"{operation['operation_id']}.json",
             operation,
         )
+    if kind == "session":
+        from jiuwenswarm.server.runtime.session.project_index import mark_dirty
+
+        mark_dirty(resource_id)
     atomic_json(resource_path(kind, resource_id), value)
 
 
@@ -255,6 +279,7 @@ def renew_operation(
 
 
 def update(kind: str, resource_id: str, **changes: Any) -> dict:
+    """Update and return the lifecycle state's operation record."""
     with resource_lock(kind, resource_id):
         value = state(kind, resource_id)
         operation = value["operation"]
@@ -399,9 +424,11 @@ def session_paths(
     root = get_agent_sessions_dir() if sessions_root is None else sessions_root
     active, archived = root / session_id, root.parent / "sessions_archived" / session_id
     for path in (active, archived):
+        from jiuwenswarm.runtime.kernel import canonical_path
+
         # Junctions and symlinks must never widen physical deletion scope.
         if path.is_symlink() or (
-            path.exists() and path.resolve().parent != path.parent.resolve()
+            path.exists() and Path(canonical_path(path)).parent != Path(canonical_path(path.parent))
         ):
             raise LifecycleError("BAD_REQUEST", "session path escapes managed storage")
     if active.exists() and archived.exists():
@@ -550,26 +577,39 @@ def projection(
 
 
 def guard(session_id: str = "", project_id: str = "") -> None:
-    if session_id:
-        value = state("session", session_id)
-        if value.get("blocked"):
-            operation = value.get("operation", {})
-            if operation.get("status") != "completed":
-                raise LifecycleError(
-                    "OPERATION_IN_PROGRESS",
-                    "session lifecycle operation in progress",
-                )
-            if value.get("deleted"):
-                raise LifecycleError(
-                    "NOT_FOUND",
-                    "session was permanently deleted",
-                )
+    _guard_resources(session_id, project_id)
+
+
+def checked_session_path(session_id: str) -> tuple[Path, dict]:
+    """Return the active path and lifecycle version for one admission check."""
+    session_state = state("session", session_id)
+    if session_state.get("blocked"):
+        operation = session_state.get("operation", {})
+        if operation.get("status") != "completed":
             raise LifecycleError(
-                "SESSION_ARCHIVED",
-                "session is archived",
+                "OPERATION_IN_PROGRESS",
+                "session lifecycle operation in progress",
             )
-        if session_paths(session_id)[1].exists():
-            raise LifecycleError("SESSION_ARCHIVED", "session is archived")
+        if session_state.get("deleted"):
+            raise LifecycleError(
+                "NOT_FOUND",
+                "session was permanently deleted",
+            )
+        raise LifecycleError(
+            "SESSION_ARCHIVED",
+            "session is archived",
+        )
+    active, archived = session_paths(session_id)
+    if archived.exists():
+        raise LifecycleError("SESSION_ARCHIVED", "session is archived")
+    return active, session_state
+
+
+def _guard_resources(session_id: str, project_id: str) -> dict:
+    """Return the checked session state for reuse under the caller's session lock."""
+    session_state = {}
+    if session_id:
+        _, session_state = checked_session_path(session_id)
         project_id = project_id or project_id_for(raw_metadata(session_id))
     if project_id:
         value = state("project", project_id)
@@ -580,6 +620,7 @@ def guard(session_id: str = "", project_id: str = "") -> None:
                     "project lifecycle operation in progress",
                 )
             raise LifecycleError("NOT_FOUND", "project was permanently deleted")
+    return session_state
 
 
 def fence_writes(kind: str, resource_id: str) -> None:
@@ -628,28 +669,10 @@ def write_guard(session_id: str, generation: int | None = None) -> None:
 
 
 def _proc_start_ticks(pid: int, *, proc_root: Path = Path("/proc")) -> int | None:
-    """Read Linux/OpenHarmony's PID-reuse-safe start-time counter.
+    """Keep runtime-owner records compatible with the shared process reader."""
+    from jiuwenswarm.common.process_identity import proc_start_ticks
 
-    ``psutil.Process.create_time()`` converts this counter to wall-clock time
-    by reading the global ``/proc/stat`` boot-time record. That record is not
-    readable from some HarmonyOS app sandboxes, while the per-process stat
-    file is still available.
-    """
-    try:
-        text = (proc_root / str(pid) / "stat").read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
-        return None
-    closing_paren = text.rfind(")")
-    if closing_paren < 0:
-        return None
-    fields = text[closing_paren + 2:].split()
-    # The slice starts at field 3 (state); field 22 is starttime, index 19.
-    if len(fields) <= 19:
-        return None
-    try:
-        return int(fields[19])
-    except ValueError:
-        return None
+    return proc_start_ticks(pid, proc_root=proc_root)
 
 
 def _runtime_owner_record(pid: int) -> dict[str, Any]:
@@ -659,7 +682,7 @@ def _runtime_owner_record(pid: int) -> dict[str, Any]:
     owner: dict[str, Any] = {"pid": pid}
     try:
         owner["started_at"] = psutil.Process(pid).create_time()
-    except psutil.Error as exc:
+    except (psutil.Error, OSError) as exc:
         start_ticks = _proc_start_ticks(pid)
         if start_ticks is not None:
             owner["start_ticks"] = start_ticks
@@ -714,7 +737,9 @@ def runtime_owner_alive(owner: dict) -> bool:
             try:
                 if abs(process.create_time() - owner_started_at) >= 0.01:
                     return False
-            except psutil.AccessDenied:
+            except psutil.NoSuchProcess:
+                raise
+            except (psutil.Error, OSError):
                 if owner_start_ticks is None:
                     raise
         if owner_start_ticks is not None or owner_started_at is not None:
@@ -728,13 +753,17 @@ def runtime_owner_alive(owner: dict) -> bool:
         )
     except psutil.NoSuchProcess:
         return False
-    except psutil.AccessDenied as exc:
+    except (psutil.Error, OSError) as exc:
         raise LifecycleError("OPERATION_IN_PROGRESS", "cannot verify the previous runtime owner") from exc
 
 
 def assert_runtime_owner(session_id: str) -> None:
     """Never move files while another live process owns untracked writers."""
-    owner = state("session", session_id).get("runtime_owner")
+    _check_runtime_owner(state("session", session_id))
+
+
+def _check_runtime_owner(session_state: dict) -> None:
+    owner = session_state.get("runtime_owner")
     if not owner or owner["pid"] == os.getpid():
         return
     if runtime_owner_alive(owner):
@@ -743,9 +772,8 @@ def assert_runtime_owner(session_id: str) -> None:
 
 def claim_runtime(session_id: str) -> None:
     with resource_lock("session", session_id):
-        guard(session_id)
-        assert_runtime_owner(session_id)
-        value = state("session", session_id)
+        value = _guard_resources(session_id, "")
+        _check_runtime_owner(value)
         value["runtime_owner"] = current_runtime_owner()
         save_locked("session", session_id, value)
 
@@ -845,7 +873,9 @@ def page(items: list[dict], params: dict, key: str, maximum: int) -> dict:
 
 def event_snapshots() -> list[dict]:
     """Internal Gateway refresh feed. Resource revisions survive restarts."""
-    directory = get_agent_root_dir() / "lifecycle" / "resources"
+    from jiuwenswarm.common.paths import get_lifecycle_dir
+
+    directory = get_lifecycle_dir() / "resources"
     result = []
     # Sessions share few projects: cache each project state once per poll and
     # hand every entry its own already-loaded value instead of letting
@@ -913,7 +943,9 @@ def inventory_feed() -> dict:
         ]
     }
     known = {item["project_id"] for item in payload["projects"]}
-    directory = get_agent_root_dir() / "lifecycle" / "resources"
+    from jiuwenswarm.common.paths import get_lifecycle_dir
+
+    directory = get_lifecycle_dir() / "resources"
     for path in directory.glob("project_*.json") if directory.exists() else ():
         operation = read_json(path).get("operation") or {}
         project_id = operation.get("resource_id")

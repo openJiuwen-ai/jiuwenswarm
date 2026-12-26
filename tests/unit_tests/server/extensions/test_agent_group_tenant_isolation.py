@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-import jiuwenswarm.common.utils as utils
+import jiuwenswarm.common.paths as paths
 from jiuwenswarm.enterprise.capabilities.experts.request_packages import allows
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.server.runtime import extension_package_manager as catalog
@@ -23,14 +23,16 @@ def _ids(cards: list[dict]) -> set[str]:
     return {str(card.get("id") or "") for card in cards}
 
 
-def test_personal_group_root_stays_on_data_root(
+def test_personal_group_root_lands_in_profile(
     extension_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     del extension_workspace
     monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    # profile 契约：.agent_teams 挂工作空间根（个人版= profile/.agent_teams），
+    # 不再是数据根平铺——团队数据随共享卷跨 agent server 存活。
     assert catalog._kind_root("agent_groups") == (
-        utils.get_user_workspace_dir() / ".agent_teams" / "agent_groups"
+        paths.get_workspace_root_dir() / ".agent_teams" / "agent_groups"
     )
 
 
@@ -41,7 +43,7 @@ def test_unbound_enterprise_does_not_write_the_data_root(
 ) -> None:
     del extension_workspace
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
-    data_root = utils.get_user_workspace_dir()
+    data_root = paths.get_user_workspace_dir()
     source = _seed_valid_agent_group(
         tmp_path / "source" / "agent" / "workspace",
         "finance-team",
@@ -66,7 +68,7 @@ def test_bound_tenants_do_not_see_each_others_groups(
 ) -> None:
     del extension_workspace
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
-    data_root = utils.get_user_workspace_dir()
+    data_root = paths.get_user_workspace_dir()
     source = _seed_valid_agent_group(
         tmp_path / "source" / "agent" / "workspace",
         "finance-team",

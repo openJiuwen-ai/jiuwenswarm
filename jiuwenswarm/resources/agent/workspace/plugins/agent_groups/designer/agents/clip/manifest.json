@@ -7,7 +7,7 @@
   },
   "description": "按分镜行用角色设定和场景图生成一个镜头视频，并交回视频产物。",
   "persona": {
-    "dir": "persona"
+    "dir": "./persona"
   },
   "tools": [
     {

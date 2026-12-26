@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Pencil } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { isEnterprise } from '../../edition';
+import { uploadFileUrl } from '../../services/uploadFileUrl';
 import { useChatStore } from '../../stores';
 import { useSessionStore } from '../../stores/sessionStore';
 import { FileIcon } from '../../components/FileIcon';
@@ -79,9 +81,10 @@ export function SessionAssetList({ hideTitle = false }: { hideTitle?: boolean })
       name: asset.name,
       mimeType,
       path: asset.path,
+      downloadUrl: isEnterprise() && asset.source === 'upload' ? uploadFileUrl(asset.path) : undefined,
       source: 'message',
     };
-    registerPreviewableArtifact(item);
+    registerPreviewableArtifact(sessionId, item);
     const mode = useSessionStore.getState().runtimes[sessionId]?.mode ?? 'agent';
     if (mode === 'team' || mode === 'auto_harness') {
       openArtifactPanel(item.id);

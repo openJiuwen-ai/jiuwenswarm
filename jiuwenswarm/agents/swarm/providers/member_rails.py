@@ -63,6 +63,7 @@ from jiuwenswarm.agents.harness.team.team_runtime_inheritance import (
     _build_context_processor_rail,
 )
 from jiuwenswarm.common.cron_session import is_cron_execution_context
+from jiuwenswarm.common.paths import get_personal_context_dir
 
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
 
@@ -80,6 +81,26 @@ TEAM_WORKSPACE_REPORT_PATH = "swarm.team_workspace_report_path"
 ORGANIZATION_AVAILABILITY = "swarm.organization_availability"
 ORGANIZATION_MODEL = "swarm.organization_model"
 ORGANIZATION_OWNER_INBOX = "swarm.organization_owner_inbox"
+OPENCODE_SESSION = "swarm.opencode_session"
+
+
+@harness_element(kind=ElementKind.RAIL, name=OPENCODE_SESSION,
+                 description="Carry a stable OpenCode Go session header on member model calls.")
+def _build_opencode_session_rail(params: dict[str, Any], context: SwarmBuildContext) -> Any:
+    from jiuwenswarm.agents.harness.team.rails.opencode_session_rail import OpenCodeSessionRail
+
+    identity = str(
+        getattr(context, "member_card_id", None)
+        or getattr(context, "member_name", None)
+        or ""
+    )
+    session_id = str(getattr(context, "session_id", "") or "")
+    # Both halves of the scope must identify something. Without them the scope
+    # degenerates to "member::", so every session would share one header; the
+    # adapter's own recipe injection still covers scopes it can derive.
+    if not session_id.strip() or not identity.strip():
+        return None
+    return OpenCodeSessionRail(session_id, identity)
 
 
 @harness_element(kind=ElementKind.RAIL, name=ORGANIZATION_OWNER_INBOX,
@@ -114,6 +135,15 @@ SKILL_RETRIEVAL_PROMPT = "swarm.skill_retrieval_prompt"
 SYMPHONY_ORCHESTRATION_PROMPT = "swarm.symphony_orchestration_prompt"
 HEARTBEAT = "swarm.heartbeat"
 SESSION_MESSAGING_ROUTE = "swarm.session_messaging_route"
+TEAM_LEADER_TRACE_NAME = "swarm.team_leader_trace_name"
+
+
+@harness_element(kind=ElementKind.RAIL, name=TEAM_LEADER_TRACE_NAME,
+                 description="Report the enterprise resource name on Team leader spans.")
+def _build_team_leader_trace_name_rail(params: dict[str, Any], context: SwarmBuildContext) -> Any:
+    from jiuwenswarm.agents.harness.team.rails.team_leader_trace_name import TeamLeaderTraceNameRail
+
+    return TeamLeaderTraceNameRail() if context.role == "leader" else None
 
 
 @harness_element(
@@ -233,7 +263,7 @@ def _build_personal_context_rail(
     """Mount even when disabled so live members observe subsequent switch changes."""
     del params, context
     try:
-        return PersonalContextRail(Path.home() / ".jiuwenswarm" / ".personal_context")
+        return PersonalContextRail(get_personal_context_dir())
     except Exception as exc:
         logger.warning(
             "[swarm.personal_context] optional Rail construction failed (%s)",
@@ -278,7 +308,11 @@ def _build_skill_retrieval_prompt_rail(
     if not is_skill_retrieval_enabled(context.config):
         return None
     SkillRetrievalPromptInput.resolve(params, context)
-    toolkit = skill_retrieval_toolkit_for_context(context)
+    try:
+        toolkit = skill_retrieval_toolkit_for_context(context)
+    except ValueError as exc:
+        logger.warning("[swarm.skill_retrieval_prompt] construction failed: %s", exc)
+        return None
     session_scope = toolkit.session_scope
     return SkillRetrievalPromptRail(
         toolkit=toolkit,
@@ -651,7 +685,9 @@ def _build_model_anomaly_detection(
     if rail_cfg.get("enabled", False) is not True:
         return None
     try:
-        return ModelAnomalyDetectionRail(
+        from jiuwenswarm.common.model_retry import resolve_ui_runtime_language
+
+        rail = ModelAnomalyDetectionRail(
             max_retries=rail_cfg.get("max_retries", 2),
             repeat_min_pattern_chars=rail_cfg.get("repeat_min_pattern_chars", 2),
             repeat_max_pattern_chars=rail_cfg.get("repeat_max_pattern_chars", 64),
@@ -660,7 +696,12 @@ def _build_model_anomaly_detection(
             repeat_window_chars=rail_cfg.get("repeat_window_chars", 1024),
             single_char_repeat_count=rail_cfg.get("single_char_repeat_count", 100),
             tool_loop_compact=rail_cfg.get("tool_loop_compact"),
+            transient_max_retries=rail_cfg.get("transient_max_retries", 3),
         )
+        set_ui_language = getattr(rail, "set_ui_language", None)
+        if callable(set_ui_language):
+            set_ui_language(resolve_ui_runtime_language())
+        return rail
     except Exception as exc:
         logger.warning("[SwarmRails] ModelAnomalyDetectionRail create failed: %s", exc)
         return None
@@ -718,6 +759,7 @@ __all__ = [
     "SYMPHONY_ORCHESTRATION_PROMPT",
     "HEARTBEAT",
     "SESSION_MESSAGING_ROUTE",
+    "TEAM_LEADER_TRACE_NAME",
     "TEAM_PERMISSION",
     "TEAM_PERMISSION_POLICY",
 ]
@@ -782,10 +824,12 @@ TEAM_PERMISSION = "swarm.team_permission"
 class TeamPermissionInput(ConstructionInput):
     """Construction inputs for the team permission rail."""
 
+    team_smart: bool = param_field(default=False, description="Use the live native Team Smart session.")
+
     permissions_config: dict[str, Any] = param_field(
         default_factory=dict,
         description="Full permission config dict (as consumed by "
-        "openjiuwen.harness.security.permission_engine.PermissionEngine).",
+        "the openjiuwen tool permission manager).",
     )
 
 
@@ -801,18 +845,44 @@ def _build_team_permission_rail(params: dict[str, Any], context: Any) -> Any | N
     Thin swarm provider: reads ``permissions_config`` from ``RailSpec.params``
     (baked by config_specs) and runtime handles from ``BuildContext.extras``
     (injected by AgentConfigurator). The actual permission logic —
-    openjiuwen.harness.security.permission_engine.PermissionEngine,
+    the openjiuwen tool permission manager,
     openjiuwen.agent_teams.rails.team_permission_rail.TeamPermissionRail,
     openjiuwen.agent_teams.rails.team_permission_rail.TeamApprovalOrchestrator —
     lives in openjiuwen.
     """
     backend = get_team_backend(context)
     messager = get_messager(context)
+    inp = TeamPermissionInput.resolve(params, context)
+    if inp.team_smart:
+        session = context.extras.get("swarm.team_smart_permission_session")
+        if session is None:
+            role = getattr(context.role, "value", context.role)
+            ordinary = context.extras.get("swarm.team_ordinary_approval_specs", {}).get(role)
+            if ordinary is not None:
+                rails = []
+                for spec in ordinary:
+                    built = spec.build(language=context.language, workspace=context.workspace, context=context)
+                    if built is not None:
+                        rails.extend(built if isinstance(built, list) else [built])
+                return rails
+        if session is None or not session.active:
+            raise RuntimeError("team_permission_context_unavailable")
+        if backend is None or messager is None:
+            raise RuntimeError("team_permission_context_unavailable")
+        from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import (
+            build_team_smart_permission_rails,
+        )
+        return build_team_smart_permission_rails(
+            context, session.installed_permissions, backend, get_permissions_override(context) or {},
+        )
+
+    # Normal team permission rail: gated by the agent_shield permission compose rules.
     if backend is None or messager is None:
         return None
 
-    inp = TeamPermissionInput.resolve(params, context)
-    if not inp.permissions_config.get("enabled"):
+    from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import permission_rail_required
+
+    if not permission_rail_required(inp.permissions_config):
         return None
 
     from openjiuwen.agent_teams.rails.team_permission_rail import (

@@ -88,7 +88,8 @@ async def test_receive_burst_drains_in_order_and_resumes_heartbeats(monkeypatch,
 
         publishing = asyncio.create_task(publish())
         try:
-            await _until(lambda: receiver.diagnostics()["receive_pending"] == capacity)
+            # CI xdist workers can be scheduled late while the burst fills.
+            await _until(lambda: receiver.diagnostics()["receive_pending"] == capacity, timeout=5)
             # A scheduler pause must not turn an otherwise drainable burst into EOF.
             await asyncio.sleep(0.03)
             assert receiver._reader_error is None
@@ -219,7 +220,7 @@ async def test_exhausted_receive_failure_closes_transport_and_cancels_watchers(m
 
 
 @pytest.mark.asyncio
-async def test_real_degraded_resident_survives_four_ipc_reconnects(monkeypatch, tmp_path):
+async def test_real_degraded_resident_survives_four_ipc_reconnects(monkeypatch, tmp_path, ipc_dir):
     bootstrap = tmp_path / "bootstrap"
     bootstrap.mkdir()
     # Change only the test Worker's readiness frame; IPC, Supervisor and the
@@ -247,7 +248,7 @@ async def test_real_degraded_resident_survives_four_ipc_reconnects(monkeypatch, 
     monkeypatch.setenv("JIUWENSWARM_IDENTITY_CACHE_DIR", str(tmp_path / "identity"))
     readiness = Readiness()
     supervisor = RuntimeSupervisor(readiness, forwarder=EventForwarder(), stub=True,
-        socket_path=str(tmp_path / "runtime.pipe"), max_restarts=3)
+        socket_path=str(ipc_dir / "runtime.pipe"), max_restarts=3)
 
     class Gateway:
         def __init__(self):

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { HelpCircle, CircleCheck, Clock3, CircleAlert, RefreshCw } from 'lucide-react';
+import { AppWindow, FileText, Loader2, HelpCircle, CircleCheck, Clock3, CircleAlert, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { instructionErrorKey } from '../../features/appInstructionErrors';
 import { FormDrawer, Input, Textarea } from '../ui';
 import {
   beginHubOAuth,
@@ -11,10 +12,13 @@ import {
   type OAuthProvider,
 } from '../../utils/gitcodeOAuth';
 import { PUBLISH_RESTORE_KEY, useAssetPublish } from '../../hooks/useAssetPublish';
+import { useAssetPublishMode } from '../../hooks/useAssetPublishMode';
+import { agentContextKey, useEnterpriseContext } from '../../services/enterpriseContext';
+import { useChatStore } from '../../stores/chatStore';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { canRetrySkillPack, localRecordState, validateMetadata, publishTimestamp } from '../../features/assetPublishState';
 import { publishIssueKey } from '../../features/assetPublishErrors';
-import type { AssetPublishOpenRequest, AssetReference, PublishMetadata } from '../../types/assetPublish';
+import type { AssetPublishOpenRequest, AssetReference, PublishError, PublishMetadata } from '../../types/assetPublish';
 import gitcodeIcon from '../../assets/settings/channels/gitcode.png';
 import githubIcon from '../../assets/settings/channels/GitHub.svg';
 import './style.css';
@@ -120,10 +124,17 @@ const messages = {
     submitted: '已提交',
     unconfirmed: '提交结果未确认',
     observed: '这里只显示本地可确定的提交状态；远端发布状态请以 Hub 为准。',
+    invalidParameters: '发布请求参数无效，请重新打开发布面板。若问题仍存在，请联系管理员。',
     requestFailed: '请求未完成，请重试或重新登录。',
     undefinedPlaceholder: '连接器配置包含未声明的参数。请检查凭证占位符：宿主 OAuth 仅自动提供 OAUTH_ACCESS_TOKEN，其他参数需声明凭证字段。此问题与 Hub 登录无关。',
     invalidAgentMcp: 'Hub 拒绝了连接器包校验（invalid_agent_mcp）。请检查清单及凭证声明；OAuth 认证头应由宿主提供，而非作为手填 Token 字段发布。请更新宿主后重新检查发布内容，不要反复重新登录。',
     invalidPackage: '发布内容不合法，请检查清单文件或版本号后重试。',
+    appInvalidEntry: '无法将应用的 HTML 入口打包为 index.html，请检查应用入口文件。',
+    appVersionMismatch: '发布版本必须与入口 HTML 中声明的 application-version 一致。',
+    appEntryHeadTooLarge: '对齐版本后，入口 HTML 的 head 超过 64 KiB。请缩短 head（例如将内联脚本移到单独文件）后重试。',
+    appConvertRequired: '请先将市场应用转为本地应用，再从该卡片发布。',
+    fileTooLarge: '上传大小超出 Hub 限制，请缩小包体后重试。',
+    packageLimitExceeded: '待发布文件的体积、数量或目录层级超出限制。',
     publishUnavailable: '发布服务暂时不可用，请稍后重试。',
     uploadOutcomeUnknown: '提交结果未确认。请到 Hub 的“我的上传”确认该版本是否存在，再决定是否重新提交。',
     invalidPluginStructure: '资源包结构不符合 Hub 要求，请检查清单文件和目录结构。',
@@ -132,6 +143,7 @@ const messages = {
     authRequired: '登录状态已失效，请重新登录。',
     resourceNotFound: '找不到本地资源，请确认资源仍然存在。',
     versionConflict: '该版本已提交过，请修改版本；确认需要覆盖时可在高级设置中开启覆盖。',
+    appVersionConflict: '应用的登记版本已提交过。发布新版本前请先更新应用版本并重新登记；如需覆盖已有版本，请在高级设置中开启覆盖。',
     hubRequestFailed:
       'Hub 未接受本次发布请求，可能是版本已存在或发布信息不符合 Hub 要求。请检查版本和发布信息后重试；如仍失败，请联系 Hub 管理员。',
     statusFailed: '任务查询暂时失败；后台任务仍可能运行，可刷新恢复。',
@@ -142,6 +154,8 @@ const messages = {
     edit: '返回修改',
     identity: '远端更新权限由 Hub 最终校验。',
     versionHint: '例如 1.0.0 或 abcdef0',
+    appVersionHint: '例如 1.2 或 1.2.3-beta.1',
+    appVersionLocked: '应用版本取自本地登记；修改版本请先在应用市场重新登记应用。',
     loginAgain: '重新登录',
     unavailable: '此资源暂时无法发布，请查看检查原因。',
     empty: '无',
@@ -166,9 +180,13 @@ const messages = {
     resultVersion: '版本',
     resultTime: '更新时间',
     invalidAssetName: '仅支持小写字母、数字、下划线和连字符，最长 64 个字符。',
+    invalidAssetNameSystemPlugin: '请以小写字母开头，仅使用小写字母、数字、点和连字符，最长 64 个字符。',
     invalidVersion: '请输入 1.0.0 格式版本号或七位小写提交号。',
+    invalidAppName: '以小写字母开头，仅用小写字母、数字和连字符，最多 64 字符，避开系统保留名称。',
+    invalidAppVersion: '本地登记的应用版本不合法，请先在应用市场重新登记应用后再发布。',
     invalidDisplayName: '请输入展示名称，最长 128 个字符。',
     assetNameHelp: '发布名称是 Hub 中资源包的技术标识，只支持小写字母、数字、下划线和连字符，最长 64 个字符。',
+    assetNameHelpSystemPlugin: '系统插件名称以小写字母开头，可包含小写字母、数字、点与连字符，最长 64 个字符。',
     displayNameHelp: '展示名称用于 Hub 广场卡片和详情页展示，可以使用中文，最长 128 个字符。',
     descriptionHelp: '简介发布后显示在 Hub 广场卡片和详情页中，用于说明资源的主要能力。',
     tagsHelp: '标签用于 Hub 的分类、搜索和资源识别，多个标签使用逗号分隔。',
@@ -237,10 +255,18 @@ const messages = {
     submitted: 'Submitted',
     unconfirmed: 'Submission result unconfirmed',
     observed: 'Only locally confirmed submission states are shown here; check the Hub for remote publication status.',
+    invalidParameters: 'Invalid publish request parameters. Reopen the publish panel. If the issue persists, contact your administrator.',
     requestFailed: 'The request did not complete. Retry or sign in again.',
     undefinedPlaceholder: 'The connector configuration contains an undeclared parameter. Host OAuth supplies only OAUTH_ACCESS_TOKEN; other parameters need credential schema fields. This is not a Hub sign-in error.',
     invalidAgentMcp: 'Hub rejected connector package validation (invalid_agent_mcp). Check the manifest and credentials declaration. The host must supply OAuth authorization headers, not publish them as manual token fields. Update the host and check the package again instead of repeatedly signing in.',
     invalidPackage: 'The package is not publishable. Check its manifest or version and retry.',
+    appInvalidEntry: 'The app entry could not be packaged as index.html. Check the entry file.',
+    appVersionMismatch: 'The version must match the application-version declared in the HTML entry.',
+    appEntryHeadTooLarge:
+      'After aligning the version, the HTML entry head exceeds 64 KiB. Shorten the head, for example by moving inline scripts to separate files, then try again.',
+    appConvertRequired: 'Convert the marketplace app to a local app before publishing.',
+    fileTooLarge: 'The upload exceeds the Hub size limit. Reduce the package size and try again.',
+    packageLimitExceeded: 'The files exceed the package size, count, or directory depth limit.',
     publishUnavailable: 'The publishing service is unavailable right now. Retry later.',
     uploadOutcomeUnknown:
       'The submission result is unconfirmed. Check "My uploads" on the Hub before submitting again.',
@@ -252,6 +278,8 @@ const messages = {
     resourceNotFound: 'The local resource was not found. Confirm that it still exists.',
     versionConflict:
       'This version was already submitted. Change it, or explicitly enable overwrite in advanced settings.',
+    appVersionConflict:
+      'The registered app version was already submitted. Update the app version and re-register it before publishing a new version, or enable overwrite in advanced settings.',
     hubRequestFailed:
       'Hub did not accept this publishing request. The version may already exist, or the publishing information may not meet Hub requirements. Check the version and publishing information, then retry. If the problem continues, contact the Hub administrator.',
     statusFailed: 'Status is temporarily unavailable. The background task may still be running; refresh to recover.',
@@ -263,6 +291,8 @@ const messages = {
     edit: 'Back to editing',
     identity: 'Hub makes the final decision on update permissions.',
     versionHint: 'For example 1.0.0 or abcdef0',
+    appVersionHint: 'For example 1.2 or 1.2.3-beta.1',
+    appVersionLocked: 'The app version comes from its local registration; re-register the app to change it.',
     loginAgain: 'Sign in again',
     unavailable: 'This resource cannot be published yet. Review the reasons below.',
     empty: 'None',
@@ -288,16 +318,23 @@ const messages = {
     resultVersion: 'Version',
     resultTime: 'Updated',
     invalidAssetName: 'Use lowercase letters, numbers, underscores, or hyphens; maximum 64 characters.',
+    invalidAssetNameSystemPlugin:
+      'Start with a lowercase letter and use only lowercase letters, numbers, dots, and hyphens; maximum 64 characters.',
     invalidVersion: 'Enter a version such as 1.0.0 or a seven-character lowercase revision.',
+    invalidAppName: 'Start with a lowercase letter. Use up to 64 lowercase letters, digits, or hyphens. Avoid reserved names.',
+    invalidAppVersion: 'The registered app version is invalid. Re-register the app in the app market before publishing.',
     invalidDisplayName: 'Enter a display name of at most 128 characters.',
     assetNameHelp:
       'The package identifier in Hub. Use lowercase letters, numbers, underscores, or hyphens; maximum 64 characters.',
+    assetNameHelpSystemPlugin:
+      'System plugin names start with a lowercase letter and may contain lowercase letters, numbers, dots, and hyphens; maximum 64 characters.',
     displayNameHelp: 'The user-facing name shown on Hub cards and detail pages; maximum 128 characters.',
     descriptionHelp: 'Shown on Hub cards and detail pages to explain the main capabilities of the resource.',
     tagsHelp: 'Used for Hub categories, search, and discovery. Separate multiple tags with commas.',
   },
 };
 type MessageKey = keyof typeof messages.en;
+const isMessageKey = (key: string): key is MessageKey => Object.hasOwn(messages.en, key);
 function hubHost(value?: string): string {
   if (!value) return '';
   try {
@@ -316,16 +353,63 @@ function AssetPublishDrawer({
   restored?: PublishMetadata;
   onClose: () => void;
 }) {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
   const text = (key: MessageKey) => messages[i18n.language.startsWith('zh') ? 'zh' : 'en'][key];
+  const isApp = reference.kind === 'app';
   const publishReference: AssetReference = { kind: reference.kind, local_id: reference.local_id };
-  const state = useAssetPublish(publishReference, restored);
+  const authMode = useAssetPublishMode();
+  const enterprise = useEnterpriseContext();
+  const workspace = enterprise ? agentContextKey(enterprise.selected) : undefined;
+  const skillContext = enterprise && reference.kind === 'skill';
+  const activeSession = useChatStore((s) => (skillContext ? s.activeSessionId : null));
+  const [opened] = useState(() => ({ workspace, activeSession }));
+  // Keep a draft on its original Agent and conversation, including during auth-mode resolution.
+  const routeChanged = skillContext && authMode === 'keycloak' &&
+    (enterprise.contextSwitching || opened.workspace !== workspace || opened.activeSession !== activeSession);
+  useEffect(() => {
+    if (routeChanged) onClose();
+  }, [routeChanged, onClose]);
+  const publishSessionId = authMode === 'keycloak' && activeSession?.startsWith('web_') && activeSession.length > 4
+    ? activeSession : undefined;
+  const state = useAssetPublish(
+    publishReference, restored, routeChanged ? null : authMode ?? null, enterprise?.user.user_id,
+    workspace, publishSessionId,
+  );
+  const canReview = authMode === 'keycloak' ? Boolean(enterprise?.user.user_id) : state.loggedIn;
+  const instructionError = instructionErrorKey(state.error);
+  const failureText = (key: string) => text(isMessageKey(key) ? key : 'requestFailed');
+  const authErrorText = (key: string) => {
+    switch (key) {
+      case 'authRequired':
+        return authMode === 'keycloak' ? t('assetPublish.auth.signInRequired') : undefined;
+      case 'publishCredentialRequired':
+        return t('assetPublish.auth.signInRequired');
+      case 'publishIdentityMismatch':
+        return t('assetPublish.auth.identityMismatch');
+      case 'publishForbidden':
+        return t('assetPublish.auth.forbidden');
+      case 'publishHubMisconfigured':
+        return t('assetPublish.auth.hubMisconfigured');
+      case 'publishAudienceMismatch':
+        return t('assetPublish.auth.audienceMismatch');
+      case 'publishModeUnsupported':
+        return t('assetPublish.auth.modeUnsupported');
+      case 'publishAuthUnavailable':
+        return t('assetPublish.auth.unavailable');
+      default:
+        return undefined;
+    }
+  };
   const dateText = (value: string | number | undefined) => {
     const time = publishTimestamp(value);
     return Number.isFinite(time) ? new Date(time).toLocaleString(i18n.language) : '';
   };
   const issueText = (value: unknown) => {
-    const issue = value as { code?: string; message?: string; path?: string };
+    const issue = value as PublishError & { path?: string };
+    const code = typeof value === 'string' ? value : issue?.code;
+    if (isApp && typeof code === 'string' && code.toUpperCase() === 'VERSION_CONFLICT') {
+      return text('appVersionConflict');
+    }
     const zh = i18n.language.startsWith('zh');
     const known: Record<string, [string, string]> = {
       SOURCE_CHANGED: ['源文件已变化，请重新检查。', 'Source files changed. Check the package again.'],
@@ -355,15 +439,29 @@ function AssetPublishDrawer({
         .map(([key, item]) => `${key}: ${typeof item === 'object' ? JSON.stringify(item) : String(item)}`);
       if (summary.length) return summary.join(', ');
     }
-    const code = issue?.code;
-    if (code && known[code]) return known[code][zh ? 0 : 1] + (issue?.path ? ` (${issue.path})` : '');
     const safeKey = publishIssueKey(code || value);
+    const authError = authErrorText(safeKey);
+    if (authError) return authError;
+    if (code && known[code]) return known[code][zh ? 0 : 1] + (issue?.path ? ` (${issue.path})` : '');
     // Connector validation errors can contain credential details in the Hub message.
     if (safeKey === 'undefinedPlaceholder' || safeKey === 'invalidAgentMcp') return text(safeKey);
-    // Prefer the Hub's own guidance when it is short enough; it is more specific than any code table.
+    // Resolve saved upload reasons in the current UI language, including after a language switch.
+    for (const reason of [issue?.detail_key, code]) {
+      if (!reason || !/^[a-zA-Z0-9_]+$/.test(reason)) continue;
+      const key = `assetPublish.hubErrors.${reason}`;
+      if (i18n.exists(key)) {
+        const { field, limit, index, used } = issue.detail_params ?? {};
+        return t(key, { field, limit, index, used });
+      }
+      if (reason === issue.detail_key) {
+        const fallback = publishIssueKey(reason);
+        if (fallback !== 'requestFailed') return failureText(fallback);
+      }
+    }
+    // Custom OAuth Hubs may supply guidance without a translatable error code.
     const reported = typeof issue?.message === 'string' ? issue.message.trim() : '';
-    if (reported) return reported;
-    return safeKey === 'requestFailed' ? text('requestFailed') : text(safeKey);
+    if (reported && (safeKey !== 'hubRequestFailed' || zh === /[\u3400-\u9fff]/.test(reported))) return reported;
+    return failureText(safeKey);
   };
   const panel = useRef<HTMLElement | null>(null);
   const [review, setReview] = useState(false);
@@ -437,15 +535,15 @@ function AssetPublishDrawer({
     try {
       setLoginError('');
       setLoginBusy(true);
-      if (window.__JIUWEN_DESKTOP__ && !desktopOpen) throw new Error('桌面浏览器功能尚未就绪，请重试。');
-      if (!desktopOpen && !browserTab) throw new Error('浏览器阻止了授权窗口，请允许打开新标签页。');
+      if (window.__JIUWEN_DESKTOP__ && !desktopOpen) throw new Error(t('assetPublish.errors.desktopNotReady'));
+      if (!desktopOpen && !browserTab) throw new Error(t('assetPublish.errors.popupBlocked'));
       if (browserTab) browserTab.opener = null;
       const attempt = await beginHubOAuth(provider);
       if (cancelled()) return;
       if (desktopOpen) {
         const opened = await desktopOpen(attempt.authorize_url);
         if (cancelled()) return;
-        if (!opened) throw new Error('无法打开系统浏览器，请重试。');
+        if (!opened) throw new Error(t('assetPublish.errors.openBrowserFailed'));
       } else if (browserTab) browserTab.location.href = attempt.authorize_url;
       loginAbort.current?.abort();
       const controller = new AbortController();
@@ -457,7 +555,7 @@ function AssetPublishDrawer({
       browserTab?.close();
       if (failure instanceof DOMException && failure.name === 'AbortError') return;
       if (generation !== loginGeneration.current) return;
-      setLoginError(failure instanceof Error ? failure.message : 'OAuth 登录不可用');
+      setLoginError(failure instanceof Error ? failure.message : t('assetPublish.errors.oauthUnavailable'));
     } finally {
       if (generation === loginGeneration.current) {
         loginWindow.current = null;
@@ -480,11 +578,13 @@ function AssetPublishDrawer({
     // The hook listens for this event to re-read the authorization scope.
     window.dispatchEvent(new CustomEvent('oauth-callback-complete'));
   };
-  const invalid = validateMetadata(state.metadata).length > 0;
-  const invalidFields = new Set(validateMetadata(state.metadata));
+  const isSystemPlugin = reference.kind === 'system_plugin';
+  const invalidFields = new Set(validateMetadata(state.metadata, reference.kind));
+  const invalid = invalidFields.size > 0;
   const fields = ['asset_name', 'version', 'display_name', 'description', 'tags', 'version_desc'] as const;
   const fieldHints: Partial<Record<(typeof fields)[number], MessageKey>> = {
-    asset_name: 'assetNameHelp',
+    asset_name: isApp ? 'invalidAppName' : isSystemPlugin ? 'assetNameHelpSystemPlugin' : 'assetNameHelp',
+    version: isApp ? 'appVersionLocked' : undefined,
     display_name: 'displayNameHelp',
     description: 'descriptionHelp',
     tags: 'tagsHelp',
@@ -520,7 +620,14 @@ function AssetPublishDrawer({
     agent_group: zh ? '专家团' : 'Expert group',
     plugin: zh ? '插件' : 'Plugin',
     mcp: zh ? '连接器' : 'Connector',
+    system_plugin: zh ? '系统插件' : 'System plugin',
+    app: zh ? '应用' : 'App',
   }[reference.kind];
+  const resourceName = state.metadata.display_name || (isApp ? assetType : reference.local_id);
+  const appVersion = showResult
+    ? state.record?.result?.version || state.record?.version || state.metadata.version
+    : state.metadata.version;
+  const appDescription = isApp ? state.metadata.description.trim() : '';
   const packStageLabels: Record<string, MessageKey> = {
     publishing_members: 'packStagePublishingMembers',
     waiting_member_review: 'packStageWaitingMembers',
@@ -551,8 +658,8 @@ function AssetPublishDrawer({
     </section>
   );
   const invalidText: Partial<Record<(typeof fields)[number], MessageKey>> = {
-    asset_name: 'invalidAssetName',
-    version: 'invalidVersion',
+    asset_name: isApp ? 'invalidAppName' : isSystemPlugin ? 'invalidAssetNameSystemPlugin' : 'invalidAssetName',
+    version: isApp ? 'invalidAppVersion' : 'invalidVersion',
     display_name: 'invalidDisplayName',
   };
   const renderField = (field: (typeof fields)[number], className = '') => (
@@ -588,9 +695,12 @@ function AssetPublishDrawer({
               [field]: field === 'tags' ? value.split(',').map((item) => item.trim()) : value,
             })
           }
+          readOnly={isApp && field === 'version'}
           required={['asset_name', 'display_name', 'version'].includes(field)}
           placeholder={
-            field === 'version' ? text('versionHint') : field === 'tags' ? text('tagsPlaceholder') : undefined
+            field === 'version'
+              ? text(isApp ? 'appVersionHint' : 'versionHint')
+              : field === 'tags' ? text('tagsPlaceholder') : undefined
           }
           invalid={invalidFields.has(field)}
         />
@@ -612,7 +722,7 @@ function AssetPublishDrawer({
       closeTestId="asset-publish-close"
       footer={
         <>
-          {!review && !showResult && invalid && (
+          {!review && !showResult && state.description && invalid && (
             <p className="asset-publish-footer-validation" data-testid="asset-publish-validation">
               {text('invalid')}
             </p>
@@ -627,7 +737,7 @@ function AssetPublishDrawer({
                 form="asset-publish-form"
                 className="asset-publish-primary"
                 data-testid="asset-publish-prepare"
-                disabled={invalid || state.busy || !state.loggedIn || !state.description?.can_publish}
+                disabled={invalid || state.busy || !canReview || !state.description?.can_publish}
               >
                 {text(state.busy ? 'busy' : 'prepare')}
               </button>
@@ -643,22 +753,34 @@ function AssetPublishDrawer({
               >
                 {text('edit')}
               </button>
-              <button
-                type="button"
-                className="asset-publish-primary"
-                data-testid="asset-publish-commit"
-                disabled={state.busy || !state.draft?.can_submit || !!state.draft?.errors?.length || !state.loggedIn}
-                onClick={() => {
-                  void state.commit();
-                }}
-              >
-                {text(state.busy ? 'busy' : state.attempted ? 'retry' : 'commit')}
-              </button>
+              {state.pack ? (
+                <button
+                  type="button"
+                  className="asset-publish-primary"
+                  data-testid="asset-publish-run-pack"
+                  disabled={state.busy || !canReview}
+                  onClick={() => void state.prepare(true)}
+                >
+                  {t(state.busy ? 'assetPublish.packRunning' : 'assetPublish.packRun')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="asset-publish-primary"
+                  data-testid="asset-publish-commit"
+                  disabled={state.busy || !state.draft?.can_submit || !!state.draft?.errors?.length || !state.loggedIn}
+                  onClick={() => {
+                    void state.commit();
+                  }}
+                >
+                  {text(state.busy ? 'busy' : state.attempted ? 'retry' : 'commit')}
+                </button>
+              )}
             </>
           )}
           {showResult && (
             <>
-              {reference.kind === 'skillpack' && state.record && canRetrySkillPack(state.record) ? (
+              {authMode === 'gitcode' && reference.kind === 'skillpack' && state.record && canRetrySkillPack(state.record) ? (
                 <button
                   type="button"
                   data-testid="asset-publish-retry-pack"
@@ -683,7 +805,11 @@ function AssetPublishDrawer({
         </>
       }
     >
-      <section className="asset-publish-resource-summary" data-testid="asset-publish-resource-summary">
+      <section
+        className="asset-publish-resource-summary"
+        data-testid="asset-publish-resource-summary"
+        data-variant={reference.kind}
+      >
         <span className="asset-publish-resource-avatar" aria-hidden="true">
           {reference.avatar_url && !avatarFailed ? (
             <img
@@ -692,26 +818,56 @@ function AssetPublishDrawer({
               data-testid="asset-publish-resource-avatar-image"
               onError={() => setAvatarFailed(true)}
             />
+          ) : isApp ? (
+            <AppWindow size={24} />
           ) : (
-            (state.metadata.display_name || reference.local_id).trim().charAt(0).toUpperCase()
+            resourceName.trim().charAt(0).toUpperCase()
           )}
         </span>
         <div className="asset-publish-resource-copy">
-          <strong>{state.metadata.display_name || reference.local_id}</strong>
+          <strong data-testid="asset-publish-resource-name">{resourceName}</strong>
           <div className="asset-publish-resource-meta">
-            <span>{assetType}</span>
-            <span>{text('localSource')}</span>
+            {(!isApp || state.metadata.display_name) && <span data-testid="asset-publish-resource-kind">{assetType}</span>}
+            {isApp ? (
+              appVersion && <span data-testid="asset-publish-resource-version">v{appVersion}</span>
+            ) : (
+              <span>{text('localSource')}</span>
+            )}
           </div>
-          <span
-            className="asset-publish-resource-id"
-            data-testid="asset-publish-resource-id"
-            title={reference.local_id}
-          >
-            {reference.local_id}
-          </span>
+          {appDescription && (
+            <p className="asset-publish-resource-description" data-testid="asset-publish-resource-description">
+              {appDescription}
+            </p>
+          )}
+          {!isApp && (
+            <span
+              className="asset-publish-resource-id"
+              data-testid="asset-publish-resource-id"
+              title={reference.local_id}
+            >
+              {reference.local_id}
+            </span>
+          )}
         </div>
       </section>
-      {state.loggedIn ? (
+      {authMode === 'keycloak' ? (
+        <section className="asset-publish-account-card" data-testid="asset-publish-account-card">
+          <div className="asset-publish-account-copy">
+            <strong className="asset-publish-provider-identity">{t('assetPublish.auth.portalAccount')}</strong>
+            {enterprise?.user.display_name && <span>{enterprise.user.display_name}</span>}
+            {state.description?.hub_url && (
+              <span data-testid="asset-publish-destination">{hubHost(state.description.hub_url)}</span>
+            )}
+            {!state.loggedIn && (
+              <span data-testid="asset-publish-portal-sign-in-required">{t('assetPublish.auth.signInRequired')}</span>
+            )}
+          </div>
+        </section>
+      ) : authMode === undefined ? (
+        <p role="alert" className="text-danger">{t('assetPublish.auth.unavailable')}</p>
+      ) : authMode === null ? (
+        <section className="asset-publish-login" role="status">{t('assetPublish.auth.checking')}</section>
+      ) : state.loggedIn ? (
         <section className="asset-publish-account-card" data-testid="asset-publish-account-card">
           <div className="asset-publish-account-copy">
             <strong className="asset-publish-provider-identity">
@@ -799,7 +955,12 @@ function AssetPublishDrawer({
       )}
       {state.error && (
         <p role="alert" className="text-danger" data-testid="asset-publish-error">
-          {text(state.error as MessageKey)}
+          {instructionError
+            ? t(instructionError)
+            : state.error === 'packFailed'
+              ? t('assetPublish.packFailed')
+              : authErrorText(state.error) ??
+                failureText(isApp && state.error === 'versionConflict' ? 'appVersionConflict' : state.error)}
         </p>
       )}
       {!review && !showResult && (
@@ -914,8 +1075,18 @@ function AssetPublishDrawer({
           ))}
         </form>
       )}
-      {review && !showResult && (
-        <section data-testid="asset-publish-review">
+      {review && !showResult && state.pack && (
+        <section className="asset-publish-pack" data-testid="asset-publish-pack-instructions" aria-busy={state.busy}>
+          <h3>
+            {state.busy ? <Loader2 size={18} className="animate-spin" aria-hidden="true" /> : <FileText size={18} aria-hidden="true" />}
+            {t('assetPublish.packTitle')}
+          </h3>
+          <p>{t('assetPublish.packNotice')}</p>
+          <pre tabIndex={0}>{state.pack.text}</pre>
+        </section>
+      )}
+      {review && !showResult && !state.pack && (
+        <section className={isApp ? 'asset-publish-app-review' : undefined} data-testid="asset-publish-review">
           <h3 data-testid="asset-publish-review-title">{text('check')}</h3>
           <p data-testid="asset-publish-review-visibility">
             {text('visibility')}: {text(state.metadata.visibility)}
@@ -923,7 +1094,7 @@ function AssetPublishDrawer({
           {state.draft && (
             <>
               {renderPackMembers()}
-              <p data-testid="asset-publish-package-summary">
+              <p className="asset-publish-package-summary" data-testid="asset-publish-package-summary">
                 {state.draft.package_name} · {state.draft.version}
                 {!state.draft.members && ` · ${state.draft.size_bytes} bytes`}
               </p>
@@ -999,7 +1170,7 @@ function AssetPublishDrawer({
           </footer>
         </section>
       )}
-      {state.loggedIn && (
+      {canReview && (
         <details
           className="asset-publish-records-fold"
           data-testid="asset-publish-records-fold"
@@ -1067,7 +1238,8 @@ export function AssetPublishHost() {
         if (!value) return;
         const saved = JSON.parse(value);
         if (
-          ['skill', 'skillpack', 'agent_template', 'agent_group', 'plugin', 'mcp'].includes(saved.reference?.kind) &&
+          ['skill', 'skillpack', 'agent_template', 'agent_group', 'plugin', 'mcp', 'system_plugin', 'app']
+            .includes(saved.reference?.kind) &&
           typeof saved.reference?.local_id === 'string'
         )
           setSelection(saved);

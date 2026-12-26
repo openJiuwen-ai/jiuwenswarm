@@ -1,6 +1,7 @@
+import { generateUuidV4 } from '../../utils/uuid';
 import { resolveAgentGroupSelectionId } from '../agentManagement/port';
 import type { AgentCatalogItem, AgentGroupCatalogItem } from '../agentManagement/types';
-import type { GroupRoute, GroupExecution, GroupMember, GroupMessage } from './client';
+import type { GroupAutoReply, GroupRoute, GroupExecution, GroupMember, GroupMessage, GroupTaskControlAction } from './client';
 
 // Keep pending-reply eligibility across workspace remounts, scoped to this page lifetime.
 const sessionSentIdsByGroup = new Map<string, Set<string>>();
@@ -16,6 +17,31 @@ export function groupSessionSentIds(groupId: string): Set<string> {
 
 export function isBackgroundRefreshTimeout(error: unknown, hasSnapshot: boolean): boolean {
   return hasSnapshot && (error as { code?: string } | null)?.code === 'REQUEST_TIMEOUT';
+}
+
+export function isGroupNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === 'NOT_FOUND') return true;
+  const message = error instanceof Error ? error.message : String((error as { message?: unknown }).message ?? '');
+  return /\bgroup not found\b/i.test(message);
+}
+
+/**
+ * Whether switching to `activeGroupId` should trigger one directory reload.
+ *
+ * Returns true only when `activeGroupId` is missing from `groups` and has not
+ * already triggered a reload, preventing an infinite `group.list` loop when the
+ * group was deleted or lies beyond the loaded page.
+ */
+export function shouldReloadDirectoryForActiveGroup(
+  activeGroupId: string | undefined,
+  groups: ReadonlyArray<{ group_id: string }>,
+  lastReloadedGroupId: string | undefined,
+): boolean {
+  if (!activeGroupId) return false;
+  if (groups.some((item) => item.group_id === activeGroupId)) return false;
+  return lastReloadedGroupId !== activeGroupId;
 }
 
 export function groupMessageContent(message: GroupMessage): string {
@@ -70,7 +96,7 @@ export function groupTimeline(messages: GroupMessage[], executions: GroupExecuti
 }
 
 export function newMember(kind: GroupMember['kind'], id: string, displayName: string, description?: string): GroupMember {
-  return { kind, id, display_name: displayName, member_name: `member-${crypto.randomUUID()}`, ...(description ? { description } : {}) };
+  return { kind, id, display_name: displayName, member_name: `member-${generateUuidV4()}`, ...(description ? { description } : {}) };
 }
 
 /** Case-insensitive, trimmed match for one displayed member label; an empty query matches everything. */
@@ -168,12 +194,46 @@ export function mentionExecutionPhase(execution: GroupExecution | undefined, org
 
 export const FINISHED_EXECUTIONS = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'timed_out', 'stopped']);
 
+/** 判断成员当前是否仍有未结束的执行任务或组织协作，供移除成员弹窗提示。 */
+export function memberHasActiveWork(
+  memberName: string,
+  executions: GroupExecution[],
+  routes: GroupRoute[] = [],
+): boolean {
+  if (executions.some((item) => !FINISHED_EXECUTIONS.has(item.status)
+    && (item.member_name === memberName || item.owner_member === memberName))) {
+    return true;
+  }
+  return routes.some((route) => !['completed', 'failed'].includes(route.status)
+    && (route.owner_member === memberName || route.members.includes(memberName)));
+}
+
 /** 一条 @ 消息下尚未回音的成员，及其当前执行快照（尚未创建执行时为 undefined）。 */
 export interface PendingMentionReply {
   memberName: string;
   execution: GroupExecution | undefined;
   organization?: boolean;
   route?: GroupRoute;
+}
+
+/** 被自动判断通知、尚无执行的成员，占位最多保留这么久。 */
+export const AUTO_REPLY_WAIT_MS = 3 * 60 * 1000;
+
+/** 用户消息下方的自动判断提示：协作决策只唤醒 Owner，文案与“分别回复”区分。 */
+export function autoReplyNotice(
+  reply: GroupAutoReply,
+  members: GroupMember[],
+  separator: string,
+): { key: string; values?: Record<string, string> } {
+  if (reply.status !== 'notified') return { key: `groupChat.autoReply.${reply.status}` };
+  const label = (name: string) => members.find((member) => member.member_name === name)?.display_name || name;
+  if (reply.organization) {
+    return {
+      key: 'groupChat.autoReply.coordinated',
+      values: { owner: label(reply.organization.owner), names: reply.organization.members.map(label).join(separator) },
+    };
+  }
+  return { key: 'groupChat.autoReply.notified', values: { names: reply.notified.map(label).join(separator) } };
 }
 
 /**
@@ -190,32 +250,43 @@ export function pendingMentionReplies(
   members: GroupMember[],
   sentIds: Set<string>,
   routes: GroupRoute[] = [],
+  autoReplies: Record<string, GroupAutoReply> = {},
+  now: number = Date.now(),
 ): Map<string, PendingMentionReply[]> {
-  const asks = messages.filter((message) => message.sender === 'user' && !message.pending).map((message) => ({
-    message,
-    mentioned: message.mentions?.length
-      ? message.mentions
-      : selectedMentions(groupMessageContent(message), [], members),
-  }));
+  const asks = messages.filter((message) => message.sender === 'user' && !message.pending).map((message) => {
+    // 未 @ 的消息由自动判断通知成员：被通知的成员与被 @ 一样占位，但各自独立回复，不构成组织协作。
+    // 例外是协作决策：只通知 Owner，按组织协作占位。
+    const notified = message.mentions?.length ? [] : autoReplies[message.message_id]?.notified ?? [];
+    return {
+      message,
+      coordinated: message.mentions?.length ? undefined : autoReplies[message.message_id]?.organization,
+      auto: notified.length > 0,
+      mentioned: message.mentions?.length
+        ? message.mentions
+        : notified.length ? notified : selectedMentions(groupMessageContent(message), [], members),
+    };
+  });
   // 组织执行只记录 Owner；它由创建前最近一条 @ Owner 的消息触发，该消息里 @ 的成员都参与这次组织协作。
   const organizationTrigger = (execution: GroupExecution) => asks.filter((ask) =>
     Boolean(execution.owner_member) && ask.mentioned.includes(execution.owner_member as string)
     && ask.message.timestamp <= execution.created_at * 1000).pop()?.message.message_id;
   const pending = new Map<string, PendingMentionReply[]>();
-  for (const { message, mentioned } of asks) {
+  for (const { message, mentioned, auto, coordinated } of asks) {
     const sentHere = sentIds.has(message.client_message_id);
     // Bind organization progress to its request, not to a member's latest run.
     const organization = executions.find((item) => item.execution_kind === 'organization'
       && Boolean(message.client_message_id) && item.organization_plan_id === message.client_message_id);
     const names = [...new Set(mentioned)];
-    const organizationMentions = names.length >= 2
+    const organizationMentions = !auto && names.length >= 2
       && names.every((name) => members.find((member) => member.member_name === name)?.kind === 'agent_group');
     const route = routes.find((item) => item.plan_id === message.client_message_id);
-    if (organization || organizationMentions || route) {
+    if (organization || organizationMentions || route || coordinated) {
       if (route?.status === 'completed') continue;
       if (organization && FINISHED_EXECUTIONS.has(organization.status)) continue;
-      if (!organization && !sentHere && !route) continue;
-      const memberName = organization?.owner_member || route?.owner_member || names[0];
+      // 协作决策在候选事件到达前也按组织占位；候选始终未出现时与其他自动通知一样超时收起。
+      if (!organization && !route && coordinated && now - message.timestamp > AUTO_REPLY_WAIT_MS) continue;
+      if (!organization && !sentHere && !route && !coordinated) continue;
+      const memberName = organization?.owner_member || route?.owner_member || coordinated?.owner || names[0];
       if (!memberName) continue;
       const hasResult = organization && messages.some((item) => item.sender === memberName
         && (item.execution_id === organization.execution_id
@@ -223,16 +294,20 @@ export function pendingMentionReplies(
       if (!hasResult) pending.set(message.message_id, [{ memberName, execution: organization, organization: true, route }]);
       continue;
     }
+    const activeMemberNames = new Set(members.map((member) => member.member_name));
     const waiting = mentioned.flatMap<PendingMentionReply>((memberName) => {
       // executions 已按 created_at 升序（mergeExecutions），pop 取该成员消息之后最新一次执行。
       const execution = executions.filter((item) =>
         (item.member_name === memberName || item.owner_member === memberName
           || (item.execution_kind === 'organization' && organizationTrigger(item) === message.message_id))
         && item.created_at * 1000 >= message.timestamp).pop();
-      if (execution && FINISHED_EXECUTIONS.has(execution.status)) return [];
+      if (execution && (FINISHED_EXECUTIONS.has(execution.status) || execution.status === 'paused')) return [];
+      if (!execution && !activeMemberNames.has(memberName)) return [];
       if (!execution && messages.some((item) => item.timestamp > message.timestamp && item.sender === memberName)) {
         return [];
       }
+      // 被自动判断通知的成员可以选择不回复，且此时没有任何终态信号；占位只保留有限时间，不无限等待。
+      if (!execution && auto && now - message.timestamp > AUTO_REPLY_WAIT_MS) return [];
       if (!execution) return sentHere ? [{ memberName, execution }] : [];
       const owner = asks.filter((ask) => ask.mentioned.includes(memberName)
         && ask.message.timestamp <= execution.created_at * 1000).pop();
@@ -310,11 +385,27 @@ export function taskCounts(tasks: Record<string, string> = {}) {
   for (const status of Object.values(tasks)) {
     counts.total += 1;
     if (status === 'completed') counts.completed += 1;
-    else if (['cancelled', 'stopped', 'interrupted'].includes(status)) counts.stopped += 1;
+    else if (['cancelled', 'stopped', 'interrupted', 'paused', 'pausing'].includes(status)) counts.stopped += 1;
     else if (['failed', 'timed_out'].includes(status)) counts.failed += 1;
     else if (['running', 'in_progress', 'planning', 'in_review'].includes(status)) counts.running += 1;
   }
   return counts;
+}
+
+const STOPPABLE_TASK_STATUSES = new Set(['pending', 'queued', 'running', 'planning', 'in_progress', 'in_review']);
+const RESUMABLE_TASK_STATUSES = new Set(['paused', 'stopped']);
+const RETRYABLE_TASK_STATUSES = new Set(['failed', 'timed_out', 'interrupted']);
+
+/**
+ * Determine the single allowed card-level action for one SwarmChat execution card:
+ * running/pending -> stop (pause with progress), paused/stopped -> resume, failed/timed_out/interrupted -> retry.
+ */
+export function executionTaskAction(status: string, controllable = true): GroupTaskControlAction | null {
+  if (!controllable) return null;
+  if (STOPPABLE_TASK_STATUSES.has(status)) return 'stop';
+  if (RESUMABLE_TASK_STATUSES.has(status)) return 'resume';
+  if (RETRYABLE_TASK_STATUSES.has(status)) return 'retry';
+  return null;
 }
 
 /** Compact size label for file rows, e.g. 512B, 226.12K, 3.4M. */
@@ -323,7 +414,8 @@ export function formatFileSize(bytes: number): string {
   const units = ['K', 'M', 'G'];
   let value = bytes / 1024;
   let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+  // 按取整后的数值判断进位：1023.999K 会显示成 1024K，取整后进一级才是 1M。
+  while (unit < units.length - 1 && Number(value.toFixed(2)) >= 1024) { value /= 1024; unit += 1; }
   return `${Number(value.toFixed(2))}${units[unit]}`;
 }
 

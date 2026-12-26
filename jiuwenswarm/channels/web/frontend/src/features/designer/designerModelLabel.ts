@@ -6,25 +6,36 @@
 // nothing is configured, so entries without a model name are skipped.
 
 import type { ModelEntry } from '../../types';
+import { findModelBySelectionName } from '../free-models/loginModelName';
 
-export function designerModelLabel(
-  models: ModelEntry[],
+function usableDesignModels(models: ModelEntry[] | null | undefined): ModelEntry[] {
+  return (Array.isArray(models) ? models : []).filter(
+    (model) => String(model?.model_name ?? '').trim() !== '',
+  );
+}
+
+/**
+ * The catalog row the canvas should show. A stable id wins when several rows
+ * share ``model_name``; otherwise the shared name, the Settings default, then
+ * the first usable row.
+ */
+export function resolveDesignerDisplayedModel(
+  models: ModelEntry[] | null | undefined,
   selectedModelName: string | null,
   defaultModelName: string | null,
   selectedModelId?: string | null,
-): string {
-  const usable = (Array.isArray(models) ? models : []).filter(
-    (model) => String(model?.model_name ?? '').trim() !== '',
-  );
-  if (usable.length === 0) return '';
+): ModelEntry | null {
+  const usable = usableDesignModels(models);
+  if (usable.length === 0) return null;
   const wantedId = String(selectedModelId ?? '').trim();
   if (wantedId) {
     const byId = usable.find((model) => model.model_id === wantedId);
-    if (byId) return String(byId.alias || byId.model_name || '').trim();
+    if (byId) return byId;
   }
   const wanted = selectedModelName || defaultModelName;
-  const hit = usable.find((model) => model.alias === wanted || model.model_name === wanted)
+  return usable.find((model) => model.alias === wanted || model.model_name === wanted)
     ?? usable.find((model) => (model.alias || model.model_name) === wanted)
-    ?? usable[0];
-  return String(hit?.alias || hit?.model_name || '').trim();
+    ?? findModelBySelectionName(usable, wanted)
+    ?? usable[0]
+    ?? null;
 }

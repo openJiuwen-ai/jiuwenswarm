@@ -23,6 +23,10 @@ from jiuwenswarm.agents.harness.common.rails.permissions.protected_paths import 
     JIUWENCLAW_PROTECTED_WRITE_PATHS,
     merge_protected_write_paths,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
+    ROOT_INTENT_MAX_TOTAL_CHARS,
+    ROOT_INTENT_MAX_TURN_CHARS,
+)
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_capabilities import (
     classify_tool,
 )
@@ -35,6 +39,8 @@ logger = logging.getLogger(__name__)
 
 _STRUCTURED_PERMISSION_RULE_MAP_KEYS = frozenset({"paths", "commands", "patterns"})
 AUTO_PERMISSION_DEFAULT_OPTIONS = {
+    "intent_max_turn_chars": ROOT_INTENT_MAX_TURN_CHARS,
+    "intent_max_total_chars": ROOT_INTENT_MAX_TOTAL_CHARS,
     "reviewer_timeout_ms": 60000,
     "reviewer_output_format": "json_object",
     "persistent_audit_enabled": False,
@@ -110,7 +116,11 @@ def normalize_auto_permission_options(raw_options: Any) -> dict[str, Any]:
         if key not in options:
             continue
         raw_value = options[key]
-        if isinstance(default_value, bool):
+        if key in {"intent_max_turn_chars", "intent_max_total_chars"}:
+            # An installed policy may tighten the trusted window, never expand it.
+            if isinstance(raw_value, int) and not isinstance(raw_value, bool) and 0 < raw_value <= default_value:
+                normalized[key] = raw_value
+        elif isinstance(default_value, bool):
             normalized[key] = bool(raw_value)
         elif isinstance(default_value, int) and not isinstance(default_value, bool):
             normalized[key] = _positive_int(raw_value, default_value)

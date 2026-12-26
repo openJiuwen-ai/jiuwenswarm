@@ -32,6 +32,26 @@ MoA configuration. A successful response contains `configured` and, when ready,
 AgentServer client is absent or not ready, the Gateway returns
 `SERVICE_UNAVAILABLE` instead of evaluating configuration in its own directory.
 
+AgentServer preserves the Gateway-injected top-level `traceparent` in request metadata across Worker IPC. A truthy top-level value takes precedence over a channel-context value; when the top-level value is absent, the channel-context value is preserved (compatibility with channel-context-only writers). The Worker binds a valid W3C parent context only in the request execution task and restores the previous context on completion, failure, or cancellation. Missing or invalid input keeps the existing SDK context behavior; tracing enablement and exporter settings retain their existing precedence.
+
+### Session model selection policy
+
+`session.create` and `session.selection.set` accept optional `params.model_mode`:
+`auto` or `manual`. An explicit policy requires a concrete `model_selection` with `type: model`.
+The policy records the client's selection behavior; AgentServer does not randomly
+choose a model based on it.
+
+Creation publishes the policy and selection together. Selection updates persist
+both in one atomic write. `session.get_metadata` and `session.list` expose the
+saved policy; `session.selection.set` also returns the policy when supplied.
+Legacy requests omitting the policy and ordinary `chat.send` selection updates
+preserve an existing policy. Legacy model-group selection remains supported
+when the request omits the policy. A Web or AG-UI create retry that reuses an
+existing session via `create_token` leaves its saved mode and selection intact.
+Use `session.selection.set` to change them. Historical sessions without a policy
+allow clients to fall back to their local session policy cache. Invalid policies
+return `BAD_REQUEST`.
+
 ---
 
 ## 2. Pitfall: two meanings of `method` (required reading)
@@ -72,6 +92,7 @@ The same field **`method`** means different things by origin. It is **not** two 
 | `session_id` | string / null | Session |
 | `message_id` | string / null | Platform or A2A message id; do not conflate with `request_id` |
 | `is_stream` | boolean | Streamed response or not |
+| `traceparent` | string / null | Gateway-injected W3C parent context; AgentServer normalizes it into request metadata. A truthy top-level value overrides a `channel_context` value; when absent, the channel value is preserved |
 
 ### 4.2 `provenance` (`E2AProvenance`)
 
@@ -104,6 +125,8 @@ Hand-built defaults use `source_protocol` = `e2a`. Legacy `binding` migrates to 
 | `expected_output_modes` | A2A `acceptedOutputModes` |
 
 At the Gateway-facing WebSocket ingress, AgentServer converts an explicitly supplied method to its own `ReqMethod`. Unknown or non-string methods receive a final error response with `payload.code` set to `METHOD_NOT_FOUND`. Internal requests without a method retain their existing path.
+
+`ReqMethod` is defined locally in `jiuwenswarm.common.schema.message` and re-exported by `common.schema.agent`; JiuwenSwarm no longer re-exports or extends the E2A request enum at runtime. Existing names and string values are unchanged. New AgentServer methods are maintained here without updating the protocol dependency solely for enum members. `Message` and `AgentRequest` retain the shared model fields with the local method type. Outbound requests use `jiuwenswarm.common.e2a.request_wire` to convert enum members to strings; inbound E2A and Worker IPC decode them into the local enum. Cross-repository communication does not depend on Python enum identity.
 
 **Common `params` keys** (extend as needed; names below cooperate with ACP bridging):
 
@@ -145,6 +168,9 @@ For ACP bridging and doc cross-check only; **at runtime** use tuples in `e2a.con
 - **`E2A_RESPONSE_KINDS`**, **`E2A_RESPONSE_STATUS_*`**, **`E2A_A2A_STREAM_BRANCHES`**: response `response_kind` / `status` / `a2a.stream_event.branch` (see **§12**)
 
 **Gateway RPC** names (`chat.send`, etc.) are project-defined and **not** in those tuples.
+
+- When another request owns the session output at ordinary chat dispatch, AgentServer returns `SESSION_BUSY`. Streaming requests receive the error as `chat.error`.
+- The Gateway voice handler serves `tts.synthesize`. AgentServer returns `METHOD_NOT_FOUND` for this method.
 
 ---
 
@@ -327,6 +353,15 @@ Precedence and behavior:
 - **Path form:** absolute paths are recommended. Relative paths are
   resolved against the AgentServer process cwd, not the client's.
 
+For the server evaluation mode `normal`, its first business request uses the
+same normalized project/workspace inputs for runtime binding, permission
+and tool assembly, and request validation. A client that omitted the
+project directory during `session.create` may supply `workspace_dir` in
+its first `chat.send`; an empty default-project identity must not bind
+that turn to an unrelated scratch directory. Bare `cwd` does not establish
+a project root. Once the session runs, its root stays fixed; changing it
+requires a new session.
+
 ```json
 {
   "method": "session/prompt",
@@ -455,6 +490,10 @@ as cancellation rather than being classified as a `chat.error`.
 
 ---
 
+### Team pause rejected by the round check
+
+When the active Team round is outside the pause snapshot, AgentServer returns `e2a.error` with `status` set to `failed`. The `body.details` field retains the `chat.interrupt_result` fields, including `outcome: round_fence_refused`, `success: false`, and `work_stopped: false`. Runtime and Gateway keep the existing output streams open.
+
 ## 13. Security notes
 
 - Prefer `credential_ref` / `api_key_ref` and ticket exchange at the Gateway; do not log full `bearer_token`.
@@ -468,39 +507,17 @@ as cancellation rather than being classified as a `chat.error`.
 
 - v0.2.4b3: Merged `agent.fast` and `agent.plan` into unified `agent` mode; added `work_mode`. In Web mode, `agent.plan` + `work_mode` enables hard Plan mode.
 
-## Management Hub equipment catalog
-
-This catalog contains only Hub `agent_template` and `agent_group` packages for
-administrator allowlist configuration. It excludes plugin, MCP and local installed
-packages, and does not apply user allowlist filtering. The existing package catalog/lifecycle
-family (including `agent_groups.*`, `agent_templates.*` and plugin package queries) retains
-its user-facing discovery, local-state and permission semantics. The boundary is management
-authorization candidates versus user-facing discovery/lifecycle, not mutually exclusive asset types.
-
-The enterprise management endpoint `GET /api/v1/package-allowlists/catalog` sends the
-sessionless E2A method `hub.expert_packages.catalog` to Server. Its Server HTTP endpoint is
-`GET /api/v1/hub/expert-packages/catalog`. Parameters are empty; neither a user nor a session
-is required. The request bypasses Runtime session allocation and Agent execution
-initialization. Server retains Hub lookup, pagination, caching and deduplication.
-Gateway retains management authentication and fixed hidden-package filtering and
-no longer imports the Server catalog implementation.
-
-The enterprise runtime client targets `GATEWAY_RUNTIME_DEFAULT_HTTP_BASE`, falling
-back to the existing `AGENT_SERVER_HOST` (default `127.0.0.1`) and `AGENT_HTTP_PORT`
-(default `8766`) settings. Separate-host deployments must configure a reachable
-Server HTTP address. Server's `TEAM_SKILLS_HUB_BASE_URL` selects the Hub. WebSocket
-clients use their existing connection.
-
-The management response remains `{code: 200, message: "success", data: {items: [...],
-error: ""}}`. An unavailable Server, transport failure or Hub lookup failure produces
-empty `items` and an error message, without a local Gateway fallback. Existing Server
-cold-cache and background-refresh semantics remain in place. The pinned
-`openjiuwen-protocol` package defines `hub.expert_packages.catalog`; no application-side
-enum registration is required.
-
 ## History payload references and chunk retrieval
 
 Large tool results retain a short preview and may include `payload_refs`. Each reference contains `sha256`, `bytes`, `media_type`, and a host path. Clients retrieve content by session and digest. Previously stored prompt references remain readable through the same interface.
+
+When `tool_call` dispatches a target that reports an explicit failure in its result object, the tool result event carries `success: false`, `status: "error"`, and `is_error: true`. Clients display the call as failed even if dispatch succeeded.
+
+Calls rejected by the progressive tool rail are failures, not completed executions. For compatibility with
+older core versions and memory adapters, a result object containing only a nonempty string `error` also
+indicates failure. Explicit outcomes take precedence; an ordinary `error` field beside business data does
+not determine the outcome. Web applies the same fallback to old structured results without an outcome,
+both during live updates and history replay.
 
 `text/plain` identifies an original string; `application/json` identifies the complete structured value. `raw_output_truncated=true` means the inline preview was reduced; a corresponding `payload_refs` entry provides the complete artifact. If artifact storage fails, tool events still carry bounded previews without unavailable references, and the failure is logged. Existing small results and inline history keep their semantics.
 
@@ -528,6 +545,8 @@ When an output consumer is cancelled or closed, pending usage is saved to the se
 
 Externalized tool results retain known rich-display fields (`skill_tree`, `beam_search`, `planned_graph`, `graph_status`, and `graph_build`) within the existing 1 MiB raw-output budget; MCP Apps keep their existing projection. Complete originals remain in `payload_refs`. Live delivery and history replay preserve these references in the current product session, including forked sessions.
 
+For a successful `symphony_compose_graph` call with completed Beam progress, the tool result includes the final `raw_output.beam_search` snapshot alongside `planned_graph`. Web can restore the Beam card from the saved result even when it missed the live `chat.tool_update` events.
+
 For Gateway routes that forward history cursors, clients may request `history.get` with `cursor: "history-artifact:v1:<sha256>:<offset>"` and `limit: 1`. The response contains one `history.artifact` record with the same chunk fields as unary artifact retrieval, followed by the normal history done frame. Each cursor request reads at most 8 KiB on a UTF-8 boundary. Invalid or missing artifacts return `HISTORY_ARTIFACT_FAILED`; no arbitrary file path is accepted. Ordinary history subscribers ignore these artifact cursors. The unary `artifact_sha256` interface remains available.
 
 Web loads originals only on request, retains one window of at most 64 KiB locally, and offers previous/next parts. Closing the view or changing its session/reference aborts pending reads and releases the displayed original; full originals are not copied into the chat store.
@@ -538,6 +557,14 @@ Web loads originals only on request, retains one window of at most 64 KiB locall
 member and role attribution. Start events are durable even with empty content.
 Each call start assigns `llm_start_ts` to associate its start and usage events.
 
+A Team leader reply uses a `team-leader-segment-` ID to match live output to
+history. Web `chat.delta` carries this ID as `output_phase_id`, and `chat.final`
+carries it as `segment_id`. When the previous reply has only streamed text, the
+next `chat.llm_call_start` carries its `segment_id`. The server saves the previous
+reply before recording the call start, and the Team round continues. In
+`history.get`, `chat.final` records retain the segment identity as
+`team_output_segment_id` so clients can match them to live replies.
+
 Session history appends new messages and events. Main-agent and sub-agent call
 events omit the input prompt and its artifact reference. User messages, tool calls,
 tool results and replies are persisted through their respective events. Clients must
@@ -547,3 +574,13 @@ accept an absent `prompt` and degrade the full-input details view accordingly.
 latencies. Context occupancy uses `context.usage`, and cumulative usage uses the
 existing session usage snapshot. Readers continue to accept older records with
 `prompt` fields.
+
+## Automatic recovery of session snapshots and model lists
+
+`session.get_metadata` queries runtime snapshots over the shared Worker IPC connection. If the send wait times out or connection retirement cancels the send, the metadata request still returns `runtime.recovery_pending=true`, with `recovery_reason` set to `snapshot_transport_timeout` or `snapshot_transport_cancelled`, respectively. Such responses preserve the persisted `is_processing` and `status` metadata; an unavailable snapshot does not imply an idle session. An observer timeout does not cancel the shared pipe write. Connection retirement remains responsible for cancelling and cleaning up the send task.
+
+A new chat sent while a replacement Worker is starting waits for its IPC handshake. If this wait expires, the request returns `RUNTIME_WARMING` before dispatch. A cold session can return `HISTORY_RESTORE_BUSY` when recovery capacity is exhausted or its queue deadline expires. Clients may retry after either error. A `HISTORY_RESTORE_LIMIT` during history migration indicates that a recovery budget was exceeded. Repeating the same request against unchanged history can reach the same limit.
+
+If history recovery rejects a Team chat before dispatch and no other Team work is active, the client receives `chat.processing_status` with `is_processing=false` and `is_complete=true` before the request error. The error carries the recovery code. If other Team work is active, the request returns the same error and the session keeps its processing state.
+
+While connected and active, the model settings page automatically retries `models.list` after `WORKER_CLOSED`, `WORKER_UNSTABLE`, `RUNTIME_WARMING`, `RUNTIME_FAILED`, or `SERVICE_UNAVAILABLE`: after 1, 2, and 4 seconds, then every 10 seconds. `RUNTIME_FAILED` may also represent a backend waiting for automatic recovery, so this code alone does not stop observation. Success refreshes the list, clears the temporary error, and enables the add button. Disconnecting or leaving the page clears the retry timer. This recovery flow requires no manual reload control.

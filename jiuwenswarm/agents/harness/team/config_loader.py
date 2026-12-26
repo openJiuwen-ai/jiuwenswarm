@@ -14,9 +14,10 @@ from typing import Any
 from openjiuwen.agent_teams.paths import get_agent_teams_home
 from openjiuwen.harness.prompts import resolve_language
 
+from jiuwenswarm.common.team_goal_config import normalize_team_goal
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.auth.login_credentials import bare_model_name
-from jiuwenswarm.common.config import coerce_subtask_depth, get_config, get_default_models
+from jiuwenswarm.common.config import coerce_config_bool, coerce_subtask_depth, get_config, get_default_models
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
 from jiuwenswarm.server.runtime.opencode_zen import get_zen_free_model_entries
 
@@ -60,7 +61,7 @@ def _prepare_external_cli_agents(spec_dict: dict[str, Any]) -> None:
         if isinstance(entry, dict) and entry.get("cli_agent") in custom_names:
             entry.setdefault("mcp_server_command", team_mcp_server_command())
 
-_DEFAULT_MAX_ITERATIONS = 200
+_DEFAULT_MAX_ITERATIONS = 1000
 _DEFAULT_COMPLETION_TIMEOUT = 600.0
 # The leader coordinates the whole team for the lifetime of a long-horizon
 # task, so its inner ReAct loop must never be cut short. ``None`` means
@@ -119,6 +120,25 @@ def resolve_team_sqlite_db_path(config_base: dict[str, Any] | None = None) -> Pa
         return db_path
 
     return get_agent_teams_home() / conn_str
+
+
+def resolve_team_hide_dm(config_base: dict[str, Any] | None = None) -> bool:
+    """Read the plugin-query visibility policy from the selected team config.
+
+    ``hide_dm`` sits next to ``storage`` in the active team template (a
+    ``modes.team`` entry or the legacy ``team`` section): True hides direct
+    (non-broadcast) messages from ``ops.team`` queries; the default False
+    keeps direct messages visible to plugins (the previous hard-coded
+    behavior). Parsed with ``coerce_config_bool`` so env-substituted
+    strings like ``"false"`` do not flip the switch on.
+    """
+    if config_base is None:
+        config_base = get_config()
+
+    team_raw = _resolve_team_raw_for_storage(config_base)
+    if not isinstance(team_raw, dict):
+        return False
+    return coerce_config_bool(team_raw.get("hide_dm"), False)
 
 
 def resolve_team_runtime_database_config(config_base: dict[str, Any] | None = None):
@@ -348,6 +368,13 @@ def get_effective_team_model_entries(
         login_model_entry=login_model_entry,
         model_id=model_id,
     )
+    if login_model_entry is not None and selected_entry is login_model_entry:
+        # The pool rotates over entries sharing a name. Keep members that ask for
+        # the selected login model off the user's own same-named endpoint.
+        selected_name = _entry_model_name(login_model_entry)
+        configured_entries = [
+            entry for entry in configured_entries if _entry_model_name(entry) != selected_name
+        ]
     return _prefer_entry_by_model_id(
         _merge_effective_model_entries(
             configured_entries,
@@ -498,6 +525,11 @@ def _build_agents_config(
             completion_timeout=completion_timeout,
         )
 
+    # A saved or explicitly selected conversation model takes precedence over
+    # the template's Leader model. Other roles keep their own settings.
+    if model_id:
+        agents["leader"]["model"] = deepcopy(default_model)
+
     # Applied after the merge on purpose: a cap written by an older config
     # template must not survive and truncate a long-running leader.
     agents["leader"].update(_LEADER_UNBOUNDED_BUDGET)
@@ -548,11 +580,17 @@ def _build_leader_spec(team_raw: dict[str, Any]) -> dict[str, Any]:
         or str(leader_raw.get("display_name", "")).strip()
         or "TeamLeader"
     )
+    # A third-party harness leader names one of external_cli_agents; core
+    # validates the pairing, so only blank values are dropped here.
+    cli_agent = str(leader_raw.get("cli_agent") or "").strip() or None
     return {
+        "goal": normalize_team_goal(leader_raw.get("goal"), path="leader.goal")
+        if team_raw.get("dispatch_mode") == "scheduled" else None,
         "member_name": leader_raw.get("member_name", "team_leader"),
         "display_name": leader_raw.get("display_name", "Team Leader"),
         "name": leader_name,
         "persona": leader_raw.get("persona", "天才项目管理专家"),
+        "cli_agent": cli_agent,
     }
 
 
@@ -594,8 +632,10 @@ def _build_predefined_members(team_raw: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _resolve_enable_permissions(config_base: dict[str, Any]) -> bool:
-    """Use the global permission switch for every Team runtime."""
-    return bool((config_base.get("permissions") or {}).get("enabled", False))
+    """Mount Team tool checks for full or always-on permission policies."""
+    from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import permission_rail_required
+
+    return permission_rail_required(config_base.get("permissions"))
 
 
 def _apply_swarmflow_budget(spec_dict: dict[str, Any], raw_value: Any) -> None:
@@ -625,6 +665,31 @@ def _apply_swarmflow_budget(spec_dict: dict[str, Any], raw_value: Any) -> None:
     spec_dict["swarmflow_budget"] = budget_value
 
 
+def _resolve_team_runtime_language() -> str:
+    """Map UI preferred language to team harness ``cn`` / ``en``.
+
+    Always ``resolve_preferred_language()`` (memo after bind, else yaml / ``en``),
+    then ``to_runtime_language``. Does not read ``config_base`` — that would
+    reintroduce yaml/dict overriding request memo. Never passes bare ``zh``
+    into harness ``resolve_language`` (``cn`` / ``en`` only).
+    """
+    from jiuwenswarm.common.i18n import to_runtime_language
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        resolve_preferred_language,
+    )
+
+    # 团队语言是会话级属性：adapter 在首轮把回合语言写入会话级 memo，
+    # 这里优先读它，保证成员 rails / 工具描述不会在后续回合半途改语言。
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        session_turn_language,
+    )
+
+    mapped = to_runtime_language(
+        session_turn_language() or resolve_preferred_language()
+    )
+    return mapped if mapped is not None else "en"
+
+
 def load_team_spec_dict(
     config_base: dict[str, Any] | None = None,
     *,
@@ -640,7 +705,8 @@ def load_team_spec_dict(
     When ``requested_model_name`` is provided (e.g. from the chat page model
     selector), team members without an explicit ``modes.team.agents.*.model``
     fall back to the matching entry in ``models.defaults`` instead of the
-    first list item. ``login_model_entry`` fills that gap when the selected
+    first list item. A stable ``model_id`` also overrides the Leader's
+    template model. ``login_model_entry`` fills that gap when the selected
     name is a request-scoped login model (not in ``models.defaults``).
     """
     if config_base is None:
@@ -690,6 +756,10 @@ def load_team_spec_dict(
     spec_dict["max_subtask_depth"] = coerce_subtask_depth(team_raw.get("max_subtask_depth", 0))
     spec_dict["enable_hitt"] = team_raw.get("enable_hitt", True)
     spec_dict["enable_permissions"] = _resolve_enable_permissions(config_base)
+    # Require an explicit boolean opt-in for message delivery modes.
+    spec_dict["enable_message_delivery_modes"] = (
+        (config_base.get("experimental") or {}).get("team_message_delivery_enabled", False) is True
+    )
     # Experimental switch drives both frontend UI and backend org tools.
     spec_dict["enable_organization"] = bool(
         (config_base.get("experimental") or {}).get("team_organization_ui_enabled", False)
@@ -701,9 +771,17 @@ def load_team_spec_dict(
     # the top-level progressive_tool_enabled switch in config_specs instead.
     spec_dict["progressive_tool"] = bool(spec_dict.pop("swarmflow_progressive_tool", False))
     spec_dict["leader"] = _build_leader_spec(team_raw)
+    spec_dict["member_goal"] = normalize_team_goal(team_raw.get("member_goal"), path="member_goal")
+    if spec_dict["leader"]["goal"] is not None or spec_dict["member_goal"] is not None:
+        from openjiuwen.agent_teams.schema.blueprint import LeaderSpec, TeamAgentSpec
+
+        if "goal" not in LeaderSpec.model_fields or "member_goal" not in TeamAgentSpec.model_fields:
+            raise ValueError("Team Goal requires an updated openjiuwen dependency")
+        if spec_dict["leader"]["goal"] is not None and spec_dict["leader"]["cli_agent"]:
+            raise ValueError("leader.goal is not supported for a CLI leader")
+
     spec_dict["agents"] = agents
-    language = str(config_base.get("preferred_language", "zh")).strip().lower()
-    spec_dict["language"] = resolve_language("cn" if language == "zh" else language)
+    spec_dict["language"] = _resolve_team_runtime_language()
 
     workspace_spec = _build_workspace_spec(team_raw)
     if workspace_spec is not None:

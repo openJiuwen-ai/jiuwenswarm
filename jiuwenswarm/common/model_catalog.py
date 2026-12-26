@@ -11,7 +11,9 @@ from typing import Any
 
 from agent_gateway.common.model_selection import ModelSelection
 
+from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.config import get_config, load_models_config
+from jiuwenswarm.common.edition import is_enterprise
 from jiuwenswarm.common.model_errors import MODEL_RUNTIME_UNAVAILABLE, MODEL_SELECTION_NOT_FOUND, ModelSelectionError
 
 logger = logging.getLogger(__name__)
@@ -161,6 +163,22 @@ class ModelCatalog:
         # Normalize only the response; retain the original persisted values.
         client["model_name"] = str(client.get("model_name") or "")
         client["api_base"] = str(client.get("api_base") or "")
+        for key in ("vendor_key", "plan"):
+            if not client.get(key) and key in entry:
+                client[key] = entry[key]
+        # The catalog snapshot comes from get_config(), where resolve_env_vars
+        # has already replaced an exec: reference with its resolved plaintext.
+        # Echoing that would leak the secret, and a later save would overwrite
+        # the reference with stale plaintext. For reference entries only, the
+        # api_key shown to the edit dialog comes from the raw file (the
+        # reference string itself); every other form keeps the resolved-chain
+        # display it always had (see raw_api_key_by_model_id).
+        if expose_api_key and "api_key" in client:
+            from jiuwenswarm.common.config import raw_api_key_by_model_id
+
+            raw_key = raw_api_key_by_model_id(model_id)
+            if raw_key is not None:
+                client["api_key"] = raw_key
         entry["model_client_config"] = client
         write_only_fields: list[str] = []
         if isinstance(client, dict):
@@ -205,7 +223,7 @@ class ModelCatalog:
                 if any(isinstance(route, dict) and route.get("model_id") == selection.id for route in routes):
                     refs.append(SelectionReference("model_group", str(group.get("model_group_id") or "")))
         try:
-            from jiuwenswarm.common.utils import get_agent_sessions_dir
+            from jiuwenswarm.common.paths import get_agent_sessions_dir
             root = get_agent_sessions_dir()
             if root.exists():
                 for directory in root.iterdir():
@@ -223,9 +241,10 @@ class ModelCatalog:
                 "Cannot check model references: session metadata is unreadable or invalid; repair it and retry",
             ) from exc
         try:
-            from jiuwenswarm.common.utils import get_cron_jobs_path
+            from jiuwenswarm.common.paths import get_cron_jobs_path
             path = get_cron_jobs_path()
-            data = json.loads(path.read_text(encoding="utf-8")) if include_cron and path.is_file() else []
+            use_file = include_cron and not (is_enterprise() or is_agentos_runtime())
+            data = json.loads(path.read_text(encoding="utf-8")) if use_file and path.is_file() else []
             items = data.get("jobs", []) if isinstance(data, dict) else data
             for item in items if isinstance(items, list) else []:
                 value = item.get("model_selection") if isinstance(item, dict) else None

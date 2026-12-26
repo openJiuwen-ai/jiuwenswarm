@@ -1,3 +1,4 @@
+import { useModelConfigSave } from '../../services/useModelConfigSave';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { VendorFetchModelsResult, VendorPreset, VendorPresetMap } from '../../../../types';
@@ -8,6 +9,8 @@ import { useSettingsFormDialogClose } from '../../services/useSettingsFormDialog
 import { useSettingsServices } from '../../services/SettingsServicesProvider';
 import { ModelNameField } from '../models/ModelNameField';
 import { ModelProviderSelect } from '../models/ModelProviderSelect';
+import { useCustomModelDiscovery } from '../models/useCustomModelDiscovery';
+import { type ModelConfigDialogExtension } from './modelConfigDialogExtension';
 import {
   CUSTOM_VENDOR_SELECTION,
   findVendorPreset,
@@ -138,6 +141,8 @@ export function GenerationModelConfigDialog({
   enableOnSave,
   save,
   onClose,
+  extension,
+  slots,
 }: {
   slot: GenerationSlot;
   titleKey: string;
@@ -145,6 +150,8 @@ export function GenerationModelConfigDialog({
   enableOnSave: boolean;
   save: SaveConfig;
   onClose: () => void;
+  extension?: ModelConfigDialogExtension;
+  slots?: readonly GenerationSlot[];
 }) {
   const { t } = useTranslation();
   const { isConnected, request } = useSettingsServices();
@@ -153,10 +160,9 @@ export function GenerationModelConfigDialog({
   useFormState(form);
   const values = form.getValues();
   const [catalog, setCatalog] = useState<VendorPresetMap>(EMPTY_VENDOR_CATALOG);
-  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogLoading, setCatalogLoading] = useState(isConnected);
   const [catalogError, setCatalogError] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const [saveError, setSaveError] = useState('');
+  const { submitting, saveError, setSaveError, persist: persistConfig } = useModelConfigSave(onClose);
   const catalogRequestId = useRef(0);
   const fetchRequestId = useRef(0);
   const [fetchingKey, setFetchingKey] = useState<string | null>(null);
@@ -179,10 +185,23 @@ export function GenerationModelConfigDialog({
     form,
     closeBlocked,
     onClose,
+    additionalChanges: extension?.dirty,
   });
+  const draftChange = extension?.onDraftChange;
+  useEffect(() => {
+    draftChange?.(buildUpdates(slot, values, catalog));
+  }, [draftChange, values, catalog, slot]);
 
   const preset = findVendorPreset(catalog, values.vendor_selection);
   const custom = values.vendor_selection === CUSTOM_VENDOR_SELECTION;
+  // A saved entry reads as "custom" until the catalog maps it back to its vendor.
+  const customDiscovery = useCustomModelDiscovery({
+    active: custom && !catalogLoading,
+    apiBase: values.api_base,
+    apiKey: values.api_key,
+    protocol: values.protocol,
+    request,
+  });
   // API 地址：自定义、密钥分区域的厂商（MiniMax / 火山引擎 / 百炼）和自部署厂商（vLLM-Omni）让用户填/改；
   // 其余厂商用预设地址，不展示。
   const showApiBase = custom || isEditableBaseVendor(preset?.vendor_key);
@@ -193,7 +212,8 @@ export function GenerationModelConfigDialog({
   const catalogAll = custom;
   const catalogApplies = catalogAll || vendor !== undefined;
   const arkSelection = vendor === 'modelark' && preset?.vendor_key === 'volcengine' && preset.plan === 'custom_api';
-  const fetchKey = JSON.stringify([slot, values.vendor_selection, apiBase, values.api_key.trim()]);
+  const activeSlots = slots?.length ? slots : [slot];
+  const fetchKey = JSON.stringify([activeSlots, values.vendor_selection, apiBase, values.api_key.trim()]);
 
   const fetchGenerationModels = async () => {
     const current = form.getValues();
@@ -201,7 +221,7 @@ export function GenerationModelConfigDialog({
     if (!isConnected || selected?.vendor_key !== 'volcengine' || selected.plan !== 'custom_api') return;
     const base = current.api_base.trim();
     const key = current.api_key.trim();
-    const identity = JSON.stringify([slot, current.vendor_selection, base, key]);
+    const identity = JSON.stringify([activeSlots, current.vendor_selection, base, key]);
     if (!key) {
       setFetchStatus({ key: identity, text: t('settingsPanel.models.fetchReasons.apiKeyRequired') });
       return;
@@ -211,16 +231,17 @@ export function GenerationModelConfigDialog({
     setFetchingKey(identity);
     setFetchStatus({ key: identity, text: t('settingsPanel.models.fetchModelsLoading') });
     try {
-      const result = await request<VendorFetchModelsResult>(
+      const results = await Promise.all(activeSlots.map((item) => request<VendorFetchModelsResult>(
         'vendors.fetch_models',
-        { vendor_key: 'volcengine', plan: 'custom_api', api_key: key, api_base: base, modality: slot === 'visual_gen' ? 'image' : 'video' },
+        { vendor_key: 'volcengine', plan: 'custom_api', api_key: key, api_base: base, modality: item === 'visual_gen' ? 'image' : 'video' },
         { timeoutMs: 30_000 },
-      );
+      )));
       if (currentRequestId !== fetchRequestId.current) return;
-      if (result.source !== 'remote' || !Array.isArray(result.models) || !result.models.every((name) => typeof name === 'string')) {
-        throw new Error(result.reason || t('settingsPanel.models.fetchModelsInvalidResponse'));
+      const invalid = results.find((result) => result.source !== 'remote' || !Array.isArray(result.models) || !result.models.every((name) => typeof name === 'string'));
+      if (invalid) {
+        throw new Error(invalid.reason || t('settingsPanel.models.fetchModelsInvalidResponse'));
       }
-      const models = Array.from(new Set(result.models.map((name) => name.trim()).filter(Boolean)));
+      const models = Array.from(new Set(results.flatMap((result) => result.models).map((name) => name.trim()).filter(Boolean)));
       setFetchedModels({ key: identity, models });
       setFetchStatus({ key: identity, text: t('settingsPanel.models.fetchGenerationModelsRemote', { count: models.length }) });
     } catch (error) {
@@ -284,6 +305,7 @@ export function GenerationModelConfigDialog({
   }, [pickerCatalog, config, form, slot]);
 
   const updateVendor = (selection: string) => {
+    const previousModelName = form.getValues().model_name;
     if (selection === CUSTOM_VENDOR_SELECTION) {
       form.setValues({
         vendor_selection: selection,
@@ -292,6 +314,7 @@ export function GenerationModelConfigDialog({
         model_name: '',
         protocol: defaultGeneration(slot, undefined).protocol,
       });
+      extension?.onModelNameCommit('', previousModelName);
       form.clearValidate(['vendor_selection', 'api_base', 'api_key', 'model_name', 'protocol']);
       return;
     }
@@ -302,13 +325,15 @@ export function GenerationModelConfigDialog({
     }
     const nextVendor = generationVendor(nextPreset.vendor_key, nextPreset.api_base);
     const defaults = defaultGeneration(slot, nextVendor);
+    const modelName = nextVendor === 'modelark' ? '' : defaults.model;
     form.setValues({
       vendor_selection: selection,
       api_base: generationApiBase(nextPreset.vendor_key, nextPreset.api_base),
       api_key: '',
       protocol: nextVendor ? defaults.protocol : OPENAI_PROTOCOL,
-      model_name: nextVendor === 'modelark' ? '' : defaults.model,
+      model_name: modelName,
     });
+    extension?.onModelNameCommit(modelName, previousModelName);
     form.clearValidate(['vendor_selection', 'api_base', 'api_key', 'model_name', 'protocol']);
   };
 
@@ -316,17 +341,23 @@ export function GenerationModelConfigDialog({
   const openAIOnly = !custom && Boolean(values.vendor_selection) && vendor === undefined;
   const protocolOptions = openAIOnly
     ? [{ value: OPENAI_PROTOCOL, label: t('settingsPanel.models.protocols.openai') }]
-    : withCurrentOption(catalogProtocols(slot, vendor, catalogAll), values.protocol).map((value) => ({
+    : withCurrentOption([...new Set((slots ?? [slot]).flatMap((item) => catalogProtocols(item, vendor, catalogAll)))], values.protocol).map((value) => ({
         value,
         label: value,
       }));
   const modelOptions = arkSelection
     ? withCurrentOption(fetchedModels?.key === fetchKey ? fetchedModels.models : [], values.model_name)
     : catalogApplies
-      ? generationModelOptions(slot, vendor, catalogAll, values.protocol, values.model_name)
+      ? [...new Set((slots ?? [slot]).flatMap((item) => generationModelOptions(item, vendor, catalogAll, values.protocol, values.model_name)))]
       : [];
 
   const optionalCredentials = credentialsOptional(values.protocol);
+  // For a custom address the fetched list comes first, then the built-in candidates the
+  // address might be compatible with; both only replace the model name when picked.
+  const customModelOptions = [
+    ...customDiscovery.options,
+    ...modelOptions.filter((model) => !customDiscovery.options.includes(model)),
+  ];
 
   const errors = useMemo(() => {
     const next: Partial<Record<keyof GenerationDraft, string>> = {};
@@ -366,8 +397,9 @@ export function GenerationModelConfigDialog({
           value={String(value ?? '')}
           protocol="openai"
           catalog={pickerCatalog}
+          loading={catalogLoading}
           includeOpenAIAccount={false}
-          groups={['custom_api', 'other']}
+          groups={slot === 'music_gen' ? ['custom_api'] : ['custom_api', 'other']}
           disabled={fieldDisabled}
           invalid={Boolean(error)}
           onChange={updateVendor}
@@ -385,7 +417,9 @@ export function GenerationModelConfigDialog({
         // 协议就是模型所属的家族：换了协议，当前模型如果不属于这个家族，就换成这个家族的第一个模型。
         const current = form.getValues().model_name.trim();
         if (catalogApplies && modelProtocol(slot, vendor, catalogAll, current) !== protocol) {
-          form.setFieldValue('model_name', generationModelOptions(slot, vendor, catalogAll, protocol, '')[0] ?? '');
+          const nextModelName = activeSlots.flatMap((item) => generationModelOptions(item, vendor, catalogAll, protocol, ''))[0] ?? '';
+          form.setFieldValue('model_name', nextModelName);
+          extension?.onModelNameCommit(nextModelName);
         }
       },
     },
@@ -399,6 +433,7 @@ export function GenerationModelConfigDialog({
       required: true,
       placeholder: t('settingsPanel.fields.api_base.placeholder'),
       helpTips: isEditableBaseVendor(preset?.vendor_key) ? t(regionalHintKey(preset?.vendor_key)) : undefined,
+      onBlur: customDiscovery.onConnectionFieldBlur,
     });
   }
 
@@ -414,34 +449,57 @@ export function GenerationModelConfigDialog({
         hide: t('settingsPanel.common.hideValue'),
       },
       placeholder: t('settingsPanel.fields.api_key.placeholder'),
+      onBlur: customDiscovery.onConnectionFieldBlur,
     },
     {
       name: 'model_name',
       label: t('settingsPanel.models.model'),
       component: 'custom',
       required: !optionalCredentials,
+      onBlur: (_modelName, nextValues) => extension?.onModelNameCommit(nextValues.model_name),
       render: ({ id, value, error, disabled: fieldDisabled, onChange, onBlur }) => (
         <ModelNameField
           id={id}
           value={String(value ?? '')}
           mode={custom ? 'manual' : 'options'}
           allowCustomValue
-          options={modelOptions}
+          options={custom ? customModelOptions : modelOptions}
           disabled={fieldDisabled || !values.vendor_selection}
           invalid={Boolean(error)}
-          fetchStatus={arkSelection && fetchStatus?.key === fetchKey ? fetchStatus.text : ''}
-          fetching={arkSelection && fetchingKey === fetchKey}
-          showRefresh={arkSelection}
-          fetchDisabled={!isConnected || !values.api_key.trim() || fetchingKey === fetchKey}
+          fetchStatus={
+            custom
+              ? customDiscovery.status
+              : arkSelection && fetchStatus?.key === fetchKey
+                ? fetchStatus.text
+                : ''
+          }
+          fetchStatusTone={custom ? customDiscovery.statusTone : 'neutral'}
+          fetching={custom ? customDiscovery.fetching : arkSelection && fetchingKey === fetchKey}
+          showRefresh={arkSelection || customDiscovery.supported}
+          fetchDisabled={
+            custom
+              ? !isConnected || customDiscovery.fetching
+              : !isConnected || !values.api_key.trim() || fetchingKey === fetchKey
+          }
           emptyText={t('settingsPanel.models.noModelResults')}
           onOpen={() => {
+            if (custom) {
+              customDiscovery.ensureLoaded();
+              return;
+            }
             if (arkSelection && attemptedFetchKey !== fetchKey && fetchingKey !== fetchKey) void fetchGenerationModels();
           }}
-          onFetch={() => { void fetchGenerationModels(); }}
+          onFetch={() => {
+            if (custom) {
+              customDiscovery.refresh();
+              return;
+            }
+            void fetchGenerationModels();
+          }}
           onChange={(model) => {
             onChange(model);
             // 选了别的家族的模型，协议跟着切过去（协议下拉里会带上这个值）。
-            const family = modelProtocol(slot, vendor, catalogAll, model);
+            const family = activeSlots.map((item) => modelProtocol(item, vendor, catalogAll, model)).find(Boolean);
             if (family && family !== form.getValues().protocol) form.setFieldValue('protocol', family);
           }}
           onBlur={onBlur}
@@ -451,22 +509,15 @@ export function GenerationModelConfigDialog({
   );
 
   const confirm = async () => {
+    setSaveError('');
+    const metadataValid = extension?.validate() ?? true;
     if (Object.keys(errors).length) {
       form.validate();
       return;
     }
     const result = form.validate();
-    if (!result.valid) return;
-    setSubmitting(true);
-    setSaveError('');
-    try {
-      await save(buildUpdates(slot, result.values, catalog), titleKey);
-      onClose();
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : t('settingsPanel.feedback.saveFailed'));
-    } finally {
-      setSubmitting(false);
-    }
+    if (!result.valid || !metadataValid) return;
+    await persistConfig(() => save(buildUpdates(slot, result.values, catalog), titleKey));
   };
 
   return (
@@ -484,11 +535,7 @@ export function GenerationModelConfigDialog({
         onConfirm={() => void confirm()}
         onCancel={requestClose}
       >
-        {catalogLoading ? (
-          <div className="settings-model-dialog__catalog-status" role="status" aria-live="polite">
-            {t('settingsPanel.models.catalogLoadingCustomAvailable')}
-          </div>
-        ) : null}
+        {extension?.render(closeBlocked)}
         {catalogError ? (
           <div className="settings-model-dialog__catalog-status settings-model-dialog__catalog-status--error" role="alert">
             <span>
@@ -515,6 +562,7 @@ export function GenerationModelConfigDialog({
           }}
           items={formItems}
         />
+        {extension?.renderDisplayName(closeBlocked)}
         {saveError ? (
           <div className="settings-page__error" role="alert" data-testid="settings-agent-config-dialog-error">
             {saveError}

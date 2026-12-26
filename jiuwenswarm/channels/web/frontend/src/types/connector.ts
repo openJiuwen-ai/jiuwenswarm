@@ -25,7 +25,7 @@
 
 export type ConnectorIntegrationType = 'stdio-mcp' | 'cli' | 'remote-mcp' | 'skill-only';
 export type ConnectorConnectionState = 'connected' | 'disconnected' | 'connecting' | 'error';
-export type ConnectorSource = 'built_in' | 'customize' | 'hub';
+export type ConnectorSource = 'built_in' | 'customize' | 'hub' | 'preset';
 // connectorStore.busyMap 的取值——per-name 进行中的重操作种类（原来只是个 boolean，卡片一律显示
 // "连接中"，2026-08-11 用户发现点"解绑"卡片却显示"连接中"才暴露这个问题：busy 态需要知道具体
 // 是哪种操作才能给出准确文案，见 mcpState.ts busyLabelKey）。
@@ -51,9 +51,29 @@ export interface ConnectorSummary {
   icon?: string | null;
   // "我的"vs"广场"归属的唯一依据，见文件头注释。
   source: ConnectorSource;
+  /** Hub / multi-source catalogue id; absent for built_in / customize. */
+  sourceId?: string;
   installed: boolean;
+  /** Catalogue / remote latest version (enterprise SPI list keeps this when installed). */
   version?: string;
+  /** Local ledger version when installed (enterprise SPI list). */
+  installedVersion?: string;
+  /** True when installedVersion differs from version (enterprise SPI list). */
+  hasUpdate?: boolean;
   tags?: string[];
+  /** Content update time (Unix ms) used by list sorting and detail display. */
+  updateTime?: number;
+  /** True only for form-created local MCPs (edit entry on the detail page). */
+  editable?: boolean;
+  /** Local plaza/custom item shadowed by a same-name enterprise preset. */
+  conflictWithPreset?: boolean;
+  /** Hub popularity fields, reserved for future UI use. */
+  publisherName?: string;
+  installCount?: number;
+  viewCount?: number;
+  likeCount?: number;
+  starCount?: number;
+  hotScore?: number;
 }
 
 export interface ConnectorInstallResponse {
@@ -63,11 +83,23 @@ export interface ConnectorInstallResponse {
   connect?: ConnectorConnectResponse;
 }
 
+export interface ConnectorUninstallResult {
+  id: string;
+  package_name?: string;
+  source?: string;
+  ok: boolean;
+  code?: string;
+  error?: string;
+  applied?: boolean;
+}
+
 export interface ConnectorUninstallResponse {
   type: 'uninstalled';
-  item: { id: string; name: string; removed: boolean; already_removed?: boolean };
-  applied: boolean;
+  /** Legacy single-item field, still returned by older backends. */
+  item?: { id: string; name: string; removed: boolean; already_removed?: boolean };
+  applied?: boolean;
   error?: string;
+  results?: ConnectorUninstallResult[];
 }
 
 export interface ConnectorTool {
@@ -96,6 +128,10 @@ export interface ConnectorDetail extends ConnectorSummary {
   url?: string;
   headers?: Record<string, string>;
   timeoutS?: number;
+  /** Legacy extension retained for configuration round trips. */
+  dynamicTokenUrl?: string;
+  sslVerify?: boolean;
+  serverTlsVerify?: boolean;
 }
 
 export type ConnectorConnectResponseType =
@@ -124,6 +160,8 @@ export interface ConnectorConnectResponse {
   code?: string;
   runtime?: string;
   installCmd?: string;
+  /** MCP_HTTP_ERROR 的服务端状态码。 */
+  status?: string;
   item?: Record<string, unknown>;
   installedSkills?: string[];
   serverIdScope?: string;

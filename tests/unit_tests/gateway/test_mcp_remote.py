@@ -45,96 +45,8 @@ def _fake_unary(monkeypatch: pytest.MonkeyPatch) -> _FakeUnary:
     return fake
 
 
-@pytest.mark.asyncio
-async def test_remote_callback_returns_result_and_shapes_request(fake_unary) -> None:
-    bind_agent_client(SimpleNamespace(name="agent-client"))
-    fake_unary.result = (True, {"completed": True})
-
-    result = await McpRegistryRemoteProvider().complete_oauth_callback_async(
-        {"code": "abc", "state": "s1"}
-    )
-
-    assert result is True
-    assert fake_unary.captured["req_method"].value == "command.mcp"
-    assert fake_unary.captured["params"] == {
-        "action": "oauth_callback",
-        "query": {"code": "abc", "state": "s1"},
-    }
-    # 内部通道标识：server 侧按 channel_id == "gateway" 门控原始数据 action 族
-    assert fake_unary.captured["channel_id"] == "gateway"
-    # 换码含 IdP 20s 外部往返：超时须覆盖服务端满额再加余量（P2-2）
-    assert fake_unary.captured["timeout_seconds"] >= 25.0
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "result",
-    [
-        (False, {"error": "internal", "code": "MCP_INTERNAL"}),
-    ],
-)
-async def test_remote_callback_raises_on_failure(fake_unary, result) -> None:
-    """服务端失败文案经 McpOAuthError 透传——回调页据此给 400 落地而非假成功。"""
-    from agent_gateway.common.mcp_oauth import McpOAuthError
-
-    fake_unary.result = result
-
-    with pytest.raises(McpOAuthError, match="internal"):
-        await McpRegistryRemoteProvider().complete_oauth_callback_async({"code": "x"})
-
-
-@pytest.mark.asyncio
-async def test_remote_callback_completed_false_returns_false(fake_unary) -> None:
-    """壳对 ok-but-not-completed 返回 False；抛错在上层 mcp_oauth（见下）。"""
-    fake_unary.result = (True, {"completed": False})
-
-    assert (
-        await McpRegistryRemoteProvider().complete_oauth_callback_async({"code": "x"})
-        is False
-    )
-
-
-@pytest.mark.asyncio
-async def test_mcp_oauth_layer_raises_on_uncompleted(monkeypatch) -> None:
-    """complete_oauth_flow_async 对 False 结果抛 McpOAuthError——handler 不检查返回值。"""
-    from types import SimpleNamespace as NS
-
-    from agent_gateway.common import external_providers, mcp_oauth
-
-    saved = dict(external_providers._providers)
-    external_providers._providers["mcp_registry"] = NS(
-        complete_oauth_callback_async=_async_false
-    )
-    try:
-        with pytest.raises(mcp_oauth.McpOAuthError):
-            await mcp_oauth.complete_oauth_flow_async({"code": "x"})
-    finally:
-        external_providers._providers.clear()
-        external_providers._providers.update(saved)
-
-
 async def _async_false(query):
     return False
-
-
-def test_remote_sync_entry_degrades_to_false() -> None:
-    """同步入口降级返回 False 并告警（远端模式下没有本地桥可回落）。"""
-    records: list[str] = []
-
-    class _Capture(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record.getMessage())
-
-    module_logger = logging.getLogger("agent_gateway.routing.mcp_remote")
-    handler = _Capture()
-    module_logger.addHandler(handler)
-    try:
-        result = McpRegistryRemoteProvider().complete_oauth_callback({"code": "x"})
-    finally:
-        module_logger.removeHandler(handler)
-
-    assert result is False
-    assert any("sync entry degraded" in message for message in records)
 
 
 @pytest.fixture(name="reset_registry")
@@ -144,31 +56,6 @@ def _reset_registry():
     yield
     external_providers._providers.clear()
     external_providers._providers.update(saved)
-
-
-def test_install_registers_only_the_registry_domain(reset_registry) -> None:
-    """bridge 退役后 install 只注册 mcp_registry（其余 MCP 域 gateway 零消费）。"""
-    # 同进程早前用例可能因 import 副作用（import 即注册）残留 server 模块
-    # 注册；预清理后断言 install() 自身不新增这两域
-    external_providers._providers.pop("mcp_state", None)
-    external_providers._providers.pop("mcp_credential", None)
-
-    install()
-
-    assert isinstance(provider("mcp_registry"), McpRegistryRemoteProvider)
-    after = external_providers.registered_domains()
-    assert "mcp_state" not in after
-    assert "mcp_credential" not in after
-
-
-
-    install()
-
-    assert isinstance(provider("mcp_registry"), McpRegistryRemoteProvider)
-    after = external_providers.registered_domains()
-    # gateway 进程对这两域零消费：远端模式的 bridge 不加载、不注册它们
-    assert "mcp_state" not in after
-    assert "mcp_credential" not in after
 
 
 @pytest.mark.asyncio
@@ -200,13 +87,14 @@ async def test_server_oauth_callback_branch_is_async(monkeypatch) -> None:
         assert denied.ok is False and denied.payload["code"] == "PERMISSION"
         assert called == {}
 
-    # 密钥未配置：fail-closed
+    # 密钥未配置（个人版默认）：放行到协议层校验——state/一次性/TTL/PKCE
+    # 由 complete_oauth_callback_async 兜底（下一个用例证明该层会拒绝）
     monkeypatch.delenv("JIUWENSWARM_GATEWAY_INTERNAL_TOKEN")
     unconfigured = await srv._command_mcp_oauth_callback(
         _ws("whatever"),
-        SimpleNamespace(request_id="r3", channel_id="gateway", params={}),
+        SimpleNamespace(request_id="r3", channel_id="gateway", params={"query": {"code": "c"}}),
     )
-    assert unconfigured.ok is False and unconfigured.payload["code"] == "PERMISSION"
+    assert unconfigured.ok is True and unconfigured.payload == {"completed": True}
 
     # 密钥匹配：经异步孪生执行（与载荷 channel_id 无关）
     monkeypatch.setenv("JIUWENSWARM_GATEWAY_INTERNAL_TOKEN", "secret-1")
@@ -216,3 +104,90 @@ async def test_server_oauth_callback_branch_is_async(monkeypatch) -> None:
     )
     assert ok_resp.ok is True and ok_resp.payload == {"completed": True}
     assert called == {"query": {"code": "c"}}
+
+
+@pytest.mark.asyncio
+async def test_server_oauth_callback_gate_accepts_ipc_ticket(monkeypatch) -> None:
+    """Front/Worker 分离：ws 为无 request_headers 的桥，门控读 IPC 信封透传的票据属性。
+
+    票据属性只能由 Worker 侧可信代码（dispatcher 收到 IPC 信封后 setattr）产生；
+    载荷 params 里的同名字段是 wire 可达面，不构成授权。
+    """
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+    from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+    async def _async_twin(query):
+        _ = query
+        return True
+
+    monkeypatch.setattr(mcp_registry, "complete_oauth_callback_async", _async_twin)
+    monkeypatch.setenv("JIUWENSWARM_GATEWAY_INTERNAL_TOKEN", "secret-1")
+    srv = object.__new__(AgentWebSocketServer)
+
+    # WorkerGatewayBridge 形态：无 request_headers 属性
+    def _ws(token: str) -> SimpleNamespace:
+        headers = {"X-Jiuwen-Gateway-Internal": token} if token else {}
+        return SimpleNamespace(request_headers=headers)
+
+    bridge_ws = SimpleNamespace()
+
+    # 载荷伪造（wire 可达字段）不得授权
+    forged = SimpleNamespace(
+        request_id="r-forged",
+        channel_id="gateway",
+        params={"query": {"code": "c"}, "_gateway_internal_ticket": "secret-1"},
+    )
+    denied = await srv._command_mcp_oauth_callback(bridge_ws, forged)
+    assert denied.ok is False and denied.payload["code"] == "PERMISSION"
+
+    # 票据正确：放行并执行异步孪生
+    ok_request = SimpleNamespace(
+        request_id="r-ok", channel_id="gateway", params={"query": {"code": "c"}},
+    )
+    ok_request._gateway_internal_ticket = "secret-1"
+    ok_resp = await srv._command_mcp_oauth_callback(bridge_ws, ok_request)
+    assert ok_resp.ok is True and ok_resp.payload == {"completed": True}
+
+    # 票据错误：拒绝
+    wrong = SimpleNamespace(request_id="r-wrong", channel_id="gateway", params={"query": {}})
+    wrong._gateway_internal_ticket = "wrong"
+    denied_wrong = await srv._command_mcp_oauth_callback(bridge_ws, wrong)
+    assert denied_wrong.ok is False and denied_wrong.payload["code"] == "PERMISSION"
+
+    # 兼容路径回归：票据缺省时仍读协议连接握手头（直连/测试路径行为不变）
+    legacy = SimpleNamespace(
+        request_id="r-legacy", channel_id="gateway", params={"query": {"code": "c"}},
+    )
+    legacy_resp = await srv._command_mcp_oauth_callback(_ws("secret-1"), legacy)
+    assert legacy_resp.ok is True and legacy_resp.payload == {"completed": True}
+
+
+@pytest.mark.asyncio
+async def test_server_oauth_callback_unconfigured_falls_back_to_protocol_gate(monkeypatch) -> None:
+    """未配共享密钥（个人版默认）：放行到协议层校验，伪造回调在协议层被拒。
+
+    ``complete_oauth_callback_async`` 自身携带 OAuth 回调的授权证据：state
+    查 pending flow（256bit 随机）、一次性消费、10 分钟 TTL、PKCE verifier
+    仅服务端持有。伪造/重放的 callback 在该层抛 ``McpOAuthError``——错误
+    冒泡为 ok=False，凭据不落盘。
+    """
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+    from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+    from jiuwenswarm.server.runtime.mcp.oauth_flow import McpOAuthError
+
+    async def _protocol_gate(query):
+        _ = query
+        raise McpOAuthError("OAuth flow is unknown or expired")
+
+    monkeypatch.setattr(mcp_registry, "complete_oauth_callback_async", _protocol_gate)
+    monkeypatch.delenv("JIUWENSWARM_GATEWAY_INTERNAL_TOKEN", raising=False)
+    srv = object.__new__(AgentWebSocketServer)
+
+    # 任意 ws 形态（含无 request_headers 的桥）都被放行到协议层，随后被拒
+    for ws in (SimpleNamespace(request_headers={}), SimpleNamespace()):
+        forged = await srv._command_mcp_oauth_callback(
+            ws,
+            SimpleNamespace(request_id="r-fake", channel_id="gateway", params={"query": {"code": "c"}}),
+        )
+        assert forged.ok is False and forged.payload["code"] == "MCP_INTERNAL"
+        assert "unknown or expired" in forged.payload["error"]

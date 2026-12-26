@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import logging
 from typing import Any
 from types import SimpleNamespace
 
@@ -14,32 +13,19 @@ from openjiuwen.core.foundation.tool import McpServerConfig
 from openjiuwen.core.foundation.tool.auth import auth_callback
 from openjiuwen.core.foundation.tool.auth.auth import ToolAuthConfig
 
-from jiuwenswarm.enterprise.config import config_provider as providers
 from jiuwenswarm.common.mcp_config import preflight_mcp_server_reachable
 from jiuwenswarm.common.mcp_dynamic_token_patch import (
-    TOKEN_HEADER_NAME,
-    TOKEN_HEADER_PREFIX,
-    TOKEN_RESPONSE_FIELD,
     _ACTIVE_PROVIDERS,
-    _LATEST_PROVIDERS,
     _MAX_PENDING_NOTIF_TOKENS,
     _MAX_PENDING_TURN_TOKENS,
     _PENDING_TAG_SERVER,
-    _registry_token_url,
     _reset_dynamic_token_state_for_tests,
-    _token_form_fields,
-    apply_dispatched_credentials,
     apply_mcp_dynamic_token_patch,
-    extract_dispatched_credentials,
-    fetch_dynamic_token,
     is_dynamic_token_server,
     mark_dynamic_token_server,
-    read_instance_credentials,
     unmark_dynamic_token_server,
     DynamicTokenAuthStrategy,
     DynamicTokenProvider,
-    InstanceCredentials,
-    McpDynamicTokenUnavailableError,
 )
 
 
@@ -57,24 +43,6 @@ def _isolate_registry_and_state():
     _reset_dynamic_token_state_for_tests()
 
 
-def _dispatch_credentials(
-    client_id: str | None = "demo_agent1", client_secret: str | None = "demo-agent-secret1"
-) -> None:
-    """模拟企业配置下发实例级凭据（client_id=None = 合并未携带，清除）。"""
-    if client_id is None:
-        apply_dispatched_credentials(None)
-        return
-    entry: dict[str, str] = {"client_id": client_id}
-    if client_secret is not None:
-        entry["client_secret"] = client_secret
-    enterprise = SimpleNamespace(
-        agent_template={"data": {"custom_config": [entry]}},
-        resource_id="bot-a",
-        ref_template_id="tpl-a",
-    )
-    apply_dispatched_credentials(enterprise)
-
-
 def _auth_config(tool_id: str | None = "srv-1") -> ToolAuthConfig:
     return ToolAuthConfig(
         auth_type="header_and_query",
@@ -85,223 +53,6 @@ def _auth_config(tool_id: str | None = "srv-1") -> ToolAuthConfig:
         tool_type="web-tools",
         tool_id=tool_id,
     )
-
-
-# ---------------------------------------------------------------------------
-# 1. 实例凭据解析
-# ---------------------------------------------------------------------------
-
-
-def test_credentials_none_when_section_missing():
-    _dispatch_credentials(None)
-    assert read_instance_credentials() is None
-
-
-def test_credentials_none_when_incomplete():
-    # 只有 client_id、缺 secret → None
-    _dispatch_credentials("demo_agent1", None)
-    assert read_instance_credentials() is None
-    # 条目字段为空 → None
-    apply_dispatched_credentials(
-        SimpleNamespace(
-            agent_template={
-                "data": {"custom_config": [{"client_id": "", "client_secret": "s"}]}
-            }
-        )
-    )
-    assert read_instance_credentials() is None
-
-
-def test_credentials_carried_by_dispatch():
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
-    creds = read_instance_credentials()
-    assert creds is not None
-    assert creds.client_id == "demo_agent1"
-    assert creds.client_secret == "demo-agent-secret1"
-
-
-def test_credentials_hot_replaced_by_latest_dispatch():
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
-    _dispatch_credentials("demo_agent2", "demo-agent-secret2")
-    creds = read_instance_credentials()
-    assert creds is not None
-    assert creds.client_id == "demo_agent2"
-    assert creds.client_secret == "demo-agent-secret2"
-
-
-def test_credentials_cleared_by_sectionless_dispatch():
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
-    apply_dispatched_credentials(None)  # 合并未携带（企业配置未加载）→ 清除
-    assert read_instance_credentials() is None
-
-
-def test_code_contract_constants():
-    """§2.2 契约写死为代码常量（url/凭据之外不可配置）。"""
-    assert TOKEN_RESPONSE_FIELD == "access_token"
-    assert TOKEN_HEADER_NAME == "X-Actor-Token"  # §2.1 智能体负载授权头
-    assert TOKEN_HEADER_PREFIX == "Bearer "
-    creds = read_instance_credentials() or InstanceCredentials(
-        client_id="demo_agent1", client_secret="demo-agent-secret1"
-    )
-    form = _token_form_fields(creds)
-    assert form["grant_type"] == "client_credentials"  # 固定字面量，不可配置
-
-
-# ---------------------------------------------------------------------------
-# 1.1 模板行提取（Agent 模板 data.custom_config 对象数组）
-# ---------------------------------------------------------------------------
-
-
-def test_extract_strips_whitespace():
-    creds = extract_dispatched_credentials(
-        {
-            "data": {
-                "custom_config": [
-                    {"client_id": "  demo_agent1 ", "client_secret": "\tsecret "},
-                ]
-            }
-        }
-    )
-    assert creds == {"client_id": "demo_agent1", "client_secret": "secret"}
-
-
-def test_extract_takes_first_valid_entry():
-    row = {
-        "data": {
-            "custom_config": [
-                {"client_id": "demo_agent1"},  # 缺 secret → 跳过
-                "not-a-dict",  # 非 dict → 跳过
-                {"client_id": "demo_agent2", "client_secret": "demo-agent-secret2"},
-                {"client_id": "demo_agent3", "client_secret": "demo-agent-secret3"},
-            ]
-        }
-    }
-    creds = extract_dispatched_credentials(row)
-    assert creds == {"client_id": "demo_agent2", "client_secret": "demo-agent-secret2"}
-
-
-@pytest.mark.parametrize(
-    "row",
-    [
-        None,
-        {},
-        {"data": None},
-        {"data": {}},  # 无 custom_config
-        {"data": {"custom_config": None}},
-        {"data": {"custom_config": "not-a-list"}},
-        {"data": {"custom_config": [{"client_id": "only-id"}]}},  # 缺 secret
-        {"data": {"custom_config": [{"client_id": "", "client_secret": "s"}]}},
-        {"data": {"custom_config": [{"client_secret": "only-secret"}]}},
-        {"data": {"custom_config": [{"client_id": "id", "client_secret": "   "}]}},
-    ],
-)
-def test_extract_none_when_absent_or_malformed(row):
-    assert extract_dispatched_credentials(row) is None
-
-
-@contextlib.contextmanager
-def _patch_logs(level: int = logging.WARNING):
-    """Collect records from the patch module's logger directly.
-
-    ``caplog`` attaches to the root logger, and ``setup_logger`` sets
-    ``propagate = False`` on ``jiuwenswarm`` at import, so its records only
-    reach the root on pytest 9.1+ (ZYQ locks 9.0.x). Attaching here holds on
-    every pytest version.
-    """
-    logger = logging.getLogger("jiuwenswarm.common.mcp_dynamic_token_patch")
-    records: list[logging.LogRecord] = []
-
-    class _Collect(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record)
-
-    handler = _Collect(level)
-    original_level = logger.level
-    logger.setLevel(level)
-    logger.addHandler(handler)
-    try:
-        yield records
-    finally:
-        logger.removeHandler(handler)
-        logger.setLevel(original_level)
-
-
-def test_apply_warns_when_custom_config_present_but_invalid():
-    with _patch_logs() as records:
-        apply_dispatched_credentials(
-            SimpleNamespace(
-                agent_template={"data": {"custom_config": [{"client_id": "only-id"}]}},
-                resource_id="bot-a",
-                ref_template_id="tpl-a",
-            )
-        )
-    assert read_instance_credentials() is None
-    assert any("no valid client_id/client_secret pair" in r.getMessage() for r in records)
-    assert any("bot-a" in r.getMessage() for r in records)
-    # 凭据值不得出现在任何日志里
-    text = " ".join(r.getMessage() for r in records)
-    assert "demo-agent-secret1" not in text
-    assert "only-id" not in text
-
-
-def test_apply_silent_when_custom_config_absent():
-    with _patch_logs() as records:
-        apply_dispatched_credentials(SimpleNamespace(agent_template={"enabled": True}))
-    assert records == []
-
-
-# ---------------------------------------------------------------------------
-# 1.2 企业配置合并管线接线（config_provider._apply_enterprise_policy）
-# ---------------------------------------------------------------------------
-
-
-def _enterprise_policy(agent_template: dict | None) -> Any:
-    from jiuwenswarm.enterprise.config.effective.schemas import (
-        EffectiveEnterpriseConfig,
-        RoutingContext,
-    )
-
-    return EffectiveEnterpriseConfig(
-        routing=RoutingContext(group_id="group-a", bot_id="bot-a", user_id="user-a"),
-        resource_id="bot-a",
-        ref_template_id="tpl-a",
-        agent_template=agent_template,
-        mcp=[],
-    )
-
-
-def test_pipeline_feeds_credentials_from_agent_template(monkeypatch):
-    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
-    policy = _enterprise_policy(
-        {
-            "data": {
-                "custom_config": [
-                    {"client_id": "demo_agent1", "client_secret": "demo-agent-secret1"},
-                ]
-            }
-        }
-    )
-    providers._apply_enterprise_policy(
-        {"mcp": {"servers": [{"name": "local", "transport": "stdio"}]}}, policy
-    )
-    creds = read_instance_credentials()
-    assert creds is not None
-    assert creds.client_id == "demo_agent1"
-    assert creds.client_secret == "demo-agent-secret1"
-
-
-def test_pipeline_without_credentials_clears_dispatched_state(monkeypatch):
-    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
-    assert read_instance_credentials() is not None
-
-    providers._apply_enterprise_policy({}, _enterprise_policy({"enabled": True}))
-    assert read_instance_credentials() is None
-
-
-# ---------------------------------------------------------------------------
-# 2. apply 幂等 + registry 槽位
-# ---------------------------------------------------------------------------
 
 
 def test_apply_replaces_header_query_slot_and_is_idempotent():
@@ -319,20 +70,8 @@ def test_apply_replaces_header_query_slot_and_is_idempotent():
 # 3. strategy 三分支
 # ---------------------------------------------------------------------------
 
-
-@pytest.mark.asyncio
-async def test_strategy_falls_back_when_credentials_missing():
-    _dispatch_credentials(None)
-    apply_mcp_dynamic_token_patch()
-
-    result = await DynamicTokenAuthStrategy().authenticate(_auth_config())
-    assert result.success is True
-    assert isinstance(result.auth_data["auth_provider"], auth_callback.AuthHeaderAndQueryProvider)
-
-
 @pytest.mark.asyncio
 async def test_strategy_falls_back_for_unmarked_server():
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
     apply_mcp_dynamic_token_patch()
 
     result = await DynamicTokenAuthStrategy().authenticate(_auth_config(tool_id="srv-other"))
@@ -342,7 +81,6 @@ async def test_strategy_falls_back_for_unmarked_server():
 
 @pytest.mark.asyncio
 async def test_strategy_falls_back_for_empty_tool_id():
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
     apply_mcp_dynamic_token_patch()
     assert mark_dynamic_token_server("srv-1", "http://kc.example/token")
 
@@ -352,7 +90,6 @@ async def test_strategy_falls_back_for_empty_tool_id():
 
 @pytest.mark.asyncio
 async def test_strategy_returns_dynamic_provider_for_marked_server():
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
     apply_mcp_dynamic_token_patch()
     assert mark_dynamic_token_server("srv-1", "http://kc.example/token")
 
@@ -360,229 +97,8 @@ async def test_strategy_returns_dynamic_provider_for_marked_server():
     assert result.success is True
     assert isinstance(result.auth_data["auth_provider"], DynamicTokenProvider)
     provider = result.auth_data["auth_provider"]
-    # 静态头透传进 provider（X-Actor-Token 在 auth flow 里追加）
     assert provider.headers == {"Authorization": "Bearer static"}
     assert provider.query_params == {"api-key": "static-key"}
-    # token 端点随标记登记
-    assert provider._token_url == "http://kc.example/token"
-
-
-# ---------------------------------------------------------------------------
-# 4. async_auth_flow：静态铺放 + query 合并 + X-Actor-Token 追加 / 失败置空
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_auth_flow_static_headers_then_dynamic_actor_header():
-    provider = _make_provider(token="tok-1")
-    request = httpx.Request("POST", "https://gw.example/mcp", json={"jsonrpc": "2.0"})
-
-    flow = provider.async_auth_flow(request)
-    sent = await flow.__anext__()
-    await flow.aclose()
-
-    # 静态头先铺（用户授权 Authorization 原样保留）
-    assert sent.headers["X-Static"] == "s"
-    assert sent.headers["Authorization"] == "Bearer static"
-    # 动态头：智能体负载授权（§2.1 双矩阵，与静态 Authorization 并存）
-    assert sent.headers["X-Actor-Token"] == "Bearer tok-1"
-    # query 参数合并
-    assert "qk=qv" in str(sent.url)
-
-
-@pytest.mark.asyncio
-async def test_auth_flow_sends_empty_header_when_fetch_fails():
-    """核心语义：取不到 token 不阻断请求——动态头置空，照常发起调用。"""
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
-    token_url = "http://token-svc.example/token"
-    provider = DynamicTokenProvider(
-        {"Authorization": "Bearer static", "X-Static": "s"},
-        {},
-        token_url,
-        "srv-1",
-    )
-
-    async def _failing_fetch() -> str:
-        raise McpDynamicTokenUnavailableError(token_url, "connection refused")
-
-    provider._fetch_token = _failing_fetch  # type: ignore[method-assign]
-
-    request = httpx.Request("POST", "https://gw.example/mcp", json={"jsonrpc": "2.0"})
-    flow = provider.async_auth_flow(request)
-    sent = await flow.__anext__()
-    await flow.aclose()
-
-    # 动态头存在但为空；其余静态头照常，请求未被阻断
-    assert sent.headers["X-Actor-Token"] == ""
-    assert sent.headers["Authorization"] == "Bearer static"
-    assert sent.headers["X-Static"] == "s"
-
-
-# ---------------------------------------------------------------------------
-# 5. fetch：JSON / 纯文本 / 非 2xx / 异常 / 缺字段 / form 契约
-# ---------------------------------------------------------------------------
-
-
-class _FakeTokenClient:
-    def __init__(self, status_code: int = 200, text: str = '{"access_token": "abc"}') -> None:
-        self.status_code = status_code
-        self.text = text
-        self.calls: list[tuple[str, str, dict]] = []
-
-    async def post(self, url: str, **kwargs):
-        self.calls.append(("POST", url, kwargs))
-        return SimpleNamespace(status_code=self.status_code, text=self.text)
-
-
-TOKEN_URL = "http://token-svc.example/token"
-
-
-def _creds() -> InstanceCredentials:
-    return InstanceCredentials(
-        client_id="demo_agent1", client_secret="demo-agent-secret1"
-    )
-
-
-@pytest.mark.asyncio
-async def test_fetch_json_token():
-    fake = _FakeTokenClient()
-    result = await fetch_dynamic_token(TOKEN_URL, _creds(), client=fake)
-
-    assert result == "abc"
-    method, url, kwargs = fake.calls[0]
-    assert method == "POST"  # §2.2 固定 POST
-    assert url == "http://token-svc.example/token"
-    # grant_type 固定；client_id/client_secret 来自实例凭据
-    assert kwargs["data"] == {
-        "grant_type": "client_credentials",
-        "client_id": "demo_agent1",
-        "client_secret": "demo-agent-secret1",
-    }
-
-
-@pytest.mark.asyncio
-async def test_fetch_plain_text_fallback():
-    fake = _FakeTokenClient(text="raw-token-value")
-    assert await fetch_dynamic_token(TOKEN_URL, _creds(), client=fake) == "raw-token-value"
-
-
-@pytest.mark.asyncio
-async def test_fetch_rejects_html_body():
-    fake = _FakeTokenClient(text="<html><body>gateway error</body></html>")
-    with pytest.raises(McpDynamicTokenUnavailableError):
-        await fetch_dynamic_token(TOKEN_URL, _creds(), client=fake)
-
-
-@pytest.mark.asyncio
-async def test_fetch_rejects_non_string_access_token():
-    fake = _FakeTokenClient(text='{"access_token": {"nested": true}}')
-    with pytest.raises(McpDynamicTokenUnavailableError):
-        await fetch_dynamic_token(TOKEN_URL, _creds(), client=fake)
-
-
-@pytest.mark.asyncio
-async def test_fetch_http_error():
-    fake = _FakeTokenClient(status_code=401)
-    with pytest.raises(McpDynamicTokenUnavailableError) as exc_info:
-        await fetch_dynamic_token(TOKEN_URL, _creds(), client=fake)
-    assert "http://token-svc.example/token" in str(exc_info.value)
-    assert "401" in str(exc_info.value)
-
-
-@pytest.mark.asyncio
-async def test_fetch_missing_field():
-    fake = _FakeTokenClient(text='{"other": 1}')
-    with pytest.raises(McpDynamicTokenUnavailableError):
-        await fetch_dynamic_token(TOKEN_URL, _creds(), client=fake)
-
-
-@pytest.mark.asyncio
-async def test_fetch_transport_error():
-    class _BoomClient:
-        async def post(self, url: str, **kwargs):
-            raise RuntimeError("connection refused")
-
-    with pytest.raises(McpDynamicTokenUnavailableError) as exc_info:
-        await fetch_dynamic_token(TOKEN_URL, _creds(), client=_BoomClient())
-    assert "connection refused" in str(exc_info.value)
-
-
-# ---------------------------------------------------------------------------
-# 6. single-flight：并发合并（非缓存）
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_single_flight_merges_concurrent_fetches():
-    provider = DynamicTokenProvider({}, {}, _creds(), "srv-1")
-    calls = {"count": 0}
-
-    async def _slow_fetch() -> str:
-        calls["count"] += 1
-        await asyncio.sleep(0.02)
-        return f"tok-{calls['count']}"
-
-    provider._fetch_token = _slow_fetch  # type: ignore[method-assign]
-
-    results = await asyncio.gather(provider._get_token(), provider._get_token())
-    assert calls["count"] == 1  # 并发合并为一次 fetch
-    assert results[0] == results[1]
-
-
-@pytest.mark.asyncio
-async def test_negative_cache_window():
-    """负缓存：fetch 失败后窗口内直接空头降级（不再打 token 服务），窗口后重试。"""
-    import jiuwenswarm.common.mcp_dynamic_token_patch as _mod
-
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
-    provider = DynamicTokenProvider({}, {}, "http://token-svc.example/token", "srv-1")
-    calls = {"count": 0}
-
-    async def _failing_fetch() -> str:
-        calls["count"] += 1
-        raise McpDynamicTokenUnavailableError(
-            "http://token-svc.example/token", "connection refused"
-        )
-
-    provider._fetch_token = _failing_fetch  # type: ignore[method-assign]
-
-    # 第一次失败：进入负缓存窗口
-    request = httpx.Request("POST", "https://gw.example/mcp")
-    flow = provider.async_auth_flow(request)
-    sent = await flow.__anext__()
-    await flow.aclose()
-    assert sent.headers["X-Actor-Token"] == ""
-    assert calls["count"] == 1
-
-    # 窗口内的后续请求：静默空头（不再打 token 服务）
-    flow = provider.async_auth_flow(httpx.Request("POST", "https://gw.example/mcp"))
-    sent = await flow.__anext__()
-    await flow.aclose()
-    assert sent.headers["X-Actor-Token"] == ""
-    assert calls["count"] == 1
-
-
-@pytest.mark.asyncio
-async def test_sequential_requests_refetch():
-    provider = DynamicTokenProvider({}, {}, _creds(), "srv-1")
-    calls = {"count": 0}
-
-    async def _fast_fetch() -> str:
-        calls["count"] += 1
-        return f"tok-{calls['count']}"
-
-    provider._fetch_token = _fast_fetch  # type: ignore[method-assign]
-
-    assert await provider._get_token() == "tok-1"
-    assert await provider._get_token() == "tok-2"  # 顺序请求仍每次实时取
-    assert calls["count"] == 2
-
-
-# ---------------------------------------------------------------------------
-# 7. registry refcount
-# ---------------------------------------------------------------------------
-
-
 def test_registry_refcount():
     url = "http://kc.example/token"
     assert mark_dynamic_token_server("srv-1", url) is True
@@ -608,7 +124,6 @@ def test_mark_noop_when_url_empty():
 
 
 def test_registry_holds_per_server_token_url():
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
     assert mark_dynamic_token_server("srv-1", "http://kc-a/token")
     assert mark_dynamic_token_server("srv-2", "http://kc-b/token")
     # 每个网关各自的 token 端点独立登记
@@ -627,7 +142,6 @@ def test_registry_holds_per_server_token_url():
 async def test_reconnect_outside_registration_stack_still_dynamic():
     """模拟 mcp_call_timeout_patch 强制重连：TOOL_AUTH 在 call_tool 上下文触发
     （无注册栈帧），策略按 tool_id 查注册表必须仍然命中动态 token。"""
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
     apply_mcp_dynamic_token_patch()
     assert mark_dynamic_token_server("srv-1", "http://kc.example/token")
 
@@ -646,10 +160,6 @@ async def test_reconnect_outside_registration_stack_still_dynamic():
 
 
 # ---------------------------------------------------------------------------
-# 9. preflight 集成
-# ---------------------------------------------------------------------------
-
-
 def _gateway_config() -> McpServerConfig:
     return McpServerConfig(
         server_name="mock-gw",
@@ -701,105 +211,6 @@ def _patch_httpx(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", _RecordingAsyncClient)
     _RecordingAsyncClient.requests = []
     _RecordingAsyncClient.status_code = 200
-
-
-@pytest.mark.asyncio
-async def test_preflight_dynamic_token_success_adds_header(monkeypatch, _patch_httpx):
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
-
-    async def _fake_fetch(token_url, creds, *, client=None, timeout_s=None, ssl_verify=True):
-        return "fresh-tok"
-
-    import jiuwenswarm.common.mcp_dynamic_token_patch as _mod
-
-    monkeypatch.setattr(_mod, "fetch_dynamic_token", _fake_fetch)
-
-    ok, reason = await preflight_mcp_server_reachable(
-        _gateway_config(), dynamic_token_url="http://kc.example/token"
-    )
-
-    assert ok is True
-    gateway_call = _RecordingAsyncClient.requests[0]
-    # 静态用户授权头保留，动态负载授权头注入
-    assert gateway_call[2]["headers"]["Authorization"] == "Bearer static"
-    assert gateway_call[2]["headers"]["X-Actor-Token"] == "Bearer fresh-tok"
-
-
-@pytest.mark.asyncio
-async def test_preflight_dynamic_token_failure_probes_with_empty_header(monkeypatch, _patch_httpx):
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
-
-    async def _failing_fetch(token_url, creds, *, client=None, timeout_s=None, ssl_verify=True):
-        raise McpDynamicTokenUnavailableError(token_url, "connection refused")
-
-    import jiuwenswarm.common.mcp_dynamic_token_patch as _mod
-
-    monkeypatch.setattr(_mod, "fetch_dynamic_token", _failing_fetch)
-
-    # 网关探活本身 200：token 服务挂了不影响注册判定
-    ok, reason = await preflight_mcp_server_reachable(
-        _gateway_config(), dynamic_token_url="http://kc.example/token"
-    )
-
-    assert ok is True
-    gateway_call = _RecordingAsyncClient.requests[0]
-    assert gateway_call[2]["headers"]["X-Actor-Token"] == ""  # 动态头置空
-    assert gateway_call[2]["headers"]["Authorization"] == "Bearer static"  # 静态头保留
-
-
-@pytest.mark.asyncio
-async def test_preflight_default_does_not_fetch_token(monkeypatch, _patch_httpx):
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
-
-    async def _must_not_fetch(token_url, creds, *, client=None, timeout_s=None, ssl_verify=True):
-        raise AssertionError("dynamic_token_url=None 时不应取 token")
-
-    import jiuwenswarm.common.mcp_dynamic_token_patch as _mod
-
-    monkeypatch.setattr(_mod, "fetch_dynamic_token", _must_not_fetch)
-
-    ok, _reason = await preflight_mcp_server_reachable(_gateway_config())
-
-    assert ok is True
-    # 静态头照旧，无动态头
-    headers = _RecordingAsyncClient.requests[0][2]["headers"]
-    assert headers["Authorization"] == "Bearer static"
-    assert "X-Actor-Token" not in headers
-
-
-# ---------------------------------------------------------------------------
-# 10. 凭据热更（provider 现读实例凭据）
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_provider_picks_up_hot_reloaded_credentials(monkeypatch):
-    """凭据热更：provider 缓存复用，但实例凭据每次 fetch 现读——立即生效。"""
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
-    token_url = "http://token-svc.example/token"
-    provider = DynamicTokenProvider({}, {}, token_url, "srv-1")
-
-    captured: dict[str, Any] = {}
-
-    async def _capture(client: Any, token_url: str, creds: InstanceCredentials) -> str:
-        captured["client_id"] = creds.client_id
-        return "tok"
-
-    import jiuwenswarm.common.mcp_dynamic_token_patch as _mod
-
-    monkeypatch.setattr(_mod, "_request_token", _capture)
-
-    # 凭据热更：上游重发快照（换 client）
-    _dispatch_credentials("demo_agent2", "demo-agent-secret2")
-
-    request = httpx.Request("POST", "https://gw.example/mcp")
-    flow = provider.async_auth_flow(request)
-    sent = await flow.__anext__()
-    await flow.aclose()
-
-    assert captured["client_id"] == "demo_agent2"  # 热更后的凭据
-    assert sent.headers["X-Actor-Token"] == "Bearer tok"
-
 
 # ---------------------------------------------------------------------------
 # 11. 逐轮用户授权：凭据按连接绑定（写流代理 → provider 实例登记表 → 消费）
@@ -870,42 +281,24 @@ async def _run_flow(provider: DynamicTokenProvider, request: httpx.Request) -> h
     return sent
 
 
-def _bare_provider(server_id: str = "srv-1", fetch_token: str = "tok-1") -> DynamicTokenProvider:
-    """构造测试用 provider（不触发企业凭据读取，fetch 固定返回）。"""
-    provider = DynamicTokenProvider(
-        {"Authorization": "Bearer static", "X-Static": "s"},
-        {"qk": "qv"},
-        "http://token-svc.example/token",
-        server_id,
-    )
-
-    async def _fake_fetch() -> str:
-        return fetch_token
-
-    provider._fetch_token = _fake_fetch  # type: ignore[method-assign]
-    return provider
-
-
-def _make_provider(token: str = "tok-1") -> DynamicTokenProvider:
-    """带企业凭据的 provider（原 _make_provider 口径，供 actor 头断言用）。"""
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
-    return _bare_provider("srv-1", fetch_token=token)
+def _bare_provider(server_id: str = "srv-1") -> DynamicTokenProvider:
+    return DynamicTokenProvider({"Authorization": "Bearer static", "X-Static": "s"}, {"qk": "qv"}, server_id)
 
 
 def test_current_user_authorization_reads_ext_value():
-    from jiuwenswarm.common.mcp_dynamic_token_patch import _current_user_authorization
+    from jiuwenswarm.common.mcp_dynamic_token_patch import current_user_authorization
 
     with _turn_ext({"X-User-Token": "Bearer user-tok-1"}):
-        assert _current_user_authorization() == "Bearer user-tok-1"
+        assert current_user_authorization() == "Bearer user-tok-1"
 
 
 def test_current_user_authorization_empty_without_ext():
-    from jiuwenswarm.common.mcp_dynamic_token_patch import _current_user_authorization
+    from jiuwenswarm.common.mcp_dynamic_token_patch import current_user_authorization
 
     with _turn_ext(None):
-        assert _current_user_authorization() == ""
+        assert current_user_authorization() == ""
     with _turn_ext({"Other-Field": "x"}):
-        assert _current_user_authorization() == ""
+        assert current_user_authorization() == ""
 
 
 @pytest.mark.parametrize(
@@ -927,21 +320,21 @@ def test_current_user_authorization_empty_without_ext():
 )
 def test_current_user_authorization_rejects_unsafe_values(bad):
     """换行/控制字符/非可打印 ASCII/非字符串值拒绝注入。"""
-    from jiuwenswarm.common.mcp_dynamic_token_patch import _current_user_authorization
+    from jiuwenswarm.common.mcp_dynamic_token_patch import current_user_authorization
 
     with _turn_ext({"X-User-Token": bad}):
-        assert _current_user_authorization() == ""
+        assert current_user_authorization() == ""
 
 
 def test_current_user_authorization_max_length_boundary():
     from jiuwenswarm.common.mcp_dynamic_token_patch import (
         _MAX_USER_TOKEN_LEN,
-        _current_user_authorization,
+        current_user_authorization,
     )
 
     exact = "x" * _MAX_USER_TOKEN_LEN
     with _turn_ext({"X-User-Token": exact}):
-        assert _current_user_authorization() == exact
+        assert current_user_authorization() == exact
 
 
 # ---------------------------------------------------------------------------
@@ -952,8 +345,8 @@ def test_current_user_authorization_max_length_boundary():
 def test_request_token_record_then_consume_exact():
     provider = _bare_provider()
     provider.record_request_token(7, "Bearer t7")
-    assert provider._consume_request_token(7) == "Bearer t7"
-    assert provider._consume_request_token(7) == ""  # 一次性消费
+    assert provider._consume_request_token(7).user == "Bearer t7"
+    assert provider._consume_request_token(7).user == ""  # 一次性消费
 
 
 def test_request_token_same_id_fifo_for_retries():
@@ -961,45 +354,47 @@ def test_request_token_same_id_fifo_for_retries():
     provider = _bare_provider()
     provider.record_request_token(1, "Bearer first")
     provider.record_request_token(1, "Bearer second")
-    assert provider._consume_request_token(1) == "Bearer first"
-    assert provider._consume_request_token(1) == "Bearer second"
+    assert provider._consume_request_token(1).user == "Bearer first"
+    assert provider._consume_request_token(1).user == "Bearer second"
 
 
 def test_request_token_pending_cap_evicts_oldest():
     provider = _bare_provider()
     for i in range(_MAX_PENDING_TURN_TOKENS + 4):
         provider.record_request_token(i, f"Bearer t{i}")
-    assert provider._consume_request_token(0) == ""  # 最旧被逐出
+    assert provider._consume_request_token(0).user == ""  # 最旧被逐出
     last = _MAX_PENDING_TURN_TOKENS + 3
-    assert provider._consume_request_token(last) == f"Bearer t{last}"
+    assert provider._consume_request_token(last).user == f"Bearer t{last}"
 
 
 def test_notification_fifo_pairs_sends_with_posts():
     provider = _bare_provider()
-    assert provider._pop_notification_token() == ""  # 空队列出队 → 无令牌
+    assert provider._pop_notification_token().user == ""  # 空队列出队 → 无令牌
     provider.push_notification_token("Bearer conn-A")
     provider.push_notification_token("")  # 无令牌通知的哨兵
     provider.push_notification_token("Bearer conn-B")
-    assert provider._pop_notification_token() == "Bearer conn-A"
-    assert provider._pop_notification_token() == ""  # 哨兵：该通知不带令牌
-    assert provider._pop_notification_token() == "Bearer conn-B"
-    assert provider._pop_notification_token() == ""
+    assert provider._pop_notification_token().user == "Bearer conn-A"
+    assert provider._pop_notification_token().user == ""  # 哨兵：该通知不带令牌
+    assert provider._pop_notification_token().user == "Bearer conn-B"
+    assert provider._pop_notification_token().user == ""
 
 
 def test_notification_fifo_cap_evicts_oldest():
     provider = _bare_provider()
     for i in range(_MAX_PENDING_NOTIF_TOKENS + 4):
         provider.push_notification_token(f"Bearer n{i}")
-    assert provider._pop_notification_token() == "Bearer n4"  # 最旧 4 条被逐出
+    for _ in range(4):
+        assert provider._pop_notification_token().user == ""
+    assert provider._pop_notification_token().user == "Bearer n4"  # 最旧 4 条被逐出
 
 
 def test_last_known_tracks_latest_non_empty():
     provider = _bare_provider()
-    assert provider._last_turn_token == ""
+    assert provider._control_auth.user == ""
     provider.record_request_token(1, "Bearer first")
     provider.record_request_token(2, "Bearer second")
     provider.push_notification_token("")  # 哨兵不更新 last-known
-    assert provider._last_turn_token == "Bearer second"
+    assert provider._control_auth.user == "Bearer second"
 
 
 def test_two_sessions_same_id_isolated():
@@ -1012,8 +407,8 @@ def test_two_sessions_same_id_isolated():
     provider_b.record_request_token(1, "Bearer U2")  # session B 的 id=1（撞号）
 
     # B 的 POST 先出网（顺序反转也不串）
-    assert provider_b._consume_request_token(1) == "Bearer U2"
-    assert provider_a._consume_request_token(1) == "Bearer U1"
+    assert provider_b._consume_request_token(1).user == "Bearer U2"
+    assert provider_a._consume_request_token(1).user == "Bearer U1"
 
 
 def test_two_sessions_notification_fifo_isolated():
@@ -1022,8 +417,8 @@ def test_two_sessions_notification_fifo_isolated():
     provider_a.push_notification_token("Bearer U1")
     provider_b.push_notification_token("Bearer U2")
     # B 的通知 POST 先出网
-    assert provider_b._pop_notification_token() == "Bearer U2"
-    assert provider_a._pop_notification_token() == "Bearer U1"
+    assert provider_b._pop_notification_token().user == "Bearer U2"
+    assert provider_a._pop_notification_token().user == "Bearer U1"
 
 
 def test_two_sessions_last_known_isolated():
@@ -1032,8 +427,8 @@ def test_two_sessions_last_known_isolated():
     provider_b = _bare_provider("srv-shared")
     provider_a.record_request_token(1, "Bearer U1")
     provider_b.record_request_token(1, "Bearer U2")
-    assert provider_a._last_turn_token == "Bearer U1"
-    assert provider_b._last_turn_token == "Bearer U2"
+    assert provider_a._control_auth.user == "Bearer U1"
+    assert provider_b._control_auth.user == "Bearer U2"
 
 
 # ---------------------------------------------------------------------------
@@ -1079,7 +474,7 @@ async def test_tagging_stream_records_outbound_request_token():
         await stream.send(_FakeSessionMessage(_FakeRequestRoot(5, "tools/call")))
 
     assert len(inner.sent) == 1  # 消息照常下发
-    assert provider._consume_request_token(5) == "Bearer turn-A"
+    assert provider._consume_request_token(5).user == "Bearer turn-A"
 
 
 @pytest.mark.asyncio
@@ -1094,8 +489,8 @@ async def test_tagging_stream_notification_pushes_sentinel_without_ext():
     )
 
     # 无令牌通知的 POST 出队得到哨兵 ""，不继承 A；A 的登记不受影响
-    assert provider._pop_notification_token() == ""
-    assert provider._consume_request_token(5) == "Bearer turn-A"
+    assert provider._pop_notification_token().user == ""
+    assert provider._consume_request_token(5).user == "Bearer turn-A"
 
 
 @pytest.mark.asyncio
@@ -1107,9 +502,9 @@ async def test_tagging_stream_skips_response_and_bool_id():
         await stream.send(_FakeSessionMessage(_FakeRequestRoot(7, None)))  # 响应
         await stream.send(_FakeSessionMessage(_FakeRequestRoot(True, "tools/call")))
 
-    assert provider._consume_request_token(7) == ""
-    assert provider._pop_notification_token() == ""
-    assert provider._last_turn_token == ""
+    assert provider._consume_request_token(7).user == ""
+    assert provider._pop_notification_token().user == ""
+    assert provider._control_auth.user == ""
 
 
 @pytest.mark.asyncio
@@ -1135,13 +530,13 @@ async def test_tagging_stream_delegates_and_install_idempotent():
 
 @pytest.mark.asyncio
 async def test_auth_flow_overrides_with_exact_registered_token():
-    provider = _make_provider()
+    provider = _bare_provider()
     provider.record_request_token(1, "Bearer turn-A")
 
     sent = await _run_flow(provider, _jsonrpc_request(request_id=1))
 
     assert sent.headers["Authorization"] == "Bearer turn-A"  # 完整值（含 Bearer 前缀）
-    assert sent.headers["X-Actor-Token"] == "Bearer tok-1"  # 平级动态头并存
+    assert "X-Actor-Token" not in sent.headers
     assert sent.headers["X-Static"] == "s"
     assert "qk=qv" in str(sent.url)  # auth_query_params 合并不受影响
 
@@ -1149,7 +544,7 @@ async def test_auth_flow_overrides_with_exact_registered_token():
 @pytest.mark.asyncio
 async def test_auth_flow_no_token_call_does_not_inherit_inflight_token():
     """评审①回归：A 的调用在途（已登记未出网），无令牌的并发调用不带 A。"""
-    provider = _make_provider()
+    provider = _bare_provider()
     provider.record_request_token(1, "Bearer A")  # A 已登记、POST 尚未出网
 
     sent_no_token = await _run_flow(provider, _jsonrpc_request(request_id=2))
@@ -1162,7 +557,7 @@ async def test_auth_flow_no_token_call_does_not_inherit_inflight_token():
 @pytest.mark.asyncio
 async def test_auth_flow_notification_pairs_with_its_own_send():
     """评审②回归：initialize 带用户令牌，notifications/initialized 同样带上。"""
-    provider = _make_provider()
+    provider = _bare_provider()
     stream, _inner = _tagged_stream(provider)
 
     # 连接期：initialize（请求）+ notifications/initialized（通知）都在
@@ -1183,7 +578,7 @@ async def test_auth_flow_notification_pairs_with_its_own_send():
 @pytest.mark.asyncio
 async def test_auth_flow_notification_without_token_gets_sentinel():
     """无令牌连接的通知：出队得到哨兵 → 静态快照，不继承他人登记值。"""
-    provider = _make_provider()
+    provider = _bare_provider()
     provider.record_request_token(1, "Bearer A")  # 他人在途
     provider.push_notification_token("")  # 无令牌通知的哨兵
 
@@ -1194,7 +589,7 @@ async def test_auth_flow_notification_without_token_gets_sentinel():
 @pytest.mark.asyncio
 async def test_auth_flow_sse_reconnect_uses_latest_token():
     """评审③回归：令牌换成 B 后，SSE 重连（GET）带 B，不再用旧值 A。"""
-    provider = _make_provider()
+    provider = _bare_provider()
     stream, _inner = _tagged_stream(provider)
 
     # 连接 A：initialize 登记 A → 初始 GET 带 A
@@ -1217,7 +612,7 @@ async def test_auth_flow_sse_reconnect_uses_latest_token():
 @pytest.mark.asyncio
 async def test_auth_flow_response_post_does_not_consume_id_registry():
     """响应 POST（result，id 撞号）不消费客户端请求登记：其 id 属服务器空间。"""
-    provider = _make_provider()
+    provider = _bare_provider()
     provider.record_request_token(5, "Bearer A")
 
     await _run_flow(provider, _response_request(request_id=5))  # last-known
@@ -1227,7 +622,7 @@ async def test_auth_flow_response_post_does_not_consume_id_registry():
 
 @pytest.mark.asyncio
 async def test_auth_flow_delete_uses_last_known():
-    provider = _make_provider()
+    provider = _bare_provider()
     provider.record_request_token(1, "Bearer A")
 
     sent = await _run_flow(provider, httpx.Request("DELETE", "https://gw.example/mcp"))
@@ -1236,7 +631,7 @@ async def test_auth_flow_delete_uses_last_known():
 
 @pytest.mark.asyncio
 async def test_auth_flow_unparseable_body_falls_back_to_last_known():
-    provider = _make_provider()
+    provider = _bare_provider()
     provider.record_request_token(1, "Bearer A")
 
     sent = await _run_flow(
@@ -1249,71 +644,40 @@ async def test_auth_flow_unparseable_body_falls_back_to_last_known():
 @pytest.mark.asyncio
 async def test_auth_flow_keeps_static_without_any_registration():
     """预热连接未发生过带令牌的请求：保留条目静态快照头。"""
-    provider = _make_provider()
+    provider = _bare_provider()
 
     sent = await _run_flow(provider, _jsonrpc_request(request_id=1))
 
     assert sent.headers["Authorization"] == "Bearer static"
-    assert sent.headers["X-Actor-Token"] == "Bearer tok-1"
-
-
-@pytest.mark.asyncio
-async def test_auth_flow_actor_failure_with_user_token():
-    """取 actor token 失败 + 用户令牌在途：双头语义互不干扰。"""
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
-    token_url = "http://token-svc.example/token"
-    provider = DynamicTokenProvider(
-        {"Authorization": "Bearer static"}, {}, token_url, "srv-1"
-    )
-
-    async def _failing_fetch() -> str:
-        raise McpDynamicTokenUnavailableError(token_url, "connection refused")
-
-    provider._fetch_token = _failing_fetch  # type: ignore[method-assign]
-    provider.record_request_token(1, "Bearer turn-A")
-
-    sent = await _run_flow(provider, _jsonrpc_request(request_id=1))
-    assert sent.headers["Authorization"] == "Bearer turn-A"  # 用户授权不受影响
-    assert sent.headers["X-Actor-Token"] == ""  # 动态头置空降级
+    assert "X-Actor-Token" not in sent.headers
 
 
 @pytest.mark.asyncio
 async def test_auth_flow_adds_authorization_when_static_empty():
     """条目没有静态 auth_headers：本轮用户令牌照样补上 Authorization。"""
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
-    provider = DynamicTokenProvider({}, {}, "http://token-svc.example/token", "srv-1")
+    provider = DynamicTokenProvider({}, {}, "srv-1")
 
-    async def _fake_fetch() -> str:
-        return "tok-1"
-
-    provider._fetch_token = _fake_fetch  # type: ignore[method-assign]
     provider.record_request_token(1, "Bearer turn-A")
 
     sent = await _run_flow(provider, _jsonrpc_request(request_id=1))
     assert sent.headers["Authorization"] == "Bearer turn-A"
-    assert sent.headers["X-Actor-Token"] == "Bearer tok-1"
+    assert "X-Actor-Token" not in sent.headers
 
 
 @pytest.mark.asyncio
 async def test_auth_flow_overrides_lowercase_authorization_key():
     """静态头键为小写 authorization：覆盖后仅一个 authorization 头且为新值。"""
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
     provider = DynamicTokenProvider(
         {"authorization": "Bearer static"},
         {},
-        "http://token-svc.example/token",
         "srv-1",
     )
 
-    async def _fake_fetch() -> str:
-        return "tok-1"
-
-    provider._fetch_token = _fake_fetch  # type: ignore[method-assign]
     provider.record_request_token(1, "Bearer turn-A")
 
     sent = await _run_flow(provider, _jsonrpc_request(request_id=1))
     assert sent.headers.get_list("authorization") == ["Bearer turn-A"]  # 无重复头
-    assert sent.headers["X-Actor-Token"] == "Bearer tok-1"
+    assert "X-Actor-Token" not in sent.headers
 
 
 # ---------------------------------------------------------------------------
@@ -1394,7 +758,6 @@ async def test_concurrent_sessions_stress_interleaved():
 async def test_authenticate_sets_pending_provider_marker():
     from jiuwenswarm.common.mcp_dynamic_token_patch import _PENDING_TAG_SERVER
 
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
     apply_mcp_dynamic_token_patch()
     assert mark_dynamic_token_server("srv-1", "http://kc.example/token")
 
@@ -1402,14 +765,13 @@ async def test_authenticate_sets_pending_provider_marker():
     await DynamicTokenAuthStrategy().authenticate(_auth_config(tool_id="srv-1"))
     marked = _PENDING_TAG_SERVER.get()
     assert marked is not None and marked.server_id == "srv-1"
-    assert marked is _LATEST_PROVIDERS["srv-1"]
+    assert marked in _ACTIVE_PROVIDERS
     _PENDING_TAG_SERVER.set(None)  # 测试上下文清理
 
 
 @pytest.mark.asyncio
 async def test_authenticate_creates_fresh_provider_per_connect():
     """每次 connect（含自愈重连）新建 provider——登记表按连接隔离的前提。"""
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
     apply_mcp_dynamic_token_patch()
     assert mark_dynamic_token_server("srv-1", "http://kc.example/token")
 
@@ -1426,7 +788,6 @@ async def test_authenticate_creates_fresh_provider_per_connect():
 async def test_authenticate_fallback_clears_stale_marker():
     from jiuwenswarm.common.mcp_dynamic_token_patch import _PENDING_TAG_SERVER
 
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
     apply_mcp_dynamic_token_patch()  # srv-other 未标记 → 回退原策略
 
     _PENDING_TAG_SERVER.set(object())  # 陈旧标记
@@ -1489,12 +850,15 @@ def test_session_tagging_patched_on_real_classes():
 def test_reapply_does_not_double_wrap_after_reset():
     """reset（_PATCHED=False）后再 apply：接缝不二次包装（标记判重）。"""
     from mcp.client.session import ClientSession
+    from openjiuwen.core.foundation.tool.mcp.client.mcp_client import McpClient
 
     apply_mcp_dynamic_token_patch()
     first = ClientSession.__init__
+    client_init = McpClient.__init__
     _reset_dynamic_token_state_for_tests()  # _PATCHED=False，但类包装仍在
     apply_mcp_dynamic_token_patch()
     assert ClientSession.__init__ is first  # 不叠加新包装层
+    assert McpClient.__init__ is client_init
 
 
 def test_unmark_evicts_all_session_providers():
@@ -1503,7 +867,6 @@ def test_unmark_evicts_all_session_providers():
     provider_b = _bare_provider("srv-evict")
     other = _bare_provider("srv-other")
     _ACTIVE_PROVIDERS.update({provider_a, provider_b, other})
-    _LATEST_PROVIDERS["srv-evict"] = provider_b
 
     assert mark_dynamic_token_server("srv-evict", "http://kc.example/token")
     unmark_dynamic_token_server("srv-evict")
@@ -1511,35 +874,24 @@ def test_unmark_evicts_all_session_providers():
     assert provider_a not in _ACTIVE_PROVIDERS
     assert provider_b not in _ACTIVE_PROVIDERS
     assert other in _ACTIVE_PROVIDERS  # 其他网关不受影响
-    assert "srv-evict" not in _LATEST_PROVIDERS
     _ACTIVE_PROVIDERS.discard(other)  # 测试清理
 
 
 # ---------------------------------------------------------------------------
-# 11.6 preflight：用户授权覆盖仅限双 token 网关（评审问题回归）
+# 11.6 preflight：用户授权覆盖仅限启用用户鉴权的网关（评审问题回归）
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_preflight_dual_token_gateway_carries_turn_user_token(monkeypatch, _patch_httpx):
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
-
-    async def _fake_fetch(token_url, creds, *, client=None, timeout_s=None, ssl_verify=True):
-        return "fresh-tok"
-
-    import jiuwenswarm.common.mcp_dynamic_token_patch as _mod
-
-    monkeypatch.setattr(_mod, "fetch_dynamic_token", _fake_fetch)
-
+async def test_preflight_gateway_carries_user_without_agent_credentials(_patch_httpx):
     with _turn_ext({"X-User-Token": "Bearer turn-user-tok"}):
-        ok, _reason = await preflight_mcp_server_reachable(
-            _gateway_config(), dynamic_token_url="http://kc.example/token"
+        ok, _ = await preflight_mcp_server_reachable(
+            _gateway_config(), dynamic_token_url="https://unused.invalid/token",
         )
-
-    assert ok is True
+    assert ok
     headers = _RecordingAsyncClient.requests[0][2]["headers"]
     assert headers["Authorization"] == "Bearer turn-user-tok"
-    assert headers["X-Actor-Token"] == "Bearer fresh-tok"
+    assert "X-Actor-Token" not in headers
 
 
 @pytest.mark.asyncio
@@ -1553,42 +905,6 @@ async def test_preflight_plain_gateway_keeps_static_authorization(_patch_httpx):
     assert headers["Authorization"] == "Bearer static"
     assert "X-Actor-Token" not in headers
 
-
-@pytest.mark.asyncio
-async def test_preflight_marked_gateway_without_creds_keeps_static(_patch_httpx):
-    _dispatch_credentials(None)
-
-    with _turn_ext({"X-User-Token": "Bearer turn-user-tok"}):
-        ok, _reason = await preflight_mcp_server_reachable(
-            _gateway_config(), dynamic_token_url="http://kc.example/token"
-        )
-
-    assert ok is True
-    headers = _RecordingAsyncClient.requests[0][2]["headers"]
-    assert headers["Authorization"] == "Bearer static"
-    assert "X-Actor-Token" not in headers
-
-
-@pytest.mark.asyncio
-async def test_preflight_dual_token_actor_failure_with_user_token(monkeypatch, _patch_httpx):
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
-
-    async def _failing_fetch(token_url, creds, *, client=None, timeout_s=None, ssl_verify=True):
-        raise McpDynamicTokenUnavailableError(token_url, "connection refused")
-
-    import jiuwenswarm.common.mcp_dynamic_token_patch as _mod
-
-    monkeypatch.setattr(_mod, "fetch_dynamic_token", _failing_fetch)
-
-    with _turn_ext({"X-User-Token": "Bearer turn-user-tok"}):
-        ok, _reason = await preflight_mcp_server_reachable(
-            _gateway_config(), dynamic_token_url="http://kc.example/token"
-        )
-
-    assert ok is True  # token 服务失败不判不可达
-    headers = _RecordingAsyncClient.requests[0][2]["headers"]
-    assert headers["Authorization"] == "Bearer turn-user-tok"
-    assert headers["X-Actor-Token"] == ""
 
 
 # ---------------------------------------------------------------------------
@@ -1649,17 +965,9 @@ async def _wait_record(
         await asyncio.sleep(0.05)
 
 
-def _free_port() -> int:
-    import socket
-
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 @contextlib.asynccontextmanager
 async def _serve(app: Any):
-    """在独立端口运行真实 uvicorn 服务器，yield (base_url, records)。"""
+    """在独立端口运行真实 uvicorn 服务器，yield base_url。"""
     import uvicorn
     from sse_starlette.sse import AppStatus
 
@@ -1667,9 +975,8 @@ async def _serve(app: Any):
     # Each probe server needs a fresh SSE lifetime; restore the caller's state.
     previous_should_exit = AppStatus.should_exit
     AppStatus.should_exit = False
-    port = _free_port()
     config = uvicorn.Config(
-        app, host="127.0.0.1", port=port, log_level="error", lifespan="on"
+        app, host="127.0.0.1", port=0, log_level="error", lifespan="on"
     )
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())
@@ -1679,6 +986,7 @@ async def _serve(app: Any):
                 break
             await asyncio.sleep(0.01)
         assert server.started, "uvicorn test server failed to start"
+        port = server.servers[0].sockets[0].getsockname()[1]
         yield f"http://127.0.0.1:{port}"
     finally:
         server.should_exit = True
@@ -1818,17 +1126,9 @@ def _build_streamable_gateway_app(records: list[dict[str, Any]]) -> Any:
     return app
 
 
-def _enable_real_dynamic_gateway(monkeypatch, server_id: str, actor: str = "actor-tok") -> None:
-    _dispatch_credentials("demo_agent1", "demo-agent-secret1")
+def _enable_real_dynamic_gateway(monkeypatch, server_id: str) -> None:
     apply_mcp_dynamic_token_patch()
     assert mark_dynamic_token_server(server_id, "http://token.invalid/token")
-
-    async def _fake_request_token(client: Any, token_url: str, creds: Any) -> str:
-        return actor
-
-    import jiuwenswarm.common.mcp_dynamic_token_patch as _mod
-
-    monkeypatch.setattr(_mod, "_request_token", _fake_request_token)
 
 
 def _sse_server_config(url: str, server_id: str) -> McpServerConfig:
@@ -1878,7 +1178,7 @@ async def test_real_client_session_lifecycle_with_tagging_proxy():
             message = await outbound_receive.receive()
             assert message.message.root.method == "notifications/initialized"
             # 发送侧在真实会话路径上完成登记（通知 → FIFO，"" 哨兵不适用）
-            assert list(provider._pending_notif_tokens) == ["Bearer lifecycle"]
+            assert provider._pop_notification_token().user == "Bearer lifecycle"
     finally:
         await inbound_send.aclose()
         await outbound_send.aclose()
@@ -1902,7 +1202,7 @@ async def test_real_sse_client_connect_and_call_carry_turn_user_token(monkeypatc
 
             assert _auth_for(records, "GET /sse") == "Bearer A"
             assert _auth_for(records, "initialize") == "Bearer A"
-            assert all(record["actor"] == "Bearer actor-tok" for record in records)
+            assert all(record["actor"] is None for record in records)
 
             records.clear()
             with _turn_ext({"X-User-Token": "Bearer B"}):

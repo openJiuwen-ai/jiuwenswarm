@@ -94,13 +94,36 @@ test('Design creation failure clears the composer busy state without creating an
   assert.deepEqual(calls.ordinary, []);
 });
 
-test('enterprise does not enter Design creation even with a stale design workspace value', async () => {
+test('enterprise first send reports ordinary session creation through failure even in a stale Design workspace', async () => {
   const { calls, context } = designFixture(true);
+  const progress = [];
+  const restored = [];
+  const errors = [];
+  let rejectCreation;
   context.isConversationModelGroupBlocked = () => false;
   context.isMultiModelCollaborationEnabled = () => false;
-  await (await callback('handleSendMessage', context))('ordinary enterprise chat');
-  assert.deepEqual(calls.design, []);
+  context.setStartingFirstConversation = (pending) => progress.push(pending);
+  context.restoreUnsentInput = (...args) => restored.push(args);
+  context.isWorkspaceQuotaError = () => false;
+  context.setCreateErrorNotice = (error) => errors.push(error);
+  context.createConversationSession = (_request, params) => {
+    calls.ordinary.push(params);
+    return new Promise((_resolve, reject) => { rejectCreation = reject; });
+  };
+
+  const send = await callback('handleSendMessage', context);
+  const pending = send('ordinary enterprise chat');
+  assert.deepEqual(progress, [true]);
+  await send('duplicate');
   assert.equal(calls.ordinary.length, 1);
+  assert.deepEqual(calls.design, []);
+
+  rejectCreation(new Error('session.create failed'));
+  await pending;
+  assert.deepEqual(progress, [true, false]);
+  assert.deepEqual(restored, [['new', 'ordinary enterprise chat']]);
+  assert.equal(errors.length, 1);
+  assert.equal(context.creatingSessionRef.current, false);
 });
 
 test('Team attachment waits for connection and restored Team metadata', async () => {

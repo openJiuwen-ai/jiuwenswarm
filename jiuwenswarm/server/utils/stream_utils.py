@@ -6,7 +6,12 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from jiuwenswarm.common.model_error_messages import model_failure_summary
+
+if TYPE_CHECKING:
+    from jiuwenswarm.server.runtime.agent_adapter.subagent_projection import SubagentStreamEvent
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +51,44 @@ def _finite_number(value: Any) -> int | float | None:
         return None
 
 
-def _normalize_occupancy_rate(value: Any) -> float | None:
+def build_manual_compact_state(
+    state: dict[str, Any],
+    summary: str,
+    stats: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Build a completed manual compaction event with optional token statistics."""
+    processor = state.get("processor")
+    if not processor:
+        for line in summary.splitlines():
+            key, sep, value = line.partition(":")
+            if sep and key.strip().lower() == "processor":
+                processor = value.strip()
+                break
+    payload = {
+        **state,
+        "event_type": "context.compression_state",
+        "status": state.get("status") or "completed",
+        "phase": state.get("phase") or "active_compress",
+        "processor": processor or "",
+        "summary": "✓ Context compacted",
+        "compact_summary": summary,
+    }
+    if stats:
+        before = _finite_number(stats.get("raw_total_tokens"))
+        after = _finite_number(stats.get("total_tokens"))
+        if before is not None and after is not None:
+            saved = before - after
+            rate = round(saved / before * 100, 1) if before > 0 else 0
+            payload.update({
+                "before": state.get("before") or {"tokens": before},
+                "after": state.get("after") or {"tokens": after},
+                "saved": state.get("saved") or {"tokens": saved, "percent": rate},
+                "summary": f"✓ Context compacted: {after / 1000:.1f}K/{before / 1000:.1f}K tokens ({rate:.1f}% saved)",
+            })
+    return payload
+
+
+def normalize_occupancy_rate(value: Any) -> float | None:
     """Normalize ratio or percentage values to a ``[0, 1]`` ratio."""
     numeric_value = _finite_number(value)
     if numeric_value is None:
@@ -80,7 +122,7 @@ def normalize_context_usage_payload(payload: Any) -> dict[str, Any] | None:
     if isinstance(context_window, dict):
         # Compatibility aliases: the frontend's summary card still reads
         # these names while the full category breakdown is carried in parts.
-        occupancy_rate = _normalize_occupancy_rate(
+        occupancy_rate = normalize_occupancy_rate(
             context_window.get("occupancy_rate")
         )
         if usage_payload.get("rate") is None:
@@ -107,7 +149,7 @@ def normalize_context_usage_payload(payload: Any) -> dict[str, Any] | None:
         limit_tokens = _finite_number(summary.get("limit_tokens"))
         if limit_tokens is None:
             limit_tokens = _finite_number(context_window.get("limit_tokens"))
-        summary_rate = _normalize_occupancy_rate(summary.get("occupancy_rate"))
+        summary_rate = normalize_occupancy_rate(summary.get("occupancy_rate"))
         if summary_rate is None:
             summary_rate = occupancy_rate
         if summary_rate is None and used_tokens is not None:
@@ -166,8 +208,54 @@ def normalize_moa_status_payload(payload: Any) -> dict[str, Any] | None:
     return result
 
 
-def parse_stream_chunk(chunk: Any, *, _has_streamed_content: bool = False) -> dict[str, Any] | None:
-    """Parse agent output chunk to frontend-consumable payload dict.
+def parse_stream_chunk(
+    chunk: Any, *, _has_streamed_content: bool = False,
+) -> dict[str, Any] | None:
+    """Synchronous compatibility API returning only client payloads or None.
+
+    Runtime consumers use ``decode_stream_chunk`` and an asynchronous projection
+    boundary. This shim preserves historical callers that also depend on the
+    subagent event's history side effect.
+    """
+    from jiuwenswarm.server.runtime.agent_adapter.subagent_projection import (
+        SUBAGENT_PROJECTION, SubagentStreamEvent,
+    )
+
+    parsed = decode_stream_chunk(chunk, _has_streamed_content=_has_streamed_content)
+    consumed = SUBAGENT_PROJECTION.consume(parsed) if isinstance(parsed, SubagentStreamEvent) else parsed
+    from jiuwenswarm.common.execution_guard_messages import localize_parsed_guard_payload
+
+    return localize_parsed_guard_payload(consumed)
+
+
+def decode_session_output_phase(chunk: Any) -> dict[str, Any] | None:
+    """Translate the SDK's ordered output phase marker for Web consumers."""
+    if getattr(chunk, "type", None) != "session_output_phase":
+        return None
+    payload = getattr(chunk, "payload", None)
+    if not isinstance(payload, dict):
+        return None
+    phase_id = payload.get("output_phase_id")
+    if not isinstance(phase_id, str) or not phase_id:
+        return None
+    return {"applied_input_ids": [], **payload, "event_type": "chat.output_phase"}
+
+
+def decode_stream_chunk(
+    chunk: Any, *, _has_streamed_content: bool = False,
+) -> dict[str, Any] | SubagentStreamEvent | None:
+    """Purely decode agent output into payloads or neutral SDK events."""
+    from jiuwenswarm.common.execution_guard_messages import localize_parsed_guard_payload
+
+    return localize_parsed_guard_payload(
+        _decode_stream_chunk_body(chunk, _has_streamed_content=_has_streamed_content)
+    )
+
+
+def _decode_stream_chunk_body(
+    chunk: Any, *, _has_streamed_content: bool = False,
+) -> dict[str, Any] | SubagentStreamEvent | None:
+    """Purely decode agent output into payloads or neutral SDK events.
 
     统一处理所有 SDK 输出格式，包括：
     - OutputSchema (type + payload)
@@ -184,6 +272,14 @@ def parse_stream_chunk(chunk: Any, *, _has_streamed_content: bool = False) -> di
     """
     if chunk is None:
         return None
+
+    # Decode SDK subagent envelopes without importing DeepAdapter or committing
+    # history. Real consumers project the returned neutral event explicitly.
+    from jiuwenswarm.server.runtime.agent_adapter.subagent_projection import parse_subagent_event
+    from jiuwenswarm.server.runtime.session.history_io import stream_chunk_writes_history
+
+    if stream_chunk_writes_history(chunk):
+        return parse_subagent_event(chunk)
 
     if isinstance(chunk, dict):
         return _parse_dict_chunk(chunk, _has_streamed_content)
@@ -203,27 +299,67 @@ def parse_stream_chunk(chunk: Any, *, _has_streamed_content: bool = False) -> di
     }
 
 
-def _parse_model_retry_notice(payload: Any) -> dict[str, Any] | None:
+def task_failure_text(payload: Any) -> str | None:
+    """Read a task failure from either a Core object or a serialized payload."""
+    kind = payload.get("type") if isinstance(payload, dict) else getattr(payload, "type", None)
+    if getattr(kind, "value", kind) != "task_failed":
+        return None
+    data = payload.get("data") if isinstance(payload, dict) else getattr(payload, "data", None)
+    for item in data or ():
+        text = item.get("text") if isinstance(item, dict) else getattr(item, "text", None)
+        reason = model_failure_summary(text)
+        if reason:
+            return reason
+
+    from jiuwenswarm.common.i18n import t
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_team_notice_language
+
+    return t("task.failure", language=resolve_team_notice_language())
+
+
+def is_model_retry_payload(payload: Any) -> bool:
+    """Only Core's explicit retry flag identifies a synthetic llm_output."""
+    return isinstance(payload, dict) and payload.get("retrying") is True
+
+
+def parse_model_retry_notice(payload: Any) -> dict[str, Any] | None:
     """Project Core retry diagnostics as status, never assistant answer text."""
-    if not isinstance(payload, dict) or payload.get("retrying") is not True:
+    if not is_model_retry_payload(payload):
         return None
 
-    # Core logs the provider error before emitting this synthetic llm_output.
-    # Keep only numeric retry metadata on the wire; the raw error can contain
-    # a large provider response and is not part of the model's answer.
+    from jiuwenswarm.common.i18n import t
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_team_notice_language
+
     metadata = {
         key: payload[key]
         for key in ("attempt", "max_attempts", "error_code")
         if type(payload.get(key)) is int and payload[key] > 0
     }
-    content = "Model call failed; retrying"
+    count = ""
     if "attempt" in metadata and "max_attempts" in metadata:
-        content += f" ({metadata['attempt']}/{metadata['max_attempts']})"
+        count = f"{metadata['attempt']}/{metadata['max_attempts']}"
+    from jiuwenswarm.common.execution_guard_messages import (
+        localize_retry_notice_fallback,
+        localize_retry_reason,
+    )
+
+    language = resolve_team_notice_language()
+    reason = model_failure_summary(payload.get("content"))
+    if reason:
+        counter = f"（{count}）" if language == "zh" else f" ({count})"
+        content = t(
+            "model_retry.notice",
+            language=language,
+            reason=localize_retry_reason(reason, language=language),
+            counter=counter if count else "",
+        )
+    else:
+        content = localize_retry_notice_fallback(count, language=language)
     return {
         "event_type": "chat.notice",
         "notice_type": "model_retry",
         "level": "warning",
-        "content": content + ".",
+        "content": content,
         "retrying": True,
         **metadata,
     }
@@ -247,7 +383,7 @@ def _parse_dict_chunk(chunk: dict[str, Any], _has_streamed_content: bool) -> dic
     if "type" in chunk:
         event_type = chunk.get("type")
         if event_type == "llm_output":
-            retry_notice = _parse_model_retry_notice(chunk.get("payload"))
+            retry_notice = parse_model_retry_notice(chunk.get("payload"))
             if retry_notice is not None:
                 return retry_notice
         if event_type == "tool_call":
@@ -312,12 +448,21 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
     if chunk_type == "chat.ask_user_question":
         return parse_ask_user_question_payload(payload)
 
-    if chunk_type in ("subagent_updated", "subagent_activity", "subagent_message"):
-        from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
-
-        return JiuWenSwarmDeepAdapter.parse_stream_chunk(chunk)
-
     if isinstance(chunk_type, str) and "." in chunk_type:
+        # Dotted types are projected generically below; todo.updated must keep a
+        # narrow whitelist so blank/missing session_id is not blindly re-spread.
+        if chunk_type == "todo.updated":
+            todos = (
+                payload.get("todos", [])
+                if isinstance(payload, dict)
+                else []
+            )
+            projected = {"event_type": "todo.updated", "todos": todos}
+            if isinstance(payload, dict):
+                session_id = payload.get("session_id")
+                if isinstance(session_id, str) and session_id.strip():
+                    projected["session_id"] = session_id.strip()
+            return projected
         if chunk_type == "context.usage":
             usage_payload = normalize_context_usage_payload(payload)
             if usage_payload is not None:
@@ -355,39 +500,15 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
             if len(interactions) == 1 and isinstance(interactions[0], list | tuple):
                 return _parse_interaction_payload(interactions[0])
             return _parse_interaction_payload(interactions)
-        inner_t = getattr(payload, "type", None)
-        if inner_t is None and isinstance(payload, dict):
-            inner_t = payload.get("type")
-        inner_val = (
-            getattr(inner_t, "value", inner_t) if inner_t is not None else None
-        )
-        if inner_val == "task_completion":
-            return None
-        if inner_val == "task_failed":
-            data = getattr(payload, "data", None)
-            if data is None and isinstance(payload, dict):
-                data = payload.get("data", [])
-            error = next(
-                (
-                    item.text
-                    for item in data
-                    if hasattr(item, "text") and str(item.text or "").strip()
-                ),
-                None,
-            )
-            if error is None:
-                error = next(
-                    (
-                        str(item.get("text"))
-                        for item in data
-                        if isinstance(item, dict) and str(item.get("text") or "").strip()
-                    ),
-                    "任务执行失败",
-                )
+        error = task_failure_text(payload)
+        if error is not None:
             return {"event_type": "chat.error", "error": error}
+        kind = payload.get("type") if isinstance(payload, dict) else getattr(payload, "type", None)
+        if getattr(kind, "value", kind) == "task_completion":
+            return None
 
     if chunk_type == "llm_output":
-        retry_notice = _parse_model_retry_notice(payload)
+        retry_notice = parse_model_retry_notice(payload)
         if retry_notice is not None:
             return retry_notice
         content = (
@@ -503,6 +624,7 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
                     "status",
                     "is_error",
                     "summary",
+                    "reviewer_metadata",
                     "graph_status",
                     "graph_build",
                     "direct_display",
@@ -532,14 +654,6 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
             "is_processing": True,
             "current_task": "thinking",
         }
-
-    if chunk_type == "todo.updated":
-        todos = (
-            payload.get("todos", [])
-            if isinstance(payload, dict)
-            else []
-        )
-        return {"event_type": "todo.updated", "todos": todos}
 
     if chunk_type == "chat.retract":
         if isinstance(payload, dict):

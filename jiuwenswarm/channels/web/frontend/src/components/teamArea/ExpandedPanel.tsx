@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useId, type ReactNode } from 'react';
 import { useFullscreenPanel } from '../../hooks';
-import { useSessionArtifactsCount } from '../ArtifactsPanel';
-import { ArtifactExpandedPanel } from '../ArtifactsPanel';
-import { ExpandedPanelTabs, useExpandedPanelTabs } from './ExpandedPanelTabs';
+import { resolvePreviewableArtifact } from '../ArtifactsPanel/artifactPreviewRegistry';
+import { ArtifactExpandedPanel, useSessionArtifactsCount } from '../ArtifactsPanel';
+import { ExpandedPanelTabs, useExpandedPanelTabs, type PanelTabAddAction, type PanelTabItem } from './ExpandedPanelTabs';
 import { OrgInfoPanel } from './OrgInfoPanel';
 import { useTeamOrganizationUiEnabled } from '../../features/teamOrganization/featureConfig';
 import { useSessionStore, useChatStore } from '../../stores';
 import { useTranslation } from 'react-i18next';
 import { Building2 } from 'lucide-react';
+
+export interface ExpandedPanelContribution extends PanelTabItem {
+  content: ReactNode;
+}
 
 export interface ExpandedPanelProps {
   activeTab: string;
@@ -21,10 +25,13 @@ export interface ExpandedPanelProps {
   middleTab: { key: string; label: string; icon: ReactNode };
   showMiddleTab: boolean;
   showBrowserTab?: boolean;
-  resolveActiveTab: (activeTab: string, artifactsCount: number, reviewPanel?: ReactNode) => string;
+  resolveActiveTab: (activeTab: string, reviewPanel?: ReactNode) => string;
   renderMiddleTabContent: () => ReactNode;
   renderPlanningContent: () => ReactNode;
   renderBrowserContent?: () => ReactNode;
+  additionalTab?: PanelTabItem & { content: ReactNode; actions?: ReactNode };
+  additionalPanels?: ExpandedPanelContribution[];
+  addTab?: PanelTabAddAction;
   testIdPrefix?: string;
 }
 
@@ -44,6 +51,9 @@ export function ExpandedPanel({
   renderMiddleTabContent,
   renderPlanningContent,
   renderBrowserContent,
+  additionalTab,
+  additionalPanels = [],
+  addTab,
   testIdPrefix = 'tool-panel',
 }: ExpandedPanelProps) {
   const { t } = useTranslation();
@@ -52,7 +62,8 @@ export function ExpandedPanel({
   const mode = useSessionStore((state) => state.runtimes[activeSessionId ?? '']?.mode);
   const showOrganization = organizationUiEnabled && mode === 'team';
   const tabPanelId = useId();
-  const artifactsCount = useSessionArtifactsCount();
+  const previewAsset = resolvePreviewableArtifact(activeSessionId, selectedArtifactId);
+  const showArtifacts = useSessionArtifactsCount() > 0 || !!previewAsset;
   const {
     ref: fullscreenRef,
     isFullscreen,
@@ -77,15 +88,22 @@ export function ExpandedPanel({
     }
   }, [shouldFullscreen, onCollapse, toggleFullscreen]);
 
-  const resolvedTab = activeTab === 'organization' && showOrganization ? 'organization' :
-    resolveActiveTab(activeTab === 'organization' ? 'planning' : activeTab, artifactsCount, reviewPanel);
+  const selectedPanel = additionalPanels.find((panel) => panel.key === activeTab);
+  let resolvedTab = activeTab;
+  if (!selectedPanel && additionalTab?.key !== activeTab) {
+    if (activeTab === 'artifacts') resolvedTab = showArtifacts ? activeTab : 'planning';
+    else if (activeTab === 'organization') resolvedTab = showOrganization ? activeTab : 'planning';
+    else resolvedTab = resolveActiveTab(activeTab, reviewPanel);
+  }
 
-  const tabs = useExpandedPanelTabs({ middleTab, showMiddleTab, artifactsCount, reviewPanel, showBrowserTab });
+  const tabs = useExpandedPanelTabs({ middleTab, showMiddleTab, showArtifacts, reviewPanel, showBrowserTab });
+  if (additionalTab) tabs.push(additionalTab);
   if (showOrganization) tabs.push({
     key: 'organization',
     label: t('team.org.tab'),
     icon: <Building2 size={16} aria-hidden="true" />,
   });
+  tabs.push(...additionalPanels);
 
   return (
     <div
@@ -94,6 +112,7 @@ export function ExpandedPanel({
       className="flex h-full flex-col overflow-hidden bg-card"
     >
       <ExpandedPanelTabs
+        actions={!selectedPanel && resolvedTab === additionalTab?.key ? additionalTab.actions : undefined}
         tabs={tabs}
         activeTab={resolvedTab}
         onTabChange={onTabChange}
@@ -101,7 +120,9 @@ export function ExpandedPanel({
         onCollapse={onCollapse}
         onToggleFullscreen={handleToggleFullscreen}
         isFullscreen={isFullscreen}
+        addTab={addTab}
         testIdPrefix={testIdPrefix}
+        idPrefix={tabPanelId}
       />
 
       <div
@@ -109,13 +130,14 @@ export function ExpandedPanel({
         id={`${tabPanelId}-panel`}
         className="flex min-h-0 flex-1 overflow-hidden"
         role="tabpanel"
-        aria-labelledby={`${tabPanelId}-${resolvedTab}`}
+        aria-labelledby={`${tabPanelId}-${encodeURIComponent(resolvedTab)}`}
       >
-        {resolvedTab === 'organization' && showOrganization ? <OrgInfoPanel /> : resolvedTab === middleTab.key ? (
+        {additionalTab?.key === resolvedTab ? additionalTab.content : selectedPanel ? selectedPanel.content : resolvedTab === 'organization' && showOrganization ? <OrgInfoPanel /> : resolvedTab === middleTab.key ? (
           renderMiddleTabContent()
         ) : resolvedTab === 'artifacts' ? (
           <ArtifactExpandedPanel
             selectedArtifactId={selectedArtifactId}
+            previewAsset={previewAsset}
             onSelectArtifact={onArtifactSelect ?? (() => {})}
           />
         ) : resolvedTab === 'review' && reviewPanel ? (

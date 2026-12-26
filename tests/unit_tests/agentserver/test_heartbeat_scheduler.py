@@ -47,6 +47,9 @@ class _ManagedHeartbeatServer:
     def get_runtime(self):
         return self
 
+    async def push_heartbeat_run_finished(self, _request):
+        return True
+
     async def run_heartbeat(self, _request, operation, *, timeout_seconds):
         try:
             async with asyncio.timeout(timeout_seconds):
@@ -1397,13 +1400,8 @@ async def test_cancel_run_reports_exact_stream_not_found(setup) -> None:
         schedule=HeartbeatSchedule.from_dict({"type": "interval", "interval_seconds": 120}),
         source="agent_tool",
     )
-    await sched.trigger_run_now(job.id)
-
-    async def not_found(request_id: str) -> bool:
-        mh.cancelled_request_ids.append(request_id)
-        return False
-
-    mh.cancel = not_found
+    started = await sched.trigger_run_now(job.id)
+    mh.active_runs.remove(started["run_id"])
     result = await sched.cancel_run(job.id)
     current = await store.get_job(job.id)
     assert result["cancel_status"] == "not_found"
@@ -1481,7 +1479,8 @@ async def test_cancel_caller_interruption_clears_cancel_intent(setup) -> None:
     assert current.run_state.current_run_id == started["run_id"]
 
 
-async def test_cancel_pause_survives_stream_finally_callback(setup) -> None:
+@pytest.mark.parametrize("outcome", ["cancelled", "succeeded"])
+async def test_cancel_pause_survives_stream_finally_callback(setup, outcome) -> None:
     store, mh, sched = setup
     job = await store.create_job(
         name="n", channel_id="web", session_id="s1", prompt="p",
@@ -1491,12 +1490,16 @@ async def test_cancel_pause_survives_stream_finally_callback(setup) -> None:
     started = await sched.trigger_run_now(job.id)
 
     async def cancel_with_callback(request_id: str) -> bool:
-        await sched.on_run_finished(job.id, request_id, outcome="cancelled")
-        return True
+        mh.active_runs.remove(request_id)
+        await sched.on_run_finished(job.id, request_id, outcome=outcome)
+        return outcome == "cancelled"
 
     mh.cancel = cancel_with_callback
-    await sched.cancel_run(job.id, pause_schedule=True)
+    result = await sched.cancel_run(job.id, pause_schedule=True)
+    assert result["paused"] is True
     current = await store.get_job(job.id)
+    assert current.run_state.last_run_status == outcome
+    assert current.next_run_at is None
     assert current.status == STATUS_DISABLED
     assert current.enabled is False
     assert current.run_state.current_run_id is None

@@ -1,4 +1,4 @@
-import { resolveApiUrl } from '../../utils/env';
+import { formatJsonPreview } from '../../utils/jsonPreview';
 import { fileExtension, isCodeLanguageExtension } from './codeLanguageExtensions';
 
 type PreviewFile = {
@@ -70,25 +70,28 @@ const IMAGE_EXTENSIONS = new Set([
 export const HTML_PREVIEW_SANDBOX = 'allow-scripts allow-popups';
 
 export function inlineDownloadUrl(downloadUrl: string, origin: string): string {
-  const url = new URL(resolveApiUrl(downloadUrl), origin);
-  if (url.protocol === 'blob:' || url.protocol === 'data:') return url.href;
+  const url = new URL(downloadUrl, origin);
+  // Only the local file API owns this flag; preserve external signatures verbatim.
+  if (url.origin !== new URL(origin).origin || !url.pathname.startsWith('/file-api/')) return downloadUrl;
   url.searchParams.set('inline', '1');
-  return url.pathname + url.search;
+  return url.pathname + url.search + url.hash;
 }
 
 export function artifactDownloadUrl(resource: PreviewResource): string | null {
-  if (resource.downloadUrl) return resolveApiUrl(resource.downloadUrl);
-  return resource.path ? resolveApiUrl(`/file-api/raw-file?path=${encodeURIComponent(resource.path)}`) : null;
+  if (resource.downloadUrl) return resource.downloadUrl;
+  return resource.path ? `/file-api/raw-file?path=${encodeURIComponent(resource.path)}` : null;
 }
 
 export function artifactBinaryPreviewUrl(resource: PreviewResource, origin: string): string | null {
   if (resource.downloadUrl) return inlineDownloadUrl(resource.downloadUrl, origin);
-  return resource.path ? resolveApiUrl(`/file-api/raw-file?path=${encodeURIComponent(resource.path)}`) : null;
+  // raw-file preview URLs must opt in to inline rendering explicitly: the
+  // backend only inlines HTML/XHTML documents when inline=1 is present.
+  return resource.path ? `/file-api/raw-file?path=${encodeURIComponent(resource.path)}&inline=1` : null;
 }
 
 export function artifactTextPreviewUrl(resource: PreviewResource, origin: string): string | null {
   if (resource.downloadUrl) return inlineDownloadUrl(resource.downloadUrl, origin);
-  return resource.path ? resolveApiUrl(`/file-api/file-content?path=${encodeURIComponent(resource.path)}&encoding=auto`) : null;
+  return resource.path ? `/file-api/file-content?path=${encodeURIComponent(resource.path)}&encoding=auto` : null;
 }
 
 type DecoderOptions = { fatal?: boolean };
@@ -188,20 +191,7 @@ export function previewKind(file: PreviewFile): PreviewKind {
  * Returns null when the source is not valid JSON (the preview shows an error).
  */
 export function formatArtifactPreviewText(kind: PreviewKind, content: string): string | null {
-  try {
-    if (kind === 'json') {
-      return JSON.stringify(JSON.parse(content), null, 2);
-    }
-    if (kind === 'jsonl') {
-      const value = content
-        .split(/\r?\n/)
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
-      return JSON.stringify(value, null, 2);
-    }
-  } catch {
-    return null;
-  }
+  if (kind === 'json' || kind === 'jsonl') return formatJsonPreview(content, kind);
   if (kind === 'markdown' || kind === 'text' || kind === 'code') return content;
   return null;
 }

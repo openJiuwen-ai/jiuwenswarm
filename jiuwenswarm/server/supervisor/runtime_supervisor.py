@@ -7,19 +7,37 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 import uuid
 from collections import OrderedDict, deque
 from dataclasses import dataclass
+from os import SEEK_END
 from pathlib import Path
 from typing import Any
 
+from agent_gateway.common.security.ws_origin import get_header_value
+
+from jiuwenswarm.common.process_identity import (
+    ProcessIdentity,
+    process_identity_matches,
+    validate_process_identity,
+)
+from jiuwenswarm.common.log_context import log_request_scope
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
+from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
 from jiuwenswarm.server.supervisor.resident_lifecycle import WorkerShutdownIncomplete
 from jiuwenswarm.server.front.protocol import encode_response
-from jiuwenswarm.server.ipc.client import connect_with_retry, endpoint_is_listening, try_connect
+from jiuwenswarm.server.ipc.client import (
+    connect_with_retry,
+    endpoint_is_listening,
+    observe_resident_pipe_peer,
+    try_connect,
+)
 from jiuwenswarm.server.ipc.protocol import (
+    IpcError,
+    IpcSendBusy,
     KIND_GATEWAY_ATTACH,
     KIND_DELIVERY_ACK,
     KIND_GATEWAY_DETACH,
@@ -28,6 +46,8 @@ from jiuwenswarm.server.ipc.protocol import (
     KIND_READINESS,
     KIND_REQUEST,
     KIND_REQUEST_DONE,
+    KIND_REQUEST_DONE_ACK,
+    KIND_STREAM_RETENTION,
     KIND_SHUTDOWN,
     KIND_SHUTDOWN_DONE,
     KIND_SUBSCRIBE,
@@ -36,7 +56,8 @@ from jiuwenswarm.server.ipc.protocol import (
     PROTOCOL_VERSION,
     dump_agent_request,
 )
-from jiuwenswarm.server.ipc.stream import IpcConnection
+from jiuwenswarm.server.ipc.stream import IpcConnection, PipeConnection
+from jiuwenswarm.server.ipc.send_budget import SendBudget, wire_size
 from jiuwenswarm.server.ipc.loopback import FrontLoopbackListener
 from jiuwenswarm.server.ipc.session import FRONT_LOOPBACK, runtime_ipc_mode
 from jiuwenswarm.server.lifecycle import Readiness, ReadinessState
@@ -64,6 +85,7 @@ def _is_server_push(payload: dict[str, Any]) -> bool:
 _HEARTBEAT_INTERVAL = 10.0
 _HEARTBEAT_TIMEOUT = 30.0
 _HELLO_TIMEOUT = 10.0
+_MAX_WORKER_DIAGNOSTIC_BYTES = 16 * 1024
 _RECOVERY_BACKOFF_INITIAL = 30.0
 _RECOVERY_BACKOFF_MAX = 300.0
 _POST_READY_CRASH_WINDOW = 600.0
@@ -72,15 +94,27 @@ _FINAL_SHUTDOWN_TIMEOUT = 30.0
 _SNAPSHOT_WAIT_SECONDS = 0.3
 _SNAPSHOT_WAIT_ATTEMPTS = 3
 _WATCHDOG_INTERVAL = 5.0
-_FORWARD_QUEUE_SIZE = 256
 _FORWARD_TIMEOUT = 10.0
+_MODELS_READY_RETRY_INITIAL = 1.0
 _FORWARD_DRAIN_TIMEOUT = 1.0
+_COMPLETION_ACK_RETRY_INTERVAL = 1.0
+_DISPATCH_PENDING_MESSAGES = 256
+_DISPATCH_PENDING_BYTES = 64 * 1024 * 1024
+_CANCEL_PENDING_MESSAGES = 8
+_CANCEL_PENDING_BYTES = 1024 * 1024
 # Transport stays alive (pongs flow) but the Worker's business loop has not
 # run: warn once it outlasts a heartbeat window, replace the Worker only when
 # the stall is sustained.
 _WORKER_STALL_WARN = 30.0
 _WORKER_STALL_RESTART = 180.0
 _INFLIGHT_RECOVERY_TIMEOUT = 90.0
+# A Runtime load that wedges silently keeps the transport and business loop
+# healthy: heartbeats flow, refusals answer instantly, and FAILED is never
+# reported — so neither the stall watchdog nor a failure frame can see it.
+# Give the cold start a generous budget: warn while it overruns, then replace
+# the Worker through the same unhealthy-session path as a loop stall.
+_WORKER_STARTUP_READY_WARN = 240.0
+_WORKER_STARTUP_READY_RESTART = 600.0
 
 
 def _bounded_stall_context(value: object) -> dict[str, Any]:
@@ -115,13 +149,13 @@ def _bounded_stall_context(value: object) -> dict[str, Any]:
     return result
 
 _GatewayRoute = tuple[Any, asyncio.Lock]
-_ForwardQueue = asyncio.Queue[tuple[dict[str, Any], _GatewayRoute | None]]
+_ForwardQueue = asyncio.Queue[tuple[dict[str, Any], _GatewayRoute | None, int]]
 
 
 @dataclass
 class _InflightStream:
     payload: dict[str, Any]
-    worker: tuple[str, int, float]
+    worker: tuple[str, int, ProcessIdentity]
     after: int = 0
     recovery: asyncio.Task[None] | None = None
 
@@ -129,6 +163,23 @@ class _InflightStream:
 # Gateway unary requests default to a 600s timeout, so blocking one reload
 # request for this long stays well inside the caller's patience.
 _RECOVERY_TIMEOUT = 90.0
+
+# R-185: execution-plane work requests may auto-recover a FAILED runtime, but
+# each FAILED episode gets a bounded number of automatic attempts so a broken
+# environment cannot turn user traffic into an endless restart loop. The
+# operator-initiated config reload bypasses this budget (documented manual
+# recovery path) and any successful AGENT_READY resets it.
+_MAX_RECOVERY_ATTEMPTS = 2
+
+# Every detach wait in ``stop`` shares this budget. Front runs inside the
+# launcher's shutdown grace; an unbounded wait here turns a normal stop into a
+# hard kill that also truncates the runtime trace and the Worker's graceful
+# shutdown.
+_STOP_BUDGET_SECONDS = 3.0
+
+
+class WorkerExitUnconfirmed(RuntimeError):
+    """The validated Worker may still be exiting after the observation deadline."""
 
 
 class RuntimeSupervisor:
@@ -152,16 +203,17 @@ class RuntimeSupervisor:
         stub_exit_on_request: bool = False,
         max_restarts: int = 3,
         connect_timeout: float = 30.0,
+        recorder: object = None,
     ) -> None:
         self._readiness = readiness
+        self._eof_settle_started: float | None = None
         self._forwarder = forwarder
         self._ipc_mode = runtime_ipc_mode()
         if self._ipc_mode == FRONT_LOOPBACK and socket_path is None:
-            from jiuwenswarm.common.utils import get_user_workspace_dir
+            from jiuwenswarm.common.paths import get_run_dir
 
-            # A log location only; attached mode never resolves a resident
-            # socket endpoint, creates socket files or takes its locks.
-            socket_path = str(get_user_workspace_dir() / "run" / "runtime-attached")
+            # The loopback listener supplies the actual IPC endpoint.
+            socket_path = str(get_run_dir() / "runtime-attached")
         self._socket_path = socket_path or default_socket_path()
         self._launch_generation: int | None = None
         self._host = host
@@ -171,6 +223,15 @@ class RuntimeSupervisor:
         self._stub_exit_on_request = stub_exit_on_request
         self._max_restarts = max_restarts
         self._connect_timeout = connect_timeout
+        self._recorder = recorder
+        self._current_launch: str | None = None
+        self._spawn_started_mono: float | None = None
+        self._terminal_events: dict[
+            tuple[int | None, str | None], set[str]
+        ] = {}
+        self._failed_events: set[
+            tuple[int | None, str | None, int | None]
+        ] = set()
         self._affinity = SessionAffinity()
         self._registry = WorkerRegistry()
         self._conn: IpcConnection | None = None
@@ -178,15 +239,22 @@ class RuntimeSupervisor:
         self._process: WorkerProcess | None = None
         self._owns_process = False
         self._worker_pid: int | None = None
-        self._worker_create_time: float | None = None
+        self._worker_create_time: ProcessIdentity | None = None
         self._worker_instance: str | None = None
         self._runtime_loaded = False
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._dispatch_budget = SendBudget(_DISPATCH_PENDING_MESSAGES, _DISPATCH_PENDING_BYTES)
+        self._cancel_budget = SendBudget(_CANCEL_PENDING_MESSAGES, _CANCEL_PENDING_BYTES)
+        self._failure_history: dict[tuple[str, str], set[asyncio.Task[None]]] = {}
         self._streams: dict[str, _InflightStream] = {}
         self._stream_queries: dict[str, str] = {}
         self._retired_streams: OrderedDict[str, None] = OrderedDict()
+        self._completion_acks: dict[str, str] = {}
+        self._completion_ack_task: asyncio.Task[None] | None = None
+        self._completion_ack_wakeup = asyncio.Event()
         self._routes: dict[str, tuple[Any, asyncio.Lock]] = {}
         self._queries: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._snapshot_send_task: asyncio.Task[None] | None = None
         self._shutdown_done: asyncio.Future[dict[str, Any]] | None = None
         self._gateway_ws: Any = None
         self._gateway_lock: asyncio.Lock | None = None
@@ -203,15 +271,22 @@ class RuntimeSupervisor:
         self._closing = False
         self._retryable_failure = False
         self._restart_count = 0
+        self._recovery_attempts = 0
         self._post_ready_crashes: deque[float] = deque()
         self._worker_reached_ready = False
         self._crash_retry_at = 0.0
         self._generation = 0
+        self._models_ready_notification: tuple[int, Any] | None = None
         self._peer_generation: int | None = None
+        self._peer_echoes_probe = False
         self._last_rx = 0.0
         self._worker_last_beat = 0.0
+        self._worker_beat_received_at = 0.0
         self._worker_stall_context: dict[str, Any] = {}
+        self._worker_reports_beat = False
         self._stall_warned_at = 0.0
+        self._startup_ready_started: float | None = None
+        self._startup_warned_at = 0.0
         self._forward_queue: _ForwardQueue | None = None
         self._forward_started = 0.0
         self._forward_request_id = ""
@@ -220,28 +295,47 @@ class RuntimeSupervisor:
         self._last_dump_at = 0.0
         self._last_dump_path: Path | None = None
         self._session_lock = asyncio.Lock()
-        self._forward_bytes = 0
         self._recover_lock = asyncio.Lock()
 
     accepts_warming = True
 
     async def get_runtime_snapshot(self, request: AgentRequest) -> dict[str, Any]:
+        logger.info("[Supervisor] snapshot_requested request_id=%s session_id=%s channel_id=%s",
+                    request.request_id, request.session_id, request.channel_id)
         conn = self._conn
-        if conn is None:
+        if conn is None or self._validated_conn is not conn:
             return self._recovery_pending("worker_disconnected")
+        if self._snapshot_send_task is not None and not self._snapshot_send_task.done():
+            # Do not queue abandoned observer writes behind a slow native write.
+            return self._recovery_pending("snapshot_transport_pending")
         query_id = uuid.uuid4().hex
+        logger.info("[Supervisor] snapshot_sending request_id=%s session_id=%s query_id=%s generation=%s",
+                    request.request_id, request.session_id, query_id, self._peer_generation)
         future = asyncio.get_running_loop().create_future()
         self._queries[query_id] = future
         resume = (request.params or {}).get("runtime_resume")
         resume = resume if isinstance(resume, dict) else {}
         try:
             after = max(0, int(resume.get("after") or 0))
-            await asyncio.wait_for(conn.send({"kind": KIND_SUBSCRIBE, "query_id": query_id,
-                                              "generation": self._peer_generation,
-                                              "payload": dump_agent_request(request),
-                                              "subscribe": bool(resume), "after": after,
-                                              "worker_instance": resume.get("worker_instance")}),
-                                   timeout=_SNAPSHOT_WAIT_SECONDS)
+            sending = asyncio.create_task(self._send_snapshot(conn, {
+                "kind": KIND_SUBSCRIBE, "query_id": query_id,
+                "generation": self._peer_generation,
+                "payload": dump_agent_request(request),
+                "subscribe": bool(resume), "after": after,
+                "worker_instance": resume.get("worker_instance"),
+            }), name="runtime-snapshot-send")
+            self._snapshot_send_task = sending
+            self._side_tasks.append(sending)
+            sending.add_done_callback(self._snapshot_send_done)
+            # Observer cancellation must not cancel the native write. Owner
+            # cancellation retires the write but leaves this query recoverable.
+            done, _ = await asyncio.wait({sending}, timeout=_SNAPSHOT_WAIT_SECONDS)
+            if not done:
+                logger.info("[Supervisor] runtime snapshot write pending query_id=%s", query_id)
+                return self._recovery_pending("snapshot_transport_timeout")
+            if sending.cancelled():
+                return self._recovery_pending("snapshot_transport_cancelled")
+            await sending
             # Retry the wait on the same query. Sending another subscription
             # would replay the journal twice and could race the first recovery.
             for _ in range(_SNAPSHOT_WAIT_ATTEMPTS):
@@ -253,8 +347,6 @@ class RuntimeSupervisor:
             logger.warning("[Supervisor] runtime snapshot pending query_id=%s session_id=%s",
                            query_id, request.session_id)
             return self._recovery_pending("snapshot_timeout")
-        except asyncio.TimeoutError:
-            return self._recovery_pending("snapshot_transport_timeout")
         except (OSError, RuntimeError, ValueError) as exc:
             logger.info("[Supervisor] runtime snapshot unavailable: %s", exc)
             return self._recovery_pending("snapshot_unavailable")
@@ -263,7 +355,27 @@ class RuntimeSupervisor:
             if not future.done():
                 future.cancel()
 
+    async def _send_snapshot(self, conn: IpcConnection, message: dict[str, Any]) -> None:
+        try:
+            await conn.send(message)
+        except (OSError, RuntimeError):
+            if self._conn is conn:
+                await self._close_failed_connection(conn)
+            raise
+
+    def _snapshot_send_done(self, task: asyncio.Task[None]) -> None:
+        if self._snapshot_send_task is task:
+            self._snapshot_send_task = None
+        if task in self._side_tasks:
+            self._side_tasks.remove(task)
+        if not task.cancelled():
+            error = task.exception()
+            if error is not None:
+                logger.warning("[Supervisor] runtime snapshot write failed: %s", type(error).__name__)
+
     def _recovery_pending(self, reason: str) -> dict[str, Any]:
+        logger.info("[Supervisor] snapshot_deferred reason=%s worker_instance=%s generation=%s",
+                    reason, self._worker_instance, self._peer_generation)
         return {"recovery_pending": True, "recovery_reason": reason,
                 "retry_after_ms": int(_SNAPSHOT_WAIT_SECONDS * 1000),
                 "worker_instance": self._worker_instance}
@@ -297,19 +409,156 @@ class RuntimeSupervisor:
     def worker_for_session(self, session_id: str | None) -> str:
         return self._affinity.worker_for(session_id)
 
+    # -- runtime trace helpers ------------------------------------------
+
+    def _trace_span(
+        self,
+        name: str,
+        *,
+        level: str,
+        attributes: dict[str, Any] | None = None,
+        outcome: str = "success",
+        reason_code: str | None = None,
+    ) -> None:
+        recorder = self._recorder
+        if recorder is None:
+            return
+        attrs = {key: value for key, value in (attributes or {}).items() if value is not None}
+        handle = recorder.start(name, level=level, attributes=attrs)
+        end_attrs = (
+            {"runtime.reason_code": reason_code} if reason_code else None
+        )
+        recorder.end(handle, outcome, attributes=end_attrs)
+
+    def _trace_key(self) -> tuple[int | None, str | None]:
+        if self._current_launch:
+            return (self._worker_pid, self._current_launch)
+        return (self._worker_pid, self._worker_instance)
+
+    def _claim_terminal(
+        self, event_name: str, key: tuple[int | None, str | None] | None = None
+    ) -> bool:
+        """Return True the first time *event_name* is seen for *key*."""
+        effective = key if key is not None else self._trace_key()
+        events = self._terminal_events.setdefault(effective, set())
+        if event_name in events:
+            return False
+        events.add(event_name)
+        return True
+
+    def _worker_attrs(
+        self, *, launch: str | None = None
+    ) -> dict[str, Any]:
+        attrs: dict[str, Any] = {}
+        if self._worker_pid is not None:
+            attrs["runtime.worker_pid"] = self._worker_pid
+        if self._worker_instance:
+            attrs["runtime.worker_instance"] = self._worker_instance
+        if self._peer_generation is not None:
+            attrs["runtime.generation"] = self._peer_generation
+        if launch:
+            attrs["runtime.launch"] = launch
+        return attrs
+
+    def _exited_owned_process(self) -> bool:
+        """Whether the owned child is confirmed exited (attached: never)."""
+        process = self._process
+        return bool(
+            self._owns_process
+            and process is not None
+            and process.returncode is not None
+        )
+
+    def _trace_worker_exit(
+        self,
+        pid: int | None,
+        launch: str | None,
+        code: int,
+        instance: str | None = None,
+    ) -> None:
+        key = (pid, launch) if launch else (pid, instance or self._worker_instance)
+        if not self._claim_terminal("worker.exited", key):
+            return
+        attrs: dict[str, Any] = {"runtime.exit_code": code}
+        if pid is not None:
+            attrs["runtime.worker_pid"] = pid
+        if launch:
+            attrs["runtime.launch"] = launch
+        if instance or self._worker_instance:
+            attrs["runtime.worker_instance"] = instance or self._worker_instance
+        self._trace_span(
+            "worker.exited",
+            level="terminal",
+            attributes=attrs,
+            reason_code="process_exit",
+        )
+
+    def _trace_restart(
+        self,
+        *,
+        reason_code: str,
+        outcome: str,
+        pid: int | None,
+        launch: str | None,
+        instance: str | None,
+        attempt: int,
+        backoff_ms: int,
+    ) -> None:
+        attrs: dict[str, Any] = {"runtime.backoff_ms": max(0, int(backoff_ms))}
+        if pid is not None:
+            attrs["runtime.worker_pid"] = pid
+        if launch:
+            attrs["runtime.launch"] = launch
+        if instance:
+            attrs["runtime.worker_instance"] = instance
+        if attempt >= 1:
+            attrs["runtime.attempt"] = attempt
+        if self._max_restarts >= 1:
+            attrs["runtime.budget"] = self._max_restarts
+        self._trace_span(
+            "worker.restart",
+            level="event",
+            attributes=attrs,
+            outcome=outcome,
+            reason_code=reason_code,
+        )
+
     async def run_until_ipc_ready(self) -> None:
         """Connect to a resident Worker, or spawn one, then return."""
+        await self._wait_for_current_ipc()
+        # A validated Worker can report FAILED before this waiter resumes.
+        # Keep Front's recovery endpoint available to repair that live Runtime.
+        if self._fatal and self._published_ipc("primary") is None:
+            raise RuntimeError(self._fatal_reason or "runtime worker failed to start")
+
+    def _published_ipc(self, worker_id: str) -> IpcConnection | None:
+        conn = self._conn
+        if conn is not None and self._validated_conn is conn and self._registry.get(worker_id) is not None:
+            return conn
+        return None
+
+    async def _wait_for_current_ipc(self) -> None:
+        if self._stopping or self._closing or self._terminating:
+            return
         if self._loop_task is None:
             self._loop_task = asyncio.create_task(self._supervise(), name="runtime-supervisor")
-        await self._ipc_ready.wait()
-        if self._fatal and self._conn is None:
-            raise RuntimeError(self._fatal_reason or "runtime worker failed to start")
+        while True:
+            await self._ipc_ready.wait()
+            if self._stopping or self._closing or self._terminating:
+                return
+            if self._fatal:
+                return
+            if self._published_ipc("primary") is not None:
+                return
+            # A waiter may resume after the generation which signalled it retired.
+            self._ipc_ready.clear()
 
     def attach_gateway_connection(self, ws: Any, send_lock: asyncio.Lock) -> None:
         """Remember the Front-owned Gateway socket. The Worker never sees it."""
         self._gateway_ws = ws
         self._gateway_lock = send_lock
         self._schedule(self._notify_gateway(attached=True))
+        self._notify_models_when_ready()
 
     async def on_gateway_disconnect(self, ws: Any, remote: Any) -> None:
         if self._gateway_ws is ws:
@@ -317,7 +566,21 @@ class RuntimeSupervisor:
             self._gateway_lock = None
         await self._notify_gateway(attached=False, remote=remote)
 
-    async def recover_from_failed(self, timeout: float = _RECOVERY_TIMEOUT) -> bool:
+    @property
+    def recovery_budget_exhausted(self) -> bool:
+        """True when the per-episode automatic recovery budget is spent.
+
+        Lets admission distinguish "recovery refused because the automatic
+        budget ran out" from "recovery attempted but the restart itself
+        failed", so user-facing errors can point at the manual recovery path.
+        """
+        return self._recovery_attempts >= _MAX_RECOVERY_ATTEMPTS
+
+    async def recover_from_failed(
+        self,
+        timeout: float = _RECOVERY_TIMEOUT,
+        operator_initiated: bool = True,
+    ) -> bool:
         """Restart a FAILED Worker and wait for ``AGENT_READY``.
 
         Called by ``ExecutionAdmission`` when a config reload reaches a FAILED
@@ -327,6 +590,11 @@ class RuntimeSupervisor:
         even when this supervisor reattached to it — a Worker whose Runtime
         failed to load never retries on its own, so keeping it alive only
         blocks the IPC socket a fresh Worker must claim.
+
+        R-185: execution-plane work requests may also drive the same restart
+        (``operator_initiated=False``) so a heavy-load kill does not leave the
+        runtime stuck behind the sticky FAILED gate. Those automatic attempts
+        are bounded per FAILED episode; the operator reload path is not.
         """
         if self._stopping or self._closing:
             return False
@@ -335,14 +603,33 @@ class RuntimeSupervisor:
             return False
         if state is not ReadinessState.FAILED:
             return bool(self._readiness.snapshot()["agent_ready"])
+        if not operator_initiated and self._recovery_attempts >= _MAX_RECOVERY_ATTEMPTS:
+            logger.warning(
+                "[Supervisor] auto recovery budget exhausted (%d attempts this "
+                "FAILED episode); refusing work-request recovery: %s",
+                self._recovery_attempts,
+                self._fatal_reason or "unknown failure",
+            )
+            return False
         async with self._recover_lock:
             state = self._readiness.state
             if state is ReadinessState.DRAINING:
                 return False
             if state is not ReadinessState.FAILED:
                 return bool(self._readiness.snapshot()["agent_ready"])
+            if not operator_initiated:
+                if self._recovery_attempts >= _MAX_RECOVERY_ATTEMPTS:
+                    logger.warning(
+                        "[Supervisor] auto recovery budget exhausted (%d attempts "
+                        "this FAILED episode); refusing work-request recovery: %s",
+                        self._recovery_attempts,
+                        self._fatal_reason or "unknown failure",
+                    )
+                    return False
+                self._recovery_attempts += 1
             logger.warning(
-                "[Supervisor] reload requested while runtime FAILED; restarting worker: %s",
+                "[Supervisor] %s requested while runtime FAILED; restarting worker: %s",
+                "config reload" if operator_initiated else "work request",
                 self._fatal_reason or "unknown failure",
             )
             # Hold the session lock so a background restart inside a live
@@ -354,6 +641,7 @@ class RuntimeSupervisor:
                     return False
                 # Publish recovery only after retirement succeeded. Refused
                 # ownership or an unobserved exit must leave FAILED sticky.
+                self._ipc_ready.clear()
                 self._worker_reached_ready = False
                 self._fatal = False
                 self._fatal_reason = ""
@@ -379,9 +667,14 @@ class RuntimeSupervisor:
                         self._supervise(), name="runtime-supervisor"
                     )
             try:
-                return await asyncio.wait_for(
+                recovered = await asyncio.wait_for(
                     self._readiness.wait_agent_ready(), timeout=timeout
                 )
+                if recovered:
+                    # A successful boot ends the FAILED episode: the automatic
+                    # recovery budget applies per episode, not per process.
+                    self._recovery_attempts = 0
+                return recovered
             except asyncio.TimeoutError:
                 logger.warning(
                     "[Supervisor] runtime recovery did not reach AGENT_READY in %.0fs",
@@ -419,31 +712,94 @@ class RuntimeSupervisor:
     async def dispatch_parsed_request(
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
+        """Bound requests before payload retention, history I/O or IPC waiting."""
+        budget = self._cancel_budget if request.req_method == ReqMethod.CHAT_CANCEL else self._dispatch_budget
+        try:
+            with budget.reserve() as reservation:
+                if request.req_method is not None and request.req_method.value.startswith("assets.publish."):
+                    from jiuwenswarm.server.runtime.marketplace.asset_publish_context import (
+                        PublishContextError,
+                        publish_auth_mode,
+                        publish_owner,
+                    )
+
+                    try:
+                        publish_owner(ws, request.params or {}, mode=publish_auth_mode())
+                    except PublishContextError as exc:
+                        code = str(exc)
+                        await self._emit_error(
+                            ws, request, send_lock, code, code=code, persist_worker_error=False,
+                        )
+                        return
+                    # Publish is unary, and its credentials must stay out of stream recovery.
+                    request.is_stream = False
+                payload = dump_agent_request(request)
+                reservation.charge(wire_size(payload, limit=reservation.available_bytes))
+                await self._dispatch_admitted_request(ws, request, send_lock, payload)
+        except IpcSendBusy as exc:
+            # This local admission failure proves that no request was written.
+            # It must not close healthy IPC or create an uncertain-send recovery.
+            await self._emit_error(ws, request, send_lock, str(exc), code="RUNTIME_QUEUE_FULL",
+                                   persist_worker_error=False)
+
+    async def _dispatch_admitted_request(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock, payload: dict[str, Any],
+    ) -> None:
         """Forward one execution request and wait until the Worker finishes it."""
+        supervise_task = self._loop_task
+        started_at = time.perf_counter()
+        history_revision = await self._capture_failure_history_revision(request)
+        revision_at = time.perf_counter()
+        if supervise_task is not None and supervise_task.done():
+            await self._emit_error(
+                ws, request, send_lock, "runtime worker stopped", history_revision=history_revision,
+            )
+            return
         worker_id = self._affinity.worker_for(request.session_id)
+        logger.info(
+            "[Supervisor] request_received source=front request_id=%s session_id=%s channel_id=%s "
+            "method=%s worker_id=%s generation=%s",
+            request.request_id, request.session_id, request.channel_id,
+            request.req_method.value if request.req_method else "", worker_id, self._peer_generation,
+        )
         # connect() publishes the transport before hello validates its identity
         # and registers the Worker. Requests must wait for that whole barrier.
-        connection_pending = (self._conn is None or self._validated_conn is not self._conn
-                              or self._registry.get(worker_id) is None)
-        if connection_pending and not self._fatal:
+        if self._published_ipc(worker_id) is None and not self._fatal:
             try:
-                await asyncio.wait_for(self.run_until_ipc_ready(), timeout=self._connect_timeout)
+                await asyncio.wait_for(self._wait_for_current_ipc(), timeout=self._connect_timeout)
             except asyncio.TimeoutError:
-                await self._emit_error(ws, request, send_lock, "runtime worker IPC is still warming")
+                await self._emit_error(ws, request, send_lock, "runtime worker IPC is still warming",
+                                       code="RUNTIME_WARMING")
                 return
-        slot = self._registry.get(worker_id)
-        conn = self._conn
-        if slot is None or conn is None or self._validated_conn is not conn:
+        if self._stopping or self._closing or self._terminating:
+            await self._emit_error(ws, request, send_lock, "AgentServer is shutting down", code="RUNTIME_DRAINING")
+            return
+        conn = self._published_ipc(worker_id)
+        if self._fatal or conn is None:
             await self._emit_error(
                 ws, request, send_lock, self._fatal_reason or "runtime worker is not connected",
                 code="WORKER_UNSTABLE" if self._crash_retry_at > time.monotonic() else "WORKER_CLOSED",
+                history_revision=history_revision,
             )
             return
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict[str, Any]] = loop.create_future()
         request_id = str(request.request_id or "")
         dispatch_id = uuid.uuid4().hex
-        payload = dump_agent_request(request)
+        # Connection-level identity forward (P1 gate, Front/Worker split): copy
+        # X-Jiuwen-Gateway-Internal from this protocol connection's handshake
+        # headers into the IPC envelope so the Worker-side gate can compare it
+        # against the shared secret. The value is not validated here — the gate
+        # stays the single decision point, so a forged handshake header cannot
+        # pass without knowing the secret itself.
+        internal_token = (get_header_value(
+            getattr(ws, "request_headers", None), "X-Jiuwen-Gateway-Internal"
+        ) or "").strip()
+        logger.info(
+            "[Supervisor] request_sending request_id=%s session_id=%s dispatch_id=%s worker_id=%s "
+            "worker_instance=%s generation=%s",
+            request_id, request.session_id, dispatch_id, worker_id, self._worker_instance, self._peer_generation,
+        )
         worker = self._stream_worker_identity()
         stream = None
         if request_id:
@@ -454,6 +810,7 @@ class RuntimeSupervisor:
                 self._streams[dispatch_id] = stream
         try:
             try:
+                send_started_at = time.perf_counter()
                 await conn.send(
                     {
                         "kind": KIND_REQUEST,
@@ -463,9 +820,25 @@ class RuntimeSupervisor:
                         "session_id": request.session_id or "",
                         "worker_id": worker_id,
                         "payload": payload,
+                        **({"gateway_internal": internal_token} if internal_token else {}),
                     }
                 )
-            except (OSError, RuntimeError):
+                logger.info("[Supervisor] request_sent request_id=%s dispatch_id=%s generation=%s",
+                            request_id, dispatch_id, self._peer_generation)
+                sent_at = time.perf_counter()
+                logger.debug(
+                    "Runtime dispatch request_id=%s failure_history_ms=%.2f route_ms=%.2f ipc_send_ms=%.2f",
+                    request_id, (revision_at - started_at) * 1000,
+                    (send_started_at - revision_at) * 1000, (sent_at - send_started_at) * 1000,
+                )
+            except IpcSendBusy:
+                raise
+            except (OSError, RuntimeError) as exc:
+                logger.warning(
+                    "[Supervisor] request_send_uncertain request_id=%s dispatch_id=%s "
+                    "generation=%s recovery=%s error_type=%s",
+                    request_id, dispatch_id, self._peer_generation, stream is not None, type(exc).__name__,
+                )
                 if stream is None:
                     raise
                 # A failed send cannot establish whether the Worker accepted
@@ -473,11 +846,25 @@ class RuntimeSupervisor:
                 self._begin_stream_recovery(dispatch_id, stream)
                 await self._close_failed_connection(conn)
             if not request_id:
+                logger.warning("[Supervisor] request_wait_skipped reason=empty_request_id dispatch_id=%s session_id=%s",
+                               dispatch_id, request.session_id)
                 return
             result = await future
+            logger.warning(
+                "[Supervisor] dispatch_future_settled request_id=%s dispatch_id=%s "
+                "ok=%s delivered=%s code=%s error=%r",
+                request_id, dispatch_id, result.get("ok"), result.get("delivered"),
+                result.get("code"), str(result.get("error"))[:160],
+            )
+        except IpcSendBusy:
+            raise
+        except asyncio.CancelledError:
+            logger.info("[Supervisor] request_wait_cancelled request_id=%s dispatch_id=%s session_id=%s",
+                        request_id, dispatch_id, request.session_id)
+            raise
         except Exception as exc:  # noqa: BLE001
             await self._emit_error(
-                ws, request, send_lock, f"runtime worker closed: {exc}"
+                ws, request, send_lock, f"runtime worker closed: {exc}", history_revision=history_revision,
             )
             return
         finally:
@@ -502,7 +889,20 @@ class RuntimeSupervisor:
                 send_lock,
                 error,
                 code=str(result.get("code") or "WORKER_CLOSED"),
+                persist_worker_error=result.get("kind") != KIND_REQUEST_DONE,
+                history_revision=history_revision,
             )
+
+    def request_stop(self) -> None:
+        """Mark this supervisor as stopping without awaiting the teardown.
+
+        Signal handlers call this synchronously. Without it, a Worker that
+        receives Ctrl+C first closes its IPC, the supervising loop treats the
+        EOF as a crash, and the restart path terminates a Worker that was
+        already shutting down gracefully.
+        """
+        self._stopping = True
+        self._ipc_ready.set()
 
     async def stop(self, *, terminate_worker: bool = False) -> None:
         """Detach from the Worker so this Front can exit.
@@ -542,7 +942,7 @@ class RuntimeSupervisor:
                 shutdown_error = exc
                 logger.exception("[Supervisor] final Worker shutdown failed")
         self._stopping = True
-        if conn is not None and not terminate_worker:
+        if conn is not None and conn is self._validated_conn and not terminate_worker:
             try:
                 await conn.send({"kind": KIND_GATEWAY_DETACH, "remote": "front-stop"})
             except (OSError, RuntimeError):
@@ -552,15 +952,16 @@ class RuntimeSupervisor:
         self._conn = None
         self._validated_conn = None
         if deadline is None:
-            await self._finish_stop(conn)
+            # A detach still needs a bound: a stuck IPC peer must not hold
+            # Front past the launcher's shutdown grace.
+            deadline = time.monotonic() + _STOP_BUDGET_SECONDS
+        cleanup = asyncio.create_task(self._finish_stop(conn))
+        done, _ = await asyncio.wait({cleanup}, timeout=max(0.0, deadline - time.monotonic()))
+        if cleanup in done:
+            await cleanup
         else:
-            cleanup = asyncio.create_task(self._finish_stop(conn))
-            done, _ = await asyncio.wait({cleanup}, timeout=max(0.0, deadline - time.monotonic()))
-            if cleanup in done:
-                await cleanup
-            else:
-                cleanup.cancel()
-                logger.error("[Supervisor] final shutdown deadline exhausted before IPC/task cleanup completed")
+            cleanup.cancel()
+            logger.error("[Supervisor] final shutdown deadline exhausted before IPC/task cleanup completed")
         self._ipc_ready.set()
         remaining_process = self._process or owned_process
         has_owned_pid = remaining_process is not None and getattr(remaining_process, "pid", None) is not None
@@ -571,6 +972,16 @@ class RuntimeSupervisor:
             shutdown_error = shutdown_error or RuntimeError("Owned Worker exit incomplete after final stop")
         if shutdown_error is not None:
             raise shutdown_error
+
+    async def abort_startup(self) -> None:
+        """A failed Front startup only stops the process it just spawned."""
+        process = self._process if self._owns_process else None
+        if self._loop_task is not None and not self._loop_task.done():
+            self._loop_task.cancel()
+            await asyncio.gather(self._loop_task, return_exceptions=True)
+        await self.stop()
+        if process is not None:
+            await process.stop(timeout=5)
 
     async def _finish_stop(self, conn: IpcConnection | None) -> None:
         try:
@@ -615,17 +1026,23 @@ class RuntimeSupervisor:
                             await conn.close()
                         await self._retire_unhealthy_worker()
                     except Exception as cleanup_error:
-                        self._fatal = True
-                        self._fatal_reason = f"attached Worker startup cleanup failed: {cleanup_error}"
-                        self._readiness.mark_failed(self._fatal_reason)
-                        self._ipc_ready.set()
+                        reason = f"attached Worker startup cleanup failed (startup error: {exc}): {cleanup_error}"
+                        if (isinstance(cleanup_error, WorkerExitUnconfirmed)
+                                and not isinstance(exc, WorkerIdentityError)):
+                            self._mark_retryable_failure(reason)
+                        else:
+                            self._fatal = True
+                            self._retryable_failure = False
+                            self._fatal_reason = reason
+                            self._readiness.mark_failed(reason)
+                            self._ipc_ready.set()
                         logger.exception("[Supervisor] attached startup cleanup failed")
                         break
                 logger.warning(
                     "[Supervisor] worker bring-up failed: %s",
                     exc if str(exc) else type(exc).__name__,
                 )
-                if not await self._schedule_restart(str(exc)):
+                if not await self._schedule_restart(str(exc), reason_code="bring_up_failed"):
                     break
                 continue
             self._ipc_ready.set()
@@ -641,6 +1058,10 @@ class RuntimeSupervisor:
                 )
             if self._stopping or self._terminating:
                 await self._fail_pending("runtime worker stopped")
+                if self._shutdown_done is not None and not self._shutdown_done.done():
+                    self._shutdown_done.set_result(
+                        {"ok": False, "error": "worker closed before shutdown acknowledgement"}
+                    )
                 break
             async with self._session_lock:
                 retired_conn = self._conn
@@ -660,10 +1081,22 @@ class RuntimeSupervisor:
                         exited = self._confirmed_worker_exit()
                         if exited:
                             break
+                self._eof_settle_started = time.monotonic()
+                logger.warning(
+                    "[Supervisor] worker_eof_settle pending=%s streams=%s routes=%s "
+                    "exited=%s unhealthy=%r fatal=%s worker_instance=%s generation=%s "
+                    "t=%.3f",
+                    len(self._pending), len(self._streams), len(self._routes),
+                    exited, unhealthy_reason, self._fatal,
+                    self._worker_instance, self._generation,
+                    self._eof_settle_started,
+                )
+                if exited:
+                    await self._reconcile_exited_worker(self._worker_instance)
                 if unhealthy_reason or self._ipc_mode == FRONT_LOOPBACK or exited:
                     self._record_post_ready_exit(reason)
                 if not self._fatal and self._restart_count >= self._max_restarts:
-                    self._mark_restart_exhausted(reason)
+                    self._mark_retryable_failure(reason)
                 if self._fatal:
                     self._readiness.mark_failed(self._fatal_reason or reason)
                     self._ipc_ready.set()
@@ -695,15 +1128,22 @@ class RuntimeSupervisor:
                     try:
                         await self._retire_unhealthy_worker()
                     except Exception as exc:  # noqa: BLE001
-                        self._fatal = True
-                        self._fatal_reason = f"unhealthy Worker could not be retired: {exc}"
-                        self._readiness.mark_failed(self._fatal_reason)
-                        self._ipc_ready.set()
+                        reason = f"unhealthy Worker could not be retired: {exc}"
+                        if isinstance(exc, WorkerExitUnconfirmed):
+                            # Recovery rechecks the retained identity and exit
+                            # before it can elect or spawn a replacement.
+                            self._mark_retryable_failure(reason)
+                        else:
+                            self._fatal = True
+                            self._retryable_failure = False
+                            self._fatal_reason = reason
+                            self._readiness.mark_failed(reason)
+                            self._ipc_ready.set()
                         logger.exception("[Supervisor] unhealthy Worker retirement failed")
                         break
                 if self._fatal:
                     break
-            if not await self._schedule_restart(reason):
+            if not await self._schedule_restart(reason, reason_code="ipc_eof"):
                 break
 
     async def _retire_unhealthy_worker(self) -> None:
@@ -715,17 +1155,44 @@ class RuntimeSupervisor:
         await self._stop_spawned_process()
         self._clear_attached_worker_identity()
 
-    async def _connect_resident(self) -> tuple[dict, Any, float]:
+    @staticmethod
+    def _log_worker_startup_diagnostic(process: WorkerProcess | None) -> None:
+        """Report the failed owned launch without forwarding raw output streams."""
+        path = getattr(process, "diagnostic_path", None)
+        if not isinstance(path, (str, Path)):
+            return
+        if type(getattr(process, "pid", None)) is not int:
+            return
+        path = Path(path)
+        try:
+            with path.open("rb") as stream:
+                size = stream.seek(0, SEEK_END)
+                stream.seek(max(0, size - _MAX_WORKER_DIAGNOSTIC_BYTES))
+                detail = stream.read(_MAX_WORKER_DIAGNOSTIC_BYTES).decode("utf-8", errors="replace")
+        except OSError as exc:
+            logger.warning("[Supervisor] Worker startup diagnostic unavailable path=%s: %s", path, exc)
+            return
+        logger.warning("[Supervisor] Worker startup diagnostic path=%s\n%s", path, detail or "<empty>")
+
+    async def _connect_resident(self) -> tuple[dict, Any, ProcessIdentity]:
         """Elect and validate a resident Worker while retaining the startup lock."""
-        from jiuwenswarm.server.supervisor.identity import code_identity, data_scope, deployment_scope
-        from jiuwenswarm.server.supervisor.resident_lifecycle import retire_worker, startup_lock
+        from jiuwenswarm.server.supervisor.identity import data_scope, deployment_scope
+        from jiuwenswarm.server.supervisor.identity_probe import probe_identity
+        from jiuwenswarm.server.supervisor.resident_lifecycle import (
+            remember_resident_worker,
+            retire_unresponsive_worker,
+            retire_worker,
+            startup_lock,
+            wait_for_resident_retirement,
+        )
 
         async with self._session_lock:
             self._validated_conn = None
             self._worker_pid = None
             self._worker_create_time = None
             deadline = time.monotonic() + self._connect_timeout
-            async with startup_lock(self._socket_path, deadline):
+            async with (startup_lock(self._socket_path, deadline),
+                        observe_resident_pipe_peer(self._socket_path) as pipe_peers):
                 if self._stopping or self._terminating:
                     raise RuntimeError("Worker startup cancelled by supervisor stop")
                 await self._migrate_legacy_workers(deadline=deadline)
@@ -738,23 +1205,56 @@ class RuntimeSupervisor:
                     existing = None
                     process = None
                     conn = None
+                    reattaching = False
                     try:
-                        existing = await try_connect(self._socket_path, timeout=0.05)
+                        expected = None
+                        # A connection starts the Worker's acceptance deadline. Probe
+                        # before opening it, including legacy endpoints without a lease.
+                        if endpoint_is_listening(self._socket_path) or Path(self._socket_path).exists():
+                            expected = (await probe_identity())[0]
+                            if self._stopping or self._terminating:
+                                raise RuntimeError("Worker startup cancelled by supervisor stop")
+                            if time.monotonic() >= deadline:
+                                raise TimeoutError("Worker election startup deadline exhausted")
+                            existing = await try_connect(self._socket_path, timeout=0.05)
                         conn = existing
                         if self._stopping or self._terminating:
                             raise RuntimeError("Worker startup cancelled by supervisor stop")
                         if existing is not None:
+                            reattaching = True
                             self._owns_process = False
                             self._process = None
+                            # A reattached Worker was not spawned by this run, so
+                            # it has no launch id of ours; stale ids would
+                            # mislabel its IPC events.
+                            self._current_launch = None
+                            self._spawn_started_mono = None
                             logger.info("[Supervisor] reattached to resident runtime worker")
                         elif endpoint_is_listening(self._socket_path):
+                            if expected is None:
+                                expected = (await probe_identity())[0]
+                            if self._stopping or self._terminating:
+                                raise RuntimeError("Worker startup cancelled by supervisor stop")
+                            if time.monotonic() >= deadline:
+                                raise TimeoutError("Worker election startup deadline exhausted")
                             self._owns_process = False
                             self._process = None
+                            reattaching = True
+                            self._current_launch = None
+                            self._spawn_started_mono = None
                             conn = await connect_with_retry(
                                 self._socket_path, timeout=max(0.001, deadline - time.monotonic())
                             )
                             existing = conn
                         else:
+                            if os.name == "nt":
+                                await wait_for_resident_retirement(self._socket_path, deadline=deadline)
+                                if self._stopping or self._terminating:
+                                    raise RuntimeError("Worker startup cancelled by supervisor stop")
+                                if time.monotonic() >= deadline:
+                                    raise TimeoutError("Worker election startup deadline exhausted")
+                                if endpoint_is_listening(self._socket_path):
+                                    raise TimeoutError("Worker IPC lifetime lease is still held")
                             # EOF may precede process exit. Charge a lost ready
                             # resident before replacing it, never for reattachment.
                             self._record_post_ready_exit("resident worker replacement after disconnect")
@@ -764,11 +1264,22 @@ class RuntimeSupervisor:
                                 self._socket_path, host=self._host, port=self._port,
                                 stub=self._stub, stub_ready_delay=self._stub_ready_delay,
                                 stub_exit_on_request=self._stub_exit_on_request,
+                                recorder=self._recorder,
                             )
                             # Retain the owner before any await can create a child.
                             self._process = process
                             self._owns_process = True
+                            self._spawn_started_mono = time.monotonic()
                             await process.spawn()
+                            self._current_launch = process.launch
+                            # Watch for an exit that happens between spawn and HELLO; the
+                            # regular process watcher only starts after HELLO validation.
+                            self._side_tasks.append(
+                                asyncio.create_task(
+                                    self._watch_early_exit(process),
+                                    name="runtime-process-watch-early",
+                                )
+                            )
                             if self._stopping or self._terminating:
                                 raise RuntimeError("Worker startup cancelled by supervisor stop")
                             launch_identity = getattr(process, "launch_identity", None)
@@ -779,13 +1290,14 @@ class RuntimeSupervisor:
                         if conn is None:
                             raise ConnectionError("runtime worker ipc missing after bring-up")
                         hello = await asyncio.wait_for(conn.recv(), timeout=_HELLO_TIMEOUT)
+                        reattaching = False
                         if self._stopping or self._terminating:
                             raise RuntimeError("Worker startup cancelled by supervisor stop")
                         if not isinstance(hello, dict) or hello.get("kind") != KIND_HELLO:
                             kind = hello.get("kind") if isinstance(hello, dict) else type(hello).__name__
                             raise RuntimeError(f"expected hello, got {kind!r}")
                         protocol = hello.get("protocol")
-                        if protocol not in (1, PROTOCOL_VERSION):
+                        if protocol not in (1, 2, PROTOCOL_VERSION):
                             self._fatal = True
                             self._fatal_reason = "runtime ipc protocol mismatch"
                             raise RuntimeError("runtime ipc protocol mismatch")
@@ -798,7 +1310,9 @@ class RuntimeSupervisor:
                             self._fatal = True
                             self._fatal_reason = "resident Worker execution profile mismatch"
                             raise RuntimeError(self._fatal_reason)
-                        expected = launch_identity or await asyncio.to_thread(code_identity)
+                        expected = launch_identity or expected
+                        if expected is None:
+                            raise RuntimeError("Worker launch identity was not prepared before connecting")
                         if protocol != PROTOCOL_VERSION or hello.get("code_identity") != expected:
                             if existing is None or attempt:
                                 raise RuntimeError("new Worker build identity did not match its parent")
@@ -807,6 +1321,13 @@ class RuntimeSupervisor:
                             try:
                                 await retire_worker(conn, hello, self._socket_path,
                                     deadline=time.monotonic() + _FINAL_SHUTDOWN_TIMEOUT, allow_legacy=True)
+                            except WorkerShutdownIncomplete as exc:
+                                # Exit and lease release were confirmed. Preserve the
+                                # persistence warning while replacing the stale build.
+                                logger.warning(
+                                    "[Supervisor] resident Worker retired without complete persistence; "
+                                    "starting replacement: %s", exc,
+                                )
                             except Exception:
                                 self._fatal = True
                                 self._fatal_reason = "resident Worker replacement failed"
@@ -825,8 +1346,13 @@ class RuntimeSupervisor:
                             self._fatal = True
                             self._fatal_reason = str(exc)
                             raise
+                        from jiuwenswarm.server.ipc.startup import startup_acceptance
+
+                        await conn.send(startup_acceptance(hello))
+                        if isinstance(conn, PipeConnection) and hello.get("deployment_scope") is not None:
+                            remember_resident_worker(self._socket_path, hello, validated_created, conn.server_identity)
                         break
-                    except (Exception, asyncio.CancelledError):
+                    except (Exception, asyncio.CancelledError) as exc:
                         self._conn = None
                         self._validated_conn = None
                         try:
@@ -836,12 +1362,26 @@ class RuntimeSupervisor:
                             if process is not None:
                                 budget = (5.0 if self._stop_deadline is None else
                                           max(0.0, self._stop_deadline - time.monotonic()))
-                                await process.stop(timeout=budget)
+                                try:
+                                    await process.stop(timeout=budget)
+                                finally:
+                                    if isinstance(exc, Exception):
+                                        self._log_worker_startup_diagnostic(process)
                                 if (self._process is process
                                         and (process.pid is None or process.returncode is not None)):
                                     self._process = None
                                     self._owns_process = False
-                        raise
+                        if os.name != "nt" or not reattaching or attempt:
+                            raise
+                        if not isinstance(exc, TimeoutError) or self._stopping or self._terminating:
+                            raise
+                        peer = conn.server_identity if isinstance(conn, PipeConnection) else pipe_peers.peer()
+                        if not await retire_unresponsive_worker(
+                            self._socket_path, peer, deadline=time.monotonic() + _FINAL_SHUTDOWN_TIMEOUT,
+                        ):
+                            raise
+                        deadline = time.monotonic() + self._connect_timeout
+                        continue
         return hello, validated_process, validated_created
 
     async def _connect_attached(self) -> str | None:
@@ -854,12 +1394,15 @@ class RuntimeSupervisor:
                 self._socket_path, host=self._host, port=self._port,
                 stub=self._stub, stub_ready_delay=self._stub_ready_delay,
                 stub_exit_on_request=self._stub_exit_on_request, ipc_listener=listener,
+                recorder=self._recorder,
             )
             self._process = process
             self._owns_process = True
+            self._spawn_started_mono = time.monotonic()
             tasks: list[asyncio.Task] = []
             try:
                 await process.spawn()
+                self._current_launch = process.launch
                 if self._stopping or self._terminating:
                     raise RuntimeError("Worker startup cancelled by supervisor stop")
                 self._launch_generation = listener.generation
@@ -873,11 +1416,15 @@ class RuntimeSupervisor:
                     )
                 self._conn = accepted.result()
                 return process.launch_identity
-            except BaseException:
+            except BaseException as exc:
                 if self._conn is not None:
                     await self._conn.close()
                     self._conn = None
-                await self._stop_spawned_process()
+                try:
+                    await self._stop_spawned_process()
+                finally:
+                    if isinstance(exc, Exception):
+                        self._log_worker_startup_diagnostic(process)
                 raise
             finally:
                 for task in tasks:
@@ -923,18 +1470,27 @@ class RuntimeSupervisor:
                 pid = hello.get("pid")
                 if type(pid) is not int or pid <= 0:
                     raise RuntimeError("attached Worker returned an invalid PID")
-                validated_process = psutil.Process(pid)
-                validated_created = validated_process.create_time()
-                if hello.get("process_created") not in (None, validated_created):
-                    raise RuntimeError("attached Worker PID identity changed")
+                try:
+                    validated_process = psutil.Process(pid)
+                    validated_created = validate_process_identity(pid, hello, process=validated_process)
+                except psutil.Error as exc:
+                    raise RuntimeError(f"attached Worker HELLO pid={pid} process identity failed: {exc}") from exc
                 if self._stopping or self._terminating:
                     raise RuntimeError("Worker startup cancelled by supervisor stop")
-            except BaseException:
+                from jiuwenswarm.server.ipc.startup import startup_acceptance
+
+                await conn.send(startup_acceptance(hello))
+            except BaseException as exc:
+                failed_process = self._process
                 self._conn = None
                 try:
                     await conn.close()
                 finally:
-                    await self._stop_spawned_process()
+                    try:
+                        await self._stop_spawned_process()
+                    finally:
+                        if isinstance(exc, Exception):
+                            self._log_worker_startup_diagnostic(failed_process)
                 raise
         else:
             hello, validated_process, validated_created = await self._connect_resident()
@@ -943,15 +1499,32 @@ class RuntimeSupervisor:
         peer = hello.get("generation")
         self._peer_generation = peer if isinstance(peer, int) else self._generation
         self._runtime_loaded = bool(hello.get("runtime_loaded"))
-        self._last_rx = time.monotonic()
+        self._peer_echoes_probe = hello.get("heartbeat_probe") is True
+        self._last_rx = getattr(conn, "last_received_at", 0.0) or time.monotonic()
         # The hello itself was produced by the Worker's event loop.
         self._worker_last_beat = self._last_rx
+        self._worker_beat_received_at = self._last_rx
         self._worker_stall_context = {}
+        self._worker_reports_beat = False
         self._stall_warned_at = 0.0
         self._worker_pid = validated_process.pid
         self._worker_create_time = validated_created
         instance = hello.get("instance")
         self._worker_instance = instance if isinstance(instance, str) and instance else None
+        from jiuwenswarm.server.ipc.flow_control import FLOW_CAPABILITY
+
+        try:
+            if hello.get("ipc_flow_control") != FLOW_CAPABILITY:
+                raise RuntimeError(f"runtime Worker must advertise {FLOW_CAPABILITY}")
+            await asyncio.wait_for(conn.enable_flow_control(), timeout=10.0)
+        except BaseException:
+            # A rejected handshake must release its transport before retrying.
+            # Keep the validated process identity for attached-worker retirement.
+            if self._conn is conn:
+                self._conn = None
+                self._validated_conn = None
+            await self._close_failed_connection(conn)
+            raise
         self._validated_conn = conn
         self._registry.upsert(
             WorkerSlot(
@@ -961,15 +1534,54 @@ class RuntimeSupervisor:
                 ready=False,
             )
         )
+        if self._owns_process:
+            attrs = self._worker_attrs(launch=self._current_launch)
+            if self._spawn_started_mono is not None:
+                attrs["runtime.elapsed_ms"] = round(
+                    (time.monotonic() - self._spawn_started_mono) * 1000.0, 1
+                )
+            self._trace_span(
+                "worker.ipc_ready",
+                level="event",
+                attributes=attrs,
+            )
+        else:
+            self._trace_span(
+                "worker.attach",
+                level="event",
+                attributes=self._worker_attrs(),
+            )
+        # Arm the startup-readiness budget before the per-generation watchdog
+        # starts ticking; AGENT_READY disarms it via _worker_reached_ready.
+        self._startup_ready_started = time.monotonic()
+        self._startup_warned_at = 0.0
         self._start_side_tasks()
+        if self._worker_instance is not None:
+            await conn.send({"kind": KIND_STREAM_RETENTION, "generation": self._peer_generation,
+                             "worker_instance": self._worker_instance,
+                             "dispatch_ids": sorted(self._retained_dispatch_ids())})
         if self._gateway_ws is not None:
             await conn.send({"kind": KIND_GATEWAY_ATTACH})
-        if self._streams:
+        if self._streams or self._completion_acks:
             # Start consuming before subscription writes/replay can fill the
             # bounded receive queue. This sender belongs to this connection.
             self._side_tasks.append(asyncio.create_task(
                 self._resume_streams_connected(conn), name="runtime-stream-resubscribe",
             ))
+
+    def _retained_dispatch_ids(self) -> set[str]:
+        """Collect live streams and unconfirmed receipts belonging to this Worker."""
+        retained: set[str] = set()
+        for dispatch_id, stream in self._streams.items():
+            if stream.worker is None or stream.worker[0] != self._worker_instance:
+                continue
+            if dispatch_id not in self._pending or self._pending[dispatch_id].done():
+                continue
+            retained.add(dispatch_id)
+        for dispatch_id, instance in self._completion_acks.items():
+            if instance == self._worker_instance:
+                retained.add(dispatch_id)
+        return retained
 
     async def _resume_streams_connected(self, conn: IpcConnection) -> None:
         try:
@@ -986,7 +1598,7 @@ class RuntimeSupervisor:
         except Exception:  # noqa: BLE001 - recovery must outlive a broken transport
             logger.debug("[Supervisor] failed IPC close during recovery", exc_info=True)
 
-    def _stream_worker_identity(self) -> tuple[str, int, float] | None:
+    def _stream_worker_identity(self) -> tuple[str, int, ProcessIdentity] | None:
         if (not self._worker_instance or self._worker_pid is None
                 or self._worker_create_time is None):
             return None
@@ -994,6 +1606,10 @@ class RuntimeSupervisor:
 
     def _begin_stream_recovery(self, dispatch_id: str, stream: _InflightStream) -> None:
         if stream.recovery is None:
+            logger.info(
+                "[Supervisor] recovery_started dispatch_id=%s worker=%s after=%s timeout=%s",
+                dispatch_id, stream.worker, stream.after, _INFLIGHT_RECOVERY_TIMEOUT,
+            )
             stream.recovery = asyncio.create_task(
                 self._expire_stream_recovery(dispatch_id, stream), name="runtime-stream-recovery",
             )
@@ -1017,6 +1633,11 @@ class RuntimeSupervisor:
         # IPC serializes writes. Any failed subscription retires the transport
         # so every preserved stream is retried, including uncertain writes.
         self._stream_queries.clear()
+        for dispatch_id, instance in list(self._completion_acks.items()):
+            if instance != self._worker_instance:
+                self._completion_acks.pop(dispatch_id, None)
+            else:
+                await self._ack_completion(conn, dispatch_id, instance)
         worker = self._stream_worker_identity()
         for dispatch_id, stream in list(self._streams.items()):
             pending = self._pending.get(dispatch_id)
@@ -1029,6 +1650,10 @@ class RuntimeSupervisor:
                 continue
             query_id = uuid.uuid4().hex
             self._stream_queries[query_id] = dispatch_id
+            logger.info(
+                "[Supervisor] resubscribe dispatch_id=%s query_id=%s worker=%s after=%s",
+                dispatch_id, query_id, stream.worker, stream.after,
+            )
             await conn.send({"kind": KIND_SUBSCRIBE, "generation": self._peer_generation,
                              "query_id": query_id, "dispatch_id": dispatch_id,
                              "payload": stream.payload, "subscribe": True, "after": stream.after,
@@ -1037,7 +1662,7 @@ class RuntimeSupervisor:
     async def _migrate_legacy_workers(self, *, deadline: float) -> None:
         """Retire verified predecessors; unrelated historical IPC cannot block boot."""
         from jiuwenswarm.server.supervisor.worker_process import legacy_socket_paths
-        from jiuwenswarm.server.supervisor.resident_lifecycle import retire_worker, worker_process
+        from jiuwenswarm.server.supervisor.resident_lifecycle import retire_worker
 
         if self._socket_path != default_socket_path():
             return
@@ -1051,11 +1676,6 @@ class RuntimeSupervisor:
             try:
                 remaining = max(0, deadline - time.monotonic())
                 hello = await asyncio.wait_for(connection.recv(), timeout=min(.25, remaining))
-                try:
-                    worker_process(hello, path, allow_legacy=True)
-                except RuntimeError as exc:
-                    logger.warning("[Supervisor] leaving historical Worker isolated at %s: %s", path, exc)
-                    continue
                 await retire_worker(connection, hello, path,
                     deadline=min(deadline, time.monotonic() + _FINAL_SHUTDOWN_TIMEOUT), allow_legacy=True)
             except (OSError, RuntimeError, asyncio.IncompleteReadError) as exc:
@@ -1074,23 +1694,55 @@ class RuntimeSupervisor:
         generation = self._generation
         if conn is None:
             return
-        queue: _ForwardQueue = asyncio.Queue(maxsize=_FORWARD_QUEUE_SIZE)
+        # The IPC receive window bounds queued and currently forwarding frames together.
+        queue: _ForwardQueue = asyncio.Queue()
         self._forward_queue = queue
         writer = asyncio.create_task(
-            self._forward_messages(queue, generation), name="runtime-gateway-forward"
+            self._forward_messages(queue, generation, conn), name="runtime-gateway-forward"
         )
         try:
             while not self._stopping and self._generation == generation:
-                message = await conn.recv()
-                self._last_rx = time.monotonic()
-                await self._handle(message)
-                # Buffered IPC reads may not suspend; let the Gateway writer drain
-                # replay bursts before the next frame fills the bounded queue.
+                message, credit = await conn.recv_frame(forwarding=True)
+                if generation != self._generation or conn is not self._conn:
+                    if credit:
+                        conn.release_credit(credit)
+                    logger.info(
+                        "[Supervisor] ipc_filtered reason=connection_replaced "
+                        "kind=%s request_id=%s dispatch_id=%s generation=%s current=%s",
+                        message.get("kind"), message.get("request_id"), message.get("dispatch_id"),
+                        generation, self._generation,
+                    )
+                    return
+                received_at = getattr(conn, "last_received_at", 0.0) or time.monotonic()
+                self._last_rx = max(self._last_rx, received_at)
+                queued = False
+                try:
+                    queued = await self._handle(message, received_at=received_at, credit=credit)
+                finally:
+                    if credit and not queued:
+                        conn.release_credit(credit)
+                # Buffered IPC reads may not suspend. Give the writer a turn.
                 await asyncio.sleep(0)
         except (OSError, RuntimeError):
             # Deliver already-received terminal frames on EOF when possible,
             # but never hold Worker recovery behind an unavailable Gateway.
             if not self._stopping and self._generation == generation:
+                # An owned child that is already known to have exited gets a
+                # worker.exited span with its exit code; do not steal that
+                # evidence with an exit-code-less ipc_lost.
+                if (
+                    not self._exited_owned_process()
+                    and self._claim_terminal("worker.ipc_lost")
+                ):
+                    self._trace_span(
+                        "worker.ipc_lost",
+                        level="terminal",
+                        attributes=self._worker_attrs(
+                            launch=self._current_launch
+                        ),
+                        outcome="error",
+                        reason_code="ipc_eof",
+                    )
                 try:
                     await asyncio.wait_for(queue.join(), _FORWARD_DRAIN_TIMEOUT)
                 except asyncio.TimeoutError:
@@ -1103,57 +1755,46 @@ class RuntimeSupervisor:
         finally:
             writer.cancel()
             await asyncio.gather(writer, return_exceptions=True)
+            if not queue.empty():
+                logger.warning(
+                    "[Supervisor] forward_queue_discarded reason=ipc_session_ended "
+                    "generation=%s count=%s",
+                    generation, queue.qsize(),
+                )
             while not queue.empty():
-                message, _route = queue.get_nowait()
-                self._forward_bytes -= int(message.get("_queue_bytes") or 0)
+                message, _route, credit = queue.get_nowait()
+                if credit:
+                    conn.release_credit(credit)
                 queue.task_done()
                 await self._ack_delivery(message, False)
             if self._forward_queue is queue:
                 self._forward_queue = None
 
-    async def _forward_messages(self, queue: _ForwardQueue, generation: int) -> None:
+    async def _forward_messages(self, queue: _ForwardQueue, generation: int, conn: IpcConnection) -> None:
         while not self._stopping and self._generation == generation:
-            message, route = await queue.get()
+            message, route, credit = await queue.get()
             try:
                 if self._stopping or self._generation != generation:
+                    logger.info(
+                        "[Supervisor] wire_filtered reason=forwarder_stopped "
+                        "request_id=%s dispatch_id=%s generation=%s current=%s",
+                        message.get("request_id"), message.get("dispatch_id"), generation, self._generation,
+                    )
                     return
                 if message.get("kind") == KIND_REQUEST_DONE:
-                    self._finish_request(message)
+                    await self._complete_request(message)
                 elif route is not None and self._route_is_current(message, route):
                     await self._forward_wire(message, route=route)
                 else:
+                    logger.info(
+                        "[Supervisor] wire_filtered reason=route_replaced request_id=%s dispatch_id=%s sequence=%s",
+                        message.get("request_id"), message.get("dispatch_id"), message.get("sequence"),
+                    )
                     await self._ack_delivery(message, False)
             finally:
-                self._forward_bytes -= int(message.get("_queue_bytes") or 0)
+                if credit:
+                    conn.release_credit(credit)
                 queue.task_done()
-
-    def _queue_forward(
-        self, message: dict[str, Any], route: _GatewayRoute | None
-    ) -> bool:
-        queue = self._forward_queue
-        if queue is None:
-            raise RuntimeError("Gateway forwarding queue is not running")
-        try:
-            size = len(json.dumps(message, ensure_ascii=False).encode("utf-8"))
-            if self._forward_bytes and self._forward_bytes + size > 16 * 1024 * 1024:
-                raise asyncio.QueueFull
-            message["_queue_bytes"] = size
-            queue.put_nowait((message, route))
-            self._forward_bytes += size
-            return True
-        except asyncio.QueueFull:
-            request_id = str(message.get("request_id") or "")
-            error = "Gateway forwarding queue is full"
-            logger.warning(
-                "[Supervisor] %s; request_id=%s queued=%s generation=%s",
-                error,
-                request_id,
-                queue.qsize(),
-                self._generation,
-            )
-            route_key = str(message.get("dispatch_id") or request_id)
-            self._fail_forwarding(route_key, error)
-            return False
 
     def _log_diagnostics(self, reason: str) -> None:
         """Keep observation failures out of watchdog and forwarding decisions."""
@@ -1180,12 +1821,17 @@ class RuntimeSupervisor:
             return {"diagnostics_error": type(exc).__name__}
 
     def _write_diagnostics(self, reason: str) -> None:
+        from jiuwenswarm.server.supervisor.diagnostics import process_resources
+
         now = time.monotonic()
-        stdout_path = getattr(self._process, "stdout_path", None)
         stderr_path = getattr(self._process, "stderr_path", None)
         snapshot = {
             "reason": reason,
+            "observed_at": time.time(),
             "pid": self._worker_pid,
+            "worker_instance": self._worker_instance,
+            "worker_exit_code": getattr(self._process, "returncode", None),
+            "resources": process_resources(self._worker_pid),
             "generation": self._generation,
             "last_rx_age": now - self._last_rx,
             "ipc": self._diagnostic_stats(self._conn),
@@ -1204,7 +1850,6 @@ class RuntimeSupervisor:
             if self._worker_last_beat
             else None,
             "worker_stall_context": self._worker_stall_context,
-            "worker_stdout": str(stdout_path) if stdout_path is not None else None,
             "worker_stderr": str(stderr_path) if stderr_path is not None else None,
         }
         logger.warning("[Supervisor] runtime diagnostics: %s", json.dumps(snapshot))
@@ -1212,14 +1857,12 @@ class RuntimeSupervisor:
             return
         self._last_dump_at = now
         try:
-            if stdout_path is not None:
-                directory = stdout_path.parent
-            elif stderr_path is not None:
+            if stderr_path is not None:
                 directory = stderr_path.parent
             else:
-                from jiuwenswarm.common.utils import get_logs_dir
+                from jiuwenswarm.common.paths import get_worker_output_logs_dir
 
-                directory = get_logs_dir() / "runtime_diagnostics"
+                directory = get_worker_output_logs_dir()
             self._last_dump_path = dump_runtime_state(directory, snapshot)
             self._observed_loop_lag = 0.0
             logger.warning(
@@ -1251,46 +1894,66 @@ class RuntimeSupervisor:
             }
         )
 
-    async def _handle(self, message: dict[str, Any]) -> None:
+    async def _handle(
+        self, message: dict[str, Any], *, received_at: float | None = None, credit: int = 0,
+    ) -> bool | None:
+        """Return True only when the writer takes ownership of the receive credit."""
         kind = str(message.get("kind") or "")
-        self._note_worker_beat(message)
+        self._note_worker_beat(message, received_at=received_at)
+        if kind in (KIND_WIRE, KIND_REQUEST_DONE) and not self._accepts_peer_generation(message):
+            logger.warning(
+                "[Supervisor] dropped %s; stale generation request_id=%s generation=%s current=%s",
+                kind, message.get("request_id"), message.get("generation"), self._peer_generation,
+            )
+            return
         if kind == KIND_WIRE:
-            if not self._accepts_peer_generation(message):
-                logger.warning(
-                    "[Supervisor] dropped worker wire; stale generation request_id=%s generation=%s current=%s",
-                    message.get("request_id"),
-                    message.get("generation"),
-                    self._peer_generation,
-                )
-                return
             route = self._wire_route(message)
-            if route is not None:
-                if self._forward_queue is None:
-                    await self._forward_wire(message, route=route)
-                elif not self._queue_forward(message, route):
-                    await self._ack_delivery(message, False)
+            if route is None:
+                await self._ack_delivery(message, bool(message.pop("_http_push_delivered", False)))
+            elif self._forward_queue is None:
+                await self._forward_wire(message, route=route)
             else:
-                await self._ack_delivery(message, False)
+                self._forward_queue.put_nowait((message, route, credit))
+                return True
             return
         if kind == KIND_REQUEST_DONE:
-            if not self._accepts_peer_generation(message):
-                logger.warning(
-                    "[Supervisor] dropped request.done; stale generation request_id=%s generation=%s current=%s",
-                    message.get("request_id"),
-                    message.get("generation"),
-                    self._peer_generation,
-                )
-                return
-            if self._forward_queue is None:
-                self._finish_request(message)
+            dispatch_id = str(message.get("dispatch_id") or "")
+            pending = self._pending.get(dispatch_id)
+            retained_completion = message.get("completion_ack_required") is True and bool(dispatch_id)
+            if retained_completion and (pending is None or pending.done()):
+                # This request has already terminated at the Front. Its journal
+                # release must not wait behind unrelated Gateway output.
+                self._queue_completion_release(message)
+            elif self._forward_queue is None:
+                await self._complete_request(message)
             else:
-                route_key = str(message.get("dispatch_id") or message.get("request_id") or "")
-                self._queue_forward(message, self._routes.get(route_key))
+                self._forward_queue.put_nowait((message, None, credit))
+                return True
+            return
+        if kind == KIND_REQUEST_DONE_ACK:
+            dispatch_id = str(message.get("dispatch_id") or "")
+            if not self._accepts_peer_generation(message) or message.get("acknowledged") is not True:
+                return
+            if (message.get("worker_instance") == self._worker_instance
+                    and self._completion_acks.get(dispatch_id) == self._worker_instance):
+                self._completion_acks.pop(dispatch_id, None)
             return
         if kind == KIND_SNAPSHOT:
             if not self._accepts_peer_generation(message):
+                logger.info(
+                    "[Supervisor] snapshot_ignored query_id=%s reason=stale_generation generation=%s current=%s",
+                    message.get("query_id"), message.get("generation"), self._peer_generation,
+                )
                 return
             query_id = str(message.get("query_id") or "")
+            snapshot = message.get("payload") or {}
+            logger.info(
+                "[Supervisor] snapshot_received query_id=%s generation=%s worker_instance=%s "
+                "is_processing=%s cursor=%s history_required=%s recovery_error=%s waiter_present=%s",
+                query_id, message.get("generation"), snapshot.get("worker_instance"),
+                snapshot.get("is_processing"), snapshot.get("cursor"), snapshot.get("history_required"),
+                bool(snapshot.get("recovery_error")), query_id in self._queries or query_id in self._stream_queries,
+            )
             dispatch_id = self._stream_queries.pop(query_id, None)
             if dispatch_id is not None:
                 stream = self._streams.get(dispatch_id)
@@ -1315,6 +1978,7 @@ class RuntimeSupervisor:
             return
         if kind == KIND_READINESS:
             self._apply_readiness(message)
+            self._notify_models_when_ready()
             return
         if kind == KIND_HEARTBEAT:
             return
@@ -1325,15 +1989,20 @@ class RuntimeSupervisor:
     def _wire_route(self, message: dict[str, Any]) -> _GatewayRoute | None:
         payload = message.get("payload")
         if not isinstance(payload, dict):
+            logger.warning("[Supervisor] wire_filtered reason=invalid_payload request_id=%s dispatch_id=%s",
+                           message.get("request_id"), message.get("dispatch_id"))
             return None
         request_id = str(message.get("request_id") or payload.get("request_id") or "")
         route_key = str(message.get("dispatch_id") or request_id)
         if route_key in self._retired_streams:
+            logger.debug("[Supervisor] wire_filtered reason=retired_stream request_id=%s dispatch_id=%s sequence=%s",
+                         request_id, route_key, message.get("sequence"))
             return None
         route = self._routes.get(route_key)
+        server_push = _is_server_push(payload)
         if route is not None:
             ws, send_lock = route
-        elif _is_server_push(payload) or payload.get("is_stream"):
+        elif server_push or payload.get("is_stream"):
             ws, send_lock = self._gateway_ws, self._gateway_lock
             from e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
 
@@ -1348,12 +2017,45 @@ class RuntimeSupervisor:
             )
             return None
         if self._forwarder is None or ws is None or send_lock is None:
+            if server_push:
+                # 企业版没有常驻 WebSocket。事后推送改走本进程的 SSE 环。
+                # 调用方看到这个标记后按已送达回执，不再走 WebSocket 转发。
+                if self._publish_http_server_push(message["payload"], request_id):
+                    message["_http_push_delivered"] = True
+                return None
             logger.warning(
                 "[Supervisor] dropped worker wire; no Gateway connection request_id=%s",
                 request_id,
             )
             return None
         return ws, send_lock
+
+    @staticmethod
+    def _publish_http_server_push(payload: dict[str, Any], request_id: str) -> bool:
+        """把事后推送放进 Front 的 HttpPushHub。没有 SSE 订阅者时不算送达。"""
+        from jiuwenswarm.server.gateway_push.http_hub import get_http_push_hub
+
+        try:
+            delivered = get_http_push_hub().publish(payload)
+        except Exception:
+            logger.warning(
+                "[Supervisor] dropped worker wire; HTTP push failed request_id=%s",
+                request_id,
+                exc_info=True,
+            )
+            return False
+        if delivered <= 0:
+            logger.warning(
+                "[Supervisor] dropped worker wire; no HTTP push subscriber request_id=%s",
+                request_id,
+            )
+            return False
+        logger.info(
+            "[Supervisor] wire_delivered via=http_push request_id=%s subscribers=%s",
+            request_id,
+            delivered,
+        )
+        return True
 
     async def _forward_wire(
         self, message: dict[str, Any], *, route: _GatewayRoute
@@ -1365,6 +2067,11 @@ class RuntimeSupervisor:
         stream = self._streams.get(route_key)
         sequence = message.get("sequence")
         if stream is not None and type(sequence) is int and sequence <= stream.after:
+            logger.debug(
+                "[Supervisor] wire_filtered reason=duplicate_sequence "
+                "request_id=%s dispatch_id=%s sequence=%s after=%s",
+                request_id, route_key, sequence, stream.after,
+            )
             await self._ack_delivery(message, True)
             return
         self._forward_started = time.monotonic()
@@ -1373,6 +2080,21 @@ class RuntimeSupervisor:
         try:
             async with asyncio.timeout(_FORWARD_TIMEOUT):
                 delivered = await self._forwarder.send(payload, ws=ws, send_lock=send_lock)
+                with log_request_scope(payload.get("session_id"), request_id or None):
+                    if delivered is not True:
+                        logger.warning(
+                            "[Supervisor] wire_not_delivered request_id=%s dispatch_id=%s sequence=%s "
+                            "reason=sender_returned_false",
+                            request_id, route_key, sequence,
+                        )
+                    elif (
+                        not (payload.get("is_stream") or payload.get("is_complete") is not None)
+                        or payload.get("is_complete") is True
+                    ):
+                        logger.info(
+                            "[Supervisor] wire_delivered request_id=%s dispatch_id=%s sequence=%s generation=%s",
+                            request_id, route_key, sequence, message.get("generation"),
+                        )
                 if delivered is True and stream is not None and type(sequence) is int:
                     stream.after = max(stream.after, sequence)
         except asyncio.TimeoutError:
@@ -1399,35 +2121,144 @@ class RuntimeSupervisor:
             await self._ack_delivery(message, delivered is True)
 
     async def _ack_delivery(self, message: dict[str, Any], delivered: bool) -> None:
+        if not delivered:
+            logger.warning(
+                "[Supervisor] delivery_rejected request_id=%s dispatch_id=%s wire_id=%s "
+                "generation=%s sequence=%s",
+                message.get("request_id"), message.get("dispatch_id"), message.get("wire_id"),
+                message.get("generation"), message.get("sequence"),
+            )
         if not message.get("wire_id") or self._conn is None:
+            if message.get("wire_id"):
+                logger.warning(
+                    "[Supervisor] delivery_ack_not_sent reason=no_ipc "
+                    "wire_id=%s dispatch_id=%s delivered=%s",
+                    message.get("wire_id"), message.get("dispatch_id"), delivered,
+                )
             return
         try:
             await self._conn.send({"kind": KIND_DELIVERY_ACK, "wire_id": message["wire_id"],
                                    "generation": message.get("generation"), "delivered": delivered})
         except (OSError, RuntimeError):
-            logger.info("[Supervisor] delivery acknowledgement lost on IPC detach")
+            logger.warning(
+                "[Supervisor] delivery_ack_not_sent reason=ipc_detached "
+                "wire_id=%s dispatch_id=%s delivered=%s",
+                message.get("wire_id"), message.get("dispatch_id"), delivered,
+            )
+
+    async def _complete_request(self, message: dict[str, Any]) -> None:
+        self._finish_request(message)
+        if not self._remember_completion_ack(message):
+            return
+        dispatch_id = message["dispatch_id"]
+        instance = message["worker_instance"]
+        if self._conn is not None:
+            await self._ack_completion(self._conn, dispatch_id, instance)
+
+    def _remember_completion_ack(self, message: dict[str, Any]) -> bool:
+        dispatch_id = message.get("dispatch_id")
+        instance = message.get("worker_instance")
+        if message.get("completion_ack_required") is not True or not self._accepts_peer_generation(message):
+            return False
+        if not isinstance(dispatch_id, str) or not dispatch_id:
+            return False
+        if not isinstance(instance, str) or not instance or instance != self._worker_instance:
+            return False
+        # A receipt permits journal reclamation only after preceding wire frames
+        # have been consumed or their request has terminally failed at the Front.
+        self._completion_acks[dispatch_id] = instance
+        self._completion_ack_wakeup.set()
+        return True
+
+    def _queue_completion_release(self, message: dict[str, Any]) -> None:
+        if self._remember_completion_ack(message):
+            self._start_completion_ack_sender()
+
+    def _start_completion_ack_sender(self) -> None:
+        conn = self._conn
+        if conn is None or self._stopping or self._closing:
+            return
+        if self._completion_ack_task is None or self._completion_ack_task.done():
+            self._completion_ack_task = asyncio.create_task(
+                self._send_completion_acks(conn, self._generation), name="runtime-completion-acks",
+            )
+            self._side_tasks.append(self._completion_ack_task)
+
+    async def _send_completion_acks(self, conn: IpcConnection, generation: int) -> None:
+        # One coalesced sender per connection, independent of both the Gateway
+        # writer and receive pump. Duplicate receipts are idempotent at the Worker.
+        while not self._stopping and self._conn is conn and self._generation == generation:
+            self._completion_ack_wakeup.clear()
+            for dispatch_id, instance in list(self._completion_acks.items()):
+                if self._conn is not conn or self._generation != generation:
+                    return
+                if self._completion_acks.get(dispatch_id) != instance:
+                    continue
+                if instance != self._worker_instance:
+                    self._completion_acks.pop(dispatch_id, None)
+                    continue
+                await self._ack_completion(conn, dispatch_id, instance)
+            if self._completion_acks:
+                try:
+                    await asyncio.wait_for(self._completion_ack_wakeup.wait(),
+                                           timeout=_COMPLETION_ACK_RETRY_INTERVAL)
+                except asyncio.TimeoutError:
+                    pass
+            else:
+                await self._completion_ack_wakeup.wait()
+
+    async def _ack_completion(self, conn: IpcConnection, dispatch_id: str, instance: str) -> None:
+        try:
+            await conn.send({"kind": KIND_REQUEST_DONE_ACK, "dispatch_id": dispatch_id,
+                             "generation": self._peer_generation, "worker_instance": instance})
+        except (OSError, RuntimeError):
+            logger.info("[Supervisor] stream completion receipt retained after IPC detach")
 
     def _accepts_peer_generation(self, message: dict[str, Any]) -> bool:
         raw = message.get("generation")
-        return isinstance(raw, int) and raw == self._peer_generation
+        return type(raw) is int and raw == self._peer_generation
 
-    def _note_worker_beat(self, message: dict[str, Any]) -> None:
+    def _note_worker_beat(self, message: dict[str, Any], *, received_at: float | None = None) -> None:
         """Track when the Worker's event loop last provably ran.
 
-        Every frame is loop-produced except the off-loop heartbeat pong, which
-        reports its own stall age instead. A missing field (legacy Worker)
-        counts as a fresh beat, keeping old Workers outside stall detection.
+        Completion receipts come from the I/O loop and prove only transport
+        liveness. Heartbeat pongs report the business loop's own stall age.
+        Missing fields count as a fresh legacy beat only until this connection
+        reports its business loop explicitly. Buffered output cannot clear that
+        report or its diagnostic context.
         """
+        if message.get("kind") == KIND_REQUEST_DONE_ACK:
+            return
         age = message.get("loop_beat_age")
-        if isinstance(age, (int, float)) and age >= 0:
-            self._worker_last_beat = time.monotonic() - float(age)
+        reported = isinstance(age, (int, float)) and age >= 0
+        if self._worker_reports_beat and not reported:
+            return
+        observed_at = time.monotonic() if received_at is None else received_at
+        if observed_at < self._worker_beat_received_at:
+            return
+        self._worker_beat_received_at = observed_at
+        if reported:
+            self._worker_reports_beat = True
+            self._worker_last_beat = observed_at - float(age)
             self._worker_stall_context = _bounded_stall_context(message.get("loop_stall"))
         else:
-            self._worker_last_beat = time.monotonic()
+            self._worker_last_beat = observed_at
             self._worker_stall_context = {}
 
     def _finish_request(self, message: dict[str, Any]) -> None:
+        # Logs written for this completion carry its request id. A completion
+        # message does not name the session.
+        with log_request_scope(None, message.get("request_id")):
+            self._finish_tracked_request(message)
+
+    def _finish_tracked_request(self, message: dict[str, Any]) -> None:
         dispatch_id = str(message.get("dispatch_id") or message.get("request_id") or "")
+        logger.info(
+            "[Supervisor] completed dispatch_id=%s request_id=%s generation=%s "
+            "ok=%s delivered_to_gateway=%s code=%s waiter_present=%s",
+            dispatch_id, message.get("request_id"), message.get("generation"), message.get("ok"),
+            message.get("delivered"), message.get("code"), dispatch_id in self._pending,
+        )
         future = self._pending.get(dispatch_id)
         # Legacy stubs may omit dispatch_id; only an unambiguous pending route
         # may consume their completion.
@@ -1437,6 +2268,57 @@ class RuntimeSupervisor:
             if not message.get("ok", False) and dispatch_id in self._streams:
                 self._retire_stream(dispatch_id)
             future.set_result(message)
+        else:
+            logger.info("[Supervisor] completion_ignored reason=no_pending_waiter dispatch_id=%s request_id=%s",
+                        dispatch_id, message.get("request_id"))
+
+    def _notify_models_when_ready(self) -> None:
+        """Invalidate model reads once per ready IPC generation and Gateway."""
+        ws, lock = self._gateway_ws, self._gateway_lock
+        if self._stopping or self._closing:
+            return
+        if not self._readiness.snapshot()["agent_ready"] or self._validated_conn is None:
+            return
+        if self._forwarder is None or ws is None or lock is None:
+            return
+        notification = (self._generation, ws)
+        if self._models_ready_notification == notification:
+            return
+        self._models_ready_notification = notification
+        self._side_tasks.append(asyncio.create_task(
+            self._send_models_ready(notification, lock), name="runtime-models-ready",
+        ))
+
+    async def _send_models_ready(self, notification: tuple[int, Any], lock: asyncio.Lock) -> None:
+        from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
+
+        generation, ws = notification
+        connection = self._validated_conn
+        delivered = False
+        delay = _MODELS_READY_RETRY_INITIAL
+        wire = build_server_push_wire({
+            "request_id": f"runtime-models-ready-{generation}",
+            "channel_id": "web",
+            "payload": {"event_type": "models.updated"},
+        })
+        try:
+            while (not self._stopping and not self._closing
+                    and generation == self._generation and ws is self._gateway_ws
+                    and connection is self._validated_conn and connection is self._conn
+                    and self._models_ready_notification == notification
+                    and self._readiness.snapshot()["agent_ready"]):
+                try:
+                    async with asyncio.timeout(_FORWARD_TIMEOUT):
+                        delivered = await self._forwarder.send(wire, ws=ws, send_lock=lock)
+                    if delivered:
+                        return
+                except Exception:
+                    logger.warning("[Supervisor] ready model invalidation push failed; retrying", exc_info=True)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 10.0)
+        finally:
+            if not delivered and self._models_ready_notification == notification:
+                self._models_ready_notification = None
 
     def _apply_readiness(self, message: dict[str, Any]) -> None:
         state = str(message.get("state") or "")
@@ -1446,6 +2328,7 @@ class RuntimeSupervisor:
                 return
             self._fatal = False
             self._restart_count = 0
+            self._recovery_attempts = 0
             self._worker_reached_ready = True
             self._registry.mark_ready("primary", ready=True)
             self._readiness.mark_agent_ready()
@@ -1470,8 +2353,26 @@ class RuntimeSupervisor:
         elif state == ReadinessState.FAILED.value:
             self._fatal = True
             self._fatal_reason = reason or "runtime worker failed"
+            # An explicit FAILED answers the startup budget: the Worker stays
+            # alive waiting for a reload-driven recovery, so the wedge
+            # watchdog must not retire it for never becoming ready.
+            self._startup_ready_started = None
             self._registry.mark_ready("primary", ready=False)
             self._readiness.mark_failed(self._fatal_reason)
+            key = (
+                self._worker_pid,
+                self._worker_instance,
+                self._peer_generation,
+            )
+            if key not in self._failed_events:
+                self._failed_events.add(key)
+                self._trace_span(
+                    "worker.failed",
+                    level="terminal",
+                    attributes=self._worker_attrs(),
+                    outcome="error",
+                    reason_code="worker_reported_failed",
+                )
         self._readiness.note_runtime_progress(
             runtime_phase=message.get("runtime_phase"),
             capability_readiness=message.get("capability_readiness"),
@@ -1487,7 +2388,7 @@ class RuntimeSupervisor:
 
         try:
             process = psutil.Process(self._worker_pid)
-            return (process.create_time() != self._worker_create_time
+            return (not process_identity_matches(self._worker_pid, self._worker_create_time, process=process)
                     or process.status() in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD})
         except psutil.NoSuchProcess:
             return True
@@ -1505,9 +2406,9 @@ class RuntimeSupervisor:
         self._post_ready_crashes.append(now)
         if len(self._post_ready_crashes) >= _POST_READY_CRASH_LIMIT:
             self._crash_retry_at = self._post_ready_crashes[0] + _POST_READY_CRASH_WINDOW
-            self._mark_restart_exhausted(f"runtime worker repeatedly exited after readiness: {reason}")
+            self._mark_retryable_failure(f"runtime worker repeatedly exited after readiness: {reason}")
 
-    def _mark_restart_exhausted(self, reason: str) -> None:
+    def _mark_retryable_failure(self, reason: str) -> None:
         """Publish a transient failure and retry after a bounded cooldown."""
         self._retryable_failure = True
         self._fatal = True
@@ -1526,7 +2427,7 @@ class RuntimeSupervisor:
         delay = _RECOVERY_BACKOFF_INITIAL
         while not self._stopping and not self._closing:
             delay = max(delay, self._crash_retry_at - time.monotonic())
-            logger.warning("[Supervisor] restart budget exhausted; retrying in %.1fs", delay)
+            logger.warning("[Supervisor] runtime recovery pending; retrying in %.1fs", delay)
             await asyncio.sleep(delay)
             if self._stopping or self._closing or self._readiness.state is not ReadinessState.FAILED:
                 return
@@ -1547,22 +2448,56 @@ class RuntimeSupervisor:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    async def _schedule_restart(self, reason: str) -> bool:
+    async def _schedule_restart(
+        self, reason: str, *, reason_code: str = "ipc_eof"
+    ) -> bool:
         if self._stopping or self._terminating or self._fatal:
             self._ipc_ready.set()
             return False
+        pid, launch, instance = (
+            self._worker_pid,
+            self._current_launch,
+            self._worker_instance,
+        )
         if self._restart_count >= self._max_restarts:
-            self._mark_restart_exhausted(reason)
+            self._mark_retryable_failure(reason)
+            self._trace_restart(
+                reason_code="budget_exhausted",
+                outcome="error",
+                pid=pid,
+                launch=launch,
+                instance=instance,
+                attempt=self._max_restarts,
+                backoff_ms=0,
+            )
             return False
         self._restart_count += 1
+        backoff_ms = int(min(2.0, 0.2 * self._restart_count) * 1000)
         logger.info(
             "[Supervisor] restarting runtime worker (%s/%s): %s",
             self._restart_count,
             self._max_restarts,
             reason,
         )
+        self._trace_restart(
+            reason_code=reason_code,
+            outcome="success",
+            pid=pid,
+            launch=launch,
+            instance=instance,
+            attempt=self._restart_count,
+            backoff_ms=backoff_ms,
+        )
         self._readiness.mark_runtime_warming()
         self._readiness.note_warmup_retry(reason)
+        # Ctrl+C reaches the Worker too, and a pending stop-signal callback
+        # runs on this loop. Yield once so ``request_stop`` can mark us as
+        # stopping before we terminate a Worker that is already exiting: the
+        # kill would truncate its graceful shutdown and runtime trace.
+        await asyncio.sleep(0)
+        if self._stopping:
+            self._ipc_ready.set()
+            return False
         if self._process is not None and self._process.returncode is not None:
             await self._stop_spawned_process()
         await asyncio.sleep(min(2.0, 0.2 * self._restart_count))
@@ -1573,21 +2508,30 @@ class RuntimeSupervisor:
     ) -> None:
         pending = list(self._pending.items())
         preserve = preserve or set()
+        logger.warning(
+            "[Supervisor] fail_pending reason=%r code=%s candidates=%s preserved=%s",
+            error, code, [d for d, _ in pending], sorted(preserve),
+        )
         for dispatch_id, future in pending:
             if dispatch_id in preserve:
                 continue
             self._pending.pop(dispatch_id, None)
             if not future.done():
-                if dispatch_id in self._streams:
+                had_stream = dispatch_id in self._streams
+                if had_stream:
                     self._retire_stream(dispatch_id)
                 future.set_result({"ok": False, "delivered": False, "error": error, "code": code})
+                logger.warning(
+                    "[Supervisor] dispatch_future_failed dispatch_id=%s code=%s had_stream=%s",
+                    dispatch_id, code, had_stream,
+                )
         for dispatch_id in list(self._routes):
             if dispatch_id not in preserve:
                 self._routes.pop(dispatch_id, None)
 
     async def _notify_gateway(self, *, attached: bool, remote: Any = None) -> None:
         conn = self._conn
-        if conn is None:
+        if conn is None or self._validated_conn is not conn:
             return
         try:
             if attached:
@@ -1597,6 +2541,104 @@ class RuntimeSupervisor:
         except (OSError, RuntimeError):
             logger.info("[Supervisor] gateway notify skipped; worker ipc is down")
 
+    def _should_persist_worker_error(self, request: AgentRequest, code: str) -> bool:
+        """Select Front-observed crashes without treating Worker refusals as crashes."""
+        if code not in {"WORKER_CLOSED", "WORKER_UNSTABLE"}:
+            return False
+        if any((self._closing, self._stopping, self._terminating)):
+            return False
+        if self._loop_task is not None and self._loop_task.cancelling():
+            return False
+        if request.req_method != ReqMethod.CHAT_SEND:
+            return False
+        has_request_id = bool(str(request.request_id or "").strip())
+        if not request.session_id or not has_request_id:
+            return False
+        return not (request.params or {}).get("attach_only", False)
+
+    async def wait_for_failure_history(self, request: AgentRequest) -> None:
+        """Keep a refresh after live failure delivery behind that session's commit."""
+        from jiuwenswarm.enterprise.tenant.tenant_identity import extract_tenant_key
+
+        if not self._failure_history:
+            return
+        session_reads = {ReqMethod.HISTORY_GET, ReqMethod.SESSION_GET_METADATA}
+        list_reads = {ReqMethod.SESSION_LIST, ReqMethod.PROJECT_GET_SESSIONS,
+                      ReqMethod.PROJECT_PINNED_SESSIONS, ReqMethod.PROJECT_GET_CRON_SESSIONS}
+        if request.req_method not in session_reads | list_reads:
+            return
+        tenant = extract_tenant_key(request)
+        session_id = (request.params or {}).get("session_id") or request.session_id
+        tasks = []
+        for (owner, sid), pending in self._failure_history.items():
+            if owner != tenant:
+                continue
+            if request.req_method in session_reads and sid != session_id:
+                continue
+            tasks.extend(pending)
+        if tasks:
+            # Cancelling a query must not cancel its durable failure record.
+            await asyncio.gather(*(asyncio.shield(task) for task in tasks))
+
+    async def _capture_failure_history_revision(self, request: AgentRequest) -> int | None:
+        """Capture lineage before dispatch, away from the error delivery path."""
+        from jiuwenswarm.server.supervisor.failure_history_io import run_failure_history_io
+
+        if not self._should_persist_worker_error(request, "WORKER_CLOSED"):
+            return None
+
+        def read_revision():
+            from jiuwenswarm.enterprise.tenant.tenant_identity import bind_control_tenant
+            from jiuwenswarm.server.runtime.session.session_history import get_history_revision
+
+            with bind_control_tenant(request):
+                return get_history_revision(request.session_id)
+
+        try:
+            async with asyncio.timeout(5.0):
+                return await run_failure_history_io(read_revision)
+        except Exception:  # noqa: BLE001 - unavailable storage must not reject execution
+            logger.warning("[Supervisor] Failure history revision unavailable; request_id=%s",
+                           request.request_id, exc_info=True)
+            return None
+
+    async def _persist_failure_history(
+        self, request: AgentRequest, error: str, code: str, timestamp: float, key: tuple[str, str],
+        history_revision: int,
+    ) -> None:
+        def persist_failure():
+            from jiuwenswarm.enterprise.tenant.tenant_identity import bind_control_tenant
+            from jiuwenswarm.server.runtime.session.session_history import persist_worker_failure
+
+            with bind_control_tenant(request):
+                persist_worker_failure(
+                    session_id=request.session_id, request_id=request.request_id,
+                    channel_id=request.channel_id, error=error, code=code, timestamp=timestamp,
+                    history_revision=history_revision,
+                )
+
+        persist_started = time.monotonic()
+        try:
+            from jiuwenswarm.server.supervisor.failure_history_io import run_failure_history_io
+
+            async with asyncio.timeout(5.0):
+                await run_failure_history_io(persist_failure, write=True)
+            logger.warning(
+                "[Supervisor] failure persistence done request_id=%s duration=%.3fs "
+                "history_revision=%s",
+                request.request_id, time.monotonic() - persist_started, history_revision,
+            )
+        except Exception:  # noqa: BLE001 - live failure delivery must survive storage errors
+            logger.warning("[Supervisor] Worker failure persistence failed; request_id=%s "
+                           "duration=%.3fs", request.request_id,
+                           time.monotonic() - persist_started, exc_info=True)
+        finally:
+            pending = self._failure_history.get(key)
+            if pending is not None:
+                pending.discard(asyncio.current_task())
+                if not pending:
+                    self._failure_history.pop(key, None)
+
     async def _emit_error(
         self,
         ws: Any,
@@ -1605,22 +2647,43 @@ class RuntimeSupervisor:
         error: str,
         *,
         code: str = "WORKER_CLOSED",
+        persist_worker_error: bool = True,
+        history_revision: int | None = 0,
     ) -> None:
+        logger.warning("[Supervisor] request_rejected request_id=%s session_id=%s channel_id=%s code=%s",
+                       request.request_id, request.session_id, request.channel_id, code)
+        failure_task = None
+        failure_identity = {}
+        if persist_worker_error and history_revision is not None and self._should_persist_worker_error(request, code):
+            from jiuwenswarm.enterprise.tenant.tenant_identity import extract_tenant_key
+
+            timestamp = time.time()
+            key = (extract_tenant_key(request), request.session_id)
+            failure_task = asyncio.create_task(self._persist_failure_history(
+                request, error, code, timestamp, key, history_revision,
+            ))
+            self._failure_history.setdefault(key, set()).add(failure_task)
+            failure_identity = {
+                "message_id": f"{str(request.request_id).strip()}:worker-error", "timestamp": timestamp,
+            }
         response = AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=False,
-            payload={"error": error, "code": code, "session_id": request.session_id},
+            payload={"error": error, "code": code, "session_id": request.session_id,
+                     **failure_identity},
             metadata=request.metadata,
             agent_ref=request.agent_ref,
         )
         wire = encode_response(response, response_id=request.request_id)
         wire["session_id"] = request.session_id
-        if self._forwarder is None:
-            return
         try:
-            async with asyncio.timeout(_FORWARD_TIMEOUT):
-                await self._forwarder.send(wire, ws=ws, send_lock=send_lock)
+            if self._forwarder is not None:
+                async with asyncio.timeout(_FORWARD_TIMEOUT):
+                    await self._forwarder.send(wire, ws=ws, send_lock=send_lock)
+            else:
+                logger.warning("[Supervisor] rejection_not_sent reason=no_forwarder request_id=%s code=%s",
+                               request.request_id, code)
         except Exception:  # noqa: BLE001
             logger.warning(
                 "[Supervisor] Gateway error delivery failed; request_id=%s error=%s",
@@ -1628,6 +2691,9 @@ class RuntimeSupervisor:
                 error,
                 exc_info=True,
             )
+        finally:
+            if failure_task is not None:
+                await asyncio.shield(failure_task)
 
     @staticmethod
     def _schedule(coro: Any) -> None:
@@ -1640,21 +2706,47 @@ class RuntimeSupervisor:
 
     def _start_side_tasks(self) -> None:
         generation = self._generation
-        self._side_tasks = [
-            asyncio.create_task(self._heartbeat(generation), name="runtime-heartbeat"),
-            asyncio.create_task(self._watchdog(generation), name="runtime-watchdog"),
-            asyncio.create_task(self._watch_process(generation), name="runtime-process-watch"),
-        ]
+        self._side_tasks.extend(
+            [
+                asyncio.create_task(self._heartbeat(generation), name="runtime-heartbeat"),
+                asyncio.create_task(self._watchdog(generation), name="runtime-watchdog"),
+                asyncio.create_task(self._watch_process(generation), name="runtime-process-watch"),
+                asyncio.create_task(self._reconcile_owner_survival(), name="runtime-owner-survival"),
+            ]
+        )
+        if self._completion_acks:
+            self._start_completion_ack_sender()
 
-    async def _cancel_side_tasks(self) -> None:
+    async def _cancel_side_tasks(self, *, timeout: float | None = None) -> None:
         tasks = self._side_tasks
         self._side_tasks = []
+        self._completion_ack_task = None
         for task in tasks:
             task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        if not tasks:
+            return
+        gathered = asyncio.gather(*tasks, return_exceptions=True)
+        if timeout is None:
+            await gathered
+            return
+        try:
+            await asyncio.wait_for(gathered, timeout=max(0.0, timeout))
+        except asyncio.TimeoutError:
+            logger.warning(
+                "[Supervisor] side tasks did not stop within the shutdown budget"
+            )
 
     async def _heartbeat(self, generation: int) -> None:
+        connection = self._conn
+        if connection is not None and hasattr(connection, "send_heartbeats"):
+            try:
+                await connection.send_heartbeats(_HEARTBEAT_INTERVAL)
+            except (OSError, RuntimeError, IpcError) as exc:
+                if generation != self._generation:
+                    return
+                if not self._stopping and not self._closing and not self._terminating:
+                    logger.warning("[Supervisor] IPC heartbeat sender stopped: %s: %s", type(exc).__name__, exc)
+            return
         while not self._stopping and generation == self._generation:
             await asyncio.sleep(_HEARTBEAT_INTERVAL)
             conn = self._conn
@@ -1666,6 +2758,8 @@ class RuntimeSupervisor:
                 return
 
     async def _watchdog(self, generation: int) -> None:
+        last_local_stall = 0.0
+        fresh_request_since = 0.0
         while not self._stopping and generation == self._generation:
             expected_wakeup = time.monotonic() + _WATCHDOG_INTERVAL
             await asyncio.sleep(_WATCHDOG_INTERVAL)
@@ -1673,44 +2767,73 @@ class RuntimeSupervisor:
             if generation != self._generation:
                 return
             now = time.monotonic()
+            conn = self._conn
+            if conn is not None and hasattr(conn, "liveness_snapshot"):
+                received_at, beat = conn.liveness_snapshot()
+                self._last_rx = max(self._last_rx, received_at)
+                if beat is not None:
+                    self._note_worker_beat(beat[0], received_at=beat[1])
+            if self._event_loop_lag >= _WATCHDOG_INTERVAL:
+                last_local_stall = now
+                # Dispatch may run immediately after resume, ahead of this timer.
+                # Require issuance after the missed tick was already a local stall
+                # and within one watchdog interval of this wakeup.
+                fresh_request_since = max(expected_wakeup + _WATCHDOG_INTERVAL, now - _WATCHDOG_INTERVAL)
+                self._observed_loop_lag = max(self._observed_loop_lag, self._event_loop_lag)
             if now - self._last_rx > _HEARTBEAT_TIMEOUT:
-                if self._event_loop_lag >= _WATCHDOG_INTERVAL:
-                    # This Front's own loop stalled, so pending pongs may be
-                    # sitting in resolved futures. Do not execute the Worker
-                    # for our own stall; the next cycle re-checks with fresh
-                    # evidence once the pump has drained. Keep the peak lag
-                    # so the deferred verdict still carries the evidence.
-                    self._observed_loop_lag = max(
-                        self._observed_loop_lag, self._event_loop_lag
-                    )
-                    logger.warning(
-                        "[Supervisor] supervisor event loop stalled %.1fs; "
-                        "deferring worker health verdict",
-                        self._event_loop_lag,
-                    )
-                    continue
-                # A pong accepted earlier in this wakeup is applied by the
-                # pump only on a later turn. Yield once so that evidence
-                # lands before the transport verdict.
-                await asyncio.sleep(0)
-                if self._stopping or generation != self._generation:
+                conn = self._conn
+                if conn is None:
                     return
+                evidence = "no incoming frames"
+                if last_local_stall and self._last_rx <= last_local_stall:
+                    logger.warning(
+                        "[Supervisor] supervisor event loop stalled; probing generation=%s "
+                        "peak_lag=%.1fs probe_budget=%.1fs",
+                        generation, self._observed_loop_lag, _HEARTBEAT_INTERVAL,
+                    )
+                    probe = await conn.probe_heartbeat(
+                        _HEARTBEAT_INTERVAL, correlated=self._peer_echoes_probe,
+                        request_since=max(fresh_request_since, now - _WATCHDOG_INTERVAL),
+                        generation=self._peer_generation, write_grace=_WATCHDOG_INTERVAL,
+                    )
+                    if self._stopping or generation != self._generation or conn is not self._conn:
+                        return
+                    evidence = probe.state
+                    if probe.frame is not None:
+                        logger.info("[Supervisor] worker recovery round trip confirmed generation=%s evidence=%s",
+                                    generation, evidence)
+                        last_local_stall = 0.0
+                        # The I/O reader confirmed the peer even if the pump is still busy.
+                        if self._last_rx < probe.received_at:
+                            self._last_rx = probe.received_at
+                        self._note_worker_beat(probe.frame, received_at=probe.received_at)
+                        continue
+                else:
+                    # A normal wakeup may precede delivery of a completed receive.
+                    await asyncio.sleep(0)
+                    if self._stopping or generation != self._generation or conn is not self._conn:
+                        return
+                    if time.monotonic() - self._last_rx <= _HEARTBEAT_TIMEOUT:
+                        continue
                 now = time.monotonic()
-                if now - self._last_rx <= _HEARTBEAT_TIMEOUT:
-                    continue
+                reason = {
+                    "write_timeout": "runtime worker IPC probe write timed out",
+                    "write_failed": "runtime worker IPC probe write failed",
+                    "connection_closed": "runtime worker IPC connection closed",
+                }.get(evidence, "runtime worker heartbeat timed out")
                 logger.warning(
-                    "[Supervisor] runtime worker heartbeat timed out; last_rx_age=%.1fs "
-                    "forward_queued=%s generation=%s pid=%s",
-                    now - self._last_rx,
+                    "[Supervisor] %s; last_rx_age=%.1fs forward_queued=%s generation=%s pid=%s evidence=%s",
+                    reason, now - self._last_rx,
                     self._forward_queue.qsize() if self._forward_queue is not None else 0,
                     generation,
                     self._worker_pid,
+                    evidence,
                 )
-                self._log_diagnostics("runtime worker heartbeat timed out")
-                self._unhealthy_reason = "runtime worker heartbeat timed out"
-                conn = self._conn
-                if conn is not None:
-                    await conn.close()
+                self._log_diagnostics(reason)
+                self._unhealthy_reason = reason
+                await conn.close()
+                return
+            if await self._classify_startup_wedge(now):
                 return
             if self._worker_last_beat and await self._classify_worker_stall(now):
                 return
@@ -1735,6 +2858,16 @@ class RuntimeSupervisor:
                 self._worker_pid,
                 json.dumps(self._worker_stall_context or {"operation": "unknown"}, ensure_ascii=True),
             )
+            if self._claim_terminal("worker.unresponsive"):
+                attrs = self._worker_attrs(launch=self._current_launch)
+                attrs["runtime.stall_seconds"] = round(beat_age, 1)
+                self._trace_span(
+                    "worker.unresponsive",
+                    level="terminal",
+                    attributes=attrs,
+                    outcome="error",
+                    reason_code="loop_stall",
+                )
             self._log_diagnostics("worker business loop stalled")
             self._unhealthy_reason = "worker business loop stalled"
             conn = self._conn
@@ -1754,6 +2887,75 @@ class RuntimeSupervisor:
             self._log_diagnostics("worker loop unresponsive")
         return False
 
+    async def _classify_startup_wedge(self, now: float) -> bool:
+        """Replace a Worker whose Runtime load never reaches readiness.
+
+        A wedged load keeps the transport and business loop healthy: heartbeats
+        flow and refusals answer instantly, so neither the stall watchdog nor a
+        FAILED frame can observe it. Only AGENT_READY staying absent past the
+        cold-start budget reveals it. Returns True when the session was
+        terminated and the Worker is being replaced, so the caller stops
+        checking this generation.
+        """
+        started = self._startup_ready_started
+        if started is None or self._worker_reached_ready or self._fatal:
+            return False
+        age = now - started
+        if age < _WORKER_STARTUP_READY_WARN:
+            return False
+        if age < _WORKER_STARTUP_READY_RESTART:
+            if now - self._startup_warned_at >= _WATCHDOG_INTERVAL * 2:
+                self._startup_warned_at = now
+                logger.warning(
+                    "[Supervisor] runtime worker startup not ready %.0fs after bring-up "
+                    "(still warming, replacing at %.0fs); pid=%s",
+                    age, _WORKER_STARTUP_READY_RESTART, self._worker_pid,
+                )
+                self._log_diagnostics("worker startup slow")
+            return False
+        logger.warning(
+            "[Supervisor] runtime worker startup not ready after %.0fs; replacing "
+            "generation=%s pid=%s",
+            age, self._generation, self._worker_pid,
+        )
+        if self._claim_terminal("worker.unresponsive"):
+            attrs = self._worker_attrs(launch=self._current_launch)
+            attrs["runtime.startup_seconds"] = round(age, 1)
+            self._trace_span(
+                "worker.unresponsive",
+                level="terminal",
+                attributes=attrs,
+                outcome="error",
+                reason_code="startup_not_ready",
+            )
+        self._log_diagnostics("worker startup not ready")
+        self._unhealthy_reason = "runtime worker startup not ready"
+        conn = self._conn
+        if conn is not None:
+            await conn.close()
+        return True
+
+    async def _watch_early_exit(self, process: WorkerProcess) -> None:
+        """Report an exit that happens between spawn and HELLO.
+
+        The regular watcher starts only after HELLO validation; without this
+        window a Worker that dies during startup would produce no terminal
+        event. Both watchers share ``_terminal_events`` so the exit is counted
+        once.
+        """
+        pid = process.pid
+        launch = process.launch
+        while not self._stopping:
+            if self._process is not process:
+                return
+            code = await process.wait(timeout=1.0)
+            if code is None:
+                continue
+            if self._stopping or self._process is not process:
+                return
+            self._trace_worker_exit(pid, launch, code)
+            return
+
     async def _watch_process(self, generation: int) -> None:
         process = self._process if self._owns_process else None
         if process is None:
@@ -1765,15 +2967,107 @@ class RuntimeSupervisor:
             if self._stopping or generation != self._generation:
                 return
             logger.warning(
-                "[Supervisor] runtime worker exited: code=%s stdout=%s stderr=%s",
+                "[Supervisor] runtime worker exited: code=%s stderr=%s worker_instance=%s",
                 code,
-                getattr(process, "stdout_path", None),
                 process.stderr_path,
+                self._worker_instance,
             )
+            self._trace_worker_exit(
+                getattr(process, "pid", None),
+                getattr(process, "launch", None),
+                code,
+                instance=self._worker_instance,
+            )
+            await self._reconcile_exited_worker(self._worker_instance)
             conn = self._conn
             if conn is not None:
                 await conn.close()
             return
+
+    async def _reconcile_exited_worker(self, instance: str | None) -> None:
+        """Publish committed interruption only after process exit is confirmed."""
+        if not instance:
+            return
+        from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+
+        try:
+            recovered = await asyncio.to_thread(
+                SessionExecutionStateStore().reconcile_exited_owner, instance,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("[Supervisor] execution recovery failed worker_instance=%s", instance)
+            return
+        logger.warning(
+            "[Supervisor] exited_owner_reconcile worker_instance=%s recovered=%d sessions=%s",
+            instance, len(recovered),
+            [(item.projection.session_id, item.projection.revision) for item in recovered],
+        )
+        await self._publish_recovered(recovered, instance)
+
+    async def _reconcile_owner_survival(self) -> None:
+        """Recover facts a Front restart could not observe being abandoned.
+
+        Runs once per bring-up: dead previous owners are proven via their
+        recorded process identity and interrupted; unclaimed admissions of a
+        previous Front process settle; alive or unobservable owners stay
+        unresolved so metadata keeps reporting ``recovery_pending``.
+        """
+        from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+
+        live = {self._worker_instance} - {None}
+        try:
+            recovered = await asyncio.to_thread(
+                SessionExecutionStateStore().reconcile_front_restart, live,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("[Supervisor] owner survival scan failed")
+            return
+        await self._publish_recovered(recovered, "front-restart")
+
+    async def _publish_recovered(self, recovered: list, instance: str) -> None:
+        from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
+
+        for item in recovered:
+            projection = item.projection
+            logger.warning(
+                "[Supervisor] execution_interrupted worker_instance=%s session_id=%s revision=%s "
+                "is_processing=%s channels=%s tenant_key=%s",
+                instance, projection.session_id, projection.revision,
+                projection.is_processing, item.channel_ids, item.tenant_key,
+            )
+            if item.tenant_key is not None:
+                # The current Gateway server-push fallback addresses a bare
+                # session_id. Keep enterprise recovery scoped to durable
+                # metadata queries until it accepts tenant-scoped routing.
+                continue
+            if self._forwarder is None or self._gateway_ws is None or self._gateway_lock is None:
+                continue
+            for channel_id in item.channel_ids:
+                state_payload = {
+                    "event_type": "runtime.snapshot" if projection.is_processing else "chat.processing_status",
+                    "is_processing": projection.is_processing,
+                    "revision": projection.revision,
+                    "runtime_state_revision": projection.revision,
+                    "execution_state": projection.state,
+                    "execution_reason": projection.reason,
+                    "history_required": True,
+                }
+                if not projection.is_processing:
+                    state_payload["is_complete"] = True
+                wire = build_server_push_wire({
+                    "request_id": projection.execution_id,
+                    "channel_id": channel_id,
+                    "session_id": projection.session_id,
+                    "payload": state_payload,
+                    "metadata": {"runtime_state_revision": projection.revision},
+                })
+                try:
+                    await self._forwarder.send(wire, ws=self._gateway_ws, send_lock=self._gateway_lock)
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "[Supervisor] execution recovery push failed session_id=%s revision=%s",
+                        projection.session_id, projection.revision,
+                    )
 
     async def _shutdown_owned_worker(self, *, deadline: float) -> None:
         incomplete = []
@@ -1846,7 +3140,7 @@ class RuntimeSupervisor:
             return False
         try:
             process = psutil.Process(worker_pid)
-            if process.create_time() != worker_create_time:
+            if not process_identity_matches(worker_pid, worker_create_time, process=process):
                 if self._ignore_reused_attached_pid():
                     return False
                 raise RuntimeError("Worker PID identity changed during final exit")
@@ -1858,7 +3152,7 @@ class RuntimeSupervisor:
             try:
                 process.wait(timeout=max(0.0, grace - time.monotonic()))
             except psutil.TimeoutExpired as exc:
-                if process.create_time() != worker_create_time:
+                if not process_identity_matches(worker_pid, worker_create_time, process=process):
                     if self._ignore_reused_attached_pid():
                         return False
                     raise RuntimeError("Worker PID identity changed during final exit") from exc
@@ -1868,7 +3162,7 @@ class RuntimeSupervisor:
                 try:
                     process.wait(timeout=max(0.0, deadline - time.monotonic()))
                 except psutil.TimeoutExpired as exit_error:
-                    raise RuntimeError(
+                    raise WorkerExitUnconfirmed(
                         "Validated Worker exit could not be observed before the shutdown deadline"
                     ) from exit_error
         except psutil.NoSuchProcess:
@@ -1879,6 +3173,11 @@ class RuntimeSupervisor:
     async def _stop_spawned_process(self) -> None:
         process = self._process
         self._process = None
+        self._current_launch = None
+        self._spawn_started_mono = None
+        self._worker_pid = None
+        self._worker_instance = None
+        self._peer_generation = None
         if process is None:
             return
         await process.stop()

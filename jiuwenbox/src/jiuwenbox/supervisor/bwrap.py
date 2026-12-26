@@ -143,6 +143,9 @@ class BwrapConfig:
     remount_ro: list[str] = field(default_factory=list)
     dev_path: str = "/dev"
     proc_path: str = "/proc"
+    # Generic mount option: bind an existing procfs instead of mounting a
+    # fresh one. Callers decide when to enable it; default keeps --proc.
+    bind_proc: bool = False
 
     # seccomp
     seccomp_fd: int | None = None
@@ -153,6 +156,10 @@ class BwrapConfig:
 
     # extra raw arguments
     extra_args: list[str] = field(default_factory=list)
+
+    # Optional mount and namespace controls for a one-shot sandbox.
+    as_pid_1: bool = False
+    symlinks: list[tuple[str, str]] = field(default_factory=list)
 
     @classmethod
     def from_policy(cls, policy: SecurityPolicy, command: list[str]) -> BwrapConfig:
@@ -418,6 +425,9 @@ class BwrapConfig:
             # the flag at any position before the command.
             args.append("--die-with-parent")
 
+        if self.as_pid_1:
+            args.append("--as-pid-1")
+
         for cap in self.cap_add:
             args.extend(["--cap-add", cap])
         for cap in self.cap_drop:
@@ -459,8 +469,12 @@ class BwrapConfig:
         for src, dst in root_rw_binds:
             args.extend(["--bind", src, dst])
 
-        # mount /proc and /dev
-        args.extend(["--proc", self.proc_path])
+        # mount /proc and /dev: bind_proc reuses an existing procfs (the
+        # caller's choice); otherwise bwrap mounts a fresh one.
+        if self.bind_proc:
+            args.extend(["--bind", self.proc_path, self.proc_path])
+        else:
+            args.extend(["--proc", self.proc_path])
         args.extend(["--dev", self.dev_path])
 
         explicit_dir_paths = {
@@ -538,6 +552,9 @@ class BwrapConfig:
                 args.extend(["--ro-bind", src, dst])
             else:
                 args.extend(["--bind", src, dst])
+
+        for src, dst in self.symlinks:
+            args.extend(["--symlink", src, dst])
 
         for src, dst in self.device_binds:
             args.extend(["--dev-bind", src, dst])

@@ -105,7 +105,17 @@ export const OPENJIUWEN_ATTRIBUTES = {
   executionSubjectSessionId: OPENJIUWEN_SEMCONV.OJ_EXECUTION_SUBJECT_SESSION_ID,
   executionSubjectRequestNumber: OPENJIUWEN_SEMCONV.OJ_EXECUTION_SUBJECT_REQUEST_NUMBER,
   trajectoryKind: OPENJIUWEN_SEMCONV.OJ_TRAJECTORY_RECORD_KIND,
+  modelRequestBody: OPENJIUWEN_SEMCONV.OJ_MODEL_REQUEST_BODY,
+  modelRequestDispatchSequence: OPENJIUWEN_SEMCONV.OJ_MODEL_REQUEST_DISPATCH_SEQUENCE,
+  modelRequestInputRef: OPENJIUWEN_SEMCONV.OJ_MODEL_REQUEST_INPUT_REF,
+  modelRequestManagement: OPENJIUWEN_SEMCONV.OJ_MODEL_REQUEST_MANAGEMENT,
+  modelRequestOperationStatus: OPENJIUWEN_SEMCONV.OJ_MODEL_REQUEST_OPERATION_STATUS,
+  modelRequestFailureReason: OPENJIUWEN_SEMCONV.OJ_MODEL_REQUEST_FAILURE_REASON,
   requestPurpose: OPENJIUWEN_SEMCONV.OJ_REQUEST_PURPOSE,
+  goalId: OPENJIUWEN_SEMCONV.OJ_GOAL_ID,
+  goalAttemptNumber: OPENJIUWEN_SEMCONV.OJ_GOAL_ATTEMPT_NUMBER,
+  goalAssessmentId: OPENJIUWEN_SEMCONV.OJ_GOAL_ASSESSMENT_ID,
+  goalStrategy: OPENJIUWEN_SEMCONV.OJ_GOAL_STRATEGY,
   contextOperationId: OPENJIUWEN_SEMCONV.OJ_CONTEXT_OPERATION_ID,
   compactionNumber: OPENJIUWEN_SEMCONV.OJ_COMPACTION_NUMBER,
   requestNumber: OPENJIUWEN_SEMCONV.OJ_REQUEST_NUMBER,
@@ -158,4 +168,4 @@ export const STREAM_FRAME_KINDS = [
 ] as const
 
 /** Request purposes that select the trajectory request inspector. */
-export const REQUEST_PURPOSES = ['assistant', 'compaction'] as const
+export const REQUEST_PURPOSES = ['assistant', 'compaction', 'goal_assessment'] as const

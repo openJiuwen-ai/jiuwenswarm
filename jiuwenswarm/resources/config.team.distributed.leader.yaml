@@ -1,17 +1,20 @@
 # 前端显示语言：zh（中文）/ en（英文），与 Web 界面语言切换同步
 preferred_language: zh
 
-# 日志目录：~/.jiuwenswarm/agent/.logs/
-# gateway.log / channel.log / agent_server.log 按源码路径分流；full.log 为汇总（不含 gateway 日志）。
-# level：未单独指定时的默认级别。console_level：控制台；可省略则用 level。
-# 环境变量 LOG_LEVEL 仅覆盖控制台级别（不覆盖各日志文件）。
+# 日志配置。修改后重启服务。级别依次取文件、服务和全局的设置。
+# 每个服务可覆盖 dir、level、max_bytes 和 backup_count。例如：
+#   worker:
+#     dir: worker-logs
+#     files:
+#       llm.log: WARNING
+# unified_dir 设置日志根目录。相对路径从数据目录算起。
+# 环境变量 LOG_LEVEL 覆盖控制台级别。
 logging:
   level: INFO
   console_level: INFO
-  gateway: INFO
-  channel: INFO
-  agent_server: INFO
-  full: INFO
+  # preview_user_content: false  # 关闭用户内容预览，默认开启
+  # max_bytes: 20971520  # 单文件的轮转阈值，单位字节
+  # backup_count: 20    # 保留的时间戳归档份数，0 表示关闭轮转
 
 memory:
   # ============================================================
@@ -232,18 +235,21 @@ react:
     dialogue_compressor_config:
       trigger_context_ratio: 0.8
       min_target_context_ratio: 0.1
+      use_streaming: true
     current_round_compressor_config:
       trigger_context_ratio: 0.8
       min_target_context_ratio: 0.1
       keep_recent_messages: 4
+      use_streaming: true
     round_level_compressor_config:
       trigger_context_ratio: 0.8
       min_target_context_ratio: 0.1
       keep_recent_messages: 4
+      use_streaming: true
   # Skills 在线自演进配置
   evolution:
     skill_evolution: false     # true = 启用技能演进与创建（自动及手动）
-    auto_save: false           # true = 自演进审批无需用户点击自动通过
+    auto_save: true            # 权限档位派生值，完全访问时为 true
     review_feedback_min_confidence: 0.7
   a2x_registry:
     base_url: "http://127.0.0.1:8000"
@@ -317,6 +323,45 @@ health_check:
 
 # 执行护栏：工具循环检测与主动中断（分布式模板为完整配置，不合并基础 config.yaml）
 execution_guard:
+  # cron 失控防御（issue #5018）：仅对调度 run（带调度器签发 run_token 的请求）
+  # 生效；交互请求零影响。所有守卫自身故障 fail-open（放行+warn）。
+  # 三级回滚：关 cron_guard.enabled → 关 deadline.enabled → git revert。
+  cron_guard:
+    enabled: true                      # 总开关，每次调用读取，热生效
+    max_iterations: 30                 # 被 job.max_iterations 覆盖；null=不限制
+    default_timeout_seconds: 3600      # 默认保持 3600 以兼容
+    trust:
+      run_token_secret_env: JIUWENSWARM_CRON_RUN_SECRET   # 未设置时只收紧不变更状态
+    deadline:
+      enabled: true                    # 不可降级为 warn；灰度靠 canary 限范围
+      soft_ratio: 0.85
+      hard_ratio: 0.95
+      gateway_margin_seconds: 10
+      reserve_seconds: 5
+      kill_grace_seconds: 3
+    tools:
+      code_tool: clamp                 # clamp | deny
+      background_commands: register_and_reap
+      script_scan: off                 # off | head
+    sleep:
+      mode: enforce                    # enforce | warn | off
+      max_single_seconds: 10
+      max_total_seconds: 30
+      max_sleep_calls: 3
+      unknown_duration: block          # block | assume
+      unknown_assumed_seconds: 10
+      max_nesting_depth: 3
+    wall_clock:
+      tool_wait_budget_seconds: 300
+    checkpoint:
+      enabled: true
+      on_trip: quarantine_and_fail     # quarantine_and_fail | quarantine_and_fresh | warn
+      interactive_policy: allow
+      quarantine_retention_days: 30
+    budget_ledger:
+      path: null                       # 默认放 checkpoint 目录旁
+    concurrency:
+      max_concurrent_cron_runs: null
   # 模型异常检测护栏：重复输出/流式帧超时重试，以及连续相同工具调用压缩
   model_anomaly_detection_rail:
     enabled: true
@@ -332,6 +377,54 @@ execution_guard:
       enabled: true
       consecutive_threshold: 4
       bailout_threshold: 3
+
+# AgentSSAS 安全态势感知系统配置（分布式模板为完整配置，不合并基础 config.yaml；
+# 缺失本段会静默关闭安全感知。inprocess 模式下每个进程在自身数据目录内建库感知；
+# 同机部署的 leader/teammate 若共享同一数据目录（ssas_home 留空时按
+# SSAS_HOME -> JIUWENSWARM_DATA_DIR -> JIUWENSWARM_HOME -> ~/.jiuwenswarm 顺序
+# 自动解析，二者会解析到同一 ssas_core.db），并发写入可能触发 SQLite 文件锁
+# 冲突、安全事件混库——为避免默认落入该已知冲突配置，分布式模板默认关闭
+# （enabled: false）。启用步骤：为各角色显式配置不同的 ssas_home（或按角色
+# 设置 SSAS_HOME 环境变量隔离数据目录）后置 enabled: true；如需集中统一
+# 感知可切换 mode=http 指向同一 AgentSSAS HTTP 服务）
+ssas:
+  # 总开关. 关闭后不注册 AgentSSASSecurityRail. 分布式模板默认关闭, 原因与
+  # 启用步骤见上方注释(同机部署须先消除同库并发写冲突再启用)
+  enabled: false
+  # 运行模式: inprocess (进程内) / http (独立 HTTP 服务)
+  mode: inprocess
+  # HTTP 模式配置 (默认 mode=inprocess 不启用; 切换 mode=http 时需显式取消注释并配置,
+  # 注意: http_host 未配置时配置类默认为 0.0.0.0(监听全部网卡), 启用 http 模式前
+  # 必须显式配置 127.0.0.1 或内网地址, 并同时配置 http_token, 避免无鉴权端点对外暴露)
+  # http_endpoint: "http://127.0.0.1:8443"
+  # http_timeout: 5.0
+  # http_token:
+  # http_host: "127.0.0.1"
+  # http_port: 8443
+  # 存储配置 (遵循 JIUWENSWARM_HOME 约定; ssas_home 留空字符串时按
+  # SSAS_HOME -> JIUWENSWARM_DATA_DIR -> JIUWENSWARM_HOME -> ~/.jiuwenswarm 顺序自动解析)
+  ssas_home: ""
+  storage_backend: sqlite
+  event_ttl_days: 30
+  alert_ttl_days: 90
+  # Rail 配置 (rail_priority 生效于 agent-core 回调链排序, higher=first;
+  # 默认 80, 低于 PermissionInterruptRail 的 90)
+  rail_priority: 80
+  enable_exception_hooks: true
+  # 风险报告阈值: safe / low / medium / high / critical
+  risk_report_threshold: low
+  # auth 模式超时 (秒)
+  auth_timeout: 2.0
+  # AgentSSASSecurityRail 决策策略:
+  # - observe_only: 全部放行 (仅感知)
+  # - active_protection: 按风险等级处理 (critical->阻断, high/medium/low->告警)
+  # 策略定义在 AgentSSAS 的 decision_policies.yaml 中
+  decision_policy: observe_only
+  # 检测模块配置覆盖 (可覆盖 module.yaml 的 enabled 字段)
+  modules:
+    # test_detection 默认 disabled, 测试时设为 true 启用
+    test_detection:
+      enabled: false
 
 channels:
   web:
@@ -504,11 +597,10 @@ permissions:
     read_memory: allow
     memory_search: allow
     memory_get: allow
-    todo_create: allow
+    todo_write: allow
     todo_insert: allow
     todo_complete: allow
     todo_remove: allow
-    todo_list: allow
     # Coding Memory 工具权限
     coding_memory_write: allow
     coding_memory_edit: allow
@@ -781,7 +873,7 @@ team:
     teammate:
       workspace:
         stable_base: true
-      max_iterations: 200
+      max_iterations: 1000
       completion_timeout: 600.0
 
   workspace:
@@ -877,7 +969,7 @@ modes:
         teammate:
           workspace:
             stable_base: true
-          max_iterations: 200
+          max_iterations: 1000
           completion_timeout: 600.0
 
       workspace:

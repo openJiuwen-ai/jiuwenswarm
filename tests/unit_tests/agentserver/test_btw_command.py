@@ -28,6 +28,8 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     _try_add_cache_control,
 )
 
+from jiuwenswarm.server.management import commands as owner_commands
+
 
 # =============================================================================
 # Fixtures & harness (mirrors test_agentserver_cli_commands.py)
@@ -821,7 +823,7 @@ class TestGenerateBtwAnswer:
         """A lazy root without a model must use the session-owned model."""
         root = _make_adapter(_model=None)
         root._is_session_scoped_adapter = False
-        root._evict_idle_session_adapters = AsyncMock()
+        root._schedule_idle_session_eviction = MagicMock()
 
         session_adapter = _make_adapter(_last_system_prompt="sys")
         session_adapter._get_recent_messages = MagicMock(
@@ -836,7 +838,7 @@ class TestGenerateBtwAnswer:
         assert root._model is None
         root._get_or_create_session_adapter.assert_awaited_once_with("code-session")
         session_adapter._call_model_for_recap.assert_awaited_once()
-        root._evict_idle_session_adapters.assert_awaited_once_with()
+        root._schedule_idle_session_eviction.assert_called_once_with()
 
     @pytest.mark.asyncio
     async def test_no_context_when_no_messages_and_no_system_prompt(self):
@@ -1043,7 +1045,8 @@ class TestHandleCommandBtw:
             mock_get_agent,
         )
         monkeypatch.setattr(
-            "jiuwenswarm.server.handlers.commands.resolve_request_project_dir",
+            owner_commands,
+            "resolve_request_project_dir",
             lambda _req: None,
         )
 
@@ -1116,7 +1119,8 @@ class TestHandleCommandBtw:
             mock_get_agent_none,
         )
         monkeypatch.setattr(
-            "jiuwenswarm.server.handlers.commands.resolve_request_project_dir",
+            owner_commands,
+            "resolve_request_project_dir",
             lambda _req: None,
         )
 
@@ -1153,7 +1157,8 @@ class TestHandleCommandBtw:
             mock_get_agent,
         )
         monkeypatch.setattr(
-            "jiuwenswarm.server.handlers.commands.resolve_request_project_dir",
+            owner_commands,
+            "resolve_request_project_dir",
             lambda _req: None,
         )
 
@@ -1195,7 +1200,8 @@ class TestHandleCommandBtw:
             mock_get_agent,
         )
         monkeypatch.setattr(
-            "jiuwenswarm.server.handlers.commands.resolve_request_project_dir",
+            owner_commands,
+            "resolve_request_project_dir",
             lambda _req: None,
         )
 
@@ -1231,7 +1237,8 @@ class TestHandleCommandBtw:
             mock_get_agent,
         )
         monkeypatch.setattr(
-            "jiuwenswarm.server.handlers.commands.resolve_request_project_dir",
+            owner_commands,
+            "resolve_request_project_dir",
             lambda _req: None,
         )
 
@@ -1276,7 +1283,8 @@ class TestHandleCommandBtw:
             mock_get_agent,
         )
         monkeypatch.setattr(
-            "jiuwenswarm.server.handlers.commands.resolve_request_project_dir",
+            owner_commands,
+            "resolve_request_project_dir",
             lambda _req: None,
         )
 
@@ -1371,7 +1379,7 @@ class TestGenerateRecapModePropagation:
     async def test_root_creates_session_adapter_and_forwards_current_mode(self):
         root = _make_adapter()
         root._is_session_scoped_adapter = False
-        root._evict_idle_session_adapters = AsyncMock()
+        root._schedule_idle_session_eviction = MagicMock()
 
         session_adapter = MagicMock()
         session_adapter.generate_recap = AsyncMock(
@@ -1445,7 +1453,8 @@ class TestHandleCommandRecap:
         get_agent = AsyncMock(return_value=mock_agent)
         monkeypatch.setattr(server.get_agent_manager_for_test(), "get_agent", get_agent)
         monkeypatch.setattr(
-            "jiuwenswarm.server.handlers.commands.resolve_request_project_dir",
+            owner_commands,
+            "resolve_request_project_dir",
             lambda _request: None,
         )
         request = AgentRequest(
@@ -1472,3 +1481,5 @@ class TestHandleCommandRecap:
             "status": "ok",
             "summary": "team code recap",
         }
+
+

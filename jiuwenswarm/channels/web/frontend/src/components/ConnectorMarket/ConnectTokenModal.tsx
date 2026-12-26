@@ -7,7 +7,7 @@ import type { ConnectorConnectResponse } from '../../types/connector';
 import { getSkillAvatar } from '../../utils/skillAvatar';
 import { Input } from '../ui/Input/Input';
 import { EntityAvatar } from './EntityAvatar';
-import logoIcon from '/logo.svg';
+import { useWorkSwarmLogo } from '../../features/webui/react/appearanceBrand';
 
 interface ConnectTokenModalProps {
   name: string;
@@ -28,6 +28,7 @@ interface ConnectTokenModalProps {
 // 通用 placeholder、没有密码框、没有外部文档链接——不是接口不兼容，是没利用上后端已经给的字段。
 export function ConnectTokenModal({ name, displayName, iconUrl, response, onCancel, onConnected }: ConnectTokenModalProps) {
   const { t } = useTranslation();
+  const logo = useWorkSwarmLogo();
   const [tokens, setTokens] = useState<Record<string, string>>({});
   const [connecting, setConnecting] = useState(false);
   const [authorizing, setAuthorizing] = useState(false);
@@ -122,13 +123,13 @@ export function ConnectTokenModal({ name, displayName, iconUrl, response, onCanc
   // （bug 2026091001-001），挂到 body 下同时解决这两点。
   return createPortal(
     <div data-connector-auth-modal="true" data-testid="connector-market-token-modal" className="fixed inset-0 z-[10100] flex items-center justify-center bg-overlay-cron-dialog">
-      <div className="relative w-[400px] rounded-2xl bg-card p-6 shadow-xl">
+      <div className="relative w-[400px] rounded-2xl bg-card/100 p-6 shadow-xl">
         <button type="button" onClick={handleClose} className="absolute right-5 top-5 text-text-muted hover:text-text" data-testid="connector-market-token-modal-close">
           <X size={18} />
         </button>
 
         <div className="mb-4 flex items-center justify-center gap-8">
-          <img src={logoIcon} alt="JiuwenSwarm" className="h-11 w-11 shrink-0 rounded-xl" />
+          <img src={logo.src} onError={logo.onError} alt="WorkSwarm" className="h-11 w-11 shrink-0 rounded-xl" />
           {/* 用户反馈两个图标离得太近——把 flex gap 拉大（4→8），并把原来的 lucide ArrowRight
               实心箭头换成"虚线+实心箭头"的自绘样式（虚线用 border-dashed，箭头用零尺寸 div 的
               边框三角形技巧），比单纯拉大 gap 更明确地表达"两者之间有一段连接过程"的观感。 */}

@@ -85,7 +85,7 @@ async def test_cron_a4p_scope_miss_is_denied_without_session_fallback(
     assert "[A4P_CRON_SCOPE_DENIED]" in response.feedback
     assert "job=job-1" in response.feedback
     assert "tool=bash" in response.feedback
-    assert "不要原样重试" in response.feedback
+    assert "do not retry" in response.feedback
 
 
 @pytest.mark.asyncio
@@ -113,9 +113,13 @@ async def test_cron_a4p_scope_match_is_approved(
 
 
 @pytest.mark.asyncio
-async def test_web_a4p_scope_miss_after_approval_is_denied(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("edition", ["enterprise", "personal"])
+@pytest.mark.parametrize("status", ["approved", "rejected", "pending", "failed"])
+async def test_web_a4p_scope_miss_respects_attempt_and_edition(
+    monkeypatch: pytest.MonkeyPatch, edition, status,
 ) -> None:
+    monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+
     class _Runtime:
         async def find_valid_intent_token(self, **kwargs):
             return None
@@ -142,7 +146,7 @@ async def test_web_a4p_scope_miss_after_approval_is_denied(
     AUTHORIZATION_EXECUTION_CONTEXTS.set_attempt(
         "cron-session",
         request_id="web-request",
-        status="approved",
+        status=status,
     )
     rail = build_permission_rail(
         {"permissions": {"enabled": True, "tools": {"bash": "ask"}}}
@@ -150,8 +154,12 @@ async def test_web_a4p_scope_miss_after_approval_is_denied(
 
     response = await rail._host.request_permission_confirmation(_permission_request())
 
-    assert response.approved is False
-    assert "[A4P_SCOPE_DENIED]" in response.feedback
+    if edition == "enterprise" and status == "approved":
+        assert response == "interrupt"
+    else:
+        assert response.approved is False
+        code = "A4P_SCOPE_DENIED" if status == "approved" else "A4P_AUTHORIZATION_UNAVAILABLE"
+        assert f"[{code}]" in response.feedback
 
 
 @pytest.mark.asyncio
@@ -283,6 +291,8 @@ async def test_smart_approval_does_not_consume_a4p_tokens(monkeypatch, channel):
         pytest.fail("Smart Approval must not inspect A4P tokens")
 
     monkeypatch.setattr(a4p_runtime, "get_a4p_runtime", unexpected_runtime)
+    # activate() is idempotent per session_id; clear autouse cron metadata first.
+    AUTHORIZATION_EXECUTION_CONTEXTS.clear()
     AUTHORIZATION_EXECUTION_CONTEXTS.activate(
         AuthorizationExecutionContext(
             request_id="smart-request", session_id="cron-session",
@@ -293,4 +303,11 @@ async def test_smart_approval_does_not_consume_a4p_tokens(monkeypatch, channel):
     )
     rail = build_permission_rail({"permissions": permissions})
     response = await rail._host.request_permission_confirmation(_permission_request())
-    assert response == "interrupt"
+    # Web Smart Approval may interrupt for the LLM rail; cron has no such rail and
+    # must fail closed (deny) without touching A4P tokens.
+    if channel == "__cron__":
+        assert response.approved is False
+        assert response.auto_confirm is False
+        assert "[A4P_CRON_SCOPE_DENIED]" in response.feedback
+    else:
+        assert response == "interrupt"

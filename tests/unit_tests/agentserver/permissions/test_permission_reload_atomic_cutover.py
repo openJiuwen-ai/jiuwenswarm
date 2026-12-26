@@ -146,7 +146,7 @@ async def test_next_admission_installs_latest_root_pending_config():
     child, installed = _child(), []
     child._config_base_cache = _config("manual", "A")
     parent = _parent(child)
-    parent._evict_idle_session_adapters = AsyncMock()
+    parent._schedule_idle_session_eviction = Mock()
 
     async def reload(config, *_args, **_kwargs):
         child._config_base_cache = config
@@ -227,13 +227,16 @@ async def test_outer_reservation_balances_on_delegation_failure(failure):
     async def terminal(_request, _inputs):
         raise failure
 
-    async def evict():
+    async def evict(*_args, **_kwargs):
         observed.append(child._active_session_ids.get("session-a", 0))
 
     child.process_message_impl = terminal
     parent._evict_idle_session_adapters = evict
     with pytest.raises(type(failure)):
         await parent._process_message_impl(_request(), {})
+    eviction_task = parent._idle_eviction_task
+    assert eviction_task is not None
+    await eviction_task
     assert observed == [0]
     assert not child.is_session_active("session-a")
 

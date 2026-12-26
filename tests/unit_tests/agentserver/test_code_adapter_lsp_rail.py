@@ -47,7 +47,7 @@ def test_code_adapter_propagates_enabled_permission_build_failure(
         "_build_lsp_rail_via_config",
         "_build_project_memory_rail",
     ):
-        monkeypatch.setattr(adapter, method_name, lambda: None)
+        monkeypatch.setattr(adapter, method_name, lambda **_kwargs: None)
 
     def fail_permission_build(**_kwargs):
         raise RuntimeError("permission_build_failed")

@@ -1,3 +1,4 @@
+import { gatewayFetch } from '../../services/gatewayFetch';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CircleAlert } from 'lucide-react';
@@ -6,8 +7,10 @@ import { containsIgnoredDirectory } from '../../features/fileTreeFilters';
 import { isHistoryPreviewFile } from '../../features/historyFilePreview';
 import { webRequest } from '../../services/webClient';
 import { getArchiveErrorCode, getArchiveErrorFinishingCause } from '../../features/workspace/archivedTaskClient';
+import { deleteSessionViewport } from '../../features/chatTimeline/sessionViewportCache';
 import { useChatStore } from '../../stores/chatStore';
 import { getWorkspaceModeRevision, useWorkspaceStore } from '../../stores/workspaceStore';
+import { isEnterprise } from '../../edition';
 import { toDisplaySessionTitle } from '../../utils/documentMessage';
 
 function SessionErrorIndicator({ sessionId }: { sessionId: string }) {
@@ -24,6 +27,7 @@ interface SessionsPanelProps {
   currentSessionId: string;
   isConnected: boolean;
   isProcessing: boolean;
+  mode?: string;
   onRestoreSession: (sessionId: string, mode?: string) => void | Promise<void>;
 }
 
@@ -263,6 +267,7 @@ export function SessionsPanel({
   currentSessionId,
   isConnected,
   isProcessing,
+  mode,
   onRestoreSession,
 }: SessionsPanelProps) {
   const { t } = useTranslation();
@@ -321,7 +326,7 @@ export function SessionsPanel({
         const fetchDirEntries = async (dir: string, depth: number): Promise<SessionFileItem[]> => {
           if (!isCurrent()) return [];
           const encodedDir = encodeURIComponent(dir);
-          const resp = await fetch(`/file-api/list-files?dir=${encodedDir}`, { cache: 'no-store' });
+          const resp = await gatewayFetch(`/file-api/list-files?dir=${encodedDir}`, { cache: 'no-store' });
           if (!resp.ok) {
             const text = await resp.text();
             throw new Error(`HTTP ${resp.status}: ${text.substring(0, 120)}`);
@@ -350,7 +355,7 @@ export function SessionsPanel({
         // Check for todo.json in DeepAgent workspace todo directory
         const todoPath = `agent/workspace/todo/${sessionId}/todo.json`;
         try {
-          const todoResp = await fetch(`/file-api/file-content?path=${encodeURIComponent(todoPath)}`, { cache: 'no-store' });
+          const todoResp = await gatewayFetch(`/file-api/file-content?path=${encodeURIComponent(todoPath)}`, { cache: 'no-store' });
           if (todoResp.ok) {
             rows.push({
               name: 'todo.json',
@@ -458,6 +463,15 @@ export function SessionsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [t, workMode]);
 
+  // 登录态或账号切换后，列表里可能还留着上一个账号的会话，重新拉一次。
+  useEffect(() => {
+    const handler = () => {
+      void loadSessions();
+    };
+    window.addEventListener('jiuwen:sessions-refresh', handler);
+    return () => window.removeEventListener('jiuwen:sessions-refresh', handler);
+  }, [loadSessions]);
+
   // 聊天处理完成后刷新会话列表，拾取自动生成的标题
   const prevProcessingRef = useRef(false);
   useEffect(() => {
@@ -484,6 +498,7 @@ export function SessionsPanel({
     setDeletingSessionId(sessionId);
     try {
       await webRequest('session.delete', { session_id: sessionId });
+      deleteSessionViewport(sessionId);
       await loadSessions();
       if (selectedSessionId === sessionId) {
         setSelectedFile(null);
@@ -509,10 +524,11 @@ export function SessionsPanel({
   const isWebSession = Boolean(
     selectedSessionId?.startsWith('sess_') || selectedSessionId?.startsWith('web_')
   );
-  const canRestoreSelectedSession = isWebSession && isConnected && !isProcessing;
+  const restoreWhileProcessing = isEnterprise() && mode === 'team';
+  const canRestoreSelectedSession = isWebSession && isConnected && (restoreWhileProcessing || !isProcessing);
   const restoreButtonTitle = !isConnected
     ? t('sessions.restoreDisabledNotConnected')
-    : isProcessing
+    : isProcessing && !restoreWhileProcessing
       ? t('sessions.restoreDisabledProcessing')
       : !isWebSession
         ? t('sessions.restoreDisabledUnsupported')

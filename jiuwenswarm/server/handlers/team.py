@@ -13,11 +13,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from agent_gateway.common.mode_matrix import is_team_mode
+
+from jiuwenswarm.common.i18n import t
 from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.enterprise.team.session_cleanup import (
+    purge_team_control_plane_after_delete,
+    resolve_team_delete_via_control_plane,
+)
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.runtime.session.session_history import (
     read_member_history_records,
@@ -427,6 +433,30 @@ async def handle_team_session_bind(ctx: RequestContext) -> None:
 
         async with TEAM_DELETION_GATE.mutation_lock(team_name):
             TEAM_DELETION_GATE.assert_not_deleting_locked(team_name)
+            from jiuwenswarm.enterprise.team.handlers import ensure_session_team_occupancy
+            from jiuwenswarm.enterprise.team.quota import TeamQuotaExceeded, team_quota_user_message
+
+            try:
+                from jiuwenswarm.infrastructure.db.team_store_actor import run_team_store
+
+                await run_team_store(
+                    ensure_session_team_occupancy,
+                    request,
+                    session_id=session_id,
+                    team_name=existing_binding.team_name,
+                    template_id=existing_binding.template_id,
+                )
+            except TeamQuotaExceeded as exc:
+                from jiuwenswarm.enterprise.config.preferred_language import (
+                    resolve_team_notice_language,
+                )
+
+                raise TeamBindingStoreError(
+                    team_quota_user_message(
+                        exc, language=resolve_team_notice_language(request)
+                    ),
+                    code="QUOTA_EXCEEDED",
+                ) from exc
             binding = binding_store.bind_session(
                 team_name=team_name,
                 session_id=session_id,
@@ -494,10 +524,26 @@ async def handle_team_delete(ctx: RequestContext) -> None:
             metadata=request.metadata,
         )
     else:
+        # The gateway fills user_id into params (tenant query keys); the
+        # owner check keeps the fallback and purge scoped to the caller's
+        # own leftover row.
+        owner_user_id = str(params.get("user_id") or "").strip()
         try:
             result = await services.execution_runtime().delete_team(
                 team_name=team_name,
                 channel_id=request.channel_id,
+            )
+            # Same control-plane contract as the WS worker path
+            # (management/teams.py): when the runtime reports NOT_FOUND the
+            # control-plane row is the existence authority (creation in
+            # flight, or local resources already swept), and a successful
+            # delete purges the rows immediately instead of waiting for the
+            # background sweep. Both steps live in session_cleanup.
+            result = await resolve_team_delete_via_control_plane(
+                result, team_name=team_name, owner_user_id=owner_user_id
+            )
+            await purge_team_control_plane_after_delete(
+                result, team_name=team_name, owner_user_id=owner_user_id
             )
             payload = {
                 "team_name": result.team_name,
@@ -530,20 +576,35 @@ async def handle_team_delete(ctx: RequestContext) -> None:
     await ctx.sink.send_response(resp)
 
 
-async def handle_team_snapshot(ctx: RequestContext) -> None:
-    request = ctx.request
+def _snapshot_tasks(payload: dict[str, Any] | None) -> list[Any]:
+    if not isinstance(payload, dict):
+        return []
+    tasks = payload.get("tasks")
+    return tasks if isinstance(tasks, list) else []
+
+
+async def resolve_team_snapshot(
+    *,
+    session_id: str,
+    requested_team_name: str,
+    channel_id: str,
+    get_session_metadata_fn: Callable[[str], dict[str, Any] | None] | None = None,
+    message_ids: Any = None,
+) -> tuple[dict[str, Any] | None, str, bool | None]:
+    """Resolve one ``team.snapshot`` board for every transport entry point.
+
+    A session can host several teams while ``TeamManager`` keeps only the last
+    monitor per session, so a live board is accepted only when it matches the
+    requested team. Prefer a scoped live monitor, then fall back to ``team.db``.
+    A live board whose roster is still empty is topped up from ``team.db`` and
+    reported as ``live+db`` so the right-side panel stops being empty.
+
+    Returns ``(snapshot, members_source, runtime_available)``.
+    """
     from jiuwenswarm.agents.harness.team import get_team_manager
     from jiuwenswarm.agents.harness.team.handlers.team_monitor_handler import (
         TeamMonitorHandler,
     )
-
-    params = request.params if isinstance(request.params, dict) else {}
-    session_id = str(params.get("session_id") or request.session_id or "").strip()
-    channel_id = request.channel_id or "web"
-    empty_payload = {"members": [], "tasks": [], "team_id": None}
-    # team_name 是调用方点名要看的团队。一个会话可以同时挂多个团队，
-    # 会话级看板只记住最后一个。对不上就不要把别的团队画上来。
-    requested_team_name = str(params.get("team_name") or "").strip()
 
     team_manager = get_team_manager(channel_id)
     monitor_handler = team_manager.get_monitor_handler(session_id) if session_id else None
@@ -556,6 +617,7 @@ async def handle_team_snapshot(ctx: RequestContext) -> None:
 
     snapshot: dict[str, Any] | None = None
     source = "empty"
+    runtime_available: bool | None = True if live_matches_request else None
     if live_matches_request:
         try:
             snapshot = await monitor_handler.get_team_snapshot()
@@ -564,21 +626,37 @@ async def handle_team_snapshot(ctx: RequestContext) -> None:
         except Exception as e:  # noqa: BLE001
             logger.warning("[AgentWebSocketServer] team.snapshot (live) failed: %s", e)
 
-    def _snapshot_tasks(payload: dict[str, Any] | None) -> list[Any]:
-        if not isinstance(payload, dict):
-            return []
-        tasks = payload.get("tasks")
-        return tasks if isinstance(tasks, list) else []
-
-    # 点名的团队还活着，但会话级看板不是它：另开一个只读看板读一次，用完就丢。
-    if snapshot is None and requested_team_name and session_id:
+    # Resolve one exact identity for the runtime probe and DB fallback.
+    # A session monitor may belong to another Team; a replacement worker
+    # may have none. Probe only when the matching live board is missing.
+    snapshot_team_name = requested_team_name
+    if not snapshot_team_name and session_id:
+        snapshot_team_name = str(team_manager.get_active_team_name(session_id) or "").strip()
+        if not snapshot_team_name:
+            metadata_getter = get_session_metadata_fn or _server_global("get_session_metadata")
+            snapshot_team_name = str(
+                (metadata_getter(session_id) or {}).get("team_name") or ""
+            ).strip()
+    if snapshot is None and snapshot_team_name and session_id:
         try:
             from openjiuwen.core.runner.runner import GLOBAL_RUNNER
 
             scoped_monitor = await GLOBAL_RUNNER.get_agent_team_monitor(
-                team_name=requested_team_name,
+                team_name=snapshot_team_name,
                 session_id=session_id,
             )
+            if runtime_available is None:
+                # A running session monitor already proved the runtime is up.
+                runtime_available = scoped_monitor is not None
+                if scoped_monitor is None:
+                    snapshot_getter = getattr(team_manager, "get_runtime_team_snapshot", None)
+                    pending = snapshot_getter().get(session_id, {}) if callable(snapshot_getter) else {}
+                    if (
+                        str(pending.get("team_name") or "").strip() == snapshot_team_name.strip()
+                        and pending.get("state") == "pending"
+                    ):
+                        # An admitted Team is still preparing its monitor.
+                        runtime_available = None
             if scoped_monitor is not None:
                 scoped_snapshot = await TeamMonitorHandler(scoped_monitor, session_id).get_team_snapshot()
                 if scoped_snapshot is not None:
@@ -589,7 +667,7 @@ async def handle_team_snapshot(ctx: RequestContext) -> None:
                 "[AgentWebSocketServer] team.snapshot (scoped live) failed: "
                 "session_id=%s team_name=%s error=%s",
                 session_id,
-                requested_team_name,
+                snapshot_team_name,
                 e,
             )
 
@@ -600,15 +678,7 @@ async def handle_team_snapshot(ctx: RequestContext) -> None:
     # title/content. Fall back whenever live has no tasks.
     needs_db = snapshot is None or not _snapshot_tasks(snapshot)
     if needs_db and session_id:
-        team_name = requested_team_name
-        if not team_name:
-            team_name = str(
-                team_manager.get_active_team_name(session_id) or ""
-            ).strip()
-        if not team_name:
-            team_name = str(
-                (_server_global("get_session_metadata")(session_id) or {}).get("team_name") or ""
-            ).strip()
+        team_name = snapshot_team_name
         if team_name:
             try:
                 db_snapshot = await TeamMonitorHandler.get_team_snapshot_from_db(
@@ -629,22 +699,102 @@ async def handle_team_snapshot(ctx: RequestContext) -> None:
             if db_snapshot is not None and (
                 snapshot is None or _snapshot_tasks(db_snapshot)
             ):
-                snapshot = db_snapshot
+                # A DB board without members must not drop the live members.
+                if not db_snapshot.get("members") and snapshot is not None:
+                    snapshot = {**db_snapshot, "members": snapshot.get("members") or []}
+                else:
+                    snapshot = db_snapshot
                 source = "db"
 
+    # Roster rows are written before ``team.runtime_ready`` while tasks may
+    # already be on the live board, so a live snapshot can carry tasks and no
+    # members. Top up the roster from DB separately instead of leaving the
+    # right-side panel empty until the next page refresh.
+    live_roster_empty = (
+        snapshot is not None
+        and not snapshot.get("members")
+        and source in ("live", "live-scoped")
+    )
+    if live_roster_empty and session_id and snapshot_team_name:
+        try:
+            db_members = await TeamMonitorHandler.get_member_list_from_db(
+                snapshot_team_name, exclude_leader=True
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "[AgentWebSocketServer] team.snapshot (db members) failed: "
+                "session_id=%s team_name=%s error=%s",
+                session_id,
+                snapshot_team_name,
+                e,
+            )
+            db_members = None
+        if db_members:
+            snapshot = {**snapshot, "members": db_members}
+            source = "live+db"
+
+    if snapshot is not None and isinstance(message_ids, list):
+        ids = list(dict.fromkeys(value for value in message_ids if isinstance(value, str) and value))[:100]
+        try:
+            snapshot["message_deliveries"] = await TeamMonitorHandler.get_message_delivery_states(
+                session_id, str(snapshot.get("team_id") or snapshot_team_name), ids,
+            ) if ids else []
+        except Exception:
+            logger.warning("[TeamSnapshot] delivery metadata unavailable for %s", session_id, exc_info=True)
+
+    return snapshot, source, runtime_available
+
+
+async def handle_team_snapshot(ctx: RequestContext) -> None:
+    request = ctx.request
+    params = request.params if isinstance(request.params, dict) else {}
+    session_id = str(params.get("session_id") or request.session_id or "").strip()
+    channel_id = request.channel_id or "web"
+    empty_payload = {"members": [], "tasks": [], "team_id": None}
+    # team_name 是调用方点名要看的团队。一个会话可以同时挂多个团队，
+    # 会话级看板只记住最后一个。对不上就不要把别的团队画上来。
+    requested_team_name = str(params.get("team_name") or "").strip()
+
+    snapshot, source, runtime_available = await resolve_team_snapshot(
+        session_id=session_id,
+        requested_team_name=requested_team_name,
+        channel_id=channel_id,
+        message_ids=params.get("message_ids"),
+    )
+
+    # A replacement worker can read the old DB's busy/running rows without
+    # having restored any TeamAgent. Do not mutate those historical rows or
+    # infer completion from a ready worker. Expose the independent runtime
+    # probe and whether unfinished work needs an explicit recovery action.
+    unfinished = any(
+        isinstance(task, dict)
+        and task.get("status")
+        and task["status"] not in {"completed", "cancelled", "failed"}
+        for task in _snapshot_tasks(snapshot)
+    )
+    recovery_required = (
+        False if runtime_available else (
+            None if runtime_available is None or snapshot is None else unfinished
+        )
+    )
     payload = {
         **(snapshot or empty_payload),
         "members_source": source if snapshot is not None else "empty",
+        "members_live": source in {"live", "live-scoped"},
+        "runtime_available": runtime_available,
+        "recovery_required": recovery_required,
     }
     members = payload.get("members") if isinstance(payload, dict) else []
     tasks = _snapshot_tasks(payload if isinstance(payload, dict) else None)
     logger.info(
         "[AgentWebSocketServer] team.snapshot session_id=%s source=%s "
-        "tasks_count=%s members_count=%s",
+        "tasks_count=%s members_count=%s runtime_available=%s recovery_required=%s",
         session_id or "-",
         source if snapshot is not None else "empty",
         len(tasks),
         len(members) if isinstance(members, list) else 0,
+        runtime_available,
+        recovery_required,
     )
 
     resp = AgentResponse(
@@ -770,11 +920,20 @@ async def handle_swarmflow_control(ctx: RequestContext) -> None:
             payload={"error": "run_id is required"},
         )
     elif not team_runtime_running:
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            resolve_preferred_language,
+        )
+
         resp = AgentResponse(
             request_id=request.request_id,
             channel_id=channel_id,
             ok=False,
-            payload={"error": "工作流控制不可用，发送一条消息唤醒团队后即可使用。"},
+            payload={
+                "error": t(
+                    "enterprise.team.workflow_unavailable",
+                    language=resolve_preferred_language(),
+                )
+            },
         )
     else:
         run_id = run_id.strip()

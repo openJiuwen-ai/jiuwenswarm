@@ -13,7 +13,7 @@ from openjiuwen.core.single_agent.rail.base import (
 )
 from openjiuwen.harness.rails.base import DeepAgentRail
 
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 from jiuwenswarm.server.runtime.session.session_token_usage import record_session_token_usage
 
 _SUBAGENT_HOOK_MARKER_ATTR = "jiuwenswarm_session_token_usage_hooked"

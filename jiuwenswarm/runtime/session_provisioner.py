@@ -17,11 +17,23 @@ import logging
 import os
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeAlias, TypeVar
 from weakref import WeakValueDictionary
 
+from agent_gateway.common.mode_matrix import is_team_mode
+
+from jiuwenswarm.common import eval_sessions
+from jiuwenswarm.common.eval_mode import NORMAL_MODE
+from jiuwenswarm.runtime.app_role import (
+    APP_ROLE_PROFILE,
+    app_role_team_mode,
+    is_npc_session,
+    normalize_execution_profile,
+    normalize_npc_team,
+    normalize_role_selection,
+)
 from jiuwenswarm.runtime.session_delete import (
     TEAM_DELETION_GATE,
     SessionDeleteResult,
@@ -39,6 +51,8 @@ from jiuwenswarm.runtime.session_lifecycle import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+
+    from agent_gateway.common.model_selection import ModelSelection
 
     from jiuwenswarm.runtime.plan import PlanModeController
     from jiuwenswarm.server.runtime.agent_manager import AgentManager
@@ -109,6 +123,27 @@ def _session_fork_error_code(error: ValueError) -> str:
     return "BAD_REQUEST"
 
 
+def _stored_profile_conflicts(
+    stored: dict[str, Any],
+    execution_profile: str,
+    role_instructions: str,
+    npc_team: dict[str, Any] | None,
+    npc_session: bool,
+    role_selection: dict[str, list[str]],
+) -> bool:
+    """Report whether a stored session profile differs from the requested one."""
+    stored_identity = (
+        stored.get("execution_profile", "default"),
+        stored.get("role_instructions", ""),
+        normalize_npc_team(stored.get("npc_team")),
+        is_npc_session(stored),
+    )
+    return (
+        stored_identity != (execution_profile, role_instructions, npc_team, npc_session)
+        or stored.get("role_selection", {}) != role_selection
+    )
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SessionCreateInput:
     """Normalized business input for create; contains no transport objects.
@@ -122,6 +157,7 @@ class SessionCreateInput:
     requested_session_id: str | None = None
     previous_session_id: str = ""
     create_token: str = ""
+    permissions_profile: str | None = None
     persist_session: bool = False
     persist_session_supplied: bool = False
     mode: str = "agent"
@@ -137,11 +173,22 @@ class SessionCreateInput:
     user_id: str = ""
     model_name: str = ""
     model_selection: dict[str, Any] | None = None
+    model_mode: str | None = None
     moa_enabled: bool | None = None
+    moa_model_enabled: bool | None = None
     cron_id: str = ""
     client_app: str = ""
+    execution_profile: str = "default"
+    role_instructions: str = ""
+    npc_team: dict[str, Any] | None = None
+    role_tools: list[str] | None = None
+    role_mcp: list[str] | None = None
+    role_app_instance: dict[str, str] | None = field(default=None, repr=False)
+    npc_session: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.role_instructions, str):
+            raise SessionProvisionError("role_instructions must be text", code="BAD_REQUEST")
         if self.client_app:
             # A client app creates its conversations with its id as ``client_app``.
             from jiuwenswarm.server.client_attachments.registry import client_apps
@@ -153,10 +200,20 @@ class SessionCreateInput:
         _require_bool("persist_session_supplied", self.persist_session_supplied)
         _require_bool("is_swarm", self.is_swarm)
         _require_bool("team_hint", self.team_hint)
+        _require_bool("npc_session", self.npc_session)
         _require_optional_bool("moa_enabled", self.moa_enabled)
+        _require_optional_bool("moa_model_enabled", self.moa_model_enabled)
+        from jiuwenswarm.common.model_selection_store import validate_model_mode
+
+        selection_type = None
         if self.model_selection is not None:
             from agent_gateway.common.model_selection import ModelSelection
-            ModelSelection.model_validate(self.model_selection)
+
+            selection_type = ModelSelection.model_validate(self.model_selection).type
+        try:
+            validate_model_mode(self.model_mode, selection_type)
+        except ValueError as exc:
+            raise SessionProvisionError(str(exc), code="BAD_REQUEST") from exc
         _require_optional_bool("work_mode_explicit", self.work_mode_explicit)
 
 
@@ -204,8 +261,13 @@ class SessionCreateResult:
     prewarm_status: str
     created: bool
     canonical_mode: str
+    permission_selection: dict[str, Any] | None = None
     explicit_id_compatibility: bool = False
     moa_enabled: bool = False
+    moa_model_enabled: bool = True
+    execution_profile: str = "default"
+    npc_session: bool = False
+    session_equipment: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         _require_bool("persist_session", self.persist_session)
@@ -226,6 +288,7 @@ class SessionSwitchResult:
     mode: str
     switched: bool = True
     moa_enabled: bool = False
+    moa_model_enabled: bool = True
 
     def __post_init__(self) -> None:
         _require_bool("switched", self.switched)
@@ -240,6 +303,7 @@ class SessionForkResult:
     session_id: str
     title: str
     moa_enabled: bool = False
+    moa_model_enabled: bool = True
 
 
 SessionProvisionInput: TypeAlias = (
@@ -258,10 +322,11 @@ class SessionProvisionError(RuntimeError):
     include both coded validation failures and uncoded internal failures.
     """
 
-    def __init__(self, message: str, *, code: str | None = None) -> None:
+    def __init__(self, message: str, *, code: str | None = None, detail_key: str | None = None) -> None:
         super().__init__(message)
         self.message = message
         self.code = code
+        self.detail_key = detail_key
 
 
 class SessionProvisionState(str, Enum):
@@ -624,13 +689,69 @@ class RuntimeSessionProvisioner:
         external_lock: asyncio.Lock | None = None
         external_lock_acquired = False
         claimed_session_id: str | None = None
+        created_id: str | None = None
         try:
+            try:
+                execution_profile, role_instructions = normalize_execution_profile(
+                    provision_input.execution_profile, provision_input.role_instructions,
+                )
+                npc_team: dict[str, Any] | None = None
+                try:
+                    role_selection = normalize_role_selection(provision_input.role_tools, provision_input.role_mcp)
+                    use_defaults = (
+                        execution_profile == APP_ROLE_PROFILE
+                        and provision_input.role_app_instance is not None
+                        and provision_input.role_mcp is None
+                    )
+                    supports_defaults = (
+                        provision_input.npc_team is None or provision_input.mode == "team"
+                        or is_team_mode(provision_input.mode)
+                    )
+                    if use_defaults and supports_defaults:
+                        from jiuwenswarm.extensions.app_market.app_mcp import role_defaults
+
+                        role_selection.update(role_defaults(provision_input.user_id, provision_input.role_app_instance))
+                    elif provision_input.role_app_instance is not None and any(
+                        name.startswith("app:") for name in role_selection.get("mcp", [])
+                    ):
+                        from jiuwenswarm.extensions.app_market.app_mcp import bind_role
+
+                        role_selection["app_instance"] = bind_role(
+                            provision_input.user_id, provision_input.role_app_instance,
+                        )
+                except ValueError as exc:
+                    raise SessionProvisionError(
+                        str(exc), code="BAD_REQUEST", detail_key="appMarket.roleSelectionInvalid",
+                    ) from exc
+                if role_selection and execution_profile != APP_ROLE_PROFILE:
+                    raise SessionProvisionError(
+                        "tool selection requires app_role",
+                        code="BAD_REQUEST",
+                        detail_key="appMarket.roleSelectionInvalid",
+                    )
+                if execution_profile == "app_role":
+                    npc_team = normalize_npc_team(provision_input.npc_team)
+                elif provision_input.npc_team is not None:
+                    raise ValueError("npc_team requires execution_profile='app_role'")
+            except ValueError as exc:
+                raise SessionProvisionError(str(exc), code="BAD_REQUEST") from exc
+            npc_session = provision_input.npc_session or execution_profile == APP_ROLE_PROFILE
+            app_role_unsupported = (
+                provision_input.persist_session
+                or provision_input.cron_id
+                or provision_input.moa_enabled is True
+            )
+            if execution_profile == "app_role" and app_role_unsupported:
+                raise SessionProvisionError(
+                    "app_role does not support persistent memory, cron or enhanced agent execution"
+                )
             from jiuwenswarm.server.runtime.session.session_history import (
                 is_valid_session_id,
             )
             from jiuwenswarm.server.runtime.session.session_metadata import (
                 get_session_metadata,
                 init_session_metadata,
+                session_equipment_from_metadata,
             )
 
             if explicit_tui_session:
@@ -657,6 +778,8 @@ class RuntimeSessionProvisioner:
                 "team": provision_input.team_hint,
                 "previous_mode": provision_input.previous_mode,
             }
+            if channel_id.lower() == "tui" and params.get("work_mode") == "work" and not params.get("project_dir"):
+                params["cwd"] = ""
             existing_metadata = (
                 get_session_metadata(requested_session_id)
                 if explicit_tui_session
@@ -681,10 +804,11 @@ class RuntimeSessionProvisioner:
                         code="CONFLICT",
                     )
                 persist_session = stored_persist
-                for field in ("project_id", "project_dir", "work_mode", "mode"):
-                    value = existing_metadata.get(field)
-                    if isinstance(value, str) and value.strip():
-                        params[field] = value.strip()
+                for key in ("project_id", "project_dir", "work_mode", "mode"):
+                    value = existing_metadata.get(key)
+                    if isinstance(value, str):
+                        params[key] = value.strip()
+                params["cwd"] = str(existing_metadata.get("project_dir") or "")
             elif explicit_tui_session and not self._uses_projectless_workspace(
                 params, channel_id
             ):
@@ -742,16 +866,18 @@ class RuntimeSessionProvisioner:
                 if provision_input.work_mode_explicit is not None
                 else binding.has_explicit_work_mode
             )
+            workspace_snapshot = None
             if not is_default_project_id(project_id):
-                project = project_store.get_project_by_id(
-                    project_id,
-                    cache_bust=True,
-                )
-                if project is None:
+                project = project_store.get_binding_project(project_id)
+                if project is None or project.hidden:
                     raise SessionProvisionError(
                         f"project not found: {project_id}",
                         code="NOT_FOUND",
                     )
+                if channel_id == "web" and project.project_dir:
+                    project_dir = project.project_dir
+                    workspace_snapshot = project_store.project_workspace_snapshot(project)
+
                 project_work_mode = project.work_mode or DEFAULT_WEB_WORK_MODE
                 if has_explicit_work_mode and project_work_mode != binding.work_mode:
                     raise SessionProvisionError(
@@ -766,8 +892,7 @@ class RuntimeSessionProvisioner:
             else:
                 final_work_mode = binding.work_mode
 
-            from agent_gateway.common.mode_matrix import resolve_request_mode
-            from jiuwenswarm.runtime.request import resolve_agent_request_mode
+            from jiuwenswarm.runtime.request import resolve_runtime_mode
 
             params.update(
                 {
@@ -776,19 +901,58 @@ class RuntimeSessionProvisioner:
                     "work_mode": final_work_mode,
                 }
             )
-            resolved = resolve_request_mode(
+            if npc_team is not None and params["mode"] == "team":
+                params["mode"] = app_role_team_mode(final_work_mode)
+            resolved = resolve_runtime_mode(
                 params,
-                resolve_agent_request_mode,
                 work_mode=final_work_mode,
             )
             canonical_mode = resolved.canonical_mode
             is_swarm = provision_input.is_swarm or resolved.is_team
+            from jiuwenswarm.agents.harness.ptc.config import validate_ptc_request_gate
+
+            ptc_gate_failure = validate_ptc_request_gate(canonical_mode)
+            if ptc_gate_failure is not None:
+                gate_code, gate_message = ptc_gate_failure
+                raise SessionProvisionError(gate_message, code=gate_code)
+            from jiuwenswarm.enterprise import is_enterprise
+
+            if execution_profile == APP_ROLE_PROFILE and is_swarm:
+                if role_selection and is_enterprise():
+                    raise SessionProvisionError(
+                        "app_role Team does not support tool selection", code="BAD_REQUEST",
+                        detail_key="appMarket.roleSelectionInvalid",
+                    )
+                from agent_gateway.common.mode_matrix import NEW_TEAM_CODE_NORMAL, NEW_TEAM_WORK_NORMAL
+                from openjiuwen.agent_teams.constants import RESERVED_MEMBER_NAMES
+
+                if npc_team is None or canonical_mode not in {NEW_TEAM_WORK_NORMAL, NEW_TEAM_CODE_NORMAL}:
+                    raise SessionProvisionError(
+                        "app_role Team requires a roster and normal Team mode", code="BAD_REQUEST"
+                    )
+                if any(member["name"] in RESERVED_MEMBER_NAMES | {"leader"} for member in npc_team["members"]):
+                    raise SessionProvisionError("NPC Team member name is reserved", code="BAD_REQUEST")
+            if channel_id == "ag-ui":
+                ordinary_work = final_work_mode == "work" and canonical_mode in {"agent", "agent.work.normal"}
+                if not ordinary_work or is_swarm or provision_input.cron_id:
+                    raise SessionProvisionError("AG-UI requires an ordinary Work session", code="BAD_REQUEST")
             from jiuwenswarm.common.config import get_config
             from agent_gateway.common.model_selection import ModelSelection
-            from jiuwenswarm.server.runtime.moa_runtime import effective_moa_enabled, resolve_moa_settings
+            from jiuwenswarm.server.runtime.moa_runtime import resolve_moa_settings
+            from jiuwenswarm.server.runtime.model_group_failover import (
+                resolve_model_group_failover,
+                resolve_model_group_mode,
+            )
 
             raw_selection = provision_input.model_selection or existing_metadata.get("model_selection")
             selection = ModelSelection.model_validate(raw_selection) if raw_selection is not None else None
+            stored_moa_model_enabled = existing_metadata.get("moa_model_enabled")
+            if provision_input.moa_model_enabled is not None:
+                moa_model_enabled = provision_input.moa_model_enabled
+            elif isinstance(stored_moa_model_enabled, bool):
+                moa_model_enabled = stored_moa_model_enabled
+            else:
+                moa_model_enabled = True
             try:
                 if provision_input.cron_id and selection is not None:
                     if selection.type != "model":
@@ -797,18 +961,27 @@ class RuntimeSessionProvisioner:
 
                     selection = ModelSelectionResolver().restore(selection)
                 config_snapshot = get_config()
-                moa_enabled = effective_moa_enabled(
+                group_mode = resolve_model_group_mode(
                     config_snapshot, selection, mode=canonical_mode,
                     is_cron=bool(provision_input.cron_id),
+                    moa_model_enabled=moa_model_enabled,
                 )
+                if execution_profile == "app_role":
+                    group_mode = "none"
+                moa_enabled = group_mode == "moa"
+                failover_enabled = group_mode == "failover"
                 if moa_enabled:
                     resolve_moa_settings(config_snapshot, selection)
+                elif failover_enabled:
+                    resolve_model_group_failover(config_snapshot, selection)
             except (ValueError, RuntimeError) as exc:
                 raise SessionProvisionError(str(exc), code=getattr(exc, "code", "BAD_REQUEST")) from exc
             prewarm_eligible = (
                 not is_swarm
-                and not (provision_input.cron_id and channel_id == "web")
+                and not provision_input.cron_id
+                and not npc_session
                 and not moa_enabled
+                and not failover_enabled
                 # A pooled agent is built before its conversation exists;
                 # a client app's conversation is built for its app.
                 and not provision_input.client_app
@@ -819,8 +992,11 @@ class RuntimeSessionProvisioner:
                     "code.normal",
                     "agent.work.normal",
                     "agent.code.normal",
+                    NORMAL_MODE,
                 }
-                and self._is_prewarm_model_eligible(provision_input.model_name)
+                and resolved.manager_mode in {NORMAL_MODE, "code" if final_work_mode == "code" else "agent"}
+                and (canonical_mode != NORMAL_MODE or bool(project_dir))
+                and self._is_prewarm_model_eligible(provision_input.model_name, selection, config_snapshot)
             )
 
             if explicit_tui_session:
@@ -831,6 +1007,19 @@ class RuntimeSessionProvisioner:
                 create_token = str(provision_input.create_token or "").strip()
                 if not create_token:
                     raise SessionProvisionError("create_token is required")
+                from jiuwenswarm.common.permission_mode import PERMISSION_PROFILES
+
+                chosen = provision_input.permissions_profile
+                permission_session = (
+                    channel_id == "web" and final_work_mode in {"work", "code"}
+                    and execution_profile == "default" and not is_enterprise()
+                )
+                valid_profile = permission_session and isinstance(chosen, str) and chosen in PERMISSION_PROFILES
+                if chosen is not None and not valid_profile:
+                    raise SessionProvisionError("invalid permissions_profile for this session")
+                profile_claim = {
+                    "permission_create_intent": (str(provision_input.user_id or ""), chosen)
+                } if permission_session else {}
                 claim = await self._agent_manager.claim_prewarmed_session(
                     channel_id=channel_id,
                     project_id=project_id,
@@ -840,21 +1029,38 @@ class RuntimeSessionProvisioner:
                     persist_session=persist_session,
                     prewarm_eligible=prewarm_eligible,
                     create_token=create_token,
+                    execution_profile=execution_profile,
+                    role_instructions=role_instructions,
+                    npc_team=npc_team,
+                    role_selection=role_selection,
+                    npc_session=npc_session,
+                    **({"mode": NORMAL_MODE} if canonical_mode == NORMAL_MODE else {}),
                     **({"moa_enabled": True} if moa_enabled else {}),
+                    **profile_claim,
                 )
                 session_id = claim.session_id
                 claimed_session_id = session_id
                 prewarm_hit = claim.prewarm_hit
                 prewarm_status = claim.prewarm_status
 
-            from jiuwenswarm.common.utils import get_agent_sessions_dir
+            from jiuwenswarm.common.paths import get_agent_sessions_dir
 
-            metadata_exists = (
+            metadata_exists = eval_sessions.read(session_id) is not None or (
                 get_agent_sessions_dir() / session_id / "metadata.json"
             ).is_file()
+            if metadata_exists and explicit_tui_session:
+                stored_profile = get_session_metadata(session_id)
+                if _stored_profile_conflicts(
+                    stored_profile, execution_profile, role_instructions, npc_team, npc_session, role_selection,
+                ):
+                    raise SessionProvisionError("session execution profile cannot change")
             if metadata_exists and not explicit_tui_session:
                 self._agent_manager.activate_session_prewarm(session_id)
                 stored = get_session_metadata(session_id)
+                if _stored_profile_conflicts(
+                    stored, execution_profile, role_instructions, npc_team, npc_session, role_selection,
+                ):
+                    raise SessionProvisionError("create_token conflicts with the session execution profile")
                 result = SessionCreateResult(
                     channel_id=channel_id,
                     session_id=session_id,
@@ -867,6 +1073,11 @@ class RuntimeSessionProvisioner:
                     created=False,
                     canonical_mode=canonical_mode,
                     moa_enabled=stored.get("moa_enabled") is True,
+                    moa_model_enabled=stored.get("moa_model_enabled") is not False,
+                    execution_profile=execution_profile,
+                    npc_session=npc_session,
+                    permission_selection=stored.get("permission_selection"),
+                    session_equipment=session_equipment_from_metadata(stored) or None,
                 )
                 return self._stage_create_result(
                     result,
@@ -876,6 +1087,14 @@ class RuntimeSessionProvisioner:
 
             session_created = not metadata_exists
             if session_created:
+                created_id = session_id
+                permission_selection = None
+                if not explicit_tui_session and permission_session:
+                    from jiuwenswarm.common.config import get_config
+                    from jiuwenswarm.common.permission_mode import permission_profile
+
+                    profile = chosen if chosen is not None else permission_profile(get_config().get("permissions"))
+                    permission_selection = {"profile": profile, "revision": 0}
                 channel_metadata = None
                 if channel_id.lower() == "tui":
                     workspace = str(provision_input.cwd or project_dir or "").strip()
@@ -887,35 +1106,102 @@ class RuntimeSessionProvisioner:
                             "cwd": workspace,
                             "project_dir": project_dir or workspace,
                         }
-                init_session_metadata(
-                    session_id=session_id,
-                    channel_id=channel_id,
-                    user_id=str(provision_input.user_id or "").strip(),
-                    title=provision_input.title,
-                    mode=canonical_mode,
-                    project_dir=project_dir,
-                    project_id=project_id,
-                    persist_session=persist_session,
-                    work_mode=final_work_mode,
-                    model=str(provision_input.model_name or "").strip(),
-                    moa_enabled=moa_enabled,
-                    cron_id=str(provision_input.cron_id or "").strip(),
-                    channel_metadata=channel_metadata,
-                    client_app=provision_input.client_app,
-                )
+                # NPC member sessions are created inside the leader's creation
+                # transaction: ids are claimed first, the leader metadata is
+                # written once with the bindings, then each member metadata is
+                # initialized. A failure removes everything written so far so a
+                # retry cannot hit orphan member sessions.
+                member_sessions: dict[str, str] = {}
+                written_member_sessions: list[str] = []
+                if npc_team is not None and not is_swarm:
+                    for member in npc_team["members"]:
+                        member_sessions[member["name"]] = (
+                            await self._agent_manager.create_session(
+                                channel_id=channel_id,
+                                session_id=None,
+                            )
+                        )
+                try:
+                    init_session_metadata(
+                        session_id=session_id,
+                        channel_id=channel_id,
+                        user_id=str(provision_input.user_id or "").strip(),
+                        title=provision_input.title,
+                        mode=canonical_mode,
+                        project_dir=project_dir,
+                        project_id=project_id,
+                        workspace_snapshot=workspace_snapshot,
+                        persist_session=persist_session,
+                        work_mode=final_work_mode,
+                        model=str(provision_input.model_name or "").strip(),
+                        model_mode=provision_input.model_mode,
+                        model_selection=(
+                            selection.model_dump() if provision_input.model_mode is not None else None
+                        ),
+                        moa_enabled=moa_enabled,
+                        moa_model_enabled=moa_model_enabled,
+                        cron_id=str(provision_input.cron_id or "").strip(),
+                        channel_metadata=channel_metadata,
+                        client_app=provision_input.client_app,
+                        execution_profile=execution_profile,
+                        role_instructions=role_instructions,
+                        npc_team=npc_team,
+                        role_selection=role_selection,
+                        npc_member_sessions=member_sessions,
+                        npc_session=npc_session,
+                        permission_selection=permission_selection,
+                    )
+                    if member_sessions:
+                        leader_user_id = str(provision_input.user_id or "").strip()
+                        leader_model = str(provision_input.model_name or "").strip()
+                        for member in npc_team["members"]:
+                            member_title = member["title"] or " · ".join(
+                                part for part in (provision_input.title.strip(), member["name"]) if part
+                            )
+                            init_session_metadata(
+                                session_id=member_sessions[member["name"]],
+                                channel_id=channel_id,
+                                user_id=leader_user_id,
+                                title=member_title,
+                                mode=canonical_mode,
+                                project_dir=project_dir,
+                                project_id=project_id,
+                                workspace_snapshot=workspace_snapshot,
+                                persist_session=False,
+                                work_mode=final_work_mode,
+                                model=leader_model,
+                                moa_enabled=False,
+                                execution_profile=APP_ROLE_PROFILE,
+                                role_instructions=member["role_instructions"],
+                                npc_member={
+                                    "leader_session_id": session_id,
+                                    "name": member["name"],
+                                },
+                            )
+                            written_member_sessions.append(member_sessions[member["name"]])
+                except BaseException:
+                    self._remove_created_session_dirs(
+                        [session_id, *written_member_sessions, *member_sessions.values()]
+                    )
+                    raise
                 if not explicit_tui_session:
                     self._agent_manager.activate_session_prewarm(session_id)
 
-            if provision_input.model_selection is not None:
+            mode_written_at_create = session_created and provision_input.model_mode is not None
+            if provision_input.model_selection is not None and not mode_written_at_create:
                 from jiuwenswarm.server.runtime.session.model_selection_store import set_session_model_selection
 
-                set_session_model_selection(session_id, selection)
+                if provision_input.model_mode is None:
+                    set_session_model_selection(session_id, selection)
+                else:
+                    set_session_model_selection(session_id, selection, model_mode=provision_input.model_mode)
             switch_context, dispatch_signals = await self._prepare_create_owner(
                 channel_id=channel_id,
                 session_id=session_id,
                 previous_session_id=previous_session_id,
                 params={**params, "mode": canonical_mode},
             )
+            metadata = get_session_metadata(session_id)
             result = SessionCreateResult(
                 channel_id=channel_id,
                 session_id=session_id,
@@ -927,8 +1213,13 @@ class RuntimeSessionProvisioner:
                 prewarm_status=prewarm_status,
                 created=session_created,
                 canonical_mode=canonical_mode,
+                permission_selection=metadata.get("permission_selection"),
                 explicit_id_compatibility=explicit_tui_session,
                 moa_enabled=moa_enabled,
+                moa_model_enabled=moa_model_enabled,
+                execution_profile=execution_profile,
+                npc_session=npc_session,
+                session_equipment=session_equipment_from_metadata(metadata) or None,
             )
             return self._stage_create_result(
                 result,
@@ -939,6 +1230,8 @@ class RuntimeSessionProvisioner:
                 previous_session_id=previous_session_id,
             )
         except BaseException as primary_error:
+            if created_id is not None:
+                eval_sessions.release(created_id)
             try:
                 if claimed_session_id is not None:
                     await self._agent_manager.release_session_prewarm_claim(
@@ -978,6 +1271,8 @@ class RuntimeSessionProvisioner:
             nonlocal finalized
             if finalized:
                 return
+            if result.created:
+                eval_sessions.release(result.session_id)
             if claimed_session_id is not None:
                 await self._agent_manager.release_session_prewarm_claim(
                     claimed_session_id
@@ -1015,6 +1310,51 @@ class RuntimeSessionProvisioner:
             commit_attempt_is_terminal=True,
         )
 
+    async def _delete_npc_member_sessions(
+        self,
+        member_sessions: dict[str, str],
+        *,
+        channel_id: str,
+        quiesce_session: Callable[..., Awaitable[None]],
+        dispose_session: Callable[..., Awaitable[None]],
+    ) -> None:
+        """Cascade-delete NPC member sessions after their leader was deleted.
+
+        Failures never fail the leader's delete; the member sessions remain
+        ordinary sessions that a later delete can still remove.
+        """
+        for member_name, member_sid in member_sessions.items():
+            try:
+                await self.delete_session(
+                    channel_id=channel_id,
+                    session_id=str(member_sid or "").strip(),
+                    quiesce_session=quiesce_session,
+                    dispose_session=dispose_session,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "NPC member cascade delete failed (member=%s sid=%s): %s",
+                    member_name,
+                    member_sid,
+                    exc,
+                )
+
+    @staticmethod
+    def _remove_created_session_dirs(session_ids: list[str]) -> None:
+        """Best-effort removal of half-written session dirs after a failed create."""
+        from jiuwenswarm.common.paths import get_agent_sessions_dir
+
+        root = get_agent_sessions_dir()
+        for sid in dict.fromkeys(session_ids):
+            if not sid:
+                continue
+            try:
+                shutil.rmtree(root / sid)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                logger.warning("Failed to remove half-created session dir %s: %s", sid, exc)
+
     @staticmethod
     def _log_create_kvc_failure(task: asyncio.Task[None]) -> None:
         if task.cancelled():
@@ -1044,8 +1384,6 @@ class RuntimeSessionProvisioner:
         previous_session_id: str,
         params: dict[str, object],
     ) -> tuple[SessionLifecycleTarget, SessionLifecycleTarget | None]:
-        from agent_gateway.common.mode_matrix import is_team_mode
-
         mode = str(params.get("mode") or "agent.plan")
         target_is_team = bool(params.get("team")) or is_team_mode(mode)
         target = SessionLifecycleTarget(
@@ -1082,7 +1420,7 @@ class RuntimeSessionProvisioner:
         previous: SessionLifecycleTarget | None,
         view_id: str,
     ) -> None:
-        participants = self._participant_registry.snapshot_activity()
+        participants = self._participant_registry.snapshot_foreground()
         if not participants:
             self._participant_registry.remember_target(target)
             return
@@ -1140,18 +1478,25 @@ class RuntimeSessionProvisioner:
         return manager_mode in {"agent", "code"}
 
     @staticmethod
-    def _is_prewarm_model_eligible(model_name: str) -> bool:
+    def _is_prewarm_model_eligible(model_name: str, selection: ModelSelection | None, config: dict) -> bool:
+        if selection is not None:
+            from jiuwenswarm.common.model_catalog import ModelCatalog
+            from jiuwenswarm.common.model_errors import ModelSelectionError
+            from jiuwenswarm.common.model_routing_registry import ModelExecutionContext, ModelSelectionResolver
+
+            try:
+                default = ModelSelectionResolver(ModelCatalog(config)).choose(None, ModelExecutionContext())
+            except ModelSelectionError:
+                return False
+            return selection == default
         requested = str(model_name or "").strip()
         if not requested:
             return True
-        from jiuwenswarm.common.config import get_config, get_default_models
-        from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import (
-            is_skill_retrieval_enabled,
-        )
+        from jiuwenswarm.common.config import get_default_models
 
-        config = get_config()
-        if not is_skill_retrieval_enabled(config):
-            return True
+        groups = config.get("models", {}).get("groups") or []
+        if any(isinstance(group, dict) and group.get("enabled", True) and group.get("is_default") for group in groups):
+            return False
         first_identifiers: set[str] | None = None
         selected_identifiers: set[str] | None = None
         name_counts: dict[str, int] = {}
@@ -1195,7 +1540,6 @@ class RuntimeSessionProvisioner:
                 code="BAD_REQUEST",
             )
 
-        from agent_gateway.common.mode_matrix import is_team_mode
         from jiuwenswarm.runtime.request import resolve_agent_request_mode
 
         _, _, resolved_mode = resolve_agent_request_mode(provision_input.mode)
@@ -1266,6 +1610,7 @@ class RuntimeSessionProvisioner:
             session_id=target_session_id,
             mode=resolved_mode,
             moa_enabled=target_metadata.get("moa_enabled") is True,
+            moa_model_enabled=target_metadata.get("moa_model_enabled") is not False,
         )
         return self._stage_session_provision(
             result,
@@ -1309,6 +1654,16 @@ class RuntimeSessionProvisioner:
             )
 
         try:
+            from jiuwenswarm.server.runtime.agent_adapter.external_harness_helpers import (
+                check_external_harness_fork,
+            )
+
+            # Refuse a copy of an External Harness session before anything is created or copied.
+            check_external_harness_fork(
+                source_session_id,
+                at_message=has_message_cutoff,
+                session_equipment_override=provision_input.session_equipment_override,
+            )
             if not target_session_id:
                 target_session_id = await self._agent_manager.create_session(
                     channel_id=channel_id,
@@ -1338,9 +1693,25 @@ class RuntimeSessionProvisioner:
                 )
             if provision_input.session_equipment_override is not None:
                 fork_kwargs["session_equipment_override"] = provision_input.session_equipment_override
+            from jiuwenswarm.server.runtime.agent_adapter.external_harness_helpers import (
+                fork_external_harness_session,
+            )
+
             fork_result = fork_session(
                 **fork_kwargs,
             )
+            try:
+                # A copy of an External Harness session resumes from a fork
+                # of the source's CLI session, bound to the same expert.
+                await fork_external_harness_session(
+                    source_session_id,
+                    target_session_id,
+                    at_message=has_message_cutoff,
+                    session_equipment_override=provision_input.session_equipment_override,
+                )
+            except BaseException:
+                self._remove_created_session_dirs([target_session_id])
+                raise
 
             agent = self._agent_manager.get_agent_nowait(channel_id)
             deep_agent = None
@@ -1393,6 +1764,7 @@ class RuntimeSessionProvisioner:
             session_id=str(fork_result.get("session_id") or target_session_id),
             title=str(fork_result.get("title") or ""),
             moa_enabled=fork_result.get("moa_enabled") is True,
+            moa_model_enabled=fork_result.get("moa_model_enabled") is not False,
         )
         return self._stage_session_provision(
             result,
@@ -1487,7 +1859,7 @@ class RuntimeSessionProvisioner:
         """Delete one Session while preserving the established transaction."""
         target = str(session_id or "").strip()
 
-        from jiuwenswarm.common.utils import get_agent_sessions_dir
+        from jiuwenswarm.common.paths import get_agent_sessions_dir
         from jiuwenswarm.server.runtime.session.session_history import (
             resolve_session_dir,
         )
@@ -1536,6 +1908,7 @@ class RuntimeSessionProvisioner:
                 code="BAD_REQUEST",
                 message="session is not a directory",
             )
+        had_ptc_store = (session_dir / "ptc_store").exists() if session_dir.exists() else False
 
         # Keep one participant for the whole transaction.  AgentServer only
         # replaces this dependency while constructing/rebuilding Runtime, but
@@ -1551,7 +1924,6 @@ class RuntimeSessionProvisioner:
         if checkpoint_error is not None:
             return checkpoint_error
 
-        from agent_gateway.common.mode_matrix import is_team_mode
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
         )
@@ -1630,6 +2002,9 @@ class RuntimeSessionProvisioner:
                 await self._prepare_delete_lifecycle(target, delete_lifecycle)
                 lifecycle_prepared = True
 
+            from jiuwenswarm.server.runtime import tool_revert_runtime
+
+            await tool_revert_runtime.drain_reverts(target)
             if not session_dir.exists() and (recovering_delete or commit_pending):
                 deleted = True
             elif is_team_session:
@@ -1668,8 +2043,23 @@ class RuntimeSessionProvisioner:
 
                 await Runner.release(result.session_id)
                 deleted = True
-            if deleted and session_dir.exists():
-                shutil.rmtree(session_dir)
+            if deleted:
+                # Journalled deletes reclaim snapshots after runtime_deleted is checkpointed.
+                if not recovering_delete:
+                    await tool_revert_runtime.delete_session(target)
+                if session_dir.exists():
+                    shutil.rmtree(session_dir)
+            if deleted and had_ptc_store:
+                from jiuwenswarm.agents.harness.ptc.store.manager import evict_ptc_store_cache
+
+                evict_ptc_store_cache(target)
+            if deleted and isinstance(metadata.get("npc_member_sessions"), dict):
+                await self._delete_npc_member_sessions(
+                    metadata["npc_member_sessions"],
+                    channel_id=result.channel_id or "",
+                    quiesce_session=quiesce_session,
+                    dispose_session=dispose_session,
+                )
             if deleted and recovering_delete:
                 lifecycle_update("session", target, phase="cleanup")
         except BaseException as exc:
@@ -1895,8 +2285,7 @@ class RuntimeSessionProvisioner:
         *,
         binding_session_ids: tuple[str, ...],
     ) -> list[str]:
-        from agent_gateway.common.mode_matrix import is_team_mode
-        from jiuwenswarm.common.utils import get_agent_sessions_dir
+        from jiuwenswarm.common.paths import get_agent_sessions_dir
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
         )
@@ -1930,6 +2319,11 @@ class RuntimeSessionProvisioner:
         gate_lock: asyncio.Lock,
         created_marker: bool,
     ) -> TeamDeleteResult:
+        from jiuwenswarm.server.runtime.session import lifecycle as session_lifecycle
+        from jiuwenswarm.server.runtime.session import (
+            session_history,
+            session_metadata,
+        )
         from jiuwenswarm.server.runtime.session.lifecycle import session_paths
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
@@ -2021,7 +2415,10 @@ class RuntimeSessionProvisioner:
                 await self._release_participants(entered, target)
 
             destructive_started = True
-            for _result, target, _entered in operations:
+            from jiuwenswarm.server.runtime import tool_revert_runtime
+
+            for result, target, _entered in operations:
+                await tool_revert_runtime.drain_reverts(result.session_id)
                 await controller.dispose_after_resource_release(
                     target,
                     reason="team.delete: ",
@@ -2073,6 +2470,27 @@ class RuntimeSessionProvisioner:
             active_path, archived_path = session_paths(result.session_id)
             session_dir = archived_path if archived_path.exists() else active_path
             try:
+                flushed_history = await asyncio.to_thread(
+                    session_history.flush_pending_writes, 10
+                )
+                # History writes also refresh metadata, so drain metadata after
+                # history. Then fence writers so a late queued write cannot
+                # recreate the deleted Session directory (and legacy binding).
+                flushed_metadata = await asyncio.to_thread(
+                    session_metadata.flush_pending_writes, 10
+                )
+                if not (flushed_history and flushed_metadata):
+                    logger.warning(
+                        "Runtime Team delete proceeding with pending writes: "
+                        "session_id=%s history_flushed=%s metadata_flushed=%s",
+                        result.session_id,
+                        flushed_history,
+                        flushed_metadata,
+                    )
+                await asyncio.to_thread(
+                    session_lifecycle.fence_writes, "session", result.session_id
+                )
+                await tool_revert_runtime.delete_session(result.session_id)
                 if session_dir.exists():
                     shutil.rmtree(session_dir)
                 if result.session_id in lifecycle_prepared:
@@ -2282,13 +2700,14 @@ class RuntimeSessionProvisioner:
                     result.session_id,
                     exc,
                 )
-        if lifecycle_prepared and delete_lifecycle is not None:
-            from jiuwenswarm.server.runtime.session.lifecycle import session_delete_pending
+        from jiuwenswarm.server.runtime import tool_revert_runtime
+        from jiuwenswarm.server.runtime.session.lifecycle import session_delete_pending
 
-            # A failed product delete remains blocked and will be retried. Keep
-            # its prepared heartbeat fence until that operation commits.
-            if session_delete_pending(result.session_id):
-                return
+        # Product deletes are durable and resume on retry; direct deletes can be abandoned.
+        if session_delete_pending(result.session_id):
+            return
+        tool_revert_runtime.unblock_session(result.session_id)
+        if lifecycle_prepared and delete_lifecycle is not None:
             try:
                 await delete_lifecycle.abort_session_delete(
                     result.session_id,

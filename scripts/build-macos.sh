@@ -64,9 +64,18 @@ fi
 # 契约测试 tests/unit_tests/test_desktop_electron_contract.py 钉住两侧同步。
 # 本文件已定义 PROJECT_ROOT（source 的函数依赖它）。
 source "$PROJECT_ROOT/scripts/build-runtimes.sh"
+source "$PROJECT_ROOT/scripts/build-ptc-v8.sh"
+source "$PROJECT_ROOT/scripts/macos-notary.sh"
+
+if ptc_build_enabled; then
+  PTC_BUILD_ENABLED=true
+else
+  PTC_BUILD_ENABLED=false
+fi
 
 printf '=== %s macOS package build ===\n' "$BUILD_DISPLAY_NAME"
 printf 'Project root: %s\n' "$PROJECT_ROOT"
+printf 'PTC native packaging: %s\n' "$PTC_BUILD_ENABLED"
 if [ "$DO_SIGN" = "1" ]; then
   printf 'Sign identity: %s\n' "$SIGN_IDENTITY"
 else
@@ -99,12 +108,23 @@ fi
 
 printf '[1/9] Install Python dependencies (uv sync --extra dev)...\n'
 uv sync --extra dev
+if [ "$PTC_BUILD_ENABLED" = "true" ]; then
+  PTC_PYTHON_PATH="$(uv run --no-sync python -c 'import sys; print(sys.executable)')"
+  build_ptc_native "$PROJECT_ROOT" "$PTC_PYTHON_PATH"
+else
+  printf '[ptc] Native extension disabled; skipping Rust/V8 build.\n'
+fi
 
 printf '\n[2/9] Build frontend (jiuwenswarm/channels/web/frontend)...\n'
 rm -rf "$PROJECT_ROOT/jiuwenswarm/web/dist"
 pushd "$PROJECT_ROOT/jiuwenswarm/channels/web/frontend" >/dev/null
 npm install
 npm run build
+popd >/dev/null
+# Office task pane, served by the desktop at /office/ (inside the frontend dist built above).
+pushd "$PROJECT_ROOT/packages/jiuwenswarm-office-addin" >/dev/null
+npm ci --no-audit --no-fund
+npm run build:desktop
 popd >/dev/null
 
 TUI_BINARY=""
@@ -130,7 +150,7 @@ else
 fi
 
 printf '\n[4/9] Build macOS app bundle with PyInstaller...\n'
-uv run pyinstaller scripts/jiuwenswarm.spec --noconfirm
+uv run --no-sync pyinstaller scripts/jiuwenswarm.spec --noconfirm
 
 if [[ ! -d "$APP_PATH" ]]; then
   printf 'Error: app bundle not found: %s\n' "$APP_PATH" >&2
@@ -153,17 +173,32 @@ if [[ ! -x "$APP_PATH/Contents/MacOS/$BUILD_EXECUTABLE_NAME" ]]; then
   exit 1
 fi
 
+write_ptc_bundle_marker "$APP_PATH/Contents/MacOS/.ptc-enabled" "$PTC_BUILD_ENABLED"
+
+printf 'Verifying frozen JiuwenMemory SDK and video tools...\n'
+uv run --no-sync python "$PROJECT_ROOT/scripts/verify_memory_bundle.py" \
+    --executable "$APP_PATH/Contents/MacOS/$BUILD_EXECUTABLE_NAME"
+
 printf 'Verifying frozen A2UI v0.8 bundle...\n'
 "$APP_PATH/Contents/MacOS/$BUILD_EXECUTABLE_NAME" "$PROJECT_ROOT/scripts/verify_a2ui_bundle.py"
 
 printf 'Verifying frozen RSI Harness baseline bundle...\n'
 "$APP_PATH/Contents/MacOS/$BUILD_EXECUTABLE_NAME" "$PROJECT_ROOT/scripts/verify_rsi_bundle.py"
 
+printf 'Verifying frozen Gateway extensions bundle...\n'
+"$APP_PATH/Contents/MacOS/$BUILD_EXECUTABLE_NAME" "$PROJECT_ROOT/scripts/verify_gateway_extensions_bundle.py"
+
 printf 'Verifying frozen Computer Use runtime without build tools...\n'
 "$APP_PATH/Contents/MacOS/$BUILD_EXECUTABLE_NAME" "$PROJECT_ROOT/scripts/verify_computer_use_bundle.py"
 
 printf 'Verifying frozen GitCode CLI bundle...\n'
 "$APP_PATH/Contents/MacOS/$BUILD_EXECUTABLE_NAME" "$PROJECT_ROOT/scripts/verify_gitcode_cli_bundle.py"
+
+if [ "$PTC_BUILD_ENABLED" = "true" ]; then
+  printf 'Verifying frozen PTC native bundle...\n'
+  "$APP_PATH/Contents/MacOS/$BUILD_EXECUTABLE_NAME" \
+    "$PROJECT_ROOT/scripts/verify_ptc_bundle.py"
+fi
 
 if [[ -n "$TUI_BINARY" && -f "$TUI_BINARY" ]]; then
   printf 'Copying TUI binary into app bundle...\n'
@@ -186,11 +221,22 @@ fi
 # TUI 二进制、内置 node-runtime）仍是最省事的方式，会把所有可执行码一次性签掉。
 if [ "$DO_SIGN" = "1" ]; then
   printf '\n[6/9] Code sign the .app (hardened runtime + entitlements, --deep)...\n'
+  if [ "$SIGN_IDENTITY" != "-" ]; then
+    uv run --no-sync python "$PROJECT_ROOT/scripts/sign_transcription.py" \
+      "$APP_PATH/Contents/Resources/jiuwenswarm/resources" --identity "$SIGN_IDENTITY"
+  fi
   # Seal the embedded driver explicitly; --deep may skip code under Resources.
+  native_bundle_name="$(uv run --no-sync python "$PROJECT_ROOT/scripts/build_computer_use.py")"
+  native_bundle_found=0
   while IFS= read -r -d '' native_bundle; do
     codesign --force --options runtime --entitlements "$ENTITLEMENTS" \
       --sign "$SIGN_IDENTITY" "$native_bundle"
-  done < <(find "$APP_PATH/Contents" -depth -type d -name 'ComputerUseDriver.app' -print0)
+    native_bundle_found=1
+  done < <(find "$APP_PATH/Contents" -depth -type d -name "$native_bundle_name" -print0)
+  if [ "$native_bundle_found" != "1" ]; then
+    printf 'Embedded Computer Use app not found: %s\n' "$native_bundle_name" >&2
+    exit 1
+  fi
   codesign --force --deep --options runtime \
     --entitlements "$ENTITLEMENTS" \
     --sign "$SIGN_IDENTITY" \
@@ -203,7 +249,7 @@ fi
 if [ "$DO_NOTARIZE" = "1" ]; then
   printf '\n[7/9] Notarize the .app (submit to Apple + staple)...\n'
   ditto -c -k --keepParent "$APP_PATH" "$APP_PATH.zip"
-  xcrun notarytool submit "$APP_PATH.zip" --keychain-profile "$NOTARY_PROFILE" --wait
+  submit_for_notarization "$APP_PATH.zip" "$NOTARY_PROFILE"
   xcrun stapler staple "$APP_PATH"
   rm -f "$APP_PATH.zip"
   xcrun stapler validate "$APP_PATH"
@@ -224,12 +270,12 @@ if [ "$DO_SIGN" = "1" ]; then
   codesign --sign "$SIGN_IDENTITY" "$DMG_PATH"
 fi
 if [ "$DO_NOTARIZE" = "1" ]; then
-  xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+  submit_for_notarization "$DMG_PATH" "$NOTARY_PROFILE"
   xcrun stapler staple "$DMG_PATH"
   xcrun stapler validate "$DMG_PATH"
-fi
-# Gatekeeper 评估（公证后应 accepted, source=Notarized Developer ID）
-if [ "$DO_SIGN" = "1" ]; then
+  spctl -a -t open --context context:primary-signature -v "$DMG_PATH"
+elif [ "$DO_SIGN" = "1" ]; then
+  # A signed local build has no notarization ticket.
   spctl -a -t open --context context:primary-signature -v "$DMG_PATH" 2>&1 || true
 fi
 

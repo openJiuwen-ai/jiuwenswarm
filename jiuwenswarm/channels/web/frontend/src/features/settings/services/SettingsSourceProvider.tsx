@@ -1,13 +1,29 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loading } from '../../../components/ui';
 import type { SettingValue, SettingsSource } from '../registry/types';
+import { useMultimodalSettings } from './useMultimodalSettings';
+import { MULTIMODAL_CAPABILITIES, multimodalModelOptions, type MultimodalCapability } from './multimodalSettings';
 import { useSettingsServices } from './SettingsServicesProvider';
 import { serializeConfigSettingValue } from './settingsSourceContract';
 import { useSettingsConfig } from './useSettingsConfig';
 import { applyBrowserDisplaySettings, browserDisplayRevision } from '../../desktopBrowserDisplay';
+import { usePersonalContextStore } from '../../../stores/personalContextStore';
+import { parseContextCapacity } from '../modules/personalContext/capacitySetting';
+import {
+  maintenanceSettingValues,
+  parseMaintenanceUpdate,
+} from '../modules/personalContext/maintenanceSettings';
+import { PersonalContextVisionSettings, personalContextVisionModelOptions } from './personalContextVisionSettings';
+import { useSessionStore } from '../../../stores/sessionStore';
+
+export type SettingsSourceOption = { value: SettingValue; label: string; title?: string; icon?: ReactNode };
 
 export type SettingsSourceController = {
+  loading?: boolean;
+  optionsFor?: (key: string) => readonly SettingsSourceOption[];
+  feedbackFor?: (key: string) => { message: string; error?: boolean } | undefined;
+  requiresConfiguration?: (key: string) => boolean;
   values: Readonly<Record<string, unknown>>;
   savingKeys: ReadonlySet<string>;
   save: (
@@ -19,6 +35,10 @@ export type SettingsSourceController = {
 };
 
 const SettingsSourceContext = createContext<SettingsSourceController | null>(null);
+
+export function SettingsControllerProvider({ value, children }: { value: SettingsSourceController; children: ReactNode }) {
+  return <SettingsSourceContext.Provider value={value}>{children}</SettingsSourceContext.Provider>;
+}
 
 export function useSettingsSource(): SettingsSourceController {
   const value = useContext(SettingsSourceContext);
@@ -269,9 +289,169 @@ function LocaleSourceProvider({ children }: { children: ReactNode }) {
   return <SettingsSourceContext.Provider value={value}>{children}</SettingsSourceContext.Provider>;
 }
 
+function MultimodalSourceProvider({ children }: { children: ReactNode }) {
+  const { snapshot, store } = useMultimodalSettings();
+  const [savingKeys, setSavingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const values = useMemo(() => Object.fromEntries(MULTIMODAL_CAPABILITIES.flatMap((tool) => [
+    [`${tool}_enabled`, snapshot?.tools[tool].enabled ?? false],
+    [`${tool}_model_id`, snapshot?.tools[tool].model_id ?? ''],
+  ])), [snapshot]);
+  const save = useCallback(async (updates: Record<string, SettingValue>) => {
+    // A row writes one tool. Binding and enabled are submitted together when
+    // present; the server owns automatic selection, confirmation and projection.
+    const tool = MULTIMODAL_CAPABILITIES.find((id) => `${id}_enabled` in updates || `${id}_model_id` in updates);
+    if (!tool) throw new Error('Unknown multimodal setting');
+    const params: Record<string, unknown> = { tool_id: tool };
+    if (`${tool}_enabled` in updates) params.enabled = updates[`${tool}_enabled`];
+    if (`${tool}_model_id` in updates) params.model_id = updates[`${tool}_model_id`];
+    const keys = [`${tool}_enabled`, `${tool}_model_id`];
+    setSavingKeys((current) => addSavingKeys(current, keys));
+    try {
+      return await store.write('tools.update', params);
+    } finally {
+      setSavingKeys((current) => removeSavingKeys(current, keys));
+    }
+  }, [store]);
+  const controller = useMemo<SettingsSourceController>(() => ({
+    values,
+    savingKeys: snapshot ? savingKeys : new Set(Object.keys(values)),
+    save,
+    patchLocal: () => undefined,
+    requiresConfiguration: (key) => !snapshot?.tools[key.replace(/_enabled$/, '') as MultimodalCapability]?.model_id,
+    optionsFor: (key) => {
+      const tool = key.replace(/_model_id$/, '') as MultimodalCapability;
+      return multimodalModelOptions(snapshot?.models ?? [], tool);
+    },
+  }), [save, savingKeys, snapshot, values]);
+  return <SettingsSourceContext.Provider value={controller}>{children}</SettingsSourceContext.Provider>;
+}
+
+function PersonalContextSourceProvider({ children }: { children: ReactNode }) {
+  const { t } = useTranslation();
+  const { request, isConnected } = useSettingsServices();
+  const models = useSessionStore((state) => state.chatAvailableModels);
+  const store = useMemo(() => new PersonalContextVisionSettings(request), [request]);
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  useEffect(() => { if (isConnected) void store.load(); }, [isConnected, store]);
+  const config = usePersonalContextStore((state) => state.config);
+  const pending = usePersonalContextStore((state) => state.pendingWrites);
+  const setMaxContextSize = usePersonalContextStore((state) => state.setMaxContextSize);
+  const setKnowledgeMaintenance = usePersonalContextStore((state) => state.setKnowledgeMaintenance);
+  const setAgentUseEnabled = usePersonalContextStore((state) => state.setAgentUseEnabled);
+  const save = useCallback(async (updates: Record<string, SettingValue>) => {
+    if (Object.hasOwn(updates, 'agent_use_enabled')) {
+      await setAgentUseEnabled(updates.agent_use_enabled === true);
+      return;
+    }
+    const maintenance = parseMaintenanceUpdate(updates);
+    if (maintenance === null) throw new Error(t('personalContext.maintenance.invalidSettings'));
+    if (maintenance !== undefined) return setKnowledgeMaintenance(maintenance);
+    if (!Object.hasOwn(updates, 'max_context_size_mb')) return store.save(updates);
+    const size = parseContextCapacity(updates.max_context_size_mb);
+    if (Object.keys(updates).length !== 1 || size === null) {
+      throw new Error(t('settingsPanel.fields.max_context_size_mb.invalid'));
+    }
+    await setMaxContextSize(size);
+  }, [setAgentUseEnabled, setMaxContextSize, setKnowledgeMaintenance, store, t]);
+  const controller = useMemo<SettingsSourceController>(() => ({
+    values: {
+      ...state.values, ...state.pending, ...maintenanceSettingValues(config),
+      max_context_size_mb: config.max_context_size_mb ?? 50,
+      agent_use_enabled: config.agent_use_enabled,
+    },
+    savingKeys: new Set([
+      ...Object.keys(pending).filter((key) => pending[key]),
+      ...(state.loading ? ['vision_model_ref'] : Object.keys(state.pending)),
+    ]),
+    save,
+    patchLocal: () => undefined,
+    optionsFor: (key) => {
+      if (key !== 'vision_model_ref') return [];
+      const options = [{ value: '', label: t('personalContext.vision.none') }, ...personalContextVisionModelOptions(models)];
+      const selected = state.values.vision_model_ref;
+      if (typeof selected === 'string' && selected && !options.some((option) => option.value === selected)) {
+        options.push({ value: selected, label: t('personalContext.vision.unavailable') });
+      }
+      return options;
+    },
+    feedbackFor: (key) => state.feedback?.key === key ? {
+      message: (state.feedback.state === 'error'
+        ? state.feedback.code === 'REQUEST_TIMEOUT' ? t('network.requestTimeout') : state.feedback.message || t('personalContext.vision.failed')
+        : t(`personalContext.vision.${state.feedback.state}`))
+        + (state.feedback.unconfirmed ? ` ${t('personalContext.vision.unconfirmed')}` : ''),
+      error: state.feedback.state === 'error',
+    } : undefined,
+  }), [config, models, pending, save, state, t]);
+  return <SettingsSourceContext.Provider value={controller}>{children}</SettingsSourceContext.Provider>;
+}
+
+function ModelResponseLanguageSourceProvider({ children }: { children: ReactNode }) {
+  const { request, saveQueue, isConnected } = useSettingsServices();
+  const [language, setLanguage] = useState('auto');
+  const [visible, setVisible] = useState(false);
+  const [savingKeys, setSavingKeys] = useState<ReadonlySet<string>>(() => new Set());
+
+  useEffect(() => {
+    if (!isConnected) {
+      setVisible(false);
+      return;
+    }
+    let cancelled = false;
+    void request<Record<string, unknown>>('locale.get_conf', {}).then((payload) => {
+      if (cancelled) return;
+      const value = payload?.model_response_language;
+      if (value !== 'auto' && value !== 'zh' && value !== 'en') {
+        setVisible(false);
+        return;
+      }
+      setLanguage(value);
+      setVisible(true);
+    }).catch(() => {
+      if (!cancelled) setVisible(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isConnected, request]);
+
+  const save = useCallback(async (updates: Record<string, SettingValue>, operation: string) => {
+    if (Object.keys(updates).length !== 1 || typeof updates.model_response_language !== 'string') {
+      throw new Error('Model response language source only accepts model_response_language');
+    }
+    const next = updates.model_response_language;
+    if (next !== 'auto' && next !== 'zh' && next !== 'en') {
+      throw new Error(`Unsupported model response language: ${next}`);
+    }
+    const previous = language;
+    setLanguage(next);
+    setSavingKeys(new Set(['model_response_language']));
+    try {
+      return await saveQueue.enqueue(operation, () => request('locale.set_conf', { model_response_language: next }));
+    } catch (saveError) {
+      setLanguage(previous);
+      throw saveError;
+    } finally {
+      setSavingKeys(new Set());
+    }
+  }, [language, request, saveQueue]);
+  const patchLocal = useCallback((updates: Record<string, unknown>) => {
+    const next = updates.model_response_language;
+    if (next === 'auto' || next === 'zh' || next === 'en') setLanguage(next);
+  }, []);
+  const value = useMemo<SettingsSourceController>(
+    () => ({ values: { model_response_language: language }, savingKeys, save, patchLocal }),
+    [language, patchLocal, save, savingKeys],
+  );
+  if (!visible) return null;
+  return <SettingsSourceContext.Provider value={value}>{children}</SettingsSourceContext.Provider>;
+}
+
 export function SettingsSourceProvider({ source, children }: { source?: SettingsSource; children: ReactNode }) {
   if (source === 'config') return <ConfigSourceProvider>{children}</ConfigSourceProvider>;
   if (source === 'browser') return <BrowserSourceProvider>{children}</BrowserSourceProvider>;
   if (source === 'locale') return <LocaleSourceProvider>{children}</LocaleSourceProvider>;
+  if (source === 'multimodal') return <MultimodalSourceProvider>{children}</MultimodalSourceProvider>;
+  if (source === 'personalContext') return <PersonalContextSourceProvider>{children}</PersonalContextSourceProvider>;
+  if (source === 'modelResponseLanguage') return <ModelResponseLanguageSourceProvider>{children}</ModelResponseLanguageSourceProvider>;
   return children;
 }

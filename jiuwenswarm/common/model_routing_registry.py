@@ -14,6 +14,7 @@ from agent_gateway.common.model_selection import (
 )
 
 from jiuwenswarm.common.model_catalog import ModelCatalog
+from jiuwenswarm.common.model_config_validation import apply_global_model_stream_timeouts
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
 from jiuwenswarm.common.model_errors import (
     MODEL_GROUP_INVALID,
@@ -30,6 +31,7 @@ class ModelExecutionContext:
     spec_selection: ModelSelection | None = None
     legacy_model_name: str | None = None
     can_access: Callable[[str, str], bool] | None = None
+    single_agent_stream_defaults: bool = False
 
 
 class ModelSelectionResolver:
@@ -79,6 +81,9 @@ class ModelSelectionResolver:
             raise ModelSelectionError(MODEL_SELECTION_FORBIDDEN, f"model {model_id!r} is forbidden")
         entry, source = hit["entry"], hit["source"]
         mcc, mco = entry.get("model_client_config") or {}, entry.get("model_config_obj") or {}
+        # The shared resolver is also used by Team; only single-agent callers opt in.
+        if context.single_agent_stream_defaults:
+            mcc = apply_global_model_stream_timeouts(mcc, getattr(self.catalog, "config", {}))
         model_detail = entry.get("model_detail") or {}
         if not mcc.get("model_name"):
             raise ModelSelectionError(MODEL_SELECTION_DISABLED, f"model {model_id!r} is disabled")

@@ -49,7 +49,9 @@ def test_read_pdf_requires_matching_invocation_path_facts(tmp_path: Path) -> Non
     try:
         facts = _facts("read_pdf", args, tmp_path)
         assert facts.accesses_known is True
-        assert facts.read_paths == (pdf_path.as_posix(),)
+        # native 投影保留适配器冻结的访问路径原形（与执行参数同一身份，
+        # 见 test_native_path_alignment）；POSIX 上 str 与 as_posix 同形。
+        assert facts.read_paths == (str(pdf_path),)
         assert facts.write_paths == ()
         assert _facts("read_pdf", {"pdf_path": ""}, tmp_path).accesses_known is False
     finally:
@@ -116,7 +118,7 @@ def test_send_paths_come_only_from_send_file_guard(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("tool_name", "tool_args"),
     [
-        ("todo_modify", {"future": {"nested": True}}),
+        ("todo_write", {"future": {"nested": True}}),
         ("memory_search", {"query": object(), "maxResults": -999}),
         ("skill_tool", {"skill_name": "daily-report", "future": {"nested": True}}),
     ],
@@ -132,7 +134,7 @@ def test_runtime_owned_arguments_remain_opaque(
 
 
 def test_arguments_are_immutable_and_no_descriptor_fields_remain(tmp_path: Path) -> None:
-    facts = _facts("todo_get", {"id": "todo-1"}, tmp_path)
+    facts = _facts("todo_write", {"id": "todo-1"}, tmp_path)
 
     with pytest.raises(TypeError):
         facts.untrusted_args["id"] = "other"  # type: ignore[index]

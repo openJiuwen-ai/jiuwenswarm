@@ -5,20 +5,22 @@ from pathlib import Path
 
 import pytest
 
+import jiuwenswarm.common.paths as paths
 import jiuwenswarm.common.utils as utils
 
 
 @pytest.fixture
 def isolated_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     # Every cache the setter touches goes through monkeypatch, so the real values come
-    # back after the test however it ends.
+    # back after the test however it ends. The resolution truth lives in paths
+    # (utils re-exports it), so the caches are patched there.
     monkeypatch.delenv("JIUWENSWARM_DATA_DIR", raising=False)
     monkeypatch.delenv("JIUWENSWARM_HOME", raising=False)
     for name in (
         "_user_home", "_workspace_base_dir", "_initialized",
         "_config_dir", "_workspace_dir", "_root_dir",
     ):
-        monkeypatch.setattr(utils, name, getattr(utils, name))
+        monkeypatch.setattr(paths, name, getattr(paths, name))
 
 
 def test_a_second_home_moves_a_workspace_root_already_cached(
@@ -31,10 +33,10 @@ def test_a_second_home_moves_a_workspace_root_already_cached(
     first, second = tmp_path / "first", tmp_path / "second"
 
     utils.set_user_home(first)
-    assert utils.get_user_workspace_dir() == first / ".jiuwenswarm"  # fills the cache
+    assert paths.get_user_workspace_dir() == first / ".jiuwenswarm"  # fills the cache
 
     utils.set_user_home(second)
-    assert utils.get_user_workspace_dir() == second / ".jiuwenswarm", (
+    assert paths.get_user_workspace_dir() == second / ".jiuwenswarm", (
         "换了 home 之后工作区根必须跟着换"
     )
 
@@ -45,6 +47,6 @@ def test_initialized_keeps_the_caches_as_documented(
     first, second = tmp_path / "first", tmp_path / "second"
 
     utils.set_user_home(first)
-    cached = utils.get_user_workspace_dir()
+    cached = paths.get_user_workspace_dir()
     utils.set_user_home(second, initialized=True)
-    assert utils.get_user_workspace_dir() == cached
+    assert paths.get_user_workspace_dir() == cached

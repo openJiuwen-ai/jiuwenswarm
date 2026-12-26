@@ -41,15 +41,16 @@ for (const [key, value] of Object.entries({
 after(() => dom.window.close());
 
 const { useWebSocket } = await import('../node_modules/.cache/permission-answer-transport/hooks/useWebSocket.js');
-const { useChatStore, useSessionStore } = await import('../node_modules/.cache/permission-answer-transport/stores/index.js');
+const { useChatStore, useSessionStore, useTeamSelectorStore } = await import('../node_modules/.cache/permission-answer-transport/stores/index.js');
+const { setTeamOrganizationUiEnabled } = await import(
+  '../node_modules/.cache/permission-answer-transport/features/teamOrganization/featureConfig.js'
+);
 const { default: i18n } = await import('../node_modules/.cache/permission-answer-transport/i18n/index.js');
 const { webClient } = await import('../node_modules/.cache/permission-answer-transport/services/webClient.js');
 const { registerMcpAppInstance, updateMcpAppContext } =
   await import('../node_modules/.cache/permission-answer-transport/features/mcpApps/mcpAppContext.js');
-const { setMultiModelCollaborationEnabled } = await import('../node_modules/.cache/permission-answer-transport/features/multiModelCollaboration/featureConfig.js');
 const sessionId = 'attachment-transport';
 async function mounted(run) {
-  setMultiModelCollaborationEnabled(false);
   useChatStore.getState().ensureRuntime(sessionId);
   useChatStore.getState().setActiveSessionId(sessionId);
   useSessionStore.getState().ensureRuntime(sessionId);
@@ -132,6 +133,77 @@ for (const kinds of [Array(20).fill('image'), Array(20).fill('document'), ['imag
     assert.deepEqual(observed.errors, []);
   }));
 }
+test('an explicit video attachment is persisted as a file before chat.send', async () => mounted(async ({ observed, socket }) => {
+  const video = item('video', 1, { filename: 'demo.mp4', mimeType: 'video/mp4', base64Data: 'AAECAw==', sizeBytes: 4 });
+  let result;
+  await act(async () => { result = observed.api.sendMessage('请记住这个视频', sessionId, [video]); });
+  const upload = socket.requests.at(-1);
+  assert.equal(upload.method, 'document.persist');
+  assert.equal(upload.params.documents[0].base64_data, video.base64Data);
+  assert.equal(upload.params.documents[0].mime_type, 'video/mp4');
+  await respond(socket, upload, persisted(upload));
+  const send = socket.requests.at(-1);
+  assert.equal(send.method, 'chat.send');
+  assert.deepEqual(send.params.files.uploaded_documents, [{
+    filename: 'demo.mp4', path: '/uploads/demo.mp4', mime_type: 'video/mp4', size_bytes: 4,
+  }]);
+  assert.ok(!('base64_data' in send.params.media_items[0]));
+  assert.ok(!('base64Data' in send.params.media_items[0]));
+  await respond(socket, socket.requests.find(r => r.method === 'session.assets.register'), { items: [] });
+  await respond(socket, send, { accepted: true });
+  assert.equal(await result, true);
+}));
+test('ordinary chat preserves the type of videos with an existing path', async () => mounted(async ({ observed, socket }) => {
+  const video = item('video', 1, { filename: 'demo.mp4', mimeType: 'video/mp4', path: '/local/demo.mp4', base64Data: undefined });
+  let result;
+  await act(async () => { result = observed.api.sendMessage('inspect', sessionId, [video]); });
+  const send = socket.requests.at(-1);
+  assert.equal(send.method, 'chat.send');
+  assert.equal(send.params.media_items[0].type, 'video');
+  assert.equal(send.params.media_items[0].path, video.path);
+  assert.equal(send.params.files?.uploaded_documents, undefined);
+  assert.equal(send.params.content, 'inspect');
+  assert.ok(!socket.requests.some(request => request.method.endsWith('.persist')));
+  await respond(socket, socket.requests.find(r => r.method === 'session.assets.register'), { items: [] });
+  await respond(socket, send, { accepted: true });
+  assert.equal(await result, true);
+}));
+
+test('expert chat uploads pending videos and preserves videos already on disk', async () => mounted(async ({ observed, socket }) => {
+  const teamId = 'expert-video-team';
+  const initialRuntimes = useTeamSelectorStore.getState().runtimes;
+  setTeamOrganizationUiEnabled(true);
+  useTeamSelectorStore.setState({
+    runtimes: { ...initialRuntimes, [sessionId]: { selectedTeamId: teamId, teams: [{ team_id: teamId }] } },
+  });
+  try {
+    const pending = item('video', 1, { filename: 'demo.mp4', mimeType: 'video/mp4' });
+    const ready = item('video', 2, { filename: 'ready.mp4', mimeType: 'video/mp4', path: '/local/ready.mp4' });
+    let result;
+    await act(async () => { result = observed.api.sendMessage('inspect', sessionId, [pending, ready]); });
+    const upload = socket.requests.at(-1);
+    assert.equal(upload.method, 'document.persist');
+    assert.equal(upload.params.documents.length, 1);
+    assert.equal(upload.params.documents[0].base64_data, pending.base64Data);
+    const reply = persisted(upload);
+    const uploaded = reply.media_items[0];
+    await respond(socket, upload, { ...reply, files: { uploaded_documents: [uploaded] } });
+    const send = socket.requests.at(-1);
+    assert.equal(send.method, 'chat.send');
+    assert.equal(send.params.target_team_id, teamId);
+    assert.deepEqual(send.params.files.uploaded_documents, [uploaded]);
+    assert.equal(send.params.media_items[1].type, 'video');
+    assert.equal(send.params.media_items[1].path, ready.path);
+    assert.ok(send.params.content.includes(uploaded.path));
+    assert.ok(!send.params.content.includes(ready.path));
+    await respond(socket, send, { accepted: true });
+    assert.equal(await result, true);
+  } finally {
+    setTeamOrganizationUiEnabled(false);
+    useTeamSelectorStore.setState({ runtimes: initialRuntimes });
+  }
+}));
+
 test('ready local paths are reused while unpersisted content is uploaded', async () => mounted(async ({ observed, socket }) => {
   const items = [item('document', 1, { path: '/local/large.txt', base64Data: undefined, sizeBytes: 101 * 1024 ** 2 }), item('image', 2)];
   let result;
@@ -158,25 +230,22 @@ test('a rejected upload stops the send instead of silently dropping the attachme
   assert.ok(observed.errors[0].includes('2.txt'));
 }));
 
-for (const enabled of [false, true]) {
-  test(`ordinary chat.send carries its model and no MoA bool when feature is ${enabled}`, async () => mounted(async ({ observed, socket }) => {
-    useSessionStore.getState().setAvailableModels([{ model_name: 'ordinary-model', is_default: true }], 'ordinary-model');
-    useSessionStore.getState().setSelectedModelName(sessionId, 'ordinary-model');
-    setMultiModelCollaborationEnabled(enabled);
-    let result;
-    await act(async () => { result = observed.api.sendMessage('hello', sessionId); });
-    const send = socket.requests.at(-1);
-    assert.equal(send.method, 'chat.send');
-    assert.equal(send.params.moa_enabled, undefined);
-    assert.equal(send.params.model_name, 'ordinary-model');
-    await respond(socket, send, { accepted: true });
-    assert.equal(await result, true);
-  }));
-}
+test('ordinary chat.send carries its model and no MoA bool', async () => mounted(async ({ observed, socket }) => {
+  useSessionStore.getState().setAvailableModels([{ model_name: 'ordinary-model', is_default: true }], 'ordinary-model');
+  useSessionStore.getState().setSelectedModelName(sessionId, 'ordinary-model');
+  let result;
+  await act(async () => { result = observed.api.sendMessage('hello', sessionId); });
+  const send = socket.requests.at(-1);
+  assert.equal(send.method, 'chat.send');
+  assert.equal(send.params.moa_enabled, undefined);
+  assert.equal(send.params.model_name, 'ordinary-model');
+  await respond(socket, send, { accepted: true });
+  assert.equal(await result, true);
+}));
 
 const groupSelection = { type: 'model_group', id: 'mgp-stable' };
 for (const intent of ['resume', 'supplement']) {
-  test(`${intent} preserves the stable group after collaboration is turned off`, async () => mounted(async ({ observed, socket }) => {
+  test(`${intent} preserves the stable group`, async () => mounted(async ({ observed, socket }) => {
     useSessionStore.getState().setSelectedModelSelection(sessionId, groupSelection);
     let result;
     await act(async () => { result = observed.api.interrupt(sessionId, intent, { newInput: 'continue' }); });
@@ -190,9 +259,24 @@ for (const intent of ['resume', 'supplement']) {
   }));
 }
 
+test('late structured send failure cannot settle a newer foreground turn', async () => mounted(async ({ observed, socket }) => {
+  let result;
+  await act(async () => { result = observed.api.sendStructuredChatContent({}, sessionId); });
+  const request = socket.requests.at(-1);
+  const store = useChatStore.getState();
+  await act(async () => {
+    store.setProcessing(sessionId, true, { newTurn: true });
+    store.setThinking(sessionId, true);
+    socket.receive({ type: 'res', id: request.id, ok: false, error: { code: 'FAILED', message: 'old send failed' } });
+    await result;
+  });
+  assert.equal(observed.errors.length, 1);
+  assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true);
+  assert.equal(store.getRuntime(sessionId).isThinking, true);
+}));
+
 test('structured chat.send carries the selected model group', async () => mounted(async ({ observed, socket }) => {
   useSessionStore.getState().setSelectedModelSelection(sessionId, groupSelection);
-  setMultiModelCollaborationEnabled(true);
   let result;
   await act(async () => { result = observed.api.sendStructuredChatContent([{ type: 'text', text: 'hello' }], sessionId); });
   const request = socket.requests.at(-1);
@@ -205,41 +289,21 @@ test('structured chat.send carries the selected model group', async () => mounte
 }));
 
 for (const selection of [{ type: 'model', id: 'mdl-stable' }, groupSelection]) {
-  for (const enabled of [false, true]) {
-    test(`stable ${selection.type} chat.send with collaboration ${enabled}`, async () => mounted(async ({ observed, socket }) => {
-      useSessionStore.getState().setSelectedModelSelection(sessionId, selection);
-      setMultiModelCollaborationEnabled(enabled);
-      let result;
-      await act(async () => { result = observed.api.sendMessage('hello', sessionId); });
-      if (selection.type === 'model_group' && !enabled) {
-        assert.equal(await result, false);
-        assert.equal(socket.requests.length, 0);
-        assert.equal(observed.errors.length, 1);
-        assert.deepEqual(useSessionStore.getState().getRuntime(sessionId).selectedModelSelection, selection);
-        return;
-      }
-      const send = socket.requests.at(-1);
-      assert.equal(send.method, 'chat.send');
-      assert.equal(send.params.moa_enabled, undefined);
-      assert.deepEqual(send.params.model_selection, selection);
-      assert.equal(send.params.model_name, undefined);
-      await respond(socket, send, { accepted: true });
-      assert.equal(await result, true);
-    }));
-  }
+  test(`stable ${selection.type} chat.send uses the selected ID`, async () => mounted(async ({ observed, socket }) => {
+    useSessionStore.getState().setSelectedModelSelection(sessionId, selection);
+    let result;
+    await act(async () => { result = observed.api.sendMessage('hello', sessionId); });
+    const send = socket.requests.at(-1);
+    assert.equal(send.method, 'chat.send');
+    assert.equal(send.params.moa_enabled, undefined);
+    assert.deepEqual(send.params.model_selection, selection);
+    assert.equal(send.params.model_name, undefined);
+    await respond(socket, send, { accepted: true });
+    assert.equal(await result, true);
+  }));
 }
 
-test('disabling collaboration rejects an idle queued new message before claiming it', async () => mounted(async ({ observed, socket }) => {
-  useSessionStore.getState().setSelectedModelSelection(sessionId, groupSelection);
-  useChatStore.getState().addToTaskQueue(sessionId, 'queued-task');
-  observed.api.drainTaskQueueIfIdle(sessionId);
-  assert.equal(socket.requests.length, 0);
-  assert.equal(useChatStore.getState().getRuntime(sessionId).taskQueue[0].status, 'queued');
-  assert.equal(await observed.api.sendMessage('queued-task', sessionId, [], { queuedTaskId: 'stale-id' }), false);
-  assert.equal(socket.requests.length, 0);
-}));
-
-test('a processing invocation can receive queued input after feature-off', async () => mounted(async ({ observed, socket }) => {
+test('a processing group invocation can receive queued input', async () => mounted(async ({ observed, socket }) => {
   useSessionStore.getState().setSelectedModelSelection(sessionId, groupSelection);
   useChatStore.getState().setProcessing(sessionId, true);
   useChatStore.getState().addToTaskQueue(sessionId, 'follow-up');
@@ -279,7 +343,6 @@ test('default ordinary model sends its stable ID even with a default model group
   useSessionStore.getState().setAvailableModels([{ model_id: 'mdl-ordinary', model_name: 'ordinary-model', is_default: true }], 'ordinary-model');
   useSessionStore.getState().setAvailableModelGroups([{ model_group_id: 'mgp-default', is_default: true,
     routes: [{ model_id: 'mdl-ordinary', route_id: 'r-default' }] }]);
-  setMultiModelCollaborationEnabled(true);
   let result;
   await act(async () => { result = observed.api.sendMessage('hello', sessionId); });
   const request = socket.requests.at(-1);
@@ -298,14 +361,16 @@ for (const mode of ['agent', 'team']) {
       { model_id: 'mdl-deepseek', model_name: 'deepseek-v4.1-flash', is_default: false },
     ], 'glm-5.3');
     useSessionStore.getState().setSelectedModelSelection(sessionId, groupSelection);
-    setMultiModelCollaborationEnabled(true);
     useChatStore.getState().addMessage(sessionId, { id: 'initial-query', role: 'user', content: 'before', timestamp: new Date().toISOString() });
     await act(async () => socket.receive({ type: 'event', event: 'chat.message_updated', payload: {
       session_id: sessionId, updates: { query: 'after', model_name: 'glm-5.3' },
     } }));
     assert.deepEqual(useSessionStore.getState().getRuntime(sessionId).selectedModelSelection, groupSelection);
     assert.equal(useChatStore.getState().getRuntime(sessionId).messages.at(-1).content, 'after');
-    assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(sessionId), { model_selection: groupSelection });
+    assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(sessionId), {
+      model_selection: groupSelection,
+      ...(mode === 'team' ? {} : { moa_model_enabled: true }),
+    });
     assert.equal(socket.requests.length, 0, 'member resolution does not submit a new selection');
   }));
 }

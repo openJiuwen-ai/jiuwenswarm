@@ -238,7 +238,7 @@ def external_cli_site_packages(cli_agent: str) -> Path:
 
 def _runtime_site_packages(cli_agent: str) -> Path:
     if _is_frozen_windows():
-        from jiuwenswarm.common.utils import get_user_workspace_dir
+        from jiuwenswarm.common.paths import get_user_workspace_dir
 
         return (
             get_user_workspace_dir()
@@ -698,6 +698,24 @@ def _verify_installed_runtime(cli_agent: str) -> None:
         raise RuntimeError(
             f"installed {cli_agent} runtime is unavailable: {', '.join(missing)}"
         )
+
+
+def missing_external_cli_sdk_modules(cli_agent: str) -> list[str]:
+    """Return the runtime manifest's required modules that are not importable.
+
+    Mirrors _verify_installed_runtime's post-install acceptance check so the
+    detection gate answers the same question the cluster member launch will:
+    every module in the runtime manifest's ``required_modules`` must resolve
+    in this process (claude: ``claude_agent_sdk``; codex: ``openai_codex`` and
+    ``codex_cli_bin``).
+    """
+    entry = _runtime_entry(cli_agent)
+    importlib.invalidate_caches()
+    return [
+        module
+        for module in entry.get("required_modules", ())
+        if importlib.util.find_spec(module) is None
+    ]
 
 
 def _runtime_package_versions(artifacts: list[dict[str, str]]) -> list[dict[str, str]]:

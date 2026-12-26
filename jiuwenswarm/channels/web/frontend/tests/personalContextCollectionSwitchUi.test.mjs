@@ -55,7 +55,9 @@ await build({
         plugin.onResolve({ filter: /personalContextApi$/ }, () => ({ path: 'api', namespace: 'test' }));
         plugin.onResolve({ filter: /ModelPicker$/ }, () => ({ path: 'model-picker', namespace: 'test' }));
         plugin.onResolve({ filter: /Toast\/toastStore$/ }, () => ({ path: 'toast', namespace: 'test' }));
+        plugin.onResolve({ filter: /SettingItemRenderer$/ }, () => ({ path: 'setting-item', namespace: 'test' }));
         plugin.onLoad({ filter: /.*/, namespace: 'test' }, (args) => ({
+          resolveDir: frontend,
           contents: {
             i18n: 'export const useTranslation = () => ({ t: (key) => key });',
             stores:
@@ -63,6 +65,7 @@ await build({
             api: 'export const STRATEGY_OPTIONS = []; export const hasRunningFetchTask = () => false; export const isFetchTaskRunningError = () => false; export const pcApi = {};',
             'model-picker': 'export default function ModelPicker() { return null; }',
             toast: 'export const toast = { open() {} };',
+            'setting-item': 'import { createElement } from "react"; export const SettingItemRenderer = ({ item, disabled }) => item.key === "agent_use_enabled" ? createElement("output", { "data-agent-use-disabled": String(disabled) }) : null;',
           }[args.path],
         }));
       },
@@ -75,6 +78,7 @@ test('settings switches stay disabled and show verification state until Host con
   reconciling = true;
   const pending = renderToStaticMarkup(createElement(PersonalContextSettingsPanel, { isConnected: true }));
   assert.ok(pending.includes('personalContext.settings.collectionReconciling'));
+  assert.ok(pending.includes('data-agent-use-disabled="true"'));
   const pendingSwitches = [...pending.matchAll(/<button[^>]*role="switch"[^>]*>/g)].map(([tag]) => tag);
   assert.ok(pendingSwitches[0]?.includes('disabled'), 'master switch should be disabled');
   assert.ok(pendingSwitches[1]?.includes('disabled'), 'collection switch should be disabled');
@@ -82,6 +86,7 @@ test('settings switches stay disabled and show verification state until Host con
   reconciling = false;
   const settled = renderToStaticMarkup(createElement(PersonalContextSettingsPanel, { isConnected: true }));
   assert.ok(!settled.includes('personalContext.settings.collectionReconciling'));
+  assert.ok(settled.includes('data-agent-use-disabled="false"'));
   const settledSwitches = [...settled.matchAll(/<button[^>]*role="switch"[^>]*>/g)].map(([tag]) => tag);
   assert.ok(!settledSwitches[0]?.includes('disabled'));
   assert.ok(!settledSwitches[1]?.includes('disabled'));
@@ -103,5 +108,6 @@ test('a STOPPING runtime keeps master and collection switches disabled after con
   assert.ok(switches[0]?.includes('disabled'));
   assert.ok(switches[1]?.includes('disabled'));
   assert.ok(markup.includes('personalContext.settings.collectionStoppingRetry'));
+  assert.ok(markup.includes('data-agent-use-disabled="true"'));
   runtimeState = 'STOPPED';
 });

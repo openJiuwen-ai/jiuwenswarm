@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from jiuwenswarm.common.mcp_dynamic_token_patch import _current_user_authorization
+from jiuwenswarm.common.mcp_dynamic_token_patch import current_user_authorization
 from jiuwenswarm.common.request_ext import (
     INTERNAL_HEADER_NAME,
     encode_internal_header,
@@ -39,7 +39,7 @@ async def test_http_credentials_use_only_the_internal_header(
 
     async def handle_chat(ctx) -> None:
         metadata = ctx.request.metadata or {}
-        seen.append((_current_user_authorization(), metadata.get("client_marker")))
+        seen.append((current_user_authorization(), metadata.get("client_marker")))
         await ctx.sink.send_response(
             AgentResponse(
                 request_id=ctx.request.request_id,
@@ -82,9 +82,9 @@ async def test_concurrent_http_credentials_are_scoped(invoke):
         observed = []
 
         async def handler(ctx) -> None:
-            observed.append(_current_user_authorization())
+            observed.append(current_user_authorization())
             await asyncio.sleep(0)
-            observed.append(_current_user_authorization())
+            observed.append(current_user_authorization())
 
         await invoke(SimpleNamespace(request=request, sink=sink), handler)
         assert observed == [value or "", value or ""]
@@ -110,7 +110,7 @@ async def test_http_credentials_restore_after_failure(invoke, error):
     sink = AsyncMock()
 
     async def handler(ctx) -> None:
-        seen.append(_current_user_authorization())
+        seen.append(current_user_authorization())
         raise error("test")
 
     outer = set_current({"X-User-Token": "Bearer outer"})

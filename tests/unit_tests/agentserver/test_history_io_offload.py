@@ -53,16 +53,17 @@ async def test_cancellation_drains_running_write_before_next_boundary():
 
 
 @pytest.mark.asyncio
-async def test_subagent_parser_persistence_runs_off_loop(monkeypatch):
+async def test_subagent_consumer_persistence_runs_off_loop(monkeypatch):
     from types import SimpleNamespace
     from jiuwenswarm.server.runtime.agent_adapter import interface_deep
+    from jiuwenswarm.server.runtime.session import session_history
 
     loop_thread = threading.get_ident()
     recorded = []
     def append(**kwargs):
         assert threading.get_ident() != loop_thread
         recorded.append(kwargs)
-    monkeypatch.setattr(interface_deep, "append_history_record", append)
+    monkeypatch.setattr(session_history, "append_history_record", append)
     chunk = SimpleNamespace(type="subagent_message", payload={"subagent_message": {
         "parent_session_id": "parent", "subagent_id": "child", "seq": 1,
         "content": "done", "role": "assistant", "event_type": "chat.final",
@@ -80,3 +81,18 @@ async def test_plain_token_parser_does_not_dispatch_a_thread():
         assert threading.get_ident() == loop_thread
         return chunk.payload
     assert await run_stream_parser(parse, SimpleNamespace(type="llm_output", payload="hello")) == "hello"
+
+
+@pytest.mark.asyncio
+async def test_eval_cancelled_usage_skips_history_record_preparation(monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+    from jiuwenswarm.server.runtime.session import history_io
+
+    monkeypatch.setattr(history_io, "_SKIP_EVAL_PROCESS_HISTORY", True)
+
+    class UnreadablePayload:
+        @property
+        def payload(self):
+            pytest.fail("Skipped usage must not prepare a transcript record")
+
+    await interface.persist_cancelled_llm_usage(UnreadablePayload(), request=None, session_id="s1")

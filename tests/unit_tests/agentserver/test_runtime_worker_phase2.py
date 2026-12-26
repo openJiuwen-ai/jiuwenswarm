@@ -229,7 +229,8 @@ async def test_supervisor_stub_dispatches_stream_and_cancel(monkeypatch, startup
         await original_spawn(process)
 
     monkeypatch.setattr(WorkerProcess, "spawn", spawn)
-    # Cold process startup has a different budget from dispatch after readiness.
+    # Admission forwards warming requests directly to the Supervisor, so its
+    # IPC wait and the outer startup wait must share the cold-start budget.
     startup_timeout = 30
     path = _socket_path()
     capture = _Capture()
@@ -242,7 +243,7 @@ async def test_supervisor_stub_dispatches_stream_and_cancel(monkeypatch, startup
         stub=True,
         stub_ready_delay=0.2,
         max_restarts=0,
-        connect_timeout=15,
+        connect_timeout=startup_timeout,
     )
     admission = ExecutionAdmission(
         readiness, forwarder=capture, wait_seconds=startup_timeout,  # type: ignore[arg-type]
@@ -254,19 +255,25 @@ async def test_supervisor_stub_dispatches_stream_and_cancel(monkeypatch, startup
     try:
         await asyncio.wait_for(boot, startup_timeout)
         await asyncio.wait_for(queued, 5)
-        assert readiness.state is ReadinessState.AGENT_READY
+        assert readiness.state is ReadinessState.AGENT_READY, capture.frames
         assert supervisor.worker_for_session(chat.session_id) == "primary"
         assert supervisor.registry.get("primary") is not None
         assert supervisor.registry.get("primary").ready is True
         joined = json.dumps(capture.frames)
         assert "runtime.warming" in joined
-        assert "chat.send" in joined
+        assert any(
+            frame.get("request_id") == chat.request_id and frame.get("echo") == ReqMethod.CHAT_SEND.value
+            for frame in capture.frames
+        ), capture.frames
 
         capture.frames.clear()
         cancel = _request(ReqMethod.CHAT_CANCEL)
         cancel.session_id = chat.session_id
         await supervisor.dispatch_parsed_request(object(), cancel, asyncio.Lock())
-        assert "chat.interrupt" in json.dumps(capture.frames)
+        assert any(
+            frame.get("request_id") == cancel.request_id and frame.get("echo") == ReqMethod.CHAT_CANCEL.value
+            for frame in capture.frames
+        ), capture.frames
     finally:
         await supervisor.stop(terminate_worker=True)
 
@@ -309,10 +316,10 @@ class _QueueConn:
     def __init__(self, messages: list[dict]) -> None:
         self._messages = list(messages)
 
-    async def recv(self) -> dict:
+    async def recv_frame(self, *, forwarding: bool = False) -> tuple[dict, int]:
         if not self._messages:
             raise ConnectionError("ipc closed")
-        return self._messages.pop(0)
+        return self._messages.pop(0), 0
 
     async def close(self) -> None:
         return None
@@ -449,7 +456,7 @@ async def test_forward_queue_routes_duplicate_request_ids_and_acknowledges_deliv
     assert all(future.result()["ok"] for future in supervisor._pending.values())
     assert [frame["wire_id"] for frame in conn.sent] == ["dispatch-a", "dispatch-b"]
     assert all(frame["delivered"] is True for frame in conn.sent)
-    assert supervisor._forward_bytes == 0
+    assert supervisor._forward_queue is None
 
 
 def test_push_forward_failure_preserves_an_unrelated_pending_dispatch() -> None:
@@ -629,32 +636,56 @@ async def test_drain_timeout_skips_runtime_shutdown() -> None:
 
 
 @pytest.mark.asyncio
-async def test_worker_queue_rejects_when_full_and_cancel_drops_queued() -> None:
+async def test_worker_startup_uses_dispatch_limit_and_skips_cancelled_requests() -> None:
+    from unittest.mock import AsyncMock
+
     holder = ConnHolder()
     bridge = WorkerGatewayBridge(holder)
     dispatcher = WorkerDispatcher(bridge)
     conn = _RecordingConn()
     holder.open_session(conn)
-    from jiuwenswarm.server.worker.dispatcher import _MAX_QUEUED_REQUESTS
 
-    for index in range(_MAX_QUEUED_REQUESTS):
+    for index in range(256):
         request = _request(ReqMethod.CHAT_SEND)
         request.request_id = f"q{index}"
         await dispatcher._run_request(request, holder.generation)
-    assert len(dispatcher._queued) == _MAX_QUEUED_REQUESTS
+    assert len(dispatcher._queued) == 256
+    assert not conn.sent
     overflow = _request(ReqMethod.CHAT_SEND)
-    overflow.request_id = "overflow"
-    await dispatcher._run_request(overflow, holder.generation)
-    assert len(dispatcher._queued) == _MAX_QUEUED_REQUESTS
+    await dispatcher.handle({
+        "kind": KIND_REQUEST, "generation": holder.generation, "payload": dump_agent_request(overflow),
+    }, conn)
     assert conn.sent[-1]["kind"] == KIND_REQUEST_DONE
-    assert conn.sent[-1]["request_id"] == "overflow"
     assert conn.sent[-1]["ok"] is False
+    assert conn.sent[-1]["error"] == "worker dispatch limit reached"
+
     cancel = _request(ReqMethod.CHAT_CANCEL)
     cancel.request_id = "cancel-q0"
     cancel.session_id = None
     cancel.params = {"request_id": "q0"}
     assert await dispatcher._drop_queued_cancel(cancel) is True
-    assert all(item[1].request_id != "q0" for item in dispatcher._queued)
+    runtime = _FakeRuntime()
+    dispatch = AsyncMock()
+    runtime.dispatch_parsed_request = dispatch
+    await dispatcher.bind_runtime(runtime)
+    await dispatcher.mark_ready()
+    await asyncio.gather(*dispatcher._tasks)
+    assert not dispatcher._queued
+    assert dispatch.await_count == 255
+    assert {call.args[1].request_id for call in dispatch.await_args_list} == {f"q{i}" for i in range(1, 256)}
+
+
+@pytest.mark.asyncio
+async def test_worker_startup_failure_reaches_waiting_and_later_requests() -> None:
+    holder = ConnHolder()
+    dispatcher = WorkerDispatcher(WorkerGatewayBridge(holder))
+    conn = _RecordingConn()
+    holder.open_session(conn)
+    await dispatcher._run_request(_request(ReqMethod.CHAT_SEND), holder.generation)
+    await dispatcher.mark_failed("runtime initialization failed")
+    await dispatcher._run_request(_request(ReqMethod.CHAT_SEND), holder.generation)
+    assert not dispatcher._queued
+    assert [frame["error"] for frame in conn.sent] == ["runtime initialization failed"] * 2
 
 
 class _ScriptedConn:
@@ -686,6 +717,7 @@ async def test_bring_up_closes_conn_when_hello_is_rejected(
     match: str,
 ) -> None:
     conn = _ScriptedConn(message)
+    monkeypatch.setattr("jiuwenswarm.server.supervisor.runtime_supervisor.endpoint_is_listening", lambda _path: True)
 
     async def _try_connect(path: str, timeout: float = 0.5) -> _ScriptedConn:
         _ = path, timeout
@@ -708,6 +740,7 @@ async def test_bring_up_closes_conn_when_hello_times_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     conn = _ScriptedConn(hang=True)
+    monkeypatch.setattr("jiuwenswarm.server.supervisor.runtime_supervisor.endpoint_is_listening", lambda _path: True)
 
     async def _try_connect(path: str, timeout: float = 0.5) -> _ScriptedConn:
         _ = path, timeout
@@ -878,7 +911,8 @@ async def test_front_stop_leaves_spawned_worker_running() -> None:
     second: RuntimeSupervisor | None = None
     owned = None
     try:
-        await asyncio.wait_for(first.run_until_ipc_ready(), 5)
+        # Let the supervisor's startup timeout surface Worker diagnostics on a failed launch.
+        await asyncio.wait_for(first.run_until_ipc_ready(), 40)
         assert await first_ready.wait_agent_ready(2) is True
         assert first.owns_process is True
         assert first.runtime_loaded is False
@@ -905,6 +939,8 @@ async def test_front_stop_leaves_spawned_worker_running() -> None:
         assert not endpoint_is_listening(path)
         assert await owned.wait(timeout=2) == 0
     finally:
+        if not first._stopping:
+            await first.stop(terminate_worker=True)
         if second is not None and not second._stopping:
             await second.stop()
         if endpoint_is_listening(path):
@@ -1066,7 +1102,7 @@ def test_worker_lifecycle_owns_runtime_construct() -> None:
     text = (root / "jiuwenswarm/server/worker/lifecycle.py").read_text(encoding="utf-8")
     assert "bind_transport=False" in text
     bootstrap = (root / "jiuwenswarm/server/worker/runtime_bootstrap.py").read_text(encoding="utf-8")
-    assert "AgentWebSocketServer.get_instance" in bootstrap
+    assert "WorkerExecutionHost" in bootstrap
 
 
 @pytest.mark.asyncio
@@ -1075,8 +1111,10 @@ async def test_recover_from_failed_restarts_resident_worker() -> None:
     proc = await _spawn_stub_worker(path)
     readiness = Readiness()
     readiness.mark_runtime_warming()
+    capture = _Capture()
     supervisor = RuntimeSupervisor(
         readiness,
+        forwarder=capture,
         socket_path=path,
         stub=True,
         max_restarts=3,
@@ -1090,9 +1128,13 @@ async def test_recover_from_failed_restarts_resident_worker() -> None:
         # Simulate a broken resident Worker: the Runtime failed to load and
         # the supervisor marked the failure sticky, while the Worker process
         # stays alive on its socket (load failures never self-retry).
-        readiness.mark_failed("no module named 'a4p'")
-        supervisor._fatal = True
-        supervisor._fatal_reason = "no module named 'a4p'"
+        await supervisor._handle({"kind": "readiness", "state": "FAILED", "reason": "no module named 'a4p'"})
+        # The Front startup barrier may resume after the first FAILED frame.
+        # Keep the control plane available on the validated Worker connection.
+        await asyncio.wait_for(supervisor.run_until_ipc_ready(), 1)
+        assert readiness.state is ReadinessState.FAILED and supervisor._fatal
+        await supervisor.dispatch_parsed_request(object(), _request(ReqMethod.CHAT_SEND), asyncio.Lock())
+        assert capture.frames[-1]["body"]["details"]["code"] == "WORKER_CLOSED"
         assert await supervisor.recover_from_failed(timeout=15) is True
         assert readiness.state is ReadinessState.AGENT_READY
         for _ in range(150):
@@ -1110,6 +1152,22 @@ async def test_recover_from_failed_restarts_resident_worker() -> None:
             except (OSError, asyncio.TimeoutError):
                 proc.terminate()
                 await proc.wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("validated", [False, True], ids=["unvalidated", "unregistered"])
+async def test_failed_startup_refuses_unpublished_worker(monkeypatch, validated) -> None:
+    supervisor = RuntimeSupervisor(Readiness())
+
+    async def report_failed():
+        supervisor._conn = _RecordingConn()
+        supervisor._validated_conn = supervisor._conn if validated else None
+        supervisor._apply_readiness({"state": "FAILED", "reason": "startup interrupted"})
+        supervisor._ipc_ready.set()
+
+    monkeypatch.setattr(supervisor, "_supervise", report_failed)
+    with pytest.raises(RuntimeError, match="startup interrupted"):
+        await asyncio.wait_for(supervisor.run_until_ipc_ready(), 1)
 
 
 @pytest.mark.asyncio
@@ -1135,6 +1193,8 @@ async def test_health_retirement_failure_marks_failed_and_wakes_waiters(monkeypa
     await asyncio.wait_for(supervisor._loop_task, 1)
     assert readiness.state is ReadinessState.FAILED
     assert supervisor._conn is None and supervisor._ipc_ready.is_set()
+    assert not supervisor._retryable_failure
+    assert supervisor._automatic_recovery_task is None
     with pytest.raises(RuntimeError, match="unhealthy Worker could not be retired"):
         await asyncio.wait_for(supervisor.run_until_ipc_ready(), 1)
 
@@ -1211,3 +1271,85 @@ async def test_ipc_drop_runs_gateway_disconnect_once() -> None:
             serve.cancel()
             await asyncio.gather(serve, return_exceptions=True)
         await server.close()
+
+@pytest.mark.asyncio
+async def test_recovery_dispatch_waits_for_the_replacement_hello(monkeypatch) -> None:
+    capture = _Capture()
+    readiness = Readiness()
+    supervisor = RuntimeSupervisor(readiness, socket_path=_socket_path(), stub=True, forwarder=capture,
+                                   connect_timeout=20, max_restarts=0)
+    resume = asyncio.Event()
+    negotiating = asyncio.Event()
+    tasks = []
+    try:
+        await asyncio.wait_for(supervisor.run_until_ipc_ready(), 25)
+        await asyncio.wait_for(readiness.wait_agent_ready(), 5)
+        old_pid = supervisor._worker_pid
+        supervisor._unhealthy_reason = "retire generation for test"
+        await supervisor._conn.close()
+        await asyncio.wait_for(asyncio.shield(supervisor._loop_task), 15)
+        assert readiness.state is ReadinessState.FAILED and supervisor._ipc_ready.is_set()
+
+        connect_resident = supervisor._connect_resident
+
+        async def delayed_handshake():
+            handshake = await connect_resident()
+            negotiating.set()
+            await resume.wait()
+            return handshake
+
+        monkeypatch.setattr(supervisor, "_connect_resident", delayed_handshake)
+        recovery = asyncio.create_task(supervisor.recover_from_failed(timeout=20))
+        tasks.append(recovery)
+        await asyncio.wait_for(negotiating.wait(), 25)
+        assert not supervisor._ipc_ready.is_set()
+        assert supervisor._validated_conn is None
+        chat = _request(ReqMethod.CHAT_SEND, is_stream=True)
+        dispatch = asyncio.create_task(supervisor.dispatch_parsed_request(object(), chat, asyncio.Lock()))
+        tasks.append(dispatch)
+        # Even a waiter awakened by an earlier signal must recheck the handshake.
+        supervisor._ipc_ready.set()
+        await asyncio.sleep(0.05)
+        assert not dispatch.done() and not supervisor._pending
+        assert not capture.frames
+        resume.set()
+        assert await recovery
+        await asyncio.wait_for(dispatch, 5)
+        assert supervisor._worker_pid != old_pid
+        assert supervisor._generation == 2
+        assert any(f.get("request_id") == chat.request_id and f.get("echo") == ReqMethod.CHAT_SEND.value
+                   for f in capture.frames)
+    finally:
+        resume.set()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await supervisor.stop(terminate_worker=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state, expected", [
+    ("warming", "RUNTIME_WARMING"), ("fatal", "WORKER_CLOSED"),
+    ("backoff", "WORKER_UNSTABLE"), ("stop", "RUNTIME_DRAINING"),
+])
+async def test_dispatch_reports_current_ipc_state_when_woken(state, expected) -> None:
+    capture = _Capture()
+    supervisor = RuntimeSupervisor(Readiness(), forwarder=capture, connect_timeout=0.05)
+    supervisor._loop_task = asyncio.create_task(asyncio.Event().wait())  # control handshake completion
+    request = _request(ReqMethod.CHAT_SEND, is_stream=True)
+    dispatch = asyncio.create_task(supervisor.dispatch_parsed_request(object(), request, asyncio.Lock()))
+    try:
+        await asyncio.sleep(0)
+        if state in ("fatal", "backoff"):
+            supervisor._fatal = True
+            supervisor._crash_retry_at = time.monotonic() + 20 if state == "backoff" else 0
+        if state == "stop":
+            supervisor._stopping = True
+        supervisor._ipc_ready.set()
+        await asyncio.wait_for(dispatch, 2)
+        assert len(capture.frames) == 1
+        assert capture.frames[0]["body"]["details"]["code"] == expected
+    finally:
+        dispatch.cancel()
+        supervisor._loop_task.cancel()
+        await asyncio.gather(dispatch, supervisor._loop_task, return_exceptions=True)

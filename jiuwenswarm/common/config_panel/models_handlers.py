@@ -19,10 +19,12 @@ gateway 拆分：ConfigAdapter（AgentServer 进程）复用这些成熟实现�
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from typing import Any
 
+import httpx
 from openjiuwen.core.foundation.llm import Model, ProviderType
 from openjiuwen.core.foundation.llm.schema.config import ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.llm.utils.provider_utils import is_openai_account_provider
@@ -30,28 +32,49 @@ from openjiuwen.core.foundation.llm.utils.provider_utils import is_openai_accoun
 from jiuwenswarm.common.auth.model_catalog import is_login_model
 from jiuwenswarm.common.config import (
     _ensure_model_business_ids,
+    _merge_config_dict,
+    _new_business_id,
+    resolve_env_vars,
     _normalize_legacy_model_nulls,
+    _parse_custom_headers,
     _recover_existing_model_fields,
+    coerce_config_bool,
     get_config,
     get_config_raw,
     get_available_models,
     get_default_models,
+    raw_model_credential_references_by_id,
     update_default_models_in_config,
-    update_kv_cache_affinity_enabled_in_config,
+)
+from jiuwenswarm.common.credentials.resolver import is_reference, resolve_credential_ref
+from jiuwenswarm.common.security.security_gateway import (
+    MEDIA_MODEL_SECTIONS,
+    encrypt_model_api_key,
+    get_security_gateway_crypto_provider,
+    is_media_model_api_key_reference,
+    is_secret_reference,
+    resolve_secret_reference,
 )
 from jiuwenswarm.common.context_window import (
     DEFAULT_CONTEXT_WINDOW_TOKENS,
     parse_positive_int,
 )
 from jiuwenswarm.common.kv_cache_affinity_config import (
-    default_model_client_config_from_entries,
-    has_kv_cache_affinity_capability,
-    is_affinity_enabled,
+    prepare_model_affinity_update,
+    get_affinity_status,
 )
 from jiuwenswarm.common.model_catalog import ModelCatalog
-from jiuwenswarm.common.model_config_validation import probe_model_connection, raise_if_invalid
+from jiuwenswarm.common.model_config_validation import (
+    MODEL_STREAM_TIMEOUT_FIELDS,
+    MODEL_TIMEOUT_FIELDS,
+    parse_model_bool,
+    parse_model_timeout,
+    probe_model_connection,
+    raise_if_invalid,
+)
 from jiuwenswarm.common.model_error_messages import user_facing_model_error
 from jiuwenswarm.common.model_errors import ModelSelectionError
+from jiuwenswarm.common.opencode_go import SCOPE_PROBE, inject_session_header
 from jiuwenswarm.common.reasoning_config import (
     effective_endpoint_profile,
     validate_reasoning_level_for_model,
@@ -64,6 +87,8 @@ from jiuwenswarm.common.reasoning_injector import (
 logger = logging.getLogger(__name__)
 
 _ENV_VAR_PLACEHOLDER_RE = re.compile(r"^\$\{([^:}]+)(?::-([^}]*))?\}$")
+_BOOL_SYNC_FIELDS = ("verify_ssl", "supports_vision")
+_MODEL_SYNC_CLIENT_FIELDS = (*MODEL_TIMEOUT_FIELDS, *_BOOL_SYNC_FIELDS)
 
 
 class ConfigPanelBadRequest(ValueError):
@@ -153,7 +178,8 @@ def resolve_model_config_obj_for_validate(
     按 ``model_name`` 或 ``alias`` 匹配 ``models.defaults`` 中的条目，
     返回该条目的 ``model_config_obj``；找不到或读取失败时 fallback 到
     空字典（让模型使用自身默认参数，避免 ``temperature=0`` 对部分
-    模型不兼容）。前端传入的 ``reasoning_level`` 可覆盖配置值。
+    模型不兼容）。前端传入的 ``reasoning_level`` 和 ``max_tokens`` 可覆盖
+    配置值；显式 ``max_tokens=null`` 表示在探测时清除已保存的输出限制。
     """
     model_config_obj: dict[str, Any] = {}
     try:
@@ -205,6 +231,11 @@ def resolve_model_config_obj_for_validate(
         )
     if "reasoning_level" in params:
         model_config_obj["reasoning_level"] = params.get("reasoning_level")
+    if "max_tokens" in params:
+        if params.get("max_tokens") is None:
+            model_config_obj.pop("max_tokens", None)
+        else:
+            model_config_obj["max_tokens"] = params.get("max_tokens")
     return model_config_obj
 
 
@@ -252,6 +283,95 @@ def resolve_persisted_mcc_for_validate(model_name: str) -> dict[str, Any]:
     return {}
 
 
+def resolve_persisted_model_id_for_validate(
+    model_name: str, params: dict[str, Any] | None = None
+) -> str:
+    """Return the stable ``model_id`` for a config.validate_model probe."""
+    explicit = str((params or {}).get("model_id") or "").strip()
+    if explicit:
+        return explicit
+    try:
+        _cfg = get_config()
+        for entry in get_default_models(_cfg):
+            if not isinstance(entry, dict):
+                continue
+            mcc = entry.get("model_client_config")
+            if not isinstance(mcc, dict):
+                continue
+            entry_model_name = str(mcc.get("model_name", "")).strip()
+            entry_alias = str(entry.get("alias", "")).strip()
+            if entry_model_name == model_name or entry_alias == model_name:
+                return str(entry.get("model_id") or "").strip()
+    except Exception as exc:  # noqa: BLE001 - fall back to a broken-reference error
+        logger.warning(
+            "[config.validate_model] failed to resolve persisted model_id for '%s': %s",
+            model_name,
+            exc,
+        )
+    return ""
+
+
+def resolve_validate_media_section(api_key: str, params: dict[str, Any]) -> str:
+    """Identify the media section bound to a canonical sg:// reference."""
+    explicit = str((params or {}).get("media_section") or "").strip()
+    if explicit:
+        return explicit
+    for section in MEDIA_MODEL_SECTIONS:
+        if is_media_model_api_key_reference(api_key, section):
+            return section
+    return ""
+
+
+async def resolve_validate_api_key(
+    api_key: str,
+    *,
+    api_base: str,
+    model: str,
+    params: dict[str, Any],
+) -> str:
+    """Resolve echoed api_key references before a connection probe."""
+    if is_secret_reference(api_key):
+        resolved_api_base = resolve_env_vars(str(api_base or "")) if api_base else ""
+        media_section = resolve_validate_media_section(api_key, params)
+        if media_section:
+            if not is_media_model_api_key_reference(api_key, media_section):
+                # Match the config read path: hand-written non-canonical
+                # references in media sections use generic resolution.
+                return await asyncio.to_thread(
+                    resolve_secret_reference,
+                    api_key,
+                    field_path=f"models.{media_section}.model_client_config.api_key",
+                )
+            return await asyncio.to_thread(
+                resolve_secret_reference,
+                api_key,
+                field_path=f"models.{media_section}.model_client_config.api_key",
+                media_section=media_section,
+                expected_api_base=resolved_api_base,
+            )
+        model_id = resolve_persisted_model_id_for_validate(model, params)
+        if not model_id:
+            logger.warning(
+                "[config.validate_model] cannot resolve an sg:// reference without model_id"
+            )
+            return ""
+        return await asyncio.to_thread(
+            resolve_secret_reference,
+            api_key,
+            field_path="models.*.model_client_config.api_key",
+            expected_model_id=model_id,
+            expected_api_base=resolved_api_base,
+        )
+    if is_reference(api_key):
+        return await asyncio.to_thread(
+            resolve_credential_ref,
+            api_key,
+            field_path="models.*.model_client_config.api_key",
+            probe=True,
+        )
+    return api_key
+
+
 def resolve_validate_endpoint_profile(
     params: dict[str, Any],
     persisted_mcc: dict[str, Any],
@@ -277,6 +397,26 @@ def resolve_validate_endpoint_profile(
     return str(persisted_mcc.get("endpoint_profile") or "") or None
 
 
+def _redact_probe_error(message: str, api_key: str) -> str:
+    """Remove the probe API key from a user-visible error message.
+
+    FR-003 forbids credentials in error messages; some SDKs echo the request
+    key inside transport errors, so the key is replaced before responding.
+
+    Args:
+        message: Raw exception text.
+        api_key: The probe credential to redact.
+
+    Returns:
+        The trimmed message with every key occurrence replaced by ``***``.
+    """
+    text = str(message or "").strip()
+    key = str(api_key or "").strip()
+    if not text or not key:
+        return text
+    return text.replace(key, "***")
+
+
 def build_probe_model_client_config(
     model_provider: str,
     api_key: str,
@@ -284,6 +424,7 @@ def build_probe_model_client_config(
     *,
     endpoint_profile: str = "",
     verify_ssl: bool | None = None,
+    vendor_key: str = "",
     persisted_mcc: dict[str, Any] | None = None,
 ) -> ModelClientConfig:
     """构造探测用 ``ModelClientConfig``：持久化条目为基线，表单草稿值覆盖。
@@ -304,6 +445,13 @@ def build_probe_model_client_config(
     def _assemble(persisted: dict[str, Any] | None) -> ModelClientConfig:
         probe_fields: dict[str, Any] = dict(persisted or {})
         probe_fields.pop("model_name", None)
+        effective_vendor = str(
+            vendor_key or probe_fields.get("vendor_key") or ""
+        ).strip()
+        if effective_vendor:
+            probe_fields["vendor_key"] = effective_vendor
+        else:
+            probe_fields.pop("vendor_key", None)
         probe_fields.update(
             {
                 "client_id": "config-validate",
@@ -322,6 +470,9 @@ def build_probe_model_client_config(
             probe_fields["verify_ssl"] = verify_ssl
         elif "verify_ssl" not in probe_fields:
             probe_fields["verify_ssl"] = False
+        # OpenCode Go needs a stable, dialog-independent session header; the
+        # probe always uses the fixed probe scope and never a conversation id.
+        inject_session_header(probe_fields, SCOPE_PROBE)
         return ModelClientConfig(**probe_fields)
 
     try:
@@ -355,21 +506,27 @@ def _merge_models_for_replace_all(
     out: list[dict[str, Any]] = []
     for item in parsed:
         origin_idx = item.get("origin_index")
-        model_id = item.get("model_id")
-        if model_id:
+        requested_model_id = item.get("model_id")
+        model_id = requested_model_id
+        if requested_model_id:
             origin_idx = next((i for i, entry in enumerate(raw_defaults)
-                               if isinstance(entry, dict) and entry.get("model_id") == model_id), None)
+                               if isinstance(entry, dict) and entry.get("model_id") == requested_model_id), None)
             if origin_idx is None:
-                raise ConfigPanelBadRequest(f"unknown model_id: {model_id}")
+                raise ConfigPanelBadRequest(f"unknown model_id: {requested_model_id}")
+        if not model_id:
+            model_id = _new_business_id("mdl")
         raw_entry = None
         resolved_entry = None
         if isinstance(origin_idx, int) and 0 <= origin_idx < len(raw_defaults):
             raw_entry = raw_defaults[origin_idx]
+            if isinstance(raw_entry, dict) and raw_entry.get("model_id"):
+                model_id = str(raw_entry["model_id"])
             if 0 <= origin_idx < len(resolved_defaults):
                 resolved_entry = resolved_defaults[origin_idx]
 
         if raw_entry is not None and isinstance(raw_entry, dict):
             new_entry = _copy.deepcopy(raw_entry)
+            new_entry["model_id"] = model_id
             # setdefault 对"键存在但值为 null"的脏条目返回 None，归一回空 dict
             new_mcc = new_entry.setdefault("model_client_config", {})
             if not isinstance(new_mcc, dict):
@@ -407,21 +564,17 @@ def _merge_models_for_replace_all(
                     new_mco.pop("reasoning_level", None)
             if item.get("context_window_tokens_provided"):
                 new_mco["context_window"] = item["context_window_tokens"]
-            if not _values_match(item["timeout"], resolved_mcc.get("timeout")):
-                new_mcc["timeout"] = item["timeout"]
             if not _values_match(item["alias"], (resolved_entry or {}).get("alias")):
                 new_entry["alias"] = item["alias"]
-            # vendor_key + plan: persist the exact provider selection identity
-            # into model_client_config (or clear it).
-            previous_vendor = str(new_mcc.get("vendor_key") or "")
-            if item.get("vendor_key"):
-                new_mcc["vendor_key"] = item["vendor_key"]
-            else:
-                new_mcc.pop("vendor_key", None)
-            if item.get("plan"):
-                new_mcc["plan"] = item["plan"]
-            else:
-                new_mcc.pop("plan", None)
+            previous_vendor = str(new_mcc.get("vendor_key") or new_entry.get("vendor_key") or "")
+            for key in ("vendor_key", "plan"):
+                if key not in item:
+                    continue
+                if item[key]:
+                    new_mcc[key] = item[key]
+                else:
+                    new_mcc.pop(key, None)
+                    new_entry.pop(key, None)
             # endpoint_profile: OpenAI 协议端点方言(deepseek/openrouter/dashscope/...)。
             # 编辑表单不暴露该字段(Anthropic 协议下 core 忽略)，payload 缺失不等于
             # 用户要求清空：仅当切到 Anthropic 协议或换用其他供应商预设时丢弃持久化
@@ -431,28 +584,48 @@ def _merge_models_for_replace_all(
                 new_mcc["endpoint_profile"] = item["endpoint_profile"]
             elif (
                 normalize_provider_value(str(item.get("model_provider") or "")) == "Anthropic"
-                or (item.get("vendor_key") or "") != previous_vendor
+                or ("vendor_key" in item and (item["vendor_key"] or "") != previous_vendor)
             ):
                 new_mcc.pop("endpoint_profile", None)
             new_entry["is_default"] = item["is_default"]
-            # api_key: resolved holds the decrypted plaintext shown to the frontend.
-            # Unchanged → keep raw (placeholder or ciphertext); changed → encrypt new value.
-            if item.get("api_key_provided", True) and not _values_match(item["api_key"], resolved_mcc.get("api_key")):
-                new_mcc["api_key"] = (
-                    crypto.encrypt(item["api_key"]) if (item["api_key"] and crypto) else item["api_key"]
+            # api_key: resolved holds the value shown to the frontend.
+            # exec: references are stored verbatim: the
+            # panel echoes the reference back, and a reference is neither
+            # plaintext (would be encrypted, corrupting it) nor ciphertext.
+            # Unchanged → keep raw (placeholder/ciphertext/reference);
+            # changed → encrypt new plaintext value.
+            if is_reference(str(item["api_key"] or "")) or is_secret_reference(item["api_key"]):
+                new_mcc["api_key"] = item["api_key"]
+            elif item.get("api_key_provided", True) and not _values_match(item["api_key"], resolved_mcc.get("api_key")):
+                new_mcc["api_key"] = encrypt_model_api_key(
+                    item["api_key"],
+                    crypto=crypto,
+                    model_id=str(model_id or ""),
+                    api_base=str(item.get("api_base") or new_mcc.get("api_base") or ""),
+                    field_path="models.defaults.model_client_config.api_key",
                 )
         else:
             # New entry — frontend payload is the source of truth.
             new_entry = {
+                "model_id": model_id,
                 "model_client_config": {
                     "api_base": item["api_base"],
                     "api_key": (
-                        crypto.encrypt(item["api_key"]) if (item["api_key"] and crypto) else item["api_key"]
+                        item["api_key"]
+                        if is_reference(str(item["api_key"] or ""))
+                        or is_secret_reference(item["api_key"])
+                        else encrypt_model_api_key(
+                            item["api_key"],
+                            crypto=crypto,
+                            model_id=str(model_id or ""),
+                            api_base=str(item.get("api_base") or ""),
+                            field_path="models.defaults.model_client_config.api_key",
+                        )
                     ),
                     "model_name": item["model_name"],
                     "client_provider": item["model_provider"],
-                    "timeout": item["timeout"],
-                    "verify_ssl": item["verify_ssl"],
+                    "timeout": item.get("timeout", 1800),
+                    "verify_ssl": item.get("verify_ssl", False),
                     # vendor_key + plan identify the exact registry preset so
                     # the UI can restore the provider selection after reload.
                     **({"vendor_key": item["vendor_key"]} if item.get("vendor_key") else {}),
@@ -473,7 +646,56 @@ def _merge_models_for_replace_all(
                 "is_default": item["is_default"],
                 "alias": item["alias"],
             }
+            new_mcc = new_entry["model_client_config"]
+            new_mco = new_entry["model_config_obj"]
+            resolved_mcc = {}
+            resolved_mco = {}
 
+        for key in _MODEL_SYNC_CLIENT_FIELDS:
+            if key not in item:
+                continue
+            value = item[key]
+            previous = resolved_mcc.get(key)
+            if key in _BOOL_SYNC_FIELDS and previous is not None:
+                previous = parse_model_bool(previous)
+            if key not in new_mcc or (value is None) != (previous is None) or not _values_match(value, previous):
+                new_mcc[key] = value
+        if "custom_headers" in item:
+            headers = item["custom_headers"]
+            previous_headers = resolved_mcc.get("custom_headers")
+            if headers != previous_headers or raw_entry is None:
+                stored_headers = new_mcc.get("custom_headers")
+                raw_headers = stored_headers
+                if isinstance(stored_headers, str) and stored_headers.lstrip().startswith("{"):
+                    raw_headers = _parse_custom_headers(stored_headers)
+                if isinstance(headers, dict) and isinstance(raw_headers, dict) and isinstance(previous_headers, dict):
+                    # Keep unedited per-header placeholders when another header changes.
+                    headers = {
+                        name: raw_headers[name]
+                        if name in raw_headers and name in previous_headers and value == previous_headers[name]
+                        else value
+                        for name, value in headers.items()
+                    }
+                if isinstance(stored_headers, str) and isinstance(raw_headers, dict) and isinstance(headers, dict):
+                    headers = json.dumps(headers, ensure_ascii=False)
+                new_mcc["custom_headers"] = headers
+        if "max_tokens" in item:
+            max_tokens = item["max_tokens"]
+            if max_tokens is None:
+                new_mco.pop("max_tokens", None)
+            elif max_tokens != parse_positive_int(resolved_mco.get("max_tokens")) or "max_tokens" not in new_mco:
+                new_mco["max_tokens"] = max_tokens
+
+        patch_client = {}
+        if item.get("extensions") is not None:
+            if not isinstance(item["extensions"], dict):
+                raise ConfigPanelBadRequest("model extensions must be an object")
+            patch_client["extensions"] = item["extensions"]
+            _merge_config_dict(new_entry["model_client_config"], patch_client)
+        try:
+            prepare_model_affinity_update(new_entry, raw_entry or {}, {"model_client_config": patch_client})
+        except ValueError as exc:
+            raise ConfigPanelBadRequest(str(exc)) from exc
         out.append(new_entry)
     return out
 
@@ -482,12 +704,16 @@ merge_models_for_replace_all = _merge_models_for_replace_all  # noqa: F401 — �
 
 
 def _get_crypto_provider() -> Any:
-    """经 common 钩子取 crypto provider（未注册/未就绪返回 None）。
+    """Return the model api_key provider.
 
-    gateway 进程由 ``extensions.registry`` 在 create_instance 时安装桥接；
-    AgentServer 进程无 crypto 扩展时 api_key 以明文落库（与原实现一致）。
+    A security-gateway-backed provider wins when the feature is enabled; the
+    legacy extension bridge is used otherwise.  Tests replace this function
+    directly, so the fallback chain stays local to production wiring.
     """
     try:
+        provider = get_security_gateway_crypto_provider()
+        if provider is not None:
+            return provider
         from jiuwenswarm.common.security.base_crypto import get_crypto_provider
 
         return get_crypto_provider()
@@ -553,11 +779,6 @@ def build_models_defaults_from_frontend(raw_models: Any) -> list[dict[str, Any]]
                 raise ConfigPanelBadRequest(
                     f"models[{idx}].temperature must be a number or empty"
                 ) from exc
-        try:
-            timeout = int(item.get("timeout", 1800))
-        except (ValueError, TypeError):
-            timeout = 1800
-        verify_ssl = bool(item.get("verify_ssl", False))
         is_default = bool(item.get("is_default", False))
         alias = str(item.get("alias") or "").strip()
         # 原样透传给共享校验函数：不要用 `or ""` 压平，否则布尔 False
@@ -604,7 +825,8 @@ def build_models_defaults_from_frontend(raw_models: Any) -> list[dict[str, Any]]
                 )
             aliases_seen[alias] = idx
 
-        parsed.append({
+        parsed_item = {
+            "extensions": item.get("extensions"),
             "model_id": item.get("model_id"),
             "model_name": model_name,
             "api_base": api_base,
@@ -613,28 +835,52 @@ def build_models_defaults_from_frontend(raw_models: Any) -> list[dict[str, Any]]
             "model_provider": model_provider,
             "temperature": temperature,
             "is_default": is_default,
-            "timeout": timeout,
-            "verify_ssl": verify_ssl,
             "alias": alias,
             "reasoning_level": reasoning_level or "",
             "context_window_tokens": context_window_tokens,
             "context_window_tokens_provided": context_window_tokens_provided,
             "origin_index": origin_index,
-            # vendor_key is an opaque hint
-            # selector; not validated (the selector only ever emits keys
-            # present in gateway.common.model_vendor_registry). It is
-            # persisted so the UI can match a configured entry back to its
-            # preset for icon display / re-selection. Not required.
-            "vendor_key": vendor_key,
-            # plan is the other half of the provider-selection identity.
-            # Older entries may have vendor_key only; do not infer a plan.
-            "plan": plan,
             # endpoint_profile: OpenAI 协议端点方言(deepseek/openrouter/dashscope/...);
             # opaque passthrough, not validated. Anthropic 协议时 core 忽略此字段。
             # 前端未传时按 api_base host 推断已知自建网关方言(如 vllm)并落库,
             # 否则该类端点的思考开关只会发官方 thinking.type 而被网关忽略。
             "endpoint_profile": effective_endpoint_profile(api_base, item.get("endpoint_profile")),
-        })
+        }
+        for key in _BOOL_SYNC_FIELDS:
+            if key not in item:
+                continue
+            value = item[key]
+            flag = parse_model_bool(value) if value is not None else None
+            if value is not None and flag is None:
+                raise ConfigPanelBadRequest(f"models[{idx}].{key} must be a boolean or null")
+            parsed_item[key] = False if key == "verify_ssl" and value is None else flag
+        for key in MODEL_TIMEOUT_FIELDS:
+            if key in item:
+                value = item[key]
+                seconds = parse_model_timeout(value)
+                if seconds is None and (value is not None or key == "timeout"):
+                    suffix = " or null" if key in MODEL_STREAM_TIMEOUT_FIELDS else ""
+                    raise ConfigPanelBadRequest(f"models[{idx}].{key} must be a positive finite number{suffix}")
+                parsed_item[key] = seconds
+        if "custom_headers" in item:
+            value = item["custom_headers"]
+            headers = _parse_custom_headers(value)
+            if value is not None and headers is None:
+                raise ConfigPanelBadRequest(
+                    f"models[{idx}].custom_headers must be an object, JSON object string or null"
+                )
+            parsed_item["custom_headers"] = headers
+        if "max_tokens" in item:
+            value = item["max_tokens"]
+            max_tokens = parse_positive_int(value)
+            if value is not None and max_tokens is None:
+                raise ConfigPanelBadRequest(f"models[{idx}].max_tokens must be a positive integer or null")
+            parsed_item["max_tokens"] = max_tokens
+        if "vendor_key" in item:
+            parsed_item["vendor_key"] = vendor_key
+        if "plan" in item:
+            parsed_item["plan"] = plan
+        parsed.append(parsed_item)
 
     # alias 与其他条目的 model_name 冲突校验
     for i, p in enumerate(parsed):
@@ -663,6 +909,174 @@ def build_models_defaults_from_frontend(raw_models: Any) -> list[dict[str, Any]]
 
 
 # --------------------------------------------------------------------------- #
+# 自定义模型发现：按草稿连接拉取远端模型列表（仅供前端下拉建议，失败不阻塞手输）
+# --------------------------------------------------------------------------- #
+MODEL_LIST_OPERATION = "list_models"
+MODEL_LIST_TIMEOUT_SECONDS = 8.0
+
+# Stable reasons reaching the frontend verbatim; the gateway's vendors.fetch_models
+# uses the same strings so one translation table covers both.
+MODEL_LIST_REASON_FETCH_FAILED = "remote fetch failed or empty"
+MODEL_LIST_REASON_UNEXPECTED_BODY = "remote returned unexpected body shape"
+MODEL_LIST_REASON_EMPTY = "remote returned empty model list"
+
+
+class ModelListFetchError(Exception):
+    """Remote model list could not be fetched; the message is a stable reason."""
+
+
+def build_model_list_request(
+    api_base: str,
+    model_provider: str,
+    api_key: str,
+) -> tuple[str, dict[str, str]]:
+    """Build the model-list URL and headers for a draft connection.
+
+    An OpenAI-compatible base is used as is (``{api_base}/models``). An Anthropic
+    base without the ``/v1`` suffix gets it appended, matching how the Anthropic
+    API addresses ``/v1/models``.
+
+    Returns:
+        The request URL and headers. Authentication headers are only added when
+        ``api_key`` is non-empty, because local inference servers often need none.
+    """
+    base = api_base.strip().rstrip("/")
+    anthropic = model_provider.lower() == "anthropic"
+    if anthropic and not base.endswith("/v1"):
+        url = f"{base}/v1/models"
+    else:
+        url = f"{base}/models"
+    headers = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+        if anthropic:
+            headers["x-api-key"] = api_key
+    if anthropic:
+        headers["anthropic-version"] = "2023-06-01"
+    return url, headers
+
+
+def parse_model_list_ids(payload: Any) -> list[str]:
+    """Extract sorted, de-duplicated model IDs from a ``/models`` response.
+
+    Accepts the OpenAI and Anthropic shape (``{"data": [{"id": ...}]}``) and a bare
+    array of objects (``id`` or ``name``) or strings.
+
+    Returns:
+        The model IDs in lexical order.
+
+    Raises:
+        ModelListFetchError: The payload has no usable model list.
+    """
+    entries = payload.get("data") if isinstance(payload, dict) else payload
+    if not isinstance(entries, list):
+        raise ModelListFetchError(MODEL_LIST_REASON_UNEXPECTED_BODY)
+    model_ids: set[str] = set()
+    for entry in entries:
+        if isinstance(entry, dict):
+            name = entry.get("id") or entry.get("name")
+        else:
+            name = entry
+        if isinstance(name, str) and name.strip():
+            model_ids.add(name.strip())
+    if not model_ids:
+        raise ModelListFetchError(MODEL_LIST_REASON_EMPTY)
+    return sorted(model_ids)
+
+
+def fetch_model_list_sync(url: str, headers: dict[str, str]) -> list[str]:
+    """Fetch a model list over HTTP without following redirects.
+
+    Returns:
+        The model IDs offered by the endpoint.
+
+    Raises:
+        ModelListFetchError: The request failed for any reason. The message is a
+            stable reason; response bodies are never surfaced or logged.
+    """
+    try:
+        response = httpx.get(
+            url,
+            headers=headers,
+            timeout=MODEL_LIST_TIMEOUT_SECONDS,
+            follow_redirects=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - every transport error maps to one reason
+        logger.debug(
+            "[config.validate_model] model list request failed: %s",
+            type(exc).__name__,
+        )
+        raise ModelListFetchError(MODEL_LIST_REASON_FETCH_FAILED) from exc
+    if response.status_code != 200:
+        raise ModelListFetchError(f"remote returned HTTP {response.status_code}")
+    try:
+        payload = response.json()
+    except ValueError:
+        raise ModelListFetchError(MODEL_LIST_REASON_UNEXPECTED_BODY) from None
+    return parse_model_list_ids(payload)
+
+
+async def config_list_models_handler(
+    channel: Any,
+    ws: Any,
+    req_id: Any,
+    params: dict[str, Any],
+) -> None:
+    """List the models a draft connection offers, for the model-name suggestions.
+
+    Sent through ``config.validate_model`` with ``operation="list_models"``. A failed
+    or empty fetch is reported as ``source="unavailable"`` with a stable ``reason``
+    rather than as an error, so the frontend can always fall back to manual input.
+    """
+    api_base = str(params.get("api_base") or "").strip()
+    api_key = str(params.get("api_key") or "").strip()
+    model_provider = normalize_provider_value(str(params.get("model_provider") or ""))
+    if not api_base.startswith(("http://", "https://")):
+        await channel.send_response(
+            ws, req_id, ok=False,
+            error="api_base must be an http(s) URL",
+            code="BAD_REQUEST",
+        )
+        return
+    if model_provider not in {"OpenAI", "Anthropic"}:
+        await channel.send_response(
+            ws, req_id, ok=False,
+            error="model_provider must be one of: OpenAI, Anthropic",
+            code="BAD_REQUEST",
+        )
+        return
+    unavailable = {
+        "models": [],
+        "source": "unavailable",
+        "reason": MODEL_LIST_REASON_FETCH_FAILED,
+    }
+    try:
+        # A stored sg:// or exec: reference is resolved here instead of being
+        # sent to the provider as a bearer token.
+        resolved_api_key = await resolve_validate_api_key(
+            api_key,
+            api_base=api_base,
+            model="",
+            params=params,
+        )
+        url, headers = build_model_list_request(api_base, model_provider, resolved_api_key)
+        logger.info("[config.validate_model] listing models from %s", url)
+        model_ids = await asyncio.to_thread(fetch_model_list_sync, url, headers)
+    except ModelListFetchError as exc:
+        unavailable["reason"] = str(exc)
+        await channel.send_response(ws, req_id, ok=True, payload=unavailable)
+        return
+    except Exception:  # noqa: BLE001 - a failed lookup must not block manual input
+        logger.warning("[config.validate_model] model list failed", exc_info=True)
+        await channel.send_response(ws, req_id, ok=True, payload=unavailable)
+        return
+    await channel.send_response(
+        ws, req_id, ok=True,
+        payload={"models": model_ids, "source": "remote"},
+    )
+
+
+# --------------------------------------------------------------------------- #
 # handler 实现（channel 语义与 app_web_handlers 原实现一致）
 # --------------------------------------------------------------------------- #
 async def config_validate_model_handler(
@@ -677,6 +1091,10 @@ async def config_validate_model_handler(
     Tries ``max_tokens=infimum_max_tokens`` first to limit cost. If the API
     rejects it or returns no content, retries with
     ``max_tokens=supremum_max_tokens``.
+
+    With ``operation="list_models"`` no chat completion is sent; the call lists
+    the models the draft connection offers instead (see
+    :func:`config_list_models_handler`).
     """
     if max_tokens_bounds is None:
         max_tokens_bounds = {
@@ -695,15 +1113,48 @@ async def config_validate_model_handler(
     if not isinstance(params, dict):
         await channel.send_response(ws, req_id, ok=False, error="params must be object", code="BAD_REQUEST")
         return
+    if str(params.get("operation") or "").strip() == MODEL_LIST_OPERATION:
+        await config_list_models_handler(channel, ws, req_id, params)
+        return
     api_base = str(params.get("api_base") or "").strip()
     api_key = str(params.get("api_key") or "").strip()
+    # An exec: reference echoed from the stored entry resolves before probing:
+    # the raw reference is not a usable key, so
+    # probing it would always 401 while runtime chat works. probe=True
+    # bypasses the failed backoff (explicit user retry intent); a failed
+    # resolve degrades to "" and the probe reports an auth error, matching
+    # what runtime chat would do with the same broken reference.
+    # to_thread: the resolve may run a subprocess for up to 30s — that must
+    # never sit on the event loop with every WebSocket connection waiting.
     model = str(params.get("model") or "").strip()
     model_provider = normalize_provider_value(str(params.get("model_provider") or ""))
+    original_api_key = api_key
+    api_key = await resolve_validate_api_key(
+        api_key,
+        api_base=api_base,
+        model=model,
+        params=params,
+    )
     needs_api_key = not is_openai_account_provider(model_provider)
     if not all([api_base, model, model_provider]) or (needs_api_key and not api_key):
+        # A reference that resolved to empty is a *broken reference*, not a
+        # missing field — say so, or the user thinks their api_key vanished.
+        if is_reference(original_api_key) and not api_key:
+            error = (
+                f"the exec: reference in api_key failed to resolve "
+                f"(command: {original_api_key[len('exec:'):].strip() or '<empty>'}); "
+                f"check the secret-manager command"
+            )
+        elif is_secret_reference(original_api_key) and not api_key:
+            error = (
+                "the sg:// reference in api_key failed to resolve; "
+                "check the security-gateway vault record and its model_id/api_base binding"
+            )
+        else:
+            error = "api_base, model, model_provider, and api_key for non-OAuth providers are required"
         await channel.send_response(
             ws, req_id, ok=False,
-            error="api_base, model, model_provider, and api_key for non-OAuth providers are required",
+            error=error,
             code="BAD_REQUEST",
         )
         return
@@ -719,7 +1170,7 @@ async def config_validate_model_handler(
 
     verify_ssl: bool | None = None
     if "verify_ssl" in params:
-        verify_ssl = bool(params.get("verify_ssl"))
+        verify_ssl = coerce_config_bool(params.get("verify_ssl"), False)
     # 探测以持久化条目为基线：custom_headers / ssl_cert 等配置页未暴露的
     # write-only 字段随条目进入探测请求，与保存后的对话路径同口径。
     persisted_mcc = resolve_persisted_mcc_for_validate(model)
@@ -753,6 +1204,7 @@ async def config_validate_model_handler(
         api_base,
         endpoint_profile=endpoint_profile,
         verify_ssl=verify_ssl,
+        vendor_key=str(params.get("vendor_key") or persisted_mcc.get("vendor_key") or ""),
         persisted_mcc=persisted_mcc,
     )
     # Anthropic-compatible endpoints that send thinking.budget_tokens
@@ -760,6 +1212,7 @@ async def config_validate_model_handler(
     # (effort-mapped or explicit), not a stale 1024 default: many wires
     # (qwen38_anthropic, dashscope_budget) no longer pin 1024, while
     # anthropic_manual maps high → 16384.
+    thinking_budget: int | None = None
     try:
         from openjiuwen.core.foundation.llm.reasoning import resolve_reasoning_plan
 
@@ -772,12 +1225,38 @@ async def config_validate_model_handler(
         if isinstance(_thinking, dict):
             _budget = _thinking.get("budget_tokens")
             if isinstance(_budget, int) and _budget > 0:
+                thinking_budget = _budget
                 supremum_max_tokens = max(supremum_max_tokens, _budget + 16)
     except Exception:  # noqa: BLE001
         logger.debug(
             "[config.validate_model] skip budget floor from reasoning plan",
             exc_info=True,
         )
+    # Only a saved or draft value is a user-configured output limit. Core can
+    # derive max_tokens while constructing the request, and that inferred
+    # value must not turn a connection probe into a configuration error.
+    configured_max_tokens = model_config_obj.get("max_tokens")
+    is_anthropic_provider = model_provider.lower() == "anthropic"
+    has_configured_max_tokens = isinstance(configured_max_tokens, int) and not isinstance(
+        configured_max_tokens, bool
+    )
+    has_invalid_thinking_limit = (
+        has_configured_max_tokens
+        and thinking_budget is not None
+        and configured_max_tokens <= thinking_budget
+    )
+    if is_anthropic_provider and has_invalid_thinking_limit:
+        await channel.send_response(
+            ws,
+            req_id,
+            ok=False,
+            error=(
+                "Anthropic max_tokens must be greater than thinking.budget_tokens "
+                f"(max_tokens={configured_max_tokens}, thinking.budget_tokens={thinking_budget})."
+            ),
+            code="BAD_REQUEST",
+        )
+        return
     llm = Model(model_config=model_request_config, model_client_config=model_client_config)
 
     try:
@@ -792,7 +1271,7 @@ async def config_validate_model_handler(
         logger.warning("[config.validate_model] LLM probe failed: %s", exc)
         await channel.send_response(
             ws, req_id, ok=False,
-            error=user_facing_model_error(exc, api_base=api_base),
+            error=_redact_probe_error(user_facing_model_error(exc, api_base=api_base), api_key),
             code="LLM_ERROR",
         )
         return
@@ -835,6 +1314,10 @@ async def models_list_handler(
             models = await asyncio.to_thread(get_default_models, config)
         else:
             models = await asyncio.to_thread(get_available_models, config, auth_session)
+        # 回显凭据：raw map 仅收 exec: 引用条目（引用原文），其余形态
+        # （明文/${VAR}/密文）回落解析链路值——与现状显示一致；${VAR} 原样
+        # 下发会让 replace_all 把占位符判成"已修改"而加密损坏。
+        raw_credentials = await asyncio.to_thread(raw_model_credential_references_by_id)
         result = []
         active_model = ""
         for idx, entry in enumerate(models):
@@ -845,6 +1328,8 @@ async def models_list_handler(
                 continue
             mcc = entry.get("model_client_config") or {}
             mco = entry.get("model_config_obj") or {}
+            login_model = is_login_model(entry)
+            credential_refs = raw_credentials.get(str(entry.get("model_id") or ""), {})
             is_default = entry.get("is_default", False)
             model_name = str(mcc.get("model_name", "") or "").strip()
             result_entry = {
@@ -854,7 +1339,14 @@ async def models_list_handler(
                 "model_name": model_name,
                 "api_base": str(mcc.get("api_base") or ""),
                 # 保持旧设置页的编辑/测试/保存协议；登录模型凭据不可下发。
-                "api_key": "" if is_login_model(entry) else str(mcc.get("api_key") or ""),
+                # get_config() 已把 exec: 引用替换为解析后明文，引用条目回显
+                # raw 原文（否则明文进浏览器且一次保存就把引用改写成明文）；
+                # 其余形态回落解析值（与现状一致）。
+                "api_key": (
+                    ""
+                    if login_model
+                    else credential_refs.get("api_key", str(mcc.get("api_key") or ""))
+                ),
                 "has_api_key": bool(mcc.get("api_key")),
                 "model_provider": str(mcc.get("client_provider") or ""),
                 "temperature": mco.get("temperature"),
@@ -872,7 +1364,32 @@ async def models_list_handler(
                 "vendor_key": mcc.get("vendor_key") or entry.get("vendor_key") or "",
                 "plan": mcc.get("plan") or entry.get("plan") or "",
                 "endpoint_profile": mcc.get("endpoint_profile") or "",
+                "extensions": mcc.get("extensions") or {},
             }
+            for key in MODEL_TIMEOUT_FIELDS:
+                if key not in mcc:
+                    continue
+                value = mcc[key]
+                seconds = parse_model_timeout(value)
+                if seconds is not None or (key in MODEL_STREAM_TIMEOUT_FIELDS and value is None):
+                    result_entry[key] = seconds
+            for key in _BOOL_SYNC_FIELDS:
+                value = mcc.get(key)
+                flag = parse_model_bool(value) if value is not None else None
+                if flag is not None:
+                    result_entry[key] = flag
+                elif key == "supports_vision" and key in mcc and value is None:
+                    # An explicit null clears the switch; an absent key stays absent.
+                    result_entry[key] = None
+            if not login_model:
+                headers = mcc.get("custom_headers")
+                header_refs = credential_refs.get("custom_headers", {})
+                if isinstance(headers, dict):
+                    result_entry["custom_headers"] = {**headers, **header_refs}
+                elif header_refs:
+                    result_entry["custom_headers"] = header_refs
+                elif "custom_headers" in mcc:
+                    result_entry["custom_headers"] = None
             # An empty template entry is not a configured model yet; do
             # not surface a synthetic context window until the user saves
             # the model configuration.
@@ -881,7 +1398,10 @@ async def models_list_handler(
                     parse_positive_int(mco.get("context_window"))
                     or DEFAULT_CONTEXT_WINDOW_TOKENS
                 )
-            if is_login_model(entry):
+            max_tokens = parse_positive_int(mco.get("max_tokens"))
+            if max_tokens is not None:
+                result_entry["max_tokens"] = max_tokens
+            if login_model:
                 # 登录送的模型：前端据此置灰编辑
                 result_entry.update(source=entry.get("source"), read_only=True)
             result.append(result_entry)
@@ -935,14 +1455,8 @@ async def models_replace_all_handler(
         await channel.send_response(ws, req_id, ok=False, error="params must be object", code="BAD_REQUEST")
         return
     try:
+        before = get_affinity_status(resolve_env_vars(get_config_raw()))
         new_models = build_models_defaults_from_frontend(params.get("models"))
-        if (
-            is_affinity_enabled(get_config_raw())
-            and not has_kv_cache_affinity_capability(
-                default_model_client_config_from_entries(new_models)
-            )
-        ):
-            update_kv_cache_affinity_enabled_in_config(False)
         # Replace only defaults inside a complete candidate so stable IDs,
         # AgentOS entries and model groups are validated and preserved.
         candidate_models = dict((get_config_raw().get("models") or {}))
@@ -953,14 +1467,27 @@ async def models_replace_all_handler(
         raise_if_invalid(candidate_models)
         update_default_models_in_config(candidate_models["defaults"], cron_references_checked=True)
 
-        applied_without_restart = await _apply_models_change(
-            on_config_saved, agent_client, changed_keys=["models.defaults"], force=True
-        )
+        status = get_affinity_status(resolve_env_vars(get_config_raw()))
+        auto_disabled = before["requested_enabled"] and not status["requested_enabled"]
+        changed_keys = ["models.defaults"]
+        if auto_disabled:
+            changed_keys.append("kv_cache_affinity_enabled")
+        try:
+            applied_without_restart = await _apply_models_change(
+                on_config_saved, agent_client, changed_keys=changed_keys, force=True
+            )
+        except Exception as exc:  # The file was saved even when runtime reload failed.
+            logger.warning("[models.replace_all] saved config but reload failed (%s)", type(exc).__name__)
+            applied_without_restart = False
 
-        await channel.send_response(ws, req_id, ok=True, payload={
+        payload = {
             "count": len(new_models),
             "applied_without_restart": applied_without_restart,
-        })
+        }
+        if auto_disabled:
+            payload["kv_cache_affinity_auto_disabled"] = True
+            payload["kv_cache_affinity_status"] = status
+        await channel.send_response(ws, req_id, ok=True, payload=payload)
     except ConfigPanelBadRequest as exc:
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST")
     except ModelSelectionError as exc:
@@ -1014,7 +1541,7 @@ async def _apply_models_change(
         if inspect.isawaitable(callback_result):
             return bool(await callback_result)
         return bool(callback_result)
-    from jiuwenswarm.common.e2a.gateway_normalize import e2a_from_agent_fields
+    from jiuwenswarm.common.e2a.request_wire import e2a_from_agent_fields
     from jiuwenswarm.common.schema.message import ReqMethod
     import uuid as _uuid
 
@@ -1039,18 +1566,28 @@ def register_models_handlers(
     on_config_saved: Any = None,
     agent_client: Any = None,
     user_id: str = "",
+    agent_request: Any = None,
+    selection_validator: Any = None,
 ) -> None:
     """在 channel 上注册 Web 侧 models/config 域本地 handler。
 
     注意：AgentOS 多用户的 E2A 代理分叉（单用户本地执行 / 多用户代理到目标
     AgentServer）由 gateway 侧 ``_register_config_proxy`` 包装；ConfigAdapter
     直接本地执行。两侧注册入口各自调用本函数，注册语义保持一致。
+
+    The host supplies request-scoped selection validation without importing
+    its edition or effective-configuration implementation into common.
     """
 
     from jiuwenswarm.common.config_panel.model_resource_handlers import register_model_resource_handlers
 
     register_model_resource_handlers(
-        channel, on_config_saved=on_config_saved, agent_client=agent_client, user_id=user_id,
+        channel,
+        on_config_saved=on_config_saved,
+        agent_client=agent_client,
+        user_id=user_id,
+        agent_request=agent_request,
+        selection_validator=selection_validator,
     )
 
     async def _config_validate_model(ws, req_id, params, session_id):

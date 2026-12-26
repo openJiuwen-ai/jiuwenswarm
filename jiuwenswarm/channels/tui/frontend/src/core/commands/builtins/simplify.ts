@@ -26,8 +26,8 @@ export function createSimplifyCommand(): SlashCommand {
           addError(
             ctx.sessionId,
             ctx.preferredLanguage === "zh"
-              ? "/simplify 需要在 code 模式下运行。请先执行 /mode code 切到 code 模式再重试。"
-              : "/simplify requires code mode. Run /mode code first, then try again.",
+              ? "/simplify 需要在 code 模式下运行。请先执行 /new --code [目录] 新建编码会话再重试。"
+              : "/simplify requires code mode. Run /new --code [directory] to create a coding session first, then try again.",
           ),
         );
         return;

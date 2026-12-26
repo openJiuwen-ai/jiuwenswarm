@@ -11,6 +11,7 @@ import '../../../src/index.css';
 const query = new URLSearchParams(location.search);
 const empty = query.has('empty');
 const collaboration = query.has('collaboration');
+const scoring = query.has('scoring');
 const missingKey = empty || query.has('missingKey') || collaboration;
 void i18n.changeLanguage(query.get('lang') ?? 'zh');
 let browser: Record<string, unknown> = {
@@ -22,17 +23,15 @@ const config: Record<string, unknown> = {
   jev_openrouter_api_key: missingKey ? '' : 'synthetic-openrouter-key',
   jev_typesafe_api_key: missingKey ? '' : 'synthetic-typesafe-key',
   jev_custom_api_key: '',
-  multi_model_collaboration_enabled: collaboration ? 'true' : 'false',
-  moa_jev_enabled: 'false',
-  moa_verifier_interval: '3',
+  ...(scoring ? {} : { moa_verifier_interval: '3' }),
+  moa_execution_score_threshold: '0.5',
+  moa_proposal_score_threshold: '0.7',
+  moa_persist_reference_proposals: 'true',
 };
 const request: SettingsRequest = async (method, params) => {
   if (method === 'config.get') return { ...config } as never;
   if (method === 'config.save_all') {
     if (query.has('deleteError')) throw new Error('Unable to clear the test model');
-    if (collaboration && params?.config && (params.config as Record<string, unknown>).moa_jev_enabled === 'true') {
-      throw new Error('Jev API key is required in Models > Jev settings');
-    }
     Object.assign(config, params?.config);
     return { ok: true } as never;
   }

@@ -23,6 +23,7 @@ from agent_gateway.common.ws_diagnostics import (
     describe_ws_peer,
     format_ws_diagnostics,
 )
+from jiuwenswarm.common.log_context import bind_log_request, unbind_log_request
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.server.front.admission import ExecutionAdmission
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
@@ -168,7 +169,7 @@ class ConnectionHandler:
             async for raw in ws:
                 task = asyncio.create_task(self._handle_raw(ws, raw, send_lock))
                 tasks.add(task)
-                task.add_done_callback(tasks.discard)
+                task.add_done_callback(lambda finished: self._request_done(tasks, finished, ws))
         except WebSocketConnectionClosed as exc:
             logger.info(
                 "[Front] 连接关闭: %s",
@@ -189,21 +190,45 @@ class ConnectionHandler:
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
 
+    @staticmethod
+    def _request_done(tasks: set[asyncio.Task], task: asyncio.Task, ws: Any) -> None:
+        tasks.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.error(
+                "[Front] request_task_failed connection_id=%s error_type=%s",
+                id(ws), type(task.exception()).__name__,
+            )
+
     async def _handle_raw(self, ws: Any, raw: str | bytes, send_lock: asyncio.Lock) -> None:
         parsed = parse_raw_message(raw)
         if isinstance(parsed, dict):
+            logger.warning(
+                "[Front] request_rejected reason=parse_or_protocol request_id=%s channel_id=%s connection_id=%s",
+                parsed.get("request_id"), parsed.get("channel") or parsed.get("channel_id"), id(ws),
+            )
             try:
                 async with send_lock:
-                    await send_wire_payload(ws, parsed)
+                    delivered = await send_wire_payload(ws, parsed)
+                logger.info("[Front] rejection_sent request_id=%s connection_id=%s delivered=%s",
+                            parsed.get("request_id"), id(ws), delivered)
             except WebSocketConnectionClosed:
+                logger.warning("[Front] rejection_not_sent request_id=%s connection_id=%s reason=connection_closed",
+                               parsed.get("request_id"), id(ws))
                 return
             return
         request: AgentRequest = parsed
-        logger.info(
-            "[Front] 收到请求: request_id=%s channel_id=%s method=%s is_stream=%s",
-            request.request_id,
-            request.channel_id,
-            request.req_method.value if request.req_method else "",
-            request.is_stream,
-        )
-        await self._router.dispatch(ws, request, send_lock)
+        # Logs written while this request is handled carry its session id and request id.
+        log_context = bind_log_request(request.session_id, request.request_id)
+        try:
+            logger.info(
+                "[Front] 收到请求: request_id=%s channel_id=%s method=%s is_stream=%s "
+                "session_id=%s connection_id=%s source_role=%s",
+                request.request_id,
+                request.channel_id,
+                request.req_method.value if request.req_method else "",
+                request.is_stream,
+                request.session_id, id(ws), connection_role(ws) or "gateway",
+            )
+            await self._router.dispatch(ws, request, send_lock)
+        finally:
+            unbind_log_request(log_context)

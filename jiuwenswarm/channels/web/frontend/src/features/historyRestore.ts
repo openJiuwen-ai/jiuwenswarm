@@ -1,10 +1,11 @@
 import { readOutputOrder, isSuppressedOutput } from './sessionOutput';
 import type { OutputOrder } from '../types/message';
-import { Message, MessageRole, UsageSummary, FileDownloadItem, MediaItem, WsEvent, ToolExecution, AskUserQuestionPayload, Question, UserAnswer, SessionTokenUsageSnapshot, parseSessionTokenUsageSnapshot } from '../types';
+import { Message, MessageRole, UsageSummary, FileDownloadItem, MediaItem, WsEvent, ToolExecution, AskUserQuestionPayload, Question, UserAnswer, SessionTokenUsageSnapshot, parseSessionTokenUsageSnapshot, McpCommandPayload, McpServerItem, McpToolItem } from '../types';
 import { webClient } from '../services/webClient';
 import { normalizeFinalContent } from '../utils/finalContent';
-import { describeChatError } from './free-models/chatError';
+import { describeChatError, modelErrorText } from './free-models/chatError';
 import { mergeFileDownloadItems } from '../utils/fileDownloadDedup';
+import { canMessageHostFileItems } from './chatFileAttachment';
 import { parseTimestampToMs, timestampMsToIso } from '../utils/timestamp';
 import { extractAutomation } from '../utils/heartbeatAutomation';
 import {
@@ -14,6 +15,10 @@ import {
 } from '../utils/crossSessionMessage';
 import { isA2UIClientEventContent } from './a2ui/a2uiContent';
 import { buildQaSummaryContent } from '../components/InteractionSlot/qaSummary';
+import {
+  askUserDispositionDisplayKey,
+  remapAskUserDispositionLine,
+} from '../types/askUserDisposition';
 import i18n from '../i18n';
 import { normalizeToolCallPayload, normalizeToolResultPayload } from './tool-events/toolEventNormalizer';
 import {
@@ -30,6 +35,22 @@ import {
   isTeamLeaderContextUsageSnapshot,
   parseContextUsageSnapshot,
 } from './contextUsage/contextUsageModel';
+import { isEnterprise } from '../edition';
+import { isTeamAgentMode } from './planMode/wireMode';
+import {
+  formatMcpDetail,
+  formatMcpError,
+  formatMcpList,
+} from '../components/ChatPanel/slashCommands/mcpFormat';
+import {
+  applyPtcActivityToState,
+  applyPtcToolResultToState,
+  createEmptyPtcSessionState,
+  extractPtcActivityPayload,
+  markNonTerminalRunsInterrupted,
+  registerPtcToolCallInState,
+  usePtcStore,
+} from './ptc/ptcStore';
 
 export { HistoryRecordReassembler };
 
@@ -56,6 +77,7 @@ const ALLOWED_ASSISTANT_EVENT_TYPES = new Set([
   'chat.subtask_update',
   'chat.ask_user_question',
   'chat.ask_user_answer',
+  'chat.ask_user_closed',
   'chat.error',
   'team.message',
   'team.member',
@@ -480,7 +502,7 @@ export interface HistoryAnsweredQuestionReplayItem {
 }
 
 type HistoryTimelineEntry =
-  | { kind: 'message'; message: Message }
+  | { kind: 'message'; message: Message; terminalError?: true }
   | { kind: 'tool_call'; at: string; payload: Record<string, unknown> }
   | { kind: 'tool_result'; at: string; payload: Record<string, unknown> }
   | { kind: 'usage_summary'; at: string; usage: UsageSummary; tokenUsageSnapshot: SessionTokenUsageSnapshot | null }
@@ -491,11 +513,14 @@ type HistoryTimelineEntry =
   | { kind: 'harness_message'; at: string; content: string; stage?: string }
   | { kind: 'harness_stage_result'; at: string; stage: string; status: string; error: string; messages: string[]; metrics: Record<string, unknown> }
   | { kind: 'compaction'; at: string; summary: string }
+  | { kind: 'compact_task'; at: string; task: HistoryCompactTaskReplay }
   | { kind: 'reasoning'; outputOrder?: OutputOrder; at: string; text: string; agentTemplateName?: string; updatedAt?: number }
   | { kind: 'subagent_update'; at: string; payload: Record<string, unknown> }
   | { kind: 'subagent_message'; at: string; payload: Record<string, unknown> }
   | { kind: 'subagent_activity'; at: string; payload: Record<string, unknown> }
-  | { kind: 'pending_question'; at: string; payload: AskUserQuestionPayload }
+  | { kind: 'ptc_activity'; at: string; payload: Record<string, unknown> }
+  | { kind: 'pending_question'; at: string; payload: AskUserQuestionPayload; forkedFromSessionId?: string }
+  | { kind: 'ask_user_closed'; at: string; questionIds?: string[] }
   | { kind: 'answered_question'; at: string; payload: { request_id: string; answers: UserAnswer[] } };
 
 /** 历史回放出的压缩汇总：boundary 记录计数，metadata 拼 tooltip 明细行 */
@@ -504,11 +529,49 @@ export interface HistoryCompactionReplay {
   summaries: string[];
 }
 
+/** 历史里最近一条 /compact 任务状态记录（context.compact_task），刷新后继续轮询或直接显示结果 */
+export interface HistoryCompactTaskReplay {
+  operation_id: string;
+  status: string;
+  result?: string;
+  stats?: Record<string, unknown> | null;
+  reason?: string;
+  error?: { code?: string; message?: string };
+}
+
+/** 解析 context.compact_task 记录，保留失败态的错误码/真实原因供恢复展示。 */
+export function parseHistoryCompactTaskReplay(
+  record: Record<string, unknown>
+): HistoryCompactTaskReplay | null {
+  const operationId = pickFirstString(record, ['operation_id']) ?? '';
+  const status = pickFirstString(record, ['status']) ?? '';
+  if (!operationId || !status) return null;
+  const result = pickFirstString(record, ['result']);
+  const reason = pickFirstString(record, ['reason']);
+  const rawError = isRecord(record.error) ? record.error : null;
+  const code = rawError ? pickFirstString(rawError, ['code']) : undefined;
+  const message = rawError ? pickFirstString(rawError, ['message']) : undefined;
+  const error = code || message
+    ? { ...(code ? { code } : {}), ...(message ? { message } : {}) }
+    : undefined;
+  return {
+    operation_id: operationId,
+    status,
+    ...(result ? { result } : {}),
+    ...(isRecord(record.stats) ? { stats: record.stats } : {}),
+    ...(reason ? { reason } : {}),
+    ...(error ? { error } : {}),
+  };
+}
+
 interface BeginHistoryRestoreOptions {
   sessionId: string;
   subagentId?: string;
   /** Continue initial restore past batches with no restorable content. */
   requestNextBatch: (cursor: string) => Promise<unknown>;
+  /** Validate recovery against the live turn before publishing any history data. */
+  shouldApply?: () => boolean;
+  onDiscard?: () => void;
   onReady: (messages: Message[], cursor: HistoryCursorMeta) => void;
   /** 与消息同一时间线顺序，用于恢复 ToolGroupDisplay */
   onToolReplay?: (items: HistoryToolReplayItem[]) => void;
@@ -524,6 +587,8 @@ interface BeginHistoryRestoreOptions {
   onReasoningReplay?: (items: HistoryReasoningReplayItem[]) => void;
   /** 恢复上下文压缩汇总（context.compact_boundary），用于回显「本轮完成上下文压缩 N 次」 */
   onCompactionReplay?: (info: HistoryCompactionReplay) => void;
+  /** 恢复最近一条 /compact 任务状态记录（context.compact_task）：进行中继续轮询，终态直接显示结果 */
+  onCompactTaskReplay?: (task: HistoryCompactTaskReplay) => void;
   /** 恢复最新的完整 context.usage 快照，供刷新/续接后恢复上下文用量指示器 */
   onContextUsage?: (payload: Record<string, unknown>) => void;
   /** 恢复最新的累计输入/输出快照，供刷新/续接后恢复累计 Token 栏目 */
@@ -720,7 +785,9 @@ function safeTimestampMs(value: unknown): number {
 }
 
 function isTeamModeRecord(record: Record<string, unknown>): boolean {
-  return typeof record.mode === 'string' && record.mode.trim().toLowerCase() === 'team';
+  const mode = typeof record.mode === 'string' ? record.mode.trim().toLowerCase() : '';
+  if (!isEnterprise()) return mode === 'team';
+  return isTeamAgentMode(mode);
 }
 
 function isTeamTeammateMessageRecord(record: Record<string, unknown>): boolean {
@@ -1051,6 +1118,138 @@ function formatCompactBoundarySummary(record: Record<string, unknown>): string {
   return processor || line;
 }
 
+function readMcpHistoryServerItem(value: unknown): McpServerItem | null {
+  if (!isRecord(value)) return null;
+  const name = typeof value.name === 'string' ? value.name.trim() : '';
+  if (!name) return null;
+  const item: McpServerItem = { name };
+  if (typeof value.transport === 'string') item.transport = value.transport;
+  if (typeof value.enabled === 'boolean') item.enabled = value.enabled;
+  if (typeof value.url === 'string' && value.url.trim()) item.url = value.url.trim();
+  if (typeof value.description === 'string' && value.description.trim()) {
+    item.description = value.description.trim();
+  }
+  if (typeof value.tool_count === 'number' && Number.isFinite(value.tool_count)) {
+    item.tool_count = value.tool_count;
+  }
+  if (value.tool_count_status === 'ok' || value.tool_count_status === 'unavailable') {
+    item.tool_count_status = value.tool_count_status;
+  }
+  return item;
+}
+
+function readMcpHistoryToolItem(value: unknown): McpToolItem | null {
+  if (!isRecord(value)) return null;
+  const name = typeof value.name === 'string' ? value.name.trim() : '';
+  if (!name) return null;
+  const tool: McpToolItem = { name };
+  if (typeof value.description === 'string' && value.description.trim()) {
+    tool.description = value.description.trim();
+  }
+  return tool;
+}
+
+function readMcpHistoryPayload(value: unknown): McpCommandPayload | null {
+  if (!isRecord(value)) return null;
+  const type = typeof value.type === 'string' ? value.type.trim() : '';
+  if (type === 'list') {
+    if (!Array.isArray(value.items)) return null;
+    const items: McpServerItem[] = [];
+    for (const rawItem of value.items) {
+      const item = readMcpHistoryServerItem(rawItem);
+      if (item) items.push(item);
+    }
+    return { type: 'list', items };
+  }
+  if (type === 'detail') {
+    const item = readMcpHistoryServerItem(value.item);
+    if (!item) return null;
+    const payload: McpCommandPayload = { type: 'detail', item };
+    if (Array.isArray(value.tools)) {
+      const tools: McpToolItem[] = [];
+      for (const rawTool of value.tools) {
+        const tool = readMcpHistoryToolItem(rawTool);
+        if (tool) tools.push(tool);
+      }
+      payload.tools = tools;
+    }
+    return payload;
+  }
+  return null;
+}
+
+function normalizeMcpHistoryCommandLine(raw: string, payload: McpCommandPayload | null): string {
+  const command = raw.trim();
+  if (/^\/mcp(?:\s|$)/.test(command)) return command;
+  if (payload?.type === 'detail') return `/mcp show ${payload.item.name}`;
+  return '/mcp list';
+}
+
+/** 重建持久化的 /mcp 命令输出：只存规范命令与精简结构，文案按当前语言现算。 */
+function buildMcpHistoryTimelineEntry(
+  record: Record<string, unknown>,
+  payload: Record<string, unknown>,
+  sessionId: string,
+  at: string,
+): HistoryTimelineEntry | null {
+  const fullPayload = { ...payload, ...record };
+  const errorCode =
+    pickFirstString(payload, ['mcp_error_code']) ?? pickFirstString(record, ['mcp_error_code']);
+  const rawPayload = payload.mcp_payload ?? record.mcp_payload;
+  const mcpPayload = readMcpHistoryPayload(rawPayload);
+  const commandInput = normalizeMcpHistoryCommandLine(
+    pickFirstString(payload, ['command_input'])
+      ?? pickFirstString(record, ['command_input'])
+      ?? (typeof record.content === 'string' ? record.content : ''),
+    mcpPayload,
+  );
+  const restoredId =
+    pickFirstString(fullPayload, ['id', 'message_id']) ?? `hist-mcp-command-${sessionId}-${at}`;
+  if (!mcpPayload && !errorCode) {
+    // Payload was dropped (for example by wire truncation): keep the command
+    // line visible and degrade to plain text with the generic failure copy.
+    const fallbackOutput = formatMcpError({});
+    return {
+      kind: 'message',
+      message: {
+        id: restoredId,
+        role: 'system',
+        content: `${commandInput}\n${fallbackOutput}`,
+        timestamp: at,
+        isCommandOutput: true,
+        commandName: 'mcp',
+        commandInput,
+        commandOutput: fallbackOutput,
+      },
+    };
+  }
+  let commandOutput: string;
+  if (errorCode) {
+    commandOutput = formatMcpError({ code: errorCode });
+  } else if (mcpPayload?.type === 'detail') {
+    commandOutput = formatMcpDetail(mcpPayload.item);
+  } else if (mcpPayload?.type === 'list') {
+    commandOutput = formatMcpList(mcpPayload.items);
+  } else {
+    commandOutput = formatMcpError({});
+  }
+  commandOutput = commandOutput.trim();
+  return {
+    kind: 'message',
+    message: {
+      id: restoredId,
+      role: 'system',
+      content: commandOutput ? `${commandInput}\n${commandOutput}` : commandInput,
+      timestamp: at,
+      isCommandOutput: true,
+      commandName: 'mcp',
+      commandInput,
+      commandOutput,
+      ...(mcpPayload ? { mcpCommandResult: mcpPayload } : {}),
+    },
+  };
+}
+
 function parseHistoryTimelineEntry(
   record: Record<string, unknown>,
   sessionId: string,
@@ -1100,6 +1299,7 @@ function parseSessionHistoryTimelineEntry(
   const at = recordTimestampIso(record) ?? '';
   const forkedFromSessionId = readForkSourceSessionId(record);
 
+  if (role === 'user' && record.message_origin === 'background_tool_notification') return null;
   if (role === 'user') {
     const userEventType = typeof record.event_type === 'string' ? record.event_type.trim() : '';
     if (userEventType.startsWith('design.')) return null;
@@ -1177,6 +1377,49 @@ function parseSessionHistoryTimelineEntry(
     return { kind, at: replay.at, payload: replay.payload };
   }
 
+  if (eventType === 'chat.command.mcp') {
+    return buildMcpHistoryTimelineEntry(record, eventPayload, sessionId, at);
+  }
+
+  if (eventType === 'chat.notice') {
+    const noticePayload = buildEventPayloadForRecord(record);
+    const noticeType = pickFirstString(noticePayload, ['notice_type', 'type'])
+      ?? pickFirstString(record, ['notice_type', 'type'])
+      ?? '';
+    if (
+      noticeType !== 'requested_team_size'
+      && noticeType !== 'team_quota'
+      && noticeType !== 'team_teammate_quota'
+    ) {
+      return null;
+    }
+    const noticeContent = pickFirstString(noticePayload, ['content', 'message', 'text'])
+      ?? (typeof record.content === 'string' ? record.content : '');
+    if (!noticeContent.trim()) return null;
+    const noticeId = pickFirstString(record, ['id', 'message_id'])
+      ?? `notice-${noticeType}-${sessionId}-${at}`;
+    return {
+      kind: 'message',
+      message: {
+        id: noticeId,
+        role: 'system',
+        content: noticeContent,
+        timestamp: at,
+      },
+    };
+  }
+
+  // 任务状态记录只用于恢复压缩任务进度，不进对话展示。
+  if (eventType === 'context.compact_task') {
+    const task = parseHistoryCompactTaskReplay(record);
+    if (!task) return null;
+    return {
+      kind: 'compact_task',
+      at,
+      task,
+    };
+  }
+
   if (!ALLOWED_ASSISTANT_EVENT_TYPES.has(eventType)) {
     return null;
   }
@@ -1221,27 +1464,35 @@ function parseSessionHistoryTimelineEntry(
   if (eventType === 'chat.error') {
     // Use the same stable-code guidance as live delivery. Older records without
     // a known code keep their original diagnostic text.
-    const errContent =
+    const original =
       (typeof record.content === 'string' && record.content) ||
       (typeof payload.content === 'string' && payload.content) ||
       '';
+    const errContent = modelErrorText(payload, original);
     if (!errContent.trim()) {
       return null;
     }
     const restoredId =
       pickFirstString(record, ['id', 'message_id', 'msg_id']) ?? `hist-error-${sessionId}-${at}`;
     const errorMsg = describeChatError(
-      { code: record.code ?? payload.code, upstream: record.upstream ?? payload.upstream },
+      {
+        code: record.code ?? payload.code,
+        upstream: record.upstream ?? payload.upstream,
+        detail_key: record.detail_key ?? payload.detail_key,
+        detail_params: record.detail_params ?? payload.detail_params,
+      },
       errContent,
-      (key) => i18n.t(key),
+      (key, params) => i18n.t(key, params),
     );
     return {
       kind: 'message',
+      terminalError: true,
       message: {
         id: restoredId,
         role: 'system',
         content: errorMsg,
         timestamp: at,
+        ...(!extractAutomation(payload) && !extractAutomation(record) ? { turnError: errorMsg } : {}),
         ...(forkedFromSessionId ? { forkedFromSessionId } : {}),
       },
     };
@@ -1280,6 +1531,12 @@ function parseSessionHistoryTimelineEntry(
     }
     const restoredId =
       pickFirstString(record, ['id', 'message_id', 'msg_id']) ?? `hist-final-${sessionId}-${at}`;
+    // completed_at：收尾时刻（耗时）；timestamp 已是气泡出现/首包时刻（排序）
+    const recordCompletedAtMs = parseTimestampToMs(record.completed_at);
+    const completedAtMs = Number.isFinite(recordCompletedAtMs)
+      ? recordCompletedAtMs
+      : parseTimestampToMs(payload.completed_at);
+    const completedAt = timestampMsToIso(completedAtMs);
     if (isTeamModeRecord(record)) {
       if (isHiddenTeamTeammateMessageRecord(record)) {
         return null;
@@ -1294,6 +1551,7 @@ function parseSessionHistoryTimelineEntry(
             timestamp: safeTimestampMs(at),
           })}`,
           timestamp: at,
+          ...(completedAt ? { completedAt, outputReplayUntil: completedAtMs } : {}),
           ...(forkedFromSessionId ? { forkedFromSessionId } : {}),
         },
       };
@@ -1308,12 +1566,6 @@ function parseSessionHistoryTimelineEntry(
     const id = assistantCrossSession
       ? crossSessionAssistantMessageId(record.request_id, assistantCrossSession.messageId)
       : restoredId;
-    // completed_at：收尾时刻（耗时）；timestamp 已是气泡出现/首包时刻（排序）
-    const recordCompletedAtMs = parseTimestampToMs(record.completed_at);
-    const completedAtMs = Number.isFinite(recordCompletedAtMs)
-      ? recordCompletedAtMs
-      : parseTimestampToMs(payload.completed_at);
-    const completedAt = timestampMsToIso(completedAtMs);
     return {
       kind: 'message',
       message: {
@@ -1342,6 +1594,15 @@ function parseSessionHistoryTimelineEntry(
           : {}),
       },
     };
+  }
+
+  if (eventType === 'chat.ptc_activity') {
+    const ptcPayload = isRecord(payload.ptc_activity)
+      ? payload
+      : isRecord(record.ptc_activity)
+        ? { ...payload, ptc_activity: record.ptc_activity }
+        : payload;
+    return { kind: 'ptc_activity', at, payload: ptcPayload };
   }
 
   if (eventType === 'chat.tool_call') {
@@ -1429,15 +1690,22 @@ function parseSessionHistoryTimelineEntry(
     };
   }
 
-  // 问题澄清对话框（chat.ask_user_question）落盘的是问题列表（含完整 options）。
-  // 历史恢复时把 questions 重组为 AskUserQuestionPayload 作为 pending_question 条目。
-  // 在 materializeHistoryTimeline 里：若能按 request_id 配对到 chat.ask_user_answer，
-  // 渲染成带答案的 qa.summary 回显卡；否则渲染成 answers 为空的只读 qa.summary 卡片
-  // （不弹实时交互框——web 重连后后端不重发挂起中断，弹框 + resume 会报
-  // "session has no active execution"，见下方未配对分支）。
+  if (eventType === 'chat.ask_user_closed') {
+    const ids = payload.question_request_ids;
+    const questionIds = Array.isArray(ids)
+      ? ids.filter((id): id is string => typeof id === 'string' && Boolean(id))
+      : undefined;
+    return { kind: 'ask_user_closed', at, questionIds };
+  }
+
+  // History stores the original question and its options for display or resume.
   if (eventType === 'chat.ask_user_question') {
-    // Permission approvals share this event but are not clarification questions.
-    if (payload.source === 'permission_interrupt') {
+    // Permission and evolution approvals share this event but are not clarification questions.
+    if (
+      payload.source === 'permission_interrupt' ||
+      payload.source === 'evolution_interrupt' ||
+      payload.source === 'skill_evolution_approval'
+    ) {
       return null;
     }
     const rawQuestions = payload.questions;
@@ -1488,18 +1756,31 @@ function parseSessionHistoryTimelineEntry(
       request_id: requestId,
       questions,
       source: typeof payload.source === 'string' ? payload.source : undefined,
+      ...(typeof payload.interrupt_id === 'string' && payload.interrupt_id.trim()
+        ? { interruptId: payload.interrupt_id }
+        : {}),
+      ...(typeof payload.plan_approval_kind === 'string'
+        ? { planApprovalKind: payload.plan_approval_kind }
+        : {}),
+      ...(typeof payload.plan_content === 'string'
+        ? { planContent: payload.plan_content }
+        : {}),
+      ...(payload.plan_language === 'cn' || payload.plan_language === 'en'
+        ? { planLanguage: payload.plan_language }
+        : {}),
     };
     return {
       kind: 'pending_question',
       at,
       payload: pendingPayload,
+      ...(forkedFromSessionId ? { forkedFromSessionId } : {}),
     };
   }
 
   // 问题澄清答案（chat.ask_user_answer）落盘的是 answers 数组（含 question /
   // selected_options / custom_input），request_id 与对应 chat.ask_user_question 一致。
   // 历史恢复时在 materializeHistoryTimeline 里按 request_id 与 pending_question 配对：
-  // 配对成功的渲染成带答案的 qa.summary 回显卡，未配对的 pending_question 才弹框。
+  // 配对成功的渲染成带答案的 qa.summary 回显卡。
   if (eventType === 'chat.ask_user_answer') {
     const requestId =
       (typeof payload.request_id === 'string' ? payload.request_id : '') ||
@@ -1567,29 +1848,23 @@ function parseSessionHistoryTimelineEntry(
   return null;
 }
 
-function isAssistantLikeHistoryMessage(message: Message): boolean {
-  return (
-    message.role === 'assistant' ||
-    (message.role === 'system' && Boolean(message.id?.startsWith('team-leader-')))
-  );
-}
-
 /**
- * 与实时 `addFileItems` 对齐：chat.file 挂到「已经出现的」最近一条助手消息。
- * 旧逻辑挂到下一条 final，会导致刷新后文件从总结上方跑到总结气泡内部下方。
+ * 与实时 `addFileItems` 对齐：chat.file 只挂到「文件到达时已经存在的最后一条消息」。
+ * 最后一条能承载文件卡片就挂上去；否则由调用方新建独立文件消息。
+ *
+ * 不能向前扫描：向前扫描会越过本轮 user 消息，把文件挂到上一轮（Issue #6159）。
+ * 也不能挂到文件之后才出现的总结消息上——它当时还不存在。
  */
-function attachFilesToPreviousAssistant(messages: Message[], files: FileDownloadItem[]): boolean {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (!isAssistantLikeHistoryMessage(messages[i])) {
-      continue;
-    }
-    messages[i] = {
-      ...messages[i],
-      fileItems: mergeFileDownloadItems(messages[i].fileItems, files),
-    };
-    return true;
+function attachFilesToLastMessage(messages: Message[], files: FileDownloadItem[]): boolean {
+  const last = messages[messages.length - 1];
+  if (!last || !canMessageHostFileItems(last)) {
+    return false;
   }
-  return false;
+  messages[messages.length - 1] = {
+    ...last,
+    fileItems: mergeFileDownloadItems(last.fileItems, files),
+  };
+  return true;
 }
 
 function createFileOnlyAssistantMessage(at: string, files: FileDownloadItem[]): Message {
@@ -1725,11 +2000,26 @@ function sinkUnansweredQuestionsToTurnEnd(
   );
 }
 
+function planDecisionLabel(value: string): string {
+  switch (value) {
+    case 'approve':
+    case 'plan_execute':
+      return i18n.t('plan.approvalExecute');
+    case 'plan_skip':
+      return i18n.t('plan.approvalSkip');
+    case 'plan_revise':
+      return i18n.t('plan.approvalRevise');
+    default:
+      return value;
+  }
+}
+
 /** 已答问题合并成 qa.summary 回显卡消息（QaSummaryCard 渲染，带答案）。 */
 function buildAnsweredQaSummaryMessage(
   at: string,
   pending: AskUserQuestionPayload,
   answers: UserAnswer[],
+  planShown: boolean,
 ): Message | null {
   const answerByQuestion = new Map<string, UserAnswer>();
   for (const a of answers) {
@@ -1737,44 +2027,48 @@ function buildAnsweredQaSummaryMessage(
       answerByQuestion.set(a.question, a);
     }
   }
+  // Plan confirmations have one decision and may omit the question text in the answer.
+  const singleDecision = planShown && pending.questions.length === 1 && answers.length === 1;
   const items = (pending.questions ?? []).map((q) => {
-    const ans = answerByQuestion.get(q.question);
+    const ans = singleDecision ? answers[0] : answerByQuestion.get(q.question);
     const answerTexts: string[] = [];
-    const answerSources: Array<'option' | 'input'> = [];
+    const answerSources: Array<'option' | 'input' | 'skipped'> = [];
     if (ans) {
       for (const opt of ans.selected_options ?? []) {
         if (opt.trim()) {
-          answerTexts.push(opt);
+          answerTexts.push(planShown ? planDecisionLabel(opt) : opt);
           answerSources.push('option');
         }
       }
       if (ans.custom_input && ans.custom_input.trim()) {
-        answerTexts.push(ans.custom_input);
-        answerSources.push('input');
+        const custom = ans.custom_input;
+        answerTexts.push(
+          remapAskUserDispositionLine(custom, (key) => i18n.t(key)),
+        );
+        const dispositionSource =
+          ans.disposition === 'skipped'
+          || ans.disposition === 'cancelled'
+          || askUserDispositionDisplayKey(custom) != null;
+        answerSources.push(dispositionSource ? 'skipped' : 'input');
       }
     }
     const header = q.header && q.header.trim() ? q.header : undefined;
     return { header, question: q.question, answers: answerTexts, answerSources };
   });
-  if (items.length === 0) {
+  if (items.length === 0 || (planShown && !items.some((item) => item.answers.length))) {
     return null;
   }
   return {
     id: `qa-summary-hist-${pending.request_id || at}`,
     role: 'assistant',
-    content: buildQaSummaryContent({ title: i18n.t('qaSummary.title'), items }),
+    content: planShown
+      ? buildQaSummaryContent({ items }, i18n.t('plan.approvalDecision'))
+      : buildQaSummaryContent({ title: i18n.t('qaSummary.title'), items }),
     timestamp: at,
   };
 }
 
-/**
- * 历史恢复出的「未答」问题澄清对话框——渲染成只读 qa.summary 卡片
- * （QaSummaryCard 在 answers 为空时展示「—」），不弹实时交互框。
- *
- * 见 materializeHistoryTimeline 里 pending_question 未配对分支的说明：
- * 后端 execution handle 在页面刷新后不可靠，弹框 + resume 会报
- * "session has no active execution"，所以只读展示。
- */
+/** Render an unanswered question as a summary in read-only or earlier history. */
 function buildUnansweredQaSummaryMessage(
   at: string,
   pending: AskUserQuestionPayload,
@@ -1790,19 +2084,77 @@ function buildUnansweredQaSummaryMessage(
     role: 'assistant',
     content: buildQaSummaryContent({ title: i18n.t('qaSummary.title'), items }),
     timestamp: at,
+    unansweredQuestion: { requestId: pending.request_id, source: pending.source },
   };
+}
+
+function findResumableAskUserRequest(entries: HistoryTimelineEntry[]): string | undefined {
+  const finishedToolCalls = new Set<string>();
+  // chat.final can also follow a question that is still waiting for an answer.
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (entry.kind === 'message' && (entry.message.role === 'user' || entry.terminalError)) {
+      break;
+    }
+    if (entry.kind === 'answered_question') {
+      break;
+    }
+    if (entry.kind === 'ask_user_closed') {
+      if (entry.questionIds === undefined) break;
+      for (const id of entry.questionIds) finishedToolCalls.add(id);
+    }
+    if (entry.kind === 'tool_result') {
+      const result = normalizeToolResultPayload(entry.payload);
+      if (result.toolCallId && !result.pending) {
+        finishedToolCalls.add(result.toolCallId);
+      }
+    }
+    if (entry.kind === 'pending_question') {
+      const { request_id, source } = entry.payload;
+      if (source === 'ask_user_interrupt' && !entry.forkedFromSessionId && !finishedToolCalls.has(request_id)) {
+        return request_id;
+      }
+      break;
+    }
+  }
+  return undefined;
 }
 
 /** 将 history 条目折叠成消息/工具/思考，供 restore / page / 文件预览共用。入口统一升序。 */
 function materializeHistoryTimeline(
-  rawEntries: HistoryTimelineEntry[]
+  rawEntries: HistoryTimelineEntry[],
+  restorePendingAskUser = false,
 ): MaterializedHistoryTimeline {
   // restore 用 unshift 倒序入列；sink / 折叠依赖时间升序，这里统一排一次。
   const sortedEntries = [...rawEntries].sort(
     (a, b) => safeTimestampMs(entryTimestamp(a)) - safeTimestampMs(entryTimestamp(b))
   );
+  // Inspect the original order, before unanswered summaries are moved to the turn's end.
+  const resumableAskUserId = restorePendingAskUser ? findResumableAskUserRequest(sortedEntries) : undefined;
+  // Rebuild live plan bubbles at the approval event's original time, before pending cards move.
+  const planRequestIds = new Set<string>();
+  const entriesWithPlanBubbles = sortedEntries.flatMap((entry): HistoryTimelineEntry[] => {
+    if (
+      entry.kind !== 'pending_question'
+      || entry.payload.planApprovalKind !== 'plan_approval'
+      || !entry.payload.planContent?.trim()
+    ) return [entry];
+    const requestId = entry.payload.request_id;
+    if (planRequestIds.has(requestId)) return [entry];
+    planRequestIds.add(requestId);
+    return [{
+      kind: 'message',
+      message: {
+        id: 'plan-' + requestId,
+        role: 'assistant',
+        content: entry.payload.planContent,
+        timestamp: entry.at,
+        ...(entry.forkedFromSessionId ? { forkedFromSessionId: entry.forkedFromSessionId } : {}),
+      },
+    }, entry];
+  });
   const entries = sinkUnansweredQuestionsToTurnEnd(
-    sinkGoalCompletionCardsToTurnEnd(sortedEntries),
+    sinkGoalCompletionCardsToTurnEnd(entriesWithPlanBubbles),
   );
   const messages: Message[] = [];
   const toolReplay: HistoryToolReplayItem[] = [];
@@ -1815,45 +2167,38 @@ function materializeHistoryTimeline(
   const pendingQuestionReplay: HistoryPendingQuestionReplayItem[] = [];
   const answeredQuestionReplay: HistoryAnsweredQuestionReplayItem[] = [];
 
-  // 先扫一遍收集已答问题，供 pending_question / answered_question 配对：
-  // 已答的渲染成带答案的 qa.summary 回显卡（进 messages）；
-  // 未答的也渲染成 qa.summary 卡片（answers 为空），不弹实时交互框（见下方分支）。
-  const answeredByRequestId = new Map<string, UserAnswer[]>();
+  const answeredRequestIds = new Set<string>();
   // pending_question 的 payload（问题原文+选项），按 request_id 索引——
   // 已答的 qa.summary 卡改在 answered_question 条目处 push（用答案时间定位），
   // 但卡内容需要问题+答案合并，故需在此预扫一遍把问题 payload 存起来。
   const pendingQuestionByRequestId = new Map<string, AskUserQuestionPayload>();
   for (const e of entries) {
     if (e.kind === 'answered_question') {
-      answeredByRequestId.set(e.payload.request_id, e.payload.answers);
+      answeredRequestIds.add(e.payload.request_id);
     } else if (e.kind === 'pending_question') {
       pendingQuestionByRequestId.set(e.payload.request_id, e.payload);
     }
   }
 
   for (const e of entries) {
+    if (e.kind === 'ask_user_closed') continue;
     if (e.kind === 'message') {
       messages.push(e.message);
       continue;
     }
     if (e.kind === 'pending_question') {
-      const answers = answeredByRequestId.get(e.payload.request_id);
-      if (answers) {
-        // 已答：不在问题出现位置 push qa.summary 卡——改由下方 answered_question
-        // 条目处 push（用答案提交时间定位，与实时回显位置一致：实时回显的 qa.summary
-        // 卡在用户点确认那一刻追加到列表末尾，而非问题出现时刻）。这里直接跳过。
-      } else {
-        // 未答：不再弹实时交互框。
-        // web 通道重连后后端不会重新派发挂起的 chat.ask_user_question（_on_connect
-        // 只发 connection.ack，session.get_metadata 也不含 pending interaction），
-        // 原 execution handle 在刷新/重启后已不可靠——用户点确认会发 chat.send resume，
-        // 后端找不到 WAITING_FOR_CONTROL 的 parent 而抛 "session has no active execution"。
-        // 改成只读 qa.summary 回显卡（answers 为空，QaSummaryCard 渲染「—」），
-        // 让用户看到曾经被问过什么，但不提供无法兑现的确认按钮。
-        const unansweredMessage = buildUnansweredQaSummaryMessage(e.at, e.payload);
-        if (unansweredMessage) {
-          messages.push(unansweredMessage);
-        }
+      if (answeredRequestIds.has(e.payload.request_id)) {
+        continue;
+      }
+      if (e.payload.request_id === resumableAskUserId) {
+        pendingQuestionReplay.push({ at: e.at, payload: e.payload });
+        continue;
+      }
+      // The plan bubble already shows the approval question's body.
+      if (planRequestIds.has(e.payload.request_id)) continue;
+      const unansweredMessage = buildUnansweredQaSummaryMessage(e.at, e.payload);
+      if (unansweredMessage) {
+        messages.push(unansweredMessage);
       }
       continue;
     }
@@ -1862,7 +2207,9 @@ function materializeHistoryTimeline(
       // 用 answered_question 的 at（chat.ask_user_answer 落盘时间），而非问题的 at。
       const pending = pendingQuestionByRequestId.get(e.payload.request_id);
       if (pending) {
-        const qaMessage = buildAnsweredQaSummaryMessage(e.at, pending, e.payload.answers);
+        const qaMessage = buildAnsweredQaSummaryMessage(
+          e.at, pending, e.payload.answers, planRequestIds.has(e.payload.request_id),
+        );
         if (qaMessage) {
           messages.push(qaMessage);
         }
@@ -1919,7 +2266,7 @@ function materializeHistoryTimeline(
       continue;
     }
     if (e.kind === 'file_items') {
-      if (!attachFilesToPreviousAssistant(messages, e.files)) {
+      if (!attachFilesToLastMessage(messages, e.files)) {
         messages.push(createFileOnlyAssistantMessage(e.at, e.files));
       }
       continue;
@@ -1952,6 +2299,13 @@ function materializeHistoryTimeline(
     }
     if (e.kind === 'compaction') {
       // 压缩边界不进 toolReplay，由 beginHistoryRestore 在循环结束后统一汇总回放
+      continue;
+    }
+    if (e.kind === 'compact_task') {
+      // 任务状态记录不进对话时间线，由 beginHistoryRestore 在循环结束后回放最近一条
+      continue;
+    }
+    if (e.kind === 'ptc_activity') {
       continue;
     }
     toolReplay.push({ kind: e.kind, at: e.at, payload: e.payload });
@@ -2265,6 +2619,21 @@ function isHistoryBatchEnd(payload: Record<string, unknown>): boolean {
 }
 
 /**
+ * Identify one record so re-delivery does not append it twice.
+ *
+ * Frames carry no request id, so a superseded `history.get` that is still streaming is
+ * indistinguishable from the active one. Its records are byte-identical, and applying the same
+ * record twice would duplicate the user turn and the answer in the restored timeline.
+ */
+function historyRecordFingerprint(record: Record<string, unknown>): string | null {
+  try {
+    return JSON.stringify(record);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 仅处理属于当前 `history.get` 会话的帧，避免多标签/乱序下的串台。
  * 无 `session_id` 时：丢弃数据行；仍接受明确的结束帧（兼容未注入 id 的旧链路）。
  */
@@ -2329,6 +2698,7 @@ function readHistoryCursorMeta(
 
 export function beginHistoryRestore(options: BeginHistoryRestoreOptions): HistoryRestoreHandle {
   const requestKey = makeHistoryRestoreKey(options.sessionId, options.subagentId);
+  const restorePendingAskUser = isEnterprise() && !options.subagentId && Boolean(options.onPendingQuestionReplay);
   const releaseLiveEvents = webClient.suspendSessionEvents(options.sessionId);
   replaceActiveHistoryRequest(requestKey);
 
@@ -2345,6 +2715,7 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
   let finalized = false;
   let restoreTimer: ReturnType<typeof setTimeout> | null = null;
   const reassembler = new HistoryRecordReassembler();
+  const appliedRecordFingerprints = new Set<string>();
 
   const unsubscribe = webClient.on(HISTORY_MESSAGE_EVENT, (event: WsEvent) => {
     if (disposed) {
@@ -2407,6 +2778,11 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
       const full = reassembler.feed(record);
       if (!full) {
         return;
+      }
+      const fingerprint = historyRecordFingerprint(full);
+      if (fingerprint !== null) {
+        if (appliedRecordFingerprints.has(fingerprint)) return;
+        appliedRecordFingerprints.add(fingerprint);
       }
       const entry = parseHistoryTimelineEntry(full, options.sessionId, options.subagentId);
       if (entry) {
@@ -2488,7 +2864,7 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
       tokenUsageSnapshot: historyTokenUsage,
       pendingQuestionReplay,
       answeredQuestionReplay,
-    } = materializeHistoryTimeline(entries);
+    } = materializeHistoryTimeline(entries, restorePendingAskUser && requestCursor === null);
     const tokenUsageSnapshot = completionTokenUsage ?? historyTokenUsage;
     const latestContextUsage = selectLatestContextUsagePayload(contextUsageReplay);
 
@@ -2523,6 +2899,10 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
     stopListening();
 
     try {
+      if (options.shouldApply && !options.shouldApply()) {
+        options.onDiscard?.();
+        return;
+      }
       if (tokenUsageSnapshot) {
         options.onSessionTokenUsage?.(tokenUsageSnapshot);
       }
@@ -2551,6 +2931,50 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
       if (toolReplay.length > 0) {
         options.onToolReplay?.(toolReplay);
       }
+      // Restore PTC cards from history (read-only playback works regardless of flag/permission state).
+      let ptcState = createEmptyPtcSessionState();
+      let hasPtcRecords = false;
+      for (const entry of entries) {
+        if (entry.kind === 'tool_call') {
+          const tc = isRecord(entry.payload.tool_call) ? entry.payload.tool_call : entry.payload;
+          const tcId = typeof tc.id === 'string' ? tc.id : typeof tc.tool_call_id === 'string' ? tc.tool_call_id : '';
+          const tcName = typeof tc.name === 'string' ? tc.name : typeof tc.tool_name === 'string' ? tc.tool_name : '';
+          if (tcId && (tcName === 'run_code' || tcName === 'wait_code')) {
+            let parsedArgs: Record<string, unknown> | undefined;
+            if (isRecord(tc.arguments)) {
+              parsedArgs = tc.arguments;
+            } else if (typeof tc.arguments === 'string') {
+              try {
+                const parsed = JSON.parse(tc.arguments);
+                if (isRecord(parsed)) parsedArgs = parsed;
+              } catch {
+                // ignore malformed json
+              }
+            }
+            ptcState = registerPtcToolCallInState(ptcState, tcId, tcName, parsedArgs);
+            hasPtcRecords = true;
+          }
+        } else if (entry.kind === 'ptc_activity') {
+          const parsed = extractPtcActivityPayload(entry.payload);
+          if (parsed) {
+            ptcState = applyPtcActivityToState(ptcState, parsed);
+            hasPtcRecords = true;
+          }
+        } else if (entry.kind === 'tool_result') {
+          const tr = isRecord(entry.payload.tool_result) ? entry.payload.tool_result : entry.payload;
+          const tcId = typeof tr.tool_call_id === 'string' ? tr.tool_call_id : typeof tr.id === 'string' ? tr.id : '';
+          const resultText = typeof tr.result === 'string' ? tr.result : typeof tr.content === 'string' ? tr.content : '';
+          if (tcId && resultText) {
+            ptcState = applyPtcToolResultToState(ptcState, tcId, resultText);
+          }
+        }
+      }
+      if (hasPtcRecords) {
+        usePtcStore.getState().replaceSessionState(
+          options.sessionId,
+          markNonTerminalRunsInterrupted(ptcState),
+        );
+      }
       if (harnessReplay.length > 0) {
         options.onHarnessReplay?.(harnessReplay);
       }
@@ -2575,6 +2999,16 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
           e.kind === 'compaction' && e.summary.trim() ? [e.summary] : []
         );
         options.onCompactionReplay?.({ count: compactionCount, summaries: compactionSummaries });
+      }
+      // 历史按批到达（新→旧），按时间戳取最近一条任务状态记录，而不是数组末尾。
+      const compactTaskEntries = entries.filter(
+        (e): e is Extract<HistoryTimelineEntry, { kind: 'compact_task' }> => e.kind === 'compact_task',
+      );
+      if (compactTaskEntries.length > 0) {
+        const latestCompactTask = compactTaskEntries.reduce((best, e) =>
+          (Date.parse(e.at) || 0) >= (Date.parse(best.at) || 0) ? e : best
+        );
+        options.onCompactTaskReplay?.(latestCompactTask.task);
       }
     } finally {
       releaseLiveEvents();
@@ -2651,6 +3085,7 @@ export function fetchHistoryCursorBatch(
   let finalized = false;
   let restoreTimer: ReturnType<typeof setTimeout> | null = null;
   const reassembler = new HistoryRecordReassembler();
+  const appliedRecordFingerprints = new Set<string>();
 
   const unsubscribe = webClient.on(HISTORY_MESSAGE_EVENT, (event: WsEvent) => {
     if (disposed) return;
@@ -2698,6 +3133,11 @@ export function fetchHistoryCursorBatch(
     if (record) {
       const full = reassembler.feed(record);
       if (!full) return;
+      const fingerprint = historyRecordFingerprint(full);
+      if (fingerprint !== null) {
+        if (appliedRecordFingerprints.has(fingerprint)) return;
+        appliedRecordFingerprints.add(fingerprint);
+      }
       const entry = parseHistoryTimelineEntry(full, options.sessionId, options.subagentId);
       if (entry) entries.unshift(entry);
       const reasoningText = extractHistoryReasoningText(full);

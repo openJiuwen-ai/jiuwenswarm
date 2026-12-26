@@ -2,7 +2,7 @@
 
 The frontend currently exposes only Qwen Omni Realtime. JoyAI configuration and startup are hidden. Users with saved JoyAI settings must configure Qwen in Settings; the backend integration and saved settings are retained.
 
-Enable Full-duplex in the experimental settings and start it from a saved Work or Code chat, or a Design project.
+Enable Full-duplex in **Settings → Voice** and start it from a saved Work or Code chat, or a Design project.
 The blue controller stays available when you switch chats or open Settings. Voice and
 Core Agent results remain attached to the chat where you started the session. Starting
 Full-duplex in another chat replaces the previous media session. Use Exit to stop it.
@@ -346,5 +346,5 @@ cannot restore an older order. A query reports state without changing the queue.
 Voice reordering first resolves exact waiting task IDs. The model may omit the queue
 version; the server reads the current value and checks it when applying the move.
 An invalid model version is ignored, while a valid stale version still conflicts.
-Control diagnostics are saved in `~/.jiuwenswarm/logs/duplex-task-trace.jsonl` to
+Control diagnostics are saved in `~/.jiuwenswarm/logs/video/duplex-task-trace.jsonl` to
 correlate requests, cancellation settlement, queue versions and interface updates.

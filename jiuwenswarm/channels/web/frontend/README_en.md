@@ -6,6 +6,10 @@ AI coding assistant web UI built with React + TypeScript + Tailwind CSS, with de
 
 ### Implemented
 
+#### Plugin trajectory selection
+
+The SwarmSkill right panel can request trajectory selection for the current session. Pending selection is cancelled when diagnosis is unavailable or the session changes. The host grants bridge access; other plugins have it disabled by default. Under an opaque-origin sandbox, the plugin must provide its page token and a dedicated reply port, so the companion plugin communication script must also be updated.
+
 #### 🎬 Design
 - **Workflow canvas**: user prompt → Brief → Storyboard → character and scene specs →
   R2V clips → compose, with per-node editing and re-runs
@@ -28,7 +32,15 @@ AI coding assistant web UI built with React + TypeScript + Tailwind CSS, with de
 - **Status grouping**: Grouped by in progress, pending, completed
 - **Live updates**: Task status changes sync in real time
 
+#### Right panel pages
+
+- Tasks, team or subagents, artifacts, review, browser, and plugin pages share one row of tabs.
+- The browser tab keeps its original close button; closing hides it and persists the state per session. Plugin tabs have no host close button and are removed by the plugin through `clear`.
+- Iframe pages fit the panel by default. Select Desktop width to use a width of at least 1280px with horizontal scrolling at the bottom of narrow panels. Reload and open-original-URL actions are available; loading longer than 15 seconds shows a notice without interrupting the page.
+- Focused validation: `npm run test:panel-pages`.
+
 #### 📂 Session Management
+- **Personal edition permissions** use WebSocket by default. On deployments that provide HTTP session APIs, HTTP users can choose permissions when starting a session. Existing sessions show a read-only selector.
 - **Session list**: Sidebar shows past sessions
 - **Switch sessions**: Click to switch between sessions
 - **Delete session**: Hover to show delete button
@@ -103,10 +115,23 @@ Open http://localhost:5173
 
 ### Start Backend
 
+The backend is orchestrated by `jiuwenswarm-app` (AgentServer + Gateway). The Gateway serves `/api` and `/ws` on `WEB_PORT` (default `19000`), which is the backend target used by the vite proxy above.
+
 ```bash
-cd jiuwenswarm
-PORT=19000 python -m jiuwenswarm.api.app
+# Run from the repository root (do not cd into the jiuwenswarm subdirectory)
+uv run jiuwenswarm-app
 ```
+
+For WebUI plugin development, run `uv run jiuwenswarm-app` at the repository root and `npm run dev`
+in a second terminal in the frontend directory. For a custom workspace, set the same
+`JIUWENSWARM_DATA_DIR` or `JIUWENSWARM_HOME` in both terminals.
+
+Vite starts a Python process on a dynamically assigned port on `127.0.0.1` for `/webui/current.json`,
+`/webui/releases/...`, and `/extension-splash/hint`. The page checks for a splash at startup, loads ordinary plugins
+after initial configuration, and checks for changes after plugin actions and workspace page changes. Vite stops the
+process when it restarts or exits. To use an existing local Web server, set `WORKSWARM_WEB_ACCESS_PORT`
+before starting Vite to forward these requests to that port. If the managed process exits unexpectedly,
+these requests return HTTP 503. Restart Vite to start a new resource process.
 
 ## Backend API Requirements
 
@@ -197,7 +222,7 @@ Common events:
 
 When running `npm run dev`, the frontend writes `/ws` requests and responses to a local log file for debugging:
 
-- Log file: `jiuwenswarm/channels/web/frontend/logs/ws-dev.log`
+- Log file: `~/.jiuwenswarm/logs/channel/web/ws-dev.log`
 - One JSON object per line (JSONL)
 - Directions:
   - `payload.direction = "outgoing"`: Frontend `req` messages
@@ -267,6 +292,34 @@ Edit CSS variables in `src/index.css`:
   --accent-hover: #3b82f6;  /* Hover */
 }
 ```
+
+## Plugin WebUI icon whitelist
+
+The only hand-maintained file is [src/features/webui/icons/whitelist.json](src/features/webui/icons/whitelist.json).
+Its repository path is `jiuwenswarm/channels/web/frontend/src/features/webui/icons/whitelist.json`.
+Button and Dropdown share roughly 100 Lucide icons; the file defines the current list. `refresh` remains an alias for `refresh-cw`.
+For example, a plugin can declare `{"label": "Search", "icon": "search"}`. Omitting icon keeps a text button.
+
+Add entries to `icons`, mapping a protocol name to an installed Lucide React export, such as
+`"file-text": "FileText"`. Add legacy names to `aliases`, mapping each alias to an existing icon name.
+The host controls size and theme colors; the whitelist does not accept SVG, CSS, or component code.
+
+Run `npm run generate:webui-icons` in the frontend directory to update the static imports in
+`src/features/webui/icons/registry.generated.ts` and the backend list at
+`jiuwenswarm/extensions_v2/webui/icon_whitelist_generated.py`. Commit these generated files with the whitelist;
+do not edit them manually. Dev, build, component tests, and contract tests generate them automatically before starting.
+Restart an active dev server after editing the whitelist. Run `npm run check:webui-icons` to detect invalid exports,
+aliases, or stale generated files. Static imports retain only whitelisted icons; the backend needs neither Node nor
+frontend sources at runtime. See the [component specification](src/features/webui/docs/specs/S_01_components.md).
+
+## Plugin WebUI component API
+
+Select can bind `ui.change` to receive the entire selection, including deselection and clearing; select/search/clear remain independent.
+Prefer small/medium/large sizes; sm/md/lg remain aliases. Switch/Card support small/medium only; Avatar also accepts default and numbers.
+Text.max_lines must be a positive integer; omit it for unlimited lines (remove legacy 0 values). Explicit tone overrides variant.
+Text primary/danger/ghost and Button.secondary use distinct theme styles.
+Dropdown requires exactly one trigger source: icon or nonempty children. Supplying both or neither rejects the tree.
+`application.menu.main` supports native component trees and host page scrolling. See the [component specification](src/features/webui/docs/specs/S_01_components.md).
 
 ## License
 

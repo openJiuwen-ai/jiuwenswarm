@@ -2,7 +2,7 @@ import type { SettingsChannelId } from './channelTypes';
 
 export type ChannelGuideLanguage = 'zh' | 'en';
 
-const CHANNEL_GUIDE_DOCS_VERSION = '0.2.5';
+const CHANNEL_GUIDE_DOCS_VERSION = 'develop';
 const CHANNEL_GUIDE_BASE_URL = `https://gitcode.com/openJiuwen/jiuwenswarm/blob/${CHANNEL_GUIDE_DOCS_VERSION}/docs`;
 
 const CHANNEL_GUIDE_PATHS: Record<ChannelGuideLanguage, Record<SettingsChannelId, string>> = {

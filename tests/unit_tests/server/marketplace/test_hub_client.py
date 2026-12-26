@@ -44,7 +44,6 @@ def _catalog_payload() -> dict[str, Any]:
                 "public_latest_version": "1.2.3",
                 "icon_uri": "https://example.test/icon.png",
                 "tags": ["sales", "analysis"],
-                "publisher_id": "publisher-1",
                 "publisher_name": "OpenJiuwen",
                 "install_count": 7,
             }
@@ -63,6 +62,25 @@ def test_default_transport_uses_configured_swarmskills_service(
     transport = HttpHubTransport()
 
     assert transport.base_url == "https://swarmskills.openjiuwen.com"
+    assert transport.verify is True
+
+
+def test_transport_and_client_accept_explicit_verify_flag() -> None:
+    transport = HttpHubTransport(
+        base_url="https://hub.example.test",
+        verify=False,
+    )
+    assert transport.verify is False
+
+    client = HubClient(base_url="https://hub.example.test", verify=False)
+    assert isinstance(client.transport, HttpHubTransport)
+    assert client.transport.verify is False
+
+
+def test_hub_client_default_verify_leaves_other_callers_unchanged() -> None:
+    client = HubClient(base_url="https://hub.example.test")
+    assert isinstance(client.transport, HttpHubTransport)
+    assert client.transport.verify is True
 
 
 @pytest.mark.parametrize(
@@ -217,6 +235,32 @@ async def test_asset_port_search_maps_local_expert_kind_to_upstream_type() -> No
             },
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_asset_port_preserves_hub_popularity_fields() -> None:
+    payload = _catalog_payload()
+    payload["items"][0].update(
+        {
+            "view_count": 42,
+            "like_count": 3,
+            "star_count": 1,
+            "hot_score": 12.5,
+        }
+    )
+    transport = RecordingTransport([payload])
+
+    page = await HubClient(transport=transport).search_assets(
+        HubSearchRequest(kind="agent_template")
+    )
+
+    item = page.items[0]
+    assert item.publisher_name == "OpenJiuwen"
+    assert item.install_count == 7
+    assert item.view_count == 42
+    assert item.like_count == 3
+    assert item.star_count == 1
+    assert item.hot_score == 12.5
 
 
 @pytest.mark.asyncio
@@ -574,3 +618,33 @@ async def test_asset_port_download_rejects_conflicting_types() -> None:
                 kind="agent_template", asset_id="conflicting", version="1.0.0"
             )
         )
+
+
+@pytest.mark.asyncio
+async def test_asset_port_query_honours_requested_version() -> None:
+    item_payload = _catalog_payload()
+    item_payload["items"][0].update(
+        {
+            "asset_type": "system-plugin",
+            "plugin_type": "system-plugin",
+            "all_versions": ["1.0.0", "1.1.0", "1.2.3"],
+        }
+    )
+    version_payload = {
+        "asset_id": "sales-expert",
+        "asset_type": "system-plugin",
+        "plugin_type": "system-plugin",
+        "version": "1.0.0",
+        "name": "sales-expert",
+        "display_name": "销售专家",
+    }
+    transport = RecordingTransport([item_payload, version_payload])
+    client = HubClient(transport=transport)
+
+    result = await client.query_asset(
+        HubAssetQuery(kind="system_plugin", asset_id="sales-expert", version="1.0.0")
+    )
+
+    assert result.version == "1.0.0"
+    assert result.versions == ("1.0.0", "1.1.0", "1.2.3")
+    assert transport.requests[1][0] == "/api/v1/plugins/sales-expert/versions/1.0.0"

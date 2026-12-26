@@ -168,15 +168,15 @@ def load_hooks_config(config_base: dict | None = None) -> HooksConfig:
     Args:
         config_base: 完整 config.yaml 字典。为 None 时自动从 get_config() 读取。
     """
+    from jiuwenswarm.common.config import coerce_config_bool, get_config
     if config_base is None:
-        from jiuwenswarm.common.config import get_config
         config_base = get_config()
 
     hooks_section = config_base.get("hooks", {}) if config_base else {}
     if not hooks_section or not isinstance(hooks_section, dict):
         return HooksConfig()
 
-    disable_all = bool(hooks_section.get("disable_all_hooks", False))
+    disable_all = coerce_config_bool(hooks_section.get("disable_all_hooks", False), False)
 
     events: dict[str, list[HookMatcher]] = {}
     for event in HookEvent:

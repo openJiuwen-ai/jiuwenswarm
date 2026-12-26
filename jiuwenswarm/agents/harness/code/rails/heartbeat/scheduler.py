@@ -227,8 +227,15 @@ class HeartbeatSchedulerService:
 
     async def _loop(self) -> None:
         while self._running:
+            tick_start_ns = time.monotonic_ns()
             try:
-                await self._tick_once()
+                try:
+                    await self._tick_once()
+                except Exception:
+                    self._record_tick(tick_start_ns, failed=True)
+                    raise
+                else:
+                    self._record_tick(tick_start_ns, failed=False)
                 self._reload_event.clear()
                 try:
                     await asyncio.wait_for(
@@ -242,6 +249,21 @@ class HeartbeatSchedulerService:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[HeartbeatScheduler] loop error: %s", exc, exc_info=True)
                 await asyncio.sleep(0.5)
+
+    @staticmethod
+    def _record_tick(start_ns: int, *, failed: bool) -> None:
+        """Record one tick span only when it was slow or failed."""
+        try:
+            from jiuwenswarm.runtime_trace.tasks import record_task
+
+            record_task(
+                "task.heartbeat_tick",
+                start_ns,
+                time.monotonic_ns(),
+                failed=failed,
+            )
+        except Exception:  # noqa: BLE001 - tracing never changes scheduling
+            return
 
     async def _tick_once(self) -> None:
         """扫描到期任务并逐个执行调度判断。"""
@@ -643,16 +665,16 @@ class HeartbeatSchedulerService:
         error: str | None = None,
         pause_schedule: bool = False,
         consume_queue: bool = True,
-        before_queue: Callable[[], Awaitable[None]] | None = None,
+        before_queue: Callable[[bool], Awaitable[None]] | None = None,
     ) -> bool:
-        """Complete the exact run reported by the AgentServer execution owner."""
+        """Complete the exact run and report whether it committed before promoting queued work."""
         job = await self._store.get_job(job_id)
         if job is None:
             return False
         if job.run_state.current_run_id != run_id:
             self._active_runs.pop(run_id, None)
             if before_queue is not None:
-                await before_queue()
+                await before_queue(False)
             if consume_queue and job.run_state.current_run_id is None:
                 if job.run_state.queued_run_id is not None and not job.is_terminal():
                     await self._consume_queued_run(job.id)
@@ -694,7 +716,7 @@ class HeartbeatSchedulerService:
         )
         self._active_runs.pop(run_id, None)
         if before_queue is not None:
-            await before_queue()
+            await before_queue(matched)
         if not matched or finished.is_terminal() or not consume_queue:
             return matched
         await self._consume_queued_run(job.id)
@@ -739,7 +761,11 @@ class HeartbeatSchedulerService:
 
     async def cancel_run(self, job_id: str, *, pause_schedule: bool = False) -> dict[str, Any]:
         """中断当前心跳触发的运行;可选同时停用后续调度。"""
-        job = await self._store.get_job(job_id)
+        # Pause and read the active run under one lock, preserving terminal jobs.
+        if pause_schedule:
+            job = await self._store.toggle_job(job_id, False)
+        else:
+            job = await self._store.get_job(job_id)
         if job is None:
             raise KeyError("job not found")
         run_id = job.run_state.current_run_id
@@ -751,7 +777,6 @@ class HeartbeatSchedulerService:
                 "paused": False,
                 "reason": "job_terminal",
             }
-        now = self._now_fn()
         cancelled_run_id: str | None = None
         cancel_status = "idle"
         if run_id:
@@ -771,9 +796,6 @@ class HeartbeatSchedulerService:
                         consume_queue=False,
                     )
                     self._active_runs.pop(run_id, None)
-                elif pause_schedule:
-                    # Stop future scheduling while preserving the still-live run.
-                    await self._store.disable(job.id, now)
             finally:
                 self._cancel_intents.pop(run_id, None)
             await self._store.record_cancel_result(
@@ -783,8 +805,6 @@ class HeartbeatSchedulerService:
                 now=self._now_fn(),
             )
             cancelled_run_id = run_id
-        elif pause_schedule:
-            await self._store.disable(job.id, now)
         return {
             "job_id": job.id,
             "cancelled_run_id": cancelled_run_id,
@@ -798,7 +818,11 @@ class HeartbeatSchedulerService:
         """Cancel only the AgentServer execution task for this Heartbeat run."""
         try:
             accepted = bool(await self._execution_service.cancel(run_id))
-            return ("cancelled", None) if accepted else (
+            if accepted:
+                return "cancelled", None
+            if self._execution_service.has_active_run(run_id):
+                return "failed", "heartbeat execution still active after cancellation timeout"
+            return (
                 "not_found",
                 "exact AgentServer heartbeat execution was not found",
             )

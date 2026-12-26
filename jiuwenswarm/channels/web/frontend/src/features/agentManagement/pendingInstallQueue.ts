@@ -3,6 +3,11 @@ export type PendingInstallMode = 'catalog' | 'group-picker';
 export interface PendingInstallJob {
   id: string;
   mode: PendingInstallMode;
+  /**
+   * 任务来自「上传文件创建」流程：面板据此把连接续跑的落定结果接回上传
+   * 对话框（成功关窗提示 / 失败在窗内展示原因并回滚专家导入）。
+   */
+  origin?: 'upload';
   pendingConnectors: string[];
 }
 

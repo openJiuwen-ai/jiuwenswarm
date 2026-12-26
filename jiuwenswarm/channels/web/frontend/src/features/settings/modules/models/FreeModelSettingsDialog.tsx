@@ -6,6 +6,7 @@ import { X } from 'lucide-react';
 import { Button, Dialog } from '../../../../components/ui';
 import type { ModelEntry } from '../../../../types';
 import { useSessionStore } from '../../../../stores/sessionStore';
+import { stripLoginModelSuffix } from '../../../free-models/loginModelName';
 import { useSettingsServices } from '../../services/SettingsServicesProvider';
 import { ContextWindowField } from './ContextWindowField';
 import { normalizeContextWindowTokens, parseContextWindowTokens } from './contextWindow';
@@ -112,7 +113,7 @@ export function FreeModelSettingsDialog({
                 const invalid = parseContextWindowTokens(value) === null;
                 return (
                   <div className="free-models-config__item" key={name}>
-                    <label className="free-models-config__name" htmlFor={inputId} title={name}>
+                    <label className="free-models-config__name" htmlFor={inputId} title={stripLoginModelSuffix(name)}>
                       {model.alias || name}
                     </label>
                     <ContextWindowField

@@ -96,8 +96,13 @@ export class CheckboxList {
     }
   }
 
-  render(width: number): string[] {
+  setMaxVisible(maxVisible: number): void {
+    this.maxVisible = Math.max(1, maxVisible);
+  }
+
+  render(width: number, rowBudget = Number.POSITIVE_INFINITY): string[] {
     const lines: string[] = [];
+    let focusedRow = 0;
 
     // Calculate visible range with scrolling
     const selectableIndices = this.flatItems
@@ -134,6 +139,7 @@ export class CheckboxList {
       }
 
       const isFocused = i === this.selectedIndex;
+      if (isFocused) focusedRow = lines.length;
       const marker = isFocused ? this.theme.focusMarker : " ";
       const checkMark = item.checked
         ? this.theme.checkedMark
@@ -184,6 +190,15 @@ export class CheckboxList {
           width,
         ),
       );
+    }
+
+    // Keep the focused item and the action hint when narrow labels wrap.
+    if (lines.length + 1 > rowBudget) {
+      const visibleRows = Math.max(1, rowBudget - 2);
+      const firstRow = Math.min(focusedRow, lines.length - visibleRows);
+      lines.splice(0, firstRow);
+      lines.length = visibleRows;
+      if (rowBudget > 2) lines.push(padToWidth(this.theme.hint("  …"), width));
     }
 
     // Hint line

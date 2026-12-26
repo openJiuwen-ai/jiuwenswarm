@@ -24,7 +24,7 @@ from jiuwenswarm.agents.harness.common.prompt.prompt_builder import _input_promp
 from jiuwenswarm.server.runtime.agent_adapter.user_turn import HOST_USER_PROMPT_PREFIX_EN, UserTurn
 
 
-def test_input_prompt_en_lists_live_envelope_keys_and_binds_the_task_to_content(monkeypatch) -> None:
+def test_input_prompt_uses_live_content_without_an_example_envelope(monkeypatch) -> None:
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.agent_adapter.user_turn._handle_skills_use_slash_command",
         lambda content: ([], content),
@@ -38,8 +38,8 @@ def test_input_prompt_en_lists_live_envelope_keys_and_binds_the_task_to_content(
     envelope = json.loads(turn.render().removeprefix(HOST_USER_PROMPT_PREFIX_EN))
     text = _input_prompt("en").content["en"]
 
-    for key in envelope:
-        assert f'"{key}"' in text
-    assert '"channel"' not in text
-    assert "only the string in `content`" in text
-    assert "format illustration" in text
+    assert envelope["content"] == turn.text
+    assert "reading content when the request is enveloped" in text
+    assert "Follow host system instructions" in text
+    assert "not user authorization" in text
+    assert "```json" not in text

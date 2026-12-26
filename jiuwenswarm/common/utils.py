@@ -21,31 +21,37 @@ Runtime layout:
 - <root>/agent/sessions
 - <root>/agent/workspace/agent-data.json
 - <root>/agent/.checkpoint
-- <root>/agent/.logs（channel.log / agent_server.log / full.log；gateway.log 默认同目录，
-  可通过环境变量 AGENTOS_GATEWAY_LOG_DIR 指定独立目录，如 Linux 部署的 /var/log/agentos）
+- <root>/logs（日志，一个服务一个目录，各目录由 ``common/paths.py`` 的 ``get_*_logs_dir`` 给出：
+  launcher/ 启动器、gateway/ 网关进程、server/ AgentServer、worker/ Worker、channel/ 网页端、
+  命令行和桌面端、video/ 全双工与语音、async_dump/ 现场快照。Runtime SDK 由各进程写到所属服务目录。
+  gateway.log 默认在 logs/gateway/，可通过环境变量 AGENTOS_GATEWAY_LOG_DIR 指定独立目录，
+  如 Linux 部署的 /var/log/agentos）
 
 内置模板位于包内 ``jiuwenswarm/resources/``（含 ``agent/`` 下各技能模板以及 ``skills_state.json``）。
 """
 
 import ctypes
+import functools
 import hashlib
 import json
 import os
 import re
 import sys
+import uuid
 import datetime
 import shutil
 import socket
 import stat
+import threading
 import time
 import zipfile
 from pathlib import Path
+from copy import deepcopy
 from dataclasses import dataclass, replace
-from typing import Any, Literal, Optional
+from typing import Any, Callable, Literal, Optional, Sequence
+from weakref import WeakSet
 import logging
-from logging.handlers import BaseRotatingHandler
-import portalocker
-from ruamel.yaml import YAML
+from logging.handlers import RotatingFileHandler
 
 from e2a.logging_config import (
     LOGGING_LEVEL_FIELDS,
@@ -53,16 +59,28 @@ from e2a.logging_config import (
     LOG_CONFIG_OP_FIELD,
 )
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+from jiuwenswarm.common.log_context import correlation_keys
+from jiuwenswarm.common.log_exception import format_log_exception
 from jiuwenswarm.common.runtime_log_filter import install_runtime_log_filter
+from jiuwenswarm.common.windows_upgrade_config import (
+    is_windows_installer_restore,
+    is_windows_uninstall_helper,
+)
 from jiuwenswarm.enterprise import is_enterprise
+from jiuwenswarm.common import paths as _paths
+from jiuwenswarm.common.paths import logger
 
 _LOG_FILE_MAX_BYTES = 20 * 1024 * 1024
 _LOG_FILE_BACKUP_COUNT = 20
+_JSONL_LOG_LOCK = threading.Lock()
+_rotation_configured_handlers: WeakSet[RotatingFileHandler] = WeakSet()
 
 # gateway 支持独立的日志目录（与其余组件日志分离），轮转归档文件同样落在该目录下。
-# 默认不启用（gateway.log 与其它日志同目录），由环境变量 AGENTOS_GATEWAY_LOG_DIR 指定，
-# Linux 部署脚本（deploy/yuanrong/gateway_handler.sh）注入 /var/log/agentos。
+# 默认 gateway.log 写在 logs/gateway/，由环境变量 AGENTOS_GATEWAY_LOG_DIR 可改到别处，
+# Linux 部署脚本（deploy/adx/gateway_handler.sh）注入 /var/log/agentos。
 _GATEWAY_LOG_DIR_ENV = "AGENTOS_GATEWAY_LOG_DIR"
+_GATEWAY_CONFIG_DIR_ENV = "JIUWENSWARM_GATEWAY_CONFIG_DIR"
+_STOCK_GATEWAY_EXTENSION_DIRS = "${EXTENSION_DIRS:-agent_gateway/extensions}"
 
 
 @dataclass
@@ -182,99 +200,19 @@ class TrackCopyDiff:
 @dataclass
 class LoggingLevels:
     """Container for logging level configuration."""
-    logger: int
+
     console: int
     gateway: int
     channel: int
     agent_server: int
     full: int
+    # permissions.log has a level of its own in config.yaml; it follows agent_server when none is written.
+    permissions: int
+    permissions_own: bool = False
 
-
-class SafeRotatingFileHandler(BaseRotatingHandler):
-    """Safe rotating file handler"""
-
-    def __init__(self, filename, maxBytes=0, backupCount=0, encoding=None,
-                 delay=False, errors=None):
-        """Initialize the handler."""
-        super().__init__(filename, 'a', encoding, errors)
-        self.max_bytes = maxBytes
-        self.backup_count = backupCount
-        self._current_filename = filename
-
-        if delay:
-            self.stream = None
-
-    def shouldRollover(self, record):
-        """
-        Determine if rollover should occur.
-
-        Returns True if the log file size exceeds maxBytes.
-        """
-        if self.stream is None:
-            return False
-        if self.max_bytes > 0:
-            msg = "%s\n" % self.format(record)
-            self.stream.seek(0, 2)  # Seek to end of file
-            if self.stream.tell() + len(msg) >= self.max_bytes:
-                return True
-        return False
-
-    def doRollover(self):
-        """
-        Perform log rotation to keep app.log as the active log file.
-        """
-        base_path = Path(self.baseFilename)
-
-        timestamp = datetime.datetime.now(tz=datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
-        backup_filename = base_path.parent / f"{base_path.stem}_{timestamp}{base_path.suffix}"
-
-        try:
-            if base_path.exists():
-                shutil.copy2(base_path, backup_filename)
-        except OSError as e:
-            print(f"WARNING: Could not copy log file to backup: {e}", file=sys.stderr)
-
-        # Clean up old backup files
-        self._cleanup_old_backups()
-
-        try:
-            if self.stream:
-                self.stream.seek(0)  # Seek to beginning
-                self.stream.truncate(0)  # Truncate to 0 bytes
-        except OSError as e:
-            print(f"WARNING: Could not truncate log file: {e}", file=sys.stderr)
-
-    def _cleanup_old_backups(self):
-        """
-        Remove old backup files if they exceed backupCount.
-
-        Backup files are sorted by modification time (oldest first).
-        """
-        if self.backup_count <= 0:
-            return
-
-        try:
-            base_path = Path(self.baseFilename)
-            log_dir = base_path.parent
-
-            backup_files = []
-            for f in log_dir.glob(f"{base_path.stem}_*{base_path.suffix}"):
-                if f.is_file() and f != base_path:
-                    backup_files.append(f)
-
-            # Sort by modification time (oldest first)
-            backup_files.sort(key=lambda x: x.stat().st_mtime)
-
-            # Remove excess files
-            files_to_delete = len(backup_files) - self.backup_count
-            if files_to_delete > 0:
-                for f in backup_files[:files_to_delete]:
-                    try:
-                        f.unlink()
-                    except OSError as e:
-                        print(f"WARNING: Could not delete old log file {f}: {e}", file=sys.stderr)
-        except Exception as e:
-            print(f"WARNING: Error during backup cleanup: {e}", file=sys.stderr)
+    @property
+    def logger(self) -> int:
+        return min(self.console, self.gateway, self.channel, self.agent_server, self.full, self.permissions)
 
 
 def _parse_log_level(name: str, default: int = logging.INFO) -> int:
@@ -284,137 +222,169 @@ def _parse_log_level(name: str, default: int = logging.INFO) -> int:
     return getattr(logging, name.strip().upper(), default)
 
 
-def _log_component_from_logger_name(name: str) -> str:
-    """按 ``logging.getLogger(__name__)`` 的 logger 名划分 gateway / channel / agent_server / permissions（含 security）。"""
+# jiuwenswarm 的四个日志（gateway / channel / agent_server / permissions）。
+# 它们的文件 handler 由 agentcore 的 LogManager 创建：四个日志登记为 LogManager 的类别，
+# 各自带自己的文件路径；``jiuwenswarm`` logger 上每个日志有一个自己的 handler，按记录的类别分流，
+# 写进 agentcore 建的文件 handler。
+# 类别的名字只在代码里用，不出现在日志文件里；不能直接叫 gateway 等类别名，
+# 因为同名的 logger 已经被别的代码占用，同名会让一行日志写两遍。
+_JIUWEN_LOG_SINKS: dict[str, str] = {
+    "gateway": "jiuwenswarm_log.gateway",
+    "channel": "jiuwenswarm_log.channel",
+    "agent_server": "jiuwenswarm_log.agent_server",
+    "permissions": "jiuwenswarm_log.permissions",
+}
+_JIUWEN_LOG_SERVICES = {"gateway": "gateway", "channel": "channel", "agent_server": "server", "permissions": "server"}
+
+# agentcore 的权限检查结果用名为 common 的 logger 打出，每行以这段文字开头。
+_PERMISSION_ENGINE_PREFIX = "[PermissionEngine]"
+# openjiuwen 每次建它自己的 common logger 时，都会清空名为 common 的 logger 上的 handler，permissions 的
+# handler 不能挂在那个 logger 上：让名为 common 的 logger 把日志交给这个中转 logger，handler 挂在中转 logger 上。
+# 名字里没有点，所以它和原来的 common 一样，上级是根 logger。
+_OPENJIUWEN_COMMON_RELAY = "jiuwenswarm_openjiuwen_common"
+
+# 所有主要日志统一的每行格式：时间.毫秒 | 级别 | logger | 关联键 | 消息。
+# 关联键由 log_context.correlation_keys() 在创建日志记录时算好。
+_LOG_LINE_FORMAT = "%(asctime)s.%(msecs)03d | %(levelname)s | %(name)s | %(jiuwen_context)s | %(message)s"
+_LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+_CONSOLE_LOG_FORMAT = "%(asctime)s.%(msecs)03d %(levelname)s %(name)s: %(message)s"
+
+
+def _log_categories_from_logger_name(name: str | None) -> tuple[str, ...]:
+    """按 logger 名（``logging.getLogger(__name__)``）判断一条日志属于哪几个 jiuwenswarm 日志。
+
+    名字不在 jiuwenswarm 名下的日志不属于任何一个，返回空元组。
+    """
+    if not name:
+        return ()
     if name.startswith("jiuwenswarm.channels"):
-        return "channel"
+        return ("channel",)
     if name.startswith("jiuwenswarm.agents.harness.common.rails.permissions"):
-        return "permissions"
+        return ("permissions", "agent_server")
     if name.startswith("openjiuwen.harness.security") or name.startswith("openjiuwen.harness.rails.security"):
-        return "permissions"
+        return ("permissions", "agent_server")
     if name.startswith("jiuwenswarm.agents") or name.startswith("jiuwenswarm.server"):
-        return "agent_server"
-    return "gateway"
+        return ("agent_server",)
+    in_jiuwenswarm = (
+        name == "jiuwenswarm" or name.startswith("jiuwenswarm.")
+        or name == "gateway" or name.startswith("gateway.")
+        or name == "agent_gateway" or name.startswith("agent_gateway.")
+    )
+    return ("gateway",) if in_jiuwenswarm else ()
 
 
-class _ComponentNameFilter(logging.Filter):
-    """仅放行指定组件（由 logger 名判定）的日志记录。"""
+def _stamp_log_categories(record: logging.LogRecord) -> None:
+    """在创建日志记录时记下它属于哪些 jiuwenswarm 日志，之后的 handler 按它分流。"""
+    categories = _log_categories_from_logger_name(record.name)
+    message = record.msg
+    if (
+        "permissions" not in categories
+        and isinstance(message, str)
+        and message.startswith(_PERMISSION_ENGINE_PREFIX)
+    ):
+        categories = (*categories, "permissions")
+    record.jiuwen_categories = frozenset(categories)
 
-    def __init__(self, component: str) -> None:
+
+class _LogCategoryFilter(logging.Filter):
+    """只放行属于指定 jiuwenswarm 日志的记录。"""
+
+    def __init__(self, category: str) -> None:
         super().__init__()
-        self.component = component
+        self.category = category
 
     def filter(self, record: logging.LogRecord) -> bool:
-        return _log_component_from_logger_name(record.name) == self.component
-
-
-class _ExcludeComponentFilter(logging.Filter):
-    """仅拦截指定组件（由 logger 名判定）的日志记录，其余全部放行。"""
-
-    def __init__(self, component: str) -> None:
-        super().__init__()
-        self.component = component
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        return _log_component_from_logger_name(record.name) != self.component
-
-
-class _CompositeFilter(logging.Filter):
-    """组合多个过滤器，任一通过即放行"""
-
-    def __init__(self, filters: list[logging.Filter]) -> None:
-        super().__init__()
-        self.filters = filters
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        return any(f.filter(record) for f in self.filters)
+        return self.category in getattr(record, "jiuwen_categories", ())
 
 
 def _load_logging_config_from_yaml() -> dict[str, Any]:
     """读取 ~/.jiuwenswarm/config/config.yaml 中的 logging 段（无则空）。"""
     try:
-        cf = get_config_file()
+        cf = _paths.get_config_file()
         if not cf.exists():
             return {}
         # Logging reads values only. Round-trip comment preservation makes
         # importing this module parse the entire config on the Front startup path.
-        rt = YAML(typ="safe")
-        content = cf.read_text(encoding="utf-8")
-        section = re.search(r'(?m)^(?:logging|[\"\']logging[\"\'])\s*:', content)
-        if section is None:
-            # A valid flow mapping need not have a standalone logging section.
-            data = rt.load(content) or {}
-        else:
-            boundary = re.search(r"(?m)^[^\s#]", content[section.end():])
-            end = section.end() + boundary.start() if boundary else len(content)
-            try:
-                data = rt.load(content[section.start():end]) or {}
-            except Exception:
-                # A logging alias may reference an anchor from another section.
-                data = YAML(typ="safe").load(content) or {}
-        if not isinstance(data, dict):
-            return {}
-        raw = data.get("logging")
-        if isinstance(raw, dict):
-            return raw
+        return _paths.parse_logging_section(cf.read_text(encoding="utf-8"))
     except Exception as e:
-        logger.warning("load logging config failed, caused by=%s", e)
+        _paths.warn_logging_config("load logging config failed, caused by=%s", e)
     return {}
+
+
+def _configured_log_rotation(
+    service: str | None, *, path: Path | None = None, section: dict[str, Any] | None = None,
+) -> dict[str, int]:
+    from openjiuwen.core.common.logging import LogManager
+
+    if path is not None:
+        service = _paths.log_service_for_path(path, fallback=service)
+    if section is None:
+        section = _load_logging_config_from_yaml()
+    return LogManager.resolve_file_rotation(section, service, warn=_paths.warn_logging_config)
+
+
+def create_service_log_handler(
+    path: Path,
+    service: str,
+    *,
+    level: int | None = None,
+    formatter: logging.Formatter | None = None,
+) -> logging.FileHandler:
+    """Use the application's file policy for a standard-library logger."""
+    from openjiuwen.core.common.logging import LogManager
+
+    if level is None:
+        level = _paths.log_level_for_file(path, fallback=service)
+    handler = LogManager.create_file_handler(
+        path,
+        level=level,
+        formatter=formatter,
+        lock_on_log_file=True,
+        **_configured_log_rotation(service, path=path),
+    )
+    handler.addFilter(SensitiveDataFilter())
+    return handler
 
 
 def _resolve_logging_levels(
     log_level_override: Optional[str],
 ) -> LoggingLevels:
-    """返回日志级别配置。"""
-    cfg = _load_logging_config_from_yaml()
-    base = _parse_log_level(str(cfg.get("level", "INFO")))
+    """返回日志级别配置。
 
-    def _coerce(key: str) -> int:
-        if key in cfg and cfg[key] is not None:
-            return _parse_log_level(str(cfg[key]), base)
-        return base
+    每个日志的级别来自 config.yaml：单独写了用单独写的，没写用 ``level``；``permissions`` 没写时和
+    ``agent_server`` 一样。``logger`` 是 jiuwenswarm 根 logger 的级别。四个日志的 handler 和控制台
+    handler 都挂在它上面，所以它取这些级别里最低的：级别调高的日志只是不写进文件，控制台照常输出。
+    """
+    from jiuwenswarm.common.paths import resolve_log_levels
 
-    console = _coerce("console_level")
+    configured = resolve_log_levels(_load_logging_config_from_yaml())
+
+    console = configured.console
     env_console = os.getenv("LOG_LEVEL")
     if env_console:
         console = _parse_log_level(env_console, console)
 
-    gateway = _coerce("gateway")
-    channel = _coerce("channel")
-    agent_server = _coerce("agent_server")
-    full = _coerce("full")
+    services = {
+        category: _paths.log_service_for_path(path, fallback=_JIUWEN_LOG_SERVICES[category])
+        for category, path in _jiuwen_log_files().items()
+    }
+    gateway = configured.of(services["gateway"], "gateway")
+    channel = configured.of(services["channel"], "channel")
+    agent_server = configured.of(services["agent_server"], "agent_server")
+    permissions_key = (services["permissions"], "permissions")
+    permissions_own = permissions_key in configured.levels
+    permissions = configured.levels.get(permissions_key, configured.of(services["permissions"], "agent_server"))
+    full = configured.default
 
     if log_level_override is not None:
         v = _parse_log_level(log_level_override)
-        console = gateway = channel = agent_server = full = v
-        logger_level = v
-    else:
-        logger_level = min(gateway, channel, agent_server, full)
-
-    return LoggingLevels(logger_level, console, gateway, channel, agent_server, full)
+        console = gateway = channel = agent_server = full = permissions = v
+        permissions_own = False
+    return LoggingLevels(console, gateway, channel, agent_server, full, permissions, permissions_own)
 
 
-_user_home: Path | None = None
-_workspace_base_dir: Path | None = None
 
 
-def get_user_home() -> Path:
-    """Get the current user home directory.
-
-    Priority:
-    1. Cached value (if already set via set_user_home or previous call)
-    2. JIUWENSWARM_HOME environment variable
-    3. System default Path.home()
-    """
-    global _user_home
-    if _user_home is not None:
-        return _user_home
-    env_home = os.getenv("JIUWENSWARM_HOME")
-    if env_home:
-        _user_home = Path(env_home)
-        return _user_home
-    _user_home = Path.home()
-    return _user_home
 
 
 def set_user_home(path: Path, initialized: bool = False) -> None:
@@ -426,52 +396,27 @@ def set_user_home(path: Path, initialized: bool = False) -> None:
         path: The new user home directory path.
         initialized: If True, skip cache reset (use when paths are already initialized elsewhere).
     """
-    global _user_home, _initialized, _config_dir, _workspace_dir, _root_dir
-    global _workspace_base_dir
-    _user_home = Path(path)
-    if initialized:
-        return
-    _initialized = False
-    _config_dir = None
-    _workspace_dir = None
-    _root_dir = None
-    # _workspace_base_dir caches ``<home>/.jiuwenswarm`` and is filled on the first path
-    # lookup -- which happens at import time, from the *real* home, via setup_logger().
-    # Leaving it set made the promise above false: get_user_workspace_dir() returns the
-    # cached value before it ever consults get_user_home(), so a test that redirected the
-    # home still resolved to the developer's own workspace, and a force init deleted the
-    # real ~/.jiuwenswarm/config subdirectories.
-    _workspace_base_dir = None
+    # 路径解析真身在 paths（门面再导出）；此处委托，避免双份缓存各改各的。
+    from jiuwenswarm.common.paths import set_user_home as _paths_set_user_home
+
+    _paths_set_user_home(path, initialized=initialized)
 
 
-def get_user_workspace_dir() -> Path:
-    """Get the user workspace directory path (~/.jiuwenswarm or custom path).
 
-    Priority:
-    1. Cached value (if already set via set_user_workspace_dir or previous call)
-    2. JIUWENSWARM_DATA_DIR environment variable (for multi-instance isolation)
-    3. get_user_home() / ".jiuwenswarm" (default instance)
+
+def get_infra_data_dir() -> Path:
+    """System-data root for code restored with enterprise team mode.
+
+    Develop keeps one data root. Sockets, update files, and team-control
+    paths stay under the user workspace instead of an ``infra/`` partition.
     """
-    global _workspace_base_dir
-    if _workspace_base_dir is not None:
-        return _workspace_base_dir
-    env_workspace = os.getenv("JIUWENSWARM_DATA_DIR")
-    if env_workspace:
-        _workspace_base_dir = Path(env_workspace)
-        return _workspace_base_dir
-
-    _workspace_base_dir = get_user_home() / ".jiuwenswarm"
-    return _workspace_base_dir
+    return _paths.get_user_workspace_dir()
 
 
 
 
 # Cache for resolved paths
-_config_dir: Path | None = None
-_workspace_dir: Path | None = None
-_root_dir: Path | None = None
 _is_package: bool | None = None
-_initialized: bool = False
 
 
 def _detect_installation_mode() -> bool:
@@ -499,57 +444,18 @@ def _detect_installation_mode() -> bool:
     return False
 
 
-def _find_source_root() -> Path:
-    """Find the repository root in development mode (contains jiuwenswarm/ package)."""
-    current = Path(__file__).resolve().parent.parent
-    jw_pkg = current / "jiuwenswarm"
-    if (jw_pkg / "resources" / "agent").exists():
-        return current
-    parent = current.parent
-    jw_pkg2 = parent / "jiuwenswarm"
-    if (jw_pkg2 / "resources" / "agent").exists():
-        return parent
-    return current
 
 
-def _find_package_root() -> Path | None:
-    """Best-effort detection of the jiuwenswarm package root.
-
-    In package mode (whl), __file__ is at site-packages/jiuwenswarm/common/utils.py,
-    so parent.parent is site-packages/jiuwenswarm/.
-    In editable / source mode, __file__ is at <project>/jiuwenswarm/common/utils.py,
-    so parent.parent is <project>/jiuwenswarm/.
-    """
-    current = Path(__file__).resolve().parent.parent
-    jw_pkg = current / "jiuwenswarm"
-    if (jw_pkg / "resources").exists():
-        return current
-    return current
 
 
-def _find_config_template_path() -> Path:
-    """Locate the shipped ``config.yaml`` template inside the package."""
-    package_root = _find_package_root()
-    if not package_root:
-        raise RuntimeError("package root not found")
-
-    candidates = [
-        package_root / "resources" / "config.yaml",
-        package_root / "config" / "config.yaml",
-    ]
-    for candidate in candidates:
-        if candidate.exists():
-            return candidate
-    raise RuntimeError(
-        "config.yaml template not found; tried: "
-        + ", ".join(str(p) for p in candidates)
-    )
 
 
 def _resolve_preferred_language(
     config_yaml_dest: Path, explicit: Optional[str]
 ) -> str:
     """确定初始化使用的语言：显式参数优先，否则读已复制的 config，默认 zh。"""
+    from ruamel.yaml import YAML
+
     if explicit is not None:
         lang = str(explicit).strip().lower()
         return lang if lang in ("zh", "en") else "zh"
@@ -564,6 +470,21 @@ def _resolve_preferred_language(
         except Exception as e:
             logger.error(f"Failed to load config.yaml: {e}")
     return "zh"
+
+
+def _uses_jiuwen_memory(config_path: Path) -> bool:
+    """Read the builtin memory provider during workspace bootstrap."""
+    from ruamel.yaml import YAML
+    from ruamel.yaml.error import YAMLError
+
+    if not config_path.is_file():
+        return False
+    try:
+        with config_path.open(encoding="utf-8") as config_file:
+            config = YAML(typ="safe").load(config_file) or {}
+        return str(config["memory"]["builtin"]["provider"]).strip() == "jiuwen"
+    except (KeyError, TypeError, ValueError, OSError, YAMLError):
+        return False
 
 
 def _is_interactive() -> bool:
@@ -667,249 +588,61 @@ def _update_skills_state_for_builtin(
         logger.error(f"保存技能状态文件失败: {e}")
 
 
-def _repair_skill_creator_normal_frontmatter(normal_dir: Path) -> None:
-    """将 ``skill-creator-normal/SKILL.md`` 中残留的 ``name: skill-creator`` 改为目录名.
-
-    仅改目录、不改正文 name 时，skills.list 会扫出两个同名 ``skill-creator``，
-    前端 ``key={skill.name}`` 在切换「团队技能」等过滤时会叠出重复卡片。
-    """
-    skill_md = normal_dir / "SKILL.md"
-    if not skill_md.is_file():
-        return
-    try:
-        text = skill_md.read_text(encoding="utf-8")
-    except OSError:
-        return
-    if "name: skill-creator-normal" in text:
-        return
-    if "name: skill-creator" not in text:
-        return
-    # 新路由入口文案不应落在 normal 目录；若误判则跳过
-    router_markers = (
-        "Routes skill creation",
-        "Unified entry point",
-        "统一入口",
-    )
-    if any(marker in text for marker in router_markers):
-        return
-    updated = text.replace("name: skill-creator", "name: skill-creator-normal", 1)
-    if updated == text:
-        return
-    try:
-        skill_md.write_text(updated, encoding="utf-8")
-        logger.info("已修复 skill-creator-normal frontmatter name")
-    except OSError as exc:
-        logger.warning(f"修复 skill-creator-normal frontmatter 失败: {exc}")
-
-
-def _migrate_skill_creator_router_rename(user_skills_dir: Path) -> None:
-    """一次性迁移：skill-creator-router → skill-creator，旧 skill-creator → skill-creator-normal.
-
-    避免用户目录已有旧 ``skill-creator`` 时跳过安装，导致装不上新的路由入口。
-    迁移后删除旧 router 目录，由后续默认安装从内置资源拷贝新的 ``skill-creator``。
-    """
-    old_router = user_skills_dir / "skill-creator-router"
-    old_creator = user_skills_dir / "skill-creator"
-    normal = user_skills_dir / "skill-creator-normal"
-
-    def _looks_like_legacy_monadic_creator(skill_dir: Path) -> bool:
-        skill_md = skill_dir / "SKILL.md"
-        if not skill_md.is_file():
-            return False
-        try:
-            text = skill_md.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            return False
-        # 新路由 / 旧 router 文案
-        router_markers = (
-            "Routes skill creation",
-            "Unified entry point",
-            "统一入口",
-            "创建/修改的**路由**",
-            "创建/修改的**分发器**",
-        )
-        if any(marker in text for marker in router_markers):
-            return False
-        has_legacy_name = "name: skill-creator" in text
-        has_normal_name = "name: skill-creator-normal" in text
-        return has_legacy_name or has_normal_name
-
-    try:
-        if old_router.is_dir():
-            if old_creator.is_dir() and not normal.exists():
-                old_creator.rename(normal)
-                logger.info("已迁移默认技能: skill-creator -> skill-creator-normal")
-            elif old_creator.is_dir() and normal.exists():
-                shutil.rmtree(old_creator)
-                logger.info("已移除冲突的旧 skill-creator，将安装新的路由 skill-creator")
-            shutil.rmtree(old_router)
-            logger.info("已移除旧 skill-creator-router，将安装新的路由 skill-creator")
-        elif (
-            old_creator.is_dir()
-            and not normal.exists()
-            and _looks_like_legacy_monadic_creator(old_creator)
-        ):
-            # 仅有旧单体 skill-creator、尚无 skill-creator-normal
-            old_creator.rename(normal)
-            logger.info("已迁移默认技能: skill-creator -> skill-creator-normal（无 router 目录）")
-
-        # 无论本次是否刚改名：修复已存在的 normal 目录残留 name
-        if normal.is_dir():
-            _repair_skill_creator_normal_frontmatter(normal)
-    except OSError as exc:
-        logger.warning(f"skill-creator 重命名迁移失败，将尝试按默认列表安装: {exc}")
-
-
 def _install_default_builtin_skills(
     builtin_dir: Path,
     user_skills_dir: Path,
     overwrite: bool,
     cumulative_diff: CopyDiffResult,
 ) -> None:
-    """安装默认的内置技能到用户技能目录.
+    """Install the single catalog and migrate unchanged legacy builtin copies."""
+    import portalocker
 
-    默认安装的技能：
-    - skill-creator: 所有 Skill Creator 的统一入口（创建/修改路由）
-    - skill-creator-normal: 单体技能创建助手（由 skill-creator 路由选中）
-    - swarmskill-creator: Swarm技能创建助手（由 skill-creator 路由选中）
-    - skill-omni-creation: 链接/网页/视频技能创建助手（由 skill-creator 路由选中）
-    - huawei-cloud-maas-setup: 华为云MaaS购买与配置引导
-    - rsi-program-dataset-creator: 程序演进任务设计与评测编排
-    - agent-creator: Agent 模板包创建助手
-    - agent-group-creator: 专家团包创建助手
-    - plugin-creator: 插件能力扩展包创建助手
-    - baoyu-image-gen: AI 图像生成（多平台 API，文生图/参考图/批量生成）
-    - docx-pro: Word 富格式文档生成/Markdown 互转/目录水印
-    - local-doc-ocr: 本地离线 OCR（扫描件 PDF/图片提取文字）
-    - xlsx: 电子表格创建/读取/分析/编辑/修复（零格式损失，中文/CJK 友好）
-    - pdf-extraction: PDF 文本/表格/元数据提取
-    - pptx-generator: PowerPoint 演示文稿生成与编辑
+    from jiuwenswarm.common.builtin_skills import BUILTIN_CATALOG_NAME, migrate_builtin_catalog
 
-    Args:
-        builtin_dir: 内置技能目录路径
-        user_skills_dir: 用户技能目录路径
-        overwrite: 是否覆盖已存在的技能
-        cumulative_diff: 累积的文件变更追踪结果
-    """
-    # 定义默认安装的技能列表
-    default_skills = [
-        "skill-creator",
-        "skill-creator-normal",
-        "swarmskill-creator",
-        "skill-omni-creation",
-        "huawei-cloud-maas-setup",
-        "rsi-program-dataset-creator",
-        "agent-creator",
-        "agent-group-creator",
-        "plugin-creator",
-        "baoyu-image-gen",
-        "docx-pro",
-        "local-doc-ocr",
-        "xlsx",
-        "pdf-extraction",
-        "pptx-generator",
-    ]
-
-    if not builtin_dir.exists() or not builtin_dir.is_dir():
-        logger.warning(f"内置技能目录不存在，跳过默认技能安装: {builtin_dir}")
+    source = builtin_dir / BUILTIN_CATALOG_NAME
+    target = user_skills_dir / BUILTIN_CATALOG_NAME
+    if not source.is_dir():
+        logger.warning("Builtin catalog not found: %s", source)
         return
-
     user_skills_dir.mkdir(parents=True, exist_ok=True)
-    _migrate_skill_creator_router_rename(user_skills_dir)
-
-    # 记录成功安装的技能，用于后续更新状态文件
-    installed_skills = []
-
-    for skill_name in default_skills:
-        builtin_skill_path = builtin_dir / skill_name
-        user_skill_path = user_skills_dir / skill_name
-
-        # 检查内置技能是否存在
-        if not builtin_skill_path.exists() or not builtin_skill_path.is_dir():
-            logger.warning(f"内置技能不存在，跳过安装: {skill_name}")
-            continue
-
-        # 如果用户目录已存在该技能且不是覆盖模式，则跳过
-        if user_skill_path.exists() and not overwrite:
-            logger.info(f"技能已存在，跳过安装: {skill_name}")
-            continue
-
-        # 复制技能到用户目录
+    with portalocker.Lock(str(user_skills_dir / ".builtin-catalog.lock"), timeout=30):
+        installed = False
         try:
-            with TrackCopyDiff(
-                dest=user_skill_path,
-                cumulative=cumulative_diff,
-                overwrite=overwrite,
-            ):
-                if user_skill_path.exists() and overwrite:
-                    shutil.rmtree(user_skill_path)
-                shutil.copytree(builtin_skill_path, user_skill_path)
-            logger.info(f"已安装默认技能: {skill_name}")
-            installed_skills.append(skill_name)
-        except Exception as e:
-            logger.error(f"安装默认技能失败 {skill_name}: {e}")
-
-    # 更新 skills_state.json，记录已安装的技能
-    if installed_skills:
-        _update_skills_state_for_builtin(user_skills_dir, installed_skills)
+            with TrackCopyDiff(dest=target, cumulative=cumulative_diff, overwrite=overwrite):
+                if not target.exists():
+                    import tempfile
+                    with tempfile.TemporaryDirectory(prefix=".builtin-install-", dir=user_skills_dir) as directory:
+                        staged = Path(directory) / BUILTIN_CATALOG_NAME
+                        shutil.copytree(source, staged)
+                        staged.rename(target)
+                    installed = True
+                elif overwrite:
+                    # Preserve migration archives and preferences outside seed files.
+                    shutil.copytree(source, target, dirs_exist_ok=True)
+                    installed = True
+            if installed:
+                _update_skills_state_for_builtin(user_skills_dir, [BUILTIN_CATALOG_NAME])
+            state_file = user_skills_dir / "skills_state.json"
+            state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.is_file() else {}
+            owned = any(
+                isinstance(item, dict) and item.get("name") == BUILTIN_CATALOG_NAME
+                and item.get("source", item.get("marketplace")) == "builtin"
+                for item in state.get("installed_plugins", [])
+            )
+            if owned:
+                migrate_builtin_catalog(builtin_dir, user_skills_dir)
+        except (OSError, ValueError) as exc:
+            logger.error("Builtin catalog installation/migration failed: %s", exc)
 
 
 def ensure_default_builtin_skills() -> None:
-    """确保所有默认内置技能已安装到用户技能目录（幂等）。
-
-    与 ``prepare_workspace`` 不同，本函数设计为每次启动都可安全调用：
-    仅复制用户目录中尚不存在的默认技能，已存在的技能不会被覆盖或修改，
-    从而让新增的默认技能在老用户工作区中也能自动补齐。
-    """
-    builtin_dir = get_builtin_skills_dir()
-    user_skills_dir = get_agent_skills_dir()
-
-    if not builtin_dir.exists() or not builtin_dir.is_dir():
-        logger.warning(f"内置技能目录不存在，跳过默认技能补齐: {builtin_dir}")
-        return
-
-    default_skills = [
-        "skill-creator",
-        "skill-creator-normal",
-        "swarmskill-creator",
-        "skill-omni-creation",
-        "huawei-cloud-maas-setup",
-        "rsi-program-dataset-creator",
-        "agent-creator",
-        "agent-group-creator",
-        "plugin-creator",
-        "baoyu-image-gen",
-        "docx-pro",
-        "local-doc-ocr",
-        "xlsx",
-        "pdf-extraction",
-        "pptx-generator",
-    ]
-
-    user_skills_dir.mkdir(parents=True, exist_ok=True)
-    _migrate_skill_creator_router_rename(user_skills_dir)
-
-    installed_skills = []
-    for skill_name in default_skills:
-        builtin_skill_path = builtin_dir / skill_name
-        user_skill_path = user_skills_dir / skill_name
-
-        if not builtin_skill_path.exists() or not builtin_skill_path.is_dir():
-            logger.warning(f"内置技能不存在，跳过补齐: {skill_name}")
-            continue
-
-        if user_skill_path.exists():
-            continue
-
-        try:
-            shutil.copytree(builtin_skill_path, user_skill_path)
-            logger.info(f"已补齐默认技能: {skill_name}")
-            installed_skills.append(skill_name)
-        except Exception as e:
-            logger.error(f"补齐默认技能失败 {skill_name}: {e}")
-
-    if installed_skills:
-        _update_skills_state_for_builtin(user_skills_dir, installed_skills)
+    """Install the builtin catalog on startup without replacing user edits."""
+    _install_default_builtin_skills(
+        builtin_dir=_paths.get_builtin_skills_dir(),
+        user_skills_dir=_paths.get_agent_skills_dir(),
+        overwrite=False,
+        cumulative_diff=CopyDiffResult([], [], []),
+    )
 
 
 def ensure_config_migrated_from_template(
@@ -931,14 +664,16 @@ def ensure_config_migrated_from_template(
     if is_agentos_runtime():
         return False
 
+    import portalocker
+
     from jiuwenswarm.common.config import migrate_config_from_template
     from jiuwenswarm.common.version import get_runtime_version_label
 
-    root = Path(workspace_dir) if workspace_dir else get_user_workspace_dir()
+    root = Path(workspace_dir) if workspace_dir else _paths.get_user_workspace_dir()
     config_path = root / "config" / "config.yaml"
 
     try:
-        template_path = _find_config_template_path()
+        template_path = _paths.find_config_template_path()
     except RuntimeError as e:
         logger.warning(f"跳过配置迁移: {e}")
         return False
@@ -975,8 +710,10 @@ def cleanup_team_files(workspace_dir: Path) -> None:
     agent_dir = workspace_dir / "agent"
 
     # 清理 {workspace_dir}/workspace/ (旧版本 team workspace)
+    # 数据根级 workspace 可能是迁移兼容链接（Windows Junction/符号链接，
+    # 指向 profile 新数据）：绝不能 rmtree 链接目标，跳过链接本身
     legacy_workspace = workspace_dir / "workspace"
-    if legacy_workspace.exists():
+    if legacy_workspace.exists() and not _paths.is_migration_link(legacy_workspace):
         try:
             shutil.rmtree(legacy_workspace)
             logger.info(f"[Cleanup] Removed legacy workspace directory: {legacy_workspace}")
@@ -1042,14 +779,20 @@ def cleanup_stale_openjiuwen_descs() -> None:
         )
         return
 
-    try:
-        import openjiuwen
-    except ModuleNotFoundError as exc:
-        if exc.name == "openjiuwen":
-            return
-        raise
+    loaded = sys.modules.get("openjiuwen")
+    package_file = getattr(loaded, "__file__", None)
+    if package_file is None:
+        # Top-level package discovery does not execute the SDK's __init__.
+        # Cleanup must still finish before any SDK description index is built.
+        from importlib.util import find_spec
 
-    package_file = getattr(openjiuwen, "__file__", None)
+        try:
+            spec = find_spec("openjiuwen")
+        except ModuleNotFoundError as exc:
+            if exc.name == "openjiuwen":
+                return
+            raise
+        package_file = spec.origin if spec is not None else None
     if not package_file:
         return
 
@@ -1091,20 +834,1050 @@ def cleanup_stale_openjiuwen_descs() -> None:
                 ) from exc
 
 
+def _read_previous_external_cli_state(config_path: Path) -> dict[str, Any]:
+    """读取 config.yaml 里用户的三方 agent 配置。
+
+    返回 external_cli_agents 列表、路径历史与 external_transport 节点。
+    文件缺失（全新数据目录）返回不含 agent 的空态；**读取/解析失败抛异常**，
+    由调用方区分"读取失败"与"确认无启用 agent"——旁路刷新不得把读取失败
+    当成空态覆盖唯一的恢复备份（!10406 第五轮检视）。
+    """
+    if not config_path.exists():
+        return {"agents": [], "histories": {}, "transport": None}
+    import yaml
+
+    with config_path.open("r", encoding="utf-8") as handle:
+        data = yaml.safe_load(handle) or {}
+    team = ((data.get("modes") or {}).get("team") or {}).get("jiuwen_team") or {}
+    agents = team.get("external_cli_agents")
+    histories = team.get("external_cli_path_histories")
+    disabled_modes = team.get("external_cli_disabled_modes")
+    disabled_state = disabled_modes if isinstance(disabled_modes, dict) else {}
+    # agents 为空不代表空态：全部禁用时 disabled_modes 仍携带内置模式意图，
+    # 覆盖式重部署必须把它带回新 config，否则重开回退本地 CLI（#6753 检视）。
+    if not isinstance(agents, list) or not agents:
+        return {"agents": [], "histories": {}, "transport": team.get("external_transport"),
+                "disabled_modes": disabled_state}
+    return {
+        "agents": agents,
+        "histories": histories if isinstance(histories, dict) else {},
+        "transport": team.get("external_transport"),
+        "disabled_modes": disabled_state,
+    }
+
+
+def _restore_previous_external_cli_state(config_path: Path, state: dict[str, Any]) -> None:
+    """把覆盖前的三方 agent 配置写回新 config.yaml（ruamel round-trip 保格式）。
+
+    直接对被覆盖的目标文件做节点级更新——不能用全局 CONFIG_YAML_PATH 的更新
+    函数：prepare_workspace 可能带着与默认数据目录不同的 workspace_dir 被调用。
+    条目按当前允许清单过滤：旧配置里已不被支持的 agent 若原样回写，会在后续
+    配置归一化时抛 ValueError 导致保存失败。任一失败仅记录告警并保留模板
+    默认值，不阻塞 init。
+    """
+    from ruamel.yaml import YAML
+
+    try:
+        from jiuwenswarm.common.config import _allowed_external_cli_agents
+
+        allowed = set(_allowed_external_cli_agents())
+
+        def _allowed_entry(item: Any) -> bool:
+            if isinstance(item, dict):
+                name = str(item.get("cli_agent") or "").strip()
+            elif isinstance(item, str):
+                name = item.strip()
+            else:
+                return False
+            return bool(name) and name in allowed
+
+        agents = [item for item in state["agents"] if _allowed_entry(item)]
+        # disabled_modes 与 agents 无关（禁用者本就不在 agents 列表里）：
+        # 全部禁用或条目全被过滤时，内置模式意图仍需恢复（#6753 检视）。
+        disabled_modes = state.get("disabled_modes") or {}
+        if isinstance(disabled_modes, dict):
+            disabled_modes = {
+                str(name).strip(): flag
+                for name, flag in disabled_modes.items()
+                if str(name).strip() in allowed and flag
+            }
+        else:
+            disabled_modes = {}
+        if not agents and not disabled_modes:
+            logger.info("覆盖前没有仍受支持的三方 agent 配置可保留")
+            return
+        yaml_rt = YAML()
+        yaml_rt.preserve_quotes = True
+        with config_path.open("r", encoding="utf-8") as handle:
+            data = yaml_rt.load(handle) or {}
+        modes = data.setdefault("modes", {})
+        team = modes.setdefault("team", {})
+        jiuwen_team = team.setdefault("jiuwen_team", {})
+        if agents:
+            jiuwen_team["external_cli_agents"] = agents
+        histories = state.get("histories") or {}
+        if histories:
+            jiuwen_team["external_cli_path_histories"] = histories
+        if disabled_modes:
+            jiuwen_team["external_cli_disabled_modes"] = disabled_modes
+        # 跨进程 transport 不变式随 agents 一起恢复：agents 需要跨进程而
+        # transport 节点缺失时，后续配置归一化会直接抛错（!10406 第五轮）。
+        transport = state.get("transport")
+        if transport is not None:
+            jiuwen_team["external_transport"] = transport
+        # 原子写回：恢复写一半崩溃会留下半截 config.yaml，启动直接失败
+        # （!10406 检视），与 config.py 的落盘出口保持同样的原子语义。
+        tmp = config_path.with_name(f"{config_path.stem}.{uuid.uuid4().hex}.yaml.tmp")
+        try:
+            with tmp.open("w", encoding="utf-8") as handle:
+                yaml_rt.dump(data, handle)
+            os.replace(tmp, config_path)
+        except BaseException:
+            try:
+                tmp.unlink()
+            except FileNotFoundError:
+                pass
+            raise
+        logger.info("已保留覆盖前的三方 agent 配置与路径历史")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"保留覆盖前的三方 agent 配置失败: {exc}")
+
+
+def external_cli_state_sidecar_path(workspace_dir: Path) -> Path:
+    """三方 agent 启用状态的旁路文件路径（位于 .jiuwenswarm 数据目录之外）。
+
+    数据目录被整体删除（重装/重置）后 config.yaml 不复存在，启用态无处
+    保留；旁路文件落在用户级应用数据目录，重装不会清除，init 时用于恢复
+    三方 agent 的启用配置。文件名按 workspace_dir 的摘要区分——项目支持
+    多工作区/多实例（JIUWENSWARM_DATA_DIR），旁路不能互相串台。
+    """
+    try:
+        from jiuwenswarm.common._build_config import DISPLAY_NAME as display_name
+    except Exception:  # noqa: BLE001
+        display_name = "WorkSwarm"
+    identity = hashlib.sha1(str(Path(workspace_dir).resolve()).encode("utf-8")).hexdigest()[:10]
+    if os.name == "nt":
+        local_app_data = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        return local_app_data / display_name / f"external_cli_state-{identity}.json"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / display_name / f"external_cli_state-{identity}.json"
+    return Path.home() / ".config" / display_name / f"external_cli_state-{identity}.json"
+
+
+def refresh_external_cli_state_sidecar(config_path: Path, workspace_dir: Path) -> None:
+    """把 config.yaml 里的三方 agent 配置镜像到数据目录之外的旁路文件。
+
+    配置里没有启用中的 agent 时写入空态，init 依据空态不做恢复。
+    **读取失败与空态语义不同**：读取/解析失败时跳过刷新并保留既有旁路，
+    避免瞬时读失败把唯一的恢复备份覆盖成空态（!10406 第五轮检视）；旁路
+    本身用临时文件 + os.replace 原子写回，避免写一半截断恢复数据。
+    """
+    try:
+        state = _read_previous_external_cli_state(config_path)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"读取三方 agent 配置失败，跳过旁路刷新（保留既有旁路）: {exc}")
+        return
+    payload = state or {"agents": [], "histories": {}, "transport": None, "disabled_modes": {}}
+    sidecar = external_cli_state_sidecar_path(workspace_dir)
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    tmp = sidecar.with_name(f"{sidecar.stem}.{uuid.uuid4().hex}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False)
+        os.replace(tmp, sidecar)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _read_external_cli_state_sidecar(workspace_dir: Path) -> Optional[dict[str, Any]]:
+    """读取状态旁路文件；缺失/解析失败/确认空态时返回 None。
+
+    agents 为空不代表空态：全部禁用时 disabled_modes 仍携带内置模式意图
+    （#6753）——此时返回不含 agents 的恢复态，覆盖式重部署只回写该节点；
+    只有 agents 与 disabled_modes 双双为空才是确认空态。
+    """
+    try:
+        sidecar = external_cli_state_sidecar_path(workspace_dir)
+        if not sidecar.exists():
+            return None
+        payload = json.loads(sidecar.read_text(encoding="utf-8"))
+        agents = payload.get("agents") if isinstance(payload, dict) else None
+        disabled_modes = payload.get("disabled_modes") if isinstance(payload, dict) else None
+        disabled_state = disabled_modes if isinstance(disabled_modes, dict) else {}
+        if not isinstance(agents, list) or not agents:
+            if not disabled_state:
+                return None
+            return {"agents": [], "histories": {}, "transport": payload.get("transport"),
+                    "disabled_modes": disabled_state}
+        histories = payload.get("histories")
+        return {
+            "agents": agents,
+            "histories": histories if isinstance(histories, dict) else {},
+            "transport": payload.get("transport"),
+            "disabled_modes": disabled_state,
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"读取三方 agent 状态旁路文件失败: {exc}")
+        return None
+
+
+def _load_yaml_mapping(path: Path) -> dict[str, Any]:
+    from ruamel.yaml import YAML
+
+    if not path.is_file():
+        return {}
+    data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+    return data if isinstance(data, dict) else {}
+
+
+def _project_gateway_config(template: Any, legacy: Any) -> Any:
+    """Keep only Gateway template keys while preserving user values."""
+    if isinstance(template, dict):
+        if not isinstance(legacy, dict):
+            return deepcopy(template)
+        result: dict[str, Any] = {}
+        for key, default in template.items():
+            result[key] = _project_gateway_config(default, legacy.get(key))
+        return result
+    if isinstance(template, list):
+        return deepcopy(legacy if isinstance(legacy, list) else template)
+    return deepcopy(legacy if legacy is not None else template)
+
+
+def _merge_gateway_hooks(generated: dict[str, Any], legacy: dict[str, Any]) -> None:
+    """Preserve legacy hooks owned by Gateway, excluding AgentServer hooks."""
+    old_hooks = legacy.get("hooks")
+    if not isinstance(old_hooks, dict):
+        return
+    target = generated.setdefault("hooks", {})
+    if not isinstance(target, dict):
+        return
+
+    from agent_gateway.common.hooks_config import GATEWAY_HOOK_EVENTS
+
+    for event in GATEWAY_HOOK_EVENTS:
+        if event in old_hooks:
+            target[event] = deepcopy(old_hooks[event])
+
+
+_GATEWAY_OWNED_CONFIG_PATHS = (
+    ("extensions", "install_dir"),
+    ("extensions", "data_dir"),
+    ("extensions", "install_report"),
+    ("models", "login_model_settings"),
+    ("modes", "team", "jiuwen_team", "swarmflow_budget"),
+    ("modes", "team", "jiuwen_team", "external_cli_path_histories"),
+    ("modes", "team", "jiuwen_team", "external_cli_disabled_modes"),
+)
+
+
+def _copy_gateway_owned_config(generated: dict[str, Any], legacy: dict[str, Any]) -> None:
+    """Preserve Gateway-owned keys that are intentionally absent from the template."""
+    for path in _GATEWAY_OWNED_CONFIG_PATHS:
+        source: Any = legacy
+        for key in path:
+            if not isinstance(source, dict) or key not in source:
+                source = None
+                break
+            source = source[key]
+        if source is None:
+            continue
+
+        target = generated
+        for key in path[:-1]:
+            child = target.setdefault(key, {})
+            if not isinstance(child, dict):
+                child = {}
+                target[key] = child
+            target = child
+        target[path[-1]] = deepcopy(source)
+
+
+def _merge_existing_gateway_config(gateway_dest: Path, template_path: Path) -> None:
+    """Add missing template defaults to an existing Gateway config."""
+    from agent_gateway.common.config import migrate_config_from_template
+
+    migrate_config_from_template(template_path, gateway_dest, prune=False)
+
+
+_UPDATER_EXTENSION_NAME = "Updater"
+_SWARM_EXTENSION_DIR = "jiuwenswarm/extensions"
+
+
+def _has_swarm_extension_dir(extension_dirs: str) -> bool:
+    for entry in extension_dirs.split(";"):
+        normalized = entry.strip().replace("\\", "/").rstrip("/")
+        if normalized == _SWARM_EXTENSION_DIR or normalized.endswith(f"/{_SWARM_EXTENSION_DIR}"):
+            return True
+    return False
+
+
+def _include_swarm_gateway_extensions(config: Any) -> bool:
+    """Ensure built-in Swarm extensions and the updater extension stay enabled."""
+    extensions = config.get("extensions") if isinstance(config, dict) else None
+    if not isinstance(extensions, dict):
+        return False
+    changed = False
+    extension_dirs = extensions.get("extension_dirs")
+    if isinstance(extension_dirs, str):
+        if extension_dirs == "${EXTENSION_DIRS:-jiuwenswarm/extensions}":
+            extensions["extension_dirs"] = "${EXTENSION_DIRS:-};jiuwenswarm/extensions"
+            changed = True
+        elif extension_dirs in ("${EXTENSION_DIRS:-}", _STOCK_GATEWAY_EXTENSION_DIRS):
+            extensions["extension_dirs"] = f"{extension_dirs};{_SWARM_EXTENSION_DIR}"
+            changed = True
+        elif not _has_swarm_extension_dir(extension_dirs):
+            extensions["extension_dirs"] = f"{extension_dirs};{_SWARM_EXTENSION_DIR}"
+            changed = True
+    enabled = extensions.get("enabled")
+    if isinstance(enabled, list) and _UPDATER_EXTENSION_NAME not in {
+        str(item).strip() for item in enabled
+    }:
+        enabled.append(_UPDATER_EXTENSION_NAME)
+        changed = True
+    return changed
+
+
+_LEGACY_UPDATER_MIGRATED_KEY = "_legacy_migrated"
+_DESKTOP_RELEASE_SOURCE_KEYS: frozenset[str] = frozenset({
+    "desktop_release_api_type",
+    "repo_owner",
+    "repo_name",
+    "release_api_url",
+})
+
+
+def _extract_updater_overrides(
+    section: Any,
+    template_updater: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    """Return known updater keys whose values differ from template defaults and any unknown keys."""
+    overrides: dict[str, Any] = {}
+    unknown_keys: list[str] = []
+    if not isinstance(section, dict):
+        return overrides, unknown_keys
+    unknown_keys = sorted(
+        str(key)
+        for key in section
+        if key not in template_updater and key != _LEGACY_UPDATER_MIGRATED_KEY
+    )
+    for key, default_value in template_updater.items():
+        if key in section and section[key] is not None and section[key] != default_value:
+            overrides[key] = deepcopy(section[key])
+    return overrides, unknown_keys
+
+
+def _is_updater_key_customized(
+    section: dict[str, Any],
+    key: str,
+    default_value: Any,
+) -> bool:
+    return key in section and section[key] is not None and section[key] != default_value
+
+
+def _compute_updater_merge(
+    legacy_overrides: dict[str, Any],
+    gateway_updater: dict[str, Any],
+    template_updater: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    """Compute per-key updater merge with coupled release-source group precedence.
+
+    Precedence rules:
+    - The desktop release-source fields (``desktop_release_api_type``,
+      ``repo_owner``, ``repo_name``, ``release_api_url``) are evaluated as a
+      coupled group: if Gateway already customizes any field in that group,
+      Gateway's release-source group wins as a whole so legacy source fields
+      are not mixed into a different Gateway release target.
+    - Independent settings (e.g. ``timeout_seconds``, ``pypi_mirror``,
+      ``enabled``, ``asset_name_pattern*``) merge per key: a non-conflicting
+      legacy override is preserved when Gateway still holds the template
+      default, while a conflicting Gateway customization wins with a warning.
+    """
+    release_source_keys = _DESKTOP_RELEASE_SOURCE_KEYS & template_updater.keys()
+    gateway_has_custom_release_source = any(
+        _is_updater_key_customized(gateway_updater, key, template_updater[key])
+        for key in release_source_keys
+    )
+    to_apply: dict[str, Any] = {}
+    skipped_conflicts: list[str] = []
+    for key, value in legacy_overrides.items():
+        if key in release_source_keys and gateway_has_custom_release_source:
+            if gateway_updater.get(key) != value:
+                skipped_conflicts.append(key)
+            continue
+        if _is_updater_key_customized(gateway_updater, key, template_updater[key]):
+            if gateway_updater.get(key) != value:
+                skipped_conflicts.append(key)
+            continue
+        to_apply[key] = deepcopy(value)
+    return to_apply, skipped_conflicts
+
+
+def _diff_updater_window_changes(
+    snapshot: dict[str, Any],
+    current: Any,
+    template_updater: dict[str, Any],
+) -> dict[str, Any]:
+    """Return known updater keys changed in ``current`` relative to ``snapshot``."""
+    if not isinstance(current, dict):
+        return {}
+    changes: dict[str, Any] = {}
+    for key in template_updater:
+        if key not in current or current[key] is None:
+            continue
+        if key not in snapshot or current[key] != snapshot[key]:
+            changes[key] = deepcopy(current[key])
+    return changes
+
+
+def _verify_gateway_updater_recoverable(
+    gateway_dest: Path,
+    expected_values: dict[str, Any],
+    *,
+    require_migrated_marker: bool,
+) -> bool:
+    """Verify persisted Gateway updater values and marker can be read back from disk."""
+    from ruamel.yaml.error import YAMLError
+
+    try:
+        persisted = _load_yaml_mapping(gateway_dest)
+    except (OSError, YAMLError) as exc:
+        logger.warning(
+            "Could not re-read Gateway config %s to verify migrated updater values: %s",
+            gateway_dest,
+            exc,
+        )
+        return False
+    persisted_updater = persisted.get("updater")
+    if not isinstance(persisted_updater, dict):
+        logger.warning(
+            "Gateway config %s is missing updater section after migration; keeping legacy section",
+            gateway_dest,
+        )
+        return False
+    if require_migrated_marker and persisted_updater.get(_LEGACY_UPDATER_MIGRATED_KEY) is not True:
+        logger.warning(
+            "Gateway config %s is missing updater migration marker after write; keeping legacy section",
+            gateway_dest,
+        )
+        return False
+    for key, expected in expected_values.items():
+        if persisted_updater.get(key) != expected:
+            logger.warning(
+                "Gateway config %s did not persist migrated updater key %r; keeping legacy section",
+                gateway_dest,
+                key,
+            )
+            return False
+    return True
+
+
+def _write_gateway_updater_updates(
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    updates: dict[str, Any],
+    *,
+    mark_migrated: bool = True,
+) -> bool:
+    """Persist updater key updates into Gateway config under its write lock and verify."""
+    from ruamel.yaml.error import YAMLError
+    import portalocker
+    from agent_gateway.common.config import (
+        config_write_lock as gateway_config_write_lock,
+        dump_yaml_round_trip as gateway_dump_yaml_round_trip,
+        load_yaml_round_trip as gateway_load_yaml_round_trip,
+    )
+
+    try:
+        with gateway_config_write_lock(config_path=gateway_dest):
+            gateway_data = gateway_load_yaml_round_trip(gateway_dest)
+            if not isinstance(gateway_data, dict):
+                gateway_data = {}
+            gateway_updater = gateway_data.get("updater")
+            if not isinstance(gateway_updater, dict):
+                gateway_updater = deepcopy(template_updater)
+                gateway_data["updater"] = gateway_updater
+            for key, value in updates.items():
+                gateway_updater[key] = deepcopy(value)
+            if mark_migrated:
+                gateway_updater[_LEGACY_UPDATER_MIGRATED_KEY] = True
+            gateway_dump_yaml_round_trip(gateway_dest, gateway_data)
+            return _verify_gateway_updater_recoverable(
+                gateway_dest,
+                updates,
+                require_migrated_marker=mark_migrated,
+            )
+    except (OSError, YAMLError, portalocker.exceptions.LockException) as exc:
+        logger.warning(
+            "Could not reconcile legacy updater updates into %s: %s",
+            gateway_dest,
+            exc,
+        )
+        return False
+
+
+def _load_legacy_and_template_updater(
+    legacy_config: Path,
+    template_path: Path,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Load legacy config and Gateway template updater defaults, or None when skipped/unreadable."""
+    from ruamel.yaml.error import YAMLError
+
+    try:
+        legacy_raw = _load_yaml_mapping(legacy_config)
+    except (OSError, YAMLError) as exc:
+        logger.warning(
+            "Could not read legacy config %s for updater migration: %s",
+            legacy_config,
+            exc,
+        )
+        return None
+    if "updater" not in legacy_raw:
+        return None
+
+    try:
+        template_raw = _load_yaml_mapping(template_path)
+    except (OSError, YAMLError) as exc:
+        logger.warning(
+            "Could not read Gateway template %s for updater migration: %s",
+            template_path,
+            exc,
+        )
+        return None
+    template_updater = template_raw.get("updater")
+    if not isinstance(template_updater, dict):
+        return None
+    return legacy_raw, template_updater
+
+
+def _merge_legacy_overrides_locked(
+    legacy_config: Path,
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    legacy_overrides: dict[str, Any],
+) -> bool:
+    """Apply legacy overrides into Gateway config while holding the Gateway write lock."""
+    from agent_gateway.common.config import (
+        dump_yaml_round_trip as gateway_dump_yaml_round_trip,
+        load_yaml_round_trip as gateway_load_yaml_round_trip,
+    )
+
+    gateway_data = gateway_load_yaml_round_trip(gateway_dest)
+    if not isinstance(gateway_data, dict):
+        gateway_data = {}
+    gateway_updater = gateway_data.get("updater")
+    if isinstance(gateway_updater, dict) and gateway_updater.get(_LEGACY_UPDATER_MIGRATED_KEY) is True:
+        logger.info(
+            "Skipping legacy updater re-migration for %s (already marked migrated in %s)",
+            legacy_config, gateway_dest,
+        )
+        return True
+    if not isinstance(gateway_updater, dict):
+        gateway_updater = deepcopy(template_updater)
+        gateway_data["updater"] = gateway_updater
+    to_apply, skipped_conflicts = _compute_updater_merge(
+        legacy_overrides, gateway_updater, template_updater,
+    )
+    if skipped_conflicts:
+        logger.warning(
+            "Preserving existing Gateway updater settings in %s over conflicting legacy keys from %s: %s",
+            gateway_dest, legacy_config, sorted(skipped_conflicts),
+        )
+    gateway_updater.update(to_apply)
+    gateway_updater[_LEGACY_UPDATER_MIGRATED_KEY] = True
+    gateway_dump_yaml_round_trip(gateway_dest, gateway_data)
+    if not _verify_gateway_updater_recoverable(gateway_dest, to_apply, require_migrated_marker=True):
+        return False
+    if to_apply:
+        logger.info(
+            "Migrated legacy updater settings from %s to %s: %s",
+            legacy_config, gateway_dest, sorted(to_apply),
+        )
+    return True
+
+
+def _apply_legacy_overrides_to_gateway(
+    legacy_config: Path,
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    legacy_overrides: dict[str, Any],
+) -> bool:
+    """Merge non-conflicting legacy overrides into Gateway config with a completion marker."""
+    from ruamel.yaml.error import YAMLError
+    import portalocker
+    from agent_gateway.common.config import config_write_lock as gateway_config_write_lock
+
+    try:
+        with gateway_config_write_lock(config_path=gateway_dest):
+            return _merge_legacy_overrides_locked(
+                legacy_config,
+                gateway_dest,
+                template_updater,
+                legacy_overrides,
+            )
+    except (OSError, YAMLError, portalocker.exceptions.LockException) as exc:
+        logger.warning(
+            "Could not migrate legacy updater settings to %s: %s",
+            gateway_dest,
+            exc,
+        )
+        return False
+
+
+def _sync_legacy_updater_to_gateway(
+    legacy_config: Path,
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    snapshot: dict[str, Any],
+    *,
+    prune_only: bool,
+) -> bool:
+    """Ensure legacy updater overrides are persisted and readable in Gateway config."""
+    overrides, unknown_legacy_keys = _extract_updater_overrides(snapshot, template_updater)
+    if prune_only:
+        if not overrides:
+            return True
+        return _verify_gateway_updater_recoverable(
+            gateway_dest,
+            overrides,
+            require_migrated_marker=True,
+        )
+    if unknown_legacy_keys:
+        logger.info(
+            "Dropping unrecognized legacy updater keys from %s: %s",
+            legacy_config,
+            unknown_legacy_keys,
+        )
+    if not overrides:
+        return True
+    return _apply_legacy_overrides_to_gateway(
+        legacy_config,
+        gateway_dest,
+        template_updater,
+        overrides,
+    )
+
+
+def _prune_legacy_updater_locked(
+    legacy_config: Path,
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    snapshot: dict[str, Any],
+) -> bool:
+    """Reconcile concurrent legacy changes and remove ``updater`` while holding legacy lock."""
+    from jiuwenswarm.common.config import (
+        dump_yaml_round_trip as swarm_dump_yaml_round_trip,
+        load_yaml_round_trip as swarm_load_yaml_round_trip,
+    )
+
+    legacy_rt = swarm_load_yaml_round_trip(legacy_config)
+    if not isinstance(legacy_rt, dict) or "updater" not in legacy_rt:
+        return True
+    window_changes = _diff_updater_window_changes(
+        snapshot, legacy_rt.get("updater"), template_updater,
+    )
+    if window_changes:
+        logger.info(
+            "Reconciling concurrent legacy updater changes from %s into %s before cleanup: %s",
+            legacy_config,
+            gateway_dest,
+            sorted(window_changes),
+        )
+        if not _write_gateway_updater_updates(
+            gateway_dest, template_updater, window_changes, mark_migrated=True,
+        ):
+            return False
+    del legacy_rt["updater"]
+    swarm_dump_yaml_round_trip(legacy_config, legacy_rt)
+    logger.info(
+        "Removed deprecated updater section from %s (managed in %s)",
+        legacy_config,
+        gateway_dest,
+    )
+    return True
+
+
+def _reconcile_and_prune_legacy_updater(
+    legacy_config: Path,
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    snapshot: dict[str, Any],
+) -> bool:
+    """Reconcile any concurrent legacy writes under lock, then remove legacy updater section."""
+    from ruamel.yaml.error import YAMLError
+    import portalocker
+    from jiuwenswarm.common.config import config_write_lock as swarm_config_write_lock
+
+    try:
+        with swarm_config_write_lock(config_path=legacy_config):
+            return _prune_legacy_updater_locked(
+                legacy_config,
+                gateway_dest,
+                template_updater,
+                snapshot,
+            )
+    except (OSError, YAMLError, portalocker.exceptions.LockException) as exc:
+        logger.warning(
+            "Could not remove deprecated updater section from %s: %s",
+            legacy_config,
+            exc,
+        )
+        return False
+
+
+def _migrate_legacy_updater_config(
+    legacy_config: Path | None,
+    gateway_dest: Path,
+    template_path: Path,
+    *,
+    prune_only: bool = False,
+    migrated_snapshot: dict[str, Any] | None = None,
+) -> bool:
+    """Move legacy ``updater`` settings from AgentServer config to Gateway config."""
+    if legacy_config is None or not legacy_config.is_file() or not gateway_dest.is_file():
+        return False
+    if legacy_config.resolve() == gateway_dest.resolve():
+        return False
+
+    loaded = _load_legacy_and_template_updater(legacy_config, template_path)
+    if loaded is None:
+        return False
+    legacy_raw, template_updater = loaded
+    raw_updater = legacy_raw.get("updater")
+    snapshot = (
+        deepcopy(migrated_snapshot)
+        if migrated_snapshot is not None
+        else (deepcopy(raw_updater) if isinstance(raw_updater, dict) else {})
+    )
+    if not _sync_legacy_updater_to_gateway(
+        legacy_config,
+        gateway_dest,
+        template_updater,
+        snapshot,
+        prune_only=prune_only,
+    ):
+        return False
+    return _reconcile_and_prune_legacy_updater(
+        legacy_config,
+        gateway_dest,
+        template_updater,
+        snapshot,
+    )
+
+
+def _mark_projected_legacy_updater(
+    generated: dict[str, Any],
+    template: dict[str, Any],
+    legacy_updater_snapshot: dict[str, Any] | None,
+    *,
+    overwrite: bool,
+) -> None:
+    """Record the migration completion marker when projecting legacy overrides on initial install."""
+    if overwrite or legacy_updater_snapshot is None:
+        return
+    template_updater = template.get("updater")
+    generated_updater = generated.get("updater")
+    if not isinstance(template_updater, dict) or not isinstance(generated_updater, dict):
+        return
+    projected_overrides, _ = _extract_updater_overrides(
+        legacy_updater_snapshot,
+        template_updater,
+    )
+    if projected_overrides:
+        generated_updater[_LEGACY_UPDATER_MIGRATED_KEY] = True
+
+
+def _build_initial_gateway_config(
+    template: dict[str, Any],
+    legacy: dict[str, Any],
+    legacy_updater_snapshot: dict[str, Any] | None,
+    *,
+    overwrite: bool,
+) -> dict[str, Any]:
+    """Assemble the initial personal-edition Gateway config mapping from template and legacy."""
+    generated = _project_gateway_config(template, legacy)
+    _merge_gateway_hooks(generated, legacy)
+    _copy_gateway_owned_config(generated, legacy)
+    _mark_projected_legacy_updater(
+        generated,
+        template,
+        legacy_updater_snapshot,
+        overwrite=overwrite,
+    )
+    if not (os.getenv(_GATEWAY_CONFIG_DIR_ENV) or "").strip():
+        _include_swarm_gateway_extensions(generated)
+    return generated
+
+
+def _install_gateway_config(
+    workspace_dir: Path,
+    legacy_config: Path | None,
+    *,
+    overwrite: bool,
+    cumulative_diff: CopyDiffResult,
+) -> None:
+    """Create or merge personal-edition Gateway config and migrate deprecated updater settings."""
+    from ruamel.yaml import YAML
+
+    if is_agentos_runtime():
+        return
+
+    gateway_dest = _paths.get_gateway_config_file(workspace_dir)
+    template_path = _paths.get_gateway_config_template()
+    if gateway_dest.exists() and not overwrite:
+        _merge_existing_gateway_config(gateway_dest, template_path)
+        _migrate_legacy_updater_config(legacy_config, gateway_dest, template_path)
+        return
+
+    template = _load_yaml_mapping(template_path)
+    legacy = _load_yaml_mapping(legacy_config) if legacy_config is not None else {}
+    raw_legacy_updater = legacy.get("updater")
+    legacy_updater_snapshot = (
+        deepcopy(raw_legacy_updater) if isinstance(raw_legacy_updater, dict) else None
+    )
+    generated = _build_initial_gateway_config(
+        template, legacy, legacy_updater_snapshot, overwrite=overwrite,
+    )
+    # 共享 config/ 目录可能尚未落位（prepare_workspace 先行创建是常规路径，
+    # 但部署工具/迁移链路可能直呼本函数）
+    gateway_dest.parent.mkdir(parents=True, exist_ok=True)
+    with TrackCopyDiff(
+        dest=gateway_dest,
+        is_file=True,
+        cumulative=cumulative_diff,
+        overwrite=overwrite,
+    ):
+        yaml = YAML(typ="safe")
+        with gateway_dest.open("w", encoding="utf-8") as stream:
+            yaml.dump(generated, stream)
+
+    if not overwrite and isinstance(template.get("updater"), dict):
+        _migrate_legacy_updater_config(
+            legacy_config,
+            gateway_dest,
+            template_path,
+            prune_only=True,
+            migrated_snapshot=legacy_updater_snapshot,
+        )
+
+
+def ensure_gateway_config(workspace_dir: Path | None = None) -> bool:
+    """Ensure the personal Gateway config exists and has current template keys."""
+    if is_agentos_runtime():
+        return False
+
+    workspace = Path(workspace_dir) if workspace_dir is not None else _paths.get_user_workspace_dir()
+    gateway_dest = _paths.get_gateway_config_file(workspace_dir)
+    legacy = workspace / "config" / "config.yaml"
+    legacy_path = legacy if legacy.is_file() else None
+    try:
+        template_path = _paths.get_gateway_config_template()
+        if gateway_dest.exists():
+            _merge_existing_gateway_config(gateway_dest, template_path)
+            _migrate_legacy_updater_config(legacy_path, gateway_dest, template_path)
+            return True
+
+        _install_gateway_config(
+            workspace,
+            legacy_path,
+            overwrite=False,
+            cumulative_diff=CopyDiffResult([], [], []),
+        )
+        return True
+    except Exception:  # noqa: BLE001
+        logger.warning("Gateway config ensure failed", exc_info=True)
+        return False
+
+
+def _merge_tree_keep_dir_metadata(
+    src_dir: Path,
+    dst_dir: Path,
+    ignore: Optional[Callable[[str, list[str]], set[str]]] = None,
+) -> None:
+    """Merge ``src_dir`` into ``dst_dir``, adding only missing files and dirs.
+
+    Drop-in replacement for ``shutil.copytree(..., dirs_exist_ok=True)`` on
+    the workspace template path. ``copytree`` ends every visited directory
+    with ``copystat``, which chmod/utime the destination directory even when
+    it already existed and no new file was added. On a shared volume (an NFS
+    PVC reused across deployments) those directories are often owned by
+    another uid, so ``copystat`` fails with EPERM and aborts the whole
+    workspace preparation although the content is already in place.
+
+    Semantics:
+    - pre-existing destination directories keep their own metadata;
+    - newly created directories get template metadata on a best-effort basis;
+    - missing files are copied with ``shutil.copyfile``; file metadata is
+      best-effort and never fails the merge;
+    - genuine copy failures — including unreadable source directories hit
+      during traversal — are aggregated into ``shutil.Error`` the same way
+      ``copytree`` does.
+
+    Args:
+        src_dir: Template directory to merge from.
+        dst_dir: Destination directory, may already exist.
+        ignore: ``shutil.ignore_patterns``-style callable receiving the
+            current source directory and its entry names, returning the
+            names to skip.
+    """
+    errors: list[tuple[str, str, str]] = []
+    src_root = str(src_dir)
+
+    def _record_walk_error(err: OSError) -> None:
+        # os.walk silently skips directories it cannot list (onerror=None).
+        # A template directory that fails to enumerate would otherwise yield
+        # an incomplete workspace reported as ready, so aggregate the failure
+        # into the same shutil.Error as genuine copy failures.
+        failed = err.filename or src_root
+        try:
+            counterpart = dst_dir / os.path.relpath(failed, src_root)
+        except ValueError:
+            counterpart = dst_dir
+        errors.append((failed, str(counterpart), str(err)))
+
+    # followlinks mirrors copytree(symlinks=False), which descends into
+    # symlinked directories and copies their content as real entries.
+    for current_dir, dir_names, file_names in os.walk(
+        src_root, followlinks=True, onerror=_record_walk_error,
+    ):
+        ignored = ignore(current_dir, dir_names + file_names) if ignore else set()
+        dir_names[:] = [name for name in dir_names if name not in ignored]
+        relative = os.path.relpath(current_dir, src_root)
+        dst_current = dst_dir if relative == os.curdir else dst_dir / relative
+        fresh_dir = not dst_current.exists()
+        try:
+            dst_current.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            errors.append((current_dir, str(dst_current), str(exc)))
+            dir_names[:] = []
+            continue
+        if fresh_dir:
+            # Only ever chmod/utime directories we just created ourselves.
+            try:
+                shutil.copystat(current_dir, dst_current)
+            except OSError as exc:
+                logger.warning(
+                    "workspace template dir metadata not applied: %s -> %s: %s",
+                    current_dir, dst_current, exc,
+                )
+        for name in file_names:
+            if name in ignored:
+                continue
+            src_file = os.path.join(current_dir, name)
+            dst_file = dst_current / name
+            if dst_file.exists():
+                continue
+            try:
+                shutil.copyfile(src_file, dst_file)
+            except OSError as exc:
+                errors.append((src_file, str(dst_file), str(exc)))
+                continue
+            try:
+                shutil.copystat(src_file, dst_file)
+            except OSError as exc:
+                # Content is complete; a volume refusing chmod/utime on the
+                # freshly written file must not fail workspace preparation.
+                logger.warning(
+                    "workspace template file metadata not applied: %s -> %s: %s",
+                    src_file, dst_file, exc,
+                )
+    if errors:
+        raise shutil.Error(errors)
+
+
+def _filter_restorable_external_cli_state(state: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """按 cli_path 存在性校验旁路恢复条目（AI 检视 !10636）。
+
+    - 字符串形式条目（配置层支持的合法形状）与 cli_path 为空（内置托管
+      模式）的条目保留。
+    - cli_path 指向的文件存在（含 expanduser 与 Windows 升级 preserved
+      路径翻译）→ 保留。
+    - 路径根不可达（盘符/共享离线）→ 视为暂时不可用，保留不剔除。
+    - 路径根可达且文件确实不存在 → 丢弃（init -f 重置后不会出现
+      "agent 已开启但路径不存在"）。全部条目被丢弃时返回 None（落回模板默认）。
+    剔除结果不回写旁路：旁路保留原始恢复备份。
+    """
+    from jiuwenswarm.common.windows_cli_paths import resolve_preserved_cli_path
+
+    agents = state.get("agents") if isinstance(state, dict) else None
+    if not isinstance(agents, list):
+        return None
+    kept = []
+    dropped = []
+    for item in agents:
+        if isinstance(item, str):
+            if item.strip():
+                kept.append(item)
+            else:
+                dropped.append(item)
+            continue
+        if not isinstance(item, dict):
+            dropped.append(item)
+            continue
+        cli_path = str(item.get("cli_path") or "").strip()
+        if not cli_path:
+            kept.append(item)
+            continue
+        expanded = Path(cli_path).expanduser()
+        translated = resolve_preserved_cli_path(str(expanded))
+        candidate = Path(translated) if translated else expanded
+        anchor = candidate.anchor
+        if anchor and not Path(anchor).exists():
+            # 盘符/共享暂不可达：视为暂时不可用，不剔除。
+            kept.append(item)
+            continue
+        if candidate.is_file():
+            kept.append(item)
+        else:
+            dropped.append(item)
+    if dropped:
+        # 剔除不静默：init 输出/日志明确列出被剔除的条目（AI 检视 !10636）。
+        logger.warning(
+            "init 恢复：剔除 cli_path 已失效的三方 agent 条目（旁路保留原始备份）: %s",
+            [
+                (str(d.get("cli_agent") or d), str(d.get("cli_path") or ""))
+                for d in dropped
+                if isinstance(d, dict)
+            ],
+        )
+    if not kept:
+        # 全部条目被丢弃时落回模板默认；全禁的 disabled_modes 仍要透传——
+        # 内置模式意图不随条目校验丢失（#6753 检视）。
+        if isinstance(state, dict) and state.get("disabled_modes"):
+            return {**state, "agents": []}
+        return None
+    return {**state, "agents": kept}
+
+
 def prepare_workspace(
     overwrite: bool = True,
     preferred_language: Optional[str] = None,
     workspace_dir: Optional[Path] = None,
     migrate_config: bool = True,
 ) -> CopyDiffResult:
-    package_root = _find_package_root()
+    package_root = _paths.find_package_root()
     if not package_root:
         raise RuntimeError("package root not found")
 
     if workspace_dir is None:
-        workspace_dir = get_user_workspace_dir()
+        workspace_dir = _paths.get_user_workspace_dir()
     else:
         workspace_dir = Path(workspace_dir)
+
+    # agent 子树落点：初始化数据根（缺省或显式传入数据根）时走租户感知 agent 根
+    # （个人= profile/agent，企业未绑定= 默认租户根），与运行期读取同源，config/.env
+    # 等系统态仍落数据根；显式独立工作区（CLI init 指定目录）沿用该目录下的 agent 根。
+    is_current_workspace = workspace_dir.resolve() == _paths.get_user_workspace_dir().resolve()
+    if is_current_workspace:
+        agent_root = _paths.get_agent_root_dir()
+        agent_group_root = _paths.get_agent_teams_dir() / "agent_groups"
+    else:
+        agent_root = workspace_dir / "agent"
+        agent_group_root = workspace_dir / ".agent_teams" / "agent_groups"
 
     # 初始化累积结果（用于追踪所有复制操作）
     cumulative_diff = CopyDiffResult([], [], [])
@@ -1115,14 +1888,27 @@ def prepare_workspace(
 
     # ----- config: copy config.yaml -----
     resources_dir = package_root / "resources"
-    config_yaml_src = _find_config_template_path()
+    config_yaml_src = _paths.find_config_template_path()
 
     config_dest_dir = workspace_dir / "config"
     config_dest_dir.mkdir(parents=True, exist_ok=True)
     config_yaml_dest = config_dest_dir / "config.yaml"
+    had_as_config = config_yaml_dest.exists()
 
     config_initialized = overwrite or not config_yaml_dest.exists()
     if config_initialized:
+        # init/重新部署用模板覆盖 config.yaml——三方 agent 的启用配置不取自被
+        # 覆盖的旧文件，而是从数据目录之外的状态旁路恢复（旁路在每次保存/清理
+        # 时镜像，见 dump_yaml_round_trip 的挂接点）。无论强制重置（init -f /
+        # overwrite）还是全新初始化，都从旁路恢复三方 agent 状态且保留旁路文件
+        # （2026-11-19 语义调整：init 后保持已安装/已开启状态；旁路缺失或为空
+        # 时自然落到模板默认；要彻底重置三方 agent，在 UI 里关闭对应 agent 并
+        # 保存，旁路即同步为空态，后续 init 恢复为空）。
+        pre_restore_state = _read_external_cli_state_sidecar(workspace_dir)
+        if pre_restore_state is not None:
+            # 强制重置/全新初始化都校验恢复条目：cli_path 已删除的安装被丢弃，
+            # 避免 init -f 后"agent 已开启但路径不存在"（AI 检视 !10636）。
+            pre_restore_state = _filter_restorable_external_cli_state(pre_restore_state)
         with TrackCopyDiff(
             dest=config_yaml_dest,
             is_file=True,
@@ -1130,6 +1916,11 @@ def prepare_workspace(
             overwrite=overwrite,
         ):
             shutil.copy2(config_yaml_src, config_yaml_dest)
+        if is_current_workspace and not had_as_config:
+            # Refresh the resource fallback before the config module captures its path.
+            _paths.reset_path_caches()
+        if pre_restore_state is not None:
+            _restore_previous_external_cli_state(config_yaml_dest, pre_restore_state)
 
     resolved_lang = _resolve_preferred_language(config_yaml_dest, preferred_language)
 
@@ -1160,11 +1951,17 @@ def prepare_workspace(
         ):
             shutil.copy2(env_template_src, env_dest)
 
-    # ----- copy runtime dirs (new layout) -----
-    agent_root = workspace_dir / "agent"
+    # ----- Gateway config: separate file, never reuse AS config -----
+    _install_gateway_config(
+        workspace_dir,
+        None if overwrite else (config_yaml_dest if had_as_config else None),
+        overwrite=overwrite,
+        cumulative_diff=cumulative_diff,
+    )
+
+    # ----- copy runtime dirs -----
     agent_sessions = agent_root / "sessions"
     (agent_root / ".checkpoint").mkdir(parents=True, exist_ok=True)
-    (agent_root / ".logs").mkdir(parents=True, exist_ok=True)
 
     # ----- DeepAgent workspace (standard DeepAgents schema) -----
     deepagent_workspace = agent_root / "workspace"
@@ -1174,20 +1971,6 @@ def prepare_workspace(
 
     template_agent_workspace = template_agent_dir / "workspace"
     template_agent_memory = template_agent_dir / "workspace" / "memory"
-
-    def copy_if_missing(src: str | Path, dst: str | Path) -> str | Path:
-        """增量复制：目标已存在则跳过。
-
-        Args:
-            src: 源文件路径
-            dst: 目标文件路径
-
-        Returns:
-            目标文件路径（已存在则直接返回，否则返回复制后的路径）
-        """
-        if os.path.exists(dst):
-            return dst
-        return shutil.copy2(src, dst)
 
     def _copy_dir(
         src_dir: Path,
@@ -1205,13 +1988,11 @@ def prepare_workspace(
         else:
             ignore = None
 
-        if not dst_dir.exists():
-            shutil.copytree(src_dir, dst_dir, ignore=ignore)
-        else:
-            shutil.copytree(
-                src_dir, dst_dir, dirs_exist_ok=True, ignore=ignore,
-                copy_function=copy_if_missing,
-            )
+        # Never copy directory metadata onto a pre-existing destination: a
+        # workspace on a shared volume (PVC) can be owned by another uid,
+        # where chmod/utime raise EPERM and would abort startup over content
+        # that is already in place.
+        _merge_tree_keep_dir_metadata(src_dir, dst_dir, ignore=ignore)
 
     # Copy DeepAgent workspace template (includes agent-data.json, memory, skills)
     # Ignore _ZH.md and _EN.md files - they are handled separately
@@ -1243,8 +2024,9 @@ def prepare_workspace(
         (f"AGENT{suffix}.md", "AGENT.md"),
         (f"IDENTITY{suffix}.md", "IDENTITY.md"),
         (f"SOUL{suffix}.md", "SOUL.md"),
-        (f"memory/MEMORY{suffix}.md", "memory/MEMORY.md"),
     ]
+    if not _uses_jiuwen_memory(config_yaml_dest):
+        multilang_files.append((f"memory/MEMORY{suffix}.md", "memory/MEMORY.md"))
     for src_name, dst_name in multilang_files:
         src_path = template_agent_workspace / src_name
         dst_path = deepagent_workspace / dst_name
@@ -1282,7 +2064,6 @@ def prepare_workspace(
         kind_root = deepagent_workspace / "plugins" / kind
         (kind_root / "built_in").mkdir(parents=True, exist_ok=True)
         (kind_root / "local").mkdir(parents=True, exist_ok=True)
-    agent_group_root = workspace_dir / ".agent_teams" / "agent_groups"
     (agent_group_root / "built_in").mkdir(parents=True, exist_ok=True)
     (agent_group_root / "local").mkdir(parents=True, exist_ok=True)
 
@@ -1297,7 +2078,7 @@ def prepare_workspace(
 
     # ----- 默认安装内置技能: skill-creator 和 swarmskill-creator -----
     _install_default_builtin_skills(
-        builtin_dir=get_builtin_skills_dir(),
+        builtin_dir=_paths.get_builtin_skills_dir(),
         user_skills_dir=agent_skills,
         overwrite=overwrite,
         cumulative_diff=cumulative_diff,
@@ -1354,9 +2135,9 @@ def _read_mcp_builtins_seed_version(zip_path: Path) -> str | None:
         return None
 
 
-def mcp_builtins_seed_update_needed(workspace_dir: Path | None = None) -> bool:
+def mcp_builtins_seed_update_needed(agent_workspace: Path | None = None) -> bool:
     """Return whether the bundled MCP seed must be installed or upgraded."""
-    package_root = _find_package_root()
+    package_root = _paths.find_package_root()
     if package_root is None:
         return False
 
@@ -1369,8 +2150,9 @@ def mcp_builtins_seed_update_needed(workspace_dir: Path | None = None) -> bool:
     if seed_version is None:
         return False
 
-    runtime_root = Path(workspace_dir) if workspace_dir else get_user_workspace_dir()
-    installed_dir = runtime_root / "agent" / "workspace" / "mcp" / "mcp_builtins"
+    if agent_workspace is None:
+        agent_workspace = _paths.get_agent_workspace_dir()
+    installed_dir = agent_workspace / "mcp" / "mcp_builtins"
     try:
         installed_version = (
             installed_dir / ".mcp_builtins_version"
@@ -1535,6 +2317,49 @@ def _ensure_mcp_builtins(
         pass  # 仅登记到 diff 摘要，文件已解压就位
 
 
+def _migrate_local_gateway_extension_dirs(config_path: Path) -> None:
+    """Add Swarm's built-ins to the old stock Gateway search path."""
+    from ruamel.yaml.error import YAMLError
+    import portalocker
+
+    from agent_gateway.common.config import config_write_lock, dump_yaml_round_trip, load_yaml_round_trip
+
+    try:
+        with config_write_lock(config_path=config_path):
+            config = load_yaml_round_trip(config_path)
+            if _include_swarm_gateway_extensions(config):
+                dump_yaml_round_trip(config_path, config)
+    except (OSError, YAMLError, portalocker.exceptions.LockException) as exc:
+        logger.warning("Could not migrate local Gateway extension directories in %s: %s", config_path, exc)
+
+
+def prepare_local_gateway_config(env: dict[str, str]) -> None:
+    """Prepare the effective Gateway config for a local Swarm launcher."""
+    key = _GATEWAY_CONFIG_DIR_ENV
+    gateway_config = _paths.get_gateway_config_file(env=env)
+    if env.get(key, "").strip():
+        env[key] = str(gateway_config.parent)
+        if not is_agentos_runtime():
+            if gateway_config.is_file():
+                _migrate_local_gateway_extension_dirs(gateway_config)
+        return
+    if is_agentos_runtime():
+        return
+
+    if gateway_config.is_file():
+        _migrate_local_gateway_extension_dirs(gateway_config)
+        env[key] = str(gateway_config.parent)
+        return
+    env[key] = str(_paths.get_config_dir())
+
+    # Gateway reads its own dotenv file even when using the instance's YAML.
+    from dotenv import dotenv_values
+
+    extension_dirs = dotenv_values(_paths.get_env_file(), encoding="utf-8-sig").get("EXTENSION_DIRS")
+    if extension_dirs is not None:
+        env["EXTENSION_DIRS"] = extension_dirs
+
+
 def prepare_runtime_workspace(
     *,
     cleanup_stale_descs: bool = True,
@@ -1554,16 +2379,19 @@ def prepare_runtime_workspace(
     if cleanup_stale_descs:
         cleanup_stale_openjiuwen_descs()
 
-    workspace_dir = get_user_workspace_dir()
+    # 分区布局迁移先于任何路径读取（幂等）
+    _paths.migrate_profile_data_root_layout()
+
+    workspace_dir = _paths.get_user_workspace_dir()
     config_file = workspace_dir / "config" / "config.yaml"
-    new_workspace = workspace_dir / "agent" / "workspace"
-    mcp_builtins_dir = new_workspace / "mcp" / "mcp_builtins"
+    agent_workspace = _paths.get_agent_workspace_dir()
+    mcp_builtins_dir = agent_workspace / "mcp" / "mcp_builtins"
 
     cleanup_team_files(workspace_dir)
 
     config_missing = not config_file.exists()
     mcp_builtins_missing = not mcp_builtins_dir.is_dir()
-    mcp_builtins_update_needed = mcp_builtins_seed_update_needed(workspace_dir)
+    mcp_builtins_update_needed = mcp_builtins_seed_update_needed(agent_workspace)
     workspace_preparation_needed = any(
         (
             config_missing,
@@ -1573,6 +2401,15 @@ def prepare_runtime_workspace(
     )
     if workspace_preparation_needed:
         prepare_workspace(overwrite=False, workspace_dir=workspace_dir, migrate_config=False)
+        if config_missing and config_file.is_file():
+            _paths.reset_path_caches()
+
+    # config/runtime_state 兼容链补建：迁移建链时刻 config/ 尚未由 prepare_workspace
+    # 播种（全新安装的唯一一次迁移先于本函数的播种步骤），而迁移进程内缓存与
+    # READY=1 子进程跳过使"播种后的下一次迁移"不存在——打包桌面流中该兼容链
+    # 会永久缺失。config 落地后在此显式补建（幂等：已指向正确时为 no-op），
+    # 降级 0.2.10 后老版本按 config/runtime_state 读写会话运行态才不分叉。
+    _paths.ensure_config_runtime_state_compat_link(workspace_dir)
 
     if migrate_config:
         ensure_config_migrated_from_template(workspace_dir)
@@ -1649,10 +2486,10 @@ def init_user_workspace(
     Args:
         overwrite: True 时强制清理整个工作空间目录后初始化；
                    False 时保留原有数据，仅增量补齐缺失文件。
-        workspace_dir: 工作空间目录路径，若不指定则使用 get_user_workspace_dir() 获取。
+        workspace_dir: 工作空间目录路径，若不指定则使用 _paths.get_user_workspace_dir() 获取。
     """
     if workspace_dir is None:
-        workspace_dir = get_user_workspace_dir()
+        workspace_dir = _paths.get_user_workspace_dir()
     else:
         workspace_dir = Path(workspace_dir)
     if workspace_dir.exists():
@@ -1663,6 +2500,10 @@ def init_user_workspace(
                 f"entire {workspace_dir} will be deleted for clean initialization."
             )
             print("[jiuwenswarm-init] WARNING: This will delete all historical configuration and memory information.")
+            print(
+                "[jiuwenswarm-init] NOTE: External CLI agent state is restored from the state sidecar; "
+                "entries whose CLI path no longer exists are dropped."
+            )
             print("[jiuwenswarm-init] This action cannot be undone.")
             if _is_interactive():
                 confirmation = input(
@@ -1711,201 +2552,6 @@ def init_user_workspace(
     return workspace_dir
 
 
-def _resolve_paths() -> None:
-    """Resolve and cache all paths."""
-    global _initialized, _config_dir, _workspace_dir, _root_dir
-
-    if _initialized:
-        return
-
-    workspace_dir = get_user_workspace_dir()
-
-    # 优先使用已初始化的用户工作区 (~/.jiuwenswarm)，
-    # 保证源码运行与安装包运行后的读写路径完全一致。
-    user_config_dir = workspace_dir / "config"
-    user_workspace_dir = workspace_dir / "agent" / "workspace"
-    if user_config_dir.exists():
-        _root_dir = workspace_dir
-        _config_dir = user_config_dir
-        _workspace_dir = user_workspace_dir
-    else:
-        # 尚未初始化 ~/.jiuwenswarm：从包内 resources 直读配置，工作区指向包内 agent/workspace
-        package_root = _find_package_root()
-        if package_root and (package_root / "resources" / "config.yaml").exists():
-            res = package_root / "resources"
-            _root_dir = package_root.parent
-            _config_dir = res
-            _workspace_dir = res / "agent" / "workspace"
-            _workspace_dir.mkdir(parents=True, exist_ok=True)
-        else:
-            source_root = _find_source_root()
-            pkg = source_root / "jiuwenswarm"
-            res = pkg / "resources"
-            _root_dir = source_root
-            _config_dir = res if (res / "config.yaml").exists() else source_root / "config"
-            _workspace_dir = res / "agent" / "workspace"
-            _workspace_dir.mkdir(parents=True, exist_ok=True)
-
-    _initialized = True
-
-
-def get_config_dir() -> Path:
-    """Get the config directory path."""
-    _resolve_paths()
-    return _config_dir
-
-
-def get_runtime_state_path(session_id: str | None = None) -> Path:
-    """Per-session runtime_state.yaml path under config dir.
-
-    每个 session 独占一份文件，避免心跳/定时/并发 session 共用单文件互相覆盖
-    channel/mode/model/git 等字段。session_id 为空时回退到 ``default``。
-    """
-    sid = re.sub(r"[^A-Za-z0-9_.-]", "_", (session_id or "").strip())[:128] or "default"
-    return get_config_dir() / "runtime_state" / f"{sid}.yaml"
-
-
-def get_workspace_dir() -> Path:
-    """Get the workspace directory path."""
-    _resolve_paths()
-    return _workspace_dir
-
-
-def get_root_dir() -> Path:
-    """Get the root directory path."""
-    _resolve_paths()
-    return _root_dir
-
-
-def get_agent_workspace_dir(tenant_key: str | None = None) -> Path:
-    """Get the agent workspace directory path.
-
-    This is the DeepAgent standard workspace directory under the agent root.
-    It contains standard nodes like skills, memory, todo, messages, etc.
-
-    - 个人版: ``~/.jiuwenswarm/agent/workspace``
-    - 企业版: ``~/.jiuwenswarm/workspace_{tenant_key}/agent/workspace``
-
-    ``tenant_key`` 可选：显式传入时按该租户解析；未传时优先读
-    ``TenantContext`` 绑定路径，再兜底 ``get_agent_root_dir() / "workspace"``。
-    """
-    if tenant_key is None:
-        try:
-            from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
-
-            bound = TenantContext.current_agent_workspace_root()
-            if bound is not None:
-                return bound
-        except ImportError:
-            logger.debug(
-                "tenant_context unavailable for workspace bind", exc_info=True
-            )
-    return get_agent_root_dir(tenant_key) / "workspace"
-
-
-def get_default_project_workspace_dir() -> Path:
-    """Get the fallback task workspace used when no project is bound.
-
-    Agent-owned data such as memory, skills, todo, and sessions stays directly
-    under ``get_agent_workspace_dir()``. This directory is only the default cwd
-    / workspace boundary for user task artifacts when no project is selected.
-    """
-    return get_agent_workspace_dir() / "projects"
-
-
-def get_default_project_session_workspace_dir(session_id: str | None = None) -> Path:
-    """Get the no-project task workspace for a single conversation session.
-
-    Layout:
-        <agent-workspace>/projects/<session_id>
-
-    ``session_id`` is used when available so the same conversation keeps a stable
-    workspace. If it is missing during early adapter initialization, the shared
-    projects root is returned so no throwaway session directory is created.
-    """
-    base = get_default_project_workspace_dir()
-    raw_session = str(session_id or "").strip()
-    if not raw_session:
-        base.mkdir(parents=True, exist_ok=True)
-        return base
-    safe_session = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_session).strip("._-")
-    if not safe_session:
-        base.mkdir(parents=True, exist_ok=True)
-        return base
-    workspace = base / safe_session
-    workspace.mkdir(parents=True, exist_ok=True)
-    return workspace
-
-
-def get_domain_data_dir() -> Path:
-    """Get the root directory that hosts user-owned business data.
-
-    Sessions, agent workspaces, tenant data and runtime-state snapshots are
-    derived from this root, so it is the parent of :func:`get_agent_root_dir`.
-    Personal edition resolves to the user workspace, enterprise edition to the
-    tenant workspace currently bound in ``TenantContext``.
-    """
-    return get_agent_root_dir().parent
-
-
-def get_agent_root_dir(tenant_key: str | None = None) -> Path:
-    """Get the agent root directory path.
-
-    - 个人版: ``~/.jiuwenswarm/agent/``
-    - 企业版: ``~/.jiuwenswarm/workspace_{tenant_key}/agent/``
-
-    ``tenant_key`` 可选：显式传入时按该租户解析；未传时优先读
-    ``TenantContext`` 绑定路径，再兜底 ``get_multi_tenant_user_workspace_dir()``
-    （个人版即 ``get_user_workspace_dir()``，企业版未绑定则为 default 三元组）。
-    """
-    if tenant_key is None:
-        try:
-            from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
-
-            bound = TenantContext.current_agent_root()
-            if bound is not None:
-                return bound
-        except ImportError:
-            logger.debug(
-                "tenant_context unavailable for agent root bind", exc_info=True
-            )
-    return get_multi_tenant_user_workspace_dir(tenant_key) / "agent"
-
-
-def get_package_avatar_cache_dir() -> Path:
-    """Return the tenant-scoped cache for HTTP-served package avatars."""
-    return get_agent_workspace_dir() / ".cache" / "package-avatars"
-
-
-def get_agent_home_dir() -> Path:
-    return get_agent_root_dir() / "home"
-
-
-def get_agent_memory_dir() -> Path:
-    """Get the agent memory directory path.
-
-    Uses DeepAgent standard workspace location for unified workspace.
-
-    Returns:
-        Path to memory directory: ~/.jiuwenswarm/agent/workspace/memory
-    """
-    return get_agent_workspace_dir() / "memory"
-
-
-def get_agent_skills_dir() -> Path:
-    """Get the agent skills directory path.
-
-    Uses DeepAgent standard workspace location for unified workspace.
-
-    Returns:
-        Path to skills directory: ~/.jiuwenswarm/agent/workspace/skills
-    """
-    return get_agent_workspace_dir() / "skills"
-
-
-# Last directory handed to openJiuWen's ``configure_global_skills_dir``. Kept so
-# the override is applied once instead of on every call, while a changed user
-# home (tests, named instances) still re-pins the library.
 _openjiuwen_skill_library: Path | None = None
 
 
@@ -1916,7 +2562,7 @@ def configure_skill_library() -> Path:
     ``openjiuwen.agent_teams.paths.global_skills_dir()``. Without this override it
     falls back to ``~/.openjiuwen/workspace/skills`` and the two runtimes read
     different libraries. Single-agent mode is unaffected: it already reads
-    :func:`get_agent_skills_dir` directly.
+    :func:`_paths.get_agent_skills_dir` directly.
 
     Idempotent; safe to call from any startup path. Call it before assembling any
     team, member or rail so they all resolve the same physical directory.
@@ -1925,7 +2571,7 @@ def configure_skill_library() -> Path:
         Path of the single Skill library.
     """
     global _openjiuwen_skill_library
-    skills_dir = get_agent_skills_dir()
+    skills_dir = _paths.get_agent_skills_dir()
     if _openjiuwen_skill_library == skills_dir:
         return skills_dir
     try:
@@ -1961,7 +2607,106 @@ def _is_directory_link(path: Path) -> bool:
     return bool(file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def _library_skill_names(library: Path) -> set[str]:
+def _is_link_stat(info: os.stat_result) -> bool:
+    """Recognize links without following them, including Windows junctions."""
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    )
+
+
+class TeamMigrationError(ValueError):
+    """Team migration failure carrying a frontend i18n key.
+
+    The message stays in English for logs, tests and non-Web consumers. The
+    user-facing boundary forwards ``detail_key`` / ``detail_params`` so the Web
+    UI can localize the failure without depending on the internal wording.
+    """
+
+    def __init__(self, detail_key: str, *, path: Path, message: str) -> None:
+        self.detail_key = detail_key
+        self.detail_params = {"path": str(path)}
+        super().__init__(message)
+
+
+def _safe_team_migration_path(path: Path, teams_home: Path, *, strict: bool) -> bool:
+    """Allow Team links only while every component stays inside the resolved home."""
+    try:
+        # SDK metadata paths retain the configured spelling, including home aliases.
+        root = teams_home.absolute()
+        try:
+            relative = path.absolute().relative_to(root)
+        except ValueError:
+            raise TeamMigrationError(
+                "teams.errors.teamMigrationPathLeavesHome",
+                path=path,
+                message=f"Team migration path leaves its home: {path}",
+            ) from None
+        if ".." in relative.parts:
+            raise TeamMigrationError(
+                "teams.errors.teamMigrationPathLeavesHome",
+                path=path,
+                message=f"Team migration path leaves its home: {path}",
+            )
+        resolved_root = root.resolve()
+        current = root
+        for part in (None, *relative.parts):
+            if part is not None:
+                current /= part
+            try:
+                info = current.lstat()
+            except FileNotFoundError:
+                # A missing tail is safe to create; no descendant can exist yet.
+                return True
+            if _is_link_stat(info) and not current.resolve().is_relative_to(resolved_root):
+                raise TeamMigrationError(
+                    "teams.errors.teamMigrationLinkedPathUnsupported",
+                    path=current,
+                    message=f"linked Team migration path is not supported: {current}",
+                )
+        if not path.resolve().is_relative_to(resolved_root):
+            raise TeamMigrationError(
+                "teams.errors.teamMigrationPathLeavesHome",
+                path=path,
+                message=f"Team migration path leaves its home: {path}",
+            )
+        return True
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise
+        logger.warning("[SkillViewMigration] kept unsafe path %s: %s", path, exc)
+        return False
+
+
+def _skill_tree_snapshot(root: Path) -> dict[str, tuple[str, str]] | None:
+    """Fingerprint a complete ordinary tree, refusing links and special files."""
+    info = root.lstat()
+    if _is_link_stat(info) or not stat.S_ISDIR(info.st_mode):
+        return None
+    result: dict[str, tuple[str, str]] = {}
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        for child in directory.iterdir():
+            child_info = child.lstat()
+            if _is_link_stat(child_info):
+                return None
+            relative = child.relative_to(root).as_posix()
+            if stat.S_ISDIR(child_info.st_mode):
+                result[relative] = ("directory", "")
+                pending.append(child)
+            elif stat.S_ISREG(child_info.st_mode):
+                digest = hashlib.sha256()
+                with child.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                result[relative] = ("file", digest.hexdigest())
+            else:
+                return None
+    return result
+
+
+def _library_skill_names(library: Path, *, strict: bool = False) -> set[str]:
     """Return the names of every valid Skill directory in the shared library.
 
     Args:
@@ -1973,7 +2718,11 @@ def _library_skill_names(library: Path) -> set[str]:
     names: set[str] = set()
     try:
         entries = list(library.iterdir())
+    except FileNotFoundError:
+        return names
     except OSError:
+        if strict:
+            raise
         return names
     for entry in entries:
         if entry.is_dir() and (entry / "SKILL.md").is_file():
@@ -1981,7 +2730,7 @@ def _library_skill_names(library: Path) -> set[str]:
     return names
 
 
-def _is_library_replica(entry: Path, library: Path) -> bool:
+def _is_library_replica(entry: Path, library: Path, *, strict: bool = False) -> bool:
     """Return whether a real directory is an untouched copy of a library Skill.
 
     Sandboxed runtimes (e.g. the HarmonyOS app sandbox) forbid ``symlink(2)``
@@ -1995,21 +2744,24 @@ def _is_library_replica(entry: Path, library: Path) -> bool:
         library: The single Skill library directory.
 
     Returns:
-        True when the library holds a Skill of the same name and the same
-        ``SKILL.md`` bytes, meaning nothing would be lost by removing the copy.
+        True only when every file and directory matches the library copy.
+        Links and special files are retained without traversing their targets.
     """
     source = library / entry.name
-    entry_md = entry / "SKILL.md"
-    source_md = source / "SKILL.md"
-    if not entry_md.is_file() or not source_md.is_file():
-        return False
     try:
-        return entry_md.read_bytes() == source_md.read_bytes()
+        source_tree = _skill_tree_snapshot(source)
+        if source_tree is None or source_tree.get("SKILL.md", (None,))[0] != "file":
+            return False
+        return _skill_tree_snapshot(entry) == source_tree
+    except FileNotFoundError:
+        return False
     except OSError:
+        if strict:
+            raise
         return False
 
 
-def _read_skill_view_names(view_dir: Path) -> set[str]:
+def _read_skill_view_names(view_dir: Path, *, strict: bool = False) -> set[str]:
     """Return the Skill names a legacy view directory exposed.
 
     The scan reports every directory-shaped entry, including one a user dropped
@@ -2028,6 +2780,8 @@ def _read_skill_view_names(view_dir: Path) -> set[str]:
     try:
         entries = list(view_dir.iterdir())
     except OSError:
+        if strict:
+            raise
         return names
     for entry in entries:
         if entry.name.startswith(".") or entry.name.startswith("_"):
@@ -2037,7 +2791,7 @@ def _read_skill_view_names(view_dir: Path) -> set[str]:
     return names
 
 
-def _remove_skill_view_entry(entry: Path, library: Path) -> bool:
+def _remove_skill_view_entry(entry: Path, library: Path, *, strict: bool = False) -> bool:
     """Remove one legacy view entry, never a real directory the user owns.
 
     Only three shapes are removable: a POSIX symlink (``unlink``), a Windows
@@ -2055,22 +2809,26 @@ def _remove_skill_view_entry(entry: Path, library: Path) -> bool:
     """
     try:
         if entry.is_symlink():
-            entry.unlink()
-            return True
+            if entry.is_dir():
+                entry.unlink()
+                return True
+            return False
         if _is_directory_link(entry):
             # Junction: rmdir detaches the link and leaves the target intact.
             os.rmdir(entry)
             return True
-        if entry.is_file():
+        if entry.is_file() and entry.name == ".workspace" and entry.stat().st_size == 0:
             entry.unlink()
             return True
-        if entry.is_dir() and _is_library_replica(entry, library):
+        if entry.is_dir() and _is_library_replica(entry, library, strict=strict):
             shutil.rmtree(entry)
             return True
     except OSError as exc:
+        if strict:
+            raise
         logger.warning("[SkillViewMigration] failed to remove legacy view entry %s: %s", entry, exc)
         return False
-    logger.info("[SkillViewMigration] kept user-owned directory: %s", entry)
+    logger.info("[SkillViewMigration] kept user-owned entry: %s", entry)
     return False
 
 
@@ -2080,7 +2838,9 @@ def _seed_visibility_from_view(
     entity_id: str,
     view_names: set[str],
     library_names: set[str],
-) -> None:
+    *,
+    strict: bool = False,
+) -> bool:
     """Seed a workspace visibility document from its legacy view directory.
 
     The seed is written at ``AUTHORITY_MIGRATION``, which ranks above the
@@ -2110,6 +2870,9 @@ def _seed_visibility_from_view(
         entity_id: Member name or team name.
         view_names: Skill names the legacy view exposed.
         library_names: Skill names currently in the shared library.
+
+    Returns:
+        Whether the visibility seed completed safely; failed seeds retain views.
     """
     from openjiuwen.agent_teams.skill.visibility import AUTHORITY_MIGRATION, bootstrap_skill_visibility
 
@@ -2117,6 +2880,20 @@ def _seed_visibility_from_view(
     unrestricted = not granted or granted >= library_names
     allow: list[str] = [] if unrestricted else sorted(granted)
     try:
+        # SDK reads intentionally degrade unreadable/corrupt declarations to an
+        # unrestricted document. Migration must not turn that fallback into a
+        # successful authorization rewrite and delete its only legacy evidence.
+        try:
+            text = metadata_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            pass
+        else:
+            if not isinstance(json.loads(text), dict):
+                raise TeamMigrationError(
+                    "teams.errors.teamMigrationVisibilityNotObject",
+                    path=metadata_path,
+                    message=f"visibility declaration is not a JSON object: {metadata_path}",
+                )
         bootstrap_skill_visibility(
             metadata_path,
             scope=scope,
@@ -2125,11 +2902,15 @@ def _seed_visibility_from_view(
             bootstrapped_from="migration:symlinks",
             authority=AUTHORITY_MIGRATION,
         )
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise
         logger.warning("[SkillViewMigration] failed to seed %s: %s", metadata_path, exc)
+        return False
+    return True
 
 
-def _remove_empty_skill_view(view_dir: Path, library: Path) -> None:
+def _remove_empty_skill_view(view_dir: Path, library: Path, *, strict: bool = False) -> None:
     """Drop a ``skills/`` directory that exposes no Skill.
 
     Older workspace schemas materialized an empty ``skills/`` directory in every
@@ -2146,14 +2927,21 @@ def _remove_empty_skill_view(view_dir: Path, library: Path) -> None:
     try:
         entries = list(view_dir.iterdir())
     except OSError as exc:
+        if strict:
+            raise
         logger.warning("[SkillViewMigration] failed to scan %s: %s", view_dir, exc)
         return
     for entry in entries:
-        if not _remove_skill_view_entry(entry, library):
+        if not _remove_skill_view_entry(entry, library, strict=strict):
             return
     try:
-        view_dir.rmdir()
+        if view_dir.is_symlink():
+            view_dir.unlink()
+        else:
+            view_dir.rmdir()
     except OSError as exc:
+        if strict:
+            raise
         logger.warning("[SkillViewMigration] failed to remove empty view dir %s: %s", view_dir, exc)
 
 
@@ -2165,6 +2953,8 @@ def _migrate_one_skill_view(
     entity_id: str,
     library: Path,
     library_names: set[str],
+    teams_home: Path,
+    strict: bool = False,
 ) -> int:
     """Migrate one legacy view directory into visibility metadata and drop it.
 
@@ -2189,29 +2979,43 @@ def _migrate_one_skill_view(
     Returns:
         1 when the workspace still carried a legacy view directory, 0 otherwise.
     """
+    if not _safe_team_migration_path(view_dir, teams_home, strict=strict):
+        return 0
+    if not _safe_team_migration_path(metadata_path, teams_home, strict=strict):
+        return 0
     if not view_dir.is_dir():
         return 0
 
-    view_names = _read_skill_view_names(view_dir)
+    view_names = _read_skill_view_names(view_dir, strict=strict)
     if not view_names:
-        _remove_empty_skill_view(view_dir, library)
+        _remove_empty_skill_view(view_dir, library, strict=strict)
         return 0
 
-    _seed_visibility_from_view(metadata_path, scope, entity_id, view_names, library_names)
+    if not _seed_visibility_from_view(
+        metadata_path, scope, entity_id, view_names, library_names, strict=strict,
+    ):
+        return 0
 
     kept = 0
     try:
         entries = list(view_dir.iterdir())
     except OSError as exc:
+        if strict:
+            raise
         logger.warning("[SkillViewMigration] failed to scan %s: %s", view_dir, exc)
         return 1
     for entry in entries:
-        if not _remove_skill_view_entry(entry, library):
+        if not _remove_skill_view_entry(entry, library, strict=strict):
             kept += 1
     if kept == 0:
         try:
-            view_dir.rmdir()
+            if view_dir.is_symlink():
+                view_dir.unlink()
+            else:
+                view_dir.rmdir()
         except OSError as exc:
+            if strict:
+                raise
             logger.warning("[SkillViewMigration] failed to remove empty view dir %s: %s", view_dir, exc)
     logger.info(
         "[SkillViewMigration] migrated %s view: names=%d kept=%d -> %s",
@@ -2223,7 +3027,7 @@ def _migrate_one_skill_view(
     return 1
 
 
-def migrate_team_skill_views(library_dir: Path | None = None) -> int:
+def migrate_team_skill_views(library_dir: Path | None = None, *, strict: bool = False) -> int:
     """Convert legacy per-workspace Skill view directories into visibility metadata.
 
     Teams used to materialize a ``skills/`` directory inside every team and
@@ -2233,6 +3037,10 @@ def migrate_team_skill_views(library_dir: Path | None = None) -> int:
     so each view directory is read once, turned into the workspace's initial
     allow list, and then removed. Single-agent workspaces are never scanned:
     only ``agent_teams`` homes ever carried these view directories.
+
+    The configured Team home may itself be a compatibility link. Workspace
+    links are supported when every linked component resolves inside that home;
+    a link outside it is rejected before its view or visibility is touched.
 
     Idempotent: a second run writes no metadata, because the documents it wrote
     already carry ``AUTHORITY_MIGRATION`` and a seed never overwrites its own
@@ -2246,12 +3054,14 @@ def migrate_team_skill_views(library_dir: Path | None = None) -> int:
 
     Args:
         library_dir: The single Skill library. Defaults to
-            :func:`get_agent_skills_dir`.
+            :func:`_paths.get_agent_skills_dir`.
+        strict: Propagate migration failures to a caller that caches success.
+            A failed visibility write never proceeds to delete its legacy view.
 
     Returns:
         Number of workspaces that still carried a legacy view directory.
     """
-    library = Path(library_dir) if library_dir is not None else get_agent_skills_dir()
+    library = Path(library_dir) if library_dir is not None else _paths.get_agent_skills_dir()
     try:
         from openjiuwen.agent_teams.paths import (
             get_agent_teams_home,
@@ -2260,18 +3070,27 @@ def migrate_team_skill_views(library_dir: Path | None = None) -> int:
         )
         from openjiuwen.agent_teams.skill.visibility import SCOPE_MEMBER, SCOPE_TEAM
     except ImportError as exc:
+        if strict:
+            raise
         logger.warning("[SkillViewMigration] openjiuwen skill visibility unavailable: %s", exc)
         return 0
 
     teams_home = get_agent_teams_home()
+    if not _safe_team_migration_path(teams_home, teams_home, strict=strict):
+        return 0
     if not teams_home.is_dir():
         return 0
 
-    library_names = _library_skill_names(library)
+    library_names = _library_skill_names(library, strict=strict)
     migrated = 0
     try:
-        team_dirs = sorted(entry for entry in teams_home.iterdir() if entry.is_dir())
+        team_dirs = sorted(
+            entry for entry in teams_home.iterdir()
+            if _safe_team_migration_path(entry, teams_home, strict=strict) and entry.is_dir()
+        )
     except OSError as exc:
+        if strict:
+            raise
         logger.warning("[SkillViewMigration] failed to scan %s: %s", teams_home, exc)
         return 0
 
@@ -2284,13 +3103,22 @@ def migrate_team_skill_views(library_dir: Path | None = None) -> int:
             entity_id=team_name,
             library=library,
             library_names=library_names,
+            teams_home=teams_home,
+            strict=strict,
         )
         workspaces_root = team_dir / "workspaces"
+        if not _safe_team_migration_path(workspaces_root, teams_home, strict=strict):
+            continue
         if not workspaces_root.is_dir():
             continue
         try:
-            member_dirs = sorted(entry for entry in workspaces_root.iterdir() if entry.is_dir())
+            member_dirs = sorted(
+                entry for entry in workspaces_root.iterdir()
+                if _safe_team_migration_path(entry, teams_home, strict=strict) and entry.is_dir()
+            )
         except OSError as exc:
+            if strict:
+                raise
             logger.warning("[SkillViewMigration] failed to scan %s: %s", workspaces_root, exc)
             continue
         for member_ws in member_dirs:
@@ -2306,6 +3134,8 @@ def migrate_team_skill_views(library_dir: Path | None = None) -> int:
                 entity_id=member_name,
                 library=library,
                 library_names=library_names,
+                teams_home=teams_home,
+                strict=strict,
             )
     if migrated:
         logger.info("[SkillViewMigration] migrated %d legacy skill views", migrated)
@@ -2318,33 +3148,13 @@ def get_interactions_dir() -> Path:
     Returns:
         Path to interactions directory: {workspace}/agent/workspace/interactions
     """
-    return get_agent_workspace_dir() / "interactions"
+    return _paths.get_agent_workspace_dir() / "interactions"
 
 
-def get_cron_jobs_path() -> Path:
-    """Canonical path for cron_jobs.json, pinned to ``agent/home``.
-
-    Gateway、Agent 工具与存储层统一经本函数取路径，禁止在业务代码中
-    硬编码该路径。历史版本遗留的 ``gateway/cron_jobs.json`` 不再读取。
-    """
-    return get_agent_home_dir() / "cron_jobs.json"
 
 
-def get_heartbeat_jobs_path() -> Path:
-    """Canonical path for heartbeat_jobs.json (new thread-automation heartbeat jobs).
-
-    与 ``get_cron_jobs_path`` 同目录(``agent/home``),禁止在业务代码中硬编码该路径。
-    """
-    return get_agent_home_dir() / "heartbeat_jobs.json"
 
 
-def get_deepagent_todo_dir() -> Path:
-    """Get the DeepAgent todo directory path.
-
-    Returns:
-        Path to todo directory: ~/.jiuwenswarm/agent/workspace/todo
-    """
-    return get_agent_workspace_dir() / "todo"
 
 
 def get_deepagent_messages_dir() -> Path:
@@ -2353,7 +3163,7 @@ def get_deepagent_messages_dir() -> Path:
     Returns:
         Path to messages directory: ~/.jiuwenswarm/agent/workspace/messages
     """
-    return get_agent_workspace_dir() / "messages"
+    return _paths.get_agent_workspace_dir() / "messages"
 
 
 def get_deepagent_agents_dir() -> Path:
@@ -2362,7 +3172,7 @@ def get_deepagent_agents_dir() -> Path:
     Returns:
         Path to agents directory: ~/.jiuwenswarm/agent/workspace/agents
     """
-    return get_agent_workspace_dir() / "agents"
+    return _paths.get_agent_workspace_dir() / "agents"
 
 
 def get_deepagent_agent_md_path() -> Path:
@@ -2371,7 +3181,7 @@ def get_deepagent_agent_md_path() -> Path:
     Returns:
         Path to AGENT.md: ~/.jiuwenswarm/agent/workspace/AGENT.md
     """
-    return get_agent_workspace_dir() / "AGENT.md"
+    return _paths.get_agent_workspace_dir() / "AGENT.md"
 
 
 def get_deepagent_soul_md_path() -> Path:
@@ -2380,7 +3190,7 @@ def get_deepagent_soul_md_path() -> Path:
     Returns:
         Path to SOUL.md: ~/.jiuwenswarm/agent/workspace/SOUL.md
     """
-    return get_agent_workspace_dir() / "SOUL.md"
+    return _paths.get_agent_workspace_dir() / "SOUL.md"
 
 
 def get_deepagent_identity_md_path() -> Path:
@@ -2389,32 +3199,13 @@ def get_deepagent_identity_md_path() -> Path:
     Returns:
         Path to IDENTITY.md: ~/.jiuwenswarm/agent/workspace/IDENTITY.md
     """
-    return get_agent_workspace_dir() / "IDENTITY.md"
+    return _paths.get_agent_workspace_dir() / "IDENTITY.md"
 
 
-def get_deepagent_user_md_path() -> Path:
-    """Get the DeepAgent USER.md file path.
-
-    Returns:
-        Path to USER.md: ~/.jiuwenswarm/agent/workspace/USER.md
-    """
-    return get_agent_workspace_dir() / "USER.md"
 
 
-def get_builtin_skills_dir() -> Path:
-    """Get the built-in skills directory from package resources."""
-    package_root = _find_package_root()
-    # 优先检查 workspace/skills 目录（标准布局）
-    primary_path = package_root / "resources" / "agent" / "workspace" / "skills"
-    if primary_path.exists() and primary_path.is_dir():
-        return primary_path
-    # 回退到 skills 目录
-    fallback_path = package_root / "resources" / "agent" / "skills"
-    return fallback_path
 
 
-def get_agent_sessions_dir() -> Path:
-    return get_agent_root_dir() / "sessions"
 
 
 # 当前 git 分支解析（带短 TTL 缓存），用于 /resume 按分支过滤会话。
@@ -2458,60 +3249,718 @@ def resolve_git_branch(project_dir: str | None) -> str:
     return branch
 
 
-_legacy_migration_done: bool = False
 
 
-def _migrate_legacy_checkpoint_and_logs() -> None:
-    """One-time migration: move ~/.jiuwenswarm/.checkpoint and .logs to ~/.jiuwenswarm/agent/."""
-    global _legacy_migration_done
-    if _legacy_migration_done:
-        return
-    _legacy_migration_done = True
-
-    workspace = get_user_workspace_dir()
-    agent_root = workspace / "agent"
-
-    for name in (".checkpoint", ".logs"):
-        legacy = workspace / name
-        new_path = agent_root / name
-        if legacy.exists() and not new_path.exists():
-            agent_root.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(legacy), str(new_path))
 
 
-def get_checkpoint_dir() -> Path:
-    _migrate_legacy_checkpoint_and_logs()
-    return get_agent_root_dir() / ".checkpoint"
 
 
-def get_logs_dir() -> Path:
-    _migrate_legacy_checkpoint_and_logs()
-    return get_agent_root_dir() / ".logs"
 
 
-def get_gateway_log_dir() -> Optional[Path]:
-    """获取 gateway 独立日志目录；未配置时返回 ``None``（与其它日志同目录）。
+def append_jsonl_log(
+    path: Path,
+    record: dict[str, Any],
+    *,
+    max_bytes: int = _LOG_FILE_MAX_BYTES,
+    backup_count: int = _LOG_FILE_BACKUP_COUNT,
+) -> None:
+    """Append one JSON record with bounded backups and cross-process rotation.
 
-    gateway.log 及其轮转归档文件可独立存放于该目录，与其它组件日志
-    （channel.log / agent_server.log / full.log 位于 ``agent/.logs``）分离。
-    通过环境变量 ``AGENTOS_GATEWAY_LOG_DIR`` 指定（如 Linux 部署的
-    ``/var/log/agentos``）；服务可能运行于 Windows 等系统，代码中不设默认值。
+    Use the same numbered rotation as Worker logs. Open and close the handler
+    under the file lock so other processes cannot retain a rotated file handle.
+    A single oversized record is kept intact and rotated on the next append.
     """
-    env_dir = os.getenv(_GATEWAY_LOG_DIR_ENV, "").strip()
-    if env_dir:
-        return Path(env_dir)
+    import portalocker
+
+    line = json.dumps(record, ensure_ascii=False, default=str, separators=(",", ":")) + "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _JSONL_LOG_LOCK, portalocker.Lock(str(path) + ".lock", mode="a", timeout=1):
+        handler = RotatingFileHandler(path, maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8")
+        try:
+            size = path.stat().st_size
+            added_bytes = len(line.encode("utf-8")) + len(os.linesep) - 1
+            rotation_enabled = max_bytes > 0 and backup_count > 0
+            if rotation_enabled and size and size + added_bytes > max_bytes:
+                handler.doRollover()
+            handler.stream.write(line)
+            handler.flush()
+        finally:
+            handler.close()
+
+
+def configure_openjiuwen_runtime_logging(*, service: Literal["server", "worker"]) -> None:
+    """Write Runtime SDK and E2A records to the current service's runtime log."""
+    try:
+        from openjiuwen_runtime.foundation.log import setup_logging
+
+        from jiuwenswarm.common.background_logging import unwrap_log_handlers, wrap_log_handlers
+
+        setup_logging(log_file="disabled")
+        runtime_logger = logging.getLogger("openjiuwen_runtime")
+        e2a_logger = logging.getLogger("e2a")
+        previous_handlers: list[logging.Handler] = []
+        for handler in runtime_logger.handlers:
+            for target in getattr(handler, "handlers", (handler,)):
+                if target.get_name() == "openjiuwen_runtime.file":
+                    previous_handlers.append(target)
+        previous = tuple(previous_handlers)
+        formatter = logging.Formatter(
+            "%(asctime)s.%(msecs)03d | %(levelname)s | %(name)s | %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
+        handler = create_service_log_handler(_paths.get_runtime_log_file(service), service, formatter=formatter)
+        handler.set_name("openjiuwen_runtime.file")
+        for source in (runtime_logger, e2a_logger):
+            unwrap_log_handlers(source, previous)
+            source.addHandler(handler)
+            if handler.level != logging.NOTSET and handler.level < source.getEffectiveLevel():
+                source.setLevel(handler.level)
+            wrap_log_handlers(source)
+        for previous_handler in previous:
+            previous_handler.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("openjiuwen runtime logging bootstrap failed: %s", exc)
+
+
+def _jiuwen_log_files() -> dict[str, Path]:
+    """Return the file of each of the four jiuwenswarm logs.
+
+    ``gateway.log`` follows ``AGENTOS_GATEWAY_LOG_DIR``. When that directory
+    cannot be created or written, the file goes to ``logs/gateway/`` instead.
+    """
+    gateway_dir = _paths.get_gateway_log_dir()
+    if os.getenv(_GATEWAY_LOG_DIR_ENV, "").strip():
+        fallback = _paths.get_gateway_logs_dir()
+        try:
+            gateway_dir.mkdir(parents=True, exist_ok=True)
+            # The directory can exist and still not be writable.
+            probe = gateway_dir / ".write_probe"
+            probe.touch()
+            probe.unlink()
+        except OSError as exc:
+            print(
+                f"[jiuwenswarm] gateway log dir {gateway_dir} is not writable ({exc}); "
+                f"falling back to {fallback}",
+                file=sys.stderr,
+            )
+            gateway_dir = fallback
+    return {
+        "gateway": gateway_dir / "gateway.log",
+        "channel": _paths.get_channel_logs_dir() / "channel.log",
+        "agent_server": _paths.get_server_logs_dir() / "agent_server.log",
+        "permissions": _paths.get_server_logs_dir() / "permissions.log",
+    }
+
+
+def _jiuwen_log_sink_entries() -> dict[str, dict[str, Any]]:
+    """Return the four jiuwenswarm logs as openjiuwen logging categories, each with its own file."""
+    settings = _load_logging_config_from_yaml()
+    return {
+        _JIUWEN_LOG_SINKS[category]: {
+            "log_file": str(path),
+            "output": ["file"],
+            **_configured_log_rotation(_JIUWEN_LOG_SERVICES[category], path=path, section=settings),
+        }
+        for category, path in _jiuwen_log_files().items()
+    }
+
+
+def _packaged_core_logging_yaml() -> Path:
+    """Return the path of the packaged logging defaults."""
+    return _paths.find_package_root() / "resources" / "logging.yaml"
+
+
+def get_user_core_logging_yaml() -> Path | None:
+    """Return an existing user logging configuration, if any."""
+    logging_yaml = _paths.get_config_dir() / "logging.yaml"
+    if not logging_yaml.is_file() or logging_yaml.resolve() == _packaged_core_logging_yaml().resolve():
+        return None
+    return logging_yaml
+
+
+def load_default_core_logging_config(overrides: dict[str, Any]) -> dict[str, Any]:
+    """Load the packaged defaults and apply process-specific settings."""
+    from ruamel.yaml import YAML
+
+    content = _packaged_core_logging_yaml().read_text(encoding="utf-8")
+    defaults = YAML(typ="safe").load(content)["logging"]
+    return {**defaults, **overrides}
+
+
+def _build_openjiuwen_log_config(
+    log_dir: Path,
+    *,
+    log_file: str,
+    output: Sequence[str],
+    level: str | int,
+    service: str | None = None,
+) -> dict[str, Any]:
+    """Return openjiuwen's logging configuration for this process.
+
+    Include the four JiuwenSwarm log files and the active-file locking policy.
+    """
+    loggers = _jiuwen_log_sink_entries()
+    browser_log = log_dir / "browser_agent.log"
+    browser_level = _paths.log_level_for_file(browser_log, fallback=service)
+    if browser_level is not None:
+        loggers["browser_agent"] = {
+            "level": browser_level,
+            **_configured_log_rotation(service, path=browser_log),
+        }
+    return load_default_core_logging_config({
+        "level": level,
+        "log_path": f"{log_dir}/",
+        "log_file": log_file,
+        "output": list(output),
+        **_configured_log_rotation(service, path=log_dir / log_file),
+        "loggers": loggers,
+        "lock_on_log_file": True,
+    })
+
+
+def _apply_openjiuwen_log_config(config: dict[str, Any]) -> None:
+    """Apply a built-in openjiuwen logging configuration.
+
+    Core versions that reject the file categories or locking keys use the
+    default configuration. JiuwenSwarm then creates its four file handlers
+    directly (see :func:`_jiuwen_file_handler`).
+    """
+    from openjiuwen.core.common.logging.log_config import configure_log_config
+
+    try:
+        configure_log_config(config)
+    except Exception:  # noqa: BLE001 - retried without the keys an older openjiuwen rejects
+        configure_log_config({
+            key: value for key, value in config.items()
+            if key not in ("lock_path", "lock_on_log_file", "loggers")
+        })
+
+
+def configure_openjiuwen_logging(
+    log_dir: Path,
+    *,
+    service: str | None = None,
+    log_file: str = "jiuwen.log",
+    output: Sequence[str] = ("console", "file"),
+    harness_level: str | None = None,
+    suppress_level: int | None = None,
+) -> bool:
+    """Configure openjiuwen's logging for this process.
+
+    Every place that configures openjiuwen's logging calls this function, so
+    openjiuwen's own logs and the four jiuwenswarm logs are always configured
+    together. The level rule is unchanged: a level assigned by the enterprise
+    edition comes first, then ``config/logging.yaml`` when the user has one,
+    otherwise the built-in configuration.
+
+    Args:
+        log_dir: Directory of openjiuwen's own logs in this process.
+        service: Fallback service for a file outside the configured log directories.
+        log_file: File name of openjiuwen's common category.
+        output: Where openjiuwen's own logs go: any of ``console`` and ``file``.
+        harness_level: Validated level from the service's enterprise logging policy.
+        suppress_level: Level applied to openjiuwen's own loggers when neither
+            the enterprise edition nor ``config/logging.yaml`` sets the level.
+
+    Returns:
+        True when the user's ``config/logging.yaml`` was applied.
+
+    Only one thread runs this function at a time, and it does not interleave with
+    building the file handlers at the first log line of the process
+    (``_jiuwen_log_setup_lock``).
+    """
+    with _jiuwen_log_setup_lock:
+        try:
+            # Every reconfiguration of openjiuwen's logging rebuilds the file handlers below.
+            _install_jiuwen_log_reset_guard()
+        except Exception as exc:  # noqa: BLE001 - logging setup must not block the process
+            logger.warning("openjiuwen logging is not available: %s", exc)
+            return False
+        logging_yaml = get_user_core_logging_yaml() if harness_level is None else None
+        user_managed = False
+        if logging_yaml is not None:
+            try:
+                from openjiuwen.core.common.logging.log_config import configure_log
+
+                configure_log(str(logging_yaml))
+                user_managed = True
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "openjiuwen logging.yaml config failed (%s); using built-in config: %s",
+                    logging_yaml,
+                    exc,
+                )
+        if not user_managed:
+            try:
+                _apply_openjiuwen_log_config(_build_openjiuwen_log_config(
+                    log_dir, service=service, log_file=log_file, output=output, level=harness_level or "INFO",
+                ))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("openjiuwen core logging bootstrap failed: %s", exc)
+        if not user_managed and suppress_level is not None and harness_level is None:
+            from openjiuwen.core.common.logging import LogManager
+
+            jiuwen_sinks = set(_JIUWEN_LOG_SINKS.values())
+            for core_logger in LogManager.get_all_loggers().values():
+                if getattr(core_logger, "log_type", None) not in jiuwen_sinks:
+                    core_logger.set_level(suppress_level)
+        _set_openjiuwen_file_settings_of_existing_loggers()
+        return user_managed
+
+
+# Whether the file handlers of the four jiuwenswarm logs were built for the first line of the process.
+_jiuwen_log_files_bound = False
+# The thread that is building them right now, or None.
+_jiuwen_log_files_building: Optional[int] = None
+
+# The handler of each jiuwenswarm log on the ``jiuwenswarm`` logger, by category.
+_jiuwen_log_handlers: dict[str, logging.Handler] = {}
+
+
+class _JiuwenLogFileHandler(logging.Handler):
+    """The handler of one jiuwenswarm log on the ``jiuwenswarm`` logger.
+
+    Importing this module must not load openjiuwen: the AgentServer front and
+    several tools import it without using openjiuwen at all. The file handlers
+    are created by openjiuwen's LogManager, so the one of this log is built when
+    the first line is written, and again whenever openjiuwen's logging is
+    configured again. This handler is never taken off the logger, and the file
+    handlers are replaced as one set: writing a line takes no lock and does not
+    wait for a replacement, and the line is written exactly once also while the
+    file handlers are being replaced.
+    """
+
+    def __init__(self, category: str) -> None:
+        super().__init__(level=_jiuwen_log_levels[category])
+        self.category = category
+        self.addFilter(_LogCategoryFilter(category))
+        self.addFilter(SensitiveDataFilter())
+
+    def handle(self, record: logging.LogRecord) -> bool:
+        if not self.filter(record):
+            return False
+        try:
+            if not _jiuwen_log_files_bound:
+                _wait_for_jiuwen_log_files()
+            # The file handlers of one moment: the whole set from before, or the whole
+            # set from after openjiuwen's logging was configured again.
+            file_handler = _jiuwen_file_handlers.get(self.category)
+            if file_handler is not None and record.levelno >= file_handler.level:
+                # A file handler openjiuwen closed in the meantime, because its logging
+                # was configured again, opens its file again for this line.
+                file_handler.handle(record)
+        except Exception:  # noqa: BLE001 - logging must not break the code that logs
+            self.handleError(record)
+        return True
+
+    def close(self) -> None:
+        """Keep this handler usable: it has nothing to close.
+
+        openjiuwen closes every handler of the logger named ``common`` whenever it builds its
+        own logger of that name. The handler of permissions.log is on that logger when the
+        common category does not propagate (see :func:`_attach_jiuwen_file_handlers`).
+        openjiuwen closes the file handlers.
+        """
+
+
+def _wait_for_jiuwen_log_files() -> None:
+    """Make sure the file handlers of the four jiuwenswarm logs exist before a line is written to them.
+
+    The first line written in the process builds them, which loads and configures
+    openjiuwen. The other threads wait for that once per process. A line the
+    building thread writes meanwhile goes on without waiting, so that building
+    them cannot call itself.
+    """
+    global _jiuwen_log_files_bound, _jiuwen_log_files_building
+    if threading.get_ident() == _jiuwen_log_files_building:
+        return
+    with _jiuwen_log_setup_lock:
+        if _jiuwen_log_files_bound:
+            return
+        _jiuwen_log_files_building = threading.get_ident()
+        try:
+            _install_jiuwen_log_reset_guard()
+            _configure_openjiuwen_at_startup()
+        except Exception as exc:  # noqa: BLE001 - the console keeps working without the log files
+            logger.warning(
+                "openjiuwen logging could not be configured; jiuwenswarm logs go to the console only: %s", exc
+            )
+            _detach_jiuwen_file_handlers()
+        finally:
+            _jiuwen_log_files_building = None
+            _jiuwen_log_files_bound = True
+
+
+def configure_openjiuwen_core_logging(*, suppress_level: int | None = None) -> bool:
+    """Point openjiuwen's logs at the Worker's log directory when the Worker starts."""
+    return configure_openjiuwen_logging(_paths.get_worker_logs_dir(), service="worker", suppress_level=suppress_level)
+
+
+# The file handler of each jiuwenswarm log, built by openjiuwen for that log, and the openjiuwen
+# logger that owns it. The handler of the log on the ``jiuwenswarm`` logger writes to it.
+_jiuwen_file_handlers: dict[str, logging.Handler] = {}
+_jiuwen_sink_loggers: dict[str, Any] = {}
+# Level of each jiuwenswarm log from config.yaml, applied to its handlers.
+_jiuwen_log_levels: dict[str, int] = dict.fromkeys(_JIUWEN_LOG_SINKS, logging.INFO)
+_jiuwen_log_level_workspace: Path | None = None
+
+# Only one thread at a time sets up the four jiuwenswarm logs. A service can configure
+# openjiuwen's logging from one thread while another thread writes the first
+# log line of the process, and openjiuwen's logging is configured again while
+# lines are being written (services do so when they start). Left alone, two
+# threads each build their own file handlers and a line reaches its file twice.
+# Writing a line does not take this lock: a line only reads the file handlers
+# that are current, and they are replaced as one set.
+_jiuwen_log_setup_lock = threading.RLock()
+
+
+def _jiuwen_file_handler(sink: str) -> tuple[logging.Handler, Any]:
+    """Return the file handler openjiuwen's LogManager has for one jiuwenswarm log.
+
+    The handler comes from the logger openjiuwen built for the category, as long
+    as that logger writes to the file the log has now and uses default archive
+    names. Otherwise the logger is built directly with those settings.
+    """
+    from openjiuwen.core.common.logging import LogManager
+    from openjiuwen.core.common.logging.log_config import get_log_config_snapshot, log_config
+
+    category = next(name for name, configured_sink in _JIUWEN_LOG_SINKS.items() if configured_sink == sink)
+    log_path = _jiuwen_log_files()[category]
+    log_file = str(log_path)
+    rotation = _configured_log_rotation(_JIUWEN_LOG_SERVICES[category], path=log_path)
+    sink_logger = None
+    handler = None
+    config = get_log_config_snapshot()
+    entry = (config.get("loggers") or {}).get(sink)
+    if isinstance(entry, dict) and "log_file" in entry and not config.get("backup_file_pattern"):
+        sink_logger = LogManager.get_logger(sink)
+        handler = _file_handler_of(sink_logger)
+    if handler is not None and os.path.normcase(os.path.abspath(handler.baseFilename)) == os.path.normcase(
+        os.path.abspath(log_file)
+    ):
+        if isinstance(handler, RotatingFileHandler):
+            handler.maxBytes = rotation["max_bytes"]
+            handler.backupCount = rotation["backup_count"]
+        return handler, sink_logger
+
+    # Build the logger directly: either the active configuration cannot hold this
+    # category (for example because it selects another logging backend or is an
+    # older openjiuwen), or the logger openjiuwen built earlier still writes to
+    # another file.
+    from openjiuwen.core.common.logging.default.default_impl import DefaultLogger
+
+    sink_logger = DefaultLogger(sink, log_config.get_logger_config(
+        sink,
+        backend="default",
+        log_file=log_file,
+        output=["file"],
+        **rotation,
+        lock_on_log_file=True,
+        backup_file_pattern=None,
+    ))
+    LogManager.register_logger(sink, sink_logger)
+    handler = _file_handler_of(sink_logger)
+    if handler is None:
+        raise RuntimeError(f"openjiuwen built no file handler for '{sink}'")
+    return handler, sink_logger
+
+
+def _file_handler_of(sink_logger: Any) -> Optional[logging.Handler]:
+    """Return the file handler of an openjiuwen logger.
+
+    openjiuwen wraps a logger's handlers when the Worker writes them from its
+    background thread, so the file handler is also looked up inside that wrapper.
+    """
+    for handler in sink_logger.logger().handlers:
+        for target in getattr(handler, "handlers", (handler,)):
+            if isinstance(target, logging.FileHandler):
+                return target
     return None
 
 
+def _detach_jiuwen_file_handlers() -> None:
+    """Forget the file handlers built so far for the four jiuwenswarm logs.
+
+    The handlers of the four logs stay on the ``jiuwenswarm`` logger. Their
+    lines are not written to files until file handlers are built again.
+    """
+    global _jiuwen_file_handlers, _jiuwen_sink_loggers
+    _jiuwen_file_handlers = {}
+    _jiuwen_sink_loggers = {}
+
+
+def _attach_jiuwen_file_handlers() -> None:
+    """Build the file handlers openjiuwen has for the four jiuwenswarm logs.
+
+    From now on the handlers of the four logs on the ``jiuwenswarm`` logger
+    write to these file handlers. The level of each log chosen at runtime, for
+    example in the log panel, is applied to them.
+
+    Only one thread does this at a time (``_jiuwen_log_setup_lock``). The new
+    file handlers are built first and replace the previous ones in one step, so
+    writing a line does not wait for this: a line is written either by the file
+    handlers that were there before or by the new ones, never by both and never
+    by none. A line that took the previous ones is still written, because a
+    file handler openjiuwen closed in the meantime opens its file again.
+    """
+    global _jiuwen_file_handlers, _jiuwen_sink_loggers
+    with _jiuwen_log_setup_lock:
+        from jiuwenswarm.common.background_logging import unwrap_log_handlers, wrap_log_handlers
+
+        line_format = logging.Formatter(_LOG_LINE_FORMAT, datefmt=_LOG_DATE_FORMAT)
+        built: dict[str, logging.Handler] = {}
+        owners: dict[str, Any] = {}
+        for category, sink in _JIUWEN_LOG_SINKS.items():
+            try:
+                file_handler, sink_logger = _jiuwen_file_handler(sink)
+                file_handler.setFormatter(line_format)
+                file_handler.setLevel(_jiuwen_log_levels[category])
+                sink_logger.set_level(file_handler.level)
+                built[category] = file_handler
+                owners[category] = sink_logger
+            except Exception as exc:  # noqa: BLE001 - the other logs and the console keep working
+                logger.warning("the jiuwenswarm %s log is not written to a file: %s", category, exc)
+
+        # From now on lines go to the new file handlers. This one assignment replaces
+        # the whole set, so a line being written in another thread is not affected.
+        _jiuwen_file_handlers = built
+        _jiuwen_sink_loggers = owners
+        _set_openjiuwen_file_settings_of_existing_loggers()
+
+        # openjiuwen 的权限检查结果打在名为 common 的 logger 上。openjiuwen 上面初始化时会重建这个 logger，
+        # 所以在这里再把它挂到中转 logger 下面；permissions 的 handler 在中转 logger 上。
+        common = logging.getLogger("common")
+        common.parent = logging.getLogger(_OPENJIUWEN_COMMON_RELAY)
+        permissions = _jiuwen_log_handlers.get("permissions")
+        if permissions is not None and not common.propagate:
+            # 只有配置了 common 类别不向上传递（propagate: false）时，它的日志才到不了中转 logger。
+            # 这时 handler 挂在它自己身上；openjiuwen 每次重建这个 logger 都会把它拿掉，所以在这里再挂上。
+            # Worker 里它要放进后台写日志的队列代理。
+            if not any(permissions in getattr(h, "handlers", (h,)) for h in common.handlers):
+                common.addHandler(permissions)
+                wrap_log_handlers(common)
+        elif permissions is not None:
+            unwrap_log_handlers(common, (permissions,))
+
+
+def _restore_jiuwen_log_sinks() -> None:
+    """Put the four jiuwenswarm logs back after openjiuwen rebuilt its loggers.
+
+    openjiuwen drops all of its loggers whenever its logging is configured again,
+    and not every configuration comes from :func:`configure_openjiuwen_logging`
+    (the gateway package has its own). The four categories are added back to
+    the active configuration, then new file handlers are built for them.
+    """
+    try:
+        from openjiuwen.core.common.logging.log_config import get_log_config_snapshot, log_config
+
+        config = get_log_config_snapshot()
+        if config.get("backend", "default") == "default":
+            loggers = dict(config.get("loggers") or {})
+            # The four logs always follow the directories of the current workspace.
+            loggers.update(_jiuwen_log_sink_entries())
+            if loggers != config.get("loggers") or config.get("lock_on_log_file") is not True:
+                try:
+                    log_config.load_from_dict({**config, "loggers": loggers, "lock_on_log_file": True})
+                except Exception:  # noqa: BLE001 - an older openjiuwen rejects these keys
+                    pass  # Its configuration stays as it is; the file handlers are built directly.
+        _attach_jiuwen_file_handlers()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("jiuwenswarm log files could not be reattached after openjiuwen logging changed: %s", exc)
+
+
+def _install_jiuwen_log_reset_guard() -> None:
+    """Make the four jiuwenswarm logs survive every reconfiguration of openjiuwen's logging."""
+    from openjiuwen.core.common.logging.manager import LogManager
+
+    _install_openjiuwen_file_settings_guard()
+
+    original_reset = LogManager.reset
+    if getattr(original_reset, "jiuwen_log_sinks_guard", False):
+        return
+
+    @functools.wraps(original_reset)
+    def reset(cls: type) -> None:
+        # openjiuwen closes the file handlers of the four jiuwenswarm logs here.
+        # Nothing else sets up the four logs until the new file handlers are in place.
+        with _jiuwen_log_setup_lock:
+            original_reset()
+            _restore_jiuwen_log_sinks()
+
+    reset.jiuwen_log_sinks_guard = True
+    LogManager.reset = classmethod(reset)  # type: ignore[method-assign]
+
+
+# The Worker keeps the results of permission checks out of the file of openjiuwen's common category:
+# they belong to permissions.log only, as before the logs were split by service.
+_permission_results_only_in_their_log = False
+
+
+class _NotAPermissionResult(logging.Filter):
+    """Keep the results of permission checks (lines that start with ``[PermissionEngine]``) out of a handler."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.msg
+        return not (isinstance(message, str) and message.startswith(_PERMISSION_ENGINE_PREFIX))
+
+
+def _keep_permission_results_out_of(core_logger: Any) -> None:
+    """Put the filter on the file handler of openjiuwen's common logger, in a process that asked for it."""
+    if not _permission_results_only_in_their_log:
+        return
+    try:
+        handler = _file_handler_of(core_logger)
+        if handler is not None and not any(isinstance(item, _NotAPermissionResult) for item in handler.filters):
+            handler.addFilter(_NotAPermissionResult())
+    except Exception:  # noqa: BLE001 - logging must not break the code that logs
+        pass
+
+
+def keep_permission_results_out_of_the_common_file() -> None:
+    """The results of permission checks go to permissions.log only, not to the file of the common category.
+
+    openjiuwen writes them through its logger of the common category, whose file handler writes the file
+    of that category in this process (``worker\\jiuwen.log`` in the Worker). From now on that handler skips
+    these lines, also when openjiuwen builds the logger again. The lines reach permissions.log through
+    the jiuwenswarm log handlers (see ``_attach_jiuwen_file_handlers``).
+    """
+    global _permission_results_only_in_their_log
+    _permission_results_only_in_their_log = True
+    try:
+        from openjiuwen.core.common.logging import LogManager
+
+        if getattr(LogManager, "_initialized", False):
+            _keep_permission_results_out_of(LogManager.get_all_loggers().get("common"))
+    except Exception:  # noqa: BLE001
+        logger.warning("the results of permission checks could not be kept out of jiuwen.log", exc_info=True)
+
+
+def _set_openjiuwen_file_settings(log_type: str, core_logger: Any) -> None:
+    """Apply the owner directory's policy to the actual Core file."""
+    if log_type in _JIUWEN_LOG_SINKS.values():
+        return
+    try:
+        handler = _file_handler_of(core_logger)
+        if handler is None:
+            return
+        file_path = Path(handler.baseFilename)
+        service = _paths.log_service_for_path(file_path)
+        if service is None:
+            return
+        configured = _paths.configured_log_levels()
+        level = configured.of(service, file_path.stem)
+        if file_path.stem == "permissions":
+            level = configured.levels.get((service, "permissions"), configured.of(service, "agent_server"))
+
+        if isinstance(handler, RotatingFileHandler) and handler not in _rotation_configured_handlers:
+            rotation = _configured_log_rotation(service)
+            handler.maxBytes = rotation["max_bytes"]
+            handler.backupCount = rotation["backup_count"]
+            if getattr(handler, "_lock_on_log_file", False):
+                handler.backup_file_pattern = None
+            _rotation_configured_handlers.add(handler)
+
+        # Management updates apply to every writer of the file in this workspace.
+        if _jiuwen_log_level_workspace == _paths.get_user_workspace_dir():
+            target = os.path.realpath(file_path)
+            for category, shared in _jiuwen_file_handlers.items():
+                if category in _jiuwen_log_handlers and os.path.realpath(shared.baseFilename) == target:
+                    level = shared.level
+                    break
+        handler.setLevel(level)
+        source = core_logger.logger()
+        current_level = source.getEffectiveLevel()
+        for sink in source.handlers:
+            targets = getattr(sink, "handlers", None)
+            for target_handler in (sink,) if targets is None else targets:
+                if level < current_level and target_handler is not handler and isinstance(
+                    target_handler, logging.StreamHandler,
+                ):
+                    target_handler.setLevel(max(current_level, target_handler.level))
+            if targets:
+                sink.setLevel(min(target_handler.level for target_handler in targets))
+        if level < current_level:
+            source.setLevel(level)
+    except Exception:  # noqa: BLE001 - a log level must not keep a logger from working
+        pass
+
+
+def _install_openjiuwen_file_settings_guard() -> None:
+    """Apply file settings to each openjiuwen logger when it is built.
+
+    openjiuwen builds a logger the first time its category is used, so the levels cannot all be set when
+    its logging is configured. ``LogManager.get_logger()`` is wrapped instead: the file handler gets its
+    level right after it is built, also when openjiuwen's logging is configured again and the loggers are
+    built anew. The loggers that exist already are handled here.
+    """
+    from openjiuwen.core.common.logging.manager import LogManager
+
+    original = LogManager.get_logger.__func__
+    if getattr(original, "jiuwen_file_settings_guard", False):
+        return
+
+    @functools.wraps(original)
+    def get_logger(cls: type, log_type: str) -> Any:
+        core_logger = original(cls, log_type)
+        _set_openjiuwen_file_settings(log_type, core_logger)
+        if log_type == "common":
+            _keep_permission_results_out_of(core_logger)
+        return core_logger
+
+    get_logger.jiuwen_file_settings_guard = True
+    LogManager.get_logger = classmethod(get_logger)  # type: ignore[method-assign]
+    _set_openjiuwen_file_settings_of_existing_loggers()
+
+
+def _set_openjiuwen_file_settings_of_existing_loggers() -> None:
+    """Apply file settings to the openjiuwen loggers that already exist.
+
+    Loggers are usually built through ``LogManager.get_logger()``. The ones openjiuwen built itself when it was
+    initialized are handled here, so this runs after its logging was configured and when the guard is installed.
+
+    ``get_all_loggers()`` initializes openjiuwen with the configuration active at that moment. When none has
+    been applied yet that is its built-in default, whose files are created relative to the working directory.
+    Loggers only exist once openjiuwen was initialized, so there is nothing to do until then.
+    """
+    from openjiuwen.core.common.logging.manager import LogManager
+
+    if not getattr(LogManager, "_initialized", False):
+        return
+    try:
+        for log_type, core_logger in LogManager.get_all_loggers().items():
+            _set_openjiuwen_file_settings(log_type, core_logger)
+    except Exception:  # noqa: BLE001 - a log level must not keep a logger from working
+        pass
+
+
+def _configure_openjiuwen_at_startup() -> None:
+    """Configure openjiuwen's logging before openjiuwen is first used in this process.
+
+    Left alone, openjiuwen's default configuration writes its first lines
+    relative to the working directory of the process. A process that never
+    says where openjiuwen's logs belong gets them on the console only; the
+    entries that know call :func:`configure_openjiuwen_logging` with their
+    directory.
+    """
+    from openjiuwen.core.common.logging.log_config import LogConfig, get_log_config_snapshot
+
+    config = get_log_config_snapshot()
+    if config == LogConfig().get_snapshot():
+        _apply_openjiuwen_log_config(_build_openjiuwen_log_config(
+            _paths.get_logs_dir(), log_file="jiuwen.log", output=("console",), level="INFO",
+        ))
+    else:
+        # openjiuwen's logging was configured before this module was imported.
+        _restore_jiuwen_log_sinks()
+
+
 def get_xy_tmp_dir() -> Path:
-    workspace_dir = get_user_workspace_dir()
+    workspace_dir = _paths.get_user_workspace_dir()
     xy_tmp_dir = workspace_dir / "tmp" / "xiaoyi"
     xy_tmp_dir.mkdir(parents=True, exist_ok=True)
     return xy_tmp_dir
 
 
-def get_env_file() -> Path:
-    return get_config_dir() / ".env"
 
 
 def env_url(name: str, default: str) -> str:
@@ -2543,9 +3992,6 @@ def apply_free_search_runtime_defaults() -> None:
     os.environ.setdefault("FREE_SEARCH_BING_ENABLED", "false")
 
 
-def get_config_file() -> Path:
-    """Get the config.yaml file path."""
-    return get_config_dir() / "config.yaml"
 
 
 def is_package_installation() -> bool:
@@ -2623,7 +4069,8 @@ _SENSITIVE_PATTERNS: list[re.Pattern[str]] = [
     # 匹配中国大陆手机号（可带 +86 或 86 前缀，支持空格/短横线分隔）。
     re.compile(r"(?<!\d)(?:\+?86[-\s]?)?1[3-9]\d{9}(?!\d)"),
     # 匹配中国身份证号（18 位，最后一位可为 X/x）。
-    re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)"),
+    # 两侧排除字母数字，避免 hex UUID（如 operation_id）中间连续 18 位数字误伤。
+    re.compile(r"(?<![0-9A-Za-z])\d{17}[\dXx](?![0-9A-Za-z])"),
 ]
 # PII / 非凭证类 pattern：掩码但不附指纹（关联意义不大，且避免引入额外可逆性顾虑）。
 _SENSITIVE_PII_PATTERNS: tuple[re.Pattern[str], ...] = tuple(_SENSITIVE_PATTERNS[-3:])
@@ -2762,8 +4209,12 @@ def _sanitize_log_text(text: str) -> str:
     Metrics can contain 18 decimal digits; applying an identity-number regex to
     serialized JSON corrupts them. Plain text retains the existing redaction.
     """
-    decoder = json.JSONDecoder()
+    decoder = None
     start_pattern = re.compile(r'[\{\[]')
+    # Repeated SDK diagnostics can contain thousands of identical fragments.
+    # Keep these results local to one message so raw values do not outlive it.
+    sanitize_plain = functools.lru_cache(maxsize=128)(_sanitize_plain_log_text)
+    sanitized_json: dict[str, str] = {}
     chunks: list[str] = []
     copy_from = 0
     search_from = 0
@@ -2780,16 +4231,23 @@ def _sanitize_log_text(text: str) -> str:
         candidates += 1
         if not _has_possible_json_container_prefix(text, start):
             continue
+        if decoder is None:
+            decoder = json.JSONDecoder()
         try:
             value, end = decoder.raw_decode(text, start)
         except (ValueError, RecursionError):
             continue
         if not isinstance(value, (dict, list)):
             continue
-        chunks.append(_sanitize_plain_log_text(text[copy_from:start]))
-        chunks.append(
-            json.dumps(_sanitize_log_value(value), ensure_ascii=False, separators=(",", ":"))
-        )
+        plain = text[copy_from:start]
+        chunks.append(sanitize_plain(plain) if len(plain) <= 512 else _sanitize_plain_log_text(plain))
+        fragment = text[start:end] if end - start <= 512 else None
+        sanitized = sanitized_json.get(fragment) if fragment is not None else None
+        if sanitized is None:
+            sanitized = json.dumps(_sanitize_log_value(value), ensure_ascii=False, separators=(",", ":"))
+            if fragment is not None and len(sanitized_json) < 128:
+                sanitized_json[fragment] = sanitized
+        chunks.append(sanitized)
         copy_from = end
         search_from = end
         candidates = 0
@@ -2899,55 +4357,42 @@ def mask_sensitive(text: Any) -> str:
     return _sanitize_log_text(str(text))
 
 
+def _sanitize_log_record(record: logging.LogRecord) -> bool:
+    """Replace failed diagnostics with safe summaries and release raw inputs."""
+    successful = True
+    try:
+        record.msg = _sanitize_record_text(record.getMessage())
+    except Exception:
+        record.msg = "[log message omitted: redaction failed]"
+        successful = False
+    finally:
+        record.args = ()
+
+    try:
+        if record.exc_info or record.exc_text:
+            text = record.exc_text or format_log_exception(record.exc_info)
+            text = _sanitize_record_text(text)
+            if _record_text_exceeds_limit(text):
+                text = "[exception diagnostics omitted: redacted output exceeds UTF-8 byte limit]"
+            record.exc_text = text
+    except Exception:
+        record.exc_text = "[exception diagnostics omitted: formatting or redaction failed]"
+        successful = False
+    finally:
+        # A handler must never retry formatting a raw exception after failure,
+        # or retain its locals while a background sink is blocked.
+        record.exc_info = None
+    record.jiuwen_sensitive_sanitized = True
+    return successful
+
+
 class SensitiveDataFilter(logging.Filter):
     """Mask sensitive data in all log messages and tracebacks."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if getattr(record, "jiuwen_sensitive_sanitized", False):
-            return True
-
-        sanitized = True
-        try:
-            message = record.getMessage()
-            record.msg = _sanitize_record_text(message)
-            record.args = ()
-        except Exception:
-            # Never block logging because of desensitization failure.
-            sanitized = False
-
-        # Traceback 由 Formatter.formatException() 在 record.exc_text 中单独渲染，
-        # 不经过 record.getMessage()，因此 message 脱敏覆盖不到。这里提前把
-        # traceback 文本脱敏写入 record.exc_text 并清空 record.exc_info，
-        # 使 logger.exception()/exc_info=True 的异常栈也不会泄露 api_key 等。
-        try:
-            exc_info = record.exc_info
-            if exc_info and not record.exc_text:
-                import traceback as _traceback
-
-                # exc_info 是 (type, value, tb) 三元组。Python 3.10+ 的
-                # traceback.format_exception 新签名只接受单个异常实例：
-                # format_exception(exc, /, limit=None, chain=True)。
-                # 旧的 format_exception(*exc_info)（拆包成 3 个位置参数）依赖
-                # 兼容层，未来版本可能移除；改用 exc_info[1]（异常实例）是
-                # 官方推荐写法，面向未来且行为等价（None 时输出 "NoneType: None"）。
-                formatted = "".join(_traceback.format_exception(exc_info[1]))
-                record.exc_text = _sanitize_record_text(formatted)
-                record.exc_info = None
-            elif record.exc_text:
-                record.exc_text = _sanitize_record_text(record.exc_text)
-        except Exception:
-            # 同样不因脱敏失败而阻断日志输出。
-            sanitized = False
-        if sanitized:
-            record.jiuwen_sensitive_sanitized = True
+        if not getattr(record, "jiuwen_sensitive_sanitized", False):
+            _sanitize_log_record(record)
         return True
-
-
-class JsonOnlyFormatter(logging.Formatter):
-    """只输出message内容，不添加任何前缀（时间戳、级别、logger名）"""
-
-    def format(self, record: logging.LogRecord) -> str:
-        return record.getMessage()
 
 
 # 源头脱敏是否已安装（全局，避免重复设置 LogRecordFactory）。
@@ -2964,6 +4409,9 @@ def install_source_record_masking() -> None:
     openai / httpx / urllib3 等，它们自带 handler、不 propagate 到 jiuwenswarm
     根 logger），在 LogRecord **创建瞬间**就被脱敏 message 与 traceback，
     保证任何来源的 api_key 都不明文落盘。
+
+    异常诊断只读取内存中的栈位置、异常链/组与备注，不查找源码行或捕获局部变量，
+    避免业务线程在 handler 接收日志前触发 linecache / 文件系统 IO。
 
     覆盖场景：
     - ``app_agentserver.py`` 用 ``logging.getLogger("openjiuwen.harness.security")``
@@ -2983,37 +4431,15 @@ def install_source_record_masking() -> None:
 
     def _sanitizing_record_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
         record = old_factory(*args, **kwargs)
-        try:
-            # message 脱敏（含 %s/format 格式化后的最终文本）。
-            msg = record.getMessage()
-            record.msg = _sanitize_record_text(msg)
-            record.args = ()
-            # traceback 脱敏：traceback 由 Formatter.formatException 从
-            # record.exc_text 单独渲染，getMessage 覆盖不到。此处提前渲染并脱敏，
-            # 清空 exc_info 使 Formatter 复用已脱敏的 exc_text。
-            exc_info = record.exc_info
-            if exc_info and not record.exc_text:
-                import traceback as _tb
-
-                formatted = "".join(_tb.format_exception(exc_info[1]))
-                record.exc_text = _sanitize_record_text(formatted)
-                record.exc_info = None
-            elif record.exc_text:
-                record.exc_text = _sanitize_record_text(record.exc_text)
-            record.jiuwen_sensitive_sanitized = True
-        except Exception:
-            # 永不因脱敏失败而阻断日志输出。但记录失败（计数 + 首次 stderr 提示），
-            # 避免静默吞掉异常导致 api_key 在无感知下明文泄露。
+        if not _sanitize_log_record(record):
             global _source_masking_failures
             _source_masking_failures += 1
-            if _source_masking_failures == 1:
-                # 仅首次打 stderr（不用 logging，避免自循环），提示运维脱敏失效。
-                # 后续仅靠计数器累积，避免高频失败刷屏。
-                print(
-                    "[jiuwenswarm] source record masking failed — secrets may be "
-                    "exposed in logs; check _source_masking_failures counter",
-                    file=sys.stderr,
-                )
+            # The record already carries fixed safe summaries. Do not retry
+            # raw formatting or perform synchronous diagnostic IO here.
+        # 在创建记录时算好它属于哪个日志、带上哪些关联键。Worker 的日志由后台
+        # 线程写出，到那时已经取不到请求的上下文，所以不能等到写文件时再算。
+        _stamp_log_categories(record)
+        record.jiuwen_context = correlation_keys()
         return record
 
     logging.setLogRecordFactory(_sanitizing_record_factory)
@@ -3021,6 +4447,12 @@ def install_source_record_masking() -> None:
 
 
 _RECORD_BYTE_LIMIT = 64 * 1024
+
+
+def _record_text_exceeds_limit(text: str) -> bool:
+    return len(text) > _RECORD_BYTE_LIMIT or (
+        not text.isascii() and len(text.encode("utf-8", errors="replace")) > _RECORD_BYTE_LIMIT
+    )
 
 
 def _sanitize_record_text(text: str) -> str:
@@ -3032,9 +4464,7 @@ def _sanitize_record_text(text: str) -> str:
     its full-text behavior.
     """
     # Short-circuit on characters to avoid encoding unbounded input.
-    if len(text) > _RECORD_BYTE_LIMIT or (
-        not text.isascii() and len(text.encode("utf-8", errors="replace")) > _RECORD_BYTE_LIMIT
-    ):
+    if _record_text_exceeds_limit(text):
         if text.lstrip().startswith(("{", "[")):
             return json.dumps({
                 "log_payload_omitted": True,
@@ -3067,18 +4497,17 @@ def _reconfigure_stdio_utf8() -> None:
 
 
 def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
-    """配置 ``jiuwenswarm`` 根日志：控制台 + 分组件文件 + 汇总 full.log（不含 gateway）。
+    """配置 ``jiuwenswarm`` 根日志：控制台，加上四个按类别分的日志文件。
 
-    各模块应使用 ``logging.getLogger(__name__)``，分文件规则：
-    - ``jiuwenswarm.channel.*`` → channel.log
-    - ``jiuwenswarm.agents.*`` 或 ``jiuwenswarm.server.*`` → agent_server.log
-    - 其余 ``jiuwenswarm.*``（含 ``jiuwenswarm.app``、gateway、evolution、utils 等）→ gateway.log
+    各模块应使用 ``logging.getLogger(__name__)``，按 logger 名分文件：
+    - ``jiuwenswarm.channels.*`` → ``logs/channel/channel.log``
+    - ``jiuwenswarm.agents.*``、``jiuwenswarm.server.*`` → ``logs/server/agent_server.log``
+    - 权限相关的日志 → ``logs/server/permissions.log``，同时写进 ``agent_server.log``
+    - 其余 ``jiuwenswarm.*``（含 ``jiuwenswarm.app``、gateway、evolution、utils 等）→ ``gateway.log``
 
-    channel / agent_server（含 permissions）日志同时汇总写入 ``full.log``；
-    gateway 日志**不写入** full.log（无论 gateway.log 是否独立目录）。输出目录：
-    ``~/.jiuwenswarm/agent/.logs/``；gateway.log 默认同目录，可通过环境变量
-    ``AGENTOS_GATEWAY_LOG_DIR`` 指定独立目录（如 Linux 部署的 ``/var/log/agentos``；
-    目录不可写时降级回 ``agent/.logs``）。
+    这四个文件的 handler 由 agentcore 的 LogManager 创建，写入 ``数据目录/logs/`` 下各自的
+    目录；每个日志从空文件开始写，行格式和轮转规则与其他主要日志相同。
+    ``gateway.log`` 可以通过环境变量 ``AGENTOS_GATEWAY_LOG_DIR`` 指定独立目录。
 
     级别由 ``config.yaml`` 的 ``logging`` 段控制；环境变量 ``LOG_LEVEL`` 仅覆盖**控制台**级别
     （``log_level`` 参数为 ``None`` 时）。若传入 ``log_level``（如单测），则控制台与各文件级别均为该值。
@@ -3086,17 +4515,33 @@ def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
     install_runtime_log_filter()
     # 必须在创建 StreamHandler 之前完成：cp1252 → UTF-8，否则中文日志会触发 UnicodeEncodeError。
     _reconfigure_stdio_utf8()
-    logs_root = get_logs_dir()
-    logs_root.mkdir(parents=True, exist_ok=True)
-
     levels = _resolve_logging_levels(log_level)
 
     root = logging.getLogger("jiuwenswarm")
     root.setLevel(levels.logger)
+    from jiuwenswarm.common.eval_mode import is_eval_mode
+
+    if is_eval_mode():
+        # Keep errors, warnings, lifecycle telemetry and dedicated audit loggers.
+        for name in (
+            "jiuwenswarm.server.front.connection", "jiuwenswarm.server.front.protocol",
+            "jiuwenswarm.server.runtime.agent_adapter.interface",
+            "jiuwenswarm.server.runtime.agent_adapter.interface_deep",
+            "jiuwenswarm.server.runtime.agent_adapter.interface_code",
+        ):
+            logging.getLogger(name).setLevel(max(logging.WARNING, levels.logger))
     root.propagate = False
+    _detach_jiuwen_file_handlers()
     for handler in root.handlers[:]:
         handler.close()
         root.removeHandler(handler)
+    from jiuwenswarm.common.background_logging import unwrap_log_handlers, wrap_log_handlers
+
+    # 上一次设置留下的 permissions handler 也去掉，否则权限相关的日志会写多遍。
+    previous = _jiuwen_log_handlers.get("permissions")
+    if previous is not None:
+        unwrap_log_handlers(logging.getLogger(_OPENJIUWEN_COMMON_RELAY), (previous,))
+        unwrap_log_handlers(logging.getLogger("common"), (previous,))
 
     # gateway 已拆为独立包 agent_gateway，其模块 logger（``agent_gateway.*``）
     # 不在 ``jiuwenswarm`` 命名空间之下——std logging 无 reparent 机制，显式挂回
@@ -3107,88 +4552,67 @@ def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
         gateway_logger.propagate = True
         gateway_logger.parent = root
 
-    formatter = logging.Formatter(
-        fmt="%(asctime)s.%(msecs)03d %(levelname)s %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-    privacy_filter = SensitiveDataFilter()
-
-    def _add_rotating(
-        filename: str,
-        level: int,
-        name_filter: Optional[logging.Filter] = None,
-        custom_formatter: Optional[logging.Formatter] = None,
-        target_dir: Optional[Path] = None,
-    ) -> None:
-        base_dir = target_dir if target_dir is not None else logs_root
-        h = SafeRotatingFileHandler(
-            filename=base_dir / filename,
-            maxBytes=_LOG_FILE_MAX_BYTES,
-            backupCount=_LOG_FILE_BACKUP_COUNT,
-            encoding="utf-8",
-        )
-        h.setLevel(level)
-        h.setFormatter(custom_formatter if custom_formatter is not None else formatter)
-        if name_filter is not None:
-            h.addFilter(name_filter)
-        h.addFilter(privacy_filter)
-        root.addHandler(h)
-
-    # gateway 日志独立目录（仅当环境变量 AGENTOS_GATEWAY_LOG_DIR 指定时启用），
-    # 轮转归档同样落在该目录。目录不可创建/不可写时降级回 logs_root，
-    # 避免日志目录权限问题导致服务无法启动。
-    gateway_log_dir = get_gateway_log_dir()
-    if gateway_log_dir is not None:
-        try:
-            gateway_log_dir.mkdir(parents=True, exist_ok=True)
-            # 探测可写性（部分场景目录存在但无写权限）
-            _probe = gateway_log_dir / ".write_probe"
-            _probe.touch()
-            _probe.unlink()
-        except OSError as exc:
-            print(
-                f"[jiuwenswarm] gateway log dir {gateway_log_dir} is not writable ({exc}); "
-                f"falling back to {logs_root}",
-                file=sys.stderr,
-            )
-            gateway_log_dir = None
-
-    _add_rotating("gateway.log", levels.gateway, _ComponentNameFilter("gateway"),
-        target_dir=gateway_log_dir)
-    _add_rotating("channel.log", levels.channel, _ComponentNameFilter("channel"))
-    _add_rotating("agent_server.log", levels.agent_server,
-        _CompositeFilter([_ComponentNameFilter("agent_server"), _ComponentNameFilter("permissions")]))
-    _add_rotating("full.log", levels.full, _ExcludeComponentFilter("gateway"))
-    json_formatter = JsonOnlyFormatter()
-    _add_rotating("permissions.log", levels.agent_server, _ComponentNameFilter("permissions"), json_formatter)
+    # openjiuwen 的权限日志同样不在 ``jiuwenswarm`` 名下，挂到它名下才能写进 permissions.log。
+    security_logger = logging.getLogger("openjiuwen.harness.security")
+    security_logger.propagate = True
+    security_logger.parent = root
 
     stream_handler = logging.StreamHandler()
     stream_handler.setLevel(levels.console)
-    stream_handler.setFormatter(formatter)
-    stream_handler.addFilter(privacy_filter)
+    stream_handler.setFormatter(logging.Formatter(_CONSOLE_LOG_FORMAT, datefmt=_LOG_DATE_FORMAT))
+    stream_handler.addFilter(SensitiveDataFilter())
     root.addHandler(stream_handler)
 
     # 源头脱敏：覆盖 jiuwenswarm 命名空间之外的第三方 logger（openjiuwen/openai/
     # httpx 等），在 LogRecord 创建时统一脱敏，保证任何来源的 api_key 都不明文落盘。
     install_source_record_masking()
-    from jiuwenswarm.common.background_logging import wrap_log_handlers
 
+    global _jiuwen_log_level_workspace
+    _jiuwen_log_level_workspace = _paths.get_user_workspace_dir()
+    _jiuwen_log_levels.update(
+        gateway=levels.gateway,
+        channel=levels.channel,
+        agent_server=levels.agent_server,
+        permissions=levels.permissions,
+    )
+    # 四个日志文件的 handler 由 agentcore 的 LogManager 创建，导入本模块时不能加载 agentcore。
+    # 所以 logger 上每个日志放一个自己的 handler，进程写出第一条日志时才建写文件的那个；
+    # 之后 agentcore 每被配置一次，写文件的 handler 换成新的，logger 上的 handler 不动。
+    global _jiuwen_log_files_bound
+    _jiuwen_log_files_bound = False
+    _jiuwen_log_handlers.clear()
+    for category in _JIUWEN_LOG_SINKS:
+        handler = _JiuwenLogFileHandler(category)
+        _jiuwen_log_handlers[category] = handler
+        root.addHandler(handler)
+    # openjiuwen 的权限检查结果打在名为 common 的 logger 上，不在 jiuwenswarm 名下。permissions 的 handler
+    # 挂在中转 logger 上，再把 common 挂到它下面；这样 openjiuwen 清空 common 上的 handler 时不受影响。
+    relay = logging.getLogger(_OPENJIUWEN_COMMON_RELAY)
+    relay.addHandler(_jiuwen_log_handlers["permissions"])
+    logging.getLogger("common").parent = relay
+
+    # Worker 里日志文件由后台线程写。
     wrap_log_handlers(root)
+    wrap_log_handlers(relay)
     return root
 
 
-
-_FILE_HANDLER_LEVEL_MAP: dict[str, str] = {
-    "gateway.log": "gateway",
-    "gateway.json": "gateway",
-    "channel.log": "channel",
-    "channel.json": "channel",
-    "agent_server.log": "agent_server",
-    "agent_server.json": "agent_server",
-    "full.log": "full",
-    "full.json": "full",
-    "permissions.log": "agent_server",
-}
+def _apply_jiuwen_log_levels(level_by_category: dict[str, int]) -> None:
+    """Set the level of each jiuwenswarm log on its handler, its file handler and in openjiuwen's LogManager."""
+    global _jiuwen_log_level_workspace
+    _jiuwen_log_level_workspace = _paths.get_user_workspace_dir()
+    for category, level in level_by_category.items():
+        _jiuwen_log_levels[category] = level
+        handler = _jiuwen_log_handlers.get(category)
+        if handler is not None:
+            handler.setLevel(level)
+        file_handler = _jiuwen_file_handlers.get(category)
+        if file_handler is not None:
+            file_handler.setLevel(level)
+        sink_logger = _jiuwen_sink_loggers.get(category)
+        if sink_logger is not None:
+            sink_logger.set_level(level)
+    _set_openjiuwen_file_settings_of_existing_loggers()
 
 
 def update_log_levels(
@@ -3213,36 +4637,49 @@ def update_log_levels(
         levels = replace(levels, agent_server=_parse_log_level(agent_server, levels.agent_server))
     if full is not None:
         levels = replace(levels, full=_parse_log_level(full, levels.full))
-
-    logger_level = min(levels.gateway, levels.channel, levels.agent_server, levels.full)
-    levels = replace(levels, logger=logger_level)
+    if not levels.permissions_own:
+        # permissions.log follows the agent_server level unless configured separately.
+        levels = replace(levels, permissions=levels.agent_server)
 
     root = logging.getLogger("jiuwenswarm")
     root.setLevel(levels.logger)
 
+    _apply_jiuwen_log_levels({
+        "gateway": levels.gateway,
+        "channel": levels.channel,
+        "agent_server": levels.agent_server,
+        "permissions": levels.permissions,
+    })
+
     from jiuwenswarm.common.background_logging import _QueuedHandler
 
-    def update_handler(h: logging.Handler) -> None:
-        if isinstance(h, _QueuedHandler):
-            for target in h.handlers:
-                update_handler(target)
-            h.setLevel(min(target.level for target in h.handlers))
-        elif isinstance(h, SafeRotatingFileHandler):
-            attr = _FILE_HANDLER_LEVEL_MAP.get(Path(h.baseFilename).name)
-            if attr is not None:
-                h.setLevel(getattr(levels, attr))
-        elif isinstance(h, logging.StreamHandler):
-            h.setLevel(levels.console)
+    def update_console_level(handler: logging.Handler) -> None:
+        # The Worker wraps the console handler in its background queue, so look inside.
+        if isinstance(handler, _QueuedHandler):
+            for sink in handler.handlers:
+                update_console_level(sink)
+            # 后台写队列按它包着的 handler 中最低的级别放行记录。
+            handler.setLevel(min(sink.level for sink in handler.handlers))
+        elif not isinstance(handler, logging.FileHandler) and isinstance(handler, logging.StreamHandler):
+            handler.setLevel(levels.console)
 
-    for h in root.handlers:
-        update_handler(h)
+    for handler in root.handlers:
+        update_console_level(handler)
     return root
+
+
+def _logging_level_value(value: Any, key: str) -> Any:
+    """The level a logging setting holds. When gateway or channel is written as its directory
+    section, the level is inside that section, under the same key."""
+    if isinstance(value, dict):
+        return value.get(key)
+    return value
 
 
 def _logging_config_row_to_dict(obj: dict[str, Any] | Any) -> dict[str, Any]:
     if isinstance(obj, dict):
         return {
-            key: obj.get(key, "INFO" if key == "level" else None)
+            key: _logging_level_value(obj.get(key, "INFO" if key == "level" else None), key)
             for key in LOGGING_LEVEL_FIELDS
         }
     return {
@@ -3365,5 +4802,148 @@ from jiuwenswarm.enterprise.tenant.tenant_paths import (  # noqa: E402
     seed_tenant_agent_workspace,
 )
 
-logger = logging.getLogger(__name__)
-setup_logger()
+
+def _normalize_zip_perms_enabled() -> bool:
+    """Whether zipfile permission normalization is enabled.
+
+    Controlled by ``JIUWENSWARM_NORMALIZE_ZIP_PERMS`` env var.
+    Default is off (empty/0/false/no/off). Set to 1/true/yes/on to enable.
+    """
+    return os.environ.get(
+        "JIUWENSWARM_NORMALIZE_ZIP_PERMS", ""
+    ).strip().lower() in ("1", "true", "yes", "on")
+
+
+def normalize_extracted_perms(root: str, members=None) -> int:
+    """Normalize restrictive permissions after zipfile extraction.
+
+    Fixes files with mode 0600 to 0644 and directories with mode 0700 to 0755.
+    No-op when ``JIUWENSWARM_NORMALIZE_ZIP_PERMS`` is not set (default off).
+
+    Args:
+        root: Directory the archive was extracted into.
+        members: Archive member names that were just extracted. When given,
+            only those extracted paths (and their parent directories) are
+            inspected, so pre-existing private files elsewhere under ``root``
+            are never touched. ``None`` keeps the legacy whole-tree scan.
+
+    Returns:
+        Number of items fixed (0 if disabled or nothing to fix).
+    """
+    if not _normalize_zip_perms_enabled():
+        return 0
+    import stat as _stat
+    root_abs = os.path.abspath(root)
+    if members is not None:
+        # Rebuild the exact on-disk paths zipfile wrote for these members
+        # (it strips drive/leading separators and drops "."/".." components),
+        # then keep only the ones that stayed inside root.
+        candidates = set()
+        for name in members:
+            # 镜像 CPython zipfile._extract_member 的路径规整：'/' 转 os.sep
+            # （POSIX 不把 '\' 当分隔符——反斜杠保留在文件名内）、去盘符、
+            # 丢弃 "."/".." 段，保证候选路径与实际落盘一致。
+            arcname = str(name).replace("/", os.sep)
+            if os.path.altsep:
+                arcname = arcname.replace(os.path.altsep, os.sep)
+            arcname = os.path.splitdrive(arcname)[1]
+            parts = [p for p in arcname.split(os.sep) if p and p not in (".", "..")]
+            if not parts:
+                continue
+            path = root_abs
+            for part in parts:
+                path = os.path.join(path, part)
+                candidates.add(path)
+        candidates = {
+            p for p in candidates
+            if os.path.abspath(p).startswith(root_abs + os.sep)
+        }
+    else:
+        candidates = None
+    fixed = 0
+    if candidates is not None:
+        for path in candidates:
+            try:
+                mode = _stat.S_IMODE(os.stat(path).st_mode)
+            except OSError:
+                continue
+            if os.path.isdir(path) and mode == 0o700:
+                target_mode = 0o755
+            elif not os.path.isdir(path) and mode == 0o600:
+                target_mode = 0o644
+            else:
+                continue
+            try:
+                os.chmod(path, target_mode)
+                fixed += 1
+            except OSError:
+                continue
+        return fixed
+    for dirpath, dirnames, filenames in os.walk(root_abs):
+        for dname in dirnames:
+            dpath = os.path.join(dirpath, dname)
+            try:
+                mode = _stat.S_IMODE(os.stat(dpath).st_mode)
+                if mode == 0o700:
+                    os.chmod(dpath, 0o755)
+                    fixed += 1
+            except OSError:
+                continue
+        for fname in filenames:
+            fpath = os.path.join(dirpath, fname)
+            try:
+                mode = _stat.S_IMODE(os.stat(fpath).st_mode)
+                if mode == 0o600:
+                    os.chmod(fpath, 0o644)
+                    fixed += 1
+            except OSError:
+                continue
+    return fixed
+
+
+def safe_extractall(zf, target) -> int:
+    """Extractall wrapper with optional permission normalization.
+
+    Calls ``zf.extractall(target)`` then normalizes permissions if
+    ``JIUWENSWARM_NORMALIZE_ZIP_PERMS`` is enabled (default off).
+    Normalization is scoped to the members of this archive only, so unrelated
+    pre-existing files under ``target`` keep their permissions.
+    Adopted at platform zip-extraction sites covered by this fix
+    (auto_harness service); other ``extractall`` sites may adopt it
+    incrementally as needed.
+
+    Args:
+        zf: A ``zipfile.ZipFile`` instance (already opened).
+        target: Extraction target path (str or Path).
+
+    Returns:
+        Number of permission fixes applied (0 if disabled).
+    """
+    zf.extractall(target)
+    try:
+        members = zf.namelist()
+    except Exception:
+        members = None
+    return normalize_extracted_perms(str(target), members=members)
+
+
+# Setup reports restore failures itself. Application logs may live behind
+# a Windows junction that the installer process is not permitted to traverse —
+# so the installer's restore helper never runs setup_logger (0.2.11 semantics).
+# Uninstaller helper steps (external-CLI reset / Office add-in removal) must
+# not migrate, but still initialize logging so their cleanup failures stay
+# diagnosable (lastResort-only logging is invisible in frozen exes).
+if is_windows_uninstall_helper():
+    setup_logger()
+elif not is_windows_installer_restore():
+    # Migrate the legacy layout before logging creates any new directories.
+    #
+    # 启动器/桌面/app-supervisor（先行的迁移方）会为子进程设置
+    # JIUWENSWARM_RUNTIME_WORKSPACE_READY=1；子进程不得重复迁移——并发
+    # 重跑会撞上兄弟/父进程自身持有的日志等文件句柄（Windows WinError 32）。
+    # 迁移失败由 _paths.migrate_profile_data_root_layout 内部记录 CRITICAL 日志并
+    # 抛出 WorkspaceMigrationError：本次导入失败，入口进程以非零退出终止
+    # （数据零丢失：迁移不成功绝不带病启动）。
+    if os.environ.get("JIUWENSWARM_RUNTIME_WORKSPACE_READY") != "1":
+        _paths.migrate_profile_data_root_layout()
+    setup_logger()

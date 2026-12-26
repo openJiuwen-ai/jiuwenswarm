@@ -72,7 +72,7 @@ export function useResponsivePanelResize({
   const [sidebarAutoCollapsed, setSidebarAutoCollapsed] = useState(false);
   const stateRef = useRef({ isTeamAreaExpanded, conversationSidebarCollapsed, mode });
   stateRef.current = { isTeamAreaExpanded, conversationSidebarCollapsed, mode };
-  const prevRef = useRef({ isTeamAreaExpanded, conversationSidebarCollapsed });
+  const prevRef = useRef({ isTeamAreaExpanded: false, conversationSidebarCollapsed });
 
   useLayoutEffect(() => {
     if (!isTeamAreaExpanded) {

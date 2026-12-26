@@ -16,14 +16,16 @@ from e2a.wire_codec import (
     encode_json_parse_error_wire,
 )
 
-from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
-from jiuwenswarm.common.e2a.gateway_normalize import (
+from e2a.gateway_normalize import (
     E2A_FALLBACK_FAILED_KEY,
     E2A_INTERNAL_CONTEXT_KEY,
     E2A_LEGACY_AGENT_REQUEST_KEY,
 )
+from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
+from jiuwenswarm.common.log_context import log_request_scope
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.server.edition_gate import enterprise_only_denial
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +52,27 @@ def unsupported_method_wire(
         channel_id=channel_id if isinstance(channel_id, str) else "web",
         ok=False,
         payload={"error": f"unknown method: {method}", "code": "METHOD_NOT_FOUND"},
+    )
+    return encode_agent_response_for_wire(response, response_id=response.request_id)
+
+
+def rejected_method_wire(
+    method: Any, *, request_id: Any, channel_id: Any,
+) -> dict[str, Any] | None:
+    """Return a wire error when a method is unknown or blocked by the edition."""
+    error_wire = unsupported_method_wire(
+        method, request_id=request_id, channel_id=channel_id
+    )
+    if error_wire is not None:
+        return error_wire
+    denial = enterprise_only_denial(method)
+    if denial is None:
+        return None
+    response = AgentResponse(
+        request_id=request_id if isinstance(request_id, str) else "",
+        channel_id=channel_id if isinstance(channel_id, str) else "web",
+        ok=False,
+        payload={"error": denial, "code": "FORBIDDEN"},
     )
     return encode_agent_response_for_wire(response, response_id=response.request_id)
 
@@ -91,11 +114,19 @@ def parse_raw_message(raw: str | bytes) -> AgentRequest | dict[str, Any]:
     """
     try:
         data = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         return encode_json_parse_error_wire(
             request_id="",
             channel_id="",
             message=f"JSON 解析失败: {exc}",
+        )
+    if not isinstance(data, dict):
+        # Non-object payloads have no legacy fields to read; continuing would raise
+        # AttributeError (list/int/str) or UnboundLocalError (null) at ``data.get``.
+        return encode_json_parse_error_wire(
+            request_id="",
+            channel_id="",
+            message=f"JSON 解析失败: 顶层必须是 JSON 对象，实际为 {type(data).__name__}",
         )
     try:
         env = E2AEnvelope.from_dict(data)
@@ -120,19 +151,21 @@ def parse_raw_message(raw: str | bytes) -> AgentRequest | dict[str, Any]:
         method = data["req_method"]
     request_id = legacy.get("request_id") if legacy is not None else env.request_id
     channel_id = legacy.get("channel_id", "web") if legacy is not None else env.channel
-    error_wire = unsupported_method_wire(method, request_id=request_id, channel_id=channel_id)
+    error_wire = rejected_method_wire(method, request_id=request_id, channel_id=channel_id)
     if error_wire is not None:
         return error_wire
 
     if legacy is not None:
         return payload_to_request(legacy)
-    logger.info(
-        "[E2A][in] request_id=%s channel=%s method=%s is_stream=%s",
-        env.request_id,
-        env.channel,
-        env.method,
-        env.is_stream,
-    )
+    # Logs written from here on belong to the request being parsed.
+    with log_request_scope(env.session_id, env.request_id):
+        logger.info(
+            "[E2A][in] request_id=%s channel=%s method=%s is_stream=%s",
+            env.request_id,
+            env.channel,
+            env.method,
+            env.is_stream,
+        )
     return e2a_to_agent_request(env)
 
 

@@ -2,31 +2,51 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { webcrypto } from 'node:crypto';
+import { JSDOM } from 'jsdom';
 
 await build({
   stdin: {
-    contents:
-      "export { persistEnterpriseAttachments } from './src/services/obsUpload'; export { setRuntimeScope } from './src/services/runtimeScope'; export { fileDownloadHead, prepareFileDownload } from './src/services/fileDownload'; export { uploadFileUrl } from './src/services/uploadFileUrl';",
+    contents: [
+      "export { persistEnterpriseAttachments } from './src/services/obsUpload';",
+      "export { setRuntimeScope } from './src/services/runtimeScope';",
+      "export { fileDownloadHead, prepareFileDownload } from './src/services/fileDownload';",
+      "export { uploadFileUrl } from './src/services/uploadFileUrl';",
+      "export { ensureUserPlaneAccess, renewUserPlaneSession, startUserPlaneKeepAlive } from './src/services/userPlaneAccess';",
+      "export { createGatewayFetch } from './src/services/gatewayFetch';",
+      "export { useUserPlaneResourceGate } from './src/features/webui/client/GatewayResources.tsx';",
+      "export { setManagerTokens } from './src/auth/manager/authSession';",
+    ].join('\n'),
     resolveDir: process.cwd(),
   },
   bundle: true,
   format: 'esm',
   platform: 'node',
+  jsx: 'automatic',
+  external: ['react', 'react/jsx-runtime'],
+  loader: { '.css': 'empty' },
   define: { 'import.meta.env': '{}' },
   outfile: 'node_modules/.cache/enterprise/files.mjs',
 });
-const { persistEnterpriseAttachments, setRuntimeScope, fileDownloadHead, prepareFileDownload, uploadFileUrl } =
+const { persistEnterpriseAttachments, setRuntimeScope, fileDownloadHead, prepareFileDownload, uploadFileUrl,
+  ensureUserPlaneAccess, renewUserPlaneSession, startUserPlaneKeepAlive, createGatewayFetch,
+  useUserPlaneResourceGate, setManagerTokens } =
   await import('../node_modules/.cache/enterprise/files.mjs');
 const item = { filename: '中文.txt', base64Data: 'aGVsbG8=' };
 function setup() {
   const values = new Map([['openjiuwen_access_token', 'token']]);
+  const sessionValues = new Map();
   globalThis.localStorage = {
     getItem: (key) => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, value),
     removeItem: (key) => values.delete(key),
   };
-  globalThis.sessionStorage = { removeItem() {} };
+  globalThis.sessionStorage = {
+    getItem: (key) => sessionValues.get(key) ?? null,
+    setItem: (key, value) => sessionValues.set(key, value),
+    removeItem: (key) => sessionValues.delete(key),
+  };
   globalThis.document = { cookie: '' };
+  globalThis.crypto = webcrypto;
   globalThis.window = {
     location: {
       search: '',
@@ -41,6 +61,17 @@ function setup() {
   };
   setRuntimeScope({ userId: 'u', groupId: 'g', botId: 'b' });
   globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, url: 'http://obs/signed', name: '中文.txt' }));
+}
+
+/** Activate the enterprise login mode the user-plane handshake requires. */
+function loginMode({ access = 'token', refresh = 'refresh' } = {}) {
+  window.__JIUWEN_LOGIN_AUTH_SIMULATE__ = 'false';
+  setManagerTokens(access, refresh);
+}
+
+/** Minimal JWT whose exp/iat drive the tokenSchedule renewal lead. */
+function sessionJwt(expiresAtSec, issuedAtSec) {
+  return `header.${btoa(JSON.stringify({ exp: expiresAtSec, iat: issuedAtSec }))}.signature`;
 }
 
 test('enterprise original image URL carries existing tenant and upload session, not credentials', () => {
@@ -212,8 +243,9 @@ test('HEAD network failure does not make native download depend on Identity cred
   assert.equal(await prepareFileDownload('/file-api/download?token=signed'), true);
 });
 
-test('download HEAD does not call Identity even on 401', async () => {
+test('download HEAD does not call Identity while login simulation is enabled', async () => {
   setup();
+  window.__JIUWEN_LOGIN_AUTH_SIMULATE__ = 'true';
   const urls = [];
   globalThis.fetch = async (url) => {
     urls.push(url);
@@ -257,9 +289,9 @@ test('context switch aborts before import and never cleans a different tenant', 
   assert.equal(calls, 0);
 });
 
-test('download HEAD never injects platform credentials into native links', async () => {
+test('download HEAD stays native while login simulation is enabled', async () => {
   setup();
-  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  window.__JIUWEN_LOGIN_AUTH_SIMULATE__ = 'true';
   Object.assign(window.location, { href: 'http://localhost/chat/', origin: 'http://localhost' });
   const authorizations = [];
   globalThis.fetch = async (url, init) => {
@@ -269,4 +301,390 @@ test('download HEAD never injects platform credentials into native links', async
   await fileDownloadHead('/file-api/download?token=signed');
   await fileDownloadHead('http://untrusted.example/file-api/download');
   assert.deepEqual(authorizations, [null, null]);
+});
+
+test('download HEAD carries manager credentials only for same-origin user-plane links', async () => {
+  setup();
+  loginMode();
+  const observed = [];
+  globalThis.fetch = async (url, init) => {
+    observed.push({ url: String(url), authorization: new Headers(init.headers).get('Authorization') });
+    return new Response(null, { status: 200 });
+  };
+  await fileDownloadHead('/file-api/download?token=signed');
+  await fileDownloadHead('http://untrusted.example/file-api/download');
+  localStorage.removeItem('openjiuwen_access_token');
+  localStorage.removeItem('openjiuwen_refresh_token');
+  await fileDownloadHead('/file-api/download?token=signed');
+  assert.deepEqual(
+    observed.map((entry) => [entry.url, entry.authorization]),
+    [
+      ['/file-api/download?token=signed', 'Bearer token'],
+      ['http://untrusted.example/file-api/download', null],
+      ['/file-api/download?token=signed', null],
+    ],
+  );
+  assert.match(document.cookie, /openjiuwen_user_access_token=token/);
+});
+
+test('download HEAD renews an expired session once and retries before the native link', async () => {
+  setup();
+  loginMode();
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const target = String(url);
+    calls.push({ target, method: init.method, authorization: new Headers(init.headers).get('Authorization') });
+    if (target.endsWith('/idp/v1/auth/refresh')) {
+      return new Response(JSON.stringify({ access_token: 'token2', refresh_token: 'refresh2' }), { status: 200 });
+    }
+    return new Response(null, { status: calls.filter((call) => call.target.startsWith('/file-api/')).length > 1 ? 200 : 401 });
+  };
+  assert.equal(await prepareFileDownload('/file-api/download?token=signed'), true);
+  assert.deepEqual(
+    calls.map((call) => [call.method, call.authorization]),
+    [['HEAD', 'Bearer token'], ['POST', null], ['HEAD', 'Bearer token2']],
+  );
+  assert.equal(localStorage.getItem('openjiuwen_access_token'), 'token2');
+  assert.match(document.cookie, /openjiuwen_user_access_token=token2/);
+});
+
+test('dead refresh token redirects to login with the expired notice instead of a download failure', async () => {
+  setup();
+  loginMode();
+  const replaced = [];
+  window.location.replace = (target) => replaced.push(target);
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/idp/v1/auth/refresh')) return new Response(null, { status: 401 });
+    return new Response(null, { status: 401 });
+  };
+  assert.equal(await prepareFileDownload('/file-api/download?token=signed'), false);
+  assert.deepEqual(replaced, ['/auth']);
+  assert.equal(localStorage.getItem('openjiuwen_access_token'), null);
+  assert.equal(sessionStorage.getItem('openjiuwen_login_expired'), '1');
+});
+
+test('resource-level 401 after a successful renewal is not a login expiry', async () => {
+  setup();
+  loginMode();
+  const replaced = [];
+  window.location.replace = (target) => replaced.push(target);
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/idp/v1/auth/refresh')) {
+      return new Response(JSON.stringify({ access_token: 'token2', refresh_token: 'refresh2' }), { status: 200 });
+    }
+    return new Response(null, { status: 401 });
+  };
+  assert.equal(await prepareFileDownload('/file-api/download?token=signed'), false);
+  assert.deepEqual(replaced, []);
+  assert.equal(localStorage.getItem('openjiuwen_access_token'), 'token2');
+});
+
+test('resource handshake defers to the session verdict and ignores non-user-plane URLs', async () => {
+  setup();
+  loginMode();
+  const heads = [];
+  globalThis.fetch = async (url, init) => {
+    if (init.method === 'HEAD') heads.push(String(url));
+    return new Response(null, { status: 401 });
+  };
+  assert.equal(await ensureUserPlaneAccess('http://untrusted.example/x'), true);
+  assert.equal(await ensureUserPlaneAccess('/file-api/raw-file?path=a'), false);
+  assert.deepEqual(heads, ['/file-api/raw-file?path=a']);
+});
+
+test('resource handshake keeps the native link on transient network failures', async () => {
+  setup();
+  loginMode();
+  globalThis.fetch = async () => {
+    throw new TypeError('network unavailable');
+  };
+  assert.equal(await ensureUserPlaneAccess('/file-api/raw-file?path=a'), true);
+});
+
+const nowSec = () => Math.floor(Date.now() / 1000);
+
+test('session renewal rotates the token pair inside the renewal lead', async () => {
+  setup();
+  loginMode({ access: sessionJwt(nowSec() + 30, nowSec() - 970) });
+  const targets = [];
+  globalThis.fetch = async (url) => {
+    targets.push(String(url));
+    return new Response(JSON.stringify({ access_token: 'token2', refresh_token: 'refresh2' }), { status: 200 });
+  };
+  await renewUserPlaneSession();
+  assert.deepEqual(targets, ['/idp/v1/auth/refresh']);
+  assert.equal(localStorage.getItem('openjiuwen_access_token'), 'token2');
+  assert.match(document.cookie, /openjiuwen_user_access_token=token2/);
+});
+
+test('renewal lead spans several keep-alive steps for long-lived sessions', async () => {
+  setup();
+  // 30-minute token already inside its last 5 minutes: renewal must fire even
+  // though a 60s lead would still consider the session healthy. Hidden tabs
+  // throttle the 60s keep-alive timer, so the wider lead is the safety net.
+  loginMode({ access: sessionJwt(nowSec() + 250, nowSec() - 1550) });
+  const targets = [];
+  globalThis.fetch = async (url) => {
+    targets.push(String(url));
+    return new Response(JSON.stringify({ access_token: 'token2', refresh_token: 'refresh2' }), { status: 200 });
+  };
+  await renewUserPlaneSession();
+  assert.deepEqual(targets, ['/idp/v1/auth/refresh']);
+  assert.equal(localStorage.getItem('openjiuwen_access_token'), 'token2');
+});
+
+test('a healthy session only resyncs the cookie without network traffic', async () => {
+  setup();
+  loginMode({ access: sessionJwt(nowSec() + 3500, nowSec()) });
+  const targets = [];
+  globalThis.fetch = async (url) => {
+    targets.push(String(url));
+    return new Response(null, { status: 200 });
+  };
+  document.cookie = '';
+  await renewUserPlaneSession();
+  assert.deepEqual(targets, []);
+  assert.match(document.cookie, /openjiuwen_user_access_token=/);
+});
+
+test('a definitive renewal failure expires the session to the login page', async () => {
+  setup();
+  loginMode({ access: sessionJwt(nowSec() + 30, nowSec() - 970) });
+  const replaced = [];
+  window.location.replace = (target) => replaced.push(target);
+  globalThis.fetch = async () => new Response(null, { status: 401 });
+  await renewUserPlaneSession();
+  assert.deepEqual(replaced, ['/auth']);
+  assert.equal(sessionStorage.getItem('openjiuwen_login_expired'), '1');
+});
+
+test('a transient renewal failure keeps the session for the next step', async () => {
+  setup();
+  loginMode({ access: sessionJwt(nowSec() + 30, nowSec() - 970) });
+  const replaced = [];
+  window.location.replace = (target) => replaced.push(target);
+  globalThis.fetch = async () => new Response(null, { status: 503 });
+  await renewUserPlaneSession();
+  assert.deepEqual(replaced, []);
+  assert.notEqual(localStorage.getItem('openjiuwen_access_token'), null);
+});
+
+test('session renewal stays idle while login simulation is enabled', async () => {
+  setup();
+  loginMode();
+  window.__JIUWEN_LOGIN_AUTH_SIMULATE__ = 'true';
+  const targets = [];
+  globalThis.fetch = async (url) => {
+    targets.push(String(url));
+    return new Response(null, { status: 200 });
+  };
+  await renewUserPlaneSession();
+  assert.deepEqual(targets, []);
+});
+
+test('a failed renewal keeps a token rotated by another tab instead of clearing it', async () => {
+  setup();
+  const oldAccess = sessionJwt(nowSec() + 30, nowSec() - 970);
+  const rotated = sessionJwt(nowSec() + 3600, nowSec());
+  loginMode({ access: oldAccess, refresh: 'refresh1' });
+  const replaced = [];
+  window.location.replace = (target) => replaced.push(target);
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/idp/v1/auth/refresh')) {
+      // The winning tab stores its rotated access token while this request
+      // still holds the old refresh token.
+      localStorage.setItem('openjiuwen_access_token', rotated);
+      return new Response(null, { status: 401 });
+    }
+    return new Response(null, { status: 200 });
+  };
+  await renewUserPlaneSession();
+  assert.deepEqual(replaced, []);
+  assert.equal(localStorage.getItem('openjiuwen_access_token'), rotated);
+  assert.equal(localStorage.getItem('openjiuwen_refresh_token'), 'refresh1');
+  assert.match(document.cookie, /openjiuwen_user_access_token=/);
+  assert.equal(sessionStorage.getItem('openjiuwen_login_expired'), null);
+});
+
+test('an access-only session stays logged in until its token actually expires', async () => {
+  setup();
+  const access = sessionJwt(nowSec() + 30, nowSec() - 970);
+  loginMode({ access, refresh: '' });
+  const replaced = [];
+  window.location.replace = (target) => replaced.push(target);
+  const targets = [];
+  globalThis.fetch = async (url) => {
+    targets.push(String(url));
+    return new Response(null, { status: 401 });
+  };
+  await renewUserPlaneSession();
+  assert.deepEqual(targets, []);
+  assert.deepEqual(replaced, []);
+  assert.equal(localStorage.getItem('openjiuwen_access_token'), access);
+  assert.match(document.cookie, /openjiuwen_user_access_token=/);
+});
+
+test('an expired access-only session redirects to login', async () => {
+  setup();
+  loginMode({ access: sessionJwt(nowSec() - 10, nowSec() - 1010), refresh: '' });
+  const replaced = [];
+  window.location.replace = (target) => replaced.push(target);
+  await renewUserPlaneSession();
+  assert.deepEqual(replaced, ['/auth']);
+  assert.equal(localStorage.getItem('openjiuwen_access_token'), null);
+  assert.equal(sessionStorage.getItem('openjiuwen_login_expired'), '1');
+});
+
+test('keep-alive stays active until the last caller stops', async () => {
+  setup();
+  loginMode({ access: sessionJwt(nowSec() + 3600, nowSec()) });
+  const intervals = [];
+  const cleared = [];
+  const listeners = new Set();
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  const originalDocument = globalThis.document;
+  const documentStub = {
+    cookie: '',
+    addEventListener: (type, listener) => { if (type === 'visibilitychange') listeners.add(listener); },
+    removeEventListener: (type, listener) => { if (type === 'visibilitychange') listeners.delete(listener); },
+  };
+  globalThis.document = documentStub;
+  globalThis.setInterval = (callback) => {
+    const id = { callback };
+    intervals.push(id);
+    return id;
+  };
+  globalThis.clearInterval = (id) => { cleared.push(id); };
+  try {
+    const stopFirst = startUserPlaneKeepAlive();
+    const stopSecond = startUserPlaneKeepAlive();
+    assert.equal(intervals.length, 1);
+    assert.equal(listeners.size, 1);
+    stopFirst();
+    assert.equal(cleared.length, 0);
+    assert.equal(intervals.length, 1);
+    assert.equal(listeners.size, 1);
+    stopSecond();
+    assert.deepEqual(cleared, [intervals[0]]);
+    assert.equal(listeners.size, 0);
+    stopSecond();
+    assert.equal(cleared.length, 1);
+  } finally {
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
+    globalThis.document = originalDocument;
+  }
+});
+
+test('gatewayFetch routes /file-api through the credentialed channel with the injected fetcher', async () => {
+  setup();
+  loginMode({ access: 'token', refresh: 'refresh' });
+  const fetched = [];
+  globalThis.fetch = async (url) => {
+    fetched.push(String(url));
+    return new Response(null, { status: 500 });
+  };
+  const calls = [];
+  const fetcher = async (input, init) => {
+    const target = String(input);
+    const authorization = new Headers(init.headers).get('Authorization');
+    calls.push({ target, authorization, method: init.method });
+    if (target === '/idp/v1/auth/refresh') {
+      return new Response(JSON.stringify({ access_token: 'token2', refresh_token: 'refresh2' }), { status: 200 });
+    }
+    return new Response(null, { status: authorization === 'Bearer token2' ? 200 : 401 });
+  };
+  const host = {
+    getGatewayUrl: () => 'http://localhost/gateway-api/',
+    hasDeclarations: () => false,
+    isGateway: () => false,
+  };
+  const gatewayFetch = createGatewayFetch(host, fetcher);
+  const response = await gatewayFetch('/file-api/preview?path=a');
+  assert.equal(response.status, 200);
+  assert.deepEqual(fetched, []);
+  assert.deepEqual(calls, [
+    { target: '/file-api/preview?path=a', authorization: 'Bearer token', method: undefined },
+    { target: '/idp/v1/auth/refresh', authorization: null, method: 'POST' },
+    { target: '/file-api/preview?path=a', authorization: 'Bearer token2', method: undefined },
+  ]);
+  assert.equal(localStorage.getItem('openjiuwen_access_token'), 'token2');
+  assert.equal(localStorage.getItem('openjiuwen_refresh_token'), 'refresh2');
+  assert.match(document.cookie, /openjiuwen_user_access_token=token2/);
+});
+
+test('media resource gate holds src until the credential handshake finishes', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/chat/' });
+  const names = ['window', 'document', 'localStorage', 'sessionStorage', 'navigator',
+    'HTMLElement', 'Node', 'Element', 'IS_REACT_ACT_ENVIRONMENT'];
+  const saved = new Map(names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  for (const [name, value] of Object.entries({
+    window: dom.window,
+    document: dom.window.document,
+    localStorage: dom.window.localStorage,
+    sessionStorage: dom.window.sessionStorage,
+    navigator: dom.window.navigator,
+    HTMLElement: dom.window.HTMLElement,
+    Node: dom.window.Node,
+    Element: dom.window.Element,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  let root;
+  let act;
+  try {
+    dom.window.__JIUWENSWARM_EDITION__ = 'enterprise';
+    dom.window.__JIUWEN_LOGIN_AUTH_SIMULATE__ = 'false';
+    dom.window.localStorage.setItem('openjiuwen_access_token', 'token');
+    dom.window.localStorage.setItem('openjiuwen_refresh_token', 'refresh');
+    const pending = [];
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push([String(url), init.method]);
+      if (init.method === 'HEAD') return new Promise((resolve) => pending.push(resolve));
+      return new Response(null, { status: 200 });
+    };
+    const React = await import('react');
+    act = React.act;
+    const { createRoot } = await import('react-dom/client');
+    function Probe({ url }) {
+      const gate = useUserPlaneResourceGate(url);
+      return React.createElement('div', { id: 'gate' }, JSON.stringify(gate));
+    }
+    const container = dom.window.document.createElement('div');
+    dom.window.document.body.appendChild(container);
+    root = createRoot(container);
+    const read = () => JSON.parse(container.textContent);
+    const render = (url) => act(async () => {
+      root.render(React.createElement(Probe, { url }));
+    });
+    const resolveHead = (status) => act(async () => {
+      pending.shift()(new Response(null, { status }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    await render('/file-api/raw-file?path=pending');
+    assert.deepEqual(read(), { pending: true });
+    assert.deepEqual(calls, [['/file-api/raw-file?path=pending', 'HEAD']]);
+    await resolveHead(200);
+    assert.deepEqual(read(), { src: '/file-api/raw-file?path=pending', pending: false });
+
+    await render('/file-api/raw-file?path=blocked');
+    assert.deepEqual(read(), { pending: true });
+    await resolveHead(404);
+    assert.deepEqual(read(), { pending: false });
+    assert.deepEqual(calls, [
+      ['/file-api/raw-file?path=pending', 'HEAD'],
+      ['/file-api/raw-file?path=blocked', 'HEAD'],
+    ]);
+  } finally {
+    if (root) await act(() => root.unmount());
+    dom.window.close();
+    for (const [name, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  }
 });

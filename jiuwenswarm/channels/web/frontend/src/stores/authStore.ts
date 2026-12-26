@@ -8,6 +8,7 @@
  */
 
 import { create } from 'zustand';
+import i18n from '../i18n';
 import { webClient } from '../services/webClient';
 import {
   AUTH_CALLBACK_CHANNEL,
@@ -23,8 +24,14 @@ import {
   logout as logoutRequest,
   openAuthorizeUrl,
   openExternal,
+  readStoredSessionId,
   status as fetchStatus,
 } from '../services/authClient';
+import {
+  classifyCampaignError,
+  classifyTransportError,
+  type CampaignError,
+} from '../features/free-models/campaignError';
 
 /** 查询登录状态的退避重试间隔，累计约 60 秒，覆盖 gateway 慢启动。 */
 const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000, 30000];
@@ -44,6 +51,8 @@ interface AuthState {
   enabled: boolean;
   /** 活动状态：界面据此显示登录入口、公告，还是什么都不显示。 */
   campaignState: CampaignState;
+  /** 配置接口失败时的具体原因；active/ended/off 时为 null。 */
+  campaignError: CampaignError | null;
   /** 华为账号中心地址，换账号时把用户领过去退出。 */
   accountCenterUrl: string;
   /**
@@ -75,7 +84,7 @@ interface AuthState {
   quotaLoading: boolean;
 
   refresh: () => Promise<void>;
-  refreshQuota: () => Promise<void>;
+  refreshQuota: () => Promise<ModelQuota | null>;
   startLogin: () => Promise<void>;
   /** 开始换账号：退出本地会话，并把用户送去华为账号中心退出。 */
   switchAccount: () => Promise<void>;
@@ -105,6 +114,7 @@ let claimRequestedManually = false;
 let loginRun = 0;
 /** 正在进行的状态查询。多处 UI 同时发现「还没查过」时共用这一次，不各起一条退避重试。 */
 let refreshInflight: Promise<void> | null = null;
+let quotaInflight: { isCurrent: () => boolean; promise: Promise<ModelQuota | null> } | null = null;
 /** 换账号前的账号 id：登录回来还是它，就说明浏览器里的华为登录态没清掉。 */
 let accountBeforeSwitch: string | null = null;
 
@@ -157,9 +167,20 @@ function attachTriggers(onTrigger: () => void, onLeave: () => void): () => void 
 }
 
 function applyStatus(data: AuthStatus): Partial<AuthState> {
+  const campaignState = data.state ?? (data.enabled !== false ? 'active' : 'off');
   return {
     enabled: data.enabled !== false,
-    campaignState: data.state ?? (data.enabled !== false ? 'active' : 'off'),
+    campaignState,
+    // `unavailable` only says the config request failed. Preserve the concrete
+    // cause when the backend forwards it, so the page never renders "ended"
+    // for a network/certificate problem.
+    campaignError: campaignState === 'unavailable'
+      ? classifyCampaignError({
+          status: data.errorStatus,
+          code: data.errorCode,
+          message: data.errorMessage,
+        })
+      : null,
     accountCenterUrl: data.accountCenterUrl || DEFAULT_ACCOUNT_CENTER_URL,
     islogin: Boolean(data.islogin),
     userId: data.userId ?? null,
@@ -174,9 +195,17 @@ function messageOf(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function classifyRefreshError(error: unknown): CampaignError {
+  if (error instanceof AuthApiError) {
+    return classifyCampaignError({ status: error.status, code: error.code, message: error.message });
+  }
+  return classifyTransportError(error);
+}
+
 export const useAuthStore = create<AuthState>((set, get) => ({
   enabled: false,
   campaignState: 'off',
+  campaignError: null,
   accountCenterUrl: DEFAULT_ACCOUNT_CENTER_URL,
   switchStep: 'idle',
   sameAccountAfterSwitch: false,
@@ -193,48 +222,78 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   quotaError: false,
   quotaLoading: false,
 
-  async refreshQuota() {
+  refreshQuota() {
     // 没登录就没有额度可言，也别去打接口——未登录时它必然 401。
     if (!get().islogin) {
       set({ quota: null, quotaAvailable: false, quotaError: false });
-      return;
+      return Promise.resolve(null);
     }
+    if (quotaInflight?.isCurrent()) return quotaInflight.promise;
+
+    const userId = get().userId;
+    const sessionId = readStoredSessionId();
+    const run = loginRun;
+    const isCurrent = () => get().islogin && get().userId === userId
+      && loginRun === run && readStoredSessionId() === sessionId;
     set({ quotaLoading: true });
-    try {
-      const result = await fetchQuota();
-      set({ quota: result.quota, quotaAvailable: result.available, quotaError: false });
-    } catch (error) {
-      // 额度查不到不该冒泡成报错：它是个附加信息，对话功能完全不依赖它。留一条日志方便排查。
-      // quotaAvailable 保持原样：它回答的是"这套部署有没有额度"，一次抖动不该把答案改掉
-      console.warn('[auth] 查询免费额度失败', error);
-      set({ quota: null, quotaError: true });
-    } finally {
+    const promise: Promise<ModelQuota | null> = fetchQuota().then((result) => {
+      if (!isCurrent()) return null;
+      const quota = result.available ? result.quota : null;
+      set({ quota, quotaAvailable: result.available, quotaError: false });
+      return quota;
+    }).catch((error: unknown) => {
+      if (isCurrent()) {
+        console.warn('[auth] 查询免费额度失败', error);
+        set({ quota: null, quotaError: true });
+      }
+      return null;
+    }).finally(() => {
+      if (quotaInflight?.promise !== promise) return;
+      quotaInflight = null;
       set({ quotaLoading: false });
-    }
+    });
+    quotaInflight = { isCurrent, promise };
+    return promise;
   },
 
   refresh() {
     // 多处 UI 会同时发现「还没查过」，共用同一次在途查询，不各起一条退避重试
     if (!refreshInflight) {
       refreshInflight = (async () => {
-        // 前端常比 gateway 先起来，第一次很可能打在还没监听的端口上：退避重试；
-        // 只有明确回 404（没有 /auth 路由）才认定登录功能是关的
+        let lastError: unknown = null;
         for (let attempt = 0; attempt < RETRY_DELAYS_MS.length + 1; attempt += 1) {
           try {
             set(applyStatus(await fetchStatus()));
             return;
           } catch (error) {
-            const definitivelyOff = error instanceof AuthApiError && error.status === 404;
-            const lastAttempt = attempt >= RETRY_DELAYS_MS.length;
-            if (definitivelyOff || lastAttempt) {
+            lastError = error;
+            // 明确回 404（没有 /auth 路由）= 这套部署没开登录/免费模型，隐藏入口即可；
+            // 不要把它显示成网络错误，更不要显示成活动结束。
+            if (error instanceof AuthApiError && error.status === 404) {
+              set({
+                enabled: false,
+                campaignState: 'off',
+                campaignError: null,
+                islogin: false,
+                initialized: true,
+              });
+              return;
+            }
+            if (attempt >= RETRY_DELAYS_MS.length) {
               break;
             }
             await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
           }
         }
-        // Gateway无应答时按"暂时连不上"处理，不说活动结束；
-        // 标签页重新可见时还会再查一次
-        set({ enabled: false, campaignState: 'unavailable', islogin: false, initialized: true });
+        // Gateway 无应答/配置接口失败：显示可解释的错误，不说活动结束；
+        // 标签页重新可见时还会再查一次。
+        set({
+          enabled: false,
+          campaignState: 'unavailable',
+          campaignError: classifyRefreshError(lastError),
+          islogin: false,
+          initialized: true,
+        });
       })().finally(() => {
         refreshInflight = null;
       });
@@ -253,7 +312,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       request = await authorize();
     } catch (error) {
       if (run !== loginRun) return;
-      set({ phase: 'idle', error: messageOf(error, '无法获取授权地址，请稍后重试') });
+      set({ phase: 'idle', error: messageOf(error, i18n.t('auth.errors.authorizeUnavailable')) });
       return;
     }
     // 取授权地址期间用户点了取消 / 登出：这一轮作废，别再替他开浏览器；
@@ -317,7 +376,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       if (pendingLogin !== current || !(error instanceof AuthApiError)) return;
       finished = true;
       stopWaiting();
-      set({ phase: 'idle', error: messageOf(error, '登录失败，请重试'), claimPendingHint: false });
+      set({ phase: 'idle', error: messageOf(error, i18n.t('auth.errors.loginFailed')), claimPendingHint: false });
     } finally {
       claimInFlight = false;
       if (!finished && claimRequestedAgain) void get().checkLogin(claimRequestedManually);

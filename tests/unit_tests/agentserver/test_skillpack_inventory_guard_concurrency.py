@@ -64,7 +64,7 @@ async def installed_route(tmp_path):
     committed = await installer.commit(plan["plan_id"], on_committed=manager._register_skillpack_install)
     assert committed["success"]
     router = SkillPackRouter(manager=lambda: manager, toolkit=lambda: None, model=lambda: None)
-    route = await router.choose("Run both members", ["release-pack"], mode="confirm")
+    route = await router.choose("Run both members", ["release-pack"], mode="auto")
     assert route is not None and route.token is not None and not route.blocked
     return SimpleNamespace(
         manager=manager, router=router, route=route, skills=manager._skills_dir,
@@ -234,7 +234,7 @@ async def test_guard_cancellation_distinguishes_scanning_from_waiting_for_reques
     assert await asyncio.to_thread(_file_lock_available, context.skills)
     # Cancelling an unstarted validation must not poison the still-live route.
     assert await context.router.is_current(context.route) == (cancel_target == "queued_guard")
-    replacement = await context.router.choose("Run both members", ["release-pack"], mode="confirm")
+    replacement = await context.router.choose("Run both members", ["release-pack"], mode="auto")
     assert replacement is not None and replacement.token is not None
     assert await context.router.is_current(replacement)
 
@@ -310,6 +310,9 @@ async def test_core_tool_lifecycle_preserves_only_live_pack_routes(installed_rou
     if interruption == "wrapper_timeout":
         progressive = ProgressiveToolRail(DeepAgentConfig())
         target = _LifecycleTool(f"{ident}-target", success)
+        # tool_call inherits the target's deadline plus 10 seconds for cleanup.
+        # Keep the real nested guard cancellation bounded without mocking Core.
+        target.card.call_timeout = 0.1
         target.card.exposure = ToolExposure.DEFERRED
         target.card.set_exposure_declared(True)
         target_name = register(target)
@@ -317,9 +320,6 @@ async def test_core_tool_lifecycle_preserves_only_live_pack_routes(installed_rou
         matches = await progressive._search_tools(target_name, session=session)
         assert any(match.get("name") == target_name for match in matches)
         wrapper = ToolCallTool(call_tool=progressive._call_discovered_tool)
-        # A short configured deadline keeps this real timeout test bounded;
-        # production defaults are not altered or mocked.
-        wrapper.card.properties["resilience"] = {"timeout_s": 1}
         wrapper_name = register(wrapper)
         calls[0] = ToolCall(
             id="first", type="function", name=wrapper_name,
@@ -332,7 +332,7 @@ async def test_core_tool_lifecycle_preserves_only_live_pack_routes(installed_rou
         assert not await asyncio.to_thread(_file_lock_available, context.skills)
         if interruption == "wrapper_timeout":
             await asyncio.wait_for(nested_entered.wait(), timeout=5)
-            await asyncio.wait_for(nested_cancelled.wait(), timeout=5)
+            await asyncio.wait_for(nested_cancelled.wait(), timeout=15)
             assert not context.route.blocked
         elif interruption == "hitl":
             await asyncio.wait_for(question_raised.wait(), timeout=5)

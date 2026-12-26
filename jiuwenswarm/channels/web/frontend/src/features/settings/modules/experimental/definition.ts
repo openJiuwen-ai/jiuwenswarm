@@ -1,14 +1,14 @@
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 import { settingsNavigationIcons } from '../../../../assets/settings';
 import type { SettingsModuleDefinition } from '../../registry/types';
 import {
   A2UISetting,
   ExternalCliCustomAgentsItem,
+  REASetting,
   RSISetting,
-  TaskAsrSetting,
-  TaskFullDuplexSetting,
   TrajectoryDiagnosisSetting,
 } from './ExperimentalSettings';
-import { CollaborationVerifierInterval } from './MultiModelCollaborationSettings';
 import { A4PSettings } from './A4PSettings';
 import { MusicGenSettings } from '../agent/AgentSettings';
 
@@ -19,14 +19,13 @@ export const experimentalModule: SettingsModuleDefinition = {
   source: 'config',
   sections: [
     {
-      id: 'asr',
-      titleKey: 'settingsPanel.experimental.taskAsr',
-      items: [{ id: 'task-asr-enabled', component: 'custom', render: TaskAsrSetting }],
-    },
-    {
-      id: 'task-full-duplex',
-      titleKey: 'settingsPanel.experimental.taskFullDuplex',
-      items: [{ id: 'task-full-duplex-enabled', component: 'custom', render: TaskFullDuplexSetting }],
+      id: 'acp-session-sidebar',
+      items: [{
+        id: 'acp-session-sidebar-enabled',
+        component: 'switch',
+        key: 'acp_session_sidebar_enabled',
+        optimistic: false,
+      }],
     },
     {
       id: 'external-cli-custom-agents',
@@ -37,6 +36,11 @@ export const experimentalModule: SettingsModuleDefinition = {
       id: 'rsi',
       titleKey: 'settingsPanel.experimental.rsi',
       items: [{ id: 'rsi-enabled', component: 'custom', render: RSISetting }],
+    },
+    {
+      id: 'rea',
+      titleKey: 'settingsPanel.experimental.rea',
+      items: [{ id: 'rea-enabled', component: 'custom', render: REASetting }],
     },
     {
       id: 'a2ui',
@@ -75,8 +79,15 @@ export const experimentalModule: SettingsModuleDefinition = {
           id: 'kv-cache-affinity-enabled',
           component: 'switch',
           key: 'kv_cache_affinity_enabled',
+          optimistic: false,
+          errorDisplay: 'toast',
         },
       ],
+    },
+    {
+      id: 'team-message-delivery',
+      titleKey: 'settingsPanel.experimental.teamMessageDelivery',
+      items: [{ id: 'team-message-delivery-enabled', component: 'switch', key: 'team_message_delivery_enabled' }],
     },
     {
       id: 'team-organization',
@@ -85,7 +96,7 @@ export const experimentalModule: SettingsModuleDefinition = {
     },
     {
       id: 'team-scheduled-dispatch',
-      titleKey: 'settingsPanel.experimental.teamScheduledDispatch',
+      titleKey: 'settingsPanel.experimental.teamCluster',
       items: [
         {
           id: 'team-scheduled-dispatch-enabled',
@@ -96,28 +107,31 @@ export const experimentalModule: SettingsModuleDefinition = {
             disabled: 'when-parent-unchecked',
             uncheckWithParent: true,
             items: [
+              { id: 'team-leader-goal-enabled', component: 'switch', key: 'team_leader_goal_enabled' },
               { id: 'team-task-verification-enabled', component: 'switch', key: 'team_task_verification_enabled' },
               { id: 'team-member-messaging-enabled', component: 'switch', key: 'team_member_messaging_enabled' },
               { id: 'team-member-subtasks-enabled', component: 'switch', key: 'team_member_subtasks_enabled' },
+              { id: 'team-code-todo-reminder-disabled', component: 'switch', key: 'team_code_todo_reminder_disabled' },
             ],
           },
         },
-      ],
-    },
-    {
-      id: 'multi-model-collaboration',
-      titleKey: 'settingsPanel.experimental.multiModelCollaboration',
-      items: [
         {
-          id: 'multi-model-collaboration-enabled',
+          // 会话控制：决定输入框“+”菜单里各会话级团队选项是否出现。子开关不随父开关
+          // 一起关闭，重新打开会话控制时保留上次的选择。
+          id: 'team-session-control-enabled',
           component: 'switch',
-          key: 'multi_model_collaboration_enabled',
+          key: 'team_session_control_enabled',
           subItems: {
             show: 'when-parent-checked',
-            disabled: 'never',
+            disabled: 'when-parent-unchecked',
             items: [
-              { id: 'collaboration-jev-enabled', component: 'switch', key: 'moa_jev_enabled', errorDisplay: 'inline' },
-              { id: 'multi-model-verification', component: 'custom', render: CollaborationVerifierInterval },
+              { id: 'team-session-git-identity-enabled', component: 'switch', key: 'team_session_git_identity_enabled' },
+              {
+                id: 'team-session-leader-harness-enabled',
+                component: 'switch',
+                key: 'team_session_leader_harness_enabled',
+              },
+              { id: 'team-session-hitt-enabled', component: 'switch', key: 'team_session_hitt_enabled' },
             ],
           },
         },

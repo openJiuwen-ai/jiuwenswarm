@@ -152,7 +152,7 @@ test('exhausted refresh stops loading and exposes an error notice', (context) =>
     ({ scheduleCatalogRefresh, catalogAwaitingItems, catalogCacheNotice }) => {
       const pending = { state: 'miss', refreshing: true };
       let cache;
-      for (let i = 0; i < 151; i++) {
+      for (let i = 0; i <= 40 && cache?.state !== 'error'; i++) {
         cache = scheduleCatalogRefresh(
           'exhausted-test',
           pending,

@@ -2,13 +2,23 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { webClient, webRequest } from '../services/webClient';
 import { useChatStore } from '../stores';
 import type { ChatInputProvenance } from '../types';
+import {
+  committedBusyEndsSuggestion,
+  nextCommittedRevision,
+  readCommittedRevision,
+} from './promptSuggestionStatus';
 
 // The user's likely next input after the answer the session just completed, as the gateway pushed it.
 type Suggestion = { sessionId: string; requestId: string; suggestionId: string; text: string };
 
 type CompletedPayload = { session_id?: unknown; request_id?: unknown };
 type ReadyPayload = CompletedPayload & { suggestion_id?: unknown; text?: unknown };
-type ProcessingPayload = CompletedPayload & { is_processing?: unknown };
+type ProcessingPayload = CompletedPayload & {
+  is_processing?: unknown;
+  runtime_state_revision?: unknown;
+  metadata?: unknown;
+};
+type SnapshotPayload = { session_id?: unknown; revision?: unknown; recovery_pending?: unknown };
 
 function record(event_type: 'shown' | 'accepted' | 'ignored' | 'suppressed', suggestion: Suggestion, fields: object = {}) {
   void webRequest('prompt_suggestion.event', {
@@ -38,6 +48,8 @@ export function usePromptSuggestionBox(activeSessionId: string | null, hasConver
   const accepted = useRef<Suggestion | null>(null);
   const unshown = useRef(new Map<string, Suggestion[]>());
   const completedRequests = useRef(new Map<string, string | null>());
+  // Snapshot revision for a session. Status frames only advance a baseline the snapshot already set.
+  const committedRevisions = useRef(new Map<string, number>());
   const enabled = useRef(false);
   // The session this page just sent in, until its request is running: a push meanwhile follows the
   // request before the send.
@@ -131,18 +143,32 @@ export function usePromptSuggestionBox(activeSessionId: string | null, hasConver
       }
       receiveReady.current(payload);
     });
+    // A metadata snapshot is the revision baseline, including after a runtime restart.
+    const stopSnapshot = webClient.on<SnapshotPayload>('runtime.snapshot', ({ payload }) => {
+      const sessionId = payload.session_id;
+      if (typeof sessionId !== 'string' || payload.recovery_pending === true) return;
+      if (typeof payload.revision !== 'number' || !Number.isSafeInteger(payload.revision)) return;
+      committedRevisions.current.set(sessionId, payload.revision);
+    });
     // A new request in the session, from anywhere, ends the suggestion for the one before it. The
     // page also turns a session busy for late output of the request it just completed; that only
     // hides the suggestion until the page settles.
     const stopProcessing = webClient.on<ProcessingPayload>('chat.processing_status', ({ payload }) => {
       const { session_id: sessionId, request_id: requestId, is_processing: processing } = payload;
-      if (processing !== true || typeof sessionId !== 'string' || typeof requestId !== 'string'
-        || completedRequests.current.get(sessionId) === requestId) return;
+      const revision = readCommittedRevision(payload as Record<string, unknown>);
+      const known = typeof sessionId === 'string' ? committedRevisions.current.get(sessionId) : undefined;
+      if (typeof sessionId === 'string') {
+        const next = nextCommittedRevision(known, revision);
+        if (next !== undefined) committedRevisions.current.set(sessionId, next);
+      }
+      if (processing !== true || typeof sessionId !== 'string' || typeof requestId !== 'string') return;
+      if (!committedBusyEndsSuggestion(revision, known)) return;
+      if (completedRequests.current.get(sessionId) === requestId) return;
       if (completedRequests.current.has(sessionId)) completedRequests.current.set(sessionId, null);
       unshown.current.delete(sessionId);
       if (current.current[0]?.sessionId === sessionId) close(null);
     });
-    return () => { stopFinal(); stopReady(); stopProcessing(); };
+    return () => { stopFinal(); stopReady(); stopSnapshot(); stopProcessing(); };
   }, [replace, close, pageActive]);
 
   useEffect(() => {

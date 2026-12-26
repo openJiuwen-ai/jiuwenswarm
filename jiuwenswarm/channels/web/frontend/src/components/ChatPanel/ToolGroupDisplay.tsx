@@ -8,7 +8,7 @@ import {
   countResultWords,
   isSymphonyCommandTool,
 } from '../../utils/symphonyCommandDisplay';
-import { TeamMemberAvatar } from '../TeamMemberAvatar';
+import { TeamLeaderAvatar } from '../TeamMemberAvatar';
 import { AgentAvatar } from '../AgentAvatar';
 import { SkillTreePath } from './SkillTreePath';
 import { BeamSearchTree } from './BeamSearchTree';
@@ -22,6 +22,9 @@ import {
 import { AutoReviewerDetails } from './AutoReviewerStatus';
 import { McpAppView } from './McpAppView';
 import { isSensitiveQuestion } from '../InteractionSlot/qaSummary';
+import { remapAskUserDispositionResult } from '../../types/askUserDisposition';
+import { PtcRunCard } from '../../features/ptc/PtcRunCard';
+import { parseRunIdFromOuterText, usePtcStore, type PtcRunRecord } from '../../features/ptc/ptcStore';
 
 interface ToolGroupDisplayProps {
   executions: ToolExecution[];
@@ -113,7 +116,8 @@ function getExecutionLabel(
     return execution.toolCall.formatted_args || sessionCompletedLabel;
   }
 
-  return describeToolCall(execution.toolCall, t);
+  const reviewer = execution.result?.reviewer ?? execution.toolCall.reviewer;
+  return describeToolCall({ ...execution.toolCall, reviewer }, t);
 }
 
 function isSkillToolName(name: string): boolean {
@@ -191,7 +195,14 @@ function ToolExecutionDetails({ execution }: { execution: ToolExecution }) {
     (typeof toolCall.arguments.query === 'string' && isSensitiveQuestion(toolCall.arguments.query)) ||
     questions.some((question) => typeof question?.question === 'string' && isSensitiveQuestion(question.question))
   );
-  const displayedResult = useAnswerSummary ? t('chatUi.toolResult.answersInSummary') : result?.result || '';
+  const rawResult = result?.result || '';
+  const remappedAskUserResult =
+    toolCall.name === 'ask_user' && rawResult
+      ? remapAskUserDispositionResult(rawResult, t)
+      : rawResult;
+  const displayedResult = useAnswerSummary
+    ? t('chatUi.toolResult.answersInSummary')
+    : remappedAskUserResult;
   const hasArguments = Object.keys(toolCall.arguments).length > 0;
   const toolNameLabel = toolCall.name?.trim() || result?.toolName || 'tool';
   const resultWordCount = isSymphonyCommandTool(toolCall.name) && result
@@ -302,10 +313,24 @@ function ToolExecutionDetails({ execution }: { execution: ToolExecution }) {
         </div>
       )}
 
-      {!result && !isTimeout && (
+      {!result && !isTimeout && status === 'pending' && (
         <div className="tool-tree-item__detail-status is-pending" data-testid="chat-panel-tool-execution-details-status" data-variant="running">
           <ToolStatusIcon tone="pending" />
           <span>{t('chatUi.toolResult.running')}</span>
+        </div>
+      )}
+
+      {!result && !isTimeout && status === 'completed' && (
+        <div className="tool-tree-item__detail-status" data-testid="chat-panel-tool-execution-details-status" data-variant="success">
+          <ToolStatusIcon tone="success" />
+          <span>{t('chatUi.toolResult.success')}</span>
+        </div>
+      )}
+
+      {!result && !isTimeout && status === 'error' && (
+        <div className="tool-tree-item__detail-status is-error" data-testid="chat-panel-tool-execution-details-status" data-variant="failed">
+          <ToolStatusIcon tone="error" />
+          <span>{t('chatUi.toolResult.failed')}</span>
         </div>
       )}
     </div>
@@ -409,7 +434,66 @@ export function ToolGroupDisplay({
     ? executions.filter((execution) => !execution.toolCall.memberName)
     : executions;
 
-  const headerLines = buildGroupLines(visibleExecutions, t);
+  const ptcSessionState = usePtcStore((s) => (sessionId ? s.bySession[sessionId] : undefined));
+  const ptcRunsToRender: PtcRunRecord[] = [];
+  const seenPtcRunIds = new Set<string>();
+  const nonPtcExecutions: ToolExecution[] = [];
+
+  for (const execution of visibleExecutions) {
+    const toolName = execution.toolCall.name;
+    if (toolName !== 'run_code' && toolName !== 'wait_code') {
+      nonPtcExecutions.push(execution);
+      continue;
+    }
+    const argRunId =
+      typeof execution.toolCall.arguments?.run_id === 'string'
+        ? execution.toolCall.arguments.run_id.trim()
+        : '';
+    const resultText =
+      typeof execution.result?.result === 'string' ? execution.result.result : '';
+    const runId =
+      ptcSessionState?.runIdByToolCallId[execution.toolCallId] ||
+      argRunId ||
+      parseRunIdFromOuterText(resultText) ||
+      execution.toolCallId;
+
+    if (seenPtcRunIds.has(runId)) {
+      continue;
+    }
+    seenPtcRunIds.add(runId);
+
+    const storeRun = ptcSessionState?.runsById[runId];
+    if (storeRun) {
+      ptcRunsToRender.push(storeRun);
+    } else if (toolName === 'run_code') {
+      const code =
+        typeof execution.toolCall.arguments?.code === 'string'
+          ? execution.toolCall.arguments.code
+          : '';
+      const description =
+        typeof execution.toolCall.arguments?.description === 'string'
+          ? execution.toolCall.arguments.description
+          : '';
+      ptcRunsToRender.push({
+        runId,
+        anchorToolCallId: execution.toolCallId,
+        toolCallIds: [execution.toolCallId],
+        description,
+        code,
+        status:
+          execution.status === 'completed'
+            ? 'completed'
+            : execution.status === 'error'
+              ? 'failed'
+              : 'running',
+        subCalls: [],
+        consoleChunks: [],
+        outerResultText: resultText || undefined,
+      });
+    }
+  }
+
+  const headerLines = buildGroupLines(nonPtcExecutions, t);
   const skillTreeExecutions = visibleExecutions.filter(
     (execution) => execution.result?.skillTree
   );
@@ -444,13 +528,13 @@ export function ToolGroupDisplay({
             <AgentAvatar agentId={agentTemplateName} alt="" />
           ) : teamLeaderIdentity ? (
             <div className="flex items-center gap-3">
-              <AgentAvatar identityOverride={teamLeaderIdentity} alt="" />
+              <TeamLeaderAvatar originalFace={<AgentAvatar identityOverride={teamLeaderIdentity} alt="" />} />
               <span className="chat-avatar-name">
                 {resolveTeamLeaderDisplayName(teamLeaderIdentity, i18n.language)}
               </span>
             </div>
           ) : (
-            <TeamMemberAvatar member="team_leader" />
+            <TeamLeaderAvatar />
           )}
         </div>
       ) : null}
@@ -529,6 +613,10 @@ export function ToolGroupDisplay({
             );
           })}
         </div>
+
+        {ptcRunsToRender.map((run) => (
+          <PtcRunCard key={run.runId} run={run} />
+        ))}
 
         {mcpAppExecutions.map((execution) => (
           <McpAppView

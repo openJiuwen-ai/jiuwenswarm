@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
+import { activateDraftNativeWebUIPanel, activateNativeWebUIPanel } from './webui/react/pluginPanelTabsStore';
 
-export type SingleAgentToolTab = 'planning' | 'subagents' | 'artifacts' | 'review' | 'browser';
+export type SingleAgentToolTab = 'planning' | 'subagents' | 'artifacts' | 'review' | 'browser' | 'app';
 
 export interface SingleAgentPanelState {
   expanded: boolean;
@@ -15,7 +16,7 @@ interface UseSingleAgentPanelStateResult {
   singleAgentPanelSelectedArtifactId?: string;
   singleAgentPanelSelectedSubagentId?: string | null;
   setSingleAgentPanelExpanded: (expanded: boolean) => void;
-  setSingleAgentPanelActiveTab: (tab: SingleAgentToolTab) => void;
+  setSingleAgentPanelActiveTab: (tab: SingleAgentToolTab, sessionId?: string) => void;
   setSingleAgentPanelSelectedArtifactId: (artifactId: string) => void;
   setSingleAgentPanelSelectedSubagentId: (subagentId: string | null) => void;
 }
@@ -34,7 +35,7 @@ function normalizeState(value: unknown): SingleAgentPanelState {
   return {
     expanded: typeof raw.expanded === 'boolean' ? raw.expanded : false,
     activeTab:
-      activeTab === 'planning' || activeTab === 'subagents' || activeTab === 'artifacts' || activeTab === 'review' || activeTab === 'browser' ? activeTab : DEFAULT_STATE.activeTab,
+      activeTab === 'planning' || activeTab === 'subagents' || activeTab === 'artifacts' || activeTab === 'review' || activeTab === 'browser' || activeTab === 'app' ? activeTab : DEFAULT_STATE.activeTab,
     ...(typeof raw.selectedArtifactId === 'string' && raw.selectedArtifactId.trim() ? { selectedArtifactId: raw.selectedArtifactId } : {}),
     ...(typeof raw.selectedSubagentId === 'string' && raw.selectedSubagentId.trim() ? { selectedSubagentId: raw.selectedSubagentId } : {}),
   };
@@ -49,13 +50,13 @@ function loadState(): SingleAgentPanelState {
   }
 }
 
-function publishState(state: SingleAgentPanelState): void {
+function publishState(state: SingleAgentPanelState, open = false): void {
   try {
     window.localStorage.setItem(SINGLE_AGENT_PANEL_STATE_KEY, JSON.stringify(state));
   } catch {
     // Keep in-memory state usable when storage is unavailable.
   }
-  window.dispatchEvent(new CustomEvent<SingleAgentPanelState>(SINGLE_AGENT_PANEL_STATE_EVENT, { detail: state }));
+  window.dispatchEvent(new CustomEvent(SINGLE_AGENT_PANEL_STATE_EVENT, { detail: { ...state, open } }));
 }
 
 export function openSingleAgentPanel(activeTab: SingleAgentToolTab, selectedArtifactId?: string): void {
@@ -65,10 +66,10 @@ export function openSingleAgentPanel(activeTab: SingleAgentToolTab, selectedArti
     activeTab,
     ...(selectedArtifactId ? { selectedArtifactId } : {}),
   };
-  publishState(nextState);
+  publishState(nextState, true);
 }
 
-export function useSingleAgentPanelState(): UseSingleAgentPanelStateResult {
+export function useSingleAgentPanelState(sessionId?: string, activeMode = true): UseSingleAgentPanelStateResult {
   const [state, setState] = useState<SingleAgentPanelState>(loadState);
 
   const updateState = useCallback((patch: Partial<SingleAgentPanelState>) => {
@@ -81,12 +82,19 @@ export function useSingleAgentPanelState(): UseSingleAgentPanelStateResult {
 
   useEffect(() => {
     const handleStateChange = (event: Event) => {
-      const nextState = (event as CustomEvent<SingleAgentPanelState>).detail;
+      const nextState = (event as CustomEvent<SingleAgentPanelState & { open?: boolean }>).detail;
+      if (nextState.open && sessionId) {
+        if (sessionId !== 'new') {
+          activateNativeWebUIPanel('conversation.panel.right', sessionId, true);
+        } else {
+          activateDraftNativeWebUIPanel('conversation.panel.right', true);
+        }
+      }
       setState(normalizeState(nextState));
     };
     window.addEventListener(SINGLE_AGENT_PANEL_STATE_EVENT, handleStateChange);
     return () => window.removeEventListener(SINGLE_AGENT_PANEL_STATE_EVENT, handleStateChange);
-  }, []);
+  }, [sessionId]);
 
   const setSingleAgentPanelExpanded = useCallback(
     (expanded: boolean) => {
@@ -96,10 +104,17 @@ export function useSingleAgentPanelState(): UseSingleAgentPanelStateResult {
   );
 
   const setSingleAgentPanelActiveTab = useCallback(
-    (activeTab: SingleAgentToolTab) => {
+    (activeTab: SingleAgentToolTab, targetSessionId = sessionId) => {
+      if (activeMode) {
+        if (targetSessionId && targetSessionId !== 'new') {
+          activateNativeWebUIPanel('conversation.panel.right', targetSessionId);
+        } else {
+          activateDraftNativeWebUIPanel('conversation.panel.right');
+        }
+      }
       updateState({ activeTab });
     },
-    [updateState],
+    [activeMode, sessionId, updateState],
   );
 
   const setSingleAgentPanelSelectedArtifactId = useCallback(

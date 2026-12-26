@@ -127,6 +127,42 @@ class RedisConfig:
         return f"{p}{k}"
 
 
+def _pubsub_idle_timeout_seconds(idle_timeout: float | int | None) -> float:
+    """长订阅空闲读超时：至少 30s，避免套用普通命令的 10s。"""
+    try:
+        value = float(idle_timeout) if idle_timeout is not None else 30.0
+    except (TypeError, ValueError):
+        value = 30.0
+    return max(30.0, value)
+
+
+def _block_pubsub_until_message(
+    pubsub: Any, *, idle_timeout: float | int | None = 30.0
+) -> Any:
+    """长订阅改用有界空闲读超时，不用普通命令的短超时，也不无限等待。
+
+    连接池上的 ``socket_timeout`` 是给 GET/SET 用的（默认 10 秒）。
+    订阅频道安静超过这个时间时，redis 会取消这次读取并抛 TimeoutError；
+    CronLiveBus 已将其视为 idle 并重订，不当成故障。
+
+    不能设成 ``None``：半开 TCP / NAT 静默丢连接时 listen() 会永久阻塞，
+    /live 既不结束也不报错。保留有界超时才能发现死连接。
+
+    返回一个恢复函数。这条连接用完会放回连接池，必须把原来的读超时设回去，
+    否则接下来的普通读写会一直等。
+    """
+    connection = getattr(pubsub, "connection", None)
+    if connection is None or not hasattr(connection, "socket_timeout"):
+        return None
+    previous = connection.socket_timeout
+    connection.socket_timeout = _pubsub_idle_timeout_seconds(idle_timeout)
+
+    def _restore() -> None:
+        connection.socket_timeout = previous
+
+    return _restore
+
+
 class RedisClient:
     """§3.3.3 接口：连接池 + KV/Hash + Pub/Sub + ping + close。
 
@@ -179,6 +215,7 @@ class RedisClient:
             max_connections=self._cfg.pool_size,
             socket_connect_timeout=self._cfg.connect_timeout,
             socket_timeout=self._cfg.operation_timeout,
+            health_check_interval=self._cfg.health_check_interval,
         )
         self._redis = redis.Redis(connection_pool=self._pool)
 
@@ -351,6 +388,33 @@ class RedisClient:
         self._ensure_pubsub_capable(r)
         return int(await r.publish(self._cfg.effective_key(channel), message))
 
+    async def push_trim_expire_publish(
+        self,
+        *,
+        list_key: str,
+        list_value: str,
+        list_maxlen: int,
+        ttl_seconds: int,
+        channel: str,
+        message: str,
+    ) -> None:
+        """pipeline 合并 RPUSH+LTRIM+EXPIRE，再单独 PUBLISH（cron live 扇出）。
+
+        List 写入走单连接 pipeline，减少突发下连接池占用；PUBLISH 必须走
+        ``r.publish``（与 ``publish()`` 一致），以便 cluster 模式下保留
+        RedisCluster 客户端层的广播语义，避免管道只派发到单节点导致漏订阅。
+        """
+        r = self._connection()
+        self._ensure_pubsub_capable(r)
+        full_list = self._cfg.effective_key(list_key)
+        full_channel = self._cfg.effective_key(channel)
+        pipe = r.pipeline(transaction=False)
+        pipe.rpush(full_list, list_value)
+        pipe.ltrim(full_list, -max(1, int(list_maxlen)), -1)
+        pipe.expire(full_list, max(1, int(ttl_seconds)))
+        await pipe.execute()
+        await r.publish(full_channel, message)
+
     async def subscribe(self, channel: str) -> AsyncIterator[str]:
         """订阅频道，仅 yield ``type==message`` 的字符串载荷。"""
         r = self._connection()
@@ -358,6 +422,12 @@ class RedisClient:
         pubsub = r.pubsub()
         ch = self._cfg.effective_key(channel)
         await pubsub.subscribe(ch)
+        # 普通命令的读超时（默认 10 秒）不能用在这条长订阅上。
+        # 改用有界空闲超时：安静可重订，死连接也能被发现（勿设 None）。
+        restore_read_timeout = _block_pubsub_until_message(
+            pubsub,
+            idle_timeout=self._cfg.health_check_interval,
+        )
         try:
             async for msg in pubsub.listen():
                 if not isinstance(msg, dict):
@@ -368,6 +438,8 @@ class RedisClient:
                 if text:
                     yield text
         finally:
+            if restore_read_timeout is not None:
+                restore_read_timeout()
             try:
                 await pubsub.unsubscribe(ch)
             except Exception as exc:  # noqa: BLE001

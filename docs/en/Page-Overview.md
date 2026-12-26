@@ -81,6 +81,7 @@ The primary surface for talking to JiuwenSwarm.
 **Input**
 
 - Type in the text box and send (e.g. Enter, depending on settings).
+- In a single-agent Web chat, sending a new message can replace a paused clarification question, including one from a restored session. Use the question card to answer it directly.
 
 **What you see**
 

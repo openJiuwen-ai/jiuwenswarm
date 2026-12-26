@@ -1,4 +1,4 @@
-import { CircleAlert, Sparkles } from 'lucide-react';
+import { CircleAlert, Code2, Sparkles } from 'lucide-react';
 import type { AgentMode, Permission } from '../types';
 
 export interface ChatOptionDef<T extends string> {
@@ -16,6 +16,10 @@ function ClusterModeIcon({ className }: { className?: string }) {
 
 function SingleAgentModeIcon({ className }: { className?: string }) {
   return <span className={`chat-config-icon chat-config-icon--single-agent ${className ?? ''}`} aria-hidden="true" />;
+}
+
+function PtcModeIcon({ className }: { className?: string }) {
+  return <Code2 className={className} aria-hidden="true" />;
 }
 
 // ── 权限图标 ────────────────────────────────────────────────────
@@ -48,6 +52,21 @@ export const AGENT_MODE_OPTIONS: ChatOptionDef<AgentMode>[] = [
     icon: SingleAgentModeIcon,
   },
 ];
+
+export const PTC_MODE_OPTION: ChatOptionDef<AgentMode> = {
+  value: 'ptc',
+  i18nKey: 'chat.config.mode.ptc',
+  descriptionI18nKey: 'chat.config.mode.ptcDesc',
+  icon: PtcModeIcon,
+};
+
+export const DEFAULT_PTC_ENABLED = false;
+
+export function getAgentModeOptions(
+  ptcEnabled: boolean = DEFAULT_PTC_ENABLED,
+): ChatOptionDef<AgentMode>[] {
+  return ptcEnabled ? [...AGENT_MODE_OPTIONS, PTC_MODE_OPTION] : AGENT_MODE_OPTIONS;
+}
 
 // ── 权限选项 ────────────────────────────────────────────────────
 

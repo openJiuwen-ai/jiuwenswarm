@@ -57,6 +57,51 @@ def response_data(draft):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "setting", "expected_verify"),
+    [
+        ("skill", None, True),
+        ("skill", "true", True),
+        ("skill", " FALSE ", False),
+        ("skillpack", "off", False),
+        ("plugin", "false", True),
+    ],
+)
+async def test_upload_tls_verification(draft, monkeypatch, kind, setting, expected_verify):
+    from dataclasses import replace
+
+    if setting is None:
+        monkeypatch.delenv("TEAM_SKILLS_HUB_VERIFY_SSL", raising=False)
+    else:
+        monkeypatch.setenv("TEAM_SKILLS_HUB_VERIFY_SSL", setting)
+    draft = replace(
+        draft,
+        identity=replace(draft.identity, kind=kind),
+        transport_profile="native_skillpack_v1" if kind == "skillpack" else None,
+    )
+    data = response_data(draft)
+    if kind != "plugin":
+        data.update(asset_type="plugin", plugin_type=kind)
+    async_client = httpx.AsyncClient
+    verification = []
+
+    def capture_client(**kwargs):
+        verification.append(kwargs["verify"])
+        return async_client(**kwargs)
+
+    async def handler(request):
+        assert request.url.scheme == "https"
+        return httpx.Response(200, json={"code": 200, "data": data})
+
+    monkeypatch.setattr(httpx, "AsyncClient", capture_client)
+    result = await HubPublishClient(
+        base_url="https://hub.example.test", transport=httpx.MockTransport(handler)
+    ).publish(draft, auth=PublishAuth("user-token"))
+    assert result.asset_id == "asset-1"
+    assert verification == [expected_verify]
+
+
+@pytest.mark.asyncio
 async def test_uploads_zip_with_checksum_and_user_identity(draft):
     received = []
 
@@ -144,16 +189,91 @@ async def test_known_rejections_are_not_retried_or_leaked(draft, status, code):
     assert exc.value.http_status == status
     assert not exc.value.outcome_unknown
     assert exc.value.code == code
-    # A recognized code uses curated local text; the Hub message is never retained.
+    # Known errors must not retain arbitrary Hub text.
     assert exc.value.message == ""
     assert "secret-user-token" not in str(exc.value)
     if status == 429:
         assert exc.value.retry_after == 30
 
 
+@pytest.mark.parametrize("keycloak", [False, True])
+@pytest.mark.parametrize(
+    ("code", "message", "key", "params"),
+    [
+        ("invalid_plugin_config", "详情描述超过数据库字段上限（最大 65535 字节）", "detailBytes", {"limit": "65535"}),
+        ("invalid_plugin_config", "plugin.yaml 中 display_name 长度不得超过 128 个字符",
+         "configLength", {"field": "display_name", "limit": "128"}),
+        ("invalid_plugin_config", "plugin.yaml 配置文件格式错误或缺失：metadata.author 必填",
+         "configRequired", {"field": "metadata.author"}),
+        ("invalid_plugin_config", "plugin.yaml 中 metadata.tags[2] 不得包含逗号", "tagComma", {"index": "2"}),
+        ("invalid_plugin_config", "plugin.yaml 解析失败：secret-user-token", "yamlParse", {}),
+        ("invalid_skill_md", "SKILL.md frontmatter kind 为 swarm 时，roles 至少需要 2 个条目",
+         "rolesMinimum", {"limit": "2"}),
+        ("invalid_skill_md", "SKILL.md frontmatter description 必填且不得为空", "frontmatterDescription", {}),
+        ("invalid_plugin_structure", "插件包结构不符合要求：skill 类型缺少 private/SKILL.md", "missingSkillFile", {}),
+        ("file_too_large", "文件大小超过限制（最大512MB）", "fileMB", {"limit": "512"}),
+        ("zip_too_large", "插件包条目数超过上限（最多 100 个条目）", "zipEntries", {"limit": "100"}),
+        ("skill_limit_exceeded", "您已发布 10 个 Skill，达到发布上限（最多 10 个）",
+         "skillQuota", {"used": "10", "limit": "10"}),
+        ("invalid_plugin_structure", "description must be at most 1024 characters",
+         "skillDescriptionLength", {"limit": "1024"}),
+        ("invalid_plugin_structure", "插件包声明的解压总量超过上限 （512 MB）", "zipMB", {"limit": "512"}),
+        ("invalid_plugin_config", "SKILL.md frontmatter 解析失败：YAML 节点数量超过上限（最大 5000）",
+         "yamlNodes", {"limit": "5000"}),
+        ("validation_error", "SKILL.md frontmatter roles[0] 缺少有效的 id 字段", "roleId", {"index": "0"}),
+        ("invalid_plugin_config", "arbitrary private data", "", {}),
+        ("invalid_plugin_config", "plugin.yaml 中 private-token 长度不得超过 128 个字符", "", {}),
+        ("storage_error", "secret-user-token", "", {}),
+    ],
+)
+def test_hub_validation_guidance(draft, keycloak, code, message, key, params):
+    response = httpx.Response(400, json={"detail": {"error": code, "message": message}})
+    with pytest.raises(PublishUploadError) as exc:
+        HubPublishClient._parse_response(response, bytearray(response.content), draft, keycloak=keycloak)
+    assert exc.value.code == code
+    assert exc.value.message == ""
+    assert exc.value.detail_key == key
+    assert exc.value.detail_params == params
+
+
+@pytest.mark.parametrize("keycloak", [False, True])
+def test_message_only_rejection_preserves_the_localized_reason(draft, keycloak):
+    response = httpx.Response(422, json={"detail": {"error_message": "plugin.yaml 中 metadata.tags 数量不得超过 6 个"}})
+    with pytest.raises(PublishUploadError) as exc:
+        HubPublishClient._parse_response(response, bytearray(response.content), draft, keycloak=keycloak)
+    assert exc.value.code == "hub_request_failed"
+    assert exc.value.detail_key == "tagCount"
+    assert exc.value.detail_params == {"limit": "6"}
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 500])
+def test_hub_error_message_and_status_priority(draft, status):
+    response = httpx.Response(status, json={
+        "error": "invalid_plugin_config", "error_message": "详情描述超过数据库字段上限（最大 8192 字节）",
+    })
+    with pytest.raises(PublishUploadError) as exc:
+        HubPublishClient._parse_response(response, bytearray(response.content), draft, keycloak=True)
+    assert exc.value.detail_key == ("detailBytes" if status in (400, 403) else "")
+    assert exc.value.detail_params == ({"limit": "8192"} if status in (400, 403) else {})
+    assert exc.value.outcome_unknown == (status == 500)
+
+
+@pytest.mark.parametrize("keycloak", [False, True])
+@pytest.mark.parametrize("candidate", ["plugin_type_publish_disabled", "permission_denied", "private_error", None])
+def test_forbidden_preserves_hub_business_errors_only(draft, keycloak, candidate):
+    response = httpx.Response(403, json={"detail": {"error": candidate, "message": "private details"}})
+    raw = bytearray(response.content if candidate else b"not JSON")
+    with pytest.raises(PublishUploadError) as exc:
+        HubPublishClient._parse_response(response, raw, draft, keycloak=keycloak)
+    fallback = "publish_forbidden" if keycloak else "permission_denied"
+    assert exc.value.code == (candidate if candidate == "plugin_type_publish_disabled" else fallback)
+    assert exc.value.message == ""
+    assert exc.value.detail_key == ""
+
+
 @pytest.mark.asyncio
-async def test_unrecognized_rejection_keeps_hub_guidance(draft):
-    """#4753: the Hub names its own conflict, so keep that short guidance for the UI."""
+async def test_visibility_conflict_keeps_localizable_reason(draft):
+    """#4753: use the specific visibility conflict in either UI language."""
 
     async def handler(request):
         return httpx.Response(
@@ -172,10 +292,10 @@ async def test_unrecognized_rejection_keeps_hub_guidance(draft):
     )
     with pytest.raises(PublishUploadError) as exc:
         await client.publish(draft, auth=PublishAuth("secret-user-token"))
-    assert exc.value.code == "hub_request_failed"
+    assert exc.value.code == "visibility_immutable"
     assert exc.value.http_status == 409
     assert not exc.value.outcome_unknown
-    assert exc.value.message == "发布新版本时不能修改 Skill 可见性，请沿用现有设置"
+    assert exc.value.message == ""
 
 
 @pytest.mark.asyncio

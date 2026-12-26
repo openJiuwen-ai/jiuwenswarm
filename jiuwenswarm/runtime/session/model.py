@@ -8,9 +8,19 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from jiuwenswarm.common.schema.agent import AgentRequest
 
 TEAM_EXECUTION_CONTEXT_METADATA_KEY = "_team_execution_context"
+
+# ``chat.interrupt`` params injected in-process by AgentRuntime before the
+# Team pause request falls back to the adapter path. They bind the compat
+# pause to the generation and Team rounds the runtime snapshotted, so a
+# round admitted afterwards is never paused by a stale request.
+TEAM_PAUSE_FENCE_GENERATION_PARAM = "_team_pause_fence_generation"
+TEAM_PAUSE_FENCE_REQUEST_IDS_PARAM = "_team_pause_fence_request_ids"
 
 # ``chat.send`` requests carrying this truthy param attach a response
 # subscription to an already-running Team Session without submitting input.
@@ -25,16 +35,11 @@ class NoControlTargetError(RuntimeError):
     """
 
 
-class AnswerInFlightError(NoControlTargetError):
-    """The same answer is already being delivered; that delivery settles what it answers."""
+class PermissionCardExpiredError(NoControlTargetError):
+    """A claimed manual Web answer no longer has its original SDK pause."""
 
-
-class NoControlTargetError(RuntimeError):
-    """No execution of the Session can take an answer.
-
-    None waits on the interactions it names, or the same answer is already
-    being delivered.
-    """
+    def __init__(self) -> None:
+        super().__init__("permission_card_expired")
 
 
 class AnswerInFlightError(NoControlTargetError):
@@ -77,6 +82,7 @@ class SessionWorkKind(str, Enum):
     CHAT_UNARY = "chat_unary"
     CHAT_STREAM = "chat_stream"
     SESSION_MESSAGE = "session_message"
+    BACKGROUND_NOTIFICATION = "background_notification"
     GOAL_STREAM = "goal_stream"
     GOAL_CONTROL = "goal_control"
     GOAL_ATTACH = "goal_attach"
@@ -93,6 +99,7 @@ class SessionWorkKind(str, Enum):
             SessionWorkKind.CHAT_UNARY,
             SessionWorkKind.CHAT_STREAM,
             SessionWorkKind.SESSION_MESSAGE,
+            SessionWorkKind.BACKGROUND_NOTIFICATION,
         }
 
     @property
@@ -101,6 +108,10 @@ class SessionWorkKind(str, Enum):
             SessionWorkKind.CHAT_UNARY,
             SessionWorkKind.CHAT_STREAM,
         }
+
+
+class ExecutionWaitKind(str, Enum):
+    USER_INPUT = "user_input"
 
 
 class SessionExecutionState(str, Enum):
@@ -194,6 +205,7 @@ class SessionExecutionHandle:
     # The interactions (questions, approvals, ...) this execution's pause emitted;
     # an answer to any of them resumes it.
     waiting_control_ids: frozenset[str] = frozenset()
+    answered_control_ids: frozenset[str] = frozenset()
     state: SessionExecutionState = SessionExecutionState.QUEUED
     created_at: float = field(default_factory=time.monotonic)
     started_at: float | None = None
@@ -202,8 +214,17 @@ class SessionExecutionHandle:
     cancellation_requested: bool = False
     task: asyncio.Task[Any] | None = field(default=None, repr=False)
     agent: Any = field(default=None, repr=False)
+    permission_delivery: AgentRequest | None = field(default=None, repr=False)
+    local_web_approvals: dict[str, dict] = field(default_factory=dict, repr=False)
     terminal_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     retain_owner_task: bool = field(default=False, repr=False)
+    user_input_ids: frozenset[str] = frozenset()
+
+    @property
+    def control_wait_kind(self) -> ExecutionWaitKind | None:
+        if self.waiting_control_ids and self.waiting_control_ids <= self.user_input_ids:
+            return ExecutionWaitKind.USER_INPUT
+        return None
 
     def snapshot(self) -> SessionExecutionSnapshot:
         return SessionExecutionSnapshot(
@@ -218,6 +239,8 @@ class SessionExecutionHandle:
             root_work_kind=self.root_work_kind,
             root_request_id=self.root_request_id,
             waiting_control_ids=self.waiting_control_ids,
+            wait_kind=self.control_wait_kind if self.state is SessionExecutionState.WAITING_FOR_CONTROL else None,
+            answered_control_ids=self.answered_control_ids,
             state=self.state,
             created_at=self.created_at,
             started_at=self.started_at,
@@ -246,6 +269,8 @@ class SessionExecutionSnapshot:
     finished_at: float | None
     error: str | None
     cancellation_requested: bool
+    answered_control_ids: frozenset[str] = frozenset()
+    wait_kind: ExecutionWaitKind | None = None
 
 
 @dataclass(frozen=True, slots=True)

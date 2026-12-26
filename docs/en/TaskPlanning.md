@@ -8,6 +8,8 @@ For long, shifting tasks, users need to **interrupt**, **insert new work**, and 
 
 Complex requests are split into subtasks and tracked with built-in todo tools. After each subtask, state updates so progress stays visible. **openJiuwen** interrupt/resume and scheduling help insert urgent items or new goals without breaking the overall flow.
 
+If a todo update is still being written when you reopen or refresh a session, history loading will briefly wait for the update. If the file remains busy, the todo panel keeps its current state until a live update or a later refresh.
+
 ## Todo tools
 
 JiuwenSwarm provides a series of tools covering the full task management workflow. Tasks are persisted as JSON in `workspace/todo/{session_id}/todo.json`, isolated per session with safe concurrent access.

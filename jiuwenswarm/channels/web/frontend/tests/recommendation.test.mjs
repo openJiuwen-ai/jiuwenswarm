@@ -376,7 +376,17 @@ function dynamicSlateResponse(sessionId, tag, count = 4, projectId = null) {
 
 async function mountWelcome(
   sessionId,
-  { holdResponses = false, staleAlias = null, onSendMessage = () => {}, topicStarterProjectId = null, isConnected = true, visibility = 'visible', onRender = null, onOpenGeneralSettings = () => {} } = {},
+  {
+    holdResponses = false,
+    staleAlias = null,
+    onSendMessage = () => {},
+    topicStarterProjectId = null,
+    topicRecommendationEnabled,
+    isConnected = true,
+    visibility = 'visible',
+    onRender = null,
+    onOpenGeneralSettings = () => {},
+  } = {},
 ) {
   pageVisibility = visibility;
   sent.length = 0;
@@ -397,6 +407,9 @@ async function mountWelcome(
     onSendMessage,
     onOpenGeneralSettings,
     topicStarterProjectId,
+    ...(topicRecommendationEnabled !== undefined
+      ? { topicRecommendationEnabled }
+      : {}),
     isConnected,
   };
   function WelcomePage() {
@@ -442,7 +455,7 @@ function scopeParams(request) {
   return scope;
 }
 
-test('enterprise skips topic UI, reads, subscriptions and foreground checks', async () => {
+test('enterprise skips topic UI when recommendation template disables topics', async () => {
   const previousEdition = window.__JIUWENSWARM_EDITION__;
   const originalOn = webClient.on;
   const subscriptions = [];
@@ -453,7 +466,10 @@ test('enterprise skips topic UI, reads, subscriptions and foreground checks', as
   };
   let panel;
   try {
-    panel = await mountWelcome('enterprise-topic-disabled', { holdResponses: true });
+    panel = await mountWelcome('enterprise-topic-disabled', {
+      holdResponses: true,
+      topicRecommendationEnabled: false,
+    });
     await panel.rerender({ isConnected: false });
     await panel.rerender({ isConnected: true });
     await setPageVisibility('hidden');
@@ -464,6 +480,58 @@ test('enterprise skips topic UI, reads, subscriptions and foreground checks', as
   } finally {
     if (panel) await panel.unmount();
     webClient.on = originalOn;
+    if (previousEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+    else window.__JIUWENSWARM_EDITION__ = previousEdition;
+  }
+});
+
+test('enterprise shows topic UI when recommendation template enables topics', async () => {
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  const originalOn = webClient.on;
+  const subscriptions = [];
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  webClient.on = function (event, handler) {
+    subscriptions.push(event);
+    return originalOn.call(this, event, handler);
+  };
+  let panel;
+  try {
+    panel = await mountWelcome('enterprise-topic-enabled', {
+      holdResponses: true,
+      topicRecommendationEnabled: true,
+    });
+    await panel.rerender({ isConnected: true });
+    assert.ok(document.querySelector('[data-testid="chat-panel-welcome-suggestions"]'));
+    assert.ok(subscriptions.some((event) => event.startsWith('topic_starters.')));
+  } finally {
+    if (panel) await panel.unmount();
+    webClient.on = originalOn;
+    if (previousEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+    else window.__JIUWENSWARM_EDITION__ = previousEdition;
+  }
+});
+
+test('first-message progress remains visible when a draft already contains a local timeline entry', async () => {
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  const panel = await mountWelcome('new');
+  const status = () => document.querySelector('[data-testid="chat-panel-first-message-status"]');
+  try {
+    assert.equal(status(), null);
+    await panel.rerender({ startingFirstConversation: true, isProcessing: true });
+    assert.ok(status().closest('[data-testid="chat-panel-welcome"]'));
+    await react.act(async () => {
+      useChatStore.getState().addMessage('new', {
+        id: 'local-command-feedback', role: 'system', content: 'No goal is running', timestamp: new Date().toISOString(),
+      });
+    });
+    assert.equal(document.querySelector('[data-testid="chat-panel-welcome"]'), null);
+    assert.equal(status().getAttribute('role'), 'status');
+    await panel.rerender({ startingFirstConversation: false, isProcessing: false });
+    assert.equal(status(), null);
+  } finally {
+    await panel.unmount();
+    useChatStore.getState().removeRuntime('new');
     if (previousEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
     else window.__JIUWENSWARM_EDITION__ = previousEdition;
   }
@@ -740,6 +808,167 @@ test('disabled homepage keeps preset cards and links to General; enabling refres
   }
 });
 
+test('enterprise welcome does not link to General when topic recommendation is disabled', async () => {
+  const previousEdition = dom.window.__JIUWENSWARM_EDITION__;
+  dom.window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  const panel = await mountWelcome('sess-enterprise-topic-off', {
+    holdResponses: true,
+    topicRecommendationEnabled: true,
+  });
+  try {
+    await react.act(async () => liveSocket.reply(
+      starterRequests().at(-1).id,
+      dynamicSlateResponse('sess-enterprise-topic-off', 'ON'),
+    ));
+    await react.act(settle);
+    await react.act(async () => liveSocket.onmessage({ data: JSON.stringify({
+      type: 'event', event: 'topic_starters.control_changed', payload: { enabled: false },
+    }) }));
+    const suggestion = document.querySelector('[data-testid="chat-panel-welcome-suggestion"]');
+    if (suggestion) {
+      await react.act(async () => suggestion.dispatchEvent(
+        new window.MouseEvent('mouseover', { bubbles: true }),
+      ));
+    }
+    assert.equal(visibleSuggestionTitles().length, 0);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-heading"]'), null);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-disabled-hint"]'), null);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-general-settings"]'), null);
+  } finally {
+    if (previousEdition === undefined) delete dom.window.__JIUWENSWARM_EDITION__;
+    else dom.window.__JIUWENSWARM_EDITION__ = previousEdition;
+    await panel.unmount();
+  }
+});
+
+test('enterprise welcome hides cards when topic_starters.get reports disabled', async () => {
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  const panel = await mountWelcome('sess-enterprise-topic-get-off', {
+    holdResponses: true,
+    topicRecommendationEnabled: true,
+  });
+  try {
+    await react.act(async () => liveSocket.reply(starterRequests().at(-1).id, {
+      available: false,
+      preparation_state: 'disabled',
+      reason: 'disabled',
+    }));
+    await react.act(settle);
+    assert.equal(visibleSuggestionTitles().length, 0);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-heading"]'), null);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-configuration-hint"]'), null);
+    assert.equal(document.querySelector('[data-testid="chat-panel-recommendation-preparation-state"]'), null);
+  } finally {
+    await panel.unmount();
+    if (previousEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+    else window.__JIUWENSWARM_EDITION__ = previousEdition;
+  }
+});
+
+test('enterprise welcome stays silent for missing_configuration without settings hint', async () => {
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  const panel = await mountWelcome('sess-enterprise-missing-config', {
+    holdResponses: true,
+    topicRecommendationEnabled: true,
+  });
+  try {
+    await react.act(async () => liveSocket.reply(starterRequests().at(-1).id, {
+      available: false,
+      preparation_state: 'missing_configuration',
+      reason: 'missing_configuration',
+    }));
+    await react.act(settle);
+    assert.ok(document.querySelector('[data-testid="chat-panel-welcome-suggestions"]'));
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-configuration-hint"]'), null);
+    assert.equal(document.querySelector('[data-testid="chat-panel-recommendation-preparation-state"]'), null);
+    assert.equal(document.body.textContent.includes('暂不可用'), false);
+    assert.equal(document.body.textContent.includes('unavailable'), false);
+  } finally {
+    await panel.unmount();
+    if (previousEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+    else window.__JIUWENSWARM_EDITION__ = previousEdition;
+  }
+});
+
+test('hovering the bee preserves the visible recommendation hint until it hides', async () => {
+  const panel = await mountWelcome('sess-bee-hint-hover', { holdResponses: true });
+  try {
+    await react.act(async () => liveSocket.reply(starterRequests().at(-1).id, {
+      ...dynamicSlateResponse('sess-bee-hint-hover', 'PRESET'), preparation_state: 'disabled',
+    }));
+    await react.act(settle);
+    const bubble = document.querySelector('[data-testid="chat-panel-welcome-banner-bubble"]');
+    const bee = document.querySelector('.chat-welcome__banner--bee');
+    await react.act(async () => document.querySelector('[data-testid="chat-panel-welcome-suggestion"]').dispatchEvent(
+      new window.MouseEvent('mouseover', { bubbles: true }),
+    ));
+    const hint = document.querySelector('[data-testid="chat-panel-topic-disabled-hint"]');
+    assert.ok(hint);
+    const content = bubble.textContent;
+    await react.act(async () => bee.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true })));
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-disabled-hint"]'), hint);
+    assert.equal(bubble.textContent, content);
+    await react.act(async () => bee.dispatchEvent(new window.MouseEvent('mouseout', { bubbles: true })));
+    await react.act(async () => new Promise(resolve => setTimeout(resolve, 3100)));
+    assert.equal(bubble.classList.contains('chat-welcome__banner--bubble--visible'), false);
+    await react.act(async () => bee.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true })));
+    assert.equal(bubble.classList.contains('chat-welcome__banner--bubble--visible'), true);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-disabled-hint"]'), null);
+    assert.notEqual(bubble.textContent, content);
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test('a disabled recommendation bubble stays unchanged while switching projects', async () => {
+  const frames = [];
+  let capture = false;
+  const bubble = () => document.querySelector('[data-testid="chat-panel-welcome-banner-bubble"]');
+  const panel = await mountWelcome('sess-disabled-project-switch', {
+    holdResponses: true,
+    onRender: () => {
+      if (capture) frames.push({ text: bubble()?.textContent, className: bubble()?.className });
+    },
+  });
+  try {
+    await react.act(async () => liveSocket.reply(starterRequests().at(-1).id, {
+      ...dynamicSlateResponse('sess-disabled-project-switch', 'PRESET'), preparation_state: 'disabled',
+    }));
+    await react.act(settle);
+    await react.act(async () => document.querySelector('[data-testid="chat-panel-welcome-suggestion"]').dispatchEvent(
+      new window.MouseEvent('mouseover', { bubbles: true }),
+    ));
+    const hint = document.querySelector('[data-testid="chat-panel-topic-disabled-hint"]');
+    assert.ok(hint);
+    const expected = { text: bubble().textContent, className: bubble().className };
+    capture = true;
+    await panel.rerender({ topicStarterProjectId: 'project-a' });
+    const staleRequest = starterRequests().at(-1);
+    await panel.rerender({ topicStarterProjectId: 'project-b' });
+    await react.act(async () => liveSocket.reply(staleRequest.id, {
+      ...dynamicSlateResponse('sess-disabled-project-switch', 'STALE', 4, 'project-a'), preparation_state: 'disabled',
+    }));
+    await react.act(settle);
+    await react.act(async () => liveSocket.reply(starterRequests().at(-1).id, {
+      ...dynamicSlateResponse('sess-disabled-project-switch', 'CURRENT', 4, 'project-b'), preparation_state: 'disabled',
+    }));
+    await react.act(settle);
+    assert.ok(frames.length > 0);
+    for (const frame of frames) assert.deepEqual(frame, expected, 'the bubble must keep its content and animation classes');
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-disabled-hint"]'), hint);
+    capture = false;
+    await react.act(async () => liveSocket.onmessage({ data: JSON.stringify({
+      type: 'event', event: 'topic_starters.control_changed', payload: { enabled: true },
+    }) }));
+    await react.act(settle);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-disabled-hint"]'), null);
+  } finally {
+    await panel.unmount();
+  }
+});
+
 test('enabled recommendations show a shared unavailable hint without settings CTA', async () => {
   for (const state of ['missing_configuration', 'provider_unavailable']) {
     const panel = await mountWelcome(`sess-enabled-${state}`, {
@@ -784,6 +1013,67 @@ test('project new-chat requests and accepts only its selected project pool', asy
     });
     await react.act(settle);
     assert.deepEqual(visibleSuggestionTitles(), ['PROJECT-title-0', 'PROJECT-title-1', 'PROJECT-title-2', 'PROJECT-title-3']);
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test('project switches omit loading hints and ignore stale pool replies', async () => {
+  const panel = await mountWelcome('sess-project-loading', { holdResponses: true });
+  const loading = () => document.querySelector('[data-testid="chat-panel-topic-loading"]');
+  try {
+    assert.equal(loading(), null);
+    await react.act(async () => liveSocket.reply(starterRequests().at(-1).id,
+      dynamicSlateResponse('sess-project-loading', 'GLOBAL')));
+    await react.act(settle);
+    assert.equal(loading(), null);
+    for (const projectId of ['project-a', 'project-b', null]) {
+      await panel.rerender({ topicStarterProjectId: projectId });
+      assert.equal(loading(), null, 'scope changes must not show a loading hint');
+      assert.deepEqual(visibleSuggestionTitles(), [], 'previous project cards must not remain visible');
+      const request = starterRequests().at(-1);
+      if (projectId === 'project-a') {
+        await panel.rerender({ topicStarterProjectId: 'project-skipped' });
+        const current = starterRequests().at(-1);
+        await react.act(async () => liveSocket.reply(request.id,
+          dynamicSlateResponse('sess-project-loading', 'STALE', 4, projectId)));
+        await react.act(settle);
+        assert.equal(loading(), null);
+        assert.deepEqual(visibleSuggestionTitles(), []);
+        await react.act(async () => liveSocket.reply(current.id,
+          dynamicSlateResponse('sess-project-loading', 'CURRENT', 4, 'project-skipped')));
+      } else {
+        await react.act(async () => liveSocket.reply(request.id,
+          dynamicSlateResponse('sess-project-loading', 'CURRENT', 4, projectId)));
+      }
+      await react.act(settle);
+      assert.equal(loading(), null);
+      assert.equal(visibleSuggestionTitles().length, 4);
+    }
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test('unavailable and failed pool reads do not introduce loading hints', async () => {
+  const panel = await mountWelcome('sess-project-loading-error', { holdResponses: true });
+  const loading = () => document.querySelector('[data-testid="chat-panel-topic-loading"]');
+  try {
+    await react.act(async () => liveSocket.reply(starterRequests().at(-1).id, {
+      available: false, preparation_state: 'preparing', reason: 'v6_pool_miss',
+    }));
+    await react.act(settle);
+    assert.equal(loading(), null);
+    assert.ok(document.querySelector('[data-testid="chat-panel-recommendation-preparation-state"]'));
+    await panel.rerender({ topicStarterProjectId: 'project-error' });
+    assert.equal(loading(), null);
+    await react.act(async () => liveSocket.onmessage({ data: JSON.stringify({
+      type: 'res', id: starterRequests().at(-1).id, ok: false,
+      error: { code: 'UNAVAILABLE', message: 'pool read failed' },
+    }) }));
+    await react.act(settle);
+    assert.equal(loading(), null);
+    assert.equal(visibleSuggestionTitles().length, 0);
   } finally {
     await panel.unmount();
   }

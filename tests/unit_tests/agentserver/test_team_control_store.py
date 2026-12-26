@@ -144,9 +144,12 @@ def test_delete_entity_cascades_memberships(store):
 
 
 def test_owner_identity_scope():
-    assert OWNER.same_scope(MEMBER)
-    assert not OWNER.same_scope(STRANGER)
-    assert OWNER.as_dict() == {"user_id": "u-owner", "group_id": "g1", "bot_id": "b1"}
+    owner = OwnerIdentity(user_id="u-owner", group_id="g1", bot_id="b1")
+    assert owner.same_scope(MEMBER)
+    assert not owner.same_scope(STRANGER)
+    assert owner.as_dict() == {
+        "user_id": "u-owner", "group_id": "g1", "bot_id": "b1",
+    }
 
 
 def _mysql_settings_env(monkeypatch) -> None:

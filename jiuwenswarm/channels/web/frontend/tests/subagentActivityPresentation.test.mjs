@@ -239,3 +239,72 @@ test('keeps thinking collapsed preview bounded and empty for empty summaries', (
     activity('thinking-empty', 2, { summary: '' }),
   ])[0]), '');
 });
+
+test('uses the authoritative todo_write snapshot for conflicts and clearing', () => {
+  const result = (sequence, todos, conflict = false) => activity(String(sequence), sequence, {
+    kind: 'tool_result',
+    tool_name: 'todo_write',
+    summary: JSON.stringify({ revision: 'current', conflict }).slice(0, 20),
+    todo_snapshot: todos,
+  });
+  const first = result(1, [{ id: 'one', content: 'First', status: 'in_progress' }]);
+  const conflict = result(2, [{ id: 'one', content: 'First', status: 'completed' }], true);
+  assert.equal(extractSubagentTasks([first, conflict])[0].status, 'completed');
+  assert.deepEqual(extractSubagentTasks([first, conflict, result(3, [])]), []);
+});
+
+// Shell results no longer start with a `Command:` echo, so the preview must read the command from the call.
+function shellPreview(callSummary, resultSummary = 'Stdout: a\n\nStderr: (empty)\nExit Code: 0') {
+  const call = activity('call-shell', 1, {
+    kind: 'tool_call',
+    tool_name: 'bash',
+    tool_call_id: 'shell-1',
+    summary: callSummary,
+  });
+  const result = activity('result-shell', 2, {
+    kind: 'tool_result',
+    tool_name: 'bash',
+    tool_call_id: 'shell-1',
+    summary: resultSummary,
+  });
+  return getSubagentActivityPreview({ activity: call, activities: [call, result], summary: callSummary, count: 1 });
+}
+
+test('ambiguous dict summaries preserve the result or original summary', () => {
+  for (const summary of [
+    'bash(command=echo ...)',
+    'bash(command=echo a, name=report)',
+    'bash(command=echo {"command":"example"}, description=demo)',
+  ]) {
+    assert.equal(shellPreview(summary, 'Content: actual output'), 'actual output');
+    assert.equal(shellPreview(summary, ''), summary);
+  }
+});
+
+test('reads the shell command from a JSON call summary cut off before its closing quote', () => {
+  assert.equal(shellPreview('bash({"command": "python -c \\"print(1)\\"; echo done'), 'python -c "print(1)"; echo done');
+  assert.equal(shellPreview('bash({"command": "echo one\\ntwo...'), 'echo one\ntwo');
+  assert.equal(shellPreview('bash({"command": "echo a\\...'), 'echo a');
+  assert.equal(shellPreview('bash({"command": "echo a\\\\...'), 'echo a\\');
+});
+
+test('keeps reading complete JSON call summaries and falls back to the result without a call', () => {
+  assert.equal(shellPreview('bash({"command": "echo hi"})'), 'echo hi');
+  assert.equal(shellPreview('bash({"command": "echo hi", "description": "greet"})'), 'echo hi');
+
+  const resultOnly = groupSubagentActivities([
+    activity('result-only', 1, {
+      kind: 'tool_result',
+      tool_name: 'bash',
+      tool_call_id: 'shell-2',
+      summary: 'Stdout: total 0\n\nStderr: (empty)\nExit Code: 0',
+    }),
+  ]);
+  assert.equal(getSubagentActivityPreview(resultOnly[0]), 'Stdout: total 0');
+});
+
+test('complete commands preserve literal ellipses and nested JSON text', () => {
+  for (const command of ['echo ...', 'echo a, name=report', 'echo {"command":"example"}']) {
+    assert.equal(shellPreview('bash(' + JSON.stringify({ command }) + ')'), command);
+  }
+});

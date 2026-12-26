@@ -28,6 +28,7 @@ import type {
   OtlpExportTraceServiceRequest, OtlpSpan, OtlpSpanEvent,
 } from '../shared/otlp.ts'
 import type {
+  TrajectoryGoalAssessment,
   TrajectoryPromptSnapshot,
   TrajectoryDiagnostic,
   TrajectoryGroupModel,
@@ -750,6 +751,10 @@ function isTool(span: ProjectedSpan): boolean {
   return span.span.name.startsWith('tool.') || span.span.name.startsWith('execute_tool')
 }
 
+function isModelRequest(span: ProjectedSpan): boolean {
+  return recordKind(span) === 'model_request'
+}
+
 function isRoutedAskUserResult(
   span: ProjectedSpan,
   root: ProjectedSpan | undefined,
@@ -800,6 +805,63 @@ function spanCellBase(span: ProjectedSpan, suffix: string): Pick<
       ? {}
       : { requestRecordId: requestRecordIdentity(span) }),
   }
+}
+
+function modelRequestSummary(span: ProjectedSpan): string {
+  const sequence = positiveSafeInteger(span.attributes.modelRequestDispatchSequence)
+  const body = object(span.attributes.modelRequestBody)
+  const hint = object(body?.agent_hint)
+  const contextManagement = object(hint?.context_management)
+  const edits = Array.isArray(contextManagement?.edits) ? contextManagement.edits : []
+  const edit = object(edits[0])
+  const action = typeof edit?.type === 'string' ? edit.type : undefined
+  const target = typeof edit?.target === 'string' ? edit.target : undefined
+  const prefix = sequence === undefined ? 'Request' : `Request #${sequence}`
+  if (action === undefined) return `${prefix} · Affinity inference`
+  const actionLabel = action.charAt(0).toUpperCase() + action.slice(1)
+  const targetLabel = target === undefined
+    ? ''
+    : ` → ${target.charAt(0).toUpperCase() + target.slice(1)}`
+  const outcome = span.attributes.modelRequestOperationStatus
+  const elapsed = outcome === undefined ? null : durationSeconds(span)
+  const durationLabel = elapsed === null
+    ? undefined
+    : elapsed < 1
+      ? `${Math.max(1, Math.round(elapsed * 1000))} ms`
+      : `${elapsed.toFixed(elapsed < 10 ? 2 : 1)} s`
+  const resultLabel = outcome === undefined ? undefined : outcome ? 'Success' : 'Failed'
+  return [
+    `${prefix} · ${actionLabel}${targetLabel}`,
+    resultLabel,
+    durationLabel,
+  ].filter(Boolean).join(' · ')
+}
+
+function modelRequestCell(span: ProjectedSpan): TrajectoryCell {
+  const body = span.attributes.modelRequestBody
+  const dispatchSequence = positiveSafeInteger(span.attributes.modelRequestDispatchSequence)
+  return {
+    ...spanCellBase(span, 'model-request'),
+    kind: 'agent_hint',
+    requestless: true,
+    text: modelRequestSummary(span),
+    inputDetail: body === undefined ? undefined : JSON.stringify(body, null, 2),
+    messageSource: {
+      kind: 'agent_hint_request',
+      dispatchSequence,
+      inputRef: span.attributes.modelRequestInputRef,
+      management: span.attributes.modelRequestManagement === true,
+    },
+    ...(dispatchSequence === undefined ? {} : { sourceSeq: dispatchSequence }),
+    agentHintManagement: span.attributes.modelRequestManagement === true,
+    agentHintOperationStatus: span.attributes.modelRequestOperationStatus,
+    agentHintFailureReason: span.attributes.modelRequestFailureReason,
+  }
+}
+
+function modelRequestGroup(turn: MutableTurn, span: ProjectedSpan): MutableGroup {
+  const step = positiveSafeInteger(span.attributes.stepNumber) ?? 1
+  return group(turn, step, span.attributes.stepId, startedAt(span))
 }
 
 // How a turn that ended in failure is shown. A native run records the failure
@@ -1440,6 +1502,7 @@ function projectInferenceInputs(
   for (const seed of lineageSeeds) {
     const span = soleSpan(seed.record)
     const attributes = normalizeTrajectoryAttributes(span.attributes)
+    if (attributes.requestPurpose === 'goal_assessment') continue
     const sessionKey = behaviorSessionKey({ attributes, traceId: span.traceId }, [])
     previousOutputsBySession.set(sessionKey, structuredMessages(attributes.outputMessages))
     if (seed.handledByV2) continue
@@ -1598,7 +1661,7 @@ function compactionGroups(
 
 function requestFor(
   span: ProjectedSpan,
-  purpose: 'assistant' | 'compaction',
+  purpose: 'assistant' | 'compaction' | 'goal_assessment',
   rootAttributes: NormalizedTrajectoryAttributes | undefined,
   sessionCumulativeUsageByRequestIdentity: ReadonlyMap<string, TrajectoryUsage> | undefined,
 ): TrajectoryRequest {
@@ -1611,7 +1674,7 @@ function requestFor(
     // The request's own record, so its raw data stays reachable from the
     // request detail even when no row in the trajectory carries it.
     traceDetail: span.request,
-    group: purpose === 'compaction' ? 'Compaction' : `Step ${step}`,
+    group: purpose === 'goal_assessment' ? 'Goal assessment' : purpose === 'compaction' ? 'Compaction' : `Step ${step}${span.attributes.goalId === undefined ? '' : ` · Goal #${nonNegativeSafeInteger(span.attributes.goalAttemptNumber) ?? '—'}`}`,
     number: requestNumber,
     status: status(span),
     startedAt: startedAt(span),
@@ -1919,6 +1982,11 @@ function preModelPreparationOrder(cell: TrajectoryCell): number | undefined {
 }
 
 function compareTrajectoryCells(left: TrajectoryCell, right: TrajectoryCell): number {
+  if (left.kind === 'agent_hint' && right.kind === 'agent_hint'
+    && left.sourceSeq !== undefined && right.sourceSeq !== undefined) {
+    const dispatchOrder = left.sourceSeq - right.sourceSeq
+    if (dispatchOrder !== 0) return dispatchOrder
+  }
   const leftPreparationOrder = preModelPreparationOrder(left)
   const rightPreparationOrder = preModelPreparationOrder(right)
   if ((leftPreparationOrder === 2 || rightPreparationOrder === 2)
@@ -1996,7 +2064,9 @@ export function projectOtelTrajectory(
     [...subject.handledInferenceIds]
   )))
   const turnIndex = resolveTurns(records, options.checkpoint?.turns)
-  const spans = normalize(legacyRecords, options, turnIndex)
+  const allSpans = normalize(legacyRecords, options, turnIndex)
+  const assessmentSpans = allSpans.filter(span => isInference(span) && span.attributes.requestPurpose === 'goal_assessment')
+  const spans = allSpans.filter(span => span.attributes.requestPurpose !== 'goal_assessment')
   const mutableTurns = new Map<string, MutableTurn>()
   const requests: TrajectoryRequest[] = []
   const inputProjection = projectInferenceInputs(spans, v2InferenceIds, options.checkpoint?.lineage ?? [])
@@ -2040,6 +2110,7 @@ export function projectOtelTrajectory(
   // made none of these ran outside every turn.
   const conversationTurnKeys = new Set<string>()
   const toolSchemaByTurnAndName = new Map<string, string>()
+  const lifecycleRequests: ProjectedSpan[] = []
   const inferenceById = new Map(spans.filter(isInference).flatMap((span): Array<[
     string,
     ProjectedSpan,
@@ -2061,9 +2132,17 @@ export function projectOtelTrajectory(
   }
 
   for (const span of spans) {
+    if (isModelRequest(span) && span.attributes.modelRequestManagement === true) {
+      lifecycleRequests.push(span)
+      continue
+    }
     const turn = mutableTurns.get(span.turnKey) ?? { turn: span.turn, groups: new Map() }
     mutableTurns.set(span.turnKey, turn)
     const step = positiveSafeInteger(span.attributes.stepNumber) ?? 1
+    if (isModelRequest(span)) {
+      modelRequestGroup(turn, span).cells.push(modelRequestCell(span))
+      continue
+    }
     if (isInference(span)) {
       const purpose = span.attributes.requestPurpose
       if (purpose === 'compaction') {
@@ -2087,6 +2166,9 @@ export function projectOtelTrajectory(
       }
       conversationTurnKeys.add(span.turnKey)
       const target = group(turn, step, span.attributes.stepId, startedAt(span))
+      if (span.attributes.goalId !== undefined) {
+        target.title = `Step ${step} · Goal #${nonNegativeSafeInteger(span.attributes.goalAttemptNumber) ?? '—'}`
+      }
       const inputs = inputProjection.inputsBySpanId.get(span.span.spanId)
         ?? { messages: [], prompts: [] }
       target.cells.push(
@@ -2229,6 +2311,15 @@ export function projectOtelTrajectory(
   const turns: TrajectoryTurnModel[] = []
   const turnEntries: TimedTurnEntry[] = []
   const betweenTurnEntries: TimedTurnEntry[] = []
+  for (const span of lifecycleRequests.sort(comparePhysicalInference)) {
+    betweenTurnEntries.push({
+      startedAt: span.startTimeUnixNano,
+      model: {
+        turn: null,
+        groups: [{ title: 'KVC Lifecycle', cells: [modelRequestCell(span)] }],
+      },
+    })
+  }
   const orderedTurns = [...mutableTurns.entries()]
     .sort((left, right) => left[1].turn - right[1].turn || left[0].localeCompare(right[0]))
   for (const [turnKey, turn] of orderedTurns) {
@@ -2309,8 +2400,27 @@ export function projectOtelTrajectory(
     ...inputProjection.diagnostics,
   ]
 
+  const goalAssessments: TrajectoryGoalAssessment[] = assessmentSpans.map(span => {
+    // Each assessor request owns its input baseline; it never contributes to execution deltas.
+    const inputs = projectInferenceInputs([span], new Set(), []).inputsBySpanId.get(span.span.spanId)
+      ?? { messages: [], prompts: [] }
+    const answer = assistantCell(span)
+    const assessment = object(parsedJson(answer.outputDetail ?? answer.text ?? ''))
+    const result = assessment?.status
+    return {
+      id: span.attributes.goalAssessmentId ?? spanIdentity(span),
+      goalId: span.attributes.goalId,
+      attempt: nonNegativeSafeInteger(span.attributes.goalAttemptNumber),
+      strategy: span.attributes.goalStrategy,
+      ...(result === 'complete' || result === 'continue' || result === 'blocked' ? { result } : {}),
+      request: requestFor(span, 'goal_assessment', rootByTrace.get(span.traceId)?.attributes, options.sessionCumulativeUsageByRequestIdentity),
+      turns: [{ turn: span.turn, groups: [{ title: 'Goal assessment', cells: [...inputCells(span, inputs), answer] }] }],
+    }
+  })
+
   return {
     turns,
+    ...(goalAssessments.length === 0 ? {} : { goalAssessments }),
     requests: finalizeRequests(requests),
     ...(diagnostics.length === 0 ? {} : { diagnostics }),
   }

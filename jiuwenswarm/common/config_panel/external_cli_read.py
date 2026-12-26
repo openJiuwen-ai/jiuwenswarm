@@ -64,6 +64,12 @@ def flatten_external_cli_agents_for_config_panel(raw: dict[str, Any]) -> dict[st
     histories: Any = raw
     for segment in ("modes", "team", "jiuwen_team", "external_cli_path_histories"):
         histories = histories.get(segment) if isinstance(histories, dict) else None
+    # Disabled agents keep no list entry; this node preserves whether their
+    # last disable was in builtin mode so re-enabling can restore it instead
+    # of falling back to the path history's local CLI (#6753).
+    disabled_modes: Any = raw
+    for segment in ("modes", "team", "jiuwen_team", "external_cli_disabled_modes"):
+        disabled_modes = disabled_modes.get(segment) if isinstance(disabled_modes, dict) else None
     configured: dict[str, dict[str, str]] = {}
     if isinstance(agents, list):
         for item in agents:
@@ -83,6 +89,8 @@ def flatten_external_cli_agents_for_config_panel(raw: dict[str, Any]) -> dict[st
         cli_path = entry.get("cli_path", "") if entry is not None else ""
         # The uploaded executable is the custom agent's built-in CLI choice.
         builtin = entry is not None and cli_path in {"", _uploaded_cli_path(cli_agent)}
+        if entry is None:
+            builtin = isinstance(disabled_modes, dict) and bool(disabled_modes.get(cli_agent))
         history = histories.get(cli_agent) if isinstance(histories, dict) else None
         # Keep the first occurrence so a hand-edited config cannot show
         # duplicate dropdown options.

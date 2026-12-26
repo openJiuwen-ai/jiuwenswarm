@@ -24,110 +24,52 @@ def _log_preparation_stage(stage: str, began: float) -> None:
 
 def _configure_openjiuwen_logging() -> None:
     """Install OpenJiuwen logging after the Worker IPC socket is listening."""
-    from openjiuwen.core.common.logging import LogManager
+    from jiuwenswarm.common.paths import get_env_file, get_worker_logs_dir
+    from jiuwenswarm.common.utils import (
+        _attach_jiuwen_file_handlers,
+        apply_free_search_runtime_defaults,
+        configure_openjiuwen_logging,
+        keep_permission_results_out_of_the_common_file,
+    )
 
     from jiuwenswarm.common.media_capability_config import (
         migrate_media_capability_switches,
-    )
-    from jiuwenswarm.common.utils import (
-        apply_free_search_runtime_defaults,
-        get_env_file,
-        get_root_dir,
     )
 
     migrate_media_capability_switches(get_env_file())
     apply_free_search_runtime_defaults()
 
-    _logging_yaml = get_root_dir() / "config" / "logging.yaml"
-    if _logging_yaml.exists():
-        from openjiuwen.core.common.logging.log_config import configure_log
+    # 企业版冷加载记下合法 harness 时，根级别以该值为准，不读 logging.yaml。
+    # 空列、无此列（单机版、旧表、冷加载失败）时才认 YAML，否则默认 INFO。
+    try:
+        from jiuwenswarm.enterprise.capabilities.logging.policy_reload import explicit_harness_log_level
 
-        configure_log(str(_logging_yaml))
+        core_level = explicit_harness_log_level()
+    except Exception:  # noqa: BLE001 - use workspace logging if the policy is unavailable
+        core_level = None
+    # 单机版和无 YAML 的默认装配把框架 logger 压到 CRITICAL。
+    # 企业版已写下合法 harness 时根级别就是该值，不再压低。
+    _user_managed = configure_openjiuwen_logging(
+        get_worker_logs_dir(),
+        service="worker",
+        harness_level=core_level,
+        suppress_level=logging.CRITICAL if core_level is None else None,
+    )
+    if _user_managed:
         return
 
-    try:
-        from openjiuwen.core.common.logging.log_config import configure_log_config
-
-        _oj_home = os.environ.get("JIUWENSWARM_HOME") or os.environ.get("HOME") or os.path.expanduser("~")
-        _oj_log_dir = f"{_oj_home}/.jiuwenswarm/logs/"
-        configure_log_config({
-            "backend": "default",
-            "level": "INFO",
-            "log_path": _oj_log_dir,
-            "log_file": "run/jiuwen.log",
-            "output": ["console", "file"],
-            "structured_output_format": "json",
-            "interface_log_file": "interface/jiuwen_interface.log",
-            "prompt_builder_interface_log_file": "interface/jiuwen_prompt_builder_interface.log",
-            "performance_log_file": "performance/jiuwen_performance.log",
-        })
-    except Exception as _log_cfg_exc:  # noqa: BLE001
-        logger.warning(
-            "openjiuwen log config failed; using degraded logging: %s",
-            _log_cfg_exc,
-        )
-
-    for _lg in LogManager.get_all_loggers().values():
-        _lg.set_level(logging.CRITICAL)
-
-    from jiuwenswarm.common.utils import get_logs_dir
-
-    _logs_root = get_logs_dir()
-    _logs_root.mkdir(parents=True, exist_ok=True)
-    _perm_fmt = logging.Formatter(
-        "%(asctime)s.%(msecs)03d %(levelname)s %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-    _perm_fh = logging.handlers.RotatingFileHandler(
-        _logs_root / "permissions.log",
-        maxBytes=20 * 1024 * 1024,
-        backupCount=5,
-        encoding="utf-8",
-    )
-    _perm_fh.setLevel(logging.INFO)
-    _perm_fh.setFormatter(_perm_fmt)
-    _perm_sh = logging.StreamHandler()
-    _perm_sh.setLevel(logging.INFO)
-    _perm_sh.setFormatter(_perm_fmt)
-
-    _sec_logger = logging.getLogger("openjiuwen.harness.security")
-    _sec_logger.setLevel(logging.INFO)
-    if not _sec_logger.handlers:
-        _sec_logger.addHandler(_perm_fh)
-        _sec_logger.addHandler(_perm_sh)
-    _sec_logger.propagate = False
-
     _common_logger = logging.getLogger("common")
-    _common_logger.setLevel(logging.INFO)
-
-    class _PermissionEngineFilter(logging.Filter):
-        def filter(self, record: logging.LogRecord) -> bool:
-            return "[PermissionEngine]" in record.getMessage()
-
-    _perm_filter = _PermissionEngineFilter()
-    _common_fh = logging.handlers.RotatingFileHandler(
-        _logs_root / "permissions.log",
-        maxBytes=20 * 1024 * 1024,
-        backupCount=5,
-        encoding="utf-8",
-    )
-    _common_fh.setLevel(logging.INFO)
-    _common_fh.setFormatter(_perm_fmt)
-    _common_fh.addFilter(_perm_filter)
-    _common_sh = logging.StreamHandler()
-    _common_sh.setLevel(logging.INFO)
-    _common_sh.setFormatter(_perm_fmt)
-    _common_sh.addFilter(_perm_filter)
-    _common_logger.addHandler(_common_fh)
-    _common_logger.addHandler(_common_sh)
+    # 无合法 harness 时上面的配置会把 common 压到 CRITICAL，这里拉回根级别。
+    _common_logger.setLevel(core_level or logging.INFO)
     _common_logger.propagate = False
-
-    _perm_ns_logger = logging.getLogger("jiuwenswarm.agents.harness.common.rails.permissions")
-    _perm_ns_logger.setLevel(logging.INFO)
-    if not _perm_ns_logger.handlers:
-        _perm_ns_logger.addHandler(_perm_fh)
-        _perm_ns_logger.addHandler(_perm_sh)
-    _perm_ns_logger.propagate = False
+    # The results of permission checks are written through ``common`` with the prefix
+    # ``[PermissionEngine]``. They belong to permissions.log only, as before the logs were split by
+    # service: the file of the common category (jiuwen.log) skips them. The last step makes sure they
+    # reach permissions.log: building that logger again in between may have switched the propagation
+    # back on, and the handler of permissions.log sits either on the logger above ``common`` or on
+    # ``common`` itself.
+    keep_permission_results_out_of_the_common_file()
+    _attach_jiuwen_file_handlers()
 
 
 def _apply_runtime_entry_patches() -> None:
@@ -230,6 +172,12 @@ def _preload_sdk_execution_modules() -> None:
     from openjiuwen.harness.factory import create_deep_agent  # noqa: F401
     from openjiuwen.harness.tools.shell import BashTool, PowerShellTool  # noqa: F401
 
+    # The compatible SDK is otherwise imported at its first transport call.
+    try:
+        from openai import AsyncOpenAI  # noqa: F401
+    except Exception:  # noqa: BLE001 - optional provider imports remain lazy on failure
+        logger.debug("OpenAI SDK import deferred to first use")
+
     _log_preparation_stage("sdk_execution_imports", began)
 
 
@@ -253,17 +201,19 @@ def preload_shared_execution_code() -> None:
 
 def preload_runtime_backend() -> None:
     """Join independent SDK code/config work before global patches or consumers."""
-    if os.environ.get("JIUWENSWARM_RUNTIME_WORKSPACE_READY") != "1":
+    from jiuwenswarm.server.worker.early_import import current_import_ticket, _clean_description_layout
+
+    ticket = current_import_ticket()
+    if (os.environ.get("JIUWENSWARM_RUNTIME_WORKSPACE_READY") != "1"
+            or (ticket is None and not _clean_description_layout())):
         # Description indexes may be consumed by SDK module imports. Repair
         # stale description layouts first, then overlap only code imports with
         # user-workspace/configuration writes. SDK imports do not read Swarm
-        # config; execution Runtime imports remain after this joined barrier.
+        # config; all Swarm Runtime imports remain after this joined barrier.
         from jiuwenswarm.common.utils import cleanup_stale_openjiuwen_descs
 
         cleanup_stale_openjiuwen_descs()
-    # Configuration migrations use common's injected stores. Install every
-    # server provider before either required-preparation branch can consume one.
-    from jiuwenswarm.server.runtime.provider_setup import install as install_providers
+    from jiuwenswarm.server.runtime.provider_setup import install_front as install_providers
 
     began = time.monotonic()
     install_providers()
@@ -271,7 +221,7 @@ def preload_runtime_backend() -> None:
     began = time.monotonic()
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="worker-required") as preparation:
         config = preparation.submit(_prepare_worker_configuration)
-        sdk = preparation.submit(_preload_sdk_execution_modules)
+        sdk = preparation.submit(ticket.wait if ticket is not None else _preload_sdk_execution_modules)
         config.result()
         sdk.result()
     _log_preparation_stage("required_parallel_join", began)
@@ -291,13 +241,19 @@ def preload_runtime_backend() -> None:
     began = time.monotonic()
     import openjiuwen.core.runner  # noqa: F401
     _log_preparation_stage("runner_import", began)
+    # Sandbox shell wrapper for MCP CLI connectors: installed after the
+    # openjiuwen log config above, otherwise the import raises [183001]
+    # (default log_path "./logs" resolves to read-only "/logs").
+    from jiuwenswarm.server.runtime.mcp.cli_env_patch import install_shell_patch
+
+    install_shell_patch()
     began = time.monotonic()
     import agent_gateway.extensions.manager  # noqa: F401
     import agent_gateway.extensions.registry  # noqa: F401
     _log_preparation_stage("extension_imports", began)
     began = time.monotonic()
-    import jiuwenswarm.server.agent_ws_server  # noqa: F401
-    _log_preparation_stage("server_import", began)
+    import jiuwenswarm.server.worker.execution_host  # noqa: F401
+    _log_preparation_stage("execution_host_import", began)
     # Core persistence is independent of agent mode and optional Rail imports.
     began = time.monotonic()
     import jiuwenswarm.runtime.checkpointer  # noqa: F401

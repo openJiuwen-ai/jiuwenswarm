@@ -4,6 +4,10 @@
 
 Agent Team 是JiuwenSwarm 平台的核心协作功能，它让多个智能体（Agent）能够围绕同一目标形成协作团队，共同完成复杂任务。与单个 Agent 的能力增强不同，Agent Team 强调的是团队协作、分工执行和持续交付。
 
+团队成员通过发送消息工具向人类成员发送消息后，主对话按人类收件人分别展示内容并标明收件人。单播只展示给被点名的人类成员；多播同时包含人类和 AI 时，仅生成给人类收件人的展示；广播则为各个人类收件人分别展示。同一消息发给两个人类成员时会显示两份，各自标明收件人。
+
+企业版可将消息正文中 `team-workspace/artifacts/` 下的文件路径转换为文件卡片；个人版保留正文中的路径，不额外生成此类卡片。个人版通过正式文件消息发送的已有文件卡片保持不变。
+
 
 ---
 
@@ -199,6 +203,8 @@ Agent Team 模式是 JiuwenSwarm 平台的一种特殊协作模式，用户可�
 
 执行后，当前对话将进入 Agent Team 模式，Leader Agent 会自动接管任务协调。
 
+在「配置 → 实验特性 → 调度模式」下开启「禁用 Code Todo 提醒」，可以停止向使用调度模式的 Code 团队成员注入周期性 Todo 提醒。成员仍可使用 Todo 工具。该开关默认关闭，配置键为 `modes.team.jiuwen_team.disable_code_todo_reminder`。
+
 **在 Agent Team 模式下如何输入 Prompt**
 
 进入 Agent Team 模式后，用户输入 Prompt 的方式与普通对话类似，但建议注意以下几点以更好地帮助任务完成：
@@ -207,6 +213,10 @@ Agent Team 模式是 JiuwenSwarm 平台的一种特殊协作模式，用户可�
 2. **指定范围**：说明任务的范围和边界，例如"重点关注国内市场，时间范围是近三年"
 3. **提供约束**：如果有格式、篇幅、风格等要求，一并说明，例如"报告需要包含数据图表，篇幅不少于5000字"
 4. **一次输入完整需求**：尽量在一次 Prompt 中给出完整需求，避免分多次输入导致团队反复调整
+
+**重新打开团队会话**
+
+重新打开会话或恢复已停止的团队后，展开右侧的「团队」即可查看当前队友。即使「进度」显示「当前暂无任务」，已在册的成员也会显示。已离队的成员重新注册后也会回到名单中。
 
 ### 2.4 Team Skills
 
@@ -240,38 +250,22 @@ Agent Team 模式下同样支持技能（Skills）的使用和开发。团队中
 
 ### 2.5 Team Memory
 
-**Round 定义**：Agent Team 中一轮完整的团队协作周期，通常包含任务分配、执行、汇报和汇总等阶段。
+Agent Team 使用 Agent Memory 的 Team 场景。成员各自有稳定的记忆身份，并在授权范围内访问项目和团队共享记忆；记忆不再以 `TEAM_MEMORY.md` 文件作为团队记忆的读写契约。
 
-Agent Team 模式下，每个团队都有自己的双层记忆：成员各自的**个人记忆**（独立读写）和团队共享的 **`TEAM_MEMORY.md`**（所有成员只读，Leader 在 round 结束后由提取 agent 自动写入）。
+**当前接入方式**：Team Leader 和 Jiuwen 原生 Teammate 都由内置 Agent Memory 系统插件协调。系统插件在每位成员调用模型前预取相关个人画像、项目记忆和团队记忆，并在成功回合完成后提交对话来源供 Agent Memory 自动提取。显式保存、检索、读取、编辑和删除通过 Team 记忆工具完成。成员登记状态、团队/项目坐标以及敏感内容过滤共同限制可访问内容。
 
-**团队生命周期与记忆行为：**
+Team 记忆工具包括 `team_memory_search`、`team_memory_read`、`team_memory_write`、`team_memory_edit` 和 `team_memory_delete`。Leader 与成员都可以使用这些工具，具体范围由当前成员身份和 Agent Memory 授权决定。日常协作结果依赖回合自动提取；显式写入工具用于用户明确要求保存、修改或删除记忆的场景，避免对同一内容重复写入。
 
-| 生命周期 | 个人记忆 | 团队记忆 | 适用场景 |
-|----------|----------|----------|----------|
-| **临时团队（temporary）** | 只读访问父 agent 的 workspace 记忆 | 无 | 单次任务、即用即弃 |
-| **持久团队（persistent）** | 每个成员独立读写 | 自动提取 + 跨 round 累积 | 长期协作、需经验沉淀 |
+| 行为 | Leader | Jiuwen 原生成员 |
+| --- | --- | --- |
+| 对话前预取个人与共享记忆 | 支持 | 支持 |
+| 搜索、读取 Team 记忆 | 按授权支持 | 按授权支持 |
+| 显式写入、编辑 Team 记忆 | 按授权支持 | 按授权支持 |
+| 提交完成回合来源供自动提取 | 支持 | 支持 |
 
-**详细说明：**
+Team 组装保留一个轻量成员身份绑定 Rail，用来把 SwarmBuildContext 中可信的团队、项目和成员坐标交给系统插件；记忆 Provider、工具注册、回合预取、提示词注入和自动回写由系统插件统一管理。它不再另行创建 Team Memory Provider 或执行第二次读写。
 
-- **临时团队**：
-  - 成员只读访问父 agent 的 workspace 记忆，无法污染源记忆
-  - 无团队记忆，团队销毁后不留痕
-  - 适合单次任务、即用即弃的场景
-
-- **持久团队**：
-  - 每个成员拥有独立的个人记忆，支持读写操作
-  - 团队记忆由 Leader 在每个 round 结束后自动提取，并跨 round 累积
-  - 预定义成员的原有 workspace 通过 symlink 自动延续
-  - 适合长期协作、需要经验沉淀的场景
-
-**记忆层级与访问权限：**
-
-| 层级 | 访问权限 | 写入方 |
-|------|----------|--------|
-| 个人记忆 | 该成员独占 | 成员自身（在会话中调用记忆工具） |
-| 团队记忆 | 所有成员只读 | Leader 在 round 结束后由提取 agent 自动写入 |
-
-完整的存储布局、提取分类（`[decision]` / `[lesson]` / `[member]` / `[context]`）、跨团队/跨成员隔离机制详见 [记忆系统 → Agent Team 团队记忆](记忆.md#进阶agent-swarm-团队记忆)。
+以上成员级行为适用于运行在 Jiuwen Harness 中的 Team 成员。外部 CLI 成员需要由各自的 Harness/工具协议提供对应的记忆工具入口，才能获得相同能力。
 
 ### 2.6 SwarmFlow 工作流的启停与恢复
 
@@ -295,7 +289,42 @@ Agent Team 模式下，每个团队都有自己的双层记忆：成员各自的
 - 只能使用本机已安装的专家，对话中不会下载新包。
 - 会话绑定了某个专家团时，Leader 可以基于团内成员再拉起同类型的多个实例（如在 `clip` 之外再拉 `clip-2`），新成员与团队建立时的同名成员完全一致，即使之后包被升级也不受影响。
 - 运行在外部 CLI（Claude Code / Codex）上的专家，要求该 CLI 已为团队启用，与其他外部 CLI 成员相同。
+- 第三方专家继承团队的 CLI 执行路径、工作目录等部署配置，专家模板只补充技能及行为配置。自定义路径的检测会核对程序身份，Claude 与 Codex 的路径不能混用。配置修改后需重建团队以应用新的启动配置。
 - 已拉起的专家保持拉起时的版本：之后升级或卸载专家包，不影响团队里已有的成员。
+
+### 2.8 调度模式的领导目标驱动
+
+在「设置 → 实验特性 → 调度模式」下开启「领导目标驱动」。该子开关默认关闭，仅对调度模式及之后新建的团队生效；已绑定或运行中的团队继续使用原有配置快照。
+
+开启后，当前任务暂时结束但原始目标尚未达成时，领导会检查目标并按需组织后续工作。默认采用 `hybrid` 评估策略，最多自动续跑 **10 次**，不配置 token 预算。这与单次模型迭代次数、任务重试次数不同。达到目标阻塞条件时，页面结束本轮处理中状态并显示原因，可补充输入后继续。
+
+关闭调度模式会同时关闭、禁用并清除领导目标配置；重新开启调度模式不会自动恢复该子开关。自主模式即使在 YAML 或旧模板中包含 `leader.goal`，运行时也不会启用领导目标驱动。外部 CLI 领导不支持此配置。
+
+![调度模式中的领导目标驱动](../assets/images/team-leader-goal/zh-enabled.png)
+
+高级配置位于 `modes.team.<模板名>`（默认模板为 `jiuwen_team`）：
+
+```yaml
+dispatch_mode: scheduled
+leader:
+  goal:
+    strategy: hybrid
+    max_attempts: 10
+member_goal: null
+```
+
+启用轨迹诊断后，新采集的独立 Goal 模型评估会显示在领导轨迹下方的「Goal 评估」折叠区，可查看次数、模型结论、token、耗时和完整请求详情。Goal 唤起领导执行工作的轮次仍在领导执行轨迹中。旧轨迹缺少用途标记时保持原样展示。
+
+`leader.goal` 和 `member_goal` 缺省或为 `null` 表示关闭，`{}` 表示使用默认策略和次数。策略可选 `agent_report`、`transcript`、`hybrid`；次数支持正整数，显式 `null` 表示无次数上限。设置页只提供领导开关，保留已启用配置的手工策略及次数；成员策略仅支持 YAML/模板配置，默认关闭。当前配置不接受 `token_budget` 或其他未知策略字段。
+
+### 2.9 按会话选择 Leader 引擎
+
+团队会话输入框的「+」菜单中有「Leader 引擎」选择，可让本次对话的 Leader 运行在 **Jiuwen**（原生）、**Claude** 或 **Codex** 上。默认值取配置文件里的 `modes.team.jiuwen_team.leader.cli_agent`，未配置即 Jiuwen。
+
+- Claude / Codex 需先在「设置 → 智能体 → 三方 Agent」中启用，并已安装对应 SDK；未启用的选项置灰。
+- 选择在首条消息建队时生效，并记录在会话里，刷新页面或团队自动恢复后保持不变。
+- 团队建好后选择变为只读：运行中的 Leader 不会被切到另一个引擎，原生 Leader 的对话历史与三方 harness 的会话线程无法互相迁移。需要换引擎时请新建对话。
+- 三方 Leader 不支持领导目标驱动（`leader.goal`）：调度模式下开启了领导目标时选择 Claude / Codex，建队会报错，需先关掉领导目标。
 
 ---
 
@@ -320,7 +349,7 @@ Leader Agent 接收目标后，分析任务：
 - 需要角色：行业分析师、竞争分析师、技术分析师、市场分析师、报告撰写专家
 - 执行计划：先调研，再分析，最后撰写
 
-![leader analysis](../assets/images/leader 分析需求.png)
+![leader analysis](../assets/images/leader分析需求.png)
 
 **Leader 组建团队**
 
@@ -331,7 +360,7 @@ Leader Agent 组建团队：
 - 市场分析师：负责市场前景预测
 - 报告撰写专家：负责报告整合与撰写
 
-![leader build teams](../assets/images/leader 组建团队.png)
+![leader build teams](../assets/images/leader组建团队.png)
 
 **Teammate Agent 执行**
 Teammate Agent 接收指派任务后，开始执行
@@ -345,7 +374,7 @@ Leader Agent 整合所有结果：
 - 整合最终报告
 - 向用户交付成果
 
-![Team execute tasks](../assets/images/leader 总结结果.png)
+![Team execute tasks](../assets/images/leader总结结果.png)
 
 ### 3.4 产出结果
 
@@ -355,7 +384,7 @@ Leader Agent 整合所有结果：
 - 技术趋势总结
 - 数据图表展示
 
-![Team execute tasks](../assets/images/team 结果.png)
+![Team execute tasks](../assets/images/team结果.png)
 
 
 ---
@@ -424,7 +453,7 @@ Agent Team 提供团队共享工作区，成员之间可以围绕同一批中间
 Agent Team 的文件结构分为两个层级：**团队共享工作区**和**成员独立工作空间**。
 
 - **团队共享工作区（team-workspace）**：所有团队成员共享的目录，存放团队产出物。每个 Agent Team Session 会独立创建一个文件夹，文件夹下包含 team-workspace。
-- **成员独立工作空间（workspaces）**：每个 Agent 的专属空间，存放各自的配置、记忆和待办事项。
+- **成员独立工作空间（workspaces）**：每个 Agent 的专属空间，存放各自的配置、待办事项和其他工作文件。长期记忆由 Agent Memory 按成员身份管理，不以成员工作空间中的 `memory/` 或 `coding_memory/` 目录作为读写入口。
 
 > 技能实体不在这棵树里，它只存在于全局技能库 `~/.jiuwenswarm/agent/workspace/skills/`；这里的 `skills-visibility.json` 只声明"看得见库里的哪些技能"。
 
@@ -442,8 +471,6 @@ Agent Team 的文件结构分为两个层级：**团队共享工作区**和**成
     └── workspaces/                     ← 各成员独立工作空间
         └── <agent_name>_workspace/     ← 各 Agent 的独立空间
             ├── AGENT.md                ← 智能体配置
-            ├── memory/                 ← 个人长期记忆（general 场景）
-            ├── coding_memory/          ← 个人编码记忆（coding 场景）
             ├── skills-visibility.json  ← 成员技能可见性声明（不是技能本体）
             ├── todo/                   ← 待办事项
             └── ...                     ← 其他 Agent 专属文件

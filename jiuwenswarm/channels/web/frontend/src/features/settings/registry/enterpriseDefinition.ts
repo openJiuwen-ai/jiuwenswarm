@@ -18,6 +18,17 @@ export const enterpriseSettingsPageDefinition = createSettingsPageDefinition({
             { id: 'app-version', component: 'custom', render: VersionSetting },
             { id: 'connection-status', component: 'custom', render: ConnectionStatusSetting },
             ...generalModule.sections[0].items.filter((item) => item.id === 'preferred-language'),
+            {
+              id: 'model-response-language',
+              component: 'select',
+              key: 'model_response_language',
+              source: 'modelResponseLanguage',
+              options: [
+                { value: 'auto', labelKey: 'settingsPanel.fields.model_response_language.auto' },
+                { value: 'zh', labelKey: 'settingsPanel.general.chinese' },
+                { value: 'en', labelKey: 'settingsPanel.general.english' },
+              ],
+            },
           ],
         },
       ],

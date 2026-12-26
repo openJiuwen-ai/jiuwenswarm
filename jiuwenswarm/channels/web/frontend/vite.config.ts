@@ -1,11 +1,12 @@
 import type { Plugin } from 'vite'
-import { defineConfig, loadEnv, searchForWorkspaceRoot } from 'vite'
+import { defineConfig, searchForWorkspaceRoot } from 'vite'
 import react from '@vitejs/plugin-react'
 import svgr from 'vite-plugin-svgr'
 import { spawn, spawnSync, type ChildProcess } from 'child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'http'
+import { createInterface } from 'node:readline'
 import { pipeline } from 'node:stream/promises'
 import path from 'path'
 import fs from 'fs'
@@ -181,6 +182,15 @@ function resolveProjectRootDir(): string {
   return repoRoot
 }
 
+/** 前端 file-api 契约：agent/... → profile/agent（profile 契约，其余相对数据根） */
+function resolveFileApiPath(projectRootDir: string, relPath: string): string {
+  const normalized = relPath.replace(/\\/g, '/')
+  if (normalized === 'agent' || normalized.startsWith('agent/')) {
+    return path.resolve(projectRootDir, 'profile', normalized)
+  }
+  return path.resolve(projectRootDir, normalized)
+}
+
 const FILE_CONTENT_ENCODING_ALIASES: Record<string, string> = {
   utf8: 'utf-8',
   'utf_8': 'utf-8',
@@ -288,15 +298,47 @@ function handleFileStreamError(res: ServerResponse, error: NodeJS.ErrnoException
   }))
 }
 
+/** 从 multipart/form-data 请求体中取出 file 字段；找不到时返回 null。 */
+function readMultipartFileField(
+  body: Buffer,
+  contentType: string,
+): { buffer: Buffer; filename: string } | null {
+  const boundaryMatch = contentType.match(/boundary=(?:"([^"]+)"|([^;]+))/)
+  if (!boundaryMatch) return null
+  const boundary = boundaryMatch[1] || boundaryMatch[2]
+  const boundaryBuf = Buffer.from(`--${boundary}`)
+  let start = body.indexOf(boundaryBuf)
+  if (start === -1) return null
+  start += boundaryBuf.length
+
+  while (start < body.length) {
+    const nextBoundary = body.indexOf(boundaryBuf, start)
+    if (nextBoundary === -1) break
+    const part = body.slice(start, nextBoundary)
+    start = nextBoundary + boundaryBuf.length
+    const headerEnd = part.indexOf('\r\n\r\n')
+    if (headerEnd === -1) continue
+    const header = part.slice(0, headerEnd).toString('utf-8')
+    const nameMatch = header.match(/name="([^"]+)"/)
+    if (!nameMatch || nameMatch[1] !== 'file') continue
+    const filenameMatch = header.match(/filename="([^"]+)"/)
+    return {
+      buffer: part.slice(headerEnd + 4, part.length - 2),
+      filename: filenameMatch ? filenameMatch[1] : 'upload.bin',
+    }
+  }
+  return null
+}
+
 function resolveFileDownloadSecret(): string | null {
   const envSecret = process.env.JIUWENSWARM_FILE_DOWNLOAD_SECRET
   if (envSecret && envSecret.length >= 32) return envSecret
 
-  const workspace = process.env.JIUWENSWARM_WORKSPACE || path.join(process.env.HOME || process.env.USERPROFILE || '', '.jiuwenswarm')
+  const workspace = process.env.JIUWENSWARM_WORKSPACE || process.env.JIUWENSWARM_DATA_DIR || path.join(process.env.HOME || process.env.USERPROFILE || '', '.jiuwenswarm')
   const secretPath = path.join(workspace, 'config', '.file_download_secret')
   try {
     const secret = fs.readFileSync(secretPath, 'utf8').trim()
-    return secret.length >= 32 ? secret : null
+    return secret.length >= 32 && !secret.startsWith('sg://') ? secret : null
   } catch {
     return null
   }
@@ -326,10 +368,10 @@ function validateFileDownloadToken(token: string): { path: string } | null {
       const relativePath = String(payload.relative_path || '').trim()
       if (!name || !relativePath) return null
       const rootDir = resolveProjectRootDir()
-      const skillDir = path.resolve(rootDir, 'agent', 'workspace', 'skills', name)
+      const skillDir = path.resolve(rootDir, 'profile', 'agent', 'workspace', 'skills', name)
       const fullPath = path.resolve(skillDir, relativePath)
       // 安全检查：确保路径在 skills 目录下
-      const skillsRoot = path.resolve(rootDir, 'agent', 'workspace', 'skills')
+      const skillsRoot = path.resolve(rootDir, 'profile', 'agent', 'workspace', 'skills')
       const rel = path.relative(skillsRoot, fullPath)
       if (rel.startsWith('..') || path.isAbsolute(rel)) return null
       return { path: fullPath }
@@ -374,8 +416,7 @@ function devWsTrafficLogger(): Plugin {
     name: 'dev-ws-traffic-logger',
     configureServer(server) {
       const projectRootDir = resolveProjectRootDir()
-      const agentDir = path.resolve(projectRootDir, 'agent')
-      const logDir = path.resolve(agentDir, '.logs')
+      const logDir = path.resolve(projectRootDir, 'profile', 'agent', '.logs')
       const logFile = path.resolve(logDir, 'ws-dev.log')
       fs.mkdirSync(logDir, { recursive: true })
       // 每次前端 dev 服务启动时清空日志，避免历史数据干扰排查。
@@ -515,14 +556,14 @@ function parseMultipartFiles(contentType: string, body: Buffer): MultipartFilePa
 function devFileContentApi(): Plugin {
   const projectRootDir = resolveProjectRootDir()
   const sourceRepoRootDir = path.resolve(__dirname, '../../../..')
-  const workspaceRootDir = path.resolve(projectRootDir, 'agent')
+  const workspaceRootDir = path.resolve(projectRootDir, 'profile', 'agent')
   const sessionsRootDir = path.resolve(workspaceRootDir, 'sessions')
-  const agentTeamsRootDir = path.resolve(projectRootDir, '.agent_teams')
+  const agentTeamsRootDir = path.resolve(projectRootDir, 'profile', '.agent_teams')
   // Team-organization summaries live here, outside .agent_teams. A group
   // attachment points at this tree; rejecting it makes the chat card call an
   // existing file expired.
   const organizationsRootDir = path.resolve(projectRootDir, '.organizations')
-  const webLogsRootDir = path.resolve(workspaceRootDir, '.logs')
+  const webLogsRootDir = path.resolve(projectRootDir, 'logs', 'agent')
   const autoHarnessDir = path.resolve(projectRootDir, 'auto-harness')
   // Projectless tasks (no bound project_dir) write generated media under
   // <Documents>/JiuwenSwarm/<date>/chat-<n>/outputs/ (see
@@ -1321,7 +1362,7 @@ function devFileContentApi(): Plugin {
           return
         }
         try {
-          const fullDirPath = path.resolve(projectRootDir, dir)
+          const fullDirPath = resolveFileApiPath(projectRootDir, dir)
           if (!isPathUnderAllowedRoot(fullDirPath)) {
             res.statusCode = 403
             res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -1370,7 +1411,7 @@ function devFileContentApi(): Plugin {
           return
         }
         try {
-          const fullDirPath = path.resolve(projectRootDir, dir)
+          const fullDirPath = resolveFileApiPath(projectRootDir, dir)
           if (!isPathUnderAllowedRoot(fullDirPath)) {
             res.statusCode = 403
             res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -1523,7 +1564,7 @@ function devFileContentApi(): Plugin {
         }
 
         try {
-          const fullPath = path.resolve(projectRootDir, filePath)
+          const fullPath = resolveFileApiPath(projectRootDir, filePath)
           if (!isPathUnderAllowedRoot(fullPath)) {
             res.statusCode = 403
             res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -1722,6 +1763,103 @@ function devFileContentApi(): Plugin {
         })
       })
 
+      // 资产包上传：接收 multipart 文件，保存到临时目录，返回文件路径
+      // （开发态替代 app_web.py 的 /file-api/assets/upload-temp，错误响应带契约码）。
+      // 前端拿到路径后再通过 RPC 调用 assets.import。
+      server.middlewares.use('/file-api/assets/upload-temp', (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405
+          res.setHeader('content-type', 'application/json; charset=utf-8')
+          res.end(JSON.stringify({ code: 'ASSET_INVALID_PACKAGE', message: 'method_not_allowed', error: 'method_not_allowed' }))
+          return
+        }
+
+        const contentType = req.headers['content-type'] || ''
+        const chunks: Buffer[] = []
+
+        req.on('data', (chunk: Buffer) => chunks.push(chunk))
+        req.on('end', () => {
+          try {
+            const body = Buffer.concat(chunks)
+            let fileBuffer: Buffer | null = null
+            let filename = 'upload.zip'
+
+            if (contentType.includes('multipart/form-data')) {
+              const parsed = readMultipartFileField(body, contentType)
+              if (parsed) {
+                fileBuffer = parsed.buffer
+                filename = parsed.filename
+              }
+            } else {
+              fileBuffer = body
+              const url = new URL(req.url || '/file-api/assets/upload-temp', 'http://localhost')
+              const nameParam = url.searchParams.get('filename')
+              if (nameParam) filename = nameParam
+            }
+
+            if (!fileBuffer || fileBuffer.length === 0) {
+              res.statusCode = 400
+              res.setHeader('content-type', 'application/json; charset=utf-8')
+              res.end(JSON.stringify({ code: 'ASSET_INVALID_PACKAGE', message: '缺少 file 字段', error: '缺少 file 字段' }))
+              return
+            }
+
+            // 与后端 staging.store_staged_package 同契约：必须落受控上传根
+            // <数据根>/profile/agent/workspace/temp/asset_uploads/<uuid>/<原名>，
+            // assets.import 只接受该根内路径，落 os.tmpdir 会被拒为 ASSET_UNSAFE_PATH。
+            const baseName = path.basename(filename.replace(/\\/g, '/'))
+            const rejectUpload = (status: number, code: string, message: string) => {
+              res.statusCode = status
+              res.setHeader('content-type', 'application/json; charset=utf-8')
+              res.end(JSON.stringify({ code, message, error: message }))
+            }
+            // 与后端 contract.is_illegal_filename 对齐：':' 与 Windows 保留名（含带扩展名形态）一并拒绝。
+            if (!baseName || baseName === '.' || baseName === '..' || /[:\0]/.test(baseName)
+              || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(baseName)) {
+              rejectUpload(400, 'ASSET_UNSAFE_PATH', '文件名非法')
+              return
+            }
+            if (!baseName.toLowerCase().endsWith('.zip')) {
+              rejectUpload(400, 'ASSET_INVALID_PACKAGE', '资产包仅支持 .zip 格式')
+              return
+            }
+            // 上限随后端 safe_archive.ArchiveLimits.zip_bytes（默认 50MB），后端调整需同步。
+            if (fileBuffer.length > 50 * 1024 * 1024) {
+              rejectUpload(413, 'ASSET_LIMIT_EXCEEDED', '压缩包体积超限')
+              return
+            }
+            // 前提：两端数据根一致——resolveProjectRootDir 优先 JIUWENSWARM_ROOT/PROJECT_ROOT，
+            // 后端只读 JIUWENSWARM_DATA_DIR；单独把前者指到别处时导入仍会被后端拒。
+            const uploadRoot = path.join(projectRootDir, 'profile', 'agent', 'workspace', 'temp', 'asset_uploads')
+            // 对齐 store_staged_package 写前 TTL 回收（staging.prune_stale_entries：
+            // lstat mtime 超 3600s，尽力而为，symlink 只删链接本身）。
+            try {
+              const cutoffMs = Date.now() - 3600 * 1000
+              for (const entry of fs.readdirSync(uploadRoot, { withFileTypes: true })) {
+                const child = path.join(uploadRoot, entry.name)
+                try {
+                  if (fs.lstatSync(child).mtimeMs > cutoffMs) continue
+                  if (entry.isDirectory()) fs.rmSync(child, { recursive: true, force: true })
+                  else fs.unlinkSync(child)
+                } catch { /* 单条失败不阻塞本次上传 */ }
+              }
+            } catch { /* 上传根尚不存在则跳过 */ }
+            const uploadDir = path.join(uploadRoot, randomUUID().replace(/-/g, ''))
+            fs.mkdirSync(uploadDir, { recursive: true })
+            const tempPath = path.join(uploadDir, baseName)
+            fs.writeFileSync(tempPath, fileBuffer)
+
+            res.statusCode = 200
+            res.setHeader('content-type', 'application/json; charset=utf-8')
+            res.end(JSON.stringify({ path: tempPath }))
+          } catch (error) {
+            res.statusCode = 500
+            res.setHeader('content-type', 'application/json; charset=utf-8')
+            res.end(JSON.stringify({ code: 'INTERNAL_ERROR', message: (error as Error).message, error: (error as Error).message }))
+          }
+        })
+      })
+
       server.middlewares.use('/file-api/file-content', (req, res) => {
         if (req.method === 'GET') {
           const url = new URL(req.url || '/file-api/file-content', 'http://localhost')
@@ -1735,7 +1873,7 @@ function devFileContentApi(): Plugin {
           }
 
           try {
-            const fullPath = path.resolve(projectRootDir, filePath)
+            const fullPath = resolveFileApiPath(projectRootDir, filePath)
             if (!isPathUnderAllowedRoot(fullPath)) {
               res.statusCode = 403
               res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -1856,6 +1994,118 @@ function devFileContentApi(): Plugin {
   }
 }
 
+const serviceRequest = /^\/ws\/webui-service\/requests(?:\?|$)/;
+
+/** Start app_web for the routes delegated by Vite, or reuse the launcher's Web server. */
+function devWebAccess(): Plugin {
+  let stop: (() => Promise<void>) | undefined
+
+  return {
+    name: 'dev-web-access',
+    apply: 'serve',
+    async configureServer(server) {
+      const httpServer = server.httpServer
+      if (!httpServer) return
+      const webuiPrefix = '/webui/'
+      const splashHint = /^\/extension-splash\/hint(?:\?|$)/
+      const recovery = /^\/system-plugin-recovery(?:\/|\?|$)/
+      const configured = process.env.WORKSWARM_WEB_ACCESS_PORT?.trim()
+      let port: number | undefined
+      let exited = false
+
+      if (configured) {
+        port = Number(configured)
+        if (!/^\d+$/.test(configured) || port < 1 || port > 65535) {
+          await server.close()
+          throw new Error('WORKSWARM_WEB_ACCESS_PORT must be a port between 1 and 65535')
+        }
+      } else {
+        const webArgs = ['run', '--no-sync', 'python', '-m', 'jiuwenswarm.channels.web.app_web', '--vite']
+        const child = spawn('uv', webArgs, {
+          cwd: path.resolve(__dirname, '../../../..'),
+          stdio: ['pipe', 'pipe', 'inherit'],
+          windowsHide: true,
+        })
+        const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
+        let stopping = false
+        stop = () => {
+          if (!stopping) {
+            stopping = true
+            // Closing stdin also retires Python if Vite itself is interrupted.
+            child.stdin.end()
+            const timeout = setTimeout(() => child.kill('SIGKILL'), 3000)
+            void closed.then(() => clearTimeout(timeout))
+          }
+          return closed
+        }
+        const shutdown = () => { void stop?.() }
+        httpServer.once('close', shutdown)
+        httpServer.once('error', shutdown)
+        httpServer.once('listening', () => httpServer.off('error', shutdown))
+
+        const output = createInterface({ input: child.stdout })
+        try {
+          port = await new Promise<number>((resolve, reject) => {
+            const timeout = setTimeout(() => reject(new Error('app_web startup timed out')), 15000)
+            child.once('error', reject)
+            child.once('exit', (code, signal) => {
+              exited = true
+              const error = new Error(`app_web exited (${signal ?? code})`)
+              if (!stopping) {
+                child.stdin.end()
+                if (port) server.config.logger.error(error.message)
+              }
+              reject(error)
+            })
+            output.once('line', (line) => {
+              clearTimeout(timeout)
+              const boundPort = Number(line)
+              if (!/^\d+$/.test(line) || boundPort < 1 || boundPort > 65535) {
+                reject(new Error('Invalid app_web port'))
+              } else {
+                resolve(boundPort)
+              }
+            })
+            void closed.then(() => clearTimeout(timeout))
+          })
+        } catch (error) {
+          await server.close()
+          throw error
+        }
+      }
+      server.middlewares.use((req, res, next) => {
+        const url = req.url ?? ''
+        const isRecovery = recovery.test(url)
+        const isServiceRequest = serviceRequest.test(url);
+        if (isRecovery || isServiceRequest) {
+          // Vite listens on all interfaces. Only the local browser may use these machine capabilities.
+          const peer = req.socket.remoteAddress
+          if (peer !== '127.0.0.1' && peer !== '::1' && peer !== '::ffff:127.0.0.1') {
+            res.writeHead(403, { 'Cache-Control': 'no-store' })
+            return res.end()
+          }
+        }
+        // A dead child's port can be reused. Fail only these requests, outside Vite's HMR error pipeline.
+        if (!exited || !(isRecovery || isServiceRequest || url.startsWith(webuiPrefix) || splashHint.test(url))) {
+          return next();
+        }
+        res.writeHead(503, { 'Cache-Control': 'no-store' })
+        res.end()
+      })
+      const resources = { target: `http://127.0.0.1:${port}` }
+      const proxy = server.config.server.proxy ??= {}
+      proxy[webuiPrefix] = resources
+      proxy[serviceRequest.source] = { ...resources, changeOrigin: false, xfwd: true };
+      proxy[splashHint.source] = resources
+      // Preserve the browser Host for Origin checks and mark the request as proxied to keep the token in Python.
+      proxy[recovery.source] = { ...resources, changeOrigin: false, xfwd: true }
+    },
+    closeBundle() {
+      return stop?.()
+    },
+  }
+}
+
 // https://vitejs.dev/config/
 function portFromEnv(name: string, fallback: number): number {
   const value = Number.parseInt(process.env[name] ?? '', 10)
@@ -1868,11 +2118,23 @@ const webTarget = `http://127.0.0.1:${webPort}`
 // In Vite development, reuse the Python OAuth receiver instead of maintaining
 // a second in-memory handoff implementation.
 const hubOAuthBroker = process.env.JIUWENSWARM_HUB_OAUTH_BROKER_URL
+// Reuse the production Portal proxy when the frontend runs separately under Vite.
+const portalWebTarget = process.env.JIUWENSWARM_PORTAL_WEB_TARGET
+const webuiResourcesDir = path.resolve(__dirname, '../../../resources/extensions_v2/webui')
 
-export default defineConfig(({ mode }) => ({
-  // Standalone Web uses root URLs; container builds may specify a Manager/portal base.
-  base: process.env.ELECTRON === 'true' ? './' : loadEnv(mode, process.cwd(), '').VITE_BASE_PATH?.trim() || '/',
-  plugins: [suppressWsProxySocketErrors(), devWsTrafficLogger(), devFileContentApi(), react(), svgr()],
+export default defineConfig({
+  // Both Web editions use root URLs; Electron loads relative local assets.
+  base: process.env.ELECTRON === 'true' ? './' : '/',
+  // Loopback OAuth callback base: the /mcp/oauth/callback route lives on the
+  // WebChannel HTTP server (webPort), not on the frontend origin. Baking the
+  // port in lets connectorApi.startOAuth pin the RFC 8252 loopback base even
+  // when the page origin is the Vite dev server (localhost:5173) or a desktop
+  // bundle, where window.location.origin would either fail the loopback
+  // check or swallow the redirect into the SPA fallback.
+  define: {
+    __WEB_CHANNEL_PORT__: JSON.stringify(webPort),
+  },
+  plugins: [suppressWsProxySocketErrors(), devWsTrafficLogger(), devFileContentApi(), react(), svgr(), devWebAccess()],
   build: {
     rollupOptions: {
       // 双入口：主应用 + 下载气泡页（Electron 以独立 WebContentsView 悬浮加载）。
@@ -1889,6 +2151,7 @@ export default defineConfig(({ mode }) => ({
     dedupe: ['react', 'react-dom'],
     alias: {
       '@': path.resolve(__dirname, './src'),
+      '@webui-resources': webuiResourcesDir,
       'virtual:login-auth-simulate-provider': path.resolve(__dirname, './src/auth/simulate/available.ts'),
       'lucide-react': path.resolve(__dirname, './node_modules/lucide-react'),
       react: path.resolve(__dirname, './node_modules/react'),
@@ -1902,6 +2165,7 @@ export default defineConfig(({ mode }) => ({
       allow: [
         searchForWorkspaceRoot(__dirname),
         __dirname,
+        webuiResourcesDir,
         // Full-duplex audio worklets live outside the web frontend root.
         path.resolve(__dirname, '../../../extensions/video_duplex/frontend'),
       ],
@@ -1910,6 +2174,13 @@ export default defineConfig(({ mode }) => ({
     port: frontendPort,
     strictPort: true,
     proxy: {
+      ...(portalWebTarget ? Object.fromEntries(['/portal', '/v1'].map((prefix) => [
+        prefix, { target: portalWebTarget, changeOrigin: false, proxyTimeout: 310_000 },
+      ])) : {}),
+      // Gateway platform routes: package assets, file imports and one-time exports (Gateway S_06, S_10).
+      ...Object.fromEntries(['/extension-assets', '/extension-uploads', '/extension-downloads'].map((prefix) => [
+        prefix, { target: webTarget, changeOrigin: true },
+      ])),
       ...(hubOAuthBroker ? {
         '/marketplace-oauth/hub': { target: hubOAuthBroker },
         '/oauth/hub': { target: hubOAuthBroker },
@@ -1923,7 +2194,7 @@ export default defineConfig(({ mode }) => ({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/skillhub-api/, '/api/v1'),
       },
-      '/ws': {
+      [`^(?!${serviceRequest.source})/ws`]: {
         target: webTarget, 
         ws: true,
         changeOrigin: true,
@@ -1939,4 +2210,4 @@ export default defineConfig(({ mode }) => ({
       },
     },
   },
-}))
+})

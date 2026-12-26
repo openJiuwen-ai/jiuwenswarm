@@ -35,15 +35,18 @@ syncs the project dependencies, neither of which exists in a package install.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import logging
+import math
 import os
 import platform
 import shutil
 import subprocess
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,7 +54,17 @@ from typing import Any
 
 import yaml
 
-from jiuwenswarm.common.utils import get_config_file
+from jiuwenswarm.dotenv_early import parse_dotenv_early
+
+parse_dotenv_early("jiuwenswarm-debug")
+
+from jiuwenswarm.common.paths import get_config_file
+from jiuwenswarm.common.process_identity import ProcessIdentity, process_identity_matches, read_process_identity
+from jiuwenswarm.common.ptc_config import is_ptc_enabled
+from jiuwenswarm.common.python_process import (
+    HEADLESS_PROCESS_ENV_VAR,
+    resolve_python_command,
+)
 from jiuwenswarm.instance_manager import is_process_alive, stop_process_by_pid
 
 # Package source root: <repo>/jiuwenswarm in source mode.
@@ -84,6 +97,9 @@ _SPAWN_SETTLE_SECONDS = 2.0
 
 # Default grace period given to the background service on stop.
 DEFAULT_STOP_TIMEOUT = 15.0
+
+# Cover the Worker's 30-second cleanup budget plus IPC and process exit observation.
+DEFAULT_WORKER_STOP_TIMEOUT = 35.0
 
 # Marker that start_services._print_port_banner puts in its title line. The
 # banner is the only place the *resolved* ports appear (they shift when the
@@ -119,6 +135,7 @@ class DebugState:
         log_file: Absolute path of the redirected stdout/stderr log.
         command: Argv of the spawned process, kept for PID-reuse verification.
         cwd: Working directory the process was spawned in.
+        process_identity: Verified creation time or tagged kernel start ticks.
     """
 
     pid: int
@@ -126,12 +143,14 @@ class DebugState:
     log_file: str
     command: list[str]
     cwd: str
+    process_identity: ProcessIdentity | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Return a JSON-serializable representation of this state."""
         return {
             "pid": self.pid,
             "started_at": self.started_at,
+            "process_identity": self.process_identity,
             "log_file": self.log_file,
             "command": list(self.command),
             "cwd": self.cwd,
@@ -161,6 +180,7 @@ class DebugState:
             log_file=str(data.get("log_file") or ""),
             command=command,
             cwd=str(data.get("cwd") or ""),
+            process_identity=data.get("process_identity"),
         )
 
 
@@ -227,12 +247,16 @@ def write_debug_state(state: DebugState) -> None:
     """
     state_path = get_debug_state_path()
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = state_path.with_suffix(".tmp")
-    temp_path.write_text(json.dumps(state.to_dict(), indent=2), encoding="utf-8")
-    # Windows rename() fails when the destination exists.
-    if state_path.exists():
-        state_path.unlink()
-    temp_path.rename(state_path)
+    # A fixed temp name collided between concurrent writers, and unlinking the
+    # target first left a window where ``status``/``stop`` saw no state at all.
+    temp_path = state_path.with_name(f".{state_path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temp_path.write_text(json.dumps(state.to_dict(), indent=2), encoding="utf-8")
+        # os.replace overwrites an existing destination on Windows, unlike rename.
+        os.replace(temp_path, state_path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
 
 
 def clear_debug_state() -> bool:
@@ -252,40 +276,44 @@ def clear_debug_state() -> bool:
     return True
 
 
-def is_debug_service_alive(state: DebugState) -> bool:
+def _debug_process_identity(state: DebugState) -> ProcessIdentity | None:
+    """Return the verified birth identity, preserving legacy spawn timestamps."""
+    import psutil
+
+    expected = getattr(state, "process_identity", None)
+    if expected is not None:
+        return expected if process_identity_matches(state.pid, expected) else None
+    observed = read_process_identity(state.pid)
+    if state.started_at <= 0 or isinstance(observed, str):
+        raise psutil.AccessDenied(state.pid, msg="legacy debug state has no comparable process identity")
+    return observed if abs(observed - state.started_at) <= 10.0 else None
+
+
+def is_debug_service_alive(state: DebugState) -> bool | None:
     """Check whether the recorded PID is still the process we started.
 
     A bare liveness check is not enough: the OS recycles PIDs, so a stale state
     file could point at an unrelated process that ``jiuwenswarm-stop`` would
-    then happily kill. When psutil is available we additionally require the
-    process creation time to match the recorded ``started_at``.
+    then kill. New records retain a verified OS birth identity. Legacy records
+    require a comparable creation timestamp near the recorded ``started_at``.
 
     Args:
         state: Recorded debug service state.
 
     Returns:
-        True when the process is alive and plausibly the one we spawned.
+        True for a matching live process, False for exit/reuse, None when unknown.
     """
     if not is_process_alive(state.pid):
         return False
-    if state.started_at <= 0:
-        return True
+    import psutil
 
     try:
-        import psutil
-    except ImportError:  # pragma: no cover - psutil is a hard dependency
-        return True
-
-    try:
-        proc = psutil.Process(state.pid)
-        create_time = proc.create_time()
-    except Exception:
-        # Access denied / vanished: fall back to the liveness result.
-        return True
-
-    # Spawn timestamp is taken right after Popen returns, so it trails the
-    # kernel's create_time by milliseconds; allow a generous window.
-    return abs(create_time - state.started_at) <= 10.0
+        return _debug_process_identity(state) is not None
+    except psutil.NoSuchProcess:
+        return False
+    except (psutil.Error, OSError) as exc:
+        logging.warning("[debug] Process identity cannot be verified pid=%s: %s", state.pid, exc)
+        return None
 
 
 def _resolve_npm_command(args: list[str]) -> list[str] | None:
@@ -309,7 +337,13 @@ def _resolve_npm_command(args: list[str]) -> list[str] | None:
     return [npm_path, *args]
 
 
-def _run_step(label: str, cmd: list[str], cwd: Path) -> int:
+def _run_step(
+    label: str,
+    cmd: list[str],
+    cwd: Path,
+    *,
+    env: dict[str, str] | None = None,
+) -> int:
     """Run one preparation step in the foreground, streaming its output.
 
     Args:
@@ -322,7 +356,10 @@ def _run_step(label: str, cmd: list[str], cwd: Path) -> int:
     """
     logging.info(f"[debug] ==> {label}: {' '.join(cmd)} (cwd={cwd})")
     try:
-        completed = subprocess.run(cmd, cwd=str(cwd), check=False)
+        run_kwargs: dict[str, object] = {"cwd": str(cwd), "check": False}
+        if env is not None:
+            run_kwargs["env"] = env
+        completed = subprocess.run(cmd, **run_kwargs)
     except OSError as exc:
         logging.info(f"[debug] ERROR: {label} failed to start: {exc}")
         return 1
@@ -440,7 +477,11 @@ def _check_no_running_debug_service() -> int | None:
     if state is None:
         return None
 
-    if is_debug_service_alive(state):
+    alive = is_debug_service_alive(state)
+    if alive is None:
+        logging.error("[debug] Cannot verify the recorded service; keeping its state and refusing another start.")
+        return 1
+    if alive:
         logging.info(
             f"[debug] ERROR: a debug service is already running (PID={state.pid})."
         )
@@ -480,11 +521,13 @@ def _spawn_background_service(log_path: Path) -> DebugState | None:
     else:
         popen_kwargs["start_new_session"] = True
 
+    env = os.environ.copy()
+    env[HEADLESS_PROCESS_ENV_VAR] = "1"
+    cmd = resolve_python_command(cmd, env)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     logging.info(f"[debug] ==> starting background service: {' '.join(cmd)}")
     logging.info(f"[debug] Log file: {log_path}")
 
-    env = os.environ.copy()
     # Child services are headless here; nothing may prompt on the shared stdin.
     try:
         with log_path.open("ab") as log_file:
@@ -501,12 +544,20 @@ def _spawn_background_service(log_path: Path) -> DebugState | None:
         logging.info(f"[debug] ERROR: failed to spawn background service: {exc}")
         return None
 
+    import psutil
+
+    try:
+        identity = read_process_identity(proc.pid)
+    except (psutil.Error, OSError) as exc:
+        logging.warning("[debug] Spawned service identity cannot be recorded pid=%s: %s", proc.pid, exc)
+        identity = None
     return DebugState(
         pid=proc.pid,
         started_at=time.time(),
         log_file=str(log_path),
         command=cmd,
         cwd=str(REPO_ROOT),
+        process_identity=identity,
     )
 
 
@@ -616,6 +667,84 @@ def _build_frontend() -> int:
     return _run_step("npm run build", npm_build, WEB_DEV_DIR)
 
 
+def _ptc_native_build_enabled() -> bool:
+    """Return whether the runtime PTC switch requests the native V8 module."""
+    return is_ptc_enabled()
+
+
+def _build_ptc_native() -> int:
+    """Build, install, and verify the native PTC V8 module in the active Python."""
+    uv_path = shutil.which("uv")
+    if uv_path is None:
+        logging.info("[debug] ERROR: 'uv' not found on PATH; cannot build the PTC native module.")
+        return 1
+
+    manifest = REPO_ROOT / "packages" / "ptc-v8-native" / "Cargo.toml"
+    if not manifest.is_file():
+        logging.info(f"[debug] ERROR: PTC native manifest not found: {manifest}")
+        return 1
+
+    output_dir = REPO_ROOT / "dist" / "ptc-v8-native"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    python_env = os.environ.copy()
+    python_command = resolve_python_command([sys.executable], python_env)
+    python_executable = python_command[0]
+    build_command = [
+        uv_path,
+        "run",
+        "--no-project",
+        "--python",
+        python_executable,
+        "--with",
+        "maturin>=1.7,<2.0",
+        "maturin",
+        "build",
+        "--release",
+        "--locked",
+        "--manifest-path",
+        str(manifest),
+        "--out",
+        str(output_dir),
+    ]
+    code = _run_step("PTC native build", build_command, REPO_ROOT, env=python_env)
+    if code != 0:
+        return code
+
+    wheels = sorted(
+        (path for path in output_dir.glob("*ptc*.whl") if path.is_file()),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    if not wheels:
+        logging.info(f"[debug] ERROR: PTC native wheel was not produced in {output_dir}")
+        return 1
+
+    install_command = [
+        uv_path,
+        "pip",
+        "install",
+        "--python",
+        python_executable,
+        "--force-reinstall",
+        str(wheels[0]),
+    ]
+    code = _run_step("PTC native install", install_command, REPO_ROOT, env=python_env)
+    if code != 0:
+        return code
+
+    import_command = [
+        python_executable,
+        "-c",
+        "import jiuwenswarm_ptc_v8; print(jiuwenswarm_ptc_v8.__file__)",
+    ]
+    return _run_step(
+        "PTC native import verification",
+        import_command,
+        REPO_ROOT,
+        env=python_env,
+    )
+
+
 def _check_prebuilt_frontend() -> int | None:
     """Verify a previous build left artifacts behind before skipping the build.
 
@@ -676,6 +805,11 @@ def run_debug(skip_build: bool = False) -> int:
     code = _run_step("uv sync", build_uv_sync_command(uv_path, _resolve_sync_extras()), REPO_ROOT)
     if code != 0:
         return code
+
+    if _ptc_native_build_enabled():
+        code = _build_ptc_native()
+        if code != 0:
+            return code
 
     log_path = build_debug_log_path()
     state = _spawn_background_service(log_path)
@@ -749,6 +883,7 @@ def _stop_process_tree(
     timeout: float = DEFAULT_STOP_TIMEOUT,
     *,
     assume_group_leader: bool = False,
+    expected_created: ProcessIdentity | None = None,
 ) -> bool:
     """Stop the background service together with every process it spawned.
 
@@ -771,11 +906,23 @@ def _stop_process_tree(
     Returns:
         True when nothing from the tree is left running.
     """
+    if expected_created is not None:
+        import psutil
+
+        try:
+            if not process_identity_matches(pid, expected_created):
+                logging.error("[debug] Service PID identity changed; refusing process tree cleanup.")
+                return False
+        except psutil.NoSuchProcess:
+            return True
+        except (psutil.Error, OSError) as exc:
+            logging.error("[debug] Service process identity could not be verified: %s", exc)
+            return False
     if platform.system().lower() == "windows":
         from jiuwenswarm.common.process_supervision import terminate_service_tree
 
         try:
-            terminate_service_tree(pid, timeout=timeout)
+            terminate_service_tree(pid, timeout=timeout, expected_created=expected_created)
         except (OSError, RuntimeError) as exc:
             logging.error("[debug] Service tree cleanup incomplete: %s", exc)
             return False
@@ -813,6 +960,19 @@ def _stop_process_tree(
             return True
         time.sleep(0.3)
 
+    if expected_created is not None:
+        try:
+            if not process_identity_matches(pid, expected_created):
+                logging.error(
+                    "[debug] Service PID identity changed before forced termination pid=%s; refusing SIGKILL.", pid,
+                )
+                return False
+        except (psutil.Error, OSError) as exc:
+            logging.error(
+                "[debug] Service process identity could not be verified before forced termination pid=%s: %s",
+                pid, exc,
+            )
+            return False
     logging.info(
         f"[debug] Process group {pgid} did not exit within {timeout}s; sending SIGKILL."
     )
@@ -831,16 +991,21 @@ def _stop_process_tree(
     return not _process_group_alive(pgid)
 
 
-def _stop_resident_worker(timeout: float = DEFAULT_STOP_TIMEOUT, *, legacy_worker_pid: int | None = None) -> bool:
+def _stop_resident_worker(
+    timeout: float = DEFAULT_WORKER_STOP_TIMEOUT, *, legacy_worker_pid: int | None = None,
+) -> bool:
     """Shut down the resident Runtime Worker left behind by the service.
 
     The Worker is spawned in its own session so it outlives Front restarts,
     which also puts it outside the process group ``_stop_process_tree``
-    signals. Call this only after the service tree is gone: a live Front
-    would respawn the Worker as soon as it disconnects.
+    signals. Normally call this after the service tree is gone: a live Front
+    would respawn the Worker as soon as it disconnects. An explicitly selected
+    legacy Worker may be validated independently when Front identity is unknown;
+    the caller must still retain Front state and report incomplete service shutdown.
 
     Args:
         timeout: Seconds to wait for a graceful exit before force-killing.
+        legacy_worker_pid: Explicitly selected old Worker whose installation was verified.
 
     Returns:
         True when this deployment's Worker shutdown is complete.
@@ -856,19 +1021,31 @@ def _stop_resident_worker(timeout: float = DEFAULT_STOP_TIMEOUT, *, legacy_worke
     return result.get("ok") is True
 
 
-def stop_debug_service(timeout: float = DEFAULT_STOP_TIMEOUT, *, legacy_worker_pid: int | None = None) -> int:
+def stop_debug_service(
+    timeout: float | None = None,
+    *,
+    worker_timeout: float | None = None,
+    legacy_worker_pid: int | None = None,
+) -> int:
     """Stop the background service recorded by ``jiuwenswarm-start debug``.
 
     Args:
-        timeout: Seconds to wait for a graceful shutdown before giving up.
+        timeout: Explicit budget for each shutdown phase. When omitted, Front and
+            Worker use their respective defaults of 15 and 35 seconds.
+        worker_timeout: Override only the Worker budget, including an explicit timeout.
+        legacy_worker_pid: Explicitly selected old Worker whose installation was verified.
 
     Returns:
         Exit code: 0 when nothing is left running, 1 on failure.
     """
+    front_timeout = DEFAULT_STOP_TIMEOUT if timeout is None else timeout
+    if worker_timeout is None:
+        worker_timeout = DEFAULT_WORKER_STOP_TIMEOUT if timeout is None else timeout
+
     def stop_worker() -> bool:
         if legacy_worker_pid is not None:
-            return _stop_resident_worker(timeout=timeout, legacy_worker_pid=legacy_worker_pid)
-        return _stop_resident_worker(timeout=timeout)
+            return _stop_resident_worker(timeout=worker_timeout, legacy_worker_pid=legacy_worker_pid)
+        return _stop_resident_worker(timeout=worker_timeout)
 
     state = read_debug_state()
     if state is None:
@@ -881,7 +1058,19 @@ def stop_debug_service(timeout: float = DEFAULT_STOP_TIMEOUT, *, legacy_worker_p
         )
         return 0
 
-    if not is_debug_service_alive(state):
+    alive = is_debug_service_alive(state)
+    if alive is None:
+        logging.error("[debug] Cannot verify the recorded service; service stop refused and state retained.")
+        if legacy_worker_pid is not None:
+            if stop_worker():
+                logging.info(
+                    "[debug] Selected legacy Worker cleanup completed pid=%s; service shutdown remains unconfirmed.",
+                    legacy_worker_pid,
+                )
+            else:
+                logging.error("[debug] Selected legacy Worker cleanup incomplete pid=%s.", legacy_worker_pid)
+        return 1
+    if not alive:
         logging.info(
             f"[debug] Debug service (PID={state.pid}) is no longer running; "
             "stopping its remaining Worker."
@@ -893,7 +1082,17 @@ def stop_debug_service(timeout: float = DEFAULT_STOP_TIMEOUT, *, legacy_worker_p
         return 0
 
     logging.info(f"[debug] Stopping debug service (PID={state.pid})...")
-    stopped = _stop_process_tree(state.pid, timeout=timeout)
+    import psutil
+
+    try:
+        identity = _debug_process_identity(state)
+    except (psutil.Error, OSError) as exc:
+        logging.error("[debug] Service identity changed before shutdown: %s", exc)
+        return 1
+    if identity is None:
+        logging.error("[debug] Service PID identity changed before shutdown; stop refused.")
+        return 1
+    stopped = _stop_process_tree(state.pid, timeout=front_timeout, expected_created=identity)
     if not stopped or is_process_alive(state.pid):
         logging.info(f"[debug] ERROR: failed to stop debug service (PID={state.pid}).")
         logging.info("[debug] Kill it manually, then rerun 'jiuwenswarm-stop'.")
@@ -909,17 +1108,15 @@ def stop_debug_service(timeout: float = DEFAULT_STOP_TIMEOUT, *, legacy_worker_p
     return 0
 
 
-def _parse_stop_options(argv: list[str] | None = None):
+def _parse_stop_options(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse ``jiuwenswarm-stop`` arguments.
 
     Args:
         argv: Argument list to parse, defaults to ``sys.argv[1:]``.
 
     Returns:
-        The shutdown timeout in seconds.
+        Parsed phase budgets and the optional legacy Worker PID.
     """
-    import argparse
-
     parser = argparse.ArgumentParser(
         prog="jiuwenswarm-stop",
         description=(
@@ -930,13 +1127,27 @@ def _parse_stop_options(argv: list[str] | None = None):
     parser.add_argument(
         "--timeout",
         type=float,
-        default=DEFAULT_STOP_TIMEOUT,
+        default=None,
         metavar="<seconds>",
-        help=f"Seconds to wait for graceful shutdown (default: {DEFAULT_STOP_TIMEOUT}).",
+        help=(
+            "Seconds allowed for each shutdown phase. By default, Front gets "
+            f"{DEFAULT_STOP_TIMEOUT}s and Worker gets {DEFAULT_WORKER_STOP_TIMEOUT}s."
+        ),
+    )
+    parser.add_argument(
+        "--worker-timeout",
+        type=float,
+        default=None,
+        metavar="<seconds>",
+        help="Override the Worker shutdown budget independently of --timeout.",
     )
     parser.add_argument("--legacy-worker-pid", type=int,
         help="Stop this specific legacy Python Worker after verifying its installation")
     args = parser.parse_args(argv)
+    for name in ("timeout", "worker_timeout"):
+        value = getattr(args, name)
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            parser.error(f"--{name.replace('_', '-')} must be a positive finite number")
     if args.legacy_worker_pid is not None and args.legacy_worker_pid <= 0:
         parser.error("--legacy-worker-pid must be positive")
     return args
@@ -944,7 +1155,8 @@ def _parse_stop_options(argv: list[str] | None = None):
 
 def _parse_stop_args(argv: list[str] | None = None) -> float:
     """Keep the timeout parser compatible with existing callers."""
-    return _parse_stop_options(argv).timeout
+    timeout = _parse_stop_options(argv).timeout
+    return DEFAULT_STOP_TIMEOUT if timeout is None else timeout
 
 
 def main() -> None:
@@ -955,9 +1167,11 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
 
     args = _parse_stop_options()
-    if args.legacy_worker_pid is not None:
-        raise SystemExit(stop_debug_service(args.timeout, legacy_worker_pid=args.legacy_worker_pid))
-    raise SystemExit(stop_debug_service(args.timeout))
+    raise SystemExit(stop_debug_service(
+        args.timeout,
+        worker_timeout=args.worker_timeout,
+        legacy_worker_pid=args.legacy_worker_pid,
+    ))
 
 
 if __name__ == "__main__":

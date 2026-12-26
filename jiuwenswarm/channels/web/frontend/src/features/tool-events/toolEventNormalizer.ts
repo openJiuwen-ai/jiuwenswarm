@@ -84,6 +84,12 @@ function isPermissionFailureResult(result: string): boolean {
   return normalized.startsWith('[PERMISSION_DENIED]') || normalized.startsWith('[PERMISSION_REJECTED]') || normalized.startsWith('[PERMISSION_BLOCKED]');
 }
 
+function isErrorOnlyResult(value: unknown): boolean {
+  const record = asRecord(value);
+  return Boolean(record && Object.keys(record).length === 1 &&
+    typeof record.error === 'string' && record.error.trim());
+}
+
 function isFailureStatus(status: string): boolean {
   return ['error', 'failed', 'failure', 'rejected', 'denied', 'blocked'].includes(status.trim().toLowerCase());
 }
@@ -157,7 +163,24 @@ function compareStable(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-/** 将合法的 planned_graph JGF 投影成 Mermaid，必要时用安全别名保留原始标签。 */
+function mermaidNodeLabel(label: string, nodeId: string): string {
+  const text = label.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim() || nodeId;
+  // A word joiner prevents Mermaid from treating \n or \N in a path as a line break.
+  const escaped = text
+    .replace(/\\(?=n)/gi, '\\\u2060')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/["\\`%#]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
+    // Mermaid scans the whole line for direction statements, even inside quotes.
+    .replace(/direction\s/g, 'direction\\u0020');
+  if (escaped === text) return `("${text}")`;
+
+  // The flowchart lexer does not understand backslash escapes. YAML decodes them after tokenization.
+  return `@{ shape: rounded, labelType: text, label: "${escaped}" }`;
+}
+
+/** 将合法的 planned_graph JGF 投影成 Mermaid，同一对节点之间的产物映射共用一条有向边。 */
 export function plannedGraphToMermaid(rawOutput: unknown): string | undefined {
   const output = asRecord(rawOutput);
   const plannedGraph = asRecord(output?.planned_graph);
@@ -210,12 +233,13 @@ export function plannedGraphToMermaid(rawOutput: unknown): string | undefined {
       },
     })}}%%`,
     'flowchart LR',
-    ...nodeIds.map((nodeId) =>
-      `${renderedNodeIds.get(nodeId)}(${JSON.stringify(String(asRecord(nodes[nodeId])?.label || nodeId))})`
-    ),
-    ...normalizedEdges.map(
+    ...nodeIds.map(nodeId => {
+      const label = String(asRecord(nodes[nodeId])?.label || '');
+      return `${renderedNodeIds.get(nodeId)}${mermaidNodeLabel(label, nodeId)}`;
+    }),
+    ...new Set(normalizedEdges.map(
       ({ source, target }) => `${renderedNodeIds.get(source)} --> ${renderedNodeIds.get(target)}`,
-    ),
+    )),
   ].join('\n');
 }
 
@@ -313,6 +337,10 @@ export function normalizeToolCallPayload(payload: UnknownPayload): NormalizedToo
 
 export function normalizeToolResultPayload(payload: UnknownPayload): NormalizedToolResult {
   const toolResultPayload = asRecord(payload.tool_result) ?? payload;
+  const toolName =
+    (typeof toolResultPayload.tool_name === 'string' && toolResultPayload.tool_name) ||
+    (typeof toolResultPayload.name === 'string' && toolResultPayload.name) ||
+    'unknown';
   const rawOutputRecord =
     asRecord(toolResultPayload.raw_output) ?? asRecord(toolResultPayload.rawOutput);
   const rawOutputData = asRecord(rawOutputRecord?.data);
@@ -365,12 +393,20 @@ export function normalizeToolResultPayload(payload: UnknownPayload): NormalizedT
         : typeof rawOutputData?.status === 'string'
           ? rawOutputData.status.trim().toLowerCase()
           : '';
-  const pending = status === 'pending';
+  // Video results describe the ingest job; a pending job does not keep the
+  // submit/status call running. An explicit execution status still takes priority.
+  const videoMemoryTool = toolName === 'agent_memory_video_submit' || toolName === 'agent_memory_video_status';
+  const pending = status === 'pending' &&
+    (!videoMemoryTool || typeof toolResultPayload.status === 'string');
   const timedOut = status === 'timeout' || status === 'timed_out';
   const statusFailed = !pending && (timedOut || ['error', 'failed', 'failure'].includes(status));
   const reviewer = normalizeReviewerMetadata(payload) ?? normalizeReviewerMetadata(toolResultPayload);
   const reviewerStatus = effectiveReviewerStatus(reviewer);
   const hasExplicitSuccess = typeof toolResultPayload.success === 'boolean';
+  // Older tool events carry only the structured error envelope, with no verdict.
+  const legacyErrorFailure = !hasExplicitSuccess && !status &&
+    [payload, toolResultPayload, rawOutputRecord, rawOutputData].every(item => item?.pending !== true) &&
+    isErrorOnlyResult(rawOutputRecord);
   const trustedApproval = reviewerStatus === 'approved' || reviewerStatus === 'deterministic_allow';
   // Old text-only failures have no approval identity; never infer a reviewer.
   const legacyMarkerFailure =
@@ -384,12 +420,8 @@ export function normalizeToolResultPayload(payload: UnknownPayload): NormalizedT
     : hasExplicitSuccess
       ? toolResultPayload.success === true && !timedOut
       : status ? !statusFailed : true;
-  const success = baseSuccess && !permissionFailure && !legacyMarkerFailure &&
+  const success = baseSuccess && !permissionFailure && !legacyMarkerFailure && !legacyErrorFailure &&
     !(reviewerStatus && !pending && isFailureStatus(status));
-  const toolName =
-    (typeof toolResultPayload.tool_name === 'string' && toolResultPayload.tool_name) ||
-    (typeof toolResultPayload.name === 'string' && toolResultPayload.name) ||
-    'unknown';
   const toolCallId = resolveToolCallId(toolResultPayload, payload);
   const summary =
     typeof toolResultPayload.summary === 'string'

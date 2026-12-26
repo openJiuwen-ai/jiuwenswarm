@@ -5,7 +5,7 @@
  * skills.update 通用接口，仅 UI 与展示字段更贴合企业形态：补齐所属空间、作者、
  * 评分、下载量、更新时间、标签，以及分页。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { webRequest } from '../../services/webClient';
 import { getSkillAvatar } from '../../utils/skillAvatar';
@@ -37,7 +37,7 @@ type SkillCandidate = {
   version_id: string;
   name: string;
   display_name?: string;
-  summary?: string;
+  short_description?: string;
   version?: string;
   namespace?: string;
   owner_display_name?: string;
@@ -45,8 +45,7 @@ type SkillCandidate = {
   rating_count?: number;
   download_count?: number;
   updated_at?: string | number;
-  labels?: Array<{ name?: string } | string>;
-  downloadable?: boolean;
+  tags?: string[];
   accessible?: boolean;
 };
 
@@ -61,7 +60,6 @@ type UpdateStatus = {
   has_update: boolean;
   remote_status?: string;
   accessible?: boolean;
-  downloadable?: boolean;
 };
 
 interface EnterpriseSkillSourcePanelProps {
@@ -96,12 +94,6 @@ function normalizeUpdatedAt(value: SkillCandidate['updated_at']): string {
   return String(value).slice(0, 10);
 }
 
-function labelText(label: { name?: string } | string | undefined): string {
-  if (label == null) return '';
-  if (typeof label === 'string') return label;
-  return label.name || '';
-}
-
 /** 安装/更新中状态按产物唯一键判定：name 在 Hub 侧可重复或为空，直接用会让所有按钮一起转 */
 function itemKey(item: SkillCandidate, fallbackSourceId: string): string {
   return `${item.source_id || fallbackSourceId}:${item.skill_id || item.name}:${item.version_id}`;
@@ -119,6 +111,16 @@ const searchCache = new Map<string, { at: number; items: SkillCandidate[]; total
 
 function isFresh(at: number): boolean {
   return Date.now() - at < MOUNT_CACHE_TTL_MS;
+}
+
+function cacheProviders(sessionId: string, sources: SourceDescriptor[]): void {
+  // Empty lists are often a race with enterprise source_config load. Caching
+  // them hides sources that become available on the next request.
+  if (sources.length === 0) {
+    providersCache.delete(sessionId);
+    return;
+  }
+  providersCache.set(sessionId, { at: Date.now(), sources });
 }
 
 function searchCacheKey(sessionId: string, sourceId: string, q: string, page: number, pageSize: number): string {
@@ -141,7 +143,7 @@ export async function fetchEnterpriseSkillSources(sessionId: string): Promise<So
     const enabled = (data.providers || []).filter(
       item => item.enabled !== false && (item.capabilities || []).includes('search'),
     );
-    providersCache.set(sessionId, { at: Date.now(), sources: enabled });
+    cacheProviders(sessionId, enabled);
     return enabled;
   } catch {
     return providersCache.get(sessionId)?.sources ?? null;
@@ -168,6 +170,8 @@ export function EnterpriseSkillSourcePanel({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGE_SIZE_DEFAULT);
   const [loadState, setLoadState] = useState<LoadState>('idle');
+  // Latest-wins sequence: responses from superseded searches must not write state.
+  const searchSeqRef = useRef(0);
   const { toast, showToast, clearToast } = useToast();
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [updateStatuses, setUpdateStatuses] = useState<Map<string, UpdateStatus>>(new Map());
@@ -215,7 +219,7 @@ export function EnterpriseSkillSourcePanel({
         }>('skills.source.providers', withSession());
         if (!data.success) throw new Error(data.error_message || t('skills.source.errors.loadFailed'));
         const enabled = (data.providers || []).filter(item => item.enabled !== false && (item.capabilities || []).includes('search'));
-        providersCache.set(sessionId, { at: Date.now(), sources: enabled });
+        cacheProviders(sessionId, enabled);
         applySources(enabled);
       } catch (error) {
         if (cancelled) return;
@@ -267,6 +271,7 @@ export function EnterpriseSkillSourcePanel({
   const runSearch = useCallback(
     async (targetPage: number, options?: { preferCache?: boolean; pageSize?: number }) => {
       if (!sourceId) return;
+      const seq = ++searchSeqRef.current;
       const q = query.trim();
       const effectivePageSize = options?.pageSize ?? pageSize;
       const cacheKey = searchCacheKey(sessionId, sourceId, q, targetPage, effectivePageSize);
@@ -297,6 +302,7 @@ export function EnterpriseSkillSourcePanel({
             page_size: effectivePageSize,
           }),
         );
+        if (seq !== searchSeqRef.current) return;
         if (!data.success) throw new Error(data.error_message || t('skills.source.errors.searchFailed'));
         const items = data.items || [];
         const newTotal = data.total ?? items.length;
@@ -306,6 +312,7 @@ export function EnterpriseSkillSourcePanel({
         setPage(targetPage);
         setLoadState('success');
       } catch (error) {
+        if (seq !== searchSeqRef.current) return;
         const cached = searchCache.get(cacheKey);
         if (cached) {
           setResults(cached.items);
@@ -374,7 +381,7 @@ export function EnterpriseSkillSourcePanel({
           success: boolean;
           error_code?: string;
           error_message?: string;
-          skill?: { name: string };
+          skill?: { name: string; display_name?: string };
         }>(
           'skills.source.install',
           withSession({
@@ -394,7 +401,9 @@ export function EnterpriseSkillSourcePanel({
           throw new Error(data.error_message || t('skills.source.errors.installFailed'));
         }
         const skillName = data.skill?.name || item.name;
-        showToast('success', t('skills.source.messages.installed', { name: skillName }));
+        showToast('success', t('skills.source.messages.installed', {
+          name: data.skill?.display_name || item.display_name || skillName,
+        }));
         await onInstalled?.(skillName);
         // 安装后刷新已装状态缓存，保证卡片徽章与下次挂载读取的缓存一致
         void loadUpdates(item.source_id || sourceId, true);
@@ -520,7 +529,8 @@ export function EnterpriseSkillSourcePanel({
   const renderCard = (item: SkillCandidate) => {
     const avatar = getSkillAvatar(item.name);
     const displayName = item.display_name || item.name;
-    const tags = (item.labels || []).map(labelText).filter(Boolean).slice(0, 4);
+    const tags = (item.tags || []).map((tag) => String(tag).trim()).filter(Boolean).slice(0, 4);
+    const description = item.short_description || t('skills.noDescription');
     const status = updateStatuses.get(sourceSkillIdentity(item, sourceId));
     return (
       <div
@@ -543,7 +553,7 @@ export function EnterpriseSkillSourcePanel({
               <span className="text-base font-semibold text-text-strong truncate">{displayName}</span>
               {item.namespace && <span className="shrink-0 text-xs text-text-muted">{item.namespace}</span>}
             </div>
-            <div className="text-sm text-text-muted mt-1 line-clamp-2">{item.summary || t('skills.noDescription')}</div>
+            <div className="text-sm text-text-muted mt-1 line-clamp-2">{description}</div>
             <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2 text-xs text-text-muted">
               {item.owner_display_name && (
                 <span>
@@ -623,7 +633,7 @@ export function EnterpriseSkillSourcePanel({
               <input
                 value={query}
                 onChange={e => setQuery(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && void runSearch(1)}
+                onKeyDown={e => e.key === 'Enter' && loadState !== 'loading' && void runSearch(1)}
                 placeholder={t('skills.source.searchPlaceholder')}
                 className="flex-1 min-w-0 px-3 py-1.5 rounded-lg text-sm bg-secondary border border-border text-text placeholder:text-text-muted"
               />

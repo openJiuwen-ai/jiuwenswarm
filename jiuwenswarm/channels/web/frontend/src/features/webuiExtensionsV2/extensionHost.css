@@ -1,0 +1,29 @@
+
+
+
+.web-extensions-warning {
+  position: absolute;
+  z-index: 20;
+  inset: 0 0 auto;
+  text-align: center;
+  color: var(--color-text-primary);
+  background: var(--color-surface-panel);
+}
+
+.web-extensions-entry {
+  width: 100%;
+  height: 100vh;
+  overflow: auto;
+  background: var(--color-surface-panel);
+  color: var(--color-text-primary);
+}
+
+.web-extensions-recovery {
+  display: grid;
+  min-height: 100vh;
+  align-content: center;
+  justify-items: center;
+  gap: 16px;
+  background: var(--color-surface-panel);
+  color: var(--color-text-primary);
+}

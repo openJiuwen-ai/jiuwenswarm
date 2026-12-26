@@ -43,14 +43,14 @@ for (const failure of ['exit', 'spawn', 'timeout', 'service', 'survivor']) {
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const receipt = await createShutdownReceipt(root);
     const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');
-    const stop = source.slice(source.indexOf('function stopServices()'), source.indexOf('function forceStopServices()'));
+    const stop = source.slice(source.indexOf('async function shutdownResidentWorker('), source.indexOf('function forceStopServices()'));
     const beforeQuit = source.slice(source.indexOf("app.on('before-quit'"), source.indexOf("app.on('activate'"));
     let listener;
     let exitCode;
     let spawns = 0;
     let saves = 0;
     const context = vm.createContext({
-      shutdownPromise: null, finalShutdownPromise: null, shutdownComplete: false,
+      mainWindow: null, applicationPresentation: null, startupSurface: null, recoveryRestartWatcher: null, shutdownPromise: null, finalShutdownPromise: null, shutdownComplete: false,
       shuttingDown: false, quitRequested: false, requestedExitCode: 0, isFrontendOnly: false,
       serviceProcesses: new Map([['agent', { pid: 123 }]]), RUNTIME_SHUTDOWN_TIMEOUT_MS: 1,
       terminateService: async () => { if (failure === 'service') throw new Error('Front cleanup failed'); },
@@ -103,15 +103,16 @@ for (const packaged of [false, true]) {
     const budget = source.match(/^const RUNTIME_SHUTDOWN_TIMEOUT_MS = .+;$/m);
     assert.ok(budget, 'the production deadline must be declared');
     const command = source.slice(source.indexOf('function serviceCommand('), source.indexOf('function spawnService('));
+    const taskkill = source.slice(source.indexOf('function spawnTaskkill('), source.indexOf('function signalServiceTree('));
     const signal = source.slice(source.indexOf('function signalServiceTree('), source.indexOf('function serviceTreeRunning('));
-    const stop = source.slice(source.indexOf('function stopServices()'), source.indexOf('function forceStopServices()'));
+    const stop = source.slice(source.indexOf('async function shutdownResidentWorker('), source.indexOf('function forceStopServices()'));
     const child = { pid: 123, exitCode: null, spawnEnvironment: { JIUWENSWARM_DATA_DIR: 'this-deployment' } };
     const calls = [];
     const context = vm.createContext({
       app: { isPackaged: packaged }, VITE_DEV_MODE: false, isFrontendOnly: false,
       backendExecutable: () => 'backend.exe',
       process: { platform: 'win32', env: {}, execPath: 'node' },
-      serviceProcesses: new Map([['agent', child]]), shutdownPromise: null, shuttingDown: false,
+      serviceProcesses: new Map([['agent', child]]), recoveryRestartWatcher: null, shutdownPromise: null, shuttingDown: false,
       SERVICE_SHUTDOWN_TIMEOUT_MS: 100, SERVICE_KILL_TIMEOUT_MS: 100,
       serviceWorkingDirectory: () => '.',
       terminateService: async () => { child.exitCode = 0; },
@@ -126,7 +127,7 @@ for (const packaged of [false, true]) {
         return helper;
       },
     });
-    vm.runInContext(budget[0] + '\n' + command + '\n' + signal + '\n' + stop, context);
+    vm.runInContext(budget[0] + '\n' + command + '\n' + taskkill + '\n' + signal + '\n' + stop, context);
     assert.equal(vm.runInContext('RUNTIME_SHUTDOWN_TIMEOUT_MS', context), 30_000);
     assert.equal(context.signalServiceTree(child, 'SIGTERM'), true);
     assert.equal(calls[0].args.includes('--detach-front'), true);
@@ -190,11 +191,11 @@ for (const failure of ['success', 'retry', 'nonzero', 'spawn', 'timeout']) {
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const receipt = await createShutdownReceipt(root);
     const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');
-    const block = source.slice(source.indexOf('function signalServiceTree('), source.indexOf('function forceStopServices('));
+    const block = source.slice(source.indexOf('function spawnTaskkill('), source.indexOf('function forceStopServices('));
     const child = { pid: 123, exitCode: null };
     let detachCalls = 0;
     const context = vm.createContext({
-      serviceProcesses: new Map([['agent', child]]), shutdownPromise: null, shuttingDown: false,
+      serviceProcesses: new Map([['agent', child]]), recoveryRestartWatcher: null, shutdownPromise: null, shuttingDown: false,
       SERVICE_SHUTDOWN_TIMEOUT_MS: 20, SERVICE_KILL_TIMEOUT_MS: 20, RUNTIME_SHUTDOWN_TIMEOUT_MS: 200,
       isFrontendOnly: false,
       serviceCommand: (_, args) => ({ command: 'backend', args }), serviceWorkingDirectory: () => root,
@@ -230,6 +231,50 @@ for (const failure of ['success', 'retry', 'nonzero', 'spawn', 'timeout']) {
   });
 }
 
+test('failed forced Front detach keeps the update receipt failed', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'detach-forced-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const receipt = await createShutdownReceipt(root);
+  const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');
+  const block = source.slice(source.indexOf('function spawnTaskkill('), source.indexOf('function forceStopServices('));
+  const child = { pid: 123, exitCode: null };
+  let detachAttempts = 0;
+  let taskkills = 0;
+  const context = vm.createContext({
+    serviceProcesses: new Map([['agent', child]]), recoveryRestartWatcher: null, shutdownPromise: null, shuttingDown: false,
+    SERVICE_SHUTDOWN_TIMEOUT_MS: 20, SERVICE_KILL_TIMEOUT_MS: 20, RUNTIME_SHUTDOWN_TIMEOUT_MS: 200,
+    isFrontendOnly: false,
+    serviceCommand: (_, args) => ({ command: 'backend', args }), serviceWorkingDirectory: () => root,
+    process: { platform: 'win32', env: {} }, setTimeout, clearTimeout,
+    console: { log() {}, warn() {}, error() {} },
+    spawn: (executable, args) => {
+      const helper = new EventEmitter();
+      helper.unref = () => {};
+      helper.kill = () => {};
+      if (executable === 'taskkill') {
+        taskkills += 1;
+        // 第一次 detach 失败时 Front 仍在跑（模拟 taskkill 没生效），
+        // 强制重试失败时的 taskkill 才真正杀死 Front。
+        if (taskkills > 1) child.exitCode = 0;
+        return helper;
+      }
+      if (args.includes('--detach-front')) {
+        detachAttempts += 1;
+        queueMicrotask(() => helper.emit('exit', 1));
+      } else {
+        queueMicrotask(() => helper.emit('exit', 0));
+      }
+      return helper;
+    },
+  });
+  vm.runInContext(block, context);
+  await assert.rejects(recordShutdownOutcome(receipt, () => context.stopServices()),
+    /Front detach incomplete/);
+  assert.equal(detachAttempts, 2, '强制重试必须先被尝试过');
+  assert.equal(child.exitCode, 0, 'Front 进程本身已经退出');
+  assert.equal(await fs.readFile(receipt, 'utf8'), 'failed\n');
+});
+
 for (const exited of ['agent', 'gateway']) {
   test(`paired backend cleanup consumes rejected termination after ${exited} exit`, async () => {
     const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');
@@ -238,13 +283,15 @@ for (const exited of ['agent', 'gateway']) {
     const errors = [];
     const calls = [];
     const context = vm.createContext({
-      shuttingDown: false, setInterval: callback => { poll = callback; return 1; }, clearInterval() {},
+      shuttingDown: false, backendRestartInProgress: false,
+      setInterval: callback => { poll = callback; return 1; }, clearInterval() {},
       console: { error: (...args) => errors.push(args) },
       terminateService: async child => { calls.push(child); throw new Error('Front cleanup refused'); },
     });
     vm.runInContext(block, context);
     const agent = { exitCode: exited === 'agent' ? 1 : null };
     const gateway = { exitCode: exited === 'gateway' ? 1 : null };
+    context.serviceProcesses = new Map([['agent', agent], ['gateway', gateway]]);
     context.watchBackendPair(agent, gateway);
     poll();
     await new Promise(resolve => setImmediate(resolve));
@@ -256,7 +303,7 @@ for (const exited of ['agent', 'gateway']) {
 
 test('Front helper gets time to finish its own deadline after process startup latency', async () => {
   const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');
-  const signal = source.slice(source.indexOf('function signalServiceTree('), source.indexOf('function stopServices()'));
+  const signal = source.slice(source.indexOf('function spawnTaskkill('), source.indexOf('function stopServices()'));
   const child = { pid: 123, exitCode: null };
   const helper = new EventEmitter();
   let killed = false;
@@ -288,14 +335,17 @@ test('Front helper gets time to finish its own deadline after process startup la
   assert.ok(timers.every(timer => timer.cleared));
 });
 
-test('startup failure preserves its original error and consumes background cleanup failures', async () => {
+test('startup failure without recovery preserves its original error and consumes background cleanup failures', async () => {
   const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');
   const block = source.slice(source.indexOf('async function startBackendServices('), source.indexOf('function signalServiceTree('));
   const startupError = new Error('Backend startup failed');
   const errors = [];
   const context = vm.createContext({
-    BACKEND_HOST: '127.0.0.1', shuttingDown: false,
-    prepareRuntimeWorkspace: async () => {}, spawnService: name => ({ name }),
+    BACKEND_HOST: '127.0.0.1', shuttingDown: false, path, recoveryRestartSignalPath: '',
+    fs: { mkdir: async () => {}, unlink: async () => {} }, app: { getPath: () => '.' },
+    spawnService: name => ({ name, exitCode: name === 'recovery' ? 1 : null }),
+    serviceTreeRunning: () => false,
+    waitForAgentReady: async () => {},
     waitForTcp: async () => { throw startupError; },
     terminateService: async () => { throw new Error('Background stop failed'); },
     console: { error: (...args) => errors.push(args) },
@@ -304,5 +354,5 @@ test('startup failure preserves its original error and consumes background clean
   await assert.rejects(context.startBackendServices({ ports: {}, webProcess: { name: 'web' },
     webReady: Promise.resolve() }), error => error === startupError);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(errors.filter(args => args[0] === '[electron] background service cleanup incomplete').length, 3);
+  assert.equal(errors.filter(args => args[0] === '[electron] background service cleanup incomplete').length, 4);
 });

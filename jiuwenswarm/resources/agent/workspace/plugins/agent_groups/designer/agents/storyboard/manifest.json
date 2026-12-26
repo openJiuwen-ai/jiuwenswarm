@@ -7,7 +7,7 @@
   },
   "description": "把大纲落成一行一个镜头的分镜表，并交回表格产物。",
   "persona": {
-    "dir": "persona"
+    "dir": "./persona"
   },
   "tools": [
     {

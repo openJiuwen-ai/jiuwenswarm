@@ -8,10 +8,14 @@ Supports ``--dotenv <path>`` for multi-instance isolation.
 from __future__ import annotations
 
 import argparse
+import asyncio
+import base64
+import codecs
 import errno
 import hmac
 import http.client
 import io
+import ipaddress
 import json
 import logging
 import mimetypes
@@ -24,6 +28,8 @@ import ssl
 import sys
 import threading
 import time
+from contextlib import closing, redirect_stdout
+from dataclasses import asdict
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -47,9 +53,11 @@ from jiuwenswarm.common.client.agent_http_bridge import (
 _resolve_agent_http_base = resolve_agent_http_base
 _resolve_agent_upload_base = resolve_agent_upload_base
 
+from jiuwenswarm.channels.web.pane_logins import PaneLogins, PaneSuite  # noqa: E402
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 
 if TYPE_CHECKING:
+    from jiuwenswarm.channels.desktop.office_addins import OfficeAddins
     from jiuwenswarm.channels.web.share_image_export import (
         ShareImageExportManager,
         ShareImageRenderAuth,
@@ -65,6 +73,21 @@ class _BadRequestError(ValueError):
     """
 
 
+def _is_loopback_address(value: object) -> bool:
+    """Return whether a peer address is a loopback IP literal."""
+    if not isinstance(value, str):
+        return False
+    try:
+        return ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_loopback_name(host: str) -> bool:
+    """Return whether a bind or Host name is this machine only: ``localhost`` or a loopback IP literal."""
+    return host == "localhost" or _is_loopback_address(host)
+
+
 def _get_share_image_export_manager() -> ShareImageExportManager:
     """Forward to the gateway-owned singleton (shared job registry)."""
     from agent_gateway.channel_manager.web.share_image_export import (
@@ -74,17 +97,92 @@ def _get_share_image_export_manager() -> ShareImageExportManager:
     return get_share_image_export_manager()
 
 
+def _canonicalized(path: Path) -> Path:
+    """Resolve ``path``, degrading to lexical normalization on failure.
+
+    ``Path.resolve(strict=False)`` needs no existing target but can still
+    raise ``OSError`` (unreachable network/mapped drives, broken junctions on
+    Windows) or ``RuntimeError`` (symlink loops). Startup must survive those:
+    fall back to ``os.path.abspath`` — it still collapses ``..`` segments (one
+    trigger of the allowlist asymmetry) — and log a warning; the remaining
+    non-canonical forms (symlinks, drive-letter case) merely restore the old
+    fail-closed behavior instead of breaking channel initialization.
+    """
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError) as exc:
+        logging.getLogger(__name__).warning(
+            "Workspace path %s could not be resolved (%s); "
+            "falling back to lexical normalization",
+            path,
+            exc,
+        )
+        return Path(os.path.abspath(path))
+
+
 def _get_user_workspace_dir() -> Path:
-    """Resolve the Web process workspace without importing the agent runtime."""
+    """Resolve the Web process workspace without importing the agent runtime.
+
+    The returned path should be canonical (symlink/junction segments, ``..``
+    segments and Windows drive-letter case are normalized): the file-api
+    allowlist derives its roots (``auto-harness``, ``.organizations``) from
+    this directory and compares them against ``Path.resolve()`` targets, so a
+    non-canonical root would fail the lexical containment check and turn
+    otherwise-readable workspace files into fail-closed 403s. Canonicalization
+    never raises: see ``_canonicalized`` for the failure fallback.
+    """
     configured = os.getenv("JIUWENSWARM_DATA_DIR", "").strip()
     if configured:
-        return Path(configured)
+        return _canonicalized(Path(configured))
     user_home = os.getenv("JIUWENSWARM_HOME", "").strip()
-    return (Path(user_home) if user_home else Path.home()) / ".jiuwenswarm"
+    return _canonicalized((Path(user_home) if user_home else Path.home()) / ".jiuwenswarm")
+
+
+def _profile_data_root() -> Path:
+    """获取统一用户数据目录。"""
+    return _get_user_workspace_dir() / "profile"
+
+
+#: Startup gate hint: splash candidates and appearance providers (Gateway S_09 section 4);
+#: answered locally because the page may load before the Gateway is up.
+SPLASH_HINT_PATH = "/extension-splash/hint"
+SERVICE_REQUESTS_PATH = "/ws/webui-service/requests"
+
+
+def _splash_candidates() -> bool:
+    """Whether an installed Gateway package may play a splash (Gateway S_09 section 4).
+
+    Shares the Gateway's configuration, manifest rules and splash preferences; the browser still
+    confirms with the Gateway once connected, so this only decides how long to wait.
+    """
+    try:
+        from agent_gateway.extensions_v2.splash_hint import installed_splash_providers
+
+        return bool(installed_splash_providers())
+    except Exception:  # noqa: BLE001 - an unreadable install counts as none; the Gateway answer decides
+        logging.getLogger(__name__).debug("splash hint unavailable", exc_info=True)
+        return False
+
+
+def _appearance_providers() -> bool:
+    """Whether an installed Gateway package declares ``application.appearance`` (Gateway S_09 section 4).
+
+    The startup gate waits for these packages to apply their appearance; like the splash hint this
+    reads manifests only, and the browser still asks the Gateway once connected.
+    """
+    try:
+        from agent_gateway.extensions_v2.splash_hint import installed_appearance_providers
+
+        return bool(installed_appearance_providers())
+    except Exception:  # noqa: BLE001 - an unreadable install counts as none; the Gateway answer decides
+        logging.getLogger(__name__).debug("appearance hint unavailable", exc_info=True)
+        return False
 
 
 def _get_agent_root_dir() -> Path:
-    return _get_user_workspace_dir() / "agent"
+    # profile 契约：agent 子树挂 profile/agent（个人版 Web 进程无租户上下文，
+    # 企业版用户面经 web-server 代理，不走本进程的这条链）。
+    return _profile_data_root() / "agent"
 
 
 def _get_agent_sessions_dir() -> Path:
@@ -92,7 +190,36 @@ def _get_agent_sessions_dir() -> Path:
 
 
 def _get_logs_dir() -> Path:
-    return _get_agent_root_dir() / ".logs"
+    # The web process keeps its logs under the channel directory of the data root.
+    from jiuwenswarm.common.paths import get_channel_logs_dir
+
+    return get_channel_logs_dir() / "web"
+
+
+# The logs panel of the web interface asks for its file by this path under the data directory.
+# The place itself can be set in config.yaml (the ``dir`` of the channel log directory).
+_LOGS_PANEL_PATH_PREFIX = "logs/channel/web/"
+
+
+_agentcore_logging_lock = threading.Lock()
+_agentcore_logging_configured = False
+
+
+def _ensure_agentcore_logging() -> None:
+    """Point openjiuwen's logs at ``logs/channel/web`` before this process first uses openjiuwen.
+
+    Left alone, openjiuwen writes its first lines relative to the working
+    directory of the process. The configuration is applied once per process.
+    """
+    global _agentcore_logging_configured
+    with _agentcore_logging_lock:
+        if _agentcore_logging_configured:
+            return
+        from jiuwenswarm.common.paths import get_channel_logs_dir
+        from jiuwenswarm.common.utils import configure_openjiuwen_logging
+
+        configure_openjiuwen_logging(get_channel_logs_dir() / "web", service="channel")
+        _agentcore_logging_configured = True
 
 
 def _get_ssl_verify() -> bool:
@@ -159,15 +286,169 @@ def _parse_single_byte_range(
     return start, min(end, file_size - 1)
 
 
-def _get_agent_teams_root(project_root: Path) -> Path:
+# Upper bound for `/file-api/file-content` reads.  The endpoint used to slurp
+# the whole file into memory (raw bytes + decoded str + re-encoded body) with
+# no size check, so previewing a large workspace artifact or polling a
+# long-running log peaked at several times the file size per request and
+# could OOM the backend.  Text preview beyond this bound has little
+# interactive value; download (`/file-api/download`, streamed) covers it.
+MAX_FILE_CONTENT_BYTES = 10 * 1024 * 1024
+
+
+def _decode_bytes_auto(raw_data: bytes, errors: str = "strict") -> tuple[str, str]:
+    """Decode raw bytes with charset detection plus CJK fallbacks.
+
+    Shared by the whole-file and tail reads of ``/file-api/file-content`` so
+    both paths get identical encoding behaviour.  ``errors`` is forwarded to
+    ``bytes.decode``; tail reads pass ``"replace"`` because the window may
+    start mid-character even after line alignment.
+
+    When detection and every CJK fallback fail, this raises ``OSError``;
+    the file-content handler classifies it as HTTP 500 (content
+    undecodable), distinct from explicit ``encoding`` failures which
+    surface as HTTP 400 ``invalid_encoding``.
+    """
+    import charset_normalizer
+
+    detected = charset_normalizer.from_bytes(raw_data).best()
+    if detected is None:
+        detected_encoding = "utf-8"
+    else:
+        detected_encoding = detected.encoding or "utf-8"
+    try:
+        return raw_data.decode(detected_encoding, errors), detected_encoding
+    except (UnicodeDecodeError, LookupError) as decode_exc:
+        for try_encoding in ["gbk", "gb2312", "big5", "shift_jis", "euc_kr"]:
+            try:
+                return raw_data.decode(try_encoding, errors), try_encoding
+            except (UnicodeDecodeError, LookupError):
+                continue
+        raise OSError("Unable to decode file with any known encoding") from decode_exc
+
+
+_TEXTUAL_MIME_TYPES = frozenset(
+    {
+        "application/javascript",
+        "application/json",
+        "application/xhtml+xml",
+        "application/xml",
+        "application/x-ndjson",
+    }
+)
+_TEXTUAL_EXTENSION_MIME_TYPES = {
+    ".conf": "text/plain",
+    ".csv": "text/csv",
+    ".htm": "text/html",
+    ".html": "text/html",
+    ".ini": "text/plain",
+    ".js": "text/javascript",
+    ".json": "application/json",
+    ".jsonl": "application/x-ndjson",
+    ".log": "text/plain",
+    ".markdown": "text/markdown",
+    ".md": "text/markdown",
+    ".mdx": "text/markdown",
+    ".mjs": "text/javascript",
+    ".ndjson": "application/x-ndjson",
+    ".py": "text/plain",
+    ".text": "text/plain",
+    ".ts": "text/plain",
+    ".tsx": "text/plain",
+    ".txt": "text/plain",
+    ".yaml": "text/yaml",
+    ".yml": "text/yaml",
+}
+_TEXT_CHARSET_READ_BYTES = 65536
+
+
+def _is_textual_mime_type(mime_type: str) -> bool:
+    """Return whether a browser decodes this payload with a text charset."""
+    normalized = mime_type.split(";", 1)[0].strip().lower()
+    return (
+        normalized.startswith("text/")
+        or normalized in _TEXTUAL_MIME_TYPES
+        or normalized.endswith(("+json", "+xml"))
+    )
+
+
+def _guess_text_charset(file_path: Path) -> str:
+    """Sniff a text artifact's charset from its BOM or complete UTF-8 bytes.
+
+    Artifacts are written as UTF-8, but a workspace can still hold legacy GBK
+    files. ``gb18030`` is a superset of GBK/GB2312, so one fallback decodes
+    both. The UTF-8 check is incremental so large files stay bounded in memory;
+    scanning the complete file avoids treating an ASCII-only prefix as evidence
+    that the rest of a legacy file is UTF-8. An incomplete UTF-8 sequence at EOF
+    is tolerated because an artifact may still be in the process of being written.
+    """
+    try:
+        with file_path.open("rb") as file_obj:
+            prefix = file_obj.read(4)
+            if prefix.startswith(codecs.BOM_UTF8):
+                return "utf-8"
+            if prefix.startswith(codecs.BOM_UTF16_LE):
+                return "utf-16le"
+            if prefix.startswith(codecs.BOM_UTF16_BE):
+                return "utf-16be"
+
+            file_obj.seek(0)
+            decoder = codecs.getincrementaldecoder("utf-8")()
+            while True:
+                chunk = file_obj.read(_TEXT_CHARSET_READ_BYTES)
+                if not chunk:
+                    break
+                decoder.decode(chunk, final=False)
+            # Keep a partial trailing character buffered: it must not change
+            # the charset of an otherwise valid UTF-8 document.
+    except OSError:
+        return "utf-8"
+    except UnicodeDecodeError:
+        return "gb18030"
+    return "utf-8"
+
+
+def _declared_mime_type(
+    mime_type: str, file_path: Path, file_name: str | None = None,
+) -> str:
+    """Return the MIME type a raw file response declares, before its charset.
+
+    ``mimetypes.guess_type`` follows the platform table (the Windows registry
+    can override it), while the extension table below is what the response
+    actually declares. Security headers must use this same result: otherwise a
+    platform guess that differs from the declared type would serve an
+    executable document without the sandboxing CSP.
+    """
+    return _TEXTUAL_EXTENSION_MIME_TYPES.get(
+        Path(file_name or file_path.name).suffix.lower(), mime_type
+    )
+
+
+def _text_content_type(
+    mime_type: str, file_path: Path, file_name: str | None = None,
+) -> str:
+    """Declare the charset of a text artifact served to a browser.
+
+    ``/file-api/download`` and ``/file-api/raw-file`` are navigated directly by
+    the desktop built-in browser and by artifact HTML preview iframes.  A text
+    response without ``charset`` is decoded with the browser default instead of
+    the artifact's own encoding, so Chinese artifacts render as mojibake.
+    """
+    normalized_mime_type = _declared_mime_type(mime_type, file_path, file_name)
+    if not _is_textual_mime_type(normalized_mime_type):
+        return mime_type
+    return f"{normalized_mime_type}; charset={_guess_text_charset(file_path)}"
+
+
+def _get_agent_teams_root() -> Path:
     """Return the team state root without importing the agent runtime.
 
-    ``configure_agent_teams_home(project_root)`` in AgentServer resolves this
-    exact directory.  The static server only performs bounded file operations
+    profile 契约：.agent_teams 挂工作空间根（``<root>/profile/.agent_teams``），
+    与 AgentServer 侧 ``configure_agent_teams_home(get_workspace_root_dir())``
+    解析一致。The static server only performs bounded file operations
     under it, so importing OpenJiuwen solely to calculate the same path adds
     startup work without providing any Web-side behaviour.
     """
-    return (project_root / ".agent_teams").resolve()
+    return (_profile_data_root() / ".agent_teams").resolve()
 
 
 def _get_package_dir() -> Path:
@@ -211,9 +492,9 @@ def _normalize_lang_suffix(name: str) -> str:
     return f"{stem}.{suffix}" if stem else name
 
 
-def _generate_agent_data(project_root: Path) -> None:
+def _generate_agent_data() -> None:
     """Generate agent/workspace/agent-data.json from agent tree."""
-    agent_root = (project_root / "agent").resolve()
+    agent_root = (_profile_data_root() / "agent").resolve()
     workspace_root = (agent_root / "workspace").resolve()
     output_path = (workspace_root / "agent-data.json").resolve()
     root_folder_key = "__root__"
@@ -296,6 +577,9 @@ def _runtime_web_transport() -> str:
 
 def _inject_user_web_runtime_config(document: str) -> str:
     from jiuwenswarm.enterprise import is_enterprise
+    from jiuwenswarm.enterprise.capabilities.workspace.quota import (
+        is_workspace_quota_enabled,
+    )
 
     edition = "enterprise" if is_enterprise() else "personal"
     login_auth_simulate = (os.getenv("LOGIN_AUTH_SIMULATE") or "").strip().lower() or "true"
@@ -305,11 +589,41 @@ def _inject_user_web_runtime_config(document: str) -> str:
         document.replace("__JIUWENSWARM_EDITION_VALUE__", edition)
         .replace("__JIUWEN_WEB_TRANSPORT_VALUE__", _runtime_web_transport())
         .replace("__JIUWEN_LOGIN_AUTH_SIMULATE_VALUE__", login_auth_simulate)
+        .replace("__JIUWEN_IFRAME_HOST_ISOLATION_VALUE__", str(edition == "personal").lower())
+        .replace(
+            "__WORKSPACE_QUOTA_ENABLED_VALUE__",
+            "true" if is_workspace_quota_enabled() else "false",
+        )
     )
+
+
+_AUTH_SESSION_COOKIE = "jiuwenswarm_auth"
+# Login session ids are URL-safe tokens; anything else could not be relayed as a header value.
+_AUTH_SESSION_PATTERN = re.compile(r"[A-Za-z0-9_.~-]+")
 
 
 class _SpaStaticHandler(SimpleHTTPRequestHandler):
     """Static file handler with SPA fallback to index.html."""
+
+    _TOP_LEVEL_DOCUMENT_CSP = "frame-ancestors 'none'"
+    builtin_conflicts: tuple[dict[str, str], ...] = ()
+    _EMBEDDABLE_DOCUMENT_CSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+    _RECOVERY_DOCUMENT_CSP = (
+        "sandbox allow-scripts allow-same-origin allow-modals; default-src 'none'; "
+        "script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; "
+        "frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+    )
+    _SYSTEM_PLUGIN_RECOVERY_PATH = "/system-plugin-recovery"
+    _SYSTEM_PLUGIN_RECOVERY_ROUTES = {
+        "",
+        "/",
+        "/endpoint",
+        "/proxy",
+        "/api/history",
+        "/api/preview",
+        "/api/restore",
+    }
+    _REMOTE_RECOVERY_PASSWORD_ENV = "JIUWENSWARM_REMOTE_RECOVERY_PASSWORD"
 
     extensions_map = {
         **SimpleHTTPRequestHandler.extensions_map,
@@ -324,6 +638,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     api_target = ""
     ws_target = ""
     ws_disable_compress = False
+    vite_managed = False
     # (projects.json mtime, resolved project_dir list)
     _registered_project_dir_cache: tuple[float, list[Path]] | None = None
 
@@ -335,10 +650,19 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     # Cookie 名按端口区分: 同 host 多桌面实例(端口偏移)互不覆盖。
     desktop_cookie_name = "__wsdt"
     _DESKTOP_TOKEN_QUERY_PARAM = "dt"
+    # Set only in desktop mode, where the office add-in routes exist.
+    office_addins: OfficeAddins | None = None
+    _OFFICE_ADDINS_PATH = "/desktop-api/office-addins"
+    # The desktop window's login and the task panes' connections that borrow it.
+    pane_logins = PaneLogins()
+    # The desktop window's gateway connection; its other sockets (code mode's git watch) carry no login.
+    _GATEWAY_WS_PATHS = frozenset({"/ws", "/ws/gateway"})
+    # The app_ids Office and WPS task panes pass on /ws (gatewayClient.ts -> profile.json).
+    _OFFICE_PANE_APP_IDS = frozenset({"office_powerpoint", "office_word", "office_excel"})
 
     project_root = _get_user_workspace_dir()
     workspace_root = _get_agent_root_dir()
-    agent_teams_root = _get_agent_teams_root(project_root)
+    agent_teams_root = _get_agent_teams_root()
     logs_root = _get_logs_dir()
     auto_harness_root = project_root / "auto-harness"
     # Team-organization summaries live under <home>/.organizations, outside
@@ -369,12 +693,41 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         "x-jiuwenswarm-original-host",
         "x-original-host",
     }
+    # Raw file responses may carry user or model generated documents. These
+    # types execute script when a browser opens them as a document in this
+    # origin, so they receive a sandboxing CSP in addition to ``nosniff``.
+    _DOCUMENT_MIME_TYPES = frozenset(
+        {
+            "text/html",
+            "application/xhtml+xml",
+            "image/svg+xml",
+            "text/xml",
+            "application/xml",
+        }
+    )
+    # Loopback names are treated as one origin: the Vite dev proxy forwards
+    # ``localhost:5173`` requests with ``changeOrigin`` to the Web server.
+    _LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+    # Same environment key the gateway uses for its own handshake check, so a
+    # single deployment setting covers both hops. The "none" entry only matters
+    # to the gateway: this proxy already allows clients without an Origin.
+    _WS_ALLOWED_ORIGIN_HOSTS_ENV = "JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS"
     _WS_LOG_MAX_CHARS = 2000
     _HTTP_PROXY_TIMEOUT = 30
     _SHARE_IMAGE_UPLOAD_IDLE_TIMEOUT = 60 * 60
+    # Idle timeout while draining a request body we are about to reject. A
+    # client that announces a large Content-Length and then stalls must not
+    # hold the per-connection thread in a blocking read forever.
+    _REJECTED_UPLOAD_DRAIN_IDLE_TIMEOUT = 30.0
+    _HTTP_PROXY_CHUNK_BYTES = 64 * 1024
     _WS_CONNECT_TIMEOUT = 10
     _WS_HANDSHAKE_TIMEOUT = 10
     _WS_SELECT_TIMEOUT = 60
+    # 隧道向浏览器回写时的最长等待。浏览器在渲染大段历史时会短暂停止读取
+    # socket（远程访问尤其明显），内核发送缓冲满后 send 返回 EAGAIN；这只是
+    # 接收端背压，不是对端已死。1 秒即判死会把正在回放的历史和 config.get
+    # 响应一起丢掉，因此这里给足 30 秒，只有持续无法写入才关闭隧道。
+    _WS_WRITE_STALL_TIMEOUT = 30.0
     _WS_RECV_BUFFER = 65536
     _WS_HANDSHAKE_MAX_SIZE = 65536
     _WS_HANDSHAKE_RECV_SIZE = 4096
@@ -539,6 +892,14 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def _is_api_route(self) -> bool:
         return urlparse(self.path).path.startswith("/api")
 
+    def _is_extension_asset_route(self) -> bool:
+        # Gateway extension package assets live on the same WebChannel as /api.
+        return urlparse(self.path).path.startswith("/extension-assets/")
+
+    def _is_extension_transfer_route(self) -> bool:
+        # Gateway file import and export (S_10 sections 6 and 7); the Gateway's tickets decide access.
+        return urlparse(self.path).path.startswith(("/extension-uploads/", "/extension-downloads/"))
+
     def _is_ws_route(self) -> bool:
         return urlparse(self.path).path.startswith("/ws")
 
@@ -575,16 +936,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         )
 
     @staticmethod
-    def _has_unexpected_host_parts(parsed_host: ParseResult) -> bool:
-        """Return whether a parsed Host authority carries non-authority parts."""
-        if parsed_host.username is not None or parsed_host.password is not None:
+    def _has_unexpected_host_parts(parsed_url: ParseResult, *, allow_root_path: bool = False) -> bool:
+        """Check for credentials and components outside an authority."""
+        if parsed_url.username is not None or parsed_url.password is not None:
             return True
-        return bool(
-            parsed_host.path
-            or parsed_host.params
-            or parsed_host.query
-            or parsed_host.fragment
-        )
+        allowed_paths = ("", "/") if allow_root_path else ("",)
+        return parsed_url.path not in allowed_paths or any((parsed_url.params, parsed_url.query, parsed_url.fragment))
 
     def _clean_outer_host(self) -> str | None:
         """Return one canonical browser-facing Host value for proxying."""
@@ -636,7 +993,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
     def _proxy_http(
         self, *, target: str | None = None, path: str | None = None,
-        stream_sse: bool = False, login_surface: str | None = None,
+        stream_sse: bool = False,
+        stream_body: bool = False, upstream_host: str | None = None,
+        omit_request_headers: frozenset[str] = frozenset(),
+        stream_response: bool = False,
     ) -> None:
         outer_host = self._clean_outer_host()
         if outer_host is None:
@@ -658,11 +1018,21 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 timeout=self._HTTP_PROXY_TIMEOUT,
             )
 
+        headers_sent = False
         try:
             body = b""
+            length = 0
             if self.command not in ("GET", "HEAD"):
-                length = int(self.headers.get("Content-Length", "0") or "0")
-                body = self.rfile.read(length) if length > 0 else b""
+                try:
+                    length = int(self.headers.get("Content-Length", "0") or "0")
+                except (TypeError, ValueError):
+                    self._write_json(400, {"error": "invalid_content_length"})
+                    return
+                if length < 0:
+                    self._write_json(400, {"error": "invalid_content_length"})
+                    return
+                if not stream_body:
+                    body = self.rfile.read(length) if length > 0 else b""
 
             forward_headers: dict[str, str] = {}
             for key, value in self.headers.items():
@@ -671,51 +1041,93 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     continue
                 if normalized_key == "host":
                     continue
-                if login_surface and normalized_key == "x-jiuwen-web-surface":
+                if normalized_key in omit_request_headers:
                     continue
                 if normalized_key in self._UNTRUSTED_FORWARDED_HOST_HEADERS:
                     continue
                 forward_headers[key] = value
-            forward_headers["Host"] = outer_host
+            forward_headers["Host"] = upstream_host or outer_host
 
-            if login_surface:
-                forward_headers["X-Jiuwen-Web-Surface"] = login_surface
-            conn.request(self.command, path or self.path, body=body, headers=forward_headers)
+            if stream_body:
+                # Large imports go through in chunks instead of being held in memory.
+                conn.putrequest(self.command, path or self.path, skip_host=True, skip_accept_encoding=True)
+                for key, value in forward_headers.items():
+                    conn.putheader(key, value)
+                conn.endheaders()
+                remaining = length
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, self._HTTP_PROXY_CHUNK_BYTES))
+                    if not chunk:
+                        break
+                    conn.send(chunk)
+                    remaining -= len(chunk)
+            else:
+                conn.request(self.command, path or self.path, body=body, headers=forward_headers)
             resp = conn.getresponse()
             streaming = (
                 stream_sse
                 and self.command != "HEAD"
                 and resp.getheader("Content-Type", "").startswith("text/event-stream")
             )
-            resp_body = b"" if streaming else resp.read()
+            # ``stream_response`` forces chunked forwarding for callers whose
+            # upstream body may be large (e.g. file downloads) — ``resp.read()``
+            # buffers the whole response in memory with no size cap.
+            should_stream = (
+                streaming or stream_response
+                or self._is_extension_asset_route() or self._is_extension_transfer_route()
+            )
+            resp_body = b"" if should_stream else resp.read()
 
             self.send_response(resp.status, resp.reason)
+            document_policy = self._host_document_policy()
             for key, value in resp.getheaders():
                 if key.lower() in self._HOP_BY_HOP_HEADERS:
                     continue
+                if key.lower() == "content-security-policy" and value == document_policy:
+                    continue  # end_headers sends this policy once for the outer origin.
                 self.send_header(key, value)
             if streaming:
                 self.close_connection = True
                 self.send_header("Connection", "close")
             self.end_headers()
-            if streaming:
+            headers_sent = True
+            if should_stream and self.command != "HEAD":
+                # Keep SSE flushing and start extension media before the upstream finishes.
                 try:
-                    chunk = resp.read1(65536)
+                    chunk = resp.read1(self._HTTP_PROXY_CHUNK_BYTES)
                     while chunk:
                         self.wfile.write(chunk)
                         self.wfile.flush()
-                        chunk = resp.read1(65536)
-                except (OSError, http.client.HTTPException):
+                        chunk = resp.read1(self._HTTP_PROXY_CHUNK_BYTES)
+                except (OSError, http.client.HTTPException) as exc:
+                    if stream_response:
+                        # Download semantics (mirrors _proxy_file_download): a body
+                        # truncated mid-flight is a failed transfer, not silence.
+                        # Log it and mark the connection for closure — the abort
+                        # itself is the client-visible failure signal. SSE client
+                        # disconnects stay silent; they are routine for streams.
+                        self.logger.warning(
+                            "[file-api/download] 流式代理中断: %s", exc
+                        )
+                        self.close_connection = True
                     return
             elif self.command != "HEAD":
                 self.wfile.write(resp_body)
         except Exception as exc:  # noqa: BLE001
             self.log_error("proxy http error: %s", exc)
-            self._write_proxy_error(502, "proxy http error")
+            if not headers_sent:
+                self._write_proxy_error(502, "proxy http error")
         finally:
             conn.close()
 
     def _proxy_websocket_tunnel(self, *, target: str | None = None) -> None:
+        if not self._ws_origin_allowed():
+            self.log_error("proxy ws rejected origin: %s", self.headers.get("Origin"))
+            self.send_error(403, "ws origin not allowed")
+            return
+        if self._pane_suite() == "wps" and self.office_addins is not None and not self.office_addins.registered("wps"):
+            self.send_error(403, "the WPS add-in is removed")
+            return
         parsed = urlparse(target or self.ws_target)
         if parsed.scheme not in ("ws", "wss", "http", "https"):
             self.send_error(500, "ws proxy target must be ws/wss/http/https")
@@ -773,6 +1185,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 ctx = ssl.create_default_context() if _get_ssl_verify() else _get_insecure_ssl_context()
                 upstream = ctx.wrap_socket(upstream, server_hostname=upstream_host)
             request_lines = [f"{self.command} {self.path} HTTP/1.1"]
+            pane_login = self._pane_login()
+            if pane_login:
+                request_lines.append(f"X-Auth-Session: {pane_login}")
             for key, value in self.headers.items():
                 # Optional debug mode: disable websocket compression so frames stay
                 # plain text and can be parsed for req/res/event logging.
@@ -860,6 +1275,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     direction = "frontend->backend" if sock is self.connection else "backend->frontend"
                     try:
                         data = sock.recv(self._WS_RECV_BUFFER)
+                    except ssl.SSLWantReadError:
+                        # Only part of a TLS record has arrived; select wakes again when the rest does.
+                        continue
                     except OSError as recv_exc:
                         self.log_error(
                             "proxy ws recv failed, closing tunnel: %s",
@@ -902,14 +1320,17 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                             sent = target.send(pending)
                         except OSError as e:
                             would_block = (
-                                getattr(e, "winerror", None) == 10035
+                                isinstance(e, ssl.SSLWantWriteError)
+                                or getattr(e, "winerror", None) == 10035
                                 or e.errno in (errno.EAGAIN, errno.EWOULDBLOCK)
                             )
                             if not would_block:
                                 raise
-                            _, writable, _ = select.select([], [target], [], 1.0)
+                            _, writable, _ = select.select(
+                                [], [target], [], self._WS_WRITE_STALL_TIMEOUT
+                            )
                             if not writable:
-                                # 长时间不可写，对端疑似卡死，关闭隧道避免空转
+                                # 持续无法写入，对端疑似卡死，关闭隧道避免空转
                                 self.log_error(
                                     "proxy ws write stalled, closing tunnel: %s",
                                     _format_ws_diagnostics(
@@ -1013,13 +1434,124 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 self._send_desktop_forbidden()
             return True
 
-        cookie_token = self._get_auth_cookie(self.desktop_cookie_name)
-        if cookie_token and hmac.compare_digest(
-            cookie_token.encode("utf-8"), self.desktop_token.encode("utf-8")
-        ):
+        if self._has_desktop_cookie():
             return False
 
         self._send_desktop_forbidden()
+        return True
+
+    def _is_this_machines_page(self) -> bool:
+        """The desktop window by its cookie; without a desktop token, a page this machine opened on a loopback name.
+
+        The Host check keeps out a site that points its own name at 127.0.0.1 (DNS rebinding): the browser
+        still sends that name.
+        """
+        if self.desktop_token:
+            return self._has_desktop_cookie()
+        host = urlparse(f"//{self.headers.get('Host', '')}").hostname or ""
+        return _is_loopback_address(self.client_address[0]) and _is_loopback_name(host)
+
+    def _pane_login(self) -> str:
+        """The login a task pane's /ws handshake borrows from the desktop window; empty for any other handshake.
+
+        The gateway reads the login from the handshake. Signing in gives it to the desktop window, but a task pane
+        runs in the Office or WPS app's own browser and never has it, so its conversations would lack the signed-in
+        account's models. The desktop window's gateway connection records its login, and the panes borrow it.
+        """
+        own_login = self._handshake_login()
+        if self._is_desktop_window_handshake():
+            if urlparse(self.path).path in self._GATEWAY_WS_PATHS:
+                self.pane_logins.desktop_login(own_login if _AUTH_SESSION_PATTERN.fullmatch(own_login) else "")
+            return ""
+        suite = self._pane_suite()
+        if suite is None:
+            return ""
+        return self.pane_logins.open_pane(self.connection, suite, borrow=not own_login)
+
+    def finish(self) -> None:
+        try:
+            super().finish()
+        finally:
+            self.pane_logins.close_pane(self.connection)
+
+    def _is_office_pane_ws(self) -> bool:
+        """Whether this /ws handshake carries an Office/WPS task pane's ``app_id``."""
+        app_id = parse_qs(urlparse(self.path).query).get("app_id", [""])[0].strip()
+        return app_id in self._OFFICE_PANE_APP_IDS
+
+    def _is_desktop_window_handshake(self) -> bool:
+        return (
+            getattr(self.server, "pane_origin", None) is None
+            and bool(self.headers.get("Origin"))
+            and self._is_this_machines_page()
+            and not self._is_office_pane_ws()
+        )
+
+    def _pane_suite(self) -> PaneSuite | None:
+        """The suite of the task pane making this request: by the Office listener it came to, or the WPS origin."""
+        origin = self.headers.get("Origin")
+        listener_origin = getattr(self.server, "pane_origin", None)
+        if not origin or self._is_desktop_window_handshake():
+            return None
+        if listener_origin is not None:
+            return "office" if origin == listener_origin else None
+        return "wps" if origin == self._wps_pane_origin() else None
+
+    def _wps_pane_origin(self) -> str | None:
+        """The origin of a WPS task pane: this desktop server's own, over a loopback name.
+
+        WPS loads its panes from this server over HTTP, outside the desktop window, so they hold no desktop cookie.
+        Without a desktop token (unlocked loopback mode), WPS panes are distinguished from the browser page by
+        their Office ``app_id`` on ``/ws``. No other page of this origin runs there: a document this server serves
+        inline is sandboxed to an opaque origin, and the Host check keeps out a site that points its own name at
+        127.0.0.1.
+        """
+        if not self.desktop_token and not self._is_office_pane_ws():
+            return None
+        host = self.headers.get("Host", "")
+        hostname = urlparse(f"//{host}").hostname or ""
+        if not (_is_loopback_address(self.client_address[0]) and _is_loopback_name(hostname)):
+            return None
+        return f"http://{host}"
+
+    def _handshake_login(self) -> str:
+        """The login session a /ws handshake carries, read in the gateway's order: header, cookie, query."""
+        query = parse_qs(urlparse(self.path).query).get("auth_session", [""])[0]
+        return (
+            self.headers.get("X-Auth-Session", "").strip()
+            or self._get_auth_cookie(_AUTH_SESSION_COOKIE).strip()
+            or query.strip()
+        )
+
+    def _has_desktop_cookie(self) -> bool:
+        cookie_token = self._get_auth_cookie(self.desktop_cookie_name)
+        return bool(cookie_token) and hmac.compare_digest(
+            cookie_token.encode("utf-8"), self.desktop_token.encode("utf-8")
+        )
+
+    def _dispatch_office_addins(self, parsed: ParseResult) -> bool:
+        """``/desktop-api/office-addins``: exists only for this machine's own page, answers 404 to anyone else."""
+        if not parsed.path.startswith(self._OFFICE_ADDINS_PATH):
+            return False
+        route = parsed.path[len(self._OFFICE_ADDINS_PATH):]
+        # A page on another local port shares the cookie; only the desktop window's own page may act.
+        same_origin = self.headers.get("Sec-Fetch-Site") == "same-origin"
+        addins = self.office_addins
+        if addins is None or not self._is_this_machines_page():
+            self._write_json(404, {"error": "not_found"})
+            return True
+        match (self.command, route.split("/")):
+            case ("GET", [""]):
+                self._write_json(200, {"suites": {name: asdict(status) for name, status in addins.status().items()}})
+            case ("POST", ["", suite, "install"]) if same_origin and suite in addins.suites:
+                self._write_json(200, asdict(addins.install(suite)))
+            case ("POST", ["", suite, "remove"]) if same_origin and suite in addins.suites:
+                status = addins.remove(suite)
+                if not addins.registered(suite):
+                    self.pane_logins.end_panes(suite)
+                self._write_json(200, asdict(status))
+            case _:
+                self._write_json(404, {"error": "not_found"})
         return True
 
     def _resolve_enterprise_upstream(self) -> tuple[str, str] | None:
@@ -1063,16 +1595,44 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return None
         return http_target, ws_target
 
+    def _dispatch_web_access(self) -> bool:
+        """Reserve page service requests before either edition's general /ws dispatch."""
+        if self._is_service_request():
+            self._serve_service_request()
+            return True
+        return self._dispatch_enterprise()
+
     def _dispatch_enterprise(self) -> bool:
+        if self.vite_managed:
+            # User routing stays with Vite's existing backend proxies.
+            return False
         from jiuwenswarm.enterprise import is_enterprise
 
         if not is_enterprise():
             return False
         path = urlparse(self.path).path
+        backend = os.getenv("USER_WEB_BACKEND_TARGET", "").rstrip("/")
+        if backend:
+            if path.startswith("/manager-api/v1/user-console/"):
+                self._proxy_http(
+                    target=backend, path=self.path.replace("/manager-api", "/api", 1),
+                )
+                return True
+            if self._is_ws_route():
+                if self._is_websocket_upgrade():
+                    self._proxy_websocket_tunnel(target=backend)
+                else:
+                    self.send_error(400, "expected websocket upgrade")
+                return True
+            backend_api = path.startswith(("/idp/", "/gateway-api/")) or path == "/gateway-api"
+            resource_api = self._is_file_api_route() or self._is_share_api_route()
+            if backend_api or self._is_api_route() or resource_api:
+                self._proxy_http(target=backend, stream_sse=True)
+                return True
         if path.startswith("/idp/"):
             target = os.getenv("USER_WEB_IDP_TARGET", "")
             if target:
-                self._proxy_http(target=target, path=self.path.removeprefix("/idp"), login_surface="user")
+                self._proxy_http(target=target, path=self.path.removeprefix("/idp"))
             else:
                 self._write_proxy_error(503, "identity service is unavailable")
             return True
@@ -1088,8 +1648,11 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return True
         gateway_api = path == "/gateway-api" or path.startswith("/gateway-api/")
         ws = self._is_ws_route()
+        recovery_route = self._system_plugin_recovery_route(path)
         if not (gateway_api or ws or self._is_api_route() or self._is_file_api_route()
-                or self._is_share_api_route()):
+                or self._is_share_api_route() or self._is_extension_asset_route()
+                or self._is_extension_transfer_route()
+                or recovery_route not in {None, "", "/"}):
             return False
         upstream = self._resolve_enterprise_upstream()
         if upstream is None:
@@ -1102,12 +1665,81 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 self.send_error(400, "expected websocket upgrade")
         else:
             forward_path = self.path.replace("/gateway-api", "/api", 1) if gateway_api else self.path
-            self._proxy_http(target=http_target, path=forward_path, stream_sse=True)
+            self._proxy_http(
+                target=http_target, path=forward_path, stream_sse=True,
+                stream_body=self._is_extension_transfer_route(),
+            )
         return True
 
+    def write_portal_error(self, status: int, code: str, message: str) -> None:
+        """Send a Portal transport error through the Web response writer."""
+        self._write_json(status, {"error": code, "message": message})
+
+    def portal_access_denied(self) -> bool:
+        """Apply the desktop access policy before forwarding a Portal request."""
+        return self._check_desktop_access()
+
+    def _is_service_request(self) -> bool:
+        """Resolve only the reserved request endpoint, including a configured deployment prefix."""
+        path = urlparse(self.path).path
+        if not path.endswith(SERVICE_REQUESTS_PATH):
+            return False
+        from jiuwenswarm.channels.web.webui_startup import webui_deployment_path
+
+        return path in (SERVICE_REQUESTS_PATH, webui_deployment_path() + SERVICE_REQUESTS_PATH)
+
+    def _serve_service_request(self) -> None:
+        """Serve a single declared HTTP operation independently of the Gateway connection."""
+        from jiuwenswarm.enterprise import is_enterprise
+
+        self.close_connection = True
+        if is_enterprise() or self.command != "POST" or self._is_websocket_upgrade():
+            self.send_error(404)
+            return
+        trusted_https = _is_loopback_address(self.client_address[0]) and (
+            self.headers.get_all("X-Forwarded-Proto", []) == ["https"]
+        )
+        if (not self._is_same_origin_request("https" if trusted_https else "http")
+                or not self._is_this_machines_page()):
+            self.send_error(403)
+            return
+        from jiuwenswarm.channels.web.service_requests import forward_request
+
+        error = None
+        try:
+            status, data = forward_request(self, _get_user_workspace_dir() / "webui")
+        except (ValueError, RecursionError):
+            status, data, error = 403, b"", "NATIVE_SERVICE_DENIED"
+        except (OSError, http.client.HTTPException):
+            status, data, error = 502, b"", "NATIVE_SERVICE_UNAVAILABLE"
+        # Fetch may retry a POST on 421 or reject 407 before the plugin sees the device response.
+        self.send_response(status if error else 200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        if error:
+            self.send_header("X-WebUI-Service-Error", error)
+        else:
+            self.send_header("X-WebUI-Service-Response", str(status))
+        self.end_headers()
+        self.wfile.write(data)
+
     def _dispatch_proxy(self) -> bool:
-        if self._is_api_route():
+        from jiuwenswarm.channels.web.memory_portal_proxy import dispatch_portal_proxy
+
+        trusted_https = (
+            _is_loopback_address(self.client_address[0])
+            and self.headers.get_all("X-Forwarded-Proto", []) == ["https"]
+        )
+        same_origin = self._is_same_origin_request("https" if trusted_https else "http")
+        if dispatch_portal_proxy(self, same_origin=same_origin):
+            return True
+        if self._is_api_route() or self._is_extension_asset_route():
             self._proxy_http()
+            return True
+        if self._is_extension_transfer_route():
+            self._proxy_http(stream_body=True)
             return True
         if self._is_ws_route():
             if self._is_websocket_upgrade():
@@ -1116,6 +1748,216 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 self.send_error(400, "expected websocket upgrade")
             return True
         return False
+
+    @classmethod
+    def _system_plugin_recovery_route(cls, path: str) -> str | None:
+        """Match the recovery mount, optionally under a deployment prefix."""
+        prefix, marker, route = path.rpartition(cls._SYSTEM_PLUGIN_RECOVERY_PATH)
+        if not marker or route not in cls._SYSTEM_PLUGIN_RECOVERY_ROUTES:
+            return None
+        if not re.fullmatch(r"(?:/[a-zA-Z0-9_.~-]+)*", prefix) or {".", ".."}.intersection(prefix.split("/")):
+            return None
+        return route
+
+    def _is_same_origin_request(self, scheme: str) -> bool:
+        outer_host = self._clean_outer_host()
+        if outer_host is None:
+            return False
+        fetch_sites = self.headers.get_all("Sec-Fetch-Site", [])
+        if fetch_sites and (len(fetch_sites) != 1 or fetch_sites[0] not in {"same-origin", "none"}):
+            return False
+        origins = self.headers.get_all("Origin", [])
+        if not origins:
+            return self.command != "POST" or fetch_sites == ["same-origin"]
+        if len(origins) != 1:
+            return False
+        try:
+            parsed_origin = urlparse(str(origins[0]).strip())
+            origin_port = parsed_origin.port
+        except ValueError:
+            return False
+        origin_hostname = parsed_origin.hostname
+        if parsed_origin.scheme != scheme or origin_hostname is None:
+            return False
+        if self._has_unexpected_host_parts(parsed_origin, allow_root_path=True):
+            return False
+        parsed_host = urlparse(f"//{outer_host}")
+        default_port = self._DEFAULT_HTTPS_PORT if scheme == "https" else self._DEFAULT_HTTP_PORT
+        return (
+            origin_hostname.lower().rstrip(".") == parsed_host.hostname
+            and (origin_port if origin_port is not None else default_port)
+            == (parsed_host.port if parsed_host.port is not None else default_port)
+        )
+
+    def _has_remote_recovery_credentials(self, password: str) -> bool:
+        headers = self.headers.get_all("Authorization", [])
+        if len(headers) != 1:
+            return False
+        scheme, _, value = headers[0].partition(" ")
+        if scheme.lower() != "basic":
+            return False
+        try:
+            supplied = base64.b64decode(value, validate=True)
+        except ValueError:
+            return False
+        return hmac.compare_digest(supplied, f"recovery:{password}".encode("utf-8"))
+
+    def _allow_remote_recovery_request(self, route: str, trusted_https: bool) -> bool:
+        password = os.getenv(self._REMOTE_RECOVERY_PASSWORD_ENV, "")
+        if not password:
+            return True
+        if not trusted_https:
+            self._write_json(403, {"error": "remote_recovery_disabled"})
+            return False
+        if self._has_remote_recovery_credentials(password):
+            return True
+        self.send_response(401)
+        if route == "/":
+            # Challenge on navigation, rather than during the settings background fetch.
+            self.send_header("WWW-Authenticate", 'Basic realm="JiuwenSwarm Recovery", charset="UTF-8"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
+    def _system_plugin_recovery_upstream(self) -> tuple[str, str, str] | None:
+        """Read and validate the launcher-owned loopback endpoint."""
+        try:
+            from jiuwenswarm.common.system_plugin_recovery import SystemPluginRecovery
+
+            endpoint = SystemPluginRecovery().endpoint()
+            parsed = urlparse(endpoint or "")
+            port = parsed.port
+        except Exception:  # noqa: BLE001 - keep the emergency route isolated
+            self.logger.warning("[SystemPluginRecovery] could not read sidecar endpoint", exc_info=True)
+            return None
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        tokens = query.get("token", [])
+        is_loopback_http = parsed.scheme == "http" and parsed.hostname == "127.0.0.1" and bool(port)
+        has_extra_parts = any((
+            parsed.username is not None,
+            parsed.password is not None,
+            parsed.params,
+            parsed.fragment,
+        ))
+        is_recovery_page = parsed.path == self._SYSTEM_PLUGIN_RECOVERY_PATH and not has_extra_parts
+        has_token = set(query) == {"token"} and len(tokens) == 1 and bool(tokens[0])
+        if not (is_loopback_http and is_recovery_page and has_token):
+            self.logger.warning("[SystemPluginRecovery] ignored an invalid sidecar endpoint")
+            return None
+        return f"http://127.0.0.1:{port}", f"127.0.0.1:{port}", tokens[0]
+
+    def _dispatch_system_plugin_recovery(self, parsed: ParseResult) -> bool:
+        """Serve recovery without entering the SPA or depending on Gateway."""
+        route = self._system_plugin_recovery_route(parsed.path)
+        if route is None:
+            return False
+
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if is_enterprise():
+            return False
+        from jiuwenswarm.common.system_plugin_recovery import is_local_recovery_request
+
+        if (self.command == "POST") != (route == "/api/restore"):
+            self._write_json(405, {"error": "method_not_allowed"})
+            return True
+        loopback_peer = _is_loopback_address(self.client_address[0])
+        forwarded_proto = self.headers.get_all("X-Forwarded-Proto", [])
+        trusted_https = loopback_peer and forwarded_proto == ["https"]
+        if not self._is_same_origin_request("https" if trusted_https else "http"):
+            self._write_json(403, {"error": "forbidden"})
+            return True
+        if self._check_desktop_access():
+            return True
+        if route == "":
+            # Basic credentials are scoped by the browser to this directory.
+            # A relative redirect preserves a prefix stripped by an outer proxy.
+            location = f".{self._SYSTEM_PLUGIN_RECOVERY_PATH}/"
+            locale = parse_qs(parsed.query).get("locale")
+            if locale:
+                location += f"?{urlencode({'locale': locale[0]})}"
+            self.send_response(308)
+            self.send_header("Location", location)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+        forwarding_headers = ("Forwarded", "X-Forwarded-Host", "X-Forwarded-For", "X-Forwarded-Proto")
+        local_request = (
+            loopback_peer
+            and not any(self.headers.get_all(header) for header in forwarding_headers)
+            and is_local_recovery_request(self.headers, self.server.server_address[1])
+        )
+        if not local_request and not self._allow_remote_recovery_request(route, trusted_https):
+            return True
+        if route == "/api/restore" and not self._validate_system_plugin_restore_body():
+            return True
+        upstream = self._system_plugin_recovery_upstream()
+        if upstream is None:
+            self._write_json(503, {"error": "recovery_unavailable"})
+            return True
+        target, upstream_host, token = upstream
+        if route == "/endpoint":
+            url = "./proxy"
+            if local_request:
+                url = f"{target}{self._SYSTEM_PLUGIN_RECOVERY_PATH}?{urlencode({'token': token})}"
+            self._write_json(200, {"url": url})
+            return True
+        self._proxy_system_plugin_recovery(parsed, route, target, upstream_host, token)
+        return True
+
+    def _validate_system_plugin_restore_body(self) -> bool:
+        from jiuwenswarm.common.system_plugin_recovery import RECOVERY_MAX_BODY_BYTES
+
+        content_types = self.headers.get_all("Content-Type", [])
+        if len(content_types) != 1 or content_types[0].split(";", 1)[0].strip().lower() != "application/json":
+            self._write_json(415, {"error": "application/json is required"})
+            return False
+        lengths = self.headers.get_all("Content-Length", [])
+        length = lengths[0] if len(lengths) == 1 else ""
+        if (
+            self.headers.get_all("Transfer-Encoding")
+            or not re.fullmatch(r"[0-9]{1,10}", length)
+            or not 0 < int(length) <= RECOVERY_MAX_BODY_BYTES
+        ):
+            self._write_json(400, {"error": "invalid_request_body"})
+            return False
+        return True
+
+    def _proxy_system_plugin_recovery(
+        self, parsed: ParseResult, route: str, target: str, upstream_host: str, token: str,
+    ) -> None:
+        """Forward only named recovery inputs and attach the private token server-side."""
+        incoming = parse_qs(parsed.query, keep_blank_values=True)
+        query = {"token": [token]}
+        upstream_route = route
+        if route in {"/", "/proxy"}:
+            upstream_route = ""
+            query["proxied"] = ["1"]
+            if route == "/proxy":
+                query["embedded"] = ["1"]
+            locale = incoming.get("locale", self.headers.get("Accept-Language", "").split(",")[:1])
+            if locale:
+                query["locale"] = locale[:1]
+        if route == "/api/preview" and "record_id" in incoming:
+            query["record_id"] = incoming["record_id"]
+        upstream_path = f"{self._SYSTEM_PLUGIN_RECOVERY_PATH}{upstream_route}?{urlencode(query, doseq=True)}"
+        self._proxy_http(
+            target=target,
+            path=upstream_path,
+            upstream_host=upstream_host,
+            omit_request_headers=frozenset({
+                "authorization",
+                "cookie",
+                "origin",
+                "referer",
+                "sec-fetch-dest",
+                "sec-fetch-mode",
+                "sec-fetch-site",
+                "sec-fetch-user",
+            }),
+        )
 
     @staticmethod
     def _is_markdown(path_obj: Path) -> bool:
@@ -1178,6 +2020,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def _resolve_project_path(self, rel_path: str) -> Path:
         """Resolve ``rel_path`` under ``project_root``.
 
+        ``logs/channel/web/`` is the one place under ``project_root`` that config.yaml can move elsewhere
+        (the ``dir`` of the channel log directory). The logs panel of the web interface asks for its file by
+        this path, so the request names the file in the place it has now.
+
         NUL is rejected explicitly instead of relying on ``Path.resolve()``
         raising: only POSIX raises ``ValueError`` for an embedded NUL byte,
         while Windows behaves differently across Python versions (3.11
@@ -1189,6 +2035,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if "\x00" in rel_path:
             raise _BadRequestError("invalid_path")
         try:
+            normalized = rel_path.replace("\\", "/")
+            if normalized.startswith(_LOGS_PANEL_PATH_PREFIX):
+                return (Path(self.logs_root) / normalized[len(_LOGS_PANEL_PATH_PREFIX):]).resolve()
             return (self.project_root / rel_path).resolve()
         except (OSError, ValueError) as exc:
             raise _BadRequestError("invalid_path") from exc
@@ -1201,6 +2050,91 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)
+
+    def _apply_raw_file_security_headers(self, mime_type: str | None) -> None:
+        """Keep a raw file from running as a document in the application origin."""
+        base_type = (mime_type or "").split(";", 1)[0].strip().lower()
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if base_type in self._DOCUMENT_MIME_TYPES:
+            # ``allow-scripts allow-popups`` keep HTML artifacts rendering and
+            # opening windows as before. The missing ``allow-same-origin`` is
+            # the actual protection: it forces an opaque origin, so the
+            # document cannot read application storage or cookies, touch the
+            # parent DOM, or navigate the top-level window. Never add
+            # ``allow-same-origin`` here; that would restore the same-origin
+            # script execution this header exists to stop. Keep this value
+            # aligned with ``HTML_PREVIEW_SANDBOX`` in the frontend. Types
+            # outside ``_DOCUMENT_MIME_TYPES`` (for example PDF) are rendered
+            # by a separate viewer origin and are intentionally not listed.
+            self.send_header(
+                "Content-Security-Policy",
+                "sandbox allow-scripts allow-popups",
+            )
+
+    @classmethod
+    def _allowed_origin_hosts(cls) -> set[str]:
+        """Return Origin hostnames trusted in addition to the request Host.
+
+        A reverse proxy that rewrites ``Host`` to the upstream address (nginx
+        does this by default) would otherwise fail the Host comparison while
+        every other route keeps working. This list mirrors the gateway setting
+        so one env value covers both hops, and falls back to loopback when the
+        variable is unset or empty.
+        """
+        raw = os.getenv(cls._WS_ALLOWED_ORIGIN_HOSTS_ENV) or ""
+        hosts = {item.strip().lower() for item in raw.split(",") if item.strip()}
+        hosts.discard("none")
+        return hosts or set(cls._LOOPBACK_HOSTNAMES)
+
+    def _ws_origin_allowed(self) -> bool:
+        """Return whether a WebSocket handshake may reach the upstream gateway.
+
+        Browsers always attach ``Origin`` to a WebSocket handshake, so a
+        missing header means a non-browser client (TUI/SDK) and stays allowed.
+        ``null`` and cross-origin values are rejected so a page from another
+        site cannot drive the local agent through its WebSocket. An Origin host
+        on the shared allowlist is accepted even when a proxy rewrote ``Host``.
+        """
+        origin = str(self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        if origin.lower() == "null":
+            return False
+        try:
+            parsed_origin = urlparse(origin)
+            origin_hostname = parsed_origin.hostname
+            origin_port = parsed_origin.port
+        except ValueError:
+            return False
+        if parsed_origin.scheme not in ("http", "https") or not origin_hostname:
+            return False
+        if origin_hostname.lower() in self._allowed_origin_hosts():
+            return True
+        outer_host = self._clean_outer_host()
+        if outer_host is None:
+            return False
+        try:
+            parsed_host = urlparse(f"//{outer_host}")
+            host_hostname = parsed_host.hostname
+            host_port = parsed_host.port
+        except ValueError:
+            return False
+        if not host_hostname:
+            return False
+        origin_hostname = origin_hostname.lower().rstrip(".")
+        host_hostname = host_hostname.lower().rstrip(".")
+        if origin_hostname == host_hostname:
+            return origin_port is None or host_port is None or origin_port == host_port
+        # Local Vite dev serves the SPA on a different port than this proxy, so
+        # loopback hostnames are treated as one origin regardless of port.
+        # This is a development convenience, not a security boundary: any other
+        # local web page can reach /ws through it. Shared deployments must keep
+        # the gateway allowlist (JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS) enabled,
+        # and a non-debug build should tighten this to an exact host:port match.
+        return (
+            origin_hostname in self._LOOPBACK_HOSTNAMES
+            and host_hostname in self._LOOPBACK_HOSTNAMES
+        )
 
     @staticmethod
     def _parse_query(query: str) -> dict[str, str]:
@@ -1613,6 +2547,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
             file_size = full_path.stat().st_size
             mime_type, _ = mimetypes.guess_type(full_path.name)
+            # The response declares the extension-table type, not necessarily
+            # the platform guess, so security headers must follow the same
+            # value or an executable document could lose its sandbox CSP.
+            declared_mime = _declared_mime_type(
+                mime_type or "application/octet-stream", full_path
+            )
             # Browsers cannot seek media (e.g. the designer video preview
             # timeline) unless the endpoint honors Range requests; answer
             # 206/416 like the gateway ``serve_file_chunks`` implementation.
@@ -1628,15 +2568,20 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Cache-Control", "no-store")
+                self._apply_raw_file_security_headers(declared_mime)
                 self.end_headers()
                 return
             start, end = byte_range or (0, max(file_size - 1, 0))
             content_length = 0 if file_size == 0 else end - start + 1
             self.send_response(206 if byte_range is not None else 200)
-            self.send_header("Content-Type", mime_type or "application/octet-stream")
+            self.send_header(
+                "Content-Type",
+                _text_content_type(mime_type or "application/octet-stream", full_path),
+            )
             self.send_header("Content-Length", str(content_length))
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Cache-Control", "no-store")
+            self._apply_raw_file_security_headers(declared_mime)
             if byte_range is not None:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
             self.end_headers()
@@ -1655,6 +2600,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if path == "/file-api/file-content":
             file_arg = query.get("path", "")
             encoding_arg = query.get("encoding", "utf-8")
+            tail_arg = str(query.get("tail_bytes", "")).strip()
             if not file_arg:
                 self._write_json(400, {"error": "missing_file_path"})
                 return
@@ -1665,7 +2611,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             if not full_path.exists():
                 if file_arg.replace("\\", "/") == "agent/workspace/agent-data.json":
                     try:
-                        _generate_agent_data(self.project_root)
+                        _generate_agent_data()
                     except Exception as exc:  # noqa: BLE001
                         self._write_json(500, {"error": "generate_failed", "detail": str(exc)})
                         return
@@ -1673,26 +2619,57 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     self._write_json(404, {"error": "file_not_found", "fullPath": str(full_path)})
                     return
 
+            # A length cap keeps int() away from the CPython digit-limit
+            # ValueError on absurdly long digit strings; anything longer is
+            # treated as "no tail" and lands in the 413 gate below.
+            tail_bytes = int(tail_arg) if tail_arg.isascii() and tail_arg.isdecimal() and len(tail_arg) <= 12 else 0
+            try:
+                file_size = full_path.stat().st_size
+            except OSError as exc:
+                self._write_json(500, {"error": str(exc)})
+                return
+            if file_size > MAX_FILE_CONTENT_BYTES and tail_bytes <= 0:
+                self._write_json(413, {
+                    "error": "file_too_large",
+                    "fileSize": file_size,
+                    "maxBytes": MAX_FILE_CONTENT_BYTES,
+                })
+                return
+            # Tail mode reads only the trailing bytes so callers like the
+            # logs panel can poll a growing log without transferring (or
+            # decoding) the whole file every interval.  The window is also
+            # clamped to MAX_FILE_CONTENT_BYTES: an unbounded tail_bytes
+            # would otherwise reopen the whole-file read this limit exists
+            # to prevent.
+            read_size = min(tail_bytes, file_size, MAX_FILE_CONTENT_BYTES) if tail_bytes > 0 else file_size
+            read_offset = file_size - read_size
+            truncated = file_size > read_size
+
             def read_file_with_encoding(file_path: Path, encoding: str) -> tuple[str, str]:
+                if read_size != file_size:
+                    with file_path.open("rb") as file_obj:
+                        file_obj.seek(read_offset)
+                        # Bound the read to the computed window: a growing
+                        # log could otherwise append bytes between the stat
+                        # above and this read, pushing the transfer (and
+                        # the memory peak) past MAX_FILE_CONTENT_BYTES.
+                        raw_data = file_obj.read(read_size)
+                    if truncated:
+                        # The seek lands on an arbitrary byte, possibly inside
+                        # a multi-byte character.  Align to the next newline
+                        # ('\n' never occurs inside UTF-8/GBK/Big5/Shift-JIS
+                        # sequences) so callers always get complete lines;
+                        # decode then uses "replace" as a last resort for
+                        # windows without any newline at all.
+                        newline_pos = raw_data.find(b"\n")
+                        if newline_pos >= 0:
+                            raw_data = raw_data[newline_pos + 1:]
+                    if encoding == "auto":
+                        return _decode_bytes_auto(raw_data, errors="replace")
+                    return raw_data.decode(encoding, errors="replace"), encoding
                 if encoding == "auto":
-                    import charset_normalizer
-                    raw_data = file_path.read_bytes()
-                    detected = charset_normalizer.from_bytes(raw_data).best()
-                    if detected is None:
-                        detected_encoding = "utf-8"
-                    else:
-                        detected_encoding = detected.encoding or "utf-8"
-                    try:
-                        return raw_data.decode(detected_encoding), detected_encoding
-                    except (UnicodeDecodeError, LookupError) as decode_exc:
-                        for try_encoding in ["gbk", "gb2312", "big5", "shift_jis", "euc_kr"]:
-                            try:
-                                return raw_data.decode(try_encoding), try_encoding
-                            except (UnicodeDecodeError, LookupError):
-                                continue
-                        raise OSError("Unable to decode file with any known encoding") from decode_exc
-                else:
-                    return file_path.read_text(encoding=encoding), encoding
+                    return _decode_bytes_auto(file_path.read_bytes())
+                return file_path.read_text(encoding=encoding), encoding
 
             try:
                 data, used_encoding = read_file_with_encoding(full_path, encoding_arg)
@@ -1707,6 +2684,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Original-Encoding", used_encoding)
+            self.send_header("X-Truncated", "1" if truncated else "0")
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
@@ -1746,11 +2724,14 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         # 已在 URL 中附带 user_id；直接将同一请求转发到 WebChannel，避免再按
         # 单机 AgentServer HTTP bridge（18092）解析并错误返回 503。
         if _uses_agentos_routing() and query.get("user_id", "").strip():
-            self._proxy_http()
+            # Download bodies can be arbitrarily large; forward them chunked
+            # instead of buffering the whole upstream response in memory.
+            self._proxy_http(stream_response=True)
             return
 
         try:
             from jiuwenswarm.agents.harness.common.tools.web_file_download import (
+                PURPOSE_ASSET_EXPORT,
                 PURPOSE_SKILL_CONTENT_IMAGE,
                 validate_file_download_token,
             )
@@ -1804,6 +2785,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 return
             self._serve_verified_local_download(str(file_path), inline=True)
             return
+        # 资产导出 token 为短时效令牌，不享受交付产物的过期豁免：过期即 403，
+        # 未过期则继续走下方通用文件桥（含 AgentOS 代理）。
+        if payload is not None and str(payload.get("purpose") or "") == PURPOSE_ASSET_EXPORT:
+            if validate_file_download_token(token, check_expiry=True) is None:
+                self._write_json(403, {"error": "invalid_or_expired_token"})
+                return
         verified_download_name: str | None = None
         if payload is not None:
             # 本进程 secret 能校验并不意味着 token 的路径位于 Gateway 宿主机。
@@ -1876,7 +2863,18 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             file_name = os.path.basename(str(download_name or "").replace("\\", "/"))
             if not file_name:
                 file_name = os.path.basename(file_path)
-            mime_type = mimetypes.guess_type(file_name)[0] or "application/octet-stream"
+            from jiuwenswarm.common.file_download_token import (
+                guess_download_mime_type,
+            )
+
+            mime_type = guess_download_mime_type(file_name)
+            # Only an inline document can run script in this origin; attachments
+            # are downloaded, so they keep ``nosniff`` alone.
+            secured_mime = (
+                _declared_mime_type(mime_type, Path(file_path), file_name)
+                if inline
+                else ""
+            )
             byte_range = None
             range_header = self.headers.get("Range")
             if range_header:
@@ -1884,12 +2882,16 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 if byte_range is None:
                     self.send_response(416)
                     self.send_header("Content-Range", f"bytes */{file_size}")
+                    self._apply_raw_file_security_headers(secured_mime)
                     self.end_headers()
                     return
             start, end = byte_range or (0, max(0, file_size - 1))
             content_length = 0 if file_size == 0 else end - start + 1
             self.send_response(206 if byte_range is not None else 200)
-            self.send_header("Content-Type", mime_type)
+            self.send_header(
+                "Content-Type",
+                _text_content_type(mime_type, Path(file_path), file_name),
+            )
             self.send_header("Content-Length", str(content_length))
             self.send_header("Accept-Ranges", "bytes")
             self.send_header(
@@ -1897,6 +2899,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{quote(file_name, safe='')}",
             )
             self.send_header("Cache-Control", "no-store")
+            self._apply_raw_file_security_headers(secured_mime)
             if byte_range is not None:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
             self.end_headers()
@@ -1921,8 +2924,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         - 透传上游全部相关响应头（Content-Type/Length/Disposition、
           Accept-Ranges/Content-Range、Cache-Control）与状态码（200/206/416）；
         - 上游 4xx/5xx（如 AgentServer 校验 token 失败 403、文件缺失 404）
-          原样透传，避免误报 503；仅网络级不可达返回 False（→ 503）。
+          原样透传，避免误报 503；仅网络级不可达返回 False（→ 503）；
+        - 返回值语义：True 表示响应头已完整写出（含 body 中途断流——此时
+          连接已标记关闭，截断即错误信号）；False 仅表示请求尚未发出或
+          响应头尚未写出，调用方才可以安全回退本地下载或返回 503。
         """
+        headers_sent = False
         try:
             import urllib.error
             import urllib.request
@@ -1954,7 +2961,23 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     value = upstream.headers.get(header_name)
                     if value:
                         self.send_header(header_name, value)
+                # The frontend requests ``inline=1`` so the desktop browser can
+                # render HTML/Markdown instead of saving it. An inline document
+                # from upstream needs the same hardening as the local paths,
+                # otherwise its script would run in this origin. Only an
+                # explicit ``attachment`` disposition makes the browser save the
+                # body; a missing header still renders inline, so every other
+                # response is treated as a document. A missing Content-Type is
+                # hardened too because ``nosniff`` does not prevent sniffing for
+                # top-level navigations.
+                content_type = str(upstream.headers.get("Content-Type") or "")
+                disposition = str(upstream.headers.get("Content-Disposition") or "")
+                inline_document = inline or "attachment" not in disposition.lower()
+                self._apply_raw_file_security_headers(
+                    (content_type or "text/html") if inline_document else ""
+                )
                 self.end_headers()
+                headers_sent = True
                 if self.command != "HEAD":
                     shutil.copyfileobj(upstream, self.wfile, length=65536)
             return True
@@ -1985,6 +3008,14 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return True
         except Exception as exc:  # noqa: BLE001
             self.logger.warning("[file-api/download] 代理转发失败: %s", exc)
+            if headers_sent:
+                # The response head (and likely a partial body) already went out
+                # on this socket. Writing a second response — a local-file retry
+                # or an error JSON — would corrupt the download stream, so mark
+                # the connection for closure and report the response as handled;
+                # the truncation itself is the client-visible failure signal.
+                self.close_connection = True
+                return True
             return False
 
     def _handle_file_upload_proxy(self, parsed) -> None:
@@ -2016,9 +3047,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 from jiuwenswarm.agents.harness.common.tools.web_file_download import (
                     validate_file_download_token,
                 )
-                from jiuwenswarm.common.utils import (
-                    get_user_workspace_dir as _get_user_workspace_dir,
-                )
+                from jiuwenswarm.common.paths import get_user_workspace_dir as _get_user_workspace_dir
 
                 payload = validate_file_download_token(token)
                 target_rel_path = str((payload or {}).get("path") or "").strip()
@@ -2078,6 +3107,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def _handle_skill_sync_post(self, parsed) -> None:
         """POST /skill-sync/{diff,package,apply}：Server/Client 分离部署技能同步."""
         try:
+            _ensure_agentcore_logging()
             from jiuwenswarm.server.runtime.skill import skill_sync_http
             from jiuwenswarm.server.runtime.skill.skill_manager import SkillRpcError
         except ImportError as exc:
@@ -2203,6 +3233,15 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/file-api/skills/upload-temp":
             self._handle_skills_upload_temp()
             return
+        if parsed.path == "/file-api/assets/upload-temp":
+            self._handle_assets_upload_temp()
+            return
+        if parsed.path == "/file-api/assets/upload-discard":
+            self._handle_assets_upload_discard()
+            return
+        if parsed.path == "/file-api/skills/upload-discard":
+            self._handle_skills_upload_discard()
+            return
         if parsed.path == "/file-api/external-cli/custom-agents":
             self._handle_custom_agent_upload()
             return
@@ -2221,7 +3260,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/file-api/rebuild-agent-data":
             try:
-                _generate_agent_data(self.project_root)
+                _generate_agent_data()
             except Exception as exc:  # noqa: BLE001
                 self._write_json(500, {"error": "rebuild_failed", "detail": str(exc)})
                 return
@@ -2241,7 +3280,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             raw = self.rfile.read(length) if length > 0 else b""
             try:
                 payload = json.loads(raw.decode("utf-8") if raw else "{}")
-            except json.JSONDecodeError:
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._write_json(400, {"error": "invalid_json"})
+                return
+            if not isinstance(payload, dict):
                 self._write_json(400, {"error": "invalid_json"})
                 return
 
@@ -2278,7 +3320,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             raw = self.rfile.read(length) if length > 0 else b""
             try:
                 payload = json.loads(raw.decode("utf-8") if raw else "{}")
-            except json.JSONDecodeError:
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._write_json(400, {"error": "invalid_json"})
+                return
+            if not isinstance(payload, dict):
                 self._write_json(400, {"error": "invalid_json"})
                 return
 
@@ -2310,14 +3355,118 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
     def _handle_skills_upload_temp(self) -> None:
         from jiuwenswarm.server.runtime.skill.skills_multipart_http import (
+            SKILL_UPLOAD_MAX_REQUEST_BYTES,
+            SKILL_ZIP_MAX_UPLOAD_BYTES,
+            format_size_mb,
             handle_skills_upload_temp_http,
+            skill_http_error_body,
         )
 
+        length = self._parse_content_length()
+        if length > SKILL_UPLOAD_MAX_REQUEST_BYTES:
+            self._discard_request_body(length)
+            # 413 必须携带 detail_key 与 size/limit 插值参数：前端对 413 缺参
+            # 会回退通用"文件上传失败，请重试"，误导用户重试必然再失败。参数
+            # 口径与 skills_multipart_http 内部路径保持一致。
+            self._write_json(
+                413,
+                skill_http_error_body(
+                    "SKILL_FILE_TOO_LARGE",
+                    "上传包超过限制",
+                    detail_key="skills.errors.skillPackageTooLarge",
+                    detail_params={
+                        "sizeMB": format_size_mb(length),
+                        "limitMB": format_size_mb(SKILL_ZIP_MAX_UPLOAD_BYTES),
+                    },
+                ),
+            )
+            return
         status, payload = handle_skills_upload_temp_http(
             content_type=self.headers.get("Content-Type", ""),
             body=self._read_request_body(),
         )
         self._write_json(status, payload)
+
+    def _handle_assets_upload_temp(self) -> None:
+        from jiuwenswarm.server.runtime.assets.upload_http import (
+            MAX_ASSETS_UPLOAD_BYTES,
+            handle_assets_upload_temp_http,
+        )
+
+        length = self._parse_content_length()
+        if length > MAX_ASSETS_UPLOAD_BYTES:
+            # 不消费请求体就提前应答会复位连接，浏览器收不到 413 JSON
+            # 而报 "Failed to fetch"（与 _handle_designer_upload 同一处理）。
+            self._discard_request_body(length)
+            self._write_json(
+                413,
+                {
+                    "code": "ASSET_LIMIT_EXCEEDED",
+                    "message": "upload too large",
+                    "error": "upload too large",
+                },
+            )
+            return
+        status, payload = handle_assets_upload_temp_http(
+            content_type=self.headers.get("Content-Type", ""),
+            body=self._read_request_body(),
+        )
+        self._write_json(status, payload)
+
+    def _handle_assets_upload_discard(self) -> None:
+        from jiuwenswarm.server.runtime.assets.upload_http import (
+            MAX_ASSETS_DISCARD_BYTES,
+            AssetErrorCode,
+            asset_http_error_body,
+            handle_assets_upload_discard_http,
+        )
+
+        length = self._parse_content_length()
+        if length > MAX_ASSETS_DISCARD_BYTES:
+            # 先消费请求体再应答：未读完就回包会复位连接，浏览器收不到 413 JSON
+            # （与 _handle_skills_upload_discard 同一处理）。
+            self._discard_request_body(length)
+            self._write_json(
+                413,
+                asset_http_error_body(AssetErrorCode.LIMIT_EXCEEDED, "请求体超过限制"),
+            )
+            return
+        status, payload = handle_assets_upload_discard_http(body=self._read_request_body())
+        self._write_json(status, payload)
+
+    def _handle_skills_upload_discard(self) -> None:
+        from jiuwenswarm.server.runtime.skill.skills_multipart_http import (
+            SKILL_UPLOAD_DISCARD_MAX_REQUEST_BYTES,
+            discard_skill_upload,
+            skill_http_error_body,
+        )
+
+        length = self._parse_content_length()
+        if length > SKILL_UPLOAD_DISCARD_MAX_REQUEST_BYTES:
+            # 先消费请求体再应答：未读完就回包会复位连接，浏览器收不到 413 JSON
+            # （与 _handle_skills_upload_temp 同一处理）。
+            self._discard_request_body(length)
+            self._write_json(
+                413,
+                skill_http_error_body("SKILL_FILE_TOO_LARGE", "请求体超过限制"),
+            )
+            return
+        try:
+            payload = json.loads(self._read_request_body().decode("utf-8") or "{}")
+        except ValueError:
+            self._write_json(
+                400,
+                skill_http_error_body("SKILL_INVALID_PACKAGE", "请求体不是合法 JSON"),
+            )
+            return
+        path_value = payload.get("path") if isinstance(payload, dict) else None
+        if not isinstance(path_value, str):
+            self._write_json(
+                400,
+                skill_http_error_body("SKILL_UNSAFE_PATH", "缺少 path 字段"),
+            )
+            return
+        self._write_json(200, {"ok": True, "discarded": discard_skill_upload(path_value)})
 
     def _handle_custom_agent_upload(self) -> None:
         from jiuwenswarm.channels.web.custom_agent_upload_http import (
@@ -2325,17 +3474,20 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             handle_custom_agent_upload_http,
         )
 
+        length = self._parse_content_length()
         # Custom agents install into this machine's user workspace, which a
         # routed multi-user AgentServer does not share.
         if _uses_agentos_routing():
+            self._discard_request_body(length)
             self._write_json(503, {"error": "custom agents are not supported in AgentOS mode"})
             return
-        if self._parse_content_length() > MAX_CUSTOM_AGENT_UPLOAD_BYTES:
+        if length > MAX_CUSTOM_AGENT_UPLOAD_BYTES:
+            self._discard_request_body(length)
             self._write_json(413, {"error": "upload too large"})
             return
         status, payload = handle_custom_agent_upload_http(
             content_type=self.headers.get("Content-Type", ""),
-            body=self._read_request_body(),
+            body=self.rfile.read(length) if length > 0 else b"",
         )
         self._write_json(status, payload)
 
@@ -2347,12 +3499,26 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def _discard_request_body(self, length: int) -> None:
         # Answering before the body is consumed resets the connection, which
         # the browser reports as "Failed to fetch" instead of the JSON error.
-        remaining = length
-        while remaining > 0:
-            chunk = self.rfile.read(min(remaining, 1024 * 1024))
-            if not chunk:
-                break
-            remaining -= len(chunk)
+        if length <= 0:
+            return
+        previous_timeout = self.connection.gettimeout()
+        try:
+            self.connection.settimeout(self._REJECTED_UPLOAD_DRAIN_IDLE_TIMEOUT)
+            remaining = length
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 1024 * 1024))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            # A stalled or broken peer cannot be drained; stop blocking this
+            # connection's thread and close it after the error response.
+            self.close_connection = True
+        finally:
+            try:
+                self.connection.settimeout(previous_timeout)
+            except OSError:
+                pass
 
     def _handle_designer_upload(self) -> None:
         from jiuwenswarm.channels.web.designer_upload_http import (
@@ -2420,10 +3586,43 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         )
         self._write_json(status, payload)
 
+    def _write_splash_hint(self) -> None:
+        from jiuwenswarm.channels.web.webui_startup import webui_splash_candidates
+
+        self._write_json(200, {
+            "candidates": _splash_candidates(),
+            "appearance": _appearance_providers(),
+            "webuiCandidates": webui_splash_candidates(_get_user_workspace_dir()),
+        })
+
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        if self._is_service_request():
+            return True
+        if not self.vite_managed:
+            return True
+        # Keep the internal listener scoped to the routes delegated by Vite.
+        path = urlparse(self.path).path
+        read = self.command in {"GET", "HEAD"}
+        recovery = self._system_plugin_recovery_route(path)
+        if recovery is not None:
+            # A prefixed recovery path must not bypass Vite's loopback check.
+            if path == self._SYSTEM_PLUGIN_RECOVERY_PATH + recovery and (read or self.command == "POST"):
+                return True
+        elif read and (path == SPLASH_HINT_PATH or path.startswith("/webui/")):
+            return True
+        self.send_error(404 if read else 405)
+        return False
+
     def do_GET(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         parsed = urlparse(self.path)
+        if self._dispatch_system_plugin_recovery(parsed):
+            return
+        if self._dispatch_office_addins(parsed):
+            return
         if parsed.path == "/oauth/hub/callback":
             from jiuwenswarm.channels.web.hub_oauth import complete
 
@@ -2436,6 +3635,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+        if parsed.path == SPLASH_HINT_PATH:
+            self._write_splash_hint()
             return
         if parsed.path == "/oauth/hub/done":
             body = (
@@ -2465,9 +3667,13 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         parsed = urlparse(self.path)
+        if self._dispatch_system_plugin_recovery(parsed):
+            return
+        if self._dispatch_office_addins(parsed):
+            return
         if parsed.path in {"/marketplace-oauth/hub/start", "/marketplace-oauth/hub/result"}:
             from jiuwenswarm.channels.web.hub_oauth import result, start
 
@@ -2512,37 +3718,42 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         self.send_error(405, "method not allowed")
 
     def do_PUT(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
     def do_PATCH(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
     def do_DELETE(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
     def do_OPTIONS(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
     def do_HEAD(self) -> None:  # noqa: N802
-        if self._dispatch_enterprise():
+        if self._dispatch_web_access():
             return
         parsed = urlparse(self.path)
+        if self._dispatch_system_plugin_recovery(parsed):
+            return
+        if self.vite_managed and parsed.path == SPLASH_HINT_PATH:
+            self._write_splash_hint()
+            return
         if self._is_share_api_route():
             self._handle_share_api_get(parsed)
             return
@@ -2588,10 +3799,76 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return cls._IMMUTABLE_CACHE_CONTROL
         return cls._REVALIDATE_CACHE_CONTROL
 
+    @staticmethod
+    def _resolve_route_relative_static(base_dir: Path, rel_path: str) -> Path | None:
+        """Map a route-prefixed static request back onto the static root.
+
+        The Electron build emits relative asset URLs, so a full page reload on a
+        nested route (for example ``/chat/assets/app-xxx.js``) asks the server
+        for the file with the route prefix attached. Serving the matching file
+        keeps deep links working without changing the frontend ``base``.
+        """
+        parts = rel_path.split("/")
+        if len(parts) < 2 or "." not in parts[-1]:
+            return None
+        for start in range(1, len(parts)):
+            # SPA routes never end in a file name, so only file-like tails are
+            # rewritten; anything else keeps the regular index.html fallback.
+            candidate = (base_dir.joinpath(*parts[start:])).resolve()
+            try:
+                in_base = os.path.commonpath([str(base_dir), str(candidate)]) == str(base_dir)
+            except ValueError:
+                continue
+            if in_base and candidate.is_file():
+                return candidate
+        return None
+
+    def _package_document_policy(self, url: str) -> str:
+        """Limit an embedded HTML surface to resources from this published activation."""
+        from jiuwenswarm.channels.web.webui_startup import resolve_release_path, webui_deployment_path
+
+        host = self._clean_outer_host()
+        relative = resolve_release_path(url)
+        if not host or not relative or len(relative.parts) < 7:
+            return "sandbox; default-src 'none'; frame-ancestors 'none'"
+        directory = "/".join(relative.parts[:6])
+        assets = f"{host}{webui_deployment_path()}/webui/{directory}/"
+        return (
+            "sandbox allow-scripts; frame-ancestors 'self'; default-src 'none'; base-uri 'none'; "
+            "form-action 'none'; connect-src 'none'; worker-src 'none'; "
+            f"script-src 'unsafe-inline' {assets}; style-src 'unsafe-inline' {assets}; "
+            f"img-src data: {assets}; font-src {assets}; media-src {assets}"
+        )
+
+    def _host_document_policy(self) -> str | None:
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if is_enterprise():
+            return None
+        from jiuwenswarm.channels.web.memory_portal_proxy import PORTAL_DOCUMENT_CSP, is_portal_page
+
+        resource = urlparse(self.path).path
+        if resource.startswith("/webui/releases/") and unquote(resource).lower().endswith((".html", ".htm")):
+            return self._package_document_policy(resource)
+        if is_portal_page(urlparse(self.path).path):
+            return PORTAL_DOCUMENT_CSP
+        recovery_route = self._system_plugin_recovery_route(urlparse(self.path).path)
+        if recovery_route in {"/", "/proxy"}:
+            return self._RECOVERY_DOCUMENT_CSP
+        # Bundled pages and the trusted login callback run top-level with their
+        # original origin. All other documents on this origin stay sandboxed,
+        # including proxied content and files opened outside an iframe.
+        if getattr(self, "_static_cache_control", None) or urlparse(self.path).path == "/api/v1/auth/callback":
+            return self._TOP_LEVEL_DOCUMENT_CSP
+        return self._EMBEDDABLE_DOCUMENT_CSP
+
     def end_headers(self) -> None:
         # 缓存策略在 send_head 里决定、这里统一落头：super().send_head() 内部
         # 就会调用 end_headers，之后再追加头已来不及。非静态路径不设置该
         # 标记，API/代理响应仍走各自的 no-store。
+        document_policy = self._host_document_policy()
+        if document_policy:
+            self.send_header("Content-Security-Policy", document_policy)
         cache_control = getattr(self, "_static_cache_control", None)
         if cache_control:
             self._static_cache_control = None
@@ -2599,6 +3876,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         super().end_headers()
 
     def send_head(self):
+        from jiuwenswarm.channels.web.webui_startup import webui_deployment_path
+
         # 内嵌 NUL 必须在 resolve() 之前显式拦截：POSIX 上 Path.resolve() 会抛
         # ValueError，但 Windows 上各 Python 版本行为不一致（3.11 静默在 NUL 处截断、
         # 3.12 抛异常、3.13 原样返回含 NUL 的路径），靠捕获异常无法跨平台覆盖。
@@ -2606,10 +3885,23 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         # 400：handle_one_request 只捕获 TimeoutError，异常会穿透到 socketserver，
         # 连接被直接关掉且客户端收不到任何 HTTP 响应。
         parsed = urlparse(self.path)
+        deployment_path = webui_deployment_path()
+        if deployment_path and (parsed.path == deployment_path or parsed.path.startswith(deployment_path + "/")):
+            parsed = parsed._replace(path=parsed.path.removeprefix(deployment_path) or "/")
+            self.path = parsed.geturl()
         req_path = unquote(parsed.path)
         if "\x00" in req_path:
             self._static_cache_control = None
             self._write_json(400, {"error": "invalid_path"})
+            return None
+        if req_path == "/webui/current.json":
+            if self._check_desktop_access():
+                return None
+            return self._webui_current_head()
+        if req_path.startswith("/webui/releases/"):
+            return self._webui_resource_head(parsed.path)
+        if self.vite_managed:
+            self.send_error(404)
             return None
 
         try:
@@ -2680,14 +3972,25 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return super().send_head()
 
         self._static_cache_control = self._REVALIDATE_CACHE_CONTROL
+        route_static = self._resolve_route_relative_static(base_dir, rel_path)
+        if route_static is not None:
+            route_rel_path = route_static.relative_to(base_dir).as_posix()
+            self._static_cache_control = self._cache_control_for_static(route_rel_path)
+            self.path = "/" + route_rel_path
+            return super().send_head()
         self.path = "/index.html"
         if spa_index.is_file():
             return self._injected_index(spa_index)
         return super().send_head()
 
     def _injected_index(self, file_path: Path):
-        body = _inject_user_web_runtime_config(
-            file_path.read_text(encoding="utf-8")
+        from jiuwenswarm.channels.web.webui_startup import inject_webui_startup, webui_deployment_path
+
+        locale = "en" if self.headers.get("Accept-Language", "").lstrip().lower().startswith("en") else "zh"
+        document = _inject_user_web_runtime_config(file_path.read_text(encoding="utf-8"))
+        body = inject_webui_startup(
+            document, _get_user_workspace_dir(), locale, deployment_path=webui_deployment_path(),
+            builtin_conflicts=self.builtin_conflicts,
         ).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2695,6 +3998,55 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         self._static_cache_control = self._REVALIDATE_CACHE_CONTROL
         self.end_headers()
         return io.BytesIO(body)
+
+    def _webui_current_head(self):
+        from jiuwenswarm.channels.web.webui_startup import (
+            public_webui_startup,
+            read_webui_startup,
+            wait_for_webui_startup,
+            webui_deployment_path,
+        )
+
+        try:
+            root = _get_user_workspace_dir()
+            if self.builtin_conflicts:
+                startup = {"schemaVersion": 1, "indexUrl": None, "builtin_conflicts": self.builtin_conflicts}
+            elif self.command == "GET" and self.headers.get("Prefer") == "wait=15":
+                startup = wait_for_webui_startup(root, timeout=15)
+            else:
+                startup = read_webui_startup(root)
+        except (OSError, ValueError):
+            self.send_error(503, "WebUI release unavailable")
+            return None
+        if startup is None:
+            self.send_response(204)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return None
+        body = json.dumps(public_webui_startup(startup, webui_deployment_path()), ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        return io.BytesIO(body)
+
+    def _webui_resource_head(self, url: str):
+        from jiuwenswarm.channels.web.webui_startup import is_release_index, published_resource
+
+        resource = published_resource(_get_user_workspace_dir(), url)
+        if resource is None:
+            self._static_cache_control = "no-store"
+            self.send_error(404, "File not found")
+            return None
+        data, content_type = resource
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self._static_cache_control = self._IMMUTABLE_CACHE_CONTROL if is_release_index(url) else "no-store"
+        self.end_headers()
+        return io.BytesIO(data)
 
 
 def _normalize_api_target(value: str) -> str:
@@ -2714,10 +4066,21 @@ def _normalize_ws_target(value: str) -> str:
     return value.rstrip("/")
 
 
-def _setup_logger(logs_root: Path, log_level: str) -> logging.Logger:
+def _setup_logger(logs_root: Path, log_level: str | None) -> logging.Logger:
     logs_root.mkdir(parents=True, exist_ok=True)
+    log_file = logs_root / "ws-dev.log"
     lg = logging.getLogger(__name__)
-    lg.setLevel(getattr(logging, log_level.upper(), logging.INFO))
+    if log_level:
+        # The startup argument sets the level of the logger and of the file, as before.
+        file_level = getattr(logging, log_level.upper(), logging.INFO)
+        lg.setLevel(file_level)
+    else:
+        # Without the argument the file takes the level configured for ws-dev.log in config.yaml; the
+        # console keeps INFO.
+        from jiuwenswarm.common.paths import log_level_for_file
+
+        file_level = log_level_for_file(log_file, fallback="channel")
+        lg.setLevel(min(logging.INFO, file_level))
     lg.propagate = True
     for h in lg.handlers[:]:
         h.close()
@@ -2732,13 +4095,11 @@ def _setup_logger(logs_root: Path, log_level: str) -> logging.Logger:
     # model_params，其中带 api_key/api_base 等敏感字段），必须挂脱敏 filter，
     # 否则 api_key 明文落盘。propagate 到根 logger 的 handler 虽已脱敏，
     # 但本 handler 自身需独立挂载，才能保证 ws-dev.log 也脱敏。
-    from jiuwenswarm.common.utils import SensitiveDataFilter
+    from jiuwenswarm.common.utils import create_service_log_handler
 
-    privacy_filter = SensitiveDataFilter()
-
-    file_handler = logging.FileHandler(logs_root / "ws-dev.log", mode="w", encoding="utf-8")
-    file_handler.setFormatter(formatter)
-    file_handler.addFilter(privacy_filter)
+    file_handler = create_service_log_handler(
+        log_file, "channel", level=file_level, formatter=formatter,
+    )
     lg.addHandler(file_handler)
     return lg
 
@@ -2776,6 +4137,49 @@ def _wait_for_tcp_port(
     return False
 
 
+def create_enterprise_app() -> Any:
+    """Create the enterprise user backend served by this module."""
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not is_enterprise():
+        raise RuntimeError("The enterprise user backend requires JIUWENSWARM_EDITION=enterprise")
+
+    from jiuwenswarm.channels.web.enterprise_web_server.enterprise_backend import create_app
+
+    return create_app()
+
+
+def _serve_for_vite(server: ThreadingHTTPServer) -> None:
+    """Report the bound port and retire the listener when Vite closes its pipe."""
+    with server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            # Vite expects a single numeric line regardless of application log settings.
+            record = logging.LogRecord(__name__, logging.INFO, __file__, 0, "%d", (server.server_port,), None)
+            with closing(logging.StreamHandler(sys.stdout)) as handler:
+                handler.setFormatter(logging.Formatter("%(message)s"))
+                handler.emit(record)
+            sys.stdin.buffer.read(1)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+async def _prepare_webui_packages() -> tuple[dict[str, str], ...]:
+    """Publish WebUI resources independently of both backend registries."""
+    from jiuwenswarm.extensions_v2.installation import prepare_packages
+    from jiuwenswarm.extensions_v2.webui_loading import publish_webui_packages
+
+    data = await prepare_packages()
+    issues = [{"zh": item["zh"], "en": item["en"]} for item in data.get("builtin_conflicts", ())]
+    try:
+        await publish_webui_packages(data)
+    except Exception:
+        logging.exception("Could not publish the WebUI package selection")
+    return tuple(issues)
+
+
 def main() -> None:
     from jiuwenswarm.dotenv_early import get_parsed_dotenv
 
@@ -2791,17 +4195,10 @@ def main() -> None:
         # Early parsing failed - error was already printed
         raise SystemExit(1)
 
-    # Read defaults from environment variables (for multi-instance support)
-    # FRONTEND_PORT is used for this HTTP static server
-    # WEB_PORT is the WebChannel websocket endpoint that this server proxies to
-    default_host = os.getenv("FRONTEND_HOST", "localhost")
-    default_port = int(os.getenv("FRONTEND_PORT", "5173"))
-    web_port = os.getenv("WEB_PORT", "19000")  # WebChannel websocket port (proxy target)
-    default_proxy = os.getenv("GATEWAY_URL", f"http://127.0.0.1:{web_port}")
-
     parser = argparse.ArgumentParser(description="Serve JiuwenSwarm frontend static files.")
-    parser.add_argument("--host", default=default_host, help="Host to bind.")
-    parser.add_argument("--port", type=int, default=default_port, help="Port to bind.")
+    parser.add_argument("--vite", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--host", default=os.getenv("FRONTEND_HOST", "localhost"), help="Host to bind.")
+    parser.add_argument("--port", type=int, help="Port to bind.")
     parser.add_argument(
         "--dist",
         default=str(_default_dist_dir()),
@@ -2809,7 +4206,6 @@ def main() -> None:
     )
     parser.add_argument(
         "--proxy-target",
-        default=default_proxy,
         help="Backend base URL for proxy (used as default for api/ws).",
     )
     parser.add_argument(
@@ -2824,8 +4220,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--log-level",
-        default="INFO",
-        help="Log level for static web server. e.g. DEBUG/INFO/WARNING/ERROR",
+        default=None,
+        help=(
+            "Log level for static web server. e.g. DEBUG/INFO/WARNING/ERROR; "
+            "default: the level of ws-dev.log in config.yaml"
+        ),
     )
     parser.add_argument(
         "--ws-disable-compress",
@@ -2851,12 +4250,41 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    class _ConfiguredHandler(_SpaStaticHandler):
+        pass
+
+    # Vite reads the bound port from stdout. Keep startup diagnostics on stderr.
+    with redirect_stdout(sys.stderr if args.vite else sys.stdout):
+        _ConfiguredHandler.builtin_conflicts = asyncio.run(_prepare_webui_packages())
+
+    desktop_token = (
+        args.desktop_token
+        if args.desktop_token is not None
+        else os.getenv("JIUWENSWARM_DESKTOP_TOKEN", "")
+    ).strip()
+    _ConfiguredHandler.desktop_token = desktop_token
+
+    if args.vite:
+        # Vite owns the public port and the Gateway proxy. Only bind the internal listener.
+        _ConfiguredHandler.vite_managed = True
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _ConfiguredHandler)
+        _ConfiguredHandler.desktop_cookie_name = f"__wsdt{server.server_port}"
+        _serve_for_vite(server)
+        return
+
+    # Keep standalone port validation and CLI overrides independent of Vite.
+    default_port = int(os.getenv("FRONTEND_PORT", "5173"))
+    if args.port is None:
+        args.port = default_port
     dist_dir = Path(args.dist).expanduser().resolve()
     if not dist_dir.exists():
         raise SystemExit(f"dist directory not found: {dist_dir}")
     if not dist_dir.is_dir():
         raise SystemExit(f"dist path is not a directory: {dist_dir}")
 
+    if args.proxy_target is None:
+        web_port = os.getenv("WEB_PORT", "19000")
+        args.proxy_target = os.getenv("GATEWAY_URL", f"http://127.0.0.1:{web_port}")
     try:
         proxy_target = args.proxy_target.strip()
         api_target = _normalize_api_target(args.api_target.strip() or proxy_target)
@@ -2865,28 +4293,17 @@ def main() -> None:
         raise SystemExit(str(exc)) from exc
 
     project_root = _get_user_workspace_dir()
-    workspace_root = (project_root / "agent").resolve()
-    agent_teams_root = _get_agent_teams_root(project_root)
+    workspace_root = (_profile_data_root() / "agent").resolve()
+    agent_teams_root = _get_agent_teams_root()
     logs_root = _get_logs_dir().resolve()
     # Start with the process logger.  The file handler and diagnostic hook are
     # installed in a post-listen worker below, so static HTML/CSS/JS can be
     # served without waiting for the agent-runtime logging module to import.
     logger = logging.getLogger(__name__)
 
-    class _ConfiguredHandler(_SpaStaticHandler):
-        pass
-
     _ConfiguredHandler.api_target = api_target
     _ConfiguredHandler.ws_target = ws_target
     _ConfiguredHandler.ws_disable_compress = args.ws_disable_compress
-    # 桌面锁定: 桌面端经 JIUWENSWARM_DESKTOP_TOKEN env 注入一次性 token;
-    # 源码 web 模式为空 = 不启用, 浏览器访问行为与之前完全一致。
-    desktop_token = (
-        args.desktop_token
-        if args.desktop_token is not None
-        else os.getenv("JIUWENSWARM_DESKTOP_TOKEN", "")
-    ).strip()
-    _ConfiguredHandler.desktop_token = desktop_token
     _ConfiguredHandler.desktop_cookie_name = f"__wsdt{args.port}"
     _ConfiguredHandler.project_root = project_root
     _ConfiguredHandler.workspace_root = workspace_root
@@ -2894,7 +4311,43 @@ def main() -> None:
     _ConfiguredHandler.logs_root = logs_root
     _ConfiguredHandler.logger = logger
     handler = partial(_ConfiguredHandler, directory=str(dist_dir))
+
+    def _cleanup_stale_skill_uploads() -> None:
+        try:
+            # Importing the skill modules loads openjiuwen; say where its logs go first.
+            _ensure_agentcore_logging()
+            from jiuwenswarm.server.runtime.skill.skills_multipart_http import (
+                cleanup_stale_skill_uploads,
+            )
+
+            removed = cleanup_stale_skill_uploads()
+            if removed:
+                logger.info(
+                    "[jiuwenswarm-web] removed %s stale skill uploads", removed
+                )
+        except Exception as exc:  # noqa: BLE001 - 清理失败不应阻断启动
+            logger.debug("[jiuwenswarm-web] skill upload cleanup skipped: %s", exc)
+
+    # 技能导入临时上传的兜底回收放到后台线程，避免拖慢 Web 启动。
+    threading.Thread(
+        target=_cleanup_stale_skill_uploads,
+        name="skill-upload-cleanup",
+        daemon=True,
+    ).start()
     server = ThreadingHTTPServer((args.host, args.port), handler)
+    office_listener = None
+    # The add-ins change this machine, so only a server that is this machine's alone offers them: the desktop's, or
+    # one that listens on the loopback only (jiuwenswarm-start and jiuwenswarm-web by default; a deployment for
+    # others listens elsewhere).
+    if desktop_token or _is_loopback_name(args.host):
+        from jiuwenswarm.channels.desktop.office_addins import OfficeAddins
+        from jiuwenswarm.channels.desktop.office_addins.listener import TlsListener
+
+        # Office loads task panes only over HTTPS: the same handler, on its own port. WPS loads them from this server.
+        office_listener = TlsListener(int(os.getenv("OFFICE_TLS_PORT", "5443")), handler)
+        _ConfiguredHandler.office_addins = OfficeAddins.for_this_machine(
+            project_root, office_listener, f"http://127.0.0.1:{args.port}", dist_dir / "office",
+        )
 
     # Windows has no SIGUSR1, so avoid importing debug_dump (which itself
     # imports the runtime utility module) in the EXE's critical Web path.
@@ -2926,7 +4379,9 @@ def main() -> None:
         )
         logger.info("[jiuwenswarm-web] /file-api roots -> %s, %s, %s", workspace_root, agent_teams_root, logs_root)
 
-        _web_info_path = (_get_user_workspace_dir() / ".updates").resolve()
+        from jiuwenswarm.common.paths import get_updates_dir
+
+        _web_info_path = get_updates_dir().resolve()
         _web_info_path.mkdir(parents=True, exist_ok=True)
         _web_info_file = _web_info_path / "web_process.json"
         try:
@@ -2945,6 +4400,13 @@ def main() -> None:
             daemon=True,
         ).start()
 
+        if _ConfiguredHandler.office_addins is not None:
+            try:
+                _ConfiguredHandler.office_addins.ensure_registered()
+            except OSError as exc:
+                # The status route reports what is still wrong; the panes are optional.
+                logger.warning("[office-addins] could not restore the installed add-ins: %s", exc)
+
     threading.Thread(
         target=_finish_after_listen,
         name="web-post-listen-setup",
@@ -2962,6 +4424,8 @@ def main() -> None:
         except Exception as exc:
             logger.warning("Failed to remove web process info: %s", exc)
         server.server_close()
+        if office_listener is not None:
+            office_listener.close()
         logger.info("[jiuwenswarm-web] server closed")
 
 

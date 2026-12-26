@@ -124,7 +124,7 @@ def test_valid_connector_names_keep_credential_lifecycle(
     assert store.get_all(name) == {}
 
 
-@pytest.mark.parametrize("name", ["../victim", "..\\victim", "C:relative", "jira"])
+@pytest.mark.parametrize("name", ["../victim", "..\\victim", "C:relative", "jira", "x" * 1010])
 def test_save_credentials_rpc_enforces_storage_boundary(
     tmp_path: Path, name: str
 ) -> None:

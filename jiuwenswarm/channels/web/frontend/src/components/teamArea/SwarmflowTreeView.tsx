@@ -38,6 +38,7 @@ import {
   groupWorkflowAgentsByName,
   childPhasesOf,
   findWorkflowAgent,
+  resolveWaitingAgentQuestion,
   countWaitingForHuman,
   parseTurnFromCorrelationId,
   detectAgentLoops,
@@ -59,6 +60,10 @@ import {
   partitionAgentsByVerifyGroups,
   compactTokenLabel,
   sessionMembersAcrossPhases,
+  workflowAgentFullName,
+  workflowAgentProgressPercent,
+  workflowAgentProgressLabel,
+  workflowPhaseDisplayStatus,
 } from './workflowTypes';
 import { useChatStore } from '../../stores/chatStore';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -130,18 +135,23 @@ function statusText(status: WorkflowStatus, t: (k: string) => string): string {
 
 // ── 进度条 ────────────────────────────────────────────────
 
-function ProgressBar({ completed, total }: { completed: number; total: number }) {
-  const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+function ProgressBar({ completed, total, status, runStatus }: {
+  completed: number;
+  total: number;
+  status: WorkflowStatus;
+  runStatus?: WorkflowStatus;
+}) {
+  const pct = workflowAgentProgressPercent(completed, total, status, runStatus);
   return (
-    <div className="flex items-center gap-2 shrink-0">
-      <div className="swarmflow-run-progress-track w-16 h-1.5 rounded-full bg-secondary overflow-hidden">
+    <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+      <div className="swarmflow-run-progress-track w-16 h-1.5 shrink-0 rounded-full bg-secondary overflow-hidden">
         <div
           className="h-full rounded-full bg-blue-500 transition-all"
           style={{ width: `${pct}%` }}
         />
       </div>
       <span className="text-xs text-text-muted tabular-nums">
-        {completed}/{total} ({pct}%)
+        {workflowAgentProgressLabel(completed, total, status, runStatus)}
       </span>
     </div>
   );
@@ -172,6 +182,7 @@ function IterationStrip<T extends { status: WorkflowStatus }>({
   selectedIndex: number;
   onSelect: (index: number) => void;
 }) {
+  const { t } = useTranslation();
   return (
     <div className="flex items-center gap-1 shrink-0">
       {members.map((member, i) => (
@@ -181,7 +192,7 @@ function IterationStrip<T extends { status: WorkflowStatus }>({
           className={`w-2.5 h-2.5 rounded-full transition-all hover:scale-125 ${statusDotColor(member.status)} ${
             i === selectedIndex ? 'ring-2 ring-blue-400 ring-offset-1 ring-offset-card' : ''
           }`}
-          title={`第${i + 1}轮 · ${member.status}`}
+          title={t('swarmflow.iterationDotTitle', { index: i + 1, status: member.status })}
           data-testid="team-area-swarmflow-iteration-dot"
           data-variant={i}
           onClick={(e) => {
@@ -209,6 +220,7 @@ function AgentLoopNode({
   runId: string;
   sessionId: string;
 }) {
+  const { t } = useTranslation();
   const [expanded, setExpanded] = useState(true);
   const [selectedIdx, setSelectedIdx] = useState(() => findActiveIterationIndex(members));
   const loopStatus = useMemo(() => computeLoopStatus(members), [members]);
@@ -233,7 +245,7 @@ function AgentLoopNode({
         )}
         <RefreshCw className={`w-4 h-4 shrink-0 text-purple-500 ${loopStatus === 'running' ? 'animate-spin' : ''}`} />
         <span className="text-sm font-medium text-text break-words" title={name}>{name}</span>
-        <span className="text-xs text-text-muted shrink-0">×{members.length}轮</span>
+        <span className="text-xs text-text-muted shrink-0">{t('swarmflow.iterationCount', { count: members.length })}</span>
         <span className="text-xs text-text-muted shrink-0">
           {completedCount}/{members.length}
         </span>
@@ -272,7 +284,7 @@ function AgentLoopNode({
                 <div className="w-[18px] shrink-0" />
                 <StatusIcon status={member.status} className="w-3.5 h-3.5" />
                 <span className="text-xs text-text-muted">
-                  第{i + 1}轮
+                  {t('swarmflow.iterationRound', { index: i + 1 })}
                 </span>
                 {(member.outcome ?? member.outcome_preview) && (
                   <span className="text-xs text-text-muted/70 truncate flex-1">
@@ -305,11 +317,16 @@ function PhaseLoopNode({
   runId: string;
   sessionId: string;
 }) {
+  const { t } = useTranslation();
   const [expanded, setExpanded] = useState(true);
   const [selectedIdx, setSelectedIdx] = useState(() => findActiveIterationIndex(members));
-  const loopStatus = useMemo(() => computeLoopStatus(members), [members]);
-  const completedCount = members.filter(
-    (m) => m.status === 'completed' || m.status === 'failed' || m.status === 'stopped',
+  const displayMembers = members.map((member) => ({
+    ...member,
+    status: workflowPhaseDisplayStatus(member, workflow.status),
+  }));
+  const loopStatus = useMemo(() => computeLoopStatus(displayMembers), [members, workflow.status]);
+  const completedCount = displayMembers.filter(
+    (member) => member.status === 'completed' || member.status === 'failed' || member.status === 'stopped',
   ).length;
 
   return (
@@ -328,12 +345,12 @@ function PhaseLoopNode({
         )}
         <RefreshCw className={`w-4 h-4 shrink-0 text-purple-500 ${loopStatus === 'running' ? 'animate-spin' : ''}`} />
         <span className="text-sm font-medium text-text break-words" title={baseName}>{baseName}</span>
-        <span className="text-xs text-text-muted shrink-0">×{members.length}轮</span>
+        <span className="text-xs text-text-muted shrink-0">{t('swarmflow.iterationCount', { count: members.length })}</span>
         <span className="text-xs text-text-muted shrink-0">
           {completedCount}/{members.length}
         </span>
         <IterationStrip
-          members={members}
+          members={displayMembers}
           selectedIndex={selectedIdx}
           onSelect={setSelectedIdx}
         />
@@ -364,19 +381,23 @@ function PhaseLoopNode({
                 data-variant={i}
               >
                 <div className="w-[18px] shrink-0" />
-                <StatusIcon status={phase.status} className="w-3.5 h-3.5" />
+                <StatusIcon status={workflowPhaseDisplayStatus(phase, workflow.status)} className="w-3.5 h-3.5" />
                 <span className="text-xs text-text-muted">
-                  第{phase.iteration ?? i + 1}轮
+                  {t('swarmflow.iterationRound', { index: phase.iteration ?? i + 1 })}
                 </span>
                 <span className="text-xs text-text-muted/70 shrink-0">
-                  {phase.completed_agent_count ??
-                    (phase.agents ?? []).filter(
-                      (a) =>
-                        a.status === 'completed' ||
-                        a.status === 'failed' ||
-                        a.status === 'stopped',
-                    ).length}/
-                  {phase.agent_count ?? (phase.agents ?? []).length}
+                  {workflowAgentProgressLabel(
+                    phase.completed_agent_count ??
+                      (phase.agents ?? []).filter(
+                        (a) =>
+                          a.status === 'completed' ||
+                          a.status === 'failed' ||
+                          a.status === 'stopped',
+                      ).length,
+                    phase.agent_count ?? (phase.agents ?? []).length,
+                    phase.status,
+                    workflow.status,
+                  )}
                 </span>
               </div>
             ),
@@ -588,17 +609,11 @@ function AgentNode({
   const handleAgentClick = useCallback(() => {
     if (agent.status !== 'waiting_for_human') return;
     void (async () => {
-      let question = agent.human_prompt?.trim();
-      if (!question) {
-        // Phase summary 可能未携带 prompt——按需拉单个 agent 完整体（get_agent）。
-        await ensureAgentDetail();
-        const refreshed = findWorkflowAgent(
-          useSessionStore.getState().runtimes[sessionId]?.workflowRuns ?? [],
-          runId,
-          agent.id,
-        );
-        question = refreshed?.agent.human_prompt?.trim();
-      }
+      const question = await resolveWaitingAgentQuestion(
+        agent,
+        () => findWorkflowAgent(useSessionStore.getState().runtimes[sessionId]?.workflowRuns ?? [], runId, agent.id),
+        phaseId => useSessionStore.getState().loadAgentDetail(sessionId, runId, phaseId, agent.id),
+      );
       const corr = agent.correlation_id ?? agent.id;
       // Look up attribution and run name from the store (same pattern as
       // ensureAgentDetail): only the session-aggregation call site passes the
@@ -611,7 +626,7 @@ function AgentNode({
         source: 'swarmflow_human',
         questions: [
           {
-            question: question || '(SwarmFlow is waiting for your input)',
+            question: question || t('swarmflow.waitingForHumanFallback'),
             header: agent.name,
             options: [],
             multi_select: false,
@@ -630,7 +645,7 @@ function AgentNode({
       };
       useChatStore.getState().enqueuePendingQuestion(sessionId, payload);
     })();
-  }, [agent, runId, sessionId, ensureAgentDetail]);
+  }, [agent, runId, sessionId, t]);
 
   // 刷新页面等场景会清空 pendingQuestions（后端 chat.ask_user_question 只在状态
   // 首次跳转时推一次，无快照回放）——节点挂载时若已处于 waiting_for_human，按
@@ -677,13 +692,20 @@ function AgentNode({
             >
               fork{agent.parent_session_id ? `(${forkParentDisplay(agent.parent_session_id)})` : ''}
             </span>
-            <TeamMemberAvatar
-              member={avatarName ?? workflowAgentAvatarName(agent)}
-              identity={workflowAgentIdentity(agent)}
-              className="w-5 h-5 shrink-0 rounded-full"
-              imageClassName="rounded-full"
-              alt={avatarName ?? workflowAgentAvatarName(agent)}
-            />
+            <span
+              className="shrink-0"
+              title={workflowAgentFullName(agent, runId)}
+              data-testid="team-area-swarmflow-agent-avatar"
+              data-variant={agent.id}
+            >
+              <TeamMemberAvatar
+                member={avatarName ?? workflowAgentAvatarName(agent)}
+                identity={workflowAgentIdentity(agent)}
+                className="w-5 h-5 shrink-0 rounded-full"
+                imageClassName="rounded-full"
+                alt={avatarName ?? workflowAgentAvatarName(agent)}
+              />
+            </span>
           </>
         ) : (
           <>
@@ -698,13 +720,20 @@ function AgentNode({
                 {roleTag}
               </span>
             )}
-            <TeamMemberAvatar
-              member={avatarName ?? workflowAgentAvatarName(agent)}
-              identity={workflowAgentIdentity(agent)}
-              className="w-5 h-5 shrink-0 rounded-full"
-              imageClassName="rounded-full"
-              alt={avatarName ?? workflowAgentAvatarName(agent)}
-            />
+            <span
+              className="shrink-0"
+              title={workflowAgentFullName(agent, runId)}
+              data-testid="team-area-swarmflow-agent-avatar"
+              data-variant={agent.id}
+            >
+              <TeamMemberAvatar
+                member={avatarName ?? workflowAgentAvatarName(agent)}
+                identity={workflowAgentIdentity(agent)}
+                className="w-5 h-5 shrink-0 rounded-full"
+                imageClassName="rounded-full"
+                alt={avatarName ?? workflowAgentAvatarName(agent)}
+              />
+            </span>
           </>
         )}
         {/* 主文字永远是脚本给节点的 label（同一专家被多次调用时唯一可区分）；
@@ -1375,7 +1404,7 @@ function PhaseNode({
         ) : (
           <div className="w-4 shrink-0" />
         )}
-        <StatusIcon status={phase.status} />
+        <StatusIcon status={workflowPhaseDisplayStatus(phase, workflow.status)} />
         <span className="text-sm font-medium text-text break-words flex-1" title={phase.name} data-testid="team-area-swarmflow-phase-name" data-variant={phase.id}>
           {phase.name}
         </span>
@@ -1384,7 +1413,7 @@ function PhaseNode({
             {t('swarmflow.subWorkflow')}
           </span>
         )}
-        <ProgressBar completed={completedCount} total={totalCount} />
+        <ProgressBar completed={completedCount} total={totalCount} status={phase.status} runStatus={workflow.status} />
       </div>
 
       {expanded && hasChildren && (
@@ -1436,7 +1465,7 @@ function RunNode({
   useLayoutEffect(() => {
     setExpanded(!ended);
   }, [ended]);
-  // Folded terminal runs compress to a single header row: the summary and the
+  // Folded terminal runs show only the header: the summary and the
   // result / error detail rows stay hidden until the card is expanded again.
   const compressed = ended && !expanded;
   // Control request in-flight flag: clicking pause/resume/stop immediately
@@ -1599,13 +1628,13 @@ function RunNode({
         </div>
         {/* 指标簇 + 控制按钮。整簇作为一个 grid item：宽档与名称同排贴右，窄档由
             grid 模板换到第二行、左沿对齐名称轨。 */}
-        <div className="swarmflow-run-metrics flex min-w-0 items-center gap-x-2 gap-y-1">
+        <div className="swarmflow-run-metrics flex min-w-0 items-center gap-x-2 gap-y-2" data-testid="team-area-swarmflow-run-metrics">
           {waitingCount > 0 && (
             <span className="text-xs px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-500 shrink-0 animate-pulse" data-testid="team-area-swarmflow-run-waiting-badge" data-variant={run.id}>
               {t('swarmflow.waitingForHuman', { count: waitingCount })}
             </span>
           )}
-          <ProgressBar completed={completedCount} total={totalCount} />
+          <ProgressBar completed={completedCount} total={totalCount} status={run.status} />
           {/* 两个预算徽章成组，避免被拆到两行 */}
           <div className="swarmflow-run-budgets">
             {run.budget && (
@@ -1731,7 +1760,7 @@ function RunNode({
           onClick={() =>
             setRunDetail({
               sections: [
-                { key: 'error', label: '错误', icon: '✕', content: run.error!, accent: 'red' },
+                { key: 'error', label: t('swarmflow.sectionError'), icon: '✕', content: run.error!, accent: 'red' },
               ],
               activeKey: 'error',
             })
@@ -1749,7 +1778,7 @@ function RunNode({
           onClick={() =>
             setRunDetail({
               sections: [
-                { key: 'result', label: '结果', icon: '✓', content: run.result!, accent: 'emerald' },
+                { key: 'result', label: t('swarmflow.sectionResult'), icon: '✓', content: run.result!, accent: 'emerald' },
               ],
               activeKey: 'result',
             })

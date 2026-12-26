@@ -559,6 +559,7 @@ async def test_runtime_switch_notifies_agent_manager_after_host_success(
     capture_wire: None,
     method: ReqMethod,
     enabled: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _server_instance, host = _server()
     ws = _FakeWebSocket()
@@ -578,6 +579,21 @@ async def test_runtime_switch_notifies_agent_manager_after_host_success(
     assert host.calls == [("set_agent_use_enabled", enabled)]
     assert notifications == [(enabled, host.calls)]
     assert ws.sent[0]["status"] == "succeeded"
+
+    if enabled:
+        for agent_use_enabled in (False, True):
+            master = AsyncMock(return_value={"agent_use_enabled": agent_use_enabled})
+            monkeypatch.setattr(host, "set_master_enabled", master, raising=False)
+            await handle_personal_context_request(
+                host,
+                ws,
+                _request(ReqMethod.PERSONAL_CONTEXT_RUNTIME_SET_MASTER_ENABLED, {"enabled": True}),
+                asyncio.Lock(),
+                runtime_enabled_changed=_runtime_changed,
+            )
+            master.assert_awaited_once_with(True)
+            assert notifications[-1] == (agent_use_enabled, host.calls)
+            assert ws.sent[-1]["status"] == "succeeded"
 
 
 @pytest.mark.asyncio
@@ -795,32 +811,23 @@ async def test_graph_stream_is_bounded_ordered_and_final(
 
     assert host.calls == [("get_graph", (None, 3))]
     assert [frame["sequence"] for frame in ws.sent] == list(range(7))
-    assert [frame["is_final"] for frame in ws.sent] == [
-        False,
-        False,
-        False,
-        False,
-        False,
-        False,
-        True,
-    ]
+    assert [frame["is_final"] for frame in ws.sent] == [False] * 6 + [True]
     events = [
         frame["body"]["result"] if frame["is_final"] else frame["body"]["delta"]
         for frame in ws.sent
     ]
-    assert [event["event_type"] for event in events] == [
-        "personal_context.context.start",
-        "personal_context.context.nodes",
-        "personal_context.context.nodes",
-        "personal_context.context.nodes",
-        "personal_context.context.edges",
-        "personal_context.context.edges",
-        "personal_context.context.end",
-    ]
+    assert [event["event_type"] for event in events] == (
+        ["personal_context.context.start"]
+        + ["personal_context.context.nodes"] * 3
+        + ["personal_context.context.edges"] * 2
+        + ["personal_context.context.end"]
+    )
     assert events[0]["root_id"] is None
     assert events[0]["depth"] == 3
     assert all(len(event.get("nodes", [])) <= 200 for event in events)
     assert all(len(event.get("edges", [])) <= 200 for event in events)
+    assert [node for event in events for node in event.get("nodes", [])] == host.graph["nodes"]
+    assert [edge for event in events for edge in event.get("edges", [])] == host.graph["edges"]
     assert events[-1]["node_count"] == 450
     assert events[-1]["edge_count"] == 250
 

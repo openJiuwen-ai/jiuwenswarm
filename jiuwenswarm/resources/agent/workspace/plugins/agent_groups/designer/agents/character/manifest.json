@@ -7,7 +7,7 @@
   },
   "description": "为单个角色制作可复用的角色设定图，并交回图像产物。",
   "persona": {
-    "dir": "persona"
+    "dir": "./persona"
   },
   "tools": [
     {

@@ -23,8 +23,11 @@ of the JSON encoding) — never character count.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
+
+from agent_gateway.common.mode_matrix import is_team_mode
 
 # ---------------------------------------------------------------------------
 # Wire byte budgets
@@ -74,26 +77,57 @@ _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES = frozenset(
         "chat.reasoning",
         "chat.final",
         "chat.tool_call",
+        "chat.client_tool_request",
         "chat.tool_result",
         "chat.subtask_update",
         "chat.subagent_activity",
+        "chat.ptc_activity",
         "chat.usage_summary",
         "chat.file",
         "chat.ask_user_question",
         "chat.ask_user_answer",
+        "chat.ask_user_closed",
         "chat.error",
         "team.message",
         "context.usage",
         "context.compact_boundary",
         "context.compact_summary",
+        "context.compact_task",
         "context.rewind_summary",
+        "chat.command.mcp",
     }
 )
+
+# 人数上限通知要在刷新后读回来。其它 chat.notice（例如图片工具降级）不进历史。
+_HISTORY_RESTORABLE_TEAM_NOTICE_TYPES = frozenset({
+    "requested_team_size",
+    "team_predefined_size",
+    "team_quota",
+    "team_teammate_quota",
+})
+
+
+def history_assistant_event_is_restorable(record: dict) -> bool:
+    """True when an assistant history row should survive a session refresh."""
+    event_type = record.get("event_type")
+    if event_type == "chat.ask_user_question" and record.get("source") == "confirm_interrupt":
+        questions = record.get("questions")
+        # The CUA approval rail emits one question with this persisted header.
+        # Keep the original approval in storage without replaying it as a clarification.
+        question = questions[0] if isinstance(questions, list) and len(questions) == 1 else None
+        if isinstance(question, dict) and question.get("header") == "操作确认: cua_agent":
+            return False
+    if event_type in _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES:
+        return True
+    if event_type != "chat.notice":
+        return False
+    return record.get("notice_type") in _HISTORY_RESTORABLE_TEAM_NOTICE_TYPES
 
 _HISTORY_COLLAPSE_KEEP_KEYS = {
     "id",
     "role",
     "request_id",
+    "tool_call_id",
     "channel_id",
     "session_id",
     "timestamp",
@@ -110,6 +144,10 @@ _HISTORY_COLLAPSE_KEEP_KEYS = {
     "evidence",
     "payload_refs",
     "agent_template_name",
+    "command_name",
+    "command_input",
+    "mcp_error_code",
+    "mcp_payload",
 }
 
 _WORKFLOW_LIST_SUMMARY_KEEP_KEYS = (
@@ -256,11 +294,44 @@ def _restore_mcp_app_block(original: dict[str, Any], sanitized: dict[str, Any]) 
         sanitized_raw["mcp_app"] = block
 
 
+def is_restorable_history_record(record: Any) -> bool:
+    """Return whether a stored record belongs in the public main transcript."""
+    if not isinstance(record, dict):
+        return False
+    role = record.get("role")
+    content = record.get("content")
+    has_content = isinstance(content, str) and bool(content.strip())
+    has_media = (
+        isinstance(record.get("media_items"), list) and bool(record["media_items"])
+    ) or (
+        isinstance(record.get("mediaItems"), list) and bool(record["mediaItems"])
+    )
+    files = record.get("files")
+    if isinstance(files, dict):
+        has_media = has_media or (
+            isinstance(files.get("uploaded_images"), list)
+            and bool(files["uploaded_images"])
+        )
+    if role == "user":
+        mode = record.get("mode", "")
+        if is_team_mode(mode):
+            channel_id = record.get("channel_id", "")
+            if channel_id not in ("web", "tui"):
+                return False
+        return has_content or has_media
+    if role == "tool":
+        return bool(record.get("tool_call_id"))
+    event_type = record.get("event_type")
+    if not event_type:
+        return has_content
+    return history_assistant_event_is_restorable(record)
+
+
 def _sanitize_history_record_for_wire(record: Any) -> dict[str, Any]:
     """Sanitize one history record, collapsing if it exceeds the per-record budget."""
     if not isinstance(record, dict):
         return {"content": _sanitize_history_wire_value(record), "truncated": True}
-    sanitized = _sanitize_history_wire_value(record)
+    sanitized = _sanitize_history_wire_value({key: value for key, value in record.items() if key != "_session_append"})
     if not isinstance(sanitized, dict):
         return {"content": str(sanitized), "truncated": True}
     _restore_mcp_app_block(record, sanitized)
@@ -308,7 +379,7 @@ def split_history_record_for_stream(
     metadata = {
         key: _sanitize_history_wire_value(value)
         for key, value in record.items()
-        if key != "content"
+        if key not in ("content", "_session_append")
     }
     full = {**metadata, "content": content}
 
@@ -316,16 +387,18 @@ def split_history_record_for_stream(
         # 不超预算 → 单帧，不带 _part，与旧协议兼容
         return [full]
 
-    # 取 record_id 供前端重组：优先用 id，其次 request_id，最后兜底 hist-<objid>
-    record_id = (
-        full.get("id")
-        or full.get("request_id")
-        or f"hist-{id(full)}"
-    )
+    # 取 record_id 供前端重组：优先用 id。同请求可能有多条 final（如取消后的
+    # 尾随空 final、流内多段 final），裸 request_id 会共用同一重组键导致分片
+    # 交叉拼接——叠加内容哈希保证每条 record 的键唯一（#7719）。
+    record_id = full.get("id")
     if not isinstance(record_id, str) or not record_id:
-        record_id = f"hist-{id(full)}"
-    else:
-        record_id = str(record_id)
+        base_id = full.get("request_id")
+        content_digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:12]
+        record_id = (
+            f"{base_id}:{content_digest}"
+            if isinstance(base_id, str) and base_id
+            else f"hist-{content_digest}"
+        )
 
     # 按字符切而非按字节切：避免多字节 UTF-8（中文 3 字节、emoji 4 字节）
     # 在切片边界被切到一半导致丢字符。Python 字符串切片按字符边界走，
@@ -768,6 +841,8 @@ __all__ = [
     "_WORKFLOW_AGENT_MAX_LIMIT",
     "_SPLITTABLE_AGENT_FIELDS",
     "_HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES",
+    "history_assistant_event_is_restorable",
+    "is_restorable_history_record",
     "_json_wire_size",
     "_coerce_int",
     "_truncate_string_by_bytes",

@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 PUSHDATA_FILE = os.path.expanduser("~/.openclaw/pushData.json")
 MAX_PUSHDATA_ITEMS = 1000

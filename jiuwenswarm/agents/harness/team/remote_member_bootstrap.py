@@ -1687,11 +1687,17 @@ async def _push_shutdown_cleanup_notice(
         from jiuwenswarm.common.host_services import RuntimeHostPushTransport
         from jiuwenswarm.server.runtime.session.session_metadata import build_server_push_message
 
+        from jiuwenswarm.common.i18n import t
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            resolve_preferred_language,
+        )
+
         request_id = f"team_shutdown_cleanup_{session_id}"
+        lang = resolve_preferred_language()
         content = (
-            "团队已清空并解散，远端成员已恢复为空闲状态。"
+            t("enterprise.team.dissolved_remote_idle", language=lang)
             if deleted
-            else "团队解散清理未完成，请查看后端日志确认原因。"
+            else t("enterprise.team.dissolve_cleanup_incomplete", language=lang)
         )
         await RuntimeHostPushTransport().send_push(
             build_server_push_message(
@@ -2893,13 +2899,18 @@ async def _ensure_dynamic_member_execution_loop(
             try:
                 from openjiuwen.core.runner import Runner
                 from openjiuwen.core.session.agent_team import create_agent_team_session
+                from jiuwenswarm.enterprise.config.effective.apply_advanced_config import (
+                    resolve_runtime_config_for_advanced_switches,
+                )
                 from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_runtime import (
                     get_kv_cache_runtime,
                 )
 
                 team_session = create_agent_team_session(
                     session_id=sid,
-                    kv_cache_runtime=get_kv_cache_runtime(),
+                    kv_cache_runtime=get_kv_cache_runtime(
+                        resolve_runtime_config_for_advanced_switches()
+                    ),
                 )
                 await Runner.run_agent_team(
                     teammate_agent,

@@ -20,7 +20,7 @@ from jiuwenswarm.agents.harness.common.electron_sideview import (
     electron_browser_selected,
 )
 from jiuwenswarm.common.playwright_mcp_runtime import resolve_playwright_mcp_launch
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 
 
 def apply_swarm_browser_settings(
