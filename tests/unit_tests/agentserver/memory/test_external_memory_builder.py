@@ -651,7 +651,7 @@ def test_officeace_yaml_template_resolves_flat(monkeypatch, tmp_path):
     # emb.__file__ = .../jiuwenswarm/agents/harness/common/memory/<mod>.py
     # parents: [0]=memory [1]=common [2]=harness [3]=agents [4]=jiuwenswarm
     resource = pathlib.Path(emb.__file__).parents[4] / "resources" / "config.yaml"
-    data = yaml.safe_load(resource.read_text())
+    data = yaml.safe_load(resource.read_text(encoding="utf-8"))
 
     def officeace_section(monkeypatch):
         ext = data.get("memory", {}).get("external", {})

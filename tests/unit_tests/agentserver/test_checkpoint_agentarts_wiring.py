@@ -134,12 +134,19 @@ class MockAgentArtsServer:
             )
         last_seq = len(stored.rows)
         if body.get("prev_seq") != last_seq:
-            return self._error(409, "AgentArts.01020006", f"prev_seq={body['prev_seq']} does not match current seq={last_seq}")
+            return self._error(
+                409, "AgentArts.01020006",
+                f"prev_seq={body['prev_seq']} does not match current seq={last_seq}",
+            )
         first = last_seq
         for message in body["messages"]:
             stored.rows.append(json.loads(json.dumps(message)))
         if key:
-            stored.receipts[key] = {"digest": hashlib.sha256(raw).hexdigest(), "first": first, "count": len(body["messages"])}
+            stored.receipts[key] = {
+                "digest": hashlib.sha256(raw).hexdigest(),
+                "first": first,
+                "count": len(body["messages"]),
+            }
         return web.json_response(
             {"messages": [self._row(stored, r) for r in stored.rows[first:]], "count": len(body["messages"])},
             status=201,
@@ -184,12 +191,16 @@ def test_agentarts_is_supported_and_default_unchanged():
     # 默认行为不变
     assert checkpoint_db.get_configured_checkpoint_type(config={}) == "persistence"
     assert checkpoint_db.get_configured_checkpoint_type(config={"checkpointer": {"type": "jsonl"}}) == "jsonl"
-    assert checkpoint_db.get_configured_checkpoint_type(config={"checkpointer": {"type": "agentarts-memory"}}) == "agentarts-memory"
+    assert checkpoint_db.get_configured_checkpoint_type(
+        config={"checkpointer": {"type": "agentarts-memory"}}
+    ) == "agentarts-memory"
 
 
 def test_env_checkpoint_type_selects_agentarts(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("CHECKPOINT_TYPE", "AGENTARTS-MEMORY")
-    assert checkpoint_db.get_configured_checkpoint_type(config={"checkpointer": {"type": "persistence"}}) == "agentarts-memory"
+    assert checkpoint_db.get_configured_checkpoint_type(
+        config={"checkpointer": {"type": "persistence"}}
+    ) == "agentarts-memory"
 
 
 def test_build_conf_agentarts_env_overrides_and_no_local_keys(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
@@ -284,6 +295,60 @@ def test_log_target_never_leaks_token():
 
 
 # --------------------------------------------------------------------- factory / reuse
+
+
+@pytest.mark.asyncio
+async def test_create_or_reuse_single_flight_concurrent(mock_server):
+    """同键并发 create 走 single-flight：只有一个真实 create，全部拿到同一实例。"""
+    import asyncio
+
+    conf = {
+        "base_url": mock_server.base_url,
+        "space_id": "space-1",
+        "api_key": "t0",
+        "allow_insecure_http": True,
+        "timeout_seconds": 5.0,
+    }
+    create_calls = []
+    real_create = checkpoint_db._create_agentarts_checkpointer
+
+    async def _slow_create(conf_, key_):
+        create_calls.append(conf_)
+        await asyncio.sleep(0.05)  # 拉长 create 窗口，放大并发竞态
+        return await real_create(conf_, key_)
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(checkpoint_db, "_create_agentarts_checkpointer", _slow_create)
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(checkpoint_db, "_create_agentarts_checkpointer", _slow_create)
+    try:
+        results = await asyncio.gather(
+            *[checkpoint_db.create_or_reuse_checkpointer("agentarts-memory", dict(conf)) for _ in range(5)]
+        )
+    finally:
+        monkey.undo()
+    assert len(create_calls) == 1, "concurrent same-key create must be single-flight"
+    assert all(r is results[0] for r in results)
+    await results[0].close()
+
+
+@pytest.mark.asyncio
+async def test_closed_cached_instance_is_rebuilt(mock_server):
+    """缓存实例 close 后（HTTP 会话已关），同键再取必须重建新实例。"""
+    conf = {
+        "base_url": mock_server.base_url,
+        "space_id": "space-1",
+        "api_key": "t0",
+        "allow_insecure_http": True,
+        "timeout_seconds": 5.0,
+    }
+    first = await checkpoint_db.create_or_reuse_checkpointer("agentarts-memory", conf)
+    await first._client._http()  # 触发 HTTP 会话建立（惰性）
+    await first.close()
+    second = await checkpoint_db.create_or_reuse_checkpointer("agentarts-memory", dict(conf))
+    assert second is not first
+    await second.close()
 
 
 @pytest.mark.asyncio
@@ -400,6 +465,10 @@ async def test_full_wiring_lifecycle_survives_rebuild(mock_server):
 
 class TestAuthoritativeBackendPropagation:
     """Spec 2：agentarts-memory 权威后端初始化异常必须向上传播，禁止静默回退。"""
+
+    # 显式 asyncio mark：本仓 pytest.ini 为 --asyncio-mode=auto，但检视环境
+    # 剥离 addopts 后是 strict 模式——不显式标记会导致收集即失败。
+    pytestmark = pytest.mark.asyncio
 
     async def test_agentarts_memory_failure_propagates_not_falls_back(self, monkeypatch, tmp_path):
         from unittest.mock import AsyncMock

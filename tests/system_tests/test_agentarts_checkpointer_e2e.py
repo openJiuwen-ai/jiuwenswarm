@@ -29,7 +29,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 _KEY_FILE = Path(os.environ.get("AGENTARTS_E2E_KEY_FILE", str(Path.home() / ".config/agentarts-e2e-key.json")))
 _STATE_FILE = Path(os.environ.get("AGENTARTS_E2E_STATE_FILE", "/tmp/agentarts-e2e-state.json"))
-_DATA_ENDPOINT = os.environ.get("AGENTARTS_MEMORY_DATA_ENDPOINT", "https://memory.cn-southwest-2.huaweicloud-agentarts.com")
+_DATA_ENDPOINT = os.environ.get(
+    "AGENTARTS_MEMORY_DATA_ENDPOINT", "https://memory.cn-southwest-2.huaweicloud-agentarts.com"
+)
 
 
 def _load_credentials() -> dict:
@@ -171,7 +173,9 @@ class TestReadPhase:
         cp2 = await _build_checkpointer_via_jiuwenswarm(tmp_path)
         writer = kit.agent_session(sid)
         await cp2.pre_agent_execute(writer, None)
-        kit.set_messages(writer, restored + [UserMessage(content="continue"), AssistantMessage(content=f"continued {nonce}")])
+        kit.set_messages(
+            writer, restored + [UserMessage(content="continue"), AssistantMessage(content=f"continued {nonce}")]
+        )
         await cp2.save_agent_step(writer, 2, query="continue")
         await cp2.end_agent_steps(writer, interrupted=False)
         await cp2.close()
@@ -195,7 +199,9 @@ class TestReadPhase:
             offset = 0
             while True:
                 url = f"{_DATA_ENDPOINT}/v1/core/spaces/{creds['space_id']}/sessions/{rid}/messages"
-                async with http.get(url, params={"sort_by": "seq", "order": "asc", "limit": 100, "offset": offset}) as r:
+                async with http.get(
+                    url, params={"sort_by": "seq", "order": "asc", "limit": 100, "offset": offset}
+                ) as r:
                     assert r.status == 200, await r.text()
                     page = await r.json()
                 items = page.get("items") or []

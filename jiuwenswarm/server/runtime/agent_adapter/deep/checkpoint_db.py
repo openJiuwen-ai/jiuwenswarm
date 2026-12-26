@@ -692,18 +692,92 @@ _JSONL_CHECKPOINTER_INFLIGHT: dict[
 _JSONL_MIGRATION_BLOCKED: set[Path] = set()
 
 _AGENTARTS_CHECKPOINTER_BY_KEY: WeakValueDictionary = WeakValueDictionary()
+# Single-flight：同键并发 create 只建一个实例（键为 Options 的 hash 元组，
+# 与缓存键一致；存放 (loop, future)，错误/取消时清理并传递给等待者）。
+_AGENTARTS_CHECKPOINTER_INFLIGHT: dict[
+    Any, tuple[asyncio.AbstractEventLoop, asyncio.Future[Any]]
+] = {}
 
 
-async def _reuse_agentarts_checkpointer(conf: dict[str, Any]) -> Any:
-    """Only share handles within the same event loop, credentials and options."""
+def _agentarts_cache_key(conf: dict[str, Any]) -> tuple[Any, Any]:
+    """进程内去重键（事件循环 + Options）；导入失败由调用方上下文处理。"""
     from openjiuwen.extensions.checkpointer.agentarts.checkpointer import AgentArtsCheckpointerOptions
 
     options = AgentArtsCheckpointerOptions.from_conf(conf)
-    key = (asyncio.get_running_loop(), options)
+    return (asyncio.get_running_loop(), options)
+
+
+def _agentarts_is_closed(checkpointer: Any) -> bool:
+    """缓存实例是否已 close（client 显式 closed 标志；HTTP 会话惰性创建不算）。"""
+    client = getattr(checkpointer, "_client", None)
+    return bool(client is not None and getattr(client, "closed", False))
+
+
+async def _reuse_agentarts_checkpointer(conf: dict[str, Any]) -> Any:
+    """Only share handles within the same event loop, credentials and options.
+
+    同键并发 create 走 single-flight（``_AGENTARTS_CHECKPOINTER_INFLIGHT``），
+    与 ``_JSONL_CHECKPOINTER_INFLIGHT`` 同构：等待者共享同一 future 的结果
+    或异常，create 失败/取消时清理 inflight 条目。已 close 的缓存实例
+    视为失效，重建新实例（cloud handle 无远端句柄，重开即恢复）。
+    """
+    key = _agentarts_cache_key(conf)
     cached = _AGENTARTS_CHECKPOINTER_BY_KEY.get(key)
-    if cached is not None:
+    if cached is not None and not _agentarts_is_closed(cached):
         return cached
-    checkpointer = await CheckpointerFactory.create(CheckpointerConfig(type=CHECKPOINT_TYPE_AGENTARTS_MEMORY, conf=conf))
+    if cached is not None:
+        _AGENTARTS_CHECKPOINTER_BY_KEY.pop(key, None)
+
+    inflight_entry = _AGENTARTS_CHECKPOINTER_INFLIGHT.get(key)
+    if inflight_entry is not None:
+        inflight_loop, inflight = inflight_entry
+        if inflight_loop is asyncio.get_running_loop():
+            # 与 JSONL 侧同语义：跟随既有 create（含其异常）；仅当既有
+            # create 被取消且本调用未被取消时重试。
+            try:
+                return await asyncio.shield(inflight)
+            except asyncio.CancelledError:
+                current = asyncio.current_task()
+                if current is not None and current.cancelling():
+                    raise
+                if not inflight.cancelled():
+                    raise
+                # 竞态窗口：重入循环外重试
+                return await _reuse_agentarts_checkpointer(conf)
+        if inflight_loop.is_closed():
+            _AGENTARTS_CHECKPOINTER_INFLIGHT.pop(key, None)
+        else:
+            return await _create_agentarts_checkpointer(conf, key)
+
+    future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+    _AGENTARTS_CHECKPOINTER_INFLIGHT[key] = (asyncio.get_running_loop(), future)
+    try:
+        checkpointer = await _create_agentarts_checkpointer(conf, key)
+    except BaseException as exc:
+        if not future.done():
+            if isinstance(exc, asyncio.CancelledError):
+                future.cancel()
+            else:
+                future.set_exception(exc)
+                # Mark retrieved so solo callers never emit
+                # "Future exception was never retrieved".
+                future.exception()
+        raise
+    else:
+        _AGENTARTS_CHECKPOINTER_BY_KEY[key] = checkpointer
+        if not future.done():
+            future.set_result(checkpointer)
+        return checkpointer
+    finally:
+        current_entry = _AGENTARTS_CHECKPOINTER_INFLIGHT.get(key)
+        if current_entry is not None and current_entry[1] is future:
+            _AGENTARTS_CHECKPOINTER_INFLIGHT.pop(key, None)
+
+
+async def _create_agentarts_checkpointer(conf: dict[str, Any], key: Any) -> Any:
+    checkpointer = await CheckpointerFactory.create(
+        CheckpointerConfig(type=CHECKPOINT_TYPE_AGENTARTS_MEMORY, conf=conf)
+    )
     _AGENTARTS_CHECKPOINTER_BY_KEY[key] = checkpointer
     return checkpointer
 
@@ -947,6 +1021,7 @@ def reset_shared_checkpoint_for_tests() -> None:
     _JSONL_CHECKPOINTER_INFLIGHT.clear()
     _JSONL_MIGRATION_BLOCKED.clear()
     _AGENTARTS_CHECKPOINTER_BY_KEY.clear()
+    _AGENTARTS_CHECKPOINTER_INFLIGHT.clear()
     with _OWNED_SQLITE_CHECKPOINTERS_LOCK:
         _OWNED_SQLITE_CHECKPOINTERS.clear()
 
