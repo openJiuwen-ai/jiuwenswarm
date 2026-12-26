@@ -28,6 +28,7 @@ import type {
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
 import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
 import {
+  detailShowSource,
   resolveDetailConnector,
   resolveDetailConnectorPersonal,
 } from './resolveDetailConnector';
@@ -140,8 +141,9 @@ export function McpDetailPage({
   const detailSourceId = presetDetail
     ? undefined
     : connector?.sourceId || catalogSourceId || undefined;
+  const detailSource = detailShowSource(connector, isEnterprise());
   const detail = useConnectorStore(
-    (s) => s.detailCache[detailCacheKey(runtimeName, detailSourceId)],
+    (s) => s.detailCache[detailCacheKey(runtimeName, detailSourceId, detailSource)],
   );
   const tools = detail?.tools;
   // mcp.show 一次性带回的预置技能（name+description），之前只用了同批返回的 tools，这份完全
@@ -256,7 +258,7 @@ export function McpDetailPage({
       return;
     }
     if (!detail) {
-      loadDetail(runtimeName, { sourceId, id: showId });
+      loadDetail(runtimeName, { sourceId, id: showId, source: detailSource });
     }
   }, [
     connector,
@@ -267,6 +269,7 @@ export function McpDetailPage({
     connector?.id,
     catalogSourceId,
     detailSourceId,
+    detailSource,
     presetDetail,
     runtimeName,
     detail,
@@ -288,8 +291,9 @@ export function McpDetailPage({
   const isHub = connector.source === 'hub';
   // Preset detail chrome is enterprise-only; personal edition keeps prior actions.
   const isPreset = isEnterprise() && connector.source === 'preset';
+  const isConflicted = isEnterprise() && connector.conflictWithPreset === true;
   // Presets are admin-delivered: no uninstall / disconnect / delete.
-  const isDeleteMode = !isPreset && (isHub || (isCustomize && !linked));
+  const isDeleteMode = !isPreset && (isHub || (isCustomize && !linked) || isConflicted);
   const canConfigureMemory =
     connectorInstalled && !isCustomize && runtimeName === 'agent-memory' && connector.integrationType === 'remote-mcp';
 
@@ -495,7 +499,7 @@ export function McpDetailPage({
               )}
               {/* 自定义 MCP 才能编辑（source==='customize'，built_in 没有可改的连接配置）——放在
               解绑左边，和"卸载/解绑的左边一个小编辑按键"的产品要求对齐。 */}
-              {isCustomize && connector.editable !== false && onEdit && (
+              {isCustomize && !isConflicted && connector.editable !== false && onEdit && (
                 <button
                   type="button"
                   className="detail-action"
@@ -525,7 +529,7 @@ export function McpDetailPage({
                   {isDeleteMode ? t('connectorMarket.card.uninstall') : t('connectorMarket.card.unbind')}
                 </button>
               )}
-              {installed && onUse && (
+              {installed && onUse && !isConflicted && (
                 // 2026-08-19 用户明确要求：断联态（installed && !linked）"使用"按钮要置灰不可点——
                 // 未连接时点击会静默触发一次后台连接（handleUse 里 linked===false 分支）。收敛到
                 // .detail-action--use 后禁用态样式（not-allowed + 弱化）由共享类统一处理，该类
@@ -565,8 +569,19 @@ export function McpDetailPage({
           }
         />
 
+        {isConflicted && (
+          <div
+            className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-[13px] bg-secondary text-text-muted"
+            role="status"
+            data-testid="connector-market-mcp-detail-preset-conflict"
+          >
+            <Info size={14} />
+            <span>{t('connectorMarket.presetConflict.notice')}</span>
+          </div>
+        )}
+
         {/* 尚未连接是普通状态，只有连接失败才使用错误样式。预置连接器无连接态，不展示断联条。 */}
-        {!linked && !isPreset && (
+        {!linked && !isPreset && !isConflicted && (
           <div
             className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-[13px] ${cardState === 'error' ? 'bg-danger-subtle text-danger' : 'bg-secondary text-text-muted'}`}
             role={cardState === 'error' ? 'alert' : 'status'}

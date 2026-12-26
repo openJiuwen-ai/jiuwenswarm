@@ -6917,7 +6917,13 @@
       "notFound": "The connector was not found on this machine. It may have been removed",
       "handshakeFailed": "MCP handshake failed. Check the connector configuration",
       "invalidConfig": "Invalid connector configuration. Check the address and required fields",
-      "connectFailed": "Connection failed. Check the configuration and retry"
+      "connectFailed": "Connection failed. Check the configuration and retry",
+      "nameConflict": "This name is already in use. Choose a different name and retry",
+      "nameConflictNamed": "Connector \"{{name}}\" conflicts with an existing preset or local connector. Choose a different name and retry"
+    },
+    "presetConflict": {
+      "tag": "Disabled",
+      "notice": "An administrator has delivered a preset connector with the same name. The preset is in use. Uninstall or delete the local item before using another source."
     },
     "card": {
       "connect": "Connect",

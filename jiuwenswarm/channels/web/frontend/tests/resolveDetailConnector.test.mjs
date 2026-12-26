@@ -25,7 +25,7 @@ const build = spawnSync(
 );
 assert.equal(build.status, 0, build.stderr || build.stdout);
 
-const { resolveDetailConnector, resolveDetailConnectorPersonal } = await import(outFile);
+const { resolveDetailConnector, resolveDetailConnectorPersonal, detailShowSource } = await import(outFile);
 
 function card(partial) {
   return {
@@ -74,6 +74,31 @@ test('falls back to runtime package name lookup', () => {
     hubAssetId: undefined,
   });
   assert.equal(resolveDetailConnector('my-custom', [[], [], [mine]]), mine);
+});
+
+test('enterprise installed hub detail asks mcp.show for the local hub card', () => {
+  assert.equal(
+    detailShowSource({ source: 'hub', installed: true }, true),
+    'hub',
+  );
+});
+
+test('enterprise leftover cards keep their own source on detail show', () => {
+  assert.equal(
+    detailShowSource({ source: 'customize', installed: true, conflictWithPreset: true }, true),
+    'customize',
+  );
+  assert.equal(
+    detailShowSource({ source: 'hub', installed: true, conflictWithPreset: true }, true),
+    'hub',
+  );
+});
+
+test('preset, uninstalled hub, customize, and personal detail stay unscoped', () => {
+  assert.equal(detailShowSource({ source: 'preset', installed: true }, true), undefined);
+  assert.equal(detailShowSource({ source: 'hub', installed: false }, true), undefined);
+  assert.equal(detailShowSource({ source: 'customize', installed: true }, true), undefined);
+  assert.equal(detailShowSource({ source: 'hub', installed: true }, false), undefined);
 });
 
 test('personal lookup keeps first match and does not prefer installed', () => {
