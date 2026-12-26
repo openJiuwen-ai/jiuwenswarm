@@ -11,6 +11,8 @@ no attribute 'name'`` before the child could run any tool or emit activity.
 The tool list is resolved at spawn time because the parent's ability manager
 holds the complete live tool set (including SysOperation file/search tools that
 are registered during agent initialization rather than config assembly).
+Only specs carrying tool-name strings are rewritten; an empty tool list keeps
+its library meaning (no explicit tools), so built-in subagents are untouched.
 """
 
 from __future__ import annotations
@@ -23,22 +25,26 @@ _HOOK_MARKER_ATTR = "_jiuwenswarm_custom_subagent_tools_hook"
 
 
 def resolve_custom_subagent_tools(parent_agent: Any, spec: Any) -> None:
-    """Replace raw tool-name strings on a SubAgentConfig with parent ToolCards."""
+    """Replace raw tool-name strings on a SubAgentConfig with parent ToolCards.
+
+    Empty tool lists are kept as-is: they mean no explicit tools in the SDK and
+    must not be widened to the parent's full tool set (for built-in subagents
+    such as statusline-setup, cua_agent and browser_agent).
+    """
     from openjiuwen.core.foundation.tool import Tool, ToolCard
     from openjiuwen.harness.schema.config import SubAgentConfig
 
     if not isinstance(spec, SubAgentConfig):
         return
     tools = list(getattr(spec, "tools", None) or [])
-    if tools and all(isinstance(tool, (Tool, ToolCard)) for tool in tools):
+    if not tools:
+        return
+    if all(isinstance(tool, (Tool, ToolCard)) for tool in tools):
         return
     existing = [tool for tool in tools if isinstance(tool, (Tool, ToolCard))]
-    if tools:
-        allowed = [tool for tool in tools if isinstance(tool, str)]
-        if not allowed:
-            return
-    else:
-        allowed = ["*"]
+    allowed = [tool for tool in tools if isinstance(tool, str)]
+    if not allowed:
+        return
     if "*" in allowed:
         allowed = ["*"]
 

@@ -35,8 +35,10 @@ _SUB_AGENTS_DIR = "sub_agents"
 
 # ── Tool names that must never be delegated to a sub-agent ──────────────
 DISALLOWED_FOR_SUBAGENTS: set[str] = {
-    "Agent", "task", "enter_plan_mode", "exit_plan_mode",
-    "ask_user_question", "task_stop", "switch_mode",
+    "Agent", "task", "task_tool", "task_stop", "sessions_spawn",
+    "subagent_spawn", "subagent_wait", "subagent_list", "subagent_send_input",
+    "subagent_close", "subagent_resume",
+    "enter_plan_mode", "exit_plan_mode", "ask_user_question", "switch_mode",
 }
 
 # ── User-facing tool groups for agent-definition UI ────────────────────
@@ -218,7 +220,7 @@ class AgentTool(Tool):
         # 所以这里的 disallowed_tools 传 None。
         parent_tool_cards = _filter_tool_cards(
             all_tool_cards,
-            allowed_tools=list(spec.tools) if spec.tools else ["*"],
+            allowed_tools=list(spec.tools or []),
             disallowed_tools=None,
         )
 

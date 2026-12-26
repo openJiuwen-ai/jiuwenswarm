@@ -75,6 +75,23 @@ def _spec_with_tools(tools: list[str]) -> SubAgentConfig:
     return spec
 
 
+def _agent_tool_parent(tmp_path) -> MagicMock:
+    parent_config = MagicMock()
+    parent_config.model = MagicMock()
+    parent_config.workspace = Workspace(root_path=str(tmp_path), language="en")
+    parent_config.language = "en"
+    parent_config.backend = None
+    parent_config.max_iterations = 15
+    parent_config.prompt_mode = None
+    parent_config.sys_operation = MagicMock()
+    parent_config.enable_read_image_multimodal = False
+
+    parent_agent = MagicMock()
+    parent_agent.deep_config = parent_config
+    parent_agent.ability_manager.list.return_value = _tool_cards()
+    return parent_agent
+
+
 def test_custom_agent_spec_mounts_tool_activity_rail(tmp_path):
     spec = _agent_def_to_subagent_config(
         _agent_definition("reviewer"),
@@ -102,22 +119,34 @@ def test_custom_agent_tool_names_resolve_to_parent_cards():
 
 def test_custom_agent_wildcard_resolves_to_parent_tools_excluding_delegation():
     spec = _spec_with_tools(["*"])
+    delegation_cards = [
+        ToolCard(id="tool_task", name="task", description="Delegate"),
+        ToolCard(id="tool_task_tool", name="task_tool", description="Delegate"),
+        ToolCard(id="tool_subagent_spawn", name="subagent_spawn", description="Spawn subagent"),
+        ToolCard(id="tool_subagent_wait", name="subagent_wait", description="Wait for subagent"),
+    ]
 
     resolve_custom_subagent_tools(
-        _parent_with_cards(_tool_cards() + [ToolCard(id="tool_task", name="task", description="Delegate")]),
+        _parent_with_cards(_tool_cards() + delegation_cards),
         spec,
     )
 
     assert sorted(tool.name for tool in spec.tools) == ["bash", "glob", "grep", "ls", "read_file"]
 
 
-def test_custom_agent_empty_tools_resolve_with_wildcard_semantics():
-    spec = _spec_with_tools(["Read"])
-    spec.tools = []
+def test_empty_tools_are_left_untouched_for_builtin_subagents():
+    from jiuwenswarm.server.runtime.agent_adapter.statusline_setup_agent import (
+        build_statusline_setup_agent_config,
+    )
 
-    resolve_custom_subagent_tools(_parent_with_cards(_tool_cards()), spec)
+    spec = build_statusline_setup_agent_config(MagicMock(), workspace="/tmp/workspace")
+    parent = _parent_with_cards(_tool_cards())
+    assert spec.tools == []
 
-    assert sorted(tool.name for tool in spec.tools) == ["bash", "glob", "grep", "ls", "read_file"]
+    resolve_custom_subagent_tools(parent, spec)
+
+    assert spec.tools == []
+    parent.ability_manager.list.assert_not_called()
 
 
 def test_mixed_tools_preserve_explicit_instances_and_resolve_names():
@@ -151,6 +180,21 @@ def test_custom_agent_disallowed_tools_are_filtered_before_resolution():
     resolve_custom_subagent_tools(_parent_with_cards(_tool_cards()), spec)
 
     assert [tool.name for tool in spec.tools] == ["read_file"]
+
+
+def test_custom_agent_all_declared_tools_disallowed_resolves_to_empty():
+    spec = _agent_def_to_subagent_config(
+        _agent_definition("reviewer", tools=["Read"], disallowed_tools=["Read"]),
+        MagicMock(),
+        "/tmp/workspace",
+    )
+    parent = _parent_with_cards(_tool_cards())
+    assert spec.tools == []
+
+    resolve_custom_subagent_tools(parent, spec)
+
+    assert spec.tools == []
+    parent.ability_manager.list.assert_not_called()
 
 
 def test_resolution_is_idempotent_for_already_resolved_tools():
@@ -194,19 +238,7 @@ def test_load_custom_subagents_builds_rail_and_resolvable_tool_names(tmp_path):
 
 
 def test_agent_tool_custom_subagent_mounts_tool_activity_rail(tmp_path):
-    parent_config = MagicMock()
-    parent_config.model = MagicMock()
-    parent_config.workspace = Workspace(root_path=str(tmp_path), language="en")
-    parent_config.language = "en"
-    parent_config.backend = None
-    parent_config.max_iterations = 15
-    parent_config.prompt_mode = None
-    parent_config.sys_operation = MagicMock()
-    parent_config.enable_read_image_multimodal = False
-
-    parent_agent = MagicMock()
-    parent_agent.deep_config = parent_config
-    parent_agent.ability_manager.list.return_value = _tool_cards()
+    parent_agent = _agent_tool_parent(tmp_path)
 
     agent_def = _agent_definition("reviewer", tools=["Read"])
     tool = AgentTool(MagicMock(), parent_agent, [agent_def])
@@ -219,6 +251,19 @@ def test_agent_tool_custom_subagent_mounts_tool_activity_rail(tmp_path):
     rails = create_deep_agent.call_args.kwargs.get("rails") or []
     assert any(isinstance(rail, SubagentToolActivityRail) for rail in rails)
     assert [card.name for card in create_deep_agent.call_args.kwargs["tools"]] == ["read_file"]
+
+
+def test_agent_tool_custom_agent_all_disallowed_tools_gets_no_tools(tmp_path):
+    parent_agent = _agent_tool_parent(tmp_path)
+    agent_def = _agent_definition("reviewer", tools=["Read"], disallowed_tools=["Read"])
+    tool = AgentTool(MagicMock(), parent_agent, [agent_def])
+    with patch(
+        "openjiuwen.harness.factory.create_deep_agent",
+        return_value=MagicMock(),
+    ) as create_deep_agent:
+        tool._create_sub_agent(agent_def, "session_custom_reviewer_none")
+
+    assert create_deep_agent.call_args.kwargs["tools"] == []
 
 
 @pytest.mark.asyncio
