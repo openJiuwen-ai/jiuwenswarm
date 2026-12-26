@@ -12708,6 +12708,9 @@ class JiuWenSwarmDeepAdapter:
                 log_prefix,
                 [type(r).__name__ for r in extra_rails],
             )
+        debug_rail = self._build_extension_config_debug_rail()
+        if debug_rail is not None:
+            rails_list.append(debug_rail)
         stage_timer.mark("extra_rails")
 
         # Keeps each turn's last main model call, which the next-input suggestion forks. It is
@@ -20649,6 +20652,7 @@ class JiuWenSwarmDeepAdapter:
             if self._kv_cache_affinity_enabled:
                 inputs["_turn_number"] = _turn.turn_number
             inputs = await self._prepare_root_input_dispatch(request, inputs)
+            self._inject_extension_config_into_inputs(inputs)
             attach_goal = self._wants_attach_goal(request.params)
             if attach_goal:
                 gm = self._get_goal_manager()
@@ -22228,6 +22232,7 @@ class JiuWenSwarmDeepAdapter:
 
             try:
                 inputs = await self._prepare_root_input_dispatch(request, inputs)
+                self._inject_extension_config_into_inputs(inputs)
             except RootPermissionQueueError:
                 permission_prepare_rejected = (
                     self._enable_auto_permission
@@ -26653,6 +26658,68 @@ class JiuWenSwarmDeepAdapter:
             return "en" if self._resolve_user_facing_prompt_language() == "en" else "cn"
         return self._resolve_runtime_language()
 
+
+    @staticmethod
+    def _build_extension_config_debug_rail() -> Any | None:
+        """Mount ExtensionConfigDebugRail only when explicitly enabled.
+
+        Off by default. Enterprise only; set ``AGENT_EXTENSION_CONFIG_DEBUG_RAIL``
+        to ``1`` / ``true`` / ``yes`` / ``on``.
+        """
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise():
+            return None
+        from jiuwenswarm.agents.harness.common.rails.extension_config_util import (
+            is_extension_config_debug_rail_enabled,
+        )
+
+        if not is_extension_config_debug_rail_enabled():
+            return None
+        try:
+            from jiuwenswarm.agents.harness.common.rails.extension_config_debug_rail import (
+                ExtensionConfigDebugRail,
+            )
+
+            rail = ExtensionConfigDebugRail()
+            logger.info("[JiuWenSwarmDeepAdapter] ExtensionConfigDebugRail create success")
+        except Exception as exc:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] ExtensionConfigDebugRail create failed: %s",
+                exc,
+            )
+            rail = None
+        return rail
+
+    def _inject_extension_config_into_inputs(self, inputs: dict[str, Any]) -> None:
+        """Inject enterprise extension_config into this turn's inputs.
+
+        The cached enterprise snapshot is the only authority. Request
+        ``metadata`` / ``params`` copies are dropped first so they cannot
+        override Manager-issued policy. After filtering, write the same list
+        to ``inputs["extension_config"]`` and
+        ``inputs["run"]["context"]["extra"]["extension_config"]``.
+        """
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise():
+            return
+        from jiuwenswarm.agents.harness.common.rails.extension_config_util import (
+            apply_enterprise_snapshot_to_inputs,
+        )
+
+        enterprise_raw = None
+        if self._enterprise_config is not None:
+            candidate = getattr(self._enterprise_config, "extension_config", None)
+            if isinstance(candidate, list):
+                enterprise_raw = candidate
+
+        ext_config = apply_enterprise_snapshot_to_inputs(inputs, enterprise_raw)
+        if ext_config:
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] extension_config injected: count=%s",
+                len(ext_config),
+            )
 
     async def _load_enterprise_config(
         self, request: AgentRequest | None, *, base: dict | None = None,
