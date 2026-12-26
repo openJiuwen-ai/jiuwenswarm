@@ -89,6 +89,8 @@ export interface TeamQuotaSnapshot {
   org?: TeamQuotaOrgSlice;
 }
 
+export const TEAM_QUOTA_INVALIDATED_EVENT = 'jiuwenswarm:team-quota-invalidated';
+
 export async function getTeamQuota(): Promise<TeamQuotaSnapshot> {
   return webRequest<TeamQuotaSnapshot>('team.quota.get', {});
 }

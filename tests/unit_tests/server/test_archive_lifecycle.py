@@ -468,6 +468,91 @@ async def test_running_session_archive_and_delete_are_accepted(archive):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shared", [False, True])
+async def test_enterprise_team_quota_released_after_runtime_delete(archive, monkeypatch, shared):
+    from jiuwenswarm.enterprise.team import session_cleanup
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+    from jiuwenswarm.server.runtime import team_binding_store
+
+    service, create, root, runtime = archive
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(TenantContext, "current_user_id", lambda: "alice")
+    create(mode="team", team_name="team_a", user_id="alice")
+    bindings = team_binding_store.TeamBindingStore(root / "bindings.json")
+    monkeypatch.setattr(team_binding_store, "get_team_binding_store", lambda: bindings)
+    if shared:
+        bindings.create(team_name="team_a", template_id="default")
+        bindings.bind_session(team_name="team_a", session_id="sess_b")
+    purge = Mock()
+    monkeypatch.setattr(session_cleanup, "purge_team_for_deleted_session", purge)
+
+    async def delete_session(*, channel_id, session_id):
+        purge.assert_not_called()
+        # Runtime saves this snapshot before removing the session directory.
+        lc.update("session", session_id, delete_metadata=lc.raw_metadata(session_id))
+        return SimpleNamespace(ok=True)
+
+    runtime.delete_session.side_effect = delete_session
+    await service.session("sess_a", "delete", "web")
+    assert lc.state("session", "sess_a")["operation"]["status"] == "completed"
+    purge.assert_called_once_with(
+        session_id="sess_a", owner_user_id="alice", require_owner=True, session_only=shared,
+    )
+    if shared:
+        assert bindings.get("team_a").session_ids == ("sess_b",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["personal", "ordinary", "archive", "failed", "wrong_owner", "missing_owner"])
+async def test_unrelated_or_failed_delete_keeps_enterprise_team(archive, monkeypatch, case):
+    from jiuwenswarm.enterprise.team import session_cleanup
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+    service, create, _, runtime = archive
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal" if case == "personal" else "enterprise")
+    caller = "" if case == "missing_owner" else "alice"
+    monkeypatch.setattr(TenantContext, "current_user_id", lambda: caller)
+    create(mode="agent" if case == "ordinary" else "team", team_name="team_a",
+           user_id="bob" if case == "wrong_owner" else caller)
+    purge = Mock()
+    monkeypatch.setattr(session_cleanup, "purge_team_for_deleted_session", purge)
+
+    async def delete_session(*, channel_id, session_id):
+        lc.update("session", session_id, delete_metadata=lc.raw_metadata(session_id))
+        return SimpleNamespace(ok=case != "failed", error_code="DELETE_FAILED", error_message="busy")
+
+    runtime.delete_session.side_effect = delete_session
+    await service.session("sess_a", "archive" if case == "archive" else "delete", "web")
+    operation = lc.state("session", "sess_a")["operation"]
+    assert operation["status"] == ("failed" if case == "failed" else "completed")
+    purge.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_enterprise_team_quota_cleanup_recovers_without_redeleting(archive, monkeypatch):
+    from jiuwenswarm.enterprise.team import session_cleanup
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+    service, _, _, runtime = archive
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(TenantContext, "current_user_id", lambda: "")
+    purge = Mock()
+    monkeypatch.setattr(session_cleanup, "purge_team_for_deleted_session", purge)
+    lc.begin("session", "sess_a", "delete", block_execution=True)
+    lc.mark_finalizing("session", "sess_a", deleted=True)
+    lc.update(
+        "session", "sess_a", runtime_deleted=True,
+        delete_metadata={"mode": "team", "user_id": "alice", "team_name": "team_a"},
+    )
+    await service._finalize_session("sess_a", "delete", "web", "default", None)
+    runtime.delete_session.assert_not_awaited()
+    purge.assert_called_once_with(
+        session_id="sess_a", owner_user_id="alice", require_owner=True, session_only=False,
+    )
+    assert lc.state("session", "sess_a")["operation"]["status"] == "completed"
+
+
+@pytest.mark.asyncio
 async def test_session_delete_completed_emits_fixed_format_log(archive, caplog):
     service, create, _root, _runtime = archive
     create("sess_del_log")

@@ -10,6 +10,8 @@ import {
   archivedTaskClient,
   findBatchSessionResult,
 } from '../../features/workspace/archivedTaskClient';
+import { isTeamAgentMode } from '../../features/planMode/wireMode';
+import { TEAM_QUOTA_INVALIDATED_EVENT } from '../../services/teamApi';
 import { projectRegistryClient } from '../../features/workspace/projectRegistryClient';
 import { requestSettingsModule } from '../../features/settings/settingsNavigation';
 import {
@@ -407,6 +409,11 @@ export function useSidebarMenu(options: SidebarMenuOptions): {
 
   async function deleteSession(session: Session) {
     await archivedTaskClient.deleteSession(session.session_id);
+    // Legacy session metadata can omit the mode even though Session requires it.
+    const mode = (session as { mode?: string }).mode;
+    if (!mode || isTeamAgentMode(mode) || session.team_name) {
+      window.dispatchEvent(new Event(TEAM_QUOTA_INVALIDATED_EVENT));
+    }
     purgeSessionRuntimes(session.session_id);
     removeSessionLocally(session.session_id);
     if (session.cron_id) {
