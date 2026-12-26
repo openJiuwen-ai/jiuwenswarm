@@ -18,7 +18,7 @@ from unittest.mock import Mock
 import importlib.util
 import sys
 from types import ModuleType, SimpleNamespace
-from jiuwenswarm.common.utils import get_builtin_skills_dir
+from jiuwenswarm.common.paths import get_builtin_skills_dir
 
 
 # --- from test_compact_history_records.py ---

@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Bound directly inherited Worker stderr without a Front-owned output pipe."""
+"""Maintain Worker stderr and the process-owned fault log in the background."""
 
 from __future__ import annotations
 
@@ -15,9 +15,11 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, TextIO
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +28,9 @@ _LOG_PREFIX = r"runtime-worker-[0-9a-f]{32}(?:-(?P<owner>[0-9a-f]{32}))?"
 _LOG_NAME = re.compile(_LOG_PREFIX + r"\.(?:stderr|stdout)(?:_\d{8}_\d{6}_\d+)?\.log")
 _TEMP_NAME = re.compile(_LOG_PREFIX + r"\.(?:stderr|stdout)_\d{8}_\d{6}_\d+\.tmp")
 _DUMP_NAME = re.compile(r"supervisor-\d+-\d+\.txt")
+_FAULT_LOG_MAX_BYTES = 5 * 1024 * 1024
+_FAULT_LOG_CHECK_INTERVAL = 5.0
+_ROTATION_INTERVAL = 5.0
 _rotation: WorkerLogRotation | None = None
 
 
@@ -276,12 +281,108 @@ def prune_worker_logs(
     _prune(dumps, max_bytes=max_bytes, backup_count=backup_count)
 
 
+def prune_worker_fault_logs(directory: Path) -> None:
+    """Reserve one of eight slots for the new Worker and expire each file with its backup."""
+    existing = []
+    for path in directory.glob("worker-*.fault.log"):
+        try:
+            existing.append((path.stat().st_mtime_ns, path))
+        except OSError:
+            # Another Worker may have removed the file during startup.
+            continue
+    for _, old in sorted(existing)[:-7]:
+        try:
+            if os.name == "nt" and not _windows_log_is_closed(old):
+                continue
+            old.with_suffix(".log.tmp").unlink(missing_ok=True)
+            old.with_suffix(".log.1").unlink(missing_ok=True)
+            old.unlink(missing_ok=True)
+        except OSError:
+            # Keep the base name for a later retry when a reader denies deletion.
+            logger.warning("[Worker] could not expire fault log %s", old, exc_info=True)
+
+
+class _FaultLog:
+    """Maintain a bounded tail without seeking or replacing the native handler's file."""
+
+    def __init__(self, output: TextIO) -> None:
+        self._path = Path(output.name)
+        self._identity = os.fstat(output.fileno())
+        self.stopped = threading.Event()
+        self._last_warning = float("-inf")
+
+    def _archive(self, source: BinaryIO, size: int) -> None:
+        # Copy a fixed snapshot. A growing source must never expand the archive.
+        remaining = _FAULT_LOG_MAX_BYTES
+        source.seek(size - remaining)
+        temporary = self._path.with_suffix(".log.tmp")
+        try:
+            with temporary.open("xb") as target:
+                while remaining:
+                    chunk = source.read(min(remaining, 64 * 1024))
+                    if not chunk:
+                        raise OSError("Worker fault log changed while archiving")
+                    target.write(chunk)
+                    remaining -= len(chunk)
+                target.flush()
+                os.fsync(target.fileno())
+            if self.stopped.is_set():
+                return
+            temporary.replace(self._path.with_suffix(".log.1"))
+        finally:
+            # Each Worker owns a unique name. Clear partial copies so a retry can create it.
+            temporary.unlink(missing_ok=True)
+
+        # A native handler may have appended another traceback during the copy.
+        # In that case leave the source intact for the next maintenance pass.
+        fd = source.fileno()
+        if os.fstat(fd).st_size == size and not self.stopped.is_set():
+            os.ftruncate(fd, 0)
+
+    def check_size(self) -> None:
+        try:
+            # A separate open file has its own offset and can outlive handler shutdown.
+            with self._path.open("r+b", buffering=0) as source:
+                info = os.fstat(source.fileno())
+                if info.st_size <= _FAULT_LOG_MAX_BYTES or self.stopped.is_set():
+                    return
+                if os.path.samestat(info, self._identity):
+                    self._archive(source, info.st_size)
+        except OSError:
+            now = time.monotonic()
+            if now - self._last_warning >= 60:
+                self._last_warning = now
+                logger.warning("[Worker] fault log maintenance failed", exc_info=True)
+
+    def run(self) -> None:
+        while not self.stopped.wait(_FAULT_LOG_CHECK_INTERVAL):
+            self.check_size()
+
+
+@contextmanager
+def maintain_worker_fault_log(output: TextIO) -> Iterator[None]:
+    """Keep potentially slow archive I/O off both heartbeat and stderr threads."""
+    try:
+        fault = _FaultLog(output)
+        thread = threading.Thread(target=fault.run, name="worker-fault-log", daemon=True)
+        thread.start()
+    except (OSError, RuntimeError):
+        logger.warning("[Worker] fault log maintenance could not start", exc_info=True)
+        yield
+        return
+    try:
+        yield
+    finally:
+        fault.stopped.set()
+        thread.join(timeout=0.2)
+
+
 class WorkerLogRotation:
     """Copy/truncate stderr in the Worker, including while Front is detached."""
 
     def __init__(
         self, path: Path, *, max_bytes: int, backup_count: int,
-        interval: float = 5.0, retention_interval: float = 60.0,
+        interval: float = _ROTATION_INTERVAL, retention_interval: float = 60.0,
     ) -> None:
         self.path = path
         if max_bytes < 4:
@@ -308,7 +409,7 @@ class WorkerLogRotation:
         """Archive bounded chunks, then truncate the same inherited file."""
         if self.path.stat().st_size < self.max_bytes:
             return
-        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
+        stamp = datetime.datetime.now(datetime.timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S")
         with self.path.open("r+b", buffering=0) as source:
             size = os.fstat(source.fileno()).st_size
             # Each intermediate UTF-8 boundary can move back by three bytes.
@@ -362,10 +463,11 @@ class WorkerLogRotation:
         """Keep the current Worker's immutable archives within their budget."""
         # The current file's archives are immutable and safe to prune without
         # process inspection. This budget applies immediately, even under bursts.
-        archives = sorted(
+        archives = [
             path for path in self.path.parent.glob(f"{self.path.stem}_*{self.path.suffix}")
             if _LOG_NAME.fullmatch(path.name) and not path.is_symlink()
-        )
+        ]
+        archives.sort(key=lambda path: int(path.stem.rsplit("_", 1)[-1]))
         for old in archives[:-self.backup_count]:
             try:
                 old.unlink(missing_ok=True)
@@ -398,7 +500,7 @@ class WorkerLogRotation:
 
 def start_worker_log_rotation(
     *, max_bytes: int | None = None, backup_count: int | None = None,
-    interval: float = 5.0, retention_interval: float = 60.0,
+    interval: float = _ROTATION_INTERVAL, retention_interval: float = 60.0,
 ) -> WorkerLogRotation | None:
     """Start retention only for the actual stderr file supplied by the parent."""
     global _rotation
@@ -421,12 +523,22 @@ def start_worker_log_rotation(
     except (AttributeError, OSError, ValueError):
         logger.warning("[Worker] output log rotation could not start: stderr validation failed", exc_info=True)
         return None
-    from jiuwenswarm.common.utils import _LOG_FILE_BACKUP_COUNT, _LOG_FILE_MAX_BYTES
+    if max_bytes is None or backup_count is None:
+        from jiuwenswarm.common.utils import _configured_log_rotation
+
+        rotation_settings = _configured_log_rotation("worker", path=path)
+
+        if max_bytes is None:
+            # Stderr archives preserve complete UTF-8 characters of up to four bytes.
+            max_bytes = max(4, rotation_settings["max_bytes"])
+        if backup_count is None:
+            backup_count = rotation_settings["backup_count"]
+    if backup_count == 0:
+        return None
 
     try:
         rotation = WorkerLogRotation(
-            path, max_bytes=_LOG_FILE_MAX_BYTES if max_bytes is None else max_bytes,
-            backup_count=_LOG_FILE_BACKUP_COUNT if backup_count is None else backup_count,
+            path, max_bytes=max_bytes, backup_count=backup_count,
             interval=interval, retention_interval=retention_interval,
         )
         rotation.start()

@@ -223,7 +223,7 @@ def parse_dotenv_early(component_name: str = "jiuwenswarm") -> Path | None:
         parse_dotenv_early("jiuwenswarm-app")
 
         # Now safe to import jiuwenswarm modules
-        from jiuwenswarm.common.utils import get_user_workspace_dir
+        from jiuwenswarm.common.paths import get_user_workspace_dir
     """
     global _parsed_dotenv, _component_name
     _component_name = component_name

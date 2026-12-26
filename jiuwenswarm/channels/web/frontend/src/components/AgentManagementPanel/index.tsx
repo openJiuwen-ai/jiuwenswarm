@@ -1,4 +1,6 @@
 import { isEnterprise } from '../../edition';
+import { useEnterpriseContext } from '../../services/enterpriseContext';
+import { canUploadLocalExpert } from '../SkillPanel/skillPanelUtils';
 import { InstallationFilterSelect, matchesInstallation, type InstallationFilter } from '../marketplace/InstallationFilterSelect';
 import { CatalogCacheNotice } from '../marketplace/CatalogCacheNotice';
 import { catalogAwaitingItems, scheduleCatalogRefresh, catalogScope, withCatalogCache, catalogCacheOf } from '../../features/catalogCache';
@@ -28,12 +30,14 @@ import {
   createAgentManagementClient,
   type AgentFileContent,
   enqueuePendingInstall,
+  extractPendingConnectors,
   type AgentCatalogItem,
   type AgentDetail,
   type AgentDraft,
   type AgentGroupCatalogItem,
   type AgentGroupDetail,
   type AgentGroupDraft,
+  type AgentGroupMember,
   type AgentGroupManagementClient,
   type AgentManagementClient,
   type DefinitionFileEntry,
@@ -45,10 +49,13 @@ import {
   type RequestStatus,
   type InstallOutcome,
   isUncertainInstallError,
+  isUncertainTransportCode,
   agentManagementReducer,
   buildCatalogViewModel,
   buildGroupCatalogViewModel,
   collectCategories,
+  describeMemberSyncTargets,
+  groupDetailToDraft,
   initialAgentManagementState,
   isPreviewableFile,
   mergeAgentDetailWithCatalog,
@@ -56,7 +63,7 @@ import {
 } from '../../features/agentManagement';
 import { agentAccessDeniedCopyKey } from '../../features/agentManagement/accessDenied';
 import { clearAgentGroupUnavailable } from '../../features/agentManagement/agentGroupAvailability';
-import { assetIssueKeyForKind, importAssetFromPath } from '../../features/assetTransfer';
+import { assetIssueKeyForKind, discardAssetPackage, importAssetFromPath } from '../../features/assetTransfer';
 import { AGENT_TAG_OPTIONS } from '../../features/agentManagement/tagOptions';
 import { AGENT_CUSTOM_TAG_MAX_LENGTH } from '../../features/agentManagement/limits';
 import { findDefaultDefinitionFile } from './DefinitionFilePreview';
@@ -111,6 +118,8 @@ const EMPTY_GROUP_DRAFT: AgentGroupDraft = {
   suggestedPrompts: [],
 };
 
+const EMPTY_GROUP_MEMBERS: readonly AgentGroupMember[] = [];
+
 function detailToDraft(detail: AgentDetail): AgentDraft {
   const presetIds = new Set<string>(AGENT_TAG_OPTIONS.map((option) => option.id));
   const harnessTagLabels = new Set(['三方Harness', 'External Harness']);
@@ -157,10 +166,19 @@ function getFriendlyErrorMessage(
   error: unknown,
   fallback: string,
   translate: (key: string, options?: Record<string, unknown>) => string,
+  resolveAgentDisplayName?: (id: string) => string | undefined,
 ): string {
   const message = typeof error === 'string' ? error : getErrorMessage(error, fallback);
   const code =
     error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code || '') : '';
+  // 后端 not-found 消息只带包 id，用户认不出 uuid：能解析出展示名就点名道姓
+  const describeMissingAgent = (rawId: string | undefined): string => {
+    const id = rawId?.trim();
+    const name = id ? resolveAgentDisplayName?.(id) : undefined;
+    return name
+      ? translate('agentManagement.group.states.memberDeleted', { name })
+      : translate('agentManagement.group.states.memberUnavailable');
+  };
   if (code === 'agent_detail_empty') return translate('agentManagement.states.detailError');
   if (code === 'pod_start_timeout') return translate('experts.podStartTimeout');
   const normalizedMessage = message.trim();
@@ -172,7 +190,20 @@ function getFriendlyErrorMessage(
   if (code === 'WS_DISCONNECTED') return translate('network.connectionClosed');
   if (code === 'REQUEST_ABORTED') return translate('network.requestAborted');
   if (code === 'AGENT_GROUP_DUPLICATE') return translate('agentManagement.group.states.duplicateName');
-  if (code === 'AGENT_GROUP_MEMBER_NOT_FOUND' || code === 'AGENT_GROUP_TEMPLATE_INVALID' || code === 'AGENT_GROUP_MEMBER_INCOMPATIBLE' || code === 'AGENT_GROUP_MEMBER_AGENT_MD') {
+  if (error instanceof AgentManagementError) {
+    const payload = error.payload as { detail_key?: string; pending_connectors?: string[] } | undefined;
+    const key = 'agentManagement.group.states.connectorsPending';
+    if (code === 'AGENT_GROUP_CONNECTORS_PENDING' || payload?.detail_key === key) {
+      const pending = payload?.pending_connectors;
+      if (Array.isArray(pending) && pending.length) return translate(key, { connectors: pending.join(', ') });
+    }
+  }
+  if (code === 'AGENT_GROUP_MEMBER_NOT_FOUND') {
+    return describeMissingAgent(
+      /^(?:leader|member) agent_template not found:\s*(.+)$/i.exec(normalizedMessage)?.[1],
+    );
+  }
+  if (code === 'AGENT_GROUP_TEMPLATE_INVALID' || code === 'AGENT_GROUP_MEMBER_INCOMPATIBLE' || code === 'AGENT_GROUP_MEMBER_AGENT_MD') {
     return translate('agentManagement.group.states.memberUnavailable');
   }
   if (code === 'AGENT_GROUP_LEADER_REQUIRED' || code === 'AGENT_GROUP_MEMBERS_REQUIRED' || code === 'AGENT_GROUP_MEMBER_INVALID' || code === 'AGENT_GROUP_LEADER_MEMBER_CONFLICT' || code === 'AGENT_GROUP_MEMBER_RESERVED' || code === 'AGENT_GROUP_MEMBER_DUPLICATE') {
@@ -197,7 +228,9 @@ function getFriendlyErrorMessage(
   if (/^(?:missing or invalid leaderId|missing or invalid memberIds|invalid memberId|leaderId must not appear|duplicate memberId|memberId 'leader')/i.test(normalizedMessage)) {
     return translate('agentManagement.group.states.membersInvalid');
   }
-  if (/^(?:leader|member) agent_template (?:not found|is invalid|is Team-compatible)/i.test(normalizedMessage)) {
+  const legacyMissingAgent = /^(?:leader|member) agent_template not found:\s*(.+)$/i.exec(normalizedMessage)?.[1];
+  if (legacyMissingAgent) return describeMissingAgent(legacyMissingAgent);
+  if (/^(?:leader|member) agent_template (?:is invalid|is Team-compatible)/i.test(normalizedMessage)) {
     return translate('agentManagement.group.states.memberUnavailable');
   }
   if (/(?:agent_template|agent_group|plugin) skill dir must be package-relative/i.test(normalizedMessage)) {
@@ -252,6 +285,9 @@ export function AgentManagementPanel({
   onViewChange,
 }: AgentManagementPanelProps) {
   const { t } = useTranslation();
+  const enterpriseContext = useEnterpriseContext();
+  const showUploadCreate = !isEnterprise()
+    || canUploadLocalExpert(true, enterpriseContext?.selected?.allow_local_expert_upload);
   const client = useMemo<AgentManagementClient>(() => createAgentManagementClient(), []);
   const groupClient = useMemo<AgentGroupManagementClient>(() => createAgentGroupManagementClient(), []);
   const [state, dispatch] = useReducer(agentManagementReducer, initialAgentManagementState);
@@ -310,6 +346,9 @@ export function AgentManagementPanel({
   const [groupFileStatus, setGroupFileStatus] = useState<RequestStatus>('idle');
   const [groupFileError, setGroupFileError] = useState<string | null>(null);
   const [groupDraft, setGroupDraft] = useState<AgentGroupDraft>(EMPTY_GROUP_DRAFT);
+  const [groupEditingId, setGroupEditingId] = useState<string | null>(null);
+  const [pendingMemberSync, setPendingMemberSync] = useState<string[] | null>(null);
+  const groupEditDetailRef = useRef<AgentGroupDetail | null>(null);
   const [groupSaving, setGroupSaving] = useState(false);
   const [groupCreateError, setGroupCreateError] = useState<string | null>(null);
   const [groupUploadDialogOpen, setGroupUploadDialogOpen] = useState(false);
@@ -329,6 +368,7 @@ export function AgentManagementPanel({
   const groupCatalogRevisionRef = useRef(0);
   const groupMineRevisionRef = useRef(0);
   const catalogSearchActiveRef = useRef(false);
+  const catalogQueryRef = useRef('');
   const groupCatalogSearchActiveRef = useRef(false);
   const groupDetailRevisionRef = useRef(0);
   const groupFilesRevisionRef = useRef(0);
@@ -354,7 +394,11 @@ export function AgentManagementPanel({
     }
   }, [navigationRequest]);
   const formatActionError = useCallback(
-    (error: unknown, fallback: string) => getFriendlyErrorMessage(error, fallback, t),
+    (
+      error: unknown,
+      fallback: string,
+      resolveAgentDisplayName?: (id: string) => string | undefined,
+    ) => getFriendlyErrorMessage(error, fallback, t, resolveAgentDisplayName),
     [t],
   );
   const showActionNotice = useCallback((notice: string, isError = false) => {
@@ -429,6 +473,9 @@ export function AgentManagementPanel({
     () => collectCategories(plazaCatalog.map((item) => item.category)),
     [plazaCatalog],
   );
+  useEffect(() => {
+    if (state.catalogStatus === 'success' && category && !categories.includes(category)) setCategory('');
+  }, [categories, category, state.catalogStatus]);
   // 组目录侧 groupCatalog 已是 builtin+hub（buildGroupCatalogViewModel 在 catalog 作用域过滤），
   // 直接统计全部分类，保持与市场一致。
   const groupCategories = useMemo(
@@ -479,7 +526,14 @@ export function AgentManagementPanel({
     [groupMine, groupMineQuery, groupInstallationFilter],
   );
 
-  const loadCatalog = useCallback(async (options: { includeTeamCompatibility?: boolean; query?: string } = {}) => {
+  // An install may finish after the user has changed the search or opened a detail page.
+  useEffect(() => {
+    const inPlaza = view === 'catalog' || (view === 'detail' && detailOrigin === 'catalog');
+    catalogQueryRef.current = inPlaza ? query.trim() : '';
+  }, [detailOrigin, query, view]);
+
+  const loadCatalog = useCallback(async (options: { includeTeamCompatibility?: boolean } = {}) => {
+    const searchQuery = options.includeTeamCompatibility ? '' : catalogQueryRef.current;
     const revision = ++catalogRevisionRef.current;
     const requestScope = catalogScope();
     if (options.includeTeamCompatibility) dispatch({ type: 'catalog.compatibility.loading' });
@@ -496,7 +550,7 @@ export function AgentManagementPanel({
         client.listCatalog({
           filter: equipmentListFilter('agent', 'catalog'),
           ...compatibilityOptions,
-          ...(options.query ? { query: options.query } : {}),
+          ...(searchQuery ? { query: searchQuery } : {}),
           onPodStarting,
         }),
         client.listCatalog({
@@ -505,18 +559,18 @@ export function AgentManagementPanel({
           onPodStarting,
         }),
       ]);
-      if (requestScope !== catalogScope()) return;
+      if (requestScope !== catalogScope() || revision !== catalogRevisionRef.current) return;
       const cache = scheduleCatalogRefresh('agent-catalog', marketplaceCatalog.cache, () => { void loadCatalog(options); }, () => catalogRevisionRef.current === revision);
-      const catalog = Array.from(
+      // Keep all installed experts for lookups, but trust server-side matches during a search.
+      const lookupCatalog = Array.from(
         new Map([...mineCatalog, ...marketplaceCatalog].map(item => [item.id, item])).values(),
       );
-      if (revision !== catalogRevisionRef.current) return;
-      withCatalogCache(catalog, cache);
-      catalogRef.current = catalog;
+      const catalog = withCatalogCache(searchQuery ? marketplaceCatalog : lookupCatalog, cache);
+      catalogRef.current = lookupCatalog;
       setCatalogPodStarting(false);
       if (options.includeTeamCompatibility) dispatch({ type: 'catalog.compatibility.loaded' });
       // 回填共享目录缓存：聊天输入区的专家 tag 依赖它首帧解析 displayName/头像。
-      if (!options.query) seedAgentCatalog(catalog);
+      if (!searchQuery) seedAgentCatalog(lookupCatalog);
       dispatch({ type: 'catalog.loaded', catalog, mineCatalog });
     } catch (error) {
       if (revision !== catalogRevisionRef.current) return;
@@ -622,6 +676,10 @@ export function AgentManagementPanel({
     if (!isActive && prevIsActive && (view === 'create' || view === 'group-create')) {
       setView('mine');
       setMineKind(view === 'group-create' ? 'group' : 'agent');
+      if (view === 'group-create') {
+        setGroupEditingId(null);
+        groupEditDetailRef.current = null;
+      }
     }
     if (isActive && (!prevIsActive || isInitialMount)) {
       void loadCatalog(view === 'group-create' ? { includeTeamCompatibility: true } : {});
@@ -646,7 +704,7 @@ export function AgentManagementPanel({
     }
     catalogSearchActiveRef.current = true;
     const timer = window.setTimeout(() => {
-      void loadCatalog({ query: searchQuery });
+      void loadCatalog();
     }, 500);
     return () => window.clearTimeout(timer);
   }, [isActive, loadCatalog, query, view]);
@@ -760,9 +818,10 @@ export function AgentManagementPanel({
   };
 
   const openGroupDetail = useCallback(
-    async (id: string) => {
+    async (id: string, originOverride?: 'teams' | 'mine') => {
       const revision = ++groupDetailRevisionRef.current;
-      setGroupDetailOrigin(view === 'mine' ? 'mine' : 'teams');
+      // 编辑保存后从 group-create 视图回来，view 推断不出真实来源，由调用方指定
+      setGroupDetailOrigin(originOverride ?? (view === 'mine' ? 'mine' : 'teams'));
       setGroupSelectedId(id);
       setGroupDetailTab('content');
       setView('group-detail');
@@ -863,6 +922,37 @@ export function AgentManagementPanel({
     [loadCatalog, openDetail, selectedId, view],
   );
 
+  /** 连接续跑装成后收口上传对话框：关窗 + 上传成功提示（与 handleUpload 直接装成同款；
+   * 专家上传也可能从团上传窗切 tab 发起，两个窗要一起关）。 */
+  const finishUploadSuccess = useCallback(
+    (id: string) => {
+      setUploadDialogOpen(false);
+      setUploadError(null);
+      setGroupUploadDialogOpen(false);
+      setView('mine');
+      showActionSuccess(t('agentManagement.states.uploadSuccess', { id }));
+    },
+    [showActionSuccess, t],
+  );
+
+  /**
+   * 连接续跑中安装失败（连接失败或连成后重试安装失败）时收口上传对话框，
+   * 窗口保持打开：确定失败回滚导入（#8103 预期），结果未知保留导入，
+   * 精确原因写进对话框。
+   */
+  const failQueuedUploadInstall = useCallback(
+    async (job: PendingInstallJob, message: string, uncertain: boolean) => {
+      if (!uncertain) {
+        try {
+          await client.deleteDefinition(job.id);
+        } catch { /* best-effort rollback; keep the import for a manual retry */ }
+      }
+      setUploadError(uncertain ? t('agentManagement.states.installOutcomeUnknown') : message);
+      await loadCatalog();
+    },
+    [client, loadCatalog, t],
+  );
+
   const retryInstallAfterConnect = useCallback(
     async (job: PendingInstallJob) => {
       try {
@@ -872,13 +962,28 @@ export function AgentManagementPanel({
         } else {
           await refreshAfterAction(job.id);
         }
+        if (job.origin === 'upload') finishUploadSuccess(job.id);
       } catch (error) {
-        showActionError(formatActionError(error, t('agentManagement.states.actionError')));
+        const friendly = formatActionError(error, t('agentManagement.states.actionError'));
+        showActionError(friendly);
+        // 连接成功但重试安装失败：与直接安装失败同款收口——确定失败回滚
+        // 导入、结果未知保留，精确原因写进上传对话框（#8103）。
+        if (job.origin === 'upload') await failQueuedUploadInstall(job, friendly, isUncertainInstallError(error));
       } finally {
         clearBusy(job.id);
       }
     },
-    [clearBusy, client, formatActionError, loadCatalog, refreshAfterAction, showActionError, t],
+    [
+      clearBusy,
+      client,
+      failQueuedUploadInstall,
+      finishUploadSuccess,
+      formatActionError,
+      loadCatalog,
+      refreshAfterAction,
+      showActionError,
+      t,
+    ],
   );
 
   const refreshAfterReconnect = useCallback(
@@ -903,13 +1008,37 @@ export function AgentManagementPanel({
       } else {
         clearBusy(job.id);
         if (reason === 'failed') {
-          const error = useConnectorStore.getState().error;
-          showActionError(formatActionError(error, t('agentManagement.states.actionError')));
+          // store.error is already the user-facing copy mapped by connectorStore;
+          // re-filtering it through getFriendlyErrorMessage drops it back to the
+          // generic fallback.
+          const { error, errorCode } = useConnectorStore.getState();
+          const friendly = error || t('agentManagement.states.actionError');
+          // 传输层瞬断（超时/断连）时结果未知：按 installOutcome 策略保留导入、不回滚。
+          const uncertain = isUncertainTransportCode(errorCode);
+          // 上传流的错误由对话框承载（与 suppressInlineError、专家团
+          // connectorsPending 一致）：留 toast，跳过模态窗背后的内联通知条。
+          showActionError(friendly, { inline: job.origin !== 'upload' });
+          // 确定失败回滚专家导入（#8103），结果未知保留导入；
+          // 精确原因写进上传对话框，窗口不关。
+          if (job.origin === 'upload') await failQueuedUploadInstall(job, friendly, uncertain);
+        } else if (job.origin === 'upload') {
+          // 用户主动取消连接/授权：关闭上传对话框（可能从团窗发起），保留已导入包供列表手动安装。
+          setUploadDialogOpen(false);
+          setGroupUploadDialogOpen(false);
+          await loadCatalog();
         }
       }
       updatePendingInstallQueue((queue) => advancePendingInstallQueue(queue).queue);
     },
-    [clearBusy, formatActionError, retryInstallAfterConnect, showActionError, t, updatePendingInstallQueue],
+    [
+      clearBusy,
+      failQueuedUploadInstall,
+      loadCatalog,
+      retryInstallAfterConnect,
+      showActionError,
+      t,
+      updatePendingInstallQueue,
+    ],
   );
 
   const installFlow = usePendingConnectorFlow(
@@ -944,7 +1073,9 @@ export function AgentManagementPanel({
     if (flowActive) return;
 
     const id = reconnectFlowTargetRef.current;
-    if (connectorError) showActionError(formatActionError(connectorError, t('agentManagement.states.actionError')));
+    // connectorError 已是 store 映射好的用户文案；再过 formatActionError
+    // 的英文正则会被吞回通用兜底（同 settlePendingInstall 的教训）。
+    if (connectorError) showActionError(connectorError);
     reconnectFlowTargetRef.current = null;
     setConnectorFlowId(null);
     if (id) clearBusy(id);
@@ -952,7 +1083,6 @@ export function AgentManagementPanel({
     connectorError,
     connectorFlowId,
     clearBusy,
-    formatActionError,
     reconnectFlow.active,
     reconnectFlow.authTarget,
     reconnectFlow.tokenTarget,
@@ -962,7 +1092,7 @@ export function AgentManagementPanel({
 
   const handleInstall = async (
     id: string,
-    options: { includeTeamCompatibility?: boolean; suppressInlineError?: boolean; suppressSuccessToast?: boolean; onError?: (message: string) => void } = {},
+    options: { includeTeamCompatibility?: boolean; suppressInlineError?: boolean; suppressSuccessToast?: boolean; origin?: 'upload'; onError?: (message: string) => void } = {},
   ): Promise<InstallOutcome> => {
     markBusy(id);
     setActionNotice(null);
@@ -996,6 +1126,7 @@ export function AgentManagementPanel({
           enqueuePendingInstall(queue, {
             id,
             mode: options.includeTeamCompatibility ? 'group-picker' : 'catalog',
+            origin: options.origin,
             pendingConnectors: error.pendingConnectors,
           }),
         );
@@ -1173,9 +1304,12 @@ export function AgentManagementPanel({
         showActionError(t('agentManagement.states.connectionUnavailable'));
         return;
       }
+      // 请求指针只在 start 被单飞守卫接受后写入（2026-12-09 修指针残留）：被拒绝的点击
+      // 不得残留 reconnectFlowTargetRef/connectorFlowId，否则在途链的收尾回调会把它当成
+      // 这次请求消费（refreshAfterReconnect 刷错专家、finally 的 busy 判定失准卡死 busy）。
+      if (!reconnectFlow.start(detail.pendingConnectors)) return;
       reconnectFlowTargetRef.current = id;
       setConnectorFlowId(id);
-      reconnectFlow.start(detail.pendingConnectors);
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.states.actionError')));
     } finally {
@@ -1199,12 +1333,38 @@ export function AgentManagementPanel({
   const openGroupCreate = () => {
     setCreateMenuOpen(false);
     setMineKind('group');
+    // Retire any in-flight group detail/edit fetch: a late response must not
+    // drag the view back after the user chose "create".
+    groupDetailRevisionRef.current += 1;
     setGroupDraft(EMPTY_GROUP_DRAFT);
+    setGroupEditingId(null);
+    groupEditDetailRef.current = null;
     setGroupCreateError(null);
     setActionNotice(null);
     setView('group-create');
     void loadCatalog({ includeTeamCompatibility: true });
     void loadSkills({ includeTeamMarketplace: true });
+  };
+
+  // 编辑入口：总是拉最新详情回填（列表项没有 persona/quickInputs/members 完整数据）
+  const handleGroupEdit = async (id: string) => {
+    const revision = ++groupDetailRevisionRef.current;
+    setActionNotice(null);
+    setGroupCreateError(null);
+    try {
+      const detail = await groupClient.getGroup(id);
+      if (revision !== groupDetailRevisionRef.current) return;
+      setGroupDraft(groupDetailToDraft(detail));
+      groupEditDetailRef.current = detail;
+      setGroupEditingId(id);
+      setMineKind('group');
+      setView('group-create');
+      void loadCatalog({ includeTeamCompatibility: true });
+      void loadSkills({ includeTeamMarketplace: true });
+    } catch (error) {
+      if (revision !== groupDetailRevisionRef.current) return;
+      showActionError(formatActionError(error, t('agentManagement.group.states.detailError')));
+    }
   };
 
   // Compare against the values actually loaded into the editor. A rejected
@@ -1278,11 +1438,30 @@ export function AgentManagementPanel({
     }
   };
 
-  const handleGroupCreate = async () => {
+  const handleGroupSave = async (options: { forceMemberSync?: boolean } = {}) => {
     setGroupSaving(true);
     setGroupCreateError(null);
     setActionNotice(null);
     try {
+      if (groupEditingId) {
+        const editedId = groupEditingId;
+        const outcome = await groupClient.updateGroup(
+          { ...groupDraft, id: editedId },
+          { forceMemberSync: options.forceMemberSync },
+        );
+        if ('needsMemberSync' in outcome) {
+          // 成员漂移未确认：后端不落盘，弹确认框后带 forceMemberSync 重试
+          setPendingMemberSync(outcome.needsMemberSync);
+          return;
+        }
+        announceAgentGroupAvailability(editedId);
+        setGroupEditingId(null);
+        groupEditDetailRef.current = null;
+        await loadGroups('mine');
+        showActionSuccess(t('agentManagement.group.states.updateSuccess'));
+        await openGroupDetail(editedId, 'mine');
+        return;
+      }
       const existingGroups = await groupClient.listGroups({ filter: 'local' });
       const normalizedName = groupDraft.name.trim().toLocaleLowerCase();
       if (existingGroups.some(group => group.displayName.trim().toLocaleLowerCase() === normalizedName)) {
@@ -1294,12 +1473,26 @@ export function AgentManagementPanel({
         ...groupDraft,
         id: groupDraft.id || deriveAgentGroupId(groupDraft.name),
       });
-      await groupClient.installGroup(result.id);
-      announceAgentGroupAvailability(result.id);
+      let pending: string[] | undefined;
+      try {
+        await groupClient.installGroup(result.id);
+      } catch (error) {
+        pending = extractPendingConnectors(error);
+        if (!pending) throw error;
+      }
+      if (!pending) announceAgentGroupAvailability(result.id);
       await loadGroups('mine');
       setGroupMineQuery('');
+      if (pending) setGroupInstallationFilter('all');
       setMineKind('group');
       setView('mine');
+      if (pending) {
+        showActionNotice(t('agentManagement.group.states.createdPending', {
+          name: displayName || result.id,
+          connectors: pending.join(', '),
+        }));
+        return;
+      }
       // Toast must use the user-facing display name, not package id (#5470).
       showActionNotice(
         t('agentManagement.group.states.createSuccess', {
@@ -1307,11 +1500,38 @@ export function AgentManagementPanel({
         }),
       );
     } catch (error) {
-      setGroupCreateError(formatActionError(error, t('agentManagement.group.form.saveError')));
+      // 被删专家报错要点名道姓：团内快照优先（源已删也有名字），其次当前目录
+      const resolveAgentName = (id: string): string | undefined => {
+        const snapshot = groupEditDetailRef.current?.members.find(
+          (member) => member.agentTemplateId === id || member.id === id,
+        );
+        if (snapshot?.displayName) return snapshot.displayName;
+        const agent = catalogRef.current.find(
+          (entry) => entry.id === id || entry.runtimePackageName === id,
+        );
+        return agent?.displayName || undefined;
+      };
+      setGroupCreateError(
+        formatActionError(error, t('agentManagement.group.form.saveError'), resolveAgentName),
+      );
     } finally {
       setGroupSaving(false);
     }
   };
+
+  // 成员同步确认后带 forceMemberSync 重试保存
+  const confirmMemberSync = () => {
+    setPendingMemberSync(null);
+    void handleGroupSave({ forceMemberSync: true });
+  };
+
+  const memberSyncTargets = pendingMemberSync
+    ? describeMemberSyncTargets(
+        pendingMemberSync,
+        groupEditDetailRef.current ?? { members: [] },
+        catalogRef.current,
+      )
+    : [];
 
   const requestDeleteAgent = (id: string, name: string) => {
     setPendingDeleteAgent({ id, name });
@@ -1370,27 +1590,42 @@ export function AgentManagementPanel({
     setActionNotice(null);
     setUploadError(null);
     setGroupUploadError(null);
+    // 仅在 assets.import 收到明确响应（成功或业务失败）后才释放暂存包；
+    // 传输层不确定码意味着 RPC 未必到达终态：服务端可能仍在按路径读取
+    // 暂存 zip，立即 discard 会把可能成功的导入变成必败，此时交给服务端
+    // 终态清理与 TTL 兜底（与 SkillPanel rpcSettled 判定同构，#8399）。
+    let importSettled = false;
     try {
       // Unified import entry (design contract: two-step import = staged path,
       // then assets.import). Both dialog channels hand over a staged path:
       // browser files via upload-temp, desktop local picks via
-      // assets.stage_local. An explicit kind skips server-side sniffing; the
-      // unified adapters delegate to the same package-manager functions the
-      // legacy per-kind methods used.
+      // assets.stage_local. Import saves a definition. Installation is separate.
       const result = await importAssetFromPath(path, kind === 'group' ? 'agent_group' : 'agent_template');
+      // 收到响应即确认 import 终态，此后暂存包不再被导入链路使用；后续
+      // install/回滚/刷新无论成败均可安全释放。
+      importSettled = true;
       let installFailed = false;
       let installOutcomeUnknown = false;
+      let installQueued = false;
       let installErrorMessage = '';
       if (kind === 'group') {
-        try {
-          await groupClient.installGroup(result.id);
-          announceAgentGroupAvailability(result.id);
-        } catch (installError) {
-          // The package is already imported at this point; keep the imported
-          // group visible and report "imported but install failed" instead of
-          // bubbling up as a misleading upload failure (#5431 PR review).
+        if (result.pending_connectors?.length) {
           installFailed = true;
-          installErrorMessage = formatActionError(installError, t('agentManagement.states.actionError'));
+          installErrorMessage = t('agentManagement.group.states.connectorsPending', {
+            connectors: result.pending_connectors.join(', '),
+          });
+        } else {
+          try {
+            await groupClient.installGroup(result.id);
+            announceAgentGroupAvailability(result.id);
+          } catch (installError) {
+            // Keep the imported group visible for a retry from its detail page.
+            installFailed = true;
+            installErrorMessage = formatActionError(installError, t('agentManagement.states.actionError'));
+          }
+        }
+        if (installFailed) {
+          setGroupInstallationFilter('all');
           showActionError(installErrorMessage, { inline: false });
         }
         await loadGroups('mine');
@@ -1400,10 +1635,12 @@ export function AgentManagementPanel({
         const outcome = await handleInstall(result.id, {
           suppressInlineError: true,
           suppressSuccessToast: true,
+          origin: 'upload',
           onError: (message) => { installErrorMessage = message; },
         });
         installFailed = outcome === 'failed';
         installOutcomeUnknown = outcome === 'uncertain';
+        installQueued = outcome === 'queued';
         if (installFailed) {
           // A definite install failure must fail the whole upload: roll back
           // the just-imported package so no half-imported expert is left
@@ -1414,11 +1651,18 @@ export function AgentManagementPanel({
             await client.deleteDefinition(result.id);
           } catch { /* best-effort rollback; keep the import for a manual retry */ }
         }
-        await loadCatalog();
+        // queued 时不立即刷新列表：导入的专家等连接续跑落定再出现——
+        // 失败回滚就不在背景闪现；三条落定路径各自都带 loadCatalog。
+        if (!installQueued) await loadCatalog();
         setMineKind('agent');
         setMineQuery('');
       }
-      if (installFailed) {
+      if (installQueued) {
+        // 连接器未就绪：上传窗不关、暂不提示，等连接续跑落定——成功关窗并弹
+        // 「上传成功」（finishUploadSuccess）；失败把精确原因写进窗内并回滚
+        // 专家导入（failQueuedUploadInstall）；用户取消则仅关窗保留导入
+        //（均见 settlePendingInstall / retryInstallAfterConnect）。
+      } else if (installFailed) {
         // Keep the dialog open and show the error inside it so the user can
         // see what went wrong without losing the upload context (#5431).
         if (kind === 'group') setGroupUploadError(installErrorMessage || t('agentManagement.states.actionError'));
@@ -1437,12 +1681,22 @@ export function AgentManagementPanel({
       // Import failures carrying an ASSET_* contract code map to precise i18n
       // guidance (e.g. ASSET_ALREADY_EXISTS tells the user to delete or rename
       // first); anything else keeps the legacy generic fallback with details.
+      const code = (error as { code?: string } | null)?.code;
+      // 传输层与网关层不确定码（前端超时 REQUEST_*、WS 断连 WS_*、上下文切换
+      // CONTEXT_CHANGED_*、网关等待 Agent 响应超时/断连 AGENT_SERVER_*）下
+      // import 未必到达终态，暂存包不释放；其余错误（含服务端错误响应）视为
+      // 已终态。判定口径与 SkillPanel rpcSettled / commitSessionMode
+      // UNCERTAIN_CODES 对齐。
+      if (!/^(REQUEST_|WS_|CONTEXT_CHANGED|AGENT_SERVER_)/.test(code ?? '')) importSettled = true;
       const issueKey = assetIssueKeyForKind(error, kind);
       const message = issueKey === 'assetTransfer.errors.requestFailed'
         ? formatActionError(error, t(kind === 'group' ? 'agentManagement.group.states.uploadError' : 'agentManagement.states.uploadError'))
         : t(issueKey);
       if (kind === 'group') setGroupUploadError(message);
       else setUploadError(message);
+    } finally {
+      // best-effort：非 2xx 与网络异常静默（assetTransfer 内部吞掉），不拖住 UI。
+      if (importSettled) void discardAssetPackage(path);
     }
   };
 
@@ -1583,7 +1837,7 @@ export function AgentManagementPanel({
                 }}
                 placeholder={t(view === 'teams' ? 'agentManagement.searchTeams' : isGroupView || isMine ? 'common.searchName' : 'agentManagement.searchCatalog')}
               />
-              {isMine && !isEnterprise() ? (
+              {isMine ? (
                 <div className="agent-management-create-menu" data-testid="agent-management-create-menu">
                   <button
                     type="button"
@@ -1621,9 +1875,11 @@ export function AgentManagementPanel({
                       >
                         {t(isGroupView ? 'agentManagement.group.actions.createByChat' : 'agentManagement.actions.createByChat')}
                       </button>
-                      <button type="button" role="menuitem" className="dropdown-menu-item" data-testid="agent-management-create-menu-item" data-variant="create-by-upload" onClick={isGroupView ? openGroupUpload : openUpload}>
-                        {t(isGroupView ? 'agentManagement.group.actions.createByUpload' : 'agentManagement.actions.createByUpload')}
-                      </button>
+                      {showUploadCreate ? (
+                        <button type="button" role="menuitem" className="dropdown-menu-item" data-testid="agent-management-create-menu-item" data-variant="create-by-upload" onClick={isGroupView ? openGroupUpload : openUpload}>
+                          {t(isGroupView ? 'agentManagement.group.actions.createByUpload' : 'agentManagement.actions.createByUpload')}
+                        </button>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
@@ -1662,6 +1918,8 @@ export function AgentManagementPanel({
               onOpen={openGroupDetail}
               onUse={handleUseGroup}
               onInstall={handleInstallGroup}
+              onEdit={handleGroupEdit}
+              onUninstall={requestUninstallGroup}
               onCreate={openGroupCreate}
             />
           ) : (
@@ -1684,9 +1942,7 @@ export function AgentManagementPanel({
               loadingText={catalogPodStarting ? t('experts.podStarting') : undefined}
               busyIds={busyIds}
               onCategoryChange={setCategory}
-              onRetry={() => void loadCatalog(
-                !isMine && query.trim() ? { query: query.trim() } : {},
-              )}
+              onRetry={() => void loadCatalog()}
               onOpen={openDetail}
               onUse={handleUse}
               onReconnect={handleReconnect}
@@ -1717,7 +1973,6 @@ export function AgentManagementPanel({
           onTabChange={handleTabChange}
           onRetryFiles={() =>
             selectedId &&
-            (state.detail?.source === 'local' || state.detail?.installed === true) &&
             void loadFiles(selectedId).then(files => {
               const defaultFile = files ? findDefaultDefinitionFile(files) : null;
               if (defaultFile) void handleSelectFile(defaultFile);
@@ -1790,12 +2045,15 @@ export function AgentManagementPanel({
           onUsePrompt={handleUseGroupPrompt}
           onInstall={handleInstallGroup}
           onUninstall={requestUninstallGroup}
+          onEdit={handleGroupEdit}
         />
       )}
       {view === 'group-create' && (
         <AgentGroupEditor
+          mode={groupEditingId ? 'edit' : 'create'}
           draft={groupDraft}
           agentOptions={catalogRef.current}
+          memberSnapshots={groupEditDetailRef.current?.members ?? EMPTY_GROUP_MEMBERS}
           agentsStatus={state.catalogCompatibilityStatus}
           agentsError={state.catalogCompatibilityError}
           skillOptions={state.skillOptions}
@@ -1809,12 +2067,18 @@ export function AgentManagementPanel({
           installingSkillId={busySkillId}
           onInstallAgent={(id) => { void handleInstall(id, { includeTeamCompatibility: true }); }}
           installingAgentIds={busyIds}
-          onCreateAgent={() => confirmEditorSwitch(
+          onCreateAgent={groupEditingId ? undefined : () => confirmEditorSwitch(
             JSON.stringify(groupDraft) !== JSON.stringify(EMPTY_GROUP_DRAFT),
             openCreate,
           )}
-          onCancel={() => { setActionNotice(null); setView('mine'); setMineKind('group'); }}
-          onSave={handleGroupCreate}
+          onCancel={() => {
+            setActionNotice(null);
+            setGroupEditingId(null);
+            groupEditDetailRef.current = null;
+            setView('mine');
+            setMineKind('group');
+          }}
+          onSave={() => { void handleGroupSave(); }}
         />
       )}
       <Dialog
@@ -1840,6 +2104,57 @@ export function AgentManagementPanel({
           <Button variant="primary" data-testid="agent-management-group-runtime-notice-confirm"
             onClick={() => setGroupRuntimeNotice(null)}>
             {t('chat.agentGroupRuntimeDisabledConfirm')}
+          </Button>
+        </footer>
+      </Dialog>
+      <Dialog
+        open={pendingMemberSync !== null}
+        titleId="agent-management-member-sync-title"
+        className="agent-management-group-runtime-dialog"
+        onCancel={() => { if (!groupSaving) setPendingMemberSync(null); }}
+        onBackdropClick={() => { if (!groupSaving) setPendingMemberSync(null); }}
+      >
+        <header data-testid="agent-management-member-sync-header">
+          <h2 id="agent-management-member-sync-title" data-testid="agent-management-member-sync-title">
+            {t('agentManagement.group.memberSync.title')}
+          </h2>
+          <CloseButton
+            testId="agent-management-member-sync-close"
+            ariaLabel={t('common.close')}
+            onClick={() => { if (!groupSaving) setPendingMemberSync(null); }}
+          />
+        </header>
+        <p data-testid="agent-management-member-sync-message">
+          {t('agentManagement.group.memberSync.message')}
+        </p>
+        <ul data-testid="agent-management-member-sync-list">
+          {memberSyncTargets.map((target) => (
+            <li key={target.key}>
+              {target.isLeader
+                ? t('agentManagement.group.memberSync.leaderItem', { name: target.displayName })
+                : target.displayName}
+            </li>
+          ))}
+        </ul>
+        <p data-testid="agent-management-member-sync-hint">
+          {t('agentManagement.group.memberSync.hint')}
+        </p>
+        <footer data-testid="agent-management-member-sync-actions">
+          <Button
+            variant="secondary"
+            data-testid="agent-management-member-sync-cancel"
+            disabled={groupSaving}
+            onClick={() => setPendingMemberSync(null)}
+          >
+            {t('common.cancel')}
+          </Button>
+          <Button
+            variant="primary"
+            data-testid="agent-management-member-sync-confirm"
+            disabled={groupSaving}
+            onClick={confirmMemberSync}
+          >
+            {t('agentManagement.group.memberSync.confirm')}
           </Button>
         </footer>
       </Dialog>

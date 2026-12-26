@@ -41,11 +41,17 @@ export interface WebUIComponentRule {
   prepare?: (props: Record<string, unknown>) => Record<string, unknown>;
 }
 
+export type WebUISlotScope = 'session' | 'application' | 'draft';
+
 export interface WebUISlotRule {
   id: string;
   display: 'list' | 'single';
-  scope?: 'session' | 'application';
-  additionalScopes?: readonly ('session' | 'application')[];
+  /** The first supported context is used when an existing caller omits scope. */
+  scopes: readonly WebUISlotScope[];
+  /** Runs its provider lifecycle without accepting a render tree. */
+  declarationOnly?: boolean;
+  /** Host-provided context available only to page views. */
+  pageContext?: 'conversationListItem';
   /** list 槽位最多同时渲染的贡献实例数；缺省不限制。 */
   maxVisible?: number;
   /** Panel/Iframe 等专用根组件的许可；普通组件仍可作为根，除非 strictRoot 为 true。 */
@@ -57,6 +63,10 @@ export interface WebUISlotRule {
    * mount key for the instance's lifetime so React can reconcile nodes across frames.
    */
   rerender?: 'rebuild' | 'keep-mounted';
+}
+
+export function isPageOnlySlot(slot: WebUISlotRule, scope: WebUISlotScope): boolean {
+  return scope === 'draft' || slot.pageContext !== undefined;
 }
 
 export interface WebUICatalog {

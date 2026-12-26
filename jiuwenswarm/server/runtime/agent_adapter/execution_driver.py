@@ -32,25 +32,33 @@ class ExecutionDriver:
         self.cancellation: asyncio.CancelledError | None = None
         self._produce = produce
         self._task: asyncio.Task | None = None
+        self._closing = False
 
     def start(self) -> None:
         if self._task is not None:
             raise RuntimeError("execution producer already started")
         self._task = asyncio.create_task(self._run(), name="adapter-execution-producer")
 
+    async def _put(self, kind: str, value: Any) -> None:
+        # An SDK iterator can suppress task cancellation during cleanup. Once
+        # the consumer leaves, no one can make space for late chunks or errors.
+        if self._closing:
+            raise asyncio.CancelledError
+        await self.queue.put((kind, value))
+
     async def _run(self) -> None:
         stream = None
         try:
             stream = self._produce()
             async for chunk in stream:
-                await self.queue.put(("chunk", chunk))
+                await self._put("chunk", chunk)
         except asyncio.CancelledError as exc:
             self.cancellation = exc
             raise
         except Exception as exc:
             logger.exception("adapter stream producer failed")
             try:
-                await self.queue.put(("error", exc))
+                await self._put("error", exc)
             except asyncio.CancelledError as cancel_exc:
                 self.cancellation = cancel_exc
                 raise
@@ -73,6 +81,7 @@ class ExecutionDriver:
         if task is None:
             return
         if not task.done():
+            self._closing = True
             task.cancel()
         cancellation = None
         while True:

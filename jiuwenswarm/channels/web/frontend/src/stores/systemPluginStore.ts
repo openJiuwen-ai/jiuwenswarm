@@ -10,7 +10,7 @@ import {
 import type { SystemPluginDetail, SystemPluginSummary } from '../types/systemPlugin';
 
 type MutationFailure = { ok: false; error: string; code?: string };
-type MutationResult = { ok: true } | MutationFailure;
+type MutationResult = { ok: true; pendingConflict?: boolean } | MutationFailure;
 type UninstallSuccess = { ok: true; detail: 'removed' | 'updated' | 'unavailable' };
 type UninstallResult = UninstallSuccess | MutationFailure;
 type SystemPluginLoadOptions = {
@@ -102,6 +102,7 @@ interface SystemPluginState {
   setEnabled: (id: string, enable: boolean, version?: string) => Promise<MutationResult>;
   /** Batch enable/disable, skipping packages already in the requested state. */
   setEnabledMany: (ids: string[], enable: boolean) => Promise<SystemPluginBatchResult[]>;
+  refreshAfterConflict: (ids: string[]) => Promise<void>;
   clearError: () => void;
 }
 
@@ -298,13 +299,15 @@ export const useSystemPluginStore = create<SystemPluginState>((set, get) => {
 
   const mutateAndSync = (
     id: string,
-    action: () => Promise<void>,
+    action: () => Promise<void | boolean>,
     options?: { tolerateTransient?: boolean; confirmed?: () => void } & MutationOptions,
   ): Promise<MutationResult> =>
     mutate(id, async () => {
       let handled = false;
       try {
-        await action();
+        // A pending toggle changed no installed state. Release the switch now;
+        // the dialog refreshes the affected packages after the actual decision.
+        if ((await action()) === false) return { ok: true, pendingConflict: true };
         handled = true;
       } catch (error) {
         // Only the toggle can fall back to the state below: its result is re-read and no
@@ -340,6 +343,19 @@ export const useSystemPluginStore = create<SystemPluginState>((set, get) => {
     loadCatalog: async (options) => (await load('catalog', options)).ok,
 
     loadMine: async (options) => (await load('mine', options)).ok,
+
+    refreshAfterConflict: async (ids) => {
+      const affected = new Set(ids);
+      const { catalog, mine, listParams } = get();
+      const options = { silent: true, reuseParams: true };
+      await Promise.all([
+        (catalog.length || Object.keys(listParams.catalog).length) && get().loadCatalog(options),
+        (mine.length || Object.keys(listParams.mine).length) && get().loadMine(options),
+      ]);
+      const cached = Object.entries(get().detailCache).filter(([key, detail]) =>
+        affected.has(key) || affected.has(detail.id) || affected.has(detail.packageId ?? ''));
+      await Promise.all(cached.map(([key]) => syncDetail(key)));
+    },
 
     loadDetail: async (id, version, cacheId = id) => {
       try {

@@ -566,9 +566,9 @@ def check_range(
                     "Match it exactly -- a selection often stops just short of the "
                     "sentence's final punctuation, so copy the window rather than the "
                     "sentence you see in the body. Then narrow the old_string to a part "
-                    "of it, or replace the whole window. The window cannot be widened "
-                    "from here: the structural scopes (sentence/line/paragraph) are a "
-                    "parameter of the unattended apply tool, not of this one"
+                    "of it, or replace the whole window. A longer old_string does not "
+                    "widen the window; if the comment asks for its whole sentence, line "
+                    "or paragraph, declare that scope (sentence/line/paragraph) instead"
                 ),
             )
         if allowed.find(old, first + 1) >= 0:

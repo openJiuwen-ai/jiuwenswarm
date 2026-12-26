@@ -32,7 +32,7 @@ _TYPE_OVERRIDES: dict[MonitorEventType, str] = {
     MonitorEventType.BROADCAST: "team.message.broadcast",
 }
 
-# 不下发给前端的 SDK 事件：team 生命周期与 member_canceled 仅用于内部/可观测性。
+# Lifecycle and control events are internal. Older SDKs lack the two pause events.
 _NOT_FORWARDED: frozenset[MonitorEventType] = frozenset({
     MonitorEventType.TEAM_CREATED,
     MonitorEventType.TEAM_CLEANED,
@@ -56,7 +56,7 @@ def resolve_team_event(
     Returns:
         ``(事件类型字符串, 大类)``；当该事件不下发给前端时返回 None。
     """
-    if sdk_event_type in _NOT_FORWARDED:
+    if sdk_event_type in _NOT_FORWARDED or sdk_event_type.name in {"MEMBER_PAUSED", "MEMBER_RESUMED"}:
         return None
     type_str = _TYPE_OVERRIDES.get(sdk_event_type)
     if type_str is None:

@@ -1,0 +1,21 @@
+{
+  "props": {
+    "form": { "kind": "string", "maxBytes": 200 },
+    "htmlType": { "kind": "token", "values": ["button", "submit", "reset"] }
+  },
+  "events": {
+    "ui.click": {
+      "kind": "record",
+      "value": {
+        "kind": "union",
+        "choices": [
+          { "kind": "string" },
+          { "kind": "number" },
+          { "kind": "boolean" },
+          { "kind": "null" },
+          { "kind": "array", "item": { "kind": "union", "choices": [{ "kind": "string" }, { "kind": "number" }] } }
+        ]
+      }
+    }
+  }
+}

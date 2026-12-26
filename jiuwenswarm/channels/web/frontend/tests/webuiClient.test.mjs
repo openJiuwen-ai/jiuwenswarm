@@ -3,6 +3,7 @@ import test, { after } from 'node:test';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { createClientCapabilityHost, createGatewayFetch, isPluginResourceURL, resolvePluginResourceURL, browserClientCapabilities, webClient, gitWatchClient, systemPluginApi, useSystemPluginStore } from '../node_modules/.cache/webui-client/client.mjs';
+import { isPublishedWebUIAsset } from '../node_modules/.cache/webui-client/client.mjs';
 
 class Storage {
   data = new Map(); reads = 0;
@@ -139,6 +140,17 @@ test('published resource addresses are independent of the browser capability pac
   }
   assert.equal(resolvePluginResourceURL('/extension-assets/_agent/r/id/en.html', 'https://gateway.test/api/', 'file:///app/index.html'),
     'https://gateway.test/api/extension-assets/_agent/r/id/en.html');
+});
+
+test('recognizes deployment-relative published WebUI assets independently of Gateway routes', () => {
+  const release = `/webui/releases/${'a'.repeat(64)}`;
+  const asset = `${release}/packages/example/1.2.3%2Bbuild/assets/login/cover.webp`;
+  assert.equal(isPublishedWebUIAsset(asset), true);
+  assert.equal(isPublishedWebUIAsset(`/deployment${asset}`), true);
+  for (const url of [`https://remote.test${asset}`, `${release}/index.json`, `${asset}?source=extension`,
+    asset.replace('/login/', '/../'), '/extension-assets/example/1.2.3/assets/cover.webp']) {
+    assert.equal(isPublishedWebUIAsset(url), false);
+  }
 });
 
 test('published file loads survive credential and capability declaration changes; their caller owns cancellation', async () => {
@@ -503,8 +515,8 @@ async function withPluginClient(run) {
       for (const handler of this.listeners.get('close') ?? []) handler({ code });
     }
   }
-  globalThis.window = { location: { protocol: 'https:', host: 'gateway.test', href: 'https://gateway.test/' },
-    localStorage: new Storage(), setTimeout, clearTimeout };
+  globalThis.window = Object.assign(new EventTarget(), { Event, location: { protocol: 'https:', host: 'gateway.test', href: 'https://gateway.test/' },
+    localStorage: new Storage(), setTimeout, clearTimeout });
   globalThis.WebSocket = Socket;
   const host = browserClientCapabilities;
   try {

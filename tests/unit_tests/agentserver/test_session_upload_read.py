@@ -17,15 +17,16 @@ from jiuwenswarm.server.runtime.attachments.upload_storage import (
 )
 from jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter import WorkspaceFileAdapter
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+from jiuwenswarm.common import paths
 
 
 @pytest.fixture
 def upload(tmp_path, monkeypatch):
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
-    monkeypatch.setattr(utils, "get_user_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path)
     with TenantContext.scoped(utils.build_tenant_key("g", "b", "u")):
         root = TenantContext.current_tenant_root()
-        directory = utils.get_agent_sessions_dir() / "session-a" / "uploads"
+        directory = paths.get_agent_sessions_dir() / "session-a" / "uploads"
         directory.mkdir(parents=True)
         path = directory / "中文图片.png"
         data = b"\x89PNG\r\n" + bytes(range(256)) * 4000

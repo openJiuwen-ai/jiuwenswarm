@@ -105,7 +105,7 @@ def test_project_dir_adds_project_skill_roots_after_agent_skills_dir(tmp_path) -
     same-named project Skill) and are listed even before they exist, so a
     directory created mid-session is found by the next refresh.
     """
-    from jiuwenswarm.common.utils import get_agent_skills_dir
+    from jiuwenswarm.common.paths import get_agent_skills_dir
 
     for session_scoped in (False, True):
         adapter = _make_adapter(session_scoped=session_scoped)

@@ -59,8 +59,23 @@ class SessionsManagement:
         offset = max(0, offset)
         try:
             sessions, total = get_all_sessions_metadata(limit=limit, offset=offset)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning("[AgentWebSocketServer] 获取会话列表失败: %s", exc)
+            # Web/其他通道必须看到失败，不能把内部错误伪装成「没有会话」；TUI 保持原有空列表语义。
+            if str(request.channel_id or "").strip().lower() != "tui":
+                resp = AgentResponse(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    ok=False,
+                    payload={"code": "INTERNAL_ERROR", "error": str(exc)},
+                    metadata=request.metadata,
+                )
+                wire = host.services.encode_response(
+                    resp, response_id=request.request_id
+                )
+                async with send_lock:
+                    await host.services.send(ws, wire)
+                return
             sessions, total = ([], 0)
         resp = AgentResponse(
             request_id=request.request_id,

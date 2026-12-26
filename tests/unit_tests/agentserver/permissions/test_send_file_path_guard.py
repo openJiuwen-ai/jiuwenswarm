@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from openjiuwen.harness.security import PermissionEngine, PermissionLevel, PermissionResult
+from openjiuwen.harness.security import PermissionLevel, PermissionResult
 
 from jiuwenswarm.agents.harness.common.rails.permissions import (
     send_file_path_guard as path_guard_module,
@@ -196,15 +196,14 @@ class _RecordingChecker:
     mode = "native"
 
     def __init__(self) -> None:
-        self.calls: list[tuple[str, dict[str, str]]] = []
+        self.calls: list[list[tuple[Path, str]]] = []
 
-    def evaluate(
+    def evaluate_accesses(
         self,
-        tool_name: str,
-        tool_args: dict[str, str],
+        accesses: list[tuple[Path, str]],
     ) -> PermissionResult | None:
-        self.calls.append((tool_name, tool_args))
-        path = tool_args[SEND_FILE_PATH_ARGUMENT]
+        self.calls.append([(Path(p), a) for p, a in accesses])
+        path = str(accesses[0][0])
         if path.endswith("ask.md"):
             return PermissionResult(
                 permission=PermissionLevel.ASK,
@@ -249,18 +248,9 @@ def test_each_ordered_unique_native_path_is_evaluated_once(
     assert result.level == "deny"
     assert result.ask_accesses == ((ask.resolve().as_posix(), "read"),)
     assert checker.calls == [
-        (
-            SEND_FILE_TOOL_NAME,
-            {SEND_FILE_PATH_ARGUMENT: allow.resolve().as_posix()},
-        ),
-        (
-            SEND_FILE_TOOL_NAME,
-            {SEND_FILE_PATH_ARGUMENT: ask.resolve().as_posix()},
-        ),
-        (
-            SEND_FILE_TOOL_NAME,
-            {SEND_FILE_PATH_ARGUMENT: deny.resolve().as_posix()},
-        ),
+        [(Path(allow.resolve()), "read")],
+        [(Path(ask.resolve()), "read")],
+        [(Path(deny.resolve()), "read")],
     ]
 
 
@@ -320,11 +310,16 @@ async def test_locked_engine_does_not_extract_original_send_argument(
     workspace = tmp_path / "workspace"
     denied = tmp_path / "denied" / "secret.md"
     config = _native_config(denied_root=denied.parent)
-    engine = PermissionEngine(config=config, workspace_root=workspace)
+    # 路径上下文经 runtime.*（P1-3）：无 workspace_root 时 file_guard 会让位。
+    config["runtime"] = {"workspace_root": str(workspace)}
+    # shield 对 send_file_to_user 的原始参数做 native 抽取（G1 对齐增强项，
+    # develop 无此抽取）：manager 主判定（一次性 config=）直接命中 deny 规则。
+    from agent_shield.tool_permission import get_permission_manager
 
-    raw_result = await engine.check_permission(
+    raw_result = await get_permission_manager().check_permission(
         SEND_FILE_TOOL_NAME,
         {"abs_file_path_list": denied.as_posix()},
+        config=config,
     )
     adapted_result = SendFilePathGuardEvaluator().evaluate(
         permissions=config,
@@ -333,6 +328,7 @@ async def test_locked_engine_does_not_extract_original_send_argument(
         raw_paths=denied.as_posix(),
     )
 
-    assert raw_result.permission == PermissionLevel.ALLOW
-    assert raw_result.matched_rule == f"tools.{SEND_FILE_TOOL_NAME}"
+    assert raw_result.permission == PermissionLevel.DENY
+    assert adapted_result.status == "evaluated"
     assert adapted_result.level == "deny"
+    assert adapted_result.canonical_paths == (denied.resolve().as_posix(),)

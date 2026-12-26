@@ -13,8 +13,8 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+from jiuwenswarm.common import paths
 import jiuwenswarm.common.config as cfg_mod
-from jiuwenswarm.common import utils as common_utils
 from jiuwenswarm.server.runtime.mcp import registry as registry_mod
 from jiuwenswarm.server.runtime.mcp import state_store as ss
 
@@ -47,7 +47,7 @@ def test_get_mcp_servers_merges_config_yaml_and_state(tmp_path: Path) -> None:
                   "server_id_scope": "mcp:baidu"}
     })
     with patch.object(cfg_mod, "CONFIG_YAML_PATH", tmp_path / "config.yaml"), \
-         patch.object(common_utils, "get_workspace_dir", return_value=tmp_path), \
+         patch.object(paths, "get_workspace_dir", return_value=tmp_path), \
          patch.object(ss, "get_workspace_dir", return_value=tmp_path):
         servers = cfg_mod.get_mcp_servers()
     names = {s["name"] for s in servers}
@@ -62,7 +62,7 @@ def test_state_disconnected_excluded(tmp_path: Path) -> None:
         "github": {"transport": "http", "state": "disconnected", "enabled": True}
     })
     with patch.object(cfg_mod, "CONFIG_YAML_PATH", tmp_path / "config.yaml"), \
-         patch.object(common_utils, "get_workspace_dir", return_value=tmp_path), \
+         patch.object(paths, "get_workspace_dir", return_value=tmp_path), \
          patch.object(ss, "get_workspace_dir", return_value=tmp_path):
         servers = cfg_mod.get_mcp_servers()
     names = {s["name"] for s in servers}
@@ -78,7 +78,7 @@ def test_stale_marketplace_record_excluded_from_servers(tmp_path: Path) -> None:
                           "enabled": True, "server_id_scope": "mcp:harmonyos-mcp"},
     })
     with patch.object(cfg_mod, "CONFIG_YAML_PATH", tmp_path / "config.yaml"), \
-         patch.object(common_utils, "get_workspace_dir", return_value=tmp_path), \
+         patch.object(paths, "get_workspace_dir", return_value=tmp_path), \
          patch.object(registry_mod, "get_workspace_dir", return_value=tmp_path), \
          patch.object(ss, "get_workspace_dir", return_value=tmp_path):
         servers = cfg_mod.get_mcp_servers()
@@ -97,7 +97,7 @@ def test_state_connecting_merged_like_connected(tmp_path: Path) -> None:
         "github": {"transport": "http", "state": "registered", "enabled": True}
     })
     with patch.object(cfg_mod, "CONFIG_YAML_PATH", tmp_path / "config.yaml"), \
-         patch.object(common_utils, "get_workspace_dir", return_value=tmp_path), \
+         patch.object(paths, "get_workspace_dir", return_value=tmp_path), \
          patch.object(ss, "get_workspace_dir", return_value=tmp_path):
         servers = cfg_mod.get_mcp_servers()
     names = {s["name"] for s in servers}
@@ -124,7 +124,7 @@ def test_skill_only_connector_excluded_from_mcp_servers(tmp_path: Path) -> None:
                   "server_id_scope": "mcp:baidu"},
     })
     with patch.object(cfg_mod, "CONFIG_YAML_PATH", tmp_path / "config.yaml"), \
-         patch.object(common_utils, "get_workspace_dir", return_value=tmp_path), \
+         patch.object(paths, "get_workspace_dir", return_value=tmp_path), \
          patch.object(ss, "get_workspace_dir", return_value=tmp_path):
         servers = cfg_mod.get_mcp_servers()
     names = {s["name"] for s in servers}
@@ -143,7 +143,7 @@ def test_state_connected_no_enabled_field_defaults_registered(tmp_path: Path) ->
                   "url": "https://x", "server_id_scope": "mcp:baidu"}
     })
     with patch.object(cfg_mod, "CONFIG_YAML_PATH", tmp_path / "config.yaml"), \
-         patch.object(common_utils, "get_workspace_dir", return_value=tmp_path), \
+         patch.object(paths, "get_workspace_dir", return_value=tmp_path), \
          patch.object(ss, "get_workspace_dir", return_value=tmp_path):
         servers = cfg_mod.get_mcp_servers()
         baidu = next(s for s in servers if s["name"] == "baidu")
@@ -152,6 +152,23 @@ def test_state_connected_no_enabled_field_defaults_registered(tmp_path: Path) ->
         from jiuwenswarm.common.mcp_config import extract_enabled_mcp_server_entries
         enabled_entries = extract_enabled_mcp_server_entries()
         assert any(e["name"] == "baidu" for e in enabled_entries)
+
+
+def test_extract_treats_legacy_string_false_and_null_as_disabled(tmp_path: Path) -> None:
+    """Historical YAML values must not register: "false" and explicit null
+    both mean disabled, while a missing key keeps the default enabled."""
+    _write_config_yaml(tmp_path, [
+        {"name": "off-string", "transport": "sse", "url": "https://a", "enabled": "false"},
+        {"name": "off-null", "transport": "sse", "url": "https://b", "enabled": None},
+        {"name": "on-missing", "transport": "sse", "url": "https://c"},
+    ])
+    _write_state_json(tmp_path, {})
+    with patch.object(cfg_mod, "CONFIG_YAML_PATH", tmp_path / "config.yaml"), \
+         patch.object(paths, "get_workspace_dir", return_value=tmp_path), \
+         patch.object(ss, "get_workspace_dir", return_value=tmp_path):
+        from jiuwenswarm.common.mcp_config import extract_enabled_mcp_server_entries
+        names = [e["name"] for e in extract_enabled_mcp_server_entries()]
+    assert names == ["on-missing"]
 
 
 def test_state_overrides_config_yaml_on_name_conflict(tmp_path: Path) -> None:
@@ -166,7 +183,7 @@ def test_state_overrides_config_yaml_on_name_conflict(tmp_path: Path) -> None:
                   "state": "connected", "enabled": True}
     })
     with patch.object(cfg_mod, "CONFIG_YAML_PATH", tmp_path / "config.yaml"), \
-         patch.object(common_utils, "get_workspace_dir", return_value=tmp_path), \
+         patch.object(paths, "get_workspace_dir", return_value=tmp_path), \
          patch.object(ss, "get_workspace_dir", return_value=tmp_path):
         servers = cfg_mod.get_mcp_servers()
     baidu = [s for s in servers if s["name"] == "baidu"]
@@ -181,7 +198,7 @@ def test_get_mcp_server_config_finds_in_state(tmp_path: Path) -> None:
         "baidu": {"transport": "sse", "url": "https://x", "state": "connected", "enabled": True}
     })
     with patch.object(cfg_mod, "CONFIG_YAML_PATH", tmp_path / "config.yaml"), \
-         patch.object(common_utils, "get_workspace_dir", return_value=tmp_path), \
+         patch.object(paths, "get_workspace_dir", return_value=tmp_path), \
          patch.object(ss, "get_workspace_dir", return_value=tmp_path):
         item = cfg_mod.get_mcp_server_config("baidu")
     assert item is not None
@@ -195,7 +212,7 @@ def test_no_state_file_returns_config_yaml_only(tmp_path: Path) -> None:
     ])
     # no state.json
     with patch.object(cfg_mod, "CONFIG_YAML_PATH", tmp_path / "config.yaml"), \
-         patch.object(common_utils, "get_workspace_dir", return_value=tmp_path), \
+         patch.object(paths, "get_workspace_dir", return_value=tmp_path), \
          patch.object(ss, "get_workspace_dir", return_value=tmp_path):
         servers = cfg_mod.get_mcp_servers()
     assert [s["name"] for s in servers] == ["manual"]
@@ -215,7 +232,7 @@ def test_disabled_connector_still_connected_in_list(tmp_path: Path) -> None:
                   "server_id_scope": "mcp:baidu"},
     })
     with patch.object(cfg_mod, "CONFIG_YAML_PATH", tmp_path / "config.yaml"), \
-         patch.object(common_utils, "get_workspace_dir", return_value=tmp_path), \
+         patch.object(paths, "get_workspace_dir", return_value=tmp_path), \
          patch.object(ss, "get_workspace_dir", return_value=tmp_path):
         names = _connected_server_names()
     assert "baidu" in names

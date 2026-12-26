@@ -101,7 +101,7 @@ def test_stale_schema1_cache_invalidated(tmp_path: Path, monkeypatch) -> None:
     md = _write_skill(tmp_path, "name: bad-skill\ndescription:\n  TODO: fill me\n")
     workspace = tmp_path / "ws"
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_user_workspace_dir", lambda: workspace
+        "jiuwenswarm.common.paths.get_user_workspace_dir", lambda: workspace
     )
     index = _seed_cache(
         workspace, md, 1,
@@ -125,7 +125,7 @@ def test_schema2_cache_hit_skips_reparse(tmp_path: Path, monkeypatch) -> None:
     md = _write_skill(tmp_path, "name: bad-skill\ndescription: cached desc\n")
     workspace = tmp_path / "ws"
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_user_workspace_dir", lambda: workspace
+        "jiuwenswarm.common.paths.get_user_workspace_dir", lambda: workspace
     )
     _seed_cache(
         workspace, md, 2,

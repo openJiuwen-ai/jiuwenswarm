@@ -92,6 +92,18 @@ class DesignEventBridge:
         # A successful rerun invalidates a previous failure's reason — error
         # is write-only on the failed paths otherwise and would stick forever.
         state.pop("error", None)
+        # A completed node can still carry a non-fatal fallback (BGM backend
+        # failed -> silent track). Keep it on the run record so the canvas can
+        # report it; the trigger start clears warnings from the previous run.
+        warning = str(produced.get("warning") or "").strip()
+        if warning:
+            # Truncate before comparing: the stored items are capped, so an
+            # untruncated comparison would append duplicates that read alike.
+            caveat = warning[:500]
+            held = self._run.setdefault("warnings", [])
+            if caveat not in held:
+                held.append(caveat)
+            self._run.setdefault("warning", caveat)
         self._produced[node_id] = dict(produced)
         text = str(produced.get("text") or "")
         ref = produced.get("output_ref")
@@ -114,6 +126,31 @@ class DesignEventBridge:
                 state["output_refs"] = list(refs)
         self._persist_run()
         self._push(node_id)
+
+    def workflow_output_failed(self, node_id: str, output: Any) -> bool:
+        """A worker without fallback text needs a product submitted in this trigger."""
+        if not isinstance(output, dict):
+            return output is None
+        text = output.get("text")
+        if isinstance(text, str) and text.strip():
+            return False
+        submitted = self.produced_for(node_id) or {}
+        return not (submitted.get("text") or submitted.get("output_ref") or submitted.get("output_refs"))
+
+    def on_workflow_output(self, node_id: str, output: Any) -> None:
+        """Fill an absent worker result without losing a warning from this trigger."""
+        result = output if isinstance(output, dict) else {"text": output}
+        text = result.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return
+        previous = self.produced_for(node_id) or {}
+        warning = result.get("warning")
+        if not isinstance(warning, str) or not warning.strip():
+            warning = previous.get("warning")
+        produced = {"text": text}
+        if isinstance(warning, str) and warning.strip():
+            produced["warning"] = warning
+        self.on_node_result(node_id, produced)
 
     def produced_for(self, node_id: str) -> dict[str, Any] | None:
         """The result a node wrote during THIS trigger, or None."""

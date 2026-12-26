@@ -183,12 +183,12 @@ def _sandbox_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         interface_deep,
         "get_sandbox_endpoint",
-        lambda: {"url": "http://127.0.0.1:18901", "type": "jiuwenbox"},
+        lambda config=None: {"url": "http://127.0.0.1:18901", "type": "jiuwenbox"},
     )
     monkeypatch.setattr(
         interface_deep,
         "get_sandbox_runtime",
-        lambda: {"enabled": True, "files": {"allow": [], "deny": []}},
+        lambda config=None: {"enabled": True, "files": {"allow": [], "deny": []}},
     )
 
 
@@ -394,3 +394,141 @@ def test_op_without_usable_sandbox_config_keeps_local_card(
 
     assert sys_operation is not None
     assert adapter._sys_operation_card is local_card
+
+
+def _capture_create_audit(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        "jiuwenswarm.telemetry.audit.audit_claw_log",
+        lambda **kwargs: calls.append(kwargs),
+    )
+    return calls
+
+
+def test_fresh_add_audits_create_sandbox(
+    resource_mgr: _FakeResourceMgr, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    _sandbox_enabled(monkeypatch)
+    calls = _capture_create_audit(monkeypatch)
+    monkeypatch.setattr(interface_deep, "_agentserver_srcip", lambda: "10.1.2.3")
+    card = _sandbox_card("agent_local", "project_fresh")
+    adapter = _make_adapter(card)
+    adapter._parent_session_id = "web_sess_1"
+    adapter._initial_execution_request = SimpleNamespace(
+        user_id="user1", request_id="req_1", session_id="web_sess_1",
+    )
+
+    sys_operation = adapter._resolve_sys_operation()
+
+    assert sys_operation is not None
+    assert calls == [{
+        "submdl": "sandbox",
+        "proc": "create_sandbox",
+        "success": True,
+        "uid": "user1",
+        "session_id": "web_sess_1",
+        "request_id": "req_1",
+        "extra": {"DSTIP": "127.0.0.1", "SRCIP": "10.1.2.3"},
+        "message": "create_sandbox",
+    }]
+
+
+def test_fresh_add_audits_create_sandbox_without_cleared_request(
+    resource_mgr: _FakeResourceMgr, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After model setup clears the request, snapshot fields still fill UID/txn_seq."""
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    _sandbox_enabled(monkeypatch)
+    calls = _capture_create_audit(monkeypatch)
+    monkeypatch.setattr(interface_deep, "_agentserver_srcip", lambda: "10.1.2.3")
+    adapter = _make_adapter(_sandbox_card("agent_local", "project_cleared"))
+    adapter._parent_session_id = "web_sess_cleared"
+    adapter._initial_execution_request = None
+    adapter._audit_user_id = "user_snap"
+    adapter._audit_request_id = "req_snap"
+
+    sys_operation = adapter._resolve_sys_operation()
+
+    assert sys_operation is not None
+    assert calls == [{
+        "submdl": "sandbox",
+        "proc": "create_sandbox",
+        "success": True,
+        "uid": "user_snap",
+        "session_id": "web_sess_cleared",
+        "request_id": "req_snap",
+        "extra": {"DSTIP": "127.0.0.1", "SRCIP": "10.1.2.3"},
+        "message": "create_sandbox",
+    }]
+
+
+def test_configure_initial_execution_snapshots_audit_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bound: list[Any] = []
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(
+        interface_deep, "_bind_audit_routing", lambda request: bound.append(request),
+    )
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    request = SimpleNamespace(user_id="user1", request_id="req_1", session_id="web_s")
+
+    adapter.configure_initial_execution(model_name="m", request=request)
+
+    assert adapter._initial_execution_request is request
+    assert adapter._audit_user_id == "user1"
+    assert adapter._audit_request_id == "req_1"
+    assert bound == [request]
+
+    adapter.configure_initial_execution(model_name="", request=None)
+    assert adapter._initial_execution_request is None
+    assert adapter._audit_user_id == ""
+    assert adapter._audit_request_id == ""
+    assert bound == [request]
+
+
+def test_configure_initial_execution_personal_skips_audit_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bound: list[Any] = []
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    monkeypatch.setattr(
+        interface_deep, "_bind_audit_routing", lambda request: bound.append(request),
+    )
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    request = SimpleNamespace(user_id="user1", request_id="req_1", session_id="web_s")
+
+    adapter.configure_initial_execution(model_name="m", request=request)
+
+    assert adapter._initial_execution_request is request
+    assert not hasattr(adapter, "_audit_user_id")
+    assert not hasattr(adapter, "_audit_request_id")
+    assert bound == []
+
+
+def test_agentserver_srcip_caches_pod_ip(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(interface_deep, "_AUDIT_SRCIP", None)
+    monkeypatch.setenv("POD_IP", "10.8.0.4")
+    try:
+        assert interface_deep._agentserver_srcip() == "10.8.0.4"
+        monkeypatch.setenv("POD_IP", "10.9.0.1")
+        assert interface_deep._agentserver_srcip() == "10.8.0.4"
+    finally:
+        interface_deep._AUDIT_SRCIP = None
+
+
+def test_reused_sys_operation_does_not_audit_create_sandbox(
+    resource_mgr: _FakeResourceMgr, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _sandbox_enabled(monkeypatch)
+    calls = _capture_create_audit(monkeypatch)
+    cli_card = _sandbox_card("mcp_cli_install", "project_abc123")
+    resource_mgr.add_sys_operation(cli_card)
+    adapter = _make_adapter(_sandbox_card("agent_local", "project_abc123"))
+
+    sys_operation = adapter._resolve_sys_operation()
+
+    assert sys_operation is not None
+    assert sys_operation.id == "mcp_cli_install"
+    assert calls == []

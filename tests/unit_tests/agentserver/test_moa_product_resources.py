@@ -1,6 +1,7 @@
 """The shared consultation Skill follows normal sandbox resource permissions."""
 
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -109,6 +110,7 @@ async def test_jev_sandbox_patch_recreates_only_its_own_scope(skill_dir, tmp_pat
         _sys_operation_card=card,
         _consultation_skill_dir=lambda: str(skill_dir),
         _resolve_project_dir_for_sandbox=lambda: str(tmp_path),
+        _resolve_windows_sandbox_task_workspace=lambda project_dir, startup_mode: None,
         _sys_operation_isolation_key=lambda current: SysOperation(current).isolation_key_template,
         _is_code_agent=False,
     )
@@ -116,6 +118,9 @@ async def test_jev_sandbox_patch_recreates_only_its_own_scope(skill_dir, tmp_pat
         instance, {"files": {}, "fallback_on_failure": True}, files_changed=True,
     )
     assert recreate.await_args.kwargs["shared_key"] == scoped_key
-    assert recreate.await_args.kwargs["sandbox_runtime"] == ("conch" if conch else None)
+    # Windows hosts pin the windows runtime for internal-startup jiuwenbox
+    # cards; other platforms leave the runtime unset.
+    expected_runtime = "conch" if conch else ("windows" if sys.platform == "win32" else None)
+    assert recreate.await_args.kwargs["sandbox_runtime"] == expected_runtime
     assert launcher.extra_params["fallback_on_failure"] is not conch
     assert launcher.extra_params["sandbox_id"] == "new-scoped-sandbox"

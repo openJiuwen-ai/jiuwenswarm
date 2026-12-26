@@ -19,7 +19,7 @@ def test_gateway_uses_local_instance_config_and_extension_dirs(tmp_path: Path, m
     dotenv = config_dir / ".env"
     dotenv.write_text(f'EXTENSION_DIRS="{extension_dirs}"\nUNRELATED_SETTING=yes\n', encoding="utf-8")
     monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path)
-    monkeypatch.setattr(utils, "get_config_dir", lambda: config_dir)
+    monkeypatch.setattr(paths, "get_config_dir", lambda: config_dir)
     monkeypatch.setattr(paths, "get_config_dir", lambda: config_dir)
     monkeypatch.setattr(utils, "is_agentos_runtime", lambda: False)
 
@@ -49,7 +49,32 @@ def test_gateway_preserves_deployment_config(tmp_path: Path, monkeypatch, gatewa
         original["JIUWENSWARM_GATEWAY_CONFIG_DIR"] = str(config.parent)
     utils.prepare_local_gateway_config(env)
     assert env == original
-    assert config.read_text(encoding="utf-8") == original_config
+    if gateway_config == "managed":
+        assert config.read_text(encoding="utf-8") == (
+            'extensions:\n  extension_dirs: "D:/custom/ext;jiuwenswarm/extensions"\n'
+        )
+    else:
+        assert config.read_text(encoding="utf-8") == original_config
+
+
+def test_gateway_migrates_updater_extension_whitelist(tmp_path: Path, monkeypatch):
+    import yaml
+
+    config = tmp_path / "config" / "config-gateway.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        'extensions:\n  extension_dirs: "D:/custom/ext"\n  enabled:\n    - Speech\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(utils, "is_agentos_runtime", lambda: False)
+
+    for _ in range(2):
+        utils.prepare_local_gateway_config({})
+
+    extensions = yaml.safe_load(config.read_text(encoding="utf-8"))["extensions"]
+    assert extensions["extension_dirs"] == "D:/custom/ext;jiuwenswarm/extensions"
+    assert extensions["enabled"] == ["Speech", "Updater"]
 
 
 @pytest.mark.parametrize(
@@ -119,7 +144,7 @@ def test_desktop_gateway_prepares_config_before_import(tmp_path, monkeypatch, ex
     monkeypatch.setattr(sys, "argv", ["gateway_entry"])
     monkeypatch.setenv("JIUWENSWARM_GATEWAY_CONFIG_DIR", "")
     monkeypatch.setattr(utils, "is_agentos_runtime", lambda: False)
-    monkeypatch.setattr(utils, "get_config_dir", lambda: swarm_dir)
+    monkeypatch.setattr(paths, "get_config_dir", lambda: swarm_dir)
     monkeypatch.setattr(paths, "get_config_dir", lambda: swarm_dir)
     monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path)
     gateway = ModuleType("agent_gateway.app_gateway")

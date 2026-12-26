@@ -808,6 +808,90 @@ test('disabled homepage keeps preset cards and links to General; enabling refres
   }
 });
 
+test('enterprise welcome does not link to General when topic recommendation is disabled', async () => {
+  const previousEdition = dom.window.__JIUWENSWARM_EDITION__;
+  dom.window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  const panel = await mountWelcome('sess-enterprise-topic-off', {
+    holdResponses: true,
+    topicRecommendationEnabled: true,
+  });
+  try {
+    await react.act(async () => liveSocket.reply(
+      starterRequests().at(-1).id,
+      dynamicSlateResponse('sess-enterprise-topic-off', 'ON'),
+    ));
+    await react.act(settle);
+    await react.act(async () => liveSocket.onmessage({ data: JSON.stringify({
+      type: 'event', event: 'topic_starters.control_changed', payload: { enabled: false },
+    }) }));
+    const suggestion = document.querySelector('[data-testid="chat-panel-welcome-suggestion"]');
+    if (suggestion) {
+      await react.act(async () => suggestion.dispatchEvent(
+        new window.MouseEvent('mouseover', { bubbles: true }),
+      ));
+    }
+    assert.equal(visibleSuggestionTitles().length, 0);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-heading"]'), null);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-disabled-hint"]'), null);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-general-settings"]'), null);
+  } finally {
+    if (previousEdition === undefined) delete dom.window.__JIUWENSWARM_EDITION__;
+    else dom.window.__JIUWENSWARM_EDITION__ = previousEdition;
+    await panel.unmount();
+  }
+});
+
+test('enterprise welcome hides cards when topic_starters.get reports disabled', async () => {
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  const panel = await mountWelcome('sess-enterprise-topic-get-off', {
+    holdResponses: true,
+    topicRecommendationEnabled: true,
+  });
+  try {
+    await react.act(async () => liveSocket.reply(starterRequests().at(-1).id, {
+      available: false,
+      preparation_state: 'disabled',
+      reason: 'disabled',
+    }));
+    await react.act(settle);
+    assert.equal(visibleSuggestionTitles().length, 0);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-heading"]'), null);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-configuration-hint"]'), null);
+    assert.equal(document.querySelector('[data-testid="chat-panel-recommendation-preparation-state"]'), null);
+  } finally {
+    await panel.unmount();
+    if (previousEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+    else window.__JIUWENSWARM_EDITION__ = previousEdition;
+  }
+});
+
+test('enterprise welcome stays silent for missing_configuration without settings hint', async () => {
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  const panel = await mountWelcome('sess-enterprise-missing-config', {
+    holdResponses: true,
+    topicRecommendationEnabled: true,
+  });
+  try {
+    await react.act(async () => liveSocket.reply(starterRequests().at(-1).id, {
+      available: false,
+      preparation_state: 'missing_configuration',
+      reason: 'missing_configuration',
+    }));
+    await react.act(settle);
+    assert.ok(document.querySelector('[data-testid="chat-panel-welcome-suggestions"]'));
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-configuration-hint"]'), null);
+    assert.equal(document.querySelector('[data-testid="chat-panel-recommendation-preparation-state"]'), null);
+    assert.equal(document.body.textContent.includes('暂不可用'), false);
+    assert.equal(document.body.textContent.includes('unavailable'), false);
+  } finally {
+    await panel.unmount();
+    if (previousEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+    else window.__JIUWENSWARM_EDITION__ = previousEdition;
+  }
+});
+
 test('hovering the bee preserves the visible recommendation hint until it hides', async () => {
   const panel = await mountWelcome('sess-bee-hint-hover', { holdResponses: true });
   try {

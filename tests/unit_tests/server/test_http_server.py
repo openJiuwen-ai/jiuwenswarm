@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import socket
 import sys
 import types
 from pathlib import Path
@@ -100,7 +102,8 @@ def test_websocket_door_off_skips_listen_but_starts_heartbeat() -> None:
     listen = app.split("if websocket_enabled:", 1)[1].split("else:", 1)[0]
     assert "await front.start()" in listen
     assert "await server.start(bind_transport=False)" in worker
-    assert "await start_http_if_enabled(app_services)" in worker
+    assert "await start_http_if_enabled(front.router)" in app
+    assert "start_http_if_enabled" not in worker
     assert "await ProcessServices(server).start()" not in worker
 
 
@@ -1254,3 +1257,435 @@ async def test_background_chat_error_propagates_without_current_task(monkeypatch
     monkeypatch.setattr(asyncio, "current_task", lambda: None)
     with pytest.raises(RuntimeError, match="background chat failed"):
         await _stop_background_chat(task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("action", ["list", "get", "create", "update", "toggle", "delete", "preview", "run_now"])
+async def test_front_http_cron_command_uses_push_hub_instead_of_chat_stream(monkeypatch, action, legacy):
+    from e2a.constants import E2A_RESPONSE_KIND_CRON
+    from e2a.wire_codec import parse_agent_server_wire_chunk
+    from jiuwenswarm.server.front.http import HTTPReply
+    from jiuwenswarm.server.gateway_push.http_hub import HttpPushHub
+    from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
+
+    hub = HttpPushHub()
+    monkeypatch.setattr("jiuwenswarm.server.front.http.get_http_push_hub", lambda: hub)
+    request = AgentRequest(
+        request_id="chat-request", channel_id="web", session_id="web_abc", req_method=ReqMethod.CHAT_SEND, is_stream=True,
+    )
+    sink = SSESink(defer_terminal=True)
+    reply = HTTPReply(request, sink)
+    command = {"action": action, "command_id": "cmd-1", "data": {"job_id": "job-1"}}
+    if legacy:
+        fields = {"payload": {"event_type": "cron.response", **command}}
+    else:
+        fields = {"response_kind": E2A_RESPONSE_KIND_CRON, "body": command}
+    wire = build_server_push_wire({
+        "request_id": request.request_id, "session_id": request.session_id, "channel_id": request.channel_id,
+        "metadata": {"_jiuwenswarm_cron_owner_user_id": "alice"}, **fields,
+    })
+
+    assert await reply.send_e2a_frame(wire) is False
+    queue = hub.subscribe()
+    try:
+        assert await reply.send_e2a_frame(wire) is True
+        pushed = queue.get_nowait()
+        assert queue.empty()
+        assert pushed["metadata"]["_jiuwenswarm_cron_owner_user_id"] == "alice"
+        payload = parse_agent_server_wire_chunk(pushed).payload
+        assert payload["event_type"] == "cron.response"
+        assert payload["command_id"] == "cmd-1"
+        assert payload["action"] == action
+        assert reply.response is None
+        await sink.close()
+        assert [frame async for frame in sink.frames()] == []
+    finally:
+        hub.unsubscribe(queue)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_tenant_plane")
+@pytest.mark.parametrize("path", ["/api/v1/chat", "/api/v1/chat/completions"])
+async def test_front_http_sends_committed_state_before_deferred_worker_eof(monkeypatch, path: str) -> None:
+    from jiuwenswarm.server.front.http import FrontHTTPServices
+    from jiuwenswarm.server.front.protocol import encode_chunk
+    from jiuwenswarm.server.front.server import AgentServerFront
+    from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
+
+    live = Mock()
+    monkeypatch.setattr("jiuwenswarm.server.front.http.get_http_push_hub", lambda: live)
+    front = AgentServerFront()
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+
+    async def dispatch(reply, request, lock):
+        assert request.req_method == ReqMethod.CHAT_SEND
+        for sequence, (terminal, payload) in enumerate((
+            (False, {"event_type": "chat.processing_status", "runtime_state_revision": 1, "is_processing": True}),
+            (True, {}),
+            (False, {"event_type": "chat.processing_status", "runtime_state_revision": 4, "is_processing": False}),
+        )):
+            chunk = AgentResponseChunk(
+                request_id=request.request_id, channel_id="web", payload=payload, is_complete=terminal,
+            )
+            if terminal:
+                wire = encode_chunk(chunk, response_id=request.request_id, sequence=sequence)
+            else:
+                wire = build_server_push_wire({
+                    "request_id": request.request_id, "channel_id": "web", "session_id": request.session_id,
+                    "payload": payload, "metadata": {"runtime_state_revision": payload["runtime_state_revision"]},
+                })
+            assert await front.forwarder.send(wire, ws=reply, send_lock=lock)
+            assert "delivery_scope" not in (wire.get("metadata") or {})
+
+    monkeypatch.setattr(front.admission, "dispatch", dispatch)
+    app = build_http_app(FrontHTTPServices(front.router))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await asyncio.wait_for(
+            client.post(
+                path, headers={"accept": "text/event-stream", "x-session-id": "web_abc"},
+                json={"session_id": "web_abc", "query": "hello", "is_stream": True},
+            ),
+            timeout=5,
+        )
+    frames = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")]
+    updates = [call.args[0] for call in live.publish.call_args_list]
+    assert [wire["metadata"]["runtime_state_revision"] for wire in updates] == [1, 4]
+    assert all(wire["metadata"]["delivery_scope"] == "session_live" for wire in updates)
+    assert all(wire["session_id"] == "web_abc" for wire in updates)
+    assert [frame["payload"].get("runtime_state_revision") for frame in frames] == [1, 4, None]
+    assert frames[1]["payload"]["is_processing"] is False
+    assert frames[-1]["is_complete"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_tenant_plane")
+@pytest.mark.parametrize("enterprise", [False, True])
+@pytest.mark.parametrize("failed", [False, True])
+async def test_front_http_closes_stream_without_worker_eof(monkeypatch, enterprise: bool, failed: bool) -> None:
+    from jiuwenswarm.server.front.http import FrontHTTPServices
+    from jiuwenswarm.server.front.server import AgentServerFront
+
+    front = AgentServerFront()
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise" if enterprise else "personal")
+    dispatch = AsyncMock(side_effect=RuntimeError("dispatch failed") if failed else None)
+    monkeypatch.setattr(front.admission, "dispatch", dispatch)
+    app = build_http_app(FrontHTTPServices(front.router))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await asyncio.wait_for(
+            client.post(
+                "/api/v1/chat/completions", headers={"accept": "text/event-stream", "x-session-id": "web_abc"},
+                json={"session_id": "web_abc", "query": "hello"},
+            ),
+            timeout=5,
+        )
+    dispatch.assert_awaited_once()
+    frames = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")]
+    if failed:
+        assert len(frames) == 1
+        assert frames[0]["payload"]["code"] == "INTERNAL_ERROR"
+    else:
+        assert frames == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_tenant_plane")
+@pytest.mark.parametrize(
+    ("edition", "path", "query", "body", "expected"),
+    [
+        ("enterprise", "projects", "include_hidden=false", None, {"include_hidden": False}),
+        ("enterprise", "projects/proj_a", "include_hidden=0", None, {"include_hidden": False}),
+        ("enterprise", "projects/proj_a/actions/pin", "pinned=1", {}, {"pinned": True}),
+        ("enterprise", "sessions/web_a/actions/pin", "", {"pinned": "false"}, {"pinned": False}),
+        ("enterprise", "sessions/web_a/actions/pin", "pinned=true", {"pinned": False}, {"pinned": False}),
+        (
+            "enterprise", "skills", "with_installed=false&refresh_marketplaces=0", None,
+            {"with_installed": False, "refresh_marketplaces": False},
+        ),
+        (
+            "enterprise", "agent-templates", "include_team_compatibility=+TrUe+&query=false", None,
+            {"include_team_compatibility": True, "query": "false"},
+        ),
+        (
+            "enterprise", "projects", "include_hidden=unknown&pinned=0", None,
+            {"include_hidden": "unknown", "pinned": "0"},
+        ),
+        ("personal", "projects", "include_hidden=false", None, {"include_hidden": False}),
+        ("personal", "sessions/web_a/actions/pin", "pinned=false", {}, {"pinned": False}),
+        (
+            "personal", "skills", "with_installed=false&refresh_marketplaces=0", None,
+            {"with_installed": False, "refresh_marketplaces": False},
+        ),
+    ],
+)
+async def test_front_http_boolean_params(monkeypatch, edition, path, query, body, expected) -> None:
+    from jiuwenswarm.server.front.http import FrontHTTPServices
+    from jiuwenswarm.server.front.server import AgentServerFront
+
+    async def echo_params(reply, request: AgentRequest, send_lock: asyncio.Lock) -> None:
+        await reply.sink.send_response(AgentResponse(
+            request_id=request.request_id, channel_id=request.channel_id, ok=True, payload=request.params,
+        ))
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+    front = AgentServerFront()
+    monkeypatch.setattr(front.router, "dispatch", echo_params)
+    app = build_http_app(FrontHTTPServices(front.router))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.request(
+            "GET" if body is None else "POST", f"/api/v1/{path}", params=query, json=body,
+        )
+    assert response.status_code == 200
+    params = response.json()["data"]
+    for key, value in expected.items():
+        if isinstance(value, bool):
+            assert params[key] is value
+        else:
+            assert params[key] == value
+
+
+@pytest.mark.asyncio
+async def test_front_http_history_read_while_worker_is_cold(monkeypatch) -> None:
+    from jiuwenswarm.server.front import router
+    from jiuwenswarm.server.front.http import FrontHTTPServices
+    from jiuwenswarm.server.front.server import AgentServerFront
+
+    front = AgentServerFront()
+    router._load_history_service()
+    read = Mock(return_value={
+        "messages": [{"id": "m1", "role": "user", "content": "previous turn"}],
+        "next_cursor": None, "has_more": False, "snapshot_id": "snap", "snapshot_end": 1,
+    })
+    monkeypatch.setattr(router, "_LOAD_HISTORY_QUERY", read)
+    monkeypatch.setattr(router, "_LOAD_HISTORY_TODO_SNAPSHOT", lambda _sid: [])
+    monkeypatch.setattr(router, "_STREAM_HISTORY_RECORDS", lambda messages, *, use_split: messages)
+    app = build_http_app(FrontHTTPServices(front.router))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/v1/sessions/web_abc/history/stream?limit=50")
+    assert "previous turn" in response.text
+    params = read.call_args.args[0]
+    assert params["cursor"] is None
+    assert params["limit"] == 50
+    assert params["session_id"] == "web_abc"
+
+
+@pytest.mark.asyncio
+async def test_front_http_busy_port_is_optional_only_with_websocket(monkeypatch) -> None:
+    from jiuwenswarm.server import agent_http_server
+    from jiuwenswarm.server.app_agentserver import _start_front_http
+    from jiuwenswarm.server.front.server import AgentServerFront
+
+    monkeypatch.setattr(agent_http_server, "_running", None)
+    monkeypatch.setattr(agent_http_server, "_config_section", lambda: {})
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "off")
+    monkeypatch.setenv("AGENT_HTTP_ENABLED", "true")
+    monkeypatch.setenv("AGENT_HTTP_HOST", "127.0.0.1")
+    front = AgentServerFront()
+    activate = Mock()
+    monkeypatch.setattr(front, "activate_control", activate)
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        monkeypatch.setenv("AGENT_HTTP_PORT", str(occupied.getsockname()[1]))
+        await asyncio.wait_for(_start_front_http(front, websocket_ready=True), timeout=5)
+        with pytest.raises(RuntimeError, match="HTTP"):
+            await asyncio.wait_for(_start_front_http(front, websocket_ready=False), timeout=5)
+    assert agent_http_server._running is None
+    activate.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_front_mtls_bind_failure_does_not_mark_listener_ready(monkeypatch) -> None:
+    from jiuwenswarm.common.security.link_mtls import LinkMTLSConfig
+    from jiuwenswarm.server import agent_http_server
+    from jiuwenswarm.server.front.server import AgentServerFront
+
+    monkeypatch.setattr(agent_http_server, "http_mtls_required", lambda: True)
+    monkeypatch.setattr(agent_http_server, "_config_section", lambda: {})
+    monkeypatch.setattr(agent_http_server, "_running", None)
+    monkeypatch.setattr(LinkMTLSConfig, "from_env", Mock(return_value=object()))
+    start = AsyncMock(side_effect=OSError("cannot bind TLS listener"))
+    monkeypatch.setattr(agent_http_server.AgentHTTPServer, "start", start)
+
+    with pytest.raises(OSError, match="cannot bind TLS listener"):
+        await agent_http_server.start_http_if_enabled(AgentServerFront().router)
+    assert agent_http_server._running is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [None, "off", "observe", "invalid"])
+async def test_enterprise_http_refuses_unauthenticated_start(monkeypatch, mode) -> None:
+    from jiuwenswarm.server import agent_http_server as http
+
+    monkeypatch.delenv("JIUWENSWARM_AGENT_RPC_TOKEN", raising=False)
+    monkeypatch.setattr(http, "_running", None)
+    monkeypatch.setattr(http, "_config_section", lambda: {})
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("AGENT_HTTP_ENABLED", "true")
+    monkeypatch.setenv("AGENT_HTTP_HOST", "127.0.0.1")
+    if mode is None:
+        monkeypatch.delenv("JIUWENSWARM_LINK_MTLS_MODE", raising=False)
+    else:
+        monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", mode)
+    serve = AsyncMock()
+    monkeypatch.setattr(http.AgentHTTPServer, "_serve_bound", serve)
+    with pytest.raises(RuntimeError, match="JIUWENSWARM_AGENT_RPC_TOKEN"):
+        await http.start_http_if_enabled(Mock())
+    serve.assert_not_called()
+    assert http._running is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "agentserver", "10.0.0.1"])
+async def test_nonlocal_http_rejects_observe_profile(monkeypatch, host) -> None:
+    from jiuwenswarm.server.agent_http_server import AgentHTTPServer
+
+    monkeypatch.delenv("JIUWENSWARM_AGENT_RPC_TOKEN", raising=False)
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    server = AgentHTTPServer(Mock(), host=host, link_mtls=SimpleNamespace(enforced=False))
+    with pytest.raises(RuntimeError, match="JIUWENSWARM_AGENT_RPC_TOKEN"):
+        await server.start()
+
+
+@pytest.mark.asyncio
+async def test_enterprise_http_checks_binding_before_routing(monkeypatch, builtin_http_routes) -> None:
+    from jiuwenswarm.server.agent_http_server import AgentHTTPServer
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("JIUWENSWARM_AGENT_RPC_TOKEN", "ab" * 32)
+    profile = Mock(enforced=True)
+    profile.uvicorn_ssl_kwargs.return_value = {}
+    profile.authorize_request.side_effect = ValueError("untrusted peer")
+    listener = AgentHTTPServer(AppServices(), host="0.0.0.0", link_mtls=profile)
+
+    async def capture(server) -> None:
+        server.started = True
+
+    monkeypatch.setattr(listener, "_serve_bound", capture)
+    await listener.start()
+    try:
+        transport = httpx.ASGITransport(app=listener._uvicorn.config.app)
+        async with httpx.AsyncClient(transport=transport, base_url="https://test") as client:
+            denied = await client.get(
+                "/api/v1/health", headers={"X-User-Id": "test", "X-Agent-RPC-Token": "ab" * 32},
+            )
+            assert denied.status_code == 403
+            assert denied.json()["error"]["code"] == "LINK_BINDING_MISMATCH"
+            profile.authorize_request.side_effect = None
+            assert (await client.get("/api/v1/health")).status_code == 200
+    finally:
+        await listener.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enterprise", [True, False])
+async def test_enterprise_token_listener(monkeypatch, builtin_http_routes, enterprise) -> None:
+    import hashlib
+    from jiuwenswarm.server.agent_http_server import AgentHTTPServer
+    from jiuwenswarm.extensions.runtime_management_extension.pod_http_client import HttpSseAgentServerClient
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "off")
+    monkeypatch.setenv("JIUWENSWARM_AGENT_RPC_TOKEN", "short")
+    listener = AgentHTTPServer(AppServices(), port=0)
+    with pytest.raises(RuntimeError, match="JIUWENSWARM_AGENT_RPC_TOKEN"):
+        await listener.start()
+    def register(app, services) -> None:
+        @app.get("/api/v1/sessions")
+        async def sessions(request: Request):
+            assert "x-agent-rpc-token" not in request.headers
+            return {"ok": True}
+
+    monkeypatch.setattr("jiuwenswarm.server.agent_http_routes._register_declared_routes", register)
+    token = "ab" * 32
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    monkeypatch.setenv("JIUWENSWARM_AGENT_RPC_TOKEN", token)
+    headers = HttpSseAgentServerClient()._request_headers({"x-agent-rpc-token": "spoof"})
+    if enterprise:
+        for invalid in (None, "", "a" * 63, "z" * 64, digest):
+            if invalid is not None:
+                monkeypatch.setenv("JIUWENSWARM_AGENT_RPC_TOKEN_SHA256", invalid)
+            with pytest.raises(RuntimeError, match="JIUWENSWARM_AGENT_RPC_TOKEN"):
+                await listener.start()
+        monkeypatch.delenv("JIUWENSWARM_AGENT_RPC_TOKEN")
+        monkeypatch.setenv("JIUWENSWARM_AGENT_RPC_TOKEN_SHA256", "z" * 64)
+        with pytest.raises(RuntimeError, match="JIUWENSWARM_AGENT_RPC_TOKEN_SHA256"):
+            await listener.start()
+        monkeypatch.setenv("JIUWENSWARM_AGENT_RPC_TOKEN_SHA256", digest)
+    else:
+        monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    await listener.start()
+    try:
+        port = listener._uvicorn.servers[0].sockets[0].getsockname()[1]
+        path = "/api/v1/sessions"
+        key = "X-Agent-RPC-Token"
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+            assert (await client.get("/api/v1/health")).status_code == 200
+            for invalid_headers in ({}, {"X-User-Id": "other"}, {key: "wrong"}, {key: digest}, [(key, token), (key, token)]):
+                response = await client.get(path, headers=invalid_headers)
+                assert response.status_code == 401
+                assert token not in response.text
+            assert (await client.get("/api/v1/events/stream")).status_code == 401
+            assert (await client.post("/api/v1/chat", content=b"bad json")).status_code == 401
+            assert headers == {key: token}
+            assert (await client.get(path, headers=headers)).status_code == 200
+    finally:
+        await listener.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["localhost", "LOCALHOST.", "127.0.0.2", "::1"])
+async def test_personal_loopback_http_without_token(monkeypatch, builtin_http_routes, host) -> None:
+    from jiuwenswarm.server.agent_http_server import AgentHTTPServer
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    monkeypatch.delenv("JIUWENSWARM_AGENT_RPC_TOKEN", raising=False)
+    listener = AgentHTTPServer(AppServices(), host=host, port=0)
+
+    async def capture(server) -> None:
+        assert server.config.host in {"127.0.0.1", "127.0.0.2", "::1"}
+        server.started = True
+
+    monkeypatch.setattr(listener, "_serve_bound", capture)
+    await listener.start()
+    await listener.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edition, websocket_ready", [("personal", False), ("enterprise", False), ("enterprise", True)])
+async def test_required_http_auth_failure_propagates(monkeypatch, edition, websocket_ready) -> None:
+    from jiuwenswarm.server import agent_http_server as http
+    from jiuwenswarm.server.app_agentserver import _start_front_http
+
+    monkeypatch.setattr(http, "_running", None)
+    monkeypatch.setattr(http, "_config_section", lambda: {})
+    monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+    monkeypatch.setenv("AGENT_HTTP_ENABLED", "true")
+    monkeypatch.setenv("AGENT_HTTP_HOST", "0.0.0.0")
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "off")
+    monkeypatch.delenv("JIUWENSWARM_AGENT_RPC_TOKEN", raising=False)
+    with pytest.raises(http.HTTPAuthConfigurationError):
+        await _start_front_http(Mock(), websocket_ready=websocket_ready)
+    assert http._running is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edition", ["personal", "agentos", ""])
+async def test_optional_http_auth_failure_keeps_websocket_only(monkeypatch, edition) -> None:
+    from jiuwenswarm.server import agent_http_server as http
+    from jiuwenswarm.server.app_agentserver import _start_front_http
+
+    monkeypatch.setattr(http, "_running", None)
+    monkeypatch.setattr(http, "_config_section", lambda: {})
+    monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+    monkeypatch.setenv("AGENT_HTTP_ENABLED", "true")
+    monkeypatch.setenv("AGENT_HTTP_HOST", "0.0.0.0")
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "off")
+    monkeypatch.delenv("JIUWENSWARM_AGENT_RPC_TOKEN", raising=False)
+    serve = AsyncMock()
+    monkeypatch.setattr(http.AgentHTTPServer, "_serve_bound", serve)
+    front = Mock()
+    await _start_front_http(front, websocket_ready=True)
+    serve.assert_not_called()
+    front.activate_control.assert_not_called()
+    assert http._running is None

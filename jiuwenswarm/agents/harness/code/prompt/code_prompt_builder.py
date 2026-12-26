@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from openjiuwen.harness.prompts import PromptSection, SystemPromptBuilder
 
 
@@ -76,6 +78,7 @@ def build_code_normal_sections(*, code_graph_profile: str = "off") -> tuple[Prom
     )
 
 
+@lru_cache(maxsize=2)
 def build_code_system_prompt(*, code_graph_profile: str = "off") -> str:
     """Render the fixed Code sections for specs that take a system string."""
     builder = SystemPromptBuilder(language="en")

@@ -39,6 +39,9 @@ test('diagnostic extraction retains protocol IDs and nested causes without dumpi
   assert.match(detail, /request_id=req-42/);
   assert.match(detail, /provider_code=upstream_busy/);
   assert.doesNotMatch(detail, /private-test-value|\[object Object\]/);
+  const oversized = duplexErrorDetail({ message: 'x'.repeat(2000), request_id: 'r'.repeat(300) });
+  assert.ok(oversized.length < 1800);
+  assert.doesNotMatch(oversized, /r{201}/);
 });
 
 test('runtime stores objects, deduplicates repeats and replaces summary and detail together', () => {

@@ -45,7 +45,7 @@ def test_application_final_exit_owns_worker_unless_launcher_delegates(
 
     monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(paths, "get_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr(utils, "get_config_dir", lambda: tmp_path / "config")
+    monkeypatch.setattr(paths, "get_config_dir", lambda: tmp_path / "config")
     monkeypatch.setattr(utils, "is_agentos_runtime", lambda: False)
     monkeypatch.delenv("JIUWENSWARM_GATEWAY_CONFIG_DIR", raising=False)
     monkeypatch.setattr(utils, "cleanup_stale_openjiuwen_descs", lambda: None)

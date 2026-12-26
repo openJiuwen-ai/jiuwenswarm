@@ -138,6 +138,7 @@ class MediaGuaranteeBackend:
             "text": str(result.message or ""),
             "output_ref": result.output_ref,
             "output_refs": result.output_refs,
+            "warning": str(result.warning or ""),
         }
         self._bridge.on_node_result(node_id, produced)
         return AgentResult(
@@ -202,6 +203,9 @@ class MediaGuaranteeBackend:
                 output_ref=produced.get("output_ref"),
                 output_refs=produced.get("output_refs"),
                 message=str(produced.get("text") or ""),
+                # The member's product can carry a fallback the canvas must
+                # report; keep it on the result we hand to the guarantee.
+                warning=str(produced.get("warning") or ""),
             )
         else:
             agent_result = NodeResult(
@@ -291,6 +295,7 @@ class MediaGuaranteeBackend:
                 "text": str(agent_result.message or media.message or ""),
                 "output_ref": merged.output_ref,
                 "output_refs": merged.output_refs,
+                "warning": str((media.warning or getattr(agent_result, "warning", "")) or ""),
             },
         )
         logger.info(

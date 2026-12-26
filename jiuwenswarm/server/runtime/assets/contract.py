@@ -9,7 +9,9 @@
   协议层预留批量导出），出参 ``{download_url, filename, size_bytes, sha256}``；
   ``assets.import`` 入参 ``{path, kind?}``，出参 ``{kind, id, pending_connectors?}``；
   ``assets.stage_local`` 入参 ``{path}``（桌面壳给出的本机绝对路径），出参
-  ``{path}``（受控上传暂存根内路径，供 ``assets.import`` 使用）。
+  ``{path}``（受控上传暂存根内路径，供 ``assets.import`` 使用）；
+  ``assets.stage_url`` 入参 ``{url, name}``（本租户 OBS 预签名 URL），出参
+  同样为 ``{path}``。
 
 本模块只依赖标准库：入口 handler、各 kind 适配器与前端契约测试共享同一份
 定义，且不引入循环依赖。解析失败一律抛 ``ValueError``，由入口层收敛为
@@ -232,6 +234,22 @@ def parse_stage_local_params(params: Any) -> dict[str, str]:
     if not pure.is_absolute():
         raise ValueError(f"assets.stage_local path must be absolute: {path!r}")
     return {"path": path}
+
+
+def parse_stage_url_params(params: Any) -> dict[str, str]:
+    """校验并归一化 ``assets.stage_url`` 入参，返回 ``{url, name}``。"""
+    if not isinstance(params, dict):
+        raise ValueError("assets.stage_url params must be an object")
+    raw_url = params.get("url")
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        raise ValueError("assets.stage_url requires a non-empty url")
+    raw_name = params.get("name")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        raise ValueError("assets.stage_url requires a non-empty name")
+    name = raw_name.strip()
+    if is_illegal_filename(name):
+        raise ValueError(f"assets.stage_url name is illegal: {name!r}")
+    return {"url": raw_url.strip(), "name": name}
 
 
 def parse_import_params(params: Any) -> dict[str, Any]:

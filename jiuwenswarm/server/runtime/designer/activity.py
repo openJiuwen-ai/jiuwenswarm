@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Throttled node/leader activity updates for Designer peek UI."""
+"""Throttled node activity updates for Designer cards."""
 
 from __future__ import annotations
 
@@ -8,15 +8,8 @@ import threading
 from typing import Any, Callable
 
 from jiuwenswarm.common.schema.designer_graph import (
-    ACTIVITY_KIND_STAGE,
-    ACTIVITY_KIND_THINKING,
-    ACTIVITY_KIND_TOOL_CALL,
-    LEADER_NODE_ID,
-    NODE_STATUS_COMPLETED,
-    NODE_STATUS_RUNNING,
     DesignerExecutionRun,
     apply_node_activity,
-    is_leader_node_id,
     node_pipeline,
     utc_now_ms,
 )
@@ -76,32 +69,15 @@ def apply_run_activity(
     tool: str = "",
     status: str | None = None,
 ) -> DesignerExecutionRun:
-    nid = str(node_id or "").strip() or LEADER_NODE_ID
+    nid = node_id.strip()  # Expect all callers to pass valid node_id
     states = run.setdefault("node_states", {})
     current = dict(states.get(nid) or {})
     next_state = apply_node_activity(current, kind=kind, text=text, tool=tool)
     if status:
         next_state["status"] = status
-    elif is_leader_node_id(nid) and not current.get("status"):
-        next_state["status"] = NODE_STATUS_RUNNING
     states[nid] = next_state
     run["updated_at"] = utc_now_ms()
     return run  # type: ignore[return-value]
-
-
-def complete_leader_activity(run: DesignerExecutionRun | dict[str, Any], text: str = "") -> None:
-    states = run.setdefault("node_states", {})
-    current = dict(states.get(LEADER_NODE_ID) or {"status": NODE_STATUS_RUNNING})
-    if text:
-        current = apply_node_activity(
-            current,
-            kind=ACTIVITY_KIND_STAGE,
-            text=text,
-        )
-    current["status"] = NODE_STATUS_COMPLETED
-    current["completed_at"] = utc_now_ms()
-    states[LEADER_NODE_ID] = current
-    run["updated_at"] = utc_now_ms()
 
 
 def emit_run_activity(

@@ -8,6 +8,16 @@ import pytest
 from scripts import verify_gateway_adapter_bundle as verifier
 
 
+def test_gateway_distribution_name_accepts_pypi_wheel(monkeypatch):
+    def installed_version(name):
+        if name == "openjiuwen-agent-gateway":
+            return "0.1.1"
+        raise verifier.PackageNotFoundError(name)
+
+    monkeypatch.setattr(verifier, "version", installed_version)
+    assert verifier.gateway_distribution_name() == "openjiuwen-agent-gateway"
+
+
 def test_verifier_requires_a_frozen_process(monkeypatch):
     monkeypatch.setattr(verifier.sys, "frozen", False, raising=False)
     with pytest.raises(RuntimeError, match="frozen executable"):
@@ -36,6 +46,8 @@ def test_verifier_resolves_lazy_exports_before_backend_import(monkeypatch, missi
         assert imports[0] == "jiuwenswarm.server.agent_ws_server"
         assert "agent_gateway.channel_manager.im_platforms.welink.welink_runtime" in imports
         assert "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers" in imports
+        assert "jiuwenswarm.gateway.channel_manager.web.updater_handlers" in imports
+        assert "jiuwenswarm.common.voice.input_stream" in imports
         assert imports[-1] == "extensions"
 
 
@@ -47,8 +59,10 @@ def test_spec_collects_lazy_gateway_modules():
     assert "+gateway_adapter_submodules" in compact
     assert '"jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",' in compact
     assert '"jiuwenswarm.gateway.channel_manager.web.speech_handlers",' in compact
+    assert '"jiuwenswarm.gateway.channel_manager.web.updater_handlers",' in compact
     assert '"jiuwenswarm.common.service_errors",' in compact
     assert '"jiuwenswarm.common.speech",' in compact
+    assert '"jiuwenswarm.common.voice.input_stream",' in compact
     assert '"jiuwenswarm.runtime.tool_calls",' in compact
     assert '"jiuwenswarm.server.runtime.video_task.files",' in compact
 
@@ -203,7 +217,7 @@ def test_launcher_isolates_before_windows_entry_imports(tmp_path, monkeypatch, c
         "    import traceback\n"
         "    Path(os.environ['JIUWENSWARM_DATA_DIR'], 'probe-error.log').write_text(traceback.format_exc(), encoding='utf-8')\n"
         "    raise\n"
-        "from jiuwenswarm.common.utils import get_user_workspace_dir\n"
+        "from jiuwenswarm.common.paths import get_user_workspace_dir\n"
         "from agent_gateway.common.paths import get_config_dir\n"
         "root = Path(os.environ['JIUWENSWARM_DATA_DIR'])\n"
         "assert get_user_workspace_dir() == root\n"

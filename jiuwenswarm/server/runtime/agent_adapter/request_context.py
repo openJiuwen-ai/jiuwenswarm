@@ -9,7 +9,6 @@ from typing import Any, Callable
 
 from agent_gateway.common.mode_matrix import is_team_mode
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
-from jiuwenswarm.common.i18n import try_normalize_preferred_language
 from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language
 from jiuwenswarm.runtime.session.model import TEAM_EXECUTION_CONTEXT_METADATA_KEY
 
@@ -43,14 +42,8 @@ class RequestContext:
         turn_language: str | None = None,
     ) -> RequestContext:
         params = dict(request.params) if isinstance(request.params, dict) else {}
-        ui_language = try_normalize_preferred_language(params.get("ui_language"))
-        # 会话语言优先用调用方解析好的回合语言（跟 query / 显式指定）；
-        # ui_language 只在前者缺失时兜底，且仅影响 lead-in 与系统类回合。
-        language = (
-            turn_language
-            or ui_language
-            or resolve_preferred_language()
-        )
+        # 只接受调用方传入的已决议语言。界面语言不参与。
+        language = turn_language or resolve_preferred_language()
         query = params.get("query")
         if query is None or query == "":
             query = params.get("content", "")

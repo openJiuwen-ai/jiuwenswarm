@@ -116,11 +116,11 @@ MODEL_PROVIDER="OpenAI"
     # Create mock skills_state.json
     (resources_dir / "skills_state.json").write_text('{"installed": []}', encoding="utf-8")
 
-    # Patch _find_package_root to return mock directory
+    # Patch find_package_root to return mock directory
     def mock_find_package_root():
         return package_dir
 
-    monkeypatch.setattr("jiuwenswarm.common.utils._find_package_root", mock_find_package_root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.find_package_root", mock_find_package_root)
 
 
 @pytest.fixture
@@ -146,9 +146,9 @@ def skip_if_no_resources():
     Use this fixture for tests that require the actual package resources
     to be available (e.g., when testing in development mode).
     """
-    from jiuwenswarm.common.utils import _find_package_root
+    from jiuwenswarm.common.paths import find_package_root
 
-    package_root = _find_package_root()
+    package_root = find_package_root()
     resources_dir = package_root / "resources"
 
     if not resources_dir.exists():

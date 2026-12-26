@@ -20,6 +20,7 @@ The ``debug`` mode is a developer shortcut handled by
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import logging
 import os
 import shutil
@@ -30,18 +31,30 @@ import time
 from pathlib import Path
 
 # --- Early --dotenv parsing (before jiuwenswarm imports) ---
-from jiuwenswarm.dotenv_early import parse_dotenv_early
+from jiuwenswarm.dotenv_early import (
+    get_parsed_dotenv,
+    load_dotenv_runtime,
+    parse_dotenv_early,
+)
 parse_dotenv_early("jiuwenswarm-start")
 
 # --- Now safe to import jiuwenswarm modules ---
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_env_file,
     get_root_dir,
     get_user_workspace_dir,
+    migrate_profile_data_root_layout,
+)
+from jiuwenswarm.common.utils import (
     is_package_installation,
+    is_windows_installer_restore,
 )
 from jiuwenswarm.common.process_supervision import application_shutdown, terminate_service_tree
 from jiuwenswarm.common.process_identity import ProcessIdentity, read_process_identity
+from jiuwenswarm.common.python_process import (
+    HEADLESS_PROCESS_ENV_VAR,
+    resolve_python_command,
+)
 from jiuwenswarm.instance_manager import (
     InstanceConfig,
     InstanceLock,
@@ -49,6 +62,7 @@ from jiuwenswarm.instance_manager import (
     InstancesYamlError,
     calculate_instance_ports,
     create_bootstrap_env,
+    default_instance_ports,
     find_available_ports,
     format_status_line,
     get_default_instance_status,
@@ -71,6 +85,18 @@ from jiuwenswarm.instance_manager import (
 # - source mode: repository root
 # - package mode: ~/.jiuwenswarm
 DATA_ROOT = get_root_dir()
+
+# start_services is the single first mover for the workspace layout migration:
+# it spawns app/web as sibling processes, so migration must complete here
+# before any child starts. Children are launched with
+# JIUWENSWARM_RUNTIME_WORKSPACE_READY=1 (see _start_process) and skip both the
+# import-time migration and any concurrent legacy-lock cleanup that would
+# otherwise kill the just-started sibling on Windows (WinError 32/5). The
+# explicit call (instead of relying on the import-time hook alone) also keeps
+# migration correct when this launcher itself is started with the ready flag
+# already set in its environment.
+if not is_windows_installer_restore():
+    migrate_profile_data_root_layout()
 
 # Package source root:
 # - source mode: <repo>/jiuwenswarm
@@ -118,10 +144,21 @@ class InstanceCommand:
         # Handle default instance specially
         if self.is_default:
             self.status = get_default_instance_status()
-            # Build synthetic config for default instance
+            # Launch-semantic ports: the base formula (index-0 defaults with
+            # any explicit JIUWENSWARM_<TYPE>_PORT pins applied). A fallback
+            # record in .env describes where the PREVIOUS launch ended up,
+            # not where THIS launch must bind — _run's no-conflict branch
+            # syncs exactly these formula ports back into .env to clear the
+            # stale record ("first-conflict-then-no-conflict" residue path),
+            # and _start_process injects them into the subprocesses. Stop and
+            # status additionally probe the persisted ports: see
+            # _default_env_port_extras and get_default_instance_status.
             workspace = get_user_workspace_dir()
-            ports = {pt: compute_auto_port(pt, 0) for pt in PORT_TYPES}
-            self.config = InstanceConfig(name="default", workspace=workspace, ports=ports)
+            self.config = InstanceConfig(
+                name="default",
+                workspace=workspace,
+                ports={pt: compute_auto_port(pt, 0) for pt in PORT_TYPES},
+            )
             return None
 
         # Validate instance name
@@ -468,6 +505,24 @@ def _sync_default_env_ports(ports: dict[str, int]) -> int | None:
     return None
 
 
+def _default_env_port_extras() -> set[int]:
+    """Ports persisted in the default instance's .env that the formula misses.
+
+    ``--stop`` must sweep these in addition to the launch-expected ports: a
+    launch that fell back leaves its resolved group only in the .env record,
+    and a formula-only stop would report success while those listeners keep
+    running (issue #8072). The difference is taken against the base formula
+    (not a caller-supplied config) so the answer only depends on the record
+    itself. The stop chain's ownership validation still gates every kill, so
+    ports without a provably-owned listener are never signalled. Resolved
+    through this module's ``get_env_file`` binding, which existing tests
+    patch for write-side isolation — the read side stays on the same seam.
+    """
+    persisted = default_instance_ports(get_env_file())
+    formula = {compute_auto_port(pt, 0) for pt in PORT_TYPES}
+    return {p for p in persisted.values() if isinstance(p, int) and p > 0} - formula
+
+
 def do_stop_instance(cmd: InstanceCommand) -> int:
     """Execute stop operation for an instance.
 
@@ -483,13 +538,15 @@ def do_stop_instance(cmd: InstanceCommand) -> int:
     pid = cmd.status.pid
     logging.info(f"[start_services] Stopping instance '{cmd.name}' (PID={pid})...")
 
-    if cmd.is_default and read_pid_file(cmd.config) is None:
-        try:
-            terminate_service_tree(pid, timeout=10.0)
-        except (OSError, RuntimeError) as exc:
-            logging.error("[start_services] Service tree cleanup incomplete: %s", exc)
-            return 1
-        success = stop_instance_process(cmd.config, timeout=10.0)
+    if cmd.is_default:
+        extra_ports = _default_env_port_extras()
+        if read_pid_file(cmd.config) is None:
+            try:
+                terminate_service_tree(pid, timeout=10.0)
+            except (OSError, RuntimeError) as exc:
+                logging.error("[start_services] Service tree cleanup incomplete: %s", exc)
+                return 1
+        success = stop_instance_process(cmd.config, timeout=10.0, extra_ports=extra_ports)
     else:
         success = stop_instance_process(cmd.config, timeout=10.0)
 
@@ -689,10 +746,25 @@ def _start_process(
     import json
     from jiuwenswarm.dotenv_early import CLI_PORTS_ENV_FLAG
 
-    logging.info(f"[start_services] starting {name}: {' '.join(cmd)} (cwd={cwd})")
     env = os.environ.copy()
     _inherit_system_proxy(env)
+    if name == "web-dev":
+        try:
+            from jiuwenswarm.common.file_download_token import inject_file_download_secret_env
+
+            inject_file_download_secret_env(env, create=True)
+        except Exception:  # noqa: BLE001 - dev server secret injection is best effort
+            logging.debug("[start_services] could not inject file download secret", exc_info=True)
+    cmd = resolve_python_command(cmd, env)
+    logging.info(f"[start_services] starting {name}: {' '.join(cmd)} (cwd={cwd})")
     env["JIUWENSWARM_START_CMD"] = json.dumps(sys.argv[:])
+    # This process already completed the workspace migration (module import
+    # time). app/web must not re-run it concurrently: on Windows the legacy
+    # lock cleanup scans files held by other processes and force-kills them,
+    # and a sibling would otherwise be a victim. Children still keep
+    # prepare_runtime_workspace as their fallback where their entrypoint
+    # calls it explicitly.
+    env["JIUWENSWARM_RUNTIME_WORKSPACE_READY"] = "1"
     if ports:
         # Inject the resolved port group and mark the child so
         # load_dotenv_runtime(override=True) cannot clobber it with a stale
@@ -719,6 +791,17 @@ def _start_process(
             env=env,
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
+    if _is_python_service(name, cmd) and env.get(HEADLESS_PROCESS_ENV_VAR) == "1":
+        # The detached debug launcher has no console to inherit, so hide its
+        # Python children while preserving their redirected log handles. A
+        # foreground ``jiuwenswarm-start all`` keeps the console so Ctrl+C can
+        # reach the service shutdown handlers for graceful cleanup.
+        return subprocess.Popen(
+            cmd,
+            cwd=str(cwd),
+            env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
     return subprocess.Popen(cmd, cwd=str(cwd), env=env)
 
 
@@ -731,12 +814,22 @@ def _is_batch_service(name: str) -> bool:
     return sys.platform == "win32" and name in _WINDOWS_BATCH_SERVICES
 
 
+def _is_python_service(name: str, cmd: list[str]) -> bool:
+    """Return whether *cmd* is a non-batch Python child on Windows."""
+    if sys.platform != "win32" or _is_batch_service(name) or not cmd:
+        return False
+    executable = Path(str(cmd[0])).stem.casefold()
+    return executable in {"python", "python3", "py"}
+
+
 # Ctrl+C already reaches every process sharing the console, so first give the
 # shutdown handlers time to finish. Escalating to terminate/kill immediately
 # would cut Front's trace drain and the Worker's graceful Runtime shutdown.
 # This must outlast ``process_supervision._TERMINATE_GRACE`` (12s), which the
 # ``jiuwenswarm.app`` supervisor spends waiting for its own children.
 _GRACEFUL_STOP_SECONDS = 15.0
+# Allow Windows Workers to finish already-admitted local memory requests.
+_WINDOWS_WORKER_SHUTDOWN_TIMEOUT = 135.0
 _TERMINATE_WAIT_SECONDS = 8.0
 
 
@@ -814,6 +907,8 @@ def _shutdown_services(processes: dict[str, subprocess.Popen[bytes]],
         logging.error("[start_services] Cannot retire Worker while Front cleanup is incomplete: %s", exc)
         return False
     if any(name == "app" for name, _, _ in commands):
+        if os.name == "nt":
+            return shutdown_application_worker(workspace=workspace, timeout=_WINDOWS_WORKER_SHUTDOWN_TIMEOUT)
         return shutdown_application_worker(workspace=workspace)
     return True
 
@@ -876,6 +971,116 @@ def _print_port_banner(
         logging.info(f"  {mark} {label:<{label_width}}  {url}")
     logging.info("=" * 64)
     logging.info("")
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Return whether a bind name reaches this machine only: ``localhost`` or a loopback IP literal."""
+    name = host.strip().lower()
+    if name == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
+
+
+def _lan_origin_allowlist_hint(
+    frontend_host: str,
+    origin_check_enabled: bool,
+    allowed_origin_hosts: set[str],
+) -> list[str] | None:
+    """Return banner lines when other computers can open the Web UI but cannot chat.
+
+    The gateway rejects a browser WebSocket handshake unless the page's Origin
+    hostname is allowlisted, and a fresh ``.env`` only trusts this machine. A
+    Web UI bound to another computer's reach therefore serves its pages but
+    never connects. Nothing is returned when the check is off, the Web UI is
+    loopback-only, or the allowlist already names a host that is not loopback.
+
+    Args:
+        frontend_host: Address the Web UI process binds.
+        origin_check_enabled: Whether the gateway validates the Origin header.
+        allowed_origin_hosts: Hostnames on the gateway Origin allowlist.
+
+    Returns:
+        Lines to print after the access banner, or ``None`` when no hint applies.
+    """
+    if not origin_check_enabled or _is_loopback_host(frontend_host):
+        return None
+    if any(host != "none" and not _is_loopback_host(host) for host in allowed_origin_hosts):
+        return None
+    return [
+        "⚠ 局域网访问提示 / LAN access notice",
+        "  Web UI 已允许其他电脑访问，但 WebSocket 来源白名单只放行本机，",
+        "  其他电脑打开的页面会一直停在加载界面，无法对话。",
+        "  The Web UI accepts other computers, but the WebSocket Origin allowlist only trusts",
+        "  this machine: pages opened there stay on the loading screen and cannot chat.",
+        "  请把访问本机所用的 IP 或主机名加入白名单，然后重启：",
+        "  Add the IP or hostname used to reach this machine to the allowlist, then restart:",
+    ]
+
+
+def _resolve_gateway_origin_settings(env_file: Path) -> tuple[bool, set[str]]:
+    """Return the Origin check and allowlist as the gateway process will see them.
+
+    The gateway child loads the instance ``.env`` over the environment this
+    launcher hands down (``override=True``), so a setting that only lives in
+    that file is invisible to ``os.getenv`` here and the hint would contradict
+    the gateway's decision. Apply the same file for the lookup, then put the
+    launcher's own environment back: the services are already running on it.
+
+    Args:
+        env_file: Instance ``.env`` the gateway child loads.
+
+    Returns:
+        Whether the gateway validates the Origin header, and its allowlisted
+        hostnames.
+    """
+    # Imported only for a non-loopback launch: the loopback startup path must
+    # not pay for loading the gateway package.
+    from agent_gateway.common.security.ws_origin import (
+        get_allowed_origin_hosts,
+        is_origin_check_enabled,
+    )
+
+    launcher_env = dict(os.environ)
+    try:
+        load_dotenv_runtime(env_file, override=True)
+        return is_origin_check_enabled(), get_allowed_origin_hosts()
+    finally:
+        os.environ.clear()
+        os.environ.update(launcher_env)
+
+
+def _log_lan_origin_allowlist_hint(
+    processes: dict[str, subprocess.Popen[bytes]],
+) -> None:
+    """Print the LAN access hint when the launched Web UI is not loopback-only."""
+    web = processes.get("web")
+    if web is None or web.poll() is not None:
+        return
+    # The Web UI reads the bind address from the environment this launcher
+    # hands down (for the default instance it loads no .env of its own), so
+    # this must stay the launcher's own value rather than the one resolved for
+    # the gateway below.
+    frontend_host = os.getenv("FRONTEND_HOST", "localhost")
+    if _is_loopback_host(frontend_host):
+        return
+    env_file = get_parsed_dotenv() or get_env_file()
+    try:
+        origin_check_enabled, allowed_origin_hosts = _resolve_gateway_origin_settings(env_file)
+    except Exception:  # noqa: BLE001 - the LAN access hint is best effort
+        logging.debug("[start_services] could not resolve the gateway Origin allowlist", exc_info=True)
+        return
+    lines = _lan_origin_allowlist_hint(frontend_host, origin_check_enabled, allowed_origin_hosts)
+    if lines is None:
+        return
+    for line in (
+        *lines,
+        f"  文件 / file: {env_file}",
+        "  JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS=127.0.0.1,localhost,none,<IP 或主机名 / IP or hostname>",
+    ):
+        logging.info(line)
 
 
 def _wait_for_services_ready(
@@ -1006,6 +1211,7 @@ def _run_processes(
 
         _wait_for_services_ready(ports, processes)
 
+        _log_lan_origin_allowlist_hint(processes)
         exit_code = _wait_for_process_exit(processes)
     except KeyboardInterrupt:
         logging.info("\n[start_services] keyboard interrupt received, shutting down...")
@@ -1049,6 +1255,9 @@ def _run(mode: str) -> int:
     if not commands:
         logging.info(f"[start_services] no commands to run for mode: {mode}")
         return 2
+    from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+    prepare_for_launch()
     return _run_processes(commands, cmd.config.ports)
 
 
@@ -1208,6 +1417,13 @@ def _start_named_instance(name: str, mode: str) -> int:
             logging.info(f"[start_services] ERROR: No commands for mode: {mode}")
             return 2
 
+        from jiuwenswarm.common.paths import reset_path_caches
+        from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+        # A named instance has its own install ledger and environment.
+        load_dotenv_runtime(dotenv_path, override=True)
+        reset_path_caches()
+        prepare_for_launch()
         return _run_instance_with_pid(commands, config)
     finally:
         lock.release()

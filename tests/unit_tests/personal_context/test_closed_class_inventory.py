@@ -47,14 +47,14 @@ def test_jiuwen_swarm_declares_only_the_host_class() -> None:
     assert _classes(HOST) == {"PersonalContextHostAPI"}
 
 
-def test_embedded_personal_context_has_exactly_eighteen_production_classes() -> None:
+def test_embedded_personal_context_has_exactly_nineteen_production_classes() -> None:
     core_spec = importlib.util.find_spec("openjiuwen.harness.personal_context")
     rail_spec = importlib.util.find_spec("openjiuwen.harness.rails.personal_context")
     assert core_spec is not None and core_spec.origin is not None
     assert rail_spec is not None and rail_spec.origin is not None
     core = Path(core_spec.origin).parent
     core_rail = Path(rail_spec.origin)
-    assert len(_classes(core) | _classes(core_rail) | _classes(HOST)) == 18
+    assert len(_classes(core) | _classes(core_rail) | _classes(HOST)) == 19
 
 
 def test_legacy_host_package_is_removed() -> None:

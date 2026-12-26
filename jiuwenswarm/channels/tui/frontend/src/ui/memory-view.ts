@@ -75,6 +75,7 @@ export interface MVStatus {
   storage_mode: string;
   engine: string;
   document_root?: string;
+  document_error?: string;
   project?: string;
   team?: string;
   project_memory?: { files_count: number; total_chars: number; max_chars: number; project_dir?: string };
@@ -476,6 +477,7 @@ export class MemoryViewController {
     const items: SelectItem[] = [
       { value: "__display__", label: "Engine", description: `${status.engine} (${status.storage_mode})` },
     ];
+    if (status.document_error) items.push({ value: "__display__", label: "Documents unavailable", description: status.document_error });
     for (const [label, value] of [["Document root", status.document_root], ["Project", status.project], ["Team", status.team]]) {
       if (value) items.push({ value: "__display__", label: label!, description: value });
     }
@@ -614,13 +616,13 @@ export class MemoryViewController {
       const oldVal = before ? this.togglesForMode(mode).find((t) => t.key === key)?.read(before) ?? false : false;
       try {
         const result = await this.appState.request<{ needs_restart?: boolean }>("memory.toggle", { key, mode: this.shortMode(mode) });
-        const statusPayload = await this.appState.request<MVStatus>("memory.status", { mode: this.shortMode(mode) }).catch(() => null);
+        const statusPayload = await this.appState.request<MVStatus>("memory.status", { mode: this.shortMode(mode), selection_only: true }).catch(() => null);
         const newVal = statusPayload ? this.togglesForMode(mode).find((t) => t.key === key)?.read(statusPayload) ?? oldVal : oldVal;
         const label = this.togglesForMode(mode).find((t) => t.key === key)?.label ?? key;
         // 底部通知行：新覆盖旧，不累积到 transcript
         this.statusMessage = `${label}: ${oldVal ? "on" : "off"} → ${newVal ? "on" : "off"} ${result.needs_restart ? "(restart session to apply)" : "(applies to the next turn)"}`;
         if (this.state) {
-          this.state.statusPayload = statusPayload;
+          if (statusPayload) this.state.statusPayload = { ...before, ...statusPayload };
           this.rebuildTabList();
         }
         this.tui.requestRender();

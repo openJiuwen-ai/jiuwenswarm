@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from jiuwenswarm.common import paths, utils
 from jiuwenswarm.server import app_agentserver
 from jiuwenswarm.server.lifecycle import Readiness
 
@@ -19,13 +20,18 @@ class _FakeFront:
         self.port = port
         self.readiness = Readiness()
         self.forwarder = object()
+        self.router = object()
         self.events: list[str] = []
 
     async def start(self) -> None:
+        self.events.append("front_start")
+        self.activate_control()
+
+    def activate_control(self) -> None:
         self.readiness.mark_transport_ready()
         self.readiness.mark_control_ready()
         self.readiness.mark_runtime_warming()
-        self.events.append("front_start")
+        self.events.append("activate_control")
 
     async def stop(self) -> None:
         self.events.append("front_stop")
@@ -48,26 +54,30 @@ class _FakeFront:
 )
 async def test_run_does_not_delete_agent_teams_directory(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     edition: str,
     mtls_mode: str,
     websocket_enabled: bool,
     should_listen: bool,
 ) -> None:
-    removed_paths: list[Path] = []
     fake_front = _FakeFront("127.0.0.1", 18092)
+    http_enabled = edition == "enterprise" and mtls_mode == "enforce"
+    start_http = AsyncMock(return_value=http_enabled)
+    monkeypatch.setattr("jiuwenswarm.server.agent_http_server.start_http_if_enabled", start_http)
     events = []
     caller = asyncio.current_task()
     info = Mock(wraps=app_agentserver.logger.info)
     monkeypatch.setattr(app_agentserver.logger, "info", info)
     monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
     monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", mtls_mode)
+    monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
+    team_dir = paths.get_agent_teams_dir()
+    team_dir.mkdir(parents=True, exist_ok=True)
+    saved_team = team_dir / "saved-team.txt"
+    saved_team.write_text("existing team", encoding="utf-8")
     monkeypatch.setattr(app_agentserver, "_start_team_store_before_traffic", lambda: None)
     monkeypatch.setattr("jiuwenswarm.server.startup_switches.resolve_websocket_enabled",
                         lambda **_kwargs: websocket_enabled)
-
-    def _fake_rmtree(path, *args, **kwargs) -> None:
-        _ = args, kwargs
-        removed_paths.append(Path(path))
 
     class _NoopSupervisor:
         def __init__(self, *args, **kwargs):
@@ -84,7 +94,6 @@ async def test_run_does_not_delete_agent_teams_directory(
             events.append("aborted")
 
     monkeypatch.setattr("jiuwenswarm.server.supervisor.runtime_supervisor.RuntimeSupervisor", _NoopSupervisor)
-    monkeypatch.setattr("shutil.rmtree", _fake_rmtree)
     monkeypatch.setattr(
         "jiuwenswarm.server.front.server.AgentServerFront",
         lambda host, port, **kwargs: fake_front,
@@ -94,6 +103,8 @@ async def test_run_does_not_delete_agent_teams_directory(
 
     await app_agentserver._run("127.0.0.1", 18092)
 
+    start_http.assert_awaited_once_with(fake_front.router)
+    assert fake_front.events.count("activate_control") == int(should_listen or http_enabled)
     assert events == ["worker_started", "detached"]
     assert "attach" in fake_front.events
     assert "front_stop" in fake_front.events
@@ -104,7 +115,7 @@ async def test_run_does_not_delete_agent_teams_directory(
                 for call in info.call_args_list]
     assert any("port listening:" in message for message in messages) is should_listen
     assert any("startup stage=agent_ws_listening" in message for message in messages) is should_listen
-    assert removed_paths == []
+    assert saved_team.read_text(encoding="utf-8") == "existing team"
 
 
 @pytest.mark.asyncio
@@ -137,15 +148,20 @@ async def test_supervisor_attaches_before_waiting_for_worker_ipc(monkeypatch):
 def test_configure_openjiuwen_logging_uses_writable_workspace_logs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Default log path must resolve under the data-root logs/core directory."""
+    """Default log path must resolve under the AgentServer log directory logs/server.
+
+    OpenJiuwen's own logs of this process go into the AgentServer's own log, ``agent_server.log``.
+    """
     captured: dict[str, Any] = {}
 
     def _fake_configure_log_config(config: dict[str, Any]) -> None:
         captured.update(config)
 
     home = tmp_path / "home"
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: tmp_path / "config")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_server_logs_dir", lambda: tmp_path / "infra" / "logs" / "server"
+    )
     monkeypatch.setenv("JIUWENSWARM_HOME", str(home))
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log_config",
@@ -154,8 +170,11 @@ def test_configure_openjiuwen_logging_uses_writable_workspace_logs(
 
     app_agentserver._configure_openjiuwen_logging()
 
-    assert Path(captured["log_path"]) == tmp_path / "infra" / "logs" / "core"
-    assert captured["log_file"] == "run/jiuwen.log"
+    assert Path(captured["log_path"]) == tmp_path / "infra" / "logs" / "server"
+    assert captured["log_file"] == "agent_server.log"
+    # OpenJiuwen's common category and the AgentServer's own log must be the same file: this directory,
+    # and the file name of the AgentServer's own log.
+    assert captured["log_file"] == utils._jiuwen_log_files()["agent_server"].name
     # Control-plane errors must stay visible: the fallback must not silence
     # OpenJiuwen loggers after configuring them.
     assert captured["level"] == "INFO"
@@ -173,8 +192,10 @@ def test_configure_openjiuwen_logging_prefers_workspace_yaml(
     def _fake_configure_log(path: str) -> None:
         called["path"] = path
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: tmp_path / "config")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_server_logs_dir", lambda: tmp_path / "infra" / "logs" / "server"
+    )
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log",
         _fake_configure_log,
@@ -194,8 +215,10 @@ def test_configure_openjiuwen_logging_failure_is_non_fatal(
         _ = config
         raise RuntimeError("Read-only file system: '/logs'")
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: tmp_path / "config")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_server_logs_dir", lambda: tmp_path / "infra" / "logs" / "server"
+    )
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log_config",
         _boom,
@@ -221,8 +244,10 @@ def test_configure_openjiuwen_logging_falls_back_when_yaml_config_raises(
     def _capture_configure_log_config(config: dict[str, Any]) -> None:
         captured.update(config)
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: tmp_path / "config")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_server_logs_dir", lambda: tmp_path / "infra" / "logs" / "server"
+    )
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log",
         _broken_configure_log,
@@ -234,8 +259,8 @@ def test_configure_openjiuwen_logging_falls_back_when_yaml_config_raises(
 
     app_agentserver._configure_openjiuwen_logging()
 
-    assert captured.get("log_file") == "run/jiuwen.log"
-    assert Path(captured["log_path"]) == tmp_path / "infra" / "logs" / "core"
+    assert captured.get("log_file") == "agent_server.log"
+    assert Path(captured["log_path"]) == tmp_path / "infra" / "logs" / "server"
 
 
 def test_configure_openjiuwen_logging_uses_harness_and_keeps_front_log_dir(
@@ -254,8 +279,10 @@ def test_configure_openjiuwen_logging_uses_harness_and_keeps_front_log_dir(
     def _forbid_yaml(_path: str) -> None:
         raise AssertionError("logging.yaml must not load when harness column is present")
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: config_dir)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: config_dir)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_server_logs_dir", lambda: tmp_path / "infra" / "logs" / "server"
+    )
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log",
         _forbid_yaml,
@@ -268,7 +295,7 @@ def test_configure_openjiuwen_logging_uses_harness_and_keeps_front_log_dir(
     app_agentserver._configure_openjiuwen_logging()
 
     assert captured["level"] == "DEBUG"
-    assert Path(captured["log_path"]) == tmp_path / "infra" / "logs" / "core"
+    assert Path(captured["log_path"]) == tmp_path / "infra" / "logs" / "server"
     assert captured["output"] == ["file"]
 
 
@@ -289,7 +316,7 @@ def test_configure_openjiuwen_logging_keeps_yaml_when_harness_column_is_empty(
     def _forbid_fallback(_config: dict[str, Any]) -> None:
         raise AssertionError("empty harness must keep logging.yaml")
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: config_dir)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: config_dir)
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log",
         lambda path: called.__setitem__("path", path),
@@ -321,7 +348,7 @@ def test_configure_openjiuwen_logging_ignores_harness_memory_without_column(
     def _forbid_fallback(_config: dict[str, Any]) -> None:
         raise AssertionError("fallback must not run")
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: config_dir)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: config_dir)
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log",
         lambda path: called.__setitem__("path", path),

@@ -17,6 +17,11 @@ export function utf8ByteLength(value: string): number {
   return textEncoder.encode(value).length;
 }
 
+export function validDeclaredInstanceKey(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.trim() === value
+    && !value.includes('|') && utf8ByteLength(value) <= 200;
+}
+
 export function jsonByteLength(value: unknown): number {
   try {
     const text = JSON.stringify(value);
@@ -32,14 +37,14 @@ export function readNonEmptyString(value: unknown): string | null {
 }
 
 /** Reject values that JSON.stringify would silently omit or reinterpret. */
-export function isJSONData(value: unknown, depth = 0): boolean {
-  if (depth > 64) return false;
+export function isJSONData(value: unknown, depth = 0, maxDepth = 64): boolean {
+  if (depth > maxDepth) return false;
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
   if (typeof value === 'number') return Number.isFinite(value);
-  if (Array.isArray(value)) return value.every((item) => isJSONData(item, depth + 1));
+  if (Array.isArray(value)) return value.every((item) => isJSONData(item, depth + 1, maxDepth));
   if (!isRecord(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return false;
   return Object.entries(value).every(([key, item]) => !['__proto__', 'constructor', 'prototype'].includes(key)
-    && isJSONData(item, depth + 1));
+    && isJSONData(item, depth + 1, maxDepth));
 }
 
 export function freezeJSON<T>(value: T): T {

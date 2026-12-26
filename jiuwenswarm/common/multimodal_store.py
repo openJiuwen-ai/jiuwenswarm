@@ -20,7 +20,7 @@ from jiuwenswarm.common.multimodal_projection import (
     ALIASES, FIELDS, migrate_catalogue, model_block, project_catalogue, resolve_legacy,
 )
 from jiuwenswarm.common.security.base_crypto import get_crypto_provider
-from jiuwenswarm.common.utils import get_config_file
+from jiuwenswarm.common.paths import get_config_file
 from jiuwenswarm.common.realtime_model_defaults import REALTIME_FIELD_DEFAULTS
 
 logger = logging.getLogger(__name__)

@@ -57,8 +57,7 @@ body {
   margin: 0;
   color: var(--text);
   background: transparent;
-  font: 400 14px/1.55 "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
-  letter-spacing: -0.02em;
+  font: 400 14px/1.55 system-ui, "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
 }
 main {
   width: min(920px, calc(100vw - 32px));
@@ -660,6 +659,12 @@ setattr(_RecoveryHandler, "do_POST", _RecoveryHandler.do_post)
 
 
 def main() -> None:
+    # 这个页面读配置时就会加载 agentcore，所以一开始就配置它的日志，排在任何会用到 agentcore 的代码
+    # 前面。这个页面不产生 agentcore 的日志，所以只输出到控制台，不在 logs/launcher/ 下建文件。
+    from jiuwenswarm.common.paths import get_launcher_logs_dir
+    from jiuwenswarm.common.utils import configure_openjiuwen_logging
+
+    configure_openjiuwen_logging(get_launcher_logs_dir(), output=("console",))
     parser = argparse.ArgumentParser(description="Run the system plugin recovery page.")
     parser.add_argument("--port", type=int, default=0)
     args = parser.parse_args()
@@ -673,6 +678,8 @@ def main() -> None:
     recovery.publish_endpoint(f"http://127.0.0.1:{port}{_PATH}?token={token}", session_id)
     try:
         server.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        pass
     finally:
         server.server_close()
 

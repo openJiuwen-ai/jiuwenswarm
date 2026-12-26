@@ -18,9 +18,9 @@ from agent_gateway.channel_manager.web.app_web_handlers import (
 from agent_gateway.channel_manager.web.web_connect import WebChannel, WebChannelConfig
 from agent_gateway.cron import scheduler as cron_scheduler_module
 from agent_gateway.cron.controller import CronController
-from agent_gateway.cron.models import CronRunState
+from agent_gateway.runtime.cron.models import CronRunState
 from agent_gateway.cron.scheduler import CronSchedulerService
-from agent_gateway.cron.store import CronJobStore
+from agent_gateway.runtime.cron.store import CronJobStore
 from agent_gateway.message_handler.message_handler import MessageHandler
 from tests._support.null_session_login_bindings import NullSessionLoginBindings
 

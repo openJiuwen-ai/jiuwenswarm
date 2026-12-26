@@ -148,6 +148,7 @@ class TestDispatchTable:
             ReqMethod.COMMAND_CHROME: command_handlers.handle_command_chrome,
             ReqMethod.COMMAND_COMPACT: command_handlers.handle_command_compact,
             ReqMethod.COMMAND_COMPACT_PARTIAL: command_handlers.handle_command_compact_partial,
+            ReqMethod.COMMAND_COMPACT_STATUS: command_handlers.handle_command_compact_status,
             ReqMethod.COMMAND_CONTEXT: command_handlers.handle_command_context,
             ReqMethod.COMMAND_RECAP: command_handlers.handle_command_recap,
             ReqMethod.COMMAND_BTW: command_handlers.handle_command_btw,
@@ -590,10 +591,11 @@ class TestPermissionAndOpsHandlers:
 
 
 class TestSandboxHandler:
-    async def test_unknown_sub_is_a_bad_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("platform", ["linux", "win32"])
+    async def test_unknown_sub_is_a_bad_request(self, monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
         from jiuwenswarm.server.handlers import sandbox as sandbox_handlers
 
-        monkeypatch.setattr(sandbox_handlers, "_require_sandbox_supported", lambda: None)
+        monkeypatch.setattr(sandbox_handlers.sys, "platform", platform)
         monkeypatch.setattr(
             sandbox_handlers,
             "get_sandbox_endpoint",
@@ -607,11 +609,11 @@ class TestSandboxHandler:
         assert sink.responses[0].payload["code"] == "SANDBOX_BAD_REQUEST"
         assert "unknown sub" in sink.responses[0].payload["error"]
 
-    def test_non_linux_is_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_macos_is_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from jiuwenswarm.server.handlers import sandbox as sandbox_handlers
 
-        monkeypatch.setattr(sandbox_handlers.sys, "platform", "win32")
-        with pytest.raises(ValueError, match="only supported on Linux"):
+        monkeypatch.setattr(sandbox_handlers.sys, "platform", "darwin")
+        with pytest.raises(ValueError, match="requires Windows or Linux"):
             sandbox_handlers._require_sandbox_supported()
 
 

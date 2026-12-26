@@ -779,14 +779,10 @@ def test_parse_multipart_roundtrip() -> None:
 
 async def _serve_skill_rpc_mock_server(handler: Any) -> Any:
     """在空闲端口起一个协议兼容的 Mock AgentServer，返回 (server, uri)."""
-    import socket
-
     from websockets.legacy.server import serve as legacy_serve
 
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    server = await legacy_serve(handler, "127.0.0.1", port)
+    server = await legacy_serve(handler, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
     return server, f"ws://127.0.0.1:{port}"
 
 

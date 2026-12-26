@@ -12,10 +12,39 @@ import pytest
 from jiuwenswarm.common.background_logging import BackgroundLogWriter
 
 
+@pytest.mark.parametrize("location,message", [
+    ("callback/framework.py", "Registered callback: sample"),
+    ("resources_manager/tag_manager.py", "Added GLOBAL tag to resource. sample"),
+])
+def test_core_assembly_details_are_debug_only(location, message):
+    from jiuwenswarm.common.background_logging import _CoreAssemblyDiagnostics
+
+    # Direct Logger instances keep the test isolated from the global registry.
+    logger = logging.Logger("runner", logging.INFO)  # noqa: LOG001
+    rule = _CoreAssemblyDiagnostics(logger)
+    source = f"D:/sdk/openjiuwen/core/runner/{location}"
+    record = logging.LogRecord("runner", logging.INFO, source, 1, message, (), None)
+    assert not rule.filter(record)
+
+    rule = _CoreAssemblyDiagnostics(logging.Logger("runner", logging.DEBUG))  # noqa: LOG001
+    assert rule.filter(record)
+    assert record.levelno == logging.DEBUG
+
+    for filename, level, text in [
+        (source, logging.WARNING, message),
+        (source, logging.INFO, "Permission audit"),
+        ("D:/extension/framework.py", logging.INFO, message),
+    ]:
+        record = logging.LogRecord("runner", level, filename, 1, text, (), None)
+        assert rule.filter(record)
+        assert record.levelno == level
+
+
 def test_late_sdk_logger_and_reconfigured_handlers_use_background_queue(monkeypatch):
     from types import SimpleNamespace
 
     from openjiuwen.core.common.logging import LogManager
+
     from jiuwenswarm.common import background_logging
 
     output = io.StringIO()
@@ -45,6 +74,7 @@ def test_late_sdk_logger_and_reconfigured_handlers_use_background_queue(monkeypa
 
 def test_core_logging_hook_preserves_non_stdlib_backends(monkeypatch):
     from openjiuwen.core.common.logging import LogManager
+
     from jiuwenswarm.common import background_logging
 
     custom_logger = object()
@@ -290,27 +320,40 @@ def test_unavailable_diagnostic_stream_does_not_stop_fanout(monkeypatch, missing
     assert writer.sink_failures["emit"] == writer.diagnostic_failures == 1
 
 
-def test_enterprise_level_reload_updates_queued_sinks(monkeypatch, tmp_path):
+@pytest.mark.parametrize("files_initialized", [False, True])
+def test_level_reload_updates_queued_sinks(files_initialized):
+    """A level change in the log panel reaches the file sinks behind the Worker's queue."""
     from jiuwenswarm.common import utils
 
-    output = io.StringIO()
-    console = logging.StreamHandler(output)
-    file_handler = utils.SafeRotatingFileHandler(str(tmp_path / "gateway.log"))
-    console.setLevel(logging.WARNING)
-    file_handler.setLevel(logging.WARNING)
-    target = logging.Logger("jiuwenswarm", logging.WARNING)
-    target.handlers = [console, file_handler]
+    from jiuwenswarm.common.paths import get_channel_logs_dir, get_gateway_logs_dir
+
+    root = utils.setup_logger("INFO")
+    gateway = logging.getLogger("jiuwenswarm.app")
+    channel = logging.getLogger("jiuwenswarm.channels.web")
+    if files_initialized:
+        gateway.info("Initialize the log files")
+    console = next(
+        handler for handler in root.handlers
+        if getattr(handler.formatter, "_fmt", None) == utils._CONSOLE_LOG_FORMAT
+    )
     writer = BackgroundLogWriter()
-    writer.wrap(target)
-    monkeypatch.setattr(utils.logging, "getLogger", lambda name=None: target)
+    writer.wrap(root)
     try:
-        utils.update_log_levels("DEBUG", console_level="ERROR", gateway="DEBUG")
-        target.debug("file only")
-        target.error("both sinks")
-        assert target.handlers[0].level == logging.DEBUG
-        assert file_handler.level == logging.DEBUG
+        # Only the gateway log is lowered to DEBUG; the other files keep INFO.
+        utils.update_log_levels(console_level="ERROR", gateway="DEBUG")
+        (proxy,) = root.handlers
+        # The queue lets a record through by the lowest level of the sinks it wraps.
+        assert proxy.level == min(sink.level for sink in proxy.handlers)
+        assert console in proxy.handlers
         assert console.level == logging.ERROR
+        gateway.debug("queued gateway debug line")
+        channel.debug("queued channel debug line")
+        channel.info("queued channel info line")
     finally:
         assert writer.stop()
-    assert output.getvalue() == "both sinks\n"
-    assert "file only" in (tmp_path / "gateway.log").read_text()
+        utils.setup_logger()
+    gateway_text = (get_gateway_logs_dir() / "gateway.log").read_text(encoding="utf-8")
+    channel_text = (get_channel_logs_dir() / "channel.log").read_text(encoding="utf-8")
+    assert "queued gateway debug line" in gateway_text
+    assert "queued channel info line" in channel_text
+    assert "queued channel debug line" not in channel_text

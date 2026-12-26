@@ -58,6 +58,9 @@ export type SpreadsheetChartSeries = {
   categories: string[];
   values: number[];
   color?: string;
+  scatterLine?: boolean;
+  scatterMarkers?: boolean;
+  scatterXDateFormat?: { format: string; date1904: boolean };
 };
 
 export type SpreadsheetChart = {

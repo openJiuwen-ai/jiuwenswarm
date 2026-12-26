@@ -6,10 +6,14 @@
 // 出参 {kind, id, pending_connectors?}。业务错误由服务端收敛为八类 ASSET_* 码
 // （上传暂存接口返回同一码表），assetIssueKey 只做码 → i18n key 映射，
 // 不做业务分支；各 kind 的差异全部留在服务端适配器层。
+import { isEnterprise } from '../edition';
 import { gatewayFetch } from '../services/gatewayFetch';
+import { buildRuntimeIdentityHeaders, getRuntimeScope } from '../services/runtimeScope';
+import { readFileAsBase64 } from '../services/enterpriseSkillUpload';
 import { webRequest } from '../services/webClient';
 import { saveBlobWithResult, type BlobSaveResult } from '../utils/desktopSave';
 import { getWebTransport } from '../utils/env';
+import { generateUuidV4 } from '../utils/uuid';
 
 export type AssetKind = 'skill' | 'skillpack' | 'agent_template' | 'agent_group' | 'plugin';
 
@@ -59,6 +63,7 @@ export class AssetTransferError extends Error {
 }
 
 const ASSET_UPLOAD_ENDPOINT = '/file-api/assets/upload-temp';
+const ASSET_DISCARD_ENDPOINT = '/file-api/assets/upload-discard';
 
 const ASSET_ERROR_KEYS = {
   ASSET_NOT_FOUND: 'assetTransfer.errors.notFound',
@@ -69,6 +74,12 @@ const ASSET_ERROR_KEYS = {
   ASSET_LIMIT_EXCEEDED: 'assetTransfer.errors.limitExceeded',
   ASSET_ALREADY_EXISTS: 'assetTransfer.errors.alreadyExists',
   ASSET_BUILTIN_READ_ONLY: 'assetTransfer.errors.builtinReadOnly',
+  ASSET_UPLOAD_DISABLED: 'assetTransfer.errors.uploadDisabled',
+  ASSET_UPLOAD_UNAUTHORIZED: 'assetTransfer.errors.uploadUnauthorized',
+  ASSET_UPLOAD_FORBIDDEN: 'assetTransfer.errors.uploadForbidden',
+  ASSET_UPLOAD_POLICY_UNAVAILABLE: 'assetTransfer.errors.uploadPolicyUnavailable',
+  ASSET_KIND_REQUIRED: 'assetTransfer.errors.kindRequired',
+  ASSET_KIND_NOT_ALLOWED: 'assetTransfer.errors.kindNotAllowed',
   // 以下码仅由前端产生：上传/下载 HTTP 阶段失败（未拿到服务端契约码），
   // HTTP 传输下桌面暂存被前提校验拒绝（stage_local 无 REST 路由），
   // 以及下载内容与服务端 sha256 不一致的完整性校验失败。
@@ -147,20 +158,23 @@ export async function exportAssetToLocalFile(
 ): Promise<BlobSaveResult> {
   const info = await requestAssetExport(params, deps);
   const doFetch = deps.fetchImpl ?? gatewayFetch;
-  let response: Response;
+  let blob: Blob;
+  let failedStatus: number | undefined;
   try {
     // Use the server-issued download URL without adding a deployment prefix.
-    response = await doFetch(info.download_url);
+    const response = await doFetch(info.download_url);
+    if (!response.ok) {
+      failedStatus = response.status;
+      throw new Error(`download failed: HTTP ${response.status}`);
+    }
+    blob = await response.blob();
   } catch (error) {
     throw new AssetTransferError(
       'ASSET_DOWNLOAD_FAILED',
       error instanceof Error ? error.message : String(error),
+      failedStatus,
     );
   }
-  if (!response.ok) {
-    throw new AssetTransferError('ASSET_DOWNLOAD_FAILED', `download failed: HTTP ${response.status}`, response.status);
-  }
-  const blob = await response.blob();
   // 完整性校验：仅当服务端给出规范 64 位十六进制 sha256 时执行；摘要缺失、
   // 形态非法或本机无 crypto.subtle（纯 HTTP 部署）时静默跳过，不阻断下载。
   const expected = (info.sha256 ?? '').trim().toLowerCase();
@@ -174,8 +188,70 @@ export async function exportAssetToLocalFile(
   return saveBlob(blob, info.filename);
 }
 
+async function deleteEnterpriseObsObject(url: string, headers: Record<string, string>, fetchImpl: typeof fetch): Promise<void> {
+  try {
+    await fetchImpl('/file-api/upload-obs', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ url }),
+    });
+  } catch {
+    // 临时对象有预签名有效期，清理失败不阻断暂存结果。
+  }
+}
+
+/** 企业版：upload-obs → assets.stage_url，返回与 upload-temp 同构的暂存路径。 */
+async function uploadEnterpriseAssetPackage(file: File, deps: AssetTransferDeps): Promise<string> {
+  if (!file.name.toLowerCase().endsWith('.zip')) {
+    throw new AssetTransferError('ASSET_INVALID_PACKAGE', 'asset packages must be .zip');
+  }
+  const doFetch = deps.fetchImpl ?? gatewayFetch;
+  const request = deps.request ?? webRequest;
+  const contentBase64 = await readFileAsBase64(file);
+  const scope = getRuntimeScope();
+  const headers = buildRuntimeIdentityHeaders(generateUuidV4(), {}, scope);
+  type UploadObsResponse = { ok?: boolean; url?: string; name?: string; error?: string; code?: string };
+  let uploaded: UploadObsResponse | null = null;
+  let status = 0;
+  try {
+    const response = await doFetch('/file-api/upload-obs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ filename: file.name, content_base64: contentBase64 }),
+    });
+    status = response.status;
+    uploaded = (await response.json().catch(() => null)) as UploadObsResponse | null;
+    if (!response.ok || !uploaded?.ok || !uploaded.url) {
+      const code = typeof uploaded?.code === 'string' && uploaded.code ? uploaded.code : 'ASSET_UPLOAD_FAILED';
+      throw new AssetTransferError(code, uploaded?.error || `upload failed: HTTP ${status}`, status);
+    }
+  } catch (error) {
+    if (error instanceof AssetTransferError) throw error;
+    throw new AssetTransferError(
+      'ASSET_UPLOAD_FAILED',
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  const objectUrl = uploaded.url as string;
+  try {
+    const staged = await request<{ path?: string }>('assets.stage_url', {
+      url: objectUrl,
+      name: uploaded.name || file.name,
+    });
+    if (typeof staged?.path !== 'string' || !staged.path) {
+      throw new AssetTransferError('ASSET_UPLOAD_FAILED', 'assets.stage_url response missing path');
+    }
+    return staged.path;
+  } finally {
+    await deleteEnterpriseObsObject(objectUrl, headers, doFetch);
+  }
+}
+
 /** 上传资产包到受控暂存目录（TTL 1 小时），返回供 assets.import 使用的服务端路径。 */
 export async function uploadAssetPackage(file: File, deps: AssetTransferDeps = {}): Promise<string> {
+  if (isEnterprise()) {
+    return uploadEnterpriseAssetPackage(file, deps);
+  }
   // 与技能上传（/file-api/skills/upload-temp）同规：经 gatewayFetch 携带网关上下文。
   const doFetch = deps.fetchImpl ?? gatewayFetch;
   const form = new FormData();
@@ -244,12 +320,42 @@ export async function importAssetFromPath(
   return request<AssetImportResult>('assets.import', query);
 }
 
-/** 上传 + 导入：本地选包 → upload-temp → assets.import；kind 缺省时由服务端嗅探。 */
+/** 回收两阶段导入的暂存包（幂等）：导入成功或失败后暂存 zip 均不再复用，
+ *  服务端按受控上传根布局校验后整目录删除；请求失败由服务端 TTL 兜底，
+ *  不打断用户流程（与技能上传 discard 同规，#8399）。
+ *  企业版用户面 Gateway 没有该路由：导入终态由 AgentServer 在 import_asset 中删除暂存包，
+ *  未发起导入的暂存包由 TTL 回收，因此直接跳过。 */
+export async function discardAssetPackage(path: string, deps: AssetTransferDeps = {}): Promise<void> {
+  if (isEnterprise()) return;
+  const doFetch = deps.fetchImpl ?? gatewayFetch;
+  try {
+    const response = await doFetch(ASSET_DISCARD_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
+    if (!response.ok) {
+      console.warn(`discard asset upload failed: HTTP ${response.status}`);
+    }
+  } catch (error) {
+    console.warn('discard asset upload failed', error);
+  }
+}
+
+/** 上传 + 导入：本地选包 → upload-temp → assets.import；kind 缺省时由服务端嗅探。
+ *  导入终态（成功或失败）后回收暂存包，避免失败路径残留到 TTL（#8399）；
+ *  当前无调用方（两阶段导入 UI 均拆步走 uploadAssetPackage/stageLocalAssetPackage
+ *  + importAssetFromPath，终态回收由 AgentGroupUploadDialog finally 显式完成）。 */
 export async function importAssetFromFile(
   file: File,
   kind?: AssetKind,
   deps: AssetTransferDeps = {},
 ): Promise<AssetImportResult> {
   const path = await uploadAssetPackage(file, deps);
-  return importAssetFromPath(path, kind, deps);
+  try {
+    return await importAssetFromPath(path, kind, deps);
+  } finally {
+    // best-effort 且幂等：与 UI 层的显式回收重复调用返回 discarded=false，无副作用
+    void discardAssetPackage(path, deps);
+  }
 }

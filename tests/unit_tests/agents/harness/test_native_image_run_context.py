@@ -29,7 +29,7 @@ def _context_engine():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["text", "native", "tool"])
 @pytest.mark.parametrize("work_image_rail", [False, True], ids=["code", "work"])
-async def test_model_window_renders_user_message_xml(route, work_image_rail, tmp_path):
+async def test_model_window_preserves_plain_user_text_and_context(route, work_image_rail, tmp_path):
     image_path = tmp_path / 'a & b.png'
     image_path.write_bytes(b"image bytes")
     image = _image(str(image_path))
@@ -73,7 +73,7 @@ async def test_model_window_renders_user_message_xml(route, work_image_rail, tmp
 
     sent_system, old_sent, sent, sent_reminder = window.get_messages()
     old_text = old_sent.content
-    assert ElementTree.fromstring(old_text).findtext("content") == "旧消息"
+    assert old_text.endswith("\n\n旧消息")
     assert sent_system.content == system.content
     assert sent_reminder.content == reminder.content
     assert history_query.content == prepared["query"]
@@ -85,11 +85,17 @@ async def test_model_window_renders_user_message_xml(route, work_image_rail, tmp
         text = text_part["text"]
     else:
         text = sent.content
-    root = ElementTree.fromstring(text)
-    assert root.tag == "user_message"
-    assert root.attrib["source"] == "web"
-    assert root.attrib["preferred_response_language"] == "match"
-    assert root.findtext("content") == raw
+    assert text.endswith("\n\n" + raw)
+    root = ElementTree.fromstring(text.removesuffix("\n\n" + raw))
+    assert root.tag == "request_context"
+    assert "source" not in root.attrib
+    assert root.attrib["type"] == "user input"
+    assert root.attrib["origin_kind"] == "external_user_authored"
+    assert "timestamp" not in root.attrib
+    assert "preferred_response_language" not in root.attrib
+    assert root.find("content") is None
+    assert '"timestamp":' in history_query.content
+    assert '"preferred_response_language": "auto"' in history_query.content
     assert root.findtext("skills_to_use/skill") == "docx"
     assert root.find("files_updated_by_user/file").attrib["filename"] == "req & notes.md"
     images = root.findall("images/image")
@@ -111,7 +117,7 @@ async def test_user_message_projection_does_not_change_another_context_on_the_sa
     prompts.ensure_multimodal_image_window_mutator(first, [], context_engine=engine, render_user_xml=True)
     first_window = await first.get_context_window(run_processors=False)
     second_window = await second.get_context_window(run_processors=False)
-    assert ElementTree.fromstring(first_window.context_messages[-1].content).findtext("content") == "hello"
+    assert first_window.context_messages[-1].content.endswith("\n\nhello")
     assert second_window.context_messages[-1].content == original
 
     prompts.ensure_multimodal_image_window_mutator(first, [], context_engine=engine)
@@ -119,17 +125,71 @@ async def test_user_message_projection_does_not_change_another_context_on_the_sa
     assert first_window.context_messages[-1].content == original
 
 
-def test_plain_user_xml_omits_empty_blocks_and_preserves_automation_message():
-    turn = UserTurn(text="hello", channel="web", language="en", files={}, origin_kind="external_user_authored")
+def test_image_reference_falls_back_to_url_when_local_format_is_filtered():
+    url = "https://example.org/a.bmp"
+    files = {"uploaded_images": [{"path": "/uploads/a.bmp", "url": url, "filename": "a.bmp"}]}
+    turn = UserTurn(
+        text="describe", channel="web", language="en", files=files, origin_kind="external_user_authored",
+    )
+    window = SimpleNamespace(context_messages=[UserMessage(content=turn.render())])
+    projected, injected = prompts.prepare_multimodal_image_context_window(window, [], render_user_xml=True)
+    text = projected.context_messages[0].content
+    root = ElementTree.fromstring(text.removesuffix("\n\ndescribe"))
+    assert root.find("images/image").attrib == {"url": url, "filename": "a.bmp"}
+    assert injected == 0
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_model_window_preserves_remote_image_reference(mixed):
+    url = "https://httpbin.org/image/png?x=1&y=2"
+    remote = {"url": url, "filename": 'a & "b".png'}
+    items = [remote, remote, {"url": "file:///private.png"}, {"url": "https://[invalid"}]
+    if mixed:
+        items.append({"path": "/uploads/local.png", "url": "https://example.org/ignored.png"})
+        items.append({"url": "https://example.org/last.png"})
+    turn = UserTurn(
+        text="识别这张图", channel="web", language="zh",
+        files={"uploaded_images": items}, origin_kind="external_user_authored",
+    )
+    original = turn.render()
+    user = UserMessage(content=original)
+    window = SimpleNamespace(context_messages=[user])
+
+    projected, injected = prompts.prepare_multimodal_image_context_window(window, [], render_user_xml=True)
+
+    text = projected.context_messages[0].content
+    root = ElementTree.fromstring(text.removesuffix("\n\n识别这张图"))
+    images = [node.attrib for node in root.findall("images/image")]
+    assert images[0] == remote
+    if mixed:
+        assert images[1] == {"filename": "local.png", "path": "/uploads/local.png", "mime_type": "image/png"}
+        assert images[2] == {"url": "https://example.org/last.png"}
+    assert len(images) == (3 if mixed else 1)
+    assert injected == 0
+    assert user.content == original
+
+
+@pytest.mark.parametrize(("response_language", "language_attribute"), [
+    (None, ""),
+    ("match", ""),
+    ("en", ' preferred_response_language="en"'),
+    ("zh", ' preferred_response_language="zh"'),
+])
+def test_plain_user_text_omits_source_and_preserves_automation_message(response_language, language_attribute):
+    turn = UserTurn(
+        text="hello", channel="web", language="en", files={}, origin_kind="external_user_authored",
+        envelope_response_language=response_language,
+    )
     user = UserMessage(content=turn.render())
     automation = UserMessage(content=UserTurn(text="scheduled", channel="cron", language="en", files={}).render())
     window = SimpleNamespace(context_messages=[user, automation])
 
     projected, injected = prompts.prepare_multimodal_image_context_window(window, [], render_user_xml=True)
 
-    root = ElementTree.fromstring(projected.context_messages[0].content)
-    assert [child.tag for child in root] == ["content"]
-    assert root.findtext("content") == "hello"
+    assert projected.context_messages[0].content == (
+        '<request_context type="user input" origin_kind="external_user_authored"'
+        f'{language_attribute} />\n\nhello'
+    )
     assert projected.context_messages[1] is automation
     assert injected == 0
 

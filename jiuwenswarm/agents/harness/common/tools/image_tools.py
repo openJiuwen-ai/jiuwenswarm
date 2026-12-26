@@ -5,20 +5,21 @@ import logging
 import os
 import random
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 from openai import OpenAI
-from openjiuwen.core.foundation.tool import McpServerConfig, tool
+from openjiuwen.core.foundation.tool import McpServerConfig, ToolCard, tool
+from openjiuwen.core.foundation.tool.base import Tool
 from openjiuwen.core.runner import Runner
 import requests
 
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
+from jiuwenswarm.agents.harness.common.tools import gen_toolkits
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
-    apply_image_gen_model_config_from_yaml,
-    apply_vision_model_config_from_yaml,
-    _get_model_config,
+    resolve_multimodal_connection,
 )
 from jiuwenswarm.agents.harness.common.tools.ssl_config import get_requests_verify
 
@@ -98,28 +99,13 @@ class _RetryExecutor:
 
 
 def _get_vision_api_credentials():
-    k = os.environ.get("VISION_API_KEY") or os.environ.get("API_KEY", "")
-    b = os.environ.get("VISION_API_BASE") or os.environ.get("API_BASE", "")
-    m = os.environ.get("VISION_MODEL_NAME") or "gpt-4o"
+    from jiuwenswarm.common.config import get_config
+
+    resolved = resolve_multimodal_connection(get_config() or {}, "vision")
+    k = resolved["api_key"]
+    b = resolved["api_base"]
+    m = resolved["model_name"] or "gpt-4o"
     return k, b, m
-
-
-def _get_image_gen_api_credentials():
-    """Get image generation API credentials from environment variables.
-
-    Default provider: DashScope
-    Default api_base: https://dashscope.aliyuncs.com/api/v1
-    Default model: wanx-v1
-    """
-    k = os.environ.get("IMAGE_GEN_API_KEY") or os.environ.get("API_KEY", "")
-    b = (
-        os.environ.get("IMAGE_GEN_API_BASE")
-        or os.environ.get("API_BASE", "")
-        or "https://dashscope.aliyuncs.com/api/v1"
-    )
-    m = os.environ.get("IMAGE_GEN_MODEL_NAME") or "wanx-v1"
-    p = os.environ.get("IMAGE_GEN_PROVIDER") or "DashScope"
-    return k, b, m, p
 
 
 def _make_sandbox_error_msg() -> str:
@@ -328,12 +314,6 @@ def _build_vqa_prompt(ocr_result: str, question: str) -> str:
     ),
 )
 async def visual_question_answering(image_path_or_url: str, question: str) -> str:
-    from jiuwenswarm.common.config import get_config
-    try:
-        apply_vision_model_config_from_yaml(get_config())
-    except Exception:
-        logger.debug("Failed to apply vision model config from yaml", exc_info=True)
-
     vision_api_key, vision_api_base, vision_model = _get_vision_api_credentials()
     logger.info("[visual_question_answering] using model: %s (api_base: %s)", vision_model, vision_api_base)
 
@@ -345,7 +325,42 @@ async def visual_question_answering(image_path_or_url: str, question: str) -> st
     return f"OCR results:\n{ocr_out}\n\nVQA result:\n{vqa_out}"
 
 
-async def _invoke_model_image_generation(prompt: str, size: str = "1024x1024", quality: str = "standard") -> dict:
+@dataclass(frozen=True)
+class ImageGenRuntimeConfig:
+    api_key: str
+    api_base: str
+    model: str
+    provider: str
+    endpoint_profile: str = ""
+    verify_ssl: Any = True
+    ssl_cert: Any = None
+    timeout: Any = 1800
+
+
+def resolve_image_gen_runtime_config(
+    config_base: dict[str, Any] | None,
+) -> ImageGenRuntimeConfig | None:
+    resolved = resolve_multimodal_connection(config_base, "image_gen")
+    if not resolved["api_key"]:
+        return None
+    return ImageGenRuntimeConfig(
+        api_key=resolved["api_key"],
+        api_base=resolved["api_base"] or "https://dashscope.aliyuncs.com/api/v1",
+        model=resolved["model_name"] or "wanx-v1",
+        provider=resolved["provider"] or "DashScope",
+        endpoint_profile=str(resolved.get("endpoint_profile") or ""),
+        verify_ssl=resolved.get("verify_ssl", True),
+        ssl_cert=resolved.get("ssl_cert"),
+        timeout=resolved.get("timeout", 1800),
+    )
+
+
+async def _invoke_model_image_generation(
+    prompt: str,
+    size: str = "1024x1024",
+    quality: str = "standard",
+    runtime_config: ImageGenRuntimeConfig | None = None,
+) -> dict:
     """
     Generate image using internal Model class (DashScope, etc.).
 
@@ -359,32 +374,34 @@ async def _invoke_model_image_generation(prompt: str, size: str = "1024x1024", q
     """
     from openjiuwen.core.foundation.llm import ModelClientConfig, Model, UserMessage, ModelRequestConfig
 
-    # 与主链路（apply_image_gen_model_config_from_yaml）同源：直接读 config.yaml
-    # 的 models.image_gen.model_client_config，避免与主链路配置脱节。
-    from jiuwenswarm.common.config import get_config
-    mc = _get_model_config(get_config() or {}, "image_gen")
-    api_key = str(mc.get("api_key") or os.getenv("IMAGE_GEN_API_KEY") or os.getenv("API_KEY") or "").strip()
-    api_base = str(
-        mc.get("api_base")
-        or os.getenv("IMAGE_GEN_API_BASE")
-        or os.getenv("API_BASE")
-        or "https://dashscope.aliyuncs.com/api/v1"
-    ).strip()
+    if runtime_config is None:
+        return {"error": "[ERROR]: IMAGE_GEN_API_KEY or API_KEY is not configured for image generation."}
+    api_key = runtime_config.api_key
+    api_base = runtime_config.api_base
     if not api_key:
         return {"error": "[ERROR]: IMAGE_GEN_API_KEY or API_KEY is not configured for image generation."}
 
-    model = str(mc.get("model_name") or mc.get("model") or os.getenv("IMAGE_GEN_MODEL_NAME") or "wanx-v1").strip()
-    provider = str(mc.get("client_provider") or mc.get("model_provider")
-                   or os.getenv("IMAGE_GEN_PROVIDER") or "DashScope").strip()
+    model = runtime_config.model
+    provider = runtime_config.provider
     # 新声明下 DashScope 不再是独立 client_provider，而是 OpenAI + endpoint_profile=dashscope。
     # 兼容旧 IMAGE_GEN_PROVIDER=DashScope：归一为 OpenAI 并补 dashscope profile。
     # 缺少 endpoint_profile=dashscope 时 OpenAIModelClient 会拒绝生图(方案 8.6)。
-    endpoint_profile = str(mc.get("endpoint_profile") or "").strip().lower()
+    endpoint_profile = str(runtime_config.endpoint_profile or "").strip().lower()
+    mc = {
+        "verify_ssl": runtime_config.verify_ssl,
+        "ssl_cert": runtime_config.ssl_cert,
+        "timeout": runtime_config.timeout,
+    }
     if provider in ("DashScope", "dashscope"):
         provider = "OpenAI"
         endpoint_profile = endpoint_profile or "dashscope"
+    elif provider.lower() == "openai" and not endpoint_profile:
+        if gen_toolkits.backend_from_protocol("", api_base) == gen_toolkits.DASHSCOPE:
+            endpoint_profile = "dashscope"
 
     try:
+        if endpoint_profile == "dashscope":
+            api_base = gen_toolkits.dashscope_generation_base(api_base)
         _mcc_kwargs: dict[str, Any] = dict(
             client_id="image_gen_client",
             client_provider=provider,
@@ -469,49 +486,78 @@ async def _invoke_model_image_generation(prompt: str, size: str = "1024x1024", q
         return {"error": f"[ERROR]: Image generation failed: {ex}"}
 
 
-@tool(
-    name="generate_image",
-    description=(
-        "Generate an image from a text description using AI image generation models. "
-        "Use this tool when the user wants to create an image based on a text prompt. "
-        "Returns the path to the saved generated image file."
-    ),
+_GENERATE_IMAGE_DESCRIPTION = (
+    "Generate an image from a text description using AI image generation models. "
+    "Use this tool when the user wants to create an image based on a text prompt. "
+    "Returns the path to the saved generated image file."
 )
-async def generate_image(
+_GENERATE_IMAGE_INPUT_PARAMS = {
+    "type": "object",
+    "properties": {
+        "prompt": {
+            "type": "string",
+            "description": "Text description of the image to generate",
+        },
+        "size": {
+            "type": "string",
+            "description": 'Image size, options: "256x256", "512x512", "1024x1024", "1792x1024", "1024x1792"',
+            "default": "1024x1024",
+        },
+        "quality": {
+            "type": "string",
+            "description": 'Image quality, "standard" or "hd"',
+            "default": "standard",
+        },
+        "save_dir": {
+            "type": "string",
+            "nullable": True,
+            "description": 'Optional directory to save the image (defaults to "generated_images")',
+            "default": None,
+        },
+    },
+    "additionalProperties": False,
+    "title": "generate image",
+    "required": ["prompt"],
+}
+
+
+def _owned_generate_image_card(agent_id: str | None) -> ToolCard:
+    card = ToolCard(
+        name="generate_image",
+        description=_GENERATE_IMAGE_DESCRIPTION,
+        input_params=_GENERATE_IMAGE_INPUT_PARAMS,
+        stateless=False,
+    )
+    if agent_id:
+        card.id = f"{card.name}_{agent_id}"
+    return card
+
+
+async def _generate_image_with_runtime(
     prompt: str,
+    *,
     size: str = "1024x1024",
     quality: str = "standard",
     save_dir: str | None = None,
+    runtime_config: ImageGenRuntimeConfig,
 ) -> str:
-    """
-    Generate an image from text description.
+    logger.info(
+        "[generate_image] using model: %s, provider: %s, size: %s, quality: %s",
+        runtime_config.model,
+        runtime_config.provider,
+        size,
+        quality,
+    )
 
-    Args:
-        prompt: Text description of the image to generate
-        size: Image size, options: "256x256", "512x512", "1024x1024", "1792x1024", "1024x1792"
-        quality: Image quality, "standard" or "hd"
-        save_dir: Optional directory to save the image (defaults to "generated_images")
-
-    Returns:
-        Path to the generated image file or error message
-    """
-    from jiuwenswarm.common.config import get_config
-    try:
-        apply_image_gen_model_config_from_yaml(get_config())
-    except Exception:
-        logger.debug("Failed to apply image_gen model config from yaml", exc_info=True)
-
-    _, _, model, provider = _get_image_gen_api_credentials()
-    logger.info("[generate_image] using model: %s, provider: %s, size: %s, quality: %s", model, provider, size, quality)
-
-    result = await _invoke_model_image_generation(prompt, size=size, quality=quality)
+    result = await _invoke_model_image_generation(
+        prompt, size=size, quality=quality, runtime_config=runtime_config
+    )
 
     if "error" in result:
         return result["error"]
 
     image_path = result["image_path"]
 
-    # Move to custom save directory if specified
     if save_dir:
         save_path = Path(save_dir)
         save_path.mkdir(parents=True, exist_ok=True)
@@ -533,3 +579,42 @@ async def generate_image(
         response_parts.append(f"Original URL: {original_url}")
 
     return "\n".join(response_parts)
+
+
+class GenerateImageTool(Tool):
+    """Session-owned image generation tool with baked model credentials."""
+
+    def __init__(
+        self,
+        image_gen_config: ImageGenRuntimeConfig | None = None,
+        agent_id: str | None = None,
+    ):
+        super().__init__(_owned_generate_image_card(agent_id))
+        self.image_gen_config = image_gen_config
+
+    async def invoke(self, inputs: dict[str, Any], **kwargs) -> str:
+        _ = kwargs
+        runtime_config = self.image_gen_config
+        if runtime_config is None:
+            return "[ERROR]: IMAGE_GEN_API_KEY or API_KEY is not configured for image generation."
+        payload = dict(inputs or {})
+        return await _generate_image_with_runtime(
+            str(payload.get("prompt") or ""),
+            size=str(payload.get("size") or "1024x1024"),
+            quality=str(payload.get("quality") or "standard"),
+            save_dir=payload.get("save_dir"),
+            runtime_config=runtime_config,
+        )
+
+    async def stream(self, inputs: dict[str, Any], **kwargs) -> AsyncIterator[Any]:
+        yield await self.invoke(inputs, **kwargs)
+
+
+def create_generate_image_tool(
+    image_gen_config: ImageGenRuntimeConfig | None,
+    agent_id: str | None = None,
+) -> GenerateImageTool:
+    return GenerateImageTool(
+        image_gen_config,
+        agent_id=agent_id,
+    )

@@ -24,11 +24,9 @@ logger = logging.getLogger(__name__)
 
 
 def _t(message_id: str, **params: Any) -> str:
-    from jiuwenswarm.enterprise.config.preferred_language import (
-        resolve_preferred_language,
-    )
+    from jiuwenswarm.common.i18n import resolved_runtime_language
 
-    return t(message_id, language=resolve_preferred_language(), **params)
+    return t(message_id, language=resolved_runtime_language(), **params)
 
 # 群聊模式标记：群聊中禁止 write_memory / edit_memory
 _GROUP_CHAT_MODE: contextvars.ContextVar[bool] = contextvars.ContextVar(

@@ -30,6 +30,8 @@ from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ExtensionInstallState,
 )
 
+# gateway 已移除未接线的 bundle mutation helpers（!1139），本地 AgentServer 仍在生产代码中使用；
+# 这里只校验两边都保留的公共方法签名。
 _PUBLIC_METHODS = (
     "get",
     "packages",
@@ -41,14 +43,10 @@ _PUBLIC_METHODS = (
     "remove",
     "bundles",
     "get_bundle",
-    "active_bundle",
-    "activate_bundle",
     "deactivate_bundle",
     "bundle_members",
     "get_bundle_member",
-    "upsert_bundle_member",
     "mark_bundle_member",
-    "remove_bundle_member",
     "remove_bundle_members",
     "active_instance",
     "reconcile_claims",
@@ -58,15 +56,6 @@ _PUBLIC_METHODS = (
     "upsert_bundle",
     "remove_bundle",
 )
-
-# Fields Swarm already shares while the pinned Gateway copy (d9017d00) predates
-# them. This is a temporary pin gap, not a contract: once the pin is bumped the
-# filtered comparison above fails and this entry must be removed.
-_PINNED_GATEWAY_MISSING_FIELDS: dict[type, set[str]] = {
-    ExtensionInstallRecord: {"update_time"},
-    ExtensionBundleRecord: {"update_time"},
-}
-
 
 @pytest.mark.parametrize(
     ("local", "shared"),
@@ -81,35 +70,21 @@ def test_shared_install_state_types_match(local, shared) -> None:
     if inspect.isclass(local) and hasattr(local, "__dataclass_fields__"):
         local_fields = [field.name for field in fields(local)]
         shared_fields = [field.name for field in fields(shared)]
-        pending = _PINNED_GATEWAY_MISSING_FIELDS.get(local, set())
-        assert pending <= set(local_fields)
-        assert [
-            name for name in local_fields if name not in pending
-        ] == shared_fields, (
-            "install state drifted beyond the pinned Gateway gap; bump the "
-            "agent-gateway pin and drop the matching _PINNED_GATEWAY_MISSING_FIELDS entry"
-        )
+        assert local_fields == shared_fields
     else:
         for name in _PUBLIC_METHODS:
             assert inspect.signature(getattr(local, name)) == inspect.signature(getattr(shared, name))
 
 
-def test_active_bundle_round_trips_in_both_stores(tmp_path) -> None:
-    for index, (bundle_type, store_type) in enumerate(
-        (
-            (ExtensionBundleRecord, ExtensionInstallState),
-            (GatewayBundleRecord, GatewayInstallState),
-        )
-    ):
-        store = store_type.for_install_dir(tmp_path / str(index))
-        store.upsert_bundle(bundle_type("demo.bundle", "1.0.0", "user", active=True))
-        store.upsert_bundle(bundle_type("demo.bundle", "1.0.1", "user", active=True))
-
-        store.activate_bundle("demo.bundle", "1.0.1")
-
-        assert store.active_bundle("demo.bundle").version == "1.0.1"
-        assert store.get_bundle("demo.bundle", "1.0.0").active is False
-        assert store.get_bundle("demo.bundle", "1.0.1").active is True
+def test_active_bundle_round_trips_in_local_store(tmp_path) -> None:
+    # gateway 已移除 active_bundle / activate_bundle（!1139），仅本地 AgentServer 仍提供。
+    store = ExtensionInstallState.for_install_dir(tmp_path)
+    store.upsert_bundle(ExtensionBundleRecord("demo.bundle", "1.0.0", "user", active=True))
+    store.upsert_bundle(ExtensionBundleRecord("demo.bundle", "1.0.1", "user", active=True))
+    store.activate_bundle("demo.bundle", "1.0.1")
+    assert store.active_bundle("demo.bundle").version == "1.0.1"
+    assert store.get_bundle("demo.bundle", "1.0.0").active is False
+    assert store.get_bundle("demo.bundle", "1.0.1").active is True
 
 
 def test_bundle_status_vocabulary_matches_across_hosts(tmp_path) -> None:

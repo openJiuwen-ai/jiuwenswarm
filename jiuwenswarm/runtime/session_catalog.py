@@ -13,6 +13,7 @@ from agent_gateway.common.mode_matrix import (
     is_single_agent_mode,
     is_team_mode,
 )
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 
 _DEFAULT_LIMIT = 20
 _MAX_LIMIT = 200
@@ -158,6 +159,8 @@ def _safe_text(value: Any) -> str:
 
 
 def _single_agent_mode(value: object) -> str:
+    if is_normal_mode(value):
+        return NORMAL_MODE
     normalized = deprecate_mode(value)
     mode = normalized.strip() if isinstance(normalized, str) else ""
     return mode if mode and is_single_agent_mode(mode) else ""

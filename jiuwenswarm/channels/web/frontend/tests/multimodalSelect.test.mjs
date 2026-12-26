@@ -18,6 +18,23 @@ await build({
 });
 const { Select } = await import('../node_modules/.cache/multimodal-select.mjs');
 const options = [{ value: 'vision', label: 'Images' }, { value: 'audio', label: 'Audio' }];
+
+for (const allowReselect of [false, true]) {
+  test(`single selection repeats its callback only when allowReselect is ${allowReselect}`, async () => {
+    const root = createRoot(document.getElementById('root'));
+    const received = [];
+    try {
+      await act(async () => root.render(createElement(Select, {
+        options, value: 'vision', allowReselect, onChange: (value) => received.push(value),
+      })));
+      await act(async () => document.querySelector('[data-testid="ui-select-trigger"]').click());
+      await act(async () => document.querySelector('[role="option"][data-variant="vision"]').click());
+      assert.deepEqual(received, allowReselect ? ['vision'] : []);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+}
 async function key(element, value) {
   await act(async () => element.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
     key: value, bubbles: true, cancelable: true,

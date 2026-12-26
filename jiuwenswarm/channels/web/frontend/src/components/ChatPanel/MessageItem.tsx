@@ -13,15 +13,26 @@ import { useState, useCallback, useContext, useEffect, useRef, useMemo, memo } f
 import type { ReactNode } from 'react';
 import {
   Check,
+  ChevronRight,
+  CircleMinus,
   Copy,
   GitFork,
   Info,
+  LoaderCircle,
+  Package,
+  Server,
   Square,
   Target,
   Volume2,
+  Wrench,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { contextCompressionElapsedText, contextCompressionInterruptedText, contextCompressionRunningText } from '../../utils/contextCompression';
+import {
+  contextCompressionElapsedText,
+  contextCompressionInterruptedText,
+  contextCompressionRunningText,
+  contextCompressionTerminalText,
+} from '../../utils/contextCompression';
 import { useContextCompressionElapsed } from '../../hooks/useCompressionElapsed';
 import {
   Message,
@@ -31,6 +42,7 @@ import {
   WebError,
 } from '../../types';
 import { StreamingContent } from './StreamingContent';
+import { CollapsibleMessage } from './CollapsibleMessage';
 import { FileDownloadMediaPreviewContext } from './FileDownloadMediaPreviewContext';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { ToolCallDisplay } from './ToolCallDisplay';
@@ -49,22 +61,33 @@ import { MarkdownRenderer } from '../../components/MarkdownRenderer';
 import { isTeamP2PMessageToUser, parseTeamEventMessage } from './teamEventUtils';
 import { memberNameFromMessageId } from '../../features/teamLeaderMessages';
 import { MENTION_ESCAPE } from '../teamArea/memberConversation';
-import { TeamMemberAvatar } from '../TeamMemberAvatar';
+import { TeamLeaderAvatar, TeamMemberAvatar, TimelineAvatar } from '../TeamMemberAvatar';
 import { isTeamLeaderMember } from '../../utils/teamMemberAvatar';
 import { AgentAvatar } from '../AgentAvatar';
 import { fileArtifactId } from '../ArtifactsPanel';
 import { openArtifactPanel } from '../../features/teamPanelState';
 import { openSingleAgentPanel } from '../../features/singleAgentPanelState';
-import { WebUIHost } from '../../features/webui';
+import { WebUIHost, type WebUIHostProps } from '../../features/webui';
 import { openFileInDesktopBrowser } from '../../features/desktopBrowserFile';
 import { executeDesktopSave, type DesktopSaveApiResult } from '../../utils/desktopSave';
 import { FileIcon } from '../FileIcon';
 import { isEnterprise } from '../../edition';
 import { fileDownloadHead, prepareFileDownload } from '../../services/fileDownload';
+import { isManagerLoginRedirectPending } from '../../auth/manager/authSession';
 import { useAgentCatalogStore } from '../../stores/agentCatalogStore';
 import skillPackageIcon from '../../assets/skill.svg';
 import { webRequest } from '../../services/webClient';
-import { conversationKey, useChatStore } from '../../stores/chatStore';
+import {
+  runMcpCommandWithFeedback,
+  type McpCommandPayload,
+  type McpToolItem,
+} from './slashCommands/registry';
+import {
+  shouldExecuteRegisteredSlashCommand,
+  supportsWebSlashCommands,
+  type SlashCommandExecutionOptions,
+} from './slashCommands/semantics';
+import { conversationKey, parseConversationKey, useChatStore } from '../../stores/chatStore';
 import { useTeamSelectorStore } from '../../stores/teamSelectorStore';
 import { resolveOrganizationTeamIdentity, resolveOrganizationTeamLabel } from '../../features/teamOrganization/teamIdentity';
 import {
@@ -138,8 +161,446 @@ function CompactCommandDivider({ output }: { output: string }) {
   );
 }
 
+/** 工具名 + 说明列表；说明缺失时隐藏该行。 */
+function McpToolsList({ tools }: { tools: McpToolItem[] }) {
+  return (
+    <div className="chat-mcp-list" data-testid="chat-panel-mcp-tools-list">
+      {tools.map((tool) => {
+        const desc = tool.description?.trim();
+        return (
+          <div
+            key={tool.name}
+            className="chat-mcp-tool-row"
+            data-testid="chat-panel-mcp-tool-row"
+            data-variant={tool.name}
+          >
+            <span className="chat-mcp-tool-row__dot" aria-hidden="true">
+              <Wrench size={13} strokeWidth={2} />
+            </span>
+            <div className="chat-mcp-tool-row__main">
+              <div
+                className="chat-mcp-tool-row__name"
+                data-testid="chat-panel-mcp-tool-row-name"
+              >
+                {tool.name}
+              </div>
+              {desc && (
+                <div
+                  className="chat-mcp-tool-row__desc"
+                  data-testid="chat-panel-mcp-tool-row-description"
+                >
+                  {desc}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** /mcp 命令请求期间的占位卡片，拿到结果后原地替换为结果卡片。 */
+function McpLoadingCommandOutput({ command }: { command: string }) {
+  const { t } = useTranslation();
+  return (
+    <div
+      className="flex justify-center my-2 animate-fade-in"
+      data-testid="chat-panel-mcp-command-output"
+    >
+      <article
+        className="chat-mcp-card"
+        data-testid="chat-panel-mcp-card"
+        data-variant="loading"
+        aria-busy="true"
+      >
+        <div className="chat-mcp-loading" role="status" aria-live="polite">
+          <span className="chat-mcp-loading__spinner" aria-hidden="true">
+            <LoaderCircle size={18} className="chat-mcp-spinner" />
+          </span>
+          <div className="chat-mcp-loading__text">
+            <div
+              className="chat-mcp-loading__title"
+              data-testid="chat-panel-mcp-loading-title"
+            >
+              {t('chat.slash.mcpLoading')}
+            </div>
+            <div
+              className="chat-mcp-loading__command"
+              data-testid="chat-panel-mcp-loading-command"
+            >
+              {command}
+            </div>
+          </div>
+        </div>
+      </article>
+    </div>
+  );
+}
+
+/** 仅无名 `/mcp show` 的已启用服务列表支持点击查看详情；`/mcp` 与 `/mcp list` 不可点击。 */
+function isMcpShowListCommand(command: string): boolean {
+  const tokens = command.trim().split(/\s+/);
+  return tokens.length === 2
+    && tokens[0].toLowerCase() === '/mcp'
+    && tokens[1].toLowerCase() === 'show';
+}
+
+/**
+ * /mcp 结构化结果卡片：list 列表、show 详情字段网格、list_tools 工具列表。
+ * 旧历史消息没有 mcpCommandResult 时仍走上面的纯文本分支。
+ */
+function McpStructuredCommandOutput({
+  payload,
+  command,
+  sessionId,
+}: {
+  payload: McpCommandPayload;
+  command: string;
+  sessionId: string;
+}) {
+  const { t } = useTranslation();
+  const mode = useSessionStore((s) => s.runtimes[sessionId]?.mode ?? 'agent');
+  const allowOpenDetail = isMcpShowListCommand(command) && supportsWebSlashCommands(mode, isEnterprise());
+  const [pendingServer, setPendingServer] = useState<string | null>(null);
+
+  const handleOpenDetail = useCallback(async (serverName: string) => {
+    if (pendingServer) return;
+    if (!sessionId) return;
+    const currentMode = useSessionStore.getState().runtimes[sessionId]?.mode ?? 'agent';
+    // 与 InputArea 提交链路同一套门控：个人版 team / 命令目录未勾选 show 时不触发请求。
+    const enterprise = isEnterprise();
+    let options: SlashCommandExecutionOptions = {};
+    if (enterprise) {
+      let allowedArgs: string[] | null | undefined;
+      try {
+        const catalog = await webRequest<{ commands?: { name: string; allowed_args?: string[] }[] }>(
+          'commands.list',
+          { work_mode: currentMode },
+          { timeoutMs: 15000 },
+        );
+        const meta = (catalog.commands ?? []).find((c) => c.name.toLowerCase() === 'mcp');
+        allowedArgs = meta ? meta.allowed_args : null;
+      } catch {
+        allowedArgs = undefined;
+      }
+      options = { enterprise: true, allowedArgs };
+    }
+    if (!shouldExecuteRegisteredSlashCommand('mcp', `show ${serverName}`, currentMode, options)) return;
+    setPendingServer(serverName);
+    try {
+      await runMcpCommandWithFeedback(
+        {
+          addMessage: useChatStore.getState().addMessage,
+          updateMessage: useChatStore.getState().updateMessage,
+        },
+        sessionId,
+        currentMode,
+        `/mcp show ${serverName}`,
+        { action: 'show', name: serverName },
+      );
+    } finally {
+      setPendingServer(null);
+    }
+  }, [pendingServer, sessionId]);
+
+  const formatTransport = (transport?: string): string => {
+    const normalized = (transport ?? '').trim().toLowerCase();
+    if (normalized === 'sse') return t('chat.slash.mcpTransportSse');
+    if (normalized === 'stdio') return t('chat.slash.mcpTransportStdio');
+    if (normalized === 'http' || normalized === 'streamable_http' || normalized === 'streamable-http') {
+      return t('chat.slash.mcpTransportHttp');
+    }
+    return transport?.trim() || '—';
+  };
+
+  const renderHeader = (
+    icon: ReactNode,
+    title: string,
+    count: number | null,
+    summary?: ReactNode,
+  ) => (
+    <header className="chat-mcp-card__header" data-testid="chat-panel-mcp-card-header">
+      <span className="chat-mcp-card__icon" aria-hidden="true">
+        {icon}
+      </span>
+      <div className="chat-mcp-card__heading">
+        <h2 className="chat-mcp-card__title" data-testid="chat-panel-mcp-card-title">
+          {title}
+        </h2>
+        {count !== null && (
+          <span className="chat-mcp-card__count" data-testid="chat-panel-mcp-card-count">
+            {count}
+          </span>
+        )}
+        <span className="chat-mcp-card__chip" data-testid="chat-panel-mcp-card-command">
+          {command}
+        </span>
+      </div>
+      {summary ? <div className="chat-mcp-card__summary">{summary}</div> : null}
+    </header>
+  );
+
+  const renderEmpty = (title: string, subtitle?: string) => (
+    <div className="chat-mcp-empty" data-testid="chat-panel-mcp-empty">
+      <span className="chat-mcp-empty__icon" aria-hidden="true">
+        <CircleMinus size={17} strokeWidth={1.8} />
+      </span>
+      <div className="chat-mcp-empty__title" data-testid="chat-panel-mcp-empty-title">
+        {title}
+      </div>
+      {subtitle && (
+        <div className="chat-mcp-empty__sub" data-testid="chat-panel-mcp-empty-subtitle">
+          {subtitle}
+        </div>
+      )}
+    </div>
+  );
+
+  if (payload.type === 'detail') {
+    const item = payload.item;
+    const description = item.description?.trim();
+    const enabled = Boolean(item.enabled);
+    const toolsValue = item.tool_count_status === 'unavailable'
+      ? t('chat.slash.mcpToolsUnavailable')
+      : t('chat.slash.mcpToolsCountAvailable', { count: item.tool_count ?? 0 });
+    const embeddedTools = Array.isArray(payload.tools) && item.tool_count_status !== 'unavailable'
+      ? payload.tools
+      : undefined;
+    return (
+      <div
+        className="flex justify-center my-2 animate-fade-in"
+        data-testid="chat-panel-mcp-command-output"
+      >
+        <article
+          className="chat-mcp-card"
+          data-testid="chat-panel-mcp-card"
+          data-variant="detail"
+        >
+          {renderHeader(
+            <Package size={17} strokeWidth={1.8} />,
+            item.name,
+            null,
+            <span
+              className={clsx(
+                'chat-mcp-status',
+                enabled ? 'chat-mcp-status--enabled' : 'chat-mcp-status--disabled',
+              )}
+              data-testid="chat-panel-mcp-detail-status"
+              data-variant={enabled ? 'enabled' : 'disabled'}
+            >
+              {enabled ? t('chat.slash.mcpEnabled') : t('chat.slash.mcpDisabled')}
+            </span>,
+          )}
+          <div className="chat-mcp-detail__body">
+            <div className="chat-mcp-detail__grid">
+              {description && (
+                <div
+                  className="chat-mcp-field chat-mcp-field--wide"
+                  data-testid="chat-panel-mcp-detail-field"
+                  data-variant="description"
+                >
+                  <div className="chat-mcp-field__label">{t('chat.slash.mcpFieldDescription')}</div>
+                  <div className="chat-mcp-field__value">{description}</div>
+                </div>
+              )}
+              <div
+                className="chat-mcp-field"
+                data-testid="chat-panel-mcp-detail-field"
+                data-variant="transport"
+              >
+                <div className="chat-mcp-field__label">{t('chat.slash.mcpFieldTransport')}</div>
+                <div className="chat-mcp-field__value">{formatTransport(item.transport)}</div>
+              </div>
+              <div
+                className="chat-mcp-field"
+                data-testid="chat-panel-mcp-detail-field"
+                data-variant="tools"
+              >
+                <div className="chat-mcp-field__label">{t('chat.slash.mcpFieldTools')}</div>
+                <div className="chat-mcp-field__value">{toolsValue}</div>
+              </div>
+              {item.url?.trim() && (
+                <div
+                  className="chat-mcp-field chat-mcp-field--wide"
+                  data-testid="chat-panel-mcp-detail-field"
+                  data-variant="url"
+                >
+                  <div className="chat-mcp-field__label">{t('chat.slash.mcpFieldUrl')}</div>
+                  <div className="chat-mcp-field__value chat-mcp-field__value--mono">
+                    {item.url.trim()}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+          {embeddedTools !== undefined && (
+            <section className="chat-mcp-detail__tools" data-testid="chat-panel-mcp-detail-tools">
+              <div className="chat-mcp-detail__tools-header">
+                <span className="chat-mcp-detail__tools-title">
+                  {t('chat.slash.mcpToolsCardTitle')}
+                </span>
+                <span
+                  className="chat-mcp-card__count"
+                  data-testid="chat-panel-mcp-detail-tools-count"
+                >
+                  {embeddedTools.length}
+                </span>
+              </div>
+              {embeddedTools.length === 0
+                ? renderEmpty(t('chat.slash.mcpToolsEmpty'))
+                : <McpToolsList tools={embeddedTools} />}
+            </section>
+          )}
+        </article>
+      </div>
+    );
+  }
+
+  const items = payload.items ?? [];
+  const enabledCount = items.filter((item) => item.enabled).length;
+  const disabledCount = items.length - enabledCount;
+  const summary = items.length > 0 ? (
+    <>
+      {enabledCount > 0 && (
+        <span
+          className="chat-mcp-status chat-mcp-status--enabled"
+          data-testid="chat-panel-mcp-summary-enabled"
+        >
+          {t('chat.slash.mcpEnabledCount', { count: enabledCount })}
+        </span>
+      )}
+      {disabledCount > 0 && (
+        <span
+          className="chat-mcp-status chat-mcp-status--disabled"
+          data-testid="chat-panel-mcp-summary-disabled"
+        >
+          {t('chat.slash.mcpDisabledCount', { count: disabledCount })}
+        </span>
+      )}
+    </>
+  ) : undefined;
+  return (
+    <div
+      className="flex justify-center my-2 animate-fade-in"
+      data-testid="chat-panel-mcp-command-output"
+    >
+      <article
+        className="chat-mcp-card"
+        data-testid="chat-panel-mcp-card"
+        data-variant="list"
+      >
+        {renderHeader(
+          <Server size={17} strokeWidth={1.8} />,
+          t('chat.slash.mcpServicesTitle'),
+          items.length,
+          summary,
+        )}
+        {items.length === 0
+          ? renderEmpty(t('chat.slash.mcpEmpty'), t('chat.slash.mcpEmptySub'))
+          : (
+            <div className="chat-mcp-list" data-testid="chat-panel-mcp-list">
+              {items.map((item) => {
+                const description = item.description?.trim();
+                const transport = item.transport?.trim() ?? '';
+                const meta = item.url?.trim()
+                  || (transport.toLowerCase() === 'stdio' ? t('chat.slash.mcpLocalProcessMeta') : '');
+                const avatar = item.name.trim().charAt(0).toUpperCase() || '?';
+                const isClickable = allowOpenDetail && item.enabled;
+                const isPending = pendingServer === item.name;
+                const rowContent = (
+                  <>
+                    <span className="chat-mcp-row__avatar" aria-hidden="true">
+                      {avatar}
+                    </span>
+                    <div className="chat-mcp-row__main">
+                      <div className="chat-mcp-row__name-line">
+                        <span className="chat-mcp-row__name" data-testid="chat-panel-mcp-row-name">
+                          {item.name}
+                        </span>
+                        {transport && (
+                          <span
+                            className="chat-mcp-tag"
+                            data-testid="chat-panel-mcp-row-transport"
+                          >
+                            {transport}
+                          </span>
+                        )}
+                      </div>
+                      {description && (
+                        <div
+                          className="chat-mcp-row__desc"
+                          data-testid="chat-panel-mcp-row-description"
+                        >
+                          {description}
+                        </div>
+                      )}
+                      {meta && (
+                        <div className="chat-mcp-row__meta" data-testid="chat-panel-mcp-row-meta">
+                          {meta}
+                        </div>
+                      )}
+                    </div>
+                    <div className="chat-mcp-row__side">
+                      <span
+                        className={clsx(
+                          'chat-mcp-status',
+                          item.enabled ? 'chat-mcp-status--enabled' : 'chat-mcp-status--disabled',
+                        )}
+                        data-testid="chat-panel-mcp-row-status"
+                        data-variant={item.enabled ? 'enabled' : 'disabled'}
+                      >
+                        {item.enabled ? t('chat.slash.mcpEnabled') : t('chat.slash.mcpDisabled')}
+                      </span>
+                      {isClickable && (
+                        <span className="chat-mcp-row__chevron" aria-hidden="true">
+                          {isPending ? (
+                            <LoaderCircle size={15} className="chat-mcp-spinner" />
+                          ) : (
+                            <ChevronRight size={15} />
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  </>
+                );
+                if (!isClickable) {
+                  return (
+                    <div
+                      key={item.name}
+                      className={clsx('chat-mcp-row', !item.enabled && 'chat-mcp-row--disabled')}
+                      data-testid="chat-panel-mcp-row"
+                      data-variant={item.name}
+                    >
+                      {rowContent}
+                    </div>
+                  );
+                }
+                return (
+                  <button
+                    key={item.name}
+                    type="button"
+                    className="chat-mcp-row chat-mcp-row--clickable"
+                    data-testid="chat-panel-mcp-row"
+                    data-variant={item.name}
+                    title={t('chat.slash.mcpViewDetail')}
+                    disabled={pendingServer !== null}
+                    aria-busy={isPending}
+                    onClick={() => void handleOpenDetail(item.name)}
+                  >
+                    {rowContent}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+      </article>
+    </div>
+  );
+}
+
 export function TeamMemberMessageFrame({
-  member,
+  member: actor,
   showAvatar = true,
   children,
   contentClassName,
@@ -156,9 +617,13 @@ export function TeamMemberMessageFrame({
   sourceTeamId?: string;
 }) {
   const { i18n } = useTranslation();
-  const sessionId = useChatStore((s) => s.activeSessionId);
+  const timeline = useContext(TimelineAvatar);
+  const sessionId = useChatStore((s) => (timeline ? null : s.activeSessionId));
+  const member = actor ?? 'team_leader';
   const selectedConversation = useOrganizationConversationKey(sessionId);
-  const activeSessionId = sourceTeamId ? conversationKey(sessionId ?? '', sourceTeamId) : selectedConversation;
+  const owner = timeline?.conversationId ?? selectedConversation;
+  const activeSessionId =
+    sourceTeamId && owner ? conversationKey(parseConversationKey(owner).sessionId, sourceTeamId) : owner;
   const teamMembers = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamMembers);
   // 头像旁的成员名：leader 使用显式 session identity，否则固定 Jiuwen；其他成员
   // 使用名册 display name，查不到退回 member_id。
@@ -190,10 +655,17 @@ export function TeamMemberMessageFrame({
       {/* 与单 agent 的 assistant-row 一致：无头像时整列不渲染，正文直接对齐最左边。 */}
       {showAvatar ? (
         <div className="team-member-message__header" data-testid="chat-panel-team-member-message-header">
-          {actorIdentity ? (
-            <AgentAvatar identityOverride={actorIdentity} alt="" />
+          {actor === undefined ? (
+            <TeamLeaderAvatar
+              conversationId={activeSessionId}
+              originalFace={actorIdentity && <AgentAvatar identityOverride={actorIdentity} alt="" />}
+            />
           ) : (
-            <TeamMemberAvatar member={member} />
+            <TeamMemberAvatar
+              member={member}
+              conversationId={activeSessionId}
+              originalFace={actorIdentity && <AgentAvatar identityOverride={actorIdentity} alt="" />}
+            />
           )}
           {memberName ? <span className="chat-avatar-name">{memberName}</span> : null}
         </div>
@@ -205,8 +677,43 @@ export function TeamMemberMessageFrame({
   );
 }
 
+const CONTENT_AFTER_DISPLAY_ONLY: NonNullable<WebUIHostProps['mountOptions']> = {
+  notifyReady: false,
+};
+
+/**
+ * Renders `conversation.session.content.after` for one turn row.
+ *
+ * When mounted while an external `mountOnly` owner already holds the turn
+ * (`ownedExternally=true`), this host remains display-only (`mountLocal=false`,
+ * `notifyReady: false`) for its mount lifetime so active turns do not emit
+ * duplicate backend `ui.ready` events and visible completed turns do not re-run
+ * page `ui.ready` when a newer turn takes over the external owner.
+ */
+export function ContentAfterSlotHost({
+  sessionId,
+  requestId,
+  ownedExternally = false,
+}: {
+  sessionId: string;
+  requestId: string;
+  ownedExternally?: boolean;
+}) {
+  const [delegatedToOwner] = useState(ownedExternally);
+  return (
+    <WebUIHost
+      slotId="conversation.session.content.after"
+      sessionId={sessionId}
+      instanceKey={requestId}
+      mountLocal={!delegatedToOwner}
+      mountOptions={delegatedToOwner ? CONTENT_AFTER_DISPLAY_ONLY : undefined}
+      className="mt-2 mb-3"
+    />
+  );
+}
+
 function TeamLeaderPlainTextMessage({
-  member = 'team_leader',
+  member,
   content,
   renderTextActions,
   messageId,
@@ -220,6 +727,7 @@ function TeamLeaderPlainTextMessage({
   teamGroupIdentity,
   sourceTeamId,
   recipient,
+  contentAfterSlot,
 }: {
   member?: string;
   content: string;
@@ -235,6 +743,7 @@ function TeamLeaderPlainTextMessage({
   teamGroupIdentity?: AgentGroupIdentity | null;
   sourceTeamId?: string;
   recipient?: string;
+  contentAfterSlot?: ReactNode;
 }) {
   const { t } = useTranslation();
   return (
@@ -269,6 +778,7 @@ function TeamLeaderPlainTextMessage({
           disableInteraction={disableA2UIInteraction}
         />
       </div>
+      {contentAfterSlot}
       {!isStreaming && !hideMeta && (
         <div
           data-testid="chat-panel-message-meta"
@@ -302,6 +812,7 @@ export function ContextCompressionLines({
   // 用户暂停/取消的压缩：SDK 发 cancelled/paused（reason=user_cancel/user_pause），
   // 按中断呈现中性文案，不进 failed 红色态。
   const interruptedText = contextCompressionInterruptedText(t, runtime?.status);
+  const terminalText = contextCompressionTerminalText(t, runtime?.status, runtime?.reason);
   const summaryItems = (finalSummary?.summaries ?? []).filter(Boolean);
   const detailText = summaryItems
     .map((item, index) => `${index + 1}. ${item}`)
@@ -321,7 +832,7 @@ export function ContextCompressionLines({
           <span className={clsx(isRunning && 'context-compression-running-text')}>
             {isRunning
               ? contextCompressionRunningText(t, runtime?.processor, runtime?.summary ?? '')
-              : interruptedText ?? runtime?.summary}
+              : terminalText ?? runtime?.summary}
           </span>
           {isRunning && runningElapsedSeconds !== undefined && (
             <span
@@ -495,7 +1006,9 @@ function messageActorMemberId(message: Message): string {
  */
 function MentionReplyPending({ messageId, content }: { messageId: string; content: string }) {
   const { t } = useTranslation();
-  const conversationId = useOrganizationConversationKey(useChatStore((s) => s.activeSessionId));
+  // A detached history is not waiting for anyone; it never borrows the open conversation.
+  const timeline = useContext(TimelineAvatar);
+  const conversationId = useOrganizationConversationKey(useChatStore((s) => (timeline ? null : s.activeSessionId)));
   const teamMembers = useSessionStore((s) => s.runtimes[conversationId ?? '']?.teamMembers);
   const messages = useChatStore((s) => s.runtimes[conversationId ?? '']?.messages);
   const isProcessing = useChatStore((s) => Boolean(s.runtimes[conversationId ?? '']?.isProcessing));
@@ -591,6 +1104,9 @@ interface MessageItemProps {
   showAvatar?: boolean;
   disableA2UIInteraction?: boolean;
   hideMeta?: boolean;
+  contentAfterRequestId?: string;
+  contentAfterOwnedExternally?: boolean;
+  disableCollapse?: boolean;
   enableAssistantAvatar?: boolean;
   /** Explicit session-frozen identity override for Team leader rendering. */
   teamLeaderIdentityOverride?: TeamLeaderIdentity | null;
@@ -605,6 +1121,9 @@ export const MessageItem = memo(function MessageItem({
   showAvatar = true,
   disableA2UIInteraction = false,
   hideMeta = false,
+  contentAfterRequestId,
+  contentAfterOwnedExternally = false,
+  disableCollapse = false,
   enableAssistantAvatar = false,
   teamLeaderIdentityOverride,
   teamGroupIdentityOverride,
@@ -629,6 +1148,9 @@ export const MessageItem = memo(function MessageItem({
     commandName,
     commandInput,
     commandOutput,
+    mcpCommandResult,
+    mcpCommandPending,
+    isCompactTaskStatus,
     agentTemplateName,
     crossSession,
   } = message;
@@ -640,22 +1162,40 @@ export const MessageItem = memo(function MessageItem({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const { tooltip, handlers: tooltipHandlers } = useAdaptiveTooltip({ placement: 'top' });
   const activeSessionId = useChatStore((state) => state.activeSessionId);
-  const sourceTeam = useTeamSelectorStore((state) => state.runtimes[activeSessionId ?? '']?.teams
-    .find((team) => team.team_id === message.sourceTeamId));
-  const sourceGroupSnapshot = useSessionStore((state) => message.sourceTeamId
-    ? state.runtimes[conversationKey(activeSessionId ?? '', message.sourceTeamId)]?.teamGroupIdentity : null);
+  const timeline = useContext(TimelineAvatar);
+  const identitySessionId = timeline
+    ? parseConversationKey(timeline.conversationId).sessionId
+    : (activeSessionId ?? '');
+  const contentAfterSlot =
+    role !== 'user' && contentAfterRequestId && identitySessionId ? (
+      <ContentAfterSlotHost
+        key={`${identitySessionId}/${contentAfterRequestId}`}
+        sessionId={identitySessionId}
+        requestId={contentAfterRequestId}
+        ownedExternally={contentAfterOwnedExternally}
+      />
+    ) : null;
+  const sourceTeam = useTeamSelectorStore((state) =>
+    state.runtimes[identitySessionId]?.teams.find((team) => team.team_id === message.sourceTeamId),
+  );
+  const sourceGroupSnapshot = useSessionStore((state) =>
+    message.sourceTeamId
+      ? state.runtimes[conversationKey(identitySessionId, message.sourceTeamId)]?.teamGroupIdentity
+      : null,
+  );
   const sourceGroupIdentity = message.sourceTeamId
     ? resolveOrganizationTeamIdentity(sourceTeam, [], sourceGroupSnapshot) : null;
   const sourceTeamLabel = message.sourceTeamId
     ? resolveOrganizationTeamLabel(sourceTeam, [], message.sourceTeamId) : '';
   // 任务素材（@名称 引用）：素材存在后端，历史消息里只有 @名称 文本。
   // 渲染用户气泡时按名称解析成缩略图，这样刷新/重进会话依然能看到素材。
-  const sessionAssets = useSessionAssetsStore(selectSessionAssets(activeSessionId));
-  const sessionTeamLeaderIdentity = useConversationLeaderIdentity(activeSessionId);
+  // 静态历史只读取所属会话的素材，没有所属会话时不借用当前打开的会话。
+  const sessionAssets = useSessionAssetsStore(selectSessionAssets(identitySessionId));
+  const sessionTeamLeaderIdentity = useConversationLeaderIdentity(timeline ? null : activeSessionId);
   const teamLeaderIdentity = teamLeaderIdentityOverride ?? sessionTeamLeaderIdentity;
   // @成员提及：用户气泡内高亮 chip 与「待回复」占位气泡共用一份名册匹配器
   // （成员名按 显示名/member_id 双轨、最长优先匹配，见 buildTeamMentionMatcher）。
-  const mentionConversationId = useOrganizationConversationKey(activeSessionId);
+  const mentionConversationId = useOrganizationConversationKey(identitySessionId);
   const teamMembers = useSessionStore((s) => s.runtimes[mentionConversationId ?? '']?.teamMembers);
   const mentionMatcher = useMemo(
     () =>
@@ -836,10 +1376,13 @@ export const MessageItem = memo(function MessageItem({
   // 工具调用/结果消息
   if (role === 'tool') {
     return (
-      <ToolCallDisplay
-        toolCall={toolCall}
-        toolResult={toolResult}
-      />
+      <>
+        <ToolCallDisplay
+          toolCall={toolCall}
+          toolResult={toolResult}
+        />
+        {contentAfterSlot}
+      </>
     );
   }
 
@@ -866,13 +1409,19 @@ export const MessageItem = memo(function MessageItem({
             </div>
           </div>
         )}
+        {contentAfterSlot}
       </>
     );
   }
 
   // 目标完成回显卡（目标实时跳变到 completed 时前端合成注入）
   if (isGoalCompletedContent(content)) {
-    return <GoalCompletedCard content={content} />;
+    return (
+      <>
+        <GoalCompletedCard content={content} />
+        {contentAfterSlot}
+      </>
+    );
   }
 
   // 系统消息
@@ -880,6 +1429,8 @@ export const MessageItem = memo(function MessageItem({
     // slash 命令输出按命令类型路由：compact 使用时间线分隔条，
     // 其余命令退回通用文本；isCommandOutput 标记不会影响其他 system 消息。
     if (isCommandOutput) {
+      // 任务状态记录只用于恢复压缩任务进度，不作对话展示。
+      if (isCompactTaskStatus) return null;
       const newlineIdx = content.indexOf('\n');
       const command = commandInput ?? (newlineIdx >= 0 ? content.slice(0, newlineIdx) : content);
       const output = commandOutput ?? (newlineIdx >= 0 ? content.slice(newlineIdx + 1).trim() : '');
@@ -887,6 +1438,16 @@ export const MessageItem = memo(function MessageItem({
 
       if (normalizedCommandName === 'compact') {
         return <CompactCommandDivider output={output} />;
+      }
+
+      // /mcp 请求进行中：先展示加载卡片，完成后原地更新为结果。
+      if (normalizedCommandName === 'mcp' && mcpCommandPending) {
+        return <McpLoadingCommandOutput command={command} />;
+      }
+
+      // 结构化 /mcp 结果卡片；旧历史无 payload 时继续走下面的纯文本分支。
+      if (normalizedCommandName === 'mcp' && mcpCommandResult) {
+        return <McpStructuredCommandOutput payload={mcpCommandResult} command={command} sessionId={identitySessionId} />;
       }
 
       return (
@@ -909,59 +1470,65 @@ export const MessageItem = memo(function MessageItem({
  	         console.log('Parsed session data:', sessionData);
  	         const { description, result } = sessionData;
  	         
- 	         return (
- 	           <div className="chat-tool-card animate-rise" data-testid="chat-panel-session-result-card">
- 	             <div
- 	               className="cursor-pointer"
- 	               onClick={() => setIsExpanded(!isExpanded)}
-	               data-testid="chat-panel-session-result-card-header"
- 	             >
- 	               <div className="flex items-center gap-2">
- 	                 <span className="w-5 h-5 rounded bg-accent-2-subtle text-accent-2 flex items-center justify-center text-sm">
- 	                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
- 	                     <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V19.5a2.25 2.25 0 002.25 2.25h.75m0-3h-3.75m0 0h-3.75m0 0H9m1.5 3h3.75m-3.75 0H9m1.5 3h3.75m-3.75 0H9m1.5 3h3.75m-3.75 0H9" />
- 	                   </svg>
- 	                 </span>
- 	                 <span className="font-mono text-sm font-medium text-text" data-testid="chat-panel-session-result-card-title">
-	                   {t('chat.sessionTaskCompleted', { description: description || t('chatUi.toolGroup.sessionTaskUnknown') })}
- 	                 </span>
- 	                 <span className="text-text-muted text-sm">
- 	                   {isExpanded ? '▼' : '▶'}
- 	                 </span>
- 	               </div>
- 	             </div>
- 	             {isExpanded && (
- 	               <div className="mt-2 p-2 rounded-md bg-card border border-border" data-testid="chat-panel-session-result-card-details">
- 	                 {description && (
- 	                   <div className="mb-2" data-testid="chat-panel-session-result-card-description">
- 	                     <div className="font-mono text-xs text-text-muted mb-1">Description:</div>
- 	                     <pre className="font-mono text-sm text-text overflow-x-auto whitespace-pre-wrap">
- 	                       {description}
- 	                     </pre>
- 	                   </div>
- 	                 )}
- 	                 {result && (
- 	                   <div data-testid="chat-panel-session-result-card-result">
- 	                     <div className="font-mono text-xs text-text-muted mb-1">Result:</div>
- 	                     <pre className="font-mono text-sm text-text overflow-x-auto whitespace-pre-wrap max-h-60">
- 	                       {result}
- 	                     </pre>
- 	                   </div>
- 	                 )}
- 	               </div>
- 	             )}
- 	           </div>
- 	         );
- 	       } catch (e) {
- 	         // 如果解析失败，显示原始内容
- 	         return (
- 	           <div className="flex justify-center my-4 animate-fade-in" data-testid="chat-panel-session-result-fallback">
- 	             <div className="px-4 py-2 rounded-full bg-secondary border border-border text-text-muted text-sm">
- 	               {content}
- 	             </div>
- 	           </div>
- 	         );
- 	       }
+        return (
+          <>
+            <div className="chat-tool-card animate-rise" data-testid="chat-panel-session-result-card">
+              <div
+                className="cursor-pointer"
+                onClick={() => setIsExpanded(!isExpanded)}
+                data-testid="chat-panel-session-result-card-header"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="w-5 h-5 rounded bg-accent-2-subtle text-accent-2 flex items-center justify-center text-sm">
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V19.5a2.25 2.25 0 002.25 2.25h.75m0-3h-3.75m0 0h-3.75m0 0H9m1.5 3h3.75m-3.75 0H9m1.5 3h3.75m-3.75 0H9m1.5 3h3.75m-3.75 0H9" />
+                    </svg>
+                  </span>
+                  <span className="font-mono text-sm font-medium text-text" data-testid="chat-panel-session-result-card-title">
+                    {t('chat.sessionTaskCompleted', { description: description || t('chatUi.toolGroup.sessionTaskUnknown') })}
+                  </span>
+                  <span className="text-text-muted text-sm">
+                    {isExpanded ? '▼' : '▶'}
+                  </span>
+                </div>
+              </div>
+              {isExpanded && (
+                <div className="mt-2 p-2 rounded-md bg-card border border-border" data-testid="chat-panel-session-result-card-details">
+                  {description && (
+                    <div className="mb-2" data-testid="chat-panel-session-result-card-description">
+                      <div className="font-mono text-xs text-text-muted mb-1">Description:</div>
+                      <pre className="font-mono text-sm text-text overflow-x-auto whitespace-pre-wrap">
+                        {description}
+                      </pre>
+                    </div>
+                  )}
+                  {result && (
+                    <div data-testid="chat-panel-session-result-card-result">
+                      <div className="font-mono text-xs text-text-muted mb-1">Result:</div>
+                      <pre className="font-mono text-sm text-text overflow-x-auto whitespace-pre-wrap max-h-60">
+                        {result}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+            {contentAfterSlot}
+          </>
+        );
+      } catch (e) {
+        // 如果解析失败，显示原始内容
+        return (
+          <>
+            <div className="flex justify-center my-4 animate-fade-in" data-testid="chat-panel-session-result-fallback">
+              <div className="px-4 py-2 rounded-full bg-secondary border border-border text-text-muted text-sm">
+                {content}
+              </div>
+            </div>
+            {contentAfterSlot}
+          </>
+        );
+      }
  	     }
 	     
 	     // 检查是否为团队消息
@@ -993,6 +1560,7 @@ export const MessageItem = memo(function MessageItem({
                        ? { agentTemplateId: '', displayName: sourceTeamLabel } : teamLeaderIdentity}
 	                 teamGroupIdentity={message.sourceTeamId ? sourceGroupIdentity : teamGroupIdentityOverride}
                      sourceTeamId={message.sourceTeamId}
+                     contentAfterSlot={contentAfterSlot}
 	               />
 	               </div>
 	             );
@@ -1024,15 +1592,19 @@ export const MessageItem = memo(function MessageItem({
 	                   />
 	                 </div>
 	               </div>
+	               {contentAfterSlot}
 	             </TeamMemberMessageFrame>
 	           );
 	       }
 	       return (
-	         <div className="flex justify-center my-4 animate-fade-in" data-testid="chat-panel-team-event-fallback">
-	           <div className="px-4 py-2 rounded-full bg-secondary border border-border text-text-muted text-sm">
-	             {content}
+	         <>
+	           <div className="flex justify-center my-4 animate-fade-in" data-testid="chat-panel-team-event-fallback">
+	             <div className="px-4 py-2 rounded-full bg-secondary border border-border text-text-muted text-sm">
+	               {content}
+	             </div>
 	           </div>
-	         </div>
+	           {contentAfterSlot}
+	         </>
 	       );
 	     }
 	     
@@ -1054,7 +1626,6 @@ export const MessageItem = memo(function MessageItem({
 	       return (
 	         <TeamLeaderPlainTextMessage
 	           renderTextActions={renderTextActions}
-	           member="team_leader"
 	           content={messageContent || (isStreaming ? t('chat.receiving') : '')}
 	           messageId={id}
 	           timestamp={timestamp}
@@ -1065,6 +1636,7 @@ export const MessageItem = memo(function MessageItem({
 	           disableA2UIInteraction={disableA2UIInteraction}
 	           teamLeaderIdentity={teamLeaderIdentity}
 	           teamGroupIdentity={teamGroupIdentityOverride}
+	           contentAfterSlot={contentAfterSlot}
 	         />
 	       );
 	     }
@@ -1085,16 +1657,20 @@ export const MessageItem = memo(function MessageItem({
 	           showAvatar={showAvatar}
 	           fileItems={fileItems}
 	           disableA2UIInteraction={disableA2UIInteraction}
+	           contentAfterSlot={contentAfterSlot}
 	         />
 	       );
 	     }
 
     return (
-      <div className="flex justify-center my-4 animate-fade-in" data-testid="chat-panel-system-message-bubble">
-        <div className="px-4 py-2 rounded-full bg-secondary border border-border text-text-muted text-sm">
-          {content}
+      <>
+        <div className="flex justify-center my-4 animate-fade-in" data-testid="chat-panel-system-message-bubble">
+          <div className="px-4 py-2 rounded-full bg-secondary border border-border text-text-muted text-sm">
+            {content}
+          </div>
         </div>
-      </div>
+        {contentAfterSlot}
+      </>
     );
   }
 
@@ -1162,7 +1738,7 @@ export const MessageItem = memo(function MessageItem({
           {role === 'assistant' && agentTemplateName ? (
             <AgentAvatar agentId={agentTemplateName} alt="" />
           ) : (
-            <TeamMemberAvatar member="team_leader" />
+            <TeamLeaderAvatar />
           )}
         </div>
       ) : null}
@@ -1221,9 +1797,14 @@ export const MessageItem = memo(function MessageItem({
               <>
                 {isUser ? (
                   hasDisplayText ? (
-                    <div className="chat-text" data-testid="chat-panel-message-text">
+                    <CollapsibleMessage
+                      length={displayContent.length}
+                      className="chat-text"
+                      testId="chat-panel-message-text"
+                      disableCollapse={disableCollapse}
+                    >
                       <span className="whitespace-pre-wrap">{renderRichContent(displayContent, mentionMatcher)}</span>
-                    </div>
+                    </CollapsibleMessage>
                   ) : null
                 ) : (
                   <A2UIMessageContent
@@ -1251,14 +1832,7 @@ export const MessageItem = memo(function MessageItem({
           </div>
         )}
 
-        {!isUser && !isStreaming && !hideMeta && message.outputOrder?.requestId ? (
-          <WebUIHost
-            slotId="conversation.session.content.after"
-            sessionId={activeSessionId}
-            instanceKey={message.outputOrder.requestId}
-            className="mt-2 mb-3"
-          />
-        ) : null}
+        {contentAfterSlot}
 
         {!isStreaming && !hideMeta && (
           <div
@@ -1447,7 +2021,10 @@ export function FileDownloadList({
       return;
     }
     if (file.download_url && isEnterprise() && !(await prepareFileDownload(file.download_url))) {
-      window.alert(t('artifacts.downloadFailed', { name: file.name }));
+      // 会话失效已跳转登录页并带过期提示，这里不再弹检查网络的误导文案。
+      if (!isManagerLoginRedirectPending()) {
+        window.alert(t('artifacts.downloadFailed', { name: file.name }));
+      }
       return;
     }
 

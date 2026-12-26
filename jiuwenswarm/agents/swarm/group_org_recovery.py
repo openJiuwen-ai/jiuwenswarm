@@ -40,7 +40,7 @@ async def _file_io(operation: Callable[[], _T]) -> _T:
 
 def _scan_sessions() -> list[str]:
     """Consume the lazy glob in the file worker, including exists/stat calls."""
-    from jiuwenswarm.common.utils import get_agent_sessions_dir
+    from jiuwenswarm.common.paths import get_agent_sessions_dir
 
     return [path.parent.name for path in get_agent_sessions_dir().glob("*/group.json")]
 

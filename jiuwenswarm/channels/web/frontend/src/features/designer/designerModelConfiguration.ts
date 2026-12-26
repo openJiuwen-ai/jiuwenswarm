@@ -5,12 +5,17 @@ export type DesignGenerationSlot = (typeof DESIGN_GENERATION_SLOTS)[number];
 
 export type DesignGenerationSelection = Record<DesignGenerationSlot, string | null>;
 
-// Protocols whose native payload Design can call, including reference images.
-// Keep this aligned with generation_selection.DESIGN_GENERATION_PROTOCOLS.
+// Protocols whose payload Design can call, including reference images.
+// Keep this aligned with design_generation_selection.DESIGN_GENERATION_SLOT_PROTOCOLS.
 const DESIGN_GENERATION_PROTOCOLS = new Set(['minimax', 'modelark', 'dashscope', 'vllm-omni']);
+const DESIGN_IMAGE_GENERATION_PROTOCOLS = new Set([...DESIGN_GENERATION_PROTOCOLS, 'openai']);
 
-export function designGenerationProtocolSupported(protocol: string | null | undefined): boolean {
-  return DESIGN_GENERATION_PROTOCOLS.has(String(protocol ?? '').trim().toLowerCase());
+export function designGenerationProtocolSupported(
+  protocol: string | null | undefined,
+  slot?: DesignGenerationSlot,
+): boolean {
+  const allowed = slot === 'visual_gen' ? DESIGN_IMAGE_GENERATION_PROTOCOLS : DESIGN_GENERATION_PROTOCOLS;
+  return allowed.has(String(protocol ?? '').trim().toLowerCase());
 }
 
 /** Every multimodal model that can generate this modality, in catalogue order. */
@@ -26,7 +31,7 @@ export function supportedModelsForSlot(
   models: readonly PublicMultimodalModel[],
   slot: DesignGenerationSlot,
 ): PublicMultimodalModel[] {
-  return modelsForSlot(models, slot).filter((model) => designGenerationProtocolSupported(model.protocol));
+  return modelsForSlot(models, slot).filter((model) => designGenerationProtocolSupported(model.protocol, slot));
 }
 
 /**

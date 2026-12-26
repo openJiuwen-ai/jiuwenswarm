@@ -91,6 +91,13 @@ def start_service(module_path: str, args: list[str], service_name: str) -> subpr
     sys.stdout.flush()
 
     child_env = os.environ.copy()
+    if service_name == "gateway":
+        try:
+            from jiuwenswarm.common.file_download_token import inject_file_download_secret_env
+
+            inject_file_download_secret_env(child_env, create=True)
+        except Exception:  # noqa: BLE001 - download secret injection is best effort
+            pass
     child_env["PYTHONUNBUFFERED"] = "1"
     proc = subprocess.Popen(
         cmd,
@@ -216,7 +223,8 @@ def main() -> None:
     sys.stdout.flush()
 
     try:
-        from jiuwenswarm.common.utils import get_user_workspace_dir, prepare_workspace
+        from jiuwenswarm.common.paths import get_user_workspace_dir
+        from jiuwenswarm.common.utils import prepare_workspace
         workspace = get_user_workspace_dir()
         config_path = workspace / "config" / "config.yaml"
         if not config_path.exists():
@@ -227,6 +235,10 @@ def main() -> None:
         print(f"HARMONY_ERROR:workspace_init_failed:{e}")
         sys.stdout.flush()
         # Don't exit — services may still work with defaults
+
+    from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+    prepare_for_launch()
 
     # ─── Port allocation ───
     agentserver_port = args.agentserver_port

@@ -14,15 +14,21 @@ Any failure returns None — the main flow is never blocked.
 
 import logging
 import os
+from pathlib import Path
+from threading import Lock
 from typing import Any, Dict, Optional
+
+from jiuwenswarm.common.config import coerce_config_bool
 
 from .external_memory_config import (
     build_openjiuwen_provider_config,
     get_external_memory_config,
 )
-from .config import _load_config, get_embed_config
+from .config import _load_config, get_embed_config, is_embed_enabled
 
 logger = logging.getLogger(__name__)
+_memory_log_lock = Lock()
+_memory_log_handler: logging.FileHandler | None = None
 
 _BUILTIN_PROVIDERS = {"openjiuwen", "mem0", "openviking"}
 
@@ -105,7 +111,9 @@ def _build_mem0_provider(ext_cfg: Dict[str, Any]):
     api_key = mem0_cfg.get("api_key") or os.environ.get("MEM0_API_KEY", "")
     user_id = mem0_cfg.get("user_id") or os.environ.get("MEM0_USER_ID", "jiuwenswarm-user")
     agent_id = mem0_cfg.get("agent_id") or os.environ.get("MEM0_AGENT_ID", "jiuwenswarm")
-    rerank = bool(mem0_cfg.get("rerank", True))
+    # Missing key keeps the provider default (True); an explicit null stays
+    # disabled, matching the pre-coerce bool() semantics.
+    rerank = coerce_config_bool(mem0_cfg.get("rerank", True), False)
 
     provider = Mem0MemoryProvider(
         api_key=api_key,
@@ -240,8 +248,8 @@ def _build_jiuwen_provider(ext_cfg: Dict[str, Any], full_config: Optional[Dict[s
     mode = str(j_cfg.get("mode") or os.environ.get("JIUWEN_MEMORY_MODE", "server")).strip().lower()
     tenant_id = j_cfg.get("tenant_id") or os.environ.get("JIUWEN_MEMORY_TENANT_ID", "default")
     user_id = j_cfg.get("user_id") or os.environ.get("JIUWEN_MEMORY_USER_ID", "")
-    infer_turns = bool(j_cfg.get("infer_turns", True))
-    save_assistant_turns = bool(j_cfg.get("save_assistant_turns", False))
+    infer_turns = coerce_config_bool(j_cfg.get("infer_turns", True), False)
+    save_assistant_turns = coerce_config_bool(j_cfg.get("save_assistant_turns", False), False)
 
     if mode == "sdk":
         # jiuwen.sdk holds the flat kv/vector/db backend selection; LLM and
@@ -250,11 +258,19 @@ def _build_jiuwen_provider(ext_cfg: Dict[str, Any], full_config: Optional[Dict[s
         # agent-memory two-level namespace dict.
         sdk_cfg = j_cfg.get("sdk") or {}
         config_dict = _build_jiuwen_sdk_config_dict(sdk_cfg, full_config)
+        globals_ = config_dict["globals"]
+        handler = None
+        if globals_.get("log_file"):
+            path = Path(globals_["log_file"])
+            handler = _jiuwen_memory_log_handler(path, globals_.get("log_level", "INFO"))
+            globals_.pop("log_file")
+            globals_["log_output"] = "both"
         provider = JiuwenMemoryProvider(
             mode="sdk",
             tenant_id=tenant_id,
             user_id=user_id,
             config_dict=config_dict,
+            log_handler=handler,
             infer_turns=infer_turns,
             save_assistant_turns=save_assistant_turns,
         )
@@ -301,6 +317,26 @@ def _build_jiuwen_provider(ext_cfg: Dict[str, Any], full_config: Optional[Dict[s
     return provider
 
 
+def _jiuwen_memory_log_handler(path: Path, level: str) -> logging.FileHandler:
+    """Keep the process-owned handler for JiuwenMemory's one-time logging setup."""
+    from jiuwenswarm.common.utils import create_service_log_handler
+
+    global _memory_log_handler
+    path = path.expanduser().absolute()
+    threshold = logging.getLevelNamesMapping().get(level)
+    if threshold is None:
+        raise ValueError("Invalid JiuwenMemory log level.")
+    with _memory_log_lock:
+        if _memory_log_handler is None:
+            _memory_log_handler = create_service_log_handler(path, "worker", level=threshold)
+        elif (
+            Path(_memory_log_handler.baseFilename).resolve() != path.resolve()
+            or _memory_log_handler.level != threshold
+        ):
+            raise ValueError("JiuwenMemory logging is already configured for this process. Restart to change it.")
+        return _memory_log_handler
+
+
 def _build_jiuwen_sdk_config_dict(
     sdk_cfg: Dict[str, Any],
     full_config: Optional[Dict[str, Any]] = None,
@@ -338,6 +374,8 @@ def _build_jiuwen_sdk_config_dict(
     # ---- LLM (reuse jiuwenswarm models.defaults) ---- #
     llm_creds = _jiuwenswarm_llm_creds(full_config)
     embed_creds = get_embed_config() or {}
+    if not is_embed_enabled(embed_creds):
+        embed_creds = {}
 
     globals_: Dict[str, Any] = {
         "vector_enabled": True,
@@ -351,9 +389,10 @@ def _build_jiuwen_sdk_config_dict(
     log_file = str(sdk_cfg.get("log_file") or "").strip()
     if not log_file:
         try:
-            from jiuwenswarm.common.utils import get_logs_dir
-            get_logs_dir().mkdir(parents=True, exist_ok=True)
-            log_file = str(get_logs_dir() / "jiuwen_memory.log")
+            from jiuwenswarm.common.paths import get_worker_logs_dir
+            worker_logs_dir = get_worker_logs_dir()
+            worker_logs_dir.mkdir(parents=True, exist_ok=True)
+            log_file = str(worker_logs_dir / "jiuwen_memory.log")
         except Exception as exc:
             logger.warning(
                 "[ExternalMemoryBuilder] resolve agent-memory log dir failed: %s", exc,
@@ -361,6 +400,16 @@ def _build_jiuwen_sdk_config_dict(
     if log_file:
         globals_["log_file"] = log_file
         log_level = str(sdk_cfg.get("log_level") or "").strip().upper()
+        if not log_level:
+            # The memory feature has no level of its own, so jiuwen_memory.log takes the level configured
+            # for it in config.yaml, or ``level`` when none is written. The module accepts a level name only.
+            try:
+                from jiuwenswarm.common.paths import log_level_for_file
+
+                name = logging.getLevelName(log_level_for_file(log_file, fallback="worker"))
+                log_level = name if name.isalpha() and name.isupper() else ""
+            except Exception:  # noqa: BLE001 - the level of one log must not keep memory from being set up
+                log_level = ""
         if log_level:
             globals_["log_level"] = log_level
     # LLM credentials → globals (openai_llm/dashscope_llm read from globals)

@@ -11,6 +11,7 @@ import pytest
 from jiuwenswarm.agents.swarm import group_org_bootstrap as boot, group_org_recovery as recovery
 from jiuwenswarm.server.runtime import group_execution as ge, group_service as gs
 from tests.unit_tests.server.test_group_service import service, create
+from jiuwenswarm.common import paths
 
 
 _original_publish = ge.GroupExecutions.publish
@@ -189,9 +190,8 @@ async def test_terminal_run_can_retry_cleanup_in_same_worker(case, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_worker_scan_runs_on_start_and_disables_on_shutdown(case, monkeypatch):
-    from jiuwenswarm.common import utils
 
-    monkeypatch.setattr(utils, 'get_agent_sessions_dir', gs.get_agent_sessions_dir)
+    monkeypatch.setattr(paths, 'get_agent_sessions_dir', gs.get_agent_sessions_dir)
     monkeypatch.setattr(recovery, '_enabled', False)
     stop = asyncio.Event()
     scan = asyncio.create_task(recovery.recovery_loop(stop))
@@ -256,7 +256,6 @@ async def test_pool_for_does_not_open_a_database_when_runtime_config_is_missing(
 
 @pytest.mark.asyncio
 async def test_slow_glob_keeps_business_loop_responsive(monkeypatch):
-    from jiuwenswarm.common import utils
 
     entered, release = threading.Event(), threading.Event()
     stop = asyncio.Event()
@@ -271,7 +270,7 @@ async def test_slow_glob_keeps_business_loop_responsive(monkeypatch):
             assert release.wait(3)
             yield SimpleNamespace(parent=SimpleNamespace(name='unused'))
 
-    monkeypatch.setattr(utils, 'get_agent_sessions_dir', lambda: SlowSessions())
+    monkeypatch.setattr(paths, 'get_agent_sessions_dir', lambda: SlowSessions())
     reconcile = AsyncMock()
     monkeypatch.setattr(recovery, 'reconcile_group', reconcile)
     scan = asyncio.create_task(recovery.recovery_loop(stop))

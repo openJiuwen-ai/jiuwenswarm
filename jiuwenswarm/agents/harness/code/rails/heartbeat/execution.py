@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Protocol
 
 from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.common.schema.message import Message
 
 from .models import HeartbeatJob
 
@@ -19,6 +20,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_EXECUTION_TIMEOUT_SECONDS = 300.0
 DEFAULT_USER_PREEMPTION_TIMEOUT_SECONDS = 10.0
 _FINALIZATION_RETRY_SECONDS = 0.1
+_WEB_NOTIFICATION_TIMEOUT_SECONDS = 2.0
 
 
 def _consume_background_task_result(task: asyncio.Task[Any]) -> None:
@@ -527,7 +529,7 @@ class _SchedulerCallback(Protocol):
         error: str | None = None,
         pause_schedule: bool = False,
         consume_queue: bool = True,
-        before_queue: Callable[[], Awaitable[None]] | None = None,
+        before_queue: Callable[[bool], Awaitable[None]] | None = None,
     ) -> bool:
         ...
 
@@ -551,9 +553,9 @@ class HeartbeatExecutionService:
         )
         self._scheduler: _SchedulerCallback | None = None
         self._completion_hook: Callable[[str], Awaitable[None]] | None = None
-        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._tasks: dict[str, asyncio.Task[str]] = {}
         self._finalizers: dict[str, asyncio.Task[None]] = {}
-        self._jobs: dict[str, HeartbeatJob] = {}
+        self._jobs: dict[str, tuple[HeartbeatJob, Message]] = {}
         self._user_preempted_runs: set[str] = set()
         self._stopping = False
         self._cancel_timeout_seconds = max(0.001, float(cancel_timeout_seconds))
@@ -587,11 +589,19 @@ class HeartbeatExecutionService:
     def active_session_ids(self) -> set[str]:
         return self._admission.active_heartbeat_sessions()
 
+    def heartbeat_start(self, run_id: str) -> dict[str, Any] | None:
+        """Recover the dispatched prompt even if the schedule has since been edited."""
+        run = self._jobs.get(run_id)
+        if run is None:
+            return None
+        job, message = run
+        return {"content": job.prompt, "automation": message.metadata["automation"]}
+
     async def dispatch(
         self,
         job: HeartbeatJob,
         run_id: str,
-        request_message: Any,
+        request_message: Message,
     ) -> bool:
         """Atomically admit and start a run; return False on a busy race."""
         if self._stopping:
@@ -606,14 +616,15 @@ class HeartbeatExecutionService:
             name=f"heartbeat-run-{run_id}",
         )
         self._tasks[run_id] = task
-        self._jobs[run_id] = job
+        self._jobs[run_id] = (job, request_message)
         return True
 
     async def _run(
         self, job: HeartbeatJob, run_id: str, request_message: Any
-    ) -> None:
+    ) -> str:
         outcome = "succeeded"
         error: str | None = None
+        request: AgentRequest | None = None
         try:
             request = AgentRequest(
                 request_id=run_id,
@@ -649,7 +660,10 @@ class HeartbeatExecutionService:
                 "[HeartbeatExecution] run failed: job=%s run=%s", job.id, run_id
             )
         finally:
-            await self._finalize_run(job, run_id, outcome=outcome, error=error)
+            await self._finalize_run(
+                job, run_id, outcome=outcome, error=error, request=request,
+            )
+        return outcome
 
     async def _finalize_run(
         self,
@@ -658,11 +672,12 @@ class HeartbeatExecutionService:
         *,
         outcome: str,
         error: str | None,
+        request: AgentRequest | None = None,
     ) -> None:
         finalizer = self._finalizers.get(run_id)
         if finalizer is None:
             finalizer = asyncio.create_task(
-                self._finish_run(job, run_id, outcome=outcome, error=error),
+                self._finish_run(job, run_id, outcome=outcome, error=error, request=request),
                 name=f"heartbeat-finalize-{run_id}",
             )
             self._finalizers[run_id] = finalizer
@@ -680,13 +695,23 @@ class HeartbeatExecutionService:
         *,
         outcome: str,
         error: str | None,
+        request: AgentRequest | None,
     ) -> None:
         admission_ended = False
 
-        async def end_admission() -> None:
+        async def end_admission(committed: bool = False) -> None:
             nonlocal admission_ended
             await self._admission.end_heartbeat(job.session_id, run_id)
             admission_ended = True
+            if committed and request is not None and request.channel_id == "web":
+                try:
+                    async with asyncio.timeout(_WEB_NOTIFICATION_TIMEOUT_SECONDS):
+                        delivered = await self._server.push_heartbeat_run_finished(request)
+                except Exception:  # noqa: BLE001
+                    logger.exception("[HeartbeatExecution] Web completion push failed: run=%s", run_id)
+                else:
+                    if not delivered:
+                        logger.warning("[HeartbeatExecution] Web completion push was not delivered: run=%s", run_id)
 
         while True:
             try:
@@ -776,10 +801,15 @@ class HeartbeatExecutionService:
             )
         if pending:
             return False
+        # User preemption only needs the admission released. An explicit stop
+        # must not report cancellation when the run finished naturally.
+        if task is not None and not task.cancelled() and reason != "user_request":
+            return task.result() == "cancelled"
         # Cancellation before the coroutine's first step bypasses _run.finally.
         if task is not None and self._tasks.get(run_id) is task:
-            job = self._jobs.get(run_id)
-            if job is not None:
+            run = self._jobs.get(run_id)
+            if run is not None:
+                job, _ = run
                 error = (
                     "heartbeat preempted by user request"
                     if reason == "user_request"

@@ -11,7 +11,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from jiuwenswarm.common.mcp_dynamic_token_patch import InstanceCredentials
     from jiuwenswarm.enterprise.config.config_provider import AgentConfigResult
 
 
@@ -19,15 +18,12 @@ if TYPE_CHECKING:
 class TeamGateway:
     name: str
     url: str = field(repr=False)
-    token_url: str
-    ssl_verify: bool
 
 
 @dataclass(frozen=True)
 class TeamMcpTurn:
     gateways: tuple[TeamGateway, ...]
     user: str = field(repr=False)
-    actor: InstanceCredentials | None = field(repr=False)
     tenant: str | None = None
 
     def gateway(self, name: str, url: str) -> TeamGateway | None:
@@ -46,9 +42,9 @@ def team_mcp_turn_from_config(
     *,
     tenant_key: str | None,
 ) -> TeamMcpTurn | None:
-    """Trust only routed Manager templates. Local connectors cannot nominate a token endpoint."""
+    """Trust only routed Manager templates. Local connectors cannot opt into user authorization."""
     from jiuwenswarm.common.mcp_dynamic_token_patch import (
-        InstanceCredentials, apply_mcp_dynamic_token_patch, extract_dispatched_credentials,
+        apply_mcp_dynamic_token_patch,
         validated_user_authorization,
     )
     from jiuwenswarm.common.mcp_config import extract_enabled_mcp_server_entries, resolve_managed_mcp_url
@@ -67,15 +63,13 @@ def team_mcp_turn_from_config(
             continue
         server_url = resolve_managed_mcp_url(name, url)
         if server_url:
-            gateways.append(TeamGateway(name, server_url, endpoint, entry.get("ssl_verify") is not False))
+            gateways.append(TeamGateway(name, server_url))
     if not gateways:
         return None
     apply_mcp_dynamic_token_patch()
     ext = (metadata or {}).get("ext")
     user = validated_user_authorization(ext.get("X-User-Token")) if isinstance(ext, dict) else ""
-    pair = extract_dispatched_credentials(policy)
-    actor = InstanceCredentials(pair["client_id"], pair["client_secret"]) if pair else None
-    return TeamMcpTurn(tuple(gateways), user, actor, tenant_key)
+    return TeamMcpTurn(tuple(gateways), user, tenant_key)
 
 
 def current_team_mcp_turn() -> TeamMcpTurn | None:

@@ -13,6 +13,7 @@ by ordinary chat or by a lookup for an unrelated method.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import uuid
 import logging
 from pathlib import Path
@@ -30,6 +31,7 @@ from jiuwenswarm.server.runtime.skill.archive_store import ARCHIVE_DIRNAME
 from jiuwenswarm.server.runtime.agent_adapter.management_routes import (
     _SKILLDEV_METHODS,
     _SKILL_ROUTES,
+    _SKILL_SOURCE_ENSURE_HANDLERS,
     _SESSION_ASSET_ROUTES,
     _SKILL_VISIBILITY_WRITE_HANDLERS,
     _SKILL_SYNC_HANDLERS,
@@ -90,7 +92,7 @@ class ManagementRequests:
             return self._host._skilldev_service
 
         from jiuwenswarm.agents.harness.common.tools.mcp_toolkits import get_mcp_tools
-        from jiuwenswarm.common.utils import get_workspace_dir
+        from jiuwenswarm.common.paths import get_workspace_dir
         from jiuwenswarm.server.runtime.skill.skilldev import (
             SkillDevDeps,
             SkillDevService,
@@ -178,6 +180,22 @@ class ManagementRequests:
         handler_name = _SKILL_ROUTES[request.req_method]
         handler = getattr(self._host._skill_manager, handler_name)
         try:
+            if handler_name in _SKILL_SOURCE_ENSURE_HANDLERS:
+                ensure = getattr(
+                    self._host._skill_manager,
+                    "ensure_enterprise_skill_sources",
+                    None,
+                )
+                if callable(ensure):
+                    try:
+                        pending = ensure(request)
+                        if inspect.isawaitable(pending):
+                            await pending
+                    except Exception:  # noqa: BLE001
+                        logger.warning(
+                            "[skills] enterprise source hydrate failed",
+                            exc_info=True,
+                        )
             params = dict(request.params) if isinstance(request.params, dict) else {}
             # Identity lives on request.metadata (not business params). Source
             # SPI builders read it via params["_request_metadata"].
@@ -433,7 +451,14 @@ class ManagementRequests:
                 timestamp=request.timestamp,
                 metadata=metadata,
             )
-            adapter = host._ensure_adapter(mode=host._adapter_mode_for_request(chat_request))
+            adapter_kwargs = getattr(host, "_adapter_kwargs_for_request", None)
+            adapter = host._ensure_adapter(
+                **(
+                    adapter_kwargs(chat_request)
+                    if callable(adapter_kwargs)
+                    else {"mode": host._adapter_mode_for_request(chat_request)}
+                )
+            )
             inputs, _, _ = await host._build_inputs_async(chat_request)
             silent_token = SKILLS_REBUILD_SILENT.set(True)
             try:
@@ -527,14 +552,14 @@ class ManagementRequests:
 
     @staticmethod
     def _cleanup_knowledge_upload_file(input_file: str) -> None:
-        if not input_file:
-            return
-        try:
-            path = Path(input_file)
-            if path.is_file() and "jiuwenswarm_knowledge_upload_" in str(path.parent):
-                shutil.rmtree(path.parent, ignore_errors=True)
-        except OSError:
-            pass
+        # 两种上传前缀的回收规则集中在 skills_multipart_http，见
+        # discard_knowledge_input_upload：Web 前端知识转技能复用 upload-temp
+        # 两步上传，文件并不总是落在 knowledge 前缀目录，需统一兜底。
+        from jiuwenswarm.server.runtime.skill.skills_multipart_http import (
+            discard_knowledge_input_upload,
+        )
+
+        discard_knowledge_input_upload(input_file)
 
     async def _run_skills_create_from_knowledge_silent(
         self,
@@ -567,7 +592,14 @@ class ManagementRequests:
                 trusted_dirs=trusted_dirs,
                 input_file=input_file,
             )
-            adapter = host._ensure_adapter(mode=host._adapter_mode_for_request(chat_request))
+            adapter_kwargs = getattr(host, "_adapter_kwargs_for_request", None)
+            adapter = host._ensure_adapter(
+                **(
+                    adapter_kwargs(chat_request)
+                    if callable(adapter_kwargs)
+                    else {"mode": host._adapter_mode_for_request(chat_request)}
+                )
+            )
             inputs, _, _ = await host._build_inputs_async(chat_request)
             # 静默流里的错误会被 finalize 的阶段错误覆盖（如"缺少 SKILL.md"），
             # 保留首个 chat.error 原文，便于把真实原因透传给调用方。
@@ -710,6 +742,12 @@ class ManagementRequests:
                 )
             elif method == ReqMethod.AGENT_GROUPS_CREATE:
                 payload = package_manager.create_agent_group(params)
+            elif method == ReqMethod.AGENT_GROUPS_UPDATE:
+                # Two-phase member sync: a drift hit without forceMemberSync
+                # returns {"needsMemberSync": [...]} without writing; it must
+                # reach the frontend verbatim (confirm dialog), so this skips
+                # the generic payload={} branch.
+                payload = package_manager.update_agent_group(params)
             elif method == ReqMethod.AGENT_GROUPS_IMPORT_LOCAL:
                 payload = package_manager.import_agent_group(params)
             elif method == ReqMethod.AGENT_GROUPS_INSTALL:
@@ -897,7 +935,13 @@ class ManagementRequests:
             from jiuwenswarm.server.runtime.marketplace.hub_client import (
                 HubNotFoundError,
             )
-            error_payload = {"error": "安装超时，请稍后重试" if isinstance(exc, asyncio.TimeoutError) else str(exc)}
+            error_payload: dict[str, Any] = {
+                "error": "安装超时，请稍后重试" if isinstance(exc, asyncio.TimeoutError) else str(exc),
+            }
+            if isinstance(exc, package_manager.AgentGroupConnectorsPending):
+                error_payload["pending_connectors"] = exc.pending_connectors
+                error_payload["detail_key"] = exc.detail_key
+                error_payload["detail_params"] = {"connectors": ", ".join(exc.pending_connectors)}
             if isinstance(exc, HubNotFoundError):
                 kind = "agent_template" if method.value.startswith("agent_templates.") else "plugin"
                 invalidate_hub_catalog(kind)
@@ -911,6 +955,8 @@ class ManagementRequests:
             if method == ReqMethod.PLUGIN_PACKAGES_UPDATE:
                 if isinstance(exc, package_manager.PluginNotEditableError):
                     error_payload["code"] = "PLUGIN_NOT_EDITABLE"
+                elif isinstance(exc, package_manager.PluginConnectorNotReadyError):
+                    error_payload["code"] = "PLUGIN_CONNECTOR_NOT_READY"
                 elif isinstance(exc, KeyError):
                     error_payload["code"] = "PLUGIN_NOT_FOUND"
                 elif isinstance(exc, ValueError):
@@ -929,7 +975,7 @@ class ManagementRequests:
             # mirroring the mcp.* error envelope.
             if method == ReqMethod.PLUGIN_PACKAGES_UPDATE:
                 code = error_payload.get("code")
-                if code in {"PLUGIN_NOT_FOUND", "PLUGIN_NOT_EDITABLE"}:
+                if code in {"PLUGIN_NOT_FOUND", "PLUGIN_NOT_EDITABLE", "PLUGIN_CONNECTOR_NOT_READY"}:
                     error_payload["type"] = "update_failed"
                 elif code == "PLUGIN_BAD_REQUEST":
                     error_payload["type"] = "bad_request"
@@ -972,6 +1018,7 @@ class ManagementRequests:
             ReqMethod.ASSETS_EXPORT,
             ReqMethod.ASSETS_IMPORT,
             ReqMethod.ASSETS_STAGE_LOCAL,
+            ReqMethod.ASSETS_STAGE_URL,
         ):
             return None
         from jiuwenswarm.server.runtime.assets import service
@@ -992,6 +1039,8 @@ class ManagementRequests:
                 )
             elif request.req_method == ReqMethod.ASSETS_IMPORT:
                 payload = await asyncio.to_thread(service.import_asset, params)
+            elif request.req_method == ReqMethod.ASSETS_STAGE_URL:
+                payload = await asyncio.to_thread(service.stage_url_asset, params, request)
             else:
                 payload = await asyncio.to_thread(service.stage_local_asset, params)
         except Exception as exc:  # noqa: BLE001 入口统一收敛，异常不出栈

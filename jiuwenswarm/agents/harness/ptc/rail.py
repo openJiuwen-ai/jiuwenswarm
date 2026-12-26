@@ -27,9 +27,11 @@ from typing import Any
 from uuid import uuid4
 
 from openjiuwen.core.foundation.tool import ToolExposure, ToolInfo
+from openjiuwen.core.foundation.llm import UserMessage
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
+from openjiuwen.harness.rails.progressive_tool_rail import _NESTED_TOOL_CALL_KEY
 
 from jiuwenswarm.agents.harness.common.prompt.priority_registry import (
     SystemPromptPriority,
@@ -46,6 +48,7 @@ from jiuwenswarm.agents.harness.ptc.manager import (
     PTCScriptRunManager,
     get_ptc_run_manager,
 )
+from jiuwenswarm.agents.harness.ptc.store.manager import get_ptc_store_manager
 from jiuwenswarm.agents.harness.ptc.prompts import (
     render_ptc_prompt_section,
     render_run_code_description,
@@ -57,6 +60,8 @@ logger = logging.getLogger(__name__)
 
 PTC_PROMPT_SECTION_NAME = "ptc_programmatic_tools"
 _CONFLICTING_PROMPT_SECTIONS = ("progressive_tool_rules", "tool_retrieval")
+_PTC_NESTED_TOOL_CALL_COUNT_KEY = "__ptc_progressive_nested_tool_call_count__"
+_PTC_NESTED_TOOL_CALL_PREVIOUS_KEY = "__ptc_progressive_nested_tool_call_previous__"
 
 
 def _list_ability_tool_cards(ability_manager: Any) -> list[Any]:
@@ -131,6 +136,7 @@ class PTCRail(DeepAgentRail):
         self._frozen_partition: PTCToolPartition | None = None
         self._frozen_run_code_desc: str | None = None
         self._frozen_prompt_body: str | None = None
+        self._frozen_store_enabled: bool | None = None
         self._active_session_id: str = "default"
         self._active_session: Any = None
         self._active_agent: Any = None
@@ -155,11 +161,13 @@ class PTCRail(DeepAgentRail):
         self._active_agent = agent
         if getattr(self, "system_prompt_builder", None) is None:
             self.system_prompt_builder = getattr(agent, "system_prompt_builder", None)
+        cfg = self._config or load_ptc_config()
         self._run_code_tool = RunCodeTool(
             manager=self._run_manager,
             context_provider=self._build_execution_context,
             language=self._language,
             profile=self._profile,
+            store_enabled=cfg.store_enabled,
         )
         self._wait_code_tool = WaitCodeTool(
             manager=self._run_manager,
@@ -234,6 +242,11 @@ class PTCRail(DeepAgentRail):
             session=effective_session,
             config=cfg,
             permission_future_holder=None,  # P2 seam
+            store_enabled=(
+                self._frozen_store_enabled
+                if self._frozen_store_enabled is not None
+                else cfg.store_enabled
+            ),
         )
 
     async def _execute_host_tool(
@@ -272,7 +285,48 @@ class PTCRail(DeepAgentRail):
                     agent=agent,
                     session=effective_session,
                 )
-            res = await execute_fn(exec_ctx, tc, session=effective_session)
+            # PTC dispatches deferred tools from inside the run_code host
+            # callback instead of through AgentCore's tool_call wrapper.  Keep
+            # the same marker on the callback context so ProgressiveToolRail
+            # recognizes this as an authorized nested call after tool_search.
+            extra = getattr(exec_ctx, "extra", None)
+            if not isinstance(extra, dict):
+                extra = {}
+                try:
+                    exec_ctx.extra = extra
+                except Exception:  # noqa: BLE001 - lightweight test contexts may be immutable
+                    extra = None
+            if extra is not None:
+                raw_count = extra.get(_PTC_NESTED_TOOL_CALL_COUNT_KEY, 0)
+                try:
+                    count = max(0, int(raw_count))
+                except (TypeError, ValueError):
+                    count = 0
+                if count == 0:
+                    extra[_PTC_NESTED_TOOL_CALL_PREVIOUS_KEY] = (
+                        _NESTED_TOOL_CALL_KEY in extra,
+                        extra.get(_NESTED_TOOL_CALL_KEY),
+                    )
+                extra[_PTC_NESTED_TOOL_CALL_COUNT_KEY] = count + 1
+                extra[_NESTED_TOOL_CALL_KEY] = True
+            try:
+                res = await execute_fn(exec_ctx, tc, session=effective_session)
+            finally:
+                if extra is not None:
+                    raw_count = extra.get(_PTC_NESTED_TOOL_CALL_COUNT_KEY, 1)
+                    try:
+                        count = max(0, int(raw_count)) - 1
+                    except (TypeError, ValueError):
+                        count = 0
+                    if count > 0:
+                        extra[_PTC_NESTED_TOOL_CALL_COUNT_KEY] = count
+                    else:
+                        previous = extra.pop(_PTC_NESTED_TOOL_CALL_PREVIOUS_KEY, (False, None))
+                        extra.pop(_PTC_NESTED_TOOL_CALL_COUNT_KEY, None)
+                        if previous[0]:
+                            extra[_NESTED_TOOL_CALL_KEY] = previous[1]
+                        else:
+                            extra.pop(_NESTED_TOOL_CALL_KEY, None)
             raw_result: Any = res
             if isinstance(res, list) and len(res) == 1:
                 entry = res[0]
@@ -321,16 +375,20 @@ class PTCRail(DeepAgentRail):
 
         partition = PTCTypeDeclarationGenerator.partition_tools(cards)
         self._normalize_deferred_exposure(partition)
+        cfg = self._config or load_ptc_config()
+        self._frozen_store_enabled = bool(cfg.store_enabled)
         self._frozen_partition = partition
         self._frozen_run_code_desc = render_run_code_description(
             partition.high_freq_direct_cards,
             language=self._language,
             profile=self._profile,
+            store_enabled=self._frozen_store_enabled,
         )
         self._frozen_prompt_body = render_ptc_prompt_section(
             partition.deferred_cards,
             language=self._language,
             profile=self._profile,
+            store_enabled=self._frozen_store_enabled,
         )
         if self._run_code_tool is not None:
             self._run_code_tool.update_description(self._frozen_run_code_desc)
@@ -407,6 +465,74 @@ class PTCRail(DeepAgentRail):
                     seen_names.add(cname)
 
             inputs.tools = kept
+
+        await self._maybe_add_store_compaction_reminder(ctx)
+
+    async def _maybe_add_store_compaction_reminder(self, ctx: AgentCallbackContext) -> None:
+        context = getattr(ctx, "context", None)
+        session = getattr(ctx, "session", None)
+        if not self._frozen_store_enabled or context is None or session is None:
+            return
+        compaction_id = str(getattr(context, "summary_compaction_id", "") or "").strip()
+        if not compaction_id:
+            return
+        get_state = getattr(session, "get_state", None)
+        update_state = getattr(session, "update_state", None)
+        if not callable(get_state) or not callable(update_state):
+            return
+        state = get_state("ptc_store_reminder") or {}
+        if state.get("last_compaction_id") == compaction_id:
+            return
+        get_messages = getattr(context, "get_messages", None)
+        if not callable(get_messages):
+            return
+        messages = get_messages(with_history=True)
+        if any(
+            isinstance(getattr(message, "metadata", None), dict)
+            and message.metadata.get("ptc_store_compaction_reminder") is True
+            and message.metadata.get("summary_compaction_id") == compaction_id
+            for message in messages
+        ):
+            update_state({"ptc_store_reminder": {"last_compaction_id": compaction_id}})
+            return
+
+        cfg = self._config or load_ptc_config()
+        store = get_ptc_store_manager().get_session_store(
+            self._active_session_id,
+            max_key_length=cfg.store_max_key_length,
+        )
+        await store.prepare()
+        entries = sorted(store.index(), key=lambda entry: (-entry.seq, entry.key))
+        if not entries:
+            return
+        entries = entries[: cfg.store_reminder_max_entries]
+        lines = []
+        for entry in entries:
+            desc = entry.desc[: cfg.store_reminder_desc_chars]
+            suffix = f", {desc}" if desc else ""
+            lines.append(f"- {entry.key}: {entry.value_type}, {entry.value_bytes} bytes{suffix}")
+        if self._language == "en":
+            body = (
+                "PTC stored values (available via `await load(key)` in `run_code`; "
+                "re-read files after edits instead of relying on stale stored copies):\n"
+                + "\n".join(lines)
+            )
+        else:
+            body = (
+                "当前会话已有 PTC 持久化数据（可在 `run_code` 中通过 `await load(key)` 按需读取；"
+                "文件被修改后请重读文件，勿依赖旧副本）：\n"
+                + "\n".join(lines)
+            )
+        await context.add_messages(
+            UserMessage(
+                content=f"<system-reminder>\n{body}\n</system-reminder>",
+                metadata={
+                    "ptc_store_compaction_reminder": True,
+                    "summary_compaction_id": compaction_id,
+                },
+            )
+        )
+        update_state({"ptc_store_reminder": {"last_compaction_id": compaction_id}})
 
     async def after_invoke(self, ctx: AgentCallbackContext) -> None:
         """Always terminate and reclaim any active Script Run / Isolate at turn end (INV-02/06)."""

@@ -1684,3 +1684,51 @@ def test_sync_child_model_config_aligns_single_model_pool_and_skips_multi_entry_
     _sync_child_model_config(child, multi_backend)
     assert child.model_pool_strategy == "by_model_name"
     assert child.leader.model_name == "new-model"
+
+
+@pytest.mark.asyncio
+async def test_delete_releases_group_lock_while_stopping_runtime_and_serializes_concurrent_deletes(
+    service,
+):
+    group = await create(service)
+    group_id = group["group_id"]
+    stopping = asyncio.Event()
+    proceed = asyncio.Event()
+    lock_acquired_during_stop = False
+    stop_calls = 0
+
+    async def stop_runtime(session_id, reason=""):
+        nonlocal lock_acquired_during_stop, stop_calls
+        stop_calls += 1
+        assert session_id == group_id
+        assert reason == "group.delete"
+        # A member teardown callback acquiring group_lock(group_id) must not deadlock.
+        async with gs.group_lock(group_id):
+            assert gs.read_group(group_id)["status"] == "deleting"
+            lock_acquired_during_stop = True
+        stopping.set()
+        await proceed.wait()
+
+    service.manager_factory("web").stop_session_runtime = AsyncMock(side_effect=stop_runtime)
+
+    first = asyncio.create_task(
+        service.delete(group_id, user_id="owner", channel_id="web")
+    )
+    await asyncio.wait_for(stopping.wait(), timeout=2)
+    assert lock_acquired_during_stop
+
+    # A second concurrent delete must serialize behind the first, not double-stop.
+    second = asyncio.create_task(
+        service.delete(group_id, user_id="owner", channel_id="web")
+    )
+    await asyncio.sleep(0.05)
+    assert not second.done()
+    assert stop_calls == 1
+
+    proceed.set()
+    result = await asyncio.wait_for(first, timeout=2)
+    assert result == {"group_id": group_id, "deleted": True}
+    with pytest.raises(gs.GroupError, match="group not found"):
+        await asyncio.wait_for(second, timeout=2)
+    assert stop_calls == 1
+    assert gs.read_group(group_id) is None

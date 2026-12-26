@@ -16,6 +16,8 @@ import { Switch } from '../Switch';
 import { SettingRow } from '../../features/settings/components/SettingRow';
 import { SettingItemRenderer } from '../../features/settings/components/SettingItemRenderer';
 import { personalContextCapacitySetting } from '../../features/settings/modules/personalContext/capacitySetting';
+import { isAgentUseWriteBlocked, personalContextAgentUseSetting } from '../../features/settings/modules/personalContext/agentUseSetting';
+import { personalContextMaintenanceSettings } from '../../features/settings/modules/personalContext/maintenanceSettings';
 import ModelPicker from '../ModelPicker';
 import { usePersonalContextStore } from '../../stores';
 import { useSessionStore } from '../../stores';
@@ -30,6 +32,7 @@ import './SettingsPanel.css';
 import feishuLogo from '../../assets/settings/channels/feishu.svg';
 import githubLogo from '../../assets/settings/channels/GitHub.svg';
 import gitcodeLogo from '../../assets/settings/channels/gitcode.png';
+import { BilibiliAuthorization } from './BilibiliAuthorization';
 interface PersonalContextSettingsPanelProps {
   isConnected: boolean;
 }
@@ -94,7 +97,7 @@ export function PersonalContextSettingsPanel({
       setError(e instanceof Error ? e.message : String(e));
     });
     // 进入设置页时拉一次各授权源状态（飞书 OAuth 态 + github/gitcode PAT 态，即便尚未创建服务也只读）
-    for (const provider of ['feishu', 'github', 'gitcode'] as const) {
+    for (const provider of ['feishu', 'github', 'gitcode', 'bilibili'] as const) {
       void loadAuthStatus(provider).catch(() => {
         // 静默；授权状态读取失败不阻塞主流程
       });
@@ -316,6 +319,25 @@ export function PersonalContextSettingsPanel({
     );
   }
 
+  const modelSetting = (
+    <SettingRow
+      title={t('personalContext.settings.model')}
+      description={t('personalContext.settings.modelHint')}
+    >
+      <ModelPicker
+        testIdPrefix="personal-context-model"
+        excludeFreeModels
+        value={currentModelName}
+        onChange={(modelName) => {
+          const idx = availableModels.findIndex((m) => m.model_name === modelName);
+          if (idx >= 0) handleModel(idx);
+        }}
+        includeModelGroups={false}
+        disabled={!isConnected || !!pendingWrites.model_index || visibleModels.length === 0}
+      />
+    </SettingRow>
+  );
+
   return (
     <div className="pc-settings" data-testid="personal-context-settings">
       {error && (
@@ -354,6 +376,10 @@ export function PersonalContextSettingsPanel({
 
         {masterEnabled && (
           <>
+            <SettingItemRenderer
+              item={personalContextAgentUseSetting}
+              disabled={!isConnected || capacityEditing || isAgentUseWriteBlocked({ configNeedsReconciliation, pendingWrites, status })}
+            />
             {/* 采集个人上下文内容 */}
             <SettingRow
               title={t('personalContext.settings.enable')}
@@ -402,23 +428,7 @@ export function PersonalContextSettingsPanel({
               onEditingChange={handleCapacityEditingChange}
             />
 
-            {/* 上下文整理模型 */}
-            <SettingRow
-              title={t('personalContext.settings.model')}
-              description={t('personalContext.settings.modelHint')}
-            >
-              <ModelPicker
-                testIdPrefix="personal-context-model"
-                excludeFreeModels
-                value={currentModelName}
-                onChange={(modelName) => {
-                  const idx = availableModels.findIndex((m) => m.model_name === modelName);
-                  if (idx >= 0) handleModel(idx);
-                }}
-                includeModelGroups={false}
-                disabled={!isConnected || !!pendingWrites.model_index || visibleModels.length === 0}
-              />
-            </SettingRow>
+            {modelSetting}
 
             {/* 内容采集授权 */}
             <div className="pc-settings__card-row pc-settings__card-row--auth">
@@ -500,6 +510,7 @@ export function PersonalContextSettingsPanel({
                       : t('personalContext.authorization.authorize')}
                   </button>
                 </div>
+                <BilibiliAuthorization isConnected={isConnected} />
                 {/* GitCode */}
                 <div className="pc-settings__auth-card">
                   <div className="pc-settings__auth-icon pc-settings__auth-icon--gitcode"><img src={gitcodeLogo} alt="GitCode" /></div>
@@ -519,6 +530,14 @@ export function PersonalContextSettingsPanel({
             </div>
           </>
         )}
+        {!config.collection_enabled && config.maintenance_supported && modelSetting}
+        {config.maintenance_supported && personalContextMaintenanceSettings.map((item) => (
+          <SettingItemRenderer
+            key={item.id}
+            item={item}
+            disabled={!isConnected || configNeedsReconciliation || runtimeStopping}
+          />
+        ))}
           </>
         )}
       </div>

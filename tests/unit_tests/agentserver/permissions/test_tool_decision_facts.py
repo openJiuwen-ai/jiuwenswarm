@@ -49,7 +49,9 @@ def test_read_pdf_requires_matching_invocation_path_facts(tmp_path: Path) -> Non
     try:
         facts = _facts("read_pdf", args, tmp_path)
         assert facts.accesses_known is True
-        assert facts.read_paths == (pdf_path.as_posix(),)
+        # native 投影保留适配器冻结的访问路径原形（与执行参数同一身份，
+        # 见 test_native_path_alignment）；POSIX 上 str 与 as_posix 同形。
+        assert facts.read_paths == (str(pdf_path),)
         assert facts.write_paths == ()
         assert _facts("read_pdf", {"pdf_path": ""}, tmp_path).accesses_known is False
     finally:

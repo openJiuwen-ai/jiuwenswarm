@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from jiuwenswarm.common import utils
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.client_attachments import (
@@ -22,6 +21,7 @@ from jiuwenswarm.server.client_attachments import (
     watch,
 )
 from jiuwenswarm.server.runtime.session import session_metadata
+from jiuwenswarm.common import paths
 
 RESOURCE = {"key": "office-deck", "display_name": "Roadmap.pptx",
             "kind": "presentation", "host_vendor": "office"}
@@ -94,7 +94,7 @@ def isolated(monkeypatch, tmp_path):
         (sessions / session_id).mkdir(parents=True)
         (sessions / session_id / "metadata.json").write_text(json.dumps(new_conversation(session_id, owner)))
     monkeypatch.setattr(attach, "get_agent_sessions_dir", lambda: sessions)
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: sessions)
     monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: sessions)
     session_metadata.flush_pending_writes()
     session_metadata._METADATA_CACHE.clear()

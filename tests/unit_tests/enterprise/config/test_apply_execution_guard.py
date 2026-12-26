@@ -153,16 +153,9 @@ def test_guard_body_wins_after_model_apply(monkeypatch: pytest.MonkeyPatch) -> N
     def _passthrough_memory(merged):
         return merged
 
-    def _noop_credentials(_loaded):
-        return None
-
     monkeypatch.setattr(
         "jiuwenswarm.agents.harness.common.memory.config.merge_memory_config_into_config",
         _passthrough_memory,
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.common.mcp_dynamic_token_patch.apply_dispatched_credentials",
-        _noop_credentials,
     )
 
     stale_guard = copy.deepcopy(DEFAULT_EXECUTION_GUARD_BODY)

@@ -408,7 +408,7 @@ export function MarketplacePage({
       const id = pendingInstallIdRef.current;
       if (!id) return;
       pendingInstallIdRef.current = null;
-      clearPluginInstallPending(id);
+      clearPluginInstallPending(id, true);
       void installPlugin(id).then((outcome) => {
         // 连接续跑成功后补装仍失败时，上传导入的副本会滞留（mine 不展示且占住 id）；
         // discardImported 只对本次上传标记过的 id 生效，普通安装不受影响。
@@ -518,17 +518,26 @@ export function MarketplacePage({
   // 桌面端 Office 加载项套件：状态接口每列出一个套件就出一张本地卡片，置顶，不依赖 Hub。
   // 不是插件包（安装发生在本机系统和 Office 里，不在 agent 服务端），但跟插件卡片走同一套
   // 搜索/安装状态/分类筛选；已安装的同时出现在"我的扩展 / 插件"里。
+  // 加载项只属于本机（相当于来源 local），来源筛选选中 builtin/hub/preset 时不展示，
+  // 避免看起来像内置或市场插件。
   const officeCards = useMemo(() => {
     if (!officeSuites || !isAgentPluginTab) return [];
+    if (topTab === 'my') {
+      if (sourceFilter !== 'all' && sourceFilter !== 'local') return [];
+    } else if (sourceFilter === 'builtin' || sourceFilter === 'hub') {
+      return [];
+    }
     return (Object.entries(officeSuites) as [SuiteId, SuiteStatus][]).filter(([suite, status]) => {
       if (topTab === 'my' && !status.installed) return false;
+      if (topTab !== 'my' && sourceFilter === 'installed' && !status.installed) return false;
+      if (topTab !== 'my' && sourceFilter === 'uninstalled' && status.installed) return false;
       if (topTab !== 'my' && pluginCategory !== 'all') {
         // Office suites carry a fixed named category; the "other" bucket means uncategorized.
         if (pluginCategory === 'other' || !isOfficeSuiteCategory(pluginCategory)) return false;
       }
       return matchesAssetName(query, [t(`officeAddins.suites.${suite}.title`), t(`officeAddins.suites.${suite}.what`)]);
     });
-  }, [officeSuites, isAgentPluginTab, topTab, pluginCategory, query, t]);
+  }, [officeSuites, isAgentPluginTab, topTab, sourceFilter, pluginCategory, query, t]);
 
   const filteredSystemPlugins = useMemo(() => {
     if (!isSystemPluginTab) return [];
@@ -587,7 +596,7 @@ export function MarketplacePage({
   const pluginListFilter: 'plaza' | 'mine' = scope === 'mine' ? 'mine' : 'plaza';
   const listFilter = isMcpList ? mcpListFilter : pluginListFilter;
   // Category tabs only exist on the catalogue tabs; "mine" must not inherit a stale selection.
-  const activeCategory = topTab === 'my'
+  const activeCategory = topTab === 'my' || (enterpriseEdition && isMcpList)
     ? 'all'
     : isMcpList
       ? category
@@ -1000,11 +1009,14 @@ export function MarketplacePage({
                   showBuiltin={!enterpriseEdition && mineBuiltinSupported}
                   showPreset={enterpriseEdition}
                 />
-                <CatalogSortSelect
-                  value={effectiveSortValue}
-                  onChange={setSortValue}
-                  showRanking={topTab !== 'my'}
-                />
+                {/* 企业版连接器广场 / 我的扩展不展示排序入口。 */}
+                {!enterpriseEdition && (
+                  <CatalogSortSelect
+                    value={effectiveSortValue}
+                    onChange={setSortValue}
+                    showRanking={topTab !== 'my'}
+                  />
+                )}
               </>
             ) : null}
             <PageToolbarSearch
@@ -1095,13 +1107,15 @@ export function MarketplacePage({
                             onRegisterCustomMcp();
                           }}
                         />
-                        <MenuItem
-                          label={t('connectorMarket.create.uploadMcp')}
-                          onClick={() => {
-                            setCreateMenuOpen(false);
-                            onCreateWithUpload('mcp');
-                          }}
-                        />
+                        {!enterpriseEdition && (
+                          <MenuItem
+                            label={t('connectorMarket.create.uploadMcp')}
+                            onClick={() => {
+                              setCreateMenuOpen(false);
+                              onCreateWithUpload('mcp');
+                            }}
+                          />
+                        )}
                       </>
                     )}
                   </div>
@@ -1146,7 +1160,8 @@ export function MarketplacePage({
         </div>
       )}
 
-      {topTab === 'mcp' && categoryTabs.length > 1 && (
+      {/* Enterprise connector plaza keeps the 17g layout: source tabs only, no category row. */}
+      {!enterpriseEdition && topTab === 'mcp' && categoryTabs.length > 1 && (
         <div className="page-shell">
           <CategoryTabs
             items={categoryTabs}

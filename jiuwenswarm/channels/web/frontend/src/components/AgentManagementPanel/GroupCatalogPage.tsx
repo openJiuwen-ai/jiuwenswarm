@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isEnterprise } from '../../edition';
 import { useTranslation } from 'react-i18next';
 import type { AgentGroupCatalogItem, RequestStatus } from '../../features/agentManagement';
 import { CategoryTabs, EmptyState } from '../ui';
@@ -28,6 +27,8 @@ type GroupCatalogPageProps = {
   onOpen: (id: string) => void;
   onUse: (id: string) => void;
   onInstall: (id: string, displayName: string) => void;
+  onEdit?: (id: string) => void;
+  onUninstall?: (id: string) => void;
   onCreate: () => void;
 };
 
@@ -46,6 +47,8 @@ export function GroupCatalogPage({
   onOpen,
   onUse,
   onInstall,
+  onEdit,
+  onUninstall,
   onCreate,
 }: GroupCatalogPageProps) {
   const { t } = useTranslation();
@@ -170,7 +173,7 @@ export function GroupCatalogPage({
                 : t(isMine ? 'agentManagement.group.states.mineEmpty' : 'agentManagement.group.states.catalogEmpty')
             }
           >
-            {isMine && !hasQuery && !isEnterprise() ? (
+            {isMine && !hasQuery ? (
               <button
                 type="button"
                 className="h-[28px] w-[96px] rounded-full border border-[var(--color-button-border)] bg-card text-[12px] text-text"
@@ -189,9 +192,12 @@ export function GroupCatalogPage({
                   key={item.id}
                   item={item}
                   busy={busyIds.has(item.id)}
+                  scope={scope}
                   onOpen={onOpen}
                   onUse={onUse}
                   onInstall={onInstall}
+                  onEdit={onEdit}
+                  onUninstall={onUninstall}
                 />
               ))}
             </div>

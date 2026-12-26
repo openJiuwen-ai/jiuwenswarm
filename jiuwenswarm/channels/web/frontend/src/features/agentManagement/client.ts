@@ -106,7 +106,7 @@ function rethrowAgentError(error: unknown): never {
   throw new AgentManagementError(String(error));
 }
 
-function extractPendingConnectors(error: unknown): string[] | undefined {
+export function extractPendingConnectors(error: unknown): string[] | undefined {
   const payload = error instanceof AgentManagementError ? error.payload : undefined;
   if (payload && typeof payload === 'object') {
     const pending = (payload as { pending_connectors?: unknown }).pending_connectors;
@@ -213,7 +213,11 @@ export function createLiveAgentManagementClient(): AgentManagementClient {
     },
     async getDefinitionFiles(id) {
       try {
-        const payload = await webRequest<RawAgentFileListPayload>('agent_templates.file.list', { id });
+        const payload = await webRequest<RawAgentFileListPayload>(
+          'agent_templates.file.list',
+          { id },
+          { timeoutMs: 90000 },
+        );
         return normalizeAgentFileTree(payload.tree);
       } catch (error) {
         return rethrowAgentError(error);
@@ -221,10 +225,11 @@ export function createLiveAgentManagementClient(): AgentManagementClient {
     },
     async getDefinitionFile(id, relativePath) {
       try {
-        const payload = await webRequest<RawAgentFileReadPayload>('agent_templates.file.read', {
-          id,
-          path: relativePath,
-        });
+        const payload = await webRequest<RawAgentFileReadPayload>(
+          'agent_templates.file.read',
+          { id, path: relativePath },
+          { timeoutMs: 90000 },
+        );
         return normalizeAgentFileContent(payload);
       } catch (error) {
         return rethrowAgentError(error);

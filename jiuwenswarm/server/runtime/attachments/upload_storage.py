@@ -30,7 +30,7 @@ UPLOAD_READ_CHUNK_BYTES = 512 * 1024
 def read_session_upload_chunk(session_id: str, raw_path: str, offset: int, limit: int) -> dict:
     """Read a bounded chunk from this tenant's direct session-upload children."""
     from jiuwenswarm.common.obs_files import MAX_FILE_BYTES
-    from jiuwenswarm.common.utils import get_agent_sessions_dir
+    from jiuwenswarm.common.paths import get_agent_sessions_dir
     from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 
     if not session_id or safe_session_dirname(session_id) != session_id:

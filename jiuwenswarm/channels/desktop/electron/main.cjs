@@ -1,4 +1,4 @@
-const { app, BaseWindow, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, net, screen, session, shell, Tray, WebContentsView } = require('electron');
+const { app, systemPreferences, BaseWindow, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, net, screen, session, shell, Tray, WebContentsView } = require('electron');
 const { spawn, execFile } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { inspect } = require('node:util');
@@ -10,10 +10,18 @@ const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
+const { applyPackagedPtcEnvironment } = require('./ptc_runtime.cjs');
 const { reserveLoopbackPortSync, waitForOwnedCdpTarget } = require('./cdp_port.cjs');
+const { desktopLogsDir: desktopLogsDirFromConfig } = require('./logging_dir.cjs');
 const { createShareImageExporter } = require('./share_image_export.cjs');
 const { registerDisplayMediaHandler } = require('./display_media_picker.cjs');
 const { registerMediaDevicePermissions } = require('./media_device_permissions.cjs');
+const { createStartupStore } = require('./startup_store.cjs');
+const { startSurface, startupErrorDetails } = require('./startup_surface.cjs');
+let startupSurface;
+let startupStore;
+let playbackClaimed = false;
+let pendingStartupResult;
 const { createApplicationPresentation } = require('./application_presentation.cjs');
 const { SHARED_BROWSER_PARTITION, panelIdentity, hasLiveLease, evictionCandidates, createTargetHandler } = require('./browser_panels.cjs');
 const { createBrowserDownloadService } = require('./browser_downloads.cjs');
@@ -29,9 +37,19 @@ const FRONTEND_HOST = '127.0.0.1';
 // Port-group layout mirrors jiuwenswarm.instance_manager.config.BASE_PORTS:
 // one instance index occupies all five ports (+ index * 1000).
 const BASE_PORTS = { agentServer: 18092, gatewayApi: 19000, gatewayInternal: 19001, frontend: 5173, officeTls: 5443 };
-// Aligned with desktop_app.STARTUP_TIMEOUT_SECONDS: gateway binds the API port only
-// after its ~60s agent-connect budget, so this must stay above that.
-const STARTUP_TIMEOUT_MS = 120_000;
+// Electron-side startup budget. Gateway binds the API port only after its
+// ~60s agent-connect budget, and cold starts on machines with real-time
+// antivirus scanning have been measured at 47-277s end to end, so the default
+// is 300s and can be overridden with WORKSWARM_STARTUP_TIMEOUT_MS.
+// desktop_app.py keeps its own STARTUP_TIMEOUT_SECONDS (120s) for the Python
+// desktop path; the two budgets are intentionally no longer equal.
+function envPositiveIntMs(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : fallback;
+}
+const STARTUP_TIMEOUT_MS = envPositiveIntMs('WORKSWARM_STARTUP_TIMEOUT_MS', 300_000);
 const isFrontendOnly = process.env.JIUWENSWARM_ELECTRON_FRONTEND_ONLY === '1' || (() => {
   try { return fsSync.existsSync(path.join(__dirname, '.frontend-only')); } catch { return false; }
 })();
@@ -103,8 +121,20 @@ async function findAvailablePorts(scanRange = 10) {
 
 let hasCdp = false;
 
+// Logs of the desktop shell go to logs/channel/desktop, next to the logs of the Python desktop app,
+// or wherever the logging section of config.yaml puts them. The location is read once, when the shell starts.
+let desktopLogsDirectory = null;
+function desktopLogsDir() {
+  if (desktopLogsDirectory === null) {
+    const dataDir = userWorkspaceDir();
+    desktopLogsDirectory = desktopLogsDirFromConfig(path.join(dataDir, 'config', 'config.yaml'), dataDir);
+  }
+  return desktopLogsDirectory;
+}
+
+
 function mainLogPath() {
-  return path.join(userWorkspaceDir(), 'logs', 'electron-main.log');
+  return path.join(desktopLogsDir(), 'electron-main.log');
 }
 
 function installMainConsoleTee() {
@@ -222,7 +252,7 @@ const logStreams = new Map();
 function logStreamFor(name) {
   if (!app.isPackaged) return 'inherit';
   if (logStreams.has(name)) return logStreams.get(name);
-  const logDir = path.join(userWorkspaceDir(), 'logs');
+  const logDir = desktopLogsDir();
   const logFile = path.join(logDir, `electron-${name}.log`);
   let fd;
   try {
@@ -272,19 +302,16 @@ function spawnService(name, ports, extraArgs = []) {
   // Keep the guard, spawn and registration synchronous with the shutdown snapshot.
   assertServiceStartAllowed();
   const { command, args } = serviceCommand(name, extraArgs);
-  const env = {
-    ...process.env,
-    JIUWENSWARM_DESKTOP: '1',
-    JIUWENSWARM_ELECTRON: '1',
-  };
+  const env = applyPackagedPtcEnvironment(
+    {
+      ...process.env,
+      JIUWENSWARM_DESKTOP: '1',
+      JIUWENSWARM_ELECTRON: '1',
+    },
+    { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath },
+  );
   if (hasCdp && browserTargetResolver && !forceManagedBrowser) {
-    const targetMcpDiagnosticLog = path.join(
-      app.getPath('home'),
-      '.jiuwenswarm',
-      'agent',
-      '.logs',
-      'target_mcp_wrapper.log',
-    );
+    const targetMcpDiagnosticLog = path.join(desktopLogsDir(), 'target_mcp_wrapper.log');
     env.BROWSER_DRIVER = 'remote';
     env.BROWSER_SHARED_CONTROL = '1';
     env.PLAYWRIGHT_MCP_CDP_ENDPOINT = `http://${BACKEND_HOST}:${cdpPort}`;
@@ -444,7 +471,41 @@ async function waitForHttp(host, port, child, timeoutMs = STARTUP_TIMEOUT_MS) {
   }
 }
 
-function runToExit(command, args, { cwd } = {}) {
+async function waitForAgentReady(host, port, child, timeoutMs = STARTUP_TIMEOUT_MS) {
+  // Gateway listening is not the same as the Runtime being able to execute:
+  // connection.status reports agent_ready only after AGENT_READY is reached.
+  const deadline = Date.now() + timeoutMs;
+  const url = `http://${host}:${port}/api/v1/connection/status`;
+  for (;;) {
+    if (child && (child.exitCode !== null || child.signalCode !== null)) {
+      throw new Error(`Service for ${url} exited with code ${child.exitCode ?? `signal ${child.signalCode}`}`);
+    }
+    // Bound the request itself by the remaining budget: a gateway that accepts
+    // the connection but never answers would otherwise hold the loop past the
+    // deadline, since the deadline is only re-checked between iterations.
+    const remaining = Math.max(1, deadline - Date.now());
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), remaining);
+    try {
+      const response = await net.fetch(url, { signal: controller.signal });
+      if (response.ok) {
+        const payload = await response.json();
+        const ready = payload?.data?.agent_ready ?? payload?.agent_ready;
+        if (payload?.ok !== false && ready === true) return;
+      }
+    } catch {
+      // Gateway may still be binding or closing connections; retry until deadline.
+    } finally {
+      clearTimeout(timer);
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for agent readiness at ${url}`);
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+}
+
+function runToExit(command, args, { cwd, timeoutMs = STARTUP_TIMEOUT_MS } = {}) {
   const name = 'workspace-prepare';
   return new Promise((resolve, reject) => {
     assertServiceStartAllowed();
@@ -465,8 +526,17 @@ function runToExit(command, args, { cwd } = {}) {
       shell: false,
     });
     serviceProcesses.set(name, child);
-    child.once('error', reject);
+    const timer = setTimeout(() => {
+      console.error(`[electron] workspace preparation timed out after ${timeoutMs}ms`);
+      // Kill the whole preparation process tree: on POSIX it runs in its own
+      // process group, and its children can hold workspace locks.
+      signalServiceTree(child, 'SIGKILL');
+      reject(new Error(`${command} workspace preparation timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    timer.unref?.();
+    child.once('error', error => { clearTimeout(timer); reject(error); });
     child.once('exit', code => {
+      clearTimeout(timer);
       if (code === 0) resolve();
       else reject(new Error(`${command} workspace preparation exited with code ${code ?? 'signal'}`));
     });
@@ -474,6 +544,8 @@ function runToExit(command, args, { cwd } = {}) {
 }
 
 function prepareRuntimeWorkspace() {
+  // The one-shot preparation process cannot propagate environment changes to its siblings.
+  process.env.JIUWENSWARM_EXTENSION_START_ID = randomUUID();
   // Aligned with the Python desktop launcher (desktop_app.start_services):
   // workspace migration/repair runs exactly once in the launcher, then
   // agent/gateway skip the same disk work via
@@ -487,7 +559,8 @@ function prepareRuntimeWorkspace() {
     'python',
     '-c',
     'from jiuwenswarm.common.utils import ensure_gateway_config, prepare_runtime_workspace; ' +
-      'prepare_runtime_workspace(cleanup_stale_descs=False); ensure_gateway_config()',
+      'from jiuwenswarm.extensions_v2.installation import prepare_for_launch; ' +
+      'prepare_runtime_workspace(cleanup_stale_descs=False); ensure_gateway_config(); prepare_for_launch()',
   ]);
 }
 
@@ -808,7 +881,7 @@ function desktopEntryUrl(baseUrl) {
   return `${baseUrl}/?dt=${encodeURIComponent(desktopLockToken)}`;
 }
 
-async function startWebService(onWebReady) {
+async function startWebService() {
   // 诊断会话目录必须在首个子进程 spawn 前创建(env 注入)。
   createStartupDiagnosticsSession();
   const ports = await findAvailablePorts();
@@ -829,13 +902,6 @@ async function startWebService(onWebReady) {
     `http://${BACKEND_HOST}:${ports.gatewayApi}`,
   ]);
   const webReady = waitForHttp(FRONTEND_HOST, ports.frontend, webProcess);
-  void webReady.then(() => {
-    const baseUrl = `http://${FRONTEND_HOST}:${ports.frontend}`;
-    // 日志只记不含 token 的展示 URL(desktop_app.frontend_display_url 语义)。
-    console.log(`[electron] web ready, navigating early to ${baseUrl}`);
-    const entryUrl = VITE_DEV_MODE ? baseUrl : desktopEntryUrl(baseUrl);
-    if (typeof onWebReady === 'function') onWebReady(entryUrl);
-  }, () => {});
   return { ports, webProcess, webReady };
 }
 
@@ -847,7 +913,9 @@ async function startBackendServices({ ports, webProcess, webReady }) {
   if (shuttingDown) return;
   let recoveryProcess = null;
   try {
-    await prepareRuntimeWorkspace();
+    // 兼容链接与数据迁移已在启动入口（web 启动之前）独占完成，此处直接
+    // 拉起 recovery/agent/gateway；子进程经 JIUWENSWARM_RUNTIME_WORKSPACE_READY=1
+    // 跳过重复迁移。
     if (shuttingDown) return;
     recoveryRestartSignalPath = path.join(app.getPath('userData'), 'system-plugin-recovery-restart.json');
     await fs.mkdir(path.dirname(recoveryRestartSignalPath), { recursive: true });
@@ -863,6 +931,7 @@ async function startBackendServices({ ports, webProcess, webReady }) {
     await Promise.all([
       waitForTcp(BACKEND_HOST, ports.agentServer, agentProcess),
       waitForTcp(BACKEND_HOST, ports.gatewayApi, gatewayProcess),
+      waitForAgentReady(BACKEND_HOST, ports.gatewayApi, gatewayProcess),
       webReady,
     ]);
   } catch (error) {
@@ -919,6 +988,21 @@ async function startBackendServices({ ports, webProcess, webReady }) {
   console.log(`[electron] services ready: http://${FRONTEND_HOST}:${ports.frontend}`);
 }
 
+function spawnTaskkill(args) {
+  if (process.platform !== 'win32') return null;
+  try {
+    const taskkill = spawn('taskkill', args, { windowsHide: true, stdio: 'ignore' });
+    // spawn() reports ENOENT/EACCES asynchronously through 'error'; without a
+    // listener that becomes an uncaught exception in the Electron main process.
+    taskkill.once('error', error => console.warn('[electron] taskkill failed', error));
+    taskkill.unref();
+    return taskkill;
+  } catch (error) {
+    console.warn('[electron] taskkill failed', error);
+    return null;
+  }
+}
+
 function signalServiceTree(child, signal) {
   if (!child?.pid) return false;
   try {
@@ -930,28 +1014,38 @@ function signalServiceTree(child, signal) {
           ...(signal === 'SIGKILL' ? ['--force'] : []),
         ]);
         const helper = spawn(command, args, { windowsHide: true, stdio: 'ignore', cwd: serviceWorkingDirectory(), env: child.spawnEnvironment || process.env });
+        const forceTreeKill = () => {
+          // Stop the Front only: the resident Worker is descendants of it and
+          // must stay alive for shutdownResidentWorker to retire (with /t it
+          // would be hard-killed and leave its locks behind).
+          spawnTaskkill(['/pid', String(child.pid), '/f']);
+        };
         child.frontDetachPromise = new Promise((resolve, reject) => {
           // The helper starts its own budget after Python has initialized.
           const timer = setTimeout(() => {
             helper.kill();
+            forceTreeKill();
             reject(new Error('Front detach helper exceeded deadline'));
           }, timeout + 2_000);
-          helper.once('error', error => { clearTimeout(timer); reject(error); });
+          helper.once('error', error => {
+            clearTimeout(timer);
+            forceTreeKill();
+            reject(error);
+          });
           helper.once('exit', code => {
             clearTimeout(timer);
             if (code === 0) resolve();
-            else reject(new Error(`Front detach incomplete (exit=${code})`));
+            else {
+              forceTreeKill();
+              reject(new Error(`Front detach incomplete (exit=${code})`));
+            }
           });
         });
         void child.frontDetachPromise.catch(error => console.error('[electron] Front detach helper failed', error));
         helper.unref();
         return true;
       }
-      const taskkill = spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-      taskkill.unref();
+      spawnTaskkill(['/pid', String(child.pid), '/t', '/f']);
     } else {
       process.kill(-child.pid, signal);
     }
@@ -1012,9 +1106,19 @@ async function terminateService(child) {
 
   console.warn(`[electron] service tree ${child.pid} did not stop after SIGTERM; forcing shutdown`);
   if (!signalServiceTree(child, 'SIGKILL')) throw new Error('Failed to start forced service shutdown');
-  const stopped = await waitForServiceTreeExit(child, SERVICE_KILL_TIMEOUT_MS);
+  let stopped = await waitForServiceTreeExit(child, SERVICE_KILL_TIMEOUT_MS);
+  if (!stopped && process.platform === 'win32') {
+    // Last-resort Windows direct kill: the lifecycle helper itself may be the
+    // reason shutdown timed out. POSIX already signaled the process group.
+    spawnTaskkill(['/pid', String(child.pid), '/t', '/f']);
+    stopped = await waitForServiceTreeExit(child, SERVICE_KILL_TIMEOUT_MS);
+  }
+  // A failed forced detach leaves the Front tree state unconfirmed even when the
+  // Front process itself is already gone, so the error is not swallowed here:
+  // stopServices() then rejects and the update receipt is written as "failed"
+  // instead of claiming a clean shutdown.
   await child.frontDetachPromise;
-  if (!stopped) {
+  if (!stopped && serviceTreeRunning(child)) {
     throw new Error(`Service tree ${child.pid} is still running after SIGKILL`);
   }
 }
@@ -1777,7 +1881,8 @@ function setBrowserPaneVisible(sessionId, visible, focus = true) {
 // ─── 浏览器端点发现文件（跨进程交接）──────────────────────────────────────
 // Electron 的 CDP 端口与 target resolver 端口每次启动随机分配，且只在
 // spawnService 里注入给亲自拉起的后端。FrontendOnly 场景后端由外部启动，
-// 因此把端点心跳写入用户数据目录的 runtime_state/ 下；外部后端必须设置
+// 因此把端点心跳写入数据根 profile/runtime_state/ 下（源数据端，与 backend
+// 读取侧 electron_sideview.py 同路径）；外部后端必须设置
 // JIUWENSWARM_ELECTRON_BROWSER=1 才能读取，不能覆盖已有 managed 配置。
 const BROWSER_ENDPOINTS_FILE_NAME = 'electron-browser-endpoints.json';
 const BROWSER_ENDPOINTS_HEARTBEAT_MS = 10_000;
@@ -1785,7 +1890,7 @@ let browserEndpointsTimer = null;
 
 function browserEndpointsFilePath() {
   const dataDir = process.env.JIUWENSWARM_DATA_DIR || path.join(app.getPath('home'), '.jiuwenswarm');
-  return path.join(dataDir, 'runtime_state', BROWSER_ENDPOINTS_FILE_NAME);
+  return path.join(dataDir, 'profile', 'runtime_state', BROWSER_ENDPOINTS_FILE_NAME);
 }
 
 function buildBrowserEndpointsPayload() {
@@ -1891,11 +1996,13 @@ function failureHtml(status) {
   // 日志与诊断文件路径、退出按钮。窗口保留由用户退出，
   // 不做"弹原生框即退出"。
   const logoSvg = resolveLogoSvg();
+  const english = status.language === 'en';
+  const hint = status.hint ?? '若为安装后的首次启动，常见原因是安全软件扫描新文件导致的瞬时故障，重新启动应用通常可恢复。';
   const diagnosticMeta = status.diagnosticPath
     ? `\n诊断文件：${escapeHtml(status.diagnosticPath)}`
     : '';
   const html = `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${english ? 'en' : 'zh-CN'}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1928,11 +2035,11 @@ font-size:14px;cursor:pointer;margin-top:4px}
 <div class="error-icon">!</div>
 <div class="error-title">${escapeHtml(status.title)}</div>
 <div class="error-message">${escapeHtml(status.message)}</div>
-<div class="error-meta">日志文件：${escapeHtml(mainLogPath())}${diagnosticMeta}
+<div class="error-meta">${english ? 'Log file: ' : '日志文件：'}${escapeHtml(mainLogPath())}${diagnosticMeta}
 
-排查时可将上述文件提供给支持人员。</div>
-<div class="hint">若为安装后的首次启动，常见原因是安全软件扫描新文件导致的瞬时故障，重新启动应用通常可恢复。</div>
-<button class="close-button" id="close-button" type="button">退出 WorkSwarm</button>
+${english ? 'You can share this file with support for troubleshooting.' : '排查时可将上述文件提供给支持人员。'}</div>
+<div class="hint">${escapeHtml(hint)}</div>
+<button class="close-button" id="close-button" type="button">${english ? 'Quit' : '退出应用'}</button>
 </div>
 </div>
 <script>
@@ -1988,6 +2095,8 @@ border-top-color:#60a5fa;border-radius:50%;animation:spin 1.5s linear infinite}
 }
 
 async function showStartupFailure(error) {
+  // Stop media now. Leave its waiting screen up until the diagnostic page is available.
+  startupSurface?.fail();
   // 对齐 Python 桌面的失败呈现链（start_services 异常分支）：读子进程 failure
   // 记录 → 按需运行 doctor（期间显示 diagnosing 页）→ 构建 failed status →
   // 失败页呈现诊断信息，用户自行退出；残余服务树立即清理，
@@ -2008,6 +2117,7 @@ async function showStartupFailure(error) {
     if (shouldRunStartupDoctor(error, childFailure)) {
       try {
         await mainWindow.loadURL(diagnosingHtml());
+        startupSurface?.close();
         if (quitRequested) return;
         mainWindow.show();
         mainWindow.focus();
@@ -2028,14 +2138,24 @@ async function showStartupFailure(error) {
       diagnosticPath: startupDiagnosticsDir,
     };
   }
+  await showFailurePage(status);
+}
+
+async function showFailurePage(status) {
+  const window = mainWindow;
+  const cancelled = () => quitRequested || !window || window.isDestroyed() ||
+    (status.component === 'desktop-navigation' && shuttingDown);
+  if (cancelled()) return;
   try {
-    await mainWindow.loadURL(failureHtml(status));
-    if (quitRequested) return;
-    mainWindow.show();
-    mainWindow.focus();
+    await window.loadURL(failureHtml(status));
+    if (cancelled()) return;
+    startupSurface?.close();
+    window.show();
+    window.focus();
   } catch (loadError) {
-    console.error('[electron] failed to render startup failure page', loadError);
-    dialog.showErrorBox('WorkSwarm failed to start', status.message);
+    if (cancelled()) return;
+    console.error('[electron] failed to render startup failure page', loadError?.code);
+    dialog.showErrorBox(status.title, status.message);
     requestShutdown(1);
   }
 }
@@ -2252,6 +2372,7 @@ const ATTACHMENT_DIALOG_FILTER = [{
 }];
 const IMAGE_PICK_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.jfif']);
 const MAX_IMAGE_PICK_BYTES = 10 * 1024 * 1024;
+const MAX_DOCUMENT_PICK_BYTES = 100 * 1024 * 1024;
 const FORBIDDEN_PICK_EXTENSIONS = new Set([
   '.exe', '.dll', '.msi', '.scr', '.bat', '.cmd', '.ps1', '.vbs', '.wsf', '.hta',
   '.jar', '.lnk', '.bin', '.so', '.dylib', '.app', '.dmg', '.pkg', '.command',
@@ -2338,8 +2459,8 @@ async function resolveFilePickerInitialDir(initialDir) {
 }
 
 async function describeLocalFile(rawPath) {
-  // 与 desktop_app._describe_local_file 同形: 非文件跳过; 图片内联 base64,
-  // 超限/读失败/黑名单扩展名返回 error 字段, 其余为 document。
+  // 与 desktop_app._describe_local_file 同形: 非文件跳过; 图片/文档内联 base64,
+  // 超限/读失败/黑名单扩展名返回 error 字段。
   const input = expandHomePath(rawPath);
   if (!input) return null;
   let absolute;
@@ -2375,7 +2496,16 @@ async function describeLocalFile(rawPath) {
   if (FORBIDDEN_PICK_EXTENSIONS.has(ext)) {
     return { ...base, kind: 'document', error: 'forbidden' };
   }
-  return { ...base, kind: 'document' };
+  if (base.size > MAX_DOCUMENT_PICK_BYTES) {
+    return { ...base, kind: 'document', error: 'too_large' };
+  }
+  try {
+    const payload = await fs.readFile(absolute);
+    return { ...base, kind: 'document', base64: payload.toString('base64') };
+  } catch (error) {
+    console.warn(`[electron] failed to read document ${absolute}:`, error?.message || error);
+    return { ...base, kind: 'document', error: 'read_failed' };
+  }
 }
 
 async function describeLocalPaths(paths) {
@@ -2483,12 +2613,10 @@ let startupDiagnosticsDir = null;
 let doctorOutputPath = null;
 
 function createStartupDiagnosticsSession() {
-  // 对齐 DesktopRuntime.__init__: ~/.jiuwenswarm/agent/.logs/startup/<id>,
+  // 对齐 DesktopRuntime.__init__: <data dir>/logs/channel/desktop/startup/<id>,
   // 创建失败时回退到系统临时目录。
   const startupId = randomUUID().replaceAll('-', '');
-  const preferred = path.join(
-    app.getPath('home'), '.jiuwenswarm', 'agent', '.logs', 'startup', startupId,
-  );
+  const preferred = path.join(desktopLogsDir(), 'startup', startupId);
   try {
     fsSync.mkdirSync(preferred, { recursive: true });
     startupDiagnosticsDir = preferred;
@@ -2742,6 +2870,34 @@ function registerIpcHandlers() {
   registerHandler('desktop:set-market-app-viewport', appMarketWindows.setViewport);
   registerHandler('desktop:reload-market-app', appMarketWindows.reload);
   registerHandler('desktop:market-app-resources', appMarketWindows.getResources);
+  ipcMain.on('desktop:startup', (event, request) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+        event.senderFrame !== mainWindow.webContents.mainFrame || !currentFrontendUrl ||
+        !event.senderFrame.url.startsWith(currentFrontendUrl + '/')) {
+      event.returnValue = null;
+      return;
+    }
+    try {
+      if (request?.type === 'status') {
+        event.returnValue = {claimed:playbackClaimed, managed:!!startupStore, covered:startupSurface?.active() ?? false};
+      } else if (request?.type === 'selection') {
+        event.returnValue = { selection: startupStore?.selection() ?? null };
+      } else if (request?.type === 'receipt') {
+        event.returnValue = pendingStartupResult ?? null;
+        pendingStartupResult = undefined;
+      } else if (request?.type === 'painted') {
+        startupSurface?.ready();
+        event.returnValue = true;
+      } else if (request?.type === 'claim') {
+        playbackClaimed = true;
+        event.returnValue = true;
+      } else {
+        event.returnValue = {value:startupStore.update(request)};
+      }
+    } catch {
+      event.returnValue = {error:true};
+    }
+  });
   ipcMain.on('desktop:launch-id', event => {
     event.returnValue = LAUNCH_ID;
   });
@@ -3101,7 +3257,7 @@ function registerIpcHandlers() {
           backendExecutable: serviceCommand('lifecycle').command,
           childPids: [...serviceProcesses.values()].map(child => child.pid).filter(Number.isInteger),
           ports: Object.values(sessionPorts), updatesDir: path.join(dataRoot, '.updates'),
-          logDir: path.join(dataRoot, 'logs'), arch: process.arch,
+          logDir: desktopLogsDir(), arch: process.arch,
         });
         updateShutdownReceipt = update.shutdownReceipt;
         void requestShutdown(0);
@@ -3270,6 +3426,48 @@ function registerIpcHandlers() {
   });
 }
 
+async function loadStartupFrontend(url) {
+  const window = mainWindow;
+  const cancelled = () => quitRequested || shuttingDown || !window || window.isDestroyed();
+  if (cancelled()) return;
+  // Electron errors can contain the one-time desktop token. Keep only the error code.
+  currentFrontendUrl = isFrontendOnly ? url : new URL(url).origin;
+  console.log('[electron] loading frontend:', currentFrontendUrl);
+  const contents = window.webContents;
+  let failure;
+  // An HTTP error document can finish loading without rejecting loadURL.
+  const onNavigate = (_event, _url, status) => {
+    if (status >= 400) failure = `HTTP ${status}`;
+  };
+  contents.on('did-navigate', onNavigate);
+  try {
+    await window.loadURL(url);
+  } catch (error) {
+    if (error?.code === 'ERR_ABORTED') return;
+    failure = /^ERR_[A-Z0-9_]+$/.test(error?.code) ? error.code : 'ERR_FAILED';
+  } finally {
+    contents.removeListener('did-navigate', onNavigate);
+  }
+  if (cancelled()) return;
+  if (failure) {
+    console.error('[electron] main page load failed', failure);
+    startupSurface?.fail();
+    const zh = app.getLocale().startsWith('zh');
+    await showFailurePage({
+      component: 'desktop-navigation',
+      language: zh ? 'zh' : 'en',
+      title: zh ? '主页面加载失败' : 'Could not load the main page',
+      message: zh ? `错误码：${failure}` : `Error code: ${failure}`,
+      hint: zh ? '请退出后重新打开应用。如果问题仍然存在，请联系支持人员。'
+        : 'Quit and reopen the app. If the problem persists, contact support.',
+    });
+    return;
+  }
+  window.show();
+  window.focus();
+  if (process.platform === 'darwin') app.focus({ steal: true });
+}
+
 async function createMainWindow() {
   const initialArea = process.platform === 'darwin' ? screen.getPrimaryDisplay().workAreaSize : { width: 1600, height: 1000 };
   mainWindow = new BrowserWindow({
@@ -3347,42 +3545,42 @@ async function createMainWindow() {
     }
   });
   registerIpcHandlers();
+  if (!isFrontendOnly) {
+    startupStore = createStartupStore(userWorkspaceDir(), recoverySessionId);
+    let stage = 'animation-settings';
+    try {
+      const reduced = systemPreferences.getAnimationSettings().prefersReducedMotion;
+      stage = 'resolve-launch';
+      const plan = startupStore.resolve(reduced);
+      playbackClaimed = plan.claim;
+      stage = 'create-surface';
+      startupSurface = startSurface({window:mainWindow, WebContentsView, ipcMain, session, plan,
+        store:startupStore,locale:app.getLocale().startsWith('zh') ? 'zh' : 'en',reduced,
+        onResult:reason => {
+          pendingStartupResult = {id:plan.pkg.id,activation:plan.pkg.activation,choice:plan.choice,reason};
+          if (!mainWindow.isDestroyed()) mainWindow.webContents.send('desktop:startup-result');
+        }});
+    } catch (error) {
+      console.error('[startup] unable to use the saved launch surface', startupErrorDetails(stage, error));
+    }
+  }
 
   // TEMP-MEASURE (remove after timing test)
-  mainWindow.webContents.on('dom-ready', () => console.log('[electron][measure] dom-ready:', mainWindow.webContents.getURL()));
-  mainWindow.webContents.on('did-finish-load', () => console.log('[electron][measure] did-finish-load:', mainWindow.webContents.getURL()));
+  mainWindow.webContents.on('dom-ready', () => console.log('[electron][measure] dom-ready'));
+  mainWindow.webContents.on('did-finish-load', () => console.log('[electron][measure] did-finish-load'));
   // END TEMP-MEASURE
 
-  let navigated = false;
-  const onWebReady = earlyUrl => {
-    // Early navigation: the web static server answering is enough to show the
-    // frontend skeleton; API/WS are reconnected by the frontend once the
-    // gateway is up (same contract as the Python desktop on_web_ready).
-    navigated = true;
-    // currentFrontendUrl 是 download-file 的相对 URL 解析基址, 保持不含 token。
-    currentFrontendUrl = new URL(earlyUrl).origin;
-    console.log('[electron] early loading frontend:', currentFrontendUrl);
-    void mainWindow
-      .loadURL(earlyUrl)
-      .then(() => {
-        if (quitRequested) return;
-        mainWindow.show();
-        mainWindow.focus();
-        if (process.platform === 'darwin') app.focus({ steal: true });
-      })
-      .catch(error => console.error('[electron] early frontend load failed', error));
-  };
-
-  let webStartup = null;
   if (isFrontendOnly) {
     await mainWindow.loadURL(loadingHtml());
     console.log('[electron] loading screen shown');
+    await startDesktopServices();
+    if (!shuttingDown) await loadStartupFrontend(frontendOnlyUrl());
   } else {
     // The loading page is transitional only: do not block on its first paint.
     // The frozen web service is the longest pole of first paint and does not
     // consume the CDP target env, so spawn it before the sideview bring-up —
     // its multi-second Python boot then overlaps renderer/CDP initialization.
-    void mainWindow.loadURL(loadingHtml()).catch(error => {
+    if (!startupSurface) void mainWindow.loadURL(loadingHtml()).catch(error => {
       console.error('[electron] loading page load failed', error);
     });
     console.log('[electron] starting web service...');
@@ -3391,9 +3589,24 @@ async function createMainWindow() {
     // CronScheduler = cron 重复执行)。
     await preflightGatewaySingleton();
     if (shuttingDown) return;
-    webStartup = await startWebService(onWebReady);
+    // 兼容链接与数据迁移必须在任何子进程启动前独占完成：web 先于迁移启动时，
+    // 其日志等句柄会落在旧布局树内，迁移的逐文件冲突处理会误杀 web 兄弟进程
+    // （表现为「加载配置中」卡死）。迁移在无兄弟进程存活时独占执行；失败时
+    // 向上抛给 showStartupFailure，不以回滚不完整状态启动。
+    await prepareRuntimeWorkspace();
+    if (shuttingDown) return;
+    const webStartup = await startWebService();
+    // Navigate only after the backend reports agent_ready: loading earlier
+    // leaves the page on default config and produces a 502 retry storm.
+    await startDesktopServices(webStartup);
+    if (!shuttingDown) {
+      const baseUrl = `http://${FRONTEND_HOST}:${webStartup.ports.frontend}`;
+      await loadStartupFrontend(VITE_DEV_MODE ? baseUrl : desktopEntryUrl(baseUrl));
+    }
   }
+}
 
+async function startDesktopServices(webStartup) {
   await initializeBrowserCdp();
   if (shuttingDown) return;
   if (hasCdp) {
@@ -3407,34 +3620,9 @@ async function createMainWindow() {
   } else {
     console.log('[electron] CDP unavailable or unverified; browser sideview disabled');
   }
-
-  if (isFrontendOnly) {
-    console.log('[electron] FrontendOnly mode: loading local dist, connecting to local backend at 127.0.0.1:19000');
-    const frontendUrl = frontendOnlyUrl();
-    currentFrontendUrl = frontendUrl;
-    console.log('[electron] loading frontend:', frontendUrl);
-    await mainWindow.loadURL(frontendUrl);
-    if (quitRequested) return;
-    mainWindow.show();
-    mainWindow.focus();
-    if (process.platform === 'darwin') app.focus({ steal: true });
-    return;
-  }
-
+  if (!webStartup || shuttingDown) return;
   console.log('[electron] starting backend services...');
   await startBackendServices(webStartup);
-  if (shuttingDown) return;
-  const frontendBase = `http://${FRONTEND_HOST}:${webStartup.ports.frontend}`;
-  currentFrontendUrl = frontendBase;
-  if (!navigated) {
-    const entryUrl = VITE_DEV_MODE ? frontendBase : desktopEntryUrl(frontendBase);
-    console.log('[electron] loading frontend:', frontendBase);
-    await mainWindow.loadURL(entryUrl);
-    if (quitRequested) return;
-    mainWindow.show();
-    mainWindow.focus();
-    if (process.platform === 'darwin') app.focus({ steal: true });
-  }
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -3454,6 +3642,9 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    // The backend program writes its error log next to the logs of the shell. It is told where they are
+    // before any backend process is started.
+    process.env.JIUWENSWARM_DESKTOP_LOG_DIR = desktopLogsDir();
     await cleanupStaleUpdateDownloads();
     // 共享浏览器 partition 的 permission handler 在 ensureBrowserView 内按需注册。
     // 先读回上次运行保存的会话页面 URL（重启还原），再进入启动流程。
@@ -3485,6 +3676,7 @@ process.on('message', message => {
 });
 
 app.on('before-quit', event => {
+  startupSurface?.close();
   quitRequested = true;
   try {
     applicationPresentation?.close('shutdown', false);

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import re
 import logging
 from typing import Any
 from typing import NamedTuple
@@ -20,6 +21,7 @@ from e2a.wire_codec import encode_agent_response_for_wire
 from jiuwenswarm.server.ws_send import send_wire_payload
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.agent import AgentResponse
+from jiuwenswarm.common.config import coerce_config_bool
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.config import get_config_yaml_mcp_servers
 from jiuwenswarm.common.config import get_mcp_server_config
@@ -27,8 +29,24 @@ from jiuwenswarm.common.config import get_mcp_servers
 from jiuwenswarm.common.config import remove_mcp_server
 from jiuwenswarm.common.config import set_mcp_server_enabled
 from jiuwenswarm.common.config import upsert_mcp_server
+from jiuwenswarm.enterprise.edition import is_enterprise
 
 logger = logging.getLogger(__name__)
+
+
+def _oauth_start_reason(message: str) -> str:
+    """Log only known diagnostics, never provider bodies or callback parameters."""
+    if message in {
+        "OAuth callback must be a loopback base URL",
+        "OAuth resource discovery failed",
+        "Advertised OAuth resource metadata is unavailable",
+        "OAuth resource metadata does not match the configured MCP URL",
+        "OAuth issuer mismatch",
+        "OAuth server does not support PKCE S256",
+        "OAuth client registration returned no client_id",
+    } or re.fullmatch(r"OAuth (?:metadata fetch|client registration) failed [(][0-9]{3}[)]", message):
+        return message
+    return "OAuth startup rejected"
 
 
 class McpUpsertTypes(NamedTuple):
@@ -65,8 +83,6 @@ class McpManagement:
         Personal edition ignores ``manager`` in marketplace list/show, so this
         stays ``None`` outside enterprise.
         """
-        from jiuwenswarm.enterprise import is_enterprise
-
         if not is_enterprise():
             return None
         agent_manager = getattr(self.host, "_agent_manager", None)
@@ -195,13 +211,17 @@ class McpManagement:
         rationale.
         """
         from jiuwenswarm.common.mcp_config import (
+            build_mcp_credential_resolver,
             build_mcp_server_config,
             preflight_mcp_server_reachable,
         )
 
         name = str(server_payload.get("name", "") or "").strip()
         transport = str(server_payload.get("transport", "") or "").strip().lower()
-        cfg = build_mcp_server_config(server_payload, server_id_scope="jiuwenswarm")
+        cfg = build_mcp_server_config(
+            server_payload, server_id_scope="jiuwenswarm",
+            credential_resolver=build_mcp_credential_resolver(name),
+        )
         if cfg is None:
             return (
                 False,
@@ -246,7 +266,9 @@ class McpManagement:
             raise ValueError("transport must be one of stdio|sse|http")
         payload: dict[str, Any] = {
             "name": name,
-            "enabled": bool(merged.get("enabled", True)),
+            # Missing key keeps the historical default (enabled); an explicit
+            # null stays disabled, matching the old bool() semantics.
+            "enabled": coerce_config_bool(merged.get("enabled", True), False),
             "transport": transport,
         }
         if transport == "stdio":
@@ -418,6 +440,14 @@ class McpManagement:
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
         host = self.host
+        if is_enterprise() and (request.channel_id or "") == "web":
+            from jiuwenswarm.server.handlers.mcp import _command_mcp_enterprise_web_response
+
+            resp = await _command_mcp_enterprise_web_response(request)
+            wire = host.services.encode_response(resp, response_id=request.request_id)
+            async with send_lock:
+                await host.services.send(ws, wire)
+            return
         try:
             params = request.params or {}
             action = str(params.get("action", "list")).strip().lower()
@@ -443,59 +473,26 @@ class McpManagement:
                 name = str(params.get("name", "")).strip()
                 if name:
                     item = get_mcp_server_config(name)
-                    if item is None:
+                    if item is None or not coerce_config_bool(item.get("enabled", True), False):
                         raise KeyError(f"MCP server '{name}' not found")
                     masked = host._mask_sensitive_fields(item)
-                    tool_count = 0
-                    try:
-                        from openjiuwen.core.runner import Runner
+                    from jiuwenswarm.server.handlers.mcp import _collect_mcp_server_tools
 
-                        resource_registry = getattr(
-                            Runner.resource_mgr, "_resource_registry", None
-                        )
-                        if resource_registry is not None:
-                            tool_mgr = resource_registry.tool()
-                            server_ids = tool_mgr.get_mcp_server_ids(name)
-                            if not server_ids:
-                                for sid, res in getattr(
-                                    tool_mgr, "_mcp_server_resources", {}
-                                ).items():
-                                    if getattr(res.config, "server_name", "") == name:
-                                        server_ids.append(sid)
-                            _seen: set[str] = set()
-                            for sid in server_ids:
-                                for _tid in tool_mgr.get_mcp_tool_ids(sid):
-                                    _t = getattr(tool_mgr, "_tools", {}).get(_tid)
-                                    if _t is not None and hasattr(_t, "card"):
-                                        _n = _t.card.name
-                                        if _n not in _seen:
-                                            _seen.add(_n)
-                                            tool_count += 1
-                    except Exception as exc:
-                        logger.debug(
-                            "[command.mcp] show tool_count from ToolMgr failed: %s", exc
-                        )
-                    if tool_count == 0 and bool(item.get("enabled", True)):
-                        try:
-                            tools = await host._fetch_mcp_tools_from_config(item)
-                            tool_count = len(tools)
-                        except Exception as exc:
-                            logger.warning(
-                                "[command.mcp] show tool_count from temp connection failed: %s",
-                                exc,
-                            )
-                    masked["tool_count"] = tool_count
+                    tools_info = await _collect_mcp_server_tools(
+                        item, name, fetch_tools=host._fetch_mcp_tools_from_config
+                    )
+                    masked["tool_count"] = len(tools_info)
                     resp = AgentResponse(
                         request_id=request.request_id,
                         channel_id=request.channel_id,
                         ok=True,
-                        payload={"type": "detail", "item": masked},
+                        payload={"type": "detail", "item": masked, "tools": tools_info},
                     )
                 else:
                     enabled_items = [
                         host._mask_sensitive_fields(item)
                         for item in get_mcp_servers()
-                        if bool(item.get("enabled", True))
+                        if coerce_config_bool(item.get("enabled", True), False)
                     ]
                     resp = AgentResponse(
                         request_id=request.request_id,
@@ -506,7 +503,7 @@ class McpManagement:
             elif action == "add":
                 server_payload = host._normalize_mcp_add_payload(params)
                 pre_check_failed = False
-                if bool(server_payload.get("enabled", True)):
+                if coerce_config_bool(server_payload.get("enabled", True), False):
                     _need_pre_check = False
                     _transport = (
                         str(server_payload.get("transport", "") or "").strip().lower()
@@ -564,7 +561,7 @@ class McpManagement:
                 try:
                     old_item = get_mcp_server_config(name)
                     if old_item is not None:
-                        old_enabled = bool(old_item.get("enabled", True))
+                        old_enabled = coerce_config_bool(old_item.get("enabled", True), False)
                 except Exception:
                     old_enabled = None
                 item = set_mcp_server_enabled(name, enabled)
@@ -637,7 +634,7 @@ class McpManagement:
             elif action == "update":
                 normalized = host._normalize_mcp_update_payload(params)
                 pre_check_failed = False
-                if bool(normalized.get("enabled", True)):
+                if coerce_config_bool(normalized.get("enabled", True), False):
                     _transport = (
                         str(normalized.get("transport", "") or "").strip().lower()
                     )
@@ -734,7 +731,7 @@ class McpManagement:
                 if not tools_info:
                     try:
                         config_entry = get_mcp_server_config(name)
-                        if config_entry and bool(config_entry.get("enabled", True)):
+                        if config_entry and coerce_config_bool(config_entry.get("enabled", True), False):
                             tools_info = await host._fetch_mcp_tools_from_config(
                                 config_entry
                             )
@@ -775,6 +772,9 @@ class McpManagement:
                 ok=False,
                 payload={"error": str(exc), "code": "MCP_INTERNAL"},
             )
+        from jiuwenswarm.server.handlers.mcp import persist_command_mcp_history
+
+        await persist_command_mcp_history(request, resp)
         wire = host.services.encode_response(resp, response_id=request.request_id)
         async with send_lock:
             await host.services.send(ws, wire)
@@ -1250,13 +1250,14 @@ class McpManagement:
         """
         host = self.host
         from jiuwenswarm.server.runtime.mcp.oauth_flow import is_host_oauth_mcp
-        from jiuwenswarm.server.runtime.mcp.registry import CliConnectError
+        from jiuwenswarm.server.runtime.mcp.registry import (
+            CliConnectError,
+            validate_mcp_name_path,
+        )
 
         try:
             params = request.params or {}
-            name = str(params.get("name", "")).strip()
-            if not name:
-                raise ValueError("mcp name is required")
+            name = validate_mcp_name_path(str(params.get("name", "")))
             step_index = int(params.get("step_index", 0) or 0)
             if is_host_oauth_mcp(name):
                 result = await host._await_host_oauth_auth(name)
@@ -1953,7 +1954,9 @@ class McpManagement:
                 )
                 return _ok({"record": record})
             if action == "state_set_enabled":
-                state_store.set_mcp_enabled(name, enabled=bool(params.get("enabled")))
+                state_store.set_mcp_enabled(
+                    name, enabled=coerce_config_bool(params.get("enabled"), False)
+                )
                 return _ok({})
             if action == "state_remove":
                 return _ok({"record": state_store.remove_mcp_record(name)})
@@ -1992,33 +1995,61 @@ class McpManagement:
     async def _command_mcp_oauth_callback(self, ws: Any, request: AgentRequest) -> AgentResponse:
         """``oauth_callback`` 的异步形态：换码经 to_thread 执行（见分发处注释）。
 
-        门控为**连接级身份**（P1 修正）：``X-Jiuwen-Gateway-Internal`` 握手
-        头部须携带与 ``JIUWENSWARM_GATEWAY_INTERNAL_TOKEN`` 一致的共享密
-        钥——头部在 WS 握手时绑定到连接，浏览器/任意客户端无法经请求
-        载荷伪造（channel_id 是载荷字段，不能作权限判据）。密钥未配置
-        时 fail-closed（内部 action 一律拒绝并给出运维指引）。
+        门控分两层，按 ``JIUWENSWARM_GATEWAY_INTERNAL_TOKEN`` 是否配置分层：
+
+        - 配置了共享密钥（企业部署）：**连接级强门控**（P1 修正）——
+          ``X-Jiuwen-Gateway-Internal`` 握手头部须携带一致密钥。头部在 WS
+          握手时绑定到连接，浏览器/任意客户端无法经请求载荷伪造
+          （channel_id 是载荷字段，不能作权限判据）。密钥不匹配时
+          fail-closed（内部 action 一律拒绝）。
+
+        - 未配置密钥（个人版默认部署）：放行到协议级校验。
+          ``complete_oauth_callback_async`` 自身就是 OAuth 回调的授权证据：
+          state（256bit 随机，查 pending flow + ``hmac.compare_digest``）、
+          一次性消费（pending→complete 后重放报 already completed）、
+          10 分钟 TTL、PKCE verifier 仅服务端持有（伪造 code 换不出 token）、
+          generation 防解绑后旧回调复活。伪造/重放的 callback 在该层被拒，
+          不会写入任何凭据。
+
+        Front/Worker 分离部署下，执行分发传入的 ``ws`` 是
+        ``WorkerGatewayBridge``（无 ``request_headers``）；连接级身份改由
+        supervisor 从协议连接握手头读出并经 IPC 信封（``gateway_internal``
+        字段）透传，Worker 侧以进程内属性 ``_gateway_internal_ticket`` 挂回
+        request 后在此比对（外部 wire JSON 无法构造该属性）。直连/兼容
+        路径 ``ws`` 即协议连接对象，仍走握手头直读。
         """
         host = self.host
         expected = os.getenv("JIUWENSWARM_GATEWAY_INTERNAL_TOKEN", "").strip()
-        headers = getattr(ws, "request_headers", None) or {}
-        provided = ""
-        try:
-            provided = str(headers.get("X-Jiuwen-Gateway-Internal", "") or "").strip()
-        except Exception:
+        if expected:
+            headers = getattr(ws, "request_headers", None) or {}
             provided = ""
-        if not expected or not provided or provided != expected:
-            logger.warning(
-                "[AgentWebSocketServer] oauth_callback rejected: gateway internal token mismatch"
-            )
-            return AgentResponse(
-                request_id=request.request_id,
-                channel_id=request.channel_id,
-                ok=False,
-                payload={
-                    "error": "gateway internal actions require a connection-level token "
-                    "(set JIUWENSWARM_GATEWAY_INTERNAL_TOKEN on both Gateway and AgentServer)",
-                    "code": "PERMISSION",
-                },
+            try:
+                provided = str(headers.get("X-Jiuwen-Gateway-Internal", "") or "").strip()
+            except Exception:
+                provided = ""
+            ticket = str(getattr(request, "_gateway_internal_ticket", "") or "").strip()
+            if ticket:
+                provided = ticket
+            if not provided or provided != expected:
+                logger.warning(
+                    "[AgentWebSocketServer] oauth_callback rejected: gateway internal token mismatch"
+                )
+                return AgentResponse(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    ok=False,
+                    payload={
+                        "error": "gateway internal actions require a connection-level token "
+                        "(set JIUWENSWARM_GATEWAY_INTERNAL_TOKEN on both Gateway and AgentServer)",
+                        "code": "PERMISSION",
+                    },
+                )
+        else:
+            # 个人版默认（未配密钥）：授权证据由协议层承担（见 docstring）。
+            # 不打 WARNING：合法回调是常态路径，协议层失败自有其日志。
+            logger.debug(
+                "[AgentWebSocketServer] oauth_callback admitted via protocol-level "
+                "validation (no gateway internal token configured)"
             )
         params = request.params if isinstance(request.params, dict) else {}
         try:
@@ -2075,6 +2106,11 @@ class McpManagement:
                 payload=payload,
             )
         except McpOAuthError as exc:
+            logger.warning(
+                "[AgentWebSocketServer] mcp.oauth.start failed for %s: %s",
+                name if re.fullmatch(r"[\w.-]{1,128}", name) else "<invalid>",
+                _oauth_start_reason(str(exc)),
+            )
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,

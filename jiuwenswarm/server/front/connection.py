@@ -23,6 +23,7 @@ from agent_gateway.common.ws_diagnostics import (
     describe_ws_peer,
     format_ws_diagnostics,
 )
+from jiuwenswarm.common.log_context import bind_log_request, unbind_log_request
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.server.front.admission import ExecutionAdmission
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
@@ -216,13 +217,18 @@ class ConnectionHandler:
                 return
             return
         request: AgentRequest = parsed
-        logger.info(
-            "[Front] 收到请求: request_id=%s channel_id=%s method=%s is_stream=%s "
-            "session_id=%s connection_id=%s source_role=%s",
-            request.request_id,
-            request.channel_id,
-            request.req_method.value if request.req_method else "",
-            request.is_stream,
-            request.session_id, id(ws), connection_role(ws) or "gateway",
-        )
-        await self._router.dispatch(ws, request, send_lock)
+        # Logs written while this request is handled carry its session id and request id.
+        log_context = bind_log_request(request.session_id, request.request_id)
+        try:
+            logger.info(
+                "[Front] 收到请求: request_id=%s channel_id=%s method=%s is_stream=%s "
+                "session_id=%s connection_id=%s source_role=%s",
+                request.request_id,
+                request.channel_id,
+                request.req_method.value if request.req_method else "",
+                request.is_stream,
+                request.session_id, id(ws), connection_role(ws) or "gateway",
+            )
+            await self._router.dispatch(ws, request, send_lock)
+        finally:
+            unbind_log_request(log_context)

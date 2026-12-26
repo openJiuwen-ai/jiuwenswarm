@@ -30,6 +30,30 @@ def test_directory_selection_includes_ordered_worker_peers():
     assert selected == {directory, child, peer}
 
 
+def test_document_regressions_require_an_explicit_test_root(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    directory = '.agents/skills/jw-design/tests'
+    path = f'{directory}/test_document_sync.py'
+    Path(directory).mkdir(parents=True)
+    Path(path).touch()
+
+    with pytest.raises(ValueError, match='invalid or missing UT path'):
+        normalize_ut_paths({path})
+    assert normalize_ut_paths({path}, extra_test_roots=(directory,)) == [path]
+
+
+def test_document_regression_paths_cannot_escape_the_registered_root(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    directory = '.agents/skills/jw-design/tests'
+    Path(directory).mkdir(parents=True)
+    path = '.agents/skills/jw-design/test_outside.py'
+    Path(path).touch()
+    escaped = f'{directory}/../test_outside.py'
+
+    with pytest.raises(ValueError, match='invalid or missing UT path'):
+        normalize_ut_paths({escaped}, extra_test_roots=(directory,))
+
+
 def test_import_selection_follows_at_most_two_edges(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     files = {
@@ -68,11 +92,15 @@ def test_import_selection_follows_at_most_two_edges(tmp_path, monkeypatch):
         (('.gitcode/ISSUE_TEMPLATE.zh/001-bug-report.yml',), 'baseline'),
         (('.gitcode/PULL_REQUEST_TEMPLATE.en.md',), 'baseline'),
         (('tests/README.md',), 'baseline'),
+        (('.agents/skills/jw-dev/SKILL.md',), 'baseline'),
+        (('jiuwenswarm/AGENTS.md',), 'baseline'),
         (('docs/assets/screenshot.png',), 'baseline'),
         (('jiuwenswarm/extensions_v2/docs/specs/feature.md',), 'baseline'),
         (('jiuwenswarm/extensions_v2/docs/specs/config.json',), 'full'),
         (('jiuwenswarm/resources/agent/workspace/skills/example/README.md',), 'full'),
         (('docs/assets/screenshot.png', 'jiuwenswarm/leaf.py'), 'impacted'),
+        (('.agents/skills/jw-dev/SKILL.md', 'jiuwenswarm/leaf.py'), 'impacted'),
+        (('.agents/skills/jw-dev/SKILL.md', 'jiuwenswarm/uncovered.py'), 'full'),
         (('docs/assets/screenshot.png', 'jiuwenswarm/common/config.py'), 'full'),
         (('jiuwenswarm/leaf.py',), 'diverged'),
     ],
@@ -101,7 +129,7 @@ def test_selector_requires_evidence_for_each_unmapped_source(tmp_path, changes, 
 
     scripts = tmp_path / 'scripts'
     scripts.mkdir()
-    for name in ('select_ut.py', 'ut_imports.py'):
+    for name in ('select_ut.py', 'ut_imports.py', 'ut_resources.py'):
         copyfile(repo_root / 'scripts' / name, scripts / name)
     selection_rules = json.loads((repo_root / 'scripts' / 'ut_selection.json').read_text(encoding='utf-8'))
     (scripts / 'ut_selection.json').write_text(

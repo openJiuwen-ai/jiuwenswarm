@@ -149,6 +149,7 @@ export function EnterpriseContextSwitcher() {
                 value={listSelectionKey}
                 disabled={enterprise.contextSwitching}
                 options={agentContextOptions}
+                onOpen={enterprise.refreshContexts}
                 onChange={key => {
                   // 选择模式只接受列表中的完整上下文；自由输入交给自定义模式。
                   if (!agentContextOptions.some(option => option.value === key)) return;

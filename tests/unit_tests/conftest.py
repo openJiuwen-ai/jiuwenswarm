@@ -19,16 +19,57 @@ functions, hence this hook.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import shutil
 import sys
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+import pytest_asyncio
 
 import jiuwenswarm.common.paths as _paths
-import jiuwenswarm.common.utils as _utils
+
+if TYPE_CHECKING:
+    from openjiuwen.core.foundation.store.kv.db_based_kv_store import DbBasedKVStore
+
+test_logger = logging.getLogger(__name__)
+
+
+@pytest_asyncio.fixture
+async def revert_kv_store_factory() -> AsyncIterator[Callable[[Path], DbBasedKVStore]]:
+    """Dispose test-owned revert databases before their event loop closes."""
+    from openjiuwen.core.foundation.store.kv.db_based_kv_store import DbBasedKVStore
+    from sqlalchemy import URL
+    from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+    engines: list[AsyncEngine] = []
+
+    def create(database: Path) -> DbBasedKVStore:
+        database.parent.mkdir(parents=True, exist_ok=True)
+        engine = create_async_engine(URL.create("sqlite+aiosqlite", database=str(database)))
+        engines.append(engine)
+        return DbBasedKVStore(engine)
+
+    try:
+        yield create
+    finally:
+        for engine in reversed(engines):
+            await engine.dispose()
+        test_logger.info("Disposed %s test-owned revert database engines", len(engines))
+
+
+@pytest.fixture
+def isolated_tenant_plane(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate lazy tenant assembly when a test switches AgentServer editions."""
+    from jiuwenswarm.enterprise import plane
+    from jiuwenswarm.enterprise.tenant.tenant_agent_pool import TenantAgentPool
+
+    monkeypatch.setattr(plane, "_PLANE", None)
+    monkeypatch.setattr(plane, "_BUILD_ATTEMPTED", False)
+    monkeypatch.setattr(TenantAgentPool, "_instance", None)
 
 
 @pytest.fixture
@@ -38,8 +79,8 @@ def ttse_plugin_source(tmp_path: Path) -> Path:
     return Path(shutil.copytree(source, tmp_path / "ttse-source"))
 
 
-_REAL_GET_CONFIG_FILE = _utils.get_config_file
-_REAL_GET_AGENT_WORKSPACE_DIR = _utils.get_agent_workspace_dir
+_REAL_GET_CONFIG_FILE = _paths.get_config_file
+_REAL_GET_AGENT_WORKSPACE_DIR = _paths.get_agent_workspace_dir
 
 # Must match the stubs used in test_external_memory_{builder,config}.py
 _STUB_CONFIG = Path("/tmp/test_config.yaml")
@@ -159,10 +200,34 @@ def _ensure_agent_checkpointer() -> None:
     CheckpointerFactory.set_default_checkpointer(InMemoryCheckpointer())
 
 
+def _close_leftover_persistent_checkpointer(_checkpointer) -> None:
+    """Dispose a process-owned persistent checkpointer a test left initialized.
+
+    Its SQLite pool keeps aiosqlite worker threads bound to the test's event
+    loop. After that loop closes, a pending worker future raises
+    ``RuntimeError: Event loop is closed`` in the worker thread, which a later
+    test surfaces as ``PytestUnhandledThreadExceptionWarning``.
+    """
+    if not _checkpointer._PERSISTENT_CHECKPOINTER_READY and _checkpointer._shared_engine is None:
+        return
+    from openjiuwen.core.session.checkpointer import CheckpointerFactory
+
+    if _checkpointer._shared_checkpointer is not None:
+        CheckpointerFactory.set_default_checkpointer(_checkpointer._shared_checkpointer)
+    try:
+        asyncio.run(_checkpointer.close_persistent_checkpointer())
+    except Exception:  # noqa: BLE001 - best-effort cleanup must not fail the test teardown
+        pass
+
+
 @pytest.fixture(autouse=True)
 def _restore_inmemory_checkpointer():
+    from jiuwenswarm.runtime import checkpointer as _checkpointer
+
     _ensure_agent_checkpointer()
     yield
+    _close_leftover_persistent_checkpointer(_checkpointer)
+    _ensure_agent_checkpointer()
 
 
 @pytest.fixture(autouse=True)
@@ -182,11 +247,11 @@ def pytest_runtest_setup(item) -> None:
     path = getattr(item, "path", None) or getattr(item, "fspath", None)
     p = str(path) if path is not None else ""
     if _is_external_memory_patched_module(p):
-        _utils.get_config_file = _stub_get_config_file
-        _utils.get_agent_workspace_dir = _stub_get_agent_workspace_dir
+        _paths.get_config_file = _stub_get_config_file
+        _paths.get_agent_workspace_dir = _stub_get_agent_workspace_dir
     else:
-        _utils.get_config_file = _REAL_GET_CONFIG_FILE
-        _utils.get_agent_workspace_dir = _REAL_GET_AGENT_WORKSPACE_DIR
+        _paths.get_config_file = _REAL_GET_CONFIG_FILE
+        _paths.get_agent_workspace_dir = _REAL_GET_AGENT_WORKSPACE_DIR
 
 
 # pytest-html 4.x only counts outcomes for rows that stay in the report.

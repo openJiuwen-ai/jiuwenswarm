@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from jiuwenswarm.clouddoc.host.agent import CloudDocSessionTools
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
 
@@ -102,6 +103,7 @@ def _make_heartbeat_adapter(
     from types import SimpleNamespace
 
     adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._clouddoc = CloudDocSessionTools()
     adapter._heartbeat_service = object()
     adapter._is_cron_execution = is_cron_execution
     adapter._parent_session_id = session_id

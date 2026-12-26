@@ -21,6 +21,7 @@ await build({
     name: 'isolate-personal-context-settings',
     setup(builder) {
       const dependencies = new Map([
+        ['./BilibiliAuthorization', 'export const BilibiliAuthorization = () => null;'],
         ['../../features/settings/components/SettingItemRenderer', 'export const SettingItemRenderer = () => null;'],
         ['../../stores', `
           import { useSyncExternalStore } from 'react';

@@ -335,3 +335,7 @@
     transform: rotate(360deg);
   }
 }
+.pc-settings__bilibili-modal { width: min(360px, calc(100vw - 32px)); }
+.pc-settings__bilibili-qr { display: flex; justify-content: center; padding: 16px; background: white; border-radius: 8px; }
+
+.pc-settings__bilibili-modal progress { width: 100%; }

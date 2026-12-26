@@ -1,55 +1,11 @@
+import formButton from '@webui-resources/components/form-button.json';
 import type { WebUIComponentRule } from '../types.ts';
-import {
-  bool, component, number, object, presetColors, size, text, token, union, validDimension, validURL,
-} from './shared.ts';
+import { bool, component, number, object, presetColors, size, text, token, union, validURL } from './shared.ts';
 import { WEBUI_ICON_NAMES } from '../../icons/names.ts';
 import { hasNonEmptyLocalizedText, localizedTextRule } from './localizedText.ts';
 
-/** Shared layout, text and button rules for the component protocol. */
+/** Text and button rules for the component protocol. */
 export const basicComponentRules: readonly WebUIComponentRule[] = [
-  {
-    // 布局容器：取代旧 Row，direction 决定行/列，其余 props 全部是受控布局 token。
-    name: 'Box',
-    props: {
-      direction: token('row', 'column'),
-      gap: union(token('none', 'sm', 'md', 'lg'), { kind: 'number', min: 0 }),
-      align: token('stretch', 'start', 'center', 'end', 'baseline'),
-      justify: token('start', 'center', 'end', 'between', 'around', 'evenly'),
-      wrap: bool,
-      // 对应 CSS flex 简写（flex: 1 / flex: 2 ...），即 flex-grow 系数。
-      flex: { kind: 'number', min: 0, max: 1000 },
-      width: { kind: 'union', choices: [{ kind: 'number' }, { kind: 'string' }] },
-      height: { kind: 'union', choices: [{ kind: 'number' }, { kind: 'string' }] },
-      minHeight: { kind: 'union', choices: [{ kind: 'number' }, { kind: 'string' }] },
-      maxWidth: { kind: 'union', choices: [{ kind: 'number' }, { kind: 'string' }] },
-      marginInline: { kind: 'union', choices: [{ kind: 'number' }, { kind: 'string' }] },
-      padding: token('none', 'sm', 'md', 'lg'),
-      backgroundImage: { kind: 'string' },
-      backgroundFit: token('cover', 'contain'),
-      visibleFrom: token('sm', 'md', 'lg'),
-    },
-    defaults: {
-      direction: 'row',
-      gap: 'md',
-      align: 'stretch',
-      justify: 'start',
-      wrap: false,
-    },
-    allowChildren: true,
-    validate: (props) => {
-      if (
-        ['width', 'height', 'minHeight', 'maxWidth'].some(
-          (field) =>
-            props[field] !== undefined &&
-            (!validDimension(props[field]) || (['minHeight', 'maxWidth'].includes(field) && props[field] === 'auto')),
-        )
-      ) {
-        return 'invalid Box dimension';
-      }
-      if (props.marginInline !== undefined && !validDimension(props.marginInline)) return 'invalid Box inline margin';
-      return props.backgroundImage !== undefined && !validURL(props.backgroundImage) ? 'invalid background URL' : null;
-    },
-  },
   component('Text', {
     value: localizedTextRule,
     type: token('secondary', 'success', 'warning', 'danger'),
@@ -84,12 +40,15 @@ export const basicComponentRules: readonly WebUIComponentRule[] = [
       icon: token(...WEBUI_ICON_NAMES),
       iconPlacement: token('start', 'end'),
       'aria-label': localizedTextRule,
-      form: { kind: 'string', maxBytes: 200 },
+      ...(formButton.props as WebUIComponentRule['props']),
       openPanel: { kind: 'string', maxBytes: 128 },
     },
     {
-      events: { 'ui.click': { kind: 'record', value: text } },
+      events: formButton.events as WebUIComponentRule['events'],
       validate: (props) => {
+        if (props.href !== undefined && (props.form !== undefined || props.htmlType !== undefined)) {
+          return 'link buttons do not support form actions';
+        }
         if (props.form !== undefined && !String(props.form).trim()) return 'form reference is required';
         if (props.openPanel !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(props.openPanel as string)) {
           return 'invalid panel instance key';
@@ -101,7 +60,11 @@ export const basicComponentRules: readonly WebUIComponentRule[] = [
         return props.target !== undefined && props.href === undefined ? 'button target requires href' : null;
       },
       validateEvent: (_event, data, props) =>
-        props.form === undefined && Object.keys(data).length > 0 ? 'ordinary Button does not accept form data' : null,
+        !submitsForm(props) && Object.keys(data).length > 0 ? 'ordinary Button does not accept form data' : null,
     },
   ),
 ];
+
+export function submitsForm(props: Readonly<Record<string, unknown>>): boolean {
+  return props.htmlType === 'submit' || (props.htmlType === undefined && props.form !== undefined);
+}

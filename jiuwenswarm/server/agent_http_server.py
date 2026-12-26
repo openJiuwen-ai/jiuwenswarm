@@ -1,25 +1,26 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""HTTP 入口。默认关掉。打开后和 WebSocket 共用同一份工具箱。
-
-这个对象不持有 WebSocket 服务器，也不走它的分发表。
-"""
+"""Optional HTTP listener owned by Front, sharing its router with WebSocket."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
+import re
+from contextlib import ExitStack, nullcontext
+from ipaddress import ip_address
 from typing import TYPE_CHECKING, Any
 
-import uvicorn
-
-from jiuwenswarm.server.agent_http_routes import build_http_app
+from jiuwenswarm.common.edition import is_enterprise
 from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.startup_switches import http_mtls_required
 
 if TYPE_CHECKING:
+    import uvicorn
     from jiuwenswarm.common.security.link_mtls import LinkMTLSConfig
+    from jiuwenswarm.server.front.router import MethodRouter
 
 logger = logging.getLogger(__name__)
 
@@ -72,49 +73,112 @@ def resolve_http_server_settings(
     return enabled, host, port
 
 
+class HTTPAuthConfigurationError(RuntimeError):
+    """The configured listener cannot authenticate its callers."""
+
+
+def _is_loopback(host: str) -> bool:
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 class AgentHTTPServer:
     """听一个 HTTP 端口。构造时只收工具箱。"""
 
     def __init__(
         self,
-        app_services: AppServices,
+        app_services: AppServices | MethodRouter,
         *,
         host: str = DEFAULT_HTTP_HOST,
         port: int = DEFAULT_HTTP_PORT,
         link_mtls: LinkMTLSConfig | None = None,
     ) -> None:
         self._app_services = app_services
-        self._host = host
+        # Pin the local alias to a numeric address so DNS cannot change the bind.
+        self._host = "127.0.0.1" if host.lower() in {"localhost", "localhost."} else host
         self._port = port
         self._link_mtls = link_mtls
         self._uvicorn: uvicorn.Server | None = None
         self._task: asyncio.Task | None = None
 
     async def start(self) -> None:
-        app = build_http_app(self._app_services)
+        enforced = self._link_mtls is not None and self._link_mtls.enforced
+        digest = None
+        if not enforced:
+            verifier = os.getenv("JIUWENSWARM_AGENT_RPC_TOKEN_SHA256")
+            token = os.getenv("JIUWENSWARM_AGENT_RPC_TOKEN", "").strip()
+            if verifier is not None:
+                if token or not re.fullmatch(r"[0-9a-fA-F]{64}", verifier):
+                    raise HTTPAuthConfigurationError(
+                        "Configure only JIUWENSWARM_AGENT_RPC_TOKEN_SHA256 (64 hex digits)"
+                    )
+                digest = bytes.fromhex(verifier)
+            elif is_enterprise():
+                raise HTTPAuthConfigurationError("Enterprise HTTP requires JIUWENSWARM_AGENT_RPC_TOKEN_SHA256")
+            elif token or not _is_loopback(self._host):
+                if len(token) < 32 or not all("!" <= c <= "~" for c in token):
+                    raise HTTPAuthConfigurationError(
+                        "AgentServer HTTP requires JIUWENSWARM_AGENT_RPC_TOKEN (at least 32 visible ASCII characters)"
+                    )
+                digest = hashlib.sha256(token.encode("ascii")).digest()
+
+        import uvicorn
+
+        from jiuwenswarm.server.agent_http_routes import AgentTokenMiddleware, build_http_app
+        from jiuwenswarm.server.front.http import FrontHTTPServices
+
+        services = self._app_services
+        if not isinstance(services, AppServices):
+            services = FrontHTTPServices(services)
+        app = build_http_app(services)
         tls_options = {}
-        if self._link_mtls is not None:
+        if digest is not None:
+            app.add_middleware(AgentTokenMiddleware, digest=digest)
+        elif enforced:
             from openjiuwen_runtime.foundation.security.link_stream_guard import LinkBindingMiddleware
 
             app.add_middleware(LinkBindingMiddleware, authorize=self._link_mtls.authorize_request)
             tls_options = self._link_mtls.uvicorn_ssl_kwargs()
-            tls_options["access_log"] = False  # SessionLogMiddleware logs requests.
+
+        class FrontServer(uvicorn.Server):
+            # The parent handles shutdown for both transports and the Worker.
+            def capture_signals(self):
+                return nullcontext()
+
+        tls_options["access_log"] = False  # SessionLogMiddleware logs requests.
         config = uvicorn.Config(
-            app, host=self._host, port=self._port, log_level="info", **tls_options,
+            app, host=self._host, port=self._port, log_level="info", timeout_graceful_shutdown=2, **tls_options,
         )
-        server = uvicorn.Server(config)
-        task = asyncio.create_task(server.serve(), name="agent-http-server")
-        while not server.started:
-            if task.done():
-                error = task.exception()
-                raise RuntimeError("HTTP 入口没有听上端口") from error
-            await asyncio.sleep(0.01)
+        server = FrontServer(config)
+        task = asyncio.create_task(self._serve_bound(server), name="agent-http-server")
+        try:
+            while not server.started:
+                if task.done():
+                    raise RuntimeError("HTTP 入口没有听上端口") from task.exception()
+                await asyncio.sleep(0.01)
+        except asyncio.CancelledError:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
         self._uvicorn = server
         self._task = task
         logger.info(
             "[AgentHTTPServer] listening: %s://%s:%s",
-            "https" if tls_options else "http", self._host, self._port,
+            "https" if enforced else "http", self._host, self._port,
         )
+
+    async def _serve_bound(self, server: uvicorn.Server) -> None:
+        """Bind before Uvicorn starts so address conflicts raise ordinary I/O errors."""
+        loop = asyncio.get_running_loop()
+        with ExitStack() as listeners:
+            async with await loop.create_server(
+                asyncio.Protocol, self._host, self._port, start_serving=False,
+            ) as bound:
+                # Keep all resolved addresses bound while transferring ownership to Uvicorn.
+                sockets = [listeners.enter_context(sock.dup()) for sock in bound.sockets]
+            await server.serve(sockets=sockets)
 
     async def stop(self) -> None:
         server = self._uvicorn
@@ -141,16 +205,16 @@ def _config_section() -> Any:
     return section if isinstance(section, dict) else {}
 
 
-async def start_http_if_enabled(app_services: AppServices) -> None:
+async def start_http_if_enabled(app_services: AppServices | MethodRouter) -> bool:
     """配置或环境变量打开时才听端口。关着时什么都不做。"""
     global _running
     enabled, host, port = resolve_http_server_settings(config_section=_config_section())
     required = http_mtls_required()
     if not enabled and not required:
         logger.info("[AgentHTTPServer] disabled")
-        return
+        return False
     if _running is not None:
-        return
+        return True
     link_mtls = None
     if required:
         from jiuwenswarm.common.security.link_mtls import LinkMTLSConfig
@@ -159,6 +223,7 @@ async def start_http_if_enabled(app_services: AppServices) -> None:
     server = AgentHTTPServer(app_services, host=host, port=port, link_mtls=link_mtls)
     await server.start()
     _running = server
+    return True
 
 
 async def stop_http_server() -> None:

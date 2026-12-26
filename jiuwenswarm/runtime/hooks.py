@@ -11,8 +11,16 @@ class RequestHooks(Protocol):
     async def before_chat(self, request: Any) -> None:
         """Apply host policy to a mutable request before execution admission."""
 
+    async def prepare_chat_params(self, request: Any) -> None:
+        """Prepare request-local custom parameters independently of legacy hooks."""
+
 
 class ExtensionRequestHooks:
+    async def prepare_chat_params(self, request: Any) -> None:
+        from jiuwenswarm.server.runtime.chat_params.dispatch import prepare_chat_params
+
+        await prepare_chat_params(request)
+
     async def before_chat(self, request: Any) -> None:
         from e2a.hooks import AgentServerHookEvents
         from e2a.hooks import AgentServerChatHookContext

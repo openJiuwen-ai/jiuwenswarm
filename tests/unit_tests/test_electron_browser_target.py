@@ -88,7 +88,7 @@ def test_active_browser_agent_uses_target_wrapper() -> None:
                 {
                     "PLAYWRIGHT_MCP_CDP_ENDPOINT": "http://127.0.0.1:43123",
                     "PLAYWRIGHT_MCP_TARGET_ID": "sideview-target",
-                    "PLAYWRIGHT_MCP_DIAGNOSTIC_LOG": "C:/Users/test/.jiuwenswarm/agent/.logs/target_mcp_wrapper.log",
+                    "PLAYWRIGHT_MCP_DIAGNOSTIC_LOG": "C:/Users/test/.jiuwenswarm/logs/channel/desktop/target_mcp_wrapper.log",
                 }
             ),
         }
@@ -102,7 +102,7 @@ def test_active_browser_agent_uses_target_wrapper() -> None:
     assert Path(config["args"][4]).name == "target_mcp_wrapper.cjs"
     assert config["env"]["PLAYWRIGHT_MCP_TARGET_ID"] == "sideview-target"
     assert config["env"]["PLAYWRIGHT_MCP_DIAGNOSTIC_LOG"].endswith(
-        "/.jiuwenswarm/agent/.logs/target_mcp_wrapper.log"
+        "/.jiuwenswarm/logs/channel/desktop/target_mcp_wrapper.log"
     )
     assert config["server_id"].endswith("__member-one")
 

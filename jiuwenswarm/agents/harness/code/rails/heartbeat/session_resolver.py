@@ -70,7 +70,7 @@ class HeartbeatSessionResolver:
         if Path(sid).name != sid:
             raise ValueError(f"invalid session_id: {session_id!r}")
         try:
-            from jiuwenswarm.common.utils import get_agent_sessions_dir
+            from jiuwenswarm.common.paths import get_agent_sessions_dir
 
             session_dir = get_agent_sessions_dir() / sid
             if not session_dir.exists():

@@ -20,6 +20,7 @@ multipart 字节）与 assets.stage_local（本机路径复制）两个入口只
 
 from __future__ import annotations
 
+import re
 import shutil
 import time
 import uuid
@@ -39,7 +40,7 @@ UPLOAD_ROOT_NAME = "asset_uploads"
 
 def _staging_base() -> Path:
     # 延迟导入：单测以 monkeypatch 替换 get_workspace_dir 隔离临时目录。
-    from jiuwenswarm.common.utils import get_workspace_dir
+    from jiuwenswarm.common.paths import get_workspace_dir
 
     return get_workspace_dir() / "temp"
 
@@ -94,6 +95,41 @@ def store_staged_package(
         shutil.rmtree(upload_dir, ignore_errors=True)
         raise
     return dest
+
+
+# 上传暂存子目录命名与 store_staged_package 的 uuid4().hex 落位一致；
+# discard 据此收紧删除面，根下非 uuid 命名的目录不纳入删除范围。
+_UUID_DIR_NAME = re.compile(r"[0-9a-f]{32}")
+
+
+def discard_staged_package(path_value: str) -> bool:
+    """删除某次上传暂存的独立子目录（幂等，防误删）。
+
+    与技能上传的 discard 同构：仅接受上传暂存根内 ``<uuid 子目录>/<包>.zip``
+    布局的路径——解析符号链接后要求文件父目录就是上传根的直接子目录，且
+    子目录名必须是 uuid4 hex（与 :func:`store_staged_package` 的落位命名
+    一致，收紧删除面）；其余路径（根外、根直属文件、深层布局、非 uuid
+    命名的子目录、不存在）一律拒绝并返回 ``False``，避免误删用户文件。
+    子目录内仅含本次上传的包文件，整目录删除；返回是否实际删除。导入
+    失败/取消后由前端显式调用，TTL 回收仍保留兜底。
+    """
+    text = str(path_value or "").strip()
+    if not text:
+        return False
+    upload_root = assets_upload_root().resolve()
+    try:
+        resolved = Path(text).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if not resolved.is_file():
+        return False
+    upload_dir = resolved.parent
+    if upload_dir.parent != upload_root:
+        return False
+    if not _UUID_DIR_NAME.fullmatch(upload_dir.name):
+        return False
+    shutil.rmtree(upload_dir, ignore_errors=True)
+    return not upload_dir.exists()
 
 
 def prune_stale_entries(

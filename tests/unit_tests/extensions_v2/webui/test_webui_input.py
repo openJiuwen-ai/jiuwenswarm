@@ -110,7 +110,6 @@ async def test_input_change_reaches_handler_ops_render_and_returns_correlated_re
     ({}, "payload", {"data": {"value": "x", "isComposing": 0}}, "SCHEMA_ERROR"),
     ({}, "payload", {"data": {"value": "x", "isComposing": False, "extra": True}}, "SCHEMA_ERROR"),
     ({}, "payload", {"data": {"value": "北" * 6000, "isComposing": False}}, "SCHEMA_ERROR"),
-    ({"maxLength": 1}, "payload", {"data": {"value": "😀", "isComposing": False}}, "SCHEMA_ERROR"),
     ({}, "payload", {"action_id": "forged"}, "SCHEMA_ERROR"),
     ({}, "payload", {"args": {"field": "other"}}, "SCHEMA_ERROR"),
     ({}, "payload", {"revision": 0}, "TARGET_INACTIVE"),
@@ -130,6 +129,19 @@ async def test_invalid_input_changes_never_reach_business_handler(monkeypatch, p
     assert observed == []
     assert push.send_push.await_count == 1
     assert runtime.registry.get(TARGET).revision == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_name", ["ui.change", "ui.press_enter"])
+async def test_input_keeps_text_above_a_lowered_max_length(monkeypatch, event_name):
+    original = "文" * 600
+    _, _, observed = await _setup(monkeypatch, {"maxLength": 500, "value": original}, event_name)
+    data = {"value": original}
+    if event_name == "ui.change":
+        data = {"value": original[:-1], "isComposing": False}
+    response = await WebUIDispatchAdapter().handle(_request(data, event_name))
+    assert response.payload["accepted"]
+    assert [item for item, _ in observed] == [data]
 
 
 @pytest.mark.asyncio
@@ -156,14 +168,25 @@ async def test_input_enter_reaches_handler_ops_render_and_returns_correlated_rec
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("binding", ["ui.press_enter", "ui.change"])
+async def test_read_only_input_enter_requires_a_matching_binding(monkeypatch, binding):
+    _, _, observed = await _setup(monkeypatch, {"readOnly": True, "value": "北京"}, binding)
+    response = await WebUIDispatchAdapter().handle(_request({"value": "北京"}, "ui.press_enter"))
+    if binding == "ui.press_enter":
+        assert response.payload["accepted"]
+        assert [data for data, _ in observed] == [{"value": "北京"}]
+    else:
+        assert response.payload["code"] == "SCHEMA_ERROR"
+        assert observed == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("props,section,changes,code", [
     ({"disabled": True}, "payload", {}, "SCHEMA_ERROR"),
-    ({"readOnly": True}, "payload", {}, "SCHEMA_ERROR"),
     ({}, "payload", {"data": {}}, "SCHEMA_ERROR"),
     ({}, "payload", {"data": {"value": 1}}, "SCHEMA_ERROR"),
     ({}, "payload", {"data": {"value": "x", "isComposing": False}}, "SCHEMA_ERROR"),
     ({}, "payload", {"data": {"value": "北" * 6000}}, "SCHEMA_ERROR"),
-    ({"maxLength": 1}, "payload", {"data": {"value": "😀"}}, "SCHEMA_ERROR"),
     ({}, "payload", {"action_id": "forged"}, "SCHEMA_ERROR"),
     ({}, "payload", {"args": {"field": "other"}}, "SCHEMA_ERROR"),
     ({}, "payload", {"revision": 0}, "TARGET_INACTIVE"),

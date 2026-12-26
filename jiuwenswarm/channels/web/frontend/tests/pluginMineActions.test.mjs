@@ -44,7 +44,7 @@ await build({
           ].join('\n')
           : [
             `export { useHorizontalScrollEdges } from ${JSON.stringify(resolve('src/hooks/useHorizontalScrollEdges.ts'))};`,
-            'export const useDesktopLocalFilePickerReady = () => false;',
+            'export const useDesktopLocalFilePickerReady = () => Boolean(globalThis.pluginActionFilePick);',
           ].join('\n'),
         loader: 'js',
         resolveDir: process.cwd(),
@@ -72,6 +72,7 @@ await build({
       builder.onLoad({ filter: /.*/, namespace: 'action-api' }, ({ path }) => ({
         contents: path === 'extensionsV2Api'
           ? `export const EXTENSION_PACKAGE_BUSY = 'EXTENSION_PACKAGE_BUSY';
+          export const CONFLICT_INSTALL_CANCELLED = 'CONFLICT_INSTALL_CANCELLED';
           export const EXTENSION_HOST_VERSION_TOO_LOW = 'EXTENSION_HOST_VERSION_TOO_LOW';
           export const EXTENSION_HOST_VERSION_MISSING = 'EXTENSION_HOST_VERSION_MISSING';
           export const systemPluginApi = {
@@ -170,6 +171,7 @@ const plugin = {
 
 function resetState({ installed = false, connected = false } = {}) {
   const calls = { install: [], connect: [], use: [], detail: [], systemInstall: [], systemToggle: [], systemUninstall: [], agentUninstall: [] };
+  delete globalThis.pluginActionFilePick;
   globalThis.connectorToastCalls = [];
   globalThis.pluginActionState = {
     packages: [plugin], localPackages: [plugin],
@@ -422,6 +424,39 @@ test('my system plugin list hides ranking sorts and forwards the source filter',
   });
 });
 
+test('office suite cards follow the source filter instead of posing as builtin plugins', async () => {
+  await i18next.changeLanguage('zh');
+  const calls = resetState();
+  const props = {
+    ...marketProps(calls, 'plugin'),
+    officeSuites: {
+      office: { installed: false, problems: [], apps: { word: 'installed' } },
+      wps: { installed: true, problems: [], apps: {} },
+    },
+  };
+  const suiteCard = (host, title) =>
+    host.querySelector(`[data-testid="connector-market-card"][data-variant="${title}"]`);
+  const pickSource = async (host, value) => {
+    await act(async () => host.querySelector('[data-testid="marketplace-source-filter-plaza"]').click());
+    await act(async () => host.querySelector(
+      `[data-testid="marketplace-source-filter-plaza-option"][data-variant="${value}"]`,
+    ).click());
+  };
+
+  await render(MarketplacePage, props, async host => {
+    assert.ok(suiteCard(host, 'WorkSwarm for Office'));
+    assert.ok(suiteCard(host, 'WorkSwarm for WPS'));
+
+    await pickSource(host, 'builtin');
+    assert.equal(suiteCard(host, 'WorkSwarm for Office'), null);
+    assert.equal(suiteCard(host, 'WorkSwarm for WPS'), null);
+
+    await pickSource(host, 'installed');
+    assert.equal(suiteCard(host, 'WorkSwarm for Office'), null);
+    assert.ok(suiteCard(host, 'WorkSwarm for WPS'));
+  });
+});
+
 test('market list offers hot and download ranking sorts', async () => {
   await i18next.changeLanguage('zh');
   const calls = resetState();
@@ -578,7 +613,73 @@ test('system plugin marketplace installs directly when no plugin is enabled', as
   });
 });
 
-for (const [packageId, filename] of [['target-plugin', 'system-plugin.zip'], [null, 'agent-plugin.zip']]) {
+test('plugin ZIP upload localizes the missing root manifest error in Chinese and English', async () => {
+  await i18next.changeLanguage('zh');
+  resetState();
+  const prefix = "install source is invalid, reason='cannot open install source: manifest is invalid, reason='";
+  const error = prefix
+    + "zip must contain manifest.json at its root or below one or two unambiguous wrapper directories''";
+  const getError = () => document.querySelector('[data-testid="connector-market-upload-error"]')?.textContent;
+  await render(UploadFileCreateModal, { error, onCancel() {}, onConfirm() {} }, async () => {
+    assert.equal(getError(), '插件包缺少 manifest.json，或文件已损坏');
+    await act(async () => { await i18next.changeLanguage('en'); });
+    assert.equal(getError(), 'The plugin package is missing manifest.json, or the file is corrupt.');
+  });
+
+  for (const message of ['mcp package missing/corrupt manifest.json', error]) {
+    await i18next.changeLanguage('zh');
+    await render(UploadFileCreateModal, { kind: 'mcp', error: message, onCancel() {}, onConfirm() {} }, async () => {
+      assert.equal(getError(), '连接器包缺少 manifest.json，或文件已损坏');
+      await act(async () => { await i18next.changeLanguage('en'); });
+      assert.equal(getError(), 'The connector package is missing manifest.json, or the file is corrupt.');
+    });
+  }
+
+  await i18next.changeLanguage('zh');
+  const other = prefix + "enable must be a boolean''";
+  await render(UploadFileCreateModal, { error: other, onCancel() {}, onConfirm() {} }, async () => {
+    assert.equal(getError(), other);
+  });
+});
+
+test('browser ZIP upload retries after failure, imports the staged path and discards it', async (t) => {
+  resetState();
+  globalThis.systemPluginActionApi.inspectImportPath = async () => null;
+  const path = '/staged/demo.zip';
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    if (String(url).endsWith('/upload-temp')) {
+      calls.push(['upload', body.get('file').name]);
+      return calls.length === 1 ? Response.json({}, { status: 500 }) : Response.json({ path });
+    }
+    calls.push([String(url).split('/').pop(), JSON.parse(body).path]);
+    return Response.json({});
+  });
+  const onConfirm = async (filePath) => { calls.push(['import', filePath]); };
+  await render(UploadFileCreateModal, { onCancel() {}, onConfirm }, async () => {
+    const element = (name) => document.querySelector(`[data-testid="connector-market-upload-${name}"]`);
+    const input = element('browser-file-input');
+    assert.ok(input, 'Browser uploads require a local file input');
+    const confirm = element('confirm');
+    const click = t.mock.method(input, 'click');
+    await act(async () => element('dropzone').click());
+    assert.equal(click.mock.callCount(), 1);
+    Object.defineProperty(input, 'files', { value: [new File(['zip'], 'demo.zip')] });
+    await act(async () => input.dispatchEvent(new window.Event('change', { bubbles: true })));
+    assert.deepEqual(calls, []);
+    await act(async () => confirm.click());
+    assert.ok(element('error'));
+    assert.equal(confirm.disabled, false);
+    await act(async () => confirm.click());
+    assert.deepEqual(calls, [['upload', 'demo.zip'], ['upload', 'demo.zip'], ['import', path], ['upload-discard', path]]);
+  });
+});
+
+for (const [preview, filename, shouldWarn] of [
+  [{ packageId: 'target-plugin', enabled: true }, 'system-plugin.zip', true],
+  [{ packageId: 'target-plugin', enabled: false }, 'disabled-system-plugin.zip', false],
+  [null, 'agent-plugin.zip', false],
+]) {
   test(`ZIP upload checks for enabled system plugins (${filename})`, async () => {
     await i18next.changeLanguage('zh');
     resetState();
@@ -590,7 +691,7 @@ for (const [packageId, filename] of [['target-plugin', 'system-plugin.zip'], [nu
     const inspected = [];
     globalThis.systemPluginActionApi.inspectImportPath = async filePath => {
       inspected.push(filePath);
-      return packageId;
+      return preview;
     };
     const catalog = globalThis.systemPluginActionApi.catalog;
     const catalogCalls = [];
@@ -610,7 +711,7 @@ for (const [packageId, filename] of [['target-plugin', 'system-plugin.zip'], [nu
       await act(async () => confirm.click());
       assert.deepEqual(inspected, [path]);
 
-      if (packageId === null) {
+      if (!shouldWarn) {
         assert.equal(getWarning(), null);
         assert.deepEqual(catalogCalls, []);
       } else {
@@ -894,6 +995,10 @@ for (const [choice, expected] of [
     resetState();
     const state = globalThis.systemPluginActionState;
     state.detailCache['target-asset'] = activeHandoverDetail();
+    globalThis.systemPluginActionApi.show = async packageId => {
+      assert.equal(packageId, 'target-plugin');
+      return { active: true, installedVersion: '1.0.0', versionStates: [{ version: '1.0.0', status: 'active' }] };
+    };
     const order = [];
     state.install = async (id, version) => { order.push(['install', id, version]); return { ok: true }; };
     state.uninstall = async (...args) => { order.push(['uninstall', ...args]); return { ok: true, detail: 'updated' }; };
@@ -906,6 +1011,31 @@ for (const [choice, expected] of [
       await act(async () => button.click());
     });
     assert.deepEqual(order, expected);
+  });
+}
+
+for (const status of ['disabled', 'standby', 'unavailable', 'active', 'partial']) {
+  test(`preserve the installed version when the fallback status is ${status} but no switch is confirmed`, async () => {
+    await i18next.changeLanguage('zh');
+    resetState();
+    const state = globalThis.systemPluginActionState;
+    state.detailCache['target-asset'] = activeHandoverDetail();
+    let removals = 0;
+    state.uninstall = async () => { removals += 1; return { ok: true, detail: 'updated' }; };
+    globalThis.systemPluginActionApi.show = async () => {
+      if (status === 'unavailable') throw new Error('unreachable');
+      // The local selection still points to 2.0.0, even if a version row disagrees.
+      return { ...activeHandoverDetail(), versionStates: [{ version: '1.0.0', status }] };
+    };
+    await render(SystemPluginDetailPage, { id: 'target-asset', onBack() {} }, async host => {
+      const uninstall = host.querySelector('[data-testid="connector-market-system-plugin-detail-uninstall"]');
+      await act(async () => uninstall.click());
+      await act(async () => document.querySelector('[data-testid="connector-market-confirm-secondary"]').click());
+      const button = document.querySelector('[data-testid="connector-market-system-plugin-uninstall-fallback-enable"]');
+      await act(async () => button.click());
+      assert.equal(removals, 0);
+      assert.match(globalThis.connectorToastCalls.at(-1).content, /保留.*2\.0\.0/);
+    });
   });
 }
 
@@ -927,6 +1057,25 @@ test('system plugin uninstall keeps the active version when the chosen fallback 
       host.querySelector('[data-testid="connector-market-system-plugin-detail-error"]')?.textContent,
       'switch denied',
     );
+  });
+});
+
+test('system plugin detail releases a pending conflict switch without reloading the unchanged detail', async () => {
+  await i18next.changeLanguage('zh');
+  resetState();
+  const state = globalThis.systemPluginActionState;
+  state.detailCache['target-asset'] = { ...activeHandoverDetail(), active: false, enabled: false };
+  let loads = 0;
+  state.loadDetail = async () => { loads += 1; return true; };
+  state.setEnabled = async () => ({ ok: true, pendingConflict: true });
+  await render(SystemPluginDetailPage, { id: 'target-asset', onBack() {} }, async host => {
+    const toggle = host.querySelector('[data-testid="connector-market-system-plugin-detail-enabled"] [role="switch"]');
+    assert.ok(toggle);
+    const initialLoads = loads;
+    await act(async () => toggle.click());
+    assert.equal(loads, initialLoads);
+    assert.equal(toggle.getAttribute('aria-checked'), 'false');
+    assert.equal(toggle.disabled, false);
   });
 });
 
@@ -1034,6 +1183,9 @@ test('system plugin bundle uninstall hands over to another installed version', a
     kind: 'bundle', overallStatus: 'enabled', systemPlugins: [], source: 'local', origin: 'user',
   };
   const order = [];
+  globalThis.systemPluginActionApi.show = async () => ({
+    active: true, installedVersion: '1.0.0', versionStates: [{ version: '1.0.0', status: 'partial' }],
+  });
   state.install = async (id, version) => { order.push(['install', id, version]); return { ok: true }; };
   state.uninstall = async (...args) => { order.push(['uninstall', ...args]); return { ok: true, detail: 'updated' }; };
   await render(SystemPluginDetailPage, { id: 'demo.suite', onBack() {} }, async host => {
@@ -1186,6 +1338,33 @@ for (const [language, question, effect] of [
       await act(async () => dialog.querySelector('[data-testid="connector-market-confirm-cancel"]').click());
       assert.equal(document.body.contains(dialog), false);
       assert.deepEqual(calls.systemInstall, []);
+    });
+  });
+}
+
+for (const cancelled of [true, false]) {
+  test(`a conflict choice keeps the running version selected (cancelled: ${cancelled})`, async () => {
+    await i18next.changeLanguage('zh');
+    resetState();
+    const state = globalThis.systemPluginActionState;
+    state.detailCache['theme.pkg'] = themeDetail([
+      { version: '2.0.0', status: 'disabled' },
+      { version: '2.2.2', status: 'active' },
+    ]);
+    state.install = async () => cancelled
+      ? { ok: false, code: 'CONFLICT_INSTALL_CANCELLED', error: 'cancelled' }
+      : { ok: true };
+    globalThis.systemPluginActionApi.show = async () => state.detailCache['theme.pkg'];
+    await render(SystemPluginDetailPage, { id: 'theme.pkg', onBack() {} }, async host => {
+      const trigger = host.querySelector('[data-testid="connector-market-system-plugin-detail-versions"]');
+      await act(async () => trigger.click());
+      await act(async () => document.querySelector('[data-testid="ui-select-option"][data-variant="2.0.0"]').click());
+      await act(async () => document.querySelector('[data-testid="connector-market-confirm-ok"]').click());
+      assert.match(trigger.textContent, /2\.2\.2/);
+      const notice = globalThis.connectorToastCalls.at(-1);
+      assert.equal(notice.variant, 'info');
+      assert.match(notice.content, /保留.*2\.2\.2/);
+      assert.doesNotMatch(notice.content, /加载失败|CONFLICT_INSTALL_CANCELLED/);
     });
   });
 }

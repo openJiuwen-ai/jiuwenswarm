@@ -7,17 +7,16 @@ import logging
 import asyncio
 import base64
 import mimetypes
-import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 import requests
-from openjiuwen.core.foundation.tool import tool
+from openjiuwen.core.foundation.tool.base import Tool, ToolCard
 
-from jiuwenswarm.common.config import get_config
-from jiuwenswarm.common.utils import env_url, get_config_file
-from jiuwenswarm.agents.harness.common.tools.multimodal_config import apply_video_model_config_from_yaml
+from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
+    resolve_multimodal_connection,
+)
 from jiuwenswarm.agents.harness.common.tools.ssl_config import get_requests_verify
 
 
@@ -65,6 +64,13 @@ class VideoUnderstandingRequest:
     max_tokens: int = 2048
     temperature: float = 0.2
     thinking_enabled: bool = False
+
+
+@dataclass(frozen=True)
+class VideoUnderstandingRuntimeConfig:
+    api_key: str
+    api_base: str
+    model: str
 
 
 def _http_post(url: str, **kwargs) -> requests.Response:
@@ -126,10 +132,27 @@ def _extract_answer(data: dict[str, Any]) -> str:
     return str(content).strip()
 
 
-def _normalize_request(inputs: dict[str, Any]) -> VideoUnderstandingRequest:
+def resolve_video_runtime_config(
+    config_base: dict[str, Any] | None,
+) -> VideoUnderstandingRuntimeConfig | None:
+    resolved = resolve_multimodal_connection(config_base, "video")
+    if not (resolved["api_key"] and resolved["api_base"] and resolved["model_name"]):
+        return None
+    return VideoUnderstandingRuntimeConfig(
+        api_key=resolved["api_key"],
+        api_base=resolved["api_base"],
+        model=resolved["model_name"],
+    )
+
+
+def _normalize_request(
+    inputs: dict[str, Any],
+    *,
+    session_model: str | None = None,
+) -> VideoUnderstandingRequest:
     query = str(inputs.get("query", "") or "").strip()
     video_path = str(inputs.get("video_path", "") or "").strip()
-    default_model = (os.environ.get("VIDEO_MODEL_NAME") or "glm-4.6v").strip() or "glm-4.6v"
+    default_model = (session_model or "glm-4.6v").strip() or "glm-4.6v"
     model = str(inputs.get("model", default_model) or default_model).strip()
     timeout_seconds = max(10, min(int(inputs.get("timeout_seconds", 120)), 600))
     max_tokens = max(128, min(int(inputs.get("max_tokens", 2048)), 8192))
@@ -155,23 +178,14 @@ def _resolve_chat_completions_url(base: str) -> str:
     return b if b.endswith("/chat/completions") else f"{b}/chat/completions"
 
 
-def _glm_video_understanding_sync(req: VideoUnderstandingRequest) -> str:
-    yaml_key = os.environ.get("VIDEO_API_KEY", "").strip()
-    yaml_base = os.environ.get("VIDEO_API_BASE", "").strip()
-    
-    if yaml_key and yaml_base:
-        api_key = yaml_key
-        api_url = _resolve_chat_completions_url(yaml_base)
-    elif yaml_key and not yaml_base:
-        raise ValueError("VIDEO_API_BASE is required when VIDEO_API_KEY is set.")
-    else:
-        api_key = os.environ.get("ZHIPU_API_KEY", "").strip()
-        if not api_key:
-            raise ValueError(
-                f"No video API credentials. Config file: {get_config_file()}\n"
-                "Set models.video.model_config with api_key and api_base, or set ZHIPU_API_KEY."
-            )
-        api_url = env_url("ZHIPU_API_URL", "https://open.bigmodel.cn/api/paas/v4/chat/completions")
+def _glm_video_understanding_sync(
+    req: VideoUnderstandingRequest,
+    runtime_config: VideoUnderstandingRuntimeConfig,
+) -> str:
+    api_key = runtime_config.api_key.strip()
+    api_url = _resolve_chat_completions_url(runtime_config.api_base)
+    if not api_key or not api_url:
+        raise ValueError("Video model config is missing api_key or api_base.")
     
     video_url = _video_path_to_url(req.video_path)
     
@@ -207,29 +221,105 @@ def _glm_video_understanding_sync(req: VideoUnderstandingRequest) -> str:
     return answer if answer else "[ERROR]: GLM returned empty answer."
 
 
-@tool(
-    name="video_understanding",
-    description=(
-        "Analyze and understand video content. "
-        "Use this tool when the user provides a video file path (e.g., .mp4, .mov, .avi) "
-        "or video URL and asks questions about the video content, such as describing "
-        "scenes, actions, people, or objects in the video. "
-        "Input: query (question about the video) and video_path (local file path or HTTP/HTTPS URL)."
-    ),
+_VIDEO_UNDERSTANDING_DESCRIPTION = (
+    "Analyze and understand video content. "
+    "Use this tool when the user provides a video file path (e.g., .mp4, .mov, .avi) "
+    "or video URL and asks questions about the video content, such as describing "
+    "scenes, actions, people, or objects in the video. "
+    "Input: query (question about the video) and video_path (local file path or HTTP/HTTPS URL)."
 )
-async def video_understanding(inputs: dict[str, Any], **kwargs) -> str:
-    _ = kwargs
-    try:
+_VIDEO_UNDERSTANDING_INPUT_PARAMS = {
+    "type": "object",
+    "properties": {
+        "query": {
+            "type": "string",
+            "description": "Question about the video.",
+        },
+        "video_path": {
+            "type": "string",
+            "description": "Local video file path or HTTP/HTTPS URL.",
+        },
+        "model": {
+            "type": "string",
+            "description": "Optional model name override. Defaults to the session video model.",
+        },
+        "timeout_seconds": {
+            "type": "integer",
+            "description": "Request timeout in seconds.",
+            "default": 120,
+        },
+        "max_tokens": {
+            "type": "integer",
+            "description": "Maximum tokens in the model response.",
+            "default": 2048,
+        },
+        "temperature": {
+            "type": "number",
+            "description": "Sampling temperature.",
+            "default": 0.2,
+        },
+        "thinking_enabled": {
+            "type": "boolean",
+            "description": "Whether to enable model thinking.",
+            "default": False,
+        },
+    },
+    "additionalProperties": False,
+    "title": "video understanding",
+    "required": ["query", "video_path"],
+}
+
+
+def _owned_video_understanding_card(agent_id: str | None) -> ToolCard:
+    card = ToolCard(
+        name="video_understanding",
+        description=_VIDEO_UNDERSTANDING_DESCRIPTION,
+        input_params=_VIDEO_UNDERSTANDING_INPUT_PARAMS,
+        stateless=False,
+    )
+    if agent_id:
+        card.id = f"{card.name}_{agent_id}"
+    return card
+
+
+class VideoUnderstandingTool(Tool):
+    """Session-owned video understanding tool with baked model credentials."""
+
+    def __init__(
+        self,
+        video_model_config: VideoUnderstandingRuntimeConfig | None = None,
+        agent_id: str | None = None,
+    ):
+        super().__init__(_owned_video_understanding_card(agent_id))
+        self.video_model_config = video_model_config
+
+    async def invoke(self, inputs: dict[str, Any], **kwargs) -> str:
+        _ = kwargs
         try:
-            apply_video_model_config_from_yaml(get_config())
-        except Exception as e:
-            logger.warning("[video_understanding] refresh config failed: %s", e)
-        req = _normalize_request(inputs or {})
-        logger.info(
-            "[video_understanding] using model: %s (api_base: %s)",
-            req.model, 
-            os.environ.get("VIDEO_API_BASE", "")
-        )
-        return await asyncio.to_thread(_glm_video_understanding_sync, req)
-    except Exception as exc:
-        return f"[ERROR]: glm video understanding failed: {exc}"
+            runtime_config = self.video_model_config
+            if runtime_config is None:
+                raise ValueError("Video model config is not set for this session.")
+            req = _normalize_request(inputs or {}, session_model=runtime_config.model)
+            logger.info(
+                "[video_understanding] using model: %s (api_base: %s)",
+                req.model,
+                runtime_config.api_base,
+            )
+            return await asyncio.to_thread(
+                _glm_video_understanding_sync, req, runtime_config
+            )
+        except Exception as exc:
+            return f"[ERROR]: glm video understanding failed: {exc}"
+
+    async def stream(self, inputs: dict[str, Any], **kwargs) -> AsyncIterator[Any]:
+        yield await self.invoke(inputs, **kwargs)
+
+
+def create_video_understanding_tool(
+    video_model_config: VideoUnderstandingRuntimeConfig | None,
+    agent_id: str | None = None,
+) -> VideoUnderstandingTool:
+    return VideoUnderstandingTool(
+        video_model_config,
+        agent_id=agent_id,
+    )

@@ -1,3 +1,4 @@
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 import type { SubagentActivity } from '../../types/subagent';
 
 export interface SubagentActivityGroup {
@@ -49,6 +50,30 @@ function extractStringField(value: string, field: string): string {
   const singleQuoted = value.match(new RegExp(`'${field}'\\s*:\\s*'((?:\\\\.|[^'\\\\])*)'`));
   const match = doubleQuoted || singleQuoted;
   return match ? unescapeQuotedValue(match[1]) : '';
+}
+
+/** Suffix the subagent activity projector appends when it truncates a summary. */
+const TRUNCATION_SUFFIX = /\.\.\.$/;
+
+/** Read only unambiguous JSON arguments; legacy key=value summaries are not escaped. */
+function extractShellCommand(callSummary: string): string {
+  const payload = callSummary.match(/^[^(]+\((\{[\s\S]*\})\)$/)?.[1];
+  if (payload) {
+    try {
+      const args = JSON.parse(payload);
+      return typeof args.command === 'string' ? args.command : '';
+    } catch {
+      return '';
+    }
+  }
+  // Only the first top-level JSON field is safe to recover from an incomplete payload.
+  const truncated = callSummary.match(/^[^(]+\(\{\s*"command"\s*:\s*"((?:\\.|[^"\\])*\\?)$/);
+  if (truncated) {
+    const value = truncated[1].replace(TRUNCATION_SUFFIX, '');
+    const trailingBackslashes = value.match(/\\*$/)?.[0].length ?? 0;
+    return unescapeQuotedValue(trailingBackslashes % 2 ? value.slice(0, -1) : value);
+  }
+  return '';
 }
 
 function resultPreview(value: string): string {
@@ -248,7 +273,7 @@ export function getSubagentActivityPreview(group: SubagentActivityGroup): string
     return resultPreview(resultSummary) || extractStringField(callSummary, 'url');
   }
   if (toolName.includes('bash') || toolName.includes('terminal') || toolName.includes('shell')) {
-    return extractStringField(callSummary, 'command') || resultPreview(resultSummary);
+    return extractShellCommand(callSummary) || resultPreview(resultSummary) || boundedPreview(callSummary);
   }
   return resultPreview(resultSummary) || firstNonEmptyLine(callSummary || group.summary);
 }

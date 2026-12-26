@@ -25,7 +25,7 @@ from openjiuwen.core.runner import Runner
 from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 
 from agent_gateway.common.protocol_ids import validate_session_id
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.group_metadata import (
     GROUP_METHODS, GroupError, normalize_group_member, read_group as read_group_metadata,
 )
@@ -661,6 +661,19 @@ class GroupService:
         )
 
     async def update(self, group_id, params, *, user_id, channel_id):
+        if "execution_control" in params:
+            extra_fields = set(params) - {"group_id", "session_id", "execution_control"}
+            if extra_fields:
+                raise GroupError(
+                    "BAD_REQUEST",
+                    "execution_control cannot be combined with group metadata fields",
+                )
+            return await self.control_execution_task(
+                group_id,
+                params["execution_control"],
+                user_id=user_id,
+                channel_id=channel_id,
+            )
         async with group_lock(group_id):
             state = self.owned(group_id, user_id, channel_id)
             if set(params) - {"group_id", "session_id", "name", "description", "avatar", "auto_reply"}:
@@ -686,6 +699,22 @@ class GroupService:
                 sync_write=True,
             )
             return _public(state)
+
+    async def control_execution_task(self, group_id, control, *, user_id, channel_id):
+        state = self.owned(group_id, user_id, channel_id)
+        if not isinstance(control, dict):
+            raise GroupError("BAD_REQUEST", "execution_control must be an object")
+        allowed = {"execution_id", "action"}
+        if set(control) - allowed:
+            raise GroupError("BAD_REQUEST", "execution_control only accepts execution_id and action")
+        from jiuwenswarm.agents.swarm.group_task_control import control_execution_task
+
+        execution = await control_execution_task(
+            state,
+            execution_id=control.get("execution_id"),
+            action=control.get("action"),
+        )
+        return {"group_id": group_id, "execution": execution}
 
     async def add_member(self, group_id, params, *, user_id, channel_id, request_id):
         manager = self.manager_factory(channel_id)
@@ -915,9 +944,13 @@ class GroupService:
             from jiuwenswarm.server.runtime.group_execution import GroupExecutions
             from jiuwenswarm.server.runtime.group_questions import GroupQuestions
 
-            cancelled_executions = await GroupExecutions(group_id).cancel_for_member(member_name)
+            executions = GroupExecutions(group_id)
+            cancelled_executions = await executions.cancel_for_member(member_name)
+            # Failed runs also retain a restart handle until the member leaves.
+            await cancel_waiting_runs([
+                eid for eid, record in executions.read().items() if record.get("member_name") == member_name
+            ])
             if cancelled_executions:
-                await cancel_waiting_runs([item["execution_id"] for item in cancelled_executions])
                 for execution in cancelled_executions:
                     child_session = execution.get("team_session_id")
                     if child_session:
@@ -1213,12 +1246,14 @@ class GroupService:
         return {"group_id": group_id, **_with_file_overrides(public_execution(record), state)}
 
     async def delete(self, group_id, *, user_id, channel_id):
-        async with group_lock(group_id):
-            state = self._authorized(group_id, user_id, channel_id)
-            if state["status"] != "deleting":
-                lifecycle.guard(group_id)
-                state["status"] = "deleting"
-                _save(state)
+        validate_session_id(group_id)
+        async with group_lock(f"delete-{group_id}"):
+            async with group_lock(group_id):
+                state = self._authorized(group_id, user_id, channel_id)
+                if state["status"] != "deleting":
+                    lifecycle.guard(group_id)
+                    state["status"] = "deleting"
+                    _save(state)
             try:
                 from jiuwenswarm.agents.swarm.group_chat import cancel_waiting_runs
                 from jiuwenswarm.server.runtime.group_execution import GroupExecutions
@@ -1285,18 +1320,20 @@ class GroupService:
                     )
                 # Run state lives outside the history directory that the session delete removes.
                 shutil.rmtree(runs_dir, ignore_errors=True)
-                group_path(group_id).unlink(missing_ok=True)
+                async with group_lock(group_id):
+                    group_path(group_id).unlink(missing_ok=True)
                 return dict(group_id=group_id, deleted=True)
             except BaseException:
-                if group_path(group_id).exists():
-                    state["status"] = "ready"
-                    try:
-                        _save(state)
-                    except lifecycle.LifecycleError:
-                        # A pending Runtime deletion owns the fence; retain its recovery marker.
-                        logger.info(
-                            "group deletion remains fenced for recovery: %s", group_id
-                        )
+                async with group_lock(group_id):
+                    if group_path(group_id).exists():
+                        state["status"] = "ready"
+                        try:
+                            _save(state)
+                        except lifecycle.LifecycleError:
+                            # A pending Runtime deletion owns the fence; retain its recovery marker.
+                            logger.info(
+                                "group deletion remains fenced for recovery: %s", group_id
+                            )
                 raise
 
 

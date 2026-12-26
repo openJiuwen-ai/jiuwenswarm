@@ -366,3 +366,56 @@ test('only market-owned refreshes reuse params and paging', async () => {
   assert.equal(seen[1].page, undefined);
   assert.equal(seen[1].page_size, undefined);
 });
+
+test('error state survives refresh: disconnected snapshot keeps local error (#8380)', async () => {
+  useConnectorStore.setState({
+    builtinConnectors: [],
+    myConnectors: [],
+    connectors: [],
+    detailCache: {},
+    busyMap: {},
+    isLoading: false,
+    error: null,
+    successMessage: null,
+    noticeMessage: null,
+  });
+  globalThis.__connectorApiStub.list = async () => [summary({ connectionState: 'error' })];
+  await useConnectorStore.getState().loadList('mine');
+
+  // Backend snapshot says disconnected (rollback_failed_connect); local error must win.
+  globalThis.__connectorApiStub.list = async () => [summary({ connectionState: 'disconnected' })];
+  await useConnectorStore.getState().loadList('mine');
+  assert.equal(useConnectorStore.getState().myConnectors[0].connectionState, 'error');
+  assert.equal(useConnectorStore.getState().connectors[0].connectionState, 'error');
+
+  // Real progression (connecting/connected) follows the snapshot and clears the failure.
+  globalThis.__connectorApiStub.list = async () => [summary({ connectionState: 'connecting' })];
+  await useConnectorStore.getState().loadList('mine');
+  assert.equal(useConnectorStore.getState().myConnectors[0].connectionState, 'connecting');
+  globalThis.__connectorApiStub.list = async () => [summary({ connectionState: 'connected' })];
+  await useConnectorStore.getState().loadList('mine');
+  assert.equal(useConnectorStore.getState().myConnectors[0].connectionState, 'connected');
+});
+
+test('silent poll with an error card present keeps array identity (calibrated signature, #8380)', async () => {
+  useConnectorStore.setState({
+    builtinConnectors: [],
+    myConnectors: [],
+    connectors: [],
+    detailCache: {},
+    busyMap: {},
+    isLoading: false,
+    error: null,
+    successMessage: null,
+    noticeMessage: null,
+  });
+  globalThis.__connectorApiStub.list = async () => [summary({ connectionState: 'error' })];
+  await useConnectorStore.getState().loadList('mine');
+  globalThis.__connectorApiStub.list = async () => [summary({ connectionState: 'disconnected' })];
+
+  const ref = useConnectorStore.getState().myConnectors;
+  await useConnectorStore.getState().loadList('mine', { silent: true });
+  await useConnectorStore.getState().loadList('mine', { silent: true });
+  // Signature comparison must use the preserved result, else every poll rewrites the grid.
+  assert.equal(useConnectorStore.getState().myConnectors, ref);
+});

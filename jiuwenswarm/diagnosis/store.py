@@ -56,7 +56,7 @@ def utc_now_iso() -> str:
 
 
 def _default_sessions_dir() -> Path:
-    from jiuwenswarm.common.utils import get_agent_sessions_dir
+    from jiuwenswarm.common.paths import get_agent_sessions_dir
 
     return get_agent_sessions_dir()
 

@@ -24,6 +24,7 @@ from jiuwenswarm.server.control.responses import (
 from jiuwenswarm.server.runtime.session.session_history import load_history_records
 from jiuwenswarm.server.runtime.session.session_info import to_session_info
 from jiuwenswarm.server.runtime.session.session_metadata import (
+    SessionPinReadError,
     SessionPinRejection,
     patch_session_metadata,
     get_all_sessions_metadata,
@@ -52,6 +53,9 @@ def _is_previewable(item: object) -> bool:
     content = item.get("content")
     has_content = isinstance(content, str) and bool(content.strip())
     if role == "user":
+        # 设计模式内部记录（design.*）不是用户可见对话，与网关适配器预览语义保持一致。
+        if str(item.get("event_type") or "").startswith("design."):
+            return False
         return has_content
     return item.get("event_type") in _PREVIEW_CHAT_EVENT_TYPES and has_content
 
@@ -87,6 +91,18 @@ async def handle_list(request: AgentRequest) -> AgentResponse:
     return await run_control_query(partial(_load_list, request))
 
 
+def parse_session_list_channel(params: dict) -> str | None:
+    """Return the ``channel`` filter of a ``session.list`` request, if any.
+
+    The filter matches the ``channel_id`` a session was created on (``web``,
+    ``acp``, ...). A missing, non-string or blank value means no filter.
+    """
+    raw = params.get("channel")
+    if not isinstance(raw, str):
+        return None
+    return raw.strip().lower() or None
+
+
 def _load_list(request: AgentRequest) -> AgentResponse:
     params = request.params if isinstance(request.params, dict) else {}
     limit = _SESSION_LIST_LIMIT_DEFAULT
@@ -100,7 +116,11 @@ def _load_list(request: AgentRequest) -> AgentResponse:
             maximum=_SESSION_LIST_LIMIT_MAX,
         )
         offset = parse_int_param(params, "offset", 0, minimum=0, maximum=10**9)
-        sessions, total = get_all_sessions_metadata(limit=limit, offset=offset)
+        sessions, total = get_all_sessions_metadata(
+            limit=limit,
+            offset=offset,
+            channel_id=parse_session_list_channel(params),
+        )
     except Exception as exc:  # noqa: BLE001
         logger.warning("[session_repository] session.list failed: %s", exc)
         channel_id = str(request.channel_id or "").strip().lower()
@@ -111,7 +131,7 @@ def _load_list(request: AgentRequest) -> AgentResponse:
             )
         return build_error_response(request, str(exc), code="INTERNAL_ERROR")
     channel_id = str(request.channel_id or "").strip().lower()
-    session_infos = sessions if channel_id == "tui" else [to_session_info(item) for item in sessions]
+    session_infos = [to_session_info(item, for_tui=channel_id == "tui") for item in sessions]
     return _ok(
         request,
         {"sessions": session_infos, "total": total, "limit": limit, "offset": offset},
@@ -188,6 +208,10 @@ async def handle_pin(request: AgentRequest) -> AgentResponse:
         return build_error_response(request, "pinned must be boolean", code="BAD_REQUEST")
     try:
         result = await asyncio.to_thread(set_session_pinned, sid, raw_pinned)
+    except SessionPinReadError as exc:
+        return build_error_response(
+            request, str(exc), code="PIN_METADATA_UNREADABLE", extra={"detail_key": exc.detail_key},
+        )
     except SessionPinRejection as exc:
         # Pinning a cron session without job identity would make it vanish
         # from every sidebar list; surface the refusal as a client error.

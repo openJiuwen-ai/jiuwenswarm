@@ -4,6 +4,10 @@ set -euo >/dev/null 2>&1
 # gateway 就绪检查最大重试次数（服务健康检查与部署前端口检查共用）
 GATEWAY_MAX_RETRY=15
 
+# gateway 进程的 fd 上限。systemd 默认只给软限制 1024，实例上百后新连接报
+# [Errno 24] Too many open files；与 etcd / redis 单元的取值保持一致。
+GATEWAY_NOFILE_LIMIT=65536
+
 gateway_workspace_dir() {
     local instance_name="${DEPLOY_VARS["JIUWENSWARM_INSTANCE_NAME"]:-}"
     if [ -n "${instance_name}" ]; then
@@ -262,6 +266,7 @@ ${exec_start_pre}ExecStart=${gw_bin}
 Environment=HOME=/root
 Restart=on-failure
 RestartSec=3
+LimitNOFILE=${GATEWAY_NOFILE_LIMIT}
 
 [Install]
 WantedBy=multi-user.target"
@@ -360,7 +365,8 @@ gateway_start_nohup() {
     fi
 
     info "Starting jiuwenswarm-gateway on ${master_host} (nohup)..."
-    exec_on_host "${master_host}" "bash -c '${start_cmd}'"
+    # nohup 自身不能设置 fd 上限，在同一 shell 内先提高软限制再拉起进程。
+    exec_on_host "${master_host}" "bash -c 'ulimit -n ${GATEWAY_NOFILE_LIMIT}; ${start_cmd}'"
 
     local retry=0
     while [ ${retry} -lt ${GATEWAY_MAX_RETRY} ]; do

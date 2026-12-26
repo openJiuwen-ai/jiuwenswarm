@@ -25,6 +25,8 @@ sys.dont_write_bytecode = True
 import yaml
 
 import generate_index
+import feature_records
+import module_indexes
 import lib_frontmatter
 from document_identity import GitIdentity, IdentitySource, author_fields, git_identity, public_author, valid_email
 
@@ -33,9 +35,9 @@ if TYPE_CHECKING:
     from markdown_it.token import Token
 
 _FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|$)", re.S)
-_SECTIONS = ("designs", "features", "bugfix", "specs")
-_NAMES = {"designs": "设计 D", "features": "实施与决策 F", "bugfix": "故障修复 B", "specs": "当前规约 S"}
-_TYPES = {"designs": "D", "features": "F", "bugfix": "B", "specs": "S"}
+_SECTIONS = ("architecture", "designs", "features", "feature-impl", "bugfix", "specs")
+_NAMES = {"designs": "设计 D", "features": "实施与决策 F", "feature-impl": "实施与决策 F", "bugfix": "故障修复 B", "specs": "当前规约 S"}
+_TYPES = {"designs": "D", "features": "F", "feature-impl": "F", "bugfix": "B", "specs": "S"}
 _MODULE_PREFIX = ""
 
 
@@ -50,9 +52,9 @@ class Document:
     section: str
 
 
-def read_document(path: Path, root: Path) -> Document:
+def read_document(path: Path, root: Path, *, text: str | None = None) -> Document:
     """Parse frontmatter while retaining the original body and header text."""
-    text = lib_frontmatter.read_text(path)
+    text = lib_frontmatter.read_text(path) if text is None else text
     match = _FRONTMATTER.match(text)
     data = lib_frontmatter.load_yaml(match.group(1)) if match else {}
     if data is None:
@@ -62,6 +64,14 @@ def read_document(path: Path, root: Path) -> Document:
     body = text[match.end():] if match else text
     parts = path.relative_to(root).parts
     section = "testing" if "testing" in parts else (parts[0] if parts[0] in _SECTIONS else "reference")
+    if parts[0] == "designs" and lib_frontmatter.uses_display_layout(root / "designs"):
+        section = "designs" if path.name == "design.md" else "reference"
+    if section == "designs" and len(parts) == 2 and data.get("type") == "reference":
+        section = "reference"
+    if section == "architecture" and path.name not in ("overview.md", "architecture.md"):
+        section = "reference"
+    if section == "feature-impl" and ("assets" in parts or (data.get("type") == "reference" and not path.name.startswith("F_"))):
+        section = "reference"
     return Document(path, text, data, body, section)
 
 
@@ -209,6 +219,13 @@ def prepare_metadata(
 ) -> dict:
     """Prepare selected source metadata while preserving historical attribution."""
     data = migrate_attribution(doc)
+    if doc.section == "features" and data.get("author_pending") is True:
+        legacy_root = next((parent for parent in doc.path.parents if parent.name == "features"), None)
+        if legacy_root is not None and (legacy_root.parent / "feature-impl").is_dir():
+            raise ValueError(f"{doc.path}: create new F in feature-impl, not the legacy features layout")
+    if doc.section == "feature-impl":
+        if not isinstance(doc.metadata.get("id"), str) or not doc.metadata["id"].strip():
+            raise ValueError(f"{doc.path}: a new F requires an explicit stable id")
     title = re.search(r"^#\s+(.+)$", doc.body, re.M)
     data.setdefault("title", title.group(1).strip() if title else doc.path.stem)
     author = data.get("author")
@@ -237,15 +254,16 @@ def prepare_metadata(
     if completing and not valid_email(data.get("author_email")):
         raise ValueError(f"{doc.path}: supply the declared creator's valid author_email")
     if doc.section in _SECTIONS:
-        data.setdefault("id", doc.path.stem)
-        data.setdefault("type", _TYPES[doc.section])
+        if doc.section != "architecture":
+            data.setdefault("id", doc.path.stem)
+        data.setdefault("type", doc.path.stem if doc.section == "architecture" else _TYPES[doc.section])
         if "modules" not in data:
             parent = doc.path.parent.name
-            data["modules"] = [f"openjiuwen/{parent}"] if parent in ("harness", "agent_teams") else []
+            data["modules"] = [f"openjiuwen/{parent}"] if doc.section != "architecture" and parent in ("harness", "agent_teams") else []
         data.setdefault("files", [])
         list_value(data["modules"], doc.path, "modules")
         list_value(data["files"], doc.path, "files")
-    if doc.section in ("features", "bugfix"):
+    if doc.section in ("features", "feature-impl", "bugfix"):
         if "designs" not in data:
             data["designs"] = None
             data["design_note"] = "历史设计关联待核实，不等同于没有关联设计"
@@ -301,17 +319,14 @@ def document_modules(doc: Document) -> list[str]:
 def index_row(doc: Document, parent: Path, designs: dict[str, Document]) -> str:
     """Render one source document without altering author or design metadata.
 
-    The module column is omitted because rows are already grouped by module and a
-    cross-module document is repeated in every group; listing modules again would
-    make one metadata edit rewrite every copy of the row. Code files stay in the
-    source frontmatter only: they are long, change often and would be repeated
-    for every module group.
+    Category indexes supply the module through their group heading. The root
+    mapping view adds logical modules and declared code scope before these fields.
     """
     data = doc.metadata
     label = cell(data.get("id", doc.path.stem))
     stated_author = data.get("author") or data.get("owner")
     author = cell(public_author(stated_author)) if isinstance(stated_author, str) and stated_author else "待确认"
-    relation = design_links(doc, parent, designs) if doc.section in ("features", "bugfix") else "—"
+    relation = design_links(doc, parent, designs) if doc.section in ("features", "feature-impl", "bugfix") else "—"
     fields = [
         f"[{label}]({relative_link(doc.path, parent)})",
         cell(data.get("type", "说明")),
@@ -378,6 +393,13 @@ def planned_outputs(
     current = current_document.resolve() if current_document else None
     if current and (not current.is_relative_to(root) or not current.is_file()):
         raise ValueError("The selected document must exist inside the managed document root")
+    # Only the repository's managed F directory has been retired. Standalone
+    # historical snapshots and module-local docs/features keep their layouts.
+    managed_root = root.match(".agents/agent-docs")
+    if managed_root:
+        for path in (root / "features").rglob("*"):
+            if path.suffix.lower() == ".md" and path.is_file():
+                raise ValueError(f"{path}: retired features layout, use feature-impl instead")
     paths = source_document_paths(root)
     docs = [read_document(path, root) for path in paths]
     selected = None if metadata_paths is None else {path.resolve() for path in metadata_paths}
@@ -396,20 +418,35 @@ def planned_outputs(
             if identifier in designs:
                 raise ValueError(f"Duplicate design id: {identifier}")
             designs[identifier] = doc
+    for doc in list(designs.values()):
+        for alias in lib_frontmatter.legacy_identifiers(doc.metadata):
+            if alias in designs and designs[alias] is not doc:
+                raise ValueError(f"Ambiguous design alias: {alias}")
+            designs[alias] = doc
     def needs_index(section: str, path: Path, has_sources: bool) -> bool:
         # Preserve empty navigation targets on first creation, even for a scoped sync.
         return index_sections is None or section in index_sections or (not has_sources and not path.exists())
 
-    for section in ("features", "bugfix", "specs"):
+    for section in ("features", "feature-impl", "bugfix", "specs"):
+        if section == "features" and managed_root:
+            continue
+        if section == "features" and (root / "feature-impl").is_dir() and not any(doc.section == "features" for doc in docs):
+            continue
+        if section == "feature-impl" and not (root / section).is_dir():
+            continue
         path = root / section / "INDEX.md"
         section_docs = [doc for doc in docs if doc.section == section]
         if not needs_index(section, path, bool(section_docs)):
             continue
         writes[path] = render_index(path, _NAMES[section] + "索引", section_docs, designs, identity)
-    root_docs = [doc for doc in docs if doc.section != "testing"]
+    root_docs = [doc for doc in docs if doc.section != "testing"
+                 and not (doc.section == "reference" and doc.metadata.get("type") == "reference")]
     root_index = root / "INDEX.md"
     if needs_index("root", root_index, bool(root_docs)):
-        writes[root_index] = render_index(root_index, "D/F/B/S 文档总索引", root_docs, designs, identity)
+        if (root / "architecture/MODULES.yaml").is_file():
+            writes[root_index] = module_indexes.render_document_mapping(root_index, root_docs, designs, identity)
+        else:
+            writes[root_index] = render_index(root_index, "D/F/B/S 文档总索引", root_docs, designs, identity)
     design_root = root / "designs"
     has_designs = any(doc.section == "designs" for doc in docs)
     if design_root.is_dir() and needs_index("designs", design_root / "INDEX.md", has_designs):
@@ -420,6 +457,9 @@ def planned_outputs(
                 record.fm = by_path[record.path].metadata
                 record.parse_error = None
         writes[design_root / "INDEX.md"] = generate_index.render_design_index(records, design_root / "INDEX.md", identity)
+    writes.update(module_indexes.planned_indexes(root, docs, designs, identity, index_sections))
+    if root_index in writes and root / "architecture/INDEX.md" in writes:
+        writes[root_index] += "\n[模块概览与架构](architecture/INDEX.md)\n"
     return docs, writes
 
 
@@ -466,6 +506,7 @@ def synchronize(
     """Write selected metadata and applicable indexes after incremental preflight."""
     root = _protection_root(root)
     selected, refresh_all = metadata_selection(root, current_document, paths)
+    creating_paths = {path for path in selected if read_document(path, root).metadata.get("author_pending") is True}
     if adopt_legacy_author and not selected:
         raise ValueError("Author adoption requires an explicit --document or --scope")
     sections = None
@@ -474,7 +515,7 @@ def synchronize(
         if sections - {"testing"}:
             sections.add("root")
         if "designs" in sections:
-            sections.update(("features", "bugfix"))
+            sections.update(("features", "feature-impl", "bugfix"))
     docs, writes = planned_outputs(
         root, identity, current_document, adopt_legacy_author,
         metadata_paths=selected, index_sections=sections,
@@ -482,6 +523,13 @@ def synchronize(
     attribution = attribution_findings([doc for doc in docs if doc.path in selected])
     if attribution:
         raise ValueError("\n".join(attribution))
+    semantic = feature_records.findings(root, docs, current_document=current_document, creating_paths=creating_paths)
+    # Existing errors in untouched F sources remain visible in --check. Selected
+    # sources and new effects in any consumer are enforced by the preflight below.
+    if selected:
+        semantic = [issue for issue in semantic if any(issue.startswith(f"{path}:") for path in selected)]
+    if semantic:
+        raise ValueError("\n".join(semantic))
     issues = write_preflight_findings(root, docs, writes, selected)
     if issues:
         raise ValueError("Document reference validation failed:\n" + "\n".join(merge_diagnostics(("candidate", issues))))
@@ -1007,10 +1055,16 @@ def reference_findings(
     candidates = []
     for doc in sources:
         text = texts.get(doc.path, doc.text)
-        match = _FRONTMATTER.match(text)
-        candidates.append(Document(doc.path, text, doc.metadata, text[match.end():] if match else text, doc.section))
+        if doc.path.is_relative_to(root):
+            candidates.append(read_document(doc.path, root, text=text))
+        else:
+            match = _FRONTMATTER.match(text)
+            metadata = lib_frontmatter.load_yaml(match[1]) if match else {}
+            if not isinstance(metadata, dict):
+                raise ValueError(f"{doc.path}: frontmatter must be a mapping")
+            candidates.append(Document(doc.path, text, metadata, text[match.end():] if match else text, doc.section))
     parser = _markdown_parser()
-    relationship_docs = {doc.path: doc for doc in candidates if doc.section in ("designs", "features")}
+    relationship_docs = {doc.path: doc for doc in candidates if doc.section in ("designs", "features", "feature-impl")}
     anchors: dict[Path, set[str]] = {}
     outgoing: dict[Path, set[Path]] = {}
     reference_count = anchor_count = 0
@@ -1042,6 +1096,7 @@ def reference_findings(
                     continue
             if is_link and destination in relationship_docs:
                 outgoing.setdefault(path, set()).add(destination)
+    issues.extend(feature_records.findings(root, candidates, outgoing))
     return reference_count, anchor_count, issues
 
 
@@ -1082,8 +1137,16 @@ def write_preflight_findings(
         return Path(located[1]).resolve(), located[2]
 
     known = {identity(finding) for finding in baseline}
-    return [finding for finding in candidate
-            if identity(finding)[0] is None or identity(finding)[0] in required or identity(finding) not in known]
+
+    def blocks_write(finding: str) -> bool:
+        path, message = identity(finding)
+        if path is None or path in required or (path, message) not in known:
+            return True
+        # Selecting either end of a D/F pair also requires its reverse link.
+        prefix = "missing D/F body link to "
+        return message.startswith(prefix) and (root / message[len(prefix):]).resolve() in required
+
+    return [finding for finding in candidate if blocks_write(finding)]
 
 
 @lib_frontmatter.validation_operation
@@ -1097,9 +1160,13 @@ def design_index_findings(design_root: Path, content: str) -> list[str]:
 
 
 def source_document_paths(root: Path) -> list[Path]:
-    """Discover existing asset layouts; archived originals remain opaque evidence."""
-    return [path for path in sorted(root.rglob("*.md"))
-            if path.name != "INDEX.md" and path.relative_to(root).parts[0] != "history"
+    """Discover managed sources while leaving evidence attachments opaque."""
+    return [path for path in sorted(root.rglob("*"))
+            if path.suffix.lower() == ".md" and path.name != "INDEX.md" and path.relative_to(root).parts[0] != "history"
+            and not (path.relative_to(root).parts[0] == "feature-impl" and "assets" in path.relative_to(root).parts)
+            and not (path.relative_to(root).parts[0] == "designs"
+                     and lib_frontmatter.uses_display_layout(root / "designs")
+                     and "assets" in path.relative_to(root).parts)
             and lib_frontmatter.is_file(path) and not path.is_symlink()
             and lib_frontmatter.resolve_path(path).is_relative_to(root)]
 

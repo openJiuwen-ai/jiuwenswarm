@@ -234,7 +234,7 @@ def test_background_writers_and_caches_keep_same_session_id_isolated(
     for user in ("u", "v"):
         with TenantContext.scoped(f"g::b::{user}"):
             assert metadata.get_session_metadata(sid)["title"] == user
-            directory = utils.get_agent_sessions_dir() / sid
+            directory = paths.get_agent_sessions_dir() / sid
             assert (
                 json.loads((directory / "metadata.json").read_text())["user_id"] == user
             )
@@ -269,7 +269,7 @@ async def test_http_handler_scope_is_bound_and_restored(monkeypatch, tmp_path, i
         if edition == "enterprise":
             expected = utils.build_tenant_key("g", "b", "u")
             assert TenantContext.current_tenant_key() == expected
-            assert utils.get_agent_sessions_dir().is_relative_to(tmp_path)
+            assert paths.get_agent_sessions_dir().is_relative_to(tmp_path)
         else:
             assert TenantContext.current_tenant_key() == utils.build_tenant_key()
 
@@ -416,7 +416,7 @@ def _team_delete_ctx(runtime):
         request_id="delete",
         channel_id="web",
         req_method=ReqMethod.TEAM_DELETE,
-        params={"mode": "team", "team_name": "team-a"},
+        params={"mode": "team", "team_name": "team-a", "user_id": "demo-user"},
     )
     return SimpleNamespace(
         request=request,
@@ -465,7 +465,13 @@ async def test_team_delete_handler_releases_quota_for_sessions_of_partial_delete
     # A surviving Session may still own the name, so the partial delete purges
     # only the Session that was actually removed.
     assert purges == [
-        {"session_id": "s1", "team_name": "", "session_only": True},
+        {
+            "session_id": "s1",
+            "team_name": "",
+            "owner_user_id": "demo-user",
+            "require_owner": True,
+            "session_only": True,
+        },
     ]
 
 
@@ -489,8 +495,20 @@ async def test_team_delete_handler_isolates_quota_release_per_session(monkeypatc
     await handle_team_delete(_team_delete_ctx(runtime))
 
     assert purges == [
-        {"session_id": "s1", "team_name": "", "session_only": True},
-        {"session_id": "s2", "team_name": "", "session_only": True},
+        {
+            "session_id": "s1",
+            "team_name": "",
+            "owner_user_id": "demo-user",
+            "require_owner": True,
+            "session_only": True,
+        },
+        {
+            "session_id": "s2",
+            "team_name": "",
+            "owner_user_id": "demo-user",
+            "require_owner": True,
+            "session_only": True,
+        },
     ]
 
 
@@ -530,7 +548,13 @@ async def test_team_delete_handler_releases_quota_by_name_for_full_delete(monkey
     await handle_team_delete(_team_delete_ctx(runtime))
 
     assert purges == [
-        {"session_id": "", "team_name": "team-a", "session_only": False},
+        {
+            "session_id": "",
+            "team_name": "team-a",
+            "owner_user_id": "demo-user",
+            "require_owner": True,
+            "session_only": False,
+        },
     ]
 
 
@@ -750,7 +774,7 @@ def test_reset_only_changes_existing_activation_fields(tmp_path):
 
 def test_logging_section_and_cross_section_alias(tmp_path, monkeypatch):
     path = tmp_path / "config.yaml"
-    monkeypatch.setattr(utils, "get_config_file", lambda: path)
+    monkeypatch.setattr(paths, "get_config_file", lambda: path)
     path.write_text('models: {description: "large unrelated configuration"}\nlogging:\n  level: DEBUG\nreact: {}\n', encoding="utf-8")
     assert utils._load_logging_config_from_yaml() == {"level": "DEBUG"}
     path.write_text('base: &logging_defaults {level: WARNING}\nlogging: *logging_defaults\n', encoding="utf-8")
@@ -758,7 +782,7 @@ def test_logging_section_and_cross_section_alias(tmp_path, monkeypatch):
 
 def test_logging_flow_mapping_keeps_existing_yaml_semantics(tmp_path, monkeypatch):
     path = tmp_path / "config.yaml"
-    monkeypatch.setattr(utils, "get_config_file", lambda: path)
+    monkeypatch.setattr(paths, "get_config_file", lambda: path)
     path.write_text('{models: {}, logging: {level: DEBUG, console_level: WARNING}}', encoding="utf-8")
     assert utils._load_logging_config_from_yaml() == {"level": "DEBUG", "console_level": "WARNING"}
     path.write_text('[logging, DEBUG]', encoding="utf-8")

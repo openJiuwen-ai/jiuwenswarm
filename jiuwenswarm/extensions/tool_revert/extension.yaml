@@ -1,0 +1,9 @@
+requires_sdk: false
+id: tool-revert
+name: Tool Revert
+version: 0.1.0
+description: Forwards the chat page's revert requests (revert.*) to the AgentServer; on with JIUWENSWARM_TOOL_REVERT=1
+author: jiuwenswarm
+min_jiuwenswarm_version: "0.2.8"
+package_type: application
+dependencies: {}

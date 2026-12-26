@@ -24,7 +24,7 @@ class AssetsManagement:
         host = self.host
         async with host._asset_publish_lock:
             if host._asset_publish_api is None:
-                from jiuwenswarm.common.utils import get_workspace_dir
+                from jiuwenswarm.common.paths import get_workspace_dir
                 from jiuwenswarm.server.runtime.marketplace.asset_publish_api import (
                     AssetPublishAPI,
                 )
@@ -54,7 +54,7 @@ class AssetsManagement:
             )
             available = False
         try:
-            from jiuwenswarm.common.utils import get_agent_workspace_dir
+            from jiuwenswarm.common.paths import get_agent_workspace_dir
             from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import (
                 start_hub_catalog_preload,
             )
@@ -110,10 +110,13 @@ class AssetsManagement:
             payload = {"code": code, "error": code, "can_submit": False,
                        "errors": [{"code": code, "field": getattr(exc, "field", "")}]}
             ok = False
-        except Exception:
+        except Exception as exc:
             payload = {"code": "PUBLISH_UNAVAILABLE", "error": "PUBLISH_UNAVAILABLE", "can_submit": False}
             ok = False
-            logger.error("event=asset_publish.rpc_failed service=agentserver method=%s", method)
+            logger.error(
+                "event=asset_publish.rpc_failed service=agentserver method=%s error_type=%s",
+                method, type(exc).__name__,
+            )
         finally:
             trace_id = publish_trace_id()
             reset_publish_trace(trace)

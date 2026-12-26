@@ -1,13 +1,19 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Disk-backed lifecycle scenarios; runtime calls are isolated from LLMs."""
 
+from __future__ import annotations
+
 import asyncio
+from collections.abc import Callable
 import os
 import re
 import sys
 import threading
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -19,6 +25,9 @@ from jiuwenswarm.server.runtime.session import (
     session_metadata as sm,
 )
 from jiuwenswarm.server.runtime.session.session_archive import SessionArchiveService
+
+if TYPE_CHECKING:
+    from openjiuwen.core.foundation.store.kv.db_based_kv_store import DbBasedKVStore
 
 
 def test_gateway_recovery_owners_survive_empty_cron_store(tmp_path):
@@ -144,7 +153,6 @@ def archive(tmp_path, monkeypatch):
     root = tmp_path / "agent"
     active = root / "sessions"
     active.mkdir(parents=True)
-    (root / "work").mkdir()
     for module in (lc, project_store):
         monkeypatch.setattr(module, "get_agent_root_dir", lambda: root)
     for module in (lc, sm):
@@ -221,7 +229,7 @@ def archive(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_idle_archive_restore_preserves_data_and_event_time(archive):
     service, create, root, runtime = archive
-    create()
+    create(tags=["Review", "待处理"])
     first = await service.session("sess_a", "archive", "web")
     runtime.stop_session_for_archive.assert_not_awaited()
     assert not (root / "sessions/sess_a").exists()
@@ -229,12 +237,16 @@ async def test_idle_archive_restore_preserves_data_and_event_time(archive):
     assert (await service.session("sess_a", "archive", "web"))["archived_at"] == first[
         "archived_at"
     ]
-    assert service.list_sessions({})["total"] == 1
+    page = service.list_sessions({})
+    assert page["total"] == 1
+    assert page["sessions"][0]["tags"] == ["Review", "待处理"]
+    assert service.list_sessions({"keyword": "Review"})["total"] == 0
     with pytest.raises(lc.LifecycleError, match="archived|blocks"):
         lc.guard("sess_a")
     await service.session("sess_a", "unarchive", "web")
     lc.guard("sess_a")
     assert "archived_at" not in lc.raw_metadata("sess_a")
+    assert lc.raw_metadata("sess_a")["tags"] == ["Review", "待处理"]
     runtime.stop_session_for_archive.assert_not_awaited()
 
 
@@ -507,7 +519,7 @@ def test_runtime_running_check_counts_only_running(state, monkeypatch):
 
     state = SessionExecutionState(state)
     snapshot = SimpleNamespace(
-        executions=[SimpleNamespace(state=state)]
+        executions=[SimpleNamespace(state=state, team=None)]
     )
     runtime = SimpleNamespace(
         _session_coordinator=SimpleNamespace(snapshot_session=lambda sid: snapshot)
@@ -929,8 +941,8 @@ async def test_unarchive_restores_removed_project_and_pin(archive):
 
 
 @pytest.mark.asyncio
-async def test_unarchive_reports_name_conflict_and_keeps_archive(archive):
-    """项目名被占用时不恢复项目,也不把会话搬出归档区。"""
+async def test_unarchive_restores_project_with_same_name_in_other_dir(archive):
+    """项目名不再唯一:同名不同目录项目存在时,撤销归档仍恢复原项目。"""
     service, create, root, _ = archive
     project = project_store.create_project("taken", str(root / "work"))
     path = create("sess_a")
@@ -940,8 +952,7 @@ async def test_unarchive_reports_name_conflict_and_keeps_archive(archive):
     await service.session("sess_a", "archive", "web")
     assert project_store.hide_project(project.project_id) is not None
 
-    # 隐藏期间同名被占用(create_project_checked 会拒绝同名,这里直接改注册表
-    # 模拟旧数据/外部编辑造成的重名)。
+    # 另一目录的同名项目(模拟旧数据/外部编辑造成的同名共存)。
     def add_same_name(projects):
         other = dict(projects[0])
         other.update(
@@ -954,17 +965,49 @@ async def test_unarchive_reports_name_conflict_and_keeps_archive(archive):
     project_store._mutate(add_same_name)
     project_store.invalidate_cache()
 
-    with pytest.raises(lc.LifecycleError) as error:
-        await service.session("sess_a", "unarchive", "web")
+    await service.session("sess_a", "unarchive", "web")
 
-    assert error.value.code == "PROJECT_NAME_CONFLICT"
-    # 会话仍在归档区,项目仍隐藏;冲突需用户先改名,不自动重放
+    restored = project_store.get_project_by_id(project.project_id, cache_bust=True)
+    assert restored is not None and restored.hidden is False
+    assert restored.name == "taken"
+    other = project_store.get_project_by_id("proj_other", cache_bust=True)
+    assert other is not None and other.hidden is False
+    # 会话已搬出归档区
+    assert (root / "sessions" / "sess_a").exists()
+    assert not (root / "sessions_archived" / "sess_a").exists()
+
+
+@pytest.mark.asyncio
+async def test_unarchive_linked_restore_conflicts_with_same_name_in_same_dir(archive):
+    """同目录已有同名可见项目时,撤销归档的连带恢复报 PROJECT_NAME_CONFLICT。
+
+    项目名不再唯一,但「同名 + 同目录 + 可见」仍会制造两条无法区分的条目;
+    两条恢复入口(project.restore 与撤销归档的连带恢复)必须返回同一错误码,
+    前端才能共用一套本地化文案。
+    """
+    service, create, root, _ = archive
+    directory = root / "work"
+    project = project_store.create_project("dup", str(directory))
+    path = create("sess_a")
+    meta = lc.raw_metadata("sess_a")
+    meta.update(project_id=project.project_id, project_dir=project.project_dir)
+    lc.atomic_json(path / "metadata.json", meta)
+    await service.session("sess_a", "archive", "web")
+    assert project_store.hide_project(project.project_id) is not None
+
+    # 同目录新建一个项目,再改名成已移除项目的名字:改名守卫只拦"双方均可见"
+    # 的同名同目录,隐藏的 old 不阻断,因此这里能构造出恢复时会冲突的初态。
+    other, _ = project_store.create_project_checked("other", str(directory))
+    project_store.rename_project(other.project_id, "dup")
+
+    with pytest.raises(lc.LifecycleError) as failure:
+        await service.session("sess_a", "unarchive", "web")
+    assert failure.value.code == "PROJECT_NAME_CONFLICT"
+
+    # 项目保持隐藏,会话留在归档区,用户可以先把占用方改名再重试
+    assert project_store.get_project_by_id(project.project_id, cache_bust=True).hidden is True
     assert (root / "sessions_archived" / "sess_a").exists()
     assert not (root / "sessions" / "sess_a").exists()
-    assert project_store.get_project_by_id(project.project_id, cache_bust=True).hidden is True
-    operation = lc.state("session", "sess_a")["operation"]
-    assert operation["status"] == "failed"
-    assert operation["retryable"] is False
 
 
 def test_project_inventory_builds_legacy_lookup_once_per_scan(archive, monkeypatch):
@@ -1947,6 +1990,7 @@ async def test_delete_stops_heartbeat_instead_of_reporting_busy(archive, monkeyp
     execution = SimpleNamespace(
         execution_id="exec-heartbeat",
         work_kind=SessionWorkKind.HEARTBEAT,
+        team=None,
         state=SessionExecutionState.RUNNING,
     )
 
@@ -2006,6 +2050,7 @@ async def test_delete_proceeds_when_heartbeat_refuses_to_stop(archive, monkeypat
     execution = SimpleNamespace(
         execution_id="exec-heartbeat",
         work_kind=SessionWorkKind.HEARTBEAT,
+        team=None,
         state=SessionExecutionState.RUNNING,
     )
 
@@ -2179,6 +2224,7 @@ async def test_archive_finalizing_is_hidden_from_active_and_listed_in_archive(ar
     assert item["archived"] is True
     assert item["finalizing"] is True
     assert item["stop_pending"] is True
+    assert item["tags"] == []
 
 
 @pytest.mark.asyncio
@@ -2699,3 +2745,133 @@ async def test_stuck_mailbox_consumers_release_finalizer_slots(
         await asyncio.gather(*consumers, return_exceptions=True)
         await service.close()
         await mailbox.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offline", [False, True], ids=["worker", "offline-gateway"])
+async def test_permanent_delete_retries_revert_cleanup_even_without_live_manager(
+    archive: tuple,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    offline: bool,
+    revert_kv_store_factory: Callable[[Path], DbBasedKVStore],
+) -> None:
+    """Retry durable revert cleanup with an explicitly owned SQLite engine."""
+    import hashlib
+    import shutil
+
+    from jiuwenswarm.server.runtime import offline_session_cleanup, tool_revert_runtime as revert
+
+    service, create, _, runtime = archive
+    session_id = "snapshots-a"
+    session_dir = create(session_id)
+    work = tmp_path / "orders"
+    work.mkdir()
+    (work / "order.txt").write_text("keep")
+    data = tmp_path / "tool-revert"
+    monkeypatch.setattr(revert, "storage_dir", lambda: data)
+    monkeypatch.setattr(revert, "_KV_STORE", revert_kv_store_factory(data / "revert.db"))
+    monkeypatch.setattr(revert, "_SESSIONS", {})
+    manager = revert._persisted_manager(session_id)
+    manager.bind_workspace(work, sandboxed=False)
+    inner = SimpleNamespace(get_session_id=lambda: "different-core-id")
+    await manager.begin_round(inner, None, "inventory")
+    await manager.end_round(inner)
+    await manager._baseline_task  # The first scan copies files in the background.
+    await manager._revert_store().add_note("different-core-id", "stored note")
+    assert manager.release_session("different-core-id")
+    assert await revert.has_stored_session(session_id)
+    objects = data / "objects" / hashlib.sha256(session_id.encode()).hexdigest()
+    assert any(p.is_file() for p in objects.rglob("*"))
+    await service.session(session_id, "archive", "web")
+    await service.session(session_id, "unarchive", "web")
+    assert objects.is_dir() and await revert.has_stored_session(session_id)
+
+    async def remove(*, session_id, channel_id):
+        shutil.rmtree(session_dir)
+        return SimpleNamespace(ok=True)
+
+    runtime.delete_session.side_effect = remove
+    runtime.close = AsyncMock()
+    monkeypatch.setattr(offline_session_cleanup, "AgentRuntime", lambda **kw: runtime)
+    monkeypatch.delenv(revert.ENV_FLAG, raising=False)
+    with monkeypatch.context() as m:
+        # Lose the worker between reclaiming files and committing the KV deletion.
+        m.setattr(type(manager._revert_store()), "delete_session", AsyncMock(side_effect=OSError("disk busy")))
+        if offline:
+            result = await offline_session_cleanup.delete_offline_session(channel_id="web", session_id=session_id)
+            assert not result.ok and result.recovery_required
+        else:
+            assert (await service.session(session_id, "delete", "web"))["accepted"]
+    op = lc.state("session", session_id)["operation"]
+    assert op["runtime_deleted"] and op["status"] == "failed" and op["phase"] == "cleanup_revert"
+    assert not session_dir.exists() and not objects.exists() and await revert.has_stored_session(session_id)
+
+    resumed = SessionArchiveService(runtime)
+    await resumed._finalize_session(session_id, "delete", "web", "default", None)
+    assert lc.state("session", session_id)["operation"]["status"] == "completed"
+    assert not await revert.has_stored_session(session_id)
+    assert not await manager.list_rounds("different-core-id")
+    assert (work / "order.txt").read_text() == "keep"
+    runtime.delete_session.assert_awaited_once()
+
+
+@pytest.fixture
+def eval_archive(archive, monkeypatch, tmp_path):
+    from jiuwenswarm.common import eval_sessions
+
+    registry = tmp_path / "registry"
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tmp_path / "tasks"))
+    monkeypatch.setenv("JIUWENSWARM_TASK_REGISTRY_DIR", str(registry))
+    monkeypatch.setattr(eval_sessions, "get_agent_sessions_dir", lambda: tmp_path / "agent" / "sessions")
+    monkeypatch.setattr(eval_sessions, "_recent", type(eval_sessions._recent)())
+    return registry
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("persisted, sid", [
+    (False, "web_eval"), (True, "web_eval"), (False, "web+eval"), (True, "a" * 60),
+])
+async def test_delete_evaluation_removes_only_its_workspace(archive, eval_archive, persisted, sid):
+    from jiuwenswarm.common import eval_sessions, projectless_workspace
+    from jiuwenswarm.runtime.service import AgentRuntime
+
+    service, create, _, runtime = archive
+    registry = eval_archive
+    binding = registry / (projectless_workspace.slugify(sid, fallback="default") + ".json")
+    if persisted:
+        create(sid)
+    eval_sessions.register(sid, {"channel_id": "web"})
+    folder = projectless_workspace.get_projectless_task_workspace(sid).root_dir
+    other = projectless_workspace.get_projectless_task_workspace("web_other").root_dir
+    await AgentRuntime._release_evaluation_turn(None, sid)
+    assert binding.is_file()
+
+    assert (await service.session(sid, "delete", "web"))["ok"]
+    assert not folder.exists() and not binding.exists()
+    assert other.exists() and (registry / "web_other.json").exists()
+    if not persisted:
+        assert (await service.session(sid, "delete", "web"))["ok"]
+        runtime.stop_session_for_archive.assert_awaited_once()
+    with pytest.raises(lc.LifecycleError, match="not found"):
+        await service.session("web_other", "delete", "web")
+
+
+@pytest.mark.asyncio
+async def test_eval_delete_retries_cleanup_after_stop(archive, eval_archive):
+    from jiuwenswarm.common import eval_sessions, projectless_workspace
+
+    service, _, _, runtime = archive
+    sid = "web_retry"
+    eval_sessions.register(sid, {"channel_id": "owner"})
+    folder = projectless_workspace.get_projectless_task_workspace(sid).root_dir
+    marker = folder / ".session_id"
+    marker.write_text("other")
+    with pytest.raises(lc.LifecycleError) as exc:
+        await service.session(sid, "delete", "web")
+    assert exc.value.code == "DELETE_FAILED" and folder.is_dir()
+    marker.write_text(sid)
+    assert (await service.session(sid, "delete", "web"))["ok"]
+    assert not folder.exists()
+    runtime.stop_session_for_archive.assert_awaited_once_with(session_id=sid, channel_id="owner")

@@ -229,6 +229,8 @@ export const pluginPackagesApi = {
   create: (params: { id: string; name: string; description: string; skills: string[]; mcps: string[] }) =>
     webRequest<void>('plugin_packages.create', params),
   // 二期编辑：可改名称、ID、描述、技能与连接器；包内自带 MCP 由后端保留。
+  // 新增的 connector 未连接时后端不落盘，返回 PLUGIN_CONNECTOR_NOT_READY 失败（编辑页据此
+  // 提示先完成连接），这里不做额外封装。
   update: (params: {
     id: string;
     new_id?: string;

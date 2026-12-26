@@ -13,9 +13,11 @@ import pytest
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.moa_runtime import (
-    MoARuntime, build_moa_runtime, moa_status, resolve_moa_settings,
+    MoARuntime,
+    build_moa_runtime,
+    moa_status,
+    resolve_moa_settings,
 )
-
 
 SELECTION = {"type": "model_group", "id": "mgp_moa"}
 
@@ -134,13 +136,29 @@ async def test_group_parameters_and_member_overrides_survive_compilation(moa_con
     await runtime.aclose()
 
 
+def test_single_agent_moa_models_use_global_stream_timeouts(moa_config):
+    from jiuwenswarm.server.runtime.moa_runtime import resolve_authorized_moa_group
+
+    moa_config["models"].update({"stream_first_chunk_timeout": 237, "stream_idle_timeout": 143})
+    moa_config["models"]["defaults"][1]["model_client_config"]["stream_idle_timeout"] = 90
+    original = deepcopy(moa_config)
+
+    group = resolve_authorized_moa_group(moa_config, SELECTION)
+
+    assert [route.model.client_options["stream_idle_timeout"] for route in group.routes] == [143, 90, 143]
+    assert all(route.model.client_options["stream_first_chunk_timeout"] == 237 for route in group.routes)
+    assert moa_config == original
+
+
 @pytest.mark.parametrize("jev_enabled", [False, True])
 @pytest.mark.parametrize("transport", ["auto", "stream", "invoke"])
 @pytest.mark.asyncio
 async def test_single_enabled_member_uses_its_model_without_moa(moa_config, jev_enabled, monkeypatch, transport):
     from openjiuwen.core.single_agent import AgentCard
 
-    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
 
     group = moa_config["models"]["groups"][0]
     group["routes"][0]["enabled"] = False
@@ -289,7 +307,12 @@ async def test_reference_transport_is_scoped_to_wrappers_and_preserves_primary(m
 @pytest.mark.asyncio
 @pytest.mark.parametrize("jev_enabled", [False, True])
 async def test_reference_contract_never_reaches_primary_verifier_or_image_probe(moa_config, monkeypatch, jev_enabled):
-    from openjiuwen.core.foundation.llm import AssistantMessage, Model, ReferenceStreamContract, UserMessage
+    from openjiuwen.core.foundation.llm import (
+        AssistantMessage,
+        Model,
+        ReferenceStreamContract,
+        UserMessage,
+    )
     from openjiuwen.harness import image_modality_probe
 
     for entry in moa_config["models"]["defaults"]:
@@ -364,7 +387,10 @@ def test_group_member_with_api_key_auth_rejects_blank_credential(moa_config: dic
 @pytest.mark.asyncio
 async def test_unrelated_work_reload_keeps_the_installed_moa_objects(moa_config, monkeypatch):
     from openjiuwen.core.single_agent import AgentCard
-    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
 
     runtime = await build_moa_runtime(moa_config, SELECTION)
     adapter = JiuWenSwarmDeepAdapter()
@@ -386,8 +412,12 @@ async def test_unrelated_work_reload_keeps_the_installed_moa_objects(moa_config,
 @pytest.mark.asyncio
 async def test_moa_validation_and_resolution_ignore_ordinary_selection(moa_config, monkeypatch, ordinary, profile):
     from jiuwenswarm.common.model_errors import ModelSelectionError
-    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
-    from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
+    from jiuwenswarm.server.runtime.agent_adapter.interface_code import (
+        JiuwenSwarmCodeAdapter,
+    )
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
 
     adapter = (JiuWenSwarmDeepAdapter if profile == "work" else JiuwenSwarmCodeAdapter)()
     runtime = await build_moa_runtime(moa_config, SELECTION)
@@ -407,7 +437,9 @@ async def test_moa_validation_and_resolution_ignore_ordinary_selection(moa_confi
 
 @pytest.mark.asyncio
 async def test_moa_build_precedes_invalid_ordinary_default_group(moa_config, monkeypatch):
-    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
 
     moa_config["models"]["groups"].insert(0, {
         "model_group_id": "invalid-default", "is_default": True,
@@ -429,6 +461,7 @@ async def test_moa_build_precedes_invalid_ordinary_default_group(moa_config, mon
 @pytest.mark.asyncio
 async def test_work_public_creation_uses_moa_before_ordinary_selection(moa_config, monkeypatch, tmp_path):
     from unittest.mock import MagicMock
+
     from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 
     moa_config["models"]["groups"].insert(0, {
@@ -522,9 +555,12 @@ async def test_config_status_rpc_uses_backend_directory(monkeypatch, moa_config)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("remote", [False, True])
 async def test_web_status_rpc_dispatches_through_e2a(monkeypatch, moa_config, remote):
+    from agent_gateway.channel_manager.web.app_web_handlers import (
+        WebHandlersBindParams,
+        _register_web_handlers,
+    )
+
     from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
-    from agent_gateway.channel_manager.web.app_web_handlers import WebHandlersBindParams, _register_web_handlers
-    from agent_gateway.routing.agent_client import WebSocketAgentServerClient
     from jiuwenswarm.server.runtime.gateway_adapter.base import AdapterRegistry
     from jiuwenswarm.server.runtime.gateway_adapter.config_adapter import ConfigAdapter
 
@@ -536,6 +572,7 @@ async def test_web_status_rpc_dispatches_through_e2a(monkeypatch, moa_config, re
 
     class Client:
         server_ready = True
+        shared_directory_layout = not remote
 
         async def send_request(self, envelope):
             request = e2a_to_agent_request(envelope)
@@ -546,10 +583,7 @@ async def test_web_status_rpc_dispatches_through_e2a(monkeypatch, moa_config, re
             received.append(request)
             return await registry.get(request.req_method.value).handle(request)
 
-    client = Client() if remote else WebSocketAgentServerClient()
-    if not remote:
-        client._server_ready = True
-        monkeypatch.setattr(client, "send_request", Client().send_request)
+    client = Client()
     channel = SimpleNamespace(
         channel_id="web", methods={}, send_response=AsyncMock(),
         on_connect=lambda _: None, on_disconnect=lambda _: None,
@@ -568,17 +602,19 @@ async def test_web_status_rpc_dispatches_through_e2a(monkeypatch, moa_config, re
 @pytest.mark.asyncio
 @pytest.mark.parametrize("missing_client", [False, True])
 async def test_web_status_rpc_requires_available_agent_server(monkeypatch, missing_client):
-    from agent_gateway.channel_manager.web.app_web_handlers import WebHandlersBindParams, _register_web_handlers
-    from agent_gateway.routing.agent_client import WebSocketAgentServerClient
+    from agent_gateway.channel_manager.web.app_web_handlers import (
+        WebHandlersBindParams,
+        _register_web_handlers,
+    )
 
     def unexpected_config_read():
         raise AssertionError("Gateway must not read local MoA configuration")
 
     monkeypatch.setattr("jiuwenswarm.common.config.get_config", unexpected_config_read)
-    client = None if missing_client else WebSocketAgentServerClient()
     send_request = AsyncMock(side_effect=AssertionError("Unavailable client must not receive requests"))
-    if client is not None:
-        monkeypatch.setattr(client, "send_request", send_request)
+    client = None if missing_client else SimpleNamespace(
+        server_ready=False, shared_directory_layout=True, send_request=send_request,
+    )
     channel = SimpleNamespace(
         channel_id="web", methods={}, send_response=AsyncMock(),
         on_connect=lambda _: None, on_disconnect=lambda _: None,
@@ -721,7 +757,9 @@ async def test_shared_jev_config_reaches_actual_client_wire_format(
 @pytest.mark.parametrize("restored", [False, True])
 def test_ordinary_legacy_model_wins_over_global_default_group(moa_config, monkeypatch, requested, expected, restored):
     from jiuwenswarm.common.model_catalog import ModelCatalog
-    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
 
     moa_config["models"]["groups"][0]["is_default"] = True
     catalog = ModelCatalog(moa_config)
@@ -746,7 +784,9 @@ def test_ordinary_legacy_model_wins_over_global_default_group(moa_config, monkey
 @pytest.mark.parametrize("kind", ["team", "cron"])
 def test_global_default_group_retains_upstream_team_and_cron_priority(moa_config, monkeypatch, kind):
     from jiuwenswarm.common.model_catalog import ModelCatalog
-    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
 
     moa_config["models"]["groups"][0]["is_default"] = True
     catalog = ModelCatalog(moa_config)
@@ -757,6 +797,24 @@ def test_global_default_group_retains_upstream_team_and_cron_priority(moa_config
     adapter._is_cron_execution_session = lambda _: kind == "cron"
     request = AgentRequest(request_id="legacy", session_id="legacy", params={"model_name": "model-b"})
     assert adapter._requested_model_name(request) == "model_group:mgp_moa"
+
+
+def test_initial_model_lookup_uses_the_existing_routing_config(moa_config, monkeypatch):
+    from jiuwenswarm.common import model_catalog
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
+
+    monkeypatch.setattr(model_catalog, "get_config", lambda: pytest.fail("unexpected config read"))
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.model_selection_store.get_session_model_selection", lambda _: None,
+    )
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._session_instance_mode = "agent.work.normal"
+    adapter._is_cron_execution_session = lambda _: False
+    request = AgentRequest(request_id="initial", session_id="initial", params={"model_name": "Alias b"})
+
+    assert adapter._requested_model_name(request, catalog_config=moa_config) == "model:mdl_b"
 
 
 @pytest.mark.asyncio
@@ -833,8 +891,12 @@ async def test_runtime_close_is_idempotent_and_settles_before_cancellation():
 @pytest.mark.parametrize("adapter_kind", ["work", "code"])
 @pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
 async def test_adapter_creation_failure_closes_owned_runtime(monkeypatch, adapter_kind, failure):
-    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
-    from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
+    from jiuwenswarm.server.runtime.agent_adapter.interface_code import (
+        JiuwenSwarmCodeAdapter,
+    )
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
 
     adapter = JiuWenSwarmDeepAdapter() if adapter_kind == "work" else JiuwenSwarmCodeAdapter()
     runtime = SimpleNamespace(aclose=AsyncMock())
@@ -851,7 +913,9 @@ async def test_adapter_creation_failure_closes_owned_runtime(monkeypatch, adapte
 
 @pytest.mark.asyncio
 async def test_adapter_cleanup_closes_transport_when_other_cleanup_fails(monkeypatch):
-    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
 
     adapter = JiuWenSwarmDeepAdapter()
     runtime = SimpleNamespace(aclose=AsyncMock())
@@ -865,7 +929,9 @@ async def test_adapter_cleanup_closes_transport_when_other_cleanup_fails(monkeyp
 
 @pytest.mark.asyncio
 async def test_preparing_runtime_closes_old_transport_before_replacement(moa_config, monkeypatch):
-    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
 
     adapter = JiuWenSwarmDeepAdapter()
     old = SimpleNamespace(aclose=AsyncMock())
@@ -929,7 +995,9 @@ async def test_factory_cleanup_error_preserves_original_build_failure(moa_config
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
 async def test_adapter_cleanup_preserves_primary_failure_when_close_fails(monkeypatch, failure):
-    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
 
     adapter = JiuWenSwarmDeepAdapter()
     primary = failure("original cleanup failure")
@@ -985,11 +1053,22 @@ async def test_moa_rail_emits_transient_reference_and_verification_status(
     moa_config, monkeypatch, use_jev, configured_interval, checkpoint,
 ):
     from openjiuwen.core.foundation.llm import AssistantMessage, Model, UserMessage
-    from openjiuwen.core.foundation.llm.system_one import ScoreAnswer, JevSystemOneClient, SystemOneResponse, SystemOneUsage
+    from openjiuwen.core.foundation.llm.system_one import (
+        JevSystemOneClient,
+        ScoreAnswer,
+        SystemOneResponse,
+        SystemOneUsage,
+    )
     from openjiuwen.core.session import get_current_session, with_session
-    from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, InvokeInputs, ModelCallInputs
+    from openjiuwen.core.single_agent.rail.base import (
+        AgentCallbackContext,
+        InvokeInputs,
+        ModelCallInputs,
+    )
+    from openjiuwen.harness.moa import VerifierConfig
     from openjiuwen.harness.rails.moa_rail import MoARail
 
+    on_demand = not use_jev and hasattr(VerifierConfig, "consultation_on_demand")
     if not use_jev:
         monkeypatch.delenv("TYPESAFE_API_KEY")
     settings = {"persist_reference_proposals": False, "reference_transport": "invoke"}
@@ -1037,12 +1116,18 @@ async def test_moa_rail_emits_transient_reference_and_verification_status(
     async def invoke_rail(session):
         await rail.before_invoke(context)
         try:
-            for iteration in range(1, checkpoint + 1):
+            last_iteration = checkpoint * 2 if on_demand else checkpoint
+            for iteration in range(1, last_iteration + 1):
                 context.inputs = ModelCallInputs(messages=messages, react_iteration=iteration)
                 await rail.before_model_call(context)
+                if not use_jev and not on_demand and iteration == 1:
+                    assert sorted(model_calls) == ["model-b", "model-c"]
                 await rail.after_react_iteration(context)
                 if iteration < checkpoint:
                     assert all(event["phase"] != "verification" for event in mailbox.pending)
+                if on_demand and iteration <= checkpoint:
+                    assert all(event["phase"] != "reference" for event in mailbox.pending)
+                    assert all(name == "model-a" for name in model_calls)
         finally:
             await rail.after_invoke(context)
 
@@ -1058,10 +1143,10 @@ async def test_moa_rail_emits_transient_reference_and_verification_status(
             by_operation.setdefault(event["operation_id"], []).append(event["status"])
         starts = [event["phase"] for event in mailbox.pending if event["status"] == "started"]
         assert starts.count("reference") == 2
-        assert starts.count("verification") == (2 if use_jev else 1)
+        assert starts.count("verification") == (2 if use_jev or on_demand else 1)
         assert all(statuses == ["started", "completed"] for statuses in by_operation.values())
         assert model_calls.count("model-b") == model_calls.count("model-c") == 1
-        assert model_calls.count("model-a") == (0 if use_jev else 3)
+        assert model_calls.count("model-a") == (0 if use_jev else 3 * (2 if on_demand else 1))
         if not use_jev:
             jev.assert_not_awaited()
     finally:
@@ -1233,10 +1318,88 @@ async def test_policy_initialization_rejects_symlinked_skill_leaf(moa_config, tm
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["read-only", "missing-builtin-skill"])
+async def test_verifier_remains_usable_when_policy_initialization_fails(
+    moa_config, tmp_path, monkeypatch, caplog, failure,
+):
+    from openjiuwen.core.foundation.llm import AssistantMessage, Model
+    from openjiuwen.core.session.agent import Session
+    from openjiuwen.harness import Workspace, create_deep_agent
+    from openjiuwen.harness.moa import VerifierConfig, skill_mount
+
+    from jiuwenswarm.server.runtime import moa_policy
+
+    if not hasattr(VerifierConfig, "consultation_on_demand"):
+        pytest.skip("Requires Core with on-demand consultation")
+    supports_skip_initial = hasattr(VerifierConfig, "skip_initial_consultation")
+
+    monkeypatch.delenv("TYPESAFE_API_KEY")
+    monkeypatch.setattr(moa_policy, "get_user_workspace_dir", lambda: tmp_path / "instance")
+    moa_config["experimental"]["multi_model_collaboration"]["reference_transport"] = "invoke"
+    if failure == "read-only":
+        def initialize_read_only(_store):
+            raise PermissionError("Read-only policy store")
+
+        monkeypatch.setattr(moa_policy.ConsultationPolicyStore, "initialize", initialize_read_only)
+    else:
+        missing_skill = tmp_path / "missing" / moa_policy.SKILL_NAME
+        monkeypatch.setattr(moa_policy, "get_builtin_skill_dir", lambda _name: missing_skill)
+        monkeypatch.setattr(skill_mount, "CONSULT_SKILL_ROOT", missing_skill)
+
+    calls = []
+
+    async def invoke(self, *args, **kwargs):
+        model_name = self.model_config.model_name
+        calls.append(model_name)
+        if supports_skip_initial and model_name != "model-a":
+            await asyncio.Event().wait()
+        return AssistantMessage(content="Done")
+
+    monkeypatch.setattr(Model, "invoke", invoke)
+    settings, _, fingerprint = resolve_moa_settings(moa_config, SELECTION)
+    assert settings["verifier"]["consultation_on_demand"]
+
+    runtime = await build_moa_runtime(moa_config, SELECTION)
+    try:
+        assert runtime.config.mode == "verifier_routed"
+        assert runtime.config.consultation_skill_dir is None
+        assert runtime.config.verifier.consultation_on_demand is False
+        assert getattr(runtime.config.verifier, "skip_initial_consultation", False) is supports_skip_initial
+        assert runtime.fingerprint == fingerprint
+        assert "Continuing without the consultation Skill" in caplog.text
+
+        agent = create_deep_agent(
+            model=runtime.aggregator,
+            moa=runtime.config,
+            workspace=Workspace(root_path=tmp_path / "workspace"),
+            auto_create_workspace=False,
+            enable_read_image_multimodal=False,
+            enable_model_anomaly_detection_rail=False,
+            enable_tool_resilience_rail=False,
+        )
+        session = Session(session_id=f"moa-policy-unavailable-{failure}", card=agent.card)
+        result = await asyncio.wait_for(agent.invoke("Answer the task", session=session), timeout=10)
+        assert result["output"] == "Done"
+        if supports_skip_initial:
+            assert calls == ["model-a"]
+        else:
+            assert sorted(calls[:-1]) == ["model-b", "model-c"]
+            assert calls[-1] == "model-a"
+    finally:
+        await runtime.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("problem", ["missing_key", "invalid_endpoint", "decrypt_error", "empty_decrypted_key"])
 async def test_group_uses_primary_verifier_until_jev_is_configured(
-    moa_config, monkeypatch, problem,
+    moa_config, monkeypatch, tmp_path, problem,
 ):
+    from openjiuwen.harness.moa import VerifierConfig
+
+    from jiuwenswarm.server.runtime import moa_policy
+
+    supports_on_demand = hasattr(VerifierConfig, "consultation_on_demand")
+    monkeypatch.setattr(moa_policy, "get_user_workspace_dir", lambda: tmp_path)
     moa_config.pop("experimental")
     if problem == "invalid_endpoint":
         moa_config["browser"] = {"decision": {"provider": "typesafe", "api_base": "http://not-https.test"}}
@@ -1258,7 +1421,14 @@ async def test_group_uses_primary_verifier_until_jev_is_configured(
     try:
         assert fallback.config.mode == "verifier_routed"
         assert fallback.config.jev is None
-        assert fallback.config.consultation_skill_dir is None
+        store = moa_policy.ConsultationPolicyStore()
+        assert getattr(fallback.config.verifier, "consultation_on_demand", False) is supports_on_demand
+        if supports_on_demand:
+            assert fallback.config.consultation_skill_dir == str(store.directory.resolve())
+            assert store.read()
+        else:
+            assert fallback.config.consultation_skill_dir is None
+            assert not store.root.exists()
         assert fallback.config.verifier.interval == 10
         assert fallback.config.verifier.n_evaluations == 3
         assert fallback.model_group_id == selection["id"]
@@ -1273,33 +1443,49 @@ async def test_group_uses_primary_verifier_until_jev_is_configured(
     runtime = await build_moa_runtime(moa_config, selection)
     try:
         assert runtime.config.mode == "jev_routed"
+        assert runtime.config.consultation_skill_dir == str(store.directory.resolve())
         assert runtime.model_group_id == selection["id"]
         assert runtime.fingerprint != fallback.fingerprint
     finally:
         await runtime.aclose()
 
 
-def test_missing_jev_does_not_bypass_group_authorization_or_membership(moa_config, monkeypatch):
-    from jiuwenswarm.common.model_errors import MODEL_GROUP_INVALID, MODEL_SELECTION_FORBIDDEN, ModelSelectionError
+@pytest.mark.asyncio
+async def test_missing_jev_does_not_bypass_group_authorization_or_membership(moa_config, monkeypatch, tmp_path):
+    from jiuwenswarm.common.model_errors import (
+        MODEL_GROUP_INVALID,
+        MODEL_SELECTION_FORBIDDEN,
+        ModelSelectionError,
+    )
+    from jiuwenswarm.server.runtime import moa_policy
 
     monkeypatch.delenv("TYPESAFE_API_KEY")
+    monkeypatch.setattr(moa_policy, "get_user_workspace_dir", lambda: tmp_path)
+    store = moa_policy.ConsultationPolicyStore()
     with pytest.raises(ModelSelectionError) as error:
-        resolve_moa_settings(
+        await build_moa_runtime(
             moa_config, SELECTION, can_access=lambda kind, resource: (kind, resource) != ("model", "mdl_b"),
         )
     assert error.value.code == MODEL_SELECTION_FORBIDDEN
+    assert not store.root.exists()
 
     for route in moa_config["models"]["groups"][0]["routes"]:
         route["enabled"] = False
     with pytest.raises(ModelSelectionError, match="no enabled routes") as error:
-        resolve_moa_settings(moa_config, SELECTION)
+        await build_moa_runtime(moa_config, SELECTION)
     assert error.value.code == MODEL_GROUP_INVALID
+    assert not store.root.exists()
 
 
 @pytest.mark.asyncio
 async def test_installed_group_rechecks_authorization_without_rereading_jev(moa_config, monkeypatch):
-    from jiuwenswarm.common.model_errors import MODEL_SELECTION_FORBIDDEN, ModelSelectionError
-    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+    from jiuwenswarm.common.model_errors import (
+        MODEL_SELECTION_FORBIDDEN,
+        ModelSelectionError,
+    )
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
 
     runtime = await build_moa_runtime(moa_config, SELECTION)
     adapter = JiuWenSwarmDeepAdapter()

@@ -5,7 +5,7 @@ Design reference: LiteRuntime implementation design v4, section 11.
 
 The adapter is the only jiuwenbox code that talks to the engine, and it does
 so exclusively through the ``LiteSandboxEngine`` contract. All per-sandbox
-runtime state (policy, lock, inflight count, cancel event) lives here; the
+runtime state (policy, active cancellation events) lives here; the
 SandboxManager never sees it. Four methods (exec + three file helpers plus
 search) are the only paths that call ``engine.run()``.
 """
@@ -16,14 +16,15 @@ import asyncio
 import base64
 import logging
 import binascii
-import ipaddress
 import json
 import os
 import posixpath
 import shutil
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -33,7 +34,7 @@ from jiuwenbox.enclio._policy import compile_plan, snapshot_deployment
 from jiuwenbox.enclio import (
     CommandRequest,
     Deployment,
-    Endpoint,
+    EgressRules,
     LiteSandboxEngine,
     Mount,
     Network,
@@ -59,12 +60,52 @@ from jiuwenbox.server.runtime.errors import (
     SandboxNotFoundError,
     SandboxStateError,
 )
+from jiuwenbox.supervisor.network import ResolutionSession, build_network_rules
 
 # How long cleanup waits for an in-flight run to drain before it gives up and
 # records the workspace as pending. Manager calls cleanup outside its lock, so
 # this wait does not block other sandboxes.
 CLEANUP_WAIT_SECONDS = 5.0
 CLEANUP_POLL_SECONDS = 0.02
+
+# Total wall-clock budget for DNS resolution during one create(). Once
+# exceeded, the rules snapshot is rejected as potentially partial and
+# create() raises — a truncated snapshot must not reach the proxy.
+# Exposed as a module constant so tests can shorten it.
+DNS_RESOLUTION_BUDGET = 30.0
+
+# Maximum concurrent DNS resolution threads. The resolver executor is
+# process-global and lifecycle-independent from any temporary event loop
+# (create() may run inside asyncio.run() on a worker thread). A bounded
+# pool prevents timed-out creates from accumulating unbounded background
+# getaddrinfo work: each timed-out request holds its slot until the
+# underlying getaddrinfo call actually returns.
+_DNS_EXECUTOR_MAX_WORKERS = 8
+_dns_executor: ThreadPoolExecutor | None = None
+_dns_executor_lock = threading.Lock()
+
+
+def _resolver_executor() -> ThreadPoolExecutor:
+    """Return the process-global DNS resolver executor.
+
+    The executor is created lazily and lives for the process lifetime, so
+    a temporary event loop created by ``asyncio.run()`` inside
+    ``SandboxManager._prepare_and_start`` does NOT wait for in-flight
+    resolution threads when it shuts down. Without this, ``asyncio.run``
+    would call ``loop.run_until_complete(loop.shutdown_default_executor())``
+    on exit and block until the default executor drains — potentially
+    hanging the worker thread on a slow ``getaddrinfo``.
+    """
+    global _dns_executor
+    if _dns_executor is not None:
+        return _dns_executor
+    with _dns_executor_lock:
+        if _dns_executor is None:
+            _dns_executor = ThreadPoolExecutor(
+                max_workers=_DNS_EXECUTOR_MAX_WORKERS,
+                thread_name_prefix="lite-dns",
+            )
+    return _dns_executor
 
 logger = logging.getLogger(__name__)
 
@@ -128,12 +169,25 @@ def _sandbox_backing_root(sandbox_id: str, deployment: Deployment | None = None)
 class _LiteState:
     """Per-sandbox adapter state. Object identity is the generation token."""
 
-    inflight: int = 0
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    cancel: asyncio.Event | None = None
+    active: set[asyncio.Event] = field(default_factory=set)
+    cleanup_failed: bool = False
+    resolution: ResolutionSession | None = None
     # Once closing, no new command is accepted, but the object stays in
-    # _states until cleanup confirms the in-flight run was reclaimed.
+    # _states until all calls drain. _pending guards workspace reuse.
     closing: bool = False
+
+    @property
+    def inflight(self) -> int:
+        """Count running calls and calls waiting for an engine slot."""
+        return len(self.active)
+
+    def close(self) -> None:
+        """Close admission and signal both running and slot-waiting calls."""
+        self.closing = True
+        if self.resolution is not None:
+            self.resolution.cancelled = True
+        for event in self.active:
+            event.set()
 
 
 class LiteRuntime(RuntimeAdapter):
@@ -207,12 +261,32 @@ class LiteRuntime(RuntimeAdapter):
         # adds its own <root>/sandboxes/<id> scope. Passing the derived
         # deployment here would double-nest the path and desync it from the
         # directory actually created below (codex #1 integration fix).
-        policy = to_sandbox_policy(spec, sandbox_id, env, self._deployment)
-        check_deployment(policy, self._deployment_for(sandbox_id))
+        #
+        # Compile the egress rules snapshot in a background thread so DNS
+        # resolution does not block the API event loop. start_sandbox and
+        # restart_sandbox call create() directly on the event loop; without
+        # this, a slow getaddrinfo would stall every other request on the
+        # same worker.
+        #
+        # Two failure modes are distinguished:
+        # - Single-domain DNS error (decision B): build_network_rules logs a
+        #   warning and skips that domain; the snapshot is still valid and
+        #   published.
+        # - Total budget exceeded or task cancelled: the snapshot is NOT
+        #   published and create() raises. This prevents a partial rules
+        #   snapshot from reaching the proxy.
+        #
+        # Generation guard: if the sandbox is deleted and recreated with the
+        # same ID while DNS is in-flight, the old task's result must NOT
+        # overwrite the new generation's policy/state. The _LiteState object
+        # identity serves as the generation token: we install it before DNS
+        # starts and verify it is still current before publishing the policy.
+        mode = spec.network.mode.value
 
+        # Pre-check workspace and inflight state before the (possibly slow)
+        # DNS resolution. This matches the pre-existing ordering and ensures
+        # a create that will fail fast does not waste time on DNS.
         ws = _workspace_of(sandbox_id, self._deployment)
-        # The engine bind-mounts this host path at /workspace but does not
-        # create it; bwrap requires the source to exist before the first run.
         Path(ws).mkdir(parents=True, exist_ok=True)
         if ws in self._pending:
             raise SandboxStateError(
@@ -225,8 +299,82 @@ class LiteRuntime(RuntimeAdapter):
                 f"sandbox '{sandbox_id}' still has {previous.inflight} in-flight "
                 "run(s); refusing to open a new generation before reclamation"
             )
+
+        # Reserve the new generation before DNS and retire any pending start.
+        previous_resolution = previous.resolution if previous is not None else None
+        if previous_resolution is not None:
+            previous_resolution.cancelled = True
+        session = ResolutionSession(timeout=DNS_RESOLUTION_BUDGET) if mode == "isolated" else None
+        generation = _LiteState(resolution=session)
+        self._states[sandbox_id] = generation
+
+        def _rollback_generation() -> None:
+            """Restore a settled predecessor if this generation still owns the slot."""
+            if self._states.get(sandbox_id) is not generation or generation.closing:
+                return
+            if previous is not None and previous_resolution is None:
+                self._states[sandbox_id] = previous
+            else:
+                self._states.pop(sandbox_id, None)
+
+        rules: EgressRules | None = None
+        if session is not None:
+            loop = asyncio.get_running_loop()
+            # Use the process-global resolver executor, NOT the event loop's
+            # default executor. create() may run inside asyncio.run() on a
+            # worker thread; asyncio.run() calls shutdown_default_executor()
+            # on exit, which would block waiting for an in-flight getaddrinfo
+            # thread. The global executor's lifecycle is independent.
+            try:
+                resolve_future = loop.run_in_executor(
+                    _resolver_executor(),
+                    _egress_rules_from_policy,
+                    spec,
+                    session,
+                )
+                # Enforce a real wall-clock upper bound on the caller's wait.
+                # asyncio.to_thread alone has no timeout — it waits until the
+                # underlying getaddrinfo returns, which can be arbitrarily long.
+                # wait_for cancels the *future* on timeout; the background thread
+                # keeps running (we cannot kill threads) but holds its slot in
+                # the bounded executor until getaddrinfo actually returns.
+                rules = await asyncio.wait_for(resolve_future, timeout=DNS_RESOLUTION_BUDGET)
+            except asyncio.TimeoutError as exc:
+                session.cancelled = True
+                _rollback_generation()
+                raise PolicyValidationError(
+                    "Lite egress rule compilation exceeded the DNS resolution budget; "
+                    "retry or reduce the number of domains in the policy"
+                ) from exc
+            except BaseException:
+                session.cancelled = True
+                _rollback_generation()
+                raise
+            # If the session expired during resolution (getaddrinfo returned
+            # after the budget but before wait_for's own timeout), the
+            # snapshot may be partial (remaining domains skipped). Reject it.
+            if session.expired:
+                session.cancelled = True
+                _rollback_generation()
+                raise PolicyValidationError(
+                    "Lite egress rule compilation exceeded the DNS resolution budget; "
+                    "retry or reduce the number of domains in the policy"
+                )
+
+        if self._states.get(sandbox_id) is not generation or generation.closing:
+            raise SandboxStateError(
+                f"sandbox '{sandbox_id}' was stopped or replaced during create; "
+                "the stale generation is discarded"
+            )
+
+        try:
+            policy = to_sandbox_policy(spec, sandbox_id, env, self._deployment, rules=rules)
+            check_deployment(policy, self._deployment_for(sandbox_id))
+        except Exception:
+            _rollback_generation()
+            raise
         self._policies[sandbox_id] = policy
-        self._states[sandbox_id] = _LiteState()
+        generation.resolution = None
         return None
 
     # ------------------------------------------------------------------ #
@@ -246,9 +394,7 @@ class LiteRuntime(RuntimeAdapter):
         state = self._states.get(sandbox_id)
         if state is None:
             return
-        state.closing = True
-        if state.cancel is not None:
-            state.cancel.set()
+        state.close()
         deadline = time.monotonic() + min(timeout, CLEANUP_WAIT_SECONDS)
         while state.inflight > 0 and time.monotonic() < deadline:
             await asyncio.sleep(CLEANUP_POLL_SECONDS)
@@ -259,45 +405,41 @@ class LiteRuntime(RuntimeAdapter):
     async def is_running(self, sandbox_id: str) -> bool:
         """Whether this logical sandbox can still accept commands (memory only)."""
         state = self._states.get(sandbox_id)
-        return state is not None and not state.closing
+        return state is not None and not state.closing and state.resolution is None
 
     # ------------------------------------------------------------------ #
     # 4. exec — the only direct engine.run() call site
     # ------------------------------------------------------------------ #
     async def exec(self, sandbox_id: str, request: RuntimeExecRequest) -> ExecResult:
-        """Run one command: serialize per sandbox, re-check state, count inflight."""
+        """Run one command: let the engine bound concurrent executions."""
         state = self._states.get(sandbox_id)
-        if state is None or state.closing:
+        if state is None or state.closing or state.resolution is not None:
             raise SandboxNotFoundError(f"Sandbox '{sandbox_id}' not found")
 
-        async with state.lock:
-            if self._states.get(sandbox_id) is not state or state.closing:
-                raise SandboxStateError(
-                    f"sandbox '{sandbox_id}' was stopped or replaced while queued"
-                )
-            ev = asyncio.Event()
-            state.cancel = ev
-            state.inflight += 1
-            try:
-                result = await self._engine_for(sandbox_id).run(
-                    self._policies[sandbox_id],
-                    CommandRequest(
-                        argv=tuple(request.command),
-                        cwd=request.workdir,
-                        env=dict(request.env or {}),
-                        stdin=request.stdin_data or b"",
-                        timeout_seconds=request.timeout,
-                    ),
-                    cancel=ev,
-                )
-                if _status_value(result.status) == "cleanup_error":
-                    # Reclamation was NOT confirmed: close intake and mark the
-                    # workspace pending so no later run can overlap leftovers.
-                    state.closing = True
-                    self._pending[_workspace_of(sandbox_id, self._deployment)] = sandbox_id
-            finally:
-                state.inflight -= 1
-                state.cancel = None
+        # State is confined to one event loop. No await between lookup and
+        # registration, or during retirement. create() fences live generations.
+        ev = asyncio.Event()
+        state.active.add(ev)
+        try:
+            result = await self._engine_for(sandbox_id).run(
+                self._policies[sandbox_id],
+                CommandRequest(
+                    argv=tuple(request.command),
+                    cwd=request.workdir,
+                    env=dict(request.env or {}),
+                    stdin=request.stdin_data or b"",
+                    timeout_seconds=request.timeout,
+                ),
+                cancel=ev,
+            )
+            if _status_value(result.status) == "cleanup_error" or not result.cleanup_complete:
+                state.cleanup_failed = True
+                state.close()
+                self._pending[_workspace_of(sandbox_id, self._deployment)] = sandbox_id
+                if _status_value(result.status) != "cleanup_error":
+                    raise SandboxStateError(f"run {result.run_id} cleanup unconfirmed")
+        finally:
+            state.active.remove(ev)
         return to_exec_result(result)
 
     # ------------------------------------------------------------------ #
@@ -332,27 +474,34 @@ class LiteRuntime(RuntimeAdapter):
         """Cancel, wait for inflight to drain, then drop cached state.
 
         Never deletes the workspace — that is the user's project directory.
-        The engine already reclaimed its per-run temp resources. The state is
-        removed only once inflight reaches zero; otherwise it is kept so the
-        unconfirmed run remains observable via ``_pending``.
+        Keep live calls registered until they drain. After that, logical
+        deletion can finish even if the engine could not confirm reclamation.
+        In that case _pending continues to block workspace reuse.
         """
         state = self._states.get(sandbox_id)
         if state is not None:
-            state.closing = True
-            if state.cancel is not None:
-                state.cancel.set()
+            state.close()
             deadline = time.monotonic() + CLEANUP_WAIT_SECONDS
             while state.inflight > 0 and time.monotonic() < deadline:
                 await asyncio.sleep(CLEANUP_POLL_SECONDS)
+            if self._states.get(sandbox_id) is not state:
+                return
+            workspace = _workspace_of(sandbox_id, self._deployment)
             if state.inflight > 0:
-                self._pending[_workspace_of(sandbox_id, self._deployment)] = sandbox_id
+                self._pending[workspace] = sandbox_id
                 raise SandboxStateError(
                     f"cleanup for sandbox '{sandbox_id}' unconfirmed: "
                     f"{state.inflight} run(s) still in flight"
                 )
-            # Reclamation is confirmed: honour create()'s promise that the
-            # workspace becomes reusable once the previous run is reclaimed.
-            self._pending.pop(_workspace_of(sandbox_id, self._deployment), None)
+            if state.cleanup_failed:
+                # exec() already fenced this workspace. Let Manager finish deletion.
+                logger.warning(
+                    "Lite sandbox %s drained with unconfirmed cleanup; workspace reuse blocked",
+                    sandbox_id,
+                )
+            else:
+                # A prior drain timeout is now resolved.
+                self._pending.pop(workspace, None)
             self._states.pop(sandbox_id, None)
         self._policies.pop(sandbox_id, None)
         self._engines.pop(sandbox_id, None)
@@ -368,7 +517,7 @@ class LiteRuntime(RuntimeAdapter):
         stdin: bytes = b"",
         timeout: float | None = None,
     ) -> ExecResult:
-        """Single file-op entry: reuse exec so lock/recheck/inflight apply."""
+        """Single file-op entry: share exec admission and cancellation."""
         return await self.exec(
             sandbox_id,
             RuntimeExecRequest(command=argv, stdin_data=stdin, timeout=timeout),
@@ -385,17 +534,14 @@ class LiteRuntime(RuntimeAdapter):
     ) -> RuntimeFileOpResult:
         policy = self._policies.get(sandbox_id)
         _check_path(sandbox_path, policy)
-        script = (
-            'mkdir -p -- "$(dirname -- "$1")" && cat > "$1"'
-            if mkdir_parents
-            else 'cat > "$1"'
-        )
-        if mode is not None:
-            script += f' && chmod {mode:o} "$1"'
         try:
             r = await self._run_helper(
                 sandbox_id,
-                ["bash", "-c", script, "lite-write", sandbox_path],
+                [
+                    "python3", "-I", "-S", "-c", _WRITE_FILE_SCRIPT, "lite-write",
+                    sandbox_path, "1" if mkdir_parents else "0",
+                    f"{mode:o}" if mode is not None else "", str(len(content)),
+                ],
                 stdin=content,
             )
         except SandboxStateError as exc:
@@ -481,65 +627,36 @@ class LiteRuntime(RuntimeAdapter):
 # ---------------------------------------------------------------------- #
 # Strategy mapping: SecurityPolicy -> engine SandboxPolicy (design §12.2)
 # ---------------------------------------------------------------------- #
-def _domain_is_blocked(domain: str, blocked: object) -> bool:
-    """Whether a domain is denied by a blocked_domains rule (wildcards allowed)."""
-    d = domain.lower().rstrip(".")
-    for rule in blocked or ():  # type: ignore[operator]
-        r = str(rule).lower().lstrip("*.").rstrip(".")
-        if r and (d == r or d.endswith("." + r)):
-            return True
-    return False
+def _egress_rules_from_policy(
+    spec: SecurityPolicy,
+    session: ResolutionSession | None = None,
+) -> EgressRules:
+    """Compile a Process-compatible egress rule snapshot from the merged YAML.
 
+    Reuses :func:`build_network_rules` so Lite isolated egress matches the
+    Process iptables path exactly: same default allow/deny semantics, same
+    CIDR normalization, same policy-domain DNS resolution with per-domain
+    failure logging and skip, and the allowed_ips / blocked_ips subtraction
+    under ``default: deny``.
 
-def _ip_is_blocked(address: str, blocked: object) -> bool:
-    """Whether an IPv4 host is covered by any blocked_ips CIDR."""
-    try:
-        addr = ipaddress.ip_address(address)
-    except ValueError:
-        return True  # unparseable allow entry must not become an allow endpoint
-    for rule in blocked or ():  # type: ignore[operator]
-        try:
-            if addr.version == ipaddress.ip_network(str(rule), strict=False).version \
-                    and addr in ipaddress.ip_network(str(rule), strict=False):
-                return True
-        except ValueError:
-            continue
-    return False
+    When a *session* is provided, DNS resolution respects the session's
+    timeout budget and cancellation flag, and late-arriving results from a
+    cancelled session are not published to the shared cache.
 
-
-def _endpoints_from_egress(spec: SecurityPolicy) -> tuple[Endpoint, ...]:
-    """Map allow-lists minus explicit denies to the engine's endpoint allow-list.
-
-    The engine's isolated mode is a positive allow-list only. Block rules take
-    precedence (codex #2): we subtract blocked ports, domains and IPs from the
-    allow set, so nothing explicitly denied by our policy is ever handed to the
-    engine as an allowed endpoint. If the whole allow set is neutralised the
-    caller drops isolated mode to ``none`` (no egress) instead.
+    The returned snapshot is an immutable, serializable
+    :class:`EgressRules` carried in ``Network.rules``. Empty collections are
+    valid (e.g. ``default_deny=True`` with all lists empty means "deny all").
+    No implicit ``[443, 80]`` ports are injected and no address×port expansion
+    or 256-endpoint truncation is performed.
     """
-    egress = spec.network.egress
-    blocked_ports = set(egress.blocked_ports or ())
-    ports = [p for p in (list(egress.allowed_ports or ()) or [443, 80])
-             if p not in blocked_ports]
-    if not ports:
-        return ()
-    out: list[Endpoint] = []
-    for domain in egress.allowed_domains or ():
-        if _domain_is_blocked(str(domain), egress.blocked_domains):
-            continue
-        out.extend(Endpoint(kind="dns", address=str(domain), port=p) for p in ports)
-    for cidr in egress.allowed_ips or ():
-        address = str(cidr).split("/", 1)[0]
-        if ":" in address or address in ("0.0.0.0", "::"):
-            continue  # engine endpoints are IPv4 hosts
-        if _ip_is_blocked(address, egress.blocked_ips):
-            continue
-        out.extend(Endpoint(kind="ip", address=address, port=p) for p in ports)
-    if len(out) > 256:
-        logger.warning(
-            "Lite egress has %d endpoints, engine cap is 256; dropping %d",
-            len(out), len(out) - 256,
-        )
-    return tuple(out[:256])
+    resolved = build_network_rules(spec.network.egress, session)
+    return EgressRules(
+        default_deny=resolved.default_deny,
+        allowed_ips=tuple(resolved.allowed_ips),
+        blocked_ips=tuple(resolved.blocked_ips),
+        allowed_ports=tuple(resolved.allowed_ports),
+        blocked_ports=tuple(resolved.blocked_ports),
+    )
 
 
 def to_sandbox_policy(
@@ -547,23 +664,25 @@ def to_sandbox_policy(
     sandbox_id: str,
     env: dict[str, str] | None = None,
     deployment: Deployment | None = None,
+    rules: EgressRules | None = None,
 ) -> SandboxPolicy:
     """Translate a jiuwenbox policy into the colleague engine's policy.
 
-    Uses the engine's own pydantic syscall / cgroup models, fills
-    ``Network.endpoints`` for isolated mode, and omits ``landlock`` (the
-    engine owns its syscall/landlock policy).
+    Uses the engine's own pydantic syscall / cgroup models. For ``isolated``
+    mode it compiles a full :class:`EgressRules` snapshot (Process-compatible
+    egress semantics) and carries it in ``Network.rules``. The engine's
+    legacy ``Network.endpoints`` path is not used by the YAML policy adapter.
+
+    When *rules* is provided (pre-compiled by the caller, e.g. via
+    ``asyncio.to_thread`` in ``LiteRuntime.create``), the snapshot is used
+    directly and no synchronous DNS resolution happens in this function.
     """
     ws = _workspace_of(sandbox_id, deployment)
-    # Existing binds already travel in filesystem_policy; only add our own mount.
     mounts = (Mount(source=ws, target="/workspace", kind="directory", mode="rw"),)
 
-    # The caller network mode is authoritative. Pass it straight through:
-    # host shares the host netns with no proxy control (as in ProcessRuntime),
-    # isolated keeps its private netns and carries the egress allow-list. The
-    # adapter never silently rewrites the requested mode.
     mode = spec.network.mode.value
-    endpoints = _endpoints_from_egress(spec) if mode == "isolated" else ()
+    if rules is None and mode == "isolated":
+        rules = _egress_rules_from_policy(spec)
 
     environment = dict(spec.environment)
     if env:
@@ -572,7 +691,7 @@ def to_sandbox_policy(
     return SandboxPolicy(
         mounts=tuple(mounts),
         default_cwd="/workspace",
-        network=Network(mode=mode, endpoints=endpoints),
+        network=Network(mode=mode, rules=rules),
         syscall=spec.syscall,
         limits=spec.cgroup,
         version=str(spec.version),
@@ -604,29 +723,24 @@ def check_deployment(policy: SandboxPolicy, deployment: Deployment) -> None:
         raise PolicyValidationError(
             "Lite requires bubblewrap; no bwrap path configured or discovered"
         )
-    if policy.network.mode == "isolated" and not policy.network.endpoints:
-        # The engine requires isolated mode to carry a non-empty egress
-        # allow-list. Fail at create, not on the first exec: a READY sandbox
-        # that cannot honour its network policy is worse than a clear refusal.
+    if policy.network.mode == "isolated" and policy.network.rules is None:
+        # The rules snapshot is compiled in to_sandbox_policy. If it is missing
+        # the adapter never produced one — fail at create, not on first exec.
         raise PolicyValidationError(
-            "Lite isolated mode requires a non-empty egress allow-list; "
-            "set network.egress.allowed_domains/allowed_ips, or use mode: host "
-            "to share the host network without control"
+            "Lite isolated mode requires an egress rule snapshot; "
+            "set network.egress rules or use mode: host to share the host network"
         )
     # P1: the adapter must never hand the engine a policy it will reject on
-    # every run. The engine's endpoint() only accepts public IPv4 hosts and
-    # multi-label DNS names; private IPs, single-label and wildcard names
-    # raise ValueError there. Try the real compile_plan at create time and
-    # fail closed with the reason instead of leaving a READY sandbox whose
-    # first exec always returns invalid_policy.
+    # every run. Try the real compile_plan at create time and fail closed
+    # with the reason instead of leaving a READY sandbox whose first exec
+    # always returns invalid_policy. This also validates egress rule ports,
+    # CIDR format and budget (E18).
     try:
         package_root = str(Path(__file__).resolve().parents[2])
         compile_plan(policy, snapshot_deployment(deployment, package_root))
     except ValueError as exc:
         raise PolicyValidationError(
-            f"Lite policy cannot be compiled by the engine: {exc}; "
-            "isolated egress endpoints must be public IPv4 hosts or "
-            "multi-label DNS names (no private IP, no wildcard, no single-label)"
+            f"Lite policy cannot be compiled by the engine: {exc}"
         ) from exc
     if not policy.limits.is_empty():
         # Fail at create, not at first exec (codex #4): a READY sandbox that
@@ -763,6 +877,60 @@ def _map_list_result(r: ExecResult) -> RuntimeFileOpResult:
 # ---------------------------------------------------------------------- #
 # Sandbox-side helper scripts (python3 -S, stdlib only)
 # ---------------------------------------------------------------------- #
+_WRITE_FILE_SCRIPT = r'''
+import os, stat, sys, tempfile
+
+_, path, parents, mode, size = sys.argv[1:]
+if mode and not 0 <= int(mode, 8) <= 0o777:
+    sys.exit("only ordinary permission bits are supported")
+parent = os.path.dirname(path)
+if parents == "1":
+    os.makedirs(parent, exist_ok=True)
+fd, tmp = tempfile.mkstemp(dir=parent, prefix=".lite-write-")
+try:
+    with os.fdopen(fd, "wb") as out:
+        if sys.platform == "linux" and "system.posix_acl_access" in os.listxattr(fd):
+            sys.exit("atomic replacement with an inherited ACL is not supported")
+        remaining = int(size)
+        while remaining:
+            chunk = sys.stdin.buffer.read(min(remaining, 65536))
+            if not chunk:
+                sys.exit("incomplete file upload")
+            out.write(chunk)
+            remaining -= len(chunk)
+        out.flush()
+        # Another upload may have replaced the destination while stdin was streaming.
+        try:
+            old = os.lstat(path)
+        except FileNotFoundError:
+            old = None
+        if old is not None:
+            if stat.S_ISDIR(old.st_mode):
+                sys.exit(45)
+            if not stat.S_ISREG(old.st_mode) or old.st_nlink != 1:
+                sys.exit("atomic write requires a regular file with one link")
+            if not os.access(path, os.W_OK):
+                sys.exit(13)
+
+            if sys.platform == "linux" and "system.posix_acl_access" in os.listxattr(path):
+                sys.exit("atomic replacement of a file with an ACL is not supported")
+
+            created = os.fstat(fd)
+            if (created.st_uid, created.st_gid) != (old.st_uid, old.st_gid):
+                os.fchown(fd, old.st_uid, old.st_gid)
+            permissions = old.st_mode & 0o777
+        else:
+            mask = os.umask(0o077)
+            os.umask(mask)
+            permissions = 0o666 & ~mask
+        os.fchmod(fd, int(mode, 8) if mode else permissions)
+    os.replace(tmp, path)
+    tmp = None
+finally:
+    if tmp is not None:
+        os.unlink(tmp)
+'''
+
 # Explicit exit-code protocol for read: 44 missing, 45 is-directory. The
 # caller strips base64 whitespace before strict decoding (GNU base64 folds
 # at 76 columns by default).

@@ -49,9 +49,22 @@ export function retainBubblesArrivedDuringHistory(
 ): Message[] {
   if (!live || !idsAtStart) return restored;
   const restoredIds = new Set(restored.map((message) => message.id));
-  const arrived = current.filter(
-    (message) => !idsAtStart.has(message.id) && !restoredIds.has(message.id),
+  // id 之外还要按 requestId 去重：活气泡的 id 是本地生成（user-xxx），历史重建
+  // 出来的同一条消息 id 必然不同（worker 死亡恢复时两侧都有）——真正的共同键是
+  // 发送时的 request id（活气泡 inputRequestId / 历史记录 outputOrder.requestId）。
+  const restoredRequestIds = new Set(
+    restored
+      .map((message) => message.outputOrder?.requestId)
+      .filter((rid): rid is string => typeof rid === 'string' && rid !== ''),
   );
+  const arrived = current.filter((message) => {
+    if (idsAtStart.has(message.id) || restoredIds.has(message.id)) return false;
+    if (message.inputRequestId && restoredRequestIds.has(message.inputRequestId)) return false;
+    if (message.outputOrder?.requestId && restoredRequestIds.has(message.outputOrder.requestId)) {
+      return false;
+    }
+    return true;
+  });
   return arrived.length > 0 ? [...restored, ...arrived] : restored;
 }
 

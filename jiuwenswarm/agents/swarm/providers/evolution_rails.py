@@ -42,7 +42,7 @@ from jiuwenswarm.common.config import (
     get_evolution_review_feedback_min_confidence,
     get_skill_evolution_enabled,
 )
-from jiuwenswarm.common.utils import get_agent_skills_dir
+from jiuwenswarm.common.paths import get_agent_skills_dir
 from jiuwenswarm.server.runtime.skill import load_execution_disabled_skills
 
 logger = logging.getLogger(__name__)

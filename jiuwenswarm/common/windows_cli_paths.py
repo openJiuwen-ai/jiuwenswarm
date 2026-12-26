@@ -12,7 +12,7 @@ from pathlib import Path
 
 def windows_npm_root() -> Path:
     """Share the user data path contract with the pre-install PowerShell helper."""
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
 
     return get_user_workspace_dir() / "runtime" / "npm"
 

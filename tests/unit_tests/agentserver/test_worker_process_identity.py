@@ -193,7 +193,7 @@ def test_hello_rejects_reused_or_malformed_process_identity(restricted_process, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stub", [False, True])
-async def test_worker_and_stub_send_hello_when_creation_time_denied(monkeypatch, restricted_process, stub):
+async def test_worker_and_stub_send_hello_when_creation_time_denied(restricted_process, stub):
     from jiuwenswarm.server.worker import service, stub as stub_module
 
     peer = SimpleNamespace(send=AsyncMock())
@@ -208,7 +208,6 @@ async def test_worker_and_stub_send_hello_when_creation_time_denied(monkeypatch,
 
     peer.recv = AsyncMock(side_effect=receive)
     if stub:
-        monkeypatch.setattr(stub_module, "arm_stall_dump", lambda: None)
         assert await stub_module._serve_one(peer, generation=7, ready_delay=0, exit_on_request=False,
             runtime_loaded=False, instance="worker", code_identity_value="a" * 64)
     else:
@@ -245,7 +244,9 @@ async def test_attached_supervisor_validates_ticks_or_cleans_failed_hello(
     hello = {"kind": "hello", "protocol": PROTOCOL_VERSION, "generation": 7, "pid": 123,
         "data_scope": data_scope(), "deployment_scope": deployment_scope(), "code_identity": "a" * 64,
         "stub": False, "instance": "worker", "process_created": None, "process_start_ticks": 4242}
-    peer = SimpleNamespace(recv=AsyncMock(return_value=hello), close=AsyncMock(), send=AsyncMock())
+    hello["ipc_flow_control"] = "receive-credits-v1"
+    peer = SimpleNamespace(recv=AsyncMock(return_value=hello), send=AsyncMock(), close=AsyncMock(),
+                           enable_flow_control=AsyncMock())
 
     async def connect():
         front._conn = peer

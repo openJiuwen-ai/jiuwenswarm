@@ -79,6 +79,104 @@ function v2Attribute(key, value, integer = false) {
   return { key, value: integer ? { intValue: String(value) } : { stringValue: String(value) } };
 }
 
+test('agent-hint provider requests project in dispatch order without prompt duplication', () => {
+  const body = {
+    model: 'affinity-model',
+    stream: false,
+    agent_hint: {
+      session_id: 'session-affinity',
+      context_management: {
+        manage_request: true,
+        edits: [{ type: 'offload', target: 'messages' }],
+      },
+    },
+  };
+  const record = {
+    resourceSpans: [{
+      scopeSpans: [{
+        spans: [{
+          traceId: '12121212121212121212121212121212',
+          spanId: '3434343434343434',
+          name: 'agent_hint request',
+          startTimeUnixNano: '1000000',
+          endTimeUnixNano: '321000000',
+          attributes: [
+            v2Attribute('openjiuwen.trajectory.schema_version', '2'),
+            v2Attribute('openjiuwen.trajectory.record.kind', 'model_request'),
+            v2Attribute('gen_ai.conversation.id', 'session-affinity'),
+            v2Attribute('openjiuwen.turn.number', 1, true),
+            v2Attribute('openjiuwen.step.number', 2, true),
+            v2Attribute('openjiuwen.model_request.dispatch_sequence', 41, true),
+            { key: 'openjiuwen.model_request.management', value: { boolValue: true } },
+            { key: 'openjiuwen.model_request.operation_status', value: { boolValue: true } },
+            v2Attribute('openjiuwen.model_request.body', JSON.stringify(body)),
+          ],
+        }],
+      }],
+    }],
+  };
+
+  const snapshot = projectOtelTrajectory([record]);
+  const cells = cellsOf(snapshot);
+
+  assert.equal(snapshot.turns.length, 1);
+  assert.equal(snapshot.turns[0].turn, null);
+  assert.equal(snapshot.turns[0].groups[0].title, 'KVC Lifecycle');
+  assert.equal(cells.length, 1);
+  assert.equal(cells[0].kind, 'agent_hint');
+  assert.equal(cells[0].text, 'Request #41 · Offload → Messages · Success · 320 ms');
+  assert.equal(cells[0].agentHintManagement, true);
+  assert.equal(cells[0].agentHintOperationStatus, true);
+  assert.equal(cells[0].agentHintFailureReason, undefined);
+  assert.deepEqual(JSON.parse(cells[0].inputDetail), body);
+  assert.equal(cells[0].messageSource.dispatchSequence, 41);
+});
+
+test('failed KVC management requests expose only the compact outcome', () => {
+  const body = {
+    model: 'affinity-model',
+    stream: false,
+    agent_hint: {
+      session_id: 'session-affinity',
+      context_management: {
+        manage_request: true,
+        edits: [{ type: 'prefetch', target: 'session' }],
+      },
+    },
+  };
+  const record = {
+    resourceSpans: [{
+      scopeSpans: [{
+        spans: [{
+          traceId: '13131313131313131313131313131313',
+          spanId: '3535353535353535',
+          name: 'agent_hint request',
+          startTimeUnixNano: '1000000000',
+          endTimeUnixNano: '2250000000',
+          status: { code: 2, message: 'cache not found' },
+          attributes: [
+            v2Attribute('openjiuwen.trajectory.schema_version', '2'),
+            v2Attribute('openjiuwen.trajectory.record.kind', 'model_request'),
+            v2Attribute('gen_ai.conversation.id', 'session-affinity'),
+            v2Attribute('openjiuwen.model_request.dispatch_sequence', 42, true),
+            { key: 'openjiuwen.model_request.management', value: { boolValue: true } },
+            { key: 'openjiuwen.model_request.operation_status', value: { boolValue: false } },
+            v2Attribute('openjiuwen.model_request.failure_reason', 'cache not found'),
+            v2Attribute('openjiuwen.model_request.body', JSON.stringify(body)),
+          ],
+        }],
+      }],
+    }],
+  };
+
+  const cells = cellsOf(projectOtelTrajectory([record]));
+  assert.equal(cells.length, 1);
+  assert.equal(cells[0].text, 'Request #42 · Prefetch → Session · Failed · 1.25 s');
+  assert.equal(cells[0].status, 'error');
+  assert.equal(cells[0].agentHintOperationStatus, false);
+  assert.equal(cells[0].agentHintFailureReason, 'cache not found');
+});
+
 function v2Record({
   eventId,
   eventKind = 'context.window.commit',
@@ -1338,7 +1436,7 @@ test('the v2 reducer rebuilds only subjects whose events changed', () => {
 
 test('schema-v2 sequence validation is isolated across runtime epochs', () => {
   const beforeRestart = contextMessage('before-restart', 'user', 'before restart');
-  const afterRestart = contextMessage('after-restart', 'user', 'after restart');
+  const afterRestart = { ...contextMessage('after-restart', 'user', 'after restart'), source_kind: 'query' };
   const records = [
     v2Record({
       eventId: 'event-before-restart',
@@ -1461,6 +1559,53 @@ test('new epoch baseline does not replay unchanged logical system slots', () => 
   assert.equal(cells.filter(cell => cell.kind === 'system').length, 2);
   assert.deepEqual(cells.filter(cell => cell.kind === 'user').map(cell => cell.text), [
     'current input',
+  ]);
+});
+
+test('unchanged epoch baseline stays silent and still seeds the next delta', () => {
+  const system = contextMessage('openjiuwen:request-system-slot:0', 'system', 'stable prompt');
+  const original = { ...contextMessage('original-query', 'user', 'same text'), source_kind: 'query' };
+  const repeated = { ...original, message_id: 'new-query' };
+  const records = [
+    v2Record({
+      eventId: 'event-before-recovery',
+      sequence: 1,
+      sequenceEpoch: 'before-recovery',
+      time: 1_000_000,
+      turn: 1,
+      payload: contextCommit('window-before-recovery', null, [system, original], []),
+    }),
+    v2Record({
+      eventId: 'event-after-recovery',
+      sequence: 1,
+      sequenceEpoch: 'after-recovery',
+      traceId: '88888888888888888888888888888888',
+      time: 2_000_000,
+      turn: 2,
+      payload: contextCommit('window-after-recovery', null, [system, original], []),
+    }),
+    v2Record({
+      eventId: 'event-follow-up',
+      sequence: 2,
+      sequenceEpoch: 'after-recovery',
+      traceId: '88888888888888888888888888888888',
+      time: 3_000_000,
+      turn: 3,
+      payload: contextCommit('window-follow-up', 'window-after-recovery', [system, original, repeated], [{
+        op: 'insert',
+        message_id: repeated.message_id,
+        index: 2,
+        message: repeated,
+      }]),
+    }),
+  ];
+
+  const cells = cellsOf(projectOtelTrajectory(records));
+
+  assert.equal(cells.filter(cell => cell.kind === 'system').length, 1);
+  assert.deepEqual(cells.filter(cell => cell.kind === 'user').map(cell => cell.messageSource.messageId), [
+    'original-query',
+    'new-query',
   ]);
 });
 
@@ -3371,7 +3516,7 @@ test('a resumed run does not present the messages it resumed with as newly said'
     source_kind: 'query',
   };
   const askedNow = {
-    ...contextMessage('msg-second', 'user', 'what was asked after the restart'),
+    ...contextMessage('msg-second', 'user', askedBefore.content),
     source_kind: 'query',
   };
   const records = [
@@ -3392,14 +3537,13 @@ test('a resumed run does not present the messages it resumed with as newly said'
   ];
 
   const snapshot = projectOtelTrajectory(records);
-  const userText = snapshot.turns
-    .flatMap(turn => turn.groups.flatMap(group => group.cells))
+  const userMessageIds = cellsOf(snapshot)
     .filter(cell => cell.kind === 'user')
-    .map(cell => String(cell.text ?? ''));
+    .map(cell => cell.messageSource.messageId);
 
   // Each message appears once. Presenting the baseline as all-new would show
   // the first one twice, which is what a reader saw after every restart.
-  assert.deepEqual(userText, ['the first thing asked', 'what was asked after the restart']);
+  assert.deepEqual(userMessageIds, ['msg-first', 'msg-second']);
 });
 
 test('tool payload unwraps a recorded invocation signature to the model arguments', async () => {

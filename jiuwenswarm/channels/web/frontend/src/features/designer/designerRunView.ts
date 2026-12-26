@@ -33,6 +33,45 @@ export function designerRunFailureMessage(
   return null;
 }
 
+/**
+ * A non-fatal fallback the run recorded (BGM backend failed and a silent track
+ * stood in). A failed run already reports through designerRunFailureMessage, so
+ * the warning is only surfaced while the run itself did not fail (#8142).
+ */
+export function designerRunWarningMessage(
+  run: DesignerExecutionRun | null | undefined,
+): string | null {
+  if (!run || run.status === DESIGNER_RUN_STATUS_FAILED) {
+    return null;
+  }
+  const top = String(run.warning || '').trim();
+  if (top) return top;
+  for (const item of run.warnings || []) {
+    const message = String(item || '').trim();
+    if (message) return message;
+  }
+  return null;
+}
+
+/**
+ * Which warning the canvas should hold after a run snapshot arrives. A failed
+ * run reports through runError instead; a new run id means the previous
+ * trigger's fallback is over; the same run keeps what it already shows (that
+ * slot is shared with the ComfyUI import toast, which clears itself on a timer).
+ */
+export function nextRunWarning(args: {
+  runId: string | undefined;
+  priorRunId: string | undefined;
+  failureMessage: string | null;
+  warningMessage: string | null;
+  current: string | null;
+}): string | null {
+  if (args.failureMessage != null) return null;
+  if (args.warningMessage != null) return args.warningMessage;
+  if (args.runId && args.priorRunId && args.runId !== args.priorRunId) return null;
+  return args.current;
+}
+
 export function nodeStatusFromRun(
   run: DesignerExecutionRun | null | undefined,
   nodeId: string,

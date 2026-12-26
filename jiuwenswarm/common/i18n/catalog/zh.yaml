@@ -4,6 +4,9 @@ team.smart_permission.mixed_fallback: "本团队的成员或混合能力不支�
 
 tools.send_file.silent_forbidden: "静默模式禁止 send_file_to_user；请直接用文件写入工具生成 Skill 目录，不要投递文件给用户。"
 tools.send_file.submit_failed: "提交文件失败: {error}"
+tools.send_file.invalid_skill_header: "{file} 中的 SKILL.md 缺少有效的 YAML 文件头。请在文件开头用两行 --- 包围 YAML 键值对，重新打包后发送。"
+tools.send_file.invalid_skill_metadata: "请检查 {file} 中 SKILL.md 的 name 和 description。请填写合法的技能名和非空描述，两者都应是字符串。修复后请重新打包发送。"
+tools.send_file.invalid_skill_package: "无法读取 {file} 中的 SKILL.md。请检查 ZIP 格式，确保包中包含 SKILL.md 且文件大小未超限，重新打包后发送。"
 tools.send_file.team_copy_failed: "发送文件失败：无法将团队交付文件写入当前项目目录"
 tools.send_file.all_missing: "发送文件失败：所有文件均不存在"
 tools.send_file.duplicate_skipped: "文件已在本次会话发送过，跳过重复投递："
@@ -34,6 +37,7 @@ tools.multi_session.empty: "暂无协程"
 tools.cron.proactive_protected_reason: "由主动推荐开关自动维护，不可删除/启停；如需关闭请到设置→主动推荐关闭开关。"
 tools.cron.proactive_cannot_delete: "主动推荐定时任务由设置→主动推荐开关控制，不能删除；请到设置关闭开关。"
 tools.cron.proactive_cannot_toggle: "主动推荐定时任务由设置→主动推荐开关控制，不能手动启停；请到设置→主动推荐操作。"
+cron.nested_creation_unsupported: "定时任务执行期间无法再创建定时任务。请在定时任务页面另建任务。"
 
 enterprise.team.create_user_full: "创建失败，一个用户最多有{limit}个团队"
 enterprise.team.create_org_full: "创建失败，一个组织最多有{limit}个团队"
@@ -47,3 +51,74 @@ enterprise.team.dissolved_remote_idle: "团队已清空并解散，远端成员�
 enterprise.team.dissolve_cleanup_incomplete: "团队解散清理未完成，请查看后端日志确认原因。"
 
 tools.memory.channel_access_denied: "当前群聊记忆权限不允许此操作"
+tools.memory.system_unavailable: "当前记忆插件不可用，请稍后重试。"
+
+plan.approval.continue: "用户希望继续规划"
+plan.approval.rejected: "用户拒绝"
+plan.approval.unknown: "未知选项: {value}"
+
+a4p.cron_scope_denied: "定时任务无法使用交互式审批。job={job} tool={tool}；{reason}。请检查运行上下文中注入的 A4P action/params scope、token 有效期和 agent 绑定；不要原样重试 scope 外调用。"
+
+tools.memory.access_forbidden: "记忆系统已禁用，禁止访问"
+tools.memory.group_write_edit_forbidden: "群聊模式下禁止写入/编辑记忆文件"
+
+tools.video.delivery_failed: "视频已生成，但自动投递到会话失败：{delivery}\n本地文件：{path}"
+tools.video.generation_failed: "视频生成任务 {job_id} 未能成功完成：{result}"
+
+permission.option.allow_once: "本次允许"
+permission.option.allow_once.description: "仅本次授权执行"
+permission.option.session_allow: "会话内记住"
+permission.option.session_allow.description: "本次会话内自动放行同类操作"
+permission.option.always_allow: "永久记住"
+permission.option.always_allow.description: "写回磁盘，所有会话均自动放行"
+permission.option.reject: "拒绝"
+permission.option.reject.description: "拒绝执行此工具"
+permission.subagent.title: "工具审批：{tool}"
+permission.subagent.question: "子代理 `{agent}` 请求使用以下参数调用 `{tool}`。\n\n{arguments}"
+permission.subagent.rule: "\n\n命中规则：{rule}"
+permission.subagent.unavailable: "[PERMISSION_DENIED] 父会话无法展示此次审批。"
+permission.subagent.timeout: "[PERMISSION_DENIED] 此次审批已超时。"
+permission.subagent.cancelled: "[PERMISSION_DENIED] 此次审批已取消。"
+permission.subagent.busy: "[PERMISSION_DENIED] 审批队列已满。"
+permission.subagent.rejected: "[PERMISSION_REJECTED] 此次工具调用已被拒绝。"
+runtime.dll_guard.approval_title: "运行中的命令请求权限"
+runtime.dll_guard.approval_question: "是否允许此操作？\n\n```json\n{resource}\n```"
+
+model_retry.notice: "模型调用失败，正在重试{counter}。原因：{reason}"
+model_retry.notice_plain: "模型调用失败，正在重试{counter}。"
+task.failure: "任务执行失败"
+
+symphony.pack.automatic: "Symphony 已选择 compose_experience，使用技能包 {pack}。"
+symphony.pack.manual: "用户已选择技能包 {pack}，本次请求使用 direct_skillpack。"
+symphony.pack.execute: >-
+  无需询问用户是否复用技能包。不要生成或刷新 Symphony 编排图。
+  先调用 skill_tool 读取技能包根说明，随后只使用声明的成员技能 {members}。
+  遵循根说明中的 Execution Process 和 Failure handling。成员失败后禁止重新编排或重复有副作用的操作。
+  原有权限审批仍然生效。选择技能包不会授予网络访问或文件修改权限。
+symphony.pack.execution_failed: "技能包执行失败，已停止后续步骤，保留已有结果，不重复执行（skillpack_execution_failed）。"
+symphony.pack.state_changed: "技能包状态已变化或校验失败，本次执行已停止（skillpack_state_changed）。请检查技能包及成员状态，并在新消息中重新选择。"
+symphony.pack.stopped_at: "停止位置为 {step}。"
+symphony.pack.failure_code: "失败原因为 {reason}。"
+symphony.pack.completed_calls: "最近完成的调用包括 {calls}。"
+symphony.pack.written_files: "已写入文件 {files}。"
+symphony.pack.replan: "选中的技能包在执行前已失效。请继续普通编排。"
+symphony.pack.keep_scope: "遵守所选技能包的执行范围，不要重新编排或重复有副作用的操作。"
+symphony.route.selected: "Symphony 已选择执行策略 {route}"
+symphony.route.graph: "执行前，请调用 symphony_compose_graph 生成编排图，传入 type=auto 和完整的用户任务原文，按需补充具名输入。"
+symphony.route.direct: "直接使用选中的能力处理任务。除非用户明确要求编排或任务已变化，否则无需构图。"
+symphony.route.prepared: >-
+  继续使用本次路由时，除非用户明确限定候选范围或任务已变化，否则省略 `candidate_ids`。
+  之前选中的 ID 表示路由结果，不能用来缩小候选范围。请通过 `inputs` 补充其他资料。
+execution_guard.tool_loop_abort: "上下文执行错误，原因: 检测到模型陷入重复工具调用，已自动中止本次任务。"
+execution_guard.model_call_failed: "模型调用失败，原因: {reason}"
+execution_guard.model_call_failed_plain: "模型调用失败"
+execution_guard.repeat_stream: "检测到模型重复输出，已停止重试。"
+execution_guard.stream_timeout: "模型流式输出超时，已停止重试。"
+execution_guard.transient_failure: "模型服务暂时不可用，已停止重试。"
+execution_guard.cron_budget_finish: "[cron_guard] 定时任务达到运行预算上限，已强制收尾。原因：{reason}。请基于已完成的工作汇报当前结果。"
+execution_guard.cron_budget_exceeded: "定时任务达到运行预算上限，已停止本次运行。"
+execution_guard.cron_checkpoint_refused: "定时任务检查点异常，已拒绝本次运行。"
+execution_guard.cron_reason_max_iterations: "迭代次数达到上限（{detail}）"
+execution_guard.cron_reason_soft_deadline: "已到达软截止时间"
+execution_guard.cron_reason_tool_wait: "工具等待时间达到上限（{detail}）"
+

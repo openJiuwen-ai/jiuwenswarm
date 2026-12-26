@@ -10,6 +10,7 @@ connects before loading Runtime and shuts down on its first session's EOF.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import logging
 import os
 import time
@@ -21,12 +22,7 @@ from jiuwenswarm.server.ipc.session import IpcSessionSource
 from jiuwenswarm.server.ipc.stream import IpcConnection
 from jiuwenswarm.server.ipc.flow_control import FLOW_CAPABILITY
 from jiuwenswarm.server.worker.dispatcher import WorkerDispatcher
-from jiuwenswarm.server.worker.diagnostics import (
-    LoopBeat,
-    arm_stall_dump,
-    cancel_stall_dump,
-    heartbeat_reply,
-)
+from jiuwenswarm.server.worker.diagnostics import LoopBeat, heartbeat_reply
 from jiuwenswarm.server.worker.gateway_bridge import ConnHolder, WorkerGatewayBridge
 from jiuwenswarm.server.worker.signals import RuntimeSignalSink
 
@@ -74,6 +70,7 @@ def _trace_lifecycle(trace_state: dict[str, Any] | None) -> Any:
 async def serve_worker(socket_path: str, *, host: str, port: int,
                        code_identity_value: str | None = None,
                        session_source: IpcSessionSource | None = None,
+                       before_admission: Callable[[], Callable[[], None] | None] | None = None,
                        trace_state: dict[str, Any] | None = None) -> None:
     from jiuwenswarm.server.runtime.mcp.stdio_ownership import install_stdio_ownership_tracking
 
@@ -82,7 +79,13 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
     bridge = WorkerGatewayBridge(holder)
     beat = LoopBeat()
     dispatcher = WorkerDispatcher(bridge, beat=beat)
-    signals = RuntimeSignalSink(holder, on_ready=dispatcher.mark_ready)
+
+    async def mark_ready() -> None:
+        if before_admission is not None:
+            dispatcher.idle_maintenance = before_admission()
+        await dispatcher.mark_ready()
+
+    signals = RuntimeSignalSink(holder, on_ready=mark_ready)
     server = session_source
     resident_server = None
     if server is None:
@@ -272,7 +275,6 @@ def _install_heartbeat_fast_path(conn: IpcConnection, beat: LoopBeat) -> None:
 
     def respond(message: dict[str, Any]) -> None:
         age = beat.age
-        arm_stall_dump(beat_age=age)
         # Sample before the 30s warning: its watchdog tick can precede the
         # concurrent pong, so the preceding 10/20s pongs must carry attribution.
         context = beat.stall_context() if age >= 5.0 else None
@@ -571,14 +573,12 @@ async def _read_session(conn: IpcConnection, dispatcher: WorkerDispatcher) -> bo
     async def receive() -> bool:
         while True:
             message = await conn.recv()
-            arm_stall_dump()
             if not await dispatcher.handle(message, conn):
                 return False
 
     replies = dispatcher.completion_replies(conn)
     receiver = asyncio.create_task(receive(), name="runtime-ipc-dispatch")
     clean_shutdown = False
-    arm_stall_dump()
     try:
         done, _ = await asyncio.wait({receiver, replies.failure}, return_when=asyncio.FIRST_COMPLETED)
         if receiver in done:
@@ -590,4 +590,3 @@ async def _read_session(conn: IpcConnection, dispatcher: WorkerDispatcher) -> bo
         receiver.cancel()
         await asyncio.gather(receiver, return_exceptions=True)
         await dispatcher.retire_completion_replies(replies.generation, flush=clean_shutdown)
-        cancel_stall_dump()

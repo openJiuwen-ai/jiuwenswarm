@@ -66,6 +66,16 @@ def test_absent_method_stays_available_for_internal_requests() -> None:
     assert request.req_method is None
 
 
+@pytest.mark.parametrize("raw", ["[]", "123", '"x"', "null"])
+def test_non_object_payload_returns_parse_error_wire(raw: str) -> None:
+    """顶层非对象没有可路由字段，须回解析错误帧，而非抛 AttributeError / UnboundLocalError。"""
+    wire = parse_raw_message(raw)
+
+    assert isinstance(wire, dict)
+    assert wire["status"] == "failed"
+    assert wire["response_kind"] == "e2a.error"
+
+
 def test_enterprise_only_methods_are_declared_in_the_enum() -> None:
     assert ENTERPRISE_ONLY_METHODS <= {method.value for method in ReqMethod}
 
@@ -110,8 +120,9 @@ def test_personal_edition_keeps_local_team_methods(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("method", [ReqMethod.TEAM_CREATE, ReqMethod.TEAM_QUOTA_GET])
 async def test_personal_edition_blocks_enterprise_method_before_dispatch(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, method: ReqMethod,
 ) -> None:
     from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
 
@@ -129,7 +140,7 @@ async def test_personal_edition_blocks_enterprise_method_before_dispatch(
     request = AgentRequest(
         request_id="personal-dispatch",
         channel_id="web",
-        req_method=ReqMethod.TEAM_CREATE,
+        req_method=method,
         params={},
     )
 
@@ -138,6 +149,6 @@ async def test_personal_edition_blocks_enterprise_method_before_dispatch(
     )
 
     assert sent[0]["body"]["details"] == {
-        "error": "method not available in personal edition: team.create",
+        "error": f"method not available in personal edition: {method.value}",
         "code": "FORBIDDEN",
     }

@@ -55,8 +55,22 @@ def test_keycloak_hub_failures_keep_only_safe_codes(status, code):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("http_status", "error_code"), [(401, "auth_required"), (403, "publish_forbidden")])
-async def test_keycloak_hub_rejection_is_persisted_by_publish_entry(tmp_path, monkeypatch, http_status, error_code):
+@pytest.mark.parametrize(
+    ("http_status", "error_code", "guidance", "expected"),
+    [
+        (401, "auth_required", None, {}),
+        (403, "publish_forbidden", None, {}),
+        (403, "plugin_type_publish_disabled", "该类型发布已关闭", {}),
+        (400, "invalid_plugin_config", "详情描述超过数据库字段上限（最大 65535 字节）",
+         {"detail_key": "detailBytes", "detail_params": {"limit": "65535"}}),
+        (400, "invalid_skill_md", "SKILL.md frontmatter description 必填且不得为空",
+         {"detail_key": "frontmatterDescription", "detail_params": {}}),
+        (409, "visibility_immutable", "发布新版本时不能修改 Skill 可见性，请沿用现有设置", {}),
+    ],
+)
+async def test_keycloak_hub_rejection_is_persisted_by_publish_entry(
+    tmp_path, monkeypatch, http_status, error_code, guidance, expected
+):
     from jiuwenswarm.common.schema.agent import AgentRequest
     from jiuwenswarm.common.schema.message import ReqMethod
     from jiuwenswarm.server.management.assets import AssetsManagement
@@ -74,7 +88,10 @@ async def test_keycloak_hub_rejection_is_persisted_by_publish_entry(tmp_path, mo
     def reject(request):
         assert request.headers["X-OAuth-Provider"] == "keycloak"
         assert request.headers["traceparent"] == trace
-        return httpx.Response(http_status, json={"detail": {"message": "private Hub response"}})
+        detail = {"message": "private Hub response"}
+        if guidance:
+            detail = {"error": error_code, "message": guidance}
+        return httpx.Response(http_status, json={"detail": detail})
 
     hub_url = "https://hub.example.com"
     publisher = HubPublishClient(base_url=hub_url, transport=httpx.MockTransport(reject))
@@ -119,6 +136,7 @@ async def test_keycloak_hub_rejection_is_persisted_by_publish_entry(tmp_path, mo
         assert record["execution_status"] == "failed"
         assert record["error"] == {
             "code": error_code, "http_status": http_status, "outcome_unknown": False, "retry_after": None,
+            **expected,
         }
     finally:
         await reopened.close()
@@ -197,3 +215,51 @@ async def test_runtime_http_publish_requires_gateway_matching_owner_and_web_chan
     assert request.user_id == owner
     assert request.metadata["traceparent"] == trace
     assert request.is_stream is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["describe", "prepare", "commit", "status", "records", "local-status"])
+async def test_front_http_publish_preserves_gateway_auth_until_supervisor(monkeypatch, operation):
+    from jiuwenswarm.common.schema.agent import AgentResponse
+    from jiuwenswarm.server.agent_http_routes import build_http_app
+    from jiuwenswarm.server.front.http import FrontHTTPServices
+    from jiuwenswarm.server.front.protocol import encode_response
+    from jiuwenswarm.server.front.server import AgentServerFront
+    from jiuwenswarm.server.supervisor.runtime_supervisor import RuntimeSupervisor
+
+    monkeypatch.setenv("TEAM_SKILLS_HUB_AUTH_MODE", "keycloak")
+    monkeypatch.setenv("JIUWENSWARM_GATEWAY_INTERNAL_TOKEN", "synthetic-internal-token")
+    front = AgentServerFront()
+    supervisor = RuntimeSupervisor(front.readiness, forwarder=front.forwarder)
+    front.attach_runtime_backend(supervisor)
+    front.readiness.mark_agent_ready()
+    owner = "fuser_" + "a" * 32
+    body = {"_auth_mode": "keycloak", "_publish_owner": {"iam_user_id": owner}}
+    headers = {"X-User-Id": owner, "X-Channel-Id": "web", "Authorization": "Bearer synthetic-user-token"}
+    internal = "X-Jiuwen-Gateway-Internal"
+    url = f"/api/v1/marketplace/asset-publish/{operation}"
+
+    async def dispatch(reply, request, lock, payload):
+        assert request.user_id == owner
+        assert request.req_method.value == "assets.publish." + operation.replace("-", "_")
+        assert reply.headers == {internal: "synthetic-internal-token"}
+        assert "synthetic-internal-token" not in str(payload)
+        response = AgentResponse(request_id=request.request_id, channel_id="web", ok=True, payload={"accepted": True})
+        wire = encode_response(response, response_id=request.request_id)
+        await front.forwarder.send(wire, ws=reply, send_lock=lock)
+
+    admitted = AsyncMock(side_effect=dispatch)
+    monkeypatch.setattr(supervisor, "_dispatch_admitted_request", admitted)
+    transport = httpx.ASGITransport(app=build_http_app(FrontHTTPServices(front.router)))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        valid = {**headers, internal: "synthetic-internal-token"}
+        response = await client.post(url, json=body, headers=valid)
+        assert response.json()["ok"] is True
+        assert response.json()["data"]["result"] == {"accepted": True}
+
+        for invalid in (headers, {**valid, internal: "incorrect"}, [*valid.items(), (internal, valid[internal])]):
+            response = await client.post(url, json=body, headers=invalid)
+            assert response.json()["error"]["code"] == "AUTH_REQUIRED"
+        response = await client.post(url, json=body, headers={**valid, "X-User-Id": "different-user"})
+        assert response.json()["error"]["code"] == "IDENTITY_MISMATCH"
+    admitted.assert_awaited_once()

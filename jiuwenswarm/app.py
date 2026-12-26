@@ -20,18 +20,23 @@ from jiuwenswarm.dotenv_early import parse_dotenv_early, get_parsed_dotenv, load
 parse_dotenv_early("jiuwenswarm-app")
 
 # --- Now safe to import jiuwenswarm modules ---
+from jiuwenswarm.common._build_config import DISPLAY_NAME
 from jiuwenswarm.common.debug_dump import install_async_dump_handler
 from jiuwenswarm.common.process_supervision import SUPERVISOR_PID_ENV, supervise
+from jiuwenswarm.common.python_process import (
+    HEADLESS_PROCESS_ENV_VAR,
+    resolve_python_command,
+)
 from jiuwenswarm.common.system_plugin_recovery import (
     SystemPluginRecovery,
     begin_system_plugin_recovery_session,
 )
-from jiuwenswarm.common.paths import get_gateway_config_dir
+from jiuwenswarm.common.paths import get_gateway_config_dir, get_env_file, get_launcher_logs_dir
 from jiuwenswarm.common.utils import (
     apply_free_search_runtime_defaults,
     cleanup_stale_openjiuwen_descs,
+    configure_openjiuwen_logging,
     ensure_gateway_config,
-    get_env_file,
     prepare_local_gateway_config,
     prepare_runtime_workspace,
 )
@@ -39,6 +44,10 @@ from jiuwenswarm.common.utils import (
 # Record the parsed dotenv path for subprocess spawning
 _parsed_dotenv_path = get_parsed_dotenv()
 logger = logging.getLogger(__name__)
+
+# 启动器一启动就先配置 agentcore 的日志，必须排在最前面：agentcore 的日志只要用过一次，之后再配置
+# 就只能管到后面的日志。启动器不产生 agentcore 的日志，所以只输出到控制台，不在 logs/launcher/ 下建文件。
+configure_openjiuwen_logging(get_launcher_logs_dir(), output=("console",))
 
 
 cleanup_stale_openjiuwen_descs()
@@ -107,6 +116,10 @@ def main() -> None:
         # Early parsing failed - error was already printed
         raise SystemExit(1)
 
+    from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+    prepare_for_launch()
+
     # gateway 专属配置：config/config-gateway.yaml（get_gateway_config_file），
     # env 注入 config 目录（gateway 子进程读取 <env>/config-gateway.yaml）。
     gateway_config_dir = get_gateway_config_dir()
@@ -161,19 +174,31 @@ def main() -> None:
         "JIUWENSWARM_RECOVERY_SESSION_ID": recovery_session_id,
     }
     gateway_env = child_env.copy()
+    try:
+        from jiuwenswarm.common.file_download_token import inject_file_download_secret_env
+
+        inject_file_download_secret_env(gateway_env, create=True)
+    except Exception:  # noqa: BLE001 - download secret injection must not block startup
+        logger.debug("[SystemPluginRecovery] could not inject file download secret", exc_info=True)
     prepare_local_gateway_config(gateway_env)
     gateway_env.setdefault("JIUWENSWARM_GATEWAY_CONFIG_DIR", str(gateway_config_dir))
+    gateway_env.setdefault("AGENT_GATEWAY_APP_DISPLAY_NAME", DISPLAY_NAME)
     agent_env = {
         key: value
         for key, value in child_env.items()
         if key != "JIUWENSWARM_GATEWAY_CONFIG_DIR"
     }
+    recovery_cmd = resolve_python_command(recovery_cmd, child_env)
+    agent_cmd = resolve_python_command(agent_cmd, agent_env)
+    gateway_cmd = resolve_python_command(gateway_cmd, gateway_env)
     _popen_kwargs: dict = {"env": child_env}
     if os.name != "nt":
         # Own process group per child so a crash respawn can killpg the dead
         # child's lingering descendants (see process_supervision). Ctrl-C and
         # SIGTERM still tear everything down through this supervisor's handlers.
         _popen_kwargs["start_new_session"] = True
+    elif child_env.get(HEADLESS_PROCESS_ENV_VAR) == "1":
+        _popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     gateway_popen_kwargs = {**_popen_kwargs, "env": gateway_env}
     agent_popen_kwargs = {**_popen_kwargs, "env": agent_env}
 

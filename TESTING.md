@@ -73,9 +73,18 @@ uv run pytest tests/unit_tests/ --no-cov
 | `-c` | 生成 HTML 覆盖率报告 |
 | `-v` | 提高输出详细度 |
 | `-p` | 并行执行，需要额外安装 `pytest-xdist` |
+| `--changed` | 配合 `-u`，根据 `UT_BASE_SHA` 选择基线及受影响回归；无法安全映射时回退全量 UT |
 | `-h` | 显示帮助 |
 
 `pytest-xdist` 不在默认依赖中。未安装时，`-p` 回退为串行执行。
+
+选测规则维护在 `scripts/ut_selection.json`：
+
+- 已识别的纯文档变更（包括 `.agents/skills/` 下的 Markdown 及已登记的 AGENTS 文档）运行既定基线测试。
+- 已登记的文档工具、对应测试或文档模块映射 `.agents/agent-docs/architecture/DOCUMENT_MODULE_MAP.yaml` 变更时，运行基线及 `.agents/skills/jw-design/tests/` 下四份实际文档回归。该目录由选测入口显式允许，缺失的回归路径仍触发全量兜底。
+- 选测脚本、配置或其回归变更运行基线及 `test_ut_imports.py`、`test_ut_resources.py`、`test_ut_schedule.py`。
+- 混合变更取所需回归的并集；业务代码继续使用原有映射／导入分析，共享代码、未知路径、共享测试夹具及无效基线仍回退全量 UT。运行时技能资源不按流程文档豁免，不按所有 Markdown 或 `.agents` 文件一概缩减测试。
+- 涉及文档工具／测试目录或上述文档模块映射时，全量兜底同时带上实际文档回归目录，避免 `tests/unit_tests/` 漏掉隐藏目录中的测试；未登记的新工具或测试仍触发全量，已有回归文件删除时运行剩余文档回归，整个目录缺失则由 pytest 报错。
 
 ## 前端测试
 

@@ -8,6 +8,7 @@ import {
   createConversationSession,
   isAlreadyExistsError,
   isRequestTimeoutError,
+  isRuntimeCapacityError,
   parsePersistSessionCommand,
   resolveCreatedSessionId,
 } from '../node_modules/.cache/create-conversation-session/multi-session/state/createConversationSession.js';
@@ -177,6 +178,69 @@ test('only NO_POD_AVAILABLE is retried; other transient-looking errors fail fast
     (error) => error.code === 'SERVICE_UNAVAILABLE',
   );
   assert.equal(calls, 1);
+});
+
+test('runtime capacity errors are recognized with and without the gateway-folded code', () => {
+  // Gateway folds both SCOPE_FULL and NO_POD_AVAILABLE into SERVICE_UNAVAILABLE.
+  const folded = (message) => {
+    const error = new Error(message);
+    error.code = 'SERVICE_UNAVAILABLE';
+    return error;
+  };
+  assert.equal(isRuntimeCapacityError(folded('scope service-1 at concurrency limit (3)')), true);
+  assert.equal(isRuntimeCapacityError(folded('scope service-1 reached max_pods=2')), true);
+  assert.equal(
+    isRuntimeCapacityError(folded('scope service-1 外部供给池已耗尽（routing 模式），请扩容 StatefulSet 并注册新 Pod')),
+    true,
+  );
+  assert.equal(
+    isRuntimeCapacityError(folded('scope service-1 Pod 冷启动中，暂时没有可用 Pod，请稍后再试')),
+    true,
+  );
+  assert.equal(isRuntimeCapacityError({ code: 'SCOPE_FULL' }), true);
+  assert.equal(isRuntimeCapacityError({ code: 'NO_POD_AVAILABLE' }), true);
+});
+
+test('runtime capacity errors exclude other create failures', () => {
+  const unavailable = new Error('AgentServer is unavailable');
+  unavailable.code = 'SERVICE_UNAVAILABLE';
+  assert.equal(isRuntimeCapacityError(unavailable), false);
+  assert.equal(isRuntimeCapacityError({ code: 'JEV_CONFIGURATION_REQUIRED' }), false);
+  assert.equal(isRuntimeCapacityError({ code: 'WORKSPACE_QUOTA_EXCEEDED' }), false);
+  assert.equal(isRuntimeCapacityError(new Error('session.create failed')), false);
+  assert.equal(isRuntimeCapacityError(undefined), false);
+});
+
+test('scope-full is not retried and still reaches the caller as a capacity error', async () => {
+  let calls = 0;
+  const request = async () => {
+    calls += 1;
+    const error = new Error('scope service-1 at concurrency limit (3)');
+    error.code = 'SERVICE_UNAVAILABLE';
+    throw error;
+  };
+  await assert.rejects(
+    () => createConversationSession(request, { create_token: 'scope-full-token' }, fastRetryOptions),
+    (error) => error.code === 'SERVICE_UNAVAILABLE' && isRuntimeCapacityError(error),
+  );
+  assert.equal(calls, 1);
+});
+
+test('cold start is still reported as a capacity error once the retry budget is exhausted', async () => {
+  const request = async () => {
+    const error = new Error('scope service-1 Pod 冷启动中，暂时没有可用 Pod，请稍后再试');
+    error.code = 'SERVICE_UNAVAILABLE';
+    throw error;
+  };
+  await assert.rejects(
+    () =>
+      createConversationSession(
+        request,
+        { create_token: 'cold-exhausted-token' },
+        { ...fastRetryOptions, noPodRetryWindowMs: 0 },
+      ),
+    (error) => isRuntimeCapacityError(error),
+  );
 });
 
 test('NO_POD_AVAILABLE backoff grows 1s→2s and stays at 2s', async () => {

@@ -525,6 +525,11 @@ def _build_agents_config(
             completion_timeout=completion_timeout,
         )
 
+    # A saved or explicitly selected conversation model takes precedence over
+    # the template's Leader model. Other roles keep their own settings.
+    if model_id:
+        agents["leader"]["model"] = deepcopy(default_model)
+
     # Applied after the merge on purpose: a cap written by an older config
     # template must not survive and truncate a long-running leader.
     agents["leader"].update(_LEADER_UNBOUNDED_BUDGET)
@@ -627,8 +632,10 @@ def _build_predefined_members(team_raw: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _resolve_enable_permissions(config_base: dict[str, Any]) -> bool:
-    """Use the global permission switch for every Team runtime."""
-    return bool((config_base.get("permissions") or {}).get("enabled", False))
+    """Mount Team tool checks for full or always-on permission policies."""
+    from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import permission_rail_required
+
+    return permission_rail_required(config_base.get("permissions"))
 
 
 def _apply_swarmflow_budget(spec_dict: dict[str, Any], raw_value: Any) -> None:
@@ -698,7 +705,8 @@ def load_team_spec_dict(
     When ``requested_model_name`` is provided (e.g. from the chat page model
     selector), team members without an explicit ``modes.team.agents.*.model``
     fall back to the matching entry in ``models.defaults`` instead of the
-    first list item. ``login_model_entry`` fills that gap when the selected
+    first list item. A stable ``model_id`` also overrides the Leader's
+    template model. ``login_model_entry`` fills that gap when the selected
     name is a request-scoped login model (not in ``models.defaults``).
     """
     if config_base is None:

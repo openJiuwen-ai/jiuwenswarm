@@ -263,6 +263,7 @@ class PortableRuntime:
                 source_session_id=provision_input.source_session_id,
                 title=provision_input.title,
                 moa_enabled=False,
+                moa_model_enabled=True,
             )
         )
 
@@ -559,6 +560,7 @@ async def test_session_fork_preserves_business_order_and_complete_result() -> No
         "source_session_id": "fork-source",
         "title": "Forked session",
         "moa_enabled": False,
+        "moa_model_enabled": True,
     }
     # session.fork historically does not echo request metadata.
     assert response.metadata is None

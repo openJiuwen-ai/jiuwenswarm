@@ -140,6 +140,22 @@ class SwarmBuildContext(BuildContext):
     config: dict[str, Any] | None = None
     config_is_enterprise_snapshot: bool = False
     skill_retrieval_toolkit: Any = None
+    skill_retrieval_prepare_error: str | None = None
+
+    async def prepare_member_providers(self, spec: Any) -> None:
+        """Prepare discovery only on the derived context of a member that uses it."""
+        from jiuwenswarm.agents.swarm.providers.member_rails import SKILL_RETRIEVAL_PROMPT
+        from jiuwenswarm.agents.swarm.providers.tools import SKILL_RETRIEVAL, prepare_member_toolkit
+
+        providers = [*(spec.rails or ()), *(spec.tools or ())]
+        if any(getattr(item, "type", None) in {SKILL_RETRIEVAL, SKILL_RETRIEVAL_PROMPT} for item in providers):
+            await prepare_member_toolkit(self)
+
+    async def discard_member_providers(self) -> None:
+        """Release a prepared binding if provider assembly fails."""
+        if self.skill_retrieval_toolkit is not None:
+            await self.skill_retrieval_toolkit.aclose()
+            self.skill_retrieval_toolkit = None
 
     def __post_init__(self) -> None:
         """Bridge the cron signal into the SDK's ``BuildContext.extras`` slot.
@@ -252,7 +268,7 @@ class SwarmBuildContext(BuildContext):
             "request_metadata": metadata,
             "mode": self.mode,
             "project_dir": self.project_dir,
-            "trusted_dirs": list(self.trusted_dirs) if self.trusted_dirs else None,
+            "trusted_dirs": list(self.trusted_dirs) if self.trusted_dirs is not None else None,
             "disable_teammate_worktree": self.disable_teammate_worktree,
             "team_id": self.team_id,
             "memory_agent_name": self.memory_agent_name,

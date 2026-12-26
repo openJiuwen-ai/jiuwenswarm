@@ -15,7 +15,9 @@ logger = logging.getLogger(__name__)
 
 
 def _spawn_teammate_bootstrap(stop_event: asyncio.Event, server: object) -> asyncio.Task:
-    from jiuwenswarm.agents.harness.team.remote_member_bootstrap import run_teammate_bootstrap_daemon
+    from jiuwenswarm.agents.harness.team.remote_member_bootstrap import (
+        run_teammate_bootstrap_daemon,
+    )
 
     manager = getattr(server, "get_agent_manager", None)
     return asyncio.create_task(run_teammate_bootstrap_daemon(
@@ -23,17 +25,28 @@ def _spawn_teammate_bootstrap(stop_event: asyncio.Event, server: object) -> asyn
     ))
 
 
-async def _prime_default_web_session(server: object) -> None:
+async def _prime_session_pool(server: object) -> None:
     get_manager = getattr(server, "get_agent_manager", None)
     manager = get_manager() if callable(get_manager) else None
     pool = getattr(manager, "warm_pool", None)
-    if pool is None or not pool.defaults_to_web_work:
+    if pool is None:
         return
     preparation = getattr(server, "_preparation_registry", None)
     if preparation is not None:
         await preparation.wait_minimum_ready()
     # Older Gateways only sync channels with an explicit opt-in.
     await manager.sync_prewarm_channels(["web"])
+
+
+async def _prime_shell_capabilities() -> None:
+    """Fill the process cache used by prompt Rails before the first request."""
+    import sys
+
+    from jiuwenswarm.agents.harness.common.prompt.shell_environment import (
+        get_shell_capabilities,
+    )
+
+    await get_shell_capabilities(sys.platform)
 
 
 async def start_optional_preparation(
@@ -61,7 +74,9 @@ async def start_optional_preparation(
 
     async def prepare_zen() -> bool:
         from jiuwenswarm.server.runtime.opencode_zen import (
-            register_models_ready_callback, set_main_event_loop, warm_zen_free_models,
+            register_models_ready_callback,
+            set_main_event_loop,
+            warm_zen_free_models,
         )
 
         set_main_event_loop(asyncio.get_running_loop())
@@ -100,5 +115,8 @@ async def start_optional_preparation(
     get_manager = getattr(server, "get_agent_manager", None)
     manager = get_manager() if callable(get_manager) else None
     pool = getattr(manager, "warm_pool", None)
-    if not runtime.stop_event.is_set() and getattr(pool, "defaults_to_web_work", False):
-        runtime.spawn(_prime_default_web_session(server), name="default-web-session-prewarm")
+    if not runtime.stop_event.is_set() and (
+        getattr(pool, "defaults_to_web_work", False) or getattr(pool, "warms_full_sessions", False)
+    ):
+        runtime.spawn(_prime_shell_capabilities(), name="shell-capabilities-prewarm")
+        runtime.spawn(_prime_session_pool(server), name="session-pool-prewarm")

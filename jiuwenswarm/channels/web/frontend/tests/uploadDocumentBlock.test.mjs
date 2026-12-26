@@ -9,6 +9,14 @@ import {
   withUploadDocumentBlock,
 } from '../node_modules/.cache/upload-document-block/utils/documentMessage.js';
 
+test('withUploadDocumentBlock uses an english header for an english query', () => {
+  const result = withUploadDocumentBlock('summarize this file', [
+    { filename: 'spec.txt', path: '/uploads/spec.txt' },
+  ]);
+  assert.equal(result, 'summarize this file\n[Uploaded documents]\n@/uploads/spec.txt');
+  assert.equal(stripUploadDocumentBlocks(result), 'summarize this file');
+});
+
 test('withUploadDocumentBlock appends filename and path lines', () => {
   const result = withUploadDocumentBlock('总结这份文档', [
     { filename: 'spec.txt', path: '/uploads/spec.txt' },

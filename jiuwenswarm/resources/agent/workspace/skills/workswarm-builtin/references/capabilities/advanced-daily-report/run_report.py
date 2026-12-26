@@ -21,7 +21,10 @@ from zoneinfo import ZoneInfo
 
 # 尝试从 jiuwenswarm.utils 导入，如果失败则使用环境变量或硬编码路径
 try:
-    from jiuwenswarm.common.utils import get_agent_root_dir, get_env_file
+    from jiuwenswarm.common.paths import (
+        get_agent_root_dir,
+        get_env_file,
+    )
     _has_jiuwenswarm = True
 except ImportError:
     _has_jiuwenswarm = False

@@ -22,7 +22,7 @@ from jiuwenswarm.runtime.cron.models import (
 from jiuwenswarm.agents.harness.common.tools.cron.cron_tools import CronToolRoute, CronTools
 from jiuwenswarm.common.schema.message import Message, ReqMethod
 from jiuwenswarm.common.scheduled_task_policy import is_scheduled_task_supported
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 from jiuwenswarm.common.host_services import send_runtime_wake
 
 
@@ -365,9 +365,12 @@ class _CronToolsCronBackend(CronToolBackend):
         return self._to_backend_job(job)
 
     async def delete_job(self, job_id: str) -> bool:
-        # AgentServer→Gateway mutation is asynchronous; True means the delete
-        # request has been submitted to Gateway (single source of truth).
-        return bool(await self._with_route(None, self._cron_tools.delete_job(job_id)))
+        return await self._with_route(None, self._cron_tools.delete_job(job_id))
+
+    async def delete_job_receipt(self, job_id: str) -> dict[str, Any]:
+        # A receipt, not a bool: on a transport without acknowledgements the delete
+        # is only submitted, and the job may still exist until Gateway persists it.
+        return await self._with_route(None, self._cron_tools.delete_job_receipt(job_id))
 
     async def toggle_job(self, job_id: str, enabled: bool) -> dict[str, Any]:
         job = await self._with_route(None, self._cron_tools.toggle_job(job_id, enabled))

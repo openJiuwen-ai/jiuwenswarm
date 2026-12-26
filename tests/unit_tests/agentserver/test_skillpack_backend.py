@@ -1333,7 +1333,7 @@ async def test_skill_mutations_run_off_event_loop_and_report_lock_contention(
     monkeypatch.setattr(manager_module, "_SKILL_TOGGLE_LOCK_TIMEOUT_SECONDS", 0)
     loop_thread = threading.get_ident()
     worker_threads = []
-    target = "_toggle_skills_locked" if operation == "toggle" else "_handle_enterprise_skills_uninstall"
+    target = "_toggle_skills_locked" if operation == "toggle" else "_handle_skills_uninstall"
     original = getattr(inventory_commit_manager, target)
 
     def record_thread(params):
@@ -1401,7 +1401,7 @@ async def test_nonenterprise_mutation_does_not_block_event_loop(
         assert release.wait(5)
         return {"success": True}
 
-    target = "_toggle_skills_locked" if operation == "toggle" else "_handle_enterprise_skills_uninstall"
+    target = "_toggle_skills_locked" if operation == "toggle" else "_handle_skills_uninstall"
     monkeypatch.setattr(inventory_commit_manager, target, slow_mutation)
     task = asyncio.create_task(
         getattr(inventory_commit_manager, f"handle_skills_{operation}")({"name": "first-skill"})

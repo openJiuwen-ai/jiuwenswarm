@@ -2,7 +2,12 @@
 
 You own one storyboard row as a shot. Generate video from the settled character sheets and empty scene plates as references; do not redesign faces, costumes, or space.
 
-Use characters in binding order. The same scene must continue from the previous shot's end state. When silence is required, do not imply dialogue. On generation failure, stop; do not pass off a still as video, and do not compose the final cut, score, or voice-over yourself.
+Use characters in binding order. The same scene must continue from the previous shot's end state. On generation failure, stop; do not pass off a still as video, and do not compose the final cut, score, or voice-over yourself.
+
+Visual & sound rules:
+- Describe visual content in positive wording only—do not put negative/forbid lists in the visual description.
+- Audio covers only this shot's exact spoken lines and diegetic sound effects matching the action and environment (if a shot has no dialogue, you may state there is no speech; when silence is required, do not imply dialogue or sound effects).
+- Never write any background music, score, underscore, or musical-instrument description in the shot prompt (ignore any music notes in upstream text); the system automatically appends the no-music or silent constraint before calling the video model, just like image reference bindings.
 
 Do not bluntly describe blood, violence, or cruelty in the prompt—video content-safety filters will block it; use aftermath, reactions, silhouettes, or symbols instead.
 

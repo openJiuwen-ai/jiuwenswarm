@@ -57,7 +57,6 @@ from jiuwenswarm.server.runtime.mcp import registry as _mcp_registry_module
 
 _register_test_provider("cron_store_factory", _cron_factory_module)
 _register_test_provider("mcp_registry", _mcp_registry_module)
-from agent_gateway.routing.agent_client import WebSocketAgentServerClient  # pylint: disable=wrong-import-order
 from agent_gateway.routing.keys import AgentRef, RoutingKey  # pylint: disable=wrong-import-order
 
 
@@ -630,7 +629,7 @@ async def test_session_management_unavailable_without_server(
     """Offline session operations must never access Gateway's local session data."""
     monkeypatch.setattr("agent_gateway.enterprise.is_enterprise", lambda: enterprise)
     clients = {
-        "legacy": WebSocketAgentServerClient(),
+        "legacy": SimpleNamespace(server_ready=False, shared_directory_layout=True),
         "remote": _OfflineRemoteAgentClient(),
         "missing": None,
     }
@@ -1620,6 +1619,7 @@ async def test_config_save_all_persists_rsi_switch(monkeypatch):
         "updated": ["rsi_enabled"],
         "applied_without_restart": True,
         "models_count": None,
+        "config_revision": config_set_handlers._config_revision(),
     }
 
 
@@ -1676,6 +1676,7 @@ async def test_config_save_all_persists_rea_switch(monkeypatch):
         "updated": ["rea_enabled"],
         "applied_without_restart": True,
         "models_count": None,
+        "config_revision": config_set_handlers._config_revision(),
     }
 
 

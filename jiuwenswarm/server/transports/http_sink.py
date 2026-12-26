@@ -47,21 +47,12 @@ def chunk_to_dict(chunk: AgentResponseChunk, *, sequence: int) -> dict[str, Any]
 
 
 def _annotate_model_error(payload: dict[str, Any], session_id: str | None) -> None:
-    if payload.get("code"):
-        return
     try:
-        from jiuwenswarm.common.auth.apig import classify_model_error
-        from jiuwenswarm.common.auth.login_credentials import session_uses_login_model
+        from jiuwenswarm.common.auth.chat_model_errors import annotate_chat_model_error
 
-        code = classify_model_error(
-            str(payload.get("error") or ""),
-            login_model=session_uses_login_model(session_id),
-        )
+        annotate_chat_model_error(payload, session_id)
     except Exception:  # noqa: BLE001 — 分类失败不该影响错误本身的上报
         return
-    if code:
-        payload["code"] = code
-        payload["upstream"] = True
 
 
 class _QuietKeepalive:
@@ -182,6 +173,12 @@ class SSESink:
         if self._closed:
             return False
         if self._terminal_frame is not None:
+            # Front can publish the committed projection after the Worker EOF.
+            # Only the transport marker is deferred, never the state frame.
+            payload = chunk.payload or {}
+            revision = payload.get("runtime_state_revision", (chunk.metadata or {}).get("runtime_state_revision"))
+            if payload.get("event_type") == "chat.processing_status" and type(revision) is int:
+                await self._emit(chunk_to_dict(chunk, sequence=sequence))
             return True
         frame = chunk_to_dict(chunk, sequence=sequence)
         if self._defer_terminal and chunk.is_complete:
@@ -300,17 +297,25 @@ async def deliver_runtime_event(
             )
         return True
     if not event.ok and event_type == "runtime.error":
-        error_value = event.payload.get("error") if isinstance(event.payload, dict) else None
+        source = event.payload if isinstance(event.payload, dict) else {}
+        error_value = source.get("error")
+        payload: dict[str, Any] = {
+            "error": str(error_value if error_value is not None else "Runtime execution failed"),
+        }
+        # Enterprise preset registration failures travel on this unary frame.
+        # Keep the code and names so the browser can turn those switches off.
+        code = source.get("code")
+        if isinstance(code, str) and code:
+            payload["code"] = code
+        mcp_names = source.get("mcp_names")
+        if isinstance(mcp_names, list) and all(isinstance(name, str) and name.strip() for name in mcp_names):
+            payload["mcp_names"] = list(mcp_names)
         await sink.send_response(
             AgentResponse(
                 request_id=event.request_id,
                 channel_id=event.channel_id,
                 ok=False,
-                payload={
-                    "error": str(
-                        error_value if error_value is not None else "Runtime execution failed"
-                    )
-                },
+                payload=payload,
                 metadata=getattr(event, "metadata", None),
             )
         )

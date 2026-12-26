@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from importlib import import_module
 import threading
 import time
@@ -54,6 +55,23 @@ def test_session_lists_skip_prewarm_marker_directory(sessions_dir: Path) -> None
 
 def _read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_legacy_evaluation_session_reads_as_normal(sessions_dir):
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        get_session_metadata,
+        normalize_switchable_session_mode,
+    )
+
+    session_dir = sessions_dir / "legacy-evaluation"
+    session_dir.mkdir()
+    path = session_dir / "metadata.json"
+    path.write_text(json.dumps({"mode": "minimal", "work_mode": "code"}), encoding="utf-8")
+
+    assert get_session_metadata(session_dir.name, enable_writeback=False)["mode"] == "normal"
+    assert _read_json(path)["mode"] == "minimal"
+    assert normalize_switchable_session_mode("normal") is None
+    assert normalize_switchable_session_mode("minimal") is None
 
 
 @pytest.mark.parametrize("backend", ["server.runtime"])
@@ -161,6 +179,15 @@ class TestAutoTitle:
 
         text = "请解释“【上传文档】”这个词在普通文本中的含义"
         assert _auto_title(text) == text
+
+    @staticmethod
+    def test_strips_english_upload_and_asset_headers():
+        from jiuwenswarm.server.runtime.session.session_metadata import _auto_title
+
+        assert _auto_title("summarize\n[Uploaded documents]\n@/x/a.pdf") == "summarize"
+        assert _auto_title("[Uploaded documents]\n@/uploads/todo.json") == "todo.json"
+        assert _auto_title("use the fox\n\n[Referenced assets]\n@fox = C:/a/fox.png (image)") == "use the fox"
+        assert _auto_title("用一下狐狸\n\n[引用素材]\n@fox = C:/a/fox.png (image)") == "用一下狐狸"
 
 
 @pytest.mark.parametrize("initialized", [True, False], ids=["existing-session", "implicit-create"])
@@ -1989,15 +2016,17 @@ class TestSyncChatRequestMetadata:
 
     @staticmethod
     def test_creates_metadata_when_missing(sessions_dir, clean_model_env):
-        """不先 init，直接 _sync → 经 sync 兜底新建分支创建"""
+        """不先 init，直接 _sync → 聊天轮次经 sync 兜底新建分支创建"""
         from jiuwenswarm.server.agent_ws_server import _sync_chat_request_metadata
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
         )
+        from jiuwenswarm.common.schema.message import ReqMethod
 
         req = _make_agent_request(
             params={"model_name": "glm-5", "mode": "code", "project_dir": "E:\\newproj"},
             session_id="s_new",
+            req_method=ReqMethod.CHAT_SEND,
         )
         effective = _sync_chat_request_metadata(
             req, "E:\\newproj", "code", explicit_mode_provided=True
@@ -2090,18 +2119,15 @@ class TestSyncChatRequestMetadata:
 
         复现场景：前端拿一个未持久化的临时 session_id 去查 skills.list，
         结果在 agent/sessions 下出现一个只含 metadata.json 的空会话目录。
-        根因：sync 兜底新建分支无条件 mkdir。修复后：is_chat_turn=False 时
-        仍走兜底新建（保留 channel_id 等字段语义），但时间字段不刷新。
-        本用例聚焦「只读 RPC 不该走到 sync」——由 _is_stateless_method_request 短路保证，
-        此处补一层存储层兜底契约：即便只读 RPC 误走到 sync，时间字段也不得被改。
+        根因：sync 兜底新建分支无条件 mkdir。除路由层 `_is_stateless_method_request`
+        短路外，存储层同样不得为非聊天轮次兜底新建会话（GitCode #8868：网关用
+        ``sess_*`` 临时 key 路由无会话 RPC，兜底新建的会话会以"未命名对话"出现在
+        侧边栏）。
         """
         from jiuwenswarm.server.agent_ws_server import _sync_chat_request_metadata
-        from jiuwenswarm.server.runtime.session.session_metadata import (
-            get_session_metadata,
-        )
         from jiuwenswarm.common.schema.message import ReqMethod
 
-        # 不预先 init → 触发 sync 兜底新建分支
+        # 不预先 init → 过去会触发 sync 兜底新建分支
         req = _make_agent_request(
             params={},
             session_id="ghost_readonly",
@@ -2110,14 +2136,8 @@ class TestSyncChatRequestMetadata:
         _sync_chat_request_metadata(req, None, "agent")
         _drain_queue()
 
-        # 兜底新建会建目录（这是 sync 的既定行为，本修复不动该分支），
-        # 但只读 RPC 不应刷新时间到「现在」——last_user_message_at 应等于 created_at，
-        # 而非 chat 时刻。这里只断言只读语义：mode/model 不被默认推断值腐蚀。
-        meta = get_session_metadata("ghost_readonly")
-        assert meta["mode"] == "unknown", \
-            "只读 RPC 未显式携带 mode → 不得用默认推断值腐蚀磁盘 mode"
-        assert meta["model"] == "", \
-            "只读 RPC 未显式携带 model → 不得用进程默认值腐蚀磁盘 model"
+        assert not (sessions_dir / "ghost_readonly").exists(), \
+            "只读 RPC 不得为尚不存在的 session_id 兜底新建会话目录"
 
 
 # ===========================================================================
@@ -2540,15 +2560,13 @@ class TestLazyMigrationOnRead:
         # 准备 project_store: 创建一个有路径的项目
         root = tmp_path / "agent"
         root.mkdir()
-        project_dir = tmp_path / "legacy_app"
-        project_dir.mkdir()
         monkeypatch.setattr(
             "jiuwenswarm.server.runtime.session.project_store.get_agent_root_dir",
             lambda: root,
         )
         from jiuwenswarm.server.runtime.session import project_store
         project_store.invalidate_cache()
-        proj = project_store.create_project("P", str(project_dir))
+        proj = project_store.create_project("P", "E:\\legacy_app")
 
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
@@ -2559,7 +2577,7 @@ class TestLazyMigrationOnRead:
         sdir = sessions_dir / "s_legacy"
         sdir.mkdir()
         (sdir / "metadata.json").write_text(
-            json.dumps({"session_id": "s_legacy", "project_dir": str(project_dir)}),
+            json.dumps({"session_id": "s_legacy", "project_dir": "E:\\legacy_app"}),
             encoding="utf-8",
         )
         _METADATA_CACHE.pop("s_legacy", None)
@@ -2568,7 +2586,7 @@ class TestLazyMigrationOnRead:
         _drain_queue()
         assert data["project_id"] == proj.project_id
         # project_dir 保留不变
-        assert data["project_dir"] == str(project_dir)
+        assert data["project_dir"] == "E:\\legacy_app"
         # 写盘后磁盘也有 project_id
         assert _read_json(sdir / "metadata.json")["project_id"] == proj.project_id
 
@@ -2846,6 +2864,7 @@ class TestIdentityPreservation:
         }
         empties: list[str] = []
         stop = threading.Event()
+        first_read = threading.Event()
 
         def reader():
             while not stop.is_set():
@@ -2860,14 +2879,22 @@ class TestIdentityPreservation:
                     continue
                 if not raw.strip():
                     empties.append("empty")
+                first_read.set()
+                if os.name == "nt":
+                    # A pathlib reader denies rename while its handle is open.
+                    # Give the writer a turn before reopening the same file.
+                    stop.wait(0.001)
 
         t = threading.Thread(target=reader, daemon=True)
         t.start()
-        for i in range(60):
-            big["message_count"] = i
-            sm._write_metadata_sync("sess_identity", big)
-        stop.set()
-        t.join(timeout=3)
+        try:
+            assert first_read.wait(timeout=3)
+            for i in range(60):
+                big["message_count"] = i
+                sm._write_metadata_sync("sess_identity", big)
+        finally:
+            stop.set()
+            t.join(timeout=3)
 
         assert empties == [], f"observed {len(empties)} empty/missing reads: write is not atomic"
 
@@ -3732,7 +3759,7 @@ def test_session_language_is_fixed_on_first_turn(sessions_dir, monkeypatch):
         bind_preferred_language_memo,
     )
     from jiuwenswarm.server.runtime.agent_adapter.interface import (
-        _resolve_session_language,
+        get_session_language,
     )
     from jiuwenswarm.server.runtime.session import session_history
     from jiuwenswarm.server.runtime.session.session_metadata import (
@@ -3755,20 +3782,20 @@ def test_session_language_is_fixed_on_first_turn(sessions_dir, monkeypatch):
 
     meta = get_session_metadata("lang-fixed", cache_bust=True)
     assert meta["session_language"] == "zh"
-    assert _resolve_session_language("lang-fixed", "en") == "zh"
+    assert get_session_language("lang-fixed") == "zh"
 
 
 def test_resolve_session_language_is_read_only(sessions_dir, monkeypatch):
     """入口解析不得产生 metadata 写副作用（issue 7491 CI 回归）。"""
     from jiuwenswarm.server.runtime.agent_adapter.interface import (
-        _resolve_session_language,
+        get_session_language,
     )
     from jiuwenswarm.server.runtime.session import session_metadata as sm
 
     writes: list[dict] = []
     monkeypatch.setattr(sm, "update_session_metadata", lambda **kw: writes.append(kw))
 
-    assert _resolve_session_language("lang-readonly", "en") == "en"
+    assert get_session_language("lang-readonly") is None
     assert writes == []
     assert not (sessions_dir / "lang-readonly" / "metadata.json").exists()
 

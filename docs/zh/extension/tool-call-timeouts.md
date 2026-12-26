@@ -1,6 +1,6 @@
 # 配置工具调用超时
 
-在 `.jiuwenswarm/config.yaml` 中只写需要调整的工具。修改后重建 agent 或重启服务。
+在用户数据目录下的 `config/config.yaml`（默认 `~/.jiuwenswarm/config/config.yaml`）中只写需要调整的设置。修改后重建 agent 或重启服务。
 
 ```yaml
 react:
@@ -15,6 +15,9 @@ react:
     general_agent:
       task_timeout_s: 600
       turn_timeout_s: 1800
+    browser_agent:
+      simple_task_timeout_s: 900
+      complex_task_timeout_s: 1800
 ```
 
 | 配置 | 实际效果 |
@@ -24,6 +27,9 @@ react:
 | `mcp.example_server.long_query: 120` | 通信最多等 120 秒，框架外层最多等 132 秒。其余 12 秒用于清理和返回。 |
 | `general_agent.task_timeout_s: 600` | 用 `task_tool` 调用该类型子 agent 时，整个子任务最多 600 秒。 |
 | `general_agent.turn_timeout_s: 1800` | 用 `subagent_spawn` 创建该类型子 agent 后，每轮工作最多 1800 秒。 |
+| `browser_agent.simple_task_timeout_s` / `complex_task_timeout_s` | 同一浏览器任务的总秒数，省略或填 `null` 分别使用 300 / 600 秒。上例为自部署模型调整到 15 / 30 分钟。 |
+
+浏览器在首次派发时选定预算；启动、模型推理、工具执行以及等待续跑的间隔都计时。一次定向续跑只使用剩余时间，不会重新获得一份预算。显式设置的更短父任务期限或浏览器整体 `task_timeout_s` 仍然有效。提高这两个值不会更改单次模型请求、Playwright 动作或其他子代理的超时。
 
 `tools` 下的名称是 `ToolCard.name`。MCP 使用配置中的服务名称和 MCP 原始工具名称，不需要加 `mcp_` 前缀。`general_agent` 对应运行时的 `general-purpose`；其他子 agent 按实际类型名称填写。
 

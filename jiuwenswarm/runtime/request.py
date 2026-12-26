@@ -21,6 +21,7 @@ from agent_gateway.common.mode_matrix import (
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
 from e2a.constants import E2A_MODEL_AUTH_PARAM_KEY
 
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 from jiuwenswarm.common.login_model_name import qualify_login_model_name
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
@@ -264,8 +265,21 @@ def sync_chat_request_metadata(
             legacy_persist_session = False
     try:
         from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_metadata,
             sync_session_request_metadata,
         )
+
+        if not is_chat_turn and not get_session_metadata(
+            session_id, cache_bust=True, enable_writeback=False,
+        ):
+            # A read-only RPC must never conjure a Session. The Gateway routes
+            # session-less methods (``updater.check`` and other extension RPCs)
+            # with a temporary key (``sess_*``/``webhttp_*``), and the implicit
+            # creation fallback below would persist an empty, untitled session
+            # for it that the sidebar then lists as an unnamed conversation.
+            # Only chat turns may create implicitly; an existing session keeps
+            # its field synchronization.
+            return project_dir
 
         return sync_session_request_metadata(
             session_id=session_id,
@@ -302,6 +316,8 @@ def resolve_agent_request_mode(
 ) -> tuple[str, str | None, str]:
     """Resolve a mode into manager mode, sub-mode, and canonical mode."""
     mode_text = canonicalize_mode_text(raw_mode)
+    if is_normal_mode(mode_text):
+        return NORMAL_MODE, None, NORMAL_MODE
 
     # Three-segment canonical values already encode both profile and state.
     # They must not be folded again through a supplemented ``work_mode``.
@@ -367,6 +383,13 @@ def resolve_request_runtime_mode(
 ) -> ResolvedMode:
     """Resolve the complete Runtime mode for a request."""
     params = request.params if isinstance(request.params, dict) else {}
+    return resolve_runtime_mode(params, work_mode=work_mode)
+
+
+def resolve_runtime_mode(params: dict[str, Any], *, work_mode: Any = None) -> ResolvedMode:
+    """Resolve Swarm modes before delegating the product matrix to Gateway."""
+    if is_normal_mode(params.get("mode")):
+        params = {**params, "mode": NORMAL_MODE}
     return resolve_request_mode(
         params,
         resolve_agent_request_mode,
@@ -683,8 +706,6 @@ async def cancel_request(
             project_dir=project_dir,
             sub_mode=sub_mode,
         )
-    elif agent is None:
-        agent = None
 
     if agent is None:
         agent = agent_manager.get_agent_nowait(

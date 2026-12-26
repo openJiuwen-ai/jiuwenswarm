@@ -21,6 +21,7 @@ import agent_gateway
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GATEWAY_ROOT = Path(agent_gateway.__file__).resolve().parent
+GATEWAY_ATTACHMENT_SAFETY_PY = GATEWAY_ROOT / "common" / "attachment_safety.py"
 DESKTOP_APP_PY = REPO_ROOT / "jiuwenswarm" / "channels" / "desktop" / "desktop_app.py"
 MAIN_CJS = REPO_ROOT / "jiuwenswarm" / "channels" / "desktop" / "electron" / "main.cjs"
 PRELOAD_CJS = REPO_ROOT / "jiuwenswarm" / "channels" / "desktop" / "electron" / "preload.cjs"
@@ -386,10 +387,17 @@ def test_base_ports_match() -> None:
         )
 
 
-def test_startup_timeout_matches() -> None:
+def test_startup_timeout_default_covers_python_budget() -> None:
+    """Electron defaults to 300s (overridable via env) and stays above desktop_app's 120s."""
     python_seconds = _py_literal(_desktop_app_assignments()["STARTUP_TIMEOUT_SECONDS"])
-    electron_ms = _js_number_const(_read(MAIN_CJS), "STARTUP_TIMEOUT_MS")
-    assert electron_ms == python_seconds * 1000
+    expression = _js_const(_read(MAIN_CJS), "STARTUP_TIMEOUT_MS")
+    match = re.fullmatch(
+        r"envPositiveIntMs\('WORKSWARM_STARTUP_TIMEOUT_MS', ([0-9_]+)\)", expression
+    )
+    assert match, f"unexpected STARTUP_TIMEOUT_MS expression: {expression!r}"
+    electron_default_ms = _js_number(match.group(1))
+    assert electron_default_ms == 300_000
+    assert electron_default_ms >= python_seconds * 1000
 
 
 def test_port_scan_range_matches() -> None:
@@ -504,21 +512,11 @@ def test_file_picker_whitelists_match() -> None:
     assert electron_forbidden == python_forbidden
     python_max_image = _py_literal(_desktop_app_assignments()["MAX_IMAGE_BYTES"])
     assert _js_number_const(main_source, "MAX_IMAGE_PICK_BYTES") == python_max_image
-    # desktop_app 与 file_picker 的同形常量也互相钉住, 防止 Python 内部漂移。
-    for name in (
-        "ATTACHMENT_DIALOG_EXTENSIONS",
-        "IMAGE_EXTENSIONS",
-        "FORBIDDEN_DOCUMENT_EXTENSIONS",
-        "MAX_IMAGE_BYTES",
-    ):
-        if name == "ATTACHMENT_DIALOG_EXTENSIONS":
-            assert list(_py_assignment_value(FILE_PICKER_PY, name)) == list(python_attachments)
-        elif name == "IMAGE_EXTENSIONS":
-            assert _py_assignment_value(FILE_PICKER_PY, name) == python_images
-        elif name == "FORBIDDEN_DOCUMENT_EXTENSIONS":
-            assert _py_assignment_value(FILE_PICKER_PY, name) == python_forbidden
-        else:
-            assert _py_assignment_value(FILE_PICKER_PY, name) == python_max_image
+    desktop_attachments = _py_literal(_desktop_app_assignments()["ATTACHMENT_DIALOG_EXTENSIONS"])
+    assert list(desktop_attachments) == electron_attachments
+    assert _py_assignment_value(FILE_PICKER_PY, "IMAGE_EXTENSIONS") == python_images
+    assert _py_assignment_value(FILE_PICKER_PY, "MAX_IMAGE_BYTES") == python_max_image
+    assert _py_assignment_value(GATEWAY_ATTACHMENT_SAFETY_PY, "FORBIDDEN_DOCUMENT_EXTENSIONS") == python_forbidden
 
 
 def test_desktop_env_flag_matches() -> None:
@@ -641,6 +639,16 @@ def test_electron_build_bundles_runtime_into_backend_dir() -> None:
     ), "build-exe.ps1 的 node-runtime 落地目录漂移(应为 dist 根目录=后端 exe 目录)"
 
 
+def test_electron_builds_ship_ptc_runtime_helper_on_windows_and_macos() -> None:
+    """Both Electron builders must ship the helper required by main.cjs."""
+    windows_source = _read(BUILD_ELECTRON_PS1)
+    macos_source = _read(BUILD_ELECTRON_SH)
+    assert 'Copy-Item -Path (Join-Path $DesktopDir "ptc_runtime.cjs") -Destination $AppDir -Force' in windows_source
+    assert 'Join-Path $AppDir "ptc_runtime.cjs"' in windows_source
+    assert 'cp "$DESKTOP_DIR/ptc_runtime.cjs" "$APP_DIR/"' in macos_source
+    assert "REQUIRED_FILES=(main.cjs ptc_runtime.cjs" in macos_source
+
+
 def test_windows_electron_installs_runtime_before_validating_executable() -> None:
     """干净 checkout 必须先安装桌面依赖, 再解析并硬校验 electron.exe。"""
     source = _read(BUILD_ELECTRON_PS1)
@@ -706,7 +714,10 @@ def test_windows_electron_signs_payload_installer_and_uninstaller() -> None:
     payload_sign_index = source.index("Invoke-CodeSigning", rcedit_end_index)
     iscc_index = source.index("& $Iscc @IsccArguments")
     verify_index = source.index("Assert-ValidEmbeddedSignature", iscc_index)
-    assert icon_index < payload_sign_index < iscc_index < verify_index
+    stage = source.index("--stage $WheelStage")
+    repack = source.index("--repack $WheelStage")
+    probe = source.index("verify_ptc_bundle.py")
+    assert icon_index < stage < payload_sign_index < repack < probe < iscc_index < verify_index
     assert "$BatchSize = 20" in source
     assert "Invoke-SignToolBatchVerification" in source
     assert "-ForceResignPaths @($ShellExePath)" in source
@@ -924,7 +935,7 @@ def test_macos_electron_build_has_distribution_signing_pipeline() -> None:
         'codesign --force --sign "$SIGN_IDENTITY" "$DMG_PATH"'
     )
     assert assemble_index < app_sign_index < dmg_create_index < dmg_sign_index
-    assert source.count("xcrun notarytool submit") == 2, (
+    assert source.count("submit_for_notarization ") == 2, (
         "Electron release must notarize both the assembled app and final DMG"
     )
     assert 'xcrun stapler validate "$APP_BUNDLE"' in source
@@ -936,8 +947,8 @@ def test_macos_electron_build_has_distribution_signing_pipeline() -> None:
 def test_macos_electron_build_locks_python_dependencies_and_requires_icon() -> None:
     """DMG builds preserve uv.lock and fail instead of shipping Electron branding."""
     source = _read(BUILD_ELECTRON_SH)
-    dependency_sync = source.index("uv sync", source.index("[1/6]"))
-    assert "uv sync --locked --extra dev" in source
+    dependency_sync = source.index("uv sync --locked --extra dev", source.index("[1/6]"))
+    assert "uv run --no-sync python scripts/build_tui.py --target current" in source[dependency_sync:]
     assert 'if [ ! -f "$ICON_PATH" ]; then' in source
     assert "ERROR: required macOS icon is missing" in source
 

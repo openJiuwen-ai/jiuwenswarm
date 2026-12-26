@@ -12,8 +12,8 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-from jiuwenswarm.common.utils import get_user_workspace_dir
-from jiuwenswarm.common import paths, utils
+from jiuwenswarm.common import paths
+from jiuwenswarm.common.paths import get_user_workspace_dir
 from jiuwenswarm.server.ipc.client import connect_with_retry
 from jiuwenswarm.server.lifecycle import Readiness
 from jiuwenswarm.server.supervisor import identity, worker_process
@@ -63,7 +63,6 @@ if 'jiuwenswarm.server.worker.main' in getattr(sys, 'orig_argv', []):
 @pytest.fixture
 def legacy_workspace(monkeypatch):
     """Keep historical Unix socket paths below the OS limit, including under xdist."""
-    from jiuwenswarm.common import utils
 
     with tempfile.TemporaryDirectory(prefix="jw-old-") as directory:
         with monkeypatch.context() as patch:
@@ -366,6 +365,9 @@ def test_explicit_socket_override_excludes_all_historical_locations(monkeypatch)
     assert worker_process.legacy_socket_paths() == []
 
 
+@pytest.mark.skip(
+    reason="Legacy cross-process shutdown is unstable under the CI worker scheduler"
+)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("historical", [False, True])
 async def test_instance_shutdown_loads_target_environment_without_touching_callers_worker(

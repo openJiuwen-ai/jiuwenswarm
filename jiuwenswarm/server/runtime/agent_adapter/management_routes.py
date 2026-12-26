@@ -20,7 +20,6 @@ _SKILL_ROUTES: dict[ReqMethod, str] = {
     ReqMethod.SKILLS_TOGGLE: "handle_skills_toggle",
     ReqMethod.SKILLS_MARKETPLACE_LIST: "handle_skills_marketplace_list",
     ReqMethod.SKILLS_INSTALL: "handle_skills_install",
-    ReqMethod.SKILLS_ENTERPRISE_INSTALL: "handle_skills_web_install",
     ReqMethod.SKILLS_PACK_MEMBER_INSTALL: "handle_skills_pack_member_install",
     ReqMethod.SKILLS_UNINSTALL: "handle_skills_uninstall",
     ReqMethod.SKILLS_UNINSTALL_BATCH: "handle_skills_uninstall_batch",
@@ -80,6 +79,19 @@ _SKILL_ROUTES: dict[ReqMethod, str] = {
     ReqMethod.SKILLS_UPDATES_CHECK: "handle_skills_updates_check",
     ReqMethod.SKILLS_UPDATE: "handle_skills_update",
 }
+
+# Source SPI reads the in-process registry. Enterprise bindings live in
+# source_config and are otherwise applied on first chat, so these handlers
+# must hydrate the registry from the current request identity first.
+_SKILL_SOURCE_ENSURE_HANDLERS: frozenset[str] = frozenset(
+    {
+        "handle_skills_source_providers",
+        "handle_skills_source_search",
+        "handle_skills_source_install",
+        "handle_skills_updates_check",
+        "handle_skills_update",
+    }
+)
 
 _SESSION_ASSET_ROUTES: dict[ReqMethod, str] = {
     ReqMethod.SESSION_ASSETS_LIST: "handle_session_assets_list",
@@ -145,6 +157,7 @@ _PACKAGE_ROUTES: dict[ReqMethod, str] = {
     ReqMethod.AGENT_GROUPS_FILE_LIST: "list_agent_group_files",
     ReqMethod.AGENT_GROUPS_FILE_READ: "read_agent_group_file",
     ReqMethod.AGENT_GROUPS_CREATE: "create_agent_group",
+    ReqMethod.AGENT_GROUPS_UPDATE: "update_agent_group",
     ReqMethod.AGENT_GROUPS_IMPORT_LOCAL: "import_agent_group",
     ReqMethod.AGENT_GROUPS_INSTALL: "install_agent_group",
     ReqMethod.AGENT_GROUPS_UNINSTALL: "uninstall_agent_group",
@@ -174,6 +187,7 @@ _AGENT_GROUP_PACKAGE_METHODS: frozenset[ReqMethod] = frozenset(
         ReqMethod.AGENT_GROUPS_FILE_LIST,
         ReqMethod.AGENT_GROUPS_FILE_READ,
         ReqMethod.AGENT_GROUPS_CREATE,
+        ReqMethod.AGENT_GROUPS_UPDATE,
         ReqMethod.AGENT_GROUPS_IMPORT_LOCAL,
         ReqMethod.AGENT_GROUPS_INSTALL,
         ReqMethod.AGENT_GROUPS_UNINSTALL,

@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Iterable, Protocol
 
 from agent_gateway.enterprise.team.quota_policy import OwnerIdentity
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 
 # ---------------------------------------------------------------------------
 # Status vocab (kept as plain strings so wire payloads need no mapping)

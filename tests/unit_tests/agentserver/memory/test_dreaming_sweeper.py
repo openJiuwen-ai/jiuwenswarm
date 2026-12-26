@@ -19,6 +19,7 @@ Tests cover:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -731,6 +732,45 @@ class TestLoadExistingSummary:
                          output_dir=str(output_dir), mode="code")
         result = sweeper.load_existing_summary()
         assert "- 知识点X" in result
+
+
+# ===========================================================================
+# Logging regressions: exception details must reach the log record
+# ===========================================================================
+
+@pytest.mark.skipif(not _DREAMING_AVAILABLE, reason="openjiuwen dreaming module is not available")
+class TestLoggingFormatArguments:
+    @staticmethod
+    def test_unreadable_consolidated_file_logs_exception(tmp_path, caplog):
+        output_dir = tmp_path / "coding_memory"
+        output_dir.mkdir()
+        (output_dir / "consolidated_broken.md").mkdir()
+        sweeper = Sweeper(sessions_dir=str(tmp_path / "sessions"),
+                         output_dir=str(output_dir), mode="code")
+        with caplog.at_level(logging.WARNING):
+            sweeper.load_existing_summary()
+        records = [r for r in caplog.records if "failed to read consolidated file" in str(r.msg)]
+        assert len(records) == 1
+        # getMessage() raises TypeError while the placeholder still has no argument.
+        message = records[0].getMessage()
+        assert "consolidated_broken.md" in message
+        assert "Permission denied" in message or "Is a directory" in message
+
+    @staticmethod
+    def test_unreadable_checkpoint_logs_exception(tmp_path, caplog):
+        output_dir = tmp_path / "coding_memory"
+        dreams_dir = output_dir / ".dreams"
+        dreams_dir.mkdir(parents=True)
+        (dreams_dir / "ingestion-checkpoint.json").mkdir()
+        sweeper = Sweeper(sessions_dir=str(tmp_path / "sessions"),
+                         output_dir=str(output_dir), mode="code")
+        with caplog.at_level(logging.WARNING):
+            assert sweeper._load_checkpoint() == {}
+        records = [r for r in caplog.records if "failed to load checkpoint" in str(r.msg)]
+        assert len(records) == 1
+        message = records[0].getMessage()
+        assert "ingestion-checkpoint.json" in message
+        assert "Permission denied" in message or "Is a directory" in message
 
 
 # ===========================================================================

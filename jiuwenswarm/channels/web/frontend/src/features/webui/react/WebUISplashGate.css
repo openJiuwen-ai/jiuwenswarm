@@ -101,3 +101,20 @@
   stroke: #f8fafc;
   stroke-linecap: round;
 }
+
+.webui-splash__waiting {
+  position: relative;
+  width: 72px;
+  height: 72px;
+}
+
+.webui-splash__waiting[data-layout='viewport'] {
+  width: 100%;
+  height: 100%;
+}
+
+.webui-splash__waiting > img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}

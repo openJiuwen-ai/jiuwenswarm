@@ -7,6 +7,84 @@ from typing import Any
 
 from jiuwenswarm.server.runtime.designer.pipeline.content_language import current_content_language
 
+CLIP_AUDIO_CLAUSE_KEY = "clip_audio_clause"
+
+_CLIP_AUDIO_CLAUSES: dict[str, dict[str, str]] = {
+    "en": {
+        "silent": "Sound: silent — no dialogue, no effects, no music.",
+        "no_music": "No music, no score, no underscore, no ambient music bed.",
+    },
+    "zh": {
+        "silent": "声音：静音，无对白、无音效、无音乐。",
+        "no_music": "不要配乐、不要背景音乐、不要氛围音床。",
+    },
+}
+
+
+def _resolve_clip_audio_policy(
+    cfg: dict[str, Any] | None,
+    graph: dict[str, Any] | None = None,
+) -> str:
+    cfg_map = cfg if isinstance(cfg, dict) else {}
+    policy = str(cfg_map.get("audio_policy") or "").strip().lower()
+    if policy:
+        return policy
+    meta = (graph or {}).get("metadata") if isinstance(graph, dict) else None
+    if isinstance(meta, dict):
+        intent = meta.get("audio_intent")
+        if isinstance(intent, dict) and str(intent.get("policy") or "").strip():
+            return str(intent["policy"]).strip().lower()
+        analysis = meta.get("script_analysis")
+        if isinstance(analysis, dict):
+            audio = analysis.get("audio")
+            if isinstance(audio, dict) and str(audio.get("policy") or "").strip():
+                return str(audio["policy"]).strip().lower()
+    return ""
+
+
+def render_clip_audio_clause(
+    cfg: dict[str, Any] | None,
+    graph: dict[str, Any] | None = None,
+    *,
+    lang: str | None = None,
+) -> str:
+    """Deterministic clip audio constraint: silent on silent films, otherwise no music."""
+    chosen_lang = lang or current_content_language()
+    bucket = _CLIP_AUDIO_CLAUSES.get(chosen_lang, _CLIP_AUDIO_CLAUSES["en"])
+    if _resolve_clip_audio_policy(cfg, graph) == "silent":
+        return bucket["silent"]
+    return bucket["no_music"]
+
+
+def strip_clip_audio_clause(prompt: str, cfg: dict[str, Any]) -> str:
+    """``prompt`` without a standalone clip audio paragraph this node previously appended."""
+    text = str(prompt or "").strip()
+    previous = str(cfg.get(CLIP_AUDIO_CLAUSE_KEY) or "").strip()
+    if not previous or not text:
+        return text
+    paragraphs = [part.strip() for part in text.split("\n\n") if part.strip()]
+    kept = [part for part in paragraphs if part != previous]
+    if len(kept) == len(paragraphs):
+        return text
+    return "\n\n".join(kept)
+
+
+def append_clip_audio_clause(
+    prompt: str,
+    *,
+    cfg: dict[str, Any],
+    graph: dict[str, Any] | None = None,
+    lang: str | None = None,
+) -> str:
+    """Append the deterministic no-music / silent clause idempotently (zero regex)."""
+    text = strip_clip_audio_clause(prompt, cfg)
+    clause = render_clip_audio_clause(cfg, graph, lang=lang)
+    if not clause or clause.casefold() in text.casefold():
+        cfg.pop(CLIP_AUDIO_CLAUSE_KEY, None)
+        return text
+    cfg[CLIP_AUDIO_CLAUSE_KEY] = clause
+    return f"{text}\n\n{clause}".strip()
+
 
 def prepare_video_prompt(
     prompt: str,

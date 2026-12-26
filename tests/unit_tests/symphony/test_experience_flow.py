@@ -679,6 +679,7 @@ async def test_service_start_recovers_candidates_when_flow_is_enabled(
 
     class Flow:
         enabled = True
+
         async def start(self):
             nonlocal starts
             starts += 1
@@ -692,6 +693,70 @@ async def test_service_start_recovers_candidates_when_flow_is_enabled(
 
     assert starts == 1
     assert service._recovered_candidates == (_candidate(),)
+
+
+@pytest.mark.asyncio
+async def test_first_run_without_graph_recovers_flow_without_submitting_observation(
+    monkeypatch, tmp_path: Path,
+) -> None:
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    config = symphony_config_from_dict({
+        "capability": {"sources": [{"type": "skill", "root": str(skills)}]},
+        "storage": {"artifact_root": str(tmp_path / "runtime")},
+        "orchestration": {"enabled": True, "experience": {"enabled": True}},
+    })
+    runtime = core_symphony.SymphonyRuntime(None, config)
+    service = SwarmSymphonyService()
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.load_symphony_config", lambda: config)
+    monkeypatch.setattr(service, "_runtime_for", lambda _config: runtime)
+    try:
+        with pytest.raises(FileNotFoundError):
+            runtime.capture_graph_snapshot()
+        execution = build_symphony_execution_graph(
+            trace_id="pack-first-run", query="Prepare a weekly report", outcome="success",
+            candidates=(), decisions=(), capability_snapshot=(), quality_flags=("graph_snapshot_error",),
+        )
+        assert execution["trace_id"] == "pack-first-run" and "graph_snapshot" not in execution
+        with (
+            patch.object(runtime, "submit_evolution", wraps=runtime.submit_evolution) as submit,
+            patch.object(runtime.flow.store, "find_evidence", return_value=None) as lookup,
+            patch.object(runtime.flow, "start", wraps=runtime.flow.start) as start,
+        ):
+            await service.submit_evolution_and_notify(
+                None, execution, session_id="first-run", capture_mode="agent", channel_id="web",
+            )
+        submit.assert_not_awaited()
+        lookup.assert_not_called()
+        start.assert_awaited_once()
+        assert not runtime.orchestration.status().exists
+    finally:
+        await runtime.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["plan", "execution", "execution_with_plan"])
+async def test_evolution_forwards_either_original_snapshot(
+    monkeypatch, tmp_path: Path, source: str,
+) -> None:
+    _enable_evolution_config(monkeypatch, tmp_path)
+    service = SwarmSymphonyService()
+    runtime = SimpleNamespace(submit_evolution=AsyncMock(), flow=SimpleNamespace(enabled=False))
+    monkeypatch.setattr(service, "_runtime_for", lambda _config: runtime)
+    snapshot = {"static_revision": "published", "observation_revision": "at-start"}
+    planned = None if source == "execution" else {"graph": {"id": "plan"}}
+    execution = {"graph": {"id": "execution"}}
+    if source == "plan":
+        planned["graph_snapshot"] = snapshot
+        execution["quality_flags"] = ["graph_snapshot_error"]
+    else:
+        execution["graph_snapshot"] = snapshot
+    await service.submit_evolution_and_notify(
+        planned, execution, session_id="with-snapshot", capture_mode="team", channel_id="web",
+    )
+    runtime.submit_evolution.assert_awaited_once_with(
+        planned, execution, session_id="with-snapshot", capture_mode="team",
+    )
 
 
 @pytest.mark.asyncio
@@ -709,6 +774,7 @@ async def test_partial_run_does_not_deliver_recovered_candidate(
 
     class Flow:
         enabled = True
+
         @staticmethod
         async def start():
             return (candidate,)
@@ -761,6 +827,7 @@ async def test_candidate_push_is_concurrency_idempotent(monkeypatch) -> None:
 
     class Flow:
         enabled = True
+
         def __init__(self) -> None:
             self.acknowledged: list[tuple[str, int]] = []
 
@@ -849,6 +916,7 @@ async def test_legacy_candidate_endpoints_require_scoped_confirmation(
 
     class Flow:
         enabled = True
+
         @staticmethod
         def list_candidates():
             return (candidate,)
@@ -1528,7 +1596,7 @@ async def test_flow_start_failure_does_not_block_graph_submission(
 
     await service.submit_evolution_and_notify(
         None,
-        {"graph": {}},
+        {"graph": {}, "graph_snapshot": {"static_revision": "published", "observation_revision": "at-start"}},
         session_id="session-1",
         capture_mode="agent",
         channel_id="web",
@@ -1575,6 +1643,7 @@ async def test_request_model_plan_keeps_rail_runtime_and_single_flow_owner(
 
     class Flow:
         enabled = True
+
         def __init__(self, *args, **kwargs):
             flow_instances.append(self)
 
@@ -1619,7 +1688,7 @@ async def test_request_model_plan_keeps_rail_runtime_and_single_flow_owner(
     result = await service.plan("query", llm_config=LLMConfig(model="request"))
     await service.submit_evolution_and_notify(
         None,
-        {"graph": {}},
+        {"graph": {}, "graph_snapshot": {"static_revision": "published", "observation_revision": "at-start"}},
         session_id="session",
         capture_mode="agent",
         channel_id="web",
@@ -1693,6 +1762,7 @@ async def test_flow_owner_is_not_replaced_and_close_blocks_runtime_creation(
 
     class Flow:
         enabled = True
+
         def __init__(self, *args, **kwargs):
             nonlocal flow_count
             flow_count += 1

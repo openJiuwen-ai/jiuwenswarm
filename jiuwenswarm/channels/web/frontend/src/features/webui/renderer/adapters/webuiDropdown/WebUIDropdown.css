@@ -1,4 +1,4 @@
-/* Baseline trigger affordance for the Dropdown adapter. Hosts may override via appearance. */
+/* Baseline trigger affordance for the Dropdown adapter. Hosts may override via hostStyle. */
 .webui-dropdown__trigger {
   display: inline-flex;
   align-items: center;

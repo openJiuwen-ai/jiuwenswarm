@@ -21,7 +21,7 @@ from typing import Any
 
 from filelock import FileLock
 
-from jiuwenswarm.common.builtin_skills import builtin_catalog_name_conflict
+from jiuwenswarm.common.builtin_skills import builtin_capability_install_hint, builtin_catalog_name_conflict
 from jiuwenswarm.server.runtime.marketplace.hub_client import HubClient
 from jiuwenswarm.server.runtime.marketplace.hub_models import HubArtifact
 from jiuwenswarm.server.runtime.marketplace.hub_package_downloader import HubDownloadError, HubPackageDownloader

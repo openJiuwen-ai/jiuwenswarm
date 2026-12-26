@@ -85,6 +85,7 @@ export interface ContextCompressionRuntime {
   operationId: string;
   phase?: string;
   processor?: string;
+  reason?: string;
   /**
    * Epoch ms when this compression round started. Set from the ``started``
    * event so the elapsed-time display is accurate while the round is running;
@@ -117,6 +118,26 @@ export interface TeamMemberContextCompressionState {
   runtime?: ContextCompressionRuntime;
   summary?: ContextCompressionSummary;
 }
+
+export interface McpServerItem {
+  name: string;
+  transport?: string;
+  enabled?: boolean;
+  url?: string;
+  description?: string;
+  tool_count?: number;
+  tool_count_status?: 'ok' | 'unavailable';
+}
+
+export interface McpToolItem {
+  name: string;
+  description?: string;
+  parameters?: unknown;
+}
+
+export type McpCommandPayload =
+  | { type: 'list'; items: McpServerItem[] }
+  | { type: 'detail'; item: McpServerItem; tools?: McpToolItem[] };
 
 export interface Message {
   id: string;
@@ -208,6 +229,12 @@ export interface Message {
   commandName?: string;
   commandInput?: string;
   commandOutput?: string;
+  /** /mcp 命令请求进行中；MessageItem 据此先展示加载卡片，完成后原地更新。 */
+  mcpCommandPending?: boolean;
+  /** /mcp 结构化结果；旧历史消息没有该字段，仍按 commandOutput 纯文本渲染。 */
+  mcpCommandResult?: McpCommandPayload;
+  /** /compact 任务状态记录标记：只用于恢复任务进度，不作对话展示。 */
+  isCompactTaskStatus?: boolean;
   /**
    * Heartbeat 自动轮的身份标记。后端在自动触发时把 metadata.automation 随实时事件 payload
    * 下发，并随 user/assistant 历史落盘。前端按 run_id 为每轮建独立 user/assistant/error 消息

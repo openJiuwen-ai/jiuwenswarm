@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 
 from agent_gateway.common.protocol_ids import validate_session_id
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 
 
 GROUP_METHODS = frozenset(

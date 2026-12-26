@@ -677,12 +677,13 @@ def _extract_entries(
     dest_dir: Path,
     dest_resolved: Path,
     limits: ArchiveLimits,
-) -> tuple[list[str], int, set[str]]:
-    """遍历全部条目完成安全解包，返回 (文件路径, 实际字节数, 顶层目录名)。"""
+) -> tuple[list[str], int, set[str], bool]:
+    """遍历全部条目完成安全解包，返回 (文件路径, 实际字节数, 顶层目录名, 是否存在顶层文件)。"""
     files: list[str] = []
     declared_total = 0
     actual_total = 0
     top_level_dirs: set[str] = set()
+    has_top_level_file = False
     infos = archive.infolist()
     if len(infos) > limits.max_files:
         raise SafeArchiveError("LIMIT_EXCEEDED")
@@ -694,6 +695,9 @@ def _extract_entries(
             # 只有被证明是目录的顶层名才参与单根判定，
             # 纯顶层文件包（如单个 readme.txt）不算单根。
             top_level_dirs.add(parts.parts[0])
+        else:
+            # 顶层散落文件说明包不是单层根目录结构，即使同时只有一个顶层目录。
+            has_top_level_file = True
         target = dest_dir.joinpath(*parts.parts)
         if not target.resolve().is_relative_to(dest_resolved):
             raise SafeArchiveError("UNSAFE_PATH")
@@ -708,7 +712,7 @@ def _extract_entries(
         if actual_total > limits.total_bytes:
             raise SafeArchiveError("LIMIT_EXCEEDED")
         files.append(parts.as_posix())
-    return files, actual_total, top_level_dirs
+    return files, actual_total, top_level_dirs, has_top_level_file
 
 
 def extract_archive_safely(
@@ -743,9 +747,10 @@ def extract_archive_safely(
     files: list[str]
     actual_total: int
     top_level_dirs: set[str]
+    has_top_level_file: bool
     try:
         with zipfile.ZipFile(zip_path, "r") as archive:
-            files, actual_total, top_level_dirs = _extract_entries(
+            files, actual_total, top_level_dirs, has_top_level_file = _extract_entries(
                 archive, dest_dir, dest_dir.resolve(), limits
             )
     except zipfile.BadZipFile:
@@ -758,5 +763,5 @@ def extract_archive_safely(
         raise SafeArchiveError("INVALID_PACKAGE") from None
     except OSError:
         raise SafeArchiveError("UNSAFE_PATH") from None
-    root_name = next(iter(top_level_dirs)) if len(top_level_dirs) == 1 else None
+    root_name = next(iter(top_level_dirs)) if len(top_level_dirs) == 1 and not has_top_level_file else None
     return ExtractedArchive(root_name, tuple(sorted(files)), actual_total)

@@ -957,8 +957,8 @@ class VideoSearchManager:
     async def handle_realtime_tool(self, ws, req_id, params, session_id):
         async def run():
             owner, scope = await self.scope(ws, params)
-            if realtime_provider() not in {"qwen_omni", "doubao"}:
-                raise ValueError("Qwen Omni Realtime is not the active provider")
+            if realtime_provider() not in {"qwen_omni", "doubao", "vllm_omni_ws"}:
+                raise ValueError("No supported realtime provider is active")
             return await execute_qwen_rpc(self, ws, params, ToolExecutionContext(owner, scope))
 
         await self._respond(ws, req_id, run, trace={
@@ -971,11 +971,13 @@ class VideoSearchManager:
     # Compatibility entry point for existing gateway integrations.
     handle_qwen_tool = handle_realtime_tool
 
-    async def manage_queue_call(self, owner, scope, call, instruction, *, reply_language="match", allow_answers=True):
+    async def manage_queue_call(self, owner, scope, call, instruction, *, reply_language=None, allow_answers=True):
         """Share deduplication and lifecycle for provider queue management calls."""
         from .cron_control import CronControl
         from .queue_manager import manage_queue
+        from .settings import reply_language as configured_language
 
+        reply_language = reply_language or configured_language()
         key = (owner, scope, call.call_id)
         signature = (call.task, instruction, reply_language, allow_answers)
         existing = self._queue_requests.get(key)
