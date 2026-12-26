@@ -3,7 +3,7 @@
 | 项 | 值 |
 | --- | --- |
 | 编号 | S_10 / session-end |
-| 最近修订日期 | 2026-11-02 |
+| 最近修订日期 | 2026-12-26 |
 | 特性与验收 | [F_22](../features/F_22_session-end.md) |
 
 ## 1. 范围与公共契约
@@ -74,3 +74,7 @@ await runtime.close()
 ## 4. 验证与关联
 
 运行验证、环境和证据范围在 [关联特性第 6 节](../features/F_22_session-end.md#6-验收与未决问题) 维护。定向入口为 tests/unit_tests/extensions_v2/test_session_end.py 和 test_session_lifecycle_contracts.py；Server/Runtime 原生接线与真实进程按 feature 的实际记录核对。
+
+## dev-stable 代次实现
+
+extension_runs 按本进程会话根和 ID 保存活动主会话对象。显式删除在释放和删除成功后使用已捕获的目录通知 clear。正常停机在卸载包前通知 other。旧对象不能结束重新建立的运行。此实现的清理顺序与上文 Worker 基线的 SE-02 存在差异，普通断连、缓存回收、离线删除和失败重试均不伪造结束通知。

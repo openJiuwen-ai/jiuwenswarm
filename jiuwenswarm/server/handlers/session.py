@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-import shutil
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -567,17 +566,9 @@ async def handle_session_delete(ctx: RequestContext) -> None:
                 team_name = str(metadata.get("team_name") or "").strip()
                 channel_id = str(metadata.get("channel_id") or request.channel_id or "").strip() or None
                 if not is_team_mode:
-                    try:
-                        from jiuwenswarm.extensions_v2.compat.host_api import notify_session_end
+                    from jiuwenswarm.server.runtime.session.extension_runs import active_run, end_run
 
-                        await notify_session_end(target, reason="clear")
-                    except Exception:
-                        logger.warning(
-                            "[AgentWebSocketServer] session.delete session.end notification failed: "
-                            "session_id=%s",
-                            target,
-                            exc_info=True,
-                        )
+                    run = active_run(target, sessions_root)
                     from jiuwenswarm.server.runtime.session.kv_cache_product_hooks import (
                         evict_plan_session,
                     )
@@ -631,7 +622,11 @@ async def handle_session_delete(ctx: RequestContext) -> None:
                         metadata=request.metadata,
                     )
                 else:
-                    shutil.rmtree(session_dir)
+                    from jiuwenswarm.server.runtime.session.session_history import remove_session_history_directory
+
+                    await asyncio.to_thread(remove_session_history_directory, target, session_dir, sessions_root)
+                    if not is_team_mode:
+                        await end_run(run, "clear")
                     _plan_exited_sessions.discard(target)
                     _plan_active_sessions.discard(target)
                     remove_session_metadata_cache(

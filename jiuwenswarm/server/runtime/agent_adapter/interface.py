@@ -1183,7 +1183,7 @@ def _normalize_files_for_agent_prompt(files: dict | list | Any) -> dict | list |
 def build_user_prompt(content: str | dict, files: dict, channel: str, language: str, *,
     trusted_dirs: list[str] | None = None, metadata: dict[str, Any] | None = None,
     skills: list[str] | None = None,
-    supplementary_info: str | None = None) -> str:
+    supplementary_info: str | None = None, prepared_context: Any = None) -> str:
     """Build user prompt for the agent.
 
     Args:
@@ -1287,6 +1287,20 @@ def build_user_prompt(content: str | dict, files: dict, channel: str, language: 
         user_message_context["supplementary_info"] = supplementary_info
     # MCP App 状态回流（不可信快照，归一化与标注见 mcp_app_context 模块）
     user_message_context.update(mcp_app_context_fields(metadata))
+    if prepared_context is not None:
+        blocks = {item.name: item.text for item in reversed(prepared_context.blocks)}
+        interaction = blocks.get("interactionContext")
+        interaction_prefix = f"\n{interaction}\n\n" if interaction else ""
+        if blocks.get("currentDate", "").strip():
+            user_message_context["timestamp"] = blocks["currentDate"]
+        carrier = prepared_context.to_dict()
+        carrier["blocks"] = [
+            item for item in carrier["blocks"] if item["name"] not in {"currentDate", "interactionContext"}
+        ]
+        if carrier.get("instructionFiles") is None:
+            carrier.pop("instructionFiles", None)
+        if carrier["blocks"] or "instructionFiles" in carrier:
+            user_message_context["prompt_context"] = carrier
 
     # 仿 Claude Code statusline-setup: 把指令文本直接嵌入 prompt
     base_prompt = interaction_prefix + prompt + json.dumps(user_message_context, ensure_ascii=False)
@@ -1396,7 +1410,34 @@ class JiuWenSwarm:
             return {"sessions_root": self._sessions_dir}
         return {}
 
+    async def _append_transcript_message(self, *, request: Any, **kwargs: Any) -> None:
+        """Route eligible main-session records through the same commit as note Ops."""
+        from jiuwenswarm.extensions_v2.assembly import get_extension_bus
+        from jiuwenswarm.extensions_v2.compat.host_api import SessionHistoryError
+        from jiuwenswarm.extensions_v2.event_types.session_history import has_session_append_handlers
+        from jiuwenswarm.server.runtime.session.session_history import try_append_platform_message
+
+        bus = get_extension_bus()
+        main_message = kwargs.get("event_type") in (None, "chat.final") and not is_team_params(request.params)
+        if not main_message or not has_session_append_handlers(bus):
+            self._append_history_record(request=request, **kwargs)
+            return
+        self._prepare_history_write(request, kwargs)
+        try:
+            handled = await try_append_platform_message(bus, **kwargs)
+        except SessionHistoryError as error:
+            # A blind retry could duplicate a committed record, append to a damaged
+            # file or send a previous session's message to a replacement directory.
+            logger.warning("[ExtensionsV2] platform transcript append failed (%s)", error)
+            return
+        if not handled:
+            append_history_record(**kwargs)
+
     def _append_history_record(self, *, request: Any | None = None, **kwargs: Any) -> None:
+        self._prepare_history_write(request, kwargs)
+        append_history_record(**kwargs)
+
+    def _prepare_history_write(self, request: Any | None, kwargs: dict[str, Any]) -> None:
         if kwargs.get("sessions_root") is None:
             enterprise_root = self._history_kwargs().get("sessions_root")
             if enterprise_root is not None:
@@ -1429,7 +1470,6 @@ class JiuWenSwarm:
                 raise
             # 门禁依赖不可用时不阻断历史（避免个人版无策略快照误伤）
             logger.debug("[workspace.quota] history precheck skipped: %s", exc)
-        append_history_record(**kwargs)
 
     def _append_ask_user_answered_history(
         self,
@@ -1995,7 +2035,55 @@ class JiuWenSwarm:
         """构建 adapter 所需的 inputs 字典（公共接口）."""
         return self._build_inputs(request)
 
-    def _build_inputs(self, request: AgentRequest) -> Tuple[dict[str, Any], str, str]:
+    async def _prepare_extension_inputs(self, request: AgentRequest):
+        """Apply prompt context only to external user messages before rendering."""
+        params = request.params if isinstance(request.params, dict) else {}
+        metadata = request.metadata if isinstance(request.metadata, dict) else {}
+        mode = str(params.get("mode") or "").lower()
+        raw = params.get("query") or params.get("content")
+        if request.req_method is not ReqMethod.CHAT_SEND or not isinstance(raw, (str, dict)):
+            return self._build_inputs(request)
+        if request.channel_id in {"cron", "heartbeat", "diagnosis", "agent_session"}:
+            return self._build_inputs(request)
+        if mode.startswith("auto_harness") or params.get("team") or mode in {"team", "team.plan", "code.team"}:
+            return self._build_inputs(request)
+        if params.get("is_supplement") or params.get("answers") or is_interrupt_resume_payload(params):
+            return self._build_inputs(request)
+        if params.get("skip_a2ui") or metadata.get("skip_a2ui") or _is_a2ui_client_event_request(request):
+            return self._build_inputs(request)
+
+        prepared = None
+        try:
+            from openjiuwen.core.events import Event, SessionContext
+            from jiuwenswarm.extensions_v2.assembly import get_extension_bus
+            from jiuwenswarm.extensions_v2.event_types.prompt_context import (
+                PROMPT_CONTEXT_EVENT, PromptContextBlock, PromptContextInput,
+                freeze_prompt_context_input, valid_prompt_context_output,
+            )
+
+            bus = get_extension_bus()
+            if bus is not None:
+                now = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+                blocks = [PromptContextBlock("currentDate", now)]
+                interaction = str(metadata.get("interaction_context") or "").strip()
+                if interaction:
+                    blocks.append(PromptContextBlock("interactionContext", interaction))
+                event_input = freeze_prompt_context_input(PromptContextInput(blocks=blocks))
+                result = await bus.trigger(
+                    Event(PROMPT_CONTEXT_EVENT, event_input),
+                    SessionContext(request.session_id or "default", metadata={"channel_id": request.channel_id}),
+                )
+                if valid_prompt_context_output(result):
+                    prepared = result
+        except Exception:
+            logger.warning("[ExtensionsV2] prompt.context unavailable", exc_info=True)
+        if prepared is not None:
+            return self._build_inputs(request, prepared_context=prepared)
+        return self._build_inputs(request)
+
+    def _build_inputs(
+        self, request: AgentRequest, *, prepared_context: Any = None,
+    ) -> Tuple[dict[str, Any], str, str]:
         """构建 adapter 所需的 inputs 字典."""
         from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
         from jiuwenswarm.common.schema.chat_send import ChatSendParams
@@ -2126,6 +2214,7 @@ class JiuWenSwarm:
                     metadata=turn_metadata_with_mcp_app_context(request.metadata, params),
                     skills=skills,
                     supplementary_info=supplementary,
+                    prepared_context=prepared_context,
                 )
                 # 调试日志：确认 /statusline prompt 注入是否生效
                 if isinstance(query, str) and "/statusline" in query:
@@ -3165,7 +3254,7 @@ class JiuWenSwarm:
             # 写 history 前已 bind 配额身份；满额拒绝本轮对话（§2.3）。
             try:
                 if _should_record_user_history(request.params):
-                    self._append_history_record(
+                    await self._append_transcript_message(
                         request=request,
                         session_id=session_id,
                         request_id=request.request_id,
@@ -3327,7 +3416,7 @@ class JiuWenSwarm:
                     session_id,
                 )
             try:
-                inputs, memory_mode, raw_query = self._build_inputs(request)
+                inputs, memory_mode, raw_query = await self._prepare_extension_inputs(request)
             except _TeamPlanApprovalPayloadError as exc:
                 return AgentResponse(
                     request_id=request.request_id,
@@ -3438,7 +3527,8 @@ class JiuWenSwarm:
                     result.payload["content"] = content_str
                 from jiuwenswarm.server.handlers._shared import _sessions_dir_for_request
 
-                append_history_record(
+                await self._append_transcript_message(
+                    request=request,
                     session_id=session_id,
                     request_id=request.request_id,
                     channel_id=request.channel_id,
@@ -3475,7 +3565,8 @@ class JiuWenSwarm:
                 err = None
                 if isinstance(result.payload, dict):
                     err = result.payload.get("error") or result.payload.get("message")
-                append_history_record(
+                await self._append_transcript_message(
+                    request=request,
                     session_id=session_id,
                     request_id=request.request_id,
                     channel_id=request.channel_id,
@@ -3648,7 +3739,7 @@ class JiuWenSwarm:
             request.req_method != ReqMethod.COMMAND_GOAL
             and _should_record_user_history(params_for_history)
         ):
-            self._append_history_record(
+            await self._append_transcript_message(
                 request=request,
                 session_id=session_id,
                 request_id=request.request_id,
@@ -3770,7 +3861,7 @@ class JiuWenSwarm:
                     "[JiuWenClaw] stream prepare-hook loop SKIPPED (permission continuation) session_id=%s",
                     session_id,
                 )
-            inputs, memory_mode, raw_query = self._build_inputs(request)
+            inputs, memory_mode, raw_query = await self._prepare_extension_inputs(request)
         except _TeamPlanApprovalPayloadError as exc:
             yield AgentResponseChunk(
                 request_id=rid,
@@ -3936,13 +4027,13 @@ class JiuWenSwarm:
             merged["reasoning_content"] = reasoning_text
             return merged
 
-        def _persist_pending_final_text() -> None:
+        async def _persist_pending_final_text() -> None:
             nonlocal durable_pending_final_chunks, durable_final_content
             pending_text = "".join(durable_pending_final_chunks)
             durable_pending_final_chunks = []
             if not pending_text or pending_text == durable_final_content:
                 return
-            self._append_history_record(
+            await self._append_transcript_message(
                 request=request,
                 session_id=session_id,
                 request_id=rid,
@@ -3961,7 +4052,7 @@ class JiuWenSwarm:
             )
             durable_final_content = pending_text
 
-        def _degrade_empty_response_error(
+        async def _degrade_empty_response_error(
             payload: dict[str, Any],
             *,
             is_complete: bool,
@@ -3978,7 +4069,7 @@ class JiuWenSwarm:
                 payload.get("finish_reason"),
                 already_filled,
             )
-            _persist_pending_final_text()
+            await _persist_pending_final_text()
             if already_filled:
                 if is_complete:
                     facade_emitted_terminal_chunk = True
@@ -4008,7 +4099,7 @@ class JiuWenSwarm:
             for pk in ("source", "proactive_type", "proactive_target"):
                 if pk not in extra_fields and pk in request.params:
                     extra_fields[pk] = request.params[pk]
-            self._append_history_record(
+            await self._append_transcript_message(
                 request=request,
                 session_id=session_id,
                 request_id=rid,
@@ -4199,13 +4290,13 @@ class JiuWenSwarm:
             delegation_timeout=delegation_timeout,
         )
 
-        def _recover_missing_final() -> AgentResponseChunk | None:
+        async def _recover_missing_final() -> AgentResponseChunk | None:
             if pending_answer_event != "usage" or not durable_pending_final_chunks:
                 return None
             if guard.hitl_waiting or suppress_a2ui_stream or facade_emitted_terminal_chunk:
                 return None
             logger.warning("missing terminal final in adapter history request_id=%s", rid)
-            _persist_pending_final_text()
+            await _persist_pending_final_text()
             # The client already rendered the deltas. Keep the body only in history.
             return AgentResponseChunk(
                 request_id=rid, channel_id=cid, payload=annotate_chat_final({"content": ""}),
@@ -4238,7 +4329,7 @@ class JiuWenSwarm:
                         stream_task.cancel()
                         # error 终态后不会再有 chat.final 合并落库，先把已流出
                         # 正文持久化，避免刷新/IM 恢复时半截正文消失。
-                        _persist_pending_final_text()
+                        await _persist_pending_final_text()
                         stall_error = turn_stalled_fallback_text(
                             str(get_config().get("preferred_language", "zh"))
                         )
@@ -4453,7 +4544,7 @@ class JiuWenSwarm:
                                 # in-flight answer segment or reset its delta
                                 # visibility.
                                 if not _is_foreign_stream_source(data.payload):
-                                    _persist_pending_final_text()
+                                    await _persist_pending_final_text()
                                     # Post-tool LLM rounds must not inherit pre-tool
                                     # delta visibility; otherwise reasoning-only
                                     # follow-ups skip the empty-final rescue.
@@ -4467,7 +4558,7 @@ class JiuWenSwarm:
                                     frame_is_foreign=frame_is_foreign,
                                     is_cron=is_cron_request,
                                 ):
-                                    for degraded_chunk in _degrade_empty_response_error(
+                                    for degraded_chunk in await _degrade_empty_response_error(
                                         data.payload,
                                         is_complete=bool(data.is_complete),
                                     ):
@@ -4478,7 +4569,7 @@ class JiuWenSwarm:
                                 # 先把已流出正文持久化为 assistant 历史（刷新恢复 /
                                 # IM 代回复原），出站行为不变。
                                 if not frame_is_foreign:
-                                    _persist_pending_final_text()
+                                    await _persist_pending_final_text()
                             elif et == "chat.final":
                                 if isinstance(data.payload, dict):
                                     ensure_final_mode_inplace(data.payload)
@@ -4591,7 +4682,7 @@ class JiuWenSwarm:
                                 for pk in ("source", "proactive_type", "proactive_target"):
                                     if pk not in extra_fields and pk in request.params:
                                         extra_fields[pk] = request.params[pk]
-                                self._append_history_record(
+                                await self._append_transcript_message(
                                     request=request,
                                     session_id=session_id,
                                     request_id=rid,
@@ -4617,7 +4708,7 @@ class JiuWenSwarm:
                                     final_answer_content = ""
                         if data.is_complete:
                             if not _is_foreign_stream_source(data.payload):
-                                recovered = _recover_missing_final()
+                                recovered = await _recover_missing_final()
                                 if recovered is not None:
                                     yield recovered
                             facade_emitted_terminal_chunk = True
@@ -4714,7 +4805,7 @@ class JiuWenSwarm:
                             should_record = False
                         elif et == "chat.tool_call":
                             if not _is_foreign_stream_source(data):
-                                _persist_pending_final_text()
+                                await _persist_pending_final_text()
                                 final_answer_chunks = []
                                 filled_reasoning_only_final = False
                                 degraded_empty_response_emitted = False
@@ -4725,7 +4816,7 @@ class JiuWenSwarm:
                                 frame_is_foreign=frame_is_foreign,
                                 is_cron=is_cron_request,
                             ):
-                                for degraded_chunk in _degrade_empty_response_error(
+                                for degraded_chunk in await _degrade_empty_response_error(
                                     data,
                                     is_complete=False,
                                 ):
@@ -4734,7 +4825,7 @@ class JiuWenSwarm:
                             # 同 chunk 路：error 终态时先把 durable 正文落库
                             # （child 流镜像帧除外，不写父历史）。
                             if not frame_is_foreign:
-                                _persist_pending_final_text()
+                                await _persist_pending_final_text()
                         elif et == "chat.final":
                             if _a2ui_suppress_should_engage(
                                 suppress_a2ui_stream, a2ui_split, frame_is_foreign
@@ -4828,7 +4919,7 @@ class JiuWenSwarm:
                             for pk in ("source", "proactive_type", "proactive_target"):
                                 if pk not in extra_fields and pk in request.params:
                                     extra_fields[pk] = request.params[pk]
-                            self._append_history_record(
+                            await self._append_transcript_message(
                                 request=request,
                                 session_id=session_id,
                                 request_id=rid,
@@ -4879,7 +4970,7 @@ class JiuWenSwarm:
             if permission_reservation is not None:
                 permission_reservation.release_if_unstarted()
 
-        recovered = _recover_missing_final()
+        recovered = await _recover_missing_final()
         if recovered is not None:
             yield recovered
         assistant_message = final_answer_content or "".join(final_answer_chunks)
@@ -4914,7 +5005,7 @@ class JiuWenSwarm:
             finalized_assistant_message != assistant_message or needs_suppressed_resend
         )
         if finalized_assistant_message and should_emit_finalized:
-            self._append_history_record(
+            await self._append_transcript_message(
                 request=request,
                 session_id=session_id,
                 request_id=rid,

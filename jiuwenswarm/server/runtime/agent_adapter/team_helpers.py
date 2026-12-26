@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
@@ -3327,6 +3327,123 @@ def _extract_team_usage_metadata(chunk: Any) -> dict[str, Any] | None:
     return usage_metadata if isinstance(usage_metadata, dict) else None
 
 
+@dataclass(slots=True)
+class _TeamLeaderRoundUsage:
+    """Pair a leader's observed model-call counters and context by Core call ID."""
+
+    request_id: str = ""
+    reported: bool = False
+    contexts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    counters: dict[str, tuple[int, ...]] = field(default_factory=dict)
+
+    def _reset(self, request_id: str) -> None:
+        self.request_id = request_id
+        self.reported = False
+        self.contexts.clear()
+        self.counters.clear()
+
+    def observe(
+        self,
+        chunk: Any,
+        parsed: dict[str, Any] | None,
+        *,
+        session_id: str,
+        request_id: str,
+        leader_name: str | None,
+    ) -> None:
+        if not request_id:
+            return
+        if request_id != self.request_id:
+            self._reset(request_id)
+        if self.reported or not leader_name:
+            return
+        role = getattr(chunk, "role", None)
+        role_value = getattr(role, "value", role)
+        if str(role_value).strip().lower() != TeamRole.LEADER.value:
+            return
+        if getattr(chunk, "source_member", None) not in (None, "", leader_name):
+            return
+        if parsed is not None and parsed.get("event_type") == "context.usage":
+            self._observe_context(parsed, session_id, leader_name)
+        elif getattr(chunk, "type", None) == "team.leader_usage":
+            from jiuwenswarm.extensions_v2.event_types.context_usage import MODEL_USAGE_COUNTERS
+
+            usage = getattr(chunk, "payload", None)
+            if not isinstance(usage, dict) or usage.get("member_name") != leader_name:
+                return
+            if isinstance(usage, dict):
+                call_id = usage.get("request_id")
+                counts = tuple(usage.get(name) for name in MODEL_USAGE_COUNTERS)
+                if isinstance(call_id, str) and call_id.strip() and all(
+                    type(count) is int and count >= 0 for count in counts
+                ):
+                    self.counters.setdefault(call_id, counts)
+
+    def _observe_context(self, context: dict[str, Any], session_id: str, leader_name: str) -> None:
+        if context.get("phase") != "post_call" or context.get("session_id") != session_id:
+            return
+        if context.get("product_session_id") not in (None, "", session_id):
+            return
+        depth = context.get("depth", 0)
+        if context.get("member_name") not in (None, "", leader_name) or type(depth) is not int or depth != 0:
+            return
+        child_fields = ("parent_invocation_id", "delegation_id", "subagent_id")
+        if any(map(context.get, child_fields)) or context.get("mode") == "subagent":
+            return
+        call_id = context.get("request_id")
+        if not isinstance(context.get("context_window"), dict) or not isinstance(call_id, str) or not call_id.strip():
+            return
+        self.contexts[call_id] = {**context, "role": TeamRole.LEADER.value}
+
+    def finish(self, session_id: str, request_id: str) -> None:
+        if not request_id:
+            logger.warning("[TeamHelpers] cannot finish leader usage without a round request ID: %s", session_id)
+            return
+        if request_id != self.request_id:
+            self._reset(request_id)
+            return
+        if self.reported:
+            return
+        paired = [
+            (context, self.counters[call_id])
+            for call_id, context in self.contexts.items() if call_id in self.counters
+        ]
+        self.contexts.clear()
+        self.counters.clear()
+        if not paired:
+            return
+        self.reported = True
+        latest_context = paired[-1][0]
+        input_tokens, output_tokens, total_tokens, cache_tokens = (
+            sum(column) for column in zip(*(counts for _, counts in paired), strict=True)
+        )
+        window = latest_context["context_window"]
+        limit = window.get("limit_tokens")
+        from jiuwenswarm.extensions_v2.compat.host_api import capture_runtime_model_info
+        from jiuwenswarm.extensions_v2.event_types.context_usage import ContextUsageUpdate, notify_context_usage
+
+        rate = window.get("occupancy_rate")
+        if type(rate) not in (int, float) or not 0 <= rate <= 1:
+            rate = None
+        model = latest_context.get("model")
+        notify_context_usage(
+            ContextUsageUpdate(
+                session_id=session_id,
+                request_id=request_id,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                total_tokens=total_tokens,
+                cache_tokens=cache_tokens,
+                context_window_tokens=limit if type(limit) is int and limit > 0 else None,
+                usage_percent=rate * 100 if rate is not None else None,
+                model=model if isinstance(model, str) else None,
+            ),
+            model_info=capture_runtime_model_info(model),
+            context_usage=latest_context,
+            team_leader=True,
+        )
+
+
 async def _consume_stream_with_query(
     channel_id: str | None,
     session_id: str,
@@ -3348,6 +3465,8 @@ async def _consume_stream_with_query(
     pending_ask_user_resends: dict[str, asyncio.Task] = {}
     team_stream: Any = None
     delta_coalescer = _TeamDeltaCoalescer()
+    leader_usage = _TeamLeaderRoundUsage()
+    leader_name = getattr(getattr(team_spec, "leader", None), "member_name", None)
     # Reset the team-events flag at the start of a new round so chat.final
     # can correctly determine whether the team is active.
     tm_ = get_team_manager(channel_id)
@@ -3433,6 +3552,15 @@ async def _consume_stream_with_query(
                     _resolve_channel_id(channel_id), session_id,
                     received_chunks, _role, getattr(chunk, "type", None),
                 )
+            if getattr(chunk, "type", None) in ("team.leader_usage", "context.usage"):
+                waiters = tm_.get_waiters(session_id)
+                payload = getattr(chunk, "payload", None)
+                if waiters and isinstance(payload, dict):
+                    leader_usage.observe(
+                        chunk, payload, session_id=session_id, request_id=waiters[-1][0], leader_name=leader_name,
+                    )
+                if chunk.type == "team.leader_usage":
+                    continue  # Private counters never reach the transport parser.
             if getattr(chunk, "type", None) == "llm_usage":
                 usage_metadata = _extract_team_usage_metadata(chunk)
                 if usage_metadata is not None:
@@ -3595,6 +3723,8 @@ async def _consume_stream_with_query(
                     )
                     continue
                 elif parsed.get("event_type") == "team.completed":
+                    if leader_usage.request_id:
+                        leader_usage.finish(session_id, leader_usage.request_id)
                     # Team completed this round — broadcast a single
                     # round-complete signal that also carries team stats,
                     # deduped per round via claim_round_complete so this poll
@@ -3732,6 +3862,8 @@ async def _consume_stream_with_query(
         )
     finally:
         if tm_.owns_stream_task(session_id, asyncio.current_task()):
+            if leader_usage.request_id:
+                leader_usage.finish(session_id, leader_usage.request_id)
             await delta_coalescer.flush_all(channel_id, session_id)
         # aclose 成功才表示 runner 已 finalize：persistent 团队已 pause、gate 已关。
         # 只取消请求协程时不会进这个 finally，标记保留，下一句仍走 interact。

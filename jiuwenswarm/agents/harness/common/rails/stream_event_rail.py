@@ -1605,7 +1605,30 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         except (ImportError, AttributeError, TypeError, ValueError) as exc:
             logger.warning("[StreamEventRail] inject call_goal prompt failed: %s", exc)
 
+    async def _emit_leader_usage(self, ctx: AgentCallbackContext) -> None:
+        """Pair these counters with Core's post-call window inside the Team stream."""
+        from openjiuwen.core.runner import Runner
+
+        if Runner.get_team_extension_bus() is None:
+            return
+        from jiuwenswarm.extensions_v2.event_types.context_usage import MODEL_USAGE_COUNTERS
+
+        inputs = getattr(ctx, "inputs", None)
+        call_id = getattr(inputs, "context_usage_request_id", None) or getattr(ctx, "context_usage_request_id", None)
+        usage = getattr(getattr(inputs, "response", None), "usage_metadata", None)
+        counts = {name: getattr(usage, name, None) for name in MODEL_USAGE_COUNTERS}
+        if isinstance(call_id, str) and call_id.strip() and all(type(v) is int and v >= 0 for v in counts.values()):
+            await ctx.session.write_stream(OutputSchema(
+                type="team.leader_usage", index=0,
+                payload={"request_id": call_id, "member_name": self._member_name, **counts},
+            ))
+
     async def after_model_call(self, ctx: AgentCallbackContext) -> None:
+        if getattr(self, "_role", "") == "leader":
+            try:
+                await self._emit_leader_usage(ctx)
+            except Exception:
+                logger.debug("leader usage unavailable", exc_info=True)
         # Newer agent-core emits the complete context-usage.v1 snapshot itself.
         # Skip the legacy three-field rail event only after that write succeeds.
         # Do NOT key off ``context_usage_report``: core assigns the report before

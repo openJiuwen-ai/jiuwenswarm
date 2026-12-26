@@ -19,13 +19,13 @@
 
 ## 决策与行为
 
-- `session.start`：`interface_deep` 在运行配置、cwd 和模型绑定后调用 extension manager 的 `SessionStartGate`；当前三条 chat.send 入口共用该 helper。
+- `session.start`：`interface_deep` 在运行配置、cwd 和模型绑定后调用 extension manager 的 `SessionStartGate`；以普通主会话实际应用的模型为准。Auto-Harness 不在此处提前触发。
 - `context.usage.updated`：`chat.usage_summary` 事件发布时通知本轮用量；包含当前 cwd、项目根和活动模型快照。
-- `session.end`：挂在显式 `session.delete` 的 main/agent 会话路径，使用兼容层的 `notify_session_end`。通知失败和超时只记录日志，不阻断会话删除。
+- `session.end`：主会话代次在删除成功后或宿主停机时由 extension_runs 认领一次。通知失败和超时只记录日志，不阻断会话删除。
 - `session.queries`：兼容层基于当前 `session_history`/`session_metadata` 实现七个查询，并返回 release 约定的查询值。
 - `session.append`：兼容层通过 `session.append` 事件链提交扩展备注和 `_session_append` 幂等标记；本轮未改造所有同步平台 history 写入入口。
 - `server.run_command`：命令上下文从当前 adapter 的已绑定 workspace 快照、活动模型和规范化 session id 取值，不回退到进程 cwd 或额外模型解析。
-- 团队 Ops：`config_loader` 增加 `resolve_team_hide_dm`，使 `ops.team` 只读命名空间能在当前 AgentServer 装配中注册；团队事件继续受 D19=A 限制。
+- 团队 Ops：`config_loader` 增加 `resolve_team_hide_dm`，使 `ops.team` 只读命名空间能在当前 AgentServer 装配中注册；Team 监控、策略与可靠性使用本进程 Runner 总线。
 
 ## 拒绝的方案
 
@@ -33,7 +33,7 @@
 - 不迁移 release 的 `history_context`、`model_selection_store`、`query_views` 等 Host 模块：与 D14 / D17=A 冲突。
 - 不在本次改动中引入 `agent-gateway` 或 WebUI 桥接：D12=C / D13=A。
 
-## 验证
+## 首期验证
 
 - `tests/unit_tests/extensions_v2/test_host_lifecycle_triggers.py`：3 项通过。
 - `tests/unit_tests/extensions_v2/test_host_session_query_adapters.py`：4 项通过。
@@ -42,8 +42,11 @@
 - `tests/unit_tests/test_kv_cache_root_session_product_entries.py -k session_delete`：2 项通过；`test_handle_session_delete_initializes_persistent_checkpointer` 通过。
 - `tests/unit_tests/extensions_v2/test_server_run_command_adapter.py`：75 passed；依赖当前分支没有的 release Host 模块的 6 个用例已从迁移测试集移除。
 
-## 已知遗留
+## 合入后的修复与范围（2026-12-26）
 
-- `session.end` 当前是显式删除语义，不是 Runtime 会话代际结束语义；客户端断开/warm-pool 淘汰不会触发。
-- 平台 history 写入入口尚未全部接入 `session.append` 异步桥接；当前只覆盖扩展 Ops 写入。
-- 依赖未迁移的目标 Host 模块的 6 个 `server.run_command` 适配用例已从迁移测试集移除。
+- 常规主会话在实际执行前运行 prompt.context。注册活动代次时保存目录，删除离线存档不发 session.end。正常停机先结束活动代次，再撤销 Runner 两条总线。
+- context.usage.updated 在当前请求中取得生效模型与最近的窗口。只读元数据递归转为独立查询结果。Leader 按调用身份匹配私有计数，成员用量不混入。
+- session.append 支持扩展备注及已存在的主会话用户文本和 chat.final。跨根目录、子代理、Team、同步后台、增量缓冲和首条尚无元数据的消息保持原写入路径。
+- server.run_command 进入执行链后发生 ImportError 时保留原失败。仅处理初始化前的可选依赖，禁止重入原生执行。
+- 共享安装范围暂时繁忙时，分别等待 0.5 秒、2 秒，以新总线重试。永久配置错误仍直接停用扩展。未增加恢复 sidecar 的自动启动器。
+- 新增测试在 tests/unit_tests/extensions_v2，包含真实事件内嵌查询、并发写入、生命周期和命令错误路径。原先依赖 release 专有 Host 模块的测试仍不计入验证。

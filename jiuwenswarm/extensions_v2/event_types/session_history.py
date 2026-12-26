@@ -15,6 +15,18 @@ from jiuwenswarm.extensions_v2.event_types.matching import match_pattern_subset
 SESSION_APPEND_EVENT = "session.append"
 
 
+def has_session_append_handlers(bus: ExtensionEventBus | None) -> bool:
+    """Keep the buffered path when no extension subscribes, including on the pinned Core."""
+    if bus is None:
+        return False
+    probe = getattr(bus, "has_event_handlers", None)
+    if callable(probe):
+        return probe(SESSION_APPEND_EVENT)
+    # Core be7b6b1ee1 has no public probe. Its registry contains only USER/BUILTIN subscriptions.
+    registrations = getattr(bus, "_handlers", {})
+    return any(item.event_type == SESSION_APPEND_EVENT for item in registrations.values())
+
+
 @dataclass(frozen=True, slots=True)
 class SessionAppendMessage:
     """A detached message view; only existing text blocks can be rewritten."""

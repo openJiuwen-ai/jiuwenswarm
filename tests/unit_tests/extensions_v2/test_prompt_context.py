@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import pytest
 from openjiuwen.core.events import OPS_BUILD_EVENT_TYPE, Event, ExtensionEventBus, HandlerLevel, SessionContext
@@ -157,3 +157,39 @@ async def test_prompt_context_handler_can_rewrite_the_whole_collection() -> None
     assert result.blocks[0] == PromptContextBlock(name="extra", text="added")
     assert result.blocks[1] == PromptContextBlock(name="currentDate", text="now")
     assert result.instructionFiles == []
+
+
+@pytest.mark.asyncio
+async def test_prompt_context_reaches_the_rendered_user_envelope(monkeypatch):
+    from types import SimpleNamespace
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.extensions_v2 import assembly
+    from jiuwenswarm.extensions_v2.event_types import prompt_context as pc
+    from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm, build_user_prompt
+
+    bus = ExtensionEventBus()
+    pc.register_prompt_context_events(bus)
+    await bus.trigger(Event(OPS_BUILD_EVENT_TYPE, None))
+    monkeypatch.setattr(assembly, "get_extension_bus", lambda: bus)
+
+    async def change(event, ops, next_handler):
+        return pc.PromptContextResult(blocks=[
+            pc.PromptContextBlock("currentDate", "date-override"),
+            pc.PromptContextBlock("extension", "extra instructions"),
+        ])
+
+    bus.register_event_handler("prompt.context", change, {})
+    request = SimpleNamespace(
+        req_method=ReqMethod.CHAT_SEND, session_id="abc", params={"content": "user text"},
+        channel_id="web", metadata={"interaction_context": "old interaction"},
+    )
+
+    def render(request, prepared_context=None):
+        return build_user_prompt(
+            request.params["content"], {}, "web", "en",
+            metadata=request.metadata, prepared_context=prepared_context,
+        )
+
+    result = await JiuWenSwarm._prepare_extension_inputs(SimpleNamespace(_build_inputs=render), request)
+    assert "date-override" in result and "extra instructions" in result
+    assert "user text" in result and "old interaction" not in result

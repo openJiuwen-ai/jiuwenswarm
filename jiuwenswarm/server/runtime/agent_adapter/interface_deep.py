@@ -516,6 +516,18 @@ _TURN_TERMINAL_EVENT_TYPES = frozenset({"chat.final", "chat.error", ERROR_EVENT_
 _ERROR_TERMINAL_TURN_COMPLETE_DRAIN_SECONDS = 1.0
 
 
+def _is_main_context_usage(payload: Any, session_id: str) -> bool:
+    """Team streams pair leader usage separately in _TeamLeaderRoundUsage."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("context_window"), dict):
+        return False
+    if payload.get("session_id") != session_id or payload.get("depth", 0) != 0:
+        return False
+    child_fields = ("parent_invocation_id", "subagent_id", "delegation_id")
+    if any(map(payload.get, child_fields)) or payload.get("mode") == "subagent":
+        return False
+    return not payload.get("member_name") and not payload.get("team_id") and not _is_foreign_stream_source(payload)
+
+
 def _is_request_terminal_error_frame(parsed: Any, raw_payload: Any = None) -> bool:
     """True when a parsed frame is a request-level terminal error that must stop the stream consumer.
 
@@ -1394,6 +1406,7 @@ class JiuWenSwarmDeepAdapter:
         self._model: Model | None = None
         self._model_client_config: ModelClientConfig | None = None
         self._model_request_config: ModelRequestConfig | None = None
+        self._active_request_model: Model | None = None
         self._config_base_cache: dict[str, Any] | None = None
         self._startup_config_base: dict[str, Any] | None = None
         self._model_config_source: str = "config.yaml"
@@ -6558,6 +6571,7 @@ class JiuWenSwarmDeepAdapter:
         # Keep adapter default + DeepAgent parent model in sync so omitted
         # task_tool model_* selectors inherit the currently switched model.
         self._model = model
+        self._active_request_model = model
         self._applied_model_refs.update(
             ref
             for ref, keys in self._model_identity_to_keys.items()
@@ -14455,6 +14469,7 @@ class JiuWenSwarmDeepAdapter:
         request: Any,
         inputs: dict[str, Any],
         model_info: dict[str, object] | None = None,
+        *, applied_model: object = None,
     ) -> None:
         """Notify newly activated packages after trusted runtime binding."""
         if getattr(request, "req_method", None) is not ReqMethod.CHAT_SEND:
@@ -14477,7 +14492,7 @@ class JiuWenSwarmDeepAdapter:
             logger.debug("[ExtensionsV2] session.start skipped: cwd is not an absolute path")
             return
         if model_info is None:
-            model_info = capture_runtime_model_info(getattr(self, "_active_request_model", None))
+            model_info = capture_runtime_model_info(applied_model or getattr(self, "_active_request_model", None))
         metadata: dict[str, object] = {}
         if self._project_dir:
             project_root = get_project_root()
@@ -14490,6 +14505,10 @@ class JiuWenSwarmDeepAdapter:
             cwd=cwd,
             metadata=metadata,
         )
+        from jiuwenswarm.server.runtime.session.extension_runs import begin_run
+
+        if getattr(self, "_is_session_scoped_adapter", False) and self._parent_session_id == context.session_id:
+            begin_run(context.session_id, cwd=cwd, project_root=metadata.get("project_root"))
         await manager.ensure_session_started(
             context,
             request_id=request.request_id or "",
@@ -14506,6 +14525,7 @@ class JiuWenSwarmDeepAdapter:
         payload: dict[str, Any],
         usage_accumulator: dict[str, Any],
         summary: dict[str, Any],
+        context_usage: dict[str, Any] | None = None,
     ) -> None:
         """Publish the finished round's usage without blocking the response."""
         try:
@@ -14542,8 +14562,8 @@ class JiuWenSwarmDeepAdapter:
                 ),
                 cwd=get_cwd(),
                 project_root=get_project_root() if self._project_dir else None,
-                model_info=capture_runtime_model_info(getattr(self, "_active_request_model", None)),
-                context_usage=None,
+                model_info=capture_runtime_model_info(payload.get("model")),
+                context_usage=context_usage,
             )
         except Exception:
             logger.debug("[ExtensionsV2] context.usage.updated notification failed", exc_info=True)
@@ -14591,6 +14611,7 @@ class JiuWenSwarmDeepAdapter:
         session_id: str,
         usage_accumulator: dict[str, Any],
         perf_usage_fallback: dict[str, int] | None = None,
+        context_usage: dict[str, Any] | None = None,
     ) -> AgentResponseChunk | None:
         if merge_perf_summary_usage_fallback(usage_accumulator, perf_usage_fallback):
             logger.info(
@@ -14626,6 +14647,7 @@ class JiuWenSwarmDeepAdapter:
             payload=payload,
             usage_accumulator=usage_accumulator,
             summary=summary,
+            context_usage=context_usage,
         )
         return AgentResponseChunk(
             request_id=request_id,
@@ -16799,18 +16821,10 @@ class JiuWenSwarmDeepAdapter:
             return await self._handle_native_slash_command(
                 query, session_id, mode, channel_id=channel_id,
             )
-        try:
-            return await run_adapter_slash_command(
-                self, query, session_id, mode, channel_id, self._handle_native_slash_command,
-            )
-        except ImportError:
-            logger.debug(
-                "[ExtensionsV2] slash command event path unavailable; falling back to native",
-                exc_info=True,
-            )
-            return await self._handle_native_slash_command(
-                query, session_id, mode, channel_id=channel_id,
-            )
+        # Once dispatch begins, even ImportError may follow a committed native action.
+        return await run_adapter_slash_command(
+            self, query, session_id, mode, channel_id, self._handle_native_slash_command,
+        )
 
     async def _handle_native_slash_command(
         self,
@@ -18543,7 +18557,7 @@ class JiuWenSwarmDeepAdapter:
                     ),
                 )
             )
-            await self._ensure_extension_session_started(request, inputs, None)
+            await self._ensure_extension_session_started(request, inputs, applied_model=resolved_model)
             html_followup_result = None
             if self._is_stream_rewrite_fast_path_eligible(
                 request,
@@ -19535,8 +19549,6 @@ class JiuWenSwarmDeepAdapter:
                         ),
                     )
                 )
-                await self._ensure_extension_session_started(request, inputs, None)
-
                 activate_response = request.params.get("activate_response")
                 if isinstance(activate_response, dict):
                     async for chunk in self._auto_harness_service.resume_activate(
@@ -19707,6 +19719,7 @@ class JiuWenSwarmDeepAdapter:
         emitted_terminal_chat_final = False
         # cron_* 续聊/审批：delta 若丢帧，仍靠 chat.final 落 PG / live mirror。
         preserve_cron_final = str(session_id or "").startswith("cron_")
+        latest_context_usage: dict[str, Any] | None = None
         usage_accumulator = {
             "input_tokens": 0,
             "output_tokens": 0,
@@ -19763,7 +19776,7 @@ class JiuWenSwarmDeepAdapter:
         _msg_open_ts: float | None = None
 
         def _note_stream_metrics(event_type: str, payload: dict[str, Any]) -> None:
-            nonlocal _stream_prev_ts, _stream_prev_in_flight
+            nonlocal _stream_prev_ts, _stream_prev_in_flight, latest_context_usage
             nonlocal _thinking_open_ts, _msg_open_ts
             now = time.monotonic()
             # 在途判定：hook 任务与本流任务不共享 ContextVar，rail 的在途
@@ -19810,6 +19823,9 @@ class JiuWenSwarmDeepAdapter:
             if event_type == "chat.ask_user_question":
                 record_stream_metric(rid, "ask_emitted")
             if event_type == "context.usage":
+                if _is_main_context_usage(payload, session_id):
+                    # Core request_id identifies a model call, not the outer conversation request.
+                    latest_context_usage = copy.deepcopy(payload)
                 window = (
                     payload.get("context_window")
                     if isinstance(payload, dict)
@@ -20078,7 +20094,7 @@ class JiuWenSwarmDeepAdapter:
                     ),
                 )
             )
-            await self._ensure_extension_session_started(request, inputs, None)
+            await self._ensure_extension_session_started(request, inputs, applied_model=resolved_model)
             direct_path_eligible = self._is_stream_rewrite_fast_path_eligible(
                 request,
                 pending_goal_op=pending_goal_op,
@@ -21598,6 +21614,7 @@ class JiuWenSwarmDeepAdapter:
             session_id=session_id,
             usage_accumulator=usage_accumulator,
             perf_usage_fallback=perf_usage_fallback,
+            context_usage=latest_context_usage,
         )
         if summary_chunk is not None:
             yield summary_chunk
@@ -23435,4 +23452,3 @@ class JiuWenSwarmDeepAdapter:
         self._rsi_harness_install_id = installation_id
         self._rsi_harness_config_path = config_path
         return {"status": "ACTIVE", "resources": record.refs}
-
