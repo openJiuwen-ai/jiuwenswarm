@@ -178,6 +178,24 @@ def test_a_directory_that_cannot_be_used_is_reported_once(data_dir, capsys) -> N
     assert capsys.readouterr().err.count("cannot be used") == 1
 
 
+def test_non_utf8_config_uses_default_log_directories_and_levels(data_dir, capsys) -> None:
+    directory = data_dir / "config"
+    directory.mkdir()
+    config = directory / "config.yaml"
+    content = "logging:\n  unified_dir: 自定义\n  level: DEBUG\n".encode("gbk")
+    config.write_bytes(content)
+
+    assert paths.get_logs_dir() == data_dir / "logs"
+    assert paths.get_server_logs_dir() == data_dir / "logs" / "server"
+    levels = paths.configured_log_levels()
+    assert levels.of("server", "runtime") == logging.INFO
+    assert levels.console == logging.INFO
+    assert config.read_bytes() == content
+    warning = capsys.readouterr().err
+    assert "logs go to the default directories" in warning
+    assert "logs use the default levels" in warning
+
+
 def test_the_settings_are_read_once_until_the_caches_are_reset(data_dir) -> None:
     _write_logging("logging:\n  level: INFO\n", data_dir)
     assert paths.get_logs_dir() == data_dir / "logs"
