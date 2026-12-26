@@ -392,7 +392,7 @@ def test_duplicate_frontmatter_keys_are_rejected_by_all_readers(
 ) -> None:
     lib = importlib.import_module("lib_frontmatter")
     raw = f"---\n{field}: first\n{field}: second\n---\n\n# Duplicate\n"
-    doc = write_doc(tmp_path, "specs/S_01_original.md", raw)
+    write_doc(tmp_path, "specs/S_01_original.md", raw)
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     assert "duplicate" in (lib.parse_frontmatter(raw)[2] or "").lower()
     for action in (sync_module.check_documents, sync_module.synchronize):
