@@ -431,3 +431,22 @@ async def test_missing_event_dependency_falls_back_to_native(monkeypatch):
 
     assert result == {"output": "native"}
     native.assert_awaited_once_with("/status", "session-a", "agent", channel_id="web")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["disabled", "native", "after"])
+async def test_outer_adapter_never_repeats_native_on_import_error(host, monkeypatch, stage):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+    from jiuwenswarm.server.runtime.commands import adapter_commands
+
+    native = AsyncMock(side_effect=ImportError("native"))
+    if stage == "disabled":
+        monkeypatch.setattr(assembly, "get_extension_bus", lambda: None)
+    if stage == "after":
+        native = AsyncMock(return_value={"output": "original"})
+        await _policy(host, 'await next_handler(event)\nreturn ServerRunCommandResult(text="ok", context=("note",))')
+        monkeypatch.setattr(adapter_commands, "append_command_context", AsyncMock(side_effect=ImportError("note")))
+    adapter = SimpleNamespace(_handle_native_slash_command=native)
+    with pytest.raises(ImportError):
+        await JiuWenSwarmDeepAdapter._handle_slash_command(adapter, "/goal get", "session-a", channel_id="tui")
+    native.assert_awaited_once()

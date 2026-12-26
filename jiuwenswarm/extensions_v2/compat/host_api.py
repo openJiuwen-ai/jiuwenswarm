@@ -54,6 +54,10 @@ class SessionHistoryError(RuntimeError):
 class SessionMessagingError(RuntimeError):
     """Session messaging capability failure."""
 
+    def __init__(self, code: str, message: str | None = None) -> None:
+        super().__init__(message or code)
+        self.code = code
+
 
 def require_session_id(session_id: object) -> str:
     if not isinstance(session_id, str) or not is_valid_session_id(session_id):
@@ -69,7 +73,7 @@ def sanitize_model_info(value: object) -> dict[str, object]:
 
 def capture_runtime_model_info(model: object) -> dict[str, object] | None:
     """Snapshot the already-bound primary model without creating a client."""
-    name = getattr(getattr(model, "model_config", None), "model_name", None)
+    name = model if isinstance(model, str) else getattr(getattr(model, "model_config", None), "model_name", None)
     if not isinstance(name, str) or not name.strip():
         return None
     return {
@@ -113,12 +117,20 @@ def _number(value: object, field: str) -> int | float | None:
     return value
 
 
-def _normalize_context_usage(session_id: str, raw: object) -> dict | None:
+def _normalize_context_usage(session_id: str, raw: object, *, team_leader: bool = False) -> dict | None:
     if not isinstance(raw, Mapping) or not isinstance(raw.get("context_window"), Mapping):
         return None
     if raw.get("session_id") != session_id or raw.get("depth", 0) != 0:
         return None
-    if raw.get("parent_invocation_id") or raw.get("member_name") or raw.get("team_id"):
+    if raw.get("parent_invocation_id"):
+        return None
+    if team_leader:
+        role = raw.get("role")
+        if not isinstance(role, str) or role.strip().lower() != "leader":
+            return None
+        if raw.get("subagent_id") or raw.get("mode") == "subagent" or raw.get("delegation_id"):
+            return None
+    elif raw.get("member_name") or raw.get("team_id"):
         return None
     window = raw["context_window"]
     for key in ("limit_tokens", "input_tokens", "local_estimated_input_tokens", "occupancy_rate"):
@@ -167,9 +179,8 @@ def build_usage_snapshot(
 ) -> dict | None:
     if not is_valid_session_id(session_id):
         raise ValueError("invalid session_id")
-    del team_leader
     try:
-        context = _normalize_context_usage(session_id, context_usage)
+        context = _normalize_context_usage(session_id, context_usage, team_leader=team_leader)
     except (TypeError, ValueError):
         context = None
     try:
@@ -187,12 +198,20 @@ def build_usage_snapshot(
     }
 
 
+def _copy_usage_value(value):
+    if isinstance(value, Mapping):
+        return {key: _copy_usage_value(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_copy_usage_value(item) for item in value]
+    return copy.deepcopy(value)
+
+
 def select_usage_breakdown(snapshot: object, breakdown: bool) -> dict | None:
     if not isinstance(breakdown, bool):
         raise TypeError("session.usage breakdown must be a bool")
     if not isinstance(snapshot, Mapping):
         return None
-    result = copy.deepcopy(dict(snapshot))
+    result = _copy_usage_value(snapshot)
     context = result.get("context")
     if not breakdown and isinstance(context, Mapping):
         context.pop("parts", None)
@@ -673,7 +692,7 @@ async def read_session_query(event_type: str, arguments, context) -> object:
 
             raise SessionQueryError("FULL_BREAKDOWN_UNAVAILABLE")
         snapshot = _usage_snapshot_from_context(context)
-        if snapshot is None:
+        if SESSION_USAGE_INFO_KEY not in (getattr(context, "metadata", None) or {}):
             snapshot = await asyncio.to_thread(read_session_usage, session_id, True)
         return _usage_public(snapshot, values)
     from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
@@ -691,6 +710,7 @@ class PreparedHistoryRecord:
     session_id: str
     record: dict[str, Any]
     metadata: dict[str, Any] | None = None
+    generation: tuple[int, int, int] | None = None
 
 
 @dataclass
@@ -859,10 +879,10 @@ def apply_message(prepared: PreparedHistoryRecord, message, original) -> Prepare
     """Merge allowed content into the prepared row without replacing host facts."""
     record = copy.deepcopy(prepared.record)
     if message is not None and hasattr(message, "to_dict"):
-        record["transcript_message"] = message.to_dict()
+        if "transcript_message" in record:
+            record["transcript_message"] = message.to_dict()
         record["content"] = _message_view_text(message)
-        record["role"] = "user" if getattr(message, "type", "") == "user" else "assistant"
-    return PreparedHistoryRecord(prepared.session_id, record, copy.deepcopy(prepared.metadata))
+    return replace(prepared, record=record, metadata=copy.deepcopy(prepared.metadata))
 
 
 def _fingerprint_append_message(message: Mapping[str, Any]) -> str:
@@ -934,38 +954,15 @@ def _public_history_record(record: Mapping[str, Any]) -> dict[str, Any]:
     return copy.deepcopy({key: value for key, value in record.items() if key != "_session_append"})
 
 
-def _commit_history_sync(
-    prepared: PreparedHistoryRecord,
-    append_key: str,
-    fingerprint: str,
-) -> tuple[dict[str, Any], bool]:
-    from jiuwenswarm.server.runtime.session.session_history import (
-        flush_session_history,
-        load_history_records,
-        write_history_records,
-    )
+def _history_io(action, *args, **kwargs):
+    from jiuwenswarm.server.runtime.session.session_history import HistoryCommitError
 
     try:
-        flush_session_history(prepared.session_id)
-        records = load_history_records(prepared.session_id)
-    except OSError as error:
+        return action(*args, **kwargs)
+    except HistoryCommitError as error:
+        raise SessionHistoryError(str(error)) from error
+    except (OSError, ValueError) as error:
         raise SessionHistoryError("HISTORY_IO_FAILED") from error
-    record_id = prepared.record.get("id")
-    for existing in records:
-        if not isinstance(existing, dict) or existing.get("id") != record_id:
-            continue
-        marker = existing.get("_session_append")
-        existing_fingerprint = marker.get("fingerprint") if isinstance(marker, Mapping) else None
-        if existing_fingerprint == fingerprint:
-            return _public_history_record(existing), True
-        raise SessionHistoryError("APPEND_ID_CONFLICT")
-    record = copy.deepcopy(prepared.record)
-    record["_session_append"] = {"append_key": append_key, "fingerprint": fingerprint}
-    try:
-        write_history_records(prepared.session_id, [*records, record])
-    except OSError as error:
-        raise SessionHistoryError("HISTORY_IO_FAILED") from error
-    return _public_history_record(record), False
 
 
 async def commit_session_message(
@@ -975,8 +972,20 @@ async def commit_session_message(
     update_metadata: bool,
 ) -> tuple[dict[str, Any], bool]:
     """Persist one transcript row and report whether it was already committed."""
-    del update_metadata
-    return await asyncio.to_thread(_commit_history_sync, prepared, append_key, fingerprint)
+    from jiuwenswarm.server.runtime.session.session_history import commit_history_append
+
+    writer = asyncio.create_task(asyncio.to_thread(
+        _history_io, commit_history_append, prepared.session_id, prepared.record,
+        append_key, fingerprint, prepared.generation,
+        metadata=prepared.metadata if update_metadata else None,
+    ))
+    try:
+        row, duplicate = await asyncio.shield(writer)
+    except asyncio.CancelledError:
+        # A cancelled waiter must not leave an unobserved write racing a retry.
+        await asyncio.gather(writer, return_exceptions=True)
+        raise
+    return _public_history_record(row), duplicate
 
 
 def _origin_for_record(prepared: PreparedHistoryRecord, source: str):
@@ -1034,12 +1043,17 @@ async def dispatch_session_append(
     message = native_message if native_message is not None else message_from_record(prepared.record)
     if message is None:
         raise SessionHistoryError("INVALID_MESSAGE")
+    from jiuwenswarm.server.runtime.session.session_history import history_generation
+
+    if prepared.generation is None:
+        generation = await asyncio.to_thread(_history_io, history_generation, prepared.session_id)
+        prepared = replace(prepared, generation=generation)
     door, origin = _origin_for_record(prepared, source)
     original = SessionAppendInput(
         message=message,
         door=door,
         origin=origin,
-        uuid=str(prepared.record.get("id") or ""),
+        uuid=str(prepared.record.get("uuid") or prepared.record.get("id") or ""),
     )
     state = AppendInvocation(
         prepared=prepared,
@@ -1066,8 +1080,10 @@ async def dispatch_session_append(
         _INVOCATION.reset(token)
 
 
-async def notify_session_end(session_id: str, *, reason: str = "clear") -> bool:
-    """Notify active packages before the host deletes one main session."""
+async def notify_session_end(
+    session_id: str, *, reason: str = "clear", sessions_root: Path | None = None, project_root: Path | None = None,
+) -> bool:
+    """Notify packages after the live generation stops, even if its archive is gone."""
     if not isinstance(session_id, str) or not is_valid_session_id(session_id):
         raise ValueError("invalid session_id")
     from jiuwenswarm.runtime.session_lifecycle import SessionRunEndReason
@@ -1093,20 +1109,24 @@ async def notify_session_end(session_id: str, *, reason: str = "clear") -> bool:
     if bus is None or manager is None or not manager.initialized:
         return False
     metadata: dict[str, object] = {}
-    try:
-        from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+    if project_root is not None and project_root.is_absolute():
+        metadata["project_root"] = str(project_root)
+    else:
+        try:
+            from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 
-        session_metadata = await asyncio.to_thread(
-            get_session_metadata,
-            session_id,
-            enable_writeback=False,
-        )
-        project_dir = session_metadata.get("project_dir") if isinstance(session_metadata, dict) else None
-        if isinstance(project_dir, str) and project_dir:
-            if Path(project_dir).is_absolute() or PureWindowsPath(project_dir).is_absolute():
-                metadata["project_root"] = project_dir
-    except Exception:
-        logger.debug("[ExtensionsV2] session.end metadata unavailable", exc_info=True)
+            session_metadata = await asyncio.to_thread(
+                get_session_metadata,
+                session_id,
+                sessions_root=sessions_root,
+                enable_writeback=False,
+            )
+            project_dir = session_metadata.get("project_dir") if isinstance(session_metadata, dict) else None
+            if isinstance(project_dir, str) and project_dir:
+                if Path(project_dir).is_absolute() or PureWindowsPath(project_dir).is_absolute():
+                    metadata["project_root"] = project_dir
+        except Exception:
+            logger.debug("[ExtensionsV2] session.end metadata unavailable", exc_info=True)
     value = SessionEndInput(
         reason=end_reason.value,
         sessionId=session_id,
@@ -1147,21 +1167,18 @@ async def notify_session_end(session_id: str, *, reason: str = "clear") -> bool:
 
 
 def send_invocation():
-    return None
+    from jiuwenswarm.server.runtime.session.session_message_events import send_invocation as current_send
+
+    return current_send()
 
 
 def receive_invocation():
-    return None
+    from jiuwenswarm.server.runtime.session.session_message_events import receive_invocation as current_receive
+
+    return current_receive()
 
 
 def require_delivery_invocation(capability: str, ops) -> object:
-    del ops
-    if capability == "session.send":
-        state = send_invocation()
-    elif capability == "session.receive":
-        state = receive_invocation()
-    else:
-        raise ValueError(f"{capability} is not supported by this host")
-    if state is None:
-        raise ValueError(f"{capability} is not supported by this host")
-    return state
+    from jiuwenswarm.server.runtime.session.session_message_events import require_delivery_invocation as require
+
+    return require(capability, ops)

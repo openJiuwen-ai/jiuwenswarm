@@ -3,7 +3,7 @@
 | 项 | 值 |
 | --- | --- |
 | 编号 | S_06 / session-history-ops |
-| 最近修订日期 | 2026-10-31 |
+| 最近修订日期 | 2026-12-26 |
 | 关联特性与字段填写手册 | [F_16 追加](../features/F_16_session-append.md) / [F_18 查询](../features/F_18_session-messages.md) |
 
 本规约维护稳定边界和不变量。[F_16 第 3 节](../features/F_16_session-append.md#3-事件契约)逐字段说明事件输入、message/origin 嵌套字段和输出；[第 4 节](../features/F_16_session-append.md#4-方法契约)说明 append 参数、默认值、填写示例和迁移。[F_18 第 4 节](../features/F_18_session-messages.md#4-方法契约)独立说明 messages 的无参数调用、消息数组字段和错误；两份 feature 共用本规约，不复制另一套不变量。追加类型实现于 event_types/session_history.py，查询协议实现于 event_types/session_queries.py，不另维护一份完整 Schema。
@@ -22,9 +22,15 @@
 
 ## 2. 平台覆盖
 
+### 0.2.11 基线
+
 主会话异步 run_history_io(append_history_record, **kwargs)、history.append_record RPC 和 append Ops 在过滤、构建、生命周期预检后，实际提交前进入 Worker 事件链。平台异步入口支持 content 为 BaseMessage，并保留原生快照；已有产品流记录照常适配。同步后台、Team/子 Agent 保持原路径；不宣称所有 Core 消息写入已经覆盖。
 
 event_types 只定义/校验/注册，history_events 触发，history_message 适配并合并，session_append_core 实际提交。用户扩展安装模块/Handler 即可，不应修改平台 Adapter 收集身份或绕过可信入口直接构造写入事件。
+
+### dev-stable 适用范围（2026-12-26）
+
+公开备注、已建立元数据且在同一会话根的主会话用户文本和 chat.final 进入提交器。普通平台消息仅在存在订阅者时派发。每条平台消息单独生成 uuid，产品 id 仍按请求和角色分组。扩展备注使用稳定 id 幂等。受支持入口在执行处理器前记录目录身份，写入前再次核对。当前没有 release 的 Worker 历史管理 RPC、原生 BaseMessage 快照和跨进程协调器。
 
 ## 3. 不变量
 
@@ -32,7 +38,7 @@ event_types 只定义/校验/注册，history_events 触发，history_message �
 - SH-02：目标会话、包归属、代次、原记录及原输入来自平台调用封装，不从可改写字段决定。上下文入口 ops.session_context 是 Core 已有只读属性。
 - SH-03：Hook 前生命周期预检，提交锁内复验同一 generation；不持文件/队列锁运行 USER，实际 I/O 在后台线程。
 - SH-04：先排空既有写入，再在文件/生命周期锁内查重提交。成功回执在文件关闭之后产生，不把队列受理当作持久化成功。
-- SH-05：追加链追加链追加链同调用重复 next 复用真实回执；按包/会话/稳定 id 持久去重。同请求的多条普通历史记录不合并，原产品 id 分组语义保留，新增 uuid 提供行身份。
+- SH-05：追加链同调用重复 next 复用真实回执；按包/会话/稳定 id 持久去重。同请求的多条普通历史记录不合并，原产品 id 分组语义保留，新增 uuid 提供行身份。
 - SH-06：写入开始后取消先排空再传播 CancelledError；I/O 回滚失败报 APPEND_OUTCOME_UNKNOWN，同原 id/原参数重试确认，不声称无副作用。
 - SH-07：查询和追加只要求有效会话身份；不要求 cwd/root/model 或用量事件。不会发送新输入或自动渲染 UI。
 - SH-08：平台事件收集可用的会话目录和模型快照，原生实际绑定与保存信息区别沿用既有 Ops 契约；未知不兜底其他会话或进程目录，作用域退出后失效。

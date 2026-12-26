@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from openjiuwen.core.events import ExtensionEventBus
+from openjiuwen.core.extension import ExtensionFailure
 
 from jiuwenswarm.extensions_v2 import bootstrap
 from jiuwenswarm.common.version import get_runtime_version
@@ -41,6 +42,31 @@ class ExtensionAssembly:
 _ASSEMBLY: ExtensionAssembly | None = None
 _LOCK = asyncio.Lock()
 _LOCAL_CLI: Any = None
+
+
+#: Delays between bounded retries when another host still owns the install scope.
+_ASSEMBLY_RETRY_DELAYS = (0.5, 2.0)
+_TRANSIENT_REPORT_REASONS = (
+    "report lock timeout",
+    "report I/O failed",
+    "cannot read report",
+    "report missing while an installation owner is alive",
+    "owner lock has no matching process registration",
+)
+
+
+def _is_transient_assembly_failure(exc: BaseException) -> bool:
+    """True when another host is still releasing the shared install scope."""
+
+    if not isinstance(exc, ExtensionFailure):
+        return False
+    status = getattr(getattr(exc, "status", None), "name", "")
+    if status == "EXTENSION_PACKAGE_BUSY":
+        return True
+    if status != "EXTENSION_REPORT_FAILED":
+        return False
+    reason = str((getattr(exc, "params", None) or {}).get("reason") or "")
+    return any(reason.startswith(prefix) for prefix in _TRANSIENT_REPORT_REASONS)
 
 
 async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
@@ -75,34 +101,47 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
                 "[ExtensionsV2] could not create system plugin recovery startup record",
                 exc_info=True,
             )
-        try:
-            assembly = _build_assembly(
-                install_dir=install_dir,
-                report_path=report_path,
-                settings=settings,
-                store_dir=store_dir,
-                state_dir=state_dir,
-            )
+        for delay in (*_ASSEMBLY_RETRY_DELAYS, None):
+            try:
+                assembly = _build_assembly(
+                    install_dir=install_dir,
+                    report_path=report_path,
+                    settings=settings,
+                    store_dir=store_dir,
+                    state_dir=state_dir,
+                )
 
-            async def cleanup_package_authorization(package_id: str, generation: int, reason: str) -> None:
-                del reason
-                assembly.authorization.revoke_package(package_id, generation)
+                async def cleanup_package_authorization(
+                    package_id: str,
+                    generation: int,
+                    reason: str,
+                    current: ExtensionAssembly = assembly,
+                ) -> None:
+                    del reason
+                    current.authorization.revoke_package(package_id, generation)
 
-            await assembly.manager.init(
-                assembly.bus,
-                host_version=_host_version(),
-                cleanup_callbacks=(cleanup_package_authorization,),
-                host_event_types=lambda bus: bootstrap.register_event_types(bus),
-                host_handlers=lambda bus: bootstrap.register_handlers(
-                    bus,
-                    file_service=getattr(server, "session_workspace_files", None),
-                    compact_service=assembly.compact,
-                    authorization_service=assembly.authorization,
-                ),
-            )
-        except Exception:  # noqa: BLE001 - extensions must not block chat startup
-            logger.exception("[ExtensionsV2] assembly failed; extension features are unavailable")
-            return None
+                from jiuwenswarm.server.runtime.session.workspace_files import SessionWorkspaceFiles
+
+                await assembly.manager.init(
+                    assembly.bus,
+                    host_version=_host_version(),
+                    cleanup_callbacks=(cleanup_package_authorization,),
+                    host_event_types=lambda bus: bootstrap.register_event_types(bus),
+                    host_handlers=lambda bus: bootstrap.register_handlers(
+                        bus,
+                        file_service=getattr(server, "session_workspace_files", None) or SessionWorkspaceFiles(),
+                        compact_service=assembly.compact,
+                        authorization_service=assembly.authorization,
+                    ),
+                )
+            except Exception as exc:  # noqa: BLE001 - extensions must not block chat startup
+                if delay is None or not _is_transient_assembly_failure(exc):
+                    logger.exception("[ExtensionsV2] assembly failed; extension features are unavailable")
+                    return None
+                logger.warning("[ExtensionsV2] install scope busy; retrying in %.1fs", delay)
+                await asyncio.sleep(delay)
+            else:
+                break
 
         await _activate_installed(
             assembly.manager, install_dir=install_dir, report_path=report_path,
@@ -148,13 +187,21 @@ async def shutdown_extensions() -> None:
         assembly = _ASSEMBLY
         if assembly is None:
             return
+        from jiuwenswarm.server.runtime.session.extension_runs import close_runs
+
+        await close_runs()
+        for withdraw in (_publish_extension_bus, _wire_team_extension_bus):
+            try:
+                withdraw(None)
+            except Exception:
+                logger.exception("[ExtensionsV2] failed to withdraw %s", withdraw.__name__)
         if _LOCAL_CLI is not None:
-            await _LOCAL_CLI.close()
-            _LOCAL_CLI = None
-        try:
-            _publish_extension_bus(None)
-        except Exception:  # noqa: BLE001 - withdrawing the bus must not block teardown
-            logger.exception("[ExtensionsV2] failed to withdraw the AgentLoop extension bus")
+            try:
+                await _LOCAL_CLI.close()
+            except Exception:
+                logger.warning("[ExtensionsV2] local CLI close failed", exc_info=True)
+            finally:
+                _LOCAL_CLI = None
         try:
             from jiuwenswarm.extensions_v2.management import containers
 
@@ -162,14 +209,16 @@ async def shutdown_extensions() -> None:
         except Exception:  # noqa: BLE001 - retry cleanup must not block teardown
             logger.warning("[ExtensionsV2] failed to cancel package retries", exc_info=True)
         try:
-            await assembly.compact.close()
-            await assembly.manager.shutdown()
+            try:
+                await assembly.compact.close()
+            finally:
+                await assembly.manager.shutdown()
         finally:
+            _ASSEMBLY = None
             assembly.authorization.close()
-        _ASSEMBLY = None
 
 
-def _wire_team_extension_bus(bus: ExtensionEventBus) -> None:
+def _wire_team_extension_bus(bus: ExtensionEventBus | None) -> None:
     """Hand the bus to the team runtime manager so team builds go through it.
 
     Soft-gated like the bootstrap registrations: an agent-core without the
