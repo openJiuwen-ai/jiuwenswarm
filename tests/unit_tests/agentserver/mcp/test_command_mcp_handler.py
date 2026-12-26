@@ -418,6 +418,7 @@ class TestHandleMcpInstall:
             version_id=None,
             package_name=None,
             metadata=None,
+            request=request,
         )
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "installed"
