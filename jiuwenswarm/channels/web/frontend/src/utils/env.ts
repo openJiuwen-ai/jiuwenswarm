@@ -4,7 +4,7 @@
  * 用于在前端配置后端 API/WS 地址
  */
 
-import { isEnterprise } from '../edition';
+import { isEnterprise, isLocalDesktop } from '../edition';
 
 function normalizeBase(input: string): string {
   return input.replace(/\/+$/, "");
@@ -49,6 +49,7 @@ function parseWebTransportToken(raw: string): WebTransport | null {
  * 未指定时企业版默认 http，个人版默认 websocket。
  */
 export function getWebTransport(): WebTransport {
+  if (isLocalDesktop()) return "websocket";
   const injected = typeof window === 'undefined'
     ? null
     : parseWebTransportToken(String(window.__JIUWEN_WEB_TRANSPORT__ ?? ""));

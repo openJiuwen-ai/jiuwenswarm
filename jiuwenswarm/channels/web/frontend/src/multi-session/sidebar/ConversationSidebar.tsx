@@ -3,7 +3,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import { createPortal } from 'react-dom';
 import { Cable, Check, ChevronDown, CircleAlert, ClipboardList, Code2, Palette, Workflow } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { isEnterprise } from '../../edition';
+import { isEnterprise, isLocalDesktop } from '../../edition';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { useChatStore, type ChatRuntime } from '../../stores/chatStore';
 import { ACP_SESSION_LIMIT_MAX, useAcpSessionStore } from '../../stores/acpSessionStore';
@@ -1594,7 +1594,7 @@ export function ConversationSidebar({
                 </div>
               </div>
             ) : null}
-            {!enterprise && !acpView && (
+            {(!enterprise || isLocalDesktop()) && !acpView && (
             <div
               className="conversation-sidebar__group conversation-sidebar__project-add"
               data-testid="multi-session-project-add-group"
