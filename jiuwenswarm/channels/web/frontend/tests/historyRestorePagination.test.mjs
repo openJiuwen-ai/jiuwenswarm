@@ -385,6 +385,26 @@ test('a failed continuation reports failure instead of declaring the session emp
   state.handle.dispose();
 });
 
+test('an empty history continuation must not request a previously visited cursor', async () => {
+  const state = restore();
+  try {
+    batch(state, null, hiddenRecords, 'older-1');
+    await flush();
+    batch(state, 'older-1', [], 'older-2');
+    await flush();
+    batch(state, 'older-2', [], 'older-1');
+    await flush();
+
+    assert.deepEqual(state.calls.requests, ['older-1', 'older-2']);
+    assert.equal(state.calls.failed.length, 1);
+    assert.equal(state.calls.failed[0].code, 'INVALID_HISTORY_RESPONSE');
+    assert.deepEqual(state.calls.empty, []);
+    assert.deepEqual(state.calls.ready, []);
+  } finally {
+    state.handle.dispose();
+  }
+});
+
 test('continuation cannot combine different history snapshots', async () => {
   const state = restore();
   batch(state, null, hiddenRecords, 'older-1');
