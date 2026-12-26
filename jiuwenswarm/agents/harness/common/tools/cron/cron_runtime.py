@@ -26,6 +26,25 @@ from jiuwenswarm.common.paths import logger
 from jiuwenswarm.common.host_services import send_runtime_wake
 
 
+def _force_one_shot_delete_after_run(payload: dict[str, Any]) -> dict[str, Any]:
+    """一次性任务强制下发 delete_after_run=True（#7919）。
+
+    调度器只认这个字段决定「执行后标记过期、不再排下一次」。模型建的一次性任务
+    若不带，点「立即执行」后原计划不被消费、到点还会再跑一次。这里按表达式判定，
+    不看模型是否显式传 deleteAfterRun；非一次性表达式保持原样。
+    """
+    cron_expr = str(payload.get("cron_expr") or "").strip()
+    if not cron_expr:
+        return payload
+    from jiuwenswarm.runtime.cron.cron_expr import is_one_shot_cron_expr
+
+    if is_one_shot_cron_expr(
+        cron_expr, timezone=str(payload.get("timezone") or "Asia/Shanghai")
+    ):
+        payload["delete_after_run"] = True
+    return payload
+
+
 class _CronToolsCronBackend(CronToolBackend):
     """Adapt AgentServer CronTools to the DeepAgents CronToolBackend interface."""
 
@@ -344,6 +363,7 @@ class _CronToolsCronBackend(CronToolBackend):
         # cron 的会话级 MCP 选择复用创建它的 chat-session 的 MCP 快照
         #（未显式传 mcp 时填充；执行时经 chat.send 的 mcp 字段走 reconcile）。
         payload = self._inherit_session_mcp(payload, context=context)
+        payload = _force_one_shot_delete_after_run(payload)
         logger.info(
             "[CronRuntimeBridge] create_job mapped payload.targets=%s payload.id=%s payload.name=%s",
             payload.get("targets"),
@@ -361,6 +381,7 @@ class _CronToolsCronBackend(CronToolBackend):
         context: CronToolContext | None = None,
     ) -> dict[str, Any]:
         payload = _extract_legacy_params(dict(patch or {}), context=context, require_schedule=False)
+        payload = _force_one_shot_delete_after_run(payload)
         job = await self._with_route(context, self._cron_tools.update_job(job_id, payload))
         return self._to_backend_job(job)
 
