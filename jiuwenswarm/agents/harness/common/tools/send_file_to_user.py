@@ -264,6 +264,12 @@ class SendFileToolkit:
         """Localize a send_file catalog string with the cached UI language."""
         return t(message_id, language=self._language, **params)
 
+    def _blocked_path_notice(self, blocked_files: list[str]) -> list[str]:
+        """Describe the files that were refused because of where they point."""
+        if not blocked_files:
+            return []
+        return [self._t("tools.send_file.blocked_path"), *(f"  - {path}" for path in blocked_files)]
+
     def update_runtime_context(
         self,
         *,
@@ -528,6 +534,7 @@ class SendFileToolkit:
             )
         requested_paths = self._normalize_requested_paths(abs_file_path_list)
         authorization_items: tuple[SendFileAuthorizationItem, ...] = ()
+        blocked_files: list[str] = []
         if envelope.require_execution_authorization:
             authorization_items = self._consume_execution_authorization(
                 requested_paths=requested_paths,
@@ -538,17 +545,27 @@ class SendFileToolkit:
             ]
             missing_files: list[str] = []
         else:
+            from jiuwenswarm.agents.harness.common.tools.web_file_download import (
+                rejection_reason_for_deliverable,
+            )
+
             valid_files = []
             missing_files = []
             for file_path in requested_paths:
-                if os.path.isfile(file_path):
-                    valid_files.append(file_path)
-                else:
+                if not os.path.isfile(file_path):
                     missing_files.append(file_path)
                     logger.warning(
                         "[SendFileToolkit] 文件不存在: %s",
                         file_path,
                     )
+                    continue
+                reason = rejection_reason_for_deliverable(file_path)
+                if reason:
+                    # A link or a system file must not reach the user through a delivery.
+                    blocked_files.append(file_path)
+                    logger.warning("[SendFileToolkit] 文件不予发送 path=%s reason=%s", file_path, reason)
+                    continue
+                valid_files.append(file_path)
 
         source_files = list(valid_files)
         materialized_files: list[str] = []
@@ -587,6 +604,7 @@ class SendFileToolkit:
             msg_parts = [self._t("tools.send_file.all_missing")]
             for mf in missing_files:
                 msg_parts.append(f"  - {mf}")
+            msg_parts += self._blocked_path_notice(blocked_files)
             return "\n".join(msg_parts)
 
         valid_files, skipped_files = _partition_sent_files(
@@ -762,6 +780,7 @@ class SendFileToolkit:
                 result_parts.append(self._t("tools.send_file.missing"))
                 for mf in missing_files:
                     result_parts.append(f"  - {mf}")
+            result_parts += self._blocked_path_notice(blocked_files)
             return "\n".join(result_parts)
         except Exception as exc:
             if enterprise_delivery:

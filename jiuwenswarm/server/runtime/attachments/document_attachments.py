@@ -16,6 +16,7 @@ import base64
 import binascii
 import logging
 import os
+import re
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -54,6 +55,34 @@ def is_supported_document(*, filename: str | None = None) -> bool:
     if not name or name in {".", ".."}:
         return False
     return not is_forbidden_document(filename=name)
+
+
+#: Archive or executable signatures that a document name must not hide.
+_DISGUISED_CONTENT = re.compile(
+    rb"^\x1f\x8b|^\xfd7zXZ\x00|^7z\xbc\xaf\x27\x1c|^Rar!\x1a\x07|^\x28\xb5\x2f\xfd|^\x7fELF"
+    rb"|^BZh[1-9]\x31\x41\x59\x26"
+)
+_ARCHIVE_SUFFIXES = frozenset({".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".txz", ".7z", ".rar", ".zst"})
+_ZIP_SUFFIXES = _ARCHIVE_SUFFIXES | {".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm", ".epub"}
+
+
+def _reject_disguised_content(data: bytes, filename: str) -> None:
+    """Reject content that is an archive or executable but carries a document name.
+
+    An archive may hold links that point outside the session directory, so it is
+    only accepted under its real archive name and never under a name like ``.pdf``.
+    """
+    suffix = Path(filename).suffix.lower()
+    if suffix in _ARCHIVE_SUFFIXES:
+        return
+    if _DISGUISED_CONTENT.match(data) or (data[:4] == b"PK\x03\x04" and suffix not in _ZIP_SUFFIXES):
+        raise ValueError(f"Rejected: content is an archive or executable but the name is {filename!r}")
+
+
+def _reject_disguised_file(path: Path) -> None:
+    """Reject an uploaded file on disk whose content does not match its name."""
+    with path.open("rb") as handle:
+        _reject_disguised_content(handle.read(16), path.name)
 
 
 def persist_and_parse_documents(
@@ -230,6 +259,7 @@ def _resolve_document_item(
                 exists = False
                 size = 0
             if exists:
+                _reject_disguised_file(Path(persisted_path))
                 return {
                     "type": "document",
                     "filename": Path(persisted_path).name,
@@ -272,6 +302,7 @@ def _resolve_document_item(
             f"Forbidden document type: filename={filename!r} path={path.name!r}. "
             f"Forbidden: {forbidden_formats()}"
         )
+    _reject_disguised_file(path)
 
     data_size = path.stat().st_size
 
@@ -320,6 +351,7 @@ def _store_document_item(
             f"Forbidden document type: filename={safe_name!r}. "
             f"Forbidden: {forbidden_formats()}"
         )
+    _reject_disguised_content(data, safe_name)
 
     safe_session_id = safe_session_dirname(session_id)
     upload_dir = get_agent_sessions_dir() / safe_session_id / "uploads"
