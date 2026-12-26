@@ -18,6 +18,7 @@ generated: true
 | [agent-gateway/agent_gateway/channel_manager/web](#module-agent-gateway-agent_gateway-channel_manager-web) |
 | [agent-runtime](#module-agent-runtime) |
 | [agent-server](#module-agent-server) |
+| [enterprise](#module-enterprise) |
 | [extension-runtime](#module-extension-runtime) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm/agents/harness/code](#module-jiuwenswarm-agents-harness-code) |
@@ -110,6 +111,15 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_02_clip-order-video-references](jiuwenswarm/server/runtime/designer/S_02_clip-order-video-references.md) | S | 镜头顺序与视频参考的边界 | Huang, Zeyu | — |
+| [S_07_skill-publish-mariadb](jiuwenswarm/server/runtime/S_07_skill-publish-mariadb.md) | S | 企业版普通 Skill 发布存储契约 | waunlee | — |
+
+<a id="module-enterprise"></a>
+
+## enterprise
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_07_skill-publish-mariadb](jiuwenswarm/server/runtime/S_07_skill-publish-mariadb.md) | S | 企业版普通 Skill 发布存储契约 | waunlee | — |
 
 <a id="module-extension-runtime"></a>
 

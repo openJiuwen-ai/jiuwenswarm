@@ -224,6 +224,31 @@ def _start_team_store_before_traffic() -> None:
     get_team_store_actor()
 
 
+async def _start_skill_publish_before_traffic() -> None:
+    """Prepare the shared Skill tables independently of team storage."""
+    from jiuwenswarm.common.edition import is_enterprise
+
+    if not is_enterprise():
+        return
+    try:
+        from jiuwenswarm.server.runtime.marketplace.asset_publish_context import publish_auth_mode
+
+        if publish_auth_mode() != "keycloak":
+            logger.error("Enterprise Skill publishing requires TEAM_SKILLS_HUB_AUTH_MODE=keycloak")
+            return
+        from jiuwenswarm.server.runtime.marketplace.asset_publish_tables import initialize_publish_tables
+
+        await initialize_publish_tables()
+    except Exception as exc:
+        # A missing table disables only the new flow. Workers verify without DDL.
+        args = getattr(getattr(exc, "orig", None), "args", ())
+        logger.error(
+            "Skill publish schema unavailable (%s, errno=%s). Check GATEWAY_DB_NAME and "
+            "follow the MariaDB upgrade guide before restarting AgentServer.",
+            type(exc).__name__, args[0] if args and isinstance(args[0], int) else "-",
+        )
+
+
 async def _start_front_http(front: AgentServerFront, *, websocket_ready: bool) -> None:
     """Allow optional HTTP failure only when Front already serves WebSocket."""
     from jiuwenswarm.server.agent_http_server import start_http_if_enabled
@@ -472,6 +497,7 @@ async def _run(host: str, port: int) -> None:
 
     try:
         await asyncio.to_thread(_start_team_store_before_traffic)
+        await _start_skill_publish_before_traffic()
         from jiuwenswarm.server.startup_switches import (
             http_mtls_required,
             resolve_websocket_enabled,

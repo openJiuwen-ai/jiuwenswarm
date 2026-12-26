@@ -130,7 +130,10 @@ def test_delete_rejects_path_traversal(tmp_path: Path) -> None:
     ("relative_path", "zone", "deletable"),
     [
         (f"{_UPLOADS_PREFIX}/note.txt", WorkspaceZone.ARTIFACT, True),
-        (f"{_UPLOADS_PREFIX}", WorkspaceZone.ARTIFACT, True),
+        (_UPLOADS_PREFIX, WorkspaceZone.ARTIFACT, False),
+        (f"{_UPLOADS_PREFIX}/publishing", WorkspaceZone.RUNTIME, False),
+        (f"{_UPLOADS_PREFIX}/publishing/abc/artifact.zip", WorkspaceZone.RUNTIME, False),
+        (f"{_UPLOADS_PREFIX}/publishing-other/data.zip", WorkspaceZone.ARTIFACT, True),
         ("agent/workspace/prompt_attachment/a.md", WorkspaceZone.ARTIFACT, True),
         ("agent/workspace/received_files/b.bin", WorkspaceZone.ARTIFACT, True),
         ("agent/sessions/web_sid/uploads", WorkspaceZone.ARTIFACT, True),
