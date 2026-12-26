@@ -48,12 +48,16 @@ def test_every_instruction_link_resolves_inside_one_skill() -> None:
                 assert anchor in headings, (page, link)
 
 
-def test_task_specific_inputs_and_shared_delivery_contracts() -> None:
+def test_conversion_guide_places_the_checklist_before_host_references() -> None:
     convert = _read("tasks/dsh-convert.md")
-    for key in (
-        "package.json", "dsh.bundle.patch", "cordis.patch.yml", "exports", "./client", "dsh.client", "npm", "MCP",
-    ):
-        assert key in convert
+    checklist = convert.index("CAPABILITY_CHOICES.md")
+    for source in ("AGENTS.md", "README.md"):
+        assert convert.index(source) < checklist
+    for guide in ("source-reading.md", "frontend-development.md"):
+        assert checklist < convert.index(f"../guides/{guide}")
+
+
+def test_task_specific_inputs_and_shared_delivery_contracts() -> None:
     edit = _read("tasks/edit.md")
     assert edit.index("CAPABILITY_CHOICES.md") < edit.index("requires.host")
     assert "specifier_matches" in edit and "verification.md#只检查包结构" in edit

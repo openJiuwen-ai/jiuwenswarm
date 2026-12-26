@@ -6,7 +6,7 @@
 
 ## 根清单
 
-根目录放 `manifest.json`、使用说明和实现清单。设置 `is_bundle: true`，用 `members[].path` 列出各成员的相对目录。根清单省略 `package.domain` 和 `extensions`。
+根目录放 `manifest.json`、使用说明和[实现清单](package-development.md#留下实现依据)。设置 `is_bundle: true`，用 `members[].path` 列出各成员的相对目录。根清单省略 `package.domain` 和 `extensions`。
 
 ```json
 {
