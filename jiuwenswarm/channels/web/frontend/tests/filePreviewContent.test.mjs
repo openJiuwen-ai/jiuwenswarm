@@ -38,6 +38,7 @@ const LABELS = {
   download: 'Download',
   downloadFailed: 'Download failed',
   noPreview: 'no preview',
+  binaryDownload: 'download to view',
 };
 
 const copyButton = () => document.querySelector('[data-testid="file-preview-content-copy-btn"]');
@@ -71,6 +72,77 @@ test('连续复制：新反馈不被上一条的复位定时器提前清掉', as
   t.mock.timers.tick(1000);
   await act(async () => {});
   assert.ok(!copyButton().textContent.includes('Copied!'), '新反馈满 1.6s 后应正常复位');
+  rootEl.unmount();
+  await act(async () => {});
+});
+
+test('不支持预览的文件也显示标题和可用的下载按钮', async () => {
+  const rootEl = createRoot(document.getElementById('root'));
+  await act(async () => {
+    rootEl.render(React.createElement(FilePreviewContent, {
+      selected: true,
+      selectedPreviewable: false,
+      file: { path: 'assets/index.mjs', content: null, downloadUrl: '/file-api/download?token=asset' },
+      status: 'success',
+      errorText: '',
+      labels: LABELS,
+      testId: 'file-preview-content',
+    }));
+  });
+  assert.equal(
+    document.querySelector('[data-testid="file-preview-content-title"]').textContent,
+    'index.mjs',
+  );
+  assert.equal(copyButton(), null);
+  const downloadButton = document.querySelector('[data-testid="file-preview-content-download-btn"]');
+  assert.ok(downloadButton, '不支持预览的文件仍应渲染下载按钮');
+  assert.equal(downloadButton.disabled, false);
+  assert.ok(
+    document.querySelector('[data-testid="file-preview-content-state"][data-variant="unsupported"]'),
+  );
+  rootEl.unmount();
+  await act(async () => {});
+});
+
+test('不支持预览的文件也展示加载中和失败状态', async () => {
+  const rootEl = createRoot(document.getElementById('root'));
+  await act(async () => {
+    rootEl.render(React.createElement(FilePreviewContent, {
+      selected: true,
+      selectedPreviewable: false,
+      file: { path: 'assets/index.mjs', content: null, downloadUrl: null },
+      status: 'loading',
+      errorText: '',
+      labels: LABELS,
+      testId: 'file-preview-content',
+    }));
+  });
+  assert.ok(
+    document.querySelector('[data-testid="file-preview-content-state"][data-variant="loading"]'),
+  );
+  assert.equal(
+    document.querySelector('[data-testid="file-preview-content-state"][data-variant="unsupported"]'),
+    null,
+  );
+  await act(async () => {
+    rootEl.render(React.createElement(FilePreviewContent, {
+      selected: true,
+      selectedPreviewable: false,
+      file: { path: 'assets/index.mjs', content: null, downloadUrl: null },
+      status: 'error',
+      errorText: 'preview failed',
+      labels: LABELS,
+      testId: 'file-preview-content',
+    }));
+  });
+  const errorState = document.querySelector(
+    '[data-testid="file-preview-content-state"][data-variant="error"]',
+  );
+  assert.equal(errorState.textContent, 'preview failed');
+  assert.equal(
+    document.querySelector('[data-testid="file-preview-content-state"][data-variant="unsupported"]'),
+    null,
+  );
   rootEl.unmount();
   await act(async () => {});
 });

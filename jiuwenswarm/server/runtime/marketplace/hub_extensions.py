@@ -69,16 +69,42 @@ async def list_system_plugin_files(detail: HubAssetDetail) -> list[tuple[str, in
     return entries
 
 
+async def _read_system_plugin_archive_file(
+    detail: HubAssetDetail, path: str
+) -> dict[str, Any]:
+    from jiuwenswarm.server.runtime.extension_package_manager import (
+        _load_hub_preview_archive,
+        _read_previewable_file_from_zip,
+    )
+
+    archive = await _load_hub_preview_archive(
+        SYSTEM_PLUGIN_KIND,
+        detail.asset_id,
+        detail=detail,
+        package_type="extension",
+    )
+    return _read_previewable_file_from_zip(archive.body, archive.package_root, path)
+
+
 async def read_system_plugin_file(
     detail: HubAssetDetail, path: str
 ) -> dict[str, Any]:
-    """Return one package file's text content; binary files have no content."""
-    if path.lower().endswith(".pdf"):
-        # The Hub files endpoint returns text only; a PDF has no previewable body.
-        return {"path": path, "content": None}
-    payload = await _version_files(detail, with_content=path)
+    """Return one package file's preview payload or download URL."""
+    from jiuwenswarm.server.runtime.extension_package_manager import (
+        _is_previewable_file,
+        _is_visible_package_path,
+        _redact_preview_content,
+    )
+
+    rel = str(path or "").strip().replace("\\", "/")
+    if not _is_visible_package_path(rel):
+        raise ValueError(f"file not previewable: {rel}")
+    if rel.lower().endswith(".pdf"):
+        return await _read_system_plugin_archive_file(detail, rel)
+    payload = await _version_files(detail, with_content=rel)
     content = payload.get("content")
-    return {
-        "path": path,
-        "content": content if isinstance(content, str) else None,
-    }
+    if isinstance(content, str):
+        if not _is_previewable_file(rel):
+            content = _redact_preview_content(content, Path(rel).suffix)
+        return {"path": rel, "content": content}
+    return await _read_system_plugin_archive_file(detail, rel)

@@ -216,12 +216,20 @@ def get_equipment_resources_plugin_packages_dir() -> Path | None:
     return path if path.is_dir() else None
 
 
-def _is_previewable_file(rel_posix: str) -> bool:
-    """Return whether a package-relative file can be rendered by the frontend."""
+def _is_visible_package_path(rel_posix: str) -> bool:
+    """Return whether a package-relative path is visible in the preview tree."""
     if not rel_posix:
         return False
     parts = rel_posix.split("/")
-    if any(part.startswith(".") for part in parts):
+    return not any(
+        not part or part in {".", ".."} or part.startswith(".") or part == "__pycache__"
+        for part in parts
+    )
+
+
+def _is_previewable_file(rel_posix: str) -> bool:
+    """Return whether a package-relative file can be rendered by the frontend."""
+    if not _is_visible_package_path(rel_posix):
         return False
     return Path(rel_posix).suffix.lower() in _CATALOG_PREVIEWABLE_EXTS
 
@@ -2115,7 +2123,7 @@ def _nest_preview_tree(entries: list[tuple[str, int]]) -> list[dict]:
     """Build the file tree JSON from package-relative files."""
     root: dict[str, Any] = {}
     for rel, size in entries:
-        if any(part.startswith(".") for part in rel.split("/")):
+        if not _is_visible_package_path(rel):
             continue
         node = root
         parts = rel.split("/")
@@ -2700,6 +2708,8 @@ def _hub_asset_kind(kind: str) -> HubAssetKind:
         return "agent_group"
     if kind == _PLUGIN_PACKAGE_KIND:
         return "plugin"
+    if kind == "system_plugin":
+        return "system_plugin"
     raise ValueError(f"unknown Hub asset kind: {kind}")
 
 
@@ -4234,11 +4244,37 @@ def _build_file_tree_from_zip(body: bytes, package_root: str) -> list[dict]:
     return _nest_preview_tree(entries)
 
 
+def _redacted_text_download_url(rel: str, data: bytes) -> str | None:
+    """Return a redacted text data URL, or None when the bytes are not UTF-8 text."""
+    if b"\x00" in data:
+        return None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    redacted = _redact_preview_content(text, Path(rel).suffix)
+    encoded = base64.b64encode(redacted.encode("utf-8")).decode("ascii")
+    return f"data:text/plain;charset=utf-8;base64,{encoded}"
+
+
+def _sample_is_binary(full_path: Path) -> bool:
+    """Return whether the first chunk of a large file looks binary."""
+    with full_path.open("rb") as handle:
+        sample = handle.read(8192)
+    if b"\x00" in sample:
+        return True
+    try:
+        sample.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return exc.start < max(0, len(sample) - 3)
+    return False
+
+
 def _read_previewable_file_from_zip(
     body: bytes, package_root: str, rel_path: str
 ) -> dict:
     rel = str(rel_path or "").strip().replace("\\", "/")
-    if not _is_previewable_file(rel):
+    if not _is_visible_package_path(rel):
         raise ValueError(f"file not previewable: {rel}")
     relative = PurePosixPath(rel)
     if relative.is_absolute() or ".." in relative.parts or not relative.parts:
@@ -4260,6 +4296,16 @@ def _read_previewable_file_from_zip(
     size = len(data)
     if size > _MAX_PREVIEW_FILE_BYTES:
         raise ValueError(f"file too large: {rel} ({size} bytes)")
+    if not _is_previewable_file(rel):
+        text_url = _redacted_text_download_url(rel, data)
+        if text_url is not None:
+            return {"path": rel, "content": None, "download_url": text_url}
+        encoded = base64.b64encode(data).decode("ascii")
+        return {
+            "path": rel,
+            "content": None,
+            "download_url": f"data:application/octet-stream;base64,{encoded}",
+        }
     if Path(rel).suffix.lower() == ".pdf":
         encoded = base64.b64encode(data).decode("ascii")
         return {
@@ -4291,11 +4337,12 @@ async def _load_hub_preview_archive(
     hub_port: HubAssetPort | None = None,
     downloader: Any = None,
     detail: HubAssetDetail | None = None,
+    package_type: str | None = None,
 ) -> _HubPreviewArchive:
     """Download a Hub package ZIP for preview without installing or extracting it."""
     hub_asset_kind = _hub_asset_kind(kind)
     kind_label = hub_asset_kind
-    package_type = hub_asset_kind
+    package_type = package_type or hub_asset_kind
     asset_id = reject_package_name(identifier, kind_label)
     port = hub_port or create_package_hub_port(hub_asset_kind)
     if detail is None:
@@ -4371,22 +4418,40 @@ async def _resolve_agent_template_preview_with_hub(
         return None, archive
 
 
+def _local_file_download_url(full_path: Path) -> str:
+    """Build a short-lived signed download URL for one package file."""
+    from jiuwenswarm.agents.harness.common.tools.web_file_download import build_file_download_info
+
+    download = build_file_download_info(
+        str(full_path), full_path.name, expires_in=600
+    )
+    return download["download_url"]
+
+
 def _read_previewable_file(pkg_dir: Path, rel_path: str) -> dict:
+    """Read one visible package file: previewable files as text, others as a download URL."""
     rel = str(rel_path or "").strip().replace("\\", "/")
-    if not _is_previewable_file(rel):
+    if not _is_visible_package_path(rel):
         raise ValueError(f"file not previewable: {rel}")
     full_path = _reject_preview_path_symlink(pkg_dir, rel)
     size = full_path.stat().st_size
-    if full_path.suffix.lower() == ".pdf":
-        from jiuwenswarm.agents.harness.common.tools.web_file_download import build_file_download_info
-
-        download = build_file_download_info(
-            str(full_path), full_path.name, expires_in=600
-        )
+    if not _is_previewable_file(rel):
+        if size <= _MAX_PREVIEW_FILE_BYTES:
+            text_url = _redacted_text_download_url(rel, full_path.read_bytes())
+            if text_url is not None:
+                return {"path": rel, "content": None, "download_url": text_url}
+        elif not _sample_is_binary(full_path):
+            raise ValueError(f"file too large: {rel} ({size} bytes)")
         return {
             "path": rel,
             "content": None,
-            "download_url": download["download_url"],
+            "download_url": _local_file_download_url(full_path),
+        }
+    if full_path.suffix.lower() == ".pdf":
+        return {
+            "path": rel,
+            "content": None,
+            "download_url": _local_file_download_url(full_path),
         }
     if size > _MAX_PREVIEW_FILE_BYTES:
         raise ValueError(f"file too large: {rel} ({size} bytes)")
@@ -4406,7 +4471,7 @@ def list_package_files(pkg_dir: Path) -> list[dict]:
 
 
 def read_package_file(pkg_dir: Path, rel_path: str) -> dict:
-    """Read one previewable file from a package directory."""
+    """Read one package file; non-previewable files return only a download URL."""
     return _read_previewable_file(pkg_dir, rel_path)
 
 
@@ -4416,7 +4481,7 @@ def list_agent_template_files(name: str) -> list[dict]:
 
 
 def read_agent_template_file(name: str, rel_path: str) -> dict:
-    """Read one previewable file from an agent_template package."""
+    """Read one visible file from an agent_template package."""
     return read_package_file(_agent_template_preview_dir(name), rel_path)
 
 
@@ -4472,7 +4537,7 @@ def list_agent_group_files(name: str) -> list[dict]:
 
 
 def read_agent_group_file(name: str, rel_path: str) -> dict:
-    """Read one previewable file from an AgentGroup definition."""
+    """Read one visible file from an AgentGroup definition."""
     record = hub_install_state_store(_AGENT_GROUP_KIND).get(name)
     if record is not None and record.kind == "agent_group":
         name = record.package_id
