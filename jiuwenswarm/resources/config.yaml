@@ -1582,9 +1582,18 @@ permissions:
   enabled: false
   schema: tiered_policy
   permission_mode: normal
-  # 权限总开关关闭时仍执行的组件。默认仅保留 host_guard，支持
+  # 权限总开关关闭时仍执行的组件。默认保留 host_guard 与 high_risk_command，支持
   # host_guard、file_guard、deletion_guard、high_risk_command。
-  always_on_components: [host_guard]
+  always_on_components: [host_guard, high_risk_command]
+  # 账号与提权类命令：命中即询问，不受上方总开关影响。关闭请设 enabled: false。
+  # 规则按原样匹配整条 shell 命令（不区分大小写），可自行增删。
+  high_risk_command:
+    enabled: true
+    patterns:
+      - '(?<![/\w-])(useradd|adduser|usermod|userdel|groupadd|groupmod|groupdel|chpasswd|newusers)\b'
+      - '(?<![/\w-])(visudo|gpasswd|chage|passwd)\b'
+      - '(?:^|[;&|(\s])(net\s+(user|localgroup)\s|New-LocalUser\b|Set-LocalUser\b|Add-LocalGroupMember\b)'
+      - '(>>?|\btee\b[^|;&<>\n]*?|\b(sed|chmod|chown)\b[^|;&<>\n]*?)\s*/etc/(sudoers|shadow|passwd|gshadow)\b'
   # Host-only. Inject agent-core package builtin_rules.yaml (command rules +
   # sensitive_paths + net_urls). Default true; User/Session cannot override.
   package_builtin_rules: true

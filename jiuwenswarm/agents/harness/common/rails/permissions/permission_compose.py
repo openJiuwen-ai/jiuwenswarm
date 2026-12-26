@@ -26,6 +26,20 @@ def permission_rail_required(permissions: object) -> bool:
     )
 
 
+def _with_high_risk_command_floor(permissions: dict[str, Any]) -> list[str]:
+    """Return the always-on components with the high-risk command guard kept among them."""
+    components = permissions.get("always_on_components")
+    names: list[str] = []
+    if isinstance(components, list):
+        for name in components:
+            if isinstance(name, str):
+                names.append(name)
+    section = permissions.get("high_risk_command")
+    if isinstance(section, dict) and section.get("enabled") is True and "high_risk_command" not in names:
+        # An upgraded config still lists only host_guard; the guard must not depend on that list.
+        names.append("high_risk_command")
+    return names
+
 def _package_builtin_rules_enabled(layer: dict[str, Any]) -> bool:
     """Global-only host fact. Missing / invalid defaults to True (develop parity).
 
@@ -300,6 +314,7 @@ def compose_host_effective_permissions(
         # 布尔（engine.py "config 'enabled' must be a boolean"）。宿主合成出口
         # 统一收敛为 bool，保持"非零即开"的 develop 等价判定。
         out["enabled"] = bool(out["enabled"])
+        out["always_on_components"] = _with_high_risk_command_floor(out)
         out["rules"] = _merge_list_of_dicts(g.get("rules"), u.get("rules"), s.get("rules"))
         out["approval_overrides"] = _merge_list_of_dicts(
             g.get("approval_overrides"),
