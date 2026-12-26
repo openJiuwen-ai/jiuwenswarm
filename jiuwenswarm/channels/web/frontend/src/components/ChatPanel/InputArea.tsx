@@ -288,7 +288,10 @@ import { useTaskAsrEnabled } from '../../features/taskAsr/featureFlag';
 import { allowsInPlaceModeSwitch } from '../../features/sessionMode/inPlaceModeSwitch';
 import { isPromptSubmitInFlight, promptWaitsForModeSwitch } from '../../features/sessionMode/modeSwitchGate';
 import { getWebTransport } from '../../utils/env';
-import { ApplicationPluginTaskInputActions } from '../../applicationPlugins/ApplicationPluginOutlet';
+import {
+  ApplicationPluginTaskComposers,
+  ApplicationPluginTaskInputActions,
+} from '../../applicationPlugins/ApplicationPluginOutlet';
 
 /** 输入栏下拉所需的最小技能数据结构（与 SkillPanel 中的 SkillItem 保持一致） */
 type InputAreaSkillItem = {
@@ -6231,6 +6234,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 </button>}
                 {micTooltipNode}
 
+                <ApplicationPluginTaskComposers sessionId={activeSessionId} />
                 <ApplicationPluginTaskInputActions
                   eligible={fullDuplexActionEligible && (!isTeamMode || isDesignLanding)}
                   hasTextDraft={hasTextDraft}

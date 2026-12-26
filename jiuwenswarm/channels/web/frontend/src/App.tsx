@@ -283,6 +283,7 @@ import { executeDesktopSave } from './utils/desktopSave';
 import { restoreSessionEquipment, shouldApplyEquipmentSnapshot } from './utils/enabledExtensions';
 import { generateUuidV4 } from './utils/uuid';
 import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
+import { applicationPluginBeforeTurn } from './applicationPlugins/taskHooks';
 import { enabledApplicationPlugins } from './applicationPlugins/manifest';
 import { useApplicationPlugins } from './applicationPlugins/useApplicationPlugins';
 import type { ApplicationPluginNavKey } from './applicationPlugins/types';
@@ -4922,6 +4923,17 @@ function AppContent({
         navigate({ kind: 'chat-session', sessionId: newSid }, { replace: true });
         const goalArmedOnNew = useGoalStore.getState().runtimes[NEW_CONVERSATION_ID]?.armed ?? false;
         useGoalStore.getState().setArmed(NEW_CONVERSATION_ID, false);
+        try {
+          await applicationPluginBeforeTurn({ sessionId: newSid, newSession: true });
+        } catch (beforeTurnError) {
+          toast.open({
+            content: beforeTurnError instanceof Error ? beforeTurnError.message : t('network.requestFailed'),
+            variant: 'error',
+          });
+          restoreUnsentInput(newSid, messageContent);
+          newConversationPreviousSessionRef.current = null;
+          return undefined;
+        }
         let chatSent = false;
         if (goalArmedOnNew) {
           // 欢迎页 "+" 选了「目标」：这条内容不走普通 chat.send，
@@ -6308,7 +6320,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
         onNewSession={handleNewSession}
         showNewSession={false}
         hiddenNavItems={hiddenNavItems}
-        applicationPlugins={isEnterprise() ? [] : visibleApplicationPlugins}
+        applicationPlugins={visibleApplicationPlugins}
         onNavItemHover={(key) => {
           const target = (
             key === 'chat' ||
