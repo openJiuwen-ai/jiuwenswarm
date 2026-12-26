@@ -8337,6 +8337,7 @@ async def _consume_stream_with_query(
                         _quiet_round_status_payload(
                             session_id,
                             round_id,
+                            reason="team.completed",
                             member_count=parsed.get("member_count"),
                             task_count=parsed.get("task_count"),
                         ),
@@ -8458,6 +8459,7 @@ async def _consume_stream_with_query(
                             session_id,
                             round_id,
                             request_id=closeup_request_id,
+                            reason="team.idle",
                             member_count=parsed.get("member_count"),
                         ),
                     )

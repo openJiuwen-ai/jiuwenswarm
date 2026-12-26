@@ -8718,7 +8718,9 @@ async def test_workflow_resume_reopens_parked_team_round(
     )
     run = WorkflowRunState(id="wf", status="running")
     handler = team_helpers.WorkflowMonitorHandler(Mock(), "s", initial_runs={"wf": run})
-    terminal = team_helpers._quiet_round_status_payload("s", "1", request_id="original")
+    terminal = team_helpers._quiet_round_status_payload(
+        "s", "1", request_id="original", reason="team.completed",
+    )
     observed = []
 
     async def events():
@@ -8805,14 +8807,65 @@ async def test_workflow_resume_respects_parked_owner(case: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_workflow_resume_during_idle_delivery_preserves_round_until_error() -> None:
+async def test_concurrent_resumed_workflows_hold_unattributed_team_completion() -> None:
+    from types import SimpleNamespace
+
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
 
     manager = TeamManager()
-    handler = object()
+    states = {
+        "wf-1": SimpleNamespace(is_terminal=False),
+        "wf-2": SimpleNamespace(is_terminal=False),
+    }
+    handler = SimpleNamespace(get_run_states=lambda: states)
+    manager.register_stream_task("s", asyncio.current_task(), generation=1)
+    manager.register_workflow_handler("s", handler)
+    manager.begin_round("s", "request-b", generation=1, terminal_armed=True)
+
+    manager.resume_workflow_round("s", "request-a", "wf-1", handler)
+    manager.resume_workflow_round("s", "request-a", "wf-2", handler)
+    assert manager._active_rounds["s"].resumed_workflows == {"wf-1", "wf-2"}
+
+    terminal = team_helpers._quiet_round_status_payload(
+        "s", "1", reason="team.completed",
+    )
+    assert not await manager.broadcast_event("s", terminal)
+    assert manager.is_round_owner("s", "request-b")
+
+    states["wf-1"].is_terminal = True
+    await manager.broadcast_event("s", {
+        "event_type": "workflow.updated",
+        "workflow": {"id": "wf-1", "status": "completed"},
+    })
+    assert not await manager.broadcast_event("s", terminal)
+    assert manager.is_round_owner("s", "request-b")
+
+    states["wf-2"].is_terminal = True
+    await manager.broadcast_event("s", {
+        "event_type": "workflow.updated",
+        "workflow": {"id": "wf-2", "status": "completed"},
+    })
+    await manager.broadcast_event("s", terminal)
+    assert not manager.is_round_active("s")
+
+
+@pytest.mark.asyncio
+async def test_workflow_resume_during_idle_delivery_preserves_round_until_error() -> None:
+    from types import SimpleNamespace
+
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    manager = TeamManager()
+    states = {
+        "wf-a": SimpleNamespace(is_terminal=True),
+        "wf-b": SimpleNamespace(is_terminal=False),
+    }
+    handler = SimpleNamespace(get_run_states=lambda: states)
     manager.register_stream_task("s", asyncio.current_task(), generation=1)
     manager.register_workflow_handler("s", handler)
     manager.begin_round("s", "original", generation=1, terminal_armed=True)
+    current_round = manager._active_rounds["s"]
+    current_round.resumed_workflows.add("wf-a")
     entered = asyncio.Event()
     unblock = asyncio.Event()
 
@@ -8822,16 +8875,24 @@ async def test_workflow_resume_during_idle_delivery_preserves_round_until_error(
             await unblock.wait()
             await super().put(item)
 
-    manager.add_waiter("s", "original", DelayedWaiter(), generation=1)
-    idle = team_helpers._quiet_round_status_payload("s", "1", member_count=1)
+    waiter = DelayedWaiter()
+    manager.add_waiter("s", "original", waiter, generation=1)
+    idle = team_helpers._quiet_round_status_payload(
+        "s", "1", request_id="original", reason="team.idle", member_count=1,
+    )
     pending = asyncio.create_task(manager.broadcast_event("s", idle))
     try:
         await asyncio.wait_for(entered.wait(), timeout=2)
-        manager.resume_workflow_round("s", "original", "wf", handler)
+        manager.resume_workflow_round("s", "original", "wf-b", handler)
+        states["wf-b"].is_terminal = False
     finally:
         unblock.set()
         await pending
     assert manager.is_round_owner("s", "original")
+    assert (await waiter.get())["is_complete"] is True
+    resumed_status = await waiter.get()
+    assert resumed_status["is_processing"] is True
+    assert resumed_status["is_complete"] is False
     # A leader error ends the stream even if the workflow is still unwinding.
     assert await manager.broadcast_event("s", team_helpers._quiet_round_status_payload("s", "1"))
     assert not manager.is_round_active("s")
