@@ -273,10 +273,16 @@ async def _start_skill_publish_before_traffic() -> None:
 
 async def _start_front_http(front: AgentServerFront, *, websocket_ready: bool) -> None:
     """Allow optional HTTP failure only when Front already serves WebSocket."""
-    from jiuwenswarm.server.agent_http_server import start_http_if_enabled
+    from jiuwenswarm.common.edition import is_enterprise
+    from jiuwenswarm.server.agent_http_server import HTTPAuthConfigurationError, start_http_if_enabled
 
     try:
         started = await start_http_if_enabled(front.router)
+    except HTTPAuthConfigurationError as exc:
+        if is_enterprise() or not websocket_ready:
+            raise
+        logger.warning("[AgentHTTPServer] HTTP listener disabled, continuing with WebSocket: %s", exc)
+        return
     except Exception:
         # Enforced mTLS disables WebSocket, so HTTP is mandatory in that mode.
         if not websocket_ready:
