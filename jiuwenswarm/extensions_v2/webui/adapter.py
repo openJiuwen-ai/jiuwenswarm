@@ -23,6 +23,7 @@ from jiuwenswarm.extensions_v2.webui.constants import (
     CODE_SESSION_MISMATCH,
     CODE_WEBUI_DISABLED,
     DEFAULT_CHANNEL_ID,
+    GATEWAY_ONLY_SLOTS,
     UPSTREAM_EVENTS,
     SlotScope,
     slot_spec,
@@ -111,6 +112,22 @@ class WebUIDispatchAdapter(GatewayAdapter):
         slot_id = raw_target.get("slot_id", "")
         spec = slot_spec(slot_id)
         if spec is None:
+            if slot_id in GATEWAY_ONLY_SLOTS:
+                # Gateway/浏览器专属槽位：没有激活的 Gateway 应用包时网关会透传
+                # 到这里。AgentServer 对这些槽位没有贡献，按无贡献答复（ok=True）
+                # 而不是把共享目录内的合法槽位报成 SCHEMA_ERROR。
+                return AgentResponse(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    ok=True,
+                    payload={
+                        "event": event_name,
+                        "accepted": False,
+                        "status": "no_contribution",
+                        "code": CODE_NO_CONTRIBUTION,
+                    },
+                    metadata=request.metadata,
+                )
             return build_error_response(request, f"slot not allowed: {slot_id}", code=CODE_SCHEMA_ERROR)
         declared_scope = raw_target.get("scope", "").strip()
         if declared_scope and not spec.accepts_scope(declared_scope):

@@ -10,7 +10,7 @@ import jiuwenswarm.extensions_v2.assembly as assembly
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions_v2.webui.adapter import WebUIDispatchAdapter
-from jiuwenswarm.extensions_v2.webui.constants import CODE_SESSION_MISMATCH
+from jiuwenswarm.extensions_v2.webui.constants import CODE_SESSION_MISMATCH, GATEWAY_ONLY_SLOTS
 from jiuwenswarm.extensions_v2.webui.contributions import UiCatalog, UiContribution
 from jiuwenswarm.extensions_v2.webui.models import UiActionOutput
 
@@ -215,3 +215,56 @@ async def test_session_mismatch_is_rejected(tmp_path: Path, monkeypatch) -> None
         assert response.payload["code"] == CODE_SESSION_MISMATCH
     finally:
         await assembly.shutdown_extensions()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slot", sorted(GATEWAY_ONLY_SLOTS))
+async def test_gateway_only_slot_ready_is_no_contribution(monkeypatch, slot):
+    """Gateway 专属槽位被透传到 AgentServer 时答复无贡献而非 SCHEMA_ERROR。"""
+    catalog = Mock(side_effect=AssertionError("gateway-only slots never reach the AgentServer catalog"))
+    dispatch = AsyncMock(return_value=UiActionOutput(True, "rendered"))
+    runtime = SimpleNamespace(
+        catalog=lambda: SimpleNamespace(current=catalog),
+        dispatch=dispatch,
+        remember_ready_client=Mock(),
+    )
+    monkeypatch.setattr(assembly, "get_webui_runtime", lambda: runtime)
+
+    response = await WebUIDispatchAdapter().handle(AgentRequest(
+        request_id="gw-slot-ready", channel_id="web", session_id="ignored", user_id="user",
+        req_method=ReqMethod.WEBUI_DISPATCH, metadata={"ws_id": "tab-1"},
+        params={
+            "event": "ui.ready",
+            "target": {"scope": "application", "slot_id": slot, "package_id": "", "instance_key": ""},
+            "payload": {},
+        },
+    ))
+
+    assert response.ok is True
+    assert response.payload == {
+        "event": "ui.ready",
+        "accepted": False,
+        "status": "no_contribution",
+        "code": "NO_CONTRIBUTION",
+    }
+    dispatch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unknown_slot_is_still_rejected(monkeypatch):
+    runtime = SimpleNamespace(
+        catalog=Mock(side_effect=AssertionError("unknown slots never reach the AgentServer catalog")),
+    )
+    monkeypatch.setattr(assembly, "get_webui_runtime", lambda: runtime)
+
+    response = await WebUIDispatchAdapter().handle(AgentRequest(
+        request_id="unknown-slot", channel_id="web", req_method=ReqMethod.WEBUI_DISPATCH,
+        params={
+            "event": "ui.ready",
+            "target": {"scope": "application", "slot_id": "application.unknown", "package_id": "", "instance_key": ""},
+            "payload": {},
+        },
+    ))
+
+    assert response.ok is False
+    assert response.payload["code"] == "SCHEMA_ERROR"
