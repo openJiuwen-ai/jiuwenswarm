@@ -873,9 +873,10 @@ class RuntimeSessionCoordinator:
                 stays RUNNING instead of completing when its foreground
                 stream ends while that work is active.
             team_round_active: Reports whether the Team round itself is still
-                active. A deferred owner with no active round has no future
-                round release to park it, so a RUNNING execution fails open
-                to SUCCEEDED instead of stranding the busy state.
+                active. A deferred persistent owner with no active round has
+                no future round release to park it, so a RUNNING execution is
+                parked as WAITING_FOR_INPUT: that commits the durable idle
+                fact while keeping the same owner resumable by the next round.
         """
         if work_kind not in _TEAM_WORK_KINDS:
             raise ValueError("non-Team work must use run_stream")
@@ -1040,8 +1041,9 @@ class RuntimeSessionCoordinator:
                         # Deferral is only safe while a Team round can still
                         # release and park this owner.  A live stream task
                         # without an active round cannot ever emit that park:
-                        # fail open when the owner is still RUNNING, while
-                        # preserving an already parked owner.
+                        # park a still-RUNNING owner now so the durable idle
+                        # fact is committed while the persistent owner stays
+                        # non-terminal and resumable by the next round.
                         round_active: bool | None = None
                         if team_round_active is not None:
                             try:
@@ -1065,7 +1067,7 @@ class RuntimeSessionCoordinator:
                         if round_active is False:
                             if handle.state is SessionExecutionState.RUNNING:
                                 logger.warning(
-                                    "[Coordinator] team_stream_deferral_fail_open "
+                                    "[Coordinator] team_stream_deferral_parked "
                                     "session_id=%s execution_id=%s request_id=%s "
                                     "generation=%s state=%s reason=no_active_round",
                                     handle.session_id,
@@ -1074,9 +1076,8 @@ class RuntimeSessionCoordinator:
                                     handle.generation,
                                     handle.state.value,
                                 )
-                                self._registry.mark_terminal(
-                                    handle, SessionExecutionState.SUCCEEDED
-                                )
+                                self._registry.mark_waiting_for_input(handle)
+                                self._refresh_session_state(record)
                             else:
                                 logger.info(
                                     "[Coordinator] team_stream_deferred_terminal "
