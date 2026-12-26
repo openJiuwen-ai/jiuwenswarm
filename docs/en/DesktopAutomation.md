@@ -64,7 +64,10 @@ release default (currently off). Only changing the switch saves `true` or `false
 reading settings and upgrading preserve `null` and any explicit user preference.
 
 Install the `cua` extra first (see section 2); enabling `cua_agent` without it fails on
-the first desktop task. Then edit `~/.jiuwenswarm/config/config.yaml` (template: `jiuwenswarm/resources/config.yaml`):
+the first desktop task. Enable it in either of two equivalent ways: switch it on in
+**Settings → Experimental → Computer control** (the switch writes
+`react.subagents.cua_agent.enabled` back to `~/.jiuwenswarm/config/config.yaml`), or edit
+that config file directly (template: `jiuwenswarm/resources/config.yaml`):
 
 ```yaml
 react:
