@@ -9225,6 +9225,19 @@ async def _consume_workflow_events(
                 wf.get("completed_agent_count", 0),
             )
             wf_status = (wf.get("status") or "").strip()
+            run_id = str(wf.get("id") or "")
+            if wf_status == "paused" and run_id:
+                # Idle can release the round on either side of this pause.
+                manager = get_team_manager(channel_id)
+                owner = manager.active_round_request_id(session_id) or manager.last_terminal_broadcast(session_id)
+                if owner:
+                    workflow_handler.paused_round_owners[run_id] = owner
+            elif wf_status == "running" and wf.get("relaunch_kind") == "resume":
+                owner = workflow_handler.paused_round_owners.pop(run_id, None)
+                if owner:
+                    get_team_manager(channel_id).resume_workflow_round(session_id, owner, run_id, workflow_handler)
+            elif wf_status in ("completed", "failed", "stopped") or wf.get("relaunch_kind") == "relaunch":
+                workflow_handler.paused_round_owners.pop(run_id, None)
 
             # ── 所有通道都广播原始 workflow.updated（供 web 树视图渲染）──
             # channel_id 随事件传下去：终态事件在 waiter 已被 cancel 拆除时，

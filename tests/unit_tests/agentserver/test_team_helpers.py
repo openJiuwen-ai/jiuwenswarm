@@ -8592,6 +8592,7 @@ async def test_consume_workflow_events_does_not_emit_budget_exhausted_chat_error
         spawned_members: set = set()
         seen_activity: dict = {}
         seen_human_waiting: set = set()
+        paused_round_owners: dict = {}
 
         async def events(self):
             yield event
@@ -8688,6 +8689,186 @@ async def test_consume_workflow_events_dedup_survives_consumer_restart(monkeypat
     assert any(e["event"]["type"] == "team.task.claimed" for e in p2_events)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("idle_before_pause", [True, False])
+@pytest.mark.parametrize("completion_queued", [True, False])
+async def test_workflow_resume_reopens_parked_team_round(
+    monkeypatch: pytest.MonkeyPatch, idle_before_pause: bool, completion_queued: bool,
+) -> None:
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+    from jiuwenswarm.runtime.session import RuntimeSessionCoordinator, SessionPersistencePolicy, SessionWorkKind
+    from jiuwenswarm.runtime.session.model import SessionExecutionState, TeamExecutionDetails, TeamWaiterKind
+    from jiuwenswarm.runtime.team_session_lifecycle import TeamSessionLifecycleAdapter
+    from jiuwenswarm.server.management.workflow_state import WorkflowProgress
+
+    manager = TeamManager()
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel: manager)
+    coordinator = RuntimeSessionCoordinator()
+    await coordinator.register_session("s", "process", SessionPersistencePolicy.PERSISTENT)
+    TeamSessionLifecycleAdapter(coordinator, manager)
+    release = asyncio.Event()
+
+    async def operation(context):
+        yield "accepted"
+        await release.wait()
+
+    stream = coordinator.run_team_stream(
+        "s", "original", SessionWorkKind.TEAM_REQUEST, operation, channel_id="web",
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+    )
+    run = WorkflowRunState(id="wf", status="running")
+    handler = team_helpers.WorkflowMonitorHandler(Mock(), "s", initial_runs={"wf": run})
+    terminal = team_helpers._quiet_round_status_payload("s", "1", request_id="original")
+    observed = []
+
+    async def events():
+        yield {"event_type": "workflow.updated", "workflow": run.apply(WorkflowProgress(
+            kind="workflow_paused", run_id="wf",
+        ))}
+        if not idle_before_pause:
+            await manager.broadcast_event("s", terminal)
+        yield {"event_type": "workflow.updated", "workflow": run.apply(WorkflowProgress(
+            kind="workflow_started", run_id="wf", relaunch_kind="resume",
+        ))}
+
+    monkeypatch.setattr(handler, "events", events)
+    try:
+        assert await anext(stream) == "accepted"
+        manager.register_stream_task("s", asyncio.current_task(), generation=1)
+        manager.register_workflow_handler("s", handler)
+        manager.add_waiter("s", "original", asyncio.Queue(), generation=1)
+        manager.begin_round("s", "original", generation=1, terminal_armed=True)
+        coordinator._registry.set_before_change(lambda snapshot: observed.append(snapshot.state))
+        if idle_before_pause:
+            manager.hold_idle("s", {"rid": "1"})
+        await _TeamHelpersTestApi.consume_workflow_events("web", "s", handler)
+
+        assert observed == [SessionExecutionState.WAITING_FOR_INPUT, SessionExecutionState.RUNNING]
+        assert manager.is_round_owner("s", "original")
+        assert not manager.is_round_ended_request("s", "original")
+        # A delayed idle during journal replay must not close the resumed run.
+        assert not await manager.broadcast_event("s", terminal)
+        assert manager.is_round_owner("s", "original")
+        completed = run.apply(WorkflowProgress(kind="workflow_completed", run_id="wf"))
+        if not completion_queued:
+            await manager.broadcast_event("s", {"event_type": "workflow.updated", "workflow": completed})
+        assert await manager.broadcast_event("s", terminal)
+        assert not manager.is_round_active("s")
+        assert observed[-1] == SessionExecutionState.WAITING_FOR_INPUT
+        if completion_queued:
+            await manager.broadcast_event("s", {"event_type": "workflow.updated", "workflow": completed})
+        assert not await manager.broadcast_event("s", terminal)
+        assert len(observed) == 3
+    finally:
+        manager.pop_stream_task("s")
+        release.set()
+        await stream.aclose()
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [
+    "replaced_handler", "stale_generation", "stopping", "no_stream", "new_round", "new_owner", "commit_failed",
+])
+async def test_workflow_resume_respects_parked_owner(case: str) -> None:
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    manager = TeamManager()
+    handler = object()
+    manager.register_stream_task("s", asyncio.current_task(), generation=1)
+    manager.register_workflow_handler("s", handler)
+    manager.begin_round("s", "original", generation=1)
+    await manager.release_round("s", "original")
+    if case == "replaced_handler":
+        manager.register_workflow_handler("s", object())
+    elif case == "stale_generation":
+        manager.bind_generation("s", 2)
+    elif case == "stopping":
+        manager.begin_request_stop("s")
+    elif case == "no_stream":
+        manager.pop_stream_task("s")
+    elif case in ("new_round", "new_owner"):
+        manager.begin_round("s", "next", generation=1)
+        if case == "new_owner":
+            await manager.release_round("s", "next")
+
+    reporter = Mock(side_effect=OSError("commit failed") if case == "commit_failed" else None)
+    manager.set_round_state_reporter(reporter)
+    manager.resume_workflow_round("s", "original", "wf", handler)
+    assert manager.active_round_request_id("s") == ("next" if case == "new_round" else None)
+    if case == "commit_failed":
+        reporter.assert_called_once_with("s", 1, True)
+    else:
+        reporter.assert_not_called()
+    if case != "no_stream":
+        assert manager.is_round_ended_request("s", "original")
+
+
+@pytest.mark.asyncio
+async def test_workflow_resume_during_idle_delivery_preserves_round_until_error() -> None:
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    manager = TeamManager()
+    handler = object()
+    manager.register_stream_task("s", asyncio.current_task(), generation=1)
+    manager.register_workflow_handler("s", handler)
+    manager.begin_round("s", "original", generation=1, terminal_armed=True)
+    entered = asyncio.Event()
+    unblock = asyncio.Event()
+
+    class DelayedWaiter(asyncio.Queue):
+        async def put(self, item: dict) -> None:
+            entered.set()
+            await unblock.wait()
+            await super().put(item)
+
+    manager.add_waiter("s", "original", DelayedWaiter(), generation=1)
+    idle = team_helpers._quiet_round_status_payload("s", "1", member_count=1)
+    pending = asyncio.create_task(manager.broadcast_event("s", idle))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        manager.resume_workflow_round("s", "original", "wf", handler)
+    finally:
+        unblock.set()
+        await pending
+    assert manager.is_round_owner("s", "original")
+    # A leader error ends the stream even if the workflow is still unwinding.
+    assert await manager.broadcast_event("s", team_helpers._quiet_round_status_payload("s", "1"))
+    assert not manager.is_round_active("s")
+
+
+@pytest.mark.asyncio
+async def test_workflow_repeat_pause_resume_without_another_leader_idle(monkeypatch: pytest.MonkeyPatch) -> None:
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    manager = TeamManager()
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel: manager)
+    handler = team_helpers.WorkflowMonitorHandler(Mock(), "s")
+    manager.register_stream_task("s", asyncio.current_task(), generation=1)
+    manager.register_workflow_handler("s", handler)
+    manager.add_waiter("s", "original", asyncio.Queue(), generation=1)
+    manager.begin_round("s", "original", generation=1)
+    manager.hold_idle("s", {"rid": "1"})
+    observed = []
+    manager.set_round_state_reporter(lambda sid, gen, running: observed.append(running))
+
+    async def events():
+        pause = {"id": "wf", "status": "paused"}
+        resume = {"id": "wf", "status": "running", "relaunch_kind": "resume"}
+        for delta in (
+            pause, {"id": "wf", "status": "running"}, {**resume, "id": "other"},
+            resume, resume, pause, {**pause, "id": "other"}, resume, {**resume, "id": "other"},
+            {"id": "wf", "status": "stopped"}, resume, {"id": "other", "status": "stopped"},
+        ):
+            yield {"event_type": "workflow.updated", "workflow": delta}
+
+    monkeypatch.setattr(handler, "events", events)
+    await _TeamHelpersTestApi.consume_workflow_events("web", "s", handler)
+    assert observed == [False, True, False, True, False]
+    assert not manager.is_round_active("s")
+    assert not handler.paused_round_owners
+
+
 @pytest.mark.anyio
 async def test_consume_workflow_events_releases_held_idle_when_last_run_leaves_active(monkeypatch):
     """team.idle is a one-shot marker. When the idle guard swallows it because
@@ -8709,6 +8890,7 @@ async def test_consume_workflow_events_releases_held_idle_when_last_run_leaves_a
         spawned_members: set = set()
         seen_activity: dict = {}
         seen_human_waiting: set = set()
+        paused_round_owners: dict = {}
         async def events(self):
             yield event
         def get_run_states(self):
@@ -8717,6 +8899,8 @@ async def test_consume_workflow_events_releases_held_idle_when_last_run_leaves_a
     class _TM:
         def __init__(self):
             self.held = {"rid": "req-1", "member_count": 1}
+        def active_round_request_id(self, sid):
+            return "req-1"
         def pop_held_idle(self, sid):
             h, self.held = self.held, None
             return h
