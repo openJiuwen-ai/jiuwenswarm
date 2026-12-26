@@ -89,9 +89,8 @@ export function FilePreviewContent({
 
   const handleCopy = async () => {
     if (!file?.content) return;
-    // Prefer writeClipboard so Electron still has an execCommand fallback after
-    // a failed native save dialog (navigator.clipboard alone can stay denied).
-    const ok = await writeClipboard(getPreviewCopyText(file.path, file.content));
+    // A delayed Clipboard API denial can outlast the click gesture needed by execCommand.
+    const ok = await writeClipboard(getPreviewCopyText(file.path, file.content), { preferSync: true });
     setCopyState(ok ? 'copied' : 'failed');
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
