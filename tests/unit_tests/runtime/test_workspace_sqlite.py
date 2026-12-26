@@ -33,26 +33,29 @@ def test_mailbox_switches_existing_wal_to_delete_and_retains_data(tmp_path):
     connection.close()
 
 
-def test_memory_index_uses_workspace_journal_mode(monkeypatch, tmp_path):
+@pytest.mark.asyncio
+async def test_memory_index_uses_workspace_journal_mode(monkeypatch, tmp_path):
     monkeypatch.setattr(memory_config, "_load_config", lambda: {
         "workspace_sqlite": {"journal_mode": "DELETE"},
     })
     settings = memory_config.create_memory_settings(workspace_dir=str(tmp_path))
     manager = MemoryIndexManager("test", str(tmp_path), settings)
-    connection = manager._open_database(str(tmp_path / "memory.db"))
+    connection = await manager._open_database(str(tmp_path / "memory.db"))
     try:
-        assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
-        connection.execute("CREATE TABLE existing(value TEXT)")
-        connection.execute("INSERT INTO existing VALUES ('kept')")
-        connection.commit()
+        async with connection.execute("PRAGMA journal_mode") as cursor:
+            assert (await cursor.fetchone())[0] == "delete"
+        await connection.execute("CREATE TABLE existing(value TEXT)")
+        await connection.execute("INSERT INTO existing VALUES ('kept')")
+        await connection.commit()
     finally:
-        connection.close()
+        await connection.close()
 
-    reopened = manager._open_database(str(tmp_path / "memory.db"))
+    reopened = await manager._open_database(str(tmp_path / "memory.db"))
     try:
-        assert reopened.execute("SELECT value FROM existing").fetchone()[0] == "kept"
+        async with reopened.execute("SELECT value FROM existing") as cursor:
+            assert (await cursor.fetchone())[0] == "kept"
     finally:
-        reopened.close()
+        await reopened.close()
 
 
 @pytest.mark.parametrize("mode", ["MEMORY", "", True])
