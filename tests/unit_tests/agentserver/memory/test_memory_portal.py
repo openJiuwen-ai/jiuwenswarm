@@ -82,16 +82,19 @@ async def test_explicit_external_http_portal_keeps_existing_provider(config):
 
 
 @pytest.mark.asyncio
-async def test_personal_local_portal_uses_operator_session(config, monkeypatch, tmp_path):
+@pytest.mark.parametrize("configured_home", [False, True])
+async def test_personal_local_portal_uses_operator_session(config, monkeypatch, tmp_path, configured_home):
     from unittest.mock import Mock, create_autospec
 
+    pytest.importorskip("jiuwen_memory_entry.local.portal_agents")
     from jiuwen_memory_entry.local.home import MemoryHome
     from jiuwen_memory_entry.local.portal_agents import operator_url
 
-    home = MemoryHome(tmp_path / 'swarm-memory')
-    config['memory']['builtin']['jiuwen'].update(
-        mode='local', connection='local', install_id='jiuwenswarm-test', local_home=str(home.root),
-    )
+    settings = config["memory"]["builtin"]["jiuwen"]
+    settings.update(mode="local", connection="local", install_id="jiuwenswarm-test", managed=True)
+    home = MemoryHome(tmp_path / ("swarm-memory" if configured_home else "memory/agent-memory"))
+    if configured_home:
+        settings["local_home"] = str(home.root)
     launch = create_autospec(
         operator_url,
         return_value='http://127.0.0.1:12345/portal/?tab=agents&source=swarm#access=operator-once',

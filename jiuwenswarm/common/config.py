@@ -4856,11 +4856,16 @@ def _migrate_legacy_symphony_config(
     return True
 
 
-def _backup_legacy_symphony_config(user_config_path: Path) -> None:
-    backup = user_config_path.with_name(f"{user_config_path.name}.symphony-legacy.bak")
+def _backup_legacy_config(user_config_path: Path, migration: str) -> Path:
+    backup = user_config_path.with_name(f"{user_config_path.name}.{migration}-legacy.bak")
     if backup.exists():
         backup = backup.with_name(f"{backup.stem}.{uuid.uuid4().hex}.bak")
     shutil.copy2(user_config_path, backup)
+    return backup
+
+
+def _backup_legacy_symphony_config(user_config_path: Path) -> None:
+    backup = _backup_legacy_config(user_config_path, "symphony")
     logger.warning(
         "Migrated legacy Symphony settings; original configuration is in %s. "
         "Old indexes need rebuilding; retired builder model/cache options are not used by the Runtime.",
@@ -5080,11 +5085,6 @@ def migrate_config_from_template(
         _migrate_legacy_agent_submode_memory(user_data)
         _migrate_legacy_kv_cache_affinity_config(user_data)
         legacy_memory_transport_migrated = _migrate_legacy_memory_transport(user_data)
-        if legacy_memory_transport_migrated:
-            logger.warning(
-                "Migrating legacy agent-memory mode to Worker-managed Local; "
-                "existing SDK/HTTP connection settings are retained but no longer selected"
-            )
         legacy_symphony_migrated = _migrate_legacy_symphony_config(user_data, template_data)
         # team_observability / agent_observability（以及旧的两个 team/agent 开关）
         # -> observability.enabled
@@ -5156,6 +5156,12 @@ def migrate_config_from_template(
         if changes:
             if legacy_symphony_migrated:
                 _backup_legacy_symphony_config(user_config_path)
+            if legacy_memory_transport_migrated:
+                backup = _backup_legacy_config(user_config_path, "agent-memory")
+                logger.warning(
+                    "Migrating legacy agent-memory mode to Worker-managed Local (original configuration: %s)",
+                    backup,
+                )
             dump_yaml_round_trip(user_config_path, user_data)
             return True
 
@@ -5233,11 +5239,11 @@ def _get_agentos_model(models: dict[str, Any], name: str) -> dict[str, Any] | No
 
 
 def _migrate_legacy_memory_transport(user_data: dict[str, Any]) -> bool:
-    """Switch the bundled Jiuwen memory connection to Worker-owned Local."""
+    """Migrate legacy transports once, before template defaults are merged."""
     memory = user_data.get("memory")
     builtin = memory.get("builtin") if isinstance(memory, dict) else None
     settings = builtin.get("jiuwen") if isinstance(builtin, dict) else None
-    if not isinstance(settings, dict):
+    if not isinstance(settings, dict) or settings.get("transport_migrated") is True:
         return False
 
     mode = settings.get("mode")
@@ -5246,6 +5252,7 @@ def _migrate_legacy_memory_transport(user_data: dict[str, Any]) -> bool:
     if normalized in {"sdk", "http"} or legacy_template_value:
         settings["mode"] = "local"
         settings["managed"] = True
+        settings["transport_migrated"] = True
         return True
 
     return False

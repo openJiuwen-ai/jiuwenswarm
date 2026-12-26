@@ -43,7 +43,7 @@ Work 在 HTTP 初始化后按服务和适配器共同支持的能力补注册 `a
 `home` 绑定服务目录，`managed: true` 仅启动 Swarm 专属服务，不接管运行中的外部实例；
 关闭所有权后同时核对原始子进程退出、generation、nonce、closed 状态和 pending 清理项。
 外部实例只释放 Provider 连接与租约。首次连接继续遵循以下授权和配置保护规则。
-旧 `sdk`、`http` 和旧模板占位符在配置升级时切换为 `mode: local`、`managed: true`；迁移记录警告，保留旧连接字段但不再选用。
+首次升级时，旧 `sdk`、`http` 和旧模板占位符切换为 `mode: local`、`managed: true`。迁移在写入前备份原配置，记录备份路径并保留旧连接字段。新配置和升级后的配置均带有 `memory.builtin.jiuwen.transport_migrated: true`，后续启动跳过该迁移，保留用户修改的模式和托管设置。
 
 - LOCAL-01：缺少安装 ID 或凭据无效时，仅宿主配置 `memory.builtin.jiuwen.managed`
   为布尔值 `true` 才可自动创建／修复 Swarm 托管安装并授权插件按记忆策略保存用户 prompt 和最终回答。

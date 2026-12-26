@@ -350,15 +350,14 @@ async def _dispatch(
         )
         if parsed.scope == "mine":
             existing_ids = {str(item.get("packageId") or item.get("id") or "") for item in packages}
-            packages.extend(
-                card
-                for card in list_builtin_packages(
-                    manager.prepared_packages.roots,
-                    manager.active_packages(),
-                    install_dir=install_dir,
-                )
-                if str(card.get("packageId") or card.get("id") or "") not in existing_ids
+            builtin_packages = list_builtin_packages(
+                manager.prepared_packages.roots,
+                manager.active_packages(),
+                install_dir=install_dir,
             )
+            for card in builtin_packages:
+                if str(card.get("packageId") or card.get("id") or "") not in existing_ids:
+                    packages.append(card)
         cache = None
         degraded = False
         if parsed.scope == "catalog":

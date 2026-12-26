@@ -6,7 +6,9 @@ The built-in AgentServer plugin `agent-memory` handles Work and Code turns. Team
 
 Swarm automatically installs and loads this built-in package. It is hidden from the ordinary plugin list. Automatic memory defaults to on. Set `memory.plugin.default_enabled` for new sessions or use `/memory toggle memory_enabled` in the TUI for a session override.
 
-Legacy `sdk`, `http`, and template-placeholder modes migrate to Worker-managed Local during configuration upgrade. The migration logs a warning and retains the old connection fields without selecting them. Deployment-managed HTTP can still be explicitly enabled with `JIUWEN_MEMORY_EXTERNAL_ENABLED`. Local requires an agent-memory version providing `local.swarm.SwarmLocalService`.
+On the first upgrade, Swarm backs up legacy `sdk`, `http`, or template-placeholder configurations, logs the backup path, and switches to Worker-managed Local. It preserves the old connection fields. New and upgraded configurations include `memory.builtin.jiuwen.transport_migrated: true`. Keep this marker so later edits to `mode` and `managed` survive restarts.
+
+Local requires an agent-memory version providing `local.swarm.SwarmLocalService`. If support is missing, the Worker skips prewarming and the session logs a dependency error while the conversation continues. Deployments can enable external HTTP with `JIUWEN_MEMORY_EXTERNAL_ENABLED=true`.
 
 ```yaml
 memory:

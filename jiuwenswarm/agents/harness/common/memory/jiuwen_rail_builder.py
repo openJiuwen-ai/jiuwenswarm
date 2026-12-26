@@ -190,9 +190,11 @@ def supports_local_memory() -> bool:
         from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import AgentMemoryMemoryProvider
         from jiuwen_memory_entry.local.install import swarm_installation_credentials_valid
         from jiuwen_memory_entry.local.client import ServiceClient
+        from jiuwen_memory_entry.local.swarm import SwarmLocalService
 
         return (
-            callable(getattr(AgentMemoryMemoryProvider, "local_collective_membership", None))
+            callable(SwarmLocalService)
+            and callable(getattr(AgentMemoryMemoryProvider, "local_collective_membership", None))
             and callable(swarm_installation_credentials_valid)
             and callable(getattr(ServiceClient, "update_model_defaults", None))
             and find_spec("jiuwen_memory_entry.local") is not None

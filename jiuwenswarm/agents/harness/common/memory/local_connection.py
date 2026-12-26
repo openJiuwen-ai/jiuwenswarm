@@ -50,6 +50,13 @@ def _initialize_local_memory_service_home(home: Any, *, managed: bool = False) -
     _write_private(home.service_config, yaml.safe_dump(settings, sort_keys=False, allow_unicode=True))
 
 
+def _resolve_local_home(settings: Mapping[str, Any]) -> Any:
+    from jiuwen_memory_entry.local.home import MemoryHome, resolve_home
+
+    path = settings.get("home")
+    return MemoryHome(Path(path).expanduser().resolve()) if path else resolve_home()
+
+
 def ensure_local_memory_connection(
     host_config: Mapping[str, Any], settings: Mapping[str, Any],
     *, home: Any = None,
@@ -60,7 +67,6 @@ def ensure_local_memory_connection(
     activation authorizes creating a managed Swarm installation and capture grant.
     Service failures propagate; they must not be mistaken for invalid credentials.
     """
-    from jiuwen_memory_entry.local.home import MemoryHome, resolve_home
     from jiuwen_memory_entry.local.install import (
         connect,
         select_install,
@@ -68,7 +74,7 @@ def ensure_local_memory_connection(
     )
     from jiuwen_memory_entry.local.locks import file_lock
 
-    home = home or (MemoryHome(Path(settings["home"]).expanduser().resolve()) if settings.get("home") else resolve_home())
+    home = home or _resolve_local_home(settings)
     raw_id = settings.get("install_id")
     install_id = raw_id.strip() if isinstance(raw_id, str) else ""
     if install_id in {".", ".."} or any(char in install_id for char in "/\\"):
@@ -120,13 +126,12 @@ def sync_local_memory_default_model(host_config: dict[str, Any], install_id: str
     """Publish host defaults through the authenticated Local service API."""
     from jiuwen_memory_entry.local.client import ServiceClient
     from jiuwen_memory_entry.local.discovery import ensure_service
-    from jiuwen_memory_entry.local.home import MemoryHome, resolve_home
     from jiuwenswarm.server.runtime.managed_memory_http import _default_model_settings
 
     changes = _default_model_settings(host_config)
     if not changes:
         return
     settings = host_config.get("memory", {}).get("builtin", {}).get("jiuwen", {})
-    home = home or (MemoryHome(Path(settings["home"]).expanduser().resolve()) if settings.get("home") else resolve_home())
+    home = home or _resolve_local_home(settings)
     token = (home.installs_dir / install_id / "token").read_text(encoding="utf-8").strip()
     ServiceClient(ensure_service(home), token).update_model_defaults(changes)

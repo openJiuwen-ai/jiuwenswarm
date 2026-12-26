@@ -2,7 +2,7 @@
 
 """Unit tests for jiuwen_rail_builder (builtin jiuwen memory variant).
 
-Covers both mount modes (http / sdk) by stubbing the site-packages rail /
+Covers all three modes (local / http / sdk) by stubbing the site-packages rail /
 provider classes at call time. The adapter is imported ONCE at module level
 (skip the whole module when absent) and only its class attribute is swapped
 per test — the builder's lazy dotted from-import is flaky when the module
@@ -138,8 +138,8 @@ def _cfg(jiuwen: dict) -> dict:
 # mode resolution
 # ---------------------------------------------------------------------------
 
-def test_default_mode_is_sdk():
-    assert jrb.get_jiuwen_builtin_mode(_cfg({})) == "sdk"
+def test_default_mode_is_local():
+    assert jrb.get_jiuwen_builtin_mode(_cfg({})) == "local"
 
 
 def test_sdk_mode_selected_from_config():
@@ -151,8 +151,8 @@ def test_sdk_mode_env_override(monkeypatch):
     assert jrb.get_jiuwen_builtin_mode(_cfg({})) == "sdk"
 
 
-def test_unknown_mode_falls_back_to_sdk():
-    assert jrb.get_jiuwen_builtin_mode(_cfg({"mode": "socks"})) == "sdk"
+def test_unknown_mode_falls_back_to_local():
+    assert jrb.get_jiuwen_builtin_mode(_cfg({"mode": "socks"})) == "local"
 
 
 @pytest.mark.asyncio
