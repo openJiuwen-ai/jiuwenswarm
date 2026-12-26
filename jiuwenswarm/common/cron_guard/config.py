@@ -131,6 +131,28 @@ def _validate(cfg: dict[str, Any]) -> None:
                 section[key] = DEFAULTS[section_key][key]
             else:
                 section[key] = value
+    # Top-level numeric keys (review root 200900608: `default_timeout_seconds`
+    # and `max_iterations` were consumed unvalidated).
+    for key in ("max_iterations", "default_timeout_seconds"):
+        # `max_iterations: null` is documented as "unlimited" (shipped
+        # deployment template comment; identity.py consumes None as no limit
+        # via RunBudget.iterations_exceeded() -> False). It must reach the
+        # consumer unchanged instead of float(None) silently rewriting it to
+        # the default (atomgit 2026-11-18 #10209). A missing key still falls
+        # into the except-branch default below.
+        if key == "max_iterations" and "max_iterations" in cfg and cfg["max_iterations"] is None:
+            continue
+        try:
+            value = float(cfg[key])
+        except (TypeError, ValueError, KeyError):
+            logger.warning("[cron_guard] invalid %s=%r, using default", key, cfg.get(key))
+            cfg[key] = DEFAULTS[key]
+            continue
+        if value <= 0:
+            logger.warning("[cron_guard] non-positive %s=%r, using default", key, value)
+            cfg[key] = DEFAULTS[key]
+        else:
+            cfg[key] = value
 
 
 def clamp_deadlines(
@@ -143,7 +165,16 @@ def clamp_deadlines(
     ``soft >= hard`` and both must stay strictly positive, even for tiny bases:
 
     * ``hard = max(base * hard_ratio, base - 30)`` clamped to ``[1, base]``
-    * ``soft = min(base * soft_ratio, hard - 10)`` clamped to ``[1, hard - 1]``
+    * ``soft = min(base * soft_ratio, hard - soft_reserve)`` clamped to
+      ``[1, hard - 1]``, where ``soft_reserve = deadline.gateway_margin_seconds``
+      capped at the proportional gap ``hard * (1 - soft_ratio)``.  The reserve
+      used to be a fixed 10s, which collapsed ``soft`` to ~1s for small bases
+      (review root 200900612) and left the configured key unconsumed
+      (review root 200900620).
+
+    ``deadline.reserve_seconds`` and ``deadline.kill_grace_seconds`` are NOT
+    consumed here: they belong to the L-WD watchdog (sister change) which
+    enforces the hard deadline at the process level.
 
     Returns ``(hard_seconds, soft_seconds)`` with ``0 < soft < hard`` and
     ``hard <= max(base, 2.0)`` (bases ``<= 2`` get the smallest legal window
@@ -153,6 +184,7 @@ def clamp_deadlines(
     dl = cfg.get("deadline") or {}
     soft_ratio = float(dl.get("soft_ratio", 0.85))
     hard_ratio = float(dl.get("hard_ratio", 0.95))
+    gateway_margin = max(float(dl.get("gateway_margin_seconds", 10.0)), 0.0)
     base = max(float(base_seconds), 0.0)
     if base <= 2.0:
         # Degenerate base: keep the invariant with the smallest legal window.
@@ -160,7 +192,8 @@ def clamp_deadlines(
     hard = max(base * hard_ratio, base - 30.0)
     hard = min(hard, base)
     hard = max(hard, 1.0)
-    soft = min(base * soft_ratio, hard - 10.0)
+    soft_reserve = max(0.0, min(gateway_margin, hard * (1.0 - soft_ratio)))
+    soft = min(base * soft_ratio, hard - soft_reserve)
     soft = max(soft, 1.0)
     if soft >= hard:
         soft = max((hard - 1.0), 1.0)

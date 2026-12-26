@@ -159,7 +159,7 @@ class RunRegistry:
         self._lock = threading.Lock()
         self._runs: dict[str, CronRunContext] = {}
         self._by_session: dict[str, str] = {}
-        self._procs: dict[str, set[int]] = {}  # run_id -> registered pids
+        self._procs: dict[str, dict[int, int | None]] = {}  # run_id -> pid -> /proc starttime
 
     def register(self, ctx: CronRunContext) -> None:
         with self._lock:
@@ -187,22 +187,32 @@ class RunRegistry:
 
     def register_proc(self, run_id: str, pid: int) -> None:
         with self._lock:
-            self._procs.setdefault(run_id, set()).add(int(pid))
+            # Record the /proc starttime alongside the pid so a recycled PID
+            # is never signalled later (review root 200900609) — mirroring the
+            # recycled-PID guard in bash_tool_safety._kill_process_tree.
+            self._procs.setdefault(run_id, {})[int(pid)] = _proc_start_time(int(pid))
 
     def registered_pids(self, run_id: str) -> set[int]:
         with self._lock:
-            return set(self._procs.get(run_id, set()))
+            return set(self._procs.get(run_id, {}))
+
+    def _registered_procs(self, run_id: str) -> dict[int, int | None]:
+        """Snapshot of ``pid -> registered /proc starttime`` (empty when none)."""
+        with self._lock:
+            return dict(self._procs.get(run_id, {}))
 
     def reap(self, run_id: str, kill_grace_seconds: float = 3.0) -> bool:
         """Terminate all processes registered under *run_id*.
 
         SIGTERM the process group of each pid, wait ``kill_grace_seconds``,
-        then SIGKILL survivors.  Returns True when nothing survived the TERM
-        wave or no processes were registered.  Never raises.
+        then SIGKILL survivors.  Pids whose /proc starttime no longer matches
+        the registered one are treated as already gone — a recycled PID must
+        never be signalled (review root 200900609).  Returns True when nothing
+        survived the TERM wave or no processes were registered.  Never raises.
         """
         try:
-            pids = self.registered_pids(run_id)
-            if not pids:
+            procs = self._registered_procs(run_id)
+            if not procs:
                 return True
             import signal
 
@@ -210,15 +220,15 @@ class RunRegistry:
                 my_pgid = os.getpgid(0)
             except OSError:  # pragma: no cover
                 my_pgid = None
-            _signal_wave(pids, signal.SIGTERM, my_pgid)
+            _signal_wave(procs, signal.SIGTERM, my_pgid)
             deadline = time.monotonic() + max(0.0, kill_grace_seconds)
             while time.monotonic() < deadline:
-                if all(not _pid_alive(p) for p in pids):
+                if all(not _proc_pending(p, s) for p, s in procs.items()):
                     return True
                 time.sleep(0.1)
-            survivors = {p for p in pids if _pid_alive(p)}
+            survivors = {p: s for p, s in procs.items() if _proc_pending(p, s)}
             _signal_wave(survivors, signal.SIGKILL, my_pgid)
-            return all(not _pid_alive(p) for p in pids)
+            return all(not _proc_pending(p, s) for p, s in procs.items())
         except Exception as exc:  # noqa: BLE001 — reap must never raise
             logger.warning("[cron_guard] reap(%s) failed: %s", run_id, exc)
             return False
@@ -228,14 +238,18 @@ class RunRegistry:
             return list(self._runs.keys())
 
 
-def _signal_wave(pids: set[int], sig: int, my_pgid: int | None) -> None:
-    """Deliver *sig* to every pid — process-group when it is not our own.
+def _signal_wave(procs: dict[int, int | None], sig: int, my_pgid: int | None) -> None:
+    """Deliver *sig* to every registered proc — process-group when not ours.
 
     killpg on a child that shares our pgid would terminate the whole
     AgentServer.  Children started with start_new_session (or via
     nohup/setsid) get the full group kill; otherwise we signal just the pid.
+    A pid whose starttime no longer matches registration (recycled PID) is
+    skipped entirely (review root 200900609).
     """
-    for pid in pids:
+    for pid, start in procs.items():
+        if not _pid_identity_matches(pid, start):
+            continue
         try:
             pgid = os.getpgid(pid)
         except OSError:
@@ -250,6 +264,40 @@ def _signal_wave(pids: set[int], sig: int, my_pgid: int | None) -> None:
             os.kill(pid, sig)
         except OSError:  # noqa: BLE001 — already gone (or not ours); never raise
             pass
+
+
+def _proc_start_time(pid: int) -> int | None:
+    """Clock-tick start time from ``/proc/<pid>/stat`` (field 22).
+
+    ``None`` when unreadable (non-Linux host, process already gone): callers
+    treat an unknown starttime as unverifiable and proceed fail-open.
+    """
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            stat_line = fh.read().decode("utf-8", "replace")
+        # starttime is field 22; fields before (comm) may contain spaces/parens,
+        # so split after the last `)` — the first field there is state (field 3).
+        fields = stat_line.rsplit(")", 1)[1].split()
+        return int(fields[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _pid_identity_matches(pid: int, start: int | None) -> bool:
+    """True when *pid* still refers to the process we registered.
+
+    A recycled PID belongs to a stranger: signalling it (or its whole group)
+    would kill unrelated processes.  Unknown starttime (non-Linux / unreadable)
+    is fail-open — we cannot verify, so we behave as before this check.
+    """
+    if start is None:
+        return True
+    return _proc_start_time(pid) == start
+
+
+def _proc_pending(pid: int, start: int | None) -> bool:
+    """True when the registered process still needs a signal."""
+    return _pid_identity_matches(pid, start) and _pid_alive(pid)
 
 
 def _pid_alive(pid: int) -> bool:
@@ -317,15 +365,15 @@ def resolve_cron_run_context(
             run_id,
         )
 
+    # `timeout_seconds` arrives from inbound request metadata (client/scheduler
+    # controlled) — a garbage value must fall back to the configured default,
+    # same defence `max_iterations` gets below (review roots 200900608/616).
     try:
         base_timeout = float(cron_meta.get("timeout_seconds") or cfg.get("default_timeout_seconds") or 3600)
     except (TypeError, ValueError):
-        # metadata 和配置都可能带脏值；护栏自己解析失败只能回默认值，不能把请求打死。
-        logger.warning(
-            "[cron_guard] invalid timeout_seconds=%r, falling back to default",
-            cron_meta.get("timeout_seconds"),
-        )
-        base_timeout = 3600.0
+        from .config import DEFAULTS
+
+        base_timeout = float(DEFAULTS["default_timeout_seconds"])
     max_iterations = cron_meta.get("max_iterations")
     if max_iterations is None:
         max_iterations = cfg.get("max_iterations")
