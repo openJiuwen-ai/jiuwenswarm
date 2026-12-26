@@ -381,6 +381,47 @@ async def test_cron_tools_create_job_without_mcp_omits_field(tmp_path, monkeypat
     assert "mcp" not in push.payloads[0]["body"]["data"]
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("ptc", "agent.work.normal"),
+        ("ptc.work", "agent.work.normal"),
+        ("ptc.work.normal", "agent.work.normal"),
+        ("ptc.work.plan", "agent.work.plan"),
+        ("ptc.code", "agent.code.normal"),
+        ("ptc.code.normal", "agent.code.normal"),
+        ("ptc.code.plan", "agent.code.plan"),
+    ],
+)
+def test_ptc_cron_mode_is_only_an_input_alias(source, expected) -> None:
+    from jiuwenswarm.runtime.cron.models import (
+        coerce_cron_job_mode,
+        cron_job_modes_for_tools,
+        normalize_cron_job_mode,
+    )
+
+    assert normalize_cron_job_mode(source) == coerce_cron_job_mode(source) == expected
+    assert source not in cron_job_modes_for_tools()
+    with pytest.raises(ValueError, match="Invalid cron job mode"):
+        normalize_cron_job_mode(source + ".unknown")
+
+
+@pytest.mark.asyncio
+async def test_ptc_cron_update_at_submits_single_agent_mode(tmp_path, monkeypatch) -> None:
+    _setup_project_store(tmp_path, monkeypatch)
+    tools, push = _make_cron_tools(tmp_path, monkeypatch)
+    monkeypatch.setattr(tools, "_view_job", AsyncMock(return_value=_make_job()))
+    backend = _CronToolsCronBackend(cron_tools=tools, message_handler=None)
+    await backend.update_job(
+        "job-1",
+        {"schedule": {"kind": "at", "at": "2032-01-02T10:30:00+08:00"}},
+        context=CronToolContext(channel_id="web", session_id="ptc-test", mode="ptc.code.normal"),
+    )
+    patch = push.payloads[0]["body"]["data"]["patch"]
+    assert patch["mode"] == "agent.code.normal"
+    assert "2032" in patch["cron_expr"]
+
+
 @pytest.mark.asyncio
 async def test_cron_tools_update_job_clears_mcp_with_empty_list(tmp_path, monkeypatch) -> None:
     """update patch mcp=[] → 归 None（清除选择，执行时回到全局默认集）。"""

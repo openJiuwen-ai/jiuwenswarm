@@ -317,6 +317,11 @@ This also builds and verifies a platform-specific wheel in `dist/ptc-v8-native/`
 Install it alongside the main wheel and set `JIUWENSWARM_PTC_ENABLED=true` at launch.
 The default build skips Rust/V8.
 
+When testing PTC, call configured multimodal tools such as `image_ocr` directly outside
+`run_code`. Both `tools.*` and `tools.tool_call` reject these calls inside scripts.
+Scheduled jobs that inherit a PTC session mode run in the corresponding single-agent
+Work or Code mode and retain the Plan setting.
+
 **Bundle four PTC targets on an Apple Silicon Mac**
 
 Use the source matching the main wheel. Install Python 3.11, Xcode command line tools,

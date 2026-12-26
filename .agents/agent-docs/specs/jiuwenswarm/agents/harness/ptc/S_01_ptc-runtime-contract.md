@@ -75,6 +75,8 @@ files:
 - `PTCRail`（priority `80`）在 `before_model_call` 中执行以下确定性变换：
   - 系统提示词段 `ptc_programmatic_tools` 优先级固定为 `74`（`SystemPromptPriority.PTC_PROGRAMMATIC_TOOLS`），显式移除冲突的 `progressive_tool_rules` 与 `tool_retrieval` 提示段。
   - 外层工具严格四分法：仅保留 `run_code`、`wait_code` 以及 A 类直调例外（`ask_user`、`send_file_to_user`、Subagent 工具组、多模态工具组），全部业务/发现工具对模型外层隐藏。
+  - Work 和 Code 在注册已启用的多模态工具前显式声明 `DIRECT`，使外层可见性与渐进式工具检查一致。共享工具的曝光策略隔离在本实例，脚本内禁用规则与外层权限检查保持有效。
+  - 定时任务继承 PTC 模式时，创建和更新均映射为对应的单智能体 Work/Code 模式，保留 normal/plan。调度工具的可选执行模式不列出 PTC。
   - `run_code` 工具描述内联锁定 11 个高频 `DIRECT` 工具（`bash`、`todo_write`、`fetch_webpage`、`read_file`、`write_file`、`edit_file`、`grep`、`glob`、`skill_tool`、`tool_search`、`tool_call`）的实时 TypeScript 声明；含连字符字段（如 `grep` 的 `"-B"`、`"-i"`）必须带双引号；`tool_search` 签名以当前实际注册卡片为单一真源自动生成。
   - 原本标记为 `DIRECT` 但不在锁定 11 项内的非例外工具（C 类）在 PTC 实例上规范化为 `DEFERRED`，只能经由 `tools.tool_search` 发现与 `tools.tool_call` 调用；发现授权遵循底层 `ProgressiveToolRail` 的会话级持久化语义（同一会话首次发现后可在同脚本或后续脚本复用，无需每次重搜，目录更新/移除时重新校验）。
   - 系统提示段与 `run_code` 工具描述采用中英文双语同步约束：每轮仅发 1 次 `run_code`、独立多目标 I/O 使用 `Promise.all` 分批并发（上限 8）、粗粒度单脚本完成完整阶段、禁止在 JS 内 `console.log` 原始大包/整包 Schema、显式声明无 Node `import`/`fs` 沙箱边界及不盲扫无关根目录。

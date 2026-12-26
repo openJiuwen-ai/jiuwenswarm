@@ -301,6 +301,10 @@ bash scripts/build.sh
 `dist/ptc-v8-native/` 下的平台专用 wheel。部署时将它与主包一起安装到目标环境，
 并在启动时设置 `JIUWENSWARM_PTC_ENABLED=true`。默认构建跳过 Rust/V8。
 
+验证 PTC 时，在 `run_code` 外直接调用已配置的多模态工具（如 `image_ocr`）。
+脚本内的 `tools.*` 和 `tools.tool_call` 都会拒绝这些调用。定时任务继承 PTC 会话模式时，
+按对应的单智能体 Work 或 Code 模式运行，并保留 Plan 状态。
+
 **在 Apple Silicon Mac 上生成四平台 PTC 全包**
 
 使用与主 WHL 匹配的源码。准备 Python 3.11、Xcode 命令行工具、Rust stable（rustup）、

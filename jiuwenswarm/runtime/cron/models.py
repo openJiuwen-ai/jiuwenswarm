@@ -119,6 +119,14 @@ _CRON_JOB_MODE_ALIASES: dict[str, str] = {
     # agent.plan 是真实 plan 模式，交由 deprecate_mode 映射。
     "agent.fast": "agent",
     "team.plan": TEAM_PLAN_NORMAL_MODE,
+    # A scheduled run inherits the profile and plan state, never the PTC runtime.
+    "ptc": "agent.work.normal",
+    "ptc.work": "agent.work.normal",
+    "ptc.work.normal": "agent.work.normal",
+    "ptc.work.plan": "agent.work.plan",
+    "ptc.code": "agent.code.normal",
+    "ptc.code.normal": "agent.code.normal",
+    "ptc.code.plan": "agent.code.plan",
 }
 
 
@@ -133,7 +141,7 @@ def normalize_cron_job_mode(raw: Any, *, default: str = CRON_JOB_DEFAULT_MODE) -
     value = str(raw).strip().lower()
     if not value:
         return default
-    if value not in CRON_JOB_MODES:
+    if value not in CRON_JOB_MODES and value not in _CRON_JOB_MODE_ALIASES:
         raise ValueError(
             f"Invalid cron job mode {raw!r}. Valid: {', '.join(sorted(CRON_JOB_MODES))}"
         )

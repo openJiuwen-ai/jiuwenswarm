@@ -144,6 +144,33 @@ async def test_plan_calls_process_service_once_without_language():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("options", "expected"), [({}, None), ({"mode": "beam"}, "beam")])
+async def test_ptc_compose_forwards_only_explicit_mode(options, expected):
+    from jiuwenswarm.agents.harness.ptc.bridge import PTCSubCallBridge
+
+    seen = []
+
+    async def plan(query, **kwargs):
+        seen.append((query, kwargs["capability_type"], kwargs["mode"]))
+        return {"success": True, "planned_graph": _minimal_planned_graph()}
+
+    tools = {tool.card.name: tool for tool in SymphonyToolkit(SimpleNamespace(plan=plan)).get_tools()}
+
+    async def execute(name, args):
+        return await tools[name].invoke(args)
+
+    bridge = PTCSubCallBridge(
+        run_id="compose", description="compose", parent_tool_call_id="outer",
+        allowed_tool_names=tools.keys(), executor=execute,
+    )
+    await bridge.invoke_tool(
+        "tool_call",
+        {"name": "symphony_compose_graph", "args": {"query": "beam trip", "type": "auto", **options}},
+    )
+    assert seen == [("beam trip", "auto", expected)]
+
+
+@pytest.mark.asyncio
 async def test_plan_passes_mode_and_deduplicated_candidates():
     seen = {}
 
