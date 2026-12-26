@@ -2084,13 +2084,18 @@ def test_asset_scan_loop_disabled_gives_up_after_bounded_lock_timeouts(tmp_path:
             stop = asyncio.Event()
             start = time.monotonic()
             task = asyncio.create_task(asset_scan_loop(stop, service=svc))
-            await asyncio.wait_for(task, timeout=2.0)
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not svc._cleanup_exhausted:
+                await asyncio.sleep(0.01)
             elapsed = time.monotonic() - start
             assert svc._cleanup_done is False
             assert svc._cleanup_exhausted is True
             assert svc._cleanup_attempts == mod._CLEANUP_MAX_ATTEMPTS
             assert elapsed < 1.5
             assert svc.ledger.has_legacy_publish_records() is True
+            assert svc._cleanup_retry_after > time.time()
+            stop.set()
+            await asyncio.wait_for(task, timeout=2.0)
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
             handle.close()
@@ -2171,3 +2176,82 @@ def test_asset_scan_loop_cancel_propagates_and_cleans_up_background_task(tmp_pat
         assert bg == []
 
     asyncio.run(scenario())
+
+
+def test_asset_scan_loop_disabled_recovers_after_exhausted_when_lock_released(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(mod, "_CLEANUP_LOCK_TIMEOUT_SECONDS", 0.08)
+    monkeypatch.setattr(mod, "_CLEANUP_RETRY_BACKOFF_SECONDS", (0.02, 0.02))
+    monkeypatch.setattr(mod, "_CLEANUP_EXHAUSTED_RETRY_SECONDS", 0.05)
+    svc = _service(
+        tmp_path,
+        [],
+        lambda *_: _clean_payload(),
+        cfg=_cfg(requested=True, enabled=False, effective="off", interval_seconds=60),
+    )
+    svc.ledger.upsert_record(ASSET_KIND_SKILL, "publish", "legacy@1.0.0", {"status": "passed"})
+
+    async def scenario():
+        import fcntl
+
+        handle = open(svc.ledger.lock_path, "a+")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stop = asyncio.Event()
+        task = asyncio.create_task(asset_scan_loop(stop, service=svc))
+        try:
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not svc._cleanup_exhausted:
+                await asyncio.sleep(0.01)
+            assert svc._cleanup_exhausted is True
+            assert svc.ledger.has_legacy_publish_records() is True
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            handle.close()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not svc._cleanup_done:
+            await asyncio.sleep(0.01)
+        assert svc._cleanup_done is True
+        assert svc._cleanup_exhausted is False
+        assert svc.ledger.has_legacy_publish_records() is False
+        stop.set()
+        await asyncio.wait_for(task, timeout=2.0)
+
+    asyncio.run(scenario())
+
+
+def test_cleanup_exhausted_allows_periodic_bounded_retry_via_reconcile(tmp_path: Path, monkeypatch):
+    assert mod._CLEANUP_EXHAUSTED_RETRY_SECONDS == 3600.0
+    monkeypatch.setattr(mod, "_CLEANUP_RETRY_BACKOFF_SECONDS", (0.0, 0.0))
+    monkeypatch.setattr(mod, "_CLEANUP_EXHAUSTED_RETRY_SECONDS", 0.05)
+    svc = _service(
+        tmp_path,
+        [],
+        lambda *_: _clean_payload(),
+        cfg=_cfg(requested=True, enabled=False, effective="off", interval_seconds=60),
+    )
+    calls = {"n": 0}
+
+    def flaky(**_kwargs):
+        calls["n"] += 1
+        if calls["n"] <= 4:
+            raise TimeoutError("ledger lock busy")
+        return {"records": 0, "files": 0}
+
+    monkeypatch.setattr(svc, "cleanup_legacy_publish_data", flaky)
+    for _ in range(3):
+        asyncio.run(svc.reconcile("startup", wait=True))
+    assert calls["n"] == 3
+    assert svc._cleanup_exhausted is True and svc._cleanup_done is False
+    # Before the exhausted retry window no new attempt is made.
+    asyncio.run(svc.reconcile("periodic", wait=True))
+    assert calls["n"] == 3
+    time.sleep(0.06)
+    # Window elapsed: one bounded probe; failure re-exhausts with a fresh window.
+    asyncio.run(svc.reconcile("periodic", wait=True))
+    assert calls["n"] == 4
+    assert svc._cleanup_exhausted is True and svc._cleanup_done is False
+    asyncio.run(svc.reconcile("periodic", wait=True))
+    assert calls["n"] == 4
+    time.sleep(0.06)
+    asyncio.run(svc.reconcile("periodic", wait=True))
+    assert calls["n"] == 5
+    assert svc._cleanup_done is True and svc._cleanup_exhausted is False

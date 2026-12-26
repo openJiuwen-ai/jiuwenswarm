@@ -74,6 +74,7 @@ _LEGACY_PUBLISH_ARTIFACT_DIR = "publish_artifacts"
 _CLEANUP_MAX_ATTEMPTS = 3
 _CLEANUP_RETRY_BACKOFF_SECONDS = (5.0, 15.0)
 _CLEANUP_LOCK_TIMEOUT_SECONDS = 3.0
+_CLEANUP_EXHAUSTED_RETRY_SECONDS = 3600.0
 
 ASSET_KIND_SKILL = "skill"
 ASSET_KIND_SWARMSKILL = "swarmskill"
@@ -2193,10 +2194,17 @@ class AssetScanService:
         async with self._cleanup_lock:
             if self._cleanup_done:
                 return True
-            if self._cleanup_exhausted:
-                return False
             now = time.time()
-            if self._cleanup_attempts > 0 and now < self._cleanup_retry_after:
+            if self._cleanup_exhausted:
+                if now < self._cleanup_retry_after:
+                    return False
+                # Exhausted only ends the rapid 5/15s retry window; allow one
+                # bounded probe per exhausted retry period (default hourly)
+                # instead of requiring a process restart.
+                self._cleanup_exhausted = False
+                self._cleanup_attempts = _CLEANUP_MAX_ATTEMPTS - 1
+                self._cleanup_retry_after = 0.0
+            elif self._cleanup_attempts > 0 and now < self._cleanup_retry_after:
                 return False
             ok = True
             try:
@@ -2219,9 +2227,11 @@ class AssetScanService:
                 return True
             if self._cleanup_attempts >= _CLEANUP_MAX_ATTEMPTS:
                 self._cleanup_exhausted = True
+                self._cleanup_retry_after = time.time() + _CLEANUP_EXHAUSTED_RETRY_SECONDS
                 logger.warning(
-                    "[asset-scan] startup cleanup failed after %d attempts; giving up",
+                    "[asset-scan] startup cleanup failed after %d attempts; will retry after %.0fs",
                     self._cleanup_attempts,
+                    _CLEANUP_EXHAUSTED_RETRY_SECONDS,
                 )
                 return False
             idx = min(self._cleanup_attempts - 1, len(_CLEANUP_RETRY_BACKOFF_SECONDS) - 1)
@@ -2236,12 +2246,12 @@ class AssetScanService:
                 return self._cleanup_done
             if self._cleanup_done:
                 return True
-            if self._cleanup_exhausted:
-                return False
             await self._maybe_run_cleanup()
-            if self._cleanup_done or self._cleanup_exhausted:
-                return self._cleanup_done
-            delay = max(0.05, self._cleanup_retry_after - time.time())
+            if self._cleanup_done:
+                return True
+            now = time.time()
+            next_at = self._cleanup_retry_after if self._cleanup_retry_after > now else now + 0.05
+            delay = max(0.05, next_at - now)
             if stop_event is None:
                 await asyncio.sleep(delay)
             else:
