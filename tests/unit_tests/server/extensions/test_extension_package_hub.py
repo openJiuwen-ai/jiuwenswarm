@@ -1398,6 +1398,9 @@ async def test_remote_hub_expert_zip_preview_lists_nested_previewable_files(
     pdf_preview = await catalog.read_agent_template_file_with_hub(
         asset_id, "docs/guide.pdf", hub_port=hub, downloader=downloader
     )
+    binary_preview = await catalog.read_agent_template_file_with_hub(
+        asset_id, "tools/secret.bin", hub_port=hub, downloader=downloader
+    )
 
     assert any(entry["path"] == "manifest.json" for entry in tree)
     persona = next(entry for entry in tree if entry["path"] == "persona/")
@@ -1407,6 +1410,8 @@ async def test_remote_hub_expert_zip_preview_lists_nested_previewable_files(
     assert "******" in preview["content"]
     assert pdf_preview["content"] is None
     assert pdf_preview["download_url"].startswith("data:application/pdf;base64,")
+    assert binary_preview["content"] is None
+    assert binary_preview["download_url"].startswith("data:application/octet-stream;base64,")
     assert downloader.calls == 1
     assert not (
         extension_workspace / "plugins" / "agent_templates" / "hub_preview"

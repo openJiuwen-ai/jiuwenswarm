@@ -27,7 +27,7 @@
 | `extensions.v2.reload` | `package_id: str`，可选 `version: str`（仅组合包） | 从安装副本热重载，不先卸载；指定版本时只处理该版本，未生效版本为空操作；独立插件携带 `version` 返回 `INVALID_PARAMS` |
 | `extensions.v2.set_enabled` | `package_id: str`、`enable: bool`，可选 `version: str` 和 `locale`。批量传 `package_ids`，见 [S_21](S_21_system-plugin-list-api.md)。处理冲突时增加 `issue_id`、`conflict_action: disable \| uninstall` 且 `enable=false` | 保留副本，启用或禁用插件。冲突选择经稳定 ID 复核后关闭或卸载所选版本并重新检测 |
 | `extensions.v2.file.list` | `package_id: str`，可选 `version: str` | 列出包内可预览文件树；已安装版本读本地副本，指定版本时读该版本副本 |
-| `extensions.v2.file.read` | `package_id: str`、`path: str`，可选 `version: str` | 读取一个可预览文件；已安装版本读本地副本，指定版本时读该版本副本 |
+| `extensions.v2.file.read` | `package_id: str`、`path: str`，可选 `version: str` | 读取一个可见文件；可预览文件返回内容，不可预览文件返回下载地址；已安装版本读本地副本，指定版本时读该版本副本 |
 
 包标识沿用 Core 约束：1～128 个字符，首位为英文字母或数字，其余可包含英文字母、数字、点、
 下划线和连字符；不含空格与 `..`，不以点结尾，也不使用 Windows 保留名。未知参数拒绝，不接受自建
@@ -100,7 +100,10 @@ Gateway 将 V2 管理请求转发给 AgentServer，并据共享安装记录同�
 `display.events` 每项为 `{name, description: {zh, en}}`，只用于详情页展示，不参与加载校验。
 
 文件树和文件读取复用 AgentServer 的包预览能力：只列非隐藏文件和目录，`previewable` 覆盖
-`.md`、`.mdx`、`.json`、`.py`、`.pdf`，单文件上限 1 MB，拒绝绝对路径、`..`、隐藏段和符号链接。
+`.md`、`.mdx`、`.json`、`.py`、`.pdf`，拒绝绝对路径、`..`、隐藏段和符号链接，单文件预览上限 1 MB。
+可预览文件按既有方式返回脱敏文本，PDF 返回短时 `download_url`；不可预览的可见文件不返回内容，
+`content` 为 `null`，本地副本返回指向该文件的短时 `download_url`，Hub 压缩包预览返回
+`application/octet-stream` data URL（同样受 1 MB 上限约束），供前端下载后查看。
 Gateway 不实现本地读取，`files` 与 `file.read` 始终转发给 AgentServer，各域共用同一包源解析入口。
 已安装副本（含 Gateway 域）优先于 Hub 预览；只有未安装的版本才回落到 Hub 资源。
 
