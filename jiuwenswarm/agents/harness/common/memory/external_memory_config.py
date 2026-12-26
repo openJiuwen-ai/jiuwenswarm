@@ -204,8 +204,11 @@ def get_office_ace_user_profile_config(
     user_id 复用上层 ``memory.external.user_id``（不在此段单独配置）。
 
     部署形态分流（OFFICE_ACE_DEPLOYMENT）：
-      * cloud：endpoint/api_key 回落到 AgentArts Memory 凭证
-        （AGENTARTS_MEMORY_BASE_URL / AGENTARTS_MEMORY_API_KEY）。
+      * cloud：endpoint/api_key 回落到 AgentArts Memory 凭证，回退链与
+        ``external_memory_builder`` 一致（显式 config > SDK 原生 env >
+        旧名 env）：
+        endpoint：AGENTARTS_MEMORY_DATA_ENDPOINT > AGENTARTS_MEMORY_BASE_URL
+        api_key：HUAWEICLOUD_SDK_MEMORY_API_KEY > AGENTARTS_MEMORY_API_KEY
         user_id 始终取上层 MEMORY_USER_ID。
       * pc/未设：用 OFFICE_ACE_USER_PROFILE_* 专用凭证。
     """
@@ -224,12 +227,19 @@ def get_office_ace_user_profile_config(
     # user_id 复用上层 memory.external.user_id，office_ace_user_profile 段不单独配置
     user_id = str(ext.get("user_id") or "").strip() or _DEFAULT_USER
 
-    # 云端：凭证回落到 AgentArts Memory（与对话上报同源）
+    # 云端：凭证回落到 AgentArts Memory（与对话上报同源）。
+    # 回退链与 external_memory_builder 一致：SDK 原生名非空优先，旧名兜底。
     if is_cloud_deployment():
         if not endpoint:
-            endpoint = os.environ.get("AGENTARTS_MEMORY_BASE_URL", "").strip()
+            endpoint = (
+                os.environ.get("AGENTARTS_MEMORY_DATA_ENDPOINT", "").strip()
+                or os.environ.get("AGENTARTS_MEMORY_BASE_URL", "").strip()
+            )
         if not api_key:
-            api_key = os.environ.get("AGENTARTS_MEMORY_API_KEY", "").strip()
+            api_key = (
+                os.environ.get("HUAWEICLOUD_SDK_MEMORY_API_KEY", "").strip()
+                or os.environ.get("AGENTARTS_MEMORY_API_KEY", "").strip()
+            )
 
     # space_id：cloud 端 internal 接口 path 需要（/v1/core/internal/spaces/{space_id}/...），
     # pc 端 appapi 接口不需要。优先取 office_ace_user_profile 段，cloud 回落 AGENTARTS_MEMORY_SPACE_ID。
