@@ -95,6 +95,13 @@ location ^~ /manager-api/v1/user-console/ {
     rewrite ^/manager-api/(.*)$ /api/$1 break;
     proxy_pass $web_server_target;
 }
+location ^~ /desktop/ {
+    proxy_pass $web_server_target;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
 location = /manager-api { return 404; }
 location ^~ /manager-api/ { return 404; }
 location = /file-api { return 307 /file-api/; }

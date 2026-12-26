@@ -42,6 +42,7 @@ interface Window {
   __WORKSPACE_QUOTA_ENABLED__?: string;
   /** Set by desktop_app.py after the webview page loads. */
   __JIUWEN_DESKTOP__?: boolean;
+  __WORKSWARM_HYBRID_LOCAL__?: boolean;
   /** Set by desktop_app.py when OS file-drag accept handlers are injected. */
   __JIUWEN_DESKTOP_DND__?: boolean;
   jiuwenDesktop?: import('./types/electron').JiuwenElectronDesktopApi;

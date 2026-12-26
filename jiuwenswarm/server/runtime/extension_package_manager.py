@@ -120,9 +120,26 @@ _AGENT_TEMPLATE_KIND = "agent_templates"
 _AGENT_GROUP_KIND = "agent_groups"
 _PLUGIN_PACKAGE_KIND = "plugin_packages"
 _HUB_PREVIEW_ARCHIVE_LIMIT = 8
-_EXTERNAL_HARNESS_PROVIDERS = frozenset({"claudecode", "codex"})
+_BUILTIN_CLI_HARNESS_PROVIDERS = frozenset({"claudecode", "codex"})
+_NATIVE_HARNESS_PROVIDERS = frozenset({"native", "native_v2"})
+_EXTERNAL_HARNESS_PROVIDERS = _BUILTIN_CLI_HARNESS_PROVIDERS
 _EXTERNAL_HARNESS_UNSUPPORTED_FIELDS = ("tools", "rails", "subagents")
 _EXTERNAL_HARNESS_TAG = {"zh": "三方Harness", "en": "External Harness"}
+
+
+def _external_harness_providers() -> frozenset[str]:
+    """Return all available non-native External Harness provider names."""
+    providers = set(_BUILTIN_CLI_HARNESS_PROVIDERS)
+    try:
+        from openjiuwen.harness_providers.factory import available_providers
+
+        for name in available_providers():
+            normalized = str(name or "").strip()
+            if normalized and normalized not in _NATIVE_HARNESS_PROVIDERS:
+                providers.add(normalized)
+    except Exception:  # noqa: BLE001
+        pass
+    return frozenset(providers)
 
 
 class _HubPreviewArchive(NamedTuple):
@@ -306,6 +323,7 @@ def agent_template_runtime(
     """
     from openjiuwen.harness.resources import AgentTemplateCard, AgentTemplateSpec, RuntimeSpec
 
+    allowed_providers = _external_harness_providers()
     if isinstance(manifest, AgentTemplateSpec):
         runtime = manifest.runtime
     elif isinstance(manifest, AgentTemplateCard):
@@ -320,9 +338,9 @@ def agent_template_runtime(
         raw_runtime = manifest.get("runtime")
         if (
             isinstance(raw_runtime, dict)
-            and raw_runtime.get("provider_name") not in _EXTERNAL_HARNESS_PROVIDERS
+            and raw_runtime.get("provider_name") not in allowed_providers
         ):
-            allowed = ", ".join(sorted(_EXTERNAL_HARNESS_PROVIDERS))
+            allowed = ", ".join(sorted(allowed_providers))
             raise ValueError(
                 f"runtime.provider_name must be one of: {allowed}; got {raw_runtime.get('provider_name')!r}"
             )
@@ -332,8 +350,8 @@ def agent_template_runtime(
 
     if runtime is None:
         return None
-    if runtime.provider_name not in _EXTERNAL_HARNESS_PROVIDERS:
-        allowed = ", ".join(sorted(_EXTERNAL_HARNESS_PROVIDERS))
+    if runtime.provider_name not in allowed_providers:
+        allowed = ", ".join(sorted(allowed_providers))
         raise ValueError(
             f"runtime.provider_name must be one of: {allowed}; got {runtime.provider_name!r}"
         )
@@ -2281,8 +2299,9 @@ def _require_form_runtime(params: dict) -> dict[str, Any] | None:
     if not isinstance(runtime, dict):
         raise ValueError("missing or invalid runtime")
     provider_name = runtime.get("provider_name")
-    if provider_name not in _EXTERNAL_HARNESS_PROVIDERS:
-        allowed = ", ".join(sorted(_EXTERNAL_HARNESS_PROVIDERS))
+    allowed_providers = _external_harness_providers()
+    if provider_name not in allowed_providers:
+        allowed = ", ".join(sorted(allowed_providers))
         raise ValueError(
             f"runtime.provider_name must be one of: {allowed}; got {provider_name!r}"
         )
@@ -3330,17 +3349,22 @@ def _build_agent_group_card(
 
 def disabled_agent_group_runtimes(package: Any) -> list[str]:
     """Read current switches before selecting an expert team."""
-    from openjiuwen.agent_teams.external import external_cli_agent_spec_from_template
     from jiuwenswarm.common.config import get_config
     from jiuwenswarm.common.config_panel.external_cli_read import flatten_external_cli_agents_for_config_panel
 
     switches = flatten_external_cli_agents_for_config_panel(get_config())
     disabled: list[str] = []
+    builtin_provider_to_cli = {"claudecode": "claude", "codex": "codex"}
     for template in package.templates.values():
-        external = external_cli_agent_spec_from_template(template)
-        if external is None:
+        runtime = getattr(template, "runtime", None)
+        provider_name = str(getattr(runtime, "provider_name", "") or "").strip() if runtime is not None else ""
+        if provider_name in builtin_provider_to_cli:
+            name = builtin_provider_to_cli[provider_name]
+        elif runtime is not None:
+            # Non-CLI third-party External Harness providers are not gated by local CLI switches.
             continue
-        name = external.cli_agent
+        else:
+            continue
         if switches.get(f"external_cli_agent_{name}_enabled") != "true" and name not in disabled:
             disabled.append(name)
     return disabled

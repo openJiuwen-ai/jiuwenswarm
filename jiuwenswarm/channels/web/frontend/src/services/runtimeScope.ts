@@ -136,7 +136,24 @@ export function setRuntimeScope(scope: RuntimeScope): void {
   };
 }
 
+// The enterprise shell has already confirmed this scope with the user console.
+let enterpriseScope: RuntimeScope | undefined;
+
+export function setEnterpriseRuntimeScope(scope: RuntimeScope): void {
+  enterpriseScope = {
+    userId: scope.userId?.trim() || undefined,
+    groupId: scope.groupId?.trim() || undefined,
+    botId: scope.botId?.trim() || undefined,
+    runtimeTemplateId: scope.runtimeTemplateId?.trim() || undefined,
+    agentTemplateId: scope.agentTemplateId?.trim() || undefined,
+    ext: pickExt(scope.ext),
+  };
+}
+
 export function getRuntimeScope(): RuntimeScope {
+  if (enterpriseScope) {
+    return enterpriseScope;
+  }
   if (typeof window === 'undefined') {
     return runtimeScope;
   }

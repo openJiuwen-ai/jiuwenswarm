@@ -2162,6 +2162,15 @@ class SkillManager:
         params = params or {}
         if "version" in params and params.get("version") is not None:
             raise ValueError("skills.files.get 不接受 version 参数，仅预览 workspace 工作副本")
+        if is_enterprise() and "desktop_extension" in params:
+            from jiuwenswarm.server.runtime.desktop_extension_skill import read_extension_skill
+
+            return await asyncio.to_thread(
+                read_extension_skill,
+                params["desktop_extension"],
+                params.get("name"),
+                params.get("path", "SKILL.md"),
+            )
         name = str(params.get("name") or "").strip()
         rel_path = str(params.get("path") or "").strip()
         if not name:
