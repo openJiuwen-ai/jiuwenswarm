@@ -317,3 +317,71 @@ async def test_delete_run_removes_row(fake_store: _FakeStore):
 async def test_delete_run_missing_returns_false(fake_store: _FakeStore):
     assert await run_store.delete_run("nope") is False
     assert await run_store.delete_run("") is False
+
+
+# ---------------------------------------------------------------------------
+# settle 收口：状态之外补齐耗时/摘要/产物
+# ---------------------------------------------------------------------------
+
+def _awaiting_row(i: int, sid: str, started_iso: str = "2026-12-01T00:00:00+00:00") -> dict:
+    return {
+        "id": i,
+        "run_id": f"run-{i}",
+        "job_id": "job-1",
+        "status": "awaiting_approval",
+        "exec_session_id": sid,
+        "started_at": started_iso,
+        "result_summary": "",
+    }
+
+
+@pytest.mark.asyncio
+async def test_settle_awaiting_refreshes_summary_duration_artifacts(fake_store: _FakeStore):
+    fake_store.rows.append(_awaiting_row(1, "cron_s1"))
+    settled = await run_store.settle_awaiting_runs_for_session(
+        "cron_s1",
+        result_summary="续跑后的最终答复",
+        file_items=[{"name": "a.txt", "path": "/tmp/a.txt"}],
+    )
+    assert settled == 1
+    row = fake_store.rows[0]
+    assert row["status"] == "completed"
+    assert row["result_summary"] == "续跑后的最终答复"
+    assert isinstance(row["duration_ms"], int) and row["duration_ms"] >= 0
+    assert row["artifact_count"] == 1
+    assert row["finished_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_settle_awaiting_without_payload_keeps_existing_summary(fake_store: _FakeStore):
+    fake_store.rows.append(_awaiting_row(1, "cron_s1"))
+    await run_store.settle_awaiting_runs_for_session("cron_s1")
+    row = fake_store.rows[0]
+    assert row["status"] == "completed"
+    assert row["result_summary"] == ""  # 无终稿不覆盖旧摘要
+    assert isinstance(row["duration_ms"], int)  # 耗时按 started_at 照常补齐
+
+
+@pytest.mark.asyncio
+async def test_settle_awaiting_only_touches_matching_session(fake_store: _FakeStore):
+    fake_store.rows.append(_awaiting_row(1, "cron_s1"))
+    fake_store.rows.append(_awaiting_row(2, "cron_s2"))
+    await run_store.settle_awaiting_runs_for_session(
+        "cron_s1", result_summary="仅 s1 的摘要"
+    )
+    assert fake_store.rows[0]["result_summary"] == "仅 s1 的摘要"
+    assert fake_store.rows[1]["status"] == "awaiting_approval"
+    assert fake_store.rows[1]["result_summary"] == ""
+
+
+@pytest.mark.asyncio
+async def test_settle_timedout_refreshes_summary(fake_store: _FakeStore):
+    row = _awaiting_row(1, "cron_s1")
+    row["status"] = "timeout"
+    fake_store.rows.append(row)
+    settled = await run_store.settle_timedout_runs_for_session(
+        "cron_s1", result_summary="迟到终稿正文"
+    )
+    assert settled == 1
+    assert fake_store.rows[0]["status"] == "completed"
+    assert fake_store.rows[0]["result_summary"] == "迟到终稿正文"

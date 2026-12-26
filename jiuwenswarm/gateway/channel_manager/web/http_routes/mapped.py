@@ -293,7 +293,7 @@ _NOTIFICATION_ROUTES: tuple[WebHttpMappedRoute, ...] = (
     WebHttpMappedRoute(
         "GET", "/notifications", "notification.list",
         "notification", "读当前用户通知（since 补账 / unread_only / unread_count）",
-        query_keys=_TENANT_QUERY + ("since", "unread_only", "limit"),
+        query_keys=_TENANT_QUERY + ("since", "unread_only", "limit", "before_id"),
     ),
     WebHttpMappedRoute(
         "POST", "/notifications/read", "notification.read",

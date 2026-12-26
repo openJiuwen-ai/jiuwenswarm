@@ -332,7 +332,13 @@ class CronTenantRegistry:
         )
         return data
 
-    def release_cron_permission_hold(self, session_id: str) -> None:
+    def release_cron_permission_hold(
+        self,
+        session_id: str,
+        *,
+        resume_summary: str | None = None,
+        resume_file_items: list | None = None,
+    ) -> None:
         """审批续跑成功后放开调度（见 ``mark_permission_resume_succeeded``）。"""
         sid = str(session_id or "").strip()
         if not sid.startswith("cron_"):
@@ -341,8 +347,16 @@ class CronTenantRegistry:
             scheduler = getattr(controller, "_scheduler", None)
             mark = getattr(scheduler, "mark_permission_resume_succeeded", None)
             if callable(mark):
-                mark(sid)
-                continue
+                try:
+                    mark(
+                        sid,
+                        resume_summary=resume_summary,
+                        resume_file_items=resume_file_items,
+                    )
+                    continue
+                except TypeError:
+                    mark(sid)
+                    continue
             release = getattr(scheduler, "release_permission_hold_for_session", None)
             if callable(release):
                 release(sid)
