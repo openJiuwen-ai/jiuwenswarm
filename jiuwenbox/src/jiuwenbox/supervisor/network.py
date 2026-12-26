@@ -73,6 +73,9 @@ class ResolvedNetworkRules:
     allowed_ports: list[int] = field(default_factory=list)
     blocked_ports: list[int] = field(default_factory=list)
     default_deny: bool = True
+    # Only needed when domains must be resolved; an IP-only default-deny
+    # policy should not get an implicit UDP/TCP 53 egress channel.
+    allow_dns: bool = True
 
 
 _domain_ip_cache: dict[str, tuple[str, ...]] = {}
@@ -223,6 +226,7 @@ def build_network_rules(
         default_deny=(policy.default == "deny"),
         allowed_ports=list(policy.allowed_ports),
         blocked_ports=list(policy.blocked_ports),
+        allow_dns=bool(policy.allowed_domains),
     )
 
     rules.blocked_ips = [
@@ -1852,9 +1856,16 @@ def _apply_egress_rules(rules: ResolvedNetworkRules, namespace: str | None = Non
             _run_iptables_for_ip(["-A", "OUTPUT", "-d", ip, "-j", "DROP"], ip, namespace=namespace)
         return
 
-    # Allow DNS (needed for domain resolution within the sandbox)
-    _run_iptables_both(["-A", "OUTPUT", "-p", "udp", "--dport", "53", "-j", "ACCEPT"], namespace=namespace)
-    _run_iptables_both(["-A", "OUTPUT", "-p", "tcp", "--dport", "53", "-j", "ACCEPT"], namespace=namespace)
+    if rules.allow_dns:
+        # Allow DNS (needed for domain resolution within the sandbox)
+        _run_iptables_both(
+            ["-A", "OUTPUT", "-p", "udp", "--dport", "53", "-j", "ACCEPT"],
+            namespace=namespace,
+        )
+        _run_iptables_both(
+            ["-A", "OUTPUT", "-p", "tcp", "--dport", "53", "-j", "ACCEPT"],
+            namespace=namespace,
+        )
 
     # Block explicitly blocked IPs first (higher priority)
     for ip in rules.blocked_ips:
@@ -1882,6 +1893,9 @@ def _apply_egress_rules(rules: ResolvedNetworkRules, namespace: str | None = Non
 
 def _apply_ingress_rules(rules: ResolvedNetworkRules, namespace: str | None = None) -> None:
     """Apply inbound network rules inside the current namespace."""
+    # Loopback traffic never crosses the isolation boundary and matches the
+    # symmetric egress ``-o lo ACCEPT`` rule above.
+    _run_iptables_both(["-A", "INPUT", "-i", "lo", "-j", "ACCEPT"], namespace=namespace)
     _run_iptables_both(["-A", "INPUT", "-m", "state", "--state",
                         "ESTABLISHED,RELATED", "-j", "ACCEPT"], namespace=namespace)
 
@@ -1963,8 +1977,9 @@ def _render_direction_rules(
         for ip in egress.blocked_ips:
             _append_family(v4, v6, ["OUTPUT", "-d", ip, "-j", "DROP"], ip)
     else:
-        _append_family(v4, v6, ["OUTPUT", "-p", "udp", "--dport", "53", "-j", "ACCEPT"])
-        _append_family(v4, v6, ["OUTPUT", "-p", "tcp", "--dport", "53", "-j", "ACCEPT"])
+        if egress.allow_dns:
+            _append_family(v4, v6, ["OUTPUT", "-p", "udp", "--dport", "53", "-j", "ACCEPT"])
+            _append_family(v4, v6, ["OUTPUT", "-p", "tcp", "--dport", "53", "-j", "ACCEPT"])
         for ip in egress.blocked_ips:
             _append_family(v4, v6, ["OUTPUT", "-d", ip, "-j", "DROP"], ip)
         for ip in egress.allowed_ips:
@@ -1982,6 +1997,7 @@ def _render_direction_rules(
                 _append_family(v4, v6, ["OUTPUT", "-d", ip, "-j", "ACCEPT"], ip)
         _append_family(v4, v6, ["OUTPUT", "-j", "DROP"])
 
+    _append_family(v4, v6, ["INPUT", "-i", "lo", "-j", "ACCEPT"])
     _append_family(
         v4, v6,
         ["INPUT", "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"],

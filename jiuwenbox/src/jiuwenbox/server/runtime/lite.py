@@ -648,6 +648,7 @@ def _egress_rules_from_policy(
     resolved = build_network_rules(spec.network.egress, session)
     return EgressRules(
         default_deny=resolved.default_deny,
+        allow_dns=resolved.allow_dns,
         allowed_ips=tuple(resolved.allowed_ips),
         blocked_ips=tuple(resolved.blocked_ips),
         allowed_ports=tuple(resolved.allowed_ports),

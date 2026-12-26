@@ -610,6 +610,7 @@ class TestPolicyGuards:
         })
         rules = _egress_rules_from_policy(spec)
         assert rules.default_deny is True
+        assert rules.allow_dns is True
         assert 80 in rules.blocked_ports
         assert 443 not in rules.blocked_ports
         # build_network_rules subtracts blocked_ips from allowed_ips.
@@ -752,6 +753,7 @@ class TestPolicyGuards:
         rules = policy.network.rules
         assert rules is not None
         assert rules.default_deny is True
+        assert rules.allow_dns is False
         assert rules.allowed_ips == ()
         root = str(Path(__file__).resolve().parents[0])
         plan = compile_plan(policy, snapshot_deployment(cl_dep(), root))

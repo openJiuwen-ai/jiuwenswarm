@@ -218,8 +218,8 @@ def _egress_allows(ip: str, port: int, rules: EgressRules) -> bool:
     # Step 1: blocked ports.
     if port in rules.blocked_ports:
         return False
-    # Step 2: TCP 53 exception under default_deny.
-    if rules.default_deny and port == 53:
+    # Step 2: TCP 53 exception under default_deny when domain resolution is allowed.
+    if rules.default_deny and rules.allow_dns and port == 53:
         return True
     # Step 3: blocked IPs / blocked_domains resolved IPs.
     if _ip_matches(ip, rules.blocked_ips):

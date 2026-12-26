@@ -457,6 +457,20 @@ def test_e11_tcp53_exception_order(monkeypatch):
     assert dialer.attempts == []
 
 
+def test_e11_allow_dns_false_denies_tcp53(monkeypatch):
+    """TCP 53 exception requires allow_dns under default deny."""
+    dialer = _FakeDialer()
+    monkeypatch.setattr(socket, "socket", dialer)
+    rules = _egress_rules(
+        default_deny=True,
+        allow_dns=False,
+    )
+    deadline = time.monotonic() + 10
+    with pytest.raises(PermissionError):
+        connect_endpoint(("ip", _IP_A, 53), rules, deadline)
+    assert dialer.attempts == []
+
+
 def test_e11_default_allow_ip_blocked_53(monkeypatch):
     """E11: default allow + blocked A -> A:53 rejected at step 3 (no 53 exception)."""
     dialer = _FakeDialer()
@@ -543,6 +557,7 @@ def test_from_json_rejects_invalid_cidr():
     # "not-a-cidr" passes the string check but fails ip_network validation.
     bad = json.dumps({
         "default_deny": True,
+        "allow_dns": True,
         "allowed_ips": ["not-a-cidr"],
         "blocked_ips": [],
         "allowed_ports": [],
@@ -553,6 +568,7 @@ def test_from_json_rejects_invalid_cidr():
     # Valid CIDR still accepted.
     good = json.dumps({
         "default_deny": True,
+        "allow_dns": True,
         "allowed_ips": [_PRIVATE_NETWORK],
         "blocked_ips": [],
         "allowed_ports": [],
@@ -560,6 +576,26 @@ def test_from_json_rejects_invalid_cidr():
     })
     rules = EgressRules.from_json(good)
     assert rules.allowed_ips == (_PRIVATE_NETWORK,)
+    assert rules.allow_dns is True
+    missing_allow_dns = json.dumps({
+        "default_deny": True,
+        "allowed_ips": [],
+        "blocked_ips": [],
+        "allowed_ports": [],
+        "blocked_ports": [],
+    })
+    with pytest.raises(ValueError, match="invalid_rules_json"):
+        EgressRules.from_json(missing_allow_dns)
+    bad_allow_dns = json.dumps({
+        "default_deny": True,
+        "allow_dns": "yes",
+        "allowed_ips": [],
+        "blocked_ips": [],
+        "allowed_ports": [],
+        "blocked_ports": [],
+    })
+    with pytest.raises(ValueError, match="invalid_rules_json"):
+        EgressRules.from_json(bad_allow_dns)
 
 
 def test_from_json_rejects_budget_overflow():
@@ -569,6 +605,7 @@ def test_from_json_rejects_budget_overflow():
     many = [f"10.{i // 256 % 256}.{i % 256}.0/24" for i in range(_MAX_RULE_ENTRIES + 1)]
     bad = json.dumps({
         "default_deny": True,
+        "allow_dns": False,
         "allowed_ips": many,
         "blocked_ips": [],
         "allowed_ports": [],
@@ -592,6 +629,7 @@ def test_egress_rules_roundtrip():
     """EgressRules.to_json / from_json roundtrip preserves all fields."""
     r = EgressRules(
         default_deny=True,
+        allow_dns=False,
         allowed_ips=(_IP_B_SUBNET, _IP_C),
         blocked_ips=(_PRIVATE_NETWORK,),
         allowed_ports=(443, 8443),

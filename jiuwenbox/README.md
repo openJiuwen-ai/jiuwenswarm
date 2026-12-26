@@ -415,11 +415,15 @@ not enabled.
 
 `lite-policy.yaml` is the bundled policy for the OCP Lite validation channel.
 It is based on `enterprise-policy.yaml` and sets `name: server-lite`,
-`runtime: lite`, and `network.mode: isolated`. With `egress.default: allow`
-and empty block lists, the Lite proxy permits outbound TCP connections to
-destinations that pass its public-address checks. Deployments that require
-direct access to the pod network can set `network.mode: host`. Keep `cgroup`
-empty. Deployment packages select this file with
+`runtime: lite`, and `network.mode: isolated`. With `egress.default: deny`
+and an empty allow-list, the Lite proxy blocks all outbound TCP connections
+(UDP traffic does not go through the Lite TCP proxy). The TCP 53 (DNS)
+exception is enabled only when `allowed_domains` is configured, matching the
+Process iptables `allow_dns` gate. Configure explicit `allowed_domains`,
+`allowed_ips` and `allowed_ports` to allow required destinations. The bundled
+egress policy also blocks `169.254.169.254/32`
+(cloud metadata). Deployments that require direct access to the pod network
+can set `network.mode: host`. Keep `cgroup` empty. Deployment packages select this file with
 `SANDBOX_TYPE=jiuwenbox-lite`; user namespaces, non-root UID permissions and
 bwrap still require on-site validation.
 
