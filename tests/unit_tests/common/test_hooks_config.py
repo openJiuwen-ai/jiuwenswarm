@@ -100,6 +100,11 @@ class TestHookMatcherWildcard:
         m = HookMatcher(matcher="")
         assert m.matches("anything") is True
 
+    @staticmethod
+    def test_none_matcher_matches_all():
+        m = HookMatcher(matcher=None)
+        assert m.matches("anything") is True
+
 
 class TestHookMatcherPipeOr:
     """管道 OR 匹配测试."""
@@ -304,6 +309,53 @@ class TestLoadHooksConfig:
         })
         assert "PreToolUse" in config.events
         assert len(config.events["PreToolUse"]) == 1  # only the dict entry
+
+    @staticmethod
+    def test_null_matcher_defaults_to_wildcard():
+        config = load_hooks_config({
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": None,
+                        "hooks": [{"type": "command", "command": "echo ok"}],
+                    }
+                ]
+            }
+        })
+        assert config.events["PreToolUse"][0].matcher == "*"
+        assert len(config.match("PreToolUse", query="Write")) == 1
+
+    @staticmethod
+    def test_null_hooks_defaults_to_empty_list():
+        config = load_hooks_config({
+            "hooks": {
+                "PreToolUse": [{"matcher": "Write", "hooks": None}]
+            }
+        })
+        assert config.events["PreToolUse"][0].hooks == []
+        assert config.match("PreToolUse", query="Write") == []
+
+    @staticmethod
+    def test_skips_non_string_matcher():
+        config = load_hooks_config({
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": 123, "hooks": [{"type": "command", "command": "x"}]}
+                ]
+            }
+        })
+        assert config.events == {}
+
+    @staticmethod
+    def test_skips_non_list_hooks_value():
+        config = load_hooks_config({
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "Write", "hooks": "not_a_list"}
+                ]
+            }
+        })
+        assert config.events == {}
 
 
 class TestCommandHookConfig:
