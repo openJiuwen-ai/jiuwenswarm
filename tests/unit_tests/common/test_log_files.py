@@ -30,7 +30,7 @@ _LOG_FILE = {
 }
 # Category -> a logger name whose lines belong to that log.
 _LOGGER_NAME = {
-    "gateway": "jiuwenswarm.app",
+    "gateway": "gateway.web",
     "channel": "jiuwenswarm.channels.web.sample",
     "agent_server": "jiuwenswarm.server.front.sample",
     "permissions": "jiuwenswarm.agents.harness.common.rails.permissions.engine",
@@ -71,6 +71,19 @@ def test_each_log_goes_to_its_own_file_and_no_other(log_files) -> None:
         lines = [line for line in _read(category).splitlines() if "entry-of-" in line]
         expected = ["agent_server", "permissions"] if category == "agent_server" else [category]
         assert [line.rsplit("entry-of-", 1)[1] for line in lines] == expected, category
+
+
+def test_swarm_defaults_and_gateway_namespaces_write_to_separate_files(log_files) -> None:
+    swarm = ("jiuwenswarm", "jiuwenswarm.app", "jiuwenswarm.common.sample", "jiuwenswarm.enterprise.sample",
+             "jiuwenswarm.extensions.sample", "jiuwenswarm.new_module")
+    gateway = ("gateway", "gateway.web", "agent_gateway", "agent_gateway.routing.sample")
+    for name in swarm + gateway:
+        logging.getLogger(name).error("routing-probe:%s", name)
+    _write_to_files()
+
+    for category, expected in (("agent_server", swarm), ("gateway", gateway), ("permissions", ()), ("channel", ())):
+        records = [line.split("routing-probe:")[-1] for line in _read(category).splitlines() if "routing-probe:" in line]
+        assert records == list(expected), category
 
 
 def test_logs_are_not_created_directly_under_logs(log_files) -> None:
@@ -122,7 +135,7 @@ def test_permission_logs_of_three_origins_reach_permissions_log(log_files) -> No
 
 
 def test_level_chosen_in_the_log_panel_applies_to_the_log_files(log_files) -> None:
-    logger = logging.getLogger("jiuwenswarm.app")
+    logger = logging.getLogger("agent_gateway.routing")
     utils.update_log_levels(gateway="ERROR")
     logger.warning("hidden warning")
     logger.error("kept error")
@@ -145,13 +158,13 @@ def test_reconfiguring_openjiuwen_keeps_the_four_logs(log_files, tmp_path) -> No
     })
     logging.getLogger("jiuwenswarm.app").warning("after a configuration from elsewhere")
     _write_to_files()
-    assert _read("gateway").count("after a configuration from elsewhere") == 1
+    assert _read("agent_server").count("after a configuration from elsewhere") == 1
 
     utils.configure_openjiuwen_logging(tmp_path / "openjiuwen")
     LogManager.get_logger("llm").warning("openjiuwen's own line")
     logging.getLogger("jiuwenswarm.app").warning("after the shared configuration")
     _write_to_files()
-    assert _read("gateway").count("after the shared configuration") == 1
+    assert _read("agent_server").count("after the shared configuration") == 1
     assert "openjiuwen's own line" in (tmp_path / "openjiuwen" / "llm.log").read_text(encoding="utf-8")
     assert not (tmp_path / "interface").exists(), "the interface category has no file"
     assert not (tmp_path / "performance").exists(), "the performance category has no file"
@@ -243,11 +256,11 @@ def test_log_files_set_up_by_two_threads_at_once_are_written_once(tmp_path) -> N
     on_logger = [h for h in logging.getLogger("jiuwenswarm").handlers if isinstance(h, utils._JiuwenLogFileHandler)]
     assert sorted(handler.category for handler in on_logger) == sorted(_LOG_FILE)
 
-    logging.getLogger("jiuwenswarm.app").warning("one gateway line after both threads finished")
+    logging.getLogger("jiuwenswarm.app").warning("one launcher line after both threads finished")
     logging.getLogger("jiuwenswarm.channels.web.sample").warning("one channel line after both threads finished")
     _write_to_files()
-    assert _read("gateway").count("first line, written during a configuration") == 1
-    assert _read("gateway").count("one gateway line after both threads finished") == 1
+    assert _read("agent_server").count("first line, written during a configuration") == 1
+    assert _read("agent_server").count("one launcher line after both threads finished") == 1
     assert _read("channel").count("one channel line after both threads finished") == 1
 
     # The configuration of the service stays; the one built at the first log line does not replace it.
@@ -299,7 +312,7 @@ def test_lines_written_while_openjiuwen_logging_is_configured_again_are_kept(log
         utils._jiuwen_file_handler = build_file_handler
 
     _write_to_files()
-    assert _read("gateway").count("written during the configuration") == 1
+    assert _read("agent_server").count("written during the configuration") == 1
 
 
 def test_lines_written_while_the_first_line_builds_the_log_files_are_kept(tmp_path) -> None:
@@ -337,8 +350,8 @@ def test_lines_written_while_the_first_line_builds_the_log_files_are_kept(tmp_pa
         utils._jiuwen_file_handler = build_file_handler
 
     _write_to_files()
-    assert _read("gateway").count("first line of the process") == 1
-    assert _read("gateway").count("written while the first line builds") == 1
+    assert _read("agent_server").count("first line of the process") == 1
+    assert _read("agent_server").count("written while the first line builds") == 1
 
 
 def test_reconfiguring_replaces_the_file_handlers_as_one_set(log_files) -> None:
@@ -351,7 +364,7 @@ def test_reconfiguring_replaces_the_file_handlers_as_one_set(log_files) -> None:
     assert sorted(before) == sorted(after) == sorted(_LOG_FILE)
     logging.getLogger("jiuwenswarm.app").info("written after the file handlers were replaced")
     _write_to_files()
-    assert _read("gateway").count("written after the file handlers were replaced") == 1
+    assert _read("agent_server").count("written after the file handlers were replaced") == 1
 
 
 def test_permission_lines_written_while_openjiuwen_logging_is_configured_again_are_kept(log_files, tmp_path) -> None:
@@ -444,7 +457,7 @@ def test_console_only_output_leaves_no_file_of_openjiuwen_in_the_directory(log_f
     _write_to_files()
 
     assert _entries(launcher) == []
-    assert _read("gateway").count("a line of the launcher") == 1
+    assert _read("agent_server").count("a line of the launcher") == 1
 
 
 def test_recovery_page_entry_creates_no_log_file_in_the_launcher_directory(log_files, monkeypatch, capsys) -> None:

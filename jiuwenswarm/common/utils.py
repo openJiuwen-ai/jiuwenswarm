@@ -253,7 +253,7 @@ _CONSOLE_LOG_FORMAT = "%(asctime)s.%(msecs)03d %(levelname)s %(name)s: %(message
 def _log_categories_from_logger_name(name: str | None) -> tuple[str, ...]:
     """按 logger 名（``logging.getLogger(__name__)``）判断一条日志属于哪几个 jiuwenswarm 日志。
 
-    名字不在 jiuwenswarm 名下的日志不属于任何一个，返回空元组。
+    未匹配的第三方日志不属于任何类别，返回空元组。
     """
     if not name:
         return ()
@@ -263,14 +263,11 @@ def _log_categories_from_logger_name(name: str | None) -> tuple[str, ...]:
         return ("permissions", "agent_server")
     if name.startswith("openjiuwen.harness.security") or name.startswith("openjiuwen.harness.rails.security"):
         return ("permissions", "agent_server")
-    if name.startswith("jiuwenswarm.agents") or name.startswith("jiuwenswarm.server"):
+    if name == "jiuwenswarm" or name.startswith("jiuwenswarm."):
         return ("agent_server",)
-    in_jiuwenswarm = (
-        name == "jiuwenswarm" or name.startswith("jiuwenswarm.")
-        or name == "gateway" or name.startswith("gateway.")
-        or name == "agent_gateway" or name.startswith("agent_gateway.")
-    )
-    return ("gateway",) if in_jiuwenswarm else ()
+    if name in ("gateway", "agent_gateway") or name.startswith(("gateway.", "agent_gateway.")):
+        return ("gateway",)
+    return ()
 
 
 def _stamp_log_categories(record: logging.LogRecord) -> None:
@@ -4501,9 +4498,9 @@ def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
 
     各模块应使用 ``logging.getLogger(__name__)``，按 logger 名分文件：
     - ``jiuwenswarm.channels.*`` → ``logs/channel/channel.log``
-    - ``jiuwenswarm.agents.*``、``jiuwenswarm.server.*`` → ``logs/server/agent_server.log``
+    - ``gateway``、``agent_gateway`` 及其子 logger → ``gateway.log``
     - 权限相关的日志 → ``logs/server/permissions.log``，同时写进 ``agent_server.log``
-    - 其余 ``jiuwenswarm.*``（含 ``jiuwenswarm.app``、gateway、evolution、utils 等）→ ``gateway.log``
+    - 其余 ``jiuwenswarm`` 及其子 logger → ``logs/server/agent_server.log``
 
     这四个文件的 handler 由 agentcore 的 LogManager 创建，写入 ``数据目录/logs/`` 下各自的
     目录；每个日志从空文件开始写，行格式和轮转规则与其他主要日志相同。
