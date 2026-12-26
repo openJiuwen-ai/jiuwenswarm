@@ -284,6 +284,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261214_2030_trajectory_window_integration](jiuwenswarm/observability/B_20261214_2030_trajectory_window_integration.md) | B | #2691 JiuwenSwarm 轨迹回收接入与 SQLite 去重 | zhanglongmin | 无独立 D：本文记录 JiuwenSwarm 会话回收接入、SQLite 消息去重和待验证项。 |
+| [B_20261226_1210_custom-subagent-tool-activity-panel](jiuwenswarm/server/runtime/agent_adapter/B_20261226_1210_custom-subagent-tool-activity-panel.md) | B | 自定义子智能体工具调用与结果不在 Web 右侧面板显示 | yangtao | 无独立 D：修复子智能体活动事件上报与自定义子智能体工具解析，未设独立设计文档。 |
 
 <a id="module-jiuwenswarm-agents-harness"></a>
 
@@ -1361,6 +1362,7 @@ generated: true
 | [B_20261212_1634_ptc-code-adapter-composition](jiuwenswarm/B_20261212_1634_ptc-code-adapter-composition.md) | B | PTC Code 模式懒初始化丢失 PTCRail | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D_20261202_1105_ptc-mode/design.md) |
 | [B_20261216_1159_team-request-stream-outcome](jiuwenswarm/server/runtime/session/B_20261216_1159_team-request-stream-outcome.md) | B | 团队业务请求交付终止性错误后误记成功 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
 | [B_20261224_1419_mcp-prewarm-registration](jiuwenswarm/server/runtime/agent_adapter/B_20261224_1419_mcp-prewarm-registration.md) | B | Web 首轮重复启动已预热的 MCP，多服务串行等待 | zhongxiaotian | 无独立 D：直接修复已有启动预热复用契约，并让独立注册并发执行，未设独立设计。 |
+| [B_20261226_1210_custom-subagent-tool-activity-panel](jiuwenswarm/server/runtime/agent_adapter/B_20261226_1210_custom-subagent-tool-activity-panel.md) | B | 自定义子智能体工具调用与结果不在 Web 右侧面板显示 | yangtao | 无独立 D：修复子智能体活动事件上报与自定义子智能体工具解析，未设独立设计文档。 |
 
 <a id="module-jiuwenswarm-server-runtime-assets"></a>
 
@@ -1531,6 +1533,7 @@ generated: true
 | [B_20261214_1425_session-burst-backpressure](jiuwenswarm/server/ipc/B_20261214_1425_session-burst-backpressure.md) | B | 多会话冷恢复与响应转发突发拥塞 | douran | 无独立 D：复用现有 Worker 准入和 IPC 接收窗口，删除启动、冷恢复与转发阶段的重复限制，未单独立项设计。 |
 | [B_20261218_0958_team-quota-dispatch](jiuwenswarm/server/worker/B_20261218_0958_team-quota-dispatch.md) | B | 企业版团队配额查询未到达配额处理器 | xiaoxd16 | 无独立 D：恢复已有团队配额查询的请求分发，沿用现有协议和配额规则。 |
 | [B_20261221_1122_team-catalog-quota-deleted-session](jiuwenswarm/B_20261221_1122_team-catalog-quota-deleted-session.md) | B | 企业版新建任务与团队面板报「配额状态不可用 / session was permanently deleted」 | zmingh | 无独立 D，跨两仓定点修复；网关侧目录态分流见 agent-gateway B_20261221_1122_team-catalog-quota-deleted-session。 |
+| [B_20261226_1210_custom-subagent-tool-activity-panel](jiuwenswarm/server/runtime/agent_adapter/B_20261226_1210_custom-subagent-tool-activity-panel.md) | B | 自定义子智能体工具调用与结果不在 Web 右侧面板显示 | yangtao | 无独立 D：修复子智能体活动事件上报与自定义子智能体工具解析，未设独立设计文档。 |
 
 <a id="module-packages-jiuwenswarm-office-addin"></a>
 

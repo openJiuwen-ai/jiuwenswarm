@@ -302,11 +302,15 @@ async def _start_worker_runtime(
     log_startup_stage("runtime_started")
     measurements.stage("runtime_started")
     telemetry.install_runtime_observability(server)
+    from jiuwenswarm.agents.harness.common.rails.custom_subagent_tools_hook import (
+        install_custom_subagent_tools_hook,
+    )
     from jiuwenswarm.agents.harness.common.rails.session_token_usage_rail import (
         install_session_token_usage_subagent_hook,
     )
 
     install_session_token_usage_subagent_hook()
+    install_custom_subagent_tools_hook()
     log_startup_stage("observability_installed")
     measurements.stage("observability_installed")
     await capabilities.start_optional_preparation(runtime, signals, measurements)

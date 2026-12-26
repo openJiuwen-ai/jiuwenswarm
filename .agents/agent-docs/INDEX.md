@@ -43,6 +43,7 @@ generated: true
 | [jiuwenbox/src/jiuwenbox/proxy](#module-jiuwenbox-src-jiuwenbox-proxy) |
 | [jiuwenbox/src/jiuwenbox/server](#module-jiuwenbox-src-jiuwenbox-server) |
 | [jiuwenswarm](#module-jiuwenswarm) |
+| [jiuwenswarm/agents](#module-jiuwenswarm-agents) |
 | [jiuwenswarm/agents/harness](#module-jiuwenswarm-agents-harness) |
 | [jiuwenswarm/agents/harness/code](#module-jiuwenswarm-agents-harness-code) |
 | [jiuwenswarm/agents/harness/code/rails/heartbeat](#module-jiuwenswarm-agents-harness-code-rails-heartbeat) |
@@ -436,6 +437,14 @@ generated: true
 | [B_20261124_2055_tui-config-get-contract](bugfix/jiuwenswarm/server/front/B_20261124_2055_tui-config-get-contract.md) | B | TUI config.get 被控制面拦截，返回 Web 面板契约 | taozhenyu | 无独立 D：按通道归还 TUI 自有配置契约的小范围路由修复，无独立设计文档。 |
 | [B_20261201_1112_debug-state-atomic-write](bugfix/jiuwenswarm/B_20261201_1112_debug-state-atomic-write.md) | B | 调试服务状态文件采用先删除后重命名导致状态丢失 | openjiuwen_ai | 无独立 D：与 instance_manager.lock 的 PID 文件修复同构的局部缺陷修复，无独立设计文档。 |
 | [B_20261210_2120_debug-ptc-native-build](bugfix/jiuwenswarm/B_20261210_2120_debug-ptc-native-build.md) | B | PTC-enabled debug startup builds and verifies the native V8 module | yangzequ | 无独立 D：No independent design; follow the native PTC build contract in scripts/build-ptc-v8.psm1. |
+
+<a id="module-jiuwenswarm-agents"></a>
+
+## jiuwenswarm/agents
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261226_1210_custom-subagent-tool-activity-panel](jiuwenswarm/server/runtime/agent_adapter/B_20261226_1210_custom-subagent-tool-activity-panel.md) | B | 自定义子智能体工具调用与结果不在 Web 右侧面板显示 | yangtao | 无独立 D：修复子智能体活动事件上报与自定义子智能体工具解析，未设独立设计文档。 |
 
 <a id="module-jiuwenswarm-agents-harness"></a>
 
@@ -1910,6 +1919,7 @@ generated: true
 | [S_06_web-background-notification](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_web-background-notification.md) | S | Web 空闲后台结果接流规约 | dingchi | — |
 | [S_06_tool-call-timeouts](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_tool-call-timeouts.md) | S | 单工具与子任务超时配置 | lizhiyuan | — |
 | [S_22_session-state](specs/jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
+| [B_20261226_1210_custom-subagent-tool-activity-panel](jiuwenswarm/server/runtime/agent_adapter/B_20261226_1210_custom-subagent-tool-activity-panel.md) | B | 自定义子智能体工具调用与结果不在 Web 右侧面板显示 | yangtao | 无独立 D：修复子智能体活动事件上报与自定义子智能体工具解析，未设独立设计文档。 |
 
 <a id="module-jiuwenswarm-server-runtime-assets"></a>
 
@@ -2116,6 +2126,7 @@ generated: true
 | [S_02_stream-completion-retention](specs/jiuwenswarm/server/ipc/S_02_stream-completion-retention.md) | S | 驻留 Worker 流完成确认与恢复记录回收 | 刘瑜 | — |
 | [S_04_team-automatic-recovery](specs/jiuwenswarm/server/runtime/S_04_team-automatic-recovery.md) | S | 普通持久 Team 的 Worker 换代自动续跑 | MengHan18 | — |
 | [S_06_web-background-notification](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_web-background-notification.md) | S | Web 空闲后台结果接流规约 | dingchi | — |
+| [B_20261226_1210_custom-subagent-tool-activity-panel](jiuwenswarm/server/runtime/agent_adapter/B_20261226_1210_custom-subagent-tool-activity-panel.md) | B | 自定义子智能体工具调用与结果不在 Web 右侧面板显示 | yangtao | 无独立 D：修复子智能体活动事件上报与自定义子智能体工具解析，未设独立设计文档。 |
 
 <a id="module-observability"></a>
 
