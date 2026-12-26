@@ -4250,14 +4250,55 @@ class ExecutionRequests:
         Narrower than ``_is_stateless_method_request``: that predicate only
         means "skip adapter rebuild", and includes write methods under
         ``skills.*`` / ``plugins.*``. This one is the session-lifecycle
-        bypass for plaza/catalog reads only.
+        exception for catalog reads and task-free connector setup.
         """
         if request.req_method is None:
             return False
         method = request.req_method.value
+        if method in cls._ROUTED_CONNECTOR_SETUP:
+            return cls._is_user_connector_route(request)
+        if method in cls._ROUTED_CATALOG_READS:
+            params = request.params if isinstance(request.params, dict) else {}
+            return (
+                str(request.session_id or "").startswith("shared_user_")
+                and not params.get("session_id")
+                and not params.get("project_id")
+            )
         if method in cls._SESSION_LIFECYCLE_GUARD_SKIP_METHODS:
             return True
         return method.startswith(cls._SESSION_LIFECYCLE_GUARD_SKIP_PREFIXES)
+
+    # Only the installation/connection flow is user-scoped here. Never match
+    # mcp_app tool calls or other writes by prefix.
+    _ROUTED_CONNECTOR_SETUP = frozenset({
+        "mcp.install", "mcp.connect", "mcp.save_credentials",
+        "mcp.oauth.start", "mcp.wait_auth", "mcp.cancel_connect",
+    })
+
+    @staticmethod
+    def _is_user_connector_route(request: AgentRequest) -> bool:
+        params = request.params
+        if not isinstance(params, dict) or params.get("session_id") or params.get("project_id"):
+            return False
+        user = str(request.user_id or "").strip()
+        if request.channel_id != "web" or not user or params.get("user_id", user) != user:
+            return False
+        # Mirror the gateway's _shared_user_route_session_id using the authenticated user.
+        route = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in user)
+        return request.session_id == f"shared_user_{route}"
+
+    # The gateway uses these envelopes for placement only. Keep real task and
+    # project checks, tenant binding and owner checks in the normal pipeline.
+    # team.list keeps its dedicated _team_list_guard_session_id path (which
+    # passes "" to guard), and team.quota.get is already in unguarded_methods.
+    _ROUTED_CATALOG_READS = frozenset({
+        "agent_templates.list", "agent_templates.show",
+        "agent_templates.file.list", "agent_templates.file.read",
+        "agent_groups.list", "agent_groups.show",
+        "agent_groups.file.list", "agent_groups.file.read",
+        "mcp.list", "mcp.show", "mcp.sources.providers",
+        "models.list", "locale.get_conf",
+    })
 
     _SESSION_LIFECYCLE_GUARD_SKIP_METHODS = frozenset({
         "skills.list",

@@ -16,7 +16,11 @@ from agent_gateway.common.work_mode import is_default_project_id
 from jiuwenswarm.common import eval_sessions
 from jiuwenswarm.common.cron_session import cron_session_matches_job
 from jiuwenswarm.runtime.session_delete import SessionDeleteResult
-from jiuwenswarm.server.runtime.session import lifecycle as lc, project_store
+from jiuwenswarm.server.runtime.session import (
+    lifecycle as lc,
+    project_store,
+    session_metadata as sm,
+)
 from jiuwenswarm.server.runtime.session.session_info import to_session_info
 
 logger = logging.getLogger(__name__)
@@ -1484,6 +1488,8 @@ class SessionArchiveService:
         ``session_paths`` escape guard.  Permission errors propagate —
         callers must keep this inside their per-item isolation.
         """
+        if sm.is_non_listable_session_id(directory.name):
+            return False
         if not directory.is_dir() or directory.is_symlink():
             return False
         return directory.resolve().parent == root_resolved
@@ -1626,7 +1632,9 @@ class SessionArchiveService:
         for directory in active_root.iterdir() if active_root.exists() else ():
             sid = directory.name
             try:
-                if sid in listed or not directory.is_dir() or directory.is_symlink():
+                if sid in listed or sm.is_non_listable_session_id(sid):
+                    continue
+                if not directory.is_dir() or directory.is_symlink():
                     continue
                 value = lc.state("session", sid)
                 if not lc.logically_archived(value):
@@ -1695,7 +1703,7 @@ class SessionArchiveService:
         started_at = time.perf_counter()
         for root in (active, active.parent / "sessions_archived"):
             for path in root.iterdir() if root.exists() else ():
-                if not path.is_dir():
+                if not path.is_dir() or path.name.startswith("shared_user_"):
                     continue
                 scanned += 1
                 value = lc.state("session", path.name)
