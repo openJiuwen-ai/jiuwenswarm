@@ -156,6 +156,40 @@ def test_unknown_mode_falls_back_to_local():
 
 
 @pytest.mark.asyncio
+async def test_local_video_tool_uses_host_session(monkeypatch):
+    from jiuwenswarm.server.runtime.attachments import memory_video
+
+    config = _cfg({"mode": "local", "install_id": "test-install", "home": "test-home"})
+    if not jrb.supports_local_memory():
+        with pytest.raises(ValueError, match=jrb.LOCAL_MEMORY_DEPENDENCY_ERROR):
+            jrb.memory_connection_options(config)
+        # Keep the session and permission checks covered on the text-only pin.
+        monkeypatch.setattr(jrb, "supports_local_memory", lambda: True)
+    options, _ = jrb.memory_connection_options(config)
+    provider = jrb._instantiate_memory_provider(
+        config, options=options, markdown_root=None,
+        scene="agent", provider_options={}, agent_id="main_agent",
+    )
+    client, scope = object(), object()
+    monkeypatch.setattr(provider, "_video_tools_enabled", lambda: True)
+    monkeypatch.setattr(provider, "_ensure_client", lambda: client)
+    monkeypatch.setattr(provider, "bound_scope", lambda: scope, raising=False)
+    submit = AsyncMock(return_value='{"job_id":"job"}')
+    monkeypatch.setattr(memory_video, "submit_chat_video", submit)
+    args = {"uri": "file:///video.mp4", "session_id": "untrusted"}
+    with provider.bind_system_memory_turn("web_one", "turn"):
+        result = await provider.handle_tool_call("agent_memory_video_submit", args)
+    submit.assert_awaited_once_with(
+        client, scope, "web_one", {**args, "project": "default"}, local_home="test-home",
+    )
+    assert json.loads(result) == {"job_id": "job"}
+    monkeypatch.setattr(jrb, "memory_tool_allowed", lambda name: False)
+    denied = await provider.handle_tool_call("agent_memory_video_submit", args)
+    assert json.loads(denied)["success"] is False
+    assert submit.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_local_task_tool_normalizes_legacy_error(monkeypatch):
     upstream = AsyncMock(return_value='{"error":"provider not initialized"}')
     monkeypatch.setattr(_FakeAgentMemoryProvider, "handle_tool_call", upstream, raising=False)

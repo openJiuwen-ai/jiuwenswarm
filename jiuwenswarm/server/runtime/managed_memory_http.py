@@ -367,6 +367,7 @@ def _build_configured_server(
     sdk["kv_store"]["default"] = {"target": "sqlite", "params": {"db_path": str(root / "content.sqlite3")}}
     sdk["audit"]["default"]["params"]["db_path"] = str(root / "audit.sqlite3")
     _inject_sdk_creds_and_root(sdk, host_config)
+    deferred_video = portal_models is not None and portal_models.prepare_deferred_video(sdk)
     embedding_defaults = portal_models.apply(sdk) if portal_models is not None else None
 
     config = load_config([{"memory_api": sdk}])
@@ -399,6 +400,7 @@ def _build_configured_server(
             if server.video_library is not None:
                 server.configure_video_models(
                     portal_models.store, authorize_configuration, embedding_defaults=embedding_defaults,
+                    **({"require_pair": True} if deferred_video else {}),
                 )
         except BaseException:
             server.close()
