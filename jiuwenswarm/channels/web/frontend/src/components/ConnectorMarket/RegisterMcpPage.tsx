@@ -38,6 +38,7 @@ interface ParsedMcpConfig {
   env?: Record<string, string>;
   url?: string;
   headers?: Record<string, string>;
+  serverTlsVerify?: boolean;
 }
 
 // 2026-08-11：这个函数是这次新加的——之前"添加JSON代码"这个输入框只把粘贴的文本存进
@@ -86,6 +87,7 @@ function parseJsonPasteConfig(raw: string): ParsedMcpConfig | null {
   if (typeof cfg.env === 'object' && cfg.env !== null) {
     result.env = Object.fromEntries(Object.entries(cfg.env as Record<string, unknown>).map(([k, v]) => [k, String(v)]));
   }
+  result.serverTlsVerify = cfg.server_tls_verify !== false;
   if (typeof cfg.url === 'string') result.url = cfg.url;
   if (typeof cfg.headers === 'object' && cfg.headers !== null) {
     result.headers = Object.fromEntries(
@@ -145,6 +147,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
   const [name, setName] = useState('');
   const [command, setCommand] = useState('');
   const [url, setUrl] = useState('');
+  const [serverTlsVerify, setServerTlsVerify] = useState(true);
   const [bearerEnvKey, setBearerEnvKey] = useState('');
   const [args, setArgs] = useState<KeyValueRow[]>([newRow()]);
   const [env, setEnv] = useState<KeyValueRow[]>([newRow()]);
@@ -176,6 +179,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
   useEffect(() => {
     if (!editName || !detail || backfilled) return;
     setName(detail.name);
+    setServerTlsVerify(detail.serverTlsVerify !== false);
     setType(detail.transport === 'streamable-http' || detail.transport === 'sse' ? 'streamable-http' : 'stdio');
     if (detail.command) setCommand(detail.command);
     if (detail.args) setArgs(rowsFromArray(detail.args));
@@ -197,6 +201,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
     if (!parsed) return;
     if (parsed.name) setName(parsed.name);
     setType(parsed.transport);
+    setServerTlsVerify(parsed.serverTlsVerify !== false);
     if (parsed.command !== undefined) setCommand(parsed.command);
     if (parsed.args !== undefined) setArgs(rowsFromArray(parsed.args));
     if (parsed.env !== undefined) setEnv(rowsFromRecord(parsed.env));
@@ -246,6 +251,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
       env: type === 'stdio' ? stdioEnv : undefined,
       url: type === 'streamable-http' ? url : undefined,
       headers: type === 'streamable-http' ? httpHeaderMap : undefined,
+      ...(type === 'streamable-http' ? { serverTlsVerify: serverTlsVerify ? null : false } : {}),
     });
     // 不管后端成功失败，等真正结果出来后再跳"我的MCP"：成功→已连接+绿色Toast；失败→真实态
     // （后端已回滚，卡片显示未连接或消失）+红色Toast带真实错误。这时候列表里已经能看到正确结果，
@@ -368,6 +374,15 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
               data-testid="connector-market-register-mcp-url"
             />
           </Field>
+          <label className="mb-4 flex items-center gap-2 text-[13px] text-text">
+            <input
+              type="checkbox"
+              checked={serverTlsVerify}
+              onChange={(event) => setServerTlsVerify(event.target.checked)}
+              data-testid="connector-market-register-mcp-server-tls-verify"
+            />
+            {t('connectorMarket.registerMcp.serverTlsVerify')}
+          </label>
           <Field label={t('connectorMarket.registerMcp.bearerTokenEnvKey')}>
             <Input
               value={bearerEnvKey}

@@ -617,6 +617,7 @@ def get_mcp(name: str) -> dict[str, Any] | None:
         "url": rec.get("url"),
         "headers": rec.get("headers") or {},
         "timeout_s": rec.get("timeout_s"),
+        "server_tls_verify": rec.get("server_tls_verify"),
     }
 
 
@@ -884,7 +885,7 @@ def connect_mcp(name: str, *, install_only: bool = False) -> dict[str, Any]:
             "enabled": True,
         }
 
-        for key in ("url", "headers", "command", "args", "env", "timeout_s", "server_id_scope"):
+        for key in ("url", "headers", "command", "args", "env", "timeout_s", "server_id_scope", "server_tls_verify"):
             if key in rec:
                 mcp_entry[key] = rec[key]
 
@@ -1587,6 +1588,9 @@ def register_custom_mcp(name: str, config: dict[str, Any]) -> dict[str, Any]:
             entry["headers"] = {str(k): str(v) for k, v in config["headers"].items()}
         if isinstance(config.get("env"), dict):
             entry["env"] = {str(k): str(v) for k, v in config["env"].items()}
+        if "server_tls_verify" in config:
+            verify = config["server_tls_verify"]
+            entry["server_tls_verify"] = verify if isinstance(verify, bool) else None
     if isinstance(config.get("timeout_s"), (int, float)) and int(config["timeout_s"]) > 0:
         entry["timeout_s"] = int(config["timeout_s"])
     from jiuwenswarm.server.runtime.mcp.state_store import (

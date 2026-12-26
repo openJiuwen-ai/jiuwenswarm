@@ -56,6 +56,26 @@ def _cfg(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["sse", "streamable-http"])
+@pytest.mark.parametrize(("params", "expected"), [
+    ({}, True),
+    ({"ssl_verify": False}, True),
+    ({"server_tls_verify": False}, False),
+    ({"server_tls_verify": True}, True),
+    ({"server_tls_verify": "false"}, True),
+])
+async def test_preflight_uses_endpoint_tls_policy(transport, params, expected):
+    cfg = _cfg(transport=transport, url="https://example.test/mcp")
+    cfg.params.update(params)
+    factory = _ClientFactory(lambda request: httpx.Response(200))
+    with patch("httpx.AsyncClient", side_effect=factory) as create:
+        ok, reason = await preflight_mcp_server_reachable(cfg)
+    assert ok, reason
+    create.assert_called_once()
+    assert create.call_args.kwargs.get("verify", True) is expected
+
+
+@pytest.mark.asyncio
 async def test_sse_healthy_endpoint_probes_with_get() -> None:
     """A healthy SSE endpoint answers 200 + event stream to a GET probe —
     reachable, and the request must be GET (POST would 405 on real servers)."""
