@@ -2,6 +2,7 @@ import { MessageDeliveryInfo } from './MessageDeliveryInfo';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { webRequest } from '../../services/webClient';
+import { TEAM_QUOTA_INT32_MAX } from '../../services/teamApi';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useChatStore, useSessionStore, useTodoStore } from '../../stores';
@@ -119,16 +120,13 @@ function useTeamQuotaLabel(): string {
         if (cancelled || !quota?.teams) return;
         const teams = t('team.quotaUsage', {
           used: quota.teams.used ?? 0,
-          limit: quota.teams.limit ?? 0,
+          // INT32_MAX = 不限制：用户面显示文案而非数字（D-20261225-1743）。
+          limit:
+            quota.teams.limit === TEAM_QUOTA_INT32_MAX
+              ? t('team.unlimited')
+              : quota.teams.limit ?? 0,
         });
-        const org =
-          quota.org && (quota.org.limit ?? 0) > 0
-            ? ` · ${t('team.orgQuotaUsage', {
-                used: quota.org.used ?? 0,
-                limit: quota.org.limit ?? 0,
-              })}`
-            : '';
-        setLabel(`${teams}${org}`);
+        setLabel(teams);
       })
       .catch(() => undefined);
     return () => {

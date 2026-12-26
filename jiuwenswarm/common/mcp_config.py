@@ -23,6 +23,7 @@ from openjiuwen.core.common.logging import logger
 from openjiuwen.core.foundation.tool import McpServerConfig
 
 from jiuwenswarm.common.config import coerce_config_bool, get_mcp_server_config
+from jiuwenswarm.common.edition import is_enterprise
 from jiuwenswarm.common.external_providers import provider
 
 _HTTP_MCP_TRANSPORTS = frozenset({"sse", "http", "streamable-http", "streamable_http"})
@@ -922,6 +923,15 @@ async def fill_mcp_tools_fallback(item: dict[str, Any], name: str) -> None:
     logged — a failed tools fetch must not break mcp.show.
     """
     if not isinstance(item, dict):
+        return
+    # Enterprise presets are template-delivered, not local config. A leftover
+    # same-name plaza/custom entry in state.json must not fill the preset card.
+    # Personal edition never receives these sources; keep the original fill path.
+    if is_enterprise() and str(item.get("source", "") or "").strip().lower() in {
+        "enterprise",
+        "preset",
+        "enterprise_preset",
+    }:
         return
     if str(item.get("connection_state", "") or "") != "connected":
         return

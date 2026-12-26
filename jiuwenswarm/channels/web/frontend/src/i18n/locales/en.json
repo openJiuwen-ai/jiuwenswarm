@@ -2553,9 +2553,10 @@
     "subtitle": "View existing teams, or stop and delete them",
     "teamList": "Existing teams",
     "count": "{{count}} team(s)",
-    "quota": "{{used}} used / {{limit}} limit (default {{default}})",
+    "quota": "{{used}} used / {{limit}} limit",
     "orgQuota": "Org {{used}} used / {{limit}} limit",
     "quotaUnavailable": "Quota status unavailable",
+    "unlimited": "unlimited",
     "createUserFull": "Create failed. A user can have at most {{limit}} teams",
     "createOrgFull": "Create failed. An organization can have at most {{limit}} teams",
     "sessionCount": "{{count}} session(s)",
@@ -2623,6 +2624,7 @@
     "members": "Team Members",
     "quotaUsage": "Teams {{used}}/{{limit}}",
     "orgQuotaUsage": "Org {{used}}/{{limit}}",
+    "unlimited": "unlimited",
     "membersTab": "Team",
     "statusTab": "Status",
     "filesTab": "Files",
@@ -7184,7 +7186,13 @@
       "notFound": "The connector was not found on this machine. It may have been removed",
       "handshakeFailed": "MCP handshake failed. Check the connector configuration",
       "invalidConfig": "Invalid connector configuration. Check the address and required fields",
-      "connectFailed": "Connection failed. Check the configuration and retry"
+      "connectFailed": "Connection failed. Check the configuration and retry",
+      "nameConflict": "This name is already in use. Choose a different name and retry",
+      "nameConflictNamed": "Connector \"{{name}}\" conflicts with an existing preset or local connector. Choose a different name and retry"
+    },
+    "presetConflict": {
+      "tag": "Disabled",
+      "notice": "An administrator has delivered a preset connector with the same name. The preset is in use. Uninstall or delete the local item before using another source."
     },
     "card": {
       "connect": "Connect",
@@ -7280,6 +7288,7 @@
       "mcp": "No connectors available",
       "plugin": "No plugins available",
       "searchNoResult": "No matches found",
+      "sourceUnavailable": "This source is temporarily unavailable",
       "loadingPlugin": "Loading plugins...",
       "loadingMcp": "Loading connectors...",
       "loadingMyPlugin": "Loading my plugins...",

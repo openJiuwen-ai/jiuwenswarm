@@ -147,6 +147,8 @@ Built-in capabilities are discovered through `workswarm-builtin` (WorkSwarm Buil
 
 App Market / app-market is included in the unified catalog as `workswarm-app-builder`; open the WorkSwarm Built-in Capabilities details to find app development. Copies verified against historical releases are archived as well. Modified copies that cannot be verified remain available as local skills in the added-skills group rather than the built-in group.
 
+At startup and when the skill list refreshes, WorkSwarm syncs the built-in `workswarm-app-builder` directory with the bundled version. If the contents differ, WorkSwarm replaces the entire directory without a backup. Local edits and added files are lost. Keep custom versions outside the built-in catalog.
+
 After installing an app from Hub, open My Apps. Native apps are ready to run. For apps with `INSTALL.md`, select **Check environment** if you trust the source. Follow the prompts in the project chat to prepare dependencies or sign in. You can resume the conversation from history. Once the agent verifies the requirements and saves the result, return to the market and select **Run**. Check again after updating or reinstalling an app that still includes setup instructions.
 
 Choose **Edit** on an app card to start a conversation in the app's project. The draft points to the app's source entry and the `workswarm-app-builder` skill. The conversation sidebar expands the project and scrolls to the new conversation when the sidebar is visible.

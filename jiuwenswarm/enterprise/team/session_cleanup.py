@@ -22,6 +22,7 @@ import portalocker
 
 if TYPE_CHECKING:
     from jiuwenswarm.enterprise.team.control_store import OwnerIdentity
+    from jiuwenswarm.runtime.session_delete import TeamDeleteResult
 
 logger = logging.getLogger(__name__)
 
@@ -498,6 +499,126 @@ def purge_team_for_deleted_session(
     return team_id or None
 
 
+async def resolve_team_delete_via_control_plane(
+    result: TeamDeleteResult, *, team_name: str, owner_user_id: str = ""
+) -> TeamDeleteResult:
+    """Finalize a runtime team delete against the control-plane row.
+
+    ``AgentRuntime.delete_team`` only sees local resources (route binding,
+    local entity directory, session directory scan). A team whose creation
+    never finished, or whose local resources were already swept, still has
+    its control-plane row, and that row is the existence authority: when
+    the runtime reports ``NOT_FOUND`` and a live row remains, the delete
+    may proceed and the caller's purge removes the row. A missing row, a
+    row already marked deleted, a row owned by someone else, or a caller
+    without an identity keeps the original result so the background
+    reconcile sweep stays the last resort.
+
+    Shared by the WS worker path (management/teams.py) and the dispatch
+    table path (handlers/team.py, reached via the gateway HTTP mapping);
+    the gateway fills ``user_id`` into params for both.
+    """
+    if result.ok or (result.error_code or "") != "NOT_FOUND":
+        return result
+    entity = None
+    try:
+        from jiuwenswarm.enterprise.team.control_store import (
+            TEAM_STATUS_DELETED,
+            get_team_control_store,
+        )
+        from jiuwenswarm.infrastructure.db.team_store_actor import (
+            run_team_store,
+        )
+
+        entity = await run_team_store(
+            get_team_control_store().get_entity_by_name, team_name
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "[TeamCleanup] team delete control-plane lookup failed: "
+            "team_name=%s",
+            team_name,
+        )
+        return result
+    if entity is None or entity.status == TEAM_STATUS_DELETED:
+        return result
+    # The fallback clears a leftover row for its owner only: a delete is
+    # name-addressed on the wire, so without this check any caller could
+    # sweep another user's residual control-plane row.
+    caller_owner = str(owner_user_id or "").strip()
+    row_owner = str(getattr(getattr(entity, "owner", None), "user_id", "") or "")
+    if not caller_owner or caller_owner != row_owner:
+        return result
+    logger.info(
+        "[TeamCleanup] team delete fell back to control plane: "
+        "team_name=%s team_id=%s status=%s",
+        team_name,
+        getattr(entity, "team_id", ""),
+        getattr(entity, "status", ""),
+    )
+    from jiuwenswarm.runtime.session_delete import TeamDeleteResult
+
+    return TeamDeleteResult(
+        ok=True,
+        team_name=result.team_name or team_name,
+        session_ids=(),
+        failed_session_ids=(),
+        deleted=True,
+        recovery_required=False,
+    )
+
+
+async def purge_team_control_plane_after_delete(
+    result: TeamDeleteResult, *, team_name: str, owner_user_id: str = ""
+) -> None:
+    """Purge control-plane rows right after a team delete attempt.
+
+    Sessions that were deleted must drop their team and quota rows even
+    when another Session of the same team failed. A partial delete keeps
+    the team entity for the survivors, so only the removed Sessions' own
+    rows are purged (``session_only``); the by-name whole-team purge runs
+    only on a full delete. Purges carry the caller identity with
+    ``require_owner`` so a delete can never wipe another user's rows;
+    an empty identity leaves the rows to the background sweep. Failures
+    are logged, not raised: the sweep remains the safety net and the
+    delete result is still reported to the caller.
+    """
+    session_only = not result.deleted
+    purges: list[tuple[str, str]] = [(sid, "") for sid in result.session_ids]
+    if not purges and result.deleted:
+        purges = [("", team_name)]
+    if not purges:
+        return
+    try:
+        from jiuwenswarm.infrastructure.db.team_store_actor import (
+            run_team_store,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "[TeamCleanup] team delete control-plane purge unavailable: "
+            "team_name=%s",
+            team_name,
+        )
+        return
+    for sid, purge_name in purges:
+        try:
+            await run_team_store(
+                purge_team_for_deleted_session,
+                session_id=sid,
+                team_name=purge_name,
+                owner_user_id=str(owner_user_id or "").strip(),
+                require_owner=True,
+                session_only=session_only,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "[TeamCleanup] team delete control-plane purge failed: "
+                "team_name=%s session_id=%s",
+                team_name,
+                sid or "-",
+            )
+
+
 _SWEEP_LOCK_NAME = ".team-session-reconcile.lock"
 _startup_sweep_task: asyncio.Task | None = None
 
@@ -636,9 +757,11 @@ async def run_startup_sweep() -> int:
 
 __all__ = [
     "bind_startup_sweep",
+    "purge_team_control_plane_after_delete",
     "purge_team_for_deleted_session",
     "reconcile_teams_with_sessions",
     "reset_startup_sweep",
+    "resolve_team_delete_via_control_plane",
     "run_startup_sweep",
     "wait_for_startup_sweep",
 ]

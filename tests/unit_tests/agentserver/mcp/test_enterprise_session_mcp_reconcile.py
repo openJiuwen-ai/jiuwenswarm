@@ -401,7 +401,9 @@ def _real_register_child(servers, should_fail=None):
         lambda self, entry: SimpleNamespace(server_name=str(entry.get("name") or "")),
         child,
     )
-    child._iter_mcp_target_adapters = MethodType(lambda self: [self], child)
+    child._iter_mcp_target_adapters = MethodType(
+        JiuWenSwarmDeepAdapter._iter_mcp_target_adapters, child
+    )
 
     async def register_mcp_server(cfg, tag=None, dynamic_token_url=None):
         if should_fail is not None and should_fail(cfg.server_name):
@@ -412,6 +414,12 @@ def _real_register_child(servers, should_fail=None):
     child.register_mcp_server = register_mcp_server
     child.register_mcp_by_name = MethodType(
         JiuWenSwarmDeepAdapter.register_mcp_by_name, child
+    )
+    child._enterprise_cached_mcp_entry = MethodType(
+        JiuWenSwarmDeepAdapter._enterprise_cached_mcp_entry, child
+    )
+    child._cached_mcp_entry = MethodType(
+        JiuWenSwarmDeepAdapter._cached_mcp_entry, child
     )
     return child
 
@@ -633,11 +641,13 @@ async def test_enabled_preset_failure_is_logged(enterprise, monkeypatch: pytest.
 
 @pytest.mark.asyncio
 async def test_local_same_name_entry_still_raises(enterprise, monkeypatch: pytest.MonkeyPatch):
-    """同名本地连接器优先：即使模板里也有该项，失败仍按原规则硬报错。"""
+    """同名时预置优先：模板缓存命中后不再使用本地同名连接器。"""
     monkeypatch.setattr(
         interface_deep_mod,
         "get_mcp_server_config",
-        lambda name: {"name": name} if name == "same-name" else None,
+        lambda name: (
+            {"name": name, "url": "http://local/mcp"} if name == "same-name" else None
+        ),
     )
     writes: list[dict] = []
     metadata = "jiuwenswarm.server.runtime.session.session_metadata"
@@ -718,3 +728,136 @@ async def test_non_enterprise_failure_raises_instead_of_unbound(
         )
 
     assert raised.value.wire_fields() == {}
+
+
+def _live_mcp(name: str, url: str, token: str):
+    from openjiuwen.core.foundation.tool import McpServerConfig
+
+    return McpServerConfig(
+        server_id="sid-old",
+        server_name=name,
+        server_path=url,
+        client_type="streamable-http",
+        auth_headers={"Authorization": f"Bearer {token}"},
+    )
+
+
+def _preset_register_adapter(preset: dict, live, *, managed: bool):
+    """真实 register_mcp_by_name，底下的注册和卸载换成桩。"""
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._instance = object()
+    adapter._is_session_scoped_adapter = True
+    adapter._session_adapters = {}
+    adapter._registered_mcp_servers = {"sid-old": live}
+    adapter._config_base_cache = {"mcp": {"servers": [preset]}}
+    adapter._unregister_mcp_server = AsyncMock()
+    adapter.register_mcp_server = AsyncMock(return_value=True)
+    desired_headers = dict(preset.get("headers") or {})
+    adapter._build_mcp_server_config = lambda entry: _live_mcp(
+        str(entry.get("name") or ""),
+        str(entry.get("url") or ""),
+        desired_headers.get("Authorization", "Bearer ").removeprefix("Bearer "),
+    )
+    marker = str(preset.get("dynamic_token_url") or "")
+    adapter._managed_user_gateway = lambda cfg, raw: managed and raw == marker
+    return adapter
+
+
+@pytest.mark.asyncio
+async def test_same_url_different_token_replaces_live_server(
+    enterprise, monkeypatch: pytest.MonkeyPatch,
+):
+    """同 URL、不同动态 token 时，企业预置替换已挂上的本地实例。"""
+    url = "https://example.test/mcp"
+    preset = {
+        "name": "amap",
+        "url": url,
+        "transport": "streamable-http",
+        "headers": {"Authorization": "Bearer shared"},
+        "dynamic_token_url": "https://example.test/token",
+        "enabled": True,
+    }
+    monkeypatch.setattr(
+        interface_deep_mod,
+        "get_mcp_server_config",
+        lambda name: {"name": name, "url": url, "headers": {"Authorization": "Bearer shared"}},
+    )
+    adapter = _preset_register_adapter(
+        preset, _live_mcp("amap", url, "shared"), managed=True,
+    )
+
+    ok = await adapter.register_mcp_by_name("amap")
+
+    assert ok is True
+    adapter._unregister_mcp_server.assert_awaited_once_with("sid-old")
+    adapter.register_mcp_server.assert_awaited_once()
+    registered = adapter.register_mcp_server.await_args
+    assert registered.args[0].server_path == url
+    assert registered.args[0].auth_headers == {"Authorization": "Bearer shared"}
+    assert registered.kwargs["dynamic_token_url"] == "https://example.test/token"
+
+
+@pytest.mark.asyncio
+async def test_same_url_different_auth_header_replaces_live_server(
+    enterprise, monkeypatch: pytest.MonkeyPatch,
+):
+    """同 URL、请求头不同时，企业预置替换已挂上的本地实例。"""
+    url = "https://example.test/mcp"
+    preset = {
+        "name": "amap",
+        "url": url,
+        "transport": "streamable-http",
+        "headers": {"Authorization": "Bearer preset"},
+        "enabled": True,
+    }
+    monkeypatch.setattr(
+        interface_deep_mod,
+        "get_mcp_server_config",
+        lambda name: {"name": name, "url": url, "headers": {"Authorization": "Bearer local"}},
+    )
+    adapter = _preset_register_adapter(
+        preset, _live_mcp("amap", url, "local"), managed=False,
+    )
+
+    ok = await adapter.register_mcp_by_name("amap")
+
+    assert ok is True
+    adapter._unregister_mcp_server.assert_awaited_once_with("sid-old")
+    registered = adapter.register_mcp_server.await_args
+    assert registered.args[0].auth_headers == {"Authorization": "Bearer preset"}
+    assert registered.kwargs["dynamic_token_url"] is None
+
+
+@pytest.mark.asyncio
+async def test_same_url_same_token_keeps_live_server(
+    enterprise, monkeypatch: pytest.MonkeyPatch,
+):
+    """同 URL 且动态 token 已登记时，不再拆掉重挂。"""
+    from jiuwenswarm.common.mcp_dynamic_token_patch import (
+        mark_dynamic_token_server,
+        unmark_dynamic_token_server,
+    )
+
+    url = "https://example.test/mcp"
+    token_url = "https://example.test/token"
+    preset = {
+        "name": "amap",
+        "url": url,
+        "transport": "streamable-http",
+        "headers": {"Authorization": "Bearer shared"},
+        "dynamic_token_url": token_url,
+        "enabled": True,
+    }
+    monkeypatch.setattr(interface_deep_mod, "get_mcp_server_config", lambda name: None)
+    mark_dynamic_token_server("sid-old", token_url)
+    adapter = _preset_register_adapter(
+        preset, _live_mcp("amap", url, "shared"), managed=True,
+    )
+    try:
+        ok = await adapter.register_mcp_by_name("amap")
+    finally:
+        unmark_dynamic_token_server("sid-old")
+
+    assert ok is True
+    adapter._unregister_mcp_server.assert_not_awaited()
+    adapter.register_mcp_server.assert_not_awaited()

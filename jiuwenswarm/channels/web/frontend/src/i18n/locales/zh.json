@@ -2553,9 +2553,10 @@
     "subtitle": "查看已有团队，或停止、删除团队",
     "teamList": "已有团队",
     "count": "当前 {{count}} 个团队",
-    "quota": "已用 {{used}} / 上限 {{limit}}（默认 {{default}}）",
+    "quota": "已用 {{used}} / 上限 {{limit}}",
     "orgQuota": "组织已用 {{used}} / 上限 {{limit}}",
     "quotaUnavailable": "配额状态不可用",
+    "unlimited": "不限制",
     "createUserFull": "创建失败，一个用户最多有{{limit}}个团队",
     "createOrgFull": "创建失败，一个组织最多有{{limit}}个团队",
     "sessionCount": "{{count}} 个会话",
@@ -2623,6 +2624,7 @@
     "members": "团队成员",
     "quotaUsage": "团队 {{used}}/{{limit}}",
     "orgQuotaUsage": "组织 {{used}}/{{limit}}",
+    "unlimited": "不限制",
     "membersTab": "团队",
     "statusTab": "状态",
     "filesTab": "文件",
@@ -7181,7 +7183,13 @@
       "notFound": "连接器在本机不存在或已被移除",
       "handshakeFailed": "服务握手失败，请检查连接器配置后重试",
       "invalidConfig": "连接器配置有误，请检查地址与必填参数",
-      "connectFailed": "连接失败，请检查配置后重试"
+      "connectFailed": "连接失败，请检查配置后重试",
+      "nameConflict": "该名称已被占用，请换一个名称后重试",
+      "nameConflictNamed": "连接器「{{name}}」与已有预置或本地连接器重名，请换一个名称后重试"
+    },
+    "presetConflict": {
+      "tag": "已停用",
+      "notice": "管理员已下发同名预置连接器，当前使用预置。请卸载或删除本地同名项后再使用其他来源。"
     },
     "card": {
       "connect": "连接",
@@ -7277,6 +7285,7 @@
       "mcp": "暂无可用的连接器",
       "plugin": "暂无可用的插件",
       "searchNoResult": "没有找到匹配的结果",
+      "sourceUnavailable": "该来源暂时无法加载",
       "loadingPlugin": "加载插件中...",
       "loadingMcp": "加载连接器中...",
       "loadingMyPlugin": "加载我的插件中...",

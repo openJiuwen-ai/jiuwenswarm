@@ -130,6 +130,9 @@ export function ConnectorMarketPanel({
   const officeStatus = view.name === 'office-suite' ? office.suites?.[view.suite] : undefined;
   const [connectorSources, setConnectorSources] = useState<ConnectorSourceProvider[]>([]);
   const [selectedConnectorSourceId, setSelectedConnectorSourceId] = useState('');
+  const [connectorSourcesLoading, setConnectorSourcesLoading] = useState(() => isEnterprise());
+  const [connectorSourcesError, setConnectorSourcesError] = useState(false);
+  const [connectorSourcesNonce, setConnectorSourcesNonce] = useState(0);
 
   const loadPluginList = usePluginPackageStore((s) => s.loadList);
   const importPluginLocal = usePluginPackageStore((s) => s.importLocal);
@@ -256,9 +259,13 @@ export function ConnectorMarketPanel({
     if (!enterpriseEdition) {
       setConnectorSources([]);
       setSelectedConnectorSourceId('');
+      setConnectorSourcesLoading(false);
+      setConnectorSourcesError(false);
       return;
     }
     let cancelled = false;
+    setConnectorSourcesLoading(true);
+    setConnectorSourcesError(false);
     void connectorApi
       .listSourceProviders()
       .then((providers) => {
@@ -286,6 +293,7 @@ export function ConnectorMarketPanel({
         if (cancelled) return;
         // Keep prior connectorSources / selection; surface failure instead of
         // forging DEFAULT_CONNECTOR_SOURCE_ID (openjiuwen-hub).
+        setConnectorSourcesError(true);
         toast.open({
           id: CONNECTOR_ERROR_TOAST_ID,
           content: t('connectorMarket.sources.loadFailed'),
@@ -294,11 +302,14 @@ export function ConnectorMarketPanel({
           testId: 'connector-market-toast',
           dataVariant: 'error',
         });
+      })
+      .finally(() => {
+        if (!cancelled) setConnectorSourcesLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [enterpriseEdition, t]);
+  }, [enterpriseEdition, t, connectorSourcesNonce]);
 
   // 一键还原会重启后端，此时列表请求必然失败，还原前的旧快照（开关仍为开启）会留在页面上。
   // 记录连接与客户端声明是否就绪：未就绪时先不拉取，就绪后（含重连成功）effect 会自动重跑。
@@ -377,10 +388,15 @@ export function ConnectorMarketPanel({
   const wasConnectedRef = useRef(connected);
   useEffect(() => {
     if (connected && !wasConnectedRef.current) {
-      setRefreshNonce((value) => value + 1);
+      // A failed source lookup blocks catalogue reload; reconnect should retry sources first.
+      if (enterpriseEdition && connectorSourcesError) {
+        setConnectorSourcesNonce((value) => value + 1);
+      } else {
+        setRefreshNonce((value) => value + 1);
+      }
     }
     wasConnectedRef.current = connected;
-  }, [connected]);
+  }, [connected, enterpriseEdition, connectorSourcesError]);
 
   // 主动刷新：Hub 目录由后端缓存（TTL 10min），refresh 只触发后台重拉并立刻返回旧快照。
   // MarketplacePage 监听 refreshNonce 后按当前作用域、分页和筛选参数重新拉取。
@@ -455,6 +471,9 @@ export function ConnectorMarketPanel({
           connectorSources={enterpriseEdition ? connectorSources : []}
           selectedConnectorSourceId={selectedConnectorSourceId}
           onConnectorSourceChange={setSelectedConnectorSourceId}
+          connectorSourcesLoading={enterpriseEdition && connectorSourcesLoading}
+          connectorSourcesError={enterpriseEdition && connectorSourcesError}
+          onRetryConnectorSources={() => setConnectorSourcesNonce((value) => value + 1)}
         />
       )}
 
