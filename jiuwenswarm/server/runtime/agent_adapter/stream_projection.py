@@ -29,6 +29,11 @@ from jiuwenswarm.server.runtime.agent_adapter.evolution_stream_filter import (
     sanitize_self_check_output,
 )
 from jiuwenswarm.server.runtime.agent_adapter.execution_driver import ExecutionDriver
+from jiuwenswarm.server.runtime.agent_adapter.reasoning_display_mask import (
+    ReasoningDisplayMask,
+    mask_reasoning_frames,
+    release_reasoning_frames,
+)
 from jiuwenswarm.server.runtime.session.history_io import skips_process_history
 
 
@@ -115,6 +120,8 @@ class StreamResponsePipeline:
         # 自上一个 chat.final 以来是否出现过 chat.tool_call（用于识别工具轮总结 final）。
         self.saw_proactive_tool_call_since_final = False
         self._evolution_sentinel_filter = EvolutionSentinelStreamFilter()
+        # Created by the first frame that carries reasoning; None until then.
+        self.reasoning_mask: ReasoningDisplayMask | None = None
 
     def _silent_evolution_tool_names(self) -> frozenset[str]:
         names = getattr(self.adapter, "silent_evolution_tool_names", None)
@@ -460,11 +467,15 @@ class StreamResponsePipeline:
                 if isinstance(data, AgentResponseChunk):
                     async with aclosing(self._project_chunk(data)) as stream:
                         async for output in stream:
-                            yield output
+                            for masked in mask_reasoning_frames(self, output):
+                                yield masked
                 elif isinstance(data, dict) and isinstance(data.get("event_type"), str):
                     async with aclosing(self._project_mapping(data)) as stream:
                         async for output in stream:
-                            yield output
+                            for masked in mask_reasoning_frames(self, output):
+                                yield masked
+        for masked in release_reasoning_frames(self):
+            yield masked
 
     async def _project_chunk(
         self, data: AgentResponseChunk
