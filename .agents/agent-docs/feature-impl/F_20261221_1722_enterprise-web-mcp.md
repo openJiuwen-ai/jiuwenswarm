@@ -30,6 +30,10 @@ files:
   - tests/unit_tests/agentserver/mcp/test_mcp_state_store.py
 designs: []
 design_note: 无独立 D：按需求实施。
+migration_source: .agents/agent-docs/features/F_20261221_1722_enterprise-web-mcp.md
+migration_revision: 820a14fbfc0c5a326388ae3e0d128aaa6c448a4c
+migration_blob: 814fc653e6b4fb3e4c36ee5cef0478d34b6a9c24
+migration_sha256: 9dd069afa2a24a6eabd560c11ba3f09eddf71c4ef88c689f140add65cfda783c
 ---
 
 # 企业版 Web /mcp 命令（批次二）

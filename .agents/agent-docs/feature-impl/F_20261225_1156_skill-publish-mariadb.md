@@ -23,6 +23,10 @@ files:
   - docs/en/skill-publish-mariadb.md
 designs: []
 design_note: 依据仓外《企业版 Skill 发布存储改造设计（MariaDB）》V1.1 实施，无仓内 D 编号。
+migration_source: .agents/agent-docs/features/F_20261225_1156_skill-publish-mariadb.md
+migration_revision: 1a2326b318b9870d48563ef305eaba28d41b2965
+migration_blob: 924d7b0d0dc9b5771efaddc0cedc9aecce671633
+migration_sha256: e586563b78272028568eb254101bd929886a4cb64fd03c51e63c5c9e0f48d0fb
 ---
 
 # 企业版普通 Skill 发布迁移至 MariaDB
