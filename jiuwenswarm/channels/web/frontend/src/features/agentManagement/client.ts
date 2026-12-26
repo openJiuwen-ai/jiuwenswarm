@@ -44,9 +44,11 @@ function agentTemplateWritePayload(draft: AgentDraft) {
     skills: draft.skillRefs,
     mcps: draft.useExternalHarness ? [] : draft.mcpRefs,
     quickInputs: draft.suggestedPrompts.filter((prompt) => prompt.trim().length > 0),
-    ...(draft.useExternalHarness
-      ? { runtime: { provider_name: draft.externalHarnessProvider, config: {} } }
-      : {}),
+    // runtime 键恒在：开=回填的完整配置原样回写，关=显式 null 清空；
+    // 键缺席会被后端当作「保留旧配置」（§3.7⑥）。
+    runtime: draft.useExternalHarness
+      ? { provider_name: draft.externalHarnessProvider, config: draft.externalHarnessConfig }
+      : null,
   };
 }
 

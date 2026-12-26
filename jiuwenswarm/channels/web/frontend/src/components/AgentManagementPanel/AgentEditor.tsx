@@ -117,25 +117,30 @@ export function AgentEditor({
       <FormPageLayout
         onBack={onCancel}
         title={
-          <div className="flex flex-col gap-2">
-            <span>{mode === 'edit' ? t('agentManagement.form.editTitle') : t('agentManagement.form.title')}</span>
-            <Tabs
-              value="agent"
-              onChange={() => onCreateGroup?.()}
-              items={[
-                { value: 'agent', label: t('agentManagement.form.createAgentTab'), testId: 'agent-editor-agent-tab' },
-                {
-                  value: 'group',
-                  label: t('agentManagement.group.form.createGroupTab'),
-                  testId: 'agent-editor-group-tab',
-                },
-              ]}
-              wrapperTestId="agent-management-editor-tabs"
-              itemTestId="agent-management-editor-tab"
-              role="tablist"
-              ariaLabel={t('agentManagement.form.createTabsLabel')}
-            />
-          </div>
+          // 编辑态隐藏「创建专家/创建专家团」页签，与专家团编辑器一致
+          mode === 'edit' ? (
+            <span>{t('agentManagement.form.editTitle')}</span>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <span>{t('agentManagement.form.title')}</span>
+              <Tabs
+                value="agent"
+                onChange={() => onCreateGroup?.()}
+                items={[
+                  { value: 'agent', label: t('agentManagement.form.createAgentTab'), testId: 'agent-editor-agent-tab' },
+                  {
+                    value: 'group',
+                    label: t('agentManagement.group.form.createGroupTab'),
+                    testId: 'agent-editor-group-tab',
+                  },
+                ]}
+                wrapperTestId="agent-management-editor-tabs"
+                itemTestId="agent-management-editor-tab"
+                role="tablist"
+                ariaLabel={t('agentManagement.form.createTabsLabel')}
+              />
+            </div>
+          )
         }
         testId="agent-management-editor"
         onConfirm={() => {

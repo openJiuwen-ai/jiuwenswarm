@@ -13,6 +13,7 @@ import jiuwenswarm.server.runtime.extension_package_manager as package_manager
 from jiuwenswarm.server.runtime.extension_package_manager import (
     AgentGroupPackageError,
     reconcile_interrupted_package_swaps,
+    uninstall_agent_group,
     update_agent_group,
 )
 
@@ -422,6 +423,27 @@ def test_update_rejects_skill_missing_from_package_and_workspace(env) -> None:
     assert not list(env["local_root"].glob(".ag_*"))
 
 
+def test_update_resolves_legacy_nonflat_skill_from_manifest(env) -> None:
+    """Imported manifests may park skills outside the flat skills/ root
+    (dict ``dir`` entries); the editor round-trips the basename, so the
+    update must resolve it back to the packaged dir instead of failing or
+    silently taking a same-named workspace skill.
+    """
+    pkg = _make_group(
+        env["local_root"],
+        manifest_extra={"skills": [{"dir": "./legacy/nested-skill", "mode": "all"}]},
+    )
+    _make_skill(pkg / "legacy", "nested-skill", "packaged-legacy")
+    _make_skill(env["workspace_skills"], "nested-skill", "workspace")
+
+    assert update_agent_group(_base_params(skills=["nested-skill"])) == {"id": GROUP_ID}
+
+    assert _read_manifest(env["pkg"])["skills"] == ["nested-skill"]
+    text = (env["pkg"] / "skills" / "nested-skill" / "SKILL.md").read_text(encoding="utf-8")
+    assert "packaged-legacy" in text
+    assert "workspace" not in text
+
+
 # ---------------------------------------------------------------------------
 # Two-phase member sync (decision-1 option A)
 # ---------------------------------------------------------------------------
@@ -596,6 +618,42 @@ def test_reconcile_sweeps_staging_leftovers(env) -> None:
     # A concurrent writer's fresh staging container must survive the sweep.
     assert live_ag.is_dir()
     assert (env["pkg"] / "manifest.json").is_file()  # healthy package untouched
+
+
+def test_uninstall_group_sweeps_leftover_swap_backup(env, monkeypatch) -> None:
+    """Uninstall must also sweep the swap backup: a leftover one is rolled
+    back into place by startup reconcile, resurrecting the deleted group.
+    """
+    backup = env["local_root"] / f".{GROUP_ID}.swapbak"
+    backup.mkdir()
+    (backup / "manifest.json").write_text("{}", encoding="utf-8")
+    removed: list[str] = []
+    monkeypatch.setattr(
+        package_manager,
+        "remove_agent_group_marketplace_entry",
+        lambda package_id: removed.append(package_id),
+    )
+    monkeypatch.setattr(
+        package_manager,
+        "hub_install_state_store",
+        lambda kind: SimpleNamespace(
+            get=lambda key: None, get_by_package_id=lambda key: None, remove=lambda key: None
+        ),
+    )
+    monkeypatch.setattr(
+        package_manager,
+        "_locate_user_package_dir",
+        lambda package_id, kind, kind_label: env["local_root"] / package_id,
+    )
+    monkeypatch.setattr(
+        package_manager, "_agent_group_display_identity_from_dir", lambda pkg_dir: None
+    )
+
+    uninstall_agent_group({"id": GROUP_ID})
+
+    assert removed == [GROUP_ID]
+    assert not env["pkg"].exists()
+    assert not backup.exists()
 
 
 # ---------------------------------------------------------------------------

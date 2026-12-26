@@ -102,6 +102,7 @@ const EMPTY_DRAFT: AgentDraft = {
   suggestedPrompts: [],
   useExternalHarness: false,
   externalHarnessProvider: 'claudecode',
+  externalHarnessConfig: {},
 };
 
 const EMPTY_GROUP_DRAFT: AgentGroupDraft = {
@@ -143,6 +144,7 @@ function detailToDraft(detail: AgentDetail): AgentDraft {
     suggestedPrompts: detail.suggestedPrompts,
     useExternalHarness,
     externalHarnessProvider: provider === 'codex' ? 'codex' : 'claudecode',
+    externalHarnessConfig: detail.runtime?.config ? { ...detail.runtime.config } : {},
   };
 }
 
@@ -247,6 +249,9 @@ function getFriendlyErrorMessage(
   }
   if (/^(?:mcp .* not found|invalid mcp name:|missing or invalid mcps$)/i.test(normalizedMessage)) {
     return translate('agentManagement.states.mcpUnavailable');
+  }
+  if (/^symbolic links are not allowed in package:/i.test(normalizedMessage)) {
+    return translate('agentManagement.states.packageSymlinkRejected');
   }
   if (/^(?:invalid quick input:|missing or invalid quickInputs$)/i.test(normalizedMessage)) {
     return translate('agentManagement.states.promptInvalid');
@@ -413,7 +418,8 @@ export function AgentManagementPanel({
     }, 3000);
   }, []);
   const showActionError = useCallback((message: string, options: { inline?: boolean } = {}) => {
-    toast.open({ id: 'agent-management-action-error', content: message, variant: 'error' });
+    // 与成功提示同角落（右上），报错不再出现在顶部居中/底部内联两处
+    toast.open({ id: 'agent-management-action-error', content: message, variant: 'error', position: 'right' });
     if (options.inline !== false) {
       showActionNotice(message, true);
     }
@@ -679,6 +685,8 @@ export function AgentManagementPanel({
       if (view === 'group-create') {
         setGroupEditingId(null);
         groupEditDetailRef.current = null;
+        // 成员同步确认框一并关闭：groupEditingId 已清，陈旧确认会落进创建分支误报重名
+        setPendingMemberSync(null);
       }
     }
     if (isActive && (!prevIsActive || isInitialMount)) {
@@ -1377,7 +1385,8 @@ export function AgentManagementPanel({
     setActionNotice(null);
     setCreateError(null);
     try {
-      const detail = state.detail?.id === id ? state.detail : await client.getDefinition(id);
+      // 编辑入口强制拉最新详情（§3.7⑦），不复用可能陈旧的详情缓存。
+      const detail = await client.getDefinition(id);
       const loadedDraft = detailToDraft(detail);
       initialAgentDraft.current = loadedDraft;
       setDraft(loadedDraft);
@@ -1414,7 +1423,7 @@ export function AgentManagementPanel({
         const existingAgents = await client.listCatalog({ filter: 'mine' });
         const normalizedName = draft.name.trim().toLocaleLowerCase();
         if (existingAgents.some(agent => agent.displayName.trim().toLocaleLowerCase() === normalizedName)) {
-          setCreateError(t('agentManagement.states.duplicateName'));
+          showActionError(t('agentManagement.states.duplicateName'), { inline: false });
           return;
         }
         const id = draft.id || deriveAgentId(draft.name);
@@ -1428,11 +1437,14 @@ export function AgentManagementPanel({
       // handleInstall 内部捕获安装异常并以 failed/uncertain 返回（不抛出）；
       // 这两种结果下不弹「已创建」成功提示，避免与错误 toast/内联错误同屏矛盾。
       // 仅安装成功（installed）或排队挂起（queued）才提示创建成功。
-      if (!isEdit && installOutcome !== 'failed' && installOutcome !== 'uncertain') {
+      // 编辑保存成功同样给右上角反馈（与专家团保存一致）。
+      if (isEdit) {
+        showActionSuccess(t('agentManagement.states.updateSuccess', { name: draft.name.trim() }));
+      } else if (installOutcome !== 'failed' && installOutcome !== 'uncertain') {
         showActionSuccess(t('agentManagement.states.createSuccess', { name: draft.name.trim() }));
       }
     } catch (error) {
-      setCreateError(formatActionError(error, t('agentManagement.form.saveError')));
+      showActionError(formatActionError(error, t('agentManagement.form.saveError')), { inline: false });
     } finally {
       setSaving(false);
     }
@@ -1465,7 +1477,7 @@ export function AgentManagementPanel({
       const existingGroups = await groupClient.listGroups({ filter: 'local' });
       const normalizedName = groupDraft.name.trim().toLocaleLowerCase();
       if (existingGroups.some(group => group.displayName.trim().toLocaleLowerCase() === normalizedName)) {
-        setGroupCreateError(t('agentManagement.group.states.duplicateName'));
+        showActionError(t('agentManagement.group.states.duplicateName'), { inline: false });
         return;
       }
       const displayName = groupDraft.name.trim();
@@ -1511,8 +1523,9 @@ export function AgentManagementPanel({
         );
         return agent?.displayName || undefined;
       };
-      setGroupCreateError(
+      showActionError(
         formatActionError(error, t('agentManagement.group.form.saveError'), resolveAgentName),
+        { inline: false },
       );
     } finally {
       setGroupSaving(false);
@@ -1948,6 +1961,9 @@ export function AgentManagementPanel({
               onReconnect={handleReconnect}
               onInstall={handleInstall}
               onCreate={openCreate}
+              onEdit={handleEdit}
+              onDelete={requestDeleteAgent}
+              onUninstall={requestUninstallAgent}
             />
           )}
         </>
@@ -2004,7 +2020,7 @@ export function AgentManagementPanel({
           onReloadMcps={loadMcps}
           onInstallSkill={(skill) => handleInstallSkill(skill, showActionError)}
           installingSkillId={busySkillId}
-          onCreateGroup={() => confirmEditorSwitch(
+          onCreateGroup={editingId ? undefined : () => confirmEditorSwitch(
             JSON.stringify(draft) !== JSON.stringify(initialAgentDraft.current),
             openGroupCreate,
           )}

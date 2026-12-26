@@ -2287,8 +2287,21 @@ def _require_tags(params: dict) -> list[dict[str, str]]:
     return entries
 
 
-def _require_form_runtime(params: dict) -> dict[str, Any] | None:
-    """Parse the create/edit form runtime, or None when the switch is off."""
+# update only: an absent runtime key keeps the stored harness config (§3.7⑥).
+_RUNTIME_PRESERVE = object()
+
+
+def _require_form_runtime(
+    params: dict, *, preserve_when_absent: bool = False
+) -> dict[str, Any] | None:
+    """Parse the create/edit form runtime, or None when the switch is off.
+
+    With ``preserve_when_absent`` an absent ``runtime`` key yields
+    ``_RUNTIME_PRESERVE`` so old clients that never send the field cannot
+    wipe a stored harness config; an explicit null still clears it.
+    """
+    if "runtime" not in params:
+        return _RUNTIME_PRESERVE if preserve_when_absent else None
     runtime = params.get("runtime")
     if runtime is None:
         return None
@@ -2588,7 +2601,7 @@ def _copy_workspace_skills(pkg_dir: Path, skill_names: list[str]) -> None:
     try:
         for name in skill_names:
             src = skills_root / name
-            shutil.copytree(src, tmp_dir / name)
+            _copytree_without_symlinks(src, tmp_dir / name)
     except Exception:
         # 清理临时目录时不抛新异常掩盖原异常（ignore_errors）。
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -4505,6 +4518,214 @@ async def read_agent_group_file_with_hub(
     return _read_previewable_file_from_zip(archive.body, archive.package_root, rel_path)
 
 
+_PERSONA_LANG_ORDER = ("zh", "cn", "en")
+
+
+def _persona_slot_target(persona_dir: Path, package_id: str) -> Path:
+    """Persona write target following the package's existing layout (§3.7③).
+
+    Lang dirs → suffixed files → flat, in the same priority the reader
+    (_read_agent_template_persona) uses, and in every layout reusing the
+    exact file the reader echoes: imports keep the original persona filename
+    while re-deriving the package id, so writing <id>.md beside it would
+    double the runtime persona and leave the editor echoing the stale face.
+    """
+    if persona_dir.is_dir():
+        for lang in _PERSONA_LANG_ORDER:
+            lang_dir = persona_dir / lang
+            if not lang_dir.is_dir():
+                continue
+            existing = _sorted_persona_markdown(lang_dir.iterdir())
+            if existing:
+                return existing[0]
+            # An empty lang dir is not a face: the reader falls through to the
+            # next layout, so the writer must not seed a file into it either.
+        for token in _PERSONA_LANG_ORDER:
+            suffixed = _sorted_persona_markdown(persona_dir.glob(f"*.{token}.md"))
+            if suffixed:
+                return suffixed[0]
+        bare = _sorted_bare_persona_files(persona_dir)
+        if bare:
+            return bare[0]
+    return persona_dir / f"{package_id}.md"
+
+
+def _is_readable_text(path: Path) -> bool:
+    """True when ``read_text`` succeeds — mirrors the reader's file skip."""
+    try:
+        path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return True
+
+
+def _sorted_persona_markdown(paths) -> list[Path]:
+    """Existing readable ``*.md`` files sorted by name — the reader skips
+    files it cannot decode, so the write target must skip them too.
+    """
+    return sorted(
+        (
+            path
+            for path in paths
+            if path.is_file()
+            and path.suffix.lower() == ".md"
+            and _is_readable_text(path)
+        ),
+        key=lambda path: path.name,
+    )
+
+
+def _persona_lang_slot(token: str) -> str | None:
+    """Package language token → runtime prompt slot (the loader maps ``zh``
+    and ``cn`` into one slot; unknown tokens have no slot).
+    """
+    if token in ("zh", "cn"):
+        return "cn"
+    if token == "en":
+        return "en"
+    return None
+
+
+def _persona_suffix_token(path: Path) -> str:
+    """``agent.zh.md`` → ``zh``; a bare ``agent.md`` has no token."""
+    stem = path.stem
+    return stem.rsplit(".", 1)[-1].lower() if "." in stem else ""
+
+
+def _unlink_persona_markdown(root: Path, keep: Path | None = None) -> None:
+    """Delete every markdown file under ``root`` recursively except ``keep``."""
+    for path in sorted(root.rglob("*.md")):
+        if path.is_file() and path != keep:
+            path.unlink(missing_ok=True)
+
+
+def _prune_persona_face_duplicates(persona_dir: Path, persona_target: Path) -> None:
+    """Drop stale markdown the runtime loader would mix into the written face (§3.7③).
+
+    The loader joins a face recursively, maps zh and cn into one slot and
+    prefers lang dirs over suffixed files over bare ones, so pruning only
+    literal top-level name siblings lets a legacy ``*.cn.md`` beside a
+    ``*.zh.md`` target, nested files or a dir-priority shadow leak stale text
+    into the runtime persona. Faces of other languages are never touched.
+    """
+    target_dir = persona_target.parent
+    if target_dir != persona_dir:
+        # Lang-dir face: a same-slot dir registered ahead of the target's
+        # (zh/ wins over cn/) would shadow it in the loader, so empty it; an
+        # emptied dir that holds no other files goes away entirely, since the
+        # loader consults a registered dir before any suffix or bare file.
+        dir_token = target_dir.name.lower()
+        if dir_token in _PERSONA_LANG_ORDER:
+            slot = _persona_lang_slot(dir_token)
+            for token in _PERSONA_LANG_ORDER[: _PERSONA_LANG_ORDER.index(dir_token)]:
+                ahead = persona_dir / token
+                if ahead.is_dir() and _persona_lang_slot(token) == slot:
+                    _unlink_persona_markdown(ahead)
+                    if not any(path.is_file() for path in ahead.rglob("*")):
+                        shutil.rmtree(ahead, ignore_errors=True)
+        _unlink_persona_markdown(target_dir, keep=persona_target)
+        return
+    slot = _persona_lang_slot(_persona_suffix_token(persona_target))
+    if slot is not None:
+        # Suffixed face: any lang dir holding markdown outranks suffixes in
+        # the loader (this branch only runs when no dir has a direct file the
+        # reader could echo, so dir content here is invisible stale text),
+        # and the loader joins same-slot suffixes (zh + cn) recursively.
+        for token in _PERSONA_LANG_ORDER:
+            lang_dir = persona_dir / token
+            if lang_dir.is_dir():
+                _unlink_persona_markdown(lang_dir)
+        for path in sorted(persona_dir.rglob("*.md")):
+            if (
+                path.is_file()
+                and path != persona_target
+                and _persona_lang_slot(_persona_suffix_token(path)) == slot
+            ):
+                path.unlink(missing_ok=True)
+        return
+    # Bare face: suffixed or nested markdown anywhere would outrank or join
+    # the single-slot persona the loader builds from bare files, so the whole
+    # tree converges to the one echoed file.
+    _unlink_persona_markdown(persona_dir, keep=persona_target)
+
+
+def _sorted_bare_persona_files(persona_dir: Path) -> list[Path]:
+    """Top-level bare ``*.md`` files by name; language-suffixed stems excluded."""
+    files: list[Path] = []
+    for entry in sorted(persona_dir.iterdir(), key=lambda p: p.name):
+        if not (entry.is_file() and entry.suffix.lower() == ".md"):
+            continue
+        stem = entry.stem
+        if "." in stem and stem.rsplit(".", 1)[-1].lower() in _AGENT_RULE_LANG_SLOTS:
+            continue
+        if not _is_readable_text(entry):
+            continue
+        files.append(entry)
+    return files
+
+
+def _legacy_skill_dirs(pkg_dir: Path, old_manifest: dict) -> dict[str, Path]:
+    """Editor id → packaged dir for manifest skills outside the flat root.
+
+    Imported manifests may carry dict entries whose ``dir`` points elsewhere
+    in the package (e.g. ``agents/<m>/skills/<x>``); the detail card exposes
+    them by basename and the editor round-trips that basename, so an update
+    must map it back to the packaged dir instead of failing or taking a
+    same-named workspace skill. Mirrors the loader's rules: package-relative,
+    inside the package, existing dir.
+    """
+    legacy: dict[str, Path] = {}
+    raw = old_manifest.get("skills")
+    if not isinstance(raw, list):
+        return legacy
+    root = pkg_dir.resolve()
+    for spec in raw:
+        if not isinstance(spec, dict):
+            continue
+        raw_dir = spec.get("dir")
+        skill_id = _skill_id_from_spec(spec)
+        if not (isinstance(raw_dir, str) and raw_dir.strip() and skill_id):
+            continue
+        rel = PurePosixPath(raw_dir.strip())
+        if rel.is_absolute():
+            continue
+        candidate = pkg_dir.joinpath(*rel.parts)
+        if candidate == pkg_dir / "skills" / skill_id:
+            continue  # flat entry: the skills-root lookup already covers it
+        try:
+            resolved = candidate.resolve(strict=True)
+        except OSError:
+            continue
+        if resolved.is_dir() and resolved.is_relative_to(root):
+            legacy.setdefault(skill_id, resolved)
+    return legacy
+
+
+def _resolve_skill_source(
+    pkg_dir: Path, skill_name: str, legacy_skills: dict[str, Path] | None = None
+) -> Path:
+    """Package-owned skill first, workspace fallback (§3.7②).
+
+    Imported experts often carry skills only inside the package; preferring
+    the in-package copy stops the global dir from silently replacing it and
+    stops missing-from-global names from failing the save. ``legacy_skills``
+    covers imported manifests keeping skills outside the flat ``skills/``
+    root (see _legacy_skill_dirs).
+    """
+    in_package = pkg_dir / "skills" / skill_name
+    if in_package.is_dir():
+        return in_package
+    legacy = (legacy_skills or {}).get(skill_name)
+    if legacy is not None and legacy.is_dir():
+        return legacy
+    workspace = Path(extended_path(get_agent_skills_dir())) / skill_name
+    if workspace.is_dir():
+        return workspace
+    # Same prefix as the create/group-update rejections so the frontend
+    # friendly-error mapping recognizes it instead of the generic fallback.
+    raise ValueError(f"skill not found: {skill_name}")
+
+
 def _write_agent_template_package(
     pkg_dir: Path,
     *,
@@ -4605,29 +4826,40 @@ def create_agent_template(params: dict) -> None:
 def update_agent_template(params: dict) -> None:
     """Update a user-created (local) expert package in place.
 
-    Reuses the create field validation and rewrites persona/skills/manifest,
-    preserving the package id and its marketplace installed/source state.
-    Only ``local`` packages are editable; built_in/resources are read-only,
-    and hub-installed packages are rejected so the hub install state and
-    upgrade semantics stay intact.
+    Reuses the create field validation and rebuilds the package through the
+    shared stage→validate→two-step-rename-swap pipeline (§3.7④), so an
+    interrupted edit never leaves a half package and startup reconciliation
+    heals any backup left behind. The manifest is merged preserving: form
+    owned fields overwrite, imported extras (version/category/avatar/tools/
+    rails/unknown keys) survive (§3.7①). Persona writes back into the
+    package's existing layout slot (§3.7③) and skills resolve package-first
+    (§3.7②). Only ``local`` packages are editable; built_in/resources are
+    read-only, and hub-installed packages are rejected so the hub install
+    state and upgrade semantics stay intact.
     """
+    from openjiuwen.harness.resources import load_agent_template_package
+
     if not isinstance(params, dict):
         raise ValueError("invalid params")
     package_id = reject_package_name(params.get("id"), "agent_template")
     name = _require_nonempty_str(params, "name")
     description = _require_nonempty_str(params, "description")
     persona = _require_nonempty_str(params, "persona")
-    skill_names = _require_skill_names(params)
     mcp_names = _require_mcp_names(params)
     quick_inputs = _require_quick_inputs(params)
     tags = _require_tags(params)
-    runtime = _require_form_runtime(params)
-    tags, mcp_names = _apply_form_runtime(tags, mcp_names, runtime)
 
     local_root = Path(extended_path(get_local_root(_AGENT_TEMPLATE_KIND)))
     pkg_dir = local_root / package_id
     if not pkg_dir.is_dir():
         raise ValueError(f"agent_template not found: {package_id}")
+    # In-package skills are valid too (§3.7②): resolve against the package
+    # (flat skills root, plus imported non-flat manifest dirs) before the
+    # workspace, raising the same "skill not found" when neither has it.
+    skill_names = list(dict.fromkeys(_parse_skill_names(params)))
+    prelock_legacy = _legacy_skill_dirs(pkg_dir, read_package_manifest(pkg_dir) or {})
+    for skill_name in skill_names:
+        _resolve_skill_source(pkg_dir, skill_name, legacy_skills=prelock_legacy)
 
     # 校验来源：只有 local 包可编辑。hub/builtin 包拒绝，避免覆写 hub 资产
     # 或把 source 篡改为 local 导致 hub 升级语义破坏。无 marketplace 条目
@@ -4656,27 +4888,118 @@ def update_agent_template(params: dict) -> None:
     if name.strip().casefold() not in own_names:
         _assert_agent_template_name_available(name, exclude_package_id=package_id)
 
-    # Failures in the in-place rewrite propagate to the caller unchanged; there
-    # is no partial state to clean up here (unlike create, which removes a
-    # freshly created package directory on error).
-    _write_agent_template_package(
-        pkg_dir,
-        package_id=package_id,
-        name=name,
-        description=description,
-        persona=persona,
-        skill_names=skill_names,
-        mcp_names=mcp_names,
-        quick_inputs=quick_inputs,
-        tags=tags,
-        runtime=runtime,
-    )
+    # Staging + two-step rename swap shared with agent_group update (§3.7④):
+    # an interrupted edit never leaves a half-written package behind, and
+    # reconcile_interrupted_package_swaps heals the backup at next startup.
+    with package_lock(_AGENT_TEMPLATE_KIND, package_id):
+        old_manifest = read_package_manifest(pkg_dir) or {}
+        form_runtime = _require_form_runtime(params, preserve_when_absent=True)
+        if form_runtime is _RUNTIME_PRESERVE:
+            stored = old_manifest.get("runtime")
+            eff_runtime = stored if isinstance(stored, dict) else None
+            runtime_action = "keep"
+        else:
+            eff_runtime = form_runtime
+            runtime_action = "set" if form_runtime is not None else "pop"
+        tags, mcp_names = _apply_form_runtime(tags, mcp_names, eff_runtime)
+        # Unconnected connectors only warn, never block the save (§3.7⑦).
+        for mcp_name in mcp_names:
+            if not _connector_installed(mcp_name):
+                logger.warning(
+                    "agent_template %s saved with unconnected connector %s",
+                    package_id,
+                    mcp_name,
+                )
+
+        container = Path(tempfile.mkdtemp(prefix=".at_", dir=local_root))
+        stage = container / package_id
+        backup = _package_swap_backup(local_root, package_id)
+        try:
+            _copytree_without_symlinks(pkg_dir, stage)
+
+            persona_dir = stage / "persona"
+            persona_dir.mkdir(parents=True, exist_ok=True)
+            persona_target = _persona_slot_target(persona_dir, package_id)
+            persona_target.write_text(persona, encoding="utf-8")
+            # The written face must stay exactly what the editor echoed: drop
+            # siblings the runtime loader would otherwise join in.
+            _prune_persona_face_duplicates(persona_dir, persona_target)
+
+            skills_dir = stage / "skills"
+            if skills_dir.exists():
+                _rmtree(skills_dir)
+            if skill_names:
+                legacy_skills = _legacy_skill_dirs(pkg_dir, old_manifest)
+                skills_dir.mkdir()
+                for skill_name in skill_names:
+                    _copytree_without_symlinks(
+                        _resolve_skill_source(
+                            pkg_dir, skill_name, legacy_skills=legacy_skills
+                        ),
+                        skills_dir / skill_name,
+                    )
+
+            # Preserving merge: form fields overwrite, imported extras
+            # (version/category/icon/tools/rails/unknown keys) survive (§3.7①).
+            # ``name`` is the package identity and must match the directory id
+            # (same contract as create and import); the form label only goes
+            # into display_name.
+            manifest: dict[str, Any] = dict(old_manifest)
+            manifest.update(
+                {
+                    "package_type": "agent_template",
+                    "name": package_id,
+                    "description": description,
+                    "display_name": {"zh": name, "en": name},
+                    "display_description": {"zh": description, "en": description},
+                    "persona": {"dir": "./persona"},
+                    "skills": _skills_manifest_entries(skill_names),
+                }
+            )
+            if mcp_names:
+                manifest["mcps"] = [{"connector": n} for n in mcp_names]
+            else:
+                manifest.pop("mcps", None)
+            if quick_inputs:
+                manifest["quick_inputs"] = quick_inputs
+            else:
+                manifest.pop("quick_inputs", None)
+            if tags:
+                manifest["tags"] = tags
+            else:
+                manifest.pop("tags", None)
+            if runtime_action == "set":
+                manifest["runtime"] = eff_runtime
+            elif runtime_action == "pop":
+                manifest.pop("runtime", None)
+            old_version = old_manifest.get("version")
+            if isinstance(old_version, str) and old_version.strip():
+                manifest["version"] = _bump_patch_version(old_version)
+            _write_json(stage / "manifest.json", manifest)
+
+            try:
+                load_agent_template_package(stage / "manifest.json")
+            except (OSError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"updated agent_template package invalid: {package_id}: {exc}"
+                ) from exc
+            _swap_package_dir(stage, pkg_dir, backup)
+        finally:
+            shutil.rmtree(container, ignore_errors=True)
+
     # Preserve existing marketplace installed/source state; default local/uninstalled
     # when the entry is missing (e.g. edited before first install).
     installed = bool(existing.get("installed", False)) if existing else False
-    upsert_agent_template_marketplace_entry(
-        package_id, installed=installed, source="local", update_time=_current_time_ms()
-    )
+    try:
+        upsert_agent_template_marketplace_entry(
+            package_id, installed=installed, source="local", update_time=_current_time_ms()
+        )
+    except Exception as exc:  # noqa: BLE001 - package already swapped (§3.7⑦)
+        logger.warning(
+            "agent_template %s edited but marketplace record refresh failed: %s",
+            package_id,
+            exc,
+        )
 
 
 def delete_agent_template(params: dict) -> None:
@@ -4702,6 +5025,7 @@ def delete_agent_template(params: dict) -> None:
             f"only local packages can be deleted: {package_id} (source={existing.get('source')!r})"
         )
     _rmtree(pkg_dir)
+    _sweep_swap_backup(pkg_dir)
     remove_agent_template_marketplace_entry(package_id)
 
 
@@ -4903,7 +5227,7 @@ _PACKAGE_LOCKS_GUARD = threading.Lock()
 def package_lock(kind: str, package_id: str):
     """Serialize concurrent updates of one (kind, package_id).
 
-    Only the group update flow takes this lock; delete/install/uninstall stay
+    Only the update flows take this lock; delete/install/uninstall stay
     lock-free because the two-step rename swap gives readers a consistent
     whole-old-or-whole-new package view and startup reconciliation heals a
     crash-left backup. Keys differ per kind, so cross-kind races (e.g.
@@ -4922,6 +5246,18 @@ def package_lock(kind: str, package_id: str):
 def _package_swap_backup(local_root: Path, package_id: str) -> Path:
     """Dot-prefixed so listers/enumerations ignore it (see reconcile)."""
     return local_root / f".{package_id}{_PACKAGE_SWAP_SUFFIX}"
+
+
+def _sweep_swap_backup(pkg_dir: Path) -> None:
+    """Remove the swap backup beside a package dir being deleted.
+
+    Startup reconcile rolls a leftover backup back into place when the live
+    dir is missing, so a delete/uninstall that skips this sweep can
+    resurrect a package whose earlier edit crashed after the first rename.
+    """
+    backup = pkg_dir.parent / f".{pkg_dir.name}{_PACKAGE_SWAP_SUFFIX}"
+    if backup.is_dir():
+        _rmtree(backup)
 
 
 def _swap_package_dir(stage: Path, destination: Path, backup: Path) -> None:
@@ -5146,16 +5482,12 @@ def update_agent_group(params: dict) -> dict:
             _assert_agent_group_name_available(name, exclude_package_id=package_id)
 
         # Package-first skills (CR-005): reuse skills already inside the
-        # edited package; a same-named workspace skill must not replace
-        # packaged content. Only additions come from the workspace.
-        skills_root = Path(extended_path(get_agent_skills_dir()))
-        pkg_skills_dir = pkg_dir / "skills"
+        # edited package (flat root, or imported non-flat manifest dirs); a
+        # same-named workspace skill must not replace packaged content.
+        # Only additions come from the workspace.
+        legacy_skills = _legacy_skill_dirs(pkg_dir, old_manifest)
         for skill_name in skill_names:
-            if not (
-                (pkg_skills_dir / skill_name).is_dir()
-                or (skills_root / skill_name).is_dir()
-            ):
-                raise ValueError(f"skill not found: {skill_name}")
+            _resolve_skill_source(pkg_dir, skill_name, legacy_skills=legacy_skills)
 
         sources: dict[str, Path] = {"leader": _agent_template_source(leader_id, role="leader")}
         for member_id in member_ids:
@@ -5214,9 +5546,10 @@ def update_agent_group(params: dict) -> dict:
             if skill_names:
                 (stage / "skills").mkdir()
                 for skill_name in skill_names:
-                    packaged = pkg_skills_dir / skill_name
                     _copytree_without_symlinks(
-                        packaged if packaged.is_dir() else skills_root / skill_name,
+                        _resolve_skill_source(
+                            pkg_dir, skill_name, legacy_skills=legacy_skills
+                        ),
                         stage / "skills" / skill_name,
                     )
 
@@ -6494,6 +6827,7 @@ def uninstall_agent_template(params: dict) -> None:
         package_id, kind=_AGENT_TEMPLATE_KIND, kind_label="agent_template"
     )
     _rmtree(pkg_dir)
+    _sweep_swap_backup(pkg_dir)
     remove_agent_template_marketplace_entry(package_id)
     store.remove(record.asset_id if record is not None else requested_id)
 
@@ -6517,6 +6851,7 @@ def uninstall_agent_group(params: dict) -> None:
     if identity is not None:
         preserve_agent_group_display_identity(package_id, identity)
     _rmtree(pkg_dir)
+    _sweep_swap_backup(pkg_dir)
     remove_agent_group_marketplace_entry(package_id)
     if record is not None:
         store.remove(record.asset_id)

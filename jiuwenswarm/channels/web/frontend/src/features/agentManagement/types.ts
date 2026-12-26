@@ -26,7 +26,7 @@ export type AgentCatalogItem = {
     member: boolean;
   };
   /** Present when manifest declares an External Harness runtime (三方专家). */
-  runtime?: { provider_name: string };
+  runtime?: { provider_name: string; config?: Record<string, unknown> };
 };
 
 export type AgentCapability = {
@@ -45,7 +45,7 @@ export type AgentDetail = AgentCatalogItem & {
   mcps: AgentCapability[];
   suggestedPrompts: string[];
   pendingConnectors: string[];
-  runtime?: { provider_name: string };
+  runtime?: { provider_name: string; config?: Record<string, unknown> };
 };
 
 export type AgentGroupSource = 'builtin' | 'local' | 'hub';
@@ -193,6 +193,8 @@ export type AgentDraft = {
   suggestedPrompts: string[];
   useExternalHarness: boolean;
   externalHarnessProvider: ExternalHarnessProvider;
+  /** Opaque runtime.config carried through edit so saves never wipe it (§3.7⑥). */
+  externalHarnessConfig: Record<string, unknown>;
 };
 
 export type AgentSelectionIntent = { kind: 'keep' } | { kind: 'clear' } | { kind: 'select'; id: string };

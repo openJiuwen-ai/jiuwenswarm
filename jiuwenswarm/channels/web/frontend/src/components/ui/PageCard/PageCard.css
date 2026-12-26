@@ -117,6 +117,11 @@
   opacity: 1;
 }
 
+/* 键盘聚焦进卡片时同样显形：⋯ 触发器 opacity:0 时仍可 Tab 到达，聚焦必须可见 */
+.page-card:focus-within .page-card-actions-hover {
+  opacity: 1;
+}
+
 /* defaultButton：悬停浮现的主操作按钮（.page-card__actions > .page-card__default-button）。
    必须留在文档流中（勿 absolute），否则长标题会伸到按钮下方，hover 时被「安装」等盖住（#5474）。
    未 hover 时仍占位，标题提前 ellipsis；视觉与胶囊主按钮一致，业务差异用 className 追加。 */
