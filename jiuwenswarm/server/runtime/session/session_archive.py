@@ -70,7 +70,9 @@ async def _release_deleted_session_quota(session_id: str, metadata: dict) -> Non
     # A restarted finalizer may only have the persisted session owner.
     owner = str(metadata.get("user_id") or "").strip()
     caller = TenantContext.current_user_id()
-    if not (caller or owner) or (caller and owner and caller != owner):
+    if not caller and not owner:
+        return
+    if caller and owner and caller != owner:
         return
 
     team_name = str(metadata.get("team_name") or "").strip()

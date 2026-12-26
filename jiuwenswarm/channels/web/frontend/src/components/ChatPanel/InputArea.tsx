@@ -1311,19 +1311,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     }
     let generation = 0;
     let timer: number | undefined;
-    let lastUsed: number | undefined;
 
     async function refresh(request: number, retries: number[] = []) {
       try {
         const quota = await getTeamQuota();
         if (request !== generation) return;
-        // A successful delete can precede quota release. Shared teams may never release a slot.
         const { used: userUsed, limit: userLimit } = quota.teams;
-        if (retries.length && userUsed > 0 && (lastUsed === undefined || userUsed >= lastUsed)) {
+        // A drop may belong to an earlier deletion. Keep the bounded retries while slots are in use.
+        if (retries.length && userUsed > 0) {
           const [delay, ...remaining] = retries;
           timer = window.setTimeout(() => void refresh(request, remaining), delay);
         }
-        lastUsed = userUsed;
         const orgLimit = quota.org?.limit ?? 0;
         const orgUsed = quota.org?.used ?? 0;
         if (orgLimit > 0 && orgUsed >= orgLimit) {

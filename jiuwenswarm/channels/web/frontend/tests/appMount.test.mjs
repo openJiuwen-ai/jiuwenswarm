@@ -331,12 +331,12 @@ test('personal switches the saved Agent conversation to Team and restores its ro
   });
 });
 
-async function withClusterQuota({ getQuota, remove, exercise }) {
-  const session = {
-    session_id: 'old_team', title: 'Old team', mode: 'team.work.normal', project_id: 'default', work_mode: 'work',
+async function withClusterQuota({ getQuota, remove, exercise, modes = ['team.work.normal'] }) {
+  let sessions = modes.map((mode, i) => ({
+    session_id: `old_${i}`, title: `Old ${i}`, mode, project_id: 'default', work_mode: 'work',
     message_count: 1, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
-  };
-  let sessions = [session];
+  }));
+  const replacement = { ...sessions[0], session_id: 'replacement', mode: 'team.work.normal' };
   const created = [];
   await withMountedApp({
     edition: 'enterprise',
@@ -353,15 +353,15 @@ async function withClusterQuota({ getQuota, remove, exercise }) {
           case 'team.quota.get':
             return getQuota();
           case 'session.delete':
-            assert.equal(params.session_id, session.session_id);
+            assert.ok(sessions.some(row => row.session_id === params.session_id));
             remove?.();
-            sessions = [];
-            return { session_id: session.session_id, finalizing: true };
+            sessions = sessions.filter(row => row.session_id !== params.session_id);
+            return { session_id: params.session_id, finalizing: true };
           case 'session.create':
             created.push(params.mode);
             return { session_id: 'replacement' };
           case 'session.get_metadata':
-            return { ...session, session_id: 'replacement' };
+            return replacement;
           default:
             return {};
         }
@@ -370,10 +370,14 @@ async function withClusterQuota({ getQuota, remove, exercise }) {
     async exercise(window) {
       const byId = id => window.document.querySelector(`[data-testid="${id}"]`);
       await selectTeamMode(window);
-      await act(async () => byId('multi-session-conversation-list-item-more').click());
-      const item = window.document.querySelector('[role="menuitem"][data-variant="delete"]');
-      await act(async () => item.click());
+      const openDelete = async () => {
+        await act(async () => byId('multi-session-conversation-list-item-more').click());
+        const item = window.document.querySelector('[role="menuitem"][data-variant="delete"]');
+        await act(async () => item.click());
+      };
+      await openDelete();
       await exercise({
+        openDelete,
         confirm: () => act(async () => byId('multi-session-dialog-confirm').click()),
         hint: () => byId('chat-panel-team-quota')?.textContent,
         submit: () => submitFirstPrompt(window, 'Start another team'),
@@ -433,4 +437,56 @@ test('enterprise: only successful deletion refreshes quota and late results cann
       assert.deepEqual(created, []);
     },
   });
+});
+
+test('enterprise: consecutive Cluster deletions retry after a partial drop', { timeout: 20000 }, async () => {
+  let reads = 0;
+  let finishFirst;
+  const first = new Promise(resolve => { finishFirst = resolve; });
+  let finishRechecks;
+  const rechecked = new Promise(resolve => { finishRechecks = resolve; });
+  const quota = used => ({ teams: { limit: 20, used, default: 20 } });
+  await withClusterQuota({
+    modes: ['team.work.normal', 'team.work.normal'],
+    getQuota() {
+      reads++;
+      if (reads === 1) return quota(2);
+      if (reads === 2) return first;
+      // Only one deletion is visible on the immediate read and the first retry.
+      if (reads < 5) return quota(1);
+      finishRechecks();
+      return quota(0);
+    },
+    async exercise({ openDelete, confirm, hint }) {
+      assert.match(hint(), /2 used/);
+      await confirm();
+      await openDelete();
+      await confirm();
+      assert.equal(reads, 3);
+      assert.match(hint(), /1 used/);
+      await act(async () => finishFirst(quota(2)));
+      assert.match(hint(), /1 used/);
+      await act(async () => rechecked);
+      assert.equal(reads, 5);
+      assert.match(hint(), /0 used/);
+    },
+  });
+});
+
+test('enterprise: deletion handles missing legacy mode but skips known single-agent sessions', async () => {
+  for (const mode of [undefined, 'agent.work.normal']) {
+    let reads = 0;
+    await withClusterQuota({
+      modes: [mode],
+      getQuota() {
+        reads++;
+        return { teams: { limit: 20, used: 0, default: 20 } };
+      },
+      async exercise({ confirm }) {
+        assert.equal(reads, 1);
+        await confirm();
+        assert.equal(reads, mode === undefined ? 2 : 1);
+      },
+    });
+  }
 });
