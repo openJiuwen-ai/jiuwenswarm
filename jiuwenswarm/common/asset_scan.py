@@ -65,7 +65,17 @@ DEFAULT_UNAVAILABLE_RETRY_BASE_SECONDS = 60.0
 DEFAULT_PUBLISH_PENDING_TIMEOUT_SECONDS = 60.0
 DEFAULT_PUBLISH_ARTIFACT_TTL_SECONDS = 86400.0
 DEFAULT_PUBLISH_ARTIFACT_MAX_BYTES = 512 * 1024 * 1024
+DEFAULT_PUBLISH_PLACEHOLDER_TIMEOUT_SECONDS = 30.0
 DEFAULT_HASH_PROBE_SECONDS = 300.0
+PUBLISH_BEGIN_OK = "ok"
+PUBLISH_BEGIN_TIMEOUT = "timeout"
+PUBLISH_BEGIN_IO_ERROR = "io_error"
+PUBLISH_BEGIN_SUPERSEDED = "superseded"
+PUBLISH_BEGIN_STALE = "stale"
+DEFAULT_PUBLISH_DEFERRED_MAX_ATTEMPTS = 60
+DEFAULT_PUBLISH_DEFERRED_MAX_ENTRIES = 128
+DEFAULT_PUBLISH_DEFERRED_MAX_BYTES = 256 * 1024 * 1024
+DEFAULT_PUBLISH_DEFERRED_BACKOFF_MAX_SECONDS = 2.0
 PUBLISH_ROOT_ID = "publish"
 
 ASSET_KIND_SKILL = "skill"
@@ -134,6 +144,22 @@ class SymlinkRejectedError(ValueError):
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+_PUBLISH_SEQ_LOCK = threading.Lock()
+_PUBLISH_SEQ_LAST = 0
+
+
+def _next_publish_seq() -> int:
+    """Strictly increasing publish request sequence (wall ns + local tie-break)."""
+
+    global _PUBLISH_SEQ_LAST
+    with _PUBLISH_SEQ_LOCK:
+        candidate = time.time_ns()
+        if candidate <= _PUBLISH_SEQ_LAST:
+            candidate = _PUBLISH_SEQ_LAST + 1
+        _PUBLISH_SEQ_LAST = candidate
+        return candidate
 
 
 def _is_excluded_rel(parts: tuple[str, ...]) -> bool:
@@ -529,18 +555,28 @@ class ScanLedger:
         return asset_id == raw_name or asset_id.startswith(raw_name + "@")
 
     @staticmethod
-    def _publish_sort_key(rec: Mapping[str, Any]) -> tuple[float, str]:
+    def _publish_order_key(rec: Mapping[str, Any]) -> tuple[float, int]:
         try:
             requested_ts = float(rec.get("publish_requested_at_ts") or 0.0)
         except (TypeError, ValueError):
             requested_ts = 0.0
-        return (requested_ts, str(rec.get("updated_at") or ""))
+        try:
+            request_seq = int(rec.get("publish_request_seq") or 0)
+        except (TypeError, ValueError):
+            request_seq = 0
+        return (requested_ts, request_seq)
+
+    @classmethod
+    def _publish_sort_key(cls, rec: Mapping[str, Any]) -> tuple[float, int, str]:
+        requested_ts, request_seq = cls._publish_order_key(rec)
+        return (requested_ts, request_seq, str(rec.get("updated_at") or ""))
 
     def find_publish_record(self, asset_kind: str, name: str) -> dict[str, Any] | None:
         """Find the newest non-superseded publish-root record for an asset name.
 
-        Ordering is by the immutable ``publish_requested_at_ts`` (falling back
-        to ``updated_at``) so self-heal/retry updates to an old version never
+        Ordering is by the immutable ``publish_requested_at_ts`` plus the
+        monotonic ``publish_request_seq`` tie-breaker (falling back to
+        ``updated_at``) so self-heal/retry updates to an old version never
         outrank a newer publish.  Publish ids are ``name@version`` or
         ``name@version:sha12``; matching requires the exact name or ``name@``
         boundary so ``foo`` never matches ``foobar@1``.
@@ -577,34 +613,51 @@ class ScanLedger:
         requested_ts: float,
         fields: Mapping[str, Any],
         *,
-        timeout: float | None = 30.0,
-    ) -> bool:
-        """Atomically write a publish record and mark older same-name versions superseded.
+        request_id: str = "",
+        request_seq: int = 0,
+        timeout: float = 30.0,
+    ) -> str:
+        """Atomically write a publish record and supersede older same-name versions.
 
-        ``timeout`` bounds the wait for both the in-process and cross-process
-        locks.  Returns ``False`` when the lock is busy (bounded enqueue path),
-        a newer publish already exists, or the record was already superseded
-        by another token.
+        Returns one of ``ok`` / ``timeout`` / ``superseded`` / ``stale``:
+
+        * ``timeout``: ledger lock was busy within ``timeout`` (caller must keep
+          overlay visible and retry instead of dropping the publish scan).
+        * ``superseded``: same record key was already superseded by another
+          request and this task is a stale retry of the old request.
+        * ``stale``: a newer same-name publish already exists (out-of-order old
+          task) and must not resurrect or overwrite it.
+        * ``ok``: record written (and older same-name records marked
+          superseded by this request id).
         """
 
+        request_id = str(request_id or "").strip() or uuid.uuid4().hex
+        try:
+            request_seq_int = int(request_seq or 0)
+        except (TypeError, ValueError):
+            request_seq_int = 0
+        new_order = (float(requested_ts or 0.0), request_seq_int)
         key = self._key(asset_kind, root_id, asset_id)
 
-        def _apply(data: dict[str, Any]) -> bool:
+        def _apply(data: dict[str, Any]) -> str:
             records = data.setdefault("records", {})
             existing = records.get(key) if isinstance(records.get(key), dict) else None
             if existing is not None:
-                if existing.get("superseded") and str(existing.get("superseded_by") or "") != token:
-                    # A stale queued/in-flight task must never resurrect a
-                    # record that a newer publish already superseded.
-                    return False
-                try:
-                    existing_ts = float(existing.get("publish_requested_at_ts") or 0.0)
-                except (TypeError, ValueError):
-                    existing_ts = 0.0
-                if existing_ts > requested_ts:
-                    return False
+                existing_order = self._publish_order_key(existing)
+                existing_request = str(existing.get("publish_request_id") or "")
+                if existing.get("superseded") and str(existing.get("superseded_by") or "") != request_id:
+                    # Same/older retry of a superseded record cannot resurrect it;
+                    # a newer request for this same asset_id (rollback re-publish)
+                    # is still allowed and is checked against newer siblings below.
+                    if new_order <= existing_order:
+                        return PUBLISH_BEGIN_SUPERSEDED
+                elif existing_request != request_id and existing_order > new_order:
+                    return PUBLISH_BEGIN_STALE
             now = _now_iso()
             raw_name = str(name or "")
+            siblings: list[tuple[str, dict[str, Any]]] = []
+            newer: dict[str, Any] | None = None
+            newer_order: tuple[float, int] | None = None
             for other_key, other in list(records.items()):
                 if other_key == key or not isinstance(other, dict):
                     continue
@@ -612,18 +665,43 @@ class ScanLedger:
                     continue
                 if not raw_name or not self._publish_name_matches(raw_name, other):
                     continue
-                try:
-                    other_ts = float(other.get("publish_requested_at_ts") or 0.0)
-                except (TypeError, ValueError):
-                    other_ts = 0.0
-                if other_ts > requested_ts:
+                other_order = self._publish_order_key(other)
+                if other_order > new_order:
+                    if newer_order is None or other_order > newer_order:
+                        newer = other
+                        newer_order = other_order
                     continue
-                if other.get("superseded") and other.get("superseded_by") == token:
+                siblings.append((other_key, other))
+            if newer is not None:
+                # Out-of-order stale request: never resurrect/overwrite the
+                # newer record, but leave a superseded tombstone when this key
+                # has no record yet so the old request is not invisible.
+                if existing is None:
+                    records[key] = {
+                        **dict(fields),
+                        "asset_kind": asset_kind,
+                        "root_id": root_id,
+                        "asset_id": asset_id,
+                        "source_artifact_sha256": token,
+                        "publish_requested_at_ts": float(requested_ts or 0.0),
+                        "publish_request_seq": request_seq_int,
+                        "publish_request_id": request_id,
+                        "status": "failed",
+                        "scan_reason": "publish_superseded_by_newer_request",
+                        "superseded": True,
+                        "superseded_by": str(newer.get("publish_request_id") or ""),
+                        "superseded_at": _now_iso(),
+                        "updated_at": _now_iso(),
+                    }
+                    records[key].setdefault("created_at", _now_iso())
+                return PUBLISH_BEGIN_STALE
+            for other_key, other in siblings:
+                if other.get("superseded") and other.get("superseded_by") == request_id:
                     continue
                 records[other_key] = {
                     **other,
                     "superseded": True,
-                    "superseded_by": token,
+                    "superseded_by": request_id,
                     "superseded_at": now,
                 }
             record = {
@@ -633,7 +711,9 @@ class ScanLedger:
                 "root_id": root_id,
                 "asset_id": asset_id,
                 "source_artifact_sha256": token,
-                "publish_requested_at_ts": requested_ts,
+                "publish_requested_at_ts": float(requested_ts or 0.0),
+                "publish_request_seq": request_seq_int,
+                "publish_request_id": request_id,
                 "superseded": False,
                 "updated_at": now,
             }
@@ -641,12 +721,15 @@ class ScanLedger:
             record.pop("superseded_at", None)
             record.setdefault("created_at", now)
             records[key] = record
-            return True
+            return PUBLISH_BEGIN_OK
 
         try:
-            return bool(self._mutate(_apply, timeout=timeout))
+            return str(self._mutate(_apply, timeout=timeout))
         except TimeoutError:
-            return False
+            return PUBLISH_BEGIN_TIMEOUT
+        except OSError as exc:
+            logger.warning("[asset-scan] publish placeholder ledger IO error: %s", exc)
+            return PUBLISH_BEGIN_IO_ERROR
 
     def find_record(
         self,
@@ -832,6 +915,7 @@ class ScanConfig:
     publish_pending_timeout_seconds: float = DEFAULT_PUBLISH_PENDING_TIMEOUT_SECONDS
     publish_artifact_ttl_seconds: float = DEFAULT_PUBLISH_ARTIFACT_TTL_SECONDS
     publish_artifact_max_bytes: int = DEFAULT_PUBLISH_ARTIFACT_MAX_BYTES
+    publish_placeholder_timeout_seconds: float = DEFAULT_PUBLISH_PLACEHOLDER_TIMEOUT_SECONDS
     hash_probe_seconds: float = DEFAULT_HASH_PROBE_SECONDS
 
 
@@ -977,6 +1061,12 @@ def resolve_scan_config() -> ScanConfig:
             "JIUWENSWARM_ASSET_SCAN_PUBLISH_ARTIFACT_MAX_BYTES",
             DEFAULT_PUBLISH_ARTIFACT_MAX_BYTES,
             0,
+        ),
+        publish_placeholder_timeout_seconds=_section_or_env_float(
+            section,
+            "publish_placeholder_timeout_seconds",
+            "JIUWENSWARM_ASSET_SCAN_PUBLISH_PLACEHOLDER_TIMEOUT",
+            DEFAULT_PUBLISH_PLACEHOLDER_TIMEOUT_SECONDS,
         ),
         hash_probe_seconds=_section_or_env_float(
             section,
@@ -1353,7 +1443,12 @@ class SkillScanChannel:
 
     @staticmethod
     async def _terminate_process(proc: Any) -> None:
-        """Terminate the child's process group, escalate to kill, and reap it."""
+        """Terminate the child's process group, escalate to kill, and reap it.
+
+        The group SIGKILL/taskkill escalation always runs — even if the leader
+        already exited (returncode set) — so SIGTERM-ignoring grandchildren that
+        keep the inherited pipes open cannot survive a CLI timeout.
+        """
 
         if proc is None:
             return
@@ -1378,35 +1473,32 @@ class SkillScanChannel:
                 await asyncio.wait_for(proc.wait(), timeout=1.5)
             except Exception:  # noqa: BLE001
                 pass
-            # Even when the leader already exited, grandchildren in its process
-            # group may ignore SIGTERM; always escalate with a group SIGKILL
-            # (taskkill /T covers the Windows process tree).
-            killed = False
-            if is_posix and pid:
-                try:
-                    os.killpg(int(pid), signal.SIGKILL)
-                    killed = True
-                except (ProcessLookupError, PermissionError, OSError):
-                    killed = False
-            elif os.name == "nt" and pid:
-                try:
-                    subprocess.run(
-                        ["taskkill", "/T", "/F", "/PID", str(pid)],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=3.0,
-                        check=False,
-                    )
-                    killed = True
-                except Exception:  # noqa: BLE001
-                    killed = False
-            if proc.returncode is None and not killed:
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-                except Exception:  # noqa: BLE001
-                    pass
+        killed = False
+        if is_posix and pid:
+            try:
+                os.killpg(int(pid), signal.SIGKILL)
+                killed = True
+            except (ProcessLookupError, PermissionError, OSError):
+                killed = False
+        elif os.name == "nt" and pid:
+            try:
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3.0,
+                    check=False,
+                )
+                killed = True
+            except Exception:  # noqa: BLE001
+                killed = False
+        if proc.returncode is None and not killed:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            except Exception:  # noqa: BLE001
+                pass
         try:
             await asyncio.wait_for(proc.wait(), timeout=2.0)
         except Exception:  # noqa: BLE001
@@ -2054,6 +2146,9 @@ class AssetScanService:
         self._queued_scan_keys: set[str] = set()
         self._queued_publish_keys: set[str] = set()
         self._publish_pending_overlay: dict[str, dict[str, Any]] = {}
+        self._deferred_publish: dict[str, dict[str, Any]] = {}
+        self._deferred_publish_worker: asyncio.Task | None = None
+        self._publish_overlay_keep: set[str] = set()
         self._tasks: set[asyncio.Task] = set()
         self._running = False
         self._pending_trigger: str | None = None
@@ -2429,22 +2524,23 @@ class AssetScanService:
         data = self.ledger.snapshot()
         records = data.get("records", {}) if isinstance(data.get("records"), dict) else {}
         protected: set[Path] = set()
-        superseded_tokens: set[str] = set()
-        terminal_tokens: set[str] = set()
+        superseded_paths: set[Path] = set()
+        terminal_paths: set[Path] = set()
         for rec in records.values():
             if not isinstance(rec, dict) or rec.get("root_id") != PUBLISH_ROOT_ID:
                 continue
             token = str(rec.get("source_artifact_sha256") or "")
             if not token:
                 continue
+            artifact_path = self._publish_artifact_path(token)
             if rec.get("superseded"):
-                superseded_tokens.add(token)
+                superseded_paths.add(artifact_path)
                 continue
             status = str(rec.get("status") or "")
             if status == "pending" or (status in _RETRYABLE_STATUSES and not rec.get("retry_exhausted")):
-                protected.add(self._publish_artifact_path(token))
+                protected.add(artifact_path)
             else:
-                terminal_tokens.add(token)
+                terminal_paths.add(artifact_path)
         try:
             entries = [child for child in root.iterdir() if child.is_file() and not child.is_symlink()]
         except OSError:
@@ -2458,12 +2554,11 @@ class AssetScanService:
                 st = path.stat()
             except OSError:
                 continue
-            token = path.stem
             if path in protected:
                 total += st.st_size
                 continue
             age = now - st.st_mtime
-            if token in superseded_tokens or token in terminal_tokens or (ttl > 0 and age >= ttl):
+            if path in superseded_paths or path in terminal_paths or (ttl > 0 and age >= ttl):
                 try:
                     path.unlink()
                     removed += 1
@@ -2881,6 +2976,41 @@ class AssetScanService:
         except OSError:
             pass
 
+    def _cleanup_publish_artifact_if_unused(
+        self,
+        asset_kind: str,
+        asset_id: str,
+        token: str,
+        path: Path,
+    ) -> None:
+        """Delete terminal artifact bytes unless another live record shares the path.
+
+        Multiple versions of the same content share the sha-derived path; a
+        terminal record must not unlink bytes a still-pending/retryable record
+        of another version needs for retry/heal.
+        """
+
+        try:
+            data = self.ledger.snapshot()
+            records = data.get("records", {}) if isinstance(data.get("records"), dict) else {}
+            for rec in records.values():
+                if not isinstance(rec, dict) or rec.get("root_id") != PUBLISH_ROOT_ID:
+                    continue
+                if rec.get("asset_kind") == asset_kind and rec.get("asset_id") == asset_id:
+                    continue
+                other_token = str(rec.get("source_artifact_sha256") or "")
+                if not other_token or self._publish_artifact_path(other_token) != path:
+                    continue
+                if rec.get("superseded"):
+                    continue
+                status = str(rec.get("status") or "")
+                if status == "pending" or (status in _RETRYABLE_STATUSES and not rec.get("retry_exhausted")):
+                    return
+        except Exception:  # noqa: BLE001 - cannot verify; keep bytes rather than risk breaking retry
+            logger.debug("[asset-scan] publish artifact cleanup protection check failed", exc_info=True)
+            return
+        self._cleanup_publish_artifact(path)
+
     @staticmethod
     def _publish_terminal(status: str, retry_fields: Mapping[str, Any]) -> bool:
         if status == "pending":
@@ -2912,14 +3042,29 @@ class AssetScanService:
         pseudo: DiscoveredAsset,
         fields: Mapping[str, Any],
         pending_fields: Mapping[str, Any],
-    ) -> bool:
-        """Write the pending placeholder and supersede older versions under the normal lock."""
+        *,
+        timeout: float = DEFAULT_PUBLISH_PLACEHOLDER_TIMEOUT_SECONDS,
+    ) -> str:
+        """Write the pending placeholder; returns ok/timeout/superseded/stale."""
 
         token = str(fields.get("source_artifact_sha256") or "")
         try:
             req_ts = float(fields.get("publish_requested_at_ts") or 0.0)
         except (TypeError, ValueError):
             req_ts = 0.0
+        request_id = str(fields.get("publish_request_id") or "")
+        if not request_id:
+            request_id = uuid.uuid4().hex
+            if isinstance(fields, dict):
+                fields["publish_request_id"] = request_id
+        try:
+            request_seq = int(fields.get("publish_request_seq") or 0)
+        except (TypeError, ValueError):
+            request_seq = 0
+        if request_seq <= 0:
+            request_seq = _next_publish_seq()
+            if isinstance(fields, dict):
+                fields["publish_request_seq"] = request_seq
         merged = {**dict(fields), **dict(pending_fields)}
         return self.ledger.begin_publish_record(
             pseudo.asset_kind,
@@ -2929,7 +3074,278 @@ class AssetScanService:
             token,
             req_ts,
             merged,
+            request_id=request_id,
+            request_seq=request_seq,
+            timeout=timeout,
         )
+
+    def _ensure_publish_overlay_pending(
+        self,
+        pseudo: DiscoveredAsset,
+        fields: Mapping[str, Any],
+        cfg: ScanConfig,
+        *,
+        reason: str = "publish_artifact_pending",
+    ) -> dict[str, Any]:
+        """Keep the pending overlay visible while the ledger writer lock is busy."""
+
+        key = self.ledger._key(pseudo.asset_kind, pseudo.root_id, pseudo.asset_id)
+        existing = self._publish_pending_overlay.get(key)
+        if isinstance(existing, dict) and isinstance(existing.get("summary"), dict):
+            return existing["summary"]
+        try:
+            req_ts = float(fields.get("publish_requested_at_ts") or 0.0)
+        except (TypeError, ValueError):
+            req_ts = 0.0
+        try:
+            req_seq = int(fields.get("publish_request_seq") or 0)
+        except (TypeError, ValueError):
+            req_seq = 0
+        now_iso = _iso_from_ts(req_ts) if req_ts > 0 else _now_iso()
+        summary = {
+            "requested": cfg.requested,
+            "enabled": cfg.enabled,
+            "effective": cfg.effective,
+            "scan_status": "pending",
+            "scan_reason": reason,
+            "risk_level": "unknown",
+            "coverage_level": "partial",
+            "scanner_source": "none",
+            "scan_profile": pseudo.scan_profile,
+            "flow_used": "",
+            "retry_count": int(fields.get("retry_count") or 0),
+            "next_retry_at": "",
+            "retry_exhausted": False,
+            "findings_summary": {"count": 0, "by_severity": {}, "risks": []},
+            "audit_ref": "",
+            "updated_at": now_iso,
+        }
+        self._publish_pending_overlay[key] = {
+            "summary": summary,
+            "asset_kind": pseudo.asset_kind,
+            "name": pseudo.name,
+            "requested_at_ts": req_ts,
+            "requested_seq": req_seq,
+        }
+        return summary
+
+    def _mark_publish_overlay_failed(
+        self,
+        pseudo: DiscoveredAsset,
+        fields: Mapping[str, Any],
+        cfg: ScanConfig,
+        *,
+        reason: str,
+    ) -> None:
+        """Mark the in-memory publish overlay failed when deferred retry gives up."""
+
+        summary = dict(self._ensure_publish_overlay_pending(pseudo, fields, cfg))
+        summary.update(
+            {
+                "scan_status": "failed",
+                "scan_reason": reason,
+                "risk_level": "unknown",
+                "coverage_level": "partial",
+                "retry_exhausted": True,
+                "updated_at": _now_iso(),
+            }
+        )
+        key = self.ledger._key(pseudo.asset_kind, pseudo.root_id, pseudo.asset_id)
+        entry = self._publish_pending_overlay.get(key)
+        if isinstance(entry, dict):
+            entry = dict(entry)
+            entry["summary"] = summary
+            self._publish_pending_overlay[key] = entry
+        self._publish_overlay_keep.add(key)
+
+    @staticmethod
+    def _publish_placeholder_attempt_timeout(cfg: ScanConfig) -> float:
+        # One short lock attempt in the task; a busy lock defers to the worker
+        # instead of holding an in-flight slot / worker thread for 30s x retries.
+        return min(0.5, max(0.01, float(cfg.publish_placeholder_timeout_seconds)))
+
+    async def _establish_publish_placeholder(
+        self,
+        pseudo: DiscoveredAsset,
+        fields: dict[str, Any],
+        pending_fields: dict[str, Any],
+        cfg: ScanConfig,
+        key: str,
+        artifact_bytes: bytes,
+        retry_count_before: int,
+    ) -> str:
+        """Write the pending placeholder once; on busy lock defer to the worker.
+
+        Returns ``ok``, ``superseded``, ``stale``, ``deferred`` or ``overflow``.
+        On lock timeout/IO error the overlay stays visible and the job is handed
+        to the bounded deferred retry worker so the publish scan is never
+        silently dropped.
+        """
+
+        timeout = self._publish_placeholder_attempt_timeout(cfg)
+        status = await asyncio.to_thread(
+            self._ensure_publish_placeholder,
+            pseudo,
+            fields,
+            pending_fields,
+            timeout=timeout,
+        )
+        if status not in {PUBLISH_BEGIN_TIMEOUT, PUBLISH_BEGIN_IO_ERROR}:
+            return status
+        self._ensure_publish_overlay_pending(pseudo, fields, cfg)
+        total_bytes = sum(
+            len(entry.get("artifact_bytes") or b"")
+            for entry in self._deferred_publish.values()
+            if isinstance(entry, dict)
+        )
+        if (
+            len(self._deferred_publish) >= DEFAULT_PUBLISH_DEFERRED_MAX_ENTRIES
+            or total_bytes + len(artifact_bytes) > DEFAULT_PUBLISH_DEFERRED_MAX_BYTES
+        ):
+            logger.warning(
+                "[asset-scan] deferred publish queue full; marking %s failed",
+                pseudo.asset_id,
+            )
+            self._mark_publish_overlay_failed(
+                pseudo,
+                fields,
+                cfg,
+                reason="publish_artifact_lock_timeout",
+            )
+            return "overflow"
+        now_mono = time.monotonic()
+        self._deferred_publish[key] = {
+            "pseudo": pseudo,
+            "artifact_bytes": artifact_bytes,
+            "fields": dict(fields),
+            "pending_fields": dict(pending_fields),
+            "cfg": cfg,
+            "key": key,
+            "retry_count_before": retry_count_before,
+            "attempts": 0,
+            "backoff": 0.2,
+            "next_try_mono": now_mono + 0.2,
+            "expire_mono": now_mono + 600.0,
+        }
+        self._ensure_deferred_publish_worker()
+        return "deferred"
+
+    def _ensure_deferred_publish_worker(self) -> None:
+        task = self._deferred_publish_worker
+        if task is not None and not task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(
+            self._run_deferred_publish_worker(), name="asset-scan-publish-deferred"
+        )
+        self._deferred_publish_worker = task
+        self._tasks.add(task)
+
+    async def _run_deferred_publish_worker(self) -> None:
+        try:
+            while self._deferred_publish:
+                now_mono = time.monotonic()
+                due = [
+                    float(entry.get("next_try_mono") or 0.0)
+                    for entry in self._deferred_publish.values()
+                    if isinstance(entry, dict)
+                ]
+                sleep_for = min(due) - now_mono if due else 0.2
+                await asyncio.sleep(min(0.5, max(0.01, sleep_for)))
+                now_mono = time.monotonic()
+                for key, entry in list(self._deferred_publish.items()):
+                    if not isinstance(entry, dict) or self._deferred_publish.get(key) is not entry:
+                        continue
+                    if now_mono < float(entry.get("next_try_mono") or 0.0):
+                        continue
+                    cfg = entry["cfg"]
+                    pseudo = entry["pseudo"]
+                    fields = entry["fields"]
+                    try:
+                        status = await asyncio.to_thread(
+                            self._ensure_publish_placeholder,
+                            pseudo,
+                            fields,
+                            entry["pending_fields"],
+                            timeout=self._publish_placeholder_attempt_timeout(cfg),
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001 - keep bounded retry; never kill worker loop
+                        logger.warning(
+                            "[asset-scan] deferred publish placeholder error for %s",
+                            pseudo.asset_id,
+                            exc_info=True,
+                        )
+                        status = PUBLISH_BEGIN_IO_ERROR
+                    if status == PUBLISH_BEGIN_OK:
+                        self._deferred_publish.pop(key, None)
+                        self._publish_overlay_keep.discard(key)
+                        if key in self._publish_tasks or key in self._queued_publish_keys:
+                            self._publish_pending_overlay.pop(key, None)
+                            continue
+                        if self._active_slots() >= max(1, int(cfg.max_inflight_scans)):
+                            self._publish_queue.append(
+                                (
+                                    pseudo,
+                                    entry["artifact_bytes"],
+                                    fields,
+                                    cfg,
+                                    key,
+                                    int(entry.get("retry_count_before") or 0),
+                                )
+                            )
+                            self._queued_publish_keys.add(key)
+                        else:
+                            self._start_publish_task(
+                                pseudo,
+                                entry["artifact_bytes"],
+                                fields,
+                                cfg,
+                                key,
+                                int(entry.get("retry_count_before") or 0),
+                            )
+                    elif status in {PUBLISH_BEGIN_SUPERSEDED, PUBLISH_BEGIN_STALE}:
+                        self._deferred_publish.pop(key, None)
+                        self._publish_overlay_keep.discard(key)
+                        self._publish_pending_overlay.pop(key, None)
+                    else:
+                        entry["attempts"] = int(entry.get("attempts") or 0) + 1
+                        if (
+                            entry["attempts"] >= DEFAULT_PUBLISH_DEFERRED_MAX_ATTEMPTS
+                            or now_mono >= float(entry.get("expire_mono") or 0.0)
+                        ):
+                            self._deferred_publish.pop(key, None)
+                            logger.warning(
+                                "[asset-scan] deferred publish placeholder gave up for %s (%s)",
+                                pseudo.asset_id,
+                                status,
+                            )
+                            self._mark_publish_overlay_failed(
+                                pseudo,
+                                fields,
+                                cfg,
+                                reason="publish_artifact_lock_timeout",
+                            )
+                        else:
+                            backoff = min(
+                                DEFAULT_PUBLISH_DEFERRED_BACKOFF_MAX_SECONDS,
+                                max(0.2, float(entry.get("backoff") or 0.2) * 2),
+                            )
+                            entry["backoff"] = backoff
+                            entry["next_try_mono"] = time.monotonic() + backoff
+        except asyncio.CancelledError:
+            raise
+        finally:
+            self._deferred_publish_worker = None
+            if self._deferred_publish:
+                try:
+                    self._ensure_deferred_publish_worker()
+                except RuntimeError:
+                    pass
 
     async def _run_publish_scan(
         self,
@@ -2989,12 +3405,18 @@ class AssetScanService:
         try:
             # Placeholder first (so prune sees the active token) and size check
             # before touching disk: oversize artifacts are never written.
-            if not await asyncio.to_thread(
-                self._ensure_publish_placeholder,
+            placeholder_status = await self._establish_publish_placeholder(
                 pseudo,
                 fields,
                 _pending_fields(reason="publish_artifact_pending"),
-            ):
+                cfg,
+                key,
+                artifact_bytes,
+                retry_count_before,
+            )
+            if placeholder_status != PUBLISH_BEGIN_OK:
+                # superseded/stale -> drop; deferred -> overlay kept and worker
+                # will persist pending + start the scan once the lock is free.
                 return
             if len(artifact_bytes) > cfg.max_archive_bytes:
                 raise ScanLimitError("archive_too_large")
@@ -3028,7 +3450,13 @@ class AssetScanService:
                 }
             )
             if applied and self._publish_terminal(status, retry_fields):
-                await asyncio.to_thread(self._cleanup_publish_artifact, artifact_path)
+                await asyncio.to_thread(
+                    self._cleanup_publish_artifact_if_unused,
+                    asset_kind,
+                    asset_id,
+                    token,
+                    artifact_path,
+                )
         except asyncio.CancelledError:
             raise
         except (ScanLimitError, SymlinkRejectedError) as exc:
@@ -3050,7 +3478,13 @@ class AssetScanService:
                 }
             )
             if applied:
-                await asyncio.to_thread(self._cleanup_publish_artifact, artifact_path)
+                await asyncio.to_thread(
+                    self._cleanup_publish_artifact_if_unused,
+                    asset_kind,
+                    asset_id,
+                    token,
+                    artifact_path,
+                )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[asset-scan] publish artifact scan failed for %s: %s", asset_id, exc, exc_info=True)
             retry_fields = self._retry_fields("failed", retry_count_before, cfg)
@@ -3071,7 +3505,13 @@ class AssetScanService:
                 }
             )
             if applied and self._publish_terminal("failed", retry_fields):
-                await asyncio.to_thread(self._cleanup_publish_artifact, artifact_path)
+                await asyncio.to_thread(
+                    self._cleanup_publish_artifact_if_unused,
+                    asset_kind,
+                    asset_id,
+                    token,
+                    artifact_path,
+                )
 
     async def _run_publish_job(
         self,
@@ -3138,7 +3578,8 @@ class AssetScanService:
     def _on_publish_done(self, key: str, task: asyncio.Task) -> None:
         if self._publish_tasks.get(key) is task:
             self._publish_tasks.pop(key, None)
-            self._publish_pending_overlay.pop(key, None)
+            if key not in self._deferred_publish and key not in self._publish_overlay_keep:
+                self._publish_pending_overlay.pop(key, None)
         self._tasks.discard(task)
         self._drain_queues()
 
@@ -3295,7 +3736,13 @@ class AssetScanService:
             if action.get("action") == "update":
                 status = str(update_fields.get("status") or "")
                 if self._publish_terminal(status, update_fields):
-                    await asyncio.to_thread(self._cleanup_publish_artifact, artifact_path)
+                    await asyncio.to_thread(
+                        self._cleanup_publish_artifact_if_unused,
+                        str(rec.get("asset_kind") or ""),
+                        str(rec.get("asset_id") or ""),
+                        token,
+                        artifact_path,
+                    )
                 continue
             fields = {
                 "name": rec.get("name") or rec.get("asset_id"),
@@ -3307,6 +3754,8 @@ class AssetScanService:
                 "publish_artifact_path": str(artifact_path),
                 "publish_artifact_size": rec.get("publish_artifact_size") or 0,
                 "publish_requested_at_ts": rec.get("publish_requested_at_ts") or time.time(),
+                "publish_request_seq": rec.get("publish_request_seq") or 0,
+                "publish_request_id": rec.get("publish_request_id") or "",
             }
             pseudo = DiscoveredAsset(
                 asset_kind=str(rec["asset_kind"]),
@@ -3557,7 +4006,11 @@ class AssetScanService:
         )
         fields = self._publish_fields(pseudo, source_artifact_sha256, version=version, trigger=trigger)
         now_ts = time.time()
+        request_id = uuid.uuid4().hex
+        request_seq = _next_publish_seq()
         fields["publish_requested_at_ts"] = now_ts
+        fields["publish_request_seq"] = request_seq
+        fields["publish_request_id"] = request_id
         fields["publish_artifact_size"] = len(artifact_bytes)
         now_iso = _iso_from_ts(now_ts)
         key = self.ledger._key(asset_kind, root_id, asset_id)
@@ -3566,6 +4019,10 @@ class AssetScanService:
             old = self._publish_tasks.pop(key, None)
             if old is not None and not old.done():
                 old.cancel()
+            replaced = True
+        self._publish_overlay_keep.discard(key)
+        if key in self._deferred_publish:
+            self._deferred_publish.pop(key, None)
             replaced = True
         if key in self._queued_publish_keys:
             self._publish_queue = [
@@ -3630,6 +4087,8 @@ class AssetScanService:
                 source_artifact_sha256,
                 now_ts,
                 placeholder_fields,
+                request_id=request_id,
+                request_seq=request_seq,
                 timeout=0.02,
             )
         except Exception:  # noqa: BLE001
@@ -3639,6 +4098,7 @@ class AssetScanService:
             "asset_kind": asset_kind,
             "name": name,
             "requested_at_ts": now_ts,
+            "requested_seq": request_seq,
         }
         if queued:
             self._publish_queue.append(
@@ -3874,6 +4334,7 @@ class AssetScanService:
         name: str,
         *,
         cfg: ScanConfig | None = None,
+        include_risks: bool = True,
     ) -> dict[str, Any] | None:
         if asset_kind not in SUPPORTED_ASSET_KINDS:
             return None
@@ -3883,6 +4344,7 @@ class AssetScanService:
             return None
         record = self.ledger.find_publish_record(asset_kind, raw_name)
         overlay_entry: dict[str, Any] | None = None
+        overlay_key: tuple[float, int] = (0.0, 0)
         for entry in list(self._publish_pending_overlay.values()):
             if not isinstance(entry, dict):
                 continue
@@ -3890,23 +4352,25 @@ class AssetScanService:
                 continue
             if not self.ledger._publish_name_matches(raw_name, {"asset_id": f"{entry.get('name') or ''}@"}):
                 continue
-            if overlay_entry is None or float(entry.get("requested_at_ts") or 0.0) > float(
-                overlay_entry.get("requested_at_ts") or 0.0
-            ):
+            try:
+                entry_key = (
+                    float(entry.get("requested_at_ts") or 0.0),
+                    int(entry.get("requested_seq") or 0),
+                )
+            except (TypeError, ValueError):
+                entry_key = (0.0, 0)
+            if overlay_entry is None or entry_key > overlay_key:
                 overlay_entry = entry
-        try:
-            record_ts = float((record or {}).get("publish_requested_at_ts") or 0.0)
-        except (TypeError, ValueError):
-            record_ts = 0.0
-        overlay_ts = float((overlay_entry or {}).get("requested_at_ts") or 0.0)
+                overlay_key = entry_key
+        record_key = self.ledger._publish_order_key(record or {})
         record_is_pending = str((record or {}).get("status") or "") == "pending"
         if overlay_entry is not None and (
-            record is None or overlay_ts > record_ts or (overlay_ts == record_ts and record_is_pending)
+            record is None or overlay_key > record_key or (overlay_key == record_key and record_is_pending)
         ):
             return dict(overlay_entry.get("summary") or {})
         if record is None:
             return None
-        return self._summary_from_record(resolved_cfg, record)
+        return self._summary_from_record(resolved_cfg, record, include_risks=include_risks)
 
 
 def mod_profile_for(asset_kind: str) -> str:
@@ -3991,13 +4455,16 @@ def attach_publish_scan_fields(
     *,
     service: AssetScanService | None = None,
     cfg: ScanConfig | None = None,
+    include_risks: bool = True,
 ) -> dict[str, Any]:
     """Attach the newest publish-root scan summary (if any) to an asset payload."""
 
     if not isinstance(payload, dict):
         return payload
     svc = service or get_scan_service()
-    summary = svc.get_publish_summary(asset_kind, asset_id, cfg=cfg)
+    summary = svc.get_publish_summary(
+        asset_kind, asset_id, cfg=cfg, include_risks=include_risks
+    )
     if summary is not None:
         payload["publish_scan"] = summary
     return payload

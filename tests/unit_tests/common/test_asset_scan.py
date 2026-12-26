@@ -1097,9 +1097,10 @@ def test_reconcile_keeps_event_loop_heartbeat_and_batches_ledger_writes(tmp_path
     counts, ticks = asyncio.run(run())
     assert counts["scheduled"] == 4
     assert ticks >= 10, f"event loop was blocked during reconcile: ticks={ticks}"
-    # One batch write for all pending records in reconcile + one coalesced
-    # completion flush, not O(N) whole-ledger rewrites.
-    assert writes["n"] <= 2, writes
+    # One batch write for all pending records in reconcile + coalesced
+    # completion flushes (a bounded retry can add one more under parallel load),
+    # not O(N) whole-ledger rewrites.
+    assert writes["n"] <= 4, writes
 
 
 def test_schedule_reconcile_coalesces_burst_and_works_from_worker_thread(tmp_path: Path):
@@ -2038,26 +2039,33 @@ def test_publish_artifacts_prune_protects_active_and_respects_ttl_budget(tmp_pat
         os.utime(path, (now - age, now - age))
         return path
 
-    active = put("active-token", b"AAAA")
-    retry = put("retry-token", b"BBBB")
-    superseded = put("super-token", b"SSSS")
-    old = put("old-token", b"OOOO", age=7200)
-    fresh_a = put("fresh-a", b"CCCCCC", age=200)
-    fresh_b = put("fresh-b", b"DDDDDD", age=100)
+    active_token = "a" * 64
+    retry_token = "b" * 64
+    super_token = "c" * 64
+    old_token = "d" * 64
+    fresh_a_token = "e" * 64
+    fresh_b_token = "f" * 64
+    terminal_token = "1" * 64
+    active = put(active_token, b"AAAA")
+    retry = put(retry_token, b"BBBB")
+    superseded = put(super_token, b"SSSS")
+    old = put(old_token, b"OOOO", age=7200)
+    fresh_a = put(fresh_a_token, b"CCCCCC", age=200)
+    fresh_b = put(fresh_b_token, b"DDDDDD", age=100)
     svc.ledger.upsert_record(ASSET_KIND_SKILL, "publish", "active@1", {
-        "name": "active", "source_artifact_sha256": "active-token", "status": "pending",
+        "name": "active", "source_artifact_sha256": active_token, "status": "pending",
     })
     svc.ledger.upsert_record(ASSET_KIND_SKILL, "publish", "retry@1", {
-        "name": "retry", "source_artifact_sha256": "retry-token", "status": "failed",
+        "name": "retry", "source_artifact_sha256": retry_token, "status": "failed",
         "retry_count": 1, "retry_exhausted": False,
     })
     svc.ledger.upsert_record(ASSET_KIND_SKILL, "publish", "super@1", {
-        "name": "super", "source_artifact_sha256": "super-token", "status": "passed",
+        "name": "super", "source_artifact_sha256": super_token, "status": "passed",
         "superseded": True,
     })
-    terminal_leftover = put("terminal-token", b"TTTT")
+    terminal_leftover = put(terminal_token, b"TTTT")
     svc.ledger.upsert_record(ASSET_KIND_SKILL, "publish", "term@1", {
-        "name": "term", "source_artifact_sha256": "terminal-token", "status": "passed",
+        "name": "term", "source_artifact_sha256": terminal_token, "status": "passed",
     })
     removed = svc.cleanup_publish_artifacts(ttl_seconds=3600, max_total_bytes=1024 * 1024)
     assert removed == 3
@@ -2111,7 +2119,9 @@ def test_publish_latest_order_uses_requested_ts_and_supersedes_old_versions(tmp_
     assert second["audit_ref"] == "ok-v2"
     assert calls == ["demo@1.0.0", "demo@2.0.0"]  # old version never self-healed/retried
     v1 = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "demo@1.0.0")
-    assert v1["superseded"] is True and v1["superseded_by"] == "tok-v2"
+    v2 = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "demo@2.0.0")
+    assert v1["superseded"] is True
+    assert v1["superseded_by"] == v2["publish_request_id"] != "tok-v2"
     assert not svc._publish_artifact_path("tok-v1").exists()
 
 
@@ -2405,7 +2415,9 @@ def test_superseded_queued_publish_never_resurrects_or_scans(tmp_path: Path):
             artifact_bytes=_make_zip({"SKILL.md": b"v2"}), source_artifact_sha256="tok-v2", version="2.0.0",
         )
         v1 = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "demo@1.0.0")
-        assert v1["superseded"] is True and v1["superseded_by"] == "tok-v2"
+        v2 = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "demo@2.0.0")
+        assert v1["superseded"] is True
+        assert v1["superseded_by"] == v2["publish_request_id"] != "tok-v2"
         release.set()
         await svc.wait_idle(timeout=3.0)
         summary = svc.get_publish_summary(ASSET_KIND_SKILL, "demo")
@@ -2452,3 +2464,276 @@ def test_exhausted_publish_reason_preserved_across_restart_reconcile(tmp_path: P
     assert rec2["scan_reason"] == "original-boom"
     assert rec2["retry_exhausted"] is True
     assert calls_after == []
+
+
+def test_publish_lock_timeout_keeps_overlay_and_completes_after_lock_release(tmp_path: Path):
+    import fcntl
+
+    svc = _service(
+        tmp_path,
+        [],
+        lambda *_: _clean_payload("ok-after-lock"),
+        cfg=_cfg(publish_placeholder_timeout_seconds=0.05),
+    )
+
+    async def run():
+        lock_path = svc.ledger.lock_path
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        holder = lock_path.open("a+", encoding="utf-8")
+        fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+        try:
+            summary = await svc.enqueue_publish_artifact_scan(
+                asset_kind=ASSET_KIND_SKILL,
+                asset_id="locked@1.0.0",
+                name="locked",
+                artifact_bytes=_make_zip({"SKILL.md": b"lock"}),
+                source_artifact_sha256="a" * 64,
+                version="1.0.0",
+            )
+            assert summary["scan_status"] == "pending"
+            deadline = time.monotonic() + 3.0
+            while not svc._deferred_publish and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+            assert svc._deferred_publish, "lock timeout should defer instead of dropping the scan"
+            mid = svc.get_publish_summary(ASSET_KIND_SKILL, "locked")
+            assert mid is not None and mid["scan_status"] == "pending"
+            assert svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "locked@1.0.0") is None
+            fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
+        finally:
+            holder.close()
+        await svc.wait_idle(timeout=8.0)
+        final = svc.get_publish_summary(ASSET_KIND_SKILL, "locked")
+        record = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "locked@1.0.0")
+        return mid, final, record
+
+    mid, final, record = asyncio.run(run())
+    assert mid["scan_status"] == "pending"
+    assert final is not None and final["scan_status"] == "passed"
+    assert final["audit_ref"] == "ok-after-lock"
+    assert record is not None and record["status"] == "passed"
+    assert record["superseded"] is False
+
+
+def test_publish_same_token_different_versions_and_rollback_supersede(tmp_path: Path):
+    calls: list[str] = []
+
+    def scanner(asset, *_a):
+        calls.append(asset.asset_id)
+        return _clean_payload(f"ok-{asset.asset_id}")
+
+    svc = _service(tmp_path, [], scanner, cfg=_cfg())
+    same_token = "b" * 64
+
+    async def run():
+        await svc.enqueue_publish_artifact_scan(
+            asset_kind=ASSET_KIND_SKILL, asset_id="roll@1.0.0", name="roll",
+            artifact_bytes=_make_zip({"SKILL.md": b"same"}), source_artifact_sha256=same_token, version="1.0.0",
+        )
+        await svc.wait_idle(timeout=3.0)
+        await svc.enqueue_publish_artifact_scan(
+            asset_kind=ASSET_KIND_SKILL, asset_id="roll@2.0.0", name="roll",
+            artifact_bytes=_make_zip({"SKILL.md": b"same"}), source_artifact_sha256=same_token, version="2.0.0",
+        )
+        await svc.wait_idle(timeout=3.0)
+        v1 = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "roll@1.0.0")
+        v2 = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "roll@2.0.0")
+        first, second = v1, v2
+        # Re-publish the older version with a new request (rollback): allowed and supersedes v2.
+        await svc.enqueue_publish_artifact_scan(
+            asset_kind=ASSET_KIND_SKILL, asset_id="roll@1.0.0", name="roll",
+            artifact_bytes=_make_zip({"SKILL.md": b"same"}), source_artifact_sha256=same_token, version="1.0.0",
+        )
+        await svc.wait_idle(timeout=3.0)
+        v1_again = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "roll@1.0.0")
+        v2_after = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "roll@2.0.0")
+        summary = svc.get_publish_summary(ASSET_KIND_SKILL, "roll")
+        return first, second, v1_again, v2_after, summary
+
+    first, second, v1_again, v2_after, summary = asyncio.run(run())
+    assert first["superseded"] is True
+    assert first["superseded_by"] == second["publish_request_id"] != same_token
+    assert v1_again["superseded"] is False
+    assert v2_after["superseded"] is True
+    assert v2_after["superseded_by"] == v1_again["publish_request_id"] != same_token
+    assert summary is not None and summary["audit_ref"] == "ok-roll@1.0.0"
+    assert calls == ["roll@1.0.0", "roll@2.0.0", "roll@1.0.0"]
+
+
+def test_publish_same_requested_ts_uses_monotonic_seq_and_rejects_stale_order(tmp_path: Path):
+    svc = _service(tmp_path, [], lambda *_: _clean_payload())
+    ledger = svc.ledger
+    ts = 1000.0
+    assert ledger.begin_publish_record(
+        ASSET_KIND_SKILL, "publish", "tie@1", "tie", "t1" * 21 + "t", ts,
+        {"status": "passed", "audit_ref": "first"},
+        request_id="req-1", request_seq=1,
+    ) == mod.PUBLISH_BEGIN_OK
+    assert ledger.begin_publish_record(
+        ASSET_KIND_SKILL, "publish", "tie@2", "tie", "t2" * 21 + "t", ts,
+        {"status": "passed", "audit_ref": "second"},
+        request_id="req-2", request_seq=2,
+    ) == mod.PUBLISH_BEGIN_OK
+    newest = ledger.find_publish_record(ASSET_KIND_SKILL, "tie")
+    assert newest is not None and newest["asset_id"] == "tie@2" and newest["audit_ref"] == "second"
+    assert ledger.get_record(ASSET_KIND_SKILL, "publish", "tie@1")["superseded_by"] == "req-2"
+    # Stale retry of the older same-key record cannot resurrect it.
+    assert ledger.begin_publish_record(
+        ASSET_KIND_SKILL, "publish", "tie@1", "tie", "t1" * 21 + "t", ts,
+        {"status": "passed", "audit_ref": "stale-retry"},
+        request_id="req-1", request_seq=1,
+    ) == mod.PUBLISH_BEGIN_SUPERSEDED
+    # Out-of-order older request for a new version is stale and must not supersede newer.
+    assert ledger.begin_publish_record(
+        ASSET_KIND_SKILL, "publish", "tie@0", "tie", "t0" * 21 + "t", ts,
+        {"status": "passed", "audit_ref": "ancient"},
+        request_id="req-0", request_seq=0,
+    ) == mod.PUBLISH_BEGIN_STALE
+    newest = ledger.find_publish_record(ASSET_KIND_SKILL, "tie")
+    assert newest is not None and newest["asset_id"] == "tie@2"
+    stale_tombstone = ledger.get_record(ASSET_KIND_SKILL, "publish", "tie@0")
+    assert stale_tombstone is not None
+    assert stale_tombstone["superseded"] is True and stale_tombstone["superseded_by"] == "req-2"
+    seqs = [mod._next_publish_seq() for _ in range(5)]
+    assert seqs == sorted(seqs) and len(set(seqs)) == 5
+
+
+def test_publish_scan_list_attach_omits_risk_details_but_detail_keeps_them(tmp_path: Path):
+    def scanner(*_a):
+        return {
+            "scan_id": "scan-finding",
+            "status": "completed",
+            "overall_risk_level": "medium",
+            "risks": [{"rule_id": "R1", "severity": "medium", "message": "m"}],
+            "audit_log": [{"stage": "regex_txt", "level": "info", "message": "ok"}],
+            "flow_used": "skill_v1_clean_flow",
+        }
+
+    svc = _service(tmp_path, [], scanner, cfg=_cfg())
+
+    async def run():
+        await svc.enqueue_publish_artifact_scan(
+            asset_kind=ASSET_KIND_SKILL, asset_id="risky@1.0.0", name="risky",
+            artifact_bytes=_make_zip({"SKILL.md": b"risky"}), source_artifact_sha256="c" * 64, version="1.0.0",
+        )
+        await svc.wait_idle(timeout=3.0)
+
+    asyncio.run(run())
+    set_scan_service(svc)
+    try:
+        detail = {"name": "risky"}
+        mod.attach_publish_scan_fields(detail, ASSET_KIND_SKILL, "risky")
+        assert detail["publish_scan"]["findings_summary"]["risks"]
+        listed = {"name": "risky"}
+        mod.attach_publish_scan_fields(listed, ASSET_KIND_SKILL, "risky", include_risks=False)
+        assert "risks" not in listed["publish_scan"]["findings_summary"]
+        assert listed["publish_scan"]["findings_summary"]["count"] >= 1
+    finally:
+        set_scan_service(None)
+
+
+def test_cli_timeout_kills_grandchild_after_leader_exits(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    grand_pid_file = tmp_path / "leader_exited_grand_pid.txt"
+    script = tmp_path / "leader_exits.py"
+    script.write_text(
+        "import subprocess, sys, time\n"
+        "if '--version' in sys.argv:\n"
+        "    raise SystemExit(0)\n"
+        "code = \"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); \"\n"
+        f"code += \"open({str(grand_pid_file)!r}, 'w').write(str(__import__('os').getpid())); time.sleep(30)\"\n"
+        "subprocess.Popen([sys.executable, '-c', code])\n"
+        "time.sleep(0.1)\n"
+        "raise SystemExit(0)\n",
+        encoding="utf-8",
+    )
+    channel = SkillScanChannel(cli_probe=lambda: True, cli_command=[sys.executable, str(script)])
+    outcome = asyncio.run(channel.scan(asset, _make_zip({"SKILL.md": b"x"}), _cfg(skillscan_url="", timeout_seconds=0.6)))
+    assert outcome.source == "none" and outcome.error and "cli_timeout" in outcome.error
+    deadline = time.monotonic() + 3.0
+    grand_pid = None
+    while time.monotonic() < deadline:
+        if grand_pid_file.exists() and grand_pid_file.read_text().strip():
+            grand_pid = int(grand_pid_file.read_text().strip())
+            break
+        time.sleep(0.05)
+    assert grand_pid is not None
+    alive = True
+    while time.monotonic() < deadline:
+        try:
+            os.kill(grand_pid, 0)
+        except ProcessLookupError:
+            alive = False
+            break
+        try:
+            stat_text = Path(f"/proc/{grand_pid}/stat").read_text()
+            if ") Z " in stat_text:
+                alive = False
+                break
+        except OSError:
+            alive = False
+            break
+        time.sleep(0.05)
+    if alive:
+        try:
+            os.kill(grand_pid, 9)
+        except OSError:
+            pass
+    assert not alive, "grandchild survived after leader exited and CLI timed out"
+
+
+def test_publish_same_token_terminal_cleanup_keeps_artifact_needed_by_other_version(tmp_path: Path):
+    started_v1 = asyncio.Event()
+    release_v1 = asyncio.Event()
+    token = "d" * 64
+
+    def scanner(asset, *_a):
+        async def run_one():
+            if asset.asset_id == "same@1.0.0":
+                started_v1.set()
+                await release_v1.wait()
+                return _clean_payload("v1-ok")
+            return {
+                "scan_id": "v2-fail",
+                "status": "failed",
+                "error": "transient",
+                "overall_risk_level": "unknown",
+                "risks": [],
+                "audit_log": [],
+            }
+        return run_one()
+
+    svc = _service(
+        tmp_path,
+        [],
+        scanner,
+        cfg=_cfg(retry_base_seconds=60.0, retry_max_attempts=3),
+    )
+
+    async def run():
+        await svc.enqueue_publish_artifact_scan(
+            asset_kind=ASSET_KIND_SKILL, asset_id="same@1.0.0", name="same",
+            artifact_bytes=_skill_zip(), source_artifact_sha256=token, version="1.0.0",
+        )
+        await asyncio.wait_for(started_v1.wait(), timeout=2.0)
+        await svc.enqueue_publish_artifact_scan(
+            asset_kind=ASSET_KIND_SKILL, asset_id="same@2.0.0", name="same",
+            artifact_bytes=_skill_zip(), source_artifact_sha256=token, version="2.0.0",
+        )
+        # Let v2 finish as retryable failure before releasing v1 to terminal success.
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            rec = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "same@2.0.0")
+            if rec is not None and rec.get("status") == "failed":
+                break
+            await asyncio.sleep(0.02)
+        release_v1.set()
+        await svc.wait_idle(timeout=3.0)
+        v1 = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "same@1.0.0")
+        v2 = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "same@2.0.0")
+        path = svc._publish_artifact_path(token)
+        return v1, v2, path.exists()
+
+    v1, v2, artifact_exists = asyncio.run(run())
+    assert v1 is not None and v1["status"] == "passed" and v1["superseded"] is True
+    assert v2 is not None and v2["status"] == "failed" and not v2.get("retry_exhausted")
+    assert artifact_exists, "v1 terminal cleanup must not delete bytes v2 needs for retry"

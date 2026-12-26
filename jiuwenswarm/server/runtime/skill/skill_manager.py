@@ -1935,7 +1935,9 @@ class SkillManager:
                 root_id=root_id,
                 include_risks=include_risks,
             )
-            attach_publish_scan_fields(meta, kind, name, cfg=cfg)
+            attach_publish_scan_fields(
+                meta, kind, name, cfg=cfg, include_risks=include_risks
+            )
         except Exception:  # noqa: BLE001 - scan metadata must never break list/detail
             logger.debug("[skills] attach asset scan fields failed", exc_info=True)
         return meta
