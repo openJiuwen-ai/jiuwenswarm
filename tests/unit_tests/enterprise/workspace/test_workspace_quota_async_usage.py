@@ -185,11 +185,35 @@ async def test_reconciler_updates_cache(monkeypatch, tmp_path: Path) -> None:
     async def _push(**kwargs):
         pushed.append(kwargs)
 
-    monkeypatch.setattr(ur, "_push_gateway_usage", _push)
+    monkeypatch.setattr(ur, "_report_gateway_usage", _push)
     entry = list_usage_reconcile_targets(min_interval_seconds=0)[0]
     await ur._reconcile_one(entry)
     assert get_cached_used(tmp_path) == 77
     assert pushed and pushed[0]["used_bytes"] == 77
+
+
+@pytest.mark.asyncio
+async def test_reconciler_reports_usage_without_writing_gateway_db(monkeypatch, tmp_path: Path) -> None:
+    from jiuwenswarm.enterprise.capabilities.workspace import usage_reconciler as ur
+
+    pushed: list[dict] = []
+
+    async def _send(msg):
+        pushed.append(msg)
+        return True
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.host_services.send_runtime_push",
+        _send,
+    )
+    await ur._report_gateway_usage(
+        user_id="u1", group_id="g1", bot_id="b1", used_bytes=88,
+    )
+    assert pushed
+    payload = pushed[0]["payload"]
+    assert payload["event_type"] == "workspace.quota.usage_report"
+    assert payload["used_bytes"] == 88
+    assert payload["user_id"] == "u1"
 
 
 def test_measure_and_cache_helper(monkeypatch, tmp_path: Path) -> None:

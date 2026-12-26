@@ -59,6 +59,14 @@ class WorkerRuntime:
     async def _shutdown_owned_resources(self) -> None:
         """Keep registry dispatch available until SDK teardown has settled."""
         self.stop_event.set()
+        try:
+            from jiuwenswarm.enterprise.capabilities.workspace.usage_reconciler import (
+                stop_usage_reconciler,
+            )
+
+            await stop_usage_reconciler()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[Worker] workspace usage reconciler stop failed: %s", exc)
         if self.profile_prewarmer is not None:
             await self.profile_prewarmer.close()
         import_errors = []
