@@ -330,3 +330,107 @@ test('personal switches the saved Agent conversation to Team and restores its ro
     },
   });
 });
+
+async function withClusterQuota({ getQuota, remove, exercise }) {
+  const session = {
+    session_id: 'old_team', title: 'Old team', mode: 'team.work.normal', project_id: 'default', work_mode: 'work',
+    message_count: 1, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+  };
+  let sessions = [session];
+  const created = [];
+  await withMountedApp({
+    edition: 'enterprise',
+    setupClient(client) {
+      client.getState = () => 'ready';
+      client.connect = async () => {};
+      client.sendFireAndForget = async () => {};
+      client.request = async (method, params) => {
+        switch (method) {
+          case 'project.list':
+            return { projects: [{ project_id: 'default', name: 'Default', is_default: true, work_mode: 'work' }] };
+          case 'project.get_sessions':
+            return { sessions, total: sessions.length };
+          case 'team.quota.get':
+            return getQuota();
+          case 'session.delete':
+            assert.equal(params.session_id, session.session_id);
+            remove?.();
+            sessions = [];
+            return { session_id: session.session_id, finalizing: true };
+          case 'session.create':
+            created.push(params.mode);
+            return { session_id: 'replacement' };
+          case 'session.get_metadata':
+            return { ...session, session_id: 'replacement' };
+          default:
+            return {};
+        }
+      };
+    },
+    async exercise(window) {
+      const byId = id => window.document.querySelector(`[data-testid="${id}"]`);
+      await selectTeamMode(window);
+      await act(async () => byId('multi-session-conversation-list-item-more').click());
+      const item = window.document.querySelector('[role="menuitem"][data-variant="delete"]');
+      await act(async () => item.click());
+      await exercise({
+        confirm: () => act(async () => byId('multi-session-dialog-confirm').click()),
+        hint: () => byId('chat-panel-team-quota')?.textContent,
+        submit: () => submitFirstPrompt(window, 'Start another team'),
+        created,
+      });
+    },
+  });
+}
+
+test('enterprise: deleting a Cluster conversation unblocks creation after quota release', { timeout: 10000 }, async () => {
+  let reads = 0;
+  let released;
+  const rechecked = new Promise(resolve => { released = resolve; });
+  await withClusterQuota({
+    getQuota() {
+      reads++;
+      if (reads === 3) released();
+      return { teams: { limit: 1, used: reads < 3 ? 1 : 0, default: 1 } };
+    },
+    async exercise({ confirm, hint, submit, created }) {
+      assert.match(hint(), /at most 1/);
+      await confirm();
+      assert.equal(reads, 2);
+      assert.match(hint(), /at most 1/);
+      await submit();
+      assert.deepEqual(created, []);
+      await act(async () => rechecked);
+      assert.match(hint(), /0 used \/ 1 limit/);
+      await submit();
+      assert.deepEqual(created, ['team.work.normal']);
+    },
+  });
+});
+
+test('enterprise: only successful deletion refreshes quota and late results cannot clear the org limit', async () => {
+  let attempts = 0;
+  let reads = 0;
+  let finishInitial;
+  const initial = new Promise(resolve => { finishInitial = resolve; });
+  await withClusterQuota({
+    getQuota() {
+      if (++reads === 1) return initial;
+      return { teams: { limit: 20, used: 0, default: 1 }, org: { limit: 10, used: 10 } };
+    },
+    remove() {
+      if (++attempts === 1) throw new Error('Delete failed');
+    },
+    async exercise({ confirm, hint, submit, created }) {
+      await confirm();
+      assert.equal(attempts, 1);
+      assert.equal(reads, 1);
+      await confirm();
+      assert.equal(reads, 2);
+      await act(async () => finishInitial({ teams: { limit: 20, used: 1, default: 1 } }));
+      assert.match(hint(), /organization can have at most 10/);
+      await submit();
+      assert.deepEqual(created, []);
+    },
+  });
+});
