@@ -341,6 +341,41 @@ def _refuse_default_snapshot_overwrite(config_params: dict[str, Any]) -> None:
         )
 
 
+# 判定一个模型条目是否"真的配置过"：这些键任一非空即算已配置。
+_MODEL_IDENTITY_KEYS = frozenset({"model_name", "model_repo_id", "api_key", "api_base"})
+
+
+def _entry_has_model_identity(entry: Any) -> bool:
+    """条目内是否出现非空的模型标识字段（递归下探 ``model_client_config`` 等嵌套结构）。"""
+    if isinstance(entry, dict):
+        for key, value in entry.items():
+            if key in _MODEL_IDENTITY_KEYS and isinstance(value, str) and value.strip():
+                return True
+            if isinstance(value, (dict, list)) and _entry_has_model_identity(value):
+                return True
+        return False
+    if isinstance(entry, list):
+        return any(_entry_has_model_identity(item) for item in entry)
+    return False
+
+
+def _has_configured_models(raw_config: Any) -> bool:
+    """磁盘配置里是否真的存在已配置的模型条目。
+
+    不能用 ``common.config.get_default_models`` 判断：该函数在既无
+    ``models.defaults`` 又无 ``models.default`` 时会用环境变量构造一条占位
+    条目（字段全空）并返回，未配置任何模型时返回值照样非空。这里只看
+    ``config.yaml`` 里 ``models.defaults`` / ``models.default`` / ``models.agentos``
+    是否含有非空标识字段的条目。
+    """
+    if not isinstance(raw_config, dict):
+        return False
+    models = raw_config.get("models")
+    if not isinstance(models, dict):
+        return False
+    return any(_entry_has_model_identity(models.get(key)) for key in ("defaults", "default", "agentos"))
+
+
 # --------------------------------------------------------------------------- #
 # 配置键映射（前端 param 名 -> 环境变量名 / config.yaml 路径）
 # --------------------------------------------------------------------------- #
@@ -2393,12 +2428,10 @@ async def config_save_all_handler(
         new_models: list[dict[str, Any]] | None = None
         if "models" in params:
             new_models = build_models_defaults_from_frontend(params.get("models"))
-            if not new_models:
-                existing_models = get_default_models(get_config_raw())
-                if existing_models:
-                    raise ConfigPanelBadRequest(
-                        "refusing to replace configured models with an empty list"
-                    )
+            if not new_models and _has_configured_models(get_config_raw()):
+                raise ConfigPanelBadRequest(
+                    "refusing to replace configured models with an empty list"
+                )
         login_model_settings: dict[str, int | None] | None = None
         if "login_model_settings" in params:
             login_model_settings = parse_login_model_settings(params.get("login_model_settings"))
