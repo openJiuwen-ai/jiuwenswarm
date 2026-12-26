@@ -45,6 +45,10 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
     """Skill gate with a public scope resolver for host integration."""
 
     inherit_to_subagents = False
+    _unscoped_step_hint = (
+        "Tool was not executed. For independent work, call skill_complete first. "
+        "Only for a prescribed step of this skill, use skill_step__{tool}."
+    )
 
     def init(self, agent) -> None:
         existing = agent.ability_manager.get("skill_complete")
@@ -246,10 +250,7 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
         self._approval_stream_session = ctx.session
         self._bind_session_files(ctx)
         if unscoped_call(ctx):
-            message = (
-                "Tool was not executed. For independent work, call skill_complete first. "
-                f"Only for a prescribed step of this skill, use skill_step__{ctx.inputs.tool_name}."
-            )
+            message = self._unscoped_step_hint.format(tool=ctx.inputs.tool_name)
             self._apply_decision(ctx, ctx.inputs.tool_call, ctx.inputs.tool_name, self.reject(tool_result=message))
             return
         # The engine may still contain the last tool's overlay. Gate DENY checks

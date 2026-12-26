@@ -910,3 +910,112 @@ def test_pending_approval_handoff_rotates_grants_but_never_crosses_revocation(st
     assert handoff == ((generation, current) if revoke == "none" else ())
     assert new.get_active("session", "main") is None
     assert new.take_over_pending("session") == ()
+
+
+def test_team_pending_is_one_shot_across_worker_handoff(stores, manifest):
+    first, replacement = stores
+    old = first.get_authorization_generation("session")
+    activate(first, manifest, "leader")
+    for member in ("leader", "alice", "bob"):
+        first.remember_team_challenge("session", member, "load", old, member)
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization import (
+        file_store,
+    )
+
+    file_store._close_worker_locks(remove_files=True)
+    assert replacement.has_team_challenge("session", "load")
+    new = replacement.get_authorization_generation("session")
+    assert new != old
+    assert replacement.get_active("session", "leader") is None
+    assert replacement.consume_team_challenge("session", "bob", "load", "alice") is None
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda s: s.consume_team_challenge("session", "alice", "load", "alice"), stores))
+    assert results.count(new) == results.count(None) == 1
+    for member in ("leader", "bob"):
+        assert first.consume_team_challenge("session", member, "load", member) == new
+    assert not replacement.has_team_challenge("session", "load")
+
+
+@pytest.mark.parametrize("change", ["disable", "clear", "revoke", "epoch"])
+def test_team_pending_rejected_after_revocation(stores, change):
+    first, replacement = stores
+    generation = first.get_authorization_generation("session")
+    first.remember_team_challenge("session", "alice", "load", generation, "token")
+    if change == "disable":
+        first.sync_feature_state("session", enabled=False)
+        first.sync_feature_state("session", enabled=True)
+    elif change == "clear":
+        first.clear_scope("session", "alice")
+    elif change == "revoke":
+        first.stage_revocation("session")
+        first.publish_revocation("session")
+    else:
+        first.clear_all()
+    assert replacement.consume_team_challenge("session", "alice", "load", "token") is None
+
+
+def test_team_snapshot_contains_only_unanswered_member_cards(stores, monkeypatch):
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization import (
+        adapter,
+    )
+
+    first, second = stores
+    monkeypatch.setattr(adapter, "existing_session_store", lambda sid: second)
+    monkeypatch.setattr(adapter, "is_enterprise", lambda: True)
+    generation = first.get_authorization_generation("session")
+    for scope in ("team:alice", "team:bob"):
+        first.remember_team_challenge("session", scope, "load", generation, "secret-" + scope)
+        adapter.publish_team_skill_card("session", {
+            "request_id": "load", "interrupt_id": scope, "kind": "skill_authorization",
+            "source": "permission_interrupt", "skill_approval_card": {"agent_scope_id": scope},
+            "questions": [{"question": "Load?"}], "answers": ["never store"],
+        })
+    cards = adapter.pending_team_skill_cards("session")
+    assert {c["interrupt_id"] for c in cards} == {"team:alice", "team:bob"}
+    assert all("token" not in c and "answers" not in c for c in cards)
+    assert first.consume_team_challenge("session", "team:alice", "load", "secret-team:alice") == generation
+    second.publish_team_card("session", "team:alice", "load", cards[0])
+    assert [c["interrupt_id"] for c in adapter.pending_team_skill_cards("session")] == ["team:bob"]
+    monkeypatch.setattr(adapter, "is_enterprise", lambda: False)
+    assert adapter.pending_team_skill_cards("session") == []
+    first.sync_feature_state("session", enabled=False)
+    assert second.pending_team_cards("session") == []
+
+
+def test_graceful_team_handoff_retires_grants_and_preserves_only_pending(stores, manifest):
+    first, second = stores
+    activate(first, manifest)
+    old = first.get_authorization_generation("session")
+    first.remember_team_challenge("session", "team:alice", "load", old, "token")
+    assert first.disconnect_pending_team("session")
+    assert second.get_active("session", "main") is None
+    assert second.get_authorization_generation("session") != old
+    assert second.consume_team_challenge("session", "team:alice", "load", "token") is not None
+    assert first.consume_team_challenge("session", "team:alice", "load", "token") is None
+    assert not first.disconnect_pending_team("session")
+
+
+def test_disconnect_never_revives_a_cancelled_team_question(stores):
+    first, second = stores
+    generation = first.get_authorization_generation("session")
+    first.remember_team_challenge("session", "team:alice", "load", generation, "token")
+    first.stage_revocation("session")
+    first.publish_revocation("session")
+    assert not first.disconnect_pending_team("session")
+    assert second.consume_team_challenge("session", "team:alice", "load", "token") is None
+
+
+def test_scope_invalidation_retires_only_its_pending_card(stores):
+    first, second = stores
+    generation = first.get_authorization_generation("session")
+    for scope in ("alice", "bob"):
+        first.remember_team_challenge("session", scope, "load", generation, scope)
+        first.publish_team_card("session", scope, "load", {"member_name": scope})
+    second.invalidate_scope("session", "alice", reason="cancelled")
+    first.publish_team_card("session", "alice", "load", {"member_name": "late"})
+    assert first.pending_team_cards("session") == [{"member_name": "bob"}]
+    assert first.consume_team_challenge("session", "alice", "load", "alice") is None
+    assert second.consume_team_challenge("session", "bob", "load", "bob") == generation
+    second.remember_team_challenge("session", "alice", "load", generation, "new")
+    assert first.consume_team_challenge("session", "alice", "load", "alice") is None
+    assert first.consume_team_challenge("session", "alice", "load", "new") == generation

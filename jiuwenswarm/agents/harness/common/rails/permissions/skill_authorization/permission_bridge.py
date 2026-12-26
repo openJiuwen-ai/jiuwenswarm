@@ -55,7 +55,8 @@ class SkillAuthorizationPermissionRail(JiuwenSwarmPermissionInterruptRail):
     def get_permissions_snapshot(self):
         return self._host.get_permissions_snapshot()
 
-    def set_skill_scope_resolver(self, resolver) -> None:
+    def set_skill_scope_resolver(self, resolver, *, preflight_scope: str = MAIN_AGENT_SCOPE_ID) -> None:
+        self._preflight_scope = preflight_scope
         self._skill_scope_resolver = resolver
 
     def skill_check_context(self, ctx):
@@ -64,7 +65,7 @@ class SkillAuthorizationPermissionRail(JiuwenSwarmPermissionInterruptRail):
 
     def preflight_context(self, session_id: str):
         # Only the interactive leader owns the A4P tool. Its before-tool scope has already ended.
-        scope = (session_id, MAIN_AGENT_SCOPE_ID) if getattr(self, "_skill_scope_resolver", None) else None
+        scope = (session_id, self._preflight_scope) if getattr(self, "_skill_scope_resolver", None) else None
         return self._bind_skill_scope(scope)
 
     @staticmethod
