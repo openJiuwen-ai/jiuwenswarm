@@ -1866,12 +1866,16 @@ async def test_team_work_active_probe_failure_falls_back_to_terminal(
 
 
 @pytest.mark.asyncio
-async def test_persistent_team_short_stream_fails_open_without_active_round(
+async def test_persistent_team_short_stream_parks_owner_without_active_round(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A stale stream task alone must not keep a running owner busy forever."""
+    """A stale stream task must park the persistent owner without losing it."""
     coordinator = RuntimeSessionCoordinator()
     await _register(coordinator)
+    observed: list[SessionExecutionState] = []
+    coordinator._registry.set_before_change(
+        lambda snapshot: observed.append(snapshot.state)
+    )
 
     async def operation(_context: TeamExecutionContext):
         yield "chat.processing_status_deferred"
@@ -1890,9 +1894,20 @@ async def test_persistent_team_short_stream_fails_open_without_active_round(
             assert [item async for item in stream] == ["chat.processing_status_deferred"]
 
     execution = _team_request_execution(coordinator)
-    assert execution.state is SessionExecutionState.SUCCEEDED
-    assert "team_stream_deferral_fail_open" in caplog.text
+    assert execution.state is SessionExecutionState.WAITING_FOR_INPUT
+    assert observed[-1] is SessionExecutionState.WAITING_FOR_INPUT
+    assert SessionExecutionState.SUCCEEDED not in observed
+    assert "team_stream_deferral_parked" in caplog.text
     assert "reason=no_active_round" in caplog.text
+
+    # The next round resumes the same persistent owner instead of needing to
+    # manufacture a replacement execution from the NONE-waiter follow-up.
+    owner_execution_id = execution.execution_id
+    coordinator.resume_waiting_for_input("session-a", 1)
+    resumed = _team_request_execution(coordinator)
+    assert resumed.execution_id == owner_execution_id
+    assert resumed.state is SessionExecutionState.RUNNING
+    assert observed[-1] is SessionExecutionState.RUNNING
     await coordinator.close()
 
 
