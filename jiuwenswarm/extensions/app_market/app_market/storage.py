@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -29,6 +30,41 @@ class MarketStorage:
         self._instances_dir.mkdir(parents=True, exist_ok=True)
 
     # ── 应用清单 ──────────────────────────────────────────
+
+    def env_check_path(self, app_id: str) -> Path:
+        return self._apps_dir.absolute() / app_id / "env_check.json"
+
+    def env_check_state(self, app_id: str) -> str | None:
+        """Only an absent file exempts an app from checking."""
+        path = self.env_check_path(app_id)
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                return "pending"
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return "pending"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RecursionError):
+            return "pending"
+        return "available" if isinstance(data, dict) and data.get("state") == "available" else "pending"
+
+    def needs_env_check(self, app_id: str) -> bool:
+        return self.env_check_state(app_id) == "pending"
+
+    def save_env_check(self, app_id: str, state: str | None) -> None:
+        """Initialize the marker at registration or restore it during recovery."""
+        path = self.env_check_path(app_id)
+        if state is None:
+            path.unlink(missing_ok=True)
+            return
+        temporary = path.with_name(f"env-check-{uuid.uuid4().hex}.tmp")
+        try:
+            temporary.write_text(json.dumps({"state": state}), encoding="utf-8")
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def save_manifest(self, app_id: str, manifest: AppManifest) -> None:
         """保存应用清单到 {data_dir}/apps/{app_id}/manifest.json"""

@@ -4,6 +4,9 @@ team.smart_permission.mixed_fallback: "This Team's members or mixed capabilities
 
 tools.send_file.silent_forbidden: "send_file_to_user is disabled in silent mode. Write the Skill directory with the file tools and do not deliver files to the user."
 tools.send_file.submit_failed: "Failed to submit files: {error}"
+tools.send_file.invalid_skill_header: "{file} has missing or malformed YAML frontmatter. Start SKILL.md with a YAML mapping between two --- lines, then repackage and resend."
+tools.send_file.invalid_skill_metadata: "Check name and description in SKILL.md in {file}. Use a valid skill name and a non-empty description, both strings. Repackage and resend."
+tools.send_file.invalid_skill_package: "Cannot read SKILL.md in {file}. Check the ZIP archive, include SKILL.md within the file size limit, then repackage and resend."
 tools.send_file.team_copy_failed: "Failed to send files: could not write the team deliverable into the current project directory"
 tools.send_file.all_missing: "Failed to send files: none of the files exist"
 tools.send_file.duplicate_skipped: "These files were already sent in this session; duplicate delivery was skipped:"
@@ -48,6 +51,7 @@ enterprise.team.dissolved_remote_idle: "The team has been cleared and dissolved;
 enterprise.team.dissolve_cleanup_incomplete: "Team dissolve cleanup did not finish; check backend logs for details."
 
 tools.memory.channel_access_denied: "This operation is not allowed by the current group chat memory permissions"
+tools.memory.system_unavailable: "Memory is currently unavailable. Please try again later."
 
 plan.approval.continue: "The user wants to continue planning"
 plan.approval.rejected: "The user rejected this"
@@ -81,6 +85,7 @@ runtime.dll_guard.approval_title: "Permission requested by a running command"
 runtime.dll_guard.approval_question: "Allow this operation?\n\n```json\n{resource}\n```"
 
 model_retry.notice: "Model call failed; retrying{counter}. Reason: {reason}"
+model_retry.notice_plain: "Model call failed; retrying{counter}."
 task.failure: "Task failed"
 
 symphony.pack.automatic: "Symphony chose compose_experience with SkillPack {pack}."
@@ -112,3 +117,16 @@ symphony.route.prepared: >-
   To continue this prepared route, omit `candidate_ids` unless the user explicitly restricts
   the candidates or the task changes. The previously selected IDs describe the result,
   not a new shortlist. Supply any additional materials through `inputs`.
+execution_guard.tool_loop_abort: "context execution error, reason: Detected that the model fell into repeated tool calls; this task has been automatically aborted."
+execution_guard.model_call_failed: "model call failed, reason: {reason}"
+execution_guard.model_call_failed_plain: "model call failed"
+execution_guard.repeat_stream: "Detected repeated model output; retries have stopped."
+execution_guard.stream_timeout: "The model stream timed out; retries have stopped."
+execution_guard.transient_failure: "The model service is temporarily unavailable; retries have stopped."
+execution_guard.cron_budget_finish: "[cron_guard] The scheduled task reached its run budget and was finished early. Reason: {reason}. Report the current result from the work already completed."
+execution_guard.cron_budget_exceeded: "The scheduled task reached its run budget and was stopped."
+execution_guard.cron_checkpoint_refused: "The scheduled task checkpoint was abnormal, so this run was refused."
+execution_guard.cron_reason_max_iterations: "iteration limit reached ({detail})"
+execution_guard.cron_reason_soft_deadline: "soft deadline reached"
+execution_guard.cron_reason_tool_wait: "tool wait budget reached ({detail})"
+

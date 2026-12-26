@@ -61,13 +61,13 @@ Choose **Convert to Local App** on an installed Hub app to edit, run, or publish
 
 The publish drawer previews the app icon, name, version, and description. App Market reports actions such as stopping or deleting an app in the upper-right corner, keeping the card list in place.
 
-个人版在确认后使用临时项目和自动权限模式。打包以输出目录为工作目录，安装以解包后的应用目录为工作目录。需要额外授权或人工输入时任务会停止并提示原因。任务结束后隐藏临时项目。同一应用一次只能运行一个打包任务。聊天 MCP 选择器只显示本机无登录身份、已共享且正在运行的应用。
+个人版发布本地应用时，若根目录有 `PACK.md`，用户确认后使用临时项目和全放行权限在独立输出目录打包。打包会话不请求审批，需要人工输入时任务停止。结束后隐藏临时项目。每个应用同时只能执行一个打包任务。检查制品清单后再确认发布。聊天 MCP 选择器只显示本机无登录身份、已共享且正在运行的应用。
 
-Personal edition uses a temporary project with automatic permissions after confirmation. Packaging runs in the output directory and installation runs in the extracted app directory. The job stops and reports when additional approval or input is needed. The project is hidden afterward. Only one packaging job may run per app. The chat MCP picker lists running, shared apps owned by the anonymous local user.
+In the personal edition, confirming `PACK.md` runs one packaging job per app in a temporary project with full-access permissions and a separate output directory. The session never asks for approval; the job stops if it needs human input. The project is hidden afterward. Review the files before publishing. The chat MCP picker lists running, shared apps owned by the anonymous local user.
 
-发布本地应用时，若工作目录根部有 `PACK.md`，请先核对说明。确认后，普通 Agent 会话将应用打包到独立目录。请检查实际文件清单，再确认发布。安装时，若解包后的内层应用根部有 `INSTALL.md`，请仅在信任来源时确认。会话在暂存目录执行，入口校验通过后才迁入安装目录并登记。取消或失败时，目录外的改动可能仍需手动撤销。两个环节独立判断，缺少对应说明时沿用原流程。更新不执行安装说明。
+从 Hub 安装应用后，可在「我的应用」中找到它。原生应用可直接运行。含 `INSTALL.md` 的应用会显示「含安装说明，需检测」。信任来源后，点击「运行前检测」进入应用项目的普通会话。根据提示准备依赖或完成登录，随时可以从历史会话继续。验证通过并保存状态后，返回应用市场点击「运行」。更新或重装仍含说明的应用需要重新检测。
 
-When publishing a local app, review `PACK.md` if present at the root of the working directory. After confirmation, an agent session builds the package in a separate directory. Review the file list before confirming publication. During installation, review `INSTALL.md` at the inner app root and proceed only if you trust the source. The agent runs in a staging directory. The market checks the entry before moving and registering the app. Changes outside staging may need manual cleanup after failure or cancellation. Each step follows the usual flow when its file is absent. Updates skip installation instructions.
+After installing an app from Hub, open My Apps. Native apps are ready to run. For apps with `INSTALL.md`, select **Check environment** if you trust the source. Follow the prompts in the project chat to prepare dependencies or sign in. You can resume the conversation from history. Once the agent verifies the requirements and saves the result, return to the market and select **Run**. Check again after updating or reinstalling an app that still includes setup instructions.
 
 从 Hub 安装或更新后，「我的应用」使用安装包里的图标，离线也能显示。旧应用的安装目录里已有可用图标时，刷新列表即可恢复。
 

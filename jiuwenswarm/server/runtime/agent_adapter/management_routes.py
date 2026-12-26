@@ -80,6 +80,19 @@ _SKILL_ROUTES: dict[ReqMethod, str] = {
     ReqMethod.SKILLS_UPDATE: "handle_skills_update",
 }
 
+# Source SPI reads the in-process registry. Enterprise bindings live in
+# source_config and are otherwise applied on first chat, so these handlers
+# must hydrate the registry from the current request identity first.
+_SKILL_SOURCE_ENSURE_HANDLERS: frozenset[str] = frozenset(
+    {
+        "handle_skills_source_providers",
+        "handle_skills_source_search",
+        "handle_skills_source_install",
+        "handle_skills_updates_check",
+        "handle_skills_update",
+    }
+)
+
 _SESSION_ASSET_ROUTES: dict[ReqMethod, str] = {
     ReqMethod.SESSION_ASSETS_LIST: "handle_session_assets_list",
     ReqMethod.SESSION_ASSETS_REGISTER: "handle_session_assets_register",

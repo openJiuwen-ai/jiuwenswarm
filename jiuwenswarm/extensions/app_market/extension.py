@@ -54,7 +54,7 @@ def _register_market_http_routes() -> None:
         "pack",
         "install",
         "install_status",
-        "install_confirm",
+        "check_env",
         "install_cancel",
     )
     existing = {route.rpc_method for route in mapped.MAPPED_ROUTES}
@@ -242,6 +242,8 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 if isinstance(exc, RunConsentRequired)
                 else None
             )
+            if getattr(exc, "detail_key", None):
+                payload = {"detail_key": exc.detail_key}
             code = getattr(exc, "code", "APP_MARKET_FAILED")
             await channel.send_response(
                 ws, req_id, ok=False, error=str(exc), code=code, payload=payload
@@ -391,6 +393,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
                     owner(ws),
                     remove_files=params.get("remove_files") is True,
                     confirm_work_dir=confirm_work_dir if isinstance(confirm_work_dir, str) else "",
+                    project_request=routed_request(owner(ws), "app_market.delete"),
                 )
             except AppMarketError as exc:
                 await send_market_error(ws, req_id, exc)
@@ -488,14 +491,23 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 return
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
-        async def handle_install_confirm(ws, req_id, params, session_id):
+        async def handle_check_env(ws, req_id, params, session_id):
             params = params if isinstance(params, dict) else {}
+            app_id = params.get("app_id")
+            if _invalid_app_id(app_id):
+                await channel.send_response(ws, req_id, ok=False, error="app_id is required", code="BAD_REQUEST")
+                return
+            owner_id = owner(ws)
+            options = {key: params[key] for key in ("title", "model_name", "model_selection") if key in params}
             try:
-                result = self._manager.confirm_install(
-                    str(params.get("job_id") or ""), owner(ws), params.get("digest"),
+                result = await self._manager.check_env(
+                    app_id, owner_id, routed_request(owner_id, "app_market.check_env"), options, access_tenant(ws),
                 )
             except AppMarketError as exc:
                 await send_market_error(ws, req_id, exc)
+                return
+            except OSError:
+                await send_market_error(ws, req_id, AppMarketError("app_env_check_failed", "Cannot open session"))
                 return
             await channel.send_response(ws, req_id, ok=True, payload=result)
 
@@ -547,6 +559,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
                     app_id.strip(),
                     owner(ws),
                     params.get("remove_files") is True,
+                    project_request=routed_request(owner(ws), "app_market.uninstall"),
                 )
             except AppMarketError as exc:
                 await send_market_error(ws, req_id, exc)
@@ -625,7 +638,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
         channel.register_method("app_market.pack", handle_pack)
         channel.register_method("app_market.install", handle_install)
         channel.register_method("app_market.install_status", handle_install_status)
-        channel.register_method("app_market.install_confirm", handle_install_confirm)
+        channel.register_method("app_market.check_env", handle_check_env)
         channel.register_method("app_market.install_cancel", handle_install_cancel)
         channel.register_method("app_market.update", handle_update)
         channel.register_method("app_market.uninstall", handle_uninstall)

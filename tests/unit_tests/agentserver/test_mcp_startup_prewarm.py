@@ -66,7 +66,8 @@ async def test_prewarm_times_out_a_hung_mcp_and_continues() -> None:
     attempted: list[str] = []
     start = asyncio.get_running_loop().time()
 
-    async def probe(name: str) -> tuple[bool, str]:
+    async def probe(name: str, *, prewarm: bool) -> tuple[bool, str]:
+        assert prewarm
         attempted.append(name)
         if name == "hung":
             await asyncio.Event().wait()  # never returns on its own
@@ -108,7 +109,8 @@ async def test_prewarm_reports_success_for_empty_or_all_successful_probes(names)
 async def test_prewarm_reports_one_failed_probe_and_still_runs_the_others(failure) -> None:
     attempted = []
 
-    async def probe(name):
+    async def probe(name, *, prewarm):
+        assert prewarm
         attempted.append(name)
         if name == "broken":
             if failure == "exception":
@@ -171,7 +173,8 @@ async def test_prewarm_settles_connecting_records_without_failing_readiness() ->
     """The startup probe settles leftover connecting records; a stale one must
     not mark the MCP capability unavailable."""
 
-    async def probe(name: str) -> tuple[bool, str]:
+    async def probe(name: str, *, prewarm: bool) -> tuple[bool, str]:
+        assert prewarm
         return name != "stale-bad", "" if name != "stale-bad" else "auth failed"
 
     with patch(

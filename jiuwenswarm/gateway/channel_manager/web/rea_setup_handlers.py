@@ -451,8 +451,15 @@ async def _verify_rea_mcp(
     services: Any = None,
     channel: Any = None,
     probe_hopper: bool = False,
+    persist_downgrade: bool = True,
 ) -> dict[str, Any]:
-    """Verify the REA MCP used by Workswarm, not a Gateway-only clone."""
+    """Verify the REA MCP used by Workswarm, not a Gateway-only clone.
+
+    ``persist_downgrade`` controls whether a failed verification writes the
+    persistent "registered" state. Read-only callers such as status queries
+    pass ``False`` so a transient probe failure cannot permanently downgrade
+    a healthy install.
+    """
 
     record = rea_mcp_record(workspace)
     if not record:
@@ -521,12 +528,14 @@ async def _verify_rea_mcp(
     )
     if inventory is None:
         error = configured_error or live_error or "REA MCP inventory failed"
-        mark_rea_mcp_state("registered", workspace)
+        if persist_downgrade:
+            mark_rea_mcp_state("registered", workspace)
         return {"ok": False, "tool_count": 0, "error": error}
     try:
         tools = inventory["tools"]
         if not tools:
-            mark_rea_mcp_state("registered", workspace)
+            if persist_downgrade:
+                mark_rea_mcp_state("registered", workspace)
             return {"ok": False, "tool_count": 0, "error": "REA MCP returned no tools"}
         mark_rea_mcp_state("connected", workspace, tool_count=len(tools))
         return {
@@ -545,7 +554,8 @@ async def _verify_rea_mcp(
             "error": None,
         }
     except Exception as exc:  # noqa: BLE001
-        mark_rea_mcp_state("registered", workspace)
+        if persist_downgrade:
+            mark_rea_mcp_state("registered", workspace)
         return {"ok": False, "tool_count": 0, "error": str(exc)}
 
 
@@ -627,6 +637,52 @@ async def _attach_capability_cards(
     diagnostics["hopper_probe_error"] = verification.get("hopper_probe_error")
     scan["rea_inventory_diagnostics"] = diagnostics
     return scan
+
+
+_STALE_PROBE_COOLDOWN_SECONDS = 60.0
+# Monotonic timestamp of the last stale-recovery probe attempt; the status
+# handler is the only writer and reads/writes it on the event loop thread.
+# None means no probe has run yet in this process, so a fresh boot is never
+# mistaken for a probe still inside the cooldown window.
+_last_stale_probe_at: float | None = None
+# Whether a stale-recovery probe is currently awaiting. One probe can take
+# minutes (its subprocess handshakes time out well past the cooldown), so the
+# window alone cannot stop concurrent probes; queries arriving while this is
+# True skip the recovery path entirely.
+_stale_probe_in_flight = False
+
+
+def _should_probe_stale_mcp(scan: dict[str, Any]) -> bool:
+    """Whether a not-ready scan should still probe the registered REA MCP once.
+
+    A record downgraded to "registered" by an earlier probe failure blocks
+    readiness only through the MCP state check, and "registered" is the only
+    persistent signature of that downgrade, so the record state is read here
+    to keep version/command drift (whose record stays "connected") out of the
+    recovery path: probing cannot fix a drifted installation, and it would
+    re-run on every status query. A missing record has nothing to verify.
+    """
+
+    base_checks = [
+        item for item in scan.get("base") or [] if isinstance(item, dict)
+    ]
+    mcp_check = next(
+        (item for item in base_checks if item.get("id") == "rea_mcp"), None
+    )
+    if mcp_check is None or mcp_check.get("ok"):
+        return False
+    # _mcp_registration_check reports "config_drift" whenever its check fails:
+    # both for a record whose state is not "connected" (the downgrade case)
+    # and for one whose transport/version/command no longer matches the
+    # installer. The record state distinguishes the two.
+    if mcp_check.get("state") != "config_drift":
+        return False
+    record = rea_mcp_record()
+    if not record or record.get("state") != "registered":
+        return False
+    return all(
+        item.get("ok") for item in base_checks if item.get("id") != "rea_mcp"
+    )
 
 
 async def _detected_available_component_ids(
@@ -960,24 +1016,56 @@ def register_rea_setup_handlers(channel: Any, services: Any = None) -> None:
                 scan_rea_setup,
                 include_enhanced=include_enhanced,
             )
-            if not payload.get("ready"):
-                payload["capability_cards"] = []
-                payload["rea_inventory_diagnostics"] = {
-                    "error": "REA base environment is not ready",
-                }
-                await channel.send_response(ws, req_id, ok=True, payload=payload)
-                return
-
-            verification = await _verify_rea_mcp(
-                services=services,
-                channel=channel,
-                probe_hopper=probe_hopper,
-            )
-            if not verification["ok"]:
-                payload = await asyncio.to_thread(
-                    scan_rea_setup,
-                    include_enhanced=include_enhanced,
+            verification = None
+            if payload.get("ready"):
+                verification = await _verify_rea_mcp(
+                    services=services,
+                    channel=channel,
+                    probe_hopper=probe_hopper,
+                    # Status queries never persist a downgrade; a transient
+                    # probe failure must not poison a healthy install.
+                    persist_downgrade=False,
                 )
+                if not verification["ok"]:
+                    payload = await asyncio.to_thread(
+                        scan_rea_setup,
+                        include_enhanced=include_enhanced,
+                    )
+            else:
+                global _last_stale_probe_at, _stale_probe_in_flight
+                if not _stale_probe_in_flight:
+                    now = time.monotonic()
+                    cooldown_expired = _last_stale_probe_at is None or (
+                        now - _last_stale_probe_at
+                        >= _STALE_PROBE_COOLDOWN_SECONDS
+                    )
+                    if cooldown_expired and _should_probe_stale_mcp(payload):
+                        # The record read inside _should_probe_stale_mcp sits
+                        # behind both gates above, so cooldown-window queries
+                        # never block the event loop on a disk read.
+                        _last_stale_probe_at = time.monotonic()
+                        _stale_probe_in_flight = True
+                        try:
+                            verification = await _verify_rea_mcp(
+                                services=services,
+                                channel=channel,
+                                probe_hopper=probe_hopper,
+                                persist_downgrade=False,
+                            )
+                        finally:
+                            _stale_probe_in_flight = False
+                        if verification["ok"]:
+                            payload = await asyncio.to_thread(
+                                scan_rea_setup,
+                                include_enhanced=include_enhanced,
+                            )
+                if not payload.get("ready"):
+                    payload["capability_cards"] = []
+                    payload["rea_inventory_diagnostics"] = {
+                        "error": "REA base environment is not ready",
+                    }
+                    await channel.send_response(ws, req_id, ok=True, payload=payload)
+                    return
             if include_enhanced:
                 payload = await _attach_capability_cards(payload, verification)
             else:

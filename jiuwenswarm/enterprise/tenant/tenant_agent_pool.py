@@ -24,7 +24,6 @@ from jiuwenswarm.enterprise.tenant.tenant_paths import (
 )
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.enterprise.tenant.async_lru_cache import AsyncLRUCache
-from jiuwenswarm.enterprise.tenant.memory import seed_tenant_memory_plugin
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.server.runtime.agent_manager import AgentManager
 
@@ -341,6 +340,8 @@ class TenantAgentPool:
         async with lock:
             cached = await self._agent_wrappers.get(cache_key)
             if cached is not None:
+                if is_enterprise():
+                    await self._ensure_tenant_mcp_builtins(tenant_key)
                 return cached
 
             logger.info(
@@ -351,8 +352,7 @@ class TenantAgentPool:
             # 企业版：懒建 workspace_{tenant_key} 并补种模板；个人版路径不变，无需播种
             if is_enterprise():
                 tenant_root = get_multi_tenant_user_workspace_dir(tenant_key)
-                seed_tenant_agent_workspace(tenant_root)
-                await seed_tenant_memory_plugin(tenant_key)
+                await asyncio.to_thread(seed_tenant_agent_workspace, tenant_root)
 
             manager = AgentManager()
             await self._agent_wrappers.put(cache_key, manager)
@@ -363,6 +363,21 @@ class TenantAgentPool:
                 self._drop_stale_locks(active_keys)
 
             return manager
+
+    async def _ensure_tenant_mcp_builtins(self, tenant_key: str) -> None:
+        """Keep an existing tenant's mcp_builtins copy aligned with the seed.
+
+        Manager creation already seeds the workspace. Cached managers skip
+        that path, so later requests still install or upgrade the tenant copy
+        when the bundled seed is missing or newer.
+        """
+        from jiuwenswarm.common.utils import mcp_builtins_seed_update_needed
+
+        tenant_root = get_multi_tenant_user_workspace_dir(tenant_key)
+        workspace = tenant_root / "agent" / "workspace"
+        if not mcp_builtins_seed_update_needed(workspace):
+            return
+        await asyncio.to_thread(seed_tenant_agent_workspace, tenant_root)
 
     async def adopt_manager(
         self, tenant_key: str, manager: AgentManager

@@ -3,6 +3,7 @@
 import type { ComponentType } from 'react';
 import { A2UIRenderer, ComponentRegistry } from '@a2ui/react';
 import { A2UI_PROTOCOL_VERSION, type A2UIProtocolVersion } from './a2uiContent';
+import { SubmissionButton } from './SubmissionButton';
 import { CheckBoxWithDefaults } from './CheckBoxWithDefaults';
 import { DateTimeInputWithDefaults } from './DateTimeInputWithDefaults';
 import { MultipleChoiceWithDefaults } from './MultipleChoiceWithDefaults';
@@ -20,6 +21,7 @@ const a2uiV08Registry = ComponentRegistry.getInstance();
 // which runs lazily on first A2UI render. We apply them both here (for early
 // access) and again in the renderer component (after ensureInitialized runs).
 function applyOverrides() {
+  a2uiV08Registry.register('Button', { component: SubmissionButton });
   a2uiV08Registry.register('Text', {
     component: TextWithDefaults,
   });

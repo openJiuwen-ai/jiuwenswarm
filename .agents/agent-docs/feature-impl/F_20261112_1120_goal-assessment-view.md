@@ -81,3 +81,5 @@ migration_sha256: c1dfc058aee0a5023b551de27bdc42180729fadcba50a63bc1eab4fd2aa727
 已追通 assessor → callback → SQLite → projector → leader 泳道及 retention 消费链。旧无用途标记数据保持原样；多轮、失败与重试通过可控数据验证，真实模型本次一次评估即完成，不宣称真实模型发生了 continue 自动续跑。
 未执行全仓测试、Windows/Linux、Chrome 107 真机、性能与安装包验证。未运行 formatter/lint/mypy 等静态检查。
 本地 pyproject.toml / uv.lock 的 editable 切换仅用于联调，不能作为发布依赖提交；需先合入 core 再更新远程固定 pin。本次提交分属 core 独立修复分支与 Swarm 现有 PR；core 合入前，本 PR 的新观测生产方依赖仍待更新，不能把 editable 联调结果视作固定依赖验收。后续修改生产方契约、retention 或装配时应重验相关链路。
+
+- 跨仓设计背景见 [agent-core 的目标评估隔离设计](https://gitcode.com/openJiuwen/agent-core/blob/b6db658bd0ff6cdfc8c1bc6257084286a2cb78c5/.agents/agent-docs/designs/active/D_20261112_1120_goal-assessment-isolation/design.md)。该设计由 Core 维护。

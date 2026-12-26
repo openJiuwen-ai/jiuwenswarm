@@ -17,7 +17,7 @@
 ## 命名与位置
 
 - spec：`.agents/agent-docs/specs/<module>/S_NN_<slug>.md`，沿用现有编号。
-- feature：`.agents/agent-docs/feature-impl/F_YYYYMMDD_HHMM_<slug>.md`。
+- feature：`.agents/agent-docs/feature-impl/F_YYYYMMDD_HHMM_<design-topic>[_<implementation-topic>].md`。
 - bugfix：`.agents/agent-docs/bugfix/<module>/B_YYYYMMDD_HHMM_<slug>.md`。
 - 时间为 Asia/Singapore、精确到分钟，slug 使用小写英文和短横线。完整名称重名先确认是否为同一记录；否则细化主题，不覆盖。
 - 已有编号和文件名不调整，不为 feature / bugfix 分配递增号；修订不改创建标识。
@@ -155,4 +155,4 @@
 - **N 多个小 feature 文档**：一次连贯的设计变动归档为**一份** feature 文档，不要拆碎；多 commit 落地的特性也归档为一份，不按 commit 拆
 - **在元信息里写 commit hash**：spec / feature / bugfix 元信息只写日期（`YYYY-MM-DD`），不写 commit hash——hash 需要"提交后回填"，来回反复且容易过时
 
-路径过渡：以上为新 F 的建档位置；存量 `features/` 及业务目录 F 在分批迁移前仍从原位置维护，原稿、编号、署名、时间精度和既有关系声明保持。
+受管 F 统一在 `feature-impl/` 维护。业务目录中的存量 F 仍从原位置维护，保留原稿、编号、署名、时间精度和既有关系声明。

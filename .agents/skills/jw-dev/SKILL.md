@@ -50,11 +50,11 @@ description: 在 JiuwenSwarm 项目中落实已确认方案，编写实现与测
 
 ## 命名
 
-- 新 feature：`F_YYYYMMDD_HHMM_<slug>.md`。
+- 新 F：稳定 id 为 `F_YYYYMMDD_HHMM_<slug>`；文件平铺于 `feature-impl/F_YYYYMMDD_HHMM_<design-topic>[_<implementation-topic>].md`，唯一归属一个本仓 D，并与 D 建立正文双链。
 - 新 bugfix：`B_YYYYMMDD_HHMM_<slug>.md`。
 - 时间使用 Asia/Singapore，精确到分钟，创建后修订不改名。
 - 完整标识包含主题；同一分钟不同主题可并行建档。重名时确认是否续写同一记录，否则细化主题，禁止覆盖。
-- 历史编号和文件名不调整；spec 沿用已有编号规则。
+- 历史 F 保留稳定 ID、原署名、原时间精度和原文；获准迁移时只调整展示路径并保留原路径直达映射。B 和 spec 的既有编号及目录规则保持。
 - 每个事实保留一个维护位置，其余文档以标识或链接引用，避免复制当前契约与进度。
 
 ## 设计交接与归档
@@ -77,6 +77,6 @@ feature 的写法还可参考 [feature-design-template.md](../jw-design/referenc
 
 ## 文档元数据与索引
 
-遵循 [作者、设计关联与索引规则](../jw-design/references/document-metadata.md)：受管文档以 frontmatter 标注 Git author，移除 owner；新 F 平铺在 feature-impl/，F/B 显式声明 designs。
+遵循 [作者、设计关联与索引规则](../jw-design/references/document-metadata.md)：受管文档以 frontmatter 标注 Git author，移除 owner；新 F 平铺在 feature-impl/，必须唯一归属一个本仓 D；历史 F 和 B 保留原 designs 语义。
 文档收尾遵循 [只读检查与必要同步](../jw-design/references/document-metadata.md#同步与索引)：只读任务使用 `--check`；仅改既有正文或链接，检查退出 0 即可收尾，不执行无变化的写入同步。新建、改名、迁移、元数据或实际过期索引仍在既有授权范围内同步；失败先定位，不扩大写入范围。技能维护本身不以资产同步为收尾前置条件。
 新故障记录可复制 [bugfix.md](assets/templates/bugfix.md)。

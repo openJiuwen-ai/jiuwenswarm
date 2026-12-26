@@ -10,6 +10,8 @@ import json
 import logging
 import multiprocessing
 import sqlite3
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1636,6 +1638,152 @@ async def test_newly_eligible_trace_preserves_epoch_and_updates_revision_feed(
     assert changed[0]["record_count"] == 2
     assert current_epoch == old_epoch
     test_logger.info("newly eligible trace stayed on the incremental revision feed")
+
+
+def _kvc_payload(*, management: bool = True, kind: str = "model_request") -> bytes:
+    return _raw_record(
+        _TRACE_ID,
+        _ROOT_SPAN_ID,
+        name="agent_hint request",
+        attributes=[
+            {"key": "openjiuwen.trajectory.record.kind", "value": {"stringValue": kind}},
+            {"key": "openjiuwen.model_request.management", "value": {"boolValue": management}},
+        ],
+    )
+
+
+@pytest.mark.asyncio
+async def test_standalone_kvc_lifecycle_trace_is_visible_without_agent_mode(tmp_path: Path) -> None:
+    """The existing store must serve KVC history without a schema upgrade or backfill."""
+    database_path = tmp_path / "trajectory.sqlite3"
+    raw = _kvc_payload()
+    with closing(TrajectoryStore(database_path)) as store:
+        store.initialize()
+        store.write_records([
+            _stored_record(agent_mode=None, raw_json=raw),
+            _stored_record(trace_id=_SECOND_TRACE_ID, agent_mode=None),
+        ])
+        epoch = store.fetch_store_epoch()
+
+    with closing(sqlite3.connect(database_path)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (6,)
+        columns = connection.execute("PRAGMA table_info(trajectory_current_records)").fetchall()
+        assert {"view_record_kind", "view_model_request_management"}.isdisjoint(row[1] for row in columns)
+
+    reader = AsyncTrajectoryReader(database_path)
+    subjects, listed_epoch, _cursor = await reader.list_subjects("session-1")
+    assert listed_epoch == epoch
+    assert [item["record_count"] for item in subjects] == [1]
+    assert await reader.get_raw_record("session-1", _TRACE_ID, _ROOT_SPAN_ID) == raw
+    assert await reader.get_raw_record("session-1", _SECOND_TRACE_ID, _ROOT_SPAN_ID) is None
+    detail = await reader.get_subject_records("session-1", "main", since_revision=0, limit=10)
+    assert detail is not None
+    assert [item["otlp"] for item in detail["records"]] == [json.loads(raw)]
+    archive = [line async for line in reader.iter_session_archive_lines("session-1")]
+    assert archive[-1]["records"] == 1
+
+    with closing(TrajectoryStore(database_path)) as store:
+        store.initialize()
+        assert store.fetch_store_epoch() == epoch
+        store.write_records([_stored_record(trace_id="3" * 32)])
+    subjects, _, _ = await reader.list_subjects("session-1")
+    assert [item["record_count"] for item in subjects] == [2]
+    assert await reader.get_raw_record("session-1", _TRACE_ID, _ROOT_SPAN_ID) == raw
+    with closing(sqlite3.connect(database_path)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (6,)
+        assert connection.execute("PRAGMA table_info(trajectory_current_records)").fetchall() == columns
+    assert not list(tmp_path.glob("*.archive"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", [_kvc_payload(management=False), _kvc_payload(kind="tool"), b"bad json"])
+async def test_missing_mode_requires_a_real_management_request(tmp_path: Path, raw: bytes) -> None:
+    path = tmp_path / "trajectory.sqlite3"
+    with closing(TrajectoryStore(path)) as store:
+        store.initialize()
+        store.write_records([_stored_record(agent_mode=None, raw_json=raw)])
+    subjects, _, _ = await AsyncTrajectoryReader(path).list_subjects("session-1")
+    assert subjects == []
+
+
+@pytest.mark.asyncio
+async def test_kvc_visibility_tracks_running_final_and_foreign_mode(tmp_path: Path) -> None:
+    path = tmp_path / "trajectory.sqlite3"
+    reader = AsyncTrajectoryReader(path)
+    record = _stored_record(agent_mode=None, raw_json=_kvc_payload())
+    with closing(TrajectoryStore(path)) as store:
+        store.initialize()
+        store.write_records([replace(record, lifecycle="running", update_kind="started")])
+        subjects, epoch, _ = await reader.list_subjects("session-1")
+        assert subjects[0]["running"]
+        store.write_records([record])
+        subjects, final_epoch, _ = await reader.list_subjects("session-1")
+        assert final_epoch == epoch
+        assert not subjects[0]["running"]
+        store.write_records([_stored_record(span_id=_CHILD_SPAN_ID, agent_mode="unknown.mode")])
+        subjects, hidden_epoch, _ = await reader.list_subjects("session-1")
+        assert hidden_epoch != epoch
+        assert subjects == []
+
+
+@pytest.mark.asyncio
+async def test_kvc_poll_reuses_flags_until_payload_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "trajectory.sqlite3"
+    reader = AsyncTrajectoryReader(path)
+    classify = store_module.is_kvc_management_request
+    calls = 0
+
+    def track_calls(raw: bytes) -> bool:
+        nonlocal calls
+        calls += 1
+        return classify(raw)
+
+    with closing(TrajectoryStore(path)) as store:
+        store.initialize()
+        pending = _stored_record(agent_mode=None, raw_json=_kvc_payload(management=False))
+        store.write_records([replace(pending, lifecycle="running", update_kind="started")])
+        with monkeypatch.context() as patch:
+            patch.setattr(store_module, "is_kvc_management_request", track_calls)
+            for _ in range(2):
+                subjects, _, _ = await reader.list_subjects("session-1")
+                assert subjects == []
+            assert calls == 1
+        store.write_records([_stored_record(agent_mode=None, raw_json=_kvc_payload())])
+        subjects, _, _ = await reader.list_subjects("session-1")
+        assert subjects[0]["record_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_kvc_retention_includes_standalone_request(tmp_path: Path) -> None:
+    path = tmp_path / "trajectory.sqlite3"
+    with closing(TrajectoryStore(path, retention_days=1)) as store:
+        store.initialize()
+        store.write_records([TraceRecordData.from_core_record(
+            _core_record(agent_mode=None, raw_json=_kvc_payload()), created_at=1,
+        )])
+        assert store.delete_expired(now=86402) == 1
+    result = await AsyncTrajectoryReader(path).get_retention_checkpoints("session-1")
+    assert result is not None
+    assert [item["subject_id"] for item in result["checkpoints"]] == ["main"]
+
+
+@pytest.mark.asyncio
+async def test_known_mode_skips_kvc_payload_lookup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "trajectory.sqlite3"
+    calls: list[bytes | None] = []
+
+    def track_payload(data: bytes | None) -> bool:
+        calls.append(data)
+        return False
+
+    monkeypatch.setattr(store_module, "_is_stored_kvc_request", track_payload)
+    with closing(TrajectoryStore(path)) as store:
+        store.initialize()
+        store.write_records([_stored_record()])
+        store.write_records([_stored_record(span_id=_CHILD_SPAN_ID, agent_mode=None)])
+    subjects, _, _ = await AsyncTrajectoryReader(path).list_subjects("session-1")
+    assert subjects[0]["record_count"] == 2
+    assert calls == []
 
 
 @pytest.mark.asyncio

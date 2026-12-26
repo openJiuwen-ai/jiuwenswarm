@@ -244,6 +244,17 @@ export function canUploadLocalSkill(
 }
 
 /**
+ * 企业版「上传本地专家包」入口门禁：只有当前 Agent 配置模板显式开启时才允许。
+ * 服务端强制校验在 agent-gateway（upload_local_expert 策略），此处仅控制入口展示。
+ */
+export function canUploadLocalExpert(
+  enterpriseEdition: boolean,
+  allowLocalExpertUpload: boolean | undefined,
+): boolean {
+  return enterpriseEdition && allowLocalExpertUpload === true;
+}
+
+/**
  * 企业版「发布 Skill」入口门禁：只有当前 Agent 配置模板显式开启时才允许。
  * 服务端如需强制校验，应另在发布入口实现；此处只控制入口展示。
  */

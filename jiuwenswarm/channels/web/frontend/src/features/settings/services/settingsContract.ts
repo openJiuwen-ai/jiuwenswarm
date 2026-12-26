@@ -75,6 +75,7 @@ const yamlField = (
  */
 export const SETTINGS_CONFIG_FIELDS: readonly ConfigFieldContract[] = [
   yamlField('memory_portal_enabled', 'memory', 'boolean', 'memory.builtin.jiuwen.portal.enabled'),
+  envField('embed_enabled', 'models', 'boolean', 'EMBED_ENABLED'),
   envField('embed_api_base', 'models', 'text', 'EMBED_API_BASE'),
   envField('embed_api_key', 'models', 'text', 'EMBED_API_KEY'),
   envField('embed_model', 'models', 'text', 'EMBED_MODEL'),
@@ -430,8 +431,15 @@ export async function addPermissionToolIfUnique(
   return 'added';
 }
 
-export function buildConfigSavePayload(updates: Record<string, string>): { config: Record<string, string> } {
-  return { config: normalizeSettingsConfigUpdates(updates) };
+export function buildConfigSavePayload(
+  updates: Record<string, string>,
+  configRevision?: string,
+): { config: Record<string, string>; config_revision?: string } {
+  const payload: { config: Record<string, string>; config_revision?: string } = {
+    config: normalizeSettingsConfigUpdates(updates),
+  };
+  if (configRevision) payload.config_revision = configRevision;
+  return payload;
 }
 
 export function buildModelsSavePayload(models: ModelEntry[]): Record<string, unknown> {

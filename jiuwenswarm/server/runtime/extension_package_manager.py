@@ -1045,7 +1045,7 @@ async def _build_agent_template_list_card(
         "category": manifest_card.category,
         "tags": list(manifest_card.tags),
         "source": source,
-        "avatar": _resolve_package_avatar(pkg_dir, {"avatar": manifest_card.avatar}),
+        "avatar": resolve_package_avatar_url(manifest_card.avatar, package_dir=pkg_dir),
     }
     card["installed"] = bool(marketplace.get("installed", False)) if marketplace is not None else False
     card["connection_state"] = _connection_state(manifest_card.connectors, installed=bool(card["installed"]))
@@ -1113,7 +1113,9 @@ def _build_show_card(
         "source": public_source,
         "editable": public_source == "local",
         "update_time": _plugin_update_time(pkg_dir, manifest, marketplace),
-        "avatar": _resolve_plugin_card_avatar(pkg_dir, manifest, source=resolved_source),
+        "avatar": resolve_package_avatar_url(manifest.get("avatar"), package_dir=pkg_dir)
+        if package_type == "agent_template"
+        else _resolve_plugin_card_avatar(pkg_dir, manifest, source=resolved_source),
         "version": version if isinstance(version, str) else "",
         "details": details,
         "tags": tags if isinstance(tags, list) else [],
@@ -2041,13 +2043,12 @@ def _resolve_agent_template_definition_dir(name: Any) -> tuple[Path, str] | None
     )
 
 
-def _shipped_memory_plugin_dir(name: str) -> Path | None:
-    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
+_RETIRED_AGENT_PLUGINS = frozenset({"agent-memory-plugin"})
 
-    if name != MEMORY_PLUGIN_ID:
-        return None
-    root = get_equipment_resources_plugin_packages_dir()
-    return _package_dir_if_present(root, name) if root is not None else None
+
+def is_retired_agent_plugin(name: str) -> bool:
+    """Return whether a legacy plugin selection has been retired."""
+    return name in _RETIRED_AGENT_PLUGINS
 
 
 def resolve_plugin_dir(name: Any) -> Path:
@@ -2061,14 +2062,10 @@ def resolve_plugin_dir(name: Any) -> Path:
 
 
 def resolve_plugin_runtime_dir(name: str) -> Path:
-    """Use shipped memory code for an installed built-in copy, even after upgrade."""
-    installed = resolve_plugin_dir(name)
-    shipped = _shipped_memory_plugin_dir(name)
-    if shipped is None:
-        return installed
-    if installed.parent.name != "built_in":
-        raise ValueError(f"plugin package conflict: {name} exists in both local and resources")
-    return _validate_package_manifest(shipped, "plugin", "plugin")
+    """Reject old installed copies even if a client still requests them."""
+    if name in _RETIRED_AGENT_PLUGINS:
+        raise ValueError(f"Retired plugin: {name}")
+    return resolve_plugin_dir(name)
 
 
 def plugin_package_exists(name: Any) -> bool:
@@ -3001,7 +2998,11 @@ async def list_agent_templates_with_hub(
     cards = await _list_equipment_with_hub(
         _AGENT_TEMPLATE_KIND, params, hub_port=hub_port, downloader=downloader
     )
-    return _omit_enterprise_hidden_cards(_filter_allowed_cards("agent_template", cards))
+    for card in cards:
+        avatar = card.get("avatar")
+        if isinstance(avatar, str) and avatar.lower().startswith("data:image/"):
+            card["avatar"] = resolve_package_avatar_url(avatar)
+    return _filter_allowed_cards("agent_template", cards)
 
 
 async def list_plugin_packages_with_hub(
@@ -3098,11 +3099,9 @@ async def list_agent_groups_with_hub(
         by_id[card["id"]] = card
     source_filter = params.get("filter") if isinstance(params, dict) else None
     if source_filter in {"local", "mine"}:
-        return _omit_enterprise_hidden_cards(
-            _filter_allowed_cards(
-                "agent_group",
-                _apply_list_source_filter(list(by_id.values()), params),
-            )
+        return _filter_allowed_cards(
+            "agent_group",
+            _apply_list_source_filter(list(by_id.values()), params),
         )
 
     query = str((params or {}).get("query") or "").strip()
@@ -3179,26 +3178,7 @@ async def list_agent_groups_with_hub(
     if cache_state is not None:
         from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import CatalogCards
         result = CatalogCards(result, cache_state)
-    return _omit_enterprise_hidden_cards(_filter_allowed_cards("agent_group", result))
-
-
-def _omit_enterprise_hidden_cards(cards: list[dict]) -> list[dict]:
-    """企业版不展示依赖外部连接器的 Hub 包。保留 Hub 缓存标记。"""
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
-        hidden_from_enterprise,
-    )
-
-    filtered = [
-        card
-        for card in cards
-        if not hidden_from_enterprise(str(card.get("id") or ""))
-    ]
-    cache = getattr(cards, "cache", None)
-    if cache is None:
-        return filtered
-    from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import CatalogCards
-
-    return CatalogCards(filtered, cache)
+    return _filter_allowed_cards("agent_group", result)
 
 
 def _filter_allowed_cards(kind: str, cards: list[dict]) -> list[dict]:
@@ -3397,12 +3377,6 @@ async def show_agent_group_with_hub(
     name: str, *, hub_port: HubAssetPort | None = None
 ) -> dict | None:
     """Return local group details or public Hub metadata before installation."""
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
-        hidden_from_enterprise,
-    )
-
-    if hidden_from_enterprise(name):
-        return None
     if not _package_allowed("agent_group", name):
         return None
     store = hub_install_state_store(_AGENT_GROUP_KIND)
@@ -3448,14 +3422,7 @@ def list_plugin_packages(params: dict | None = None) -> list[dict]:
         built_in_root=_built_in_root(_PLUGIN_PACKAGE_KIND),
         marketplace_by_id=market,
     )
-    from jiuwenswarm.agents.harness.common.memory.plugin import (
-        MEMORY_PLUGIN_ID,
-        memory_plugin_default_enabled,
-    )
-
-    for card in cards:
-        if card["id"] == MEMORY_PLUGIN_ID and card["installed"]:
-            card["default_enabled"] = memory_plugin_default_enabled()
+    cards = [card for card in cards if card["id"] not in _RETIRED_AGENT_PLUGINS]
     return _apply_list_source_filter(cards, params, package_kind=_PLUGIN_PACKAGE_KIND)
 
 
@@ -3489,18 +3456,8 @@ def _resolve_plugin_show_dir(name: str) -> tuple[Path, str] | None:
         built_in_root=_built_in_root(_PLUGIN_PACKAGE_KIND),
         resources_root=_resources_root(_PLUGIN_PACKAGE_KIND),
     )
-    if resolved is not None and resolved[1] == "builtin":
-        return _shipped_memory_plugin_dir(name) or resolved[0], resolved[1]
-    return resolved
+    return None if name in _RETIRED_AGENT_PLUGINS else resolved
 
-
-def bundled_memory_plugin_dir() -> Path:
-    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
-
-    resolved = _resolve_plugin_show_dir(MEMORY_PLUGIN_ID)
-    if resolved is None or resolved[1] != "builtin":
-        raise ValueError("Bundled memory plugin is unavailable")
-    return resolved[0]
 
 
 def show_plugin_package(name: str) -> dict | None:
@@ -3517,13 +3474,6 @@ def show_plugin_package(name: str) -> dict | None:
         marketplace=marketplace,
         source=source,
     )
-    if card is not None and source == "builtin":
-        from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
-
-        if pkg_dir.name == MEMORY_PLUGIN_ID:
-            from jiuwenswarm.server.runtime.managed_memory_http import public_memory_plugin_settings
-
-            card["memory_access"] = public_memory_plugin_settings()
     return card
 
 
@@ -3747,17 +3697,16 @@ async def _show_equipment_with_hub(
 async def show_agent_template_with_hub(
     name: str, *, hub_port: HubAssetPort | None = None, downloader: Any = None
 ) -> dict | None:
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
-        hidden_from_enterprise,
-    )
-
-    if hidden_from_enterprise(name):
-        return None
     if not _package_allowed("agent_template", name):
         return None
-    return await _show_equipment_with_hub(
+    card = await _show_equipment_with_hub(
         _AGENT_TEMPLATE_KIND, name, hub_port=hub_port, downloader=downloader
     )
+    if card is not None:
+        avatar = card.get("avatar")
+        if isinstance(avatar, str) and avatar.lower().startswith("data:image/"):
+            card["avatar"] = resolve_package_avatar_url(avatar)
+    return card
 
 
 async def show_plugin_package_with_hub(
@@ -4016,12 +3965,6 @@ async def install_equipment_from_hub_gated(
 ) -> tuple[bool, dict[str, Any]]:
     kind_label = _hub_asset_kind(kind)
     requested_id = lifecycle_package_id(params, kind_label)
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
-        hidden_from_enterprise,
-    )
-
-    if hidden_from_enterprise(requested_id):
-        return False, {"error": f"package not available: {requested_id}"}
     if kind == _AGENT_TEMPLATE_KIND and not _package_allowed(kind_label, requested_id):
         return False, {"error": f"package not allowed: {kind_label} {requested_id}"}
     state_store = hub_install_state_store(kind)
@@ -5593,10 +5536,6 @@ def _commit_imported_package(
     if kind == _AGENT_GROUP_KIND:
         from openjiuwen.agent_teams.experts import load_agent_group_package
 
-        for display_name in dict.fromkeys(
-            _i18n(manifest.get("display_name"), package_id).values()
-        ):
-            _assert_agent_group_name_available(display_name.strip())
         if pkg_root.name != package_id:
             raise ValueError(
                 "agent_group manifest name must match its package directory"
@@ -5612,6 +5551,14 @@ def _commit_imported_package(
         kind=kind_label,
         resources_root=_resources_root(kind),
     )
+    if kind == _AGENT_GROUP_KIND:
+        # Display-name check runs after the id check, matching the expert path:
+        # re-importing a built-in group by its id reports BUILTIN_READ_ONLY
+        # instead of a misleading display-name conflict.
+        for display_name in dict.fromkeys(
+            _i18n(manifest.get("display_name"), package_id).values()
+        ):
+            _assert_agent_group_name_available(display_name.strip())
     if kind == _AGENT_TEMPLATE_KIND:
         # 显示名判重放在 id 判重之后：同 id 重导入应报 id 冲突，而不是
         # 「显示名与自己冲突」；同名不同 id 的导出副本仍在此拦截。
@@ -6003,12 +5950,6 @@ async def install_agent_group_with_hub(
 ) -> None:
     """Acquire a Hub group by its asset ID, then install its local runtime package."""
     requested_id = lifecycle_package_id(params, "agent_group")
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
-        hidden_from_enterprise,
-    )
-
-    if hidden_from_enterprise(requested_id):
-        raise ValueError(f"package not available: {requested_id}")
     from openjiuwen.agent_teams.experts import load_agent_group_package
 
     _require_package_allowed("agent_group", requested_id)
@@ -6154,19 +6095,6 @@ def uninstall_plugin_package(params: dict) -> None:
     _rmtree(pkg_dir)
     remove_plugin_marketplace_entry(package_id)
     store.remove(record.asset_id if record is not None else requested_id)
-    # The bundled memory plugin is seeded once per home; recording the id here
-    # keeps a later start from reinstalling what the user just uninstalled.
-    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
-
-    if package_id == MEMORY_PLUGIN_ID:
-        try:
-            mark_builtin_package_seeded(_PLUGIN_PACKAGE_KIND, package_id)
-        except OSError as exc:
-            logger.warning(
-                "Uninstalled builtin memory plugin %s, but could not record the seed marker: %s. "
-                "The next start may reinstall it.",
-                package_id, exc,
-            )
 
 
 def is_agent_template_installed(package_id: str) -> bool:
@@ -6187,6 +6115,8 @@ def is_agent_group_installed(package_id: str) -> bool:
 
 def is_plugin_allowed(package_id: str) -> bool:
     """Return whether a plugin package is installed (legacy ``enabled`` ignored)."""
+    if package_id in _RETIRED_AGENT_PLUGINS:
+        return False
     for entry in read_plugin_marketplace_entries():
         if entry.get("id") == package_id:
             return bool(entry.get("installed", False))

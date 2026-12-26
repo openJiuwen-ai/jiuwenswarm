@@ -6007,12 +6007,6 @@ class AgentRuntime:
             ensure_builtin_agent_groups_installed()
         except Exception as exc:  # noqa: BLE001
             logger.warning("builtin agent_group install skipped: %s", exc)
-        try:
-            from jiuwenswarm.agents.harness.common.memory.plugin import ensure_memory_plugin_installed
-
-            await asyncio.to_thread(ensure_memory_plugin_installed)
-        except (OSError, ValueError) as exc:
-            logger.warning("builtin Agent Memory plugin install skipped: %s", exc)
 
     async def _rollback_start(self) -> None:
         """Undo partially initialized owned dependencies after start failure."""

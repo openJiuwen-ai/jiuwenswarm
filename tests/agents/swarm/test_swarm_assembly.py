@@ -2301,31 +2301,56 @@ def test_video_tool_gated_by_config(monkeypatch: pytest.MonkeyPatch) -> None:
     # Gate closed: empty config has no dedicated video model.
     assert tools._build_video_tools(ctx) == []
 
-    # Gate open: complete config reported + VIDEO_API_KEY present.
-    monkeypatch.setattr(tools, "apply_video_model_config_from_yaml", lambda cfg: None)
-    monkeypatch.setattr(
-        tools, "complete_multimodal_model_configured", lambda cfg, kind: True
+    monkeypatch.setenv("VIDEO_API_KEY", "stale-env")
+    built = tools._build_video_tools(
+        SwarmBuildContext(
+            config={
+                "models": {
+                    "video": {
+                        "enabled": True,
+                        "model_client_config": {
+                            "api_key": "k",
+                            "api_base": "https://video.example/v1",
+                            "model_name": "video-model",
+                            "client_provider": "OpenAI",
+                        },
+                    }
+                }
+            }
+        )
     )
-    monkeypatch.setattr(tools, "multimodal_model_enabled", lambda cfg, kind: True)
-    monkeypatch.setenv("VIDEO_API_KEY", "k")
-    monkeypatch.setenv("VIDEO_API_BASE", "https://video.example/v1")
-    monkeypatch.setenv("VIDEO_MODEL_NAME", "video-model")
-    built = tools._build_video_tools(ctx)
     assert [tool.card.name for tool in built] == ["video_understanding"]
+    assert built[0].card.stateless is False
+    assert built[0].video_model_config.api_key == "k"
 
 
-def test_image_gen_tool_gated_by_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The image-generation tool is built only when IMAGE_GEN_API_KEY is set."""
+def test_image_gen_tool_gated_by_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The image-generation tool is built only when models.image_gen is configured."""
     ctx = SwarmBuildContext(config={})
-    monkeypatch.setattr(
-        tools, "apply_image_gen_model_config_from_yaml", lambda cfg: None
-    )
     monkeypatch.delenv("IMAGE_GEN_API_KEY", raising=False)
+    monkeypatch.delenv("API_KEY", raising=False)
     assert tools._build_image_gen_tools(ctx) == []
 
-    monkeypatch.setenv("IMAGE_GEN_API_KEY", "k")
-    built = tools._build_image_gen_tools(ctx)
+    monkeypatch.setenv("IMAGE_GEN_API_KEY", "stale-env")
+    built = tools._build_image_gen_tools(
+        SwarmBuildContext(
+            config={
+                "models": {
+                    "image_gen": {
+                        "model_client_config": {
+                            "api_key": "k",
+                            "api_base": "https://image.example/v1",
+                            "model_name": "wanx-v1",
+                            "client_provider": "DashScope",
+                        }
+                    }
+                }
+            }
+        )
+    )
     assert [tool.card.name for tool in built] == ["generate_image"]
+    assert built[0].card.stateless is False
+    assert built[0].image_gen_config.api_key == "k"
 
 
 def test_symphony_toolkit_is_leader_only(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2404,16 +2429,25 @@ def test_vision_model_config_params_gating(monkeypatch: pytest.MonkeyPatch) -> N
     """Vision config params are empty without a dedicated model, filled when complete."""
     assert tools.vision_model_config_params({}) == {}
 
-    monkeypatch.setattr(
-        tools, "complete_multimodal_model_configured", lambda cfg, kind: True
-    )
-    monkeypatch.setattr(tools, "multimodal_model_enabled", lambda cfg, kind: True)
-    monkeypatch.setattr(tools, "apply_vision_model_config_from_yaml", lambda cfg: None)
-    monkeypatch.setenv("VISION_API_KEY", "key")
-    monkeypatch.setenv("VISION_BASE_URL", "https://vision.invalid")
-    monkeypatch.setenv("VISION_MODEL", "vlm-1")
+    monkeypatch.setenv("VISION_API_KEY", "stale-env")
+    monkeypatch.setenv("VISION_BASE_URL", "https://stale.invalid")
+    monkeypatch.setenv("VISION_MODEL", "stale-model")
 
-    params = tools.vision_model_config_params({})
+    params = tools.vision_model_config_params(
+        {
+            "models": {
+                "vision": {
+                    "enabled": True,
+                    "model_client_config": {
+                        "api_key": "key",
+                        "api_base": "https://vision.invalid",
+                        "model_name": "vlm-1",
+                        "client_provider": "OpenAI",
+                    },
+                }
+            }
+        }
+    )
     assert params["api_key"] == "key"
     assert params["base_url"] == "https://vision.invalid"
     assert params["model"] == "vlm-1"
@@ -4223,12 +4257,10 @@ def test_jiuwen_team_binds_configured_identity_and_replaces_native_memory(
     member = team_memory.build_team_memory({}, member_context)
     assert isinstance(leader[0], MemoryForbiddenRail)
     assert isinstance(member[0], MemoryForbiddenRail)
-    assert isinstance(leader[-1], team_memory.TeamMemoryPluginMount)
-    assert isinstance(member[-1], team_memory.TeamMemoryPluginMount)
+    assert isinstance(leader[-1], team_memory.TeamMemoryMount)
+    assert isinstance(member[-1], team_memory.TeamMemoryMount)
     assert leader[-1]._context is leader_context
     assert member[-1]._context is member_context
-    assert leader_context.extras["_coding_memory_rail"] is leader[-1]
-    assert member_context.extras["_coding_memory_rail"] is member[-1]
     assert team_memory_key("org", "", "user", "experts") != base.memory_team
     assert team_memory_key("org", "", "other") != base.memory_team
 
@@ -4244,12 +4276,12 @@ def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, cap
     )
 
     assert isinstance(forbidden, MemoryForbiddenRail)
-    assert isinstance(mount, team_memory.TeamMemoryPluginMount)
+    assert isinstance(mount, team_memory.TeamMemoryMount)
     assert mount._context is context
-    assert context.extras["_coding_memory_rail"] is mount
+
     def unexpected_build(*args, **kwargs):
         pytest.fail("Non-Jiuwen, design, single-agent or unbound contexts must not build Team memory")
-    monkeypatch.setattr(team_memory, "TeamMemoryPluginMount", unexpected_build)
+    monkeypatch.setattr(team_memory, "TeamMemoryMount", unexpected_build)
     context.mode = "team.design"
     assert team_memory.build_team_memory({}, context) is None
     context.mode = "agent.work.normal"

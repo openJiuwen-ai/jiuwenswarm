@@ -481,7 +481,7 @@ async def test_create_prepares_metadata_and_commits_kvc_after_delivery(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("legacy_opt_out", [False, True])
-async def test_new_session_persists_default_memory_selection(monkeypatch, tmp_path, legacy_opt_out):
+async def test_new_session_has_no_memory_agent_equipment(monkeypatch, tmp_path, legacy_opt_out):
     from jiuwenswarm.agents.harness.common.memory import plugin
     from jiuwenswarm.common import paths
     from jiuwenswarm.server.runtime.session.session_metadata import get_session_equipment
@@ -491,13 +491,11 @@ async def test_new_session_persists_default_memory_selection(monkeypatch, tmp_pa
     monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
     monkeypatch.setattr(plugin, "get_config", lambda: {"memory": {"engine": "none"}} if legacy_opt_out else {})
     monkeypatch.setattr(plugin, "is_enterprise", lambda: False)
-    plugin.ensure_memory_plugin_installed()
     provisioner = _provisioner(state)
     prepared = await provisioner.prepare_session_create(_input())
     try:
-        expected = [plugin.MEMORY_PLUGIN_ID]
-        assert get_session_equipment(prepared.result.session_id).get("plugin_names") == expected
-        assert (prepared.result.session_equipment or {}).get("plugin_names") == expected
+        assert not get_session_equipment(prepared.result.session_id).get("plugin_names")
+        assert not (prepared.result.session_equipment or {}).get("plugin_names")
     finally:
         await provisioner.abort_session_provision(prepared)
 
@@ -1320,14 +1318,14 @@ async def test_instruction_project_binds_staging_and_is_hidden_after_run(monkeyp
                 context=SessionProvisionCommitContext(foreground_scope_id="stage-test"),
             )
             result = prepared.result
-            assert result.permission_selection["profile"] == "automatic"
+            assert result.permission_selection["profile"] == "full_access"
             return True, {
                 "session_id": result.session_id, "projectId": result.project_id, "projectDir": result.project_dir,
                 "permission_selection": {"profile": profile},
             }
         if method == ReqMethod.CHAT_CANCEL:
             return True, {}
-        assert profile == "automatic"
+        assert profile == "full_access"
         assert method == ReqMethod.CHAT_SEND
         metadata = session_metadata.get_session_metadata(params["session_id"], cache_bust=True)
         assert metadata["project_id"] == projects[0]
@@ -1335,7 +1333,7 @@ async def test_instruction_project_binds_staging_and_is_hidden_after_run(monkeyp
         return True, {"content": "APP_OPERATION_OK"}
 
     try:
-        if profile == "automatic":
+        if profile == "full_access":
             await run_instructions(request, stage, stage, "Install")
         else:
             with pytest.raises(InstructionError, match="instruction_approval_required"):

@@ -32,6 +32,10 @@ logger = logging.getLogger(__name__)
 _MAX_EXTERNAL_PATHS = 64
 _MAX_EXTERNAL_PATH_LENGTH = 4096
 _MAX_EXTERNAL_PATHS_TOTAL_LENGTH = 16384
+# A scene hook returns ("approve", SCENE_APPROVAL_FINAL) when its approval is the
+# whole decision, as the base rail already treats every scene approval: a turn with
+# nobody to ask must not have an allowed tool raised back to ask by the engine.
+SCENE_APPROVAL_FINAL = "scene_approval_final"
 
 
 @dataclass(frozen=True)
@@ -110,9 +114,10 @@ class OpenJiuwenPolicyEvaluator:
             normalized_tool_name=normalized_tool_name,
             tool_args=tool_args,
         )
-        if scene_decision is not None and (
-            scene_decision.level == DENY_LEVEL or scene_approval_is_final
-        ):
+        final = scene_approval_is_final or (
+            scene_decision is not None and scene_decision.reason == SCENE_APPROVAL_FINAL
+        )
+        if scene_decision is not None and (scene_decision.level == DENY_LEVEL or final):
             return scene_decision
 
         if rail_key is None and effective_config is None:
@@ -241,9 +246,10 @@ class OpenJiuwenPolicyEvaluator:
 
         decision = str(hook_result[0] or "").strip().lower()
         if decision == "approve":
+            final = len(hook_result) > 1 and hook_result[1] == SCENE_APPROVAL_FINAL
             return PolicyEvaluation(
                 level=ALLOW_LEVEL,
-                reason="scene_hook_approved",
+                reason=SCENE_APPROVAL_FINAL if final else "scene_hook_approved",
                 source="scene_hook",
             )
         if decision == "reject":

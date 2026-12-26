@@ -53,7 +53,6 @@ def test_local_model_update_uses_current_installation(tmp_path, monkeypatch):
     service = object()
     monkeypatch.setenv("JIUWEN_MEMORY_HOME", str(tmp_path))
     monkeypatch.setattr(managed, "get_config", lambda: config)
-    monkeypatch.setattr(managed, "_bundled_memory_plugin_settings", lambda _: ({}, {}))
     monkeypatch.setattr(plugin, "memory_plugin_default_enabled", lambda: True)
     monkeypatch.setattr(discovery, "ensure_service", lambda _: service)
     service_client = Mock()
@@ -120,7 +119,6 @@ async def test_local_defaults_update_on_initialization_and_model_reload(tmp_path
     monkeypatch.setenv("JIUWEN_MEMORY_HOME", str(tmp_path))
     monkeypatch.setattr(config_module, "get_config", lambda: config)
     monkeypatch.setattr(managed, "get_config", lambda: config)
-    monkeypatch.setattr(managed, "_bundled_memory_plugin_settings", lambda _: ({}, {}))
     monkeypatch.setattr(managed, "bundled_memory_plugin_options", lambda _: {
         "connection": "local", "install_id": install_id,
     })

@@ -1,6 +1,12 @@
-/** Download tokens are checked by Gateway; login belongs to the upstream. */
+import { userPlaneFetch } from './userPlaneAccess';
+
+/**
+ * The GET stays a native link and keeps depending on the login cookie; the
+ * HEAD probe runs through the user-plane credential channel so a 401 rotates
+ * the session once and rewrites the cookie before the navigation fires.
+ */
 export function fileDownloadHead(url: string): Promise<Response> {
-  return fetch(url, { method: 'HEAD' });
+  return userPlaneFetch(url, { method: 'HEAD' });
 }
 
 /** A transient HEAD failure must not prevent an independently authorized GET. */

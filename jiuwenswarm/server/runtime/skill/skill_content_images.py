@@ -97,10 +97,14 @@ def _normalize_markdown_image_target(raw_url: str) -> str | None:
     if _is_external_or_absolute_image_url(path_part):
         return None
     decoded = unquote(path_part)
-    decoded = decoded.replace("\\", "/").lstrip("./")
-    if not decoded or decoded.startswith("../") or "/../" in f"/{decoded}/":
+    normalized = decoded.replace("\\", "/")
+    # Strip leading "./" segments only; never use lstrip("./"), which would
+    # also remove leading dots from names like ".images" or mask "../".
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    if not normalized or normalized.startswith("../") or "/../" in f"/{normalized}/":
         return None
-    return decoded
+    return normalized
 
 
 def build_skill_content_image_url(token: str, session_id: str) -> str:

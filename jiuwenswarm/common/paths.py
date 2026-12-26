@@ -81,15 +81,14 @@ PVC/NFS，跨 Pod 存活），系统数据留在数据根原位（企业版不�
     │                                       AgentServer config.yaml 同目录不同名）
     ├── logs/                           【通用】 系统日志区（企业版经 stdout 采集留存），一个服务一个目录
     │   ├── launcher/                           启动器：service_exits / jiuwen / recovery
-    │   ├── gateway/                            网关进程：gateway / jiuwen / context_usage / faulthandler-gateway，
+    │   ├── gateway/                            网关进程：gateway / runtime / jiuwen / context_usage / faulthandler-gateway，
     │   │                                                  以及网关包自带 handler 的 agent_gateway/
-    │   ├── server/                             AgentServer：agent_server / permissions / faulthandler-agentserver
-    │   │                                                  此进程中的 OpenJiuwen 日志也写入 agent_server
+    │   ├── server/                             AgentServer：agent_server（含 OpenJiuwen 通用日志）、
+    │   │                                                  runtime / permissions / faulthandler-agentserver
     │   ├── worker/                             Worker：openjiuwen 全家族（jiuwen / llm / session / runner / server /
     │   │                                                  team / sys_operation / tool / memory / context_engine /
-    │   │                                                  harness_providers）、jiuwen_memory、Worker 崩溃栈文件
+    │   │                                                  harness_providers）、runtime、jiuwen_memory、stderr 和故障诊断
     │   ├── channel/                            网页端、命令行、桌面端：channel，以及 web/ 与 desktop/
-    │   ├── runtime/                            openjiuwen_runtime 包：openjiuwen_runtime
     │   ├── video/                              全双工扩展与语音诊断的 jsonl
     │   └── async_dump/                         各服务共用的现场快照（文件名带服务名）
     ├── runtime/                        【通用】 本机安装的运行时资产（含安装锁）
@@ -192,7 +191,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from ctypes import wintypes
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 import portalocker
 
@@ -795,6 +794,30 @@ def get_agent_workspace_dir(tenant_key: str | None = None) -> Path:
     return get_agent_root_dir(tenant_key) / "workspace"
 
 
+def resolve_mcp_workspace_dir(
+    personal_getter: Callable[[], Path] | None = None,
+) -> Path:
+    """Return the workspace root that owns ``mcp/``.
+
+    Personal edition keeps the process workspace (``get_workspace_dir()``) so
+    standalone installs and existing tests stay on the original layout.
+    Enterprise edition follows the bound tenant workspace, so personal
+    connectors cannot leak across organizations that share one AgentServer.
+
+    ``personal_getter`` should be the caller module's ``get_workspace_dir``
+    so unit tests that patch that name continue to isolate the personal path.
+
+    Lives in ``common`` so gateway/common callers can resolve the MCP root
+    without importing ``server`` (layering rule R1).
+    """
+    from jiuwenswarm.common.edition import is_enterprise
+
+    if is_enterprise():
+        return Path(get_agent_workspace_dir())
+    getter = personal_getter if personal_getter is not None else get_workspace_dir
+    return Path(getter())
+
+
 def get_agent_sessions_dir() -> Path:
     """
     获取会话轨迹目录（agent 根下 ``sessions/``）。
@@ -989,8 +1012,8 @@ def get_heartbeat_jobs_path() -> Path:
 # config.yaml 的 logging 段可以改日志的位置：unified_dir 是所有日志的目录；每个目录一段，
 # 段名就是目录名，段里的 dir 是这个目录的位置。位置只在进程里读一次，改了要重启才生效。
 
-# ``logs/`` 下的七个服务目录，也是 logging 段里可以写 ``dir`` 的七段。
-LOG_DIRECTORIES = ("launcher", "gateway", "server", "worker", "channel", "runtime", "video")
+# ``logs/`` 下各服务的目录，可在 logging 段中配置 ``dir``。
+LOG_DIRECTORIES = ("launcher", "gateway", "server", "worker", "channel", "video")
 
 # ``dir`` 的值不是一个位置：没有值、注释、""、''、~、null。
 _NO_DIRECTORY = r"(?![ \t\r]*(?:$|#|[\"']{2}[ \t\r]*(?:$|#)|(?i:~|null)[ \t\r]*(?:$|#)))"
@@ -1049,7 +1072,7 @@ def parse_logging_section(content: str) -> dict[str, Any]:
     return dict(raw) if isinstance(raw, dict) else {}
 
 
-def _warn_logging_config(message: str, *args: object) -> None:
+def warn_logging_config(message: str, *args: object) -> None:
     """Report configuration errors without calling handlers that resolve log paths."""
     config_logger = logging.Logger(f"{__name__}.logging_config", level=logging.WARNING)
     handler = logging.StreamHandler(sys.stderr)
@@ -1066,12 +1089,16 @@ def _log_dir_path(value: Any, key: str) -> Path | None:
     if value is None:
         return None
     if not isinstance(value, str):
-        _warn_logging_config("logging.%s in config.yaml must be a path; it is not used", key)
+        warn_logging_config("logging.%s in config.yaml must be a path; it is not used", key)
         return None
     value = value.strip()
     if not value:
         return None
-    location = Path(value).expanduser()
+    try:
+        location = Path(value).expanduser()
+    except (OSError, RuntimeError, ValueError) as exc:
+        warn_logging_config("logging.%s cannot be used (%s)", key, exc)
+        return None
     return location if location.is_absolute() else get_user_workspace_dir() / location
 
 
@@ -1082,7 +1109,7 @@ def _read_configured_log_dirs() -> dict[str, Path | None]:
     try:
         content = config.read_text(encoding="utf-8") if config.is_file() else ""
     except OSError as exc:
-        _warn_logging_config("cannot read %s; logs go to the default directories (%s)", config, exc)
+        warn_logging_config("cannot read %s; logs go to the default directories (%s)", config, exc)
         return dirs
     section = _logging_section_text(content)
     if not _LOG_DIR_SETTING.search(section if section is not None else content):
@@ -1090,7 +1117,7 @@ def _read_configured_log_dirs() -> dict[str, Path | None]:
     try:
         settings = parse_logging_section(content)
     except Exception as exc:
-        _warn_logging_config(
+        warn_logging_config(
             "cannot read the logging section of %s; logs go to the default directories (%s)", config, exc,
         )
         return dirs
@@ -1119,7 +1146,7 @@ def _directory_usable(directory: Path) -> bool:
         probe = directory / f".write_probe_{os.getpid()}"
         probe.touch()
         probe.unlink()
-    except OSError:
+    except (OSError, ValueError):
         return False
     return True
 
@@ -1136,10 +1163,13 @@ def _log_dir(name: str, default: Path) -> Path:
             location = default
             configured = _configured_log_dirs().get(name)
             if configured is not None:
+                configured = Path(os.path.abspath(configured))
+                if name in LOG_DIRECTORIES and os.path.normcase(Path(os.path.realpath(configured)).name) != name:
+                    configured /= name
                 if _directory_usable(configured):
                     location = configured
                 else:
-                    _warn_logging_config(
+                    warn_logging_config(
                         "log directory %s cannot be used; logs go to %s instead", configured, default,
                     )
             _log_dirs[name] = cached = (workspace, location)
@@ -1189,13 +1219,16 @@ def get_server_logs_dir() -> Path:
 def get_worker_logs_dir() -> Path:
     """
     Worker 的日志目录（``logs/worker/``）：openjiuwen 全家族日志、jiuwen.log、
-    jiuwen_memory.log 和 Worker 的崩溃栈文件。
-
-    Worker 的 stderr 日志和卡死快照不在这里，在 :func:`get_run_dir` 下的
-    ``worker-logs``，可通过 ``JIUWEN_WORKER_LOG_DIR`` 指定。
+    jiuwen_memory.log、原生输出和故障诊断文件。
     config.yaml 的 logging 段里 ``worker`` 一段的 ``dir`` 可以改它的位置。
     """
     return _log_dir("worker", get_logs_dir() / "worker")
+
+
+def get_worker_output_logs_dir() -> Path:
+    """Resolve the directory for Worker stderr, startup errors, and Supervisor dumps."""
+    override = os.environ.get("JIUWEN_WORKER_LOG_DIR")
+    return Path(override) if override else get_worker_logs_dir()
 
 
 def get_channel_logs_dir() -> Path:
@@ -1207,12 +1240,9 @@ def get_channel_logs_dir() -> Path:
     return _log_dir("channel", get_logs_dir() / "channel")
 
 
-def get_runtime_logs_dir() -> Path:
-    """
-    openjiuwen_runtime 包的日志目录（``logs/runtime/``）。
-    config.yaml 的 logging 段里 ``runtime`` 一段的 ``dir`` 可以改它的位置。
-    """
-    return _log_dir("runtime", get_logs_dir() / "runtime")
+def get_runtime_log_file(service: Literal["server", "worker"]) -> Path:
+    """Return the Runtime SDK log file owned by Front or Worker."""
+    return _LOGS_DIR_FUNCTIONS[service]() / "runtime.log"
 
 
 def get_video_logs_dir() -> Path:
@@ -1269,19 +1299,7 @@ def get_gateway_log_dir() -> Path:
 
 
 # --- 日志的级别 ---
-# config.yaml 的 logging 段可以给单个日志设置级别：写在日志所在目录的那一段里，键是文件名去掉后缀，
-# 例如 worker 段里的 llm。下面这张表列出能单独设置级别的日志：目录名 -> 文件名去掉后缀。
-# 读配置和检查配置都从这张表来，不在别处再写一遍这些名字。以后新增一个能设置级别的日志，只加到这里。
-LOG_LEVEL_FILES: dict[str, tuple[str, ...]] = {
-    "gateway": ("gateway",),
-    "server": ("agent_server", "permissions"),
-    "worker": (
-        "jiuwen", "llm", "session", "runner", "server", "team", "sys_operation", "tool", "memory",
-        "context_engine", "harness_providers", "jiuwen_memory", "security", "moa_jev", "moa_reference",
-    ),
-    "channel": ("channel", "jiuwen", "ws-dev", "desktop"),
-    "runtime": ("openjiuwen_runtime",),
-}
+_LOG_SERVICE_KEYS = {"dir", "level", "files", "max_bytes", "backup_count"}
 
 # 以前的写法：gateway、channel、agent_server 的级别直接写在 logging 段的最外面，等价于写在各自的目录那一段里。
 _LEGACY_LOG_LEVELS = {
@@ -1304,14 +1322,17 @@ class ConfiguredLogLevels:
         default: int = logging.INFO,
         console: int | None = None,
         levels: Mapping[tuple[str, str], int] | None = None,
+        service_levels: Mapping[str, int] | None = None,
     ) -> None:
         self.default = default
         self.console = default if console is None else console
         self.levels: dict[tuple[str, str], int] = dict(levels or {})
+        self.service_levels: dict[str, int] = dict(service_levels or {})
 
-    def of(self, directory: str, name: str) -> int:
-        """一个日志的级别：单独写了就用它自己的，没写用 ``level``。"""
-        return self.levels.get((directory, name), self.default)
+    def of(self, directory: str, name: str, *, fallback: int | None = None) -> int:
+        """Return the file level, then the service default, then the global default."""
+        default = self.service_levels.get(directory, self.default if fallback is None else fallback)
+        return self.levels.get((directory, name), default)
 
 
 def _log_level_of(value: Any) -> int | None:
@@ -1327,38 +1348,44 @@ def _log_level_of(value: Any) -> int | None:
 def resolve_log_levels(section: Mapping[str, Any]) -> ConfiguredLogLevels:
     """从 logging 段的内容里读出级别设置。
 
-    日志的名字不认识，或者级别名写错了，这一项不采用，并在控制台提示一句。
+    文件名可以带 .log 后缀，级别值无效时沿用上一级。
     """
     written = section.get("level")
     default = logging.INFO if written is None or written == "" else _log_level_of(written)
     if default is None:
-        _warn_logging_config("logging.level in config.yaml is not a log level; INFO is used")
+        warn_logging_config("logging.level in config.yaml is not a log level; INFO is used")
         default = logging.INFO
     console = _log_level_of(section.get("console_level")) if section.get("console_level") not in (None, "") else None
     levels: dict[tuple[str, str], int] = {}
+    service_levels: dict[str, int] = {}
 
     def take(directory: str, name: str, value: Any, key: str) -> None:
         level = _log_level_of(value)
         if level is None:
-            _warn_logging_config("logging.%s in config.yaml is not a log level; it is not used", key)
-        elif name not in LOG_LEVEL_FILES.get(directory, ()):
-            _warn_logging_config(
-                "logging.%s in config.yaml is not the name of a log whose level can be set; it is not used", key,
-            )
+            warn_logging_config("logging.%s in config.yaml is not a log level; it is not used", key)
         else:
-            levels[(directory, name)] = level
+            levels[(directory, name.removesuffix(".log"))] = level
 
-    for directory in LOG_LEVEL_FILES:
-        entry = section.get(directory)
-        if isinstance(entry, Mapping):
-            for name, value in entry.items():
-                if name != "dir":
-                    take(directory, str(name), value, f"{directory}.{name}")
     for key, (directory, name) in _LEGACY_LOG_LEVELS.items():
         value = section.get(key)
         if value is not None and not isinstance(value, Mapping):
             take(directory, name, value, key)
-    return ConfiguredLogLevels(default, console, levels)
+    for directory in LOG_DIRECTORIES:
+        entry = section.get(directory)
+        if not isinstance(entry, Mapping):
+            continue
+        level = _log_level_of(entry.get("level"))
+        if level is not None:
+            service_levels[directory] = level
+        for name, value in entry.items():
+            if isinstance(name, str) and name not in _LOG_SERVICE_KEYS:
+                take(directory, name, value, f"{directory}.{name}")
+        files = entry.get("files")
+        if isinstance(files, Mapping):
+            for name, value in files.items():
+                if isinstance(name, str):
+                    take(directory, name, value, f"{directory}.files.{name}")
+    return ConfiguredLogLevels(default, console, levels, service_levels)
 
 
 def _read_configured_log_levels(workspace: Path) -> ConfiguredLogLevels:
@@ -1366,12 +1393,12 @@ def _read_configured_log_levels(workspace: Path) -> ConfiguredLogLevels:
     try:
         content = config.read_text(encoding="utf-8") if config.is_file() else ""
     except OSError as exc:
-        _warn_logging_config("cannot read %s; logs use the default levels (%s)", config, exc)
+        warn_logging_config("cannot read %s; logs use the default levels (%s)", config, exc)
         return ConfiguredLogLevels()
     try:
         return resolve_log_levels(parse_logging_section(content))
     except Exception as exc:
-        _warn_logging_config(
+        warn_logging_config(
             "cannot read the logging section of %s; logs use the default levels (%s)", config, exc,
         )
         return ConfiguredLogLevels()
@@ -1393,28 +1420,33 @@ _LOGS_DIR_FUNCTIONS = {
     "server": get_server_logs_dir,
     "worker": get_worker_logs_dir,
     "channel": get_channel_logs_dir,
-    "runtime": get_runtime_logs_dir,
     "video": get_video_logs_dir,
 }
 
 
-def log_level_for_file(path: str | Path) -> int | None:
-    """一个日志文件的级别：按它所在的目录和文件名，从 config.yaml 里查。
+def log_level_for_file(path: str | Path, *, fallback: str | None = None) -> int | None:
+    """Find the file threshold in its owning service's section."""
+    file = Path(path)
+    service = log_service_for_path(file, fallback=fallback)
+    return configured_log_levels().of(service, file.stem) if service is not None else None
 
-    文件在哪个日志目录下（包括它的下级目录），就用那个目录那一段里的配置项；没写就用 ``level``。
-    不在七个日志目录下的文件返回 None。
-    """
-    target = os.path.normcase(os.path.abspath(os.fspath(path)))
-    for directory, function in _LOGS_DIR_FUNCTIONS.items():
-        root = os.path.normcase(os.path.abspath(os.fspath(function())))
-        if target.startswith(root.rstrip(os.sep) + os.sep):
-            return configured_log_levels().of(directory, Path(target).stem)
-    return None
+
+def log_service_for_path(path: Path, *, fallback: str | None = None) -> str | None:
+    """Use the closest service directory containing the physical log file."""
+    target = Path(os.path.realpath(path))
+    if path.name == "gateway.log" and target.parent == Path(os.path.realpath(get_gateway_log_dir())):
+        return "gateway"
+    matches = []
+    for service, get_directory in _LOGS_DIR_FUNCTIONS.items():
+        root = Path(os.path.realpath(get_directory()))
+        if target.is_relative_to(root):
+            matches.append((len(root.parts), os.path.normcase(root.name) == service, service))
+    return max(matches)[2] if matches else fallback
 
 
 def get_run_dir() -> Path:
     """
-    运行期 IPC 目录（数据根 ``run/``：supervisor IPC socket、worker-logs、
+    运行期 IPC 目录（数据根 ``run/``：supervisor IPC socket 和相应的进程锁、
     扩展 CLI 注册文件；系统态，Pod 本地存储，不共享、不迁移）。
     """
     return get_user_workspace_dir() / "run"
@@ -2554,7 +2586,6 @@ __all__ = [
     "get_app_market_dir",
     "get_application_plugins_dir",
     "get_worker_logs_dir",
-    "get_runtime_logs_dir",
     "get_video_logs_dir",
     "get_async_dump_dir",
     "get_channel_logs_dir",
@@ -2614,6 +2645,7 @@ __all__ = [
     "get_user_home",
     "get_user_workspace_dir",
     "get_workspace_dir",
+    "resolve_mcp_workspace_dir",
     "get_workspace_root_dir",
     "get_xy_tmp_dir",
     "find_config_template_path",

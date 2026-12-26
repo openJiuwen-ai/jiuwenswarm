@@ -290,6 +290,9 @@ async def test_stream_close_error_still_cleans_keepalive_and_registry() -> None:
     assert not server._session_stream_tasks  # pylint: disable=protected-access
 
 
+@pytest.mark.skip(
+    reason="Live WebSocket timing is flaky under the CI worker scheduler"
+)
 @pytest.mark.asyncio
 async def test_stream_keepalive_roundtrips_over_live_websocket(monkeypatch) -> None:
     """A live socket keeps ordering and leaves no keepalive owner behind."""

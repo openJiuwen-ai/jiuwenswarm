@@ -37,9 +37,19 @@ const FRONTEND_HOST = '127.0.0.1';
 // Port-group layout mirrors jiuwenswarm.instance_manager.config.BASE_PORTS:
 // one instance index occupies all five ports (+ index * 1000).
 const BASE_PORTS = { agentServer: 18092, gatewayApi: 19000, gatewayInternal: 19001, frontend: 5173, officeTls: 5443 };
-// Aligned with desktop_app.STARTUP_TIMEOUT_SECONDS: gateway binds the API port only
-// after its ~60s agent-connect budget, so this must stay above that.
-const STARTUP_TIMEOUT_MS = 120_000;
+// Electron-side startup budget. Gateway binds the API port only after its
+// ~60s agent-connect budget, and cold starts on machines with real-time
+// antivirus scanning have been measured at 47-277s end to end, so the default
+// is 300s and can be overridden with WORKSWARM_STARTUP_TIMEOUT_MS.
+// desktop_app.py keeps its own STARTUP_TIMEOUT_SECONDS (120s) for the Python
+// desktop path; the two budgets are intentionally no longer equal.
+function envPositiveIntMs(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : fallback;
+}
+const STARTUP_TIMEOUT_MS = envPositiveIntMs('WORKSWARM_STARTUP_TIMEOUT_MS', 300_000);
 const isFrontendOnly = process.env.JIUWENSWARM_ELECTRON_FRONTEND_ONLY === '1' || (() => {
   try { return fsSync.existsSync(path.join(__dirname, '.frontend-only')); } catch { return false; }
 })();
@@ -495,7 +505,7 @@ async function waitForAgentReady(host, port, child, timeoutMs = STARTUP_TIMEOUT_
   }
 }
 
-function runToExit(command, args, { cwd } = {}) {
+function runToExit(command, args, { cwd, timeoutMs = STARTUP_TIMEOUT_MS } = {}) {
   const name = 'workspace-prepare';
   return new Promise((resolve, reject) => {
     assertServiceStartAllowed();
@@ -516,8 +526,17 @@ function runToExit(command, args, { cwd } = {}) {
       shell: false,
     });
     serviceProcesses.set(name, child);
-    child.once('error', reject);
+    const timer = setTimeout(() => {
+      console.error(`[electron] workspace preparation timed out after ${timeoutMs}ms`);
+      // Kill the whole preparation process tree: on POSIX it runs in its own
+      // process group, and its children can hold workspace locks.
+      signalServiceTree(child, 'SIGKILL');
+      reject(new Error(`${command} workspace preparation timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    timer.unref?.();
+    child.once('error', error => { clearTimeout(timer); reject(error); });
     child.once('exit', code => {
+      clearTimeout(timer);
       if (code === 0) resolve();
       else reject(new Error(`${command} workspace preparation exited with code ${code ?? 'signal'}`));
     });
@@ -969,6 +988,21 @@ async function startBackendServices({ ports, webProcess, webReady }) {
   console.log(`[electron] services ready: http://${FRONTEND_HOST}:${ports.frontend}`);
 }
 
+function spawnTaskkill(args) {
+  if (process.platform !== 'win32') return null;
+  try {
+    const taskkill = spawn('taskkill', args, { windowsHide: true, stdio: 'ignore' });
+    // spawn() reports ENOENT/EACCES asynchronously through 'error'; without a
+    // listener that becomes an uncaught exception in the Electron main process.
+    taskkill.once('error', error => console.warn('[electron] taskkill failed', error));
+    taskkill.unref();
+    return taskkill;
+  } catch (error) {
+    console.warn('[electron] taskkill failed', error);
+    return null;
+  }
+}
+
 function signalServiceTree(child, signal) {
   if (!child?.pid) return false;
   try {
@@ -980,28 +1014,38 @@ function signalServiceTree(child, signal) {
           ...(signal === 'SIGKILL' ? ['--force'] : []),
         ]);
         const helper = spawn(command, args, { windowsHide: true, stdio: 'ignore', cwd: serviceWorkingDirectory(), env: child.spawnEnvironment || process.env });
+        const forceTreeKill = () => {
+          // Stop the Front only: the resident Worker is descendants of it and
+          // must stay alive for shutdownResidentWorker to retire (with /t it
+          // would be hard-killed and leave its locks behind).
+          spawnTaskkill(['/pid', String(child.pid), '/f']);
+        };
         child.frontDetachPromise = new Promise((resolve, reject) => {
           // The helper starts its own budget after Python has initialized.
           const timer = setTimeout(() => {
             helper.kill();
+            forceTreeKill();
             reject(new Error('Front detach helper exceeded deadline'));
           }, timeout + 2_000);
-          helper.once('error', error => { clearTimeout(timer); reject(error); });
+          helper.once('error', error => {
+            clearTimeout(timer);
+            forceTreeKill();
+            reject(error);
+          });
           helper.once('exit', code => {
             clearTimeout(timer);
             if (code === 0) resolve();
-            else reject(new Error(`Front detach incomplete (exit=${code})`));
+            else {
+              forceTreeKill();
+              reject(new Error(`Front detach incomplete (exit=${code})`));
+            }
           });
         });
         void child.frontDetachPromise.catch(error => console.error('[electron] Front detach helper failed', error));
         helper.unref();
         return true;
       }
-      const taskkill = spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-      taskkill.unref();
+      spawnTaskkill(['/pid', String(child.pid), '/t', '/f']);
     } else {
       process.kill(-child.pid, signal);
     }
@@ -1062,9 +1106,19 @@ async function terminateService(child) {
 
   console.warn(`[electron] service tree ${child.pid} did not stop after SIGTERM; forcing shutdown`);
   if (!signalServiceTree(child, 'SIGKILL')) throw new Error('Failed to start forced service shutdown');
-  const stopped = await waitForServiceTreeExit(child, SERVICE_KILL_TIMEOUT_MS);
+  let stopped = await waitForServiceTreeExit(child, SERVICE_KILL_TIMEOUT_MS);
+  if (!stopped && process.platform === 'win32') {
+    // Last-resort Windows direct kill: the lifecycle helper itself may be the
+    // reason shutdown timed out. POSIX already signaled the process group.
+    spawnTaskkill(['/pid', String(child.pid), '/t', '/f']);
+    stopped = await waitForServiceTreeExit(child, SERVICE_KILL_TIMEOUT_MS);
+  }
+  // A failed forced detach leaves the Front tree state unconfirmed even when the
+  // Front process itself is already gone, so the error is not swallowed here:
+  // stopServices() then rejects and the update receipt is written as "failed"
+  // instead of claiming a clean shutdown.
   await child.frontDetachPromise;
-  if (!stopped) {
+  if (!stopped && serviceTreeRunning(child)) {
     throw new Error(`Service tree ${child.pid} is still running after SIGKILL`);
   }
 }

@@ -151,7 +151,7 @@ const ROUTES: Record<string, RouteRow> = {
   'app_market.pack': { verb: 'POST', path: '/app-market/pack', kind: 'unary' },
   'app_market.install': { verb: 'POST', path: '/app-market/install', kind: 'unary' },
   'app_market.install_status': { verb: 'POST', path: '/app-market/install-status', kind: 'unary' },
-  'app_market.install_confirm': { verb: 'POST', path: '/app-market/install-confirm', kind: 'unary' },
+  'app_market.check_env': { verb: 'POST', path: '/app-market/check-env', kind: 'unary' },
   'app_market.install_cancel': { verb: 'POST', path: '/app-market/install-cancel', kind: 'unary' },
   'assets.publish.prepare': { verb: 'POST', path: '/marketplace/asset-publish/prepare', kind: 'unary' },
   'assets.publish.commit': { verb: 'POST', path: '/marketplace/asset-publish/commit', kind: 'unary' },
@@ -231,8 +231,8 @@ const ROUTES: Record<string, RouteRow> = {
   'chat.swarmflow_reply': { verb: 'POST', path: '/chat/{session_id}/actions/swarmflow-reply', kind: 'unary' },
   // SwarmFlow 运行控制（详情面板任务进度的暂停/恢复/停止）：同上，缺行在客户端
   // 直接 METHOD_NOT_FOUND，请求到不了网关；网关侧 rest_map 已有对应三条路由。
-  // 企业 HTTP：命令目录与 /compact 提交＋状态轮询。缺行会在客户端
-  // 直接 METHOD_NOT_FOUND，请求到不了网关；command.mcp 随批次二登记。
+  // 企业 HTTP：命令目录、/compact 提交＋状态轮询与 /mcp 查询。缺行会在客户端
+  // 直接 METHOD_NOT_FOUND，请求到不了网关。
   'commands.list': { verb: 'GET', path: '/commands', kind: 'unary' },
   'command.compact': { verb: 'POST', path: '/sessions/{session_id}/commands/compact', kind: 'unary' },
   'command.compact.status': {
@@ -240,6 +240,7 @@ const ROUTES: Record<string, RouteRow> = {
     path: '/sessions/{session_id}/commands/compact/{operation_id}',
     kind: 'unary',
   },
+  'command.mcp': { verb: 'POST', path: '/sessions/{session_id}/commands/mcp', kind: 'unary' },
   'swarmflow.pause': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/pause', kind: 'unary' },
   'swarmflow.resume': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/resume', kind: 'unary' },
   'swarmflow.stop': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/stop', kind: 'unary' },
@@ -265,6 +266,9 @@ const ROUTES: Record<string, RouteRow> = {
   'agent_templates.show': { verb: 'GET', path: '/agent-templates/{id}', kind: 'unary' },
   'agent_templates.file.list': { verb: 'GET', path: '/agent-templates/{id}/files', kind: 'unary' },
   'agent_templates.file.read': { verb: 'GET', path: '/agent-templates/{id}/files/content', kind: 'unary' },
+  'agent_templates.create': { verb: 'POST', path: '/agent-templates/actions/create', kind: 'unary' },
+  'agent_templates.update': { verb: 'PUT', path: '/agent-templates/{id}', kind: 'unary' },
+  'agent_templates.delete': { verb: 'POST', path: '/agent-templates/{id}/actions/delete', kind: 'unary' },
   'agent_templates.install': { verb: 'POST', path: '/agent-templates/{id}/actions/install', kind: 'unary' },
   'agent_templates.uninstall': { verb: 'POST', path: '/agent-templates/{id}/actions/uninstall', kind: 'unary' },
   'agent_groups.list': { verb: 'GET', path: '/agent-groups', kind: 'unary' },
@@ -272,7 +276,6 @@ const ROUTES: Record<string, RouteRow> = {
   'agent_groups.file.list': { verb: 'GET', path: '/agent-groups/{id}/files', kind: 'unary' },
   'agent_groups.file.read': { verb: 'GET', path: '/agent-groups/{id}/files/content', kind: 'unary' },
   'agent_groups.create': { verb: 'POST', path: '/agent-groups', kind: 'unary' },
-  'agent_groups.import_local': { verb: 'POST', path: '/agent-groups/actions/import-local', kind: 'unary' },
   'agent_groups.install': { verb: 'POST', path: '/agent-groups/{id}/actions/install', kind: 'unary' },
   'agent_groups.uninstall': { verb: 'POST', path: '/agent-groups/{id}/actions/uninstall', kind: 'unary' },
   'skills.installed': { verb: 'GET', path: '/skills/installed', kind: 'unary' },
@@ -390,6 +393,7 @@ const ROUTES: Record<string, RouteRow> = {
   // 任意路径复制 .zip」能力），再移除该校验，只补本映射会 404。
   'assets.export': { verb: 'POST', path: '/assets/export', kind: 'unary' },
   'assets.import': { verb: 'POST', path: '/assets/import', kind: 'unary' },
+  'assets.stage_url': { verb: 'POST', path: '/assets/actions/stage-url', kind: 'unary' },
 };
 
 const PATH_PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
@@ -988,8 +992,11 @@ export class WebHttpClient {
         this.pendingInterrupts.set(chatSessionId, requestId);
       }
       const assetPublishing = method.startsWith('assets.publish.') || method === 'marketplace.auth_mode';
+      const identityParams = options.publishSessionId && method.startsWith('assets.publish.')
+        ? { ...params, session_id: options.publishSessionId }
+        : params ?? {};
       const headers: Record<string, string> = {
-        ...this.identityHeaders(requestId, params ?? {}, !assetPublishing),
+        ...this.identityHeaders(requestId, identityParams, !assetPublishing),
         Accept: assembled.kind === 'unary' ? 'application/json' : 'text/event-stream',
       };
       if (assembled.jsonBody) {
@@ -1594,7 +1601,11 @@ export class WebHttpClient {
             if (event.payload.cron_session_stream === true) {
               if (!resuming && !checkedHistory && event.payload.live_replay === true) {
                 checkedHistory = true;
-                if (await recovery) await waitForCronHistory(sessionId, controller.signal);
+                const recovered = await recovery;
+                // Refresh restores history even when metadata does not ask for it.
+                // Wait through that restore before classifying the replay.
+                const restoring = Boolean(useChatStore.getState().getRuntime(sessionId)?.isLoadingHistory);
+                if (recovered || restoring) await waitForCronHistory(sessionId, controller.signal);
                 if (controller.signal.aborted || generation !== this.sessionLiveGeneration) return;
               }
               const decision = classifyCronLiveEvent(sessionId, event, resuming);

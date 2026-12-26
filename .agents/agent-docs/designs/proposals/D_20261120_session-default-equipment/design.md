@@ -43,7 +43,7 @@ path_date_note: 原稿 created 字段，仅保留原日精度；固定 Git ca01a
 
 # 全局默认装备：新会话自动挂载默认连接器
 
-> 对应 Issue：GitCode #6383（GitHub #11108）。方案已实现并通过端到端验证，实施记录见 `features/F_20261120_1534_session-default-equipment.md`。
+> 对应 Issue：GitCode #6383（GitHub #11108）。方案已实现并通过端到端验证，实施记录见 `feature-impl/F_20261120_1534_session-default-equipment.md`。
 
 ## 1. 问题
 
@@ -129,3 +129,5 @@ path_date_note: 原稿 created 字段，仅保留原日精度；固定 Git ca01a
 - 新增 27 个单测：存储操作、挂载规则全组合（含逃生门）、RPC 校验、读取失败降级；
 - 回归全绿：装备挂载、路由表、协议枚举、会话预热、定时任务；
 - 端到端：WS 直连冒烟（读/写/非法拒绝）+ 浏览器实测（勾选实时生效、新会话预勾选、取消不挂载）。
+
+- [实施记录 F_20261120_1534_session-default-equipment](../../../feature-impl/F_20261120_1534_session-default-equipment.md)

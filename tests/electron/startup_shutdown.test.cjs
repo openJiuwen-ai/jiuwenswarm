@@ -28,6 +28,7 @@ function fixture(platform, frontendOnly = false) {
   let workerAlive = true; // A resident Worker from an earlier Front.
   let pid = 1000;
   let workerExit = 0;
+  let frontDetachExit = 0;
   let gatewayStartFails = false;
   const events = [];
   app.isPackaged = true;
@@ -49,6 +50,7 @@ function fixture(platform, frontendOnly = false) {
     shuttingDown: false, quitRequested: false, shutdownPromise: null,
     finalShutdownPromise: null, shutdownComplete: false, requestedExitCode: 0,
     SERVICE_SHUTDOWN_TIMEOUT_MS: 500, SERVICE_KILL_TIMEOUT_MS: 500, RUNTIME_SHUTDOWN_TIMEOUT_MS: 3000,
+    STARTUP_TIMEOUT_MS: 300000,
     backendExecutable: () => 'backend', serviceWorkingDirectory: () => '.', logStreamFor: () => 'ignore',
     updateShutdownReceipt: null, recordShutdownOutcome, saveSessionLastUrls() {}, saveStoredDownloads() {},
     abortAllBlobSaves: async () => {}, destroyTray() {}, setTimeout, clearTimeout,
@@ -67,11 +69,15 @@ function fixture(platform, frontendOnly = false) {
           : command === 'taskkill' ? args[1] : null;
         if (target) {
           const stopped = children.get(Number(target));
-          events.push('stop-' + stopped.serviceName);
-          stopped.exitCode = 0;
-          queueMicrotask(() => stopped.emit('exit', 0));
+          if (stopped) {
+            events.push('stop-' + stopped.serviceName);
+            stopped.exitCode = 0;
+            queueMicrotask(() => stopped.emit('exit', 0));
+          }
         }
-        queueMicrotask(() => child.emit('exit', args.includes('--shutdown-worker') ? workerExit : 0));
+        queueMicrotask(() => child.emit('exit',
+          args.includes('--shutdown-worker') ? workerExit
+            : args.includes('--detach-front') ? frontDetachExit : 0));
       } else {
         const service = args.includes('--desktop-run-agent') ? 'agent'
           : args.includes('--desktop-run-gateway') ? 'gateway'
@@ -95,7 +101,8 @@ function fixture(platform, frontendOnly = false) {
   context.prepareRuntimeWorkspace = () => context.runToExit('backend', ['--desktop-prepare-runtime-workspace']);
   const quit = () => app.emit('before-quit', { preventDefault() {} });
   return { context, launches, helpers, exits, errors, quit, events,
-    refuseWorker() { workerExit = 1; }, failGatewayStart() { gatewayStartFails = true; },
+    refuseWorker() { workerExit = 1; }, failFrontDetach() { frontDetachExit = 1; },
+    failGatewayStart() { gatewayStartFails = true; },
     get workerAlive() { return workerAlive; },
     get watched() { return watched; },
     get recoveryWatched() { return recoveryWatched; },
@@ -513,4 +520,60 @@ test('recovery polling does not consume another restore while a previous poll or
   assert.equal(reads, 2);
   finishRead(false);
   await new Promise(resolve => setImmediate(resolve));
+});
+
+test('envPositiveIntMs accepts positive integers and falls back for invalid values', () => {
+  const ctx = vm.createContext({
+    process: { env: {} },
+    envSource: section('function envPositiveIntMs(', 'const STARTUP_TIMEOUT_MS'),
+  });
+  vm.runInContext(ctx.envSource, ctx);
+  const cases = [
+    [undefined, 300000], ['', 300000], ['abc', 300000], ['0', 300000],
+    ['0.5', 300000], ['-5', 300000], ['Infinity', 300000],
+    ['1', 1], ['5000', 5000], ['12.9', 12],
+  ];
+  for (const [raw, expected] of cases) {
+    if (raw !== undefined) ctx.process.env.WORKSWARM_STARTUP_TIMEOUT_MS = raw;
+    assert.equal(ctx.envPositiveIntMs('WORKSWARM_STARTUP_TIMEOUT_MS', 300000), expected, String(raw));
+  }
+});
+
+test('runToExit times out a hung workspace preparation and kills its tree', async () => {
+  const f = fixture('win32');
+  // runToExit unrefs its deadline timer, so keep this test's event loop alive.
+  const keepAlive = setTimeout(() => {}, 100);
+  try {
+    await assert.rejects(
+      f.context.runToExit('backend', ['--desktop-prepare-runtime-workspace'], { timeoutMs: 20 }),
+      /workspace preparation timed out after 20ms/,
+    );
+  } finally {
+    clearTimeout(keepAlive);
+  }
+  const kills = f.helpers.filter(item => item.command === 'taskkill');
+  assert.equal(kills.length, 1);
+  assert.deepEqual(Array.from(kills[0].args).slice(0, 2), ['/pid', '1001']);
+});
+
+test('non-win32 forced shutdown does not spawn taskkill when the tree survives', async () => {
+  const f = fixture('linux');
+  f.context.SERVICE_SHUTDOWN_TIMEOUT_MS = 20;
+  f.context.SERVICE_KILL_TIMEOUT_MS = 20;
+  vm.runInContext('process.kill = () => {}', f.context);
+  const child = { pid: 4242, exitCode: null, kill() {} };
+  await assert.rejects(f.context.terminateService(child), /still running after SIGKILL/);
+  assert.equal(f.helpers.filter(item => item.command === 'taskkill').length, 0);
+});
+
+test('win32 front detach failure force-kills only the Front process', async () => {
+  const f = fixture('win32');
+  f.failFrontDetach();
+  const child = { pid: 7001, exitCode: null, spawnEnvironment: {} };
+  f.context.serviceProcesses.set('agent', child);
+  assert.equal(f.context.signalServiceTree(child, 'SIGTERM'), true);
+  await assert.rejects(child.frontDetachPromise, /Front detach incomplete/);
+  const kills = f.helpers.filter(item => item.command === 'taskkill');
+  assert.equal(kills.length, 1);
+  assert.deepEqual(Array.from(kills[0].args), ['/pid', '7001', '/f']);
 });

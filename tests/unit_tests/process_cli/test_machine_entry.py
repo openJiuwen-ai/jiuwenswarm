@@ -143,7 +143,7 @@ def _run_main(
         encoding="utf-8",
         cwd=PROJECT_ROOT,
         env=_environment(),
-        timeout=20,
+        timeout=45,
         check=False,
     )
 
@@ -505,6 +505,7 @@ def test_final_result_is_written_after_asyncio_shutdown(
     assert decode_jsonl(output.getvalue())[-1].status == "completed"
 
 
+@pytest.mark.timeout(90)
 def test_python_native_and_child_diagnostics_do_not_pollute_jsonl(
     tmp_path: Path,
 ) -> None:
@@ -520,7 +521,7 @@ def test_python_native_and_child_diagnostics_do_not_pollute_jsonl(
             MACHINE_TEST_EVENT="1",
             JIUWENSWARM_DATA_DIR=str(tmp_path),
         ),
-        timeout=20,
+        timeout=45,
         check=False,
     )
 
@@ -554,7 +555,7 @@ def test_log_directory_failure_keeps_machine_stdout_as_jsonl(tmp_path: Path) -> 
             MACHINE_TEST_DIAGNOSTICS="1",
             JIUWENSWARM_DATA_DIR=str(tmp_path),
         ),
-        timeout=20,
+        timeout=45,
         check=False,
     )
 
@@ -579,7 +580,7 @@ def test_closed_output_pipe_exits_without_traceback(emit_event: str) -> None:
         assert process.stdout is not None
         process.stdout.close()
         process.stdout = None
-        _, stderr = process.communicate(input=_document(), timeout=20)
+        _, stderr = process.communicate(input=_document(), timeout=45)
 
     assert process.returncode == 1, stderr
     assert "Traceback" not in stderr

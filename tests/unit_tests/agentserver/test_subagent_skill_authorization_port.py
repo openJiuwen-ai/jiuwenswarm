@@ -18,6 +18,9 @@ from openjiuwen.harness.security.skill_authorization import (
 )
 from openjiuwen.harness.security.skill_authorization.subagent_approval_registry import SubagentApprovalRegistry
 
+from jiuwenswarm.agents.harness.common.a4p.execution_context import (
+    AUTHORIZATION_EXECUTION_CONTEXTS, AuthorizationExecutionContext,
+)
 from jiuwenswarm.agents.harness.common.rails.permissions.permission_key import session_permission_key
 from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.file_store import (
     FileSkillGrantStore, bind_session_file_context, clear_session_file_context,
@@ -125,6 +128,76 @@ async def test_public_factory_excludes_main_gate_and_binds_child_to_parent_files
     assert gates[0].resolve_scope(ctx) == ("parent", "parent_sub_child")
     assert (s.root / "parent/.skill_authorization/state.json").is_file()
     assert not (s.root / "parent_sub_child").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["main", "child", "child_tool"])
+async def test_cron_never_requests_skill_approval(setup, target):
+    s = setup
+    sender = AsyncMock()
+    ctx = context("skill_tool", {"skill_name": "probe"})
+    if target == "main":
+        rail = SkillAuthorizationRail(
+            permission_key=session_permission_key("parent"), grant_store=s.store,
+            config_provider=lambda: s.policy, skill_resolver=lambda name: (s.skill, str(s.skill), None),
+            trust_resolver=lambda path: SkillTrustLevel.OTHER,
+        )
+        rail.bind_session("parent", s.root)
+        state = {}
+        ctx.session = SimpleNamespace(get_session_id=lambda: "parent", get_state=state.get, update_state=state.update)
+    elif target == "child":
+        rail = child_gate(s, approval_sender=sender)
+    else:
+        s.store.enter_skill_execution("parent", "child", "probe")
+        ctx = context("bash", {"command": "date"})
+        rail = SubagentPermissionRail(
+            session_id="parent", agent_scope_id="child", grant_store=s.store,
+            config_provider=lambda: s.policy, approval_sender=sender,
+        )
+        rail.set_sessions_root(s.root)
+
+    turn = AuthorizationExecutionContext(
+        request_id="run", session_id="parent", agent_id="agent-1",
+        channel_id="web", metadata={"cron": {"job_id": "job"}},
+    )
+    AUTHORIZATION_EXECUTION_CONTEXTS.activate(turn)
+    try:
+        await asyncio.wait_for(rail.before_tool_call(ctx), 2)
+        if target == "child_tool":
+            finished = []
+            ctx.request_force_finish = finished.append
+            await rail.after_tool_call(ctx)
+            assert not finished
+            retry = context("bash", {"command": "date"}, "retry")
+            retry.request_force_finish = finished.append
+            await rail.before_tool_call(retry)
+            assert retry.extra["_skip_tool"] and not finished
+            await rail.after_tool_call(retry)
+            assert finished == [{"output": retry.inputs.tool_result, "result_type": "answer"}]
+    finally:
+        AUTHORIZATION_EXECUTION_CONTEXTS.release(turn.session_id, turn.request_id)
+    assert ctx.extra["_skip_tool"]
+    if target == "child_tool":
+        assert "[CRON_INTERACTION_UNAVAILABLE]" in ctx.inputs.tool_result
+    else:
+        assert not ctx.inputs.tool_result.success
+        assert "probe" in ctx.inputs.tool_result.error
+        finished = []
+        ctx.request_force_finish = finished.append
+        await rail.after_tool_call(ctx)
+        assert finished == [{"output": ctx.inputs.tool_result.error, "result_type": "answer"}]
+        assert not s.store.get_active_skill_execution("parent", target)
+    assert s.registry.pending_count == 0
+    sender.assert_not_awaited()
+    assert s.store.get_active("parent", "main") is None
+    assert s.store.get_active("parent", "child") is None
+    if target == "main":
+        assert not state
+        followup = context("skill_tool", {"skill_name": "probe"}, "followup")
+        followup.session = ctx.session
+        with pytest.raises(AbortError) as stopped:
+            await rail.before_tool_call(followup)
+        assert stopped.value.cause.request.payload_schema["x-skill-approval-card"]
 
 
 @pytest.mark.asyncio

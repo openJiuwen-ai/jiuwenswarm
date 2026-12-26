@@ -69,6 +69,8 @@ from uuid import uuid4
 
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
     get_enabled_multimodal_model_config,
+    multimodal_model_enabled,
+    resolve_multimodal_connection,
 )
 from jiuwenswarm.common import memory_config
 from jiuwenswarm.common.coding_memory_paths import resolve_coding_memory_project_name
@@ -78,7 +80,7 @@ from .channel_access import (
     memory_access_allowed,
     memory_tool_allowed,
 )
-from .config import _load_config, get_embed_config
+from .config import _load_config, get_embed_config, is_embed_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -298,6 +300,41 @@ def get_collective_memory_owner(config: dict[str, Any]) -> tuple[str, str, str]:
     return options["identity_org"], scope["space"], options["identity_user"]
 
 
+def _runtime_model_block(runtime_config: dict[str, Any], model_type: str) -> dict[str, Any]:
+    models = runtime_config.get("models") if isinstance(runtime_config, dict) else None
+    if isinstance(models, dict):
+        block = models.get(model_type)
+        return block if isinstance(block, dict) else {}
+    if not isinstance(models, list):
+        return {}
+    for item in models:
+        if isinstance(item, dict) and isinstance(item.get(model_type), dict):
+            return item[model_type]
+    return {}
+
+
+def _resolved_memory_model_deployed(runtime_config: dict[str, Any], model_type: str) -> bool:
+    """Return whether resolved yaml still marks memory media as deployed.
+
+    Web tools need a complete enabled model. Memory import roots only need a
+    resolved model name after ``config.yaml`` interpolation. Explicit
+    ``enabled: false`` still turns the capability off. Process env is not a
+    runtime source.
+    """
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not isinstance(runtime_config, dict):
+        return False
+    name = str(resolve_multimodal_connection(runtime_config, model_type).get("model_name") or "").strip()
+    if not name or name.startswith("${"):
+        return False
+    if is_enterprise():
+        return False
+    if multimodal_model_enabled(runtime_config, model_type):
+        return True
+    return "enabled" not in _runtime_model_block(runtime_config, model_type)
+
+
 def get_jiuwen_sdk_media_globals(
     config: dict[str, Any],
     runtime_config: dict[str, Any],
@@ -324,7 +361,8 @@ def get_jiuwen_sdk_media_globals(
     deployed_roots = configured_roots or env_roots
     deployed_video = any((
         settings.get("video_model"), settings.get("asr_model"),
-        os.getenv("VIDEO_MODEL_NAME"), os.getenv("ASR_MODEL_NAME"),
+        _resolved_memory_model_deployed(runtime_config, "video"),
+        _resolved_memory_model_deployed(runtime_config, "audio"),
     ))
     if not has_web_models and not deployed_video:
         return {}
@@ -401,6 +439,8 @@ def _inject_sdk_creds_and_root(
 
     llm = _jiuwenswarm_llm_creds(full_config) or {}
     embed = get_embed_config() or {}
+    if not is_embed_enabled(embed):
+        embed = {}
     cred_defaults = {
         "llm_base_url": llm.get("base_url", ""),
         "llm_api_key": llm.get("api_key", ""),
@@ -890,6 +930,48 @@ def _instantiate_memory_provider(
     class SwarmMemoryProvider(AgentMemoryMemoryProvider):
         """Apply Swarm's default project across the JiuwenMemory provider API."""
 
+        _video_rail = None
+        _registering_video = False
+
+        def bind_video_rail(self, rail: Any) -> None:
+            """Keep a weak reference for optional video tool registration after initialization."""
+            from weakref import ref
+
+            try:
+                self._video_rail = ref(rail)
+            except TypeError:
+                logger.warning("Skipping late video registration: memory Rail does not support weak references")
+
+        def _register_remote_video_tools(self) -> None:
+            try:
+                if not self._video_tools_enabled():
+                    return
+                rail = self._video_rail()
+                agent = getattr(rail, "_agent", None)
+                register = getattr(rail, "_register_provider_tools", None)
+                if agent is None or not callable(register):
+                    logger.warning("Skipping video tools: memory Rail agent or registration hook unavailable")
+                    return
+                # Only the late registration pass should see a filtered schema list.
+                self._registering_video = True
+                try:
+                    register(agent)
+                finally:
+                    self._registering_video = False
+                sync_prompt = getattr(rail, "_sync_memory_prompt", None)
+                if callable(sync_prompt):
+                    sync_prompt()
+            except Exception as exc:
+                logger.warning("Optional video tool registration or prompt sync failed (%s)", type(exc).__name__)
+
+        @contextmanager
+        def bind_system_memory_turn(self, session_id: str, turn_id: str) -> Iterator[None]:
+            token = local_turn.set((session_id, turn_id))
+            try:
+                yield
+            finally:
+                local_turn.reset(token)
+
         def _local_turn_kwargs(self, kwargs: dict[str, Any]) -> None:
             turn = local_turn.get()
             if turn is not None:
@@ -953,6 +1035,8 @@ def _instantiate_memory_provider(
                 if options.get("managed_http"):
                     await self.shutdown()
                 raise
+            if self.is_initialized and not was_initialized and self._video_rail is not None:
+                self._register_remote_video_tools()
             if self.is_initialized and not was_initialized and options.get("connection") == "local":
                 from jiuwenswarm.common.config import get_config
                 from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
@@ -1011,6 +1095,8 @@ def _instantiate_memory_provider(
                         "Omit to use the current Swarm project (or default when no project is selected). "
                         "Only specify a project coordinate to target a different stored memory group."
                     )
+            if self._registering_video:
+                return [s for s in schemas if s["name"] in {"agent_memory_video_submit", "agent_memory_video_status"}]
             return schemas
 
         def _prefetch_dedupe(self) -> _PrefetchDedupe:
@@ -1294,6 +1380,10 @@ def build_jiuwen_memory_rail(
             session_id=session_id,
             **spec.rail_options,
         )
+        if scene == "agent" and mode in {"http", "local"}:
+            bind_video_rail = getattr(provider, "bind_video_rail", None)
+            if callable(bind_video_rail):
+                bind_video_rail(rail)
     except Exception as exc:
         logger.warning("[JiuwenRailBuilder] build JiuwenMemoryRail failed: %s", exc)
         return None

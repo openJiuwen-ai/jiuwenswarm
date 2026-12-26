@@ -90,6 +90,7 @@ _TURN_ID = "openjiuwen.turn.id"
 _TURN_NUMBER = "openjiuwen.turn.number"
 _INFERENCE_ID = "openjiuwen.inference.id"
 _RECORD_KIND = "openjiuwen.trajectory.record.kind"
+_MODEL_REQUEST_MANAGEMENT = "openjiuwen.model_request.management"
 _EVENT_ID = "openjiuwen.trajectory.event_id"
 _EVENT_KIND = "openjiuwen.trajectory.event_kind"
 _TRAJECTORY_SUBJECT_ID = "openjiuwen.trajectory.subject_id"
@@ -111,7 +112,16 @@ _SYSTEM_INSTRUCTIONS = "gen_ai.system_instructions"
 _TOOL_DEFINITIONS = "gen_ai.tool.definitions"
 
 _CONTEXT_WINDOW_COMMIT = "context.window.commit"
-_TRAJECTORY_RECORD_KINDS = frozenset({"turn", "step", "inference", "reasoning", "tool", "agent", "event"})
+_TRAJECTORY_RECORD_KINDS = frozenset({
+    "turn",
+    "step",
+    "inference",
+    "reasoning",
+    "tool",
+    "agent",
+    "event",
+    "model_request",
+})
 _INFERENCE_OPERATIONS = frozenset({"chat", "generate_content", "text_completion"})
 _KNOWN_OPERATIONS = frozenset({
     "chat",
@@ -371,6 +381,18 @@ def record_view_facts(raw_json: bytes, trace_id: str, span_id: str) -> RecordVie
     )
 
 
+def is_kvc_management_request(raw_json: bytes) -> bool:
+    """Recognize a standalone lifecycle request from the span's OTLP attributes."""
+    span = sole_span(parse_otlp_payload(raw_json))
+    if span is None:
+        return False
+    attributes = _attribute_entries(span.get("attributes"))
+    return (
+        _text_value(attributes, _RECORD_KIND) == "model_request"
+        and _otlp_value(attributes.get(_MODEL_REQUEST_MANAGEMENT)) is True
+    )
+
+
 # ---------------------------------------------------------------------------
 # Turn pages (resolveTurns)
 # ---------------------------------------------------------------------------
@@ -396,6 +418,7 @@ class RetentionRow:
     lifecycle: str
     created_at: int
     change_seq: int
+    model_request_management: bool = False
 
     @property
     def identity(self) -> tuple[str, str]:
@@ -543,12 +566,14 @@ def _settled(row: RetentionRow, cutoff: int) -> bool:
 
 
 def _eligible_traces(rows: Sequence[RetentionRow], modes: frozenset[str]) -> set[str]:
-    """Traces the reader shows: some record states a known mode and none a foreign one."""
+    """Traces the reader shows: agent runs or standalone KVC lifecycle requests."""
     known: set[str] = set()
     rejected: set[str] = set()
     for row in rows:
         mode = (row.agent_mode or "").strip().lower()
         if not mode:
+            if row.model_request_management:
+                known.add(row.trace_id)
             continue
         if mode in modes:
             known.add(row.trace_id)
@@ -1785,6 +1810,7 @@ __all__ = [
     "apply_context_delta",
     "checkpoint_sequence_heads",
     "context_message",
+    "is_kvc_management_request",
     "plan_session_retention",
     "record_sequence_heads",
     "record_view_facts",

@@ -10,7 +10,12 @@ import type {
 } from '../types/assetPublish';
 export type PublishAuthMode = 'gitcode' | 'keycloak';
 
-function request<T>(method: string, params: Record<string, unknown>, authMode: PublishAuthMode = 'gitcode') {
+function request<T>(
+  method: string,
+  params: Record<string, unknown>,
+  authMode: PublishAuthMode = 'gitcode',
+  publishSessionId?: string,
+) {
   let auth;
   if (authMode === 'keycloak' && method === 'commit') {
     const federation = getValidFederationToken();
@@ -29,12 +34,13 @@ function request<T>(method: string, params: Record<string, unknown>, authMode: P
       ...params,
       ...(auth ? { auth } : {}),
     },
-    { timeoutMs: 75_000 },
+    { timeoutMs: 75_000, ...(authMode === 'keycloak' && publishSessionId ? { publishSessionId } : {}) },
   );
 }
 export const assetPublishApi = {
   authMode: () => webRequest<{ auth_mode: PublishAuthMode }>('marketplace.auth_mode', {}, { timeoutMs: 8000 }),
-  describe: (ref: AssetReference, authMode?: PublishAuthMode) => request<PublishDescription>('describe', ref, authMode),
+  describe: (ref: AssetReference, authMode?: PublishAuthMode, sessionId?: string) =>
+    request<PublishDescription>('describe', ref, authMode, sessionId),
   prepare: (
     ref: AssetReference,
     metadata: PublishMetadata,
@@ -42,18 +48,19 @@ export const assetPublishApi = {
     force: boolean,
     authMode?: PublishAuthMode,
     packJobId?: string,
+    sessionId?: string,
   ) =>
     request<PublishDraft | { pack_instructions: { text: string; digest: string } }>('prepare', {
       ...ref,
       metadata: { ...metadata, tags: metadata.tags.filter(Boolean), ...(packJobId ? { pack_job_id: packJobId } : {}) },
       ...(targetAssetId.trim() ? { target_asset_id: targetAssetId.trim() } : {}),
       force,
-    }, authMode),
-  commit: (draftId: string, requestId: string, authMode?: PublishAuthMode) =>
-    request<PublishRecord>('commit', { draft_id: draftId, request_id: requestId }, authMode),
-  status: (operationId: string, authMode?: PublishAuthMode) =>
-    request<PublishRecord>('status', { operation_id: operationId }, authMode),
-  records: (ref: AssetReference, authMode?: PublishAuthMode) =>
-    request<{ records: PublishRecord[] }>('records', ref, authMode),
+    }, authMode, sessionId),
+  commit: (draftId: string, requestId: string, authMode?: PublishAuthMode, sessionId?: string) =>
+    request<PublishRecord>('commit', { draft_id: draftId, request_id: requestId }, authMode, sessionId),
+  status: (operationId: string, authMode?: PublishAuthMode, sessionId?: string) =>
+    request<PublishRecord>('status', { operation_id: operationId }, authMode, sessionId),
+  records: (ref: AssetReference, authMode?: PublishAuthMode, sessionId?: string) =>
+    request<{ records: PublishRecord[] }>('records', ref, authMode, sessionId),
 };
 export { openAssetPublish } from '../features/assetPublishEvents';

@@ -229,6 +229,27 @@ test('discard posts the staged path to the discard endpoint, best-effort', async
   });
 });
 
+test('enterprise discard skips the request; personal still posts to the discard endpoint', async () => {
+  const previous = globalThis.window?.__JIUWENSWARM_EDITION__;
+  const captured = [];
+  const fetchImpl = async (url, init) => {
+    captured.push([url, init?.method]);
+    return fakeResponse();
+  };
+  globalThis.window = Object.assign(globalThis.window ?? {}, { __JIUWENSWARM_EDITION__: 'enterprise' });
+  try {
+    await discardAssetPackage('/data/uploads/assets/x.zip', { fetchImpl });
+    assert.deepEqual(captured, []);
+
+    globalThis.window.__JIUWENSWARM_EDITION__ = 'personal';
+    await discardAssetPackage('/data/uploads/assets/x.zip', { fetchImpl });
+    assert.deepEqual(captured, [['/file-api/assets/upload-discard', 'POST']]);
+  } finally {
+    if (previous === undefined) delete globalThis.window.__JIUWENSWARM_EDITION__;
+    else globalThis.window.__JIUWENSWARM_EDITION__ = previous;
+  }
+});
+
 test('importAssetFromPath calls assets.import directly with no upload fetch', async () => {
   const calls = [];
   const request = async (method, params) => {
@@ -305,7 +326,7 @@ test('stageLocalAssetPackage rejects under HTTP transport before touching the re
   assert.equal(staged, '/data/uploads/assets/local.zip');
 });
 
-test('eight contract codes map to i18n keys; unknown codes fall back to requestFailed', () => {
+test('contract codes map to i18n keys; unknown codes fall back to requestFailed', () => {
   const expected = {
     ASSET_NOT_FOUND: 'notFound',
     ASSET_EXPORT_FORBIDDEN: 'exportForbidden',
@@ -315,6 +336,12 @@ test('eight contract codes map to i18n keys; unknown codes fall back to requestF
     ASSET_LIMIT_EXCEEDED: 'limitExceeded',
     ASSET_ALREADY_EXISTS: 'alreadyExists',
     ASSET_BUILTIN_READ_ONLY: 'builtinReadOnly',
+    ASSET_UPLOAD_DISABLED: 'uploadDisabled',
+    ASSET_UPLOAD_UNAUTHORIZED: 'uploadUnauthorized',
+    ASSET_UPLOAD_FORBIDDEN: 'uploadForbidden',
+    ASSET_UPLOAD_POLICY_UNAVAILABLE: 'uploadPolicyUnavailable',
+    ASSET_KIND_REQUIRED: 'kindRequired',
+    ASSET_KIND_NOT_ALLOWED: 'kindNotAllowed',
   };
   for (const [code, suffix] of Object.entries(expected)) {
     assert.equal(assetIssueKey(code), `assetTransfer.errors.${suffix}`);
@@ -344,4 +371,78 @@ test('assetIssueKeyForKind narrows the duplicate-id copy per tab kind', () => {
   // 未知 kind（如 skill）回落通用文案
   assert.equal(assetIssueKeyForKind(dup, 'skill'), 'assetTransfer.errors.alreadyExists');
   assert.equal(assetIssueKeyForKind(undefined, 'agent'), 'assetTransfer.errors.requestFailed');
+});
+
+function ensureBrowserFileApis() {
+  if (typeof globalThis.File === 'undefined') {
+    globalThis.File = class File extends Blob {
+      constructor(parts, name, options = {}) {
+        super(parts, options);
+        this.name = name;
+        this.lastModified = options.lastModified ?? Date.now();
+      }
+    };
+  }
+  if (typeof globalThis.FileReader === 'undefined') {
+    globalThis.FileReader = class FileReader {
+      result = null;
+      error = null;
+      onload = null;
+      onerror = null;
+      readAsDataURL(blob) {
+        Promise.resolve(blob.arrayBuffer()).then((buffer) => {
+          const bytes = Buffer.from(buffer);
+          this.result = `data:application/octet-stream;base64,${bytes.toString('base64')}`;
+          this.onload?.();
+        }).catch((error) => {
+          this.error = error;
+          this.onerror?.();
+        });
+      }
+    };
+  }
+}
+
+test('enterprise upload uses OBS then assets.stage_url and always cleans the object', async () => {
+  ensureBrowserFileApis();
+  const previous = globalThis.window?.__JIUWENSWARM_EDITION__;
+  globalThis.window = Object.assign(globalThis.window ?? {}, {
+    __JIUWENSWARM_EDITION__: 'enterprise',
+    location: globalThis.window?.location ?? { search: '' },
+  });
+  if (!globalThis.crypto?.getRandomValues) {
+    const { webcrypto } = await import('node:crypto');
+    Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+  }
+  const fetchCalls = [];
+  const requestCalls = [];
+  try {
+    const path = await uploadAssetPackage(zipFile(), {
+      fetchImpl: async (url, init) => {
+        fetchCalls.push([url, init?.method, init?.body]);
+        if (init?.method === 'DELETE') {
+          return fakeResponse();
+        }
+        return fakeResponse({
+          json: async () => ({ ok: true, url: 'https://obs.example/expert.zip', name: 'expert.zip' }),
+        });
+      },
+      request: async (method, params) => {
+        requestCalls.push([method, params]);
+        return { path: '/data/uploads/assets/staged.zip' };
+      },
+    });
+    assert.equal(path, '/data/uploads/assets/staged.zip');
+    assert.equal(fetchCalls[0][0], '/file-api/upload-obs');
+    assert.equal(fetchCalls[0][1], 'POST');
+    assert.deepEqual(requestCalls, [[
+      'assets.stage_url',
+      { url: 'https://obs.example/expert.zip', name: 'expert.zip' },
+    ]]);
+    assert.equal(fetchCalls.at(-1)[0], '/file-api/upload-obs');
+    assert.equal(fetchCalls.at(-1)[1], 'DELETE');
+  } finally {
+    if (previous === undefined) delete globalThis.window.__JIUWENSWARM_EDITION__;
+    else globalThis.window.__JIUWENSWARM_EDITION__ = previous;
+  }
 });

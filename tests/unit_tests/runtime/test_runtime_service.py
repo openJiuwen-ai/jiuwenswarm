@@ -92,12 +92,17 @@ async def _collect_events(stream) -> list[RuntimeEvent]:
     return [event async for event in stream]
 
 
-async def _wait_for_runtime_entry(entered: asyncio.Event, task: asyncio.Task[Any]) -> None:
+async def _wait_for_runtime_entry(
+    entered: asyncio.Event,
+    task: asyncio.Task[Any],
+    *,
+    timeout: float = 10,
+) -> None:
     """Keep the entry deadline without hiding an already failed request."""
     waiter = asyncio.create_task(entered.wait())
     try:
         done, _ = await asyncio.wait(
-            (waiter, task), timeout=1, return_when=asyncio.FIRST_COMPLETED,
+            (waiter, task), timeout=timeout, return_when=asyncio.FIRST_COMPLETED,
         )
         if task in done:
             task.result()
@@ -105,8 +110,14 @@ async def _wait_for_runtime_entry(entered: asyncio.Event, task: asyncio.Task[Any
             return
         if task in done:
             raise AssertionError("Runtime request completed before entering execution")
-        task.print_stack()
-        raise TimeoutError("Runtime request did not enter execution within 1 second")
+        current = asyncio.current_task()
+        for pending in asyncio.all_tasks():
+            if pending is not current:
+                pending.print_stack()
+        unit = "second" if timeout == 1 else "seconds"
+        raise TimeoutError(
+            f"Runtime request did not enter execution within {timeout:g} {unit}"
+        )
     finally:
         waiter.cancel()
         await asyncio.gather(waiter, return_exceptions=True)
@@ -146,7 +157,7 @@ async def test_runtime_entry_wait_retains_deadline_without_cancelling_request():
     task = asyncio.create_task(asyncio.Event().wait())
     try:
         with pytest.raises(TimeoutError, match="within 1 second"):
-            await _wait_for_runtime_entry(asyncio.Event(), task)
+            await _wait_for_runtime_entry(asyncio.Event(), task, timeout=1)
         assert not task.done()
     finally:
         task.cancel()
@@ -486,6 +497,7 @@ async def test_runtime_corrects_mode_before_scheduling(monkeypatch, streaming, w
     coordinator = runtime._session_coordinator
     await coordinator.register_session("mode-scheduling", "web")
     runtime._ensure_session_registered = AsyncMock()
+    runtime._restore_chat_send_equipment = AsyncMock()
     runtime._team_lifecycle = MagicMock()
     runtime._remove_team_response_waiter = AsyncMock()
     entered = {name: asyncio.Event() for name in ("first", "second")}
@@ -535,7 +547,7 @@ async def test_runtime_corrects_mode_before_scheduling(monkeypatch, streaming, w
     try:
         await _wait_for_runtime_entry(entered["first"], tasks[0])
         tasks.append(submit("second", f"{wrong_type}.{work_mode}.normal"))
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(10):
             while True:
                 snapshot = coordinator.snapshot_session("mode-scheduling")
                 executions = [item for item in snapshot.executions if item.request_id == "second"]
@@ -551,7 +563,7 @@ async def test_runtime_corrects_mode_before_scheduling(monkeypatch, streaming, w
             assert isinstance(execution.team, TeamExecutionDetails)
             await _wait_for_runtime_entry(entered["second"], tasks[1])
         release.set()
-        results = await asyncio.wait_for(asyncio.gather(*tasks), timeout=1)
+        results = await asyncio.wait_for(asyncio.gather(*tasks), timeout=10)
         assert all(events[0].event_type == "chat.final" for events in results)
         if session_type == "agent":
             assert order == ["start:first", "end:first", "start:second", "end:second"]

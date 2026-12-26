@@ -387,10 +387,17 @@ def test_base_ports_match() -> None:
         )
 
 
-def test_startup_timeout_matches() -> None:
+def test_startup_timeout_default_covers_python_budget() -> None:
+    """Electron defaults to 300s (overridable via env) and stays above desktop_app's 120s."""
     python_seconds = _py_literal(_desktop_app_assignments()["STARTUP_TIMEOUT_SECONDS"])
-    electron_ms = _js_number_const(_read(MAIN_CJS), "STARTUP_TIMEOUT_MS")
-    assert electron_ms == python_seconds * 1000
+    expression = _js_const(_read(MAIN_CJS), "STARTUP_TIMEOUT_MS")
+    match = re.fullmatch(
+        r"envPositiveIntMs\('WORKSWARM_STARTUP_TIMEOUT_MS', ([0-9_]+)\)", expression
+    )
+    assert match, f"unexpected STARTUP_TIMEOUT_MS expression: {expression!r}"
+    electron_default_ms = _js_number(match.group(1))
+    assert electron_default_ms == 300_000
+    assert electron_default_ms >= python_seconds * 1000
 
 
 def test_port_scan_range_matches() -> None:

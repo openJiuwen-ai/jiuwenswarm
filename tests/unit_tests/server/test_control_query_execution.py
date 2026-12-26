@@ -119,7 +119,8 @@ async def test_session_scan_and_projection_leave_front_loop_running(monkeypatch)
         assert (limit, offset) == (7, 3)
         return [{"session_id": "one"}], 11
 
-    def projection(metadata):
+    def projection(metadata, *, for_tui):
+        assert not for_tui
         projection_threads.append(threading.get_ident())
         started.set()
         release.wait(1)

@@ -14,6 +14,7 @@ import {
 import { PUBLISH_RESTORE_KEY, useAssetPublish } from '../../hooks/useAssetPublish';
 import { useAssetPublishMode } from '../../hooks/useAssetPublishMode';
 import { agentContextKey, useEnterpriseContext } from '../../services/enterpriseContext';
+import { useChatStore } from '../../stores/chatStore';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { canRetrySkillPack, localRecordState, validateMetadata, publishTimestamp } from '../../features/assetPublishState';
 import { publishIssueKey } from '../../features/assetPublishErrors';
@@ -356,9 +357,21 @@ function AssetPublishDrawer({
   const publishReference: AssetReference = { kind: reference.kind, local_id: reference.local_id };
   const authMode = useAssetPublishMode();
   const enterprise = useEnterpriseContext();
+  const workspace = enterprise ? agentContextKey(enterprise.selected) : undefined;
+  const skillContext = enterprise && reference.kind === 'skill';
+  const activeSession = useChatStore((s) => (skillContext ? s.activeSessionId : null));
+  const [opened] = useState(() => ({ workspace, activeSession }));
+  // Keep a draft on its original Agent and conversation, including during auth-mode resolution.
+  const routeChanged = skillContext && authMode === 'keycloak' &&
+    (enterprise.contextSwitching || opened.workspace !== workspace || opened.activeSession !== activeSession);
+  useEffect(() => {
+    if (routeChanged) onClose();
+  }, [routeChanged, onClose]);
+  const publishSessionId = authMode === 'keycloak' && activeSession?.startsWith('web_') && activeSession.length > 4
+    ? activeSession : undefined;
   const state = useAssetPublish(
-    publishReference, restored, authMode ?? null, enterprise?.user.user_id,
-    enterprise ? agentContextKey(enterprise.selected) : undefined,
+    publishReference, restored, routeChanged ? null : authMode ?? null, enterprise?.user.user_id,
+    workspace, publishSessionId,
   );
   const canReview = authMode === 'keycloak' ? Boolean(enterprise?.user.user_id) : state.loggedIn;
   const instructionError = instructionErrorKey(state.error);
