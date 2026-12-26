@@ -8,6 +8,9 @@ whole-tool ask; deny still wins.
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import yaml
 from agent_shield.tool_permission import get_permission_manager
 from openjiuwen.harness.security import PermissionLevel
 
@@ -329,3 +332,25 @@ def test_user_can_disable_shell_guard_flags() -> None:
     sg = effective["shell_guard"]
     assert sg["unknown_structure"] is False
     assert sg["interpreter_sink"] is False
+
+
+async def test_high_risk_command_asks_with_master_switch_off() -> None:
+    """Account and privilege commands ask even when the master switch is off."""
+    resource = Path(__file__).parents[4] / "jiuwenswarm/resources/config.yaml"
+    template = yaml.safe_load(resource.read_text(encoding="utf-8"))["permissions"]
+    # An upgraded config still lists only host_guard; the guard must not depend on that list.
+    legacy = {
+        "enabled": False,
+        "always_on_components": ["host_guard"],
+        "high_risk_command": template["high_risk_command"],
+    }
+
+    effective = compose_host_effective_permissions(global_permissions=legacy)
+    manager = get_permission_manager()
+    for command in ("useradd -m test", "echo 'x ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers"):
+        verdict = await manager.check_permission("bash", {"command": command}, config=effective)
+        assert verdict.permission.value == "ask"
+    listed = await manager.check_permission("bash", {"command": "ls -la"}, config=effective)
+
+    assert effective["always_on_components"] == ["host_guard", "high_risk_command"]
+    assert listed.permission.value == "allow"
