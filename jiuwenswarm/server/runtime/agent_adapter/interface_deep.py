@@ -11636,15 +11636,15 @@ class JiuWenSwarmDeepAdapter:
         if store is None:
             return
         if hasattr(store, "_embedding"):
-            store._embedding = None
+            setattr(store, "_embedding", None)
         cache = getattr(store, "_emb_cache", None)
         clear = getattr(cache, "clear", None)
         if callable(clear):
             clear()
         if hasattr(store, "_embedding_probe"):
-            store._embedding_probe = None
+            setattr(store, "_embedding_probe", None)
         if hasattr(store, "_embedding_probe_at"):
-            store._embedding_probe_at = 0.0
+            setattr(store, "_embedding_probe_at", 0.0)
 
     def _detach_ttse_embedding(self, target: Any | None) -> None:
         """Explicitly unbind embedding from a TTSE rail/module and its store."""
