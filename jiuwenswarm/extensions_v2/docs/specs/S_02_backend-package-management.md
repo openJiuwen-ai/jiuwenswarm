@@ -102,8 +102,10 @@ Gateway 将 V2 管理请求转发给 AgentServer，并据共享安装记录同�
 文件树和文件读取复用 AgentServer 的包预览能力：只列非隐藏文件和目录，`previewable` 覆盖
 `.md`、`.mdx`、`.json`、`.py`、`.pdf`，拒绝绝对路径、`..`、隐藏段和符号链接，单文件预览上限 1 MB。
 可预览文件按既有方式返回脱敏文本，PDF 返回短时 `download_url`；不可预览的可见文件不返回内容，
-`content` 为 `null`，本地副本返回指向该文件的短时 `download_url`，Hub 压缩包预览返回
-`application/octet-stream` data URL（同样受 1 MB 上限约束），供前端下载后查看。
+`content` 为 `null`：文本文件先脱敏，再返回 `text/plain` base64 data URL（本地文本超过 1 MB 拒绝）；
+二进制文件在本地副本返回指向该文件的短时 `download_url`，在 Hub 压缩包预览返回
+`application/octet-stream` data URL（受 1 MB 上限约束）。未安装的 Hub 系统插件若 files 接口未返回
+文本内容，则回落到 Hub 压缩包按同样规则读取并返回下载载荷；目录树不展示 `__pycache__` 等不可见路径。
 Gateway 不实现本地读取，`files` 与 `file.read` 始终转发给 AgentServer，各域共用同一包源解析入口。
 已安装副本（含 Gateway 域）优先于 Hub 预览；只有未安装的版本才回落到 Hub 资源。
 

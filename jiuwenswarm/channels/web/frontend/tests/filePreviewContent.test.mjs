@@ -103,3 +103,46 @@ test('不支持预览的文件也显示标题和可用的下载按钮', async ()
   rootEl.unmount();
   await act(async () => {});
 });
+
+test('不支持预览的文件也展示加载中和失败状态', async () => {
+  const rootEl = createRoot(document.getElementById('root'));
+  await act(async () => {
+    rootEl.render(React.createElement(FilePreviewContent, {
+      selected: true,
+      selectedPreviewable: false,
+      file: { path: 'assets/index.mjs', content: null, downloadUrl: null },
+      status: 'loading',
+      errorText: '',
+      labels: LABELS,
+      testId: 'file-preview-content',
+    }));
+  });
+  assert.ok(
+    document.querySelector('[data-testid="file-preview-content-state"][data-variant="loading"]'),
+  );
+  assert.equal(
+    document.querySelector('[data-testid="file-preview-content-state"][data-variant="unsupported"]'),
+    null,
+  );
+  await act(async () => {
+    rootEl.render(React.createElement(FilePreviewContent, {
+      selected: true,
+      selectedPreviewable: false,
+      file: { path: 'assets/index.mjs', content: null, downloadUrl: null },
+      status: 'error',
+      errorText: 'preview failed',
+      labels: LABELS,
+      testId: 'file-preview-content',
+    }));
+  });
+  const errorState = document.querySelector(
+    '[data-testid="file-preview-content-state"][data-variant="error"]',
+  );
+  assert.equal(errorState.textContent, 'preview failed');
+  assert.equal(
+    document.querySelector('[data-testid="file-preview-content-state"][data-variant="unsupported"]'),
+    null,
+  );
+  rootEl.unmount();
+  await act(async () => {});
+});

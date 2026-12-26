@@ -167,17 +167,17 @@ export function FilePreviewContent({
             </div>
           </header>
           <div className="file-preview-content__body" data-testid={`${testId}-body`}>
-            {!selectedPreviewable ? (
+            {!selectedPreviewable && status !== 'error' && (status !== 'loading' || showStaleContentDuringLoading) ? (
               <div className="file-preview-state" data-testid={stateTestId} data-variant="unsupported">
                 {labels.notPreviewable}
               </div>
             ) : null}
-            {selectedPreviewable && status === 'loading' && !showStaleContentDuringLoading ? (
+            {status === 'loading' && !showStaleContentDuringLoading ? (
               <div className="file-preview-state" data-testid={stateTestId} data-variant="loading">
                 {labels.loading}
               </div>
             ) : null}
-            {selectedPreviewable && status === 'error' ? (
+            {status === 'error' ? (
               <div
                 className="file-preview-state file-preview-state--error"
                 data-testid={stateTestId}
