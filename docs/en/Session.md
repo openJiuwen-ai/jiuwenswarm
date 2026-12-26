@@ -55,6 +55,8 @@ JiuwenSwarm session data is stored in the local workspace with the following str
 
 One-shot heartbeat dates, times, and expiry checks use the timezone selected in the form (`Asia/Shanghai` by default; `UTC` is also available), independently of the operating system timezone. Automated tests must generate future dates and times in that same timezone rather than entering a UTC runner's local time into a Shanghai-time form.
 
+If a daylight saving transition skips the selected time, the form asks you to choose another time. For example, New York clocks jump from 01:59 to 03:00 on March 14, 2027. With `America/New_York` selected, you cannot save 02:30 on that date. To run the task at 03:30, select 03:30 explicitly.
+
 You can change a cron heartbeat's timezone while it is paused. The new timezone is saved immediately and takes effect when the job is re-enabled. An explicit `null` or empty timezone in an update resets it to `Asia/Shanghai`.
 
 **metadata.json File Content:**

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { HeartbeatConcurrencyPolicy, HeartbeatMeta, HeartbeatSessionDeletedPolicy, HeartbeatTaskUI } from '../../types/heartbeat';
 import {
   emptyHeartbeatScheduleForm,
+  onceLocalToEpochSeconds,
   scheduleDtoToForm,
   type HeartbeatScheduleFormValue,
 } from './heartbeatScheduleConvert';
@@ -87,18 +88,20 @@ export default function HeartbeatTaskDrawer({ mode, initial, meta, submitting, e
     const cronCheck = validateHeartbeatCronExpr(form.schedule.cronExpr);
     if (!form.schedule.cronExpr.trim() || !cronCheck.valid) missingFieldLabels.push(t('heartbeat.drawer.fieldSchedule'));
   }
-  if (form.schedule.kind === 'once' && (!form.schedule.onceDate || !form.schedule.onceTime)) {
+  const hasOnceTime = isOnce && !!form.schedule.onceDate && !!form.schedule.onceTime;
+  if (isOnce && !hasOnceTime) {
     missingFieldLabels.push(t('heartbeat.drawer.fieldSchedule'));
   }
   // 兜底：选择器已禁选过期日期时间，但用户停留在抽屉期间时间会流逝，选好的时间可能变成已过期。
   // 提交前再按表单时区核一次（每 10s tick 会重算），过期则阻止提交，并用红色单独提示——
   // 区别于下方灰色的「必填项未填」提示（见 bug002 用户确认第 2 点、第 3 轮反馈）。
   const scheduleExpired =
-    form.schedule.kind === 'once' &&
-    !!form.schedule.onceDate &&
-    !!form.schedule.onceTime &&
-    `${form.schedule.onceDate}T${form.schedule.onceTime}` <= nowWallClock(form.schedule.timezone);
-  const canSubmit = missingFieldLabels.length === 0 && !scheduleExpired && !submitting;
+    hasOnceTime && `${form.schedule.onceDate}T${form.schedule.onceTime}` <= nowWallClock(form.schedule.timezone);
+  const scheduleNonexistent =
+    hasOnceTime &&
+    !scheduleExpired &&
+    onceLocalToEpochSeconds(form.schedule.onceDate, form.schedule.onceTime, form.schedule.timezone) === 0;
+  const canSubmit = missingFieldLabels.length === 0 && !scheduleExpired && !scheduleNonexistent && !submitting;
 
   return (
     <div className="space-y-4 p-4" data-testid="heartbeat-panel-task-drawer">
@@ -188,11 +191,16 @@ export default function HeartbeatTaskDrawer({ mode, initial, meta, submitting, e
         </div>
       )}
 
-      {error && <p className="text-sm text-red-500" data-testid="heartbeat-panel-drawer-error">{error}</p>}
+      {error && !scheduleNonexistent && <p className="text-sm text-red-500" data-testid="heartbeat-panel-drawer-error">{error}</p>}
       {!error && scheduleExpired && (
         <p className="text-xs text-red-500" data-testid="heartbeat-panel-drawer-schedule-expired">{t('heartbeat.drawer.scheduleExpired')}</p>
       )}
-      {!error && !scheduleExpired && missingFieldLabels.length > 0 && (
+      {scheduleNonexistent && (
+        <p className="text-xs text-red-500" data-testid="heartbeat-panel-drawer-schedule-nonexistent">
+          {t('heartbeat.drawer.scheduleNonexistent')}
+        </p>
+      )}
+      {!error && !scheduleExpired && !scheduleNonexistent && missingFieldLabels.length > 0 && (
         <p className="text-xs text-text-muted" data-testid="heartbeat-panel-drawer-missing-fields">{t('heartbeat.drawer.missingFields', { fields: missingFieldLabels.join('、') })}</p>
       )}
 
