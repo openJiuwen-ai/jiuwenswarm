@@ -409,7 +409,9 @@ export function useSidebarMenu(options: SidebarMenuOptions): {
 
   async function deleteSession(session: Session) {
     await archivedTaskClient.deleteSession(session.session_id);
-    if (isTeamAgentMode(session.mode) || session.team_name || !session.mode) {
+    // Legacy session metadata can omit the mode even though Session requires it.
+    const mode = (session as { mode?: string }).mode;
+    if (!mode || isTeamAgentMode(mode) || session.team_name) {
       window.dispatchEvent(new Event(TEAM_QUOTA_INVALIDATED_EVENT));
     }
     purgeSessionRuntimes(session.session_id);

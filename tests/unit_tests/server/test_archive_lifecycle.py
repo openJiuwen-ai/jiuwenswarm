@@ -503,16 +503,17 @@ async def test_enterprise_team_quota_released_after_runtime_delete(archive, monk
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["personal", "ordinary", "archive", "failed", "wrong_owner"])
+@pytest.mark.parametrize("case", ["personal", "ordinary", "archive", "failed", "wrong_owner", "missing_owner"])
 async def test_unrelated_or_failed_delete_keeps_enterprise_team(archive, monkeypatch, case):
     from jiuwenswarm.enterprise.team import session_cleanup
     from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 
     service, create, _, runtime = archive
     monkeypatch.setenv("JIUWENSWARM_EDITION", "personal" if case == "personal" else "enterprise")
-    monkeypatch.setattr(TenantContext, "current_user_id", lambda: "alice")
+    caller = "" if case == "missing_owner" else "alice"
+    monkeypatch.setattr(TenantContext, "current_user_id", lambda: caller)
     create(mode="agent" if case == "ordinary" else "team", team_name="team_a",
-           user_id="bob" if case == "wrong_owner" else "alice")
+           user_id="bob" if case == "wrong_owner" else caller)
     purge = Mock()
     monkeypatch.setattr(session_cleanup, "purge_team_for_deleted_session", purge)
 
