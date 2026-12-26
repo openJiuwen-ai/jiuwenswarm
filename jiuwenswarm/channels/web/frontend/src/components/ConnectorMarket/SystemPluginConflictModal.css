@@ -215,6 +215,72 @@
   color: var(--color-feedback-danger);
 }
 
+@media (min-height: 540px) {
+  .system-cycle-dialog,
+  .system-cycle-body {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .system-cycle-list {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+.system-cycle-path {
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--color-surface-muted);
+  font-size: 13px;
+  line-height: 1.6;
+  font-weight: 500;
+  text-align: center;
+}
+
+div.system-cycle-row {
+  cursor: default;
+}
+
+.system-cycle-row {
+  min-height: 56px;
+  padding: 8px 12px;
+}
+
+.system-cycle-row .system-conflict-option-copy strong {
+  white-space: normal;
+}
+
+.system-cycle-state,
+.system-cycle-selection {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+.system-cycle-state {
+  max-width: 35%;
+  text-align: right;
+}
+
+.is-selected .system-cycle-state {
+  color: var(--color-feedback-danger);
+}
+
+.system-cycle-selection {
+  margin: 12px 0 0;
+}
+
+.system-cycle-actions {
+  flex-wrap: wrap;
+}
+
+.system-cycle-actions button {
+  max-width: 100%;
+}
+
 @media (max-width: 520px) {
   .system-conflict-overlay {
     padding: 12px;
