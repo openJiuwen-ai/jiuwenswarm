@@ -53,7 +53,7 @@ The `servers` field is a YAML list. An omitted or blank value is treated as an e
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `name` | string | Yes | Server identifier; must be globally unique |
-| `enabled` | bool | Yes | Whether to enable this server |
+| `enabled` | bool | Yes | Whether to enable this server. Prefer booleans. For existing `enabled` values in `state.json`, both the TUI and the merged list interpret `"false"`, `"0"`, `"off"` and `"no"` as disabled. Web sessions still use their own selections. |
 | `transport` | string | Yes | Transport protocol: `stdio`, `sse`, or `streamable-http` |
 | `command` | string | Required for stdio | Launch command (e.g. `python`, `npx`) |
 | `args` | list | No | Command arguments |
