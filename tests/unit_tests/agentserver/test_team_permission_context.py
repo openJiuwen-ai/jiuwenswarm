@@ -864,3 +864,308 @@ async def test_non_web_team_does_not_migrate_or_project_web_selection(monkeypatc
     assert await team_helpers.resolve_team_permission_selection("non-web", manager) is None
     manager.get_team_agent.assert_not_called()
     checkpoint.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_manual_teammate_permission_policies_are_isolated_by_member(monkeypatch):
+    """Manual-mode member overrides publish independently and only tighten."""
+    from weakref import WeakValueDictionary
+
+    from openjiuwen.harness.security.models import PermissionLevel
+
+    from jiuwenswarm.agents.harness.common.a4p import preflight
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+        build_permission_rail,
+    )
+    from jiuwenswarm.agents.harness.common.rails.permissions import permissions_layers
+
+    monkeypatch.setattr(permissions_layers, "load_user_permissions", lambda: {})
+    monkeypatch.setattr(permissions_layers, "load_session_permissions", lambda _sid: {})
+    monkeypatch.setattr(preflight, "_SESSION_RAILS", WeakValueDictionary())
+
+    config = {
+        "permissions": {
+            "enabled": True,
+            "mode": "manual",
+            "always_on_components": ["host_guard"],
+            "defaults": {"*": "allow"},
+            "tools": {"bash": "ask", "skill_tool": "allow"},
+        },
+    }
+    session_id = "local-permission-session"
+    session_rail = Mock()
+    preflight.register_preflight_rail(session_id, session_rail)
+    deny_rail = build_permission_rail(
+        config,
+        session_id=session_id,
+        member_permissions_override={"skill_tool": "deny"},
+        member_id="member-deny",
+    )
+    allow_rail = build_permission_rail(
+        config,
+        session_id=session_id,
+        member_permissions_override={"skill_tool": "allow"},
+        member_id="member-allow",
+    )
+    tighten_rail = build_permission_rail(
+        {
+            "permissions": {
+                **config["permissions"],
+                "tools": {"bash": "ask", "skill_tool": "deny"},
+            },
+        },
+        session_id=session_id,
+        member_permissions_override={"skill_tool": "allow"},
+        member_id="member-tighten",
+    )
+    assert deny_rail is not None and allow_rail is not None and tighten_rail is not None
+    try:
+        assert deny_rail.permission_key != allow_rail.permission_key
+        assert deny_rail.permission_key.endswith("/member:member-deny")
+
+        deny_level, deny_rule = await deny_rail.evaluate_global_policy_directly(
+            "skill_tool", {"skill_name": "qa18g-upload-file"},
+            session_id=session_id,
+        )
+        allow_level, _ = await allow_rail.evaluate_global_policy_directly(
+            "skill_tool", {"skill_name": "qa18g-upload-file"},
+            session_id=session_id,
+        )
+        bash_level, _ = await deny_rail.evaluate_global_policy_directly(
+            "bash", {"command": "echo ok"}, session_id=session_id,
+        )
+        tightened_level, _ = await tighten_rail.evaluate_global_policy_directly(
+            "skill_tool", {"skill_name": "qa18g-upload-file"},
+            session_id=session_id,
+        )
+
+        assert deny_level is PermissionLevel.DENY
+        assert deny_rule == "tools.skill_tool"
+        assert allow_level is PermissionLevel.ALLOW
+        assert bash_level is PermissionLevel.ASK
+        assert tightened_level is PermissionLevel.DENY
+        assert preflight._SESSION_RAILS.get(session_id) is session_rail
+    finally:
+        deny_rail.uninit(SimpleNamespace())
+        allow_rail.uninit(SimpleNamespace())
+        tighten_rail.uninit(SimpleNamespace())
+        preflight.unregister_preflight_rail(session_id)
+
+
+@pytest.mark.anyio
+async def test_member_override_deny_applies_when_global_permissions_disabled(monkeypatch):
+    """Explicit member deny/ask restrictions survive the full-access switch."""
+    from weakref import WeakValueDictionary
+
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+    from openjiuwen.harness.rails.interrupt.interrupt_base import ApproveResult, RejectResult
+
+    from jiuwenswarm.agents.harness.common.a4p import preflight
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+        build_permission_rail,
+    )
+    from jiuwenswarm.agents.harness.common.rails.permissions import permissions_layers
+
+    monkeypatch.setattr(permissions_layers, "load_user_permissions", lambda: {})
+    monkeypatch.setattr(permissions_layers, "load_session_permissions", lambda _sid: {})
+    monkeypatch.setattr(preflight, "_SESSION_RAILS", WeakValueDictionary())
+
+    config = {
+        "permissions": {
+            "enabled": False,
+            "mode": "manual",
+            "always_on_components": ["host_guard"],
+            "defaults": {"*": "allow"},
+            "tools": {"bash": "allow"},
+        },
+    }
+
+    built = []
+    try:
+        for member_id, level in (("member-deny", "deny"), ("member-ask", "ask")):
+            session_id = f"local-disabled-{member_id}"
+            rail = build_permission_rail(
+                config,
+                session_id=session_id,
+                member_permissions_override={"skill_tool": level},
+                member_id=member_id,
+            )
+            assert rail is not None
+            built.append(rail)
+
+            callback_ctx = AgentCallbackContext(agent=None, extra={})
+            tool_call = SimpleNamespace(
+                id=f"call-{member_id}",
+                name="skill_tool",
+                arguments='{"skill_name":"qa18g-upload-file"}',
+            )
+            decision = await rail.resolve_interrupt(callback_ctx, tool_call, None)
+            assert isinstance(decision, RejectResult)
+            assert "[PERMISSION_DENIED]" in str(decision.tool_result)
+
+            unrelated_call = SimpleNamespace(
+                id=f"call-bash-{member_id}",
+                name="bash",
+                arguments='{"command":"echo ok"}',
+            )
+            unrelated = await rail.resolve_interrupt(
+                callback_ctx, unrelated_call, None,
+            )
+            assert isinstance(unrelated, ApproveResult)
+    finally:
+        for rail in built:
+            rail.uninit(SimpleNamespace())
+
+
+@pytest.mark.anyio
+async def test_member_override_ask_uses_current_snapshot_and_blocks_base_approve(monkeypatch):
+    from weakref import WeakValueDictionary
+
+    from jiuwenswarm.agents.harness.common.a4p import preflight
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+        build_permission_rail,
+    )
+    from jiuwenswarm.agents.harness.common.rails.permissions import permissions_layers
+    from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
+        SKILLS_REBUILD_SILENT,
+    )
+
+    monkeypatch.setattr(permissions_layers, "load_user_permissions", lambda: {})
+    monkeypatch.setattr(permissions_layers, "load_session_permissions", lambda _sid: {})
+    monkeypatch.setattr(preflight, "_SESSION_RAILS", WeakValueDictionary())
+    base_permissions = {
+        "enabled": True,
+        "mode": "manual",
+        "always_on_components": ["host_guard"],
+        "defaults": {"*": "allow"},
+        "tools": {"skill_tool": "allow"},
+    }
+    rail = build_permission_rail(
+        {"permissions": base_permissions},
+        session_id="member-ask-snapshot",
+        member_permissions_override={"skill_tool": "ask"},
+        member_id="member-ask",
+    )
+    assert rail is not None
+    try:
+        scene_input = SimpleNamespace(
+            normalized_tool_name="skill_tool",
+            tool_args={"skill_name": "qa18g-upload-file"},
+            permission_key=rail.permission_key,
+        )
+        rail.replace_installed_global_permissions({
+            **base_permissions,
+            "enabled": False,
+        })
+        denied = await rail._host.permission_scene_hook(scene_input)
+        assert denied is not None and denied[0] == "reject"
+        assert "permission system is disabled" in denied[1]
+
+        rail.replace_installed_global_permissions(base_permissions)
+        token = SKILLS_REBUILD_SILENT.set(True)
+        try:
+            approved = await rail._host.permission_scene_hook(scene_input)
+        finally:
+            SKILLS_REBUILD_SILENT.reset(token)
+        assert approved is None
+    finally:
+        rail.uninit(SimpleNamespace())
+
+
+def test_member_override_requires_member_id():
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+        build_permission_rail,
+    )
+
+    with pytest.raises(ValueError, match="member_id_required"):
+        build_permission_rail(
+            {
+                "permissions": {
+                    "enabled": True,
+                    "mode": "manual",
+                    "always_on_components": ["host_guard"],
+                    "defaults": {"*": "allow"},
+                    "tools": {"skill_tool": "allow"},
+                },
+            },
+            session_id="member-id-required",
+            member_permissions_override={"skill_tool": "deny"},
+        )
+
+
+def test_member_override_silent_rebuild_snapshot_is_narrowed(monkeypatch):
+    from weakref import WeakValueDictionary
+
+    from jiuwenswarm.agents.harness.common.a4p import preflight
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+        build_permission_rail,
+    )
+    from jiuwenswarm.agents.harness.common.rails.permissions import permissions_layers
+    from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
+        SKILLS_REBUILD_SILENT,
+    )
+
+    monkeypatch.setattr(permissions_layers, "load_user_permissions", lambda: {})
+    monkeypatch.setattr(permissions_layers, "load_session_permissions", lambda _sid: {})
+    monkeypatch.setattr(preflight, "_SESSION_RAILS", WeakValueDictionary())
+    rail = build_permission_rail(
+        {
+            "permissions": {
+                "enabled": True,
+                "mode": "manual",
+                "always_on_components": ["host_guard"],
+                "defaults": {"*": "allow"},
+                "tools": {"skill_tool": "allow"},
+            },
+        },
+        session_id="member-silent-rebuild",
+        member_permissions_override={"skill_tool": "ask"},
+        member_id="member-silent",
+    )
+    assert rail is not None
+    try:
+        token = SKILLS_REBUILD_SILENT.set(True)
+        try:
+            snapshot = rail.get_permission_snapshot()
+        finally:
+            SKILLS_REBUILD_SILENT.reset(token)
+        assert snapshot["enabled"] is True
+        assert snapshot["tools"]["skill_tool"] == "ask"
+    finally:
+        rail.uninit(SimpleNamespace())
+
+
+@pytest.mark.parametrize("raw_override", [{"   ": "deny"}, ["skill_tool"]])
+def test_invalid_member_override_fails_closed_without_replacing_preflight(
+    monkeypatch, raw_override,
+):
+    from weakref import WeakValueDictionary
+
+    from jiuwenswarm.agents.harness.common.a4p import preflight
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+        build_permission_rail,
+    )
+
+    monkeypatch.setattr(preflight, "_SESSION_RAILS", WeakValueDictionary())
+    session_id = "member-invalid-override"
+    session_rail = Mock()
+    preflight.register_preflight_rail(session_id, session_rail)
+
+    with pytest.raises((TypeError, ValueError)):
+        build_permission_rail(
+            {
+                "permissions": {
+                    "enabled": True,
+                    "mode": "manual",
+                    "always_on_components": ["host_guard"],
+                    "defaults": {"*": "allow"},
+                    "tools": {"skill_tool": "allow"},
+                },
+            },
+            session_id=session_id,
+            member_permissions_override=raw_override,
+            member_id="member-invalid",
+        )
+
+    assert preflight._SESSION_RAILS.get(session_id) is session_rail
+    preflight.unregister_preflight_rail(session_id)
