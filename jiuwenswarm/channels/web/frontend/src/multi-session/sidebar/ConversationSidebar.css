@@ -1182,12 +1182,12 @@
   max-height: 44vh;
 }
 .project-folders__list li + li { border-top: 1px solid var(--color-border-default); }
-.project-folders__item, .project-folders__add, .conversation-project-directories__row {
+.project-folders__item, .project-folders__add, .project-folders__manual, .conversation-project-directories__row {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.project-folders__item, .project-folders__add {
+.project-folders__item, .project-folders__add, .project-folders__manual {
   min-height: 47px;
   padding: 7px 14px;
   color: var(--color-text-primary);
@@ -1225,9 +1225,21 @@
 }
 .project-folders__remove { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 7px; background: transparent; }
 .project-folders__remove:disabled { opacity: .35; cursor: default; }
-.project-folders__remove:enabled:hover, .project-folders__add:hover { background: var(--color-surface-hover); }
-.project-folders__add { width: 100%; justify-content: flex-start; background: transparent; text-align: start; }
-.conversation-project-directories__row input { min-width: 0; flex: 1; }
+.project-folders__options {
+  display: flex;
+  flex-wrap: wrap;
+}
+.project-folders__options button { background: transparent; text-align: start; }
+.project-folders__add { flex-grow: 1; }
+.project-folders__manual { color: var(--color-text-secondary); font-size: 13px; }
+.project-folders__options button:disabled,
+.conversation-project-directories__button:disabled { opacity: .5; cursor: default; }
+.project-folders__remove:enabled:hover,
+.project-folders__options button:enabled:hover,
+.project-folders__manual[aria-expanded="true"] { background: var(--color-surface-hover); }
+.project-folders__path { white-space: normal; overflow-wrap: anywhere; }
+.conversation-project-directories__row input { min-width: 0; flex: 1; height: 36px; font-size: 14px; }
+.conversation-project-directories__row button { flex: none; }
 .conversation-project-directories__button { padding: 5px 8px; border-radius: 6px; background: var(--color-surface-muted); color: var(--color-text-primary); }
 .project-editor [class$="__actions"] { margin-top: 6px; }
 .project-editor [class$="__actions"] button {
