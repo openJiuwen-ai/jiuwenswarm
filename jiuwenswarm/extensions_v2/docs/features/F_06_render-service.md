@@ -212,7 +212,7 @@ stateDiagram-v2
 }
 ```
 
-`webui.render.error` 携带 `target`、`revision`、`code`、`message`；`webui.render.clear` 携带 `target`、`revision` 和可选 `reason`。
+`webui.render.error` 携带 `target`、`revision`、`code`、`message`，可选携带 `detail_key` 与 `detail_params`：`detail_key` 是前端 i18n 键，`detail_params` 是插值参数，前端优先按当前语言翻译 `detail_key`，键缺失或无法翻译时回退显示 `message`。插件资源超过字节上限且本次渲染未投递帧时，`code` 为 `RESOURCE_LIMIT_EXCEEDED`，`message` 为脱敏的英文说明，`detail_key` 为 `webui.resourceLimitExceeded`、`webui.resourceLimitExceededUnnamed` 或 `webui.resourceDirectoryLimitExceeded`，`detail_params` 含 `path`、`actual_bytes`、`limit_bytes`、`limit`、`scope`；资源上限规则见 [S_19](../specs/S_19_webui-resources.md)。`webui.render.clear` 携带 `target`、`revision` 和可选 `reason`。
 
 `reason` 保持为开放字符串，缺省时前端归一化为 `""`。它说明本次 clear 的来源，不表示所有已安装插件均已完成恢复或发现。
 
