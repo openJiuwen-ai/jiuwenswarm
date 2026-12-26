@@ -361,7 +361,7 @@ async def test_metadata_status_tracks_known_runtime_state_and_preserves_pending_
         assert result["status"] == ("processing" if processing else "idle")
 
 
-@pytest.mark.parametrize("module_name", ["jiuwenswarm.runtime.cron.models", "agent_gateway.runtime.cron.models"])
+@pytest.mark.parametrize("module_name", ["jiuwenswarm.runtime.cron.models", "agent_gateway.cron.domain.models"])
 def test_cron_timeout_default_remains_one_hour_with_explicit_ten_minute_override(module_name):
     from importlib import import_module
 

@@ -5,7 +5,7 @@ import json
 
 import pytest
 from agent_gateway.common.model_selection import ModelSelection
-from agent_gateway.runtime.cron.store import CronJobStore
+from agent_gateway.cron.storage.store import CronJobStore
 
 from jiuwenswarm.common.model_catalog import ModelCatalog
 from jiuwenswarm.runtime.cron.store import CronStoreDataError, FileCronJobStore

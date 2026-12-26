@@ -1221,7 +1221,7 @@ generated: true
 | [F_20261223_1231_extension-skill-register](F_20261223_1231_extension-skill-register.md) | F | 扩展事件 skill.register 跨仓实现与验证归档 | yangzequ | D-20261223-1055-extension-skill-register（非本仓或待定位） |
 | [F_20261223_2119_extension-rail-register](F_20261223_2119_extension-rail-register.md) | F | 扩展事件 rail.register 宿主接入与文档同步归档 | yangzequ | D-20261222-1956-extension-rail-register（非本仓或待定位） |
 | [F_20261224_1451_expert-team-editing](F_20261224_1451_expert-team-editing.md) | F | 专家团编辑（agent_groups.update） | joker320 | 无独立 D：依据仓外已评审的《JiuwenSwarm 专家/专家团编辑功能方案设计》（2026-12-10 评审轮）；无独立仓内 D 文档。代码注释中的 § 编号与 decision 编号按该方案章节/待决策点编号，内容已收录于本文各节，可在仓内直接解析。 |
-| B_20261225_1743_team-quota-int32max（agent-gateway 仓 bugfix/enterprise） | B | 团队配额不限制的用户面展示与单测对齐 | zmingh | 主文档见 agent-gateway 仓 B_20261225_1743_team-quota-int32max；本仓不另建 B。 |
+| B_20261225_1743_team-quota-int32max（agent-gateway 仓 bugfix/enterprise） | B | 团队配额不限制的用户面展示与单测对齐 | zmingh | 主文档见 agent-gateway 仓 B_20261225_1743_team-quota-int32max；本仓不另建 B。配套升级：pyproject.toml / uv.lock 将 agent-gateway 从 1389f8c4 升级到 4ec9dda72，同步锁文件，并迁移 13 个 cron 测试文件到 gateway 新模块路径、飞书群测试改为等待 _fire_and_forget_tasks。 |
 
 <a id="module-tenant-management"></a>
 
