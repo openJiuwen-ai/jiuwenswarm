@@ -18,18 +18,18 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 
 ## 单人 Work / Code 系统插件
 
-- 内置系统插件随应用自动安装并固定加载，普通插件管理页不显示该包。自动记忆默认开启，`memory.plugin.default_enabled` 设置会话默认值，TUI 可通过 `/memory toggle memory_enabled` 单独切换当前会话。
+- 内置系统插件随应用注册。`memory.plugin.enabled` 是应用级开关。显式开启时启动 Swarm 托管服务。Worker 注册插件后异步预热已开启的服务，不等待预热完成再进入 ready；首次符合条件的回合或打开托管 Portal 会复用同一准备过程。`memory.plugin.default_enabled` 设置会话默认值，TUI 的 `/memory toggle memory_enabled` 只改变当前会话。
 - 宿主在实际请求范围绑定会话及 Agent；系统插件核对原生 SessionContext 与运行时 Agent 身份，处理 Work/Code 主 Agent 及由可信 SwarmBuildContext 绑定的 Team 原生成员，并过滤不适用的后台回合。范围结束后继承的请求绑定失效。
 - `turn.start` 以稳定 turn ID 缓存用户文本，有界预取一次；`prompt.compose` 注入静态记忆说明及本轮缓存。成功的 `turn.complete` 排队 capture；失败、取消和重复完成不提交第二次，未完成缓存按期限清理。
 - schema 转为自有 ToolCard / LocalFunction，注入宿主身份、项目及 turn ID 后调用 Provider。延续 Provider 的显式工具与自动写回去重规则。
 - 会话结束、禁用、卸载和 Worker 退出时停止新调用，等待已接受的写回，再清理自有工具和 Provider。每个 Agent 的工具归属独立，不删除其他插件的工具。
 - `modes.code.memory.enabled` 单独控制项目说明书；Team 成员场景由同一系统插件处理，用户显式 MCP 连接器保持独立。Portal 只控制管理页和链接签发。
-- `server.end` 的通知及总预算见 [S_28](../../../extensions_v2/S_28_server-end.md)。只有 Worker 自己启动的 LocalService 才释放所有权并等待退出；Provider.shutdown 仅关闭客户端。
+- 全局关闭或 Worker 退出时，先拒绝新的记忆服务使用，排空已接收写入并释放 Provider，再撤销托管 Portal 登记、关闭内置 HTTP 及回收 Worker 持有的 Local 子进程。重新开启生成新的服务实例，既有数据保留。外部连接只释放客户端。`server.end` 的通知及总预算见 [S_28](../../../extensions_v2/S_28_server-end.md)。
 
 ## Local 首次连接与配置修复
 
 个人版 `mode: local` 或 `connection: local` 启用 Local。常驻 Worker 使用
-`LocalMemoryServiceOwner` 在启动时准备连接；系统插件也可在首次会话接入时复用该所有者。
+`LocalMemoryServiceOwner` 在 Worker 的后台预热或插件首次使用时准备连接。后台预热不阻塞 Worker ready，Team 装配可以先绑定成员坐标，实际回合接入前再完成尚未就绪的成员登记。
 `home` 绑定服务目录，`managed: true` 仅启动 Swarm 专属服务，不接管运行中的外部实例；
 关闭所有权后同时核对原始子进程退出、generation、nonce、closed 状态和 pending 清理项。
 外部实例只释放 Provider 连接与租约。首次连接继续遵循以下授权和配置保护规则。
@@ -77,11 +77,11 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 
 Work 在 HTTP 初始化后按服务和适配器共同支持的能力补注册 `agent_memory_video_submit` 和 `agent_memory_video_status` 并同步提示词。旧版 JiuwenMemory 0.2.2 或服务未声明能力时保持原有工具集。Code 和 Team 不增加视频工具。
 
-## Local 首次连接与配置修复
+## HTTP 发行回退与 Local 兼容配置
 
-当前 HTTP 回退版本不进入下列保留的 Local 实现。遗留 `mode: local`、`connection: local` 和安装 ID 不启用 Local；插件仍解析托管 HTTP 地址及凭据。
+使用仅支持 HTTP 的发行依赖时沿用托管 HTTP 连接。启用 Local 需要支持 `local.swarm` 的 JiuwenMemory 依赖。
 
-保留实现中，个人版 Local 启动由 `start_bundled_memory_http` 在线程中准备连接；插件预检复用
+支持 Local 的版本通过 `LocalMemoryServiceOwner` 在线程中准备连接并复用
 `ensure_local_memory_connection`。下列约束适用于个人版 Local 连接，
 旧 SDK／HTTP 模式及会话插件选择契约继续有效。
 

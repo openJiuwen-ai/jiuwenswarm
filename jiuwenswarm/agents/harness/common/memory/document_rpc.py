@@ -148,6 +148,15 @@ async def handle_document_memory(method: str, workspace: str, params: dict[str, 
     if method == "memory.status" and params.get("selection_only") is True:
         return status
     try:
+        from jiuwenswarm.server.runtime.managed_memory_http import bundled_memory_http_config, bundled_memory_uses_local
+
+        config, _ = await asyncio.to_thread(bundled_memory_http_config)
+        if bundled_memory_uses_local(config):
+            from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import get_jiuwen_builtin_config
+            from jiuwenswarm.server.runtime.memory_service import bundled_memory_service
+
+            if get_jiuwen_builtin_config(config).get("managed") is True:
+                await bundled_memory_service.prepare(config)
         scope = await asyncio.to_thread(_document_scope, session)
         files = await asyncio.to_thread(_document_files, scope)
     except (ImportError, OSError, ValueError, RuntimeError) as exc:

@@ -40,7 +40,7 @@ def environment(monkeypatch, tmp_path, request):
         monkeypatch.setattr(managed, "bundled_memory_plugin_options", lambda config: {
             "install_id": "swarm-test", "agent_id": "main_agent",
         })
-        monkeypatch.setattr(discovery, "ensure_service", lambda home: discovery.Discovery(
+        monkeypatch.setattr(discovery, "live_discovery", lambda home: discovery.Discovery(
             port=12345, pid=1, instance_nonce="test", protocol=1, home=home.canonical, started_at=0,
         ))
         monkeypatch.setattr(client.ServiceClient, "status", lambda self: {

@@ -4,8 +4,26 @@
 import asyncio
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from jiuwen_memory_entry.local.home import MemoryHome
 
 logger = logging.getLogger(__name__)
+
+
+def local_memory_home(settings: dict) -> "MemoryHome":
+    """Resolve the same Local home for the owner and its consumers."""
+    from jiuwen_memory_entry.local.home import MemoryHome, resolve_home
+
+    path = settings.get("local_home") or settings.get("home")
+    if path:
+        return MemoryHome(Path(path).expanduser().resolve())
+    if settings.get("managed") is True:
+        from jiuwenswarm.common.paths import get_user_workspace_dir
+
+        return MemoryHome((get_user_workspace_dir() / "memory" / "agent-memory").resolve())
+    return resolve_home()
 
 
 class LocalMemoryServiceOwner:
@@ -16,7 +34,6 @@ class LocalMemoryServiceOwner:
         self._starting: asyncio.Task | None = None
 
     async def prepare(self, config: dict, settings: dict) -> dict:
-        from jiuwen_memory_entry.local.home import MemoryHome, resolve_home
         from jiuwen_memory_entry.local.swarm import SwarmLocalService
         from jiuwenswarm.agents.harness.common.memory.local_connection import (
             _initialize_local_memory_service_home, ensure_local_memory_connection,
@@ -25,18 +42,13 @@ class LocalMemoryServiceOwner:
         async with self._lock:
             if self._closing:
                 raise RuntimeError("Worker memory is stopping")
+            if self._starting is not None:
+                # A previous caller cancelled a threaded start and signalled stop.
+                await self.stop()
             managed = settings.get("managed") is True
             if "managed" in settings and not isinstance(settings["managed"], bool):
                 raise ValueError("Local memory managed must be a boolean")
-            path = settings.get("home")
-            if path:
-                home = MemoryHome(Path(path).expanduser().resolve())
-            elif managed:
-                from jiuwenswarm.common.paths import get_user_workspace_dir
-
-                home = MemoryHome((get_user_workspace_dir() / "memory" / "agent-memory").resolve())
-            else:
-                home = resolve_home()
+            home = local_memory_home(settings)
             if managed:
                 if self._owner is not None and self._owner.home.canonical != home.canonical:
                     raise RuntimeError("Worker already owns a different memory home")
@@ -59,9 +71,10 @@ class LocalMemoryServiceOwner:
                     # The start thread retains the owner; it cannot adopt an external process.
                     start.add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
                     raise
-                finally:
-                    if start.done():
-                        self._starting = None
+                except Exception:
+                    self._starting = None
+                    raise
+                self._starting = None
             options = await asyncio.to_thread(ensure_local_memory_connection, config, settings, home=home)
             from jiuwenswarm.agents.harness.common.memory.local_connection import sync_local_memory_default_model
 
@@ -80,7 +93,12 @@ class LocalMemoryServiceOwner:
             logger.warning("Worker deadline reached, Local memory state=%s", result["state"])
 
     async def close(self, *, timeout: float = 30.0) -> None:
+        """Permanently close Local ownership for this Worker."""
         self._closing = True
+        await self.stop(timeout=timeout)
+
+    async def stop(self, *, timeout: float = 30.0) -> None:
+        """Release the current child while allowing a later plugin enable."""
         owner = self._owner
         if owner is not None:
             owner.request_stop()
@@ -103,6 +121,7 @@ class LocalMemoryServiceOwner:
                     raise
             finally:
                 self._owner = None
+                self._starting = None
 
 
 local_memory_service = LocalMemoryServiceOwner()

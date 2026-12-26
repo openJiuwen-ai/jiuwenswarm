@@ -281,27 +281,9 @@ async def _start_worker_runtime(
     from jiuwenswarm.extensions_v2.assembly import install_extensions
 
     assembly = await install_extensions(server)
-    from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
-        get_jiuwen_builtin_config, resolve_jiuwen_memory_mode,
+    memory_plugin_active = assembly is not None and any(
+        record.package_id == "agent-memory" for record in assembly.manager.active_packages()
     )
-    from jiuwenswarm.common.config import get_config
-
-    from jiuwenswarm.common.memory_config import external_memory_enabled, uses_personal_memory_service
-
-    memory_host_config = await asyncio.to_thread(get_config)
-    memory_settings = get_jiuwen_builtin_config(memory_host_config)
-    if (uses_personal_memory_service() and not external_memory_enabled()
-            and resolve_jiuwen_memory_mode(memory_settings) == "local"
-            and memory_host_config.get("memory", {}).get("plugin", {}).get("enabled", True) is True
-            and memory_host_config.get("memory", {}).get("plugin", {}).get("default_enabled", True) is True
-            and assembly is not None
-            and any(r.package_id == "agent-memory" for r in assembly.manager.active_packages())):
-        from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
-
-        try:
-            await local_memory_service.prepare(memory_host_config, memory_settings)
-        except Exception as exc:
-            logger.warning("Local memory startup failed (%s)", type(exc).__name__)
     log_startup_stage("extensions_loaded")
     measurements.stage("extensions_v2_installed")
     runtime_bootstrap.bind_runtime_signals(server, signals)
@@ -338,7 +320,35 @@ async def _start_worker_runtime(
 
     runtime.spawn(recovery_loop(runtime.stop_event), name="group-organization-recovery")
     log_startup_stage("ready")
+    if memory_plugin_active:
+        # Start only after required Worker startup work is complete. A first
+        # memory request reuses BundledMemoryService's preparation lock.
+        runtime.spawn(_prepare_bundled_memory_service(), name="memory-service-warmup")
     return runtime
+
+
+async def _prepare_bundled_memory_service() -> None:
+    """Warm an enabled bundled memory transport without delaying Worker readiness."""
+    from jiuwenswarm.common.memory_config import bundled_memory_enabled, uses_personal_memory_service
+
+    if not await asyncio.to_thread(bundled_memory_enabled):
+        return
+    from jiuwenswarm.common.config import get_config
+    from jiuwenswarm.server.runtime.memory_service import bundled_memory_service
+
+    try:
+        config = await asyncio.to_thread(get_config)
+        local = await bundled_memory_service.prepare(config)
+        if local is None and uses_personal_memory_service():
+            from jiuwenswarm.server.runtime.managed_memory_http import warm_bundled_memory_http
+
+            # Release the preparation lock before the optional read so sessions can proceed.
+            await warm_bundled_memory_http(host=config)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - optional memory must not fail Worker startup
+        if await asyncio.to_thread(bundled_memory_enabled):
+            logger.warning("[Worker] memory service warmup failed (%s)", type(exc).__name__)
 
 
 async def _forward_team_pushes(server: WorkerExecutionHost) -> None:

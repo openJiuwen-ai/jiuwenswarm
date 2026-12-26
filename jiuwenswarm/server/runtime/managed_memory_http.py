@@ -20,7 +20,9 @@ from urllib.parse import urlsplit
 import httpx
 
 from jiuwenswarm.common.config import get_config
-from jiuwenswarm.common.memory_config import external_memory_enabled, uses_personal_memory_service
+from jiuwenswarm.common.memory_config import (
+    bundled_memory_enabled, external_memory_enabled, uses_personal_memory_service,
+)
 from jiuwenswarm.common.memory_portal_endpoint import PortalEndpoint, publish_portal_endpoint
 from jiuwenswarm.common.paths import get_agent_root_dir
 from jiuwenswarm.enterprise import is_enterprise
@@ -572,19 +574,27 @@ class ManagedMemoryHttp:
             get_jiuwen_builtin_config, local_memory_install_id,
         )
         from jiuwen_memory_entry.local.client import ServiceClient
-        from jiuwen_memory_entry.local.discovery import ensure_service
-        from jiuwen_memory_entry.local.home import MemoryHome, resolve_home
-        from jiuwen_memory_entry.local.install import swarm_installation_credentials_valid
+        from jiuwen_memory_entry.local.discovery import live_discovery
+        from jiuwen_memory_entry.local.install import select_install
+        from .memory_local_service import local_memory_home
 
         if not self._local_memory_sync_enabled(host_config):
             return
         local = get_jiuwen_builtin_config(host_config)
         install_id = local_memory_install_id(local)
-        home = MemoryHome(Path(local["home"]).expanduser().resolve()) if local.get("home") else resolve_home()
-        if not home.service_config.is_file() or not swarm_installation_credentials_valid(home, install_id):
+        if not install_id or Path(install_id).name != install_id or install_id in {".", ".."}:
+            return
+        home = local_memory_home(local)
+        instance = live_discovery(home)
+        if instance is None:
+            return
+        install = select_install(home, "jiuwenswarm", install_id=install_id)
+        if install is None or install.state != "connected" or not install.connector_id:
             return
         token = (home.installs_dir / install_id / "token").read_text(encoding="utf-8").strip()
-        ServiceClient(ensure_service(home), token).update_model_defaults(settings)
+        client = ServiceClient(instance, token)
+        if token and client.authenticates_installation(install.connector_id):
+            client.update_model_defaults(settings)
 
 
     def _drain_model_updates(self) -> None:
@@ -816,10 +826,11 @@ def bundled_memory_plugin_options(host: dict[str, Any]) -> dict[str, Any]:
     return resolve_memory_plugin_options(host)
 
 
-def bundled_memory_http_config() -> tuple[dict[str, Any], dict[str, Any]]:
+def bundled_memory_http_config(*, host: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     from jiuwenswarm.agents.harness.common.memory.plugin import memory_http_server_options
 
-    host = get_config()
+    if host is None:
+        host = get_config()
     return host, memory_http_server_options(host)
 
 
@@ -827,7 +838,12 @@ async def open_bundled_memory_portal(host: dict[str, Any]) -> tuple[str, str]:
     """Issue a browser launch link using the plugin's live listener and personal scope."""
     if not supports_managed_memory_portal():
         raise ImportError("Installed JiuwenMemory does not provide the managed HTTP Portal")
+    if not await asyncio.to_thread(bundled_memory_enabled):
+        raise ValueError("The bundled memory plugin is disabled")
+    if not managed_memory_http.status()["running"]:
+        from .memory_service import bundled_memory_service
 
+        await bundled_memory_service.prepare(host)
     options = await asyncio.to_thread(bundled_memory_plugin_options, host)
     base_url = options["base_url"]
     await asyncio.to_thread(managed_memory_http.ensure_portal_endpoint, base_url, options["api_key"])
@@ -887,17 +903,17 @@ def bundled_memory_available(host: dict[str, Any]) -> bool:
     return uses_personal_memory_service() and managed_memory_http.status()["running"]
 
 
-def start_bundled_memory_http() -> None:
-    """Prepare Local credentials or start the legacy personal edition listener."""
+def start_bundled_memory_http(*, host: dict[str, Any] | None = None) -> None:
+    """Start the personal HTTP listener using the service owner's configuration."""
     if uses_personal_memory_service():
-        host, options = bundled_memory_http_config()
+        host, options = bundled_memory_http_config(host=host)
         if bundled_memory_uses_local(host):
-            # The resident Worker's async owner starts Local after extensions load.
+            # Local startup requires the plugin's async service owner.
             return
         managed_memory_http.start(host, options)
 
 
-async def warm_bundled_memory_http() -> None:
+async def warm_bundled_memory_http(*, host: dict[str, Any] | None = None) -> None:
     """Run one read-only query so the first user turn avoids cold index cost.
 
     The first ``/v1/search`` after the listener starts pays the backend's
@@ -917,9 +933,10 @@ async def warm_bundled_memory_http() -> None:
         mutable_config,
     )
 
-    if not memory_plugin_default_enabled():
+    if not await asyncio.to_thread(memory_plugin_default_enabled):
         return
-    host = get_config()
+    if host is None:
+        host = await asyncio.to_thread(get_config)
     if bundled_memory_uses_local(host):
         return
     provider = None

@@ -14,16 +14,19 @@ def local_document_binding(config: dict[str, Any]) -> tuple[Path, str]:
     from jiuwen_memory.api import ValidationError
     from jiuwen_memory_entry.core.config_loader import load_layer
     from jiuwen_memory_entry.local.client import ServiceClient
-    from jiuwen_memory_entry.local.discovery import ensure_service
-    from jiuwen_memory_entry.local.home import resolve_home
+    from jiuwen_memory_entry.local.discovery import live_discovery
 
+    from jiuwenswarm.common.memory_config import bundled_memory_enabled
     from jiuwenswarm.server.runtime.managed_memory_http import bundled_memory_plugin_options
+    from jiuwenswarm.server.runtime.memory_local_service import local_memory_home
 
+    if not bundled_memory_enabled():
+        raise ValueError("The bundled memory plugin is disabled")
     options = bundled_memory_plugin_options(config)
     install_id = options.get("install_id", "")
     if not install_id or Path(install_id).name != install_id or install_id in {".", ".."}:
         raise ValueError("Connect Swarm to Local Memory before managing its documents")
-    home = resolve_home()
+    home = local_memory_home(options)
     try:
         settings = load_layer(str(home.service_config)).get("memory_api", {})
         stores = settings.get("markdown_store", {}) if isinstance(settings, Mapping) else {}
@@ -40,7 +43,10 @@ def local_document_binding(config: dict[str, Any]) -> tuple[Path, str]:
     if not root.is_absolute():
         raise ValueError("Set an absolute Local Memory document root and reload the service")
     token = (home.installs_dir / install_id / "token").read_text(encoding="utf-8").strip()
-    status = ServiceClient(ensure_service(home), token).status()
+    instance = live_discovery(home)
+    if instance is None:
+        raise ValueError("Local Memory service is not running")
+    status = ServiceClient(instance, token).status()
     if not status.get("collective_document"):
         raise ValueError("The connected Local Memory service does not support document scenes")
     actor = status.get("actor") or {}

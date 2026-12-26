@@ -111,7 +111,5 @@ def build_team_memory(_params: dict[str, Any], ctx: SwarmBuildContext) -> Any:
             "[TeamMemory] missing host-bound team coordinate; memory rail not created"
         )
         return None
-    if ctx.extras.get("team.memory_members_ready") is False:
-        return None
     rail = TeamMemoryMount(ctx)
     return [MemoryForbiddenRail(), rail]

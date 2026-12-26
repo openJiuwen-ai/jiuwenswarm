@@ -459,7 +459,13 @@ def test_stop_defers_runtime_close_until_active_handler_finishes(tmp_path, monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("startup_fails", [False, True])
-async def test_workswarm_starts_built_in_memory_http_automatically(tmp_path, monkeypatch, startup_fails):
+async def test_workswarm_starts_built_in_memory_http_on_first_use(tmp_path, monkeypatch, startup_fails):
+    from jiuwenswarm.server.runtime import memory_service
+
+    owner = memory_service.BundledMemoryService()
+    listener = managed.ManagedMemoryHttp()
+    monkeypatch.setattr(memory_service, "bundled_memory_service", owner)
+    monkeypatch.setattr(managed, "managed_memory_http", listener)
     monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
     host = {"memory": {"builtin": {"jiuwen": {"user_id": "local-tester",
         "mode": "sdk", "base_url": "https://unused.example.test", "api_key": "old-key",
@@ -468,8 +474,10 @@ async def test_workswarm_starts_built_in_memory_http_automatically(tmp_path, mon
     monkeypatch.setattr(managed, "get_config", lambda: host)
     monkeypatch.setattr(agent_ws_server, "reset_harness_packages_state", lambda: None)
     monkeypatch.setattr("jiuwenswarm.common.auth.remote_config.warm_up_in_background", lambda: None)
+    start_memory = Mock(wraps=listener.start)
     if startup_fails:
-        monkeypatch.setattr(managed, "bundled_memory_http_config", Mock(side_effect=ValueError("invalid memory configuration")))
+        start_memory.side_effect = ValueError("invalid memory configuration")
+    monkeypatch.setattr(listener, "start", start_memory)
     server = agent_ws_server.AgentWebSocketServer()
     runtime_started = asyncio.Event()
 
@@ -484,8 +492,11 @@ async def test_workswarm_starts_built_in_memory_http_automatically(tmp_path, mon
     try:
         await server.start(bind_transport=False)
         await asyncio.wait_for(runtime_started.wait(), timeout=10)
+        start_memory.assert_not_called()
         if startup_fails:
-            assert not managed.managed_memory_http.status()["running"]
+            with pytest.raises(ValueError, match="invalid memory configuration"):
+                await plugin.system_memory_options(host)
+            start_memory.assert_called_once()
             return
         options = await plugin.system_memory_options(host)
         assert options["mode"] == "http"
@@ -501,7 +512,10 @@ async def test_workswarm_starts_built_in_memory_http_automatically(tmp_path, mon
             )
         assert response.status_code == 200, response.text
     finally:
-        await server.stop()
+        try:
+            await server.stop()
+        finally:
+            await owner.shutdown()
 
     assert managed.managed_memory_http.status() == {"running": False}
     with pytest.raises(ValueError, match="service is not running"):

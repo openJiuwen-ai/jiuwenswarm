@@ -40,3 +40,5 @@ Provider schema 映射为自有 ToolCard / LocalFunction，注入可信身份、
 转发 `turn.start` 和 `turn.complete`，并以成员和当前回合实例校验模型调度任务的记忆绑定。
 17 项系统插件回归通过。另用原生 Team 回合、独立 LocalServer 和当前配置的提取模型复测，
 从隔离库的 `USER.md` 读回草莓偏好。对话回复由测试提供，验证覆盖实际抽取和落盘。
+
+2026-12-25 将服务生命周期与全局插件开关绑定。Worker 注册事件处理器后，在后台异步预热已开启的服务，不等待预热完成再进入 ready；首次使用和 Portal 复用同一准备过程，显式开启立即准备。关闭插件或 Worker 时先排空已接受的写入并移除 Provider，再撤销 Portal 登记，停止内置 HTTP 并确认 Swarm 托管的 Local 子进程退出。Team 的 Local 成员登记推迟到首轮，默认模型更新只连接已运行实例。外部部署服务由原所有者管理。此前 Windows 本地回归覆盖 HTTP 开关、Worker 冷启动、Work、Code、Team 的真实 Local 回写和进程退出，以及重新开启和再次关闭；本次后台预热调整尚未运行专项回归。
