@@ -3,6 +3,7 @@ import test, { after } from 'node:test';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import i18n from 'i18next';
 
 const frontendRoot = fileURLToPath(new URL('..', import.meta.url));
 const outfile = join(frontendRoot, 'node_modules/.cache/history-restore-pagination/restore.mjs');
@@ -219,8 +220,10 @@ test('a restored model output-limit error drives the sidebar until a newer turn 
   const runtime = { messages: restored.messages };
   const getIndicator = (value, sessionProcessing = false) =>
     getSessionIndicator(value, false, sessionProcessing, Boolean(getSessionErrorMessage(value, sessionProcessing)));
-  assert.equal(restored.messages.at(-1).content, error);
-  assert.equal(getSessionErrorMessage(runtime), error);
+  const expected = i18n.t('chat.modelOutputLimit');
+  assert.notEqual(expected, 'chat.modelOutputLimit');
+  assert.equal(restored.messages.at(-1).content, expected);
+  assert.equal(getSessionErrorMessage(runtime), expected);
   assert.equal(getIndicator(runtime), 'error');
   assert.equal(getIndicator({ ...runtime, isProcessing: true }), 'processing');
   assert.equal(getIndicator(runtime, true), 'processing');
