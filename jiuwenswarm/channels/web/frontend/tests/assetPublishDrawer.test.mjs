@@ -1661,6 +1661,30 @@ test('uncertain SkillPack retry recovers the original operation by polling, with
   }
 });
 
+test('invalid publish parameters do not suggest signing in or editing an unloaded form', async () => {
+  const describe = assetPublishApi.describe;
+  const originalLanguage = i18next.language;
+  assetPublishApi.describe = async () => {
+    throw Object.assign(new Error('internal detail'), { code: 'INVALID_PARAMETERS' });
+  };
+  try {
+    for (const [language, expected] of [['zh', /发布请求参数无效/], ['en', /Invalid publish request parameters/]]) {
+      await act(async () => i18next.changeLanguage(language));
+      await act(async () => openAssetPublish({ kind: 'skill', local_id: 'example-skill' }));
+      await tick();
+      const message = find('asset-publish-error').textContent;
+      assert.match(message, expected);
+      assert.doesNotMatch(message, /internal detail|重新登录|sign in again/);
+      assert.equal(find('asset-publish-validation'), null);
+      assert.equal(find('asset-publish-prepare').disabled, true);
+      await act(async () => find('asset-publish-close').click());
+    }
+  } finally {
+    assetPublishApi.describe = describe;
+    await act(async () => i18next.changeLanguage(originalLanguage));
+  }
+});
+
 test('refresh rechecks a temporarily unavailable description before enabling publish', async () => {
   sessionStorage.setItem('marketplace_oauth_access_token', 'test-token');
   let describes = 0;

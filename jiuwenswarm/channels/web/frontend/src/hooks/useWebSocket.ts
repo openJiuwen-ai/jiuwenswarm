@@ -797,6 +797,7 @@ function applyTeamTaskToolCall(_sessionId: string, _toolCall: ToolCall) {
 interface UseWebSocketOptions {
   activeSessionId?: string;
   isActiveSessionVisible?: boolean;
+  liveTab?: boolean;
   provider?: string;
   apiKey?: string;
   apiBase?: string;
@@ -1119,6 +1120,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const {
     activeSessionId,
     isActiveSessionVisible = true,
+    liveTab = true,
     provider,
     apiKey,
     apiBase,
@@ -1397,7 +1399,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     const sessionId = activeSessionId ?? '';
     // 团队过程靠这条直播。普通对话没有常驻 WebSocket，回答结束后的
     // prompt_suggestion.ready 也只能从这里送到页面。
-    if (waitingForPermission || !isEnterprise() || !sessionId || sessionId === NEW_CONVERSATION_ID) {
+    if (!liveTab || waitingForPermission || !isEnterprise() || !sessionId || sessionId === NEW_CONVERSATION_ID) {
       httpClient.closeSessionLive();
       return;
     }
@@ -1417,7 +1419,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       window.clearTimeout(reconnect);
       httpClient.closeSessionLive();
     };
-  }, [activeSessionId, activeSessionMode, isConnected, waitingForPermission]);
+  }, [activeSessionId, activeSessionMode, isConnected, liveTab, waitingForPermission]);
 
   const flushPendingStreamDelta = useCallback((sessionId: string) => {
     const streamId = useChatStore.getState().getRuntime(sessionId)?.currentStreamId;
@@ -3735,7 +3737,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         kind: 'final',
         timestamp: memberEventTimestampMs(payload),
         title: t('team.process.execution.final'),
-        content: foldEnterpriseStreamText(existingContent, content),
+        content: foldEnterpriseStreamText(existingContent, content, payload.content_mode === 'snapshot'),
         ...(isReplayedFrame(payload) ? { replayed: true } : {}),
       });
     },
@@ -4188,7 +4190,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             ?.messages.find((message) => message.id === assistantMsgId);
           if (existing) {
             chatStore.updateMessage(sessionId, assistantMsgId, {
-              content: (existing.content || '') + content,
+              content: foldEnterpriseStreamText(existing.content || '', content, payload.content_mode === 'snapshot'),
             });
           } else {
             chatStore.addMessage(sessionId, {
@@ -4239,7 +4241,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             if (recovering && !afterHistory && existingContent.startsWith(content)) return;
             const newContent = recovering && content.length > existingContent.length && content.startsWith(existingContent)
               ? content
-              : foldEnterpriseStreamText(existingContent, content);
+              : foldEnterpriseStreamText(existingContent, content, payload.content_mode === 'snapshot');
             const updatePayload: Partial<Message> = { content: newContent };
             if (event) {
               updatePayload.teamOutput = { frame: event.frame ?? existingMsg.teamOutput?.frame };
@@ -4279,7 +4281,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           const existing = chatStore.getRuntime(sessionId)?.messages.find((m) => m.id === assistantMsgId);
           if (existing) {
             chatStore.updateMessage(sessionId, assistantMsgId, {
-              content: foldEnterpriseStreamText(existing.content || '', content),
+              content: foldEnterpriseStreamText(existing.content || '', content, payload.content_mode === 'snapshot'),
             });
           } else {
             chatStore.addMessage(sessionId, {
@@ -4325,13 +4327,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             useChatStore.getState().updateMessage(sessionId, streamId, { agentTemplateName });
           }
         }
-        streamDeltaBatcherRef.current?.enqueue(streamDeltaBatchKey(sessionId, streamId), content, batchedContent => {
+        streamDeltaBatcherRef.current?.enqueue(streamDeltaBatchKey(sessionId, streamId), content, (batchedContent, snapshot) => {
           const chatStore = useChatStore.getState();
           if (chatStore.getRuntime(sessionId)?.currentStreamId !== streamId) {
             return;
           }
-          chatStore.appendStreamContent(sessionId, batchedContent);
-        });
+          chatStore.appendStreamContent(sessionId, batchedContent, 'default', snapshot);
+        }, payload.content_mode === 'snapshot');
       }),
       webClient.on('chat.reasoning', ({ payload }) => {
         if (shouldIgnoreTurnOutput(payload)) return;

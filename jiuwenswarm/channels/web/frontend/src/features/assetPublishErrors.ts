@@ -1,4 +1,5 @@
 const SAFE_FAILURE_KEYS = {
+  INVALID_PARAMETERS: 'invalidParameters',
   INVALID_PLUGIN_STRUCTURE: 'invalidPluginStructure',
   PLUGIN_NOT_FOUND: 'pluginNotFound',
   SESSION_EXCHANGE_FAILED: 'sessionExchangeFailed',
