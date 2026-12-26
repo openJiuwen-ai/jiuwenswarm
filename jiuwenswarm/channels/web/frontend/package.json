@@ -312,6 +312,7 @@
     "test:connector-store-detail-cache": "node --test tests/connectorStoreDetailCache.test.mjs",
     "test:connector-store-edit-toast": "node --test tests/connectorStoreEditToast.test.mjs",
     "test:mcp-unbind-confirm": "node scripts/test-mcp-unbind-confirm.mjs",
+    "test:mcp-detail-basic-info": "node scripts/test-mcp-detail-basic-info.mjs",
     "test:host-oauth-connector-modal": "node --test tests/hostOAuthConnectorModal.test.mjs",
     "test:mcp-form-env-refs": "node --test tests/mcpFormEnvRefs.test.mjs",
     "test:cli-auth-modal": "node --test tests/cliAuthModal.test.mjs",
