@@ -2959,3 +2959,175 @@ def test_swarm_browser_agent_materializes_driver_before_build(
 
     assert build_swarm_browser_agent({}, ctx) is not None
     assert seen == [config]
+
+
+@pytest.fixture
+def team_sandbox(tmp_path, monkeypatch):
+    from jiuwenswarm.agents.swarm import assembly, member_sandbox
+    from jiuwenswarm.common import utils
+    from jiuwenswarm.server.sandbox.jiuwenbox_runner import JiuwenBoxRunner
+
+    monkeypatch.setattr(assembly, "team_home", lambda name: tmp_path / name)
+    monkeypatch.setattr(member_sandbox, "team_home", lambda name: tmp_path / name)
+    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    monkeypatch.setattr(utils, "get_user_workspace_dir", lambda: tmp_path / "tenant")
+    monkeypatch.setattr(JiuwenBoxRunner, "get_owned_endpoint", lambda self: ("localhost", 12345))
+    return {"sandbox": {
+        "enabled": True, "type": "jiuwenbox", "url": "http://old:1234",
+        "fallback_on_failure": True, "idle_check_interval": "15",
+        "files": {"allow": []}, "excluded_commands": ["example"],
+    }}
+
+
+def test_enrich_team_inherits_sandbox_without_rewriting_policy(tmp_path, team_sandbox):
+    from openjiuwen.core.sys_operation import OperationMode
+
+    spec = _make_team_spec()
+    spec.agents["reviewer"] = DeepAgentSpec()
+    project = tmp_path / "project"
+    project.mkdir()
+    enrich_team_spec_for_swarm(
+        spec, session_id="s", mode="team", project_dir=str(project), config_base=team_sandbox,
+    )
+    leader = spec.agents["leader"].sys_operation
+    assert leader.mode == OperationMode.SANDBOX
+    for member in spec.agents.values():
+        assert member.sys_operation == leader
+    assert spec.agents["reviewer"].sys_operation.gateway_config is not leader.gateway_config
+    launcher = leader.build_card().gateway_config.launcher_config
+    assert launcher.base_url == "http://localhost:12345"
+    params = launcher.extra_params
+    assert params["fallback_on_failure"] is True
+    assert params["idle_check_interval"] == 15
+    assert params["excluded_commands"] == ["example"]
+    fs = params["policy"]["filesystem_policy"]
+    mounts = {m["host_path"]: m["mode"] for m in fs["bind_mounts"]}
+    assert mounts[str(project)] == "rw"
+    assert mounts[str(tmp_path / spec.team_name / "team-workspace")] == "rw"
+    assert mounts[str(tmp_path / spec.team_name / "workspaces")] == "rw"
+    assert mounts[str(tmp_path / "sessions")] == "ro"
+    assert str(tmp_path / "sessions") in fs["read_only"]
+    assert team_sandbox["sandbox"]["files"]["allow"] == []
+
+
+def test_team_sandbox_preserves_explicit_operation_and_separates_workspaces(tmp_path, team_sandbox):
+    from jiuwenswarm.agents.swarm.member_sandbox import bind_member_sandbox
+    from openjiuwen.agent_teams.schema.deep_agent_spec import SysOperationSpec
+
+    def build(workspace):
+        spec = _make_team_spec()
+        explicit = SysOperationSpec(id="explicit")
+        spec.agents["leader"].sys_operation = explicit
+        bind_member_sandbox(spec, team_sandbox, str(tmp_path), tmp_path / workspace)
+        assert spec.agents["leader"].sys_operation == explicit
+        return spec.agents["teammate"].sys_operation
+
+    first = build("first")
+    assert build("first").id == first.id
+    other = build("second")
+    assert other.id != first.id
+    assert other.gateway_config.isolation.prefix != first.gateway_config.isolation.prefix
+    team_sandbox["sandbox"]["fallback_on_failure"] = False
+    assert build("first").id != first.id
+
+
+def test_team_sandbox_disabled_dll_and_unavailable(tmp_path, team_sandbox, monkeypatch):
+    from jiuwenswarm.agents.swarm import member_sandbox
+    from jiuwenswarm.server.runtime.agent_adapter import sysop_builder
+
+    spec = _make_team_spec()
+    bind = member_sandbox.bind_member_sandbox
+    bind(spec, {"sandbox": {"enabled": False}}, None, tmp_path)
+    monkeypatch.setattr(member_sandbox.settings, "is_dll_sandbox_enabled", lambda cfg: True)
+    bind(spec, team_sandbox, None, tmp_path)
+    assert all(a.sys_operation is None for a in spec.agents.values())
+    monkeypatch.setattr(member_sandbox.settings, "is_dll_sandbox_enabled", lambda cfg: False)
+    monkeypatch.setattr(sysop_builder, "create_sandbox_sysop_card", lambda *args, **kwargs: None)
+    with pytest.raises(RuntimeError, match="initialize team sandbox"):
+        bind(spec, team_sandbox, None, tmp_path)
+    assert all(a.sys_operation is None for a in spec.agents.values())
+    with pytest.raises(RuntimeError, match="without an endpoint"):
+        bind(spec, {"sandbox": {"enabled": True}}, None, tmp_path)
+
+
+def test_team_remote_launcher_keeps_backend_policy(tmp_path, team_sandbox):
+    from jiuwenswarm.agents.swarm.member_sandbox import bind_member_sandbox
+
+    spec = _make_team_spec()
+    team_sandbox["sandbox"].update(
+        url="", launcher_type="e2b",
+        e2b={"sandbox_workspace": "/workspace", "host_workspace": "/home/sandbox"},
+    )
+    bind_member_sandbox(spec, team_sandbox, None, tmp_path)
+    launcher = spec.agents["leader"].sys_operation.gateway_config.launcher_config
+    assert launcher.launcher_type == "e2b"
+    assert launcher.extra_params["sandbox_workspace"] == "/workspace"
+    assert launcher.extra_params["policy"] == {}
+    assert launcher.extra_params["fallback_on_failure"] is False
+    assert not (tmp_path / spec.team_name / "workspaces").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_team_sandbox_uses_final_session_worktree_gate(tmp_path, team_sandbox, monkeypatch, enabled):
+    from unittest.mock import AsyncMock
+
+    from openjiuwen.agent_teams import paths
+    from openjiuwen.harness.tools.worktree import WorktreeConfig
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    monkeypatch.setattr(paths, "team_home", lambda name: tmp_path / name)
+    manager = TeamManager.__new__(TeamManager)
+    monkeypatch.setattr(manager, "_ensure_postgresql_for_leader", AsyncMock())
+    template = _make_team_spec()
+    template.worktree = WorktreeConfig(enabled=not enabled)
+    monkeypatch.setattr(manager, "_load_session_team_spec", lambda *a, **kw: (template, True))
+    spec = await manager.get_swarm_enriched_team_spec(
+        session_id="active", mode="team", project_dir=str(tmp_path / "project"),
+        config_base=team_sandbox, swarmflow_config={"swarmflow_worktree": enabled},
+    )
+    launcher = spec.agents["leader"].sys_operation.gateway_config.launcher_config
+    mounts = launcher.extra_params["policy"]["filesystem_policy"]["bind_mounts"]
+    sessions = tmp_path / spec.team_name / "sessions"
+    writable = {m["host_path"] for m in mounts if m["mode"] == "rw" and m["host_path"].startswith(str(sessions))}
+    assert writable == ({str(sessions / "active" / "worktrees")} if enabled else set())
+    assert (sessions / "active" / "worktrees").exists() is enabled
+
+
+def test_team_skill_roots_respect_existing_grants(tmp_path, team_sandbox, monkeypatch):
+    from jiuwenswarm.agents.swarm import member_sandbox
+
+    builtin, user, granted, project = [tmp_path / name for name in ("builtin", "user", "granted", "project")]
+    for root in (builtin, user, granted, project / "skills"):
+        root.mkdir(parents=True)
+    roots = [builtin, user, builtin, granted, project / "skills", tmp_path / "missing"]
+    monkeypatch.setattr(member_sandbox, "resolve_team_skill_library_dirs", lambda: roots)
+    team_sandbox["sandbox"]["files"]["allow"] = [str(granted)]
+    spec = _make_team_spec()
+    member_sandbox.bind_member_sandbox(spec, team_sandbox, str(project), tmp_path / "shared")
+    launcher = spec.agents["leader"].sys_operation.gateway_config.launcher_config
+    fs = launcher.extra_params["policy"]["filesystem_policy"]
+    for root in (builtin, user):
+        assert [m["mode"] for m in fs["bind_mounts"] if m["host_path"] == str(root)] == ["ro"]
+        assert str(root) in fs["read_only"]
+    assert str(granted) not in fs["read_only"]
+    assert str(project / "skills") not in fs["read_only"]
+    assert not (tmp_path / "missing").exists()
+
+
+def test_team_worktree_mount_rejects_redirect_to_another_session(tmp_path, team_sandbox, monkeypatch):
+    from openjiuwen.agent_teams import paths
+    from openjiuwen.harness.tools.worktree import WorktreeConfig
+    from jiuwenswarm.agents.swarm import member_sandbox
+
+    monkeypatch.setattr(paths, "team_home", lambda name: tmp_path / name)
+    spec = _make_team_spec()
+    spec.worktree = WorktreeConfig(enabled=True)
+    target = paths.team_session_worktrees_dir(spec.team_name, "other")
+    target.mkdir(parents=True)
+    active = paths.team_session_worktrees_dir(spec.team_name, "active")
+    active.parent.mkdir(parents=True)
+    active.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match="escapes"):
+        member_sandbox.bind_member_sandbox(spec, team_sandbox, None, tmp_path / "shared", session_id="active")
+    assert all(member.sys_operation is None for member in spec.agents.values())
