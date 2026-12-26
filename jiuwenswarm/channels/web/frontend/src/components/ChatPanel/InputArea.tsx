@@ -76,7 +76,7 @@ import { PermissionWarningDialog } from './PermissionWarningDialog';
 import ChatModelSelector from './ChatModelSelector';
 import DesignerModelSelector from '../../features/designer/components/DesignerModelSelector';
 import { getTeamSessionLive, subscribeTeamSessionLive, teamFollowUpLiveReady } from '../../services/sessionLive';
-import { getTeamQuota } from '../../services/teamApi';
+import { getTeamQuota, TEAM_QUOTA_INVALIDATED_EVENT } from '../../services/teamApi';
 import { ENTERPRISE_ATTACHMENT_MAX_BYTES } from '../../services/obsUpload';
 import { designLandingModelProblem } from '../../features/designer/designLandingDraft';
 import { FileIcon } from '../FileIcon';
@@ -1309,10 +1309,21 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       setTeamCreateBlocked(false);
       return;
     }
-    let cancelled = false;
-    void getTeamQuota()
-      .then((quota) => {
-        if (cancelled) return;
+    let generation = 0;
+    let timer: number | undefined;
+    let lastUsed: number | undefined;
+
+    async function refresh(request: number, retries: number[] = []) {
+      try {
+        const quota = await getTeamQuota();
+        if (request !== generation) return;
+        // A successful delete can precede quota release. Shared teams may never release a slot.
+        const { used: userUsed, limit: userLimit } = quota.teams;
+        if (retries.length && userUsed > 0 && (lastUsed === undefined || userUsed >= lastUsed)) {
+          const [delay, ...remaining] = retries;
+          timer = window.setTimeout(() => void refresh(request, remaining), delay);
+        }
+        lastUsed = userUsed;
         const orgLimit = quota.org?.limit ?? 0;
         const orgUsed = quota.org?.used ?? 0;
         if (orgLimit > 0 && orgUsed >= orgLimit) {
@@ -1320,8 +1331,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           setTeamCreateBlocked(true);
           return;
         }
-        const userLimit = quota.teams.limit;
-        const userUsed = quota.teams.used;
         if (userLimit > 0 && userUsed >= userLimit) {
           setTeamQuotaHint(t('teams.createUserFull', { limit: userLimit }));
           setTeamCreateBlocked(true);
@@ -1333,14 +1342,24 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         }
         setTeamQuotaHint(parts.join(' · '));
         setTeamCreateBlocked(false);
-      })
-      .catch(() => {
-        if (cancelled) return;
+      } catch {
+        if (request !== generation) return;
         setTeamQuotaHint(t('teams.quotaUnavailable'));
         setTeamCreateBlocked(false);
-      });
+      }
+    }
+
+    const onDelete = () => {
+      window.clearTimeout(timer);
+      generation += 1;
+      void refresh(generation, [1000, 3000]);
+    };
+    window.addEventListener(TEAM_QUOTA_INVALIDATED_EVENT, onDelete);
+    void refresh(generation);
     return () => {
-      cancelled = true;
+      generation += 1;
+      window.clearTimeout(timer);
+      window.removeEventListener(TEAM_QUOTA_INVALIDATED_EVENT, onDelete);
     };
   }, [enterprise, isTeamMode, activeSessionId, t]);
   const isAutoHarnessMode = mode === 'auto_harness';

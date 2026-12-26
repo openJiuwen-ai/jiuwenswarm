@@ -195,6 +195,8 @@ Adds optional `project_dir`, `project_id`, and `work_mode`. When omitted, behavi
 
 ### session.delete - Delete session
 
+In the enterprise web app, deleting a Cluster conversation from the sidebar while creating a Cluster task refreshes the team quota and the creation limit automatically. Usage may stay the same if another conversation still uses the team.
+
 Deletes the session directory and runtime state.
 
 **Request params:** `session_id` (string, required)
