@@ -896,6 +896,7 @@ class SDKExecutionDriver:
         if image_steer:
             inputs, media_items = await owner._prepare_steer_image_inputs(request, inputs)
         prepared = await owner._prepare_root_input_dispatch(request, inputs)
+        owner._inject_extension_config_into_inputs(prepared)
         try:
             if instance.active_round is None or not instance.has_output_stream():
                 if image_steer:
