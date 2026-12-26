@@ -219,3 +219,34 @@ for (const target of [undefined, 'target-skill']) {
     }
   });
 }
+
+for (const payload of [
+  '<img src=x onerror=alert(1)>',
+  '"><svg onload=alert(1)>',
+  '<script>window.__xss=true</script>',
+  'skill & <b>bold</b>',
+]) {
+  test(`insertSkillChip treats HTML-like skillName as plain text: ${payload}`, () => {
+    const harness = createHarness('run ', null);
+    try {
+      harness.insertSkillChip(payload);
+      const chip = harness.editor.querySelector('.chat-input-chip-inline');
+      assert.ok(chip, 'skill chip must be inserted');
+      const iconEl = chip.querySelector('.chat-input-chip-inline__icon');
+      const labelEl = chip.querySelector('.chat-input-chip-inline__label');
+      const removeBtn = iconEl?.querySelector('.chat-input-chip-inline__remove');
+
+      assert.equal(chip.getAttribute('contenteditable'), 'false');
+      assert.equal(chip.getAttribute('data-skill'), payload);
+      assert.equal(iconEl?.getAttribute('aria-hidden'), 'true');
+      assert.ok(removeBtn, 'remove button must be mounted inside icon container');
+      assert.equal(labelEl?.textContent, payload);
+      assert.equal(labelEl?.childElementCount, 0);
+      assert.equal(chip.querySelector('img, svg, script, b'), null);
+      assert.equal(readComposerText(harness.editor), 'run ');
+      assert.deepEqual(harness.skills(), [payload]);
+    } finally {
+      harness.cleanup();
+    }
+  });
+}
