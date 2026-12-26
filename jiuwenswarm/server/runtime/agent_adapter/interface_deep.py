@@ -26586,9 +26586,10 @@ class JiuWenSwarmDeepAdapter:
     def _inject_extension_config_into_inputs(self, inputs: dict[str, Any]) -> None:
         """Inject enterprise extension_config into this turn's inputs.
 
-        Prefer a list already present on ``inputs``; otherwise use the cached
-        enterprise snapshot. After filtering, write the same list to
-        ``inputs["extension_config"]`` and
+        The cached enterprise snapshot is the only authority. Request
+        ``metadata`` / ``params`` copies are dropped first so they cannot
+        override Manager-issued policy. After filtering, write the same list
+        to ``inputs["extension_config"]`` and
         ``inputs["run"]["context"]["extra"]["extension_config"]``.
         """
         from jiuwenswarm.enterprise import is_enterprise
@@ -26596,7 +26597,7 @@ class JiuWenSwarmDeepAdapter:
         if not is_enterprise():
             return
         from jiuwenswarm.agents.harness.common.rails.extension_config_util import (
-            write_extension_config_into_inputs,
+            apply_enterprise_snapshot_to_inputs,
         )
 
         enterprise_raw = None
@@ -26605,7 +26606,7 @@ class JiuWenSwarmDeepAdapter:
             if isinstance(candidate, list):
                 enterprise_raw = candidate
 
-        ext_config = write_extension_config_into_inputs(inputs, enterprise_raw)
+        ext_config = apply_enterprise_snapshot_to_inputs(inputs, enterprise_raw)
         if ext_config:
             logger.info(
                 "[JiuWenSwarmDeepAdapter] extension_config injected: count=%s",

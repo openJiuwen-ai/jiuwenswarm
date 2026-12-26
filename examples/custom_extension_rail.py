@@ -47,7 +47,7 @@ class CustomExtensionConfigRail(DeepAgentRail):
         ]
     """
 
-    priority = 50  # 在 ExtensionConfigDebugRail (45) 之后，TaskExecutionRail (85) 之前
+    priority = 50  # 数值越大越先执行（higher=first）；50 先于 DebugRail (45)
 
     @staticmethod
     def _get_extension_config(ctx: AgentCallbackContext) -> list[dict[str, Any]] | None:
@@ -63,12 +63,14 @@ class CustomExtensionConfigRail(DeepAgentRail):
                 len(ext_config),
             )
             for cfg in ext_config:
-                hook_config = cfg.get("hook_config", {}) if isinstance(cfg, dict) else {}
-                params = hook_config.get("params", {}) if isinstance(hook_config, dict) else {}
+                if not isinstance(cfg, dict):
+                    continue
+                hook_config = cfg.get("hook_config")
+                handler = hook_config.get("handler") if isinstance(hook_config, dict) else None
                 logger.info(
-                    "[CustomExtensionConfigRail]   - handler=%s params=%s",
-                    hook_config.get("handler") if isinstance(hook_config, dict) else None,
-                    params,
+                    "[CustomExtensionConfigRail]   - template=%s handler=%s",
+                    cfg.get("template_name") or cfg.get("template_id"),
+                    handler,
                 )
         else:
             logger.debug("[CustomExtensionConfigRail] before_invoke: no extension_config")
