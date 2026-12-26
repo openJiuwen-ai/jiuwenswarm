@@ -75,6 +75,9 @@ from jiuwenswarm.agents.swarm.providers import tools as _tools
 from jiuwenswarm.agents.harness.common.browser_defaults import (
     DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
 )
+from jiuwenswarm.server.runtime.agent_adapter.deep.agent_config_helpers import (
+    _agent_ras_kwargs_from_config,
+)
 from jiuwenswarm.server.runtime.agent_adapter.deep.context_window import (
     catalog_window_from_entry,
     catalog_window_from_model_entries,
@@ -1447,6 +1450,11 @@ def build_member_deep_agent_spec(
         # 探测 LLM 往返），不写这里的话 rail 即便挂上也走非原生分支。
         "enable_read_image_multimodal": native_image_enabled,
     }
+    # 与单 Agent create_deep_agent 使用同一 YAML 门控：缺段保持 None 走内核默认；
+    # enabled: false 写成 False；否则写入整段 dict，供 spawn / 恢复后的 resolve_parts 透传。
+    ras_kwargs = _agent_ras_kwargs_from_config(config)
+    if "agent_ras" in ras_kwargs:
+        update["agent_ras"] = ras_kwargs["agent_ras"]
     if role == "leader":
         # Leaders use the team task board (create_task / view_task / update_task).
         # Force off agent-core's enable_task_planning auto-inject path so a YAML
