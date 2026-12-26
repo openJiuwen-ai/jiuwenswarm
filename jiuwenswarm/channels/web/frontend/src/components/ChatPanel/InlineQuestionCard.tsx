@@ -13,7 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { useChatStore } from '../../stores';
 import { UserAnswer, QuestionOption, Question } from '../../types';
 import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { REMARK_GFM_PLUGINS } from '../../utils/remarkGfmConfig';
 import { classifyPrompt } from '../InteractionSlot/promptRouting';
 import { isValidSkillApprovalCard, SkillApprovalCard } from './SkillApprovalCard';
 
@@ -30,7 +30,7 @@ const isOtherOption = (option: QuestionOption): boolean =>
 
 function ApprovalQuestionContent({ question }: { question: Question }) {
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm]}>
+    <ReactMarkdown remarkPlugins={REMARK_GFM_PLUGINS}>
       {question.question}
     </ReactMarkdown>
   );

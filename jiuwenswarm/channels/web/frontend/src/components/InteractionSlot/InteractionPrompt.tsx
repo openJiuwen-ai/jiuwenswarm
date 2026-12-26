@@ -8,7 +8,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { REMARK_GFM_PLUGINS } from '../../utils/remarkGfmConfig';
 import { FileText, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useChatStore } from '../../stores';
 import type { AskUserQuestionPayload, Message, Question, UserAnswer, UserAnswerStatus } from '../../types';
@@ -278,7 +278,7 @@ export function InteractionPrompt({ pending, onSubmit }: InteractionPromptProps)
 
       <div className="ix-prompt__body">
         <div className="ix-prompt__question chat-text">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{current.question}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={REMARK_GFM_PLUGINS}>{current.question}</ReactMarkdown>
         </div>
 
         <div className={`ix-prompt__group${isMulti ? ' ix-prompt__group--multi' : ''}`}>
