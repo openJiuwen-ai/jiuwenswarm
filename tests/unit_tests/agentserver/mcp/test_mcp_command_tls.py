@@ -12,6 +12,7 @@ from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("profile", ["", "agentos"])
 @pytest.mark.parametrize("commands", [mcp_handlers, AgentWebSocketServer], ids=["handler", "websocket"])
 @pytest.mark.parametrize(("update", "expected"), [
     ({}, False),
@@ -19,7 +20,8 @@ from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
     ({"server_tls_verify": None}, True),
     ({"server_tls_verify": "false"}, True),
 ])
-async def test_edit_preserves_or_restores_tls_through_sdk_precheck(commands, update, expected):
+async def test_edit_preserves_or_restores_tls_through_sdk_precheck(monkeypatch, profile, commands, update, expected):
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", profile)
     current = {"name": "example", "transport": "sse", "url": "https://example.test/sse",
                "server_tls_verify": False}
     entry = commands._normalize_mcp_payload(update, current=current)
@@ -31,4 +33,6 @@ async def test_edit_preserves_or_restores_tls_through_sdk_precheck(commands, upd
         ok, reason = await commands._pre_check_mcp_server(entry)
     assert ok, reason
     create.assert_called_once()
-    assert create.call_args.args[0].server_tls_verify is expected
+    cfg = create.call_args.args[0]
+    assert cfg.server_tls_verify is expected
+    assert cfg.use_system_truststore is (profile == "agentos" and expected)

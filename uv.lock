@@ -3323,7 +3323,7 @@ wheels = [
 [[package]]
 name = "openjiuwen"
 version = "0.1.22"
-source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=f8843a934dbe4b18d040499f4f8e7d374921bb24#f8843a934dbe4b18d040499f4f8e7d374921bb24" }
+source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=7512ccf46f44d6b72a9351e82125ba21f76e4522#7512ccf46f44d6b72a9351e82125ba21f76e4522" }
 dependencies = [
     { name = "agentdescent" },
     { name = "aiofiles" },
@@ -3376,6 +3376,7 @@ dependencies = [
     { name = "tiktoken" },
     { name = "trafilatura" },
     { name = "transformers" },
+    { name = "truststore" },
     { name = "xlrd" },
 ]
 
@@ -6611,8 +6612,8 @@ requires-dist = [
     { name = "mutagen", specifier = ">=1.47.0,<2" },
     { name = "mutagen", marker = "extra == 'harmony'", specifier = ">=1.47.0" },
     { name = "numpy", specifier = ">=1.24.0,<3" },
-    { name = "openjiuwen", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=f8843a934dbe4b18d040499f4f8e7d374921bb24" },
-    { name = "openjiuwen", marker = "extra == 'harmony'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=f8843a934dbe4b18d040499f4f8e7d374921bb24" },
+    { name = "openjiuwen", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=7512ccf46f44d6b72a9351e82125ba21f76e4522" },
+    { name = "openjiuwen", marker = "extra == 'harmony'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=7512ccf46f44d6b72a9351e82125ba21f76e4522" },
     { name = "openjiuwen", extras = ["claude"], marker = "extra == 'claude'", specifier = "==0.1.22" },
     { name = "openjiuwen", extras = ["codex"], marker = "extra == 'codex'", specifier = "==0.1.22" },
     { name = "openjiuwen", extras = ["cua"], marker = "extra == 'cua'", specifier = "==0.1.22" },

@@ -102,10 +102,10 @@ async def _pre_check_mcp_server(server_payload: dict[str, Any]) -> tuple[bool, s
         url = server_payload.get("url", "")
         if not url:
             return True, "skipped: no url"
+        from jiuwenswarm.common.mcp_config import build_remote_mcp_transport
+
         payload["server_path"] = url
-        params = {}
-        if server_payload.get("server_tls_verify") is False:
-            params["server_tls_verify"] = False
+        payload["client_type"], params = build_remote_mcp_transport(transport, server_payload)
         if isinstance(server_payload.get("headers"), dict):
             params["headers"] = {str(k): str(v) for k, v in server_payload["headers"].items()}
         if params:

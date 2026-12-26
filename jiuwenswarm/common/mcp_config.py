@@ -16,7 +16,9 @@ from urllib.parse import urlparse
 
 from openjiuwen.core.common.logging import logger
 from openjiuwen.core.foundation.tool import McpServerConfig
+from openjiuwen.core.foundation.tool.mcp.tls import resolve_mcp_tls_verify
 
+from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.config import get_mcp_server_config
 from jiuwenswarm.common.external_providers import provider
 from jiuwenswarm.common.mcp_dynamic_token_patch import SSL_VERIFY_ENTRY_KEY
@@ -131,6 +133,19 @@ def resolve_node_package_runner(
     return "corepack", [command, *args]
 
 
+def build_remote_mcp_transport(transport: str, entry: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Select the Core client and TLS policy from the trusted runtime profile."""
+    agentos = is_agentos_runtime()
+    # Core only recognizes the canonical Streamable HTTP names for system trust.
+    if agentos and transport == "http":
+        transport = "streamable-http"
+    if entry.get("server_tls_verify") is False:
+        return transport, {"server_tls_verify": False}
+    if agentos:
+        return transport, {"use_system_truststore": True}
+    return transport, {}
+
+
 def build_mcp_server_config(
     entry: dict[str, Any],
     *,
@@ -207,7 +222,7 @@ def build_mcp_server_config(
             return None
         # resolve ${VAR} in url (e.g. gildata ?token=${GILDATA_TOKEN})
         payload["server_path"] = _resolve_string(url, credential_resolver)
-        params: dict[str, Any] = {}
+        payload["client_type"], params = build_remote_mcp_transport(transport, entry)
         headers = entry.get("headers")
         if isinstance(headers, dict):
             # openjiuwen's SseClient / StreamableHttpClient read auth_headers
@@ -222,8 +237,6 @@ def build_mcp_server_config(
         timeout_s = entry.get("timeout_s")
         if isinstance(timeout_s, (int, float)) and int(timeout_s) > 0:
             params["timeout_s"] = int(timeout_s)
-        if entry.get("server_tls_verify") is False:
-            params["server_tls_verify"] = False
         # 条目级 ssl_verify 与 dynamic_token_url 绑定生效：仅动态 token 网关
         # 显式配置 false 时，取动态 token 的请求跳过证书校验。绑定在唯一落点
         # 收敛——注册时随 mark 登记（见 interface_deep._register_mcp_server），
@@ -407,7 +420,7 @@ async def preflight_mcp_server_reachable(
 
     try:
         async with httpx.AsyncClient(
-            timeout=http_timeout, follow_redirects=False, verify=params.get("server_tls_verify") is not False,
+            timeout=http_timeout, follow_redirects=False, verify=resolve_mcp_tls_verify(cfg),
         ) as http:
             if transport == "sse":
                 # Legacy SSE MCP servers handshake with GET-only (e.g.
@@ -900,6 +913,7 @@ __all__ = [
     "build_enabled_mcp_server_configs",
     "build_mcp_credential_resolver",
     "build_mcp_server_config",
+    "build_remote_mcp_transport",
     "classify_probe_failure",
     "extract_enabled_mcp_server_entries",
     "preflight_mcp_server_reachable",

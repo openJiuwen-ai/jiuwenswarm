@@ -62,6 +62,8 @@ mcp:
 | `timeout_s` | int | No | Request timeout in seconds |
 | `server_tls_verify` | bool | No | Verify the HTTPS certificate for this MCP server (default `true`). Set to `false` only for an explicit exception. The client then cannot authenticate the server. Applies to SSE and Streamable HTTP, including reconnection. The token endpoint uses its own `ssl_verify` setting. |
 
+AgentOS verifies MCP server certificates against the system trust store where AgentServer runs. For container deployments, install the enterprise root CA in the AgentServer container and configure the server to send its intermediate certificates. The personal edition retains the default HTTPX and MCP SDK trust settings. In either environment, `server_tls_verify: false` disables verification for that server only.
+
 ---
 
 ## Transport Protocol Comparison

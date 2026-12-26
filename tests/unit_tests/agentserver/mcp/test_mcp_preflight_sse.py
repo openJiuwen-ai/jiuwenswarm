@@ -13,14 +13,16 @@ body is never fully read). Real-world reference: Baidu Netdisk MCP
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+import ssl
 from typing import Any
 from unittest.mock import patch
 
 import httpx
 import pytest
+import truststore
 
-from jiuwenswarm.common.mcp_config import preflight_mcp_server_reachable
+from openjiuwen.core.foundation.tool import McpServerConfig
+from jiuwenswarm.common.mcp_config import build_mcp_server_config, preflight_mcp_server_reachable
 
 
 class _ClientFactory:
@@ -42,16 +44,16 @@ def _cfg(
     url: str = "https://mcp-pan.baidu.com/sse",
     headers: dict[str, str] | None = None,
     auth_query_params: dict[str, str] | None = None,
-) -> SimpleNamespace:
+) -> McpServerConfig:
     params: dict[str, Any] = {"timeout_s": 5}
     if headers:
         params["headers"] = headers
-    return SimpleNamespace(
+    return McpServerConfig(
+        server_name="test",
         client_type=transport,
         server_path=url,
         params=params,
-        auth_headers=None,
-        auth_query_params=auth_query_params,
+        auth_query_params=auth_query_params or {},
     )
 
 
@@ -73,6 +75,33 @@ async def test_preflight_uses_endpoint_tls_policy(transport, params, expected):
     assert ok, reason
     create.assert_called_once()
     assert create.call_args.kwargs.get("verify", True) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["sse", "streamable-http", "streamable_http", "http"])
+async def test_agentos_preflight_uses_system_truststore(monkeypatch, transport: str) -> None:
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+    cfg = build_mcp_server_config({
+        "name": "demo", "transport": transport, "url": "https://example.test/mcp",
+    })
+    assert cfg is not None and cfg.use_system_truststore
+    factory = _ClientFactory(lambda request: httpx.Response(200))
+    with patch("httpx.AsyncClient", side_effect=factory) as create:
+        ok, reason = await preflight_mcp_server_reachable(cfg)
+    assert ok, reason
+    ctx = create.call_args.kwargs["verify"]
+    assert isinstance(ctx, truststore.SSLContext)
+    assert ctx.check_hostname and ctx.verify_mode == ssl.CERT_REQUIRED
+
+
+@pytest.mark.asyncio
+async def test_truststore_failure_stops_preflight(monkeypatch) -> None:
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+    cfg = build_mcp_server_config({"name": "demo", "transport": "sse", "url": "https://example.test/sse"})
+    with patch("truststore.SSLContext", side_effect=RuntimeError("unavailable")), patch("httpx.AsyncClient") as create:
+        ok, reason = await preflight_mcp_server_reachable(cfg)
+    assert not ok and "unavailable" in reason
+    create.assert_not_called()
 
 
 @pytest.mark.asyncio

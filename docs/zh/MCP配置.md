@@ -62,6 +62,8 @@ mcp:
 | `timeout_s` | int | 否 | 请求超时秒数 |
 | `server_tls_verify` | bool | 否 | 是否校验此 MCP 服务端的 HTTPS 证书，默认 `true`。显式设为 `false` 后，客户端无法验证对端身份。此设置适用于 SSE 和 Streamable HTTP 的探活、工具调用和重连。动态 token 端点仍由 `ssl_verify` 单独控制。 |
 
+AgentOS 默认使用 AgentServer 所在系统的信任库校验 MCP 服务端证书。容器部署时，请将企业根 CA 安装到 AgentServer 容器的信任库中，并确保服务端提供完整的中间证书链。个人版沿用 HTTPX 和 MCP SDK 的默认证书策略。两种环境都可以通过 `server_tls_verify: false` 单独关闭某个服务的校验。
+
 ---
 
 ## 传输协议对比

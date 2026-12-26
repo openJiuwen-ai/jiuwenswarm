@@ -83,13 +83,16 @@ def test_build_config_binds_ssl_verify_to_dynamic_token_url():
 
 
 @pytest.mark.parametrize("transport", ["sse", "streamable-http"])
-def test_transport_tls_is_independent_from_token_tls(transport):
+def test_transport_tls_is_independent_from_token_tls(monkeypatch, transport):
+    monkeypatch.delenv("JIUWENSWARM_RUNTIME_PROFILE", raising=False)
     entry = {"name": "gateway", "transport": transport, "url": "https://gateway.example/mcp"}
 
     def build(**options):
         return build_mcp_server_config({**entry, **options}, server_id_scope="test")
 
     default = build()
+    assert default.params == {}
+    assert build(use_system_truststore=True).server_id == default.server_id
     for value in (True, "false", 0, None):
         assert build(server_tls_verify=value).server_id == default.server_id
     insecure = build(server_tls_verify=False)
@@ -97,6 +100,25 @@ def test_transport_tls_is_independent_from_token_tls(transport):
     assert insecure.server_id != default.server_id
     token_only = build(dynamic_token_url="https://auth.example/token", ssl_verify=False)
     assert token_only.params == {"ssl_verify": False}
+
+
+def test_agentos_tls_policy_is_runtime_only(monkeypatch):
+    entry = {"name": "demo", "transport": "sse", "url": "https://example.test/sse",
+             "dynamic_token_url": "https://auth.example/token", "ssl_verify": False}
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+    cfg = build_mcp_server_config(entry, server_id_scope="test")
+    assert cfg.params == {"use_system_truststore": True, "ssl_verify": False}
+    assert "use_system_truststore" not in entry
+    assert build_mcp_server_config({**entry, "server_tls_verify": "false"}).use_system_truststore
+    disabled = build_mcp_server_config({**entry, "server_tls_verify": False})
+    assert disabled.params == {"server_tls_verify": False, "ssl_verify": False}
+    stdio = build_mcp_server_config({"name": "local", "transport": "stdio", "command": "python"})
+    assert "use_system_truststore" not in stdio.params
+
+    monkeypatch.delenv("JIUWENSWARM_RUNTIME_PROFILE")
+    personal = build_mcp_server_config(entry, server_id_scope="test")
+    assert personal.server_id != cfg.server_id
+    assert personal.params == {"ssl_verify": False}
 
 
 def test_registry_carries_ssl_verify():
