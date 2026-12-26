@@ -24,6 +24,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import sys
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -3503,6 +3504,126 @@ def test_permission_interrupt_omitted_for_cron_session(
 
     assert rail is None
     assert created == []
+
+
+def test_teammate_permission_override_forwarded_to_permission_rail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Manual teammates keep one permission rail and carry their own override."""
+    from jiuwenswarm.agents.harness.common.rails.interrupt import interrupt_helpers
+
+    build_calls: list[dict[str, object]] = []
+
+    def fake_build_permission_rail(**kwargs: object) -> object:
+        build_calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(interrupt_helpers, "build_permission_rail", fake_build_permission_rail)
+
+    rail = code_rails.build_permission_interrupt(
+        {
+            "permissions_config": {
+                "enabled": False,
+                "always_on_components": ["host_guard"],
+            },
+            "model_name": "gpt-4",
+        },
+        SwarmBuildContext(
+            mode="team",
+            role="teammate",
+            member_card_id="member-card-perm",
+            member_name="perm-probe",
+            session_id="sess-member-override",
+            config={},
+            extras={"team.permissions_override": {"skill_tool": "deny"}},
+        ),
+    )
+
+    assert rail is not None
+    assert build_calls[0]["member_permissions_override"] == {"skill_tool": "deny"}
+    assert build_calls[0]["member_id"] == "member-card-perm"
+
+
+def test_teammate_permission_override_lookup_failure_is_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openjiuwen.agent_teams.rails import team_context
+
+    def fail_lookup(_ctx):
+        raise RuntimeError("override lookup failed")
+
+    monkeypatch.setattr(team_context, "get_permissions_override", fail_lookup)
+
+    with pytest.raises(RuntimeError, match="override lookup failed"):
+        code_rails.build_permission_interrupt(
+            {
+                "permissions_config": {
+                    "enabled": False,
+                    "always_on_components": ["host_guard"],
+                },
+                "model_name": "gpt-4",
+            },
+            SwarmBuildContext(
+                mode="team",
+                role="teammate",
+                member_card_id="member-card-perm",
+                member_name="perm-probe",
+                session_id="sess-member-override",
+                config={},
+            ),
+        )
+
+
+def test_teammate_permission_override_invalid_type_is_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openjiuwen.agent_teams.rails import team_context
+
+    monkeypatch.setattr(team_context, "get_permissions_override", lambda _ctx: [])
+
+    with pytest.raises(TypeError, match="member_permissions_override_must_be_mapping"):
+        code_rails.build_permission_interrupt(
+            {
+                "permissions_config": {
+                    "enabled": False,
+                    "always_on_components": ["host_guard"],
+                },
+                "model_name": "gpt-4",
+            },
+            SwarmBuildContext(
+                mode="team",
+                role="teammate",
+                member_card_id="member-card-perm",
+                member_name="perm-probe",
+                session_id="sess-member-override",
+                config={},
+            ),
+        )
+
+
+def test_teammate_permission_context_import_failure_is_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "openjiuwen.agent_teams.rails.team_context", None)
+
+    with pytest.raises(ModuleNotFoundError, match="team_context"):
+        code_rails.build_permission_interrupt(
+            {
+                "permissions_config": {
+                    "enabled": False,
+                    "always_on_components": ["host_guard"],
+                },
+                "model_name": "gpt-4",
+            },
+            SwarmBuildContext(
+                mode="team",
+                role="teammate",
+                member_card_id="member-card-perm",
+                member_name="perm-probe",
+                session_id="sess-member-override",
+                config={},
+            ),
+        )
 
 
 def test_code_extra_tools_gated_by_config() -> None:
