@@ -94,6 +94,7 @@ from jiuwenswarm.common.local_env_config import (
     get_task_env_overlay,
     parse_default_headers,
 )
+from jiuwenswarm.common.tool_activity import note_tool_activity
 from jiuwenswarm.common.utils import (
     JIUWENSWARM_SHARED_SKILLS_DIRS_ENV,
     get_logs_dir,
@@ -257,6 +258,32 @@ _deepresearch_main_agent_plan_ctx: contextvars.ContextVar[bool] = contextvars.Co
 _deepresearch_process_scope_ctx: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
     "deepresearch_process_scope", default=None,
 )
+# DeepResearch 看门狗心跳键(execution.py 经 _call_sdk 私有通道下传的
+# tool_call_id):_consume_stream 在每个真实产物点按它写
+# common.tool_activity 心跳,facade 看门狗据此续期静默阈值。
+_deepresearch_tool_call_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "jiuwenswarm_deepresearch_tool_call_id", default=""
+)
+# 帧原始 id(rail 重写前的 ctx.inputs.tool_call.id):bridge/alias 场景与
+# workflow_id 不同,心跳双键写入保证看门狗按帧键查询必命中(评审 2026-12-26)。
+_deepresearch_frame_tool_call_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "jiuwenswarm_deepresearch_frame_tool_call_id", default=""
+)
+
+
+def _note_execution_heartbeat() -> None:
+    """按双键写一次 DeepResearch 产物心跳。
+
+    - workflow_id（执行态键，去别名后的 id）；
+    - 帧原始 id（看门狗 ``_open_tools`` 登记键）：bridge/alias 场景两者不同，
+      双写保证看门狗按帧键查询必命中；终态由 ``_close_key`` 清帧键，
+      workflow 键靠龄期修剪兜底。
+    """
+    workflow_id = _deepresearch_tool_call_id_ctx.get()
+    note_tool_activity(workflow_id)
+    frame_id = _deepresearch_frame_tool_call_id_ctx.get()
+    if frame_id and frame_id != workflow_id:
+        note_tool_activity(frame_id)
 
 
 def _scope_main_agent_process(payload: dict[str, Any]) -> dict[str, Any]:
@@ -2916,6 +2943,8 @@ async def _call_deepresearch_stream_impl(
     _brief_refresh_original_query: str | None = None,
     _materials_reference: dict | None = None,
     _mcp_servers: list[dict] | None = None,
+    _tool_call_id: str | None = None,
+    _frame_tool_call_id: str | None = None,
     **kwargs: Any,
 ) -> str:
     # _upgrade_brief_metadata：execution.py 已校验的升级 metadata 快照，经
@@ -2924,6 +2953,8 @@ async def _call_deepresearch_stream_impl(
     snapshot_token = _deepresearch_upgrade_snapshot_ctx.set(_upgrade_brief_metadata)
     refresh_token = _deepresearch_brief_refresh_query_ctx.set(_brief_refresh_original_query)
     materials_token = _materials_reference_ctx.set(_materials_reference)
+    call_id_token = _deepresearch_tool_call_id_ctx.set(str(_tool_call_id or ""))
+    frame_id_token = _deepresearch_frame_tool_call_id_ctx.set(str(_frame_tool_call_id or ""))
     try:
         async with AsyncExitStack() as stack:
             from .mcp_search import search_mcp_gateway
@@ -2939,6 +2970,8 @@ async def _call_deepresearch_stream_impl(
             finally:
                 _mcp_servers_ctx.reset(mcp_token)
     finally:
+        _deepresearch_frame_tool_call_id_ctx.reset(frame_id_token)
+        _deepresearch_tool_call_id_ctx.reset(call_id_token)
         _materials_reference_ctx.reset(materials_token)
         _deepresearch_brief_refresh_query_ctx.reset(refresh_token)
         _deepresearch_upgrade_snapshot_ctx.reset(snapshot_token)
@@ -4118,6 +4151,10 @@ async def _consume_stream(
     seen_started = False
 
     async def send_processing_progress() -> None:
+        # 注意:周期回调由计时器驱动,时间流逝不是"产物"——这里不写心跳。
+        # 产物心跳只来自真实产物点(SDK chunk / 落盘产物 / HTML 生成完成),
+        # 否则 runner 真挂起(如 LLM 调用无 stdout)时看门狗永远无法优雅止损
+        # (评审 2026-12-26,对应事故第 2 次尝试 reporter 挂起场景)。
         if not seen_started or report_delivery_settled:
             return
         await send(
@@ -4181,6 +4218,8 @@ async def _consume_stream(
             return _stream_protocol_error()
         if not isinstance(chunk, dict):
             continue
+        # 每个真实 SDK chunk 都是一次产物:打心跳供 facade 看门狗续期静默阈值。
+        _note_execution_heartbeat()
         status_value = chunk.get("__deepsearch_status__") or chunk.get("status")
         if expected_outline_sections:
             content = chunk.get("content")
@@ -4391,6 +4430,8 @@ async def _consume_stream(
                         ),
                         send_processing_progress,
                     )
+                    # 真实产物点:HTML 产物落盘完成。
+                    _note_execution_heartbeat()
                     primary_path = artifacts["html"]
                 else:
                     artifact_result = await _await_with_periodic_progress(
@@ -4402,6 +4443,9 @@ async def _consume_stream(
                         ),
                         send_processing_progress,
                     )
+                    # 真实产物点:MD/HTML 产物落盘完成(样式桥接期间无产物,
+                    # 由 stylize 超时兜底,静默不超过活动窗)。
+                    _note_execution_heartbeat()
                     if isinstance(artifact_result, tuple) and len(artifact_result) == 4:
                         (
                             artifacts,
@@ -5383,6 +5427,9 @@ async def _write_report_artifacts_stream(
         )
     )
     artifacts = {"md": str(report_path_md)}
+    # 真实产物点:markdown 落盘完成(markdown 写入在 to_thread 中执行,
+    # 产物心跳在回到事件循环后打)。
+    _note_execution_heartbeat()
     try:
         fallback_markdown = report_path_md.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
