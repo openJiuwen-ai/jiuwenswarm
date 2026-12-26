@@ -304,6 +304,8 @@ When a session has running SwarmFlow workflows (visible in the tree view), their
 
 Paused workflows do **not** auto-resume: after you send a message, the Leader decides whether (and which) to resume; you can also **pause / resume / stop** an individual run in the tree view. After a restart or switching back, unfinished workflows are restored in the tree view as “paused, pending resume”, with their buttons greyed out until the Leader resumes them.
 
+If the team went idle when you paused a workflow, select **Resume** in the tree view. The session shows **Running** again once the workflow restarts. You don't need to send another message. The session returns to idle after the Leader reports the result and the team has no other work.
+
 ### 2.7 Bringing installed experts into the team
 
 Experts installed on this machine — single experts (Agent Templates) and expert groups (Agent Groups) — can join a running team. Ask in plain words, e.g. "bring in a finance expert to analyse this fund", and the Leader will:
