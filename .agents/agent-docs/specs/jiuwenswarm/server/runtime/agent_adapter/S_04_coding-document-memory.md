@@ -24,6 +24,7 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 - schema 转为自有 ToolCard / LocalFunction，注入宿主身份、项目及 turn ID 后调用 Provider。延续 Provider 的显式工具与自动写回去重规则。
 - 会话结束、禁用、卸载和 Worker 退出时停止新调用，等待已接受的写回，再清理自有工具和 Provider。每个 Agent 的工具归属独立，不删除其他插件的工具。
 - `modes.code.memory.enabled` 单独控制项目说明书；Team 成员场景由同一系统插件处理，用户显式 MCP 连接器保持独立。Portal 只控制管理页和链接签发。
+- `server.end` 的通知及总预算见 [S_28](../../../extensions_v2/S_28_server-end.md)。只有 Worker 自己启动的 LocalService 才释放所有权并等待退出；Provider.shutdown 仅关闭客户端。
 
 ## Work 视频记忆
 
@@ -37,25 +38,26 @@ Work 在 HTTP 初始化后按服务和适配器共同支持的能力补注册 `a
 
 ## Local 首次连接与配置修复
 
-当前 HTTP 回退版本不进入下列保留的 Local 实现。遗留 `mode: local`、`connection: local` 和安装 ID 不启用 Local；插件仍解析托管 HTTP 地址及凭据。
+个人版 `mode: local` 或 `connection: local` 启用 Local。常驻 Worker 使用
+`LocalMemoryServiceOwner` 在 Worker 启动期间由受管后台任务预热；预热不阻塞 Worker 就绪，系统插件在首次会话接入时复用同一所有者。
+`home` 绑定服务目录，`managed: true` 仅启动 Swarm 专属服务，不接管运行中的外部实例；
+关闭所有权后同时核对原始子进程退出、generation、nonce、closed 状态和 pending 清理项。
+外部实例只释放 Provider 连接与租约。首次连接继续遵循以下授权和配置保护规则。
+首次升级时，旧 `sdk`、`http` 和旧模板占位符切换为 `mode: local`、`managed: true`。迁移在写入前备份原配置，记录备份路径并保留旧连接字段。新配置和升级后的配置均带有 `memory.builtin.jiuwen.transport_migrated: true`，后续启动跳过该迁移，保留用户修改的模式和托管设置。
 
-保留实现中，个人版 Local 启动由 `start_bundled_memory_http` 在线程中准备连接；插件预检复用
-`ensure_local_memory_connection`。下列约束适用于个人版 Local 连接，
-旧 SDK／HTTP 模式及会话插件选择契约继续有效。
-
-- LOCAL-01：缺少安装 ID 或凭据无效时，仅宿主配置 `memory.builtin.jiuwen.allow_capture_all`
-  为布尔值 `true` 才可自动创建／修复安装，明确授权保存用户 prompt 和最终回答。插件包默认值、
-  插件覆盖及字符串不授予该权限。已有有效授权的安装不要求重新授权。
+- LOCAL-01：缺少安装 ID 或凭据无效时，仅宿主配置 `memory.builtin.jiuwen.managed`
+  为布尔值 `true` 才可自动创建／修复 Swarm 托管安装并授权插件按记忆策略保存用户 prompt 和最终回答。
+  插件包默认值、插件覆盖及字符串不授予该权限。已有有效凭据的连接可继续使用，不要求开启托管创建。
 - LOCAL-02：初始化要求记忆目录不存在或完全为空。任何文件、隐藏文件或空子目录存在而
   `service.yaml` 缺失时拒绝初始化，并提示恢复配置或选择新空目录；不删除或覆盖既有数据。
   同进程锁和目录外文件锁串行化 Swarm 自动初始化，服务自己的锁负责连接和启动。
 - LOCAL-03：凭据有效性由 JiuwenMemory 的 `swarm_installation_credentials_valid` 对安装记录、
   令牌及服务认证结果判定；服务不可达、权限错误等异常保留失败语义，不触发令牌替换。
   修复通过 `connect(..., repair_token=True, write_host_config=False)` 执行，并再次校验凭据。
-- LOCAL-04：通过宿主 `update_config` 的跨进程配置锁合并 `connection`、`install_id` 和
-  `project`，缺失项目取安装记录的项目，保留其他字段及注释；连接失败不写入这些字段。
+- LOCAL-04：通过宿主 `update_config` 的跨进程配置锁合并 `connection`、`install_id`、
+  `project` 和 `home`，缺失项目取安装记录的项目，保留其他字段及注释；连接失败不写入这些字段。
   重复补全不重写已经一致的文件。令牌不写入 Swarm 配置。
-- LOCAL-05：自动初始化使用目录内 `memory/` 文档根和 hashing 嵌入配置，默认启用词法检索，
+- LOCAL-05：自动初始化使用目录内 `memory/`（独立实例）或 `documents/`（Worker 托管实例）文档根和 hashing 嵌入配置，默认启用词法检索，
   关闭向量索引并移除 SQLite 索引的嵌入器注入；已有服务的向量配置保持原值。首次启动连接准备后及
   全局默认模型重载时，经安装令牌认证的 `/local/swarm/model-defaults` 同步模型默认值，
   保留服务侧显式覆盖；凭据加密保存。模型发布失败仅记录异常类型并允许后续重试。
@@ -114,9 +116,9 @@ Agent Memory 系统插件处理 Team 内每个 Jiuwen 原生成员的预取、�
 
 team.work、team.code 在 memory.builtin.provider=jiuwen 时进入 Jiuwen 路线，系统插件按会话记忆开关和可信团队坐标为每位原生成员创建独立 Provider，未设置会话开关时沿用默认值。关闭记忆后不再召回或写回，也不启用旧 Team 记忆。内置监听器及宿主团队坐标须可用；缺少团队坐标时跳过插件接入，初始化失败不回退旧记忆。team.design 和 provider 为空时保持原生路线；单人 Work/Code 与 Team 的回合记忆均由系统插件协调。
 
-团队入口通过 SwarmBuildContext 绑定账号、项目与团队，在 Swarm 内部保留专家团标识用于派生稳定团队键与解析成员模板身份（包括 role="leader" 对应的 {专家团}:leader），但向 Memory 仅绑定和登记项目与团队维度，不向 Memory 传递或登记 group 维度。常规集群使用主 Agent 身份，专家团的稳定专家（含配置了 leader 模板的团长）使用模板身份，临时成员使用 main_agent。每位回答者由系统插件持有独立 Provider、工具和缓存；Team 场景复用系统插件选定的 HTTP 连接。恢复时按当前配置解析记忆身份。
+团队入口通过 SwarmBuildContext 绑定账号、项目与团队，在 Swarm 内部保留专家团标识用于派生稳定团队键与解析成员模板身份（包括 role="leader" 对应的 {专家团}:leader），但向 Memory 仅绑定和登记项目与团队维度，不向 Memory 传递或登记 group 维度。常规集群使用主 Agent 身份，专家团的稳定专家（含配置了 leader 模板的团长）使用模板身份，临时成员使用 main_agent。每位回答者由系统插件持有独立 Provider、工具和缓存；Team 场景复用系统插件选定的 Local 或 HTTP 连接。恢复时按当前配置解析记忆身份。
 
-团队键按归属账号和专家团派生。项目使用宿主确定的项目键，无项目时为 default。Swarm 经专用管理身份管理成员登记；成员自身通过系统插件选定的 HTTP Provider 访问已授权内容。服务离线时跳过登记和新增成员；专家团从未安装切换为已安装时，恢复当前包模板成员及 main_agent 在同一团队的既有离队资格。重复安装已启用的包与普通会话重建均保留显式移出结果。撤权和重装恢复记录按同一账号的操作顺序持久化，在服务下次开放监听前重放，成功后清除。登记失败同步到成员恢复使用的 seed，恢复成员与 Leader 一样跳过 Team 记忆接入。
+团队键按归属账号和专家团派生。项目使用宿主确定的项目键，无项目时为 default。Swarm 经专用管理身份管理成员登记；成员自身通过系统插件选定的 Local 或 HTTP Provider 访问已授权内容。服务离线时跳过登记和新增成员；专家团从未安装切换为已安装时，恢复当前包模板成员及 main_agent 在同一团队的既有离队资格。重复安装已启用的包与普通会话重建均保留显式移出结果。撤权和重装恢复记录按同一账号的操作顺序持久化，在服务下次开放监听前重放，成功后清除。登记失败同步到成员恢复使用的 seed，恢复成员与 Leader 一样跳过 Team 记忆接入。
 
 Team 的五个工具为 team_memory_search/read/write/edit/delete。Leader 和成员都可在成员授权范围内读写共享记忆。每次搜索使用请求的总条数预算及前置成员和分享校验。系统插件在每位回答者回合完成后自动提交对话来源供提取。敏感内容过滤沿用原开关，覆盖显式写改及自动回写。
 

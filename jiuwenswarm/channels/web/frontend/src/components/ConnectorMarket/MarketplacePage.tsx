@@ -276,7 +276,7 @@ export function MarketplacePage({
   const setSystemPluginEnabledMany = useSystemPluginStore((s) => s.setEnabledMany);
 
   const systemPluginHeaderAction = (pkg: SystemPluginSummary) => {
-    if (!pkg.installed) return undefined;
+    if (!pkg.installed || pkg.source === 'builtin') return undefined;
     const packageId = pkg.packageId || pkg.id;
     const action = pkg.enabled
       ? t('connectorMarket.systemPlugin.disable')
@@ -757,7 +757,7 @@ export function MarketplacePage({
       }
     } else {
       for (const pkg of filteredSystemPlugins) {
-        if (pkg.installed) ids.add(systemSelectId(pkg));
+        if (pkg.installed && pkg.source !== 'builtin') ids.add(systemSelectId(pkg));
       }
     }
     return ids;

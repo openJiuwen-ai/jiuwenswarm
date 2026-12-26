@@ -828,8 +828,8 @@ def start_bundled_memory_http() -> None:
     if uses_personal_memory_service():
         host, options = bundled_memory_http_config()
         if bundled_memory_uses_local(host):
-            connection = bundled_memory_plugin_options(host)
-            _sync_bundled_local_model(host, connection["install_id"])
+            # The resident Worker's async owner starts Local after extensions load.
+            return
         else:
             managed_memory_http.start(host, options)
 

@@ -13,6 +13,12 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from openjiuwen.core.events import Event, ExtensionEventBus, HandlerLevel
+
+from jiuwenswarm.extensions_v2 import assembly
+from jiuwenswarm.extensions_v2.event_types.server_end import register_server_end_event
+from jiuwenswarm.server.runtime import memory_local_service
+from jiuwenswarm.server.runtime.memory_local_service import LocalMemoryServiceOwner
 from jiuwenswarm.server.worker import capabilities, lifecycle, runtime_host, service
 from jiuwenswarm.server.worker.lifecycle import WorkerRuntime
 from jiuwenswarm.server.worker.runtime_bootstrap import bind_runtime_signals
@@ -385,7 +391,9 @@ async def test_service_keeps_same_constructed_owner_for_optional_tasks_and_faile
     async def wait_for_stop(stop_event):
         await stop_event.wait()
 
-    install_extensions = AsyncMock()
+    manager = SimpleNamespace(active_packages=lambda: ())
+    install_extensions = AsyncMock(return_value=SimpleNamespace(manager=manager))
+
     monkeypatch.setitem(sys.modules, "jiuwenswarm.extensions_v2.assembly", SimpleNamespace(
         install_extensions=install_extensions, shutdown_extensions=AsyncMock(),
     ))
@@ -434,3 +442,141 @@ async def test_service_keeps_same_constructed_owner_for_optional_tasks_and_faile
         if not loader.done():
             loader.cancel()
             await asyncio.gather(loader, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_startup_is_retained_until_worker_close(tmp_path, monkeypatch):
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    stopping = threading.Event()
+    home = SimpleNamespace(service_config=tmp_path / "service.yaml")
+    home.service_config.write_text("{}", encoding="utf-8")
+
+    class Service:
+        def __init__(self, home):
+            self.home = home
+
+        def start(self):
+            started.set()
+            try:
+                assert release.wait(5), "test did not release startup"
+                assert stopping.is_set(), "Worker must signal stop before waiting"
+                raise RuntimeError("startup stopped")
+            finally:
+                finished.set()
+
+        def request_stop(self):
+            stopping.set()
+
+        def closed_status(self):
+            return {"state": "closed"} if finished.is_set() else None
+
+    monkeypatch.setattr(memory_local_service, "_load_local_service", lambda: Service)
+    monkeypatch.setattr(memory_local_service, "resolve_local_memory_home", lambda settings: home)
+    owner = LocalMemoryServiceOwner()
+    preparing = asyncio.create_task(owner.prepare({}, {"managed": True, "home": str(tmp_path)}))
+    assert await asyncio.to_thread(started.wait, 3)
+    try:
+        preparing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await preparing
+        closing = asyncio.create_task(owner.close())
+        await asyncio.sleep(0)
+        assert not closing.done(), "threaded startup is still active"
+        release.set()
+        await asyncio.wait_for(closing, 3)
+        assert finished.is_set()
+    finally:
+        release.set()
+        await owner.close()
+
+
+@pytest.mark.asyncio
+async def test_local_timeout_reaps_child_once():
+    service = Mock()
+    service.closed_status.return_value = None
+    service.force_stop.return_value = {"state": "killed"}
+    owner = LocalMemoryServiceOwner()
+    owner._owner = service
+    await owner.close(timeout=0.01)
+    await owner.close()
+    service.request_stop.assert_called_once()
+    service.force_stop.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_worker_deadline_before_shutdown_event():
+    service = Mock()
+    service.force_stop.return_value = {"state": "killed"}
+    owner = LocalMemoryServiceOwner()
+    owner._owner = service
+    owner.force_stop()
+    await owner.close()
+    service.force_stop.assert_called_once()
+    with pytest.raises(RuntimeError, match="stopping"):
+        await owner.prepare({}, {"managed": True})
+
+
+@pytest.mark.asyncio
+async def test_server_end_waits_before_withdrawing_bus(monkeypatch):
+    bus = ExtensionEventBus()
+    register_server_end_event(bus)
+    entered, release = asyncio.Event(), asyncio.Event()
+    order = []
+
+    async def handle(event, ops, next_handler):
+        order.append("entered")
+        entered.set()
+        await release.wait()
+        order.append("finished")
+        return await next_handler(event)
+
+    bus.register_event_handler("server.end", handle, {}, HandlerLevel.USER)
+    await bus.trigger(Event("ops.build", None))
+    manager = SimpleNamespace(shutdown=AsyncMock(side_effect=lambda: order.append("manager")))
+    state = SimpleNamespace(
+        bus=bus, manager=manager, authorization=SimpleNamespace(close=Mock()),
+        measurement=SimpleNamespace(close=AsyncMock()), compact=SimpleNamespace(close=AsyncMock()),
+        webui=SimpleNamespace(stop_state_refresh=AsyncMock(), shutdown=AsyncMock()),
+    )
+    monkeypatch.setattr(assembly, "_ASSEMBLY", state)
+    monkeypatch.setattr(assembly, "_LOCAL_CLI", None)
+    monkeypatch.setattr(assembly, "_publish_extension_bus", lambda _: order.append("withdraw"))
+    task = asyncio.create_task(assembly.shutdown_extensions())
+    await asyncio.wait_for(entered.wait(), 2)
+    assert order == ["entered"]
+    release.set()
+    await asyncio.wait_for(task, 2)
+    assert order == ["entered", "finished", "withdraw", "manager"]
+
+
+@pytest.mark.asyncio
+async def test_early_worker_cleanup_failure_still_notifies_extensions(monkeypatch):
+    stop = AsyncMock()
+    monkeypatch.setattr(assembly, "shutdown_extensions", stop)
+    owner = SimpleNamespace(close=AsyncMock())
+    monkeypatch.setattr(memory_local_service, "local_memory_service", owner)
+    runtime = WorkerRuntime(
+        server=SimpleNamespace(stop=AsyncMock()), stop_event=asyncio.Event(),
+        profile_prewarmer=SimpleNamespace(close=AsyncMock(side_effect=OSError("failed"))),
+    )
+    with pytest.raises(OSError, match="failed"):
+        await runtime.shutdown()
+    stop.assert_awaited_once()
+    owner.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_external_connection_never_acquires_service_ownership(tmp_path, monkeypatch):
+    pytest.importorskip("jiuwen_memory_entry.local", reason="Local is optional in HTTP-only builds")
+    from jiuwen_memory_entry.local import swarm
+    from jiuwenswarm.agents.harness.common.memory import local_connection
+
+    constructor = Mock()
+    monkeypatch.setattr(swarm, "SwarmLocalService", constructor)
+    monkeypatch.setattr(local_connection, "ensure_local_memory_connection", lambda *a, **k: {"install_id": "external"})
+    monkeypatch.setattr(local_connection, "sync_local_memory_default_model", lambda *a, **k: None)
+    owner = LocalMemoryServiceOwner()
+    result = await owner.prepare({}, {"home": str(tmp_path), "managed": False})
+    await owner.close()
+    assert result["install_id"] == "external"
+    constructor.assert_not_called()

@@ -147,8 +147,6 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
 
   const title = localizedText(detail.displayName, i18n.language);
   const updatedAt = formatUpdateTime(detail.updateTime, i18n.language);
-  const memoryHttp = detail.memoryAccess?.managed_http;
-  const localMemory = detail.memoryAccess?.mode === 'local' ? detail.memoryAccess : undefined;
   const linked = connectionState === 'connected';
   const installBusy = installing || storeBusy || installFlow.active;
 
@@ -308,29 +306,6 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
           title={t('connectorMarket.detail.sections.basicInfo')}
         >
           <p>{localizedText(detail.displayDescription, i18n.language)}</p>
-          {memoryHttp && (
-            <div className="flex flex-col gap-1" data-testid="connector-market-memory-service" data-variant="http">
-              <strong>{t('connectorMarket.detail.memoryAccess.managedHttp')}</strong>
-              <div>
-                {t(memoryHttp.running
-                  ? 'connectorMarket.detail.memoryAccess.serviceRunning'
-                  : 'connectorMarket.detail.memoryAccess.serviceStopped')}
-              </div>
-              {memoryHttp.running && <div>{memoryHttp.base_url}</div>}
-            </div>
-          )}
-          {localMemory && (
-            <div className="flex flex-col gap-1" data-testid="connector-market-memory-service" data-variant="local">
-              <strong>{t('connectorMarket.detail.memoryAccess.localService')}</strong>
-              <div>
-                {t(localMemory.supported === false
-                  ? 'connectorMarket.detail.memoryAccess.localUnsupported'
-                  : localMemory.configured
-                  ? 'connectorMarket.detail.memoryAccess.localConfigured'
-                  : 'connectorMarket.detail.memoryAccess.localUnconfigured')}
-              </div>
-            </div>
-          )}
         </DetailSection>
 
         {updatedAt && (

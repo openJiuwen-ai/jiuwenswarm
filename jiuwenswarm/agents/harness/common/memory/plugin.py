@@ -74,6 +74,11 @@ def memory_plugin_default_enabled() -> bool:
 async def system_memory_options(config: dict[str, Any]) -> dict[str, Any]:
     import asyncio
 
+    settings = get_jiuwen_builtin_config(config)
+    if uses_personal_memory_service() and not external_memory_enabled() and plugin_uses_local_memory(settings):
+        from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
+
+        return await local_memory_service.prepare(config, settings)
     return await asyncio.to_thread(resolve_memory_plugin_options, config)
 
 

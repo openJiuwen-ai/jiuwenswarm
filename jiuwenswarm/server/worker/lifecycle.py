@@ -18,6 +18,7 @@ from jiuwenswarm.server.worker.runtime_host import WorkerRuntime
 from jiuwenswarm.server.worker.signals import RuntimeSignalSink
 
 if TYPE_CHECKING:
+    from jiuwenswarm.extensions_v2.management import ExtensionManager
     from jiuwenswarm.server.worker.execution_host import WorkerExecutionHost
 
 logger = logging.getLogger(__name__)
@@ -280,7 +281,7 @@ async def _start_worker_runtime(
         raise RuntimeError("Runtime construction did not publish its cleanup owner")
     from jiuwenswarm.extensions_v2.assembly import install_extensions
 
-    await install_extensions(server)
+    assembly = await install_extensions(server)
     log_startup_stage("extensions_loaded")
     measurements.stage("extensions_v2_installed")
     runtime_bootstrap.bind_runtime_signals(server, signals)
@@ -317,7 +318,41 @@ async def _start_worker_runtime(
 
     runtime.spawn(recovery_loop(runtime.stop_event), name="group-organization-recovery")
     log_startup_stage("ready")
+    if assembly is not None:
+        runtime.spawn(_prepare_local_memory(assembly.manager), name="local-memory-prewarm")
     return runtime
+
+
+async def _prepare_local_memory(manager: ExtensionManager) -> None:
+    """Warm an enabled Local service without making Worker readiness depend on it."""
+    try:
+        from jiuwenswarm.common.memory_config import uses_personal_memory_service
+
+        if not uses_personal_memory_service():
+            return
+        if not any(record.package_id == "agent-memory" for record in manager.active_packages()):
+            return
+
+        from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+            get_jiuwen_builtin_config, resolve_jiuwen_memory_mode, supports_local_memory,
+        )
+        from jiuwenswarm.common.config import get_config
+
+        config = await asyncio.to_thread(get_config)
+        settings = get_jiuwen_builtin_config(config)
+        if resolve_jiuwen_memory_mode(settings) != "local":
+            return
+        if config.get("memory", {}).get("plugin", {}).get("default_enabled", True) is not True:
+            return
+        if not supports_local_memory():
+            logger.info("[Worker] Local memory prewarm skipped: Local support is unavailable")
+            return
+
+        from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
+
+        await local_memory_service.prepare(config, settings)
+    except Exception as exc:
+        logger.warning("[Worker] Local memory prewarm failed (%s); will retry on use", type(exc).__name__)
 
 
 async def _forward_team_pushes(server: WorkerExecutionHost) -> None:

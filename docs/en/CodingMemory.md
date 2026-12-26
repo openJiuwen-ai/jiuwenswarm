@@ -6,7 +6,22 @@ The built-in AgentServer plugin `agent-memory` handles Work and Code turns. Team
 
 Swarm automatically installs and loads this built-in package. It is hidden from the ordinary plugin list. Automatic memory defaults to on. Set `memory.plugin.default_enabled` for new sessions or use `/memory toggle memory_enabled` in the TUI for a session override.
 
-`turn.start` recalls once per turn; `prompt.compose` reuses the cache across model calls. Successful `turn.complete` queues capture. Provider schemas remain model tools. Disable waits for accepted captures and removes owned tools.
+On the first upgrade, Swarm backs up legacy `sdk`, `http`, or template-placeholder configurations, logs the backup path, and switches to Worker-managed Local. It preserves the old connection fields. New and upgraded configurations include `memory.builtin.jiuwen.transport_migrated: true`. Keep this marker so later edits to `mode` and `managed` survive restarts.
+
+Local requires an agent-memory version providing `local.swarm.SwarmLocalService`. If support is missing, the Worker skips prewarming and the session logs a dependency error while the conversation continues. Deployments can enable external HTTP with `JIUWEN_MEMORY_EXTERNAL_ENABLED=true`.
+
+```yaml
+memory:
+  builtin:
+    jiuwen:
+      mode: local
+      home: D:/JiuwenData/swarm-memory
+      managed: true
+```
+
+`managed: true` requires a dedicated home and allows Swarm to create or repair its installation binding. It also authorizes the plugin to save user prompts and final answers under the memory policy. Worker refuses to adopt an existing service or independent configuration. With `managed: false`, Swarm only releases its connection and lease at shutdown. Existing memory data is not migrated or deleted automatically. When enabled, the Worker prewarms Local in the background and does not wait for it before becoming ready; a failed prewarm is logged and can retry when memory is used.
+
+`turn.start` recalls once per turn; `prompt.compose` reuses the cache across model calls. Successful `turn.complete` queues capture. Provider schemas remain model tools. Disable waits for accepted captures and removes owned tools. Worker `server.end` completes before handlers are withdrawn; owned Local services clean up after ownership release, and shutdown verifies both the instance acknowledgement and actual process exit. On timeout the Worker kills its own surviving LocalServer through the original process handle and waits for exit. Forced termination can lose pending writes.
 
 `modes.code.memory.enabled` still controls the separate `ProjectMemoryRail`; the Portal option only controls its management page.
 
@@ -40,7 +55,7 @@ Work and Code use the same project key: the canonical path's directory name plus
 | Jiuwen project | `{root}/memory/{project_key}/MEMORY.md`, `daily_memory/YYYY-MM-DD.md` |
 | Jiuwen shadow index | `{root}/memory/.shadow/shadow.db` |
 
-`{root}` is `agent/memory/managed-http` under the Swarm data directory. Existing data from the built-in service is reused. Old SDK and external HTTP libraries are not automatically migrated or deleted.
+`{root}` is `agent/memory/managed-http` under the Swarm data directory. Existing data from the built-in service is reused. Old SDK and external HTTP data are not automatically migrated or deleted.
 
 ## Relationship to legacy memory
 

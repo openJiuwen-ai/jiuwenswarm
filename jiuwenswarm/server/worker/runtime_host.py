@@ -27,6 +27,7 @@ class WorkerRuntime:
     background_tasks: set[asyncio.Task] = field(default_factory=set)
     profile_prewarmer: Any = None
     idle_import: Any = None
+    _extensions_shutdown_started: bool = field(default=False, init=False, repr=False)
 
     def spawn(self, coroutine: Coroutine[Any, Any, Any], *, name: str) -> asyncio.Task:
         """Keep finite background notifications attached to this owner."""
@@ -51,10 +52,30 @@ class WorkerRuntime:
         try:
             await self._shutdown_owned_resources()
         finally:
-            registry_owner = getattr(self.server, "worker_callback_registry_owner", None)
-            if registry_owner is not None:
-                registry_owner.close()
-                await asyncio.shield(registry_owner.aclose())
+            try:
+                if not self._extensions_shutdown_started:
+                    await self._shutdown_extensions_and_memory()
+            finally:
+                registry_owner = getattr(self.server, "worker_callback_registry_owner", None)
+                if registry_owner is not None:
+                    registry_owner.close()
+                    await asyncio.shield(registry_owner.aclose())
+
+    async def _shutdown_extensions_and_memory(self) -> None:
+        self._extensions_shutdown_started = True
+        try:
+            from jiuwenswarm.extensions_v2.assembly import shutdown_extensions
+
+            await shutdown_extensions()
+        except Exception:
+            logger.exception("[Worker] extension shutdown failed; continuing resource cleanup")
+        finally:
+            from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
+
+            try:
+                await local_memory_service.close()
+            except Exception:
+                logger.exception("[Worker] Local memory shutdown failed; continuing resource cleanup")
 
     async def _shutdown_owned_resources(self) -> None:
         """Keep registry dispatch available until SDK teardown has settled."""
@@ -78,14 +99,11 @@ class WorkerRuntime:
                 logger.warning("[Worker] optional preparation stop failed: %s", result)
         await telemetry.unbind_runtime_observability()
         stop = getattr(self.server, "stop", None)
-        if callable(stop):
-            await stop()
         try:
-            from jiuwenswarm.extensions_v2.assembly import shutdown_extensions
-
-            await shutdown_extensions()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[Worker] extension v2 shutdown failed: %s", exc)
+            if callable(stop):
+                await stop()
+        finally:
+            await self._shutdown_extensions_and_memory()
         # A stopped server can still have queued persistence writes. Join both
         # stores before closing application owners or reporting shutdown done.
         from jiuwenswarm.server.runtime.session.session_history import flush_pending_writes as flush_history

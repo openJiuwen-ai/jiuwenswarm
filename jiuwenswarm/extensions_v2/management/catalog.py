@@ -319,6 +319,49 @@ def list_mine(
     return packages
 
 
+def list_builtin_packages(
+    roots: Sequence[tuple[Path, Mapping[str, Any]]],
+    active_records: Sequence[Any],
+    *,
+    install_dir: Path,
+) -> list[dict[str, Any]]:
+    """Project application-managed system packages into the installed list."""
+
+    store = _install_state(install_dir)
+    packages = []
+    seen: set[str] = set()
+    for root, _ in roots:
+        entry = entry_from_root(root)
+        if entry is None or entry.is_bundle or entry.package_id in seen:
+            continue
+        seen.add(entry.package_id)
+        packages.append(
+            _summary(
+                entry,
+                _builtin_state_index(entry, roots, active_records),
+                origin="preset",
+                store=store,
+                install_dir=install_dir,
+            )
+        )
+    return packages
+
+
+def _builtin_state_index(
+    entry: MarketEntry,
+    roots: Sequence[tuple[Path, Mapping[str, Any]]],
+    active_records: Sequence[Any],
+) -> StateIndex:
+    root = next((root for root, _ in roots if root.resolve() == entry.root.resolve()), entry.root)
+    record = next((item for item in active_records if item.package_id == entry.package_id), None)
+    active = record is not None and Path(record.root).resolve() == root.resolve()
+    return StateIndex(
+        active={entry.package_id: record} if active else {},
+        installed={entry.package_id: root},
+        roots={entry.package_id: (root,)},
+    )
+
+
 def find_entry(
     package_id: str,
     examples_dir: Path,
@@ -443,6 +486,8 @@ def project_detail(
     state: Any,
     *,
     install_dir: Path | None = None,
+    builtin_roots: Sequence[tuple[Path, Mapping[str, Any]]] = (),
+    active_records: Sequence[Any] = (),
 ) -> dict[str, Any]:
     """Return the detail payload for one package."""
 
@@ -450,6 +495,8 @@ def project_detail(
     if store is None:
         store = _install_state(_entry_install_dir(entry, build_state_index(state)))
     index = build_state_index(state, store)
+    if any(root.resolve() == entry.root.resolve() for root, _ in builtin_roots):
+        index = _builtin_state_index(entry, builtin_roots, active_records)
     display = _display(entry.document)
     installed = installed_version(index, entry.package_id)
     record = _record(store, entry.package_id, installed)

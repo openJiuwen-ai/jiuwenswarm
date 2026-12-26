@@ -25,7 +25,7 @@ from jiuwenswarm.agents.harness.common.memory.portal_registry import (
     provider_registry,
 )
 
-from jiuwenswarm.common.memory_config import is_memory_portal_enabled
+from jiuwenswarm.common.memory_config import external_memory_enabled, is_memory_portal_enabled
 from jiuwenswarm.common.memory_portal_endpoint import PortalEndpoint, publish_portal_endpoint
 from jiuwenswarm.enterprise import is_enterprise
 
@@ -137,18 +137,23 @@ class MemoryPortalService:
                         return {**result, "status": "disabled", "code": "not_enabled"}
                     local_operator = (
                         get_jiuwen_builtin_mode(config) == "local" and not is_enterprise()
+                        and not external_memory_enabled()
                     )
                     if local_operator:
-                        from jiuwen_memory_entry.local.home import resolve_home
                         from jiuwen_memory_entry.local.portal_agents import operator_url
+                        from .memory_local_service import local_memory_service, resolve_local_memory_home
 
                         agent_id = memory_provider_identity(config)["agent_id"]
-                        install_id = local_memory_install_id(get_jiuwen_builtin_config(config))
+                        settings = get_jiuwen_builtin_config(config)
+                        if self._managed_open is not None and settings.get("managed") is True:
+                            settings = await local_memory_service.prepare(config, settings)
+                        install_id = local_memory_install_id(settings)
                         if not install_id:
                             return {**result, "status": "unavailable", "code": "portal_unavailable"}
+                        home = resolve_local_memory_home(settings)
                         result["agent"] = agent_id
                         url = await asyncio.to_thread(
-                            operator_url, resolve_home(),
+                            operator_url, home,
                             target_install_id=install_id,
                             agent=agent_id,
                         )

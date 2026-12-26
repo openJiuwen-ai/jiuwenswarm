@@ -750,7 +750,7 @@ const TOGGLE_DEFS: ToggleDef[] = [
     key: "memory_enabled",
     label: "Memory",
     modes: ["agent", "code"],
-    getConfigPath: () => "Current session: agent-memory-plugin",
+    getConfigPath: () => "Current session: agent-memory",
     readValue: (p) => p.enabled,
   },
       // {

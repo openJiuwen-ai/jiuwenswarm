@@ -101,7 +101,7 @@ async def test_video_setup_failure_keeps_text_portal(tmp_path, monkeypatch, capl
         "globals": {"embedder_dim": 64}, "embedder": {"default": "hashing"},
         "extractor": {"default": "keyword"}, "llm": {"default": "echo"},
     }}
-    config = {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": options}}}
+    config = {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": {"mode": "http", **options}}}}
     try:
         address = manager.start(config, options)["base_url"]
         _, url = await managed.open_bundled_memory_portal(config)
@@ -134,7 +134,7 @@ async def test_personal_portal_models_persist_and_activate(tmp_path, monkeypatch
         "globals": {"embedder_dim": 64}, "embedder": {"default": "hashing"},
         "extractor": {"default": "keyword"}, "llm": {"default": "echo"},
     }}
-    config = {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": options}}}
+    config = {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": {"mode": "http", **options}}}}
     path = "/v1/portal-videos/settings"
     models = {
         name: {"model": name, "base_url": "https://example.invalid/v1",
@@ -273,6 +273,7 @@ async def test_work_http_video_tools_after_rail_init(tmp_path, monkeypatch):
     manager = managed.ManagedMemoryHttp()
     monkeypatch.setattr(managed, "managed_memory_http", manager)
     settings = {
+        "mode": "http",
         "agent_id": "video_agent",
         "session_id": "video_session",
         "sdk": {
