@@ -372,6 +372,9 @@ class TrajectoryRecordSink:
                 or bool(self._snapshot_pending)
                 or not self._frame_queue.empty()
             ):
+                # Waiting for work must not keep an idle session alive.
+                self._work_available.wait(timeout=max(0.001, flush_timeout))
+                self._work_available.clear()
                 self._writing.set()
                 try:
                     batch = self._take_batch(flush_timeout)
@@ -426,8 +429,6 @@ class TrajectoryRecordSink:
         self,
         timeout: float,
     ) -> list[tuple[OtlpSpanRecordLike | OtlpSpanSnapshotRecordLike, bool]]:
-        self._work_available.wait(timeout=max(0.001, timeout))
-        self._work_available.clear()
         self._wait_for_snapshot_coalescing(timeout)
         batch: list[tuple[OtlpSpanRecordLike | OtlpSpanSnapshotRecordLike, bool]] = []
         while len(batch) < self.settings.batch_size:
