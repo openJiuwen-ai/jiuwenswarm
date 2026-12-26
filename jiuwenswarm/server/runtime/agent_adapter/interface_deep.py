@@ -6948,8 +6948,7 @@ class JiuWenSwarmDeepAdapter:
 
         return roster, should_add_general_purpose
 
-    @staticmethod
-    def _build_mcp_server_config(entry: dict[str, Any]) -> McpServerConfig | None:
+    def _build_mcp_server_config(self, entry: dict[str, Any]) -> McpServerConfig | None:
         """Build McpServerConfig from a config entry, resolving ${VAR} placeholders.
 
         state.json stores placeholders, never real tokens. Here we inject a
@@ -6957,13 +6956,22 @@ class JiuWenSwarmDeepAdapter:
         entry name = MCP name) + os.environ, so the spawned stdio process /
         HTTP request gets real credentials while state.json stays secret-free.
 
-        server_id_scope="jiuwenswarm" produces a stable server_id so reload
-        doesn't re-register a duplicate MCP server (process leak).
+        Multi-tenant enterprise sessions scope ``server_id`` by tenant_key so
+        pooled MCP clients never collide across tenants. Manager-approved
+        ``delegate_user_identity`` entries are rewritten to route through
+        ``trust-proxy``.
         """
-        name = str(entry.get("name", "")).strip()
+        from jiuwenswarm.common.delegated_mcp import rewrite_delegated_mcp_entry
+        from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+        session_id = str(getattr(self, "_parent_session_id", "") or "")
+        effective_entry = rewrite_delegated_mcp_entry(entry, session_id=session_id)
+        name = str(effective_entry.get("name", "")).strip()
         resolver = build_mcp_credential_resolver(name)
+        tenant_key = TenantContext.current_tenant_key()
+        scope = f"jiuwenswarm_{tenant_key}" if tenant_key and tenant_key != "default" else "jiuwenswarm"
         return build_mcp_server_config(
-            entry, server_id_scope="jiuwenswarm", credential_resolver=resolver,
+            effective_entry, server_id_scope=scope, credential_resolver=resolver,
             resolve_node_launcher=True,
         )
 
@@ -7229,7 +7237,9 @@ class JiuWenSwarmDeepAdapter:
         register; return True so the connect handler's apply_mcp_change
         succeeds instead of raising "register rejected".
         """
-        entry = await asyncio.to_thread(get_mcp_server_config, name)
+        from jiuwenswarm.common.delegated_mcp import managed_name as is_managed_delegated_mcp
+
+        entry = None if is_managed_delegated_mcp(name) else await asyncio.to_thread(get_mcp_server_config, name)
         if entry is None and name.startswith("jwapp_"):
             return False
         if entry is None:
@@ -7493,6 +7503,12 @@ class JiuWenSwarmDeepAdapter:
             entry = await asyncio.to_thread(get_mcp_server_config, name)
             if entry and child.has_app_mcp_endpoint(name, entry):
                 continue
+            await child.unregister_mcp_by_name(name)
+            selected.discard(name)
+            changed = True
+        from jiuwenswarm.common.delegated_mcp import changed_connections as delegated_changed_connections
+
+        for name in delegated_changed_connections(child, selected & needed_set):
             await child.unregister_mcp_by_name(name)
             selected.discard(name)
             changed = True

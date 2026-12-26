@@ -68,7 +68,15 @@ def mcp_entity_to_server_entry(entity: dict[str, Any]) -> dict[str, Any] | None:
             template_id,
         )
         return None
-    normalized = copy.deepcopy(entry)
+    from jiuwenswarm.common.delegated_mcp import ManagerMcpEntry, valid_entry as valid_delegation
+
+    if not valid_delegation(entry):
+        logger.warning(
+            "[enterprise_mcp] invalid identity delegation template template_id=%s",
+            template_id,
+        )
+        return None
+    normalized = ManagerMcpEntry(copy.deepcopy(entry))
     normalized.pop("enabled", None)
     normalized["name"] = name
     transport = str(normalized.get("transport", "")).strip().lower()

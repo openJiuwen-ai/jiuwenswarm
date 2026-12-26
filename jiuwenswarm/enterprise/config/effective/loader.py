@@ -362,7 +362,8 @@ async def _fetch_slot_entities(
     template_ids: list[str],
 ) -> list[dict[str, Any]]:
     # 进程级 TTL/单飞缓存只给企业版；个人版每次直查，保持原路径。
-    if is_enterprise():
+    # MCP 模板变更（如开启/关闭用户身份委托或修改 aud/URL）需立刻生效。
+    if is_enterprise() and slot != TemplateRefSlot.MCP:
         entities = await _template_entity_cache.get_by_ids(slot, template_ids)
     else:
         entities = await db_queries.fetch_templates_by_slot(slot, template_ids)
