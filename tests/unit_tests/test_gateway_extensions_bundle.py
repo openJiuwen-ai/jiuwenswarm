@@ -25,12 +25,12 @@ def test_verifier_requires_a_frozen_process(monkeypatch):
         verifier.verify_gateway_extensions_bundle()
 
 
-def test_verifier_imports_plugin_only_modules(monkeypatch):
+def test_verifier_imports_every_registered_module(monkeypatch):
     monkeypatch.setattr(verifier.sys, "frozen", True, raising=False)
     imported = []
     monkeypatch.setattr(verifier, "import_module", imported.append)
     verifier.verify_gateway_extensions_bundle()
-    assert imported == list(verifier.PLUGIN_ONLY_MODULES)
+    assert imported == list(verifier.VERIFIED_MODULES)
 
 
 @pytest.mark.parametrize(
@@ -48,3 +48,14 @@ def test_plugin_only_modules_belong_to_the_installed_external_gateway():
         assert name.startswith("agent_gateway.")
         module = import_module(name)
         assert Path(module.__file__).resolve().is_relative_to(package_root)
+
+
+def test_lazy_namespace_modules_belong_to_jiuwenswarm():
+    # In-repo entries of the frozen bundle check (namespace-package modules
+    # lazily imported by path-loaded extensions) are owned by jiuwenswarm,
+    # not the external agent-gateway distribution; keep the two lists apart
+    # so the ownership guards above stay meaningful.
+    assert verifier.VERIFIED_MODULES == verifier.PLUGIN_ONLY_MODULES + verifier.LAZY_NAMESPACE_MODULES
+    for name in verifier.LAZY_NAMESPACE_MODULES:
+        assert name.startswith("jiuwenswarm.")
+        import_module(name)

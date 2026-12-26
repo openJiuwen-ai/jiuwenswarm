@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import sys
 import ctypes
+import logging
 import subprocess
 import traceback
 from pathlib import Path
@@ -107,6 +108,9 @@ def _dispatch_core_posix_command() -> str | None:
 
 _CORE_POSIX_HELPER_ERROR = _dispatch_core_posix_command() if __name__ == "__main__" else None
 
+# 调用方启动目录快照：仅在下方冻结门控块内被真实赋值（chdir 之前捕获）；非冻结
+# 或特殊清理/恢复路径保持 None，冻结重入分发块据此跳过 cwd 恢复。
+_ORIGINAL_CWD: str | None = None
 
 # frozen（PyInstaller 打包）模式下，macOS 双击 .app 启动时 cwd 为 "/"，
 # 导致 openjiuwen 的默认日志路径 "./logs/" 解析为 "/logs/"（只读）。
@@ -210,6 +214,17 @@ if _CONFIGURE_FROZEN_RUNTIME and _CORE_POSIX_HELPER_ERROR is None:
 
         configure_windows_npm_environment()
 
+    # Linux（麒麟 deb）：与 Windows 同约定，内置 Node 位于 <exe 目录>/runtime/node-runtime。
+    # 由独立打包仓的 build-linux-deb.sh 落地（安装态布局 electron/resources/
+    # backend/runtime/node-runtime/bin），浏览器技能与 MCP 子进程优先命中内置 Node 22。
+    elif sys.platform.startswith("linux"):
+        _node_bin = Path(sys.executable).resolve().parent / "runtime" / "node-runtime" / "bin"
+        if _node_bin.is_dir():
+            _old_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = (
+                f"{_node_bin}{os.pathsep}{_old_path}" if _old_path else str(_node_bin)
+            )
+
     # Windows: 防止 subprocess 弹出控制台窗口（console=False 编译时 git 等命令会弹出黑框）
     # Monkey-patch asyncio.create_subprocess_exec 和 subprocess.Popen，
     # 自动添加 CREATE_NO_WINDOW 标志
@@ -243,6 +258,11 @@ _DESKTOP_PREPARE_RUNTIME_WORKSPACE = "--desktop-prepare-runtime-workspace"
 _DESKTOP_INSTALL_EXTERNAL_CLI = "--desktop-install-external-cli"
 _DESKTOP_RESET_EXTERNAL_CLI_CONFIG = "--desktop-reset-external-cli-config"
 _DESKTOP_REMOVE_OFFICE_ADDINS = "--desktop-remove-office-addins"
+
+# 冻结体被当作解释器以 sys.executable 重入时，argv 携带的解释器开关一律剥掉：
+# 冻结态没有独立的解释器配置，这些开关均为无操作；不剥掉会让后续
+# script / -m / -c 分支全部失配，静默落入兜底退出。
+_IGNORED_INTERPRETER_FLAGS = frozenset({"-u", "-I", "-S", "-E", "-s", "-B", "-q", "-O", "-OO"})
 
 # 子进程 flag 集合，这些模式下需要将错误写入日志文件，
 # 因为 console=False 的 PyInstaller exe 在 Windows 上无法通过 stderr 捕获错误。
@@ -608,6 +628,31 @@ def _forward_to_ruff_binary(ruff_args: list[str]) -> int:
     return completed.returncode
 
 
+def _run_inline_code(code: str, extra_args: list[str]) -> int:
+    """Execute ``python -c`` style code inside the frozen interpreter.
+
+    core 的 code 工具(exec_cli)与 code_graph 预载以
+    [sys.executable, "-u", "-c", code] 重入；冻结态此前静默 return 0，
+    代码串根本没执行（表现为“成功但无输出、无副作用”）。
+
+    退出语义对齐真实 ``python -c``：SystemExit 原样上抛，经 main() 的
+    BaseException 通道传播后由解释器按原码退出（int 保值、None 为 0、
+    str 打印 stderr 后为 1）；普通异常打印 traceback 并返回 1。入口文件
+    契约禁止引用 SystemExit 名（test_exe_startup_error_reporting 钉住
+    import 期安全），勿改回显式 except SystemExit 分支。
+    """
+    sys.argv = ["-c", *extra_args]
+    namespace = {"__name__": "__main__", "__file__": "<string>", "__builtins__": __builtins__}
+    try:
+        exec(compile(code, "<string>", "exec"), namespace)
+    except BaseException as exc:
+        if not isinstance(exc, Exception):
+            raise
+        traceback.print_exc()
+        return 1
+    return 0
+
+
 def _ensure_stdio() -> None:
     """Rebind sys.stdout/stderr to real OS handles.
 
@@ -780,6 +825,21 @@ def _dispatch() -> int | None:
         return None
     # 子进程模式：argv 有任何参数（.py 脚本或 -m 等），不检查单实例锁
     if getattr(sys, "frozen", False) and len(sys.argv) >= 2:
+        while len(sys.argv) >= 2 and sys.argv[1] in _IGNORED_INTERPRETER_FLAGS:
+            sys.argv.pop(1)
+        if len(sys.argv) < 2:
+            return 0
+        # 恢复调用方工作目录（行评 207533809）：模块级 chdir 服务的是双击启动的
+        # 日志落盘契约；重入执行的是调用方代码，相对路径语义必须与原生解释器一致
+        # （cwd = 启动目录而非应用数据目录），故先于 -c/.py/-m 全部分支恢复。
+        if _ORIGINAL_CWD:
+            try:
+                os.chdir(_ORIGINAL_CWD)
+            except OSError:
+                pass
+        # -c 必须先于 .py 扫描判定：代码串本身可能以 .py 结尾，先扫描会误入 runpy。
+        if sys.argv[1] == "-c" and len(sys.argv) >= 3:
+            return _run_inline_code(sys.argv[2], sys.argv[3:])
         script_path = next((arg for arg in sys.argv[1:] if arg.endswith(".py") or arg.endswith(".pyw")), None)
         if script_path:
             import runpy
@@ -820,9 +880,17 @@ def _dispatch() -> int | None:
                 sys.argv = original_argv
             return 0
 
-        # 其他有参数的情况：直接执行，不检查单实例锁
-        # 例如 code 工具、browser tools 等
-        # 让子进程自己处理参数或报错
+        # 其他有参数的情况：未识别的重入形态。退出码保持 0 兼容旧行为，但必须在
+        # stderr 留痕——静默空转比报错难排查得多（bash 工具冻结态假成功即被
+        # 本分支吞掉：空输出、退出码 0、命令未执行）。冻结入口早于日志装配，
+        # logging.error 经 lastResort handler 落 stderr 且为纯消息文本
+        # （实测与原 print 字节一致），父进程 PIPE 仍可捕获（G.LOG.02）。
+        try:
+            logging.getLogger(__name__).error(
+                "[entry] unhandled frozen re-invocation: %r", sys.argv[1:]
+            )
+        except Exception:
+            pass
         return 0
 
     # 只有无参数时才检查单实例锁（双击启动桌面应用）

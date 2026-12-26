@@ -180,6 +180,29 @@ if (cdpPort > 0) {
   throw new Error('Electron must be started through launch.cjs with a valid loopback CDP port');
 }
 
+// Linux（麒麟 V10 arm64 实机验证）平台分支：mac/win 路径零改动。
+// - Mali GPU 渲染不稳：关硬件加速 + --disable-gpu；注意 --disable-gpu 之后禁止再配
+//   --disable-software-rasterizer，两个同加则 Chromium 无渲染后端（窗口缩放不自适应、分隔条拖不动）；
+// - 受限 /dev/shm 大页面崩溃：--disable-dev-shm-usage；
+// - /tmp 命名空间问题致子进程起不来：--no-zygote 且 TMPDIR 落用户数据目录；
+// - 打包删 chrome-sandbox 后 SUID sandbox 起不来：--no-sandbox 只能走命令行
+//   （Chromium 沙箱初始化早于 appendSwitch，在 JS 里加太晚），由启动器（launch.sh）传入，壳内不加。
+// 仅打包态生效：以上开关是麒麟目标环境的实机结论，普通发行版上的 Linux dev 保留
+// 默认渲染与 zygote 行为；dev 需复现目标环境时显式设 JW_LINUX_DESKTOP_SWITCHES=1。
+if (process.platform === 'linux' && (app.isPackaged || process.env.JW_LINUX_DESKTOP_SWITCHES === '1')) {
+  app.commandLine.appendSwitch('disable-gpu');
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch('disable-dev-shm-usage');
+  app.commandLine.appendSwitch('no-zygote');
+  const linuxTmpDir = path.join(userWorkspaceDir(), 'tmp');
+  try {
+    fsSync.mkdirSync(linuxTmpDir, { recursive: true });
+    process.env.TMPDIR = linuxTmpDir;
+  } catch (error) {
+    console.error('[electron] failed to prepare linux TMPDIR', error);
+  }
+}
+
 let mainWindow = null;
 let applicationPresentation = null;
 let tray = null;
@@ -267,10 +290,19 @@ function logStreamFor(name) {
   return fd;
 }
 
+// 打包态各服务的命令行标记：serviceCommand 以此启动冻结后端，孤儿收割的特征路
+// 以此识别“该服务自身”的进程——单一来源，两处不得漂移。
+const PACKAGED_SERVICE_FLAGS = {
+  web: '--desktop-run-web',
+  agent: '--desktop-run-agent',
+  gateway: '--desktop-run-gateway',
+  lifecycle: '--desktop-run-worker-lifecycle',
+  recovery: '--extension-recovery-sidecar',
+};
+
 function serviceCommand(name, extraArgs = []) {
   if (app.isPackaged) {
-    const flags = { web: '--desktop-run-web', agent: '--desktop-run-agent', gateway: '--desktop-run-gateway', lifecycle: '--desktop-run-worker-lifecycle', recovery: '--extension-recovery-sidecar' };
-    const flag = flags[name];
+    const flag = PACKAGED_SERVICE_FLAGS[name];
     if (!flag) throw new Error(`Unknown service name: ${name}`);
     return { command: backendExecutable(), args: [flag, ...extraArgs] };
   }
@@ -400,6 +432,8 @@ function spawnService(name, ports, extraArgs = []) {
     shell: false,
   });
   child.spawnEnvironment = env;
+  // 打包态记录该服务自身的命令行标记，供孤儿收割特征路收窄到本服务家族。
+  child.serviceFlag = app.isPackaged ? PACKAGED_SERVICE_FLAGS[name] : undefined;
   serviceProcesses.set(name, child);
   child.once('exit', (code, signal) => {
     if (intentionallyStoppedProcesses.delete(child)) return;
@@ -1087,7 +1121,76 @@ function waitForServiceTreeExit(child, timeoutMs) {
   });
 }
 
-async function terminateService(child) {
+// Linux 孤儿进程收割：打包冻结主进程把服务 fork 给子进程后自己退出，兄弟分叉 setsid
+// 脱离进程组后 process.kill(-pid) 覆盖不到（fork 实机表现：孤儿持内存登录态，下次启动
+// 跳过登录页）。两路收割：沿 /proc 进程树从 child.pid 向下递归；按命令行特征匹配。
+// 特征路要求 /proc environ 含本启动的 recoverySessionId，避免误杀 Python 桌面 / dev
+// 模式等同样使用该特征串的其他实例；environ 读不到时宁漏杀不误杀。
+//
+// 作用域（CR-11864-R2-001）：默认只收割 child 自己的家族——特征路收紧到该服务自身的
+// 命令行标记（child.serviceFlag，spawnService 注入）。若按 session 整族匹配，单服务
+// 终止（restartBackendServices 只停 gateway/agent、doctor 超时、服务异常退出清理）
+// 会连带杀掉 web/recovery 等没有自愈路径的兄弟服务。整族按 session 收割（sessionWide=true）
+// 仅允许 stopServices/forceStopServices 整机停机路径使用。
+function sweepLinuxServiceOrphans(child, sessionWide = false) {
+  if (process.platform !== 'linux') return;
+  if (!sessionWide && !child?.pid) return;
+  const familySignatures = child?.serviceFlag ? [child.serviceFlag] : [];
+  const signatures = sessionWide ? ['--desktop-run-', '--extension-recovery-sidecar'] : familySignatures;
+  const victims = new Set();
+  const ppids = new Map();
+  let entries = [];
+  try {
+    entries = fsSync.readdirSync('/proc').filter(name => /^\d+$/.test(name));
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const pid = Number(name);
+    let ppid = 0;
+    let cmdline = '';
+    try {
+      const stat = fsSync.readFileSync(`/proc/${name}/stat`, 'utf8');
+      ppid = Number(stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/)[1]);
+      cmdline = fsSync.readFileSync(`/proc/${name}/cmdline`, 'utf8').replace(/\0/g, ' ');
+    } catch {
+      continue;
+    }
+    ppids.set(pid, ppid);
+    if (!signatures.some(signature => cmdline.includes(signature))) continue;
+    try {
+      if (fsSync.readFileSync(`/proc/${name}/environ`, 'utf8').includes(recoverySessionId)) victims.add(pid);
+    } catch {
+      // environ 不可读（权限或 hidepid）：跳过该候选。
+    }
+  }
+  if (child?.pid) {
+    for (const [pid, ppid] of ppids) {
+      if (victims.has(pid)) continue;
+      let cursor = ppid;
+      for (let depth = 0; cursor && depth < 32; depth += 1) {
+        if (cursor === child.pid) {
+          victims.add(pid);
+          break;
+        }
+        cursor = ppids.get(cursor) || 0;
+      }
+    }
+    // child 本身由进程组信号负责，不重复杀。
+    victims.delete(child.pid);
+  }
+  for (const pid of victims) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch (error) {
+      if (error?.code !== 'ESRCH') {
+        console.warn(`[electron] failed to reap linux orphan process ${pid}`, error);
+      }
+    }
+  }
+}
+
+async function terminateServiceTree(child) {
   if (!child?.pid) return;
   if (!serviceTreeRunning(child)) {
     await child.frontDetachPromise;
@@ -1120,6 +1223,16 @@ async function terminateService(child) {
   await child.frontDetachPromise;
   if (!stopped && serviceTreeRunning(child)) {
     throw new Error(`Service tree ${child.pid} is still running after SIGKILL`);
+  }
+}
+
+async function terminateService(child) {
+  try {
+    await terminateServiceTree(child);
+  } finally {
+    // 进程组信号成功也可能留下 setsid 逃逸的孤儿子树（linux 分支内判定，其他平台空转）。
+    // 单服务 API：只收割 child 自己的家族，不触碰共享同一 session 的兄弟服务。
+    sweepLinuxServiceOrphans(child);
   }
 }
 
@@ -1172,13 +1285,19 @@ function stopServices() {
       }
     }
     serviceProcesses.clear();
+    // 整机停机兜底：按 session 整族再收割一次，覆盖逐 child 清理漏掉的 setsid 逃逸孤儿。
+    sweepLinuxServiceOrphans(null, /* sessionWide */ true);
     if (failure) throw failure;
   });
   return shutdownPromise;
 }
 
 function forceStopServices() {
-  for (const child of serviceProcesses.values()) signalServiceTree(child, 'SIGKILL');
+  for (const child of serviceProcesses.values()) {
+    signalServiceTree(child, 'SIGKILL');
+  }
+  // 整机停机：按 session 整族收割一次即可（linux 分支内判定，其他平台空转）。
+  sweepLinuxServiceOrphans(null, /* sessionWide */ true);
 }
 
 function requestShutdown(exitCode = 0) {
@@ -1206,17 +1325,52 @@ function resolveLogoSvg() {
 }
 
 function resolveIconPath() {
-  const bundledIcon = path.join(__dirname, process.platform === 'win32' ? 'logo.ico' : 'logo.icns');
+  // Linux 托盘/窗口图标取 PNG（X11 托盘对 ico/icns 无支持），png 缺失时退回 svg。
+  const bundledName = process.platform === 'win32' ? 'logo.ico'
+    : process.platform === 'linux' ? 'logo.png'
+    : 'logo.icns';
+  const bundledIcon = path.join(__dirname, bundledName);
   if (fsSync.existsSync(bundledIcon)) return bundledIcon;
-  const publicIcon = path.join(__dirname, '..', '..', 'web', 'frontend', 'public', process.platform === 'win32' ? 'logo.ico' : 'logo.icns');
-  if (fsSync.existsSync(publicIcon)) return publicIcon;
-  const fallback = path.join(__dirname, '..', '..', 'web', 'frontend', 'public', 'logo.ico');
+  const publicDir = path.join(__dirname, '..', '..', 'web', 'frontend', 'public');
+  const publicNames = process.platform === 'linux' ? ['logo.png', 'logo.svg'] : [bundledName];
+  for (const iconName of publicNames) {
+    const publicIcon = path.join(publicDir, iconName);
+    if (fsSync.existsSync(publicIcon)) return publicIcon;
+  }
+  const fallback = path.join(publicDir, 'logo.ico');
   return fsSync.existsSync(fallback) ? fallback : undefined;
 }
 
 function showAndMaximizeMainWindow() {
   if (quitRequested) return false;
   if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (process.platform === 'linux') {
+    // 已可见且未最小化只 focus：托盘双击会在 200ms 内触发两次唤起，重走 show 流程会闪。
+    if (mainWindow.isVisible() && !mainWindow.isMinimized()) {
+      mainWindow.focus();
+      return true;
+    }
+    // X11 remap 首帧画窗口背景色（与渲染进程出帧无关）：先零透明 show，等渲染器
+    // 双 RAF 出帧后再恢复不透明，250ms 超时兜底。无合成器的 ukui 仍会闪，已知限制。
+    mainWindow.setOpacity(0);
+    mainWindow.show();
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.maximize();
+    mainWindow.focus();
+    let opacityRestored = false;
+    const restoreOpacity = () => {
+      if (opacityRestored) return;
+      opacityRestored = true;
+      try {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setOpacity(1);
+      } catch { /* 恢复期间窗口可能已销毁 */ }
+    };
+    setTimeout(restoreOpacity, 250);
+    mainWindow.webContents
+      .executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+      .then(restoreOpacity, restoreOpacity);
+    return true;
+  }
   mainWindow.show();
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.maximize();
@@ -1237,6 +1391,8 @@ function ensureTray() {
       { label: '退出', click: () => requestShutdown(0) },
     ]));
     tray.on('double-click', showAndMaximizeMainWindow);
+    // Linux 托盘无 double-click 事件，单击左键唤回（右键仍弹菜单）。
+    if (process.platform === 'linux') tray.on('click', showAndMaximizeMainWindow);
     return true;
   } catch (error) {
     console.error('[electron] failed to create tray icon', error);
@@ -3515,6 +3671,14 @@ async function createMainWindow() {
       mainWindow.hide();
       return;
     }
+    if (process.platform === 'linux' && !quitRequested) {
+      // 叉号固定收托盘（不走 win32 的 ask/记住选择）；before-quit 已置 quitRequested，
+      // 真退出时此处放行，拦截与放行成对。
+      event.preventDefault();
+      if (ensureTray()) mainWindow.hide();
+      else mainWindow.minimize();
+      return;
+    }
     if (process.platform === 'win32' && !quitRequested) {
       event.preventDefault();
       if (closePromptPromise === null) {
@@ -3626,6 +3790,11 @@ async function startDesktopServices(webStartup) {
 }
 
 if (!app.requestSingleInstanceLock()) {
+  if (process.platform === 'linux') {
+    // app.quit() 是异步的：第二实例仍会整套启动窗口/托盘/后端并占用端口组；硬退出
+    // 不走 before-quit，也就不会让本实例的停机逻辑碰到主实例的后端进程。
+    process.exit(0);
+  }
   app.quit();
 } else {
   app.on('second-instance', () => {
@@ -3633,6 +3802,11 @@ if (!app.requestSingleInstanceLock()) {
     if (!mainWindow) return;
     if (applicationPresentation?.restore()) return;
     if (process.platform === 'win32') {
+      showAndMaximizeMainWindow();
+      return;
+    }
+    if (process.platform === 'linux') {
+      // 主窗口可能收在托盘里，复用唤回防闪屏路径。
       showAndMaximizeMainWindow();
       return;
     }

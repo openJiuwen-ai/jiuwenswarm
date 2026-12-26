@@ -41,6 +41,7 @@ BUILD_ELECTRON_PS1 = REPO_ROOT / "scripts" / "build-electron-exe.ps1"
 BUILD_MACOS_SH = REPO_ROOT / "scripts" / "build-macos.sh"
 BUILD_ELECTRON_SH = REPO_ROOT / "scripts" / "build-electron-exe.sh"
 BUILD_RUNTIMES_SH = REPO_ROOT / "scripts" / "build-runtimes.sh"
+JIUWENSWARM_SPEC = REPO_ROOT / "scripts" / "jiuwenswarm.spec"
 INSTALLER_PY_ISS = REPO_ROOT / "scripts" / "installer.iss"
 INSTALLER_ELECTRON_ISS = REPO_ROOT / "scripts" / "installer-electron.iss"
 ELECTRON_PACKAGE_JSON = (
@@ -841,6 +842,7 @@ def test_installers_use_versioned_shortcut_icon() -> None:
 
 RUNTIME_SH_FUNCTIONS = (
     "resolve_node_arch",
+    "resolve_node_platform",
     "node_runs",
     "resolve_node_dir",
     "copy_node_runtime",
@@ -848,12 +850,21 @@ RUNTIME_SH_FUNCTIONS = (
 
 
 def test_macos_runtime_bundling_impl_lives_only_in_shared_module() -> None:
-    """macOS 两条打包链路只准从 build-runtimes.sh 导入, 禁止复制实现。"""
+    """仓内两条打包链路(macOS DMG / macOS Electron)只准从 build-runtimes.sh
+    导入 node 运行时解析, 禁止复制实现。Linux deb 链路已拆至独立打包仓
+    (PR #11864 社区检视结论), 其消费侧同款钉桩随脚本迁出; 本文件仍钉住
+    build-runtimes.sh 的 Linux 分支存在性——外部 deb 脚本继续 source 该共享模块。"""
     module_source = _read(BUILD_RUNTIMES_SH)
     for fn in RUNTIME_SH_FUNCTIONS:
         assert re.search(rf"^{fn}\(\)", module_source, re.MULTILINE), (
             f"build-runtimes.sh 缺少 {fn}"
         )
+    assert re.search(r'Darwin\) echo "darwin"', module_source), (
+        "resolve_node_platform 缺少 Darwin 分支"
+    )
+    assert re.search(r'Linux\)\s+echo "linux"', module_source), (
+        "resolve_node_platform 缺少 Linux 分支(独立打包仓的麒麟 deb 脚本依赖)"
+    )
     for script in (BUILD_MACOS_SH, BUILD_ELECTRON_SH):
         source = _read(script)
         assert "build-runtimes.sh" in source, (
@@ -1051,4 +1062,203 @@ def test_electron_module_map_matches_python_entry_points() -> None:
     for service, module in expected.items():
         assert electron_map[service] == module, (
             f"{service} module drift: electron {electron_map[service]!r} vs pyproject {module!r}"
+        )
+
+
+def test_electron_linux_branch_carries_verified_shell_behaviors() -> None:
+    """壳的 linux 分支须齐备实机验证过的行为集,缺一即目标机静默回归。
+
+    逐项依据(均为受限 Linux 桌面环境实机验证结论,mac/win 路径不受影响):
+    - Chromium 开关:disable-gpu / disable-dev-shm-usage / no-zygote,TMPDIR 落数据目录,
+      仅打包态生效(dev 需显式 JW_LINUX_DESKTOP_SWITCHES=1,NT-11864-002:这些是麒麟
+      目标环境结论,普通发行版 Linux dev 不该被连坐);
+      且全文件不得以 appendSwitch 配 --disable-software-rasterizer(与 --disable-gpu
+      同加则 Chromium 无渲染后端,窗口缩放不自适应);--no-sandbox 只能由启动器走命令行;
+    - 图标解析 linux 取 logo.png(svg 兜底),托盘/窗口图标不再落到 ico/icns;
+    - 叉号收托盘且 quitRequested 放行真退出(拦截与放行成对,安装器 kill/注销 SIGTERM 不被吞);
+    - 托盘唤回防 X11 remap 首帧闪屏:零透明 show + 双 RAF 恢复不透明、250ms 兜底、已可见只 focus;
+    - 单实例锁失败 linux 硬退出(app.quit() 异步,第二实例会整套启动并占端口组);
+    - 孤儿进程收割:进程树递归 + 命令行特征;特征路默认收窄到本服务标记(单服务终止
+      不得连坐兄弟服务,CR-11864-R2-001),整族按 session 收割仅限整机停机路径,
+      且特征路始终以 recoverySessionId 认主,避免误杀 Python 桌面 / dev 模式等同特征实例。
+    """
+    source = _read(MAIN_CJS)
+
+    switches_block = _balanced_braces_block(
+        source,
+        "if (process.platform === 'linux' && (app.isPackaged || process.env.JW_LINUX_DESKTOP_SWITCHES === '1')) {",
+    )
+    for switch in ("disable-gpu", "disable-dev-shm-usage", "no-zygote"):
+        assert f"appendSwitch('{switch}')" in switches_block
+    assert "disableHardwareAcceleration()" in switches_block
+    assert "process.env.TMPDIR" in switches_block
+    assert "appendSwitch('no-sandbox'" not in source, (
+        "--no-sandbox must come from the launcher command line, not appendSwitch"
+    )
+    assert "appendSwitch('disable-software-rasterizer'" not in source, (
+        "--disable-gpu and --disable-software-rasterizer together leave no render backend"
+    )
+
+    icon_block = _balanced_braces_block(source, "function resolveIconPath(")
+    assert "'logo.png'" in icon_block
+    assert "process.platform === 'linux'" in icon_block
+
+    close_block = _balanced_braces_block(source, "mainWindow.on('close'")
+    linux_close = close_block[close_block.index("process.platform === 'linux'"):]
+    assert "ensureTray()" in linux_close and "mainWindow.hide()" in linux_close
+    assert "!quitRequested" in linux_close.split("process.platform === 'win32'")[0]
+
+    restore_block = _balanced_braces_block(source, "function showAndMaximizeMainWindow(")
+    assert "setOpacity(0)" in restore_block
+    assert "requestAnimationFrame" in restore_block
+    assert "setTimeout(restoreOpacity, 250)" in restore_block
+    assert "isVisible() && !mainWindow.isMinimized()" in restore_block
+
+    single_instance = source[source.index("requestSingleInstanceLock()"):]
+    single_instance = single_instance[: single_instance.index("} else {")]
+    assert "process.platform === 'linux'" in single_instance
+    assert "process.exit(0)" in single_instance
+
+    sweep_block = _balanced_braces_block(source, "function sweepLinuxServiceOrphans(")
+    assert "'--extension-recovery-sidecar'" in sweep_block
+    assert "recoverySessionId" in sweep_block
+    # CR-11864-R2-001:特征路默认收窄到 child.serviceFlag(本服务家族),整族按 session
+    # 收割(sessionWide)仅允许出现在整机停机路径;terminateService 是单服务 API
+    # (restartBackendServices / doctor 超时 / 服务异常退出清理复用),不得整族收割。
+    assert "function sweepLinuxServiceOrphans(child, sessionWide = false) {" in source
+    assert "child?.serviceFlag ? [child.serviceFlag] : []" in sweep_block
+    terminate_block = _balanced_braces_block(source, "async function terminateService(")
+    assert "sweepLinuxServiceOrphans(child)" in terminate_block
+    assert "sessionWide" not in terminate_block
+    stop_block = _balanced_braces_block(source, "function stopServices(")
+    assert "sweepLinuxServiceOrphans(null, /* sessionWide */ true)" in stop_block
+    force_block = _balanced_braces_block(source, "function forceStopServices(")
+    assert "sweepLinuxServiceOrphans(null, /* sessionWide */ true)" in force_block
+    assert "sweepLinuxServiceOrphans(child)" not in force_block
+
+
+def test_linux_orphan_sweep_never_targets_sibling_services() -> None:
+    """CR-11864-R2-001 守护:终止单个服务不得误杀同 session 的兄弟服务。
+
+    recoverySessionId 注入全部五类服务,特征路若只按 session 整族匹配,旧实现挂在
+    terminateService finally 的收割会在 restartBackendServices(只停 gateway/agent)时
+    连带杀掉无自愈路径的 web/recovery,doctor 超时清理时杀掉全部正在启动的后端。
+    钉住收窄链条:spawnService 给 child 记录 serviceFlag(打包态)-> serviceCommand
+    与 sweep 特征路共享 PACKAGED_SERVICE_FLAGS 单一来源 -> restartBackendServices /
+    runStartupDoctor 自身不调 sweep,其 terminateService 只走 child 家族路径。
+    """
+    source = _read(MAIN_CJS)
+
+    spawn_block = _balanced_braces_block(source, "function spawnService(")
+    assert (
+        "child.serviceFlag = app.isPackaged ? PACKAGED_SERVICE_FLAGS[name] : undefined"
+        in spawn_block
+    )
+
+    command_block = _balanced_braces_block(source, "function serviceCommand(")
+    assert "PACKAGED_SERVICE_FLAGS[name]" in command_block
+
+    flags_block = _balanced_braces_block(source, "const PACKAGED_SERVICE_FLAGS = {")
+    for flag in (
+        "--desktop-run-web",
+        "--desktop-run-agent",
+        "--desktop-run-gateway",
+        "--desktop-run-worker-lifecycle",
+        "--extension-recovery-sidecar",
+    ):
+        assert f"'{flag}'" in flags_block
+
+    restart_block = _balanced_braces_block(source, "async function restartBackendServices(")
+    assert "sweepLinuxServiceOrphans" not in restart_block
+    assert "sessionWide" not in restart_block
+
+    doctor_block = _balanced_braces_block(source, "function runStartupDoctor(")
+    assert "serviceFlag" not in doctor_block
+    assert "terminateService(child)" in doctor_block
+
+
+# ─── Linux(麒麟)冻结入口(deb 打包脚本已拆至独立打包仓, 脚本侧钉桩随迁) ──────
+
+
+def test_linux_frozen_entry_binds_bundled_node_runtime() -> None:
+    """Linux 冻结入口与 Windows 同约定:在 <exe 目录>/runtime/node-runtime 找内置 Node。"""
+    source = _read(EXE_ENTRY_PY)
+    assert 'elif sys.platform.startswith("linux"):' in source
+    linux_block = source[source.index('elif sys.platform.startswith("linux"):'):]
+    linux_block = linux_block[: linux_block.index("# Windows: 防止 subprocess")]
+    assert '"runtime" / "node-runtime" / "bin"' in linux_block
+    # deb 侧"运行时落位与该约定对齐(backend/runtime/node-runtime)"的脚本断言已随
+    # build-linux-deb.sh 迁至独立打包仓(tests/test_build_linux_deb_contract.py)。
+
+
+def test_frozen_entry_emulates_python_reinvocation() -> None:
+    """冻结体被当解释器重入的形态必须覆盖齐全,未覆盖形态不得纯静默。
+
+    core 以 sys.executable 当解释器重入冻结体:code 工具 [exe, -u, -c, code]、
+    code_graph 预载 [exe, -c, snippet]、进程组守护 [exe, -I, -S, helper.py, ...]、
+    personal_context [exe, helper.py, args...]。exe 入口的兜底 return 0 曾把所有
+    失配形态吞成"成功但没执行"(bash 工具冻结态假成功的根因),因此:
+    - 无操作解释器开关(-u/-I/-S 等)先剥掉,否则后续分支全部失配;
+    - -c 分支必须先于 .py 扫描(代码串可能以 .py 结尾);
+    - 兜底分支必须向 stderr 留痕,供父进程 PIPE 捕获定位;
+    - 被重入的辅助脚本必须随 spec 落盘(runpy 分支要求文件真实存在)。
+    """
+    source = _read(EXE_ENTRY_PY)
+    assert "_IGNORED_INTERPRETER_FLAGS" in source
+    assert 'sys.argv[1] == "-c"' in source
+    assert "_run_inline_code" in source
+    assert source.index("_run_inline_code(sys.argv[2]") < source.index('arg.endswith(".py")')
+    assert "unhandled frozen re-invocation" in source
+    # 行评 207533809:重入执行的是调用方代码,cwd 必须先恢复到启动目录(相对路径
+    # 语义与原生解释器一致),恢复点先于 -c/.py/-m 全部执行分支;_ORIGINAL_CWD
+    # 有模块级 None 默认值,非冻结/特殊清理路径引用不再 NameError。
+    assert "_ORIGINAL_CWD: str | None = None" in source
+    assert "os.chdir(_ORIGINAL_CWD)" in source
+    assert source.index("os.chdir(_ORIGINAL_CWD)") < source.index('sys.argv[1] == "-c"')
+
+    spec = _read(JIUWENSWARM_SPEC)
+    for helper in ("_posix_command.py", "_capacity_commit.py", "local_markdown.py"):
+        assert helper in spec, f"{helper} must be bundled as data for frozen re-invocation"
+
+
+def test_spec_excludes_cffi_distutils_shim() -> None:
+    """distutils 被排除时,cffi 的 distutils shim 必须一并排除,否则分析必崩。
+
+    上游启动性能优化把 setuptools/_distutils_hack/distutils/pkg_resources 排除,
+    但 cffi/_shimmed_dist_utils.py 有多条 `from distutils ...` 语句:第一条把
+    distutils 记成 ExcludedModule,第二条经 head 包重解析再进 PyInstaller 的
+    distutils 别名钩子,抛 'Target module "distutils" already imported as
+    "ExcludedModule"',Linux 构建在分析阶段直接失败(Windows 构建环境无
+    setuptools 时别名钩子提前返回,可能侥幸不崩)。该 shim 只服务 cffi 运行时
+    编译(ffiplatform/recompiler 的函数级懒 import),冻结包内是死代码,
+    排除后上游的启动优化在三个平台都保持原样。
+    """
+    spec = _read(JIUWENSWARM_SPEC)
+    assert '"distutils"' in spec, "upstream setuptools-family startup opt-out must stay"
+    assert '"cffi._shimmed_dist_utils"' in spec
+
+
+def test_spec_bundles_path_loaded_gateway_handlers() -> None:
+    """物理路径加载的 extension 懒 import 的 gateway handler 必须在 spec 显式收集。
+
+    extension loader 从磁盘打开 jiuwenswarm/extensions/*/extension.py,
+    PyInstaller 静态分析看不到其中的懒 import;jiuwenswarm.gateway 又不被
+    入口 import 图引用,漏收的 handler 会让冻结体 gateway 启动即崩
+    ModuleNotFoundError(bug #15:上游新增 speech extension 未同步 spec;
+    rea_setup_handlers 为同一形态的 bug #9)。本测试自动扫描全部 extension,
+    上游以后新增 handler 会先在这里报错,而不是烧一轮完整构建才发现。
+    """
+    pattern = re.compile(r"(?:from|import)\s+(jiuwenswarm\.gateway\.[\w.]+)")
+    handlers: set[str] = set()
+    for extension_py in sorted((REPO_ROOT / "jiuwenswarm" / "extensions").glob("*/extension.py")):
+        handlers.update(pattern.findall(extension_py.read_text(encoding="utf-8")))
+    # 防止 glob/正则退化导致空集合静默通过:两个已知 handler 必须被扫到。
+    assert "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers" in handlers
+    assert "jiuwenswarm.gateway.channel_manager.web.speech_handlers" in handlers
+
+    spec = _read(JIUWENSWARM_SPEC)
+    for handler in sorted(handlers):
+        assert f'"{handler}"' in spec, (
+            f"{handler} is lazily imported from a path-loaded extension; "
+            "add it to spec hiddenimports or the frozen gateway crashes at startup"
         )

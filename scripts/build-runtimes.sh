@@ -12,11 +12,26 @@
 NODE_VERSION="${NODE_VERSION:-${NODE_DEFAULT_VERSION:-v22.11.0}}"
 BUNDLE_NODE="${BUNDLE_NODE:-1}"   # 0=跳过内置 node
 
-# 返回构建机的 Node 架构名。M 系列(arm64) 优先；Intel 回退 x64。
+# 返回构建机的 Node 架构名（nodejs.org 发行命名）。mac M 系列与 Linux aarch64
+# 同归 arm64；Intel/amd 归 x64。
 resolve_node_arch() {
   case "$(uname -m)" in
-    arm64) echo "arm64" ;;
-    *)     echo "x64"   ;;
+    arm64|aarch64) echo "arm64" ;;
+    x86_64)        echo "x64"   ;;
+    *)             echo "x64"   ;;
+  esac
+}
+
+# 返回构建机的 Node 平台名（nodejs.org 发行命名）。Linux 打包链路（麒麟 deb）
+# 与 macOS 两条链路共用本函数；其他平台直接报错，避免下载不存在的发行包。
+resolve_node_platform() {
+  case "$(uname -s)" in
+    Darwin) echo "darwin" ;;
+    Linux)  echo "linux"  ;;
+    *)
+      printf 'Error: unsupported build platform for Node runtime: %s\n' "$(uname -s)" >&2
+      return 1
+      ;;
   esac
 }
 
@@ -44,11 +59,12 @@ resolve_node_dir() {
   if node_runs "$vendored"; then
     echo "$vendored"; return
   fi
-  local arch dir url
+  local arch platform dir url
   arch="$(resolve_node_arch)"
+  platform="$(resolve_node_platform)" || return 1
   dir="$vendored"
-  printf 'Downloading Node %s (%s) from nodejs.org...\n' "$NODE_VERSION" "$arch" >&2
-  url="https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-darwin-${arch}.tar.gz"
+  printf 'Downloading Node %s (%s-%s) from nodejs.org...\n' "$NODE_VERSION" "$platform" "$arch" >&2
+  url="https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-${platform}-${arch}.tar.gz"
   mkdir -p "$PROJECT_ROOT/vendor"
 
   # 先把 tarball 下载、解压到临时目录，校验 bin/node 可执行后，
@@ -56,7 +72,7 @@ resolve_node_dir() {
   local tmpdir staged tarball
   tmpdir="$(mktemp -d)"
   tarball="$tmpdir/node.tar.gz"
-  staged="$tmpdir/node-${NODE_VERSION}-darwin-${arch}"
+  staged="$tmpdir/node-${NODE_VERSION}-${platform}-${arch}"
 
   if ! curl -fL "$url" -o "$tarball"; then
     rm -rf "$tmpdir"
