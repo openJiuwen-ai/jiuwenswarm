@@ -77,7 +77,8 @@ import { useSkillToasts } from './useSkillToasts';
 import { useHubMarketplace, type MarketplaceSubView } from './useHubMarketplace';
 import { isEnterprise } from '../../edition';
 import { useEnterpriseContext } from '../../services/enterpriseContext';
-import { stageSkillZip } from '../../services/enterpriseSkillUpload';
+import { uploadEnterpriseAssetZipDirect } from '../../features/workspaceAssets/controlPlaneBridge';
+import { managerAuthenticatedFetch } from '../../auth/manager/authSession';
 import {
   SKILL_UPLOAD_TIMEOUT_MS,
   uploadWithProgress,
@@ -955,15 +956,6 @@ export function SkillPanel({
     }
   }, []);
 
-  const confirmEnterpriseOverwrite = useCallback(
-    (message: string) =>
-      new Promise<boolean>((resolve) => {
-        overwriteResolverRef.current = resolve;
-        setOverwritePrompt(message);
-      }),
-    [],
-  );
-
   const resolveOverwritePrompt = useCallback((confirmed: boolean) => {
     const resolve = overwriteResolverRef.current;
     overwriteResolverRef.current = null;
@@ -1119,18 +1111,54 @@ export function SkillPanel({
     [discardTempFile, importSkillPackage, uploadTempFile],
   );
 
-  /** 企业版：把 ZIP 落到当前会话 uploads/ 后直接安装。 */
+  /** 企业版：直传控制面 /manager-api/v1/workspace-assets/upload，绕过 agent-gateway。 */
   const handleEnterpriseSkillUpload = useCallback(
-    (file: File) =>
-      importSkillPackage(
-        file,
-        (picked) => stageSkillZip(webRequest, picked, sessionId, {
-          onProgress: setUploadProgress,
-          signal: uploadAbortRef.current?.signal,
-        }),
-        confirmEnterpriseOverwrite,
-      ),
-    [confirmEnterpriseOverwrite, importSkillPackage, sessionId],
+    async (file: File) => {
+      if (actionTarget) return;
+      uploadAbortRef.current?.abort();
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
+      setActionTarget('upload');
+      setMessage(null);
+      setMessageType(null);
+      setUploadMeta({ fileName: file.name, sizeMb: (file.size / (1024 * 1024)).toFixed(1) });
+      setUploadProgress({ stage: 'uploading', percent: 0 });
+      try {
+        setUploadProgress({ stage: 'installing' });
+        const result = await uploadEnterpriseAssetZipDirect({
+          assetType: 'skill',
+          file,
+          filename: file.name,
+          fetcher: (input, init) =>
+            managerAuthenticatedFetch(input, { ...init, signal: controller.signal }),
+        });
+        const uploadedName =
+          typeof result.asset_id === 'string' && result.asset_id
+            ? result.asset_id
+            : file.name;
+        setUploadProgress(null);
+        setUploadMeta(null);
+        showMessage('success', t('skills.messages.imported', { name: uploadedName }));
+        await fetchSkills();
+      } catch (error) {
+        const err = error as { name?: string; code?: string };
+        if (err?.name === 'AbortError' || err?.code === 'REQUEST_ABORTED') {
+          if (controller.signal.aborted) return;
+          showMessage('error', t('skills.errors.uploadInterrupted'));
+          return;
+        }
+        console.error(error);
+        showErrorToast(error, 'skills.errors.importFailedHint');
+      } finally {
+        if (uploadAbortRef.current === controller) {
+          uploadAbortRef.current = null;
+        }
+        setUploadProgress(null);
+        setUploadMeta(null);
+        setActionTarget(null);
+      }
+    },
+    [actionTarget, fetchSkills, showErrorToast, showMessage, t],
   );
 
   /** 知识转技能：先上传文件到临时目录（如有），再通过 WebSocket 调用 skills.create_from_knowledge */
