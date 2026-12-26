@@ -91,10 +91,12 @@ async def test_socket_pong_survives_business_frame_then_blocked_loop(transport, 
         _install_heartbeat_fast_path(worker, beat)
         await peer.send({"kind": "wire", "id": "first"})
         assert (await worker.recv())["id"] == "first"
+        blocked = threading.Event()
         received = threading.Event()
 
         async def exchange():
-            await asyncio.sleep(0.05)
+            await asyncio.to_thread(blocked.wait, 2.0)
+            assert blocked.is_set(), "business loop did not enter blocking work"
             await peer.send({"kind": "wire", "id": "queued"})
             await peer.send({"kind": KIND_HEARTBEAT})
             reply = await asyncio.wait_for(peer.recv(), 1)
@@ -102,8 +104,8 @@ async def test_socket_pong_survives_business_frame_then_blocked_loop(transport, 
             return reply
 
         async def blocking_work():
-            time.sleep(0.3)
-            assert received.is_set(), "pong must arrive before the business loop resumes"
+            blocked.set()
+            assert received.wait(2.0), "pong must arrive before the business loop resumes"
 
         async def innocent_work():
             await asyncio.sleep(0.5)
