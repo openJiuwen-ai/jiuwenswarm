@@ -1357,6 +1357,12 @@
   mask: url('../../assets/agent-management/agent-skill.svg') no-repeat center / contain;
 }
 
+.chat-composer-suggestion__slash-icon--arg::before {
+  content: '›';
+  font-size: 14px;
+  line-height: 16px;
+}
+
 .chat-composer-suggestion__source {
   max-width: 24%;
   overflow: hidden;

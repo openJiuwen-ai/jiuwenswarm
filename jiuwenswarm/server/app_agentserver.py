@@ -224,6 +224,53 @@ def _start_team_store_before_traffic() -> None:
     get_team_store_actor()
 
 
+async def _start_skill_publish_before_traffic() -> None:
+    """Prepare the shared Skill tables independently of team storage."""
+    from jiuwenswarm.common.edition import is_enterprise
+
+    if not is_enterprise():
+        return
+    try:
+        from jiuwenswarm.server.runtime.marketplace.asset_publish_context import PublishContextError, publish_auth_mode
+
+        try:
+            mode = publish_auth_mode()
+        except PublishContextError:
+            mode = None
+        if mode != "keycloak":
+            logger.error("Enterprise Skill publishing requires TEAM_SKILLS_HUB_AUTH_MODE=keycloak")
+            return
+
+        from sqlalchemy.exc import SQLAlchemyError
+        from jiuwenswarm.server.runtime.marketplace.asset_publish_tables import (
+            PublishSchemaError,
+            initialize_publish_tables,
+        )
+
+        try:
+            await initialize_publish_tables()
+        except PublishSchemaError:
+            logger.error(
+                "Skill publish schema unavailable. Check GATEWAY_DB_NAME and "
+                "follow the MariaDB upgrade guide before restarting AgentServer."
+            )
+        except (SQLAlchemyError, ConnectionError, TimeoutError) as exc:
+            args = getattr(getattr(exc, "orig", exc), "args", ())
+            logger.error(
+                "Skill publish database initialization failed (%s, errno=%s). "
+                "Check GATEWAY_DB_NAME, connectivity and DDL permissions. See the MariaDB upgrade guide.",
+                type(exc).__name__, args[0] if args and isinstance(args[0], int) else "-",
+            )
+    except Exception as exc:
+        # Keep AgentServer available without logging exception text, SQL or credentials.
+        from jiuwenswarm.common.log_exception import _exception_stack
+
+        logger.error(
+            "Unexpected Skill publish startup failure (%s)\n%s",
+            type(exc).__name__, "".join(_exception_stack(exc.__traceback__)),
+        )
+
+
 async def _start_front_http(front: AgentServerFront, *, websocket_ready: bool) -> None:
     """Allow optional HTTP failure only when Front already serves WebSocket."""
     from jiuwenswarm.server.agent_http_server import start_http_if_enabled
@@ -472,6 +519,7 @@ async def _run(host: str, port: int) -> None:
 
     try:
         await asyncio.to_thread(_start_team_store_before_traffic)
+        await _start_skill_publish_before_traffic()
         from jiuwenswarm.server.startup_switches import (
             http_mtls_required,
             resolve_websocket_enabled,
@@ -831,7 +879,7 @@ def main() -> None:
 
     # AgentServer 用到 openjiuwen_runtime 时会让它按默认配置在进程工作目录下建
     # deployment_service.log。先告诉它日志写到哪，这一步要排在最前面。
-    configure_openjiuwen_runtime_logging()
+    configure_openjiuwen_runtime_logging(service="server")
     parser = argparse.ArgumentParser(
         prog="jiuwenswarm-agentserver",
         description="Start JiuwenSwarm AgentServer (standalone process for Gateway to connect).",

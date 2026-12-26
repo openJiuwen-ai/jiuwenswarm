@@ -52,19 +52,23 @@ def test_legal_first_token_still_uses_decoder_and_recovers(prefix: str):
 
 
 def test_large_sdk_representation_finishes_within_deadline():
-    # Run separately so the deadline also catches a blocked sanitizer worker.
+    # Measure the redaction itself after imports, and bound the child lifetime.
     script = r'''
+from time import perf_counter
 from jiuwenswarm.common import utils
 fragment = "TopLogprob(token='piece', bytes=[65, 66], logprob=-0.12345678901234568, top_logprobs=[TopLogprob(bytes=[67, 68])]), metadata=[{'value': 1}], "
 text = "content=[" + fragment * 18000 + "] complete-tail"
 assert 2_400_000 < len(text) < 2_700_000
+start = perf_counter()
 result = utils._sanitize_log_text(text)
+elapsed = perf_counter() - start
+assert elapsed < 10, f"Redaction took {elapsed:.2f} seconds"
 assert result.count("bytes=[65,66]") == 18000
 assert result.count("bytes=[67,68]") == 18000
 assert result.count("logprob=-0.12345678901234568") == 18000
 assert result.endswith("] complete-tail")
 '''
-    subprocess.run([sys.executable, "-c", script], check=True, timeout=10, capture_output=True, text=True)
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=75, capture_output=True, text=True)
 
 
 @pytest.mark.parametrize("fragment_count", [1100, 10000])

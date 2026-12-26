@@ -10,7 +10,7 @@ elements and gated by the config source. Shared tool factories use
 * ``swarm.skill_retrieval`` — session capability search and Skill directory browsing.
 * ``swarm.user_todos`` — the personal todo tool.
 * ``swarm.video`` — the video-understanding tool (``models.video`` gated).
-* ``swarm.image_gen`` — the image-generation tool (``IMAGE_GEN_API_KEY`` gated).
+ * ``swarm.image_gen`` — the image-generation tool (``models.image_gen`` gated).
 * ``swarm.video_gen`` — the video-generation tools (``models.video`` gated).
 * ``swarm.visual_gen`` — the image-generation tool (Visual processing config gated).
 * ``swarm.xiaoyi_phone`` — the xiaoyi phone tools (channel-switch gated).
@@ -45,14 +45,14 @@ from jiuwenswarm.agents.harness.common.a4p.runtime import is_a4p_preauthorizatio
 from jiuwenswarm.agents.harness.common.tools.a4p_tools import (
     get_tools as get_a4p_tools,
 )
-from jiuwenswarm.agents.harness.common.tools.image_tools import generate_image
+from jiuwenswarm.agents.harness.common.tools.image_tools import (
+    create_generate_image_tool,
+    resolve_image_gen_runtime_config,
+)
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
-    apply_audio_model_config_from_yaml,
-    apply_image_gen_model_config_from_yaml,
-    apply_video_model_config_from_yaml,
-    apply_vision_model_config_from_yaml,
     complete_multimodal_model_configured,
     multimodal_model_enabled,
+    resolve_multimodal_connection,
 )
 from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import (
     SkillRetrievalToolkit,
@@ -62,7 +62,10 @@ from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import (
 from jiuwenswarm.agents.harness.common.tools.skill_toolkits import SkillToolkit
 from jiuwenswarm.agents.harness.common.tools.symphony_toolkits import SymphonyToolkit
 from jiuwenswarm.agents.harness.common.tools.user_todo_tool import get_decorated_tools
-from jiuwenswarm.agents.harness.common.tools.video_tools import video_understanding
+from jiuwenswarm.agents.harness.common.tools.video_tools import (
+    create_video_understanding_tool,
+    resolve_video_runtime_config,
+)
 from jiuwenswarm.agents.harness.common.tools.video_gen_tools import (
     generate_video,
     check_video_status,
@@ -276,22 +279,17 @@ def _parse_int(value: Any, default: int) -> int:
 def vision_model_config_params(config: dict[str, Any]) -> dict[str, Any]:
     """Return ``VisionModelConfig`` constructor kwargs, or {} when unconfigured.
 
-    Requires a dedicated ``models.vision`` key and a complete ``VISION_*`` env
-    mapping after applying the yaml config (mirrors the single-agent build).
+    Requires a dedicated complete ``models.vision`` connection in resolved config.
     """
     if not (
         multimodal_model_enabled(config, "vision")
         and complete_multimodal_model_configured(config, "vision")
     ):
         return {}
-    apply_vision_model_config_from_yaml(config)
-    api_key = str(os.getenv("VISION_API_KEY", "")).strip()
-    base_url = str(
-        os.getenv("VISION_BASE_URL") or os.getenv("VISION_API_BASE") or ""
-    ).strip()
-    model_name = str(
-        os.getenv("VISION_MODEL") or os.getenv("VISION_MODEL_NAME") or ""
-    ).strip()
+    resolved = resolve_multimodal_connection(config, "vision")
+    api_key = resolved["api_key"]
+    base_url = resolved["api_base"]
+    model_name = resolved["model_name"]
     if not api_key or not base_url or not model_name:
         return {}
     return {
@@ -313,21 +311,14 @@ def audio_model_config_params(config: dict[str, Any]) -> dict[str, Any]:
     """Return ``AudioModelConfig`` constructor kwargs, or {} when incomplete."""
     if not audio_dedicated_configured(config):
         return {}
-    apply_audio_model_config_from_yaml(config)
-    api_key = str(os.getenv("AUDIO_API_KEY", "")).strip()
-    base_url = str(
-        os.getenv("AUDIO_BASE_URL") or os.getenv("AUDIO_API_BASE") or ""
-    ).strip()
+    resolved = resolve_multimodal_connection(config, "audio")
+    api_key = resolved["api_key"]
+    base_url = resolved["api_base"]
+    audio_model_name = resolved["model_name"]
     if not api_key or not base_url:
         return {}
-    transcription_model = str(
-        os.getenv("AUDIO_TRANSCRIPTION_MODEL") or os.getenv("AUDIO_MODEL_NAME") or "",
-    ).strip()
-    question_answering_model = str(
-        os.getenv("AUDIO_QUESTION_ANSWERING_MODEL")
-        or os.getenv("AUDIO_MODEL_NAME")
-        or "",
-    ).strip()
+    transcription_model = audio_model_name
+    question_answering_model = audio_model_name
     config_kwargs: dict[str, Any] = {
         "api_key": api_key,
         "base_url": base_url,
@@ -441,6 +432,14 @@ def _build_user_todo_tools() -> list[Any]:
         return []
 
 
+def _swarm_tool_owner_id(ctx: SwarmBuildContext) -> str | None:
+    owner_id = (
+        getattr(ctx, "member_card_id", None)
+        or getattr(ctx, "session_id", None)
+    )
+    return str(owner_id) if owner_id else None
+
+
 def _build_video_tools(ctx: SwarmBuildContext) -> list[Any]:
     """Build the video understanding tool when ``models.video`` is complete."""
     config = ctx.config or {}
@@ -449,21 +448,25 @@ def _build_video_tools(ctx: SwarmBuildContext) -> list[Any]:
         and complete_multimodal_model_configured(config, "video")
     ):
         return []
-    apply_video_model_config_from_yaml(config)
-    video_api_key = str(os.getenv("VIDEO_API_KEY", "")).strip()
-    video_api_base = str(os.getenv("VIDEO_API_BASE", "")).strip()
-    video_model_name = str(os.getenv("VIDEO_MODEL_NAME", "")).strip()
-    if not video_api_key or not video_api_base or not video_model_name:
+    runtime_config = resolve_video_runtime_config(config)
+    if runtime_config is None:
         return []
-    return _mark_stateless([video_understanding])
+    return [create_video_understanding_tool(
+        runtime_config,
+        agent_id=_swarm_tool_owner_id(ctx),
+    )]
 
 
 def _build_image_gen_tools(ctx: SwarmBuildContext) -> list[Any]:
     """Build the image-generation tool when ``models.image_gen`` is configured."""
-    apply_image_gen_model_config_from_yaml(ctx.config or {})
-    if not os.getenv("IMAGE_GEN_API_KEY"):
+    config = ctx.config or {}
+    runtime_config = resolve_image_gen_runtime_config(config)
+    if runtime_config is None:
         return []
-    return _mark_stateless([generate_image])
+    return [create_generate_image_tool(
+        runtime_config,
+        agent_id=_swarm_tool_owner_id(ctx),
+    )]
 
 
 def _build_video_gen_tools(ctx: SwarmBuildContext) -> list[Any]:
@@ -598,7 +601,7 @@ def build_video_tools(params: dict[str, Any], ctx: SwarmBuildContext) -> list[An
 @harness_element(
     kind=ElementKind.TOOL,
     name=IMAGE_GEN,
-    description="Image-generation tool (built only when IMAGE_GEN_API_KEY is set).",
+    description="Image-generation tool (built only when models.image_gen is configured).",
 )
 def build_image_gen_tools(params: dict[str, Any], ctx: SwarmBuildContext) -> list[Any]:
     """Build the whitelist-filtered image-generation tools."""

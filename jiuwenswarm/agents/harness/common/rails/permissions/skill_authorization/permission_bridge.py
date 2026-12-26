@@ -8,6 +8,7 @@ from typing import Any
 
 from agent_shield.tool_permission import get_permission_manager
 from openjiuwen.harness.security.permission_checks import check_tool_permission
+from openjiuwen.harness.rails.skills.skill_authorization_rail import MAIN_AGENT_SCOPE_ID
 from openjiuwen.harness.rails.skills.skill_lifecycle_events import (
     SKILL_AUTHORIZATION_GATE_HANDLED_KEY,
 )
@@ -57,10 +58,19 @@ class SkillAuthorizationPermissionRail(JiuwenSwarmPermissionInterruptRail):
     def set_skill_scope_resolver(self, resolver) -> None:
         self._skill_scope_resolver = resolver
 
-    @contextmanager
     def skill_check_context(self, ctx):
         resolver = getattr(self, "_skill_scope_resolver", None)
-        token = _SCOPE.set(resolver(ctx) if resolver else None)
+        return self._bind_skill_scope(resolver(ctx) if resolver else None)
+
+    def preflight_context(self, session_id: str):
+        # Only the interactive leader owns the A4P tool. Its before-tool scope has already ended.
+        scope = (session_id, MAIN_AGENT_SCOPE_ID) if getattr(self, "_skill_scope_resolver", None) else None
+        return self._bind_skill_scope(scope)
+
+    @staticmethod
+    @contextmanager
+    def _bind_skill_scope(scope):
+        token = _SCOPE.set(scope)
         try:
             yield
         finally:

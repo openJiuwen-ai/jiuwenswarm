@@ -222,6 +222,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     # 传输直接按 ASSET_UPLOAD_FAILED 契约码拒绝（见 features/assetTransfer）。
     ("assets.export", "POST", "/assets/export"),
     ("assets.import", "POST", "/assets/import"),
+    ("assets.stage_url", "POST", "/assets/actions/stage-url"),
     ("schedule.check_config", "GET", "/schedule/config"),
     ("schedule.update_config", "PATCH", "/schedule/config"),
     ("schedule.list", "GET", "/schedule/tasks"),

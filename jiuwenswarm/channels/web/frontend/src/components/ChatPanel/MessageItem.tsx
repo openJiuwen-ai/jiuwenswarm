@@ -73,6 +73,7 @@ import { executeDesktopSave, type DesktopSaveApiResult } from '../../utils/deskt
 import { FileIcon } from '../FileIcon';
 import { isEnterprise } from '../../edition';
 import { fileDownloadHead, prepareFileDownload } from '../../services/fileDownload';
+import { isManagerLoginRedirectPending } from '../../auth/manager/authSession';
 import { useAgentCatalogStore } from '../../stores/agentCatalogStore';
 import skillPackageIcon from '../../assets/skill.svg';
 import { webRequest } from '../../services/webClient';
@@ -1951,7 +1952,10 @@ export function FileDownloadList({
       return;
     }
     if (file.download_url && isEnterprise() && !(await prepareFileDownload(file.download_url))) {
-      window.alert(t('artifacts.downloadFailed', { name: file.name }));
+      // 会话失效已跳转登录页并带过期提示，这里不再弹检查网络的误导文案。
+      if (!isManagerLoginRedirectPending()) {
+        window.alert(t('artifacts.downloadFailed', { name: file.name }));
+      }
       return;
     }
 

@@ -1724,3 +1724,11 @@ test('expert upload installs route queued settles back to the dialog (#8103)', (
   assert.match(settleSlice, /await failQueuedUploadInstall\(job, friendly, uncertain\);/);
   assert.match(settleSlice, /setUploadDialogOpen\(false\);\s*\n\s*setGroupUploadDialogOpen\(false\);\s*\n\s*await loadCatalog\(\);/);
 });
+
+test('agent editor hides third-party harness option in enterprise edition', () => {
+  assert.match(agentEditorSource, /import \{ isEnterprise \} from '\.\.\/\.\.\/edition';/);
+  assert.match(
+    agentEditorSource,
+    /\{!isEnterprise\(\) \? \([\s\S]*?data-testid="agent-editor-external-harness"[\s\S]*?\) : null\}/,
+  );
+});

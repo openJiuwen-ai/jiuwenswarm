@@ -568,7 +568,6 @@ async def test_portal_open_recovers_registration_without_restarting_memory(manag
     started = manager.start({}, {})
     monkeypatch.setattr(managed, "managed_memory_http", manager)
     monkeypatch.setattr(managed, "supports_managed_memory_portal", lambda: True)
-    monkeypatch.setattr(managed, "_bundled_memory_plugin_settings", lambda host: ({}, {}))
     monkeypatch.setattr(plugin, "resolve_memory_plugin_options", lambda *args: started)
     requests = []
 

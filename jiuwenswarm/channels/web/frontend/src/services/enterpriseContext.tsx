@@ -22,6 +22,8 @@ export type EnterpriseAgentContext = {
   allow_skill_publish?: boolean;
   /** 当前 Agent 配置模板是否允许自定义连接器；旧 Manager 缺省按 false */
   allow_custom_connector?: boolean;
+  /** 当前 Agent 配置模板是否允许上传本地专家包；旧 Manager 缺省按 false */
+  allow_local_expert_upload?: boolean;
   group_name: string;
 };
 

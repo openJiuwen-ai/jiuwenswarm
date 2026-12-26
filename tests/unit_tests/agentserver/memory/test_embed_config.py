@@ -123,17 +123,42 @@ def test_get_embed_config_db_cache_respects_yaml_switch(monkeypatch):
     assert embed_config_module.get_embed_config()["enabled"] is False
 
 
-def test_multimodal_embed_fallback_is_independent_of_vector_switch(monkeypatch):
+def test_multimodal_vision_config_is_independent_of_vector_switch(monkeypatch):
     from jiuwenswarm.agents.harness.common.tools import multimodal_config
 
     monkeypatch.setenv("EMBED_ENABLED", "false")
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
     embed = {
         "embed_enabled": "false",
-        "embed_api_key": "key",
+        "embed_api_key": "embed-key",
         "embed_api_base": "https://embed.test",
-        "vision_model": "vision-model",
+        "vision_model": "embed-vision-model",
     }
-    assert multimodal_config._get_embed_config({"embed": embed}) == embed
+    config = {
+        "embed": embed,
+        "models": {
+            "vision": {
+                "enabled": True,
+                "model_client_config": {
+                    "api_key": "vision-key",
+                    "api_base": "https://vision.test/v1",
+                    "model_name": "vision-model",
+                    "client_provider": "OpenAI",
+                },
+            }
+        },
+    }
+
+    resolved = multimodal_config.resolve_multimodal_connection(config, "vision")
+    assert resolved["api_key"] == "vision-key"
+    assert resolved["api_base"] == "https://vision.test/v1"
+    assert resolved["model_name"] == "vision-model"
+    assert multimodal_config.multimodal_model_enabled(config, "vision") is True
+
+    embed_only = multimodal_config.resolve_multimodal_connection({"embed": embed}, "vision")
+    assert embed_only["api_key"] == ""
+    assert embed_only["api_base"] == ""
+    assert embed_only["model_name"] == ""
 
 
 def test_apply_ce_defaults_skips_hardcoded_embedding_model_when_disabled(monkeypatch):

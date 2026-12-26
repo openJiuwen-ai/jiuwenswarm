@@ -196,10 +196,10 @@ class WorkerProcess:
         self._launch = uuid.uuid4().hex
         self._proc: subprocess.Popen[bytes] | None = None
         self.launch_identity: str | None = None
+        from jiuwenswarm.common.paths import get_worker_output_logs_dir
         from jiuwenswarm.server.worker.output_logs import worker_stderr_name
 
-        configured_log_dir = os.environ.get("JIUWEN_WORKER_LOG_DIR")
-        log_dir = Path(configured_log_dir) if configured_log_dir else Path(socket_path).parent / "worker-logs"
+        log_dir = get_worker_output_logs_dir()
         self._stderr_path = log_dir / worker_stderr_name(uuid.uuid4().hex)
         self._diagnostic_path = log_dir / "latest-worker-error.log"
 

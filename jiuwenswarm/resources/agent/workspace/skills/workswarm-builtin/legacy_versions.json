@@ -201,6 +201,10 @@
     {
       "digest": "9d1f4f4f85911a19a386b5c5f649c1b3735a668edeb3aebc96df337275a6a7f3",
       "revision": "b7a6b4d2de398ea3b642a358388de9800dc02961"
+    },
+    {
+      "digest": "69d19ed0bb6b08d1714f8f52b753196e75e48bdf0ca3f8a27906c24de3abd0b9",
+      "revision": "6b155347e659056715c214c597e13242fc9a2b5b"
     }
   ],
   "local-doc-ocr": [

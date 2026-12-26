@@ -2933,6 +2933,12 @@
       "alreadyExistsAgent": "同 id 专家已存在，请先删除或改名",
       "alreadyExistsGroup": "同 id 专家团已存在，请先删除或改名",
       "builtinReadOnly": "与系统内置资产冲突，不可覆盖",
+      "uploadDisabled": "当前 Agent 模板未开启专家包上传",
+      "uploadUnauthorized": "登录已失效，请重新登录后再上传",
+      "uploadForbidden": "无权访问该 Agent 上下文",
+      "uploadPolicyUnavailable": "无法校验上传开关，请稍后重试",
+      "kindRequired": "企业版导入必须指定资产类型",
+      "kindNotAllowed": "企业版仅允许导入专家或专家团，且类型须与包内容一致",
       "uploadFailed": "文件上传失败，请重试",
       "downloadFailed": "导出包下载失败，请重新导出或稍后重试",
       "checksumMismatch": "导出文件完整性校验失败，内容可能已损坏，请重新导出",
@@ -3045,6 +3051,13 @@
       "loadingCommandsAndSkills": "正在加载指令与技能…",
       "noMatchingSkills": "没有匹配的技能",
       "noMatchingCommandsOrSkills": "没有匹配的指令或技能"
+    },
+    "slashArgs": {
+      "section": "参数 · {{command}}",
+      "mcp": {
+        "list": "查看 MCP 列表（含未启用）",
+        "show": "查看已启用的 MCP，指定名称查看详情与工具"
+      }
     },
     "placeholder": "需要帮你做些什么？输入“/”快速引用技能及指令",
     "placeholderCompacting": "压缩进行中，暂时无法发送消息",

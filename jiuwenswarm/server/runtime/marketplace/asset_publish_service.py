@@ -9,9 +9,10 @@ The resolver must authorize local IDs in that scope before returning a directory
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 import hashlib
+import inspect
 import logging
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ import shutil
 import stat
 import time
 import tempfile
+from typing import TYPE_CHECKING
 
 from .asset_package_builder import build_asset_package
 from .asset_publish_context import publish_log_id, publish_trace_id
@@ -29,16 +31,26 @@ from .hub_publish_client import PublishAuth, PublishRequest, PublishUploadError
 from .hub_publish_port import HubPublishPort
 
 
+if TYPE_CHECKING:
+    from .asset_publish_mariadb_store import MariaDBPublishStore, SkillScope
+
 logger = logging.getLogger(__name__)
+
+
+async def resolve_store(value):
+    """Keep the synchronous SQLite and SkillPack interface intact."""
+    if inspect.isawaitable(value):
+        return await value
+    return value
 
 
 class AssetPublishService:
     def __init__(
         self,
-        store: PublishStore,
+        store: PublishStore | MariaDBPublishStore,
         publisher: HubPublishPort,
-        resolve_source: Callable[[str, str, str], Path | CustomMcpSource],
-        artifact_root: Path,
+        resolve_source: Callable[[str | SkillScope, str, str], Path | CustomMcpSource],
+        artifact_root: Path | None,
         *,
         draft_ttl: float = 1800,
         max_drafts: int = 64,
@@ -62,11 +74,21 @@ class AssetPublishService:
         self._store = store
         self._publisher = publisher
         self._resolve_source = resolve_source
-        self._artifact_root = Path(artifact_root)
+        self._local_root = Path(artifact_root) if artifact_root is not None else None
+        self._start_lock = asyncio.Lock()
         self._draft_ttl = draft_ttl
-        self._tasks: dict[asyncio.Task, tuple[str, str]] = {}
+        self._tasks: dict[asyncio.Task, tuple[str | SkillScope, str]] = {}
         self._upload_slot = asyncio.Semaphore(1)
         self._closed = False
+
+    @property
+    def _artifact_root(self) -> Path:
+        if self._local_root is not None:
+            return self._local_root
+        from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+        from .asset_publish_artifacts import package_root
+
+        return package_root(TenantContext.current_tenant_key())
 
     async def start(self) -> None:
         """Recover once before accepting work; never replay an upload after restart."""
@@ -74,14 +96,27 @@ class AssetPublishService:
             raise RuntimeError("publisher_closed")
         if self._started:
             return
-        self._store.recover_interrupted()
-        self.cleanup()
-        self._started = True
-        self._maintenance_task = asyncio.create_task(self._maintain())
+        async with self._start_lock:
+            if self._started:
+                return
+            if self._store.shared:
+                await self._store.open()
+                await self._store.maintain()
+            else:
+                self._store.recover_interrupted()
+                self.cleanup()
+            self._started = True
+            self._maintenance_task = asyncio.create_task(self._maintain())
 
     async def _maintain(self) -> None:
         while True:
             await asyncio.sleep(self._cleanup_interval)
+            if self._store.shared:
+                try:
+                    await self._store.maintain()
+                except Exception as exc:
+                    logger.warning("Skill publish maintenance unavailable: %s", type(exc).__name__)
+                continue
             # Building is serialized; do not collect its not-yet-recorded output.
             async with self._prepare_lock:
                 self.cleanup()
@@ -105,13 +140,26 @@ class AssetPublishService:
                         shutil.rmtree(child, ignore_errors=True)
 
     def _artifact_bytes(self) -> int:
-        return sum(
-            path.stat().st_size
-            for path in self._artifact_root.rglob("*")
-            if path.is_file() and not path.is_symlink()
-        )
+        root = self._artifact_root
+        # Private in-progress snapshots on other replicas are not completed ZIPs.
+        paths = root.glob("*/artifact.zip") if self._store.shared else root.rglob("*")
+        total = 0
+        for path in paths:
+            if path.parent.is_symlink() or path.is_symlink():
+                continue
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                continue  # Another replica collected the package.
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
+        return total
 
     def _build(self, source, identity, metadata):
+        if self._store.shared:
+            from .asset_publish_artifacts import build_skill_artifact
+
+            return build_skill_artifact(source, identity, metadata, self._artifact_root)
         if isinstance(source, CustomMcpSource):
             self._artifact_root.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(
@@ -137,12 +185,12 @@ class AssetPublishService:
         return build_asset_package(source, identity, metadata, self._artifact_root)
 
     async def prepare(
-        self, scope: str, local_id: str, identity: PublishIdentity, metadata: dict
+        self, scope: str | SkillScope, local_id: str, identity: PublishIdentity, metadata: dict
     ) -> dict:
         return await self._prepare_bounded(scope, local_id, identity, metadata)
 
     async def _prepare_bounded(
-        self, scope: str, local_id: str, identity: PublishIdentity, metadata: dict,
+        self, scope: str | SkillScope, local_id: str, identity: PublishIdentity, metadata: dict,
         source_override: Path | None = None,
     ) -> dict:
         await self.start()
@@ -152,10 +200,14 @@ class AssetPublishService:
             async with self._prepare_lock:
                 if self._closed:
                     raise RuntimeError("publisher_closed")
-                self.cleanup()
-                if self._store.pending_draft_count() >= self._max_drafts:
+                if self._store.shared:
+                    count = await self._store.pending_draft_count(scope)
+                else:
+                    self.cleanup()
+                    count = self._store.pending_draft_count()
+                if count >= self._max_drafts:
                     raise PublishStoreError("draft_limit")
-                if self._artifact_bytes() >= self._max_artifact_bytes:
+                if await asyncio.to_thread(self._artifact_bytes) >= self._max_artifact_bytes:
                     raise PublishStoreError("artifact_limit")
                 self._building = True
                 try:
@@ -166,7 +218,7 @@ class AssetPublishService:
             self._prepares.discard(task)
 
     async def _prepare(
-        self, scope: str, local_id: str, identity: PublishIdentity, metadata: dict,
+        self, scope: str | SkillScope, local_id: str, identity: PublishIdentity, metadata: dict,
         source_override: Path | None = None,
     ) -> dict:
         if self._closed:
@@ -205,7 +257,7 @@ class AssetPublishService:
         try:
             if self._closed:
                 raise RuntimeError("publisher_closed")
-            if self._artifact_bytes() > self._max_artifact_bytes:
+            if await asyncio.to_thread(self._artifact_bytes) > self._max_artifact_bytes:
                 raise PublishStoreError("artifact_limit")
             request = PublishRequest(
                 identity=identity,
@@ -219,10 +271,13 @@ class AssetPublishService:
                 force=metadata.get("force", False),
                 transport_profile=metadata.get("transport_profile"),
             )
-            expires_at = time.time() + self._draft_ttl
-            draft_id = self._store.save_draft(
-                scope, local_id, request, expires_at=expires_at
-            )
+            if self._store.shared:
+                draft_id, expires_at = await self._store.save_draft(
+                    scope, local_id, request, ttl=self._draft_ttl, size=package.size_bytes,
+                )
+            else:
+                expires_at = time.time() + self._draft_ttl
+                draft_id = self._store.save_draft(scope, local_id, request, expires_at=expires_at)
         except BaseException:
             self._remove_artifact(package.artifact_path)
             raise
@@ -242,7 +297,7 @@ class AssetPublishService:
         )
 
     async def prepare_snapshot(
-        self, scope: str, local_id: str, identity: PublishIdentity, metadata: dict, source: Path,
+        self, scope: str | SkillScope, local_id: str, identity: PublishIdentity, metadata: dict, source: Path,
     ) -> dict:
         """Build a coordinator-owned snapshot under the same cleanup/build lock.
 
@@ -251,16 +306,16 @@ class AssetPublishService:
         return await self._prepare_bounded(scope, local_id, identity, metadata, source)
 
     async def commit(
-        self, scope: str, draft_id: str, request_id: str, *, auth: PublishAuth
+        self, scope: str | SkillScope, draft_id: str, request_id: str, *, auth: PublishAuth
     ) -> dict:
         if self._closed:
             raise RuntimeError("publisher_closed")
         await self.start()
         if not isinstance(auth, PublishAuth):
             raise ValueError("publish_auth_required")
-        operation_id, created = self._store.commit_draft(scope, draft_id, request_id)
+        operation_id, created = await resolve_store(self._store.commit_draft(scope, draft_id, request_id))
         if created:
-            # Credentials exist only in this task's memory, never in SQLite or status.
+            # Credentials exist only in this task's memory, never in storage or status.
             task = asyncio.create_task(self._run(scope, operation_id, auth))
             self._tasks[task] = (scope, operation_id)
             task.add_done_callback(self._task_done)
@@ -268,7 +323,7 @@ class AssetPublishService:
             "asset_publish_commit trace_id=%s operation_id=%s queued=%s",
             publish_trace_id(), publish_log_id(operation_id), created,
         )
-        return self.status(scope, operation_id)
+        return await resolve_store(self.status(scope, operation_id))
 
     def _task_done(self, task: asyncio.Task) -> None:
         scope, operation_id = self._tasks.pop(task)
@@ -276,7 +331,7 @@ class AssetPublishService:
             task.exception()  # Retrieve unexpected internal failures without logging secrets.
         # Cancellation can happen before the coroutine enters its try/finally.
         if (
-            task.cancelled()
+            task.cancelled() and not self._store.shared
             and self.status(scope, operation_id)["execution_status"] == "queued"
         ):
             self._store.finish(
@@ -289,25 +344,29 @@ class AssetPublishService:
                 self._store.operation_request(scope, operation_id).artifact_path
             )
 
-    async def _run(self, scope: str, operation_id: str, auth: PublishAuth) -> None:
+    async def _run(self, scope: str | SkillScope, operation_id: str, auth: PublishAuth) -> None:
         request = None
         started = False
         started_at = time.monotonic()
         trace_id = publish_trace_id()
         log_operation_id = publish_log_id(operation_id)
+        heartbeat = None
         try:
-            request = self._store.operation_request(scope, operation_id)
+            if self._store.shared:
+                stop_heartbeat = asyncio.Event()
+                heartbeat = asyncio.create_task(self._store.renew(scope, operation_id, stop_heartbeat))
+            request = await resolve_store(self._store.operation_request(scope, operation_id))
             async with self._upload_slot:
-                if not self._store.start(scope, operation_id):
-                    return
                 await asyncio.to_thread(self._verify_artifact, request)
+                if not await resolve_store(self._store.start(scope, operation_id)):
+                    return
                 started = True
                 logger.info(
                     "asset_publish_upload_started trace_id=%s operation_id=%s kind=%s",
                     trace_id, log_operation_id, request.identity.kind,
                 )
                 result = await self._publisher.publish(request, auth=auth)
-                self._store.finish(
+                saved = await resolve_store(self._store.finish(
                     scope,
                     operation_id,
                     execution_status="completed",
@@ -320,14 +379,15 @@ class AssetPublishService:
                         "visibility": result.visibility,
                         "deduplicated": result.deduplicated,
                     },
-                )
+                ))
+                callback = self._on_published if saved is not False else None
                 if (
-                    self._on_published is not None
+                    callback is not None
                     and result.visibility == "public"
                     and result.publish_result in {"publish_success", "published"}
                 ):
                     try:
-                        self._on_published(request, result)
+                        callback(request, result)
                     except Exception:
                         pass  # Durable Hub outcome must survive local cache failures.
         except PublishUploadError as exc:
@@ -342,31 +402,35 @@ class AssetPublishService:
                 error["detail_params"] = exc.detail_params
             elif exc.message:
                 error["message"] = exc.message
-            self._store.finish(
+            await resolve_store(self._store.finish(
                 scope,
                 operation_id,
                 execution_status="unknown" if exc.outcome_unknown else "failed",
                 error=error,
-            )
+            ))
         except asyncio.CancelledError:
-            self._store.finish(
+            await resolve_store(self._store.finish(
                 scope,
                 operation_id,
                 execution_status="unknown" if started else "failed",
                 error={"code": "interrupted", "outcome_unknown": started},
-            )
+            ))
             raise
         except Exception:
             # An unexpected failure after entering the upload stage cannot prove rejection.
-            self._store.finish(
+            await resolve_store(self._store.finish(
                 scope,
                 operation_id,
                 execution_status="unknown" if started else "failed",
                 error={"code": "publish_failed", "outcome_unknown": started},
-            )
+            ))
         finally:
+            if heartbeat is not None:
+                # Let an in-flight database transaction close before returning its connection.
+                stop_heartbeat.set()
+                await asyncio.gather(heartbeat, return_exceptions=True)
             if request is not None:
-                record = self.status(scope, operation_id)
+                record = await resolve_store(self.status(scope, operation_id))
                 outcome = record["execution_status"]
                 if outcome in {"completed", "failed", "unknown"}:
                     error = record.get("error") or {}
@@ -376,7 +440,8 @@ class AssetPublishService:
                         trace_id, log_operation_id, outcome, error.get("code", ""),
                         error.get("http_status") or "", int((time.monotonic() - started_at) * 1000),
                     )
-                    self._remove_artifact(request.artifact_path)
+                    if outcome != "unknown" or not self._store.shared:
+                        await asyncio.to_thread(self._remove_artifact, request.artifact_path)
 
     @staticmethod
     def _verify_artifact(request: PublishRequest) -> None:
@@ -414,16 +479,30 @@ class AssetPublishService:
     def _remove_artifact(self, path: Path) -> None:
         # Delete only builder-owned staging directories, never arbitrary persisted paths.
         parent = path.parent
+        if self._store.shared:
+            from .asset_publish_artifacts import remove_skill_artifact
+
+            try:
+                if parent.parent != self._artifact_root:
+                    logger.warning("Skill artifact cleanup skipped: root mismatch")
+                    return
+                remove_skill_artifact(path)
+            except (OSError, PublishStoreError) as exc:
+                logger.warning("Skill artifact cleanup deferred: %s", type(exc).__name__)
+            return
         if (
             parent.parent.resolve() == self._artifact_root.resolve()
             and parent.name.startswith("publish-")
         ):
             shutil.rmtree(parent, ignore_errors=True)
 
-    def status(self, scope: str, operation_id: str) -> dict:
+    def status(self, scope: str | SkillScope, operation_id: str) -> dict | Awaitable[dict]:
         return self._store.status(scope, operation_id)
 
-    def records(self, scope: str, kind: str, local_id: str) -> list[dict]:
+    def local_status(self, kind: str, local_id: str, *, scope: str | SkillScope | None) -> str | Awaitable[str]:
+        return self._store.local_status(kind, local_id, scope=scope)
+
+    def records(self, scope: str | SkillScope, kind: str, local_id: str) -> list[dict] | Awaitable[list[dict]]:
         return self._store.records(scope, kind, local_id)
 
     def discard_uncommitted_draft(self, scope: str, draft_id: str) -> None:
@@ -450,4 +529,7 @@ class AssetPublishService:
         for task in tuple(self._tasks):
             task.cancel()
         await self.wait_idle()
-        self.cleanup()
+        if self._store.shared:
+            await self._store.close()
+        else:
+            self.cleanup()

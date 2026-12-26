@@ -2933,6 +2933,12 @@
       "alreadyExistsAgent": "An Expert with the same id already exists. Delete or rename it first",
       "alreadyExistsGroup": "An Expert Team with the same id already exists. Delete or rename it first",
       "builtinReadOnly": "Conflicts with a built-in asset; overwriting is not allowed",
+      "uploadDisabled": "Expert package upload is not enabled for this Agent template",
+      "uploadUnauthorized": "Your session has expired. Sign in again before uploading",
+      "uploadForbidden": "You cannot access this Agent context",
+      "uploadPolicyUnavailable": "The upload policy could not be verified. Try again later",
+      "kindRequired": "Enterprise import requires an asset kind",
+      "kindNotAllowed": "Enterprise import only allows Experts or Expert Teams, and the kind must match the package",
       "uploadFailed": "File upload failed, please try again",
       "downloadFailed": "Failed to download the export package; export again or retry later",
       "checksumMismatch": "Export file failed the integrity check and may be corrupted; export again",
@@ -3045,6 +3051,13 @@
       "loadingCommandsAndSkills": "Loading commands and skills…",
       "noMatchingSkills": "No matching skills",
       "noMatchingCommandsOrSkills": "No matching commands or skills"
+    },
+    "slashArgs": {
+      "section": "Arguments · {{command}}",
+      "mcp": {
+        "list": "View MCP servers (including disabled)",
+        "show": "View enabled MCP servers, or enter a name for details and tools"
+      }
     },
     "placeholder": "What can I do for you? Type \"/\" to quickly reference skills and commands",
     "placeholderCompacting": "Context compression in progress. Messages are temporarily disabled",

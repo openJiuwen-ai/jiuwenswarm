@@ -70,13 +70,15 @@ def test_multimodal_switch_hot_reload_registers_and_removes_vision_tools(
     adapter._tool_cards = []
     config = _vision_config()
 
-    monkeypatch.setenv("VISION_ENABLED", "false")
+    config["models"]["vision"]["enabled"] = False
+    monkeypatch.setenv("VISION_ENABLED", "true")
     adapter._refresh_multimodal_configs(config)
     adapter._sync_multimodal_tools_for_runtime()
     assert adapter._vision_tools_registered is False
     assert registered == []
 
-    monkeypatch.setenv("VISION_ENABLED", "true")
+    config["models"]["vision"]["enabled"] = True
+    monkeypatch.setenv("VISION_ENABLED", "false")
     adapter._refresh_multimodal_configs(config)
     adapter._sync_multimodal_tools_for_runtime()
     assert adapter._vision_tools_registered is True
@@ -91,7 +93,7 @@ def test_multimodal_switch_hot_reload_registers_and_removes_vision_tools(
     assert tool.vision_model_config.model == "replacement-model"
     assert registered == [(tool, adapter._tool_owner_id())]
 
-    monkeypatch.setenv("VISION_ENABLED", "false")
+    config["models"]["vision"]["enabled"] = False
     adapter._refresh_multimodal_configs(config)
     adapter._sync_multimodal_tools_for_runtime()
     assert adapter._vision_tools_registered is False
@@ -103,6 +105,35 @@ def test_multimodal_switch_hot_reload_registers_and_removes_vision_tools(
         {"enable_read_image_multimodal": True}
     ) is True
     assert native_config.enable_read_image_multimodal is None
+
+
+def test_multimodal_sync_reports_registration_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    card = SimpleNamespace(name="image_ocr", stateless=False)
+    tool = SimpleNamespace(card=card, vision_model_config=None)
+    monkeypatch.setattr(interface_deep, "create_vision_tools", lambda **_kwargs: [tool])
+    monkeypatch.setattr(
+        interface_deep,
+        "register_tool",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("register failed")),
+    )
+    monkeypatch.setattr(interface_deep, "unregister_tool", lambda _tool: None)
+    monkeypatch.setenv("AUDIO_ENABLED", "false")
+    monkeypatch.setenv("VIDEO_ENABLED", "false")
+    monkeypatch.delenv("IMAGE_GEN_API_KEY", raising=False)
+
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._instance = SimpleNamespace(
+        ability_manager=_AbilityManager(),
+        deep_config=SimpleNamespace(enable_read_image_multimodal=None),
+    )
+    adapter._tool_cards = []
+    config = _vision_config()
+    config["models"]["vision"]["enabled"] = True
+    adapter._refresh_multimodal_configs(config)
+
+    assert adapter._sync_multimodal_tools_for_runtime() is False
+    assert adapter._vision_tools == []
+    assert adapter._vision_tools_registered is False
 
 
 def test_multimodal_reload_preserves_video_and_visual_generation_groups(
