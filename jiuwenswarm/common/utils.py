@@ -4004,10 +4004,17 @@ _SENSITIVE_MASK = "******"
 _DATA_IMAGE_PATTERN = re.compile(
     r"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]+"
 )
+# 常见认证方案词：非 authorization 键（如 ``token=Bearer ...``）只识别常见方案词，
+# 避免把 ``api_key=sk-123 status=200`` 这类普通值误判成「方案 + 凭据」而吞掉相邻字段。
+_KNOWN_AUTH_SCHEMES = r"(?:Bearer|Basic|Token|Digest|Negotiate|NTLM)"
+_KNOWN_AUTH_SCHEME_PREFIX_PATTERN = re.compile(
+    rf"^{_KNOWN_AUTH_SCHEMES}[ \t]+(.+)$", re.IGNORECASE
+)
 # 匹配常见敏感字段键值对（不要求值必须带引号），用于覆盖:
 # - token=abc
 # - api_key: sk-xxx
 # - authorization = Bearer ...
+# - token=Bearer abc123 / secret=Digest username="...", response="..."（方案 + 凭据）
 # 分组说明：
 # 1) 敏感键名；2) 分隔符及两侧空白（: 或 =）；3) 可选起始引号；
 # 4) 值本体（用于脱敏后附指纹）；5) 可选结束引号。
@@ -4018,7 +4025,13 @@ _KV_SENSITIVE_PATTERN = re.compile(
     r"auth[_-]?code|auth[_-]?token|"
     r"user[_-]?id|userid|project[_-]?id|"
     r"amap[_-]?key|map[_-]?ak)"
-    r"(?![A-Za-z0-9])(\s*[:=]\s*)([\"']?)([^,\s\"'\]\}]+)([\"']?)"
+    r"(?![A-Za-z0-9])([ \t]*[:=][ \t]*)([\"']?)("
+    rf"{_KNOWN_AUTH_SCHEMES}[ \t]+"
+    r"(?:[A-Za-z0-9_-]+[ \t]*=[ \t]*(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^,\s\"'\}\]\{\[]+)"
+    r"(?:[ \t]*,[ \t]*[A-Za-z0-9_-]+[ \t]*=[ \t]*(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^,\s\"'\}\]\{\[]+))*"
+    r"|\"[^\"\r\n]*\"|'[^'\r\n]*'|[^,\s\"'\}\]\{\[]+)"
+    r"|[^,\s\"'\]\}]+)"
+    r"([\"']?)"
 )
 # 匹配被引号包裹的通用键值对起点；键是否敏感在 Python 代码中判断。
 #
@@ -4045,13 +4058,16 @@ _BEARER_SENSITIVE_PATTERN = re.compile(r"(?i)\b(Bearer\s+)([A-Za-z0-9\-._~+/]+=*
 # 匹配 authorization 头的完整值：``Authorization: <scheme> <credential>``。
 # 方案词按 RFC 7235 视为任意 token（Bearer/Basic/Token/Digest/Negotiate 等），
 # 值未加引号时取到行尾——否则只掩码方案词，方案后的凭据（不透明令牌、base64、
-# Digest 参数）会原样落盘。指纹取方案后的凭据本体，与 _BEARER_SENSITIVE_PATTERN、
-# 前端 vite.config.ts 的“仅令牌本体”口径一致，保证跨层指纹可关联。
+# Digest 参数）会原样落盘。值整体加引号（``Authorization: "Bearer ..."``）时按
+# 配对引号截断。指纹取方案后的凭据本体，与 _BEARER_SENSITIVE_PATTERN、前端
+# vite.config.ts 的“仅令牌本体”口径一致，保证跨层指纹可关联。
 _AUTH_HEADER_PATTERN = re.compile(
-    r"(?i)(?<![A-Za-z0-9])(authorization)(\s*[:=]\s*)([A-Za-z][A-Za-z0-9_-]*)(\s+)"
+    r"(?i)(?<![A-Za-z0-9])([\"']?authorization[\"']?)([ \t]*[:=][ \t]*)"
 )
+# 认证方案头：行内 ``<scheme> `` 前缀，用于识别方案词与凭据的边界。
+_AUTH_SCHEME_HEAD_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}[ \t]+")
 # 认证方案前缀：``Bearer <credential>`` 中的方案词，仅用于把指纹归一到凭据本体。
-_AUTH_SCHEME_PREFIX_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}\s+(.+)$")
+_AUTH_SCHEME_PREFIX_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}[ \t]+(.+)$")
 # 匹配命令行 flag 后跟明文凭证值（如 args=['--token', 'xxx', '--api-key', 'yyy']）：
 # ``--token VALUE`` / ``--api-key VALUE`` 不是 KV 语法，KV 正则覆盖不到，单列一条。
 # 覆盖三种形态：``--token VALUE``（空格）、``--token=VALUE``、``'--token', 'VALUE'``
@@ -4285,6 +4301,11 @@ def _sanitize_log_value(value: Any, *, mask_values: bool = False) -> Any:
                     scheme_prefix = _AUTH_SCHEME_PREFIX_PATTERN.match(item)
                     if scheme_prefix:
                         item = scheme_prefix.group(1)
+                else:
+                    # 非 authorization 键只剥离常见认证方案词，避免普通多词值改变指纹。
+                    scheme_prefix = _KNOWN_AUTH_SCHEME_PREFIX_PATTERN.match(item)
+                    if scheme_prefix:
+                        item = scheme_prefix.group(1)
             if key in _TOKEN_COUNT_KEYS and _is_plain_number(item):
                 sensitive = False
             result[_sanitize_plain_log_text(str(key))] = _sanitize_log_value(
@@ -4323,8 +4344,10 @@ def _is_plain_number(value: Any) -> bool:
 def _mask_authorization_value(text: str) -> str:
     """把 authorization 头的「方案 + 凭据」整体掩码，指纹取方案后的凭据本体。
 
-    值未加引号时按行截断（header 风格日志一行一个头）；加了引号时取到配对引号，
-    避免把后续字段一起吃进掩码。
+    值未加引号时按行截断（header 风格日志一行一个头）；值整体加引号
+    （``Authorization: "Bearer ..."``）时按同一行内的配对引号截断。未闭合引号
+    只掩码到当前行尾，不跨行吞掉后续日志。方案词后没有凭据时跳过，留给 KV
+    规则只掩码方案词，避免把下一行当成凭据。
     """
     chunks: list[str] = []
     copy_from = 0
@@ -4332,19 +4355,43 @@ def _mask_authorization_value(text: str) -> str:
         if match.start() < copy_from:
             continue
         cursor = match.end()
-        if cursor < len(text) and text[cursor] in "\"'":
+        if cursor >= len(text):
+            continue
+        line_end = text.find("\n", cursor)
+        if line_end < 0:
+            line_end = len(text)
+        if text[cursor] in "\"'":
             quote = text[cursor]
-            end = text.find(quote, cursor + 1)
-            if end < 0:
-                end = len(text)
-            body = text[cursor + 1:end]
-            value_end = end + 1 if end < len(text) else end
+            close = text.find(quote, cursor + 1, line_end)
+            if close < 0:
+                body = text[cursor + 1:line_end].rstrip("\r")
+                value_end = line_end
+            else:
+                inner = text[cursor + 1:close]
+                scheme = _AUTH_SCHEME_PREFIX_PATTERN.match(inner)
+                body = scheme.group(1) if scheme else inner
+                value_end = close + 1
         else:
-            end = text.find("\n", cursor)
-            if end < 0:
-                end = len(text)
-            body = text[cursor:end].rstrip("\r")
-            value_end = end
+            scheme_head = _AUTH_SCHEME_HEAD_PATTERN.match(text, cursor, line_end)
+            if scheme_head is not None:
+                value_start = scheme_head.end()
+                if value_start >= line_end:
+                    continue
+                if text[value_start] in "\"'":
+                    quote = text[value_start]
+                    close = text.find(quote, value_start + 1, line_end)
+                    if close < 0:
+                        body = text[value_start + 1:line_end].rstrip("\r")
+                        value_end = line_end
+                    else:
+                        body = text[value_start + 1:close]
+                        value_end = close + 1
+                else:
+                    body = text[value_start:line_end].rstrip("\r")
+                    value_end = line_end
+            else:
+                body = text[cursor:line_end].rstrip("\r")
+                value_end = line_end
         if not body:
             continue
         chunks.append(text[copy_from:match.start()])
@@ -4354,6 +4401,15 @@ def _mask_authorization_value(text: str) -> str:
         return text
     chunks.append(text[copy_from:])
     return "".join(chunks)
+
+
+def _mask_kv_sensitive_match(match: re.Match[str]) -> str:
+    """KV 规则替换：方案 + 凭据的值指纹取方案后的凭据本体。"""
+    value = match.group(4)
+    scheme = _KNOWN_AUTH_SCHEME_PREFIX_PATTERN.match(value)
+    if scheme:
+        value = scheme.group(1)
+    return f"{match.group(1)}{match.group(2)}{_masked_with_fp(value)}"
 
 
 def _sanitize_plain_log_text(text: str) -> str:
@@ -4376,9 +4432,7 @@ def _sanitize_plain_log_text(text: str) -> str:
     # authorization 头先整体处理：方案词 + 凭据/参数一次掩码，避免 KV 规则只掩码方案词。
     masked = _mask_authorization_value(masked)
     # _KV_SENSITIVE_PATTERN: 组1=键名, 组2=分隔符, 组4=值（组3/5 为可选引号）。
-    masked = _KV_SENSITIVE_PATTERN.sub(
-        lambda m: f"{m.group(1)}{m.group(2)}{_masked_with_fp(m.group(4))}", masked
-    )
+    masked = _KV_SENSITIVE_PATTERN.sub(_mask_kv_sensitive_match, masked)
     masked = _mask_named_sensitive_kv(masked)
     # _BEARER_SENSITIVE_PATTERN: 组1=Bearer 前缀, 组2=令牌值。
     masked = _BEARER_SENSITIVE_PATTERN.sub(

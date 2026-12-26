@@ -93,5 +93,16 @@ def test_authorization_masking_matches_production_path(engine: LogMaskingEngine)
         "Authorization: Basic dXNl, NTLM TlRMTVNTUAABAAAAB4IIog==",
         'Authorization: Bearer "eyJ.payload.sig"',
         'Authorization: Digest username="admin", realm="x", response="abcdef123"',
+        'Authorization: "Bearer abc123"',
+        "Authorization: 'Basic dXNlcjpwYXNzd29yZA=='",
+        'authorization="Token abc123"',
+        "token=Bearer abc123",
+        "api_key=Basic dXNlcjpwYXNzd29yZA==",
+        'secret=Digest username="admin", response="abcdef123"',
+        "Authorization: Bearer\nnext line password=hunter2",
+        'Authorization: Bearer "unterminated\nline2 a=1\nline3 b="2"',
+        "api_key=sk-123 status=200 duration=5",
+        "api_key=sk-123 and token=abc",
+        "token=abc def",
     ):
         assert engine.sanitize(text) == mask_sensitive(text), text

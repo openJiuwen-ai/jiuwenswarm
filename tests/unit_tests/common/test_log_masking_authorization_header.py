@@ -54,3 +54,72 @@ def test_authorization_outcome_stays_readable() -> None:
 
     assert '"authorization_outcome":"allow"' in masked
     assert "abc.def.ghi" not in masked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'Authorization: "Bearer abc123"',
+        "Authorization: 'Basic dXNlcjpwYXNzd29yZA=='",
+        'authorization="Token abc123"',
+    ],
+)
+def test_whole_quoted_authorization_value_is_masked(text: str) -> None:
+    """整值加引号的 authorization 头不能只掩码方案词而残留凭据。"""
+    masked = mask_sensitive(text)
+
+    assert "******" in masked
+    for secret in ("abc123", "dXNlcjpwYXNzd29yZA"):
+        assert secret not in masked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "token=Bearer abc123",
+        "api_key=Basic dXNlcjpwYXNzd29yZA==",
+        'secret=Digest username="admin", response="abcdef123"',
+    ],
+)
+def test_non_authorization_scheme_values_are_masked(text: str) -> None:
+    """非 authorization 敏感键的「方案 + 凭据」也要整体掩码。"""
+    masked = mask_sensitive(text)
+
+    assert "******" in masked
+    for secret in ("abc123", "dXNlcjpwYXNzd29yZA", "admin", "abcdef123"):
+        assert secret not in masked
+
+
+@pytest.mark.parametrize(
+    ("text", "kept_lines"),
+    [
+        ("Authorization: Bearer\nnext line password=hunter2", ["next line password=******"]),
+        (
+            'Authorization: Bearer "unterminated\nline2 a=1\nline3 b="2"',
+            ["line2 a=1", 'line3 b="2"'],
+        ),
+    ],
+)
+def test_multiline_authorization_input_preserves_line_structure(text: str, kept_lines: list[str]) -> None:
+    """未闭合引号或方案词后换行时只掩码到行尾，不跨行吞掉后续日志。"""
+    masked = mask_sensitive(text)
+
+    assert masked.count("\n") == text.count("\n")
+    for line in kept_lines:
+        assert line in masked
+    assert "hunter2" not in masked
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_kept"),
+    [
+        ("api_key=sk-123 status=200 duration=5", "status=200 duration=5"),
+        ("api_key=sk-123 and token=abc", " and "),
+        ("token=abc def", "def"),
+    ],
+)
+def test_kv_scheme_branch_does_not_swallow_adjacent_fields(text: str, expected_kept: str) -> None:
+    """普通值后的相邻字段不能被误判为「方案 + 凭据」一并吞掉。"""
+    masked = mask_sensitive(text)
+
+    assert expected_kept in masked
