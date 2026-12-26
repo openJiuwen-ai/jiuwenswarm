@@ -522,6 +522,9 @@ print(resp.json())
 | `env` | object/null | 否 | 本次执行追加环境变量。键 `SANDBOX_IP` 保留，传入返回 `400` |
 | `stdin` | string/null | 否 | 标准输入文本 |
 | `timeout_seconds` | integer/null | 否 | 超时时间，单位秒 |
+| `execution_mode` | string | 否 | 同沙箱执行模式：`serial`（默认，同一 `sandbox_id` 的 `exec` 与 `exec_background` 启动按到达顺序串行）；`parallel`（该次 `exec` 允许并发，跳过同沙箱串行锁） |
+
+同一 `sandbox_id` 的 `exec` 默认按 per-sandbox 互斥锁串行执行，避免多个命令同时读写同一 workspace 引发文件竞态；不同 sandbox 之间仍可并行。`exec_background` 的启动阶段复用同一把锁，后台进程启动后继续异步运行。若调用方确认命令可安全并发，可在单次请求传 `execution_mode: "parallel"`。
 
 Python 请求示例：
 
