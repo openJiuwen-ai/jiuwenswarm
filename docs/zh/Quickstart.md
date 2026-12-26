@@ -289,6 +289,26 @@ cd jiuwenswarm
 
 ![](../assets/images/current-ui/10-工作页面-完整.png)
 
+## 无头一次性执行（`jiuwenswarm-process`）
+
+如果需要在脚本、定时任务（cron）或外部宿主程序中非交互式调用 JiuwenSwarm（无需提前启动 Gateway / AgentServer，任务完成后自动退出），可直接使用进程式 CLI `jiuwenswarm-process`。每次调用独享一次本地 Runtime 生命周期：
+
+```bash
+# 通过标准输入进行一次性非交互执行（仅 schema_version、type、input 为必填字段）
+jiuwenswarm-process --run-json - <<'EOF'
+{"schema_version": "0.1", "type": "run", "input": "Explain the purpose of this project without changing files."}
+EOF
+
+# 或通过 JSON 请求文件执行
+jiuwenswarm-process --run-json request.json
+```
+
+与依赖运行中 Gateway 的 `jiuwenswarm chat` 不同，`jiuwenswarm-process` 无需执行 `jiuwenswarm-start`，且支持单次请求的 `permissions.tools`（`allow` / `ask` / `deny`）、`output_schema` 结构化输出校验、`max_turns`、`max_budget_usd` 以及通过请求文档中的 `session_id` 续接会话（`--session` 仅用于非 `--run-json` 的直接提示词调用）。
+
+- 机器协议（`--run-json` / `--run-jsonl` / `--query-json`）：[One-shot Process CLI](../en/Process_CLI_Machine.md)
+- 模型连接参数：[模型连接参数](Process_CLI_Model.md)
+- Python / TypeScript 宿主 SDK：[Process SDKs](../../sdks/README.md)
+
 ## 会话管理
 
 点击左侧导航栏的「+」号（新建对话按钮），可清空当前会话并开启新会话：
