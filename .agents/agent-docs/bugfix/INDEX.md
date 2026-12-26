@@ -22,6 +22,7 @@ generated: true
 | [agent_gateway/channel_manager/im_platforms/xiaoyi](#module-agent_gateway-channel_manager-im_platforms-xiaoyi) |
 | [agent_gateway/message_handler](#module-agent_gateway-message_handler) |
 | [app-market](#module-app-market) |
+| [builtin-skills](#module-builtin-skills) |
 | [desktop](#module-desktop) |
 | [extension-runtime](#module-extension-runtime) |
 | [extension-webui](#module-extension-webui) |
@@ -222,6 +223,13 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261226_1122_app-market-transient-backups](jiuwenswarm/extensions/app_market/B_20261226_1122_app-market-transient-backups.md) | B | 应用市场取消长期归档并保留更新回滚 | kdgmpw | 无独立 D：用户在会话中确认取消长期备份、保留临时回滚及历史归档，无独立设计文档。 |
+<a id="module-builtin-skills"></a>
+
+## builtin-skills
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261226_1606_app-builder-builtin-sync](jiuwenswarm/server/runtime/skill/B_20261226_1606_app-builder-builtin-sync.md) | B | 修复 App Builder 因缺少历史指纹而无法更新 | kdgmpw | 无独立 D：用户明确要求内置 App Builder 始终跟随随包版本，无独立设计文档。 |
 
 <a id="module-desktop"></a>
 

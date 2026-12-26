@@ -484,40 +484,66 @@ def test_unreadable_catalog_capability_does_not_abort_legacy_migration(tmp_path,
     assert "sample" in state["builtin_catalog_migrated"]
 
 
-@pytest.mark.parametrize("customized", [None, "SKILL.md", "references/ai-roles.md"])
-def test_app_builder_upgrade_installs_guides_before_refreshing_trusted_instructions(tmp_path, customized):
+@pytest.mark.parametrize("changed", ["SKILL.md", "references/team-npc.md", "scripts/publish.py", "local.txt"])
+def test_app_builder_mirrors_bundle_without_version_history(tmp_path, changed):
     builtin, skills = _workspace(tmp_path)
     catalog = skills / BUILTIN_CATALOG_NAME
     relative = Path("references/capabilities/workswarm-app-builder")
     source = builtin / BUILTIN_CATALOG_NAME / relative
     target = catalog / relative
-    for leaf in (source, target):
-        (leaf / "references").mkdir(parents=True)
-    previous = b"old packaged app builder instructions\n"
-    (target / "SKILL.md").write_bytes(previous)
-    versions = {"_catalog_files": {f"{relative.as_posix()}/SKILL.md": [
-        {"digest": hashlib.sha256(previous).hexdigest()},
-    ]}}
-    (builtin / BUILTIN_CATALOG_NAME / "legacy_versions.json").write_text(json.dumps(versions), encoding="utf-8")
-    replacement = b"instructions linking both new guides\n"
-    (source / "SKILL.md").write_bytes(replacement)
-    for guide in ("single-npc.md", "ai-roles.md"):
-        (source / "references" / guide).write_text(guide, encoding="utf-8")
-    if customized:
-        (target / customized).write_text("custom content", encoding="utf-8")
+    for name in ("SKILL.md", "references/team-npc.md", "scripts/publish.py"):
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name, encoding="utf-8")
+    shutil.copytree(source, target)
+    (target / changed).write_text("local edit", encoding="utf-8")
+    other = catalog / "references/capabilities/sample/SKILL.md"
+    other.write_text("custom skill", encoding="utf-8")
 
     migrate_builtin_catalog(builtin, skills)
     migrate_builtin_catalog(builtin, skills)
 
-    if customized:
-        assert (target / customized).read_text(encoding="utf-8") == "custom content"
-        assert not (target / "references/single-npc.md").exists()
-    else:
-        assert (target / "SKILL.md").read_bytes() == replacement
-        for guide in ("single-npc.md", "ai-roles.md"):
-            assert (target / "references" / guide).read_text(encoding="utf-8") == guide
-        archived, = (catalog / ".legacy/catalog-files" / relative).glob("SKILL.md-*")
-        assert archived.read_bytes() == previous
+    assert skill_tree_digest(target) == skill_tree_digest(source)
+    assert other.read_text(encoding="utf-8") == "custom skill"
+    assert not list((catalog / ".legacy/catalog-capabilities").glob("workswarm-app-builder-*"))
+    assert not list(target.parent.glob(".builtin-capability-refresh-*"))
+
+
+def test_app_builder_restores_previous_tree_on_publish_failure(tmp_path, monkeypatch):
+    builtin, skills = _workspace(tmp_path)
+    relative = Path(BUILTIN_CATALOG_NAME) / "references/capabilities/workswarm-app-builder"
+    source = builtin / relative
+    target = skills / relative
+    source.mkdir(parents=True)
+    target.mkdir(parents=True)
+    (source / "SKILL.md").write_text("new", encoding="utf-8")
+    (target / "SKILL.md").write_text("previous", encoding="utf-8")
+    rename = Path.rename
+
+    def fail_publish(path: Path, destination: Path) -> Path:
+        if path.name == target.name and destination == target:
+            raise OSError("publish failed")
+        return rename(path, destination)
+
+    monkeypatch.setattr(Path, "rename", fail_publish)
+    with pytest.raises(OSError, match="publish failed"):
+        migrate_builtin_catalog(builtin, skills)
+
+    assert (target / "SKILL.md").read_text(encoding="utf-8") == "previous"
+    assert not list(target.parent.glob(".builtin-capability-refresh-*"))
+
+
+def test_app_builder_skips_incomplete_bundle(tmp_path):
+    builtin, skills = _workspace(tmp_path)
+    relative = Path(BUILTIN_CATALOG_NAME) / "references/capabilities/workswarm-app-builder"
+    (builtin / relative).mkdir(parents=True)
+    target = skills / relative
+    target.mkdir(parents=True)
+    (target / "SKILL.md").write_text("working copy", encoding="utf-8")
+
+    migrate_builtin_catalog(builtin, skills)
+
+    assert (target / "SKILL.md").read_text(encoding="utf-8") == "working copy"
 
 
 def test_skill_list_reconciles_stale_state_and_separates_customized_builtin(tmp_path, monkeypatch):

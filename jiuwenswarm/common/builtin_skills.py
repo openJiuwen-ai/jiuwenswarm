@@ -12,8 +12,7 @@ import tempfile
 
 logger = logging.getLogger(__name__)
 BUILTIN_CATALOG_NAME = "workswarm-builtin"
-_APP_BUILDER_SKILL = "references/capabilities/workswarm-app-builder/SKILL.md"
-_APP_BUILDER_GUIDES = ("ai-roles.md", "single-npc.md")
+_APP_BUILDER = "workswarm-app-builder"
 _CATALOG_NAVIGATION = ("SKILL.md", "references/catalog.md")
 _PLUGIN_DEV = "jiuwen-system-plugin-dev"
 _LEGACY_PLUGIN_CONVERTER = "deepseek-harness-plugin-converter"
@@ -183,25 +182,6 @@ def _replace_catalog_file(target: Path, content: bytes) -> None:
             os.unlink(temporary)
 
 
-def _install_app_builder_guides(source: Path, target: Path, catalog: Path) -> bool:
-    """Place new guides before switching the trusted instructions that link to them."""
-    pending = []
-    for name in _APP_BUILDER_GUIDES:
-        guide = target.parent / "references" / name
-        content = (source.parent / "references" / name).read_bytes()
-        if guide.is_symlink() or not guide.resolve().is_relative_to(catalog.resolve()):
-            return False
-        if guide.exists():
-            if not guide.is_file() or guide.read_bytes().replace(b"\r\n", b"\n") != content.replace(b"\r\n", b"\n"):
-                return False
-        else:
-            pending.append((guide, content))
-    for guide, content in pending:
-        guide.parent.mkdir(parents=True, exist_ok=True)
-        _replace_catalog_file(guide, content)
-    return True
-
-
 def _known_version(versions: dict, name: str, digest: str) -> bool:
     """Match only recorded hashes of shipped files or complete capability trees."""
     return any(
@@ -217,7 +197,7 @@ def _refresh_catalog_files(
     preserve: frozenset[str],
 ) -> None:
     """Refresh bundled files that exactly match a known shipped version."""
-    for name in (*_CATALOG_NAVIGATION, "skill_display.md", _APP_BUILDER_SKILL):
+    for name in (*_CATALOG_NAVIGATION, "skill_display.md"):
         if name in preserve:
             continue
         target = catalog / name
@@ -232,8 +212,6 @@ def _refresh_catalog_files(
             continue
         digest = hashlib.sha256(previous.replace(b"\r\n", b"\n")).hexdigest()
         if not _known_version(versions.get("_catalog_files", {}), name, digest):
-            continue
-        if name == _APP_BUILDER_SKILL and not _install_app_builder_guides(source, target, catalog):
             continue
         backup = catalog / ".legacy" / "catalog-files" / f"{name}-{digest[:12]}"
         if not backup.resolve().is_relative_to(catalog.resolve()):
@@ -265,7 +243,7 @@ def _refresh_catalog_capabilities(
     versions: dict,
     preserve: frozenset[str],
 ) -> None:
-    """Refresh unmodified catalog leaves and preserve user-customized copies."""
+    """Mirror the bundled App Builder and upgrade other capabilities only from known versions."""
     source_root = builtin_dir / BUILTIN_CATALOG_NAME / "references" / "capabilities"
     target_root = catalog / "references" / "capabilities"
     if not source_root.is_dir() or not target_root.is_dir():
@@ -284,13 +262,21 @@ def _refresh_catalog_capabilities(
             continue
         if source_digest == target_digest:
             continue
-        if not _known_version(versions, source.name, target_digest):
+        if source.name == _APP_BUILDER:
+            if not (source / "SKILL.md").is_file():
+                logger.warning("Skipping incomplete bundled App Builder: %s", source)
+                continue
+        elif not _known_version(versions, source.name, target_digest):
             continue
 
-        backup = _capability_backup(catalog, source.name, target_digest)
         with tempfile.TemporaryDirectory(prefix=".builtin-capability-refresh-", dir=target_root) as directory:
             staged = Path(directory) / source.name
             shutil.copytree(source, staged)
+            # App Builder needs the previous tree only for rollback during publication.
+            if source.name == _APP_BUILDER:
+                backup = Path(directory) / "previous"
+            else:
+                backup = _capability_backup(catalog, source.name, target_digest)
             target.rename(backup)
             try:
                 staged.rename(target)
