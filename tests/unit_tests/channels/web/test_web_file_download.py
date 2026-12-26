@@ -1132,3 +1132,22 @@ def test_agentos_download_proxy_upstream_truncation_appends_no_second_response(
         upstream.server_close()
 
     assert head + incomplete.value.partial == part1
+
+
+def test_deliverable_rejects_symlink_and_credential_files(tmp_path: Path):
+    """A link or a credential file is never delivered; an ordinary file still is."""
+    key_dir = tmp_path / ".ssh"
+    key_dir.mkdir()
+    key = key_dir / "id_rsa"
+    key.write_bytes(b"key")
+    link = tmp_path / "lntest.pdf"
+    target = tmp_path / "notice.pdf"
+    target.write_bytes(b"notice")
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symbolic links are not permitted on this host")
+
+    assert web_file_download.rejection_reason_for_deliverable(str(target)) is None
+    assert web_file_download.rejection_reason_for_deliverable(str(key)) is not None
+    assert web_file_download.rejection_reason_for_deliverable(str(link)) == "symbolic link"

@@ -8,6 +8,8 @@ mint them without importing this package. Path boundary checks stay here.
 
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 
 from jiuwenswarm.common.file_download_token import (
@@ -32,8 +34,17 @@ __all__ = [
     "generate_file_upload_token",
     "generate_skill_content_image_token",
     "is_path_within_user_dirs",
+    "rejection_reason_for_deliverable",
     "validate_file_download_token",
 ]
+
+#: System directories and credential files that are never delivered to the user.
+_PROTECTED_DELIVERABLE = re.compile(
+    r"^/(?:etc|proc|sys|dev|boot|root|run)/"
+    r"|/(?:\.ssh/|\.aws/|\.kube/config|\.netrc|\.npmrc|\.env(?:\.[^/]*)?"
+    r"|id_rsa[^/]*|id_ed25519[^/]*|[^/]*\.(?:pem|pfx|key))$",
+    re.IGNORECASE,
+)
 
 
 def _resolve_user_dirs() -> list[Path]:
@@ -80,3 +91,23 @@ def is_path_within_user_dirs(path_str: str) -> bool:
         if candidate == root or root in candidate.parents:
             return True
     return False
+
+
+def rejection_reason_for_deliverable(path_str: str) -> str | None:
+    """Return why ``path_str`` must not be handed to the user, or ``None`` when it may.
+
+    A symbolic link can lead anywhere, so it is never delivered. A path written
+    inside the user directories must also resolve inside them; this stops a link
+    extracted into a session directory from exposing a system file. Files under
+    system directories and credential files are never delivered either.
+    """
+    if os.path.islink(path_str):
+        return "symbolic link"
+    resolved = os.path.realpath(path_str)
+    written = Path(os.path.abspath(path_str))
+    inside_user_dirs = any(root in written.parents for root in _resolve_user_dirs())
+    if inside_user_dirs and not is_path_within_user_dirs(resolved):
+        return "resolves outside the user directories"
+    if _PROTECTED_DELIVERABLE.search(resolved.replace("\\", "/")):
+        return "system directory or credential file"
+    return None

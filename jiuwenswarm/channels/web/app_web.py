@@ -2733,6 +2733,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             from jiuwenswarm.agents.harness.common.tools.web_file_download import (
                 PURPOSE_ASSET_EXPORT,
                 PURPOSE_SKILL_CONTENT_IMAGE,
+                rejection_reason_for_deliverable,
                 validate_file_download_token,
             )
             from jiuwenswarm.server.runtime.skill.skill_content_images import (
@@ -2805,6 +2806,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             )
             if not file_path or (not has_target_bridge and not os.path.isfile(file_path)):
                 self._write_json(404, {"error": "file_not_found"})
+                return
+            rejection_reason = rejection_reason_for_deliverable(file_path)
+            if rejection_reason:
+                # A link or a system file must not reach the user through a download.
+                self.logger.warning("[file-api/download] 拒绝下载 path=%s reason=%s", file_path, rejection_reason)
+                self._write_json(403, {"error": "forbidden_path"})
                 return
 
             # Legacy Gateway and AgentServer deliberately share this verified

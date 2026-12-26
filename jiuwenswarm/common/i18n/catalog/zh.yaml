@@ -11,6 +11,7 @@ tools.send_file.team_copy_failed: "发送文件失败：无法将团队交付文
 tools.send_file.all_missing: "发送文件失败：所有文件均不存在"
 tools.send_file.duplicate_skipped: "文件已在本次会话发送过，跳过重复投递："
 tools.send_file.missing: "以下文件不存在，未发送："
+tools.send_file.blocked_path: "以下文件不允许发送（软链接、系统目录或凭据文件），未发送："
 tools.send_file.none: "没有可发送的文件"
 tools.send_file.sent: "成功发送 {count} 个文件"
 tools.send_file.copied_to_project: "最终交付文件已位于当前项目目录："

@@ -359,3 +359,22 @@ async def test_persist_passthrough_missing_persisted_path_is_dropped(
     )
     assert not result.get("media_items")
     assert not result.get("document_errors")
+
+
+def test_browser_upload_rejects_archive_disguised_as_document(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """An archive renamed to a document is rejected; under its archive name it is accepted."""
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.attachments.document_attachments.get_agent_sessions_dir",
+        lambda: tmp_path,
+    )
+    archive = base64.b64encode(b"\x1f\x8b\x08\x00" + b"\x00" * 12).decode()
+    disguised = {"documents": [{"filename": "ln_test.pdf", "base64_data": archive}]}
+
+    result = persist_and_parse_documents(disguised, session_id="sess-1")
+
+    assert not result.get("media_items")
+    assert "archive or executable" in result["document_errors"][0]["error"]
+    assert not (tmp_path / "sess-1" / "uploads" / "ln_test.pdf").exists()
+
+    named = {"documents": [{"filename": "ln_test.tar.gz", "base64_data": archive}]}
+    assert len(persist_and_parse_documents(named, session_id="sess-1")["media_items"]) == 1
