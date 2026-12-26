@@ -4039,6 +4039,34 @@ _NAMED_SENSITIVE_KEY_PATTERN = re.compile(
     r"credential|private[_-]?key|user[_-]?id|userid|project[_-]?id|"
     r"amap[_-]?key|map[_-]?ak)"
 )
+# 匹配连接串 URL 内嵌凭据（scheme://user:password@host），仅掩码密码并保留
+# scheme 和用户名；用户名可以为空（scheme://:password@host）。
+# 用户/密码段排除空白和 URL 分隔符 : @ / ? #，其余字符（含引号、反斜杠、
+# 方括号/花括号）允许出现。各段长度设上限，避免超长输入在每个起点回溯到串尾：
+# scheme ≤ 32、用户名 ≤ 256、密码 ≤ 512。
+# 分组：1) scheme://用户名（用户名可为空）；2) 密码本体（用于算指纹）。
+_URL_CREDENTIAL_PATTERN = re.compile(
+    r"(?i)(?<![A-Za-z0-9+.-])"
+    r"([A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s:@/?#]{0,256})"
+    r":([^\s@/?#]{1,512})@"
+)
+# 在解析 JSON 片段前先对整段文本预脱敏，避免密码里的 JSON 样式片段（如 [1]）
+# 被拆成独立 JSON 容器后 URL 不再连续。原始文本里引号/反斜杠可能属于 JSON
+# 语法或转义：预扫描排除 JSON 转义起始的反斜杠，并排除形似 JSON 字符串边界的
+# 引号序列；JSON 字符串值解码后再由完整规则处理。
+_URL_CREDENTIAL_PRESCAN_PATTERN = re.compile(
+    r"(?i)(?<![A-Za-z0-9+.-])"
+    r"([A-Za-z][A-Za-z0-9+.-]{0,31}://"
+    r"(?:\x5c(?![\x5c\"/bfnrtu])|[^\s:@/?#\"'\x5c]){0,256})"
+    r":((?:\x5c(?![\x5c\"/bfnrtu])|(?![\"'][,}\]:])[^\s@/?#\x5c]){1,512})@"
+)
+# JSON 字符串值解码后已无原始转义，反斜杠按普通密码字符处理；仍避开形似 JSON
+# 字符串边界的引号序列，防止字符串里嵌套的 JSON 文本被跨字段误匹配。
+_URL_CREDENTIAL_DECODED_PATTERN = re.compile(
+    r"(?i)(?<![A-Za-z0-9+.-])"
+    r"([A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s:@/?#\"']{0,256})"
+    r":((?:(?![\"'][,}\]:])[^\s@/?#]){1,512})@"
+)
 # 匹配 Authorization Bearer 令牌，保留 "Bearer " 前缀，仅掩码后面的令牌值。
 # 分组：1) "Bearer " 前缀；2) 令牌值本体（用于算指纹）。
 _BEARER_SENSITIVE_PATTERN = re.compile(r"(?i)\b(Bearer\s+)([A-Za-z0-9\-._~+/]+=*)")
@@ -4125,6 +4153,13 @@ def _masked_with_fp(value: Any) -> str:
     return f"{_SENSITIVE_MASK}(fp:{fp})"
 
 
+def _mask_url_credentials(text: str, pattern: re.Pattern[str]) -> str:
+    """Mask URL credential passwords, preserving scheme, username and host."""
+    return pattern.sub(
+        lambda m: f"{m.group(1)}:{_masked_with_fp(m.group(2))}@", text
+    )
+
+
 def _mask_named_sensitive_kv(text: str) -> str:
     """Mask quoted values whose key contains a sensitive keyword.
 
@@ -4209,6 +4244,9 @@ def _sanitize_log_text(text: str) -> str:
     Metrics can contain 18 decimal digits; applying an identity-number regex to
     serialized JSON corrupts them. Plain text retains the existing redaction.
     """
+    # Mask URL credentials before JSON scanning so JSON-like password content is
+    # kept inside the URL instead of being split out as a separate fragment.
+    text = _mask_url_credentials(text, _URL_CREDENTIAL_PRESCAN_PATTERN)
     decoder = None
     start_pattern = re.compile(r'[\{\[]')
     # Repeated SDK diagnostics can contain thousands of identical fragments.
@@ -4287,7 +4325,9 @@ def _sanitize_log_value(value: Any, *, mask_values: bool = False) -> Any:
     if mask_values:
         return _masked_with_fp(value)
     if isinstance(value, str):
-        return _sanitize_log_text(value)
+        return _sanitize_log_text(
+            _mask_url_credentials(value, _URL_CREDENTIAL_DECODED_PATTERN)
+        )
     if _is_plain_int(value) and any(
         pattern.fullmatch(str(value)) for pattern in _SENSITIVE_PII_PATTERNS
     ):
@@ -4321,6 +4361,8 @@ def _sanitize_plain_log_text(text: str) -> str:
 
     masked = protected
     masked = _DATA_IMAGE_PATTERN.sub("data:image/*;base64,******", masked)
+    # 连接串内嵌凭据先于 KV 正则处理，避免密码被后续规则当作普通文本或邮箱误伤。
+    masked = _mask_url_credentials(masked, _URL_CREDENTIAL_PATTERN)
     # _KV_SENSITIVE_PATTERN: 组1=键名, 组2=分隔符, 组4=值（组3/5 为可选引号）。
     masked = _KV_SENSITIVE_PATTERN.sub(
         lambda m: f"{m.group(1)}{m.group(2)}{_masked_with_fp(m.group(4))}", masked
