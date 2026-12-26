@@ -38,6 +38,15 @@ class SandboxConflictError(Exception):
     """Raised for expected request conflicts such as duplicate sandbox IDs."""
 
 
+class SandboxUnavailableError(Exception):
+    """Raised when the host cannot provide the sandbox runtime.
+
+    Typical case: Linux host missing the ``bwrap`` executable. The API maps
+    this to HTTP 503 ``sandbox_unavailable`` so clients get an explicit
+    failure at create time instead of a 201 followed by ``phase=error``.
+    """
+
+
 class PolicyValidationError(Exception):
     """Raised when a policy fails validation."""
 

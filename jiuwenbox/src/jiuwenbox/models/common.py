@@ -42,3 +42,8 @@ class HealthResponse(BaseModel):
     runtime: str = "process"
     landlock_supported: bool = False
     sandboxes_active: int = 0
+    # Whether this host can create sandboxes (Linux: the ``bwrap`` executable
+    # is on PATH). False means ``POST /api/v1/sandboxes`` returns 503
+    # ``sandbox_unavailable``; callers should check this before creating
+    # instead of observing ``phase=error`` after a 201.
+    sandbox_supported: bool = True
