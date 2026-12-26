@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+import weakref
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Protocol, runtime_checkable
@@ -209,6 +211,9 @@ def _apply_enterprise_policy(base: dict, loaded: Any) -> dict:
     merged, _ = apply_enterprise_a2ui_config_to_config(merged, loaded)
     # recommendation 模板 → config.recommendation；无启用模板 fail closed
     merged, _ = apply_enterprise_recommendation_config_to_config(merged, loaded)
+    from jiuwenswarm.common.delegated_mcp import bind_policy
+
+    bind_policy(loaded)
     # expert_package_template.swarmflow → config.modes.team.jiuwen_team.swarmflow.*
     swarmflow_policy = getattr(loaded, "swarmflow", None)
     if isinstance(swarmflow_policy, dict) and swarmflow_policy:
@@ -222,6 +227,11 @@ def _apply_enterprise_policy(base: dict, loaded: Any) -> dict:
         )
         merged = _merge_swarmflow_policy(merged, {"allowed": False})
     return merged
+
+
+_PENDING_MEMORY_REFRESH: weakref.WeakValueDictionary[
+    asyncio.AbstractEventLoop, asyncio.Task[None]
+] = weakref.WeakValueDictionary()
 
 
 class DefaultConfigProvider:
@@ -249,7 +259,12 @@ class DefaultConfigProvider:
         # worker (or one without Runtime refresh notifications) does not depend
         # on Gateway startup or a shared Python process to populate them.
         try:
-            await self._refresh_memory_configs()
+            loop = asyncio.get_running_loop()
+            pending = _PENDING_MEMORY_REFRESH.get(loop)
+            if pending is None or pending.done():
+                pending = loop.create_task(self._refresh_memory_configs())
+                _PENDING_MEMORY_REFRESH[loop] = pending
+            await asyncio.shield(pending)
         except Exception:
             logger.warning(
                 "memory configuration refresh failed; keeping last applied values",
@@ -300,6 +315,9 @@ async def resolve_agent_config(
     routing: dict | None = None,
     cached_policy: Any = None,
 ) -> AgentConfigResult:
+    from jiuwenswarm.common.delegated_mcp import bind_policy
+
+    bind_policy(None)
     if routing is None and request is not None:
         from jiuwenswarm.common.request_identity import web_routing_identity
 
