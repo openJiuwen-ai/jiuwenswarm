@@ -22,6 +22,14 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 _HOOK_MARKER_ATTR = "_jiuwenswarm_custom_subagent_tools_hook"
+_DISALLOWED_TOOLS_ATTR = "_jiuwenswarm_custom_subagent_disallowed_tools"
+
+
+def set_custom_subagent_disallowed_tools(spec: Any, disallowed_tools: list[str] | None) -> None:
+    """Carry agent-definition tool exclusions to spawn-time resolution."""
+    if not disallowed_tools:
+        return
+    setattr(spec, _DISALLOWED_TOOLS_ATTR, list(disallowed_tools))
 
 
 def resolve_custom_subagent_tools(parent_agent: Any, spec: Any) -> None:
@@ -29,7 +37,8 @@ def resolve_custom_subagent_tools(parent_agent: Any, spec: Any) -> None:
 
     Empty tool lists are kept as-is: they mean no explicit tools in the SDK and
     must not be widened to the parent's full tool set (for built-in subagents
-    such as statusline-setup, cua_agent and browser_agent).
+    such as statusline-setup, cua_agent and browser_agent). Exclusions carried
+    from the agent definition are applied after wildcard expansion.
     """
     from openjiuwen.core.foundation.tool import Tool, ToolCard
     from openjiuwen.harness.schema.config import SubAgentConfig
@@ -60,7 +69,12 @@ def resolve_custom_subagent_tools(parent_agent: Any, spec: Any) -> None:
         for ability in abilities
         if isinstance(ability, ToolCard) and ability.name not in DISALLOWED_FOR_SUBAGENTS
     ]
-    resolved = _filter_tool_cards(all_cards, allowed_tools=allowed)
+    disallowed = list(getattr(spec, _DISALLOWED_TOOLS_ATTR, None) or [])
+    resolved = _filter_tool_cards(
+        all_cards,
+        allowed_tools=allowed,
+        disallowed_tools=disallowed or None,
+    )
     merged: list[Any] = []
     seen_names: set[str] = set()
     for tool in [*existing, *resolved]:
@@ -101,4 +115,8 @@ def install_custom_subagent_tools_hook() -> None:
     DeepAgent.create_subagent = create_subagent_with_custom_tools
 
 
-__all__ = ["install_custom_subagent_tools_hook", "resolve_custom_subagent_tools"]
+__all__ = [
+    "install_custom_subagent_tools_hook",
+    "resolve_custom_subagent_tools",
+    "set_custom_subagent_disallowed_tools",
+]

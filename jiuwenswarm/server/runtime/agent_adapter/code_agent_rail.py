@@ -215,13 +215,12 @@ class AgentTool(Tool):
                 if isinstance(ability, ToolCard) and ability.name not in DISALLOWED_FOR_SUBAGENTS:
                     all_tool_cards.append(ability)
 
-        # 根据 agent 定义的 tools 字段进一步过滤
-        # 注意：_agent_def_to_subagent_config() 已将 disallowed_tools 合并进 spec.tools，
-        # 所以这里的 disallowed_tools 传 None。
+        # 根据 agent 定义的 tools 字段进一步过滤；通配符场景下 disallowed_tools
+        # 不会在 _agent_def_to_subagent_config() 中展开，需要在这里统一排除。
         parent_tool_cards = _filter_tool_cards(
             all_tool_cards,
             allowed_tools=list(spec.tools or []),
-            disallowed_tools=None,
+            disallowed_tools=list(agent_def.disallowed_tools or []) or None,
         )
 
         # 构建 workspace（对齐 DeepAgent.create_subagent 的逻辑）
