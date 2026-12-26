@@ -102,6 +102,7 @@ class TeamRoundCompletion:
     leader_final_seen: bool = False
     workflow_started: bool = False
     workflow_completed: bool = False
+    workflow_statuses: dict[str, str] = field(default_factory=dict)
     workflow_text: str = ""
     leader_final_after_workflow: bool = False
     team_round_completed: bool = False
@@ -109,6 +110,7 @@ class TeamRoundCompletion:
     awaiting_user_input: bool = False
     permission_pending: bool = False
     open_team_tasks: set[str] = field(default_factory=set)
+    closed_team_tasks: set[str] = field(default_factory=set)
     active_team_members: set[str] = field(default_factory=set)
     open_leader_tool_calls: set[str] = field(default_factory=set)
     addressed_members: set[str] = field(default_factory=set)
@@ -124,9 +126,22 @@ class TeamRoundCompletion:
         self.addressed_members.clear()
         self.member_reply_seen = False
 
+    def _has_in_flight_work(self) -> bool:
+        """Whether work still running on this round blocks a synthesized terminal."""
+        return (
+            "running" in self.workflow_statuses.values()
+            or bool(self.open_team_tasks)
+            or bool(self.active_team_members)
+            or bool(self.open_leader_tool_calls)
+        )
+
+    def _invalidate_round_final(self) -> None:
+        self.leader_final_seen = False
+        self.leader_final_after_workflow = False
+
     def can_complete(self) -> bool:
         """Return whether a result can close the round without a native terminal."""
-        if self.permission_pending or self.open_leader_tool_calls:
+        if self.permission_pending or self._has_in_flight_work():
             return False
         if self.workflow_completed and self.leader_final_after_workflow:
             return True
@@ -153,6 +168,8 @@ class TeamRoundCompletion:
     def can_claim_idle(self) -> bool:
         """Require work on this round before accepting an ambiguous idle (#7303)."""
         # A question can claim idle only after all team tasks settle (#7920).
+        if "running" in self.workflow_statuses.values():
+            return False
         if self.awaiting_user_input:
             return not self.open_team_tasks
         if self.open_team_tasks or self.open_leader_tool_calls or self.active_team_members:
@@ -193,8 +210,23 @@ class TeamRoundCompletion:
         kind = event.get("event_type")
         nested = event.get("event")
         if kind == "workflow.updated" and isinstance(event.get("workflow"), dict):
+            workflow = event["workflow"]
             self.workflow_started = True
-            if str(event["workflow"].get("status") or "").strip().lower() == "completed":
+            status = str(workflow.get("status") or "").strip().lower()
+            run_id = str(workflow.get("id") or "").strip()
+            if run_id and status in {
+                "running",
+                "paused",
+                "completed",
+                "failed",
+                "stopped",
+                "cancelled",
+                "canceled",
+            }:
+                if self.workflow_statuses.get(run_id) != status:
+                    self.workflow_statuses[run_id] = status
+                    self._invalidate_round_final()
+            if status == "completed":
                 self.workflow_completed = True
             self.workflow_text = _extract_workflow_summary(event) or self.workflow_text
         elif kind == "chat.final" and _is_leader_event(event):
@@ -211,6 +243,8 @@ class TeamRoundCompletion:
             self.team_round_completed = True
             self.open_team_tasks.clear()
             self.open_leader_tool_calls.clear()
+            self.active_team_members.clear()
+            self.workflow_statuses.clear()
         elif kind in ("chat.error", "team.error"):
             error = event.get("error") or event.get("message")
             if isinstance(error, str) and error.strip():
@@ -219,12 +253,20 @@ class TeamRoundCompletion:
             self.open_team_tasks.clear()
             self.active_team_members.clear()
             self.open_leader_tool_calls.clear()
+            self.workflow_statuses.clear()
 
     def _observe_final(self, content: object) -> None:
         if not isinstance(content, str) or is_leader_placeholder_text(content):
             return
         self.leader_text = content.strip()
         if self.workflow_completed:
+            if (
+                "running" in self.workflow_statuses.values()
+                or self.open_team_tasks
+                or self.open_leader_tool_calls
+                or (self.active_team_members - {"team-leader"})
+            ):
+                return
             self.leader_final_after_workflow = True
         elif not self.open_team_tasks and not self.open_leader_tool_calls:
             # The leader emits its own final before busy -> ready. A teammate
@@ -236,7 +278,7 @@ class TeamRoundCompletion:
         if event["event_type"] == "chat.tool_call":
             if call_id:
                 self.open_leader_tool_calls.add(call_id)
-                self.leader_final_seen = False
+                self._invalidate_round_final()
         elif event["event_type"] == "chat.tool_update" and _tool_update_is_running(event):
             return
         elif call_id:
@@ -246,25 +288,36 @@ class TeamRoundCompletion:
             self.open_leader_tool_calls.clear()
 
     def _observe_task(self, task: dict[str, Any]) -> None:
+        if task.get("workflow_run_id"):
+            return
         task_id = str(task.get("task_id") or "").strip()
         if not task_id:
             return
         kind = str(task.get("type") or "").strip()
-        if kind.endswith(".created"):
+        status = str(task.get("status") or "").strip().lower()
+        if status in {"completed", "cancelled", "failed"} or kind.endswith(
+            (".completed", ".cancelled", ".failed", ".verified")
+        ):
+            self.open_team_tasks.discard(task_id)
+            self.closed_team_tasks.add(task_id)
+        elif task_id not in self.closed_team_tasks and kind.endswith(
+            (".created", ".started", ".claimed")
+        ):
             self.tasks_ever_created = True
             self.open_team_tasks.add(task_id)
-            self.leader_final_seen = False
-        elif kind.endswith(".completed"):
-            self.open_team_tasks.discard(task_id)
+            self._invalidate_round_final()
 
     def _observe_member(self, member: dict[str, Any]) -> None:
+        if member.get("workflow_run_id"):
+            return
         member_id = str(member.get("member_id") or "").strip()
         if member.get("type") != "team.member.status_changed" or not member_id:
             return
         status = str(member.get("new_status") or "").strip().lower()
         if status in {"busy", "working", "starting"}:
             self.active_team_members.add(member_id)
-        elif status in {"ready", "idle", "stopped"}:
+            self._invalidate_round_final()
+        elif status in {"ready", "idle", "paused", "stopped", "shut_down", "dormant", "error"}:
             self.active_team_members.discard(member_id)
 
     def _observe_message(self, message: dict[str, Any]) -> None:
