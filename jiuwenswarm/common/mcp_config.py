@@ -2600,8 +2600,12 @@ def ensure_mcp_transport_patches() -> None:
     apply_mcp_http_auth_patch()
 
 
-def start_request_mcp_discovery(request) -> None:
-    """Pick up connectors added after the request hook without querying registry-owned names."""
+def start_request_mcp_discovery(request, *, exclude_names: Iterable[str] | None = None) -> None:
+    """Pick up connectors added after the request hook without querying registry-owned names.
+
+    ``exclude_names``：chat prep 已离线发现并暂存结果的连接器。这些名字在锁内
+    只会从 stash 消费，prefetch 再建连纯属浪费，故跳过。
+    """
     scope = _request_discovery.get()
     if not scope or not scope.request_id or request.request_id != scope.request_id:
         return
@@ -2614,6 +2618,8 @@ def start_request_mcp_discovery(request) -> None:
         return  # Registration reports malformed lists.
     excluded = {str(name or "").strip() for name in covered or ()}
     excluded.add("office-claw")
+    if exclude_names:
+        excluded.update(str(name or "").strip() for name in exclude_names)
     for name, config in servers.items():
         key = (scope.request_id, name)
         if name in excluded or key in scope.pending or key in _request_scoped_mcp_sessions:
@@ -2843,6 +2849,59 @@ async def _list_request_mcp_server_tools_inner(
         await stack.aclose()
 
 
+def _remote_connector_connect_params(
+    server_name: str, server_cfg: Any, client_type: str,
+) -> tuple[dict[str, Any], float | None]:
+    """由已解析的 server_cfg 组装 remote 连接的 connect_params（无网络 IO）。
+
+    返回 ``(connect_params, connector_timeout)``：connector_timeout 是连接器
+    下发的 timeout_s（发现路径据此放宽发现超时，见调用方）。发现路径
+    （_list_remote_mcp_connector_tools）与去重成员的离线推导
+    （_build_remote_connector_connect_params）共用本函数，保证两侧字段一致。"""
+    _connector_params = dict(getattr(server_cfg, "params", {}) or {})
+    connect_params: dict[str, Any] = {
+        "_mcp_client_type": client_type,
+        "server_name": str(getattr(server_cfg, "server_name", "") or server_name),
+        "server_id": str(getattr(server_cfg, "server_id", "") or ""),
+        "server_path": str(getattr(server_cfg, "server_path", "") or ""),
+        "auth_headers": dict(getattr(server_cfg, "auth_headers", {}) or {}),
+        "auth_query_params": dict(getattr(server_cfg, "auth_query_params", {}) or {}),
+        "params": _connector_params,
+    }
+    auth = getattr(server_cfg, "auth", None)
+    if auth is not None:
+        connect_params["auth"] = auth.model_dump(exclude_none=True)
+    _connector_timeout = _positive_timeout_s(_connector_params.get("timeout_s"))
+    if _connector_timeout is not None:
+        connect_params["timeout_s"] = _connector_timeout
+    return connect_params, _connector_timeout
+
+
+def _build_remote_connector_connect_params(
+    server_name: str,
+    config: Mapping[str, Any],
+) -> tuple[dict[str, Any] | None, str]:
+    """离线推导 remote 连接器的 connect_params（指纹去重的成员复用）。
+
+    与发现路径共用 create_mcp_tool / SSRF 校验 / 参数组装；返回
+    ``(params, "")`` 或 ``(None, 原因)``。仅做配置解析与校验，无网络 IO。"""
+    try:
+        server_cfg = create_mcp_tool(json.dumps({**dict(config), "name": server_name}))
+    except ValueError as exc:
+        return None, f"rejected by create_mcp_tool: {exc}"
+    client_type = str(getattr(server_cfg, "client_type", "") or "").lower()
+    if client_type not in ("sse", "streamable-http"):
+        return None, f"transport '{client_type or 'unknown'}' is not a remote connector"
+    try:
+        _validate_request_scoped_remote_mcp(server_name, dict(config))
+    except ValueError as exc:
+        return None, f"rejected by SSRF check: {exc}"
+    connect_params, _connector_timeout = _remote_connector_connect_params(
+        server_name, server_cfg, client_type,
+    )
+    return connect_params, ""
+
+
 async def _list_remote_mcp_connector_tools(
     server_name: str,
     server_cfg: Any,
@@ -2867,22 +2926,9 @@ async def _list_remote_mcp_connector_tools(
 
     # timeout_s 由 create_mcp_tool 透传进 params，提升到顶层供 _run_mcp_worker
     # 按连接器超时调用 call_tool（与 stdio 分支的顶层 params 语义一致）。
-    _connector_params = dict(getattr(server_cfg, "params", {}) or {})
-    connect_params: dict[str, Any] = {
-        "_mcp_client_type": client_type,
-        "server_name": str(getattr(server_cfg, "server_name", "") or server_name),
-        "server_id": str(getattr(server_cfg, "server_id", "") or ""),
-        "server_path": str(getattr(server_cfg, "server_path", "") or ""),
-        "auth_headers": dict(getattr(server_cfg, "auth_headers", {}) or {}),
-        "auth_query_params": dict(getattr(server_cfg, "auth_query_params", {}) or {}),
-        "params": _connector_params,
-    }
-    auth = getattr(server_cfg, "auth", None)
-    if auth is not None:
-        connect_params["auth"] = auth.model_dump(exclude_none=True)
-    _connector_timeout = _positive_timeout_s(_connector_params.get("timeout_s"))
-    if _connector_timeout is not None:
-        connect_params["timeout_s"] = _connector_timeout
+    connect_params, _connector_timeout = _remote_connector_connect_params(
+        server_name, server_cfg, client_type,
+    )
 
     # 发现阶段超时：连接器下发 timeout_s 时取 max(下发值, 300s)——下发值只放宽不收紧
     # （与 stdio 分支的发现超时语义一致）。
@@ -2931,6 +2977,310 @@ async def _list_remote_mcp_connector_tools(
             exc,
         )
         return [], {}
+
+
+# ---------------------------------------------------------------------------
+# Chat 路径连接器发现前置（prep）：把「请求级连接器发现」挪到会话 MCP 生命周期锁之外
+# ----------------------------------------------------------------------------
+# 背景：register_request_scoped_office_claw_mcp 在扩展的会话 MCP 生命周期锁内
+# 串行真实发现全部内联连接器（remote 单个上限 300s/610s），一个绑定 ~100 个
+# 连接器的线程实测 ~169s，期间同会话新 chat.send 等锁 5s 即被拒
+# （jiuwen_session_busy）。发现本身不触碰适配器共享状态，不需要锁：prep 在
+# 进锁之前并行完成发现并暂存结果，锁内只剩缓存命中与安装（毫秒级）。
+_MCP_CHAT_DISCOVERY_ENV_PREFIX = "OFFICE_CLAW_MCP_CHAT_DISCOVERY"
+_MCP_CHAT_DISCOVERY_FLAG_OFF = frozenset({"0", "false", "no", "off"})
+# remote 连接器单任务发现超时：与注册面周期扫描的 30s 同量级再放宽一档，
+# 覆盖慢网关握手 + tools/list；超时仅跳过该连接器（unavailable），不阻塞整轮。
+_MCP_CHAT_DISCOVERY_REMOTE_TIMEOUT_S = 45.0
+# 全局预算只约束 remote 任务；stdio 任务沿用发现函数自身的 300s（npx 冷启动
+# 可远超预算，见 _list_request_mcp_server_tools_inner 的注释）。
+_MCP_CHAT_DISCOVERY_BUDGET_S = 90.0
+_MCP_CHAT_DISCOVERY_CONCURRENCY = 6
+# 指纹剔除的字段：name 由调用点注入、timeout_s 只影响超时，均不影响 tool schema。
+_MCP_CHAT_DISCOVERY_FINGERPRINT_VOLATILE_KEYS = frozenset({"name", "timeout_s"})
+
+
+def chat_discovery_prep_enabled() -> bool:
+    raw = str(os.environ.get("OFFICE_CLAW_MCP_CHAT_PREPARE", "") or "").strip().lower()
+    return raw not in _MCP_CHAT_DISCOVERY_FLAG_OFF
+
+
+def _chat_discovery_env_number(name: str, default: float, *, minimum: float = 0.0) -> float:
+    raw = str(os.environ.get(f"{_MCP_CHAT_DISCOVERY_ENV_PREFIX}_{name}", "") or "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    # 仅拒绝非法值（负数/低于下限）：静默回退默认值会让小数值配置失效且难排查。
+    return value if value > minimum else default
+
+
+def chat_discovery_settings() -> dict[str, float | int | bool]:
+    """读取 chat 发现 prep 参数（实时读 env，便于运行期调整与测试注入）。
+
+    下限一律为正数（0 视为非法回退默认），允许小数秒（快网关/测试场景）。
+    """
+    remote_timeout_s = _chat_discovery_env_number(
+        "REMOTE_TIMEOUT_S", _MCP_CHAT_DISCOVERY_REMOTE_TIMEOUT_S,
+    )
+    budget_s = _chat_discovery_env_number("BUDGET_S", _MCP_CHAT_DISCOVERY_BUDGET_S)
+    concurrency = int(min(
+        max(_chat_discovery_env_number(
+            "CONCURRENCY", _MCP_CHAT_DISCOVERY_CONCURRENCY, minimum=1.0,
+        ), 1.0),
+        12.0,
+    ))
+    dedup = (
+        str(os.environ.get(f"{_MCP_CHAT_DISCOVERY_ENV_PREFIX}_DEDUP", "") or "").strip().lower()
+        not in _MCP_CHAT_DISCOVERY_FLAG_OFF
+    )
+    return {
+        "remote_timeout_s": remote_timeout_s,
+        "budget_s": budget_s,
+        "concurrency": concurrency,
+        "dedup": dedup,
+    }
+
+
+def chat_connector_discovery_fingerprint(config: Mapping[str, Any]) -> str:
+    """指纹去重：同指纹连接器只发现一次（tool schema 复用，params 各自推导）。
+
+    指纹包含凭据/auth（tools/list 结果可能随身份不同），剔除 name 与
+    timeout_s 两个不影响 schema 的字段；tool_filter 保留在指纹里，保证成员
+    与代表的过滤结果一致。解析失败返回 ""，调用方不参与去重。
+    """
+    payload = {
+        str(key): value
+        for key, value in dict(config).items()
+        if str(key) not in _MCP_CHAT_DISCOVERY_FINGERPRINT_VOLATILE_KEYS
+    }
+    try:
+        raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return ""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+CHAT_DISCOVERY_STATUS_OK = "ok"
+CHAT_DISCOVERY_STATUS_TIMEOUT = "timeout"
+CHAT_DISCOVERY_STATUS_FAILED = "failed"
+CHAT_DISCOVERY_STATUS_INTERRUPTED = "interrupted"
+
+
+# prep 阶段单个内联连接器的发现结果：
+# ok → tool_defs/params 即 ``list_request_mcp_server_tools`` 的返回（已按该连接器
+# 自身 tool_filter 裁剪）；timeout/failed 语义与既有 unavailable_connectors 一致
+# （本轮跳过该连接器，目录工具按既有注解告知模型）；interrupted 表示发现被
+# chat.interrupt 取消（用户停止/新消息抢占），调用方应终止本轮。
+@dataclass
+class ChatConnectorDiscoveryOutcome:
+    status: str = CHAT_DISCOVERY_STATUS_FAILED
+    tool_defs: list[dict[str, Any]] = dataclass_field(default_factory=list)
+    params: dict[str, Any] = dataclass_field(default_factory=dict)
+    error: str = ""
+
+
+async def drain_request_mcp_connector_discovery(
+    request: Any,
+    server_configs: Mapping[str, Mapping[str, Any]],
+    *,
+    register_tasks: Callable[[Iterable[asyncio.Task]], None] | None = None,
+    unregister_tasks: Callable[[Iterable[asyncio.Task]], None] | None = None,
+) -> dict[str, ChatConnectorDiscoveryOutcome]:
+    """并行完成内联连接器发现（chat prep，锁外）。
+
+    - remote 连接器按指纹分组共享一次发现；成员离线推导各自 connect_params
+      （_build_remote_connector_connect_params），tool schema 复用代表结果；
+    - 复用 prefetch scope 已启动的任务（不重复建连），其余现场建任务；
+    - 并行度/单任务超时/总预算见 chat_discovery_settings；预算到点取消未完成
+      的 remote 任务（记 timeout）；stdio 外层兜底为
+      2*max(300, 下发 timeout_s)+10，内层 anyio 超时先触发（保留 cancel-scope
+      不变量，见 _list_request_mcp_server_tools_inner 注释）；
+    - 任务经 register_tasks 挂到调用方的会话中断注册表，chat.interrupt 可取消；
+    - 不向调用方抛业务异常：失败折算为对应 status 的 outcome。仅当调用协程
+      自身被取消时向上传播 CancelledError（走既有清理路径）。
+    """
+    ensure_mcp_transport_patches()
+    settings = chat_discovery_settings()
+    configs = {
+        str(name): dict(config or {})
+        for name, config in (server_configs or {}).items()
+        if str(name or "").strip()
+    }
+    outcomes: dict[str, ChatConnectorDiscoveryOutcome] = {}
+    if not configs:
+        return outcomes
+
+    scope = _request_discovery.get()
+    reuse_tasks: dict[str, asyncio.Task] = {}
+    if scope is not None and getattr(scope, "request_id", "") == request.request_id:
+        for name, config in configs.items():
+            entry = scope.pending.get((scope.request_id, name))
+            if entry is None or entry.consumed or entry.task.done():
+                continue
+            if entry.config != config:
+                # 配置在预取快照之后被改写（如请求钩子后注入/更新连接器）：
+                # 过期发现结果不可复用，现场按新配置重新发现（与锁内
+                # take_request_mcp_discovery 的守卫对齐）。
+                continue
+            reuse_tasks[name] = entry.task
+
+    semaphore = asyncio.Semaphore(max(1, int(settings["concurrency"])))
+
+    async def _discover(name: str, config: Mapping[str, Any]) -> ChatConnectorDiscoveryOutcome:
+        client_type = _normalize_mcp_client_type(config.get("type"))
+        if client_type == "stdio":
+            # 外层兜底取 2*max(300, 下发 timeout_s)+10：内层 anyio.fail_after 先触发，
+            # 保留 stdio cancel-scope 不变量（见 _list_request_mcp_server_tools_inner
+            # 的注释——asyncio 层取消会打进 anyio cancel scope），同时兜住进程
+            # spawn 阶段的挂起；连接器下发的 timeout_s 语义为「只放宽不收紧」。
+            declared = config.get("timeout_s")
+            declared_s = (
+                float(declared)
+                if isinstance(declared, (int, float)) and not isinstance(declared, bool)
+                and declared > 0
+                else 0.0
+            )
+            timeout_s = 2.0 * max(_MCP_CONNECTOR_DISCOVERY_TIMEOUT_S, declared_s) + 10.0
+        else:
+            timeout_s = settings["remote_timeout_s"]
+        async with semaphore:
+            try:
+                tool_defs, params = await asyncio.wait_for(
+                    list_request_mcp_server_tools(name, config), timeout=timeout_s,
+                )
+            except TimeoutError:
+                return ChatConnectorDiscoveryOutcome(
+                    CHAT_DISCOVERY_STATUS_TIMEOUT,
+                    error=f"discovery timed out after {timeout_s:.0f}s",
+                )
+            except Exception as exc:  # noqa: BLE001 - 单连接器失败折算为本轮 unavailable
+                return ChatConnectorDiscoveryOutcome(
+                    CHAT_DISCOVERY_STATUS_FAILED,
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+        return ChatConnectorDiscoveryOutcome(
+            CHAT_DISCOVERY_STATUS_OK,
+            tool_defs=list(tool_defs or []),
+            params=dict(params or {}),
+        )
+
+    tasks: dict[str, asyncio.Task] = dict(reuse_tasks)
+    representative_by_name: dict[str, str] = {}
+    if settings["dedup"]:
+        groups: dict[str, list[str]] = {}
+        for name, config in configs.items():
+            # stdio 不参与共享：各自保留独立冷启动语义与超时；且离线 params
+            # 推导仅实现了 remote 分支。
+            if _normalize_mcp_client_type(config.get("type")) == "stdio":
+                continue
+            if name in reuse_tasks:
+                continue  # prefetch 任务已是独立发现，不再并组
+            fingerprint = chat_connector_discovery_fingerprint(config)
+            if fingerprint:
+                groups.setdefault(fingerprint, []).append(name)
+        for members in groups.values():
+            for member in members[1:]:
+                representative_by_name[member] = members[0]
+    for name, config in configs.items():
+        if name in tasks or name in representative_by_name:
+            continue
+        tasks[name] = asyncio.get_running_loop().create_task(
+            _discover(name, config),
+            name=f"mcp-chat-discovery:{name}",
+        )
+    if register_tasks is not None and tasks:
+        register_tasks(tasks.values())
+    budget_cancelled: set[asyncio.Task] = set()
+    try:
+        remote_futures = [
+            task
+            for name, task in tasks.items()
+            if _normalize_mcp_client_type(configs[name].get("type")) != "stdio"
+        ]
+        if settings["budget_s"] > 0 and remote_futures:
+            _done, pending = await asyncio.wait(set(remote_futures), timeout=settings["budget_s"])
+            for future in pending:
+                budget_cancelled.add(future)
+                future.cancel()
+        for name, task in tasks.items():
+            try:
+                result = await task
+            except asyncio.CancelledError:
+                if not task.cancelled():
+                    raise  # 调用协程自身被取消：向上传播，走既有清理路径
+                outcome = ChatConnectorDiscoveryOutcome(
+                    CHAT_DISCOVERY_STATUS_TIMEOUT if task in budget_cancelled
+                    else CHAT_DISCOVERY_STATUS_INTERRUPTED,
+                    error="discovery cancelled",
+                )
+            except Exception as exc:  # noqa: BLE001 - 防御：发现协程不应外泄业务异常
+                outcome = ChatConnectorDiscoveryOutcome(
+                    CHAT_DISCOVERY_STATUS_FAILED, error=f"{type(exc).__name__}: {exc}",
+                )
+            else:
+                if isinstance(result, ChatConnectorDiscoveryOutcome):
+                    outcome = result
+                else:
+                    # prefetch 任务（start_request_mcp_discovery 创建）成功返回
+                    # (tool_defs, params) 二元组：归一化为 outcome，保证与自建
+                    # 任务及 stash 消费契约一致（检视 CR-001）。
+                    try:
+                        tool_defs, params = result
+                        outcome = ChatConnectorDiscoveryOutcome(
+                            CHAT_DISCOVERY_STATUS_OK,
+                            tool_defs=list(tool_defs or []),
+                            params=dict(params or {}),
+                        )
+                    except Exception as exc:  # noqa: BLE001 - 归一化失败按 FAILED 降级
+                        outcome = ChatConnectorDiscoveryOutcome(
+                            CHAT_DISCOVERY_STATUS_FAILED, error=f"{type(exc).__name__}: {exc}",
+                        )
+            outcomes[name] = outcome
+    finally:
+        # 兜底回收：异常/取消路径上取消并等待所有未完成任务，避免孤儿任务继续
+        # 占用连接或脱管于会话中断注册表（检视意见）。
+        stragglers = [task for task in tasks.values() if not task.done()]
+        for task in stragglers:
+            task.cancel()
+        if stragglers:
+            await asyncio.gather(*stragglers, return_exceptions=True)
+        if unregister_tasks is not None and tasks:
+            unregister_tasks(tasks.values())
+
+    # 去重成员复用代表结果：tool schema 原样共享（指纹含 tool_filter，过滤
+    # 结果一致），params 离线按各自配置推导（凭证不共用）。
+    for name, representative in representative_by_name.items():
+        rep_outcome = outcomes.get(representative)
+        if rep_outcome is None or rep_outcome.status != CHAT_DISCOVERY_STATUS_OK:
+            status = rep_outcome.status if rep_outcome is not None else CHAT_DISCOVERY_STATUS_FAILED
+            error = rep_outcome.error if rep_outcome is not None else "representative outcome missing"
+            outcomes[name] = ChatConnectorDiscoveryOutcome(status, error=error)
+            continue
+        params, error = _build_remote_connector_connect_params(name, configs[name])
+        if params is None:
+            outcomes[name] = ChatConnectorDiscoveryOutcome(CHAT_DISCOVERY_STATUS_FAILED, error=error)
+            continue
+        outcomes[name] = ChatConnectorDiscoveryOutcome(
+            CHAT_DISCOVERY_STATUS_OK,
+            tool_defs=list(rep_outcome.tool_defs),
+            params=params,
+        )
+
+    # prefetch 任务发现成功后标记 consumed：worker 仍可在首次 invoke 时转移
+    # 复用（_take_discovery_worker 要求 consumed=True），未转移的由请求收尾
+    # close_request_mcp_discovery 统一关闭。
+    if scope is not None and getattr(scope, "request_id", "") == request.request_id:
+        for name, task in reuse_tasks.items():
+            outcome = outcomes.get(name)
+            if outcome is None or outcome.status != CHAT_DISCOVERY_STATUS_OK:
+                continue
+            entry = scope.pending.get((scope.request_id, name))
+            if entry is not None:
+                entry.consumed = True
+    return outcomes
 
 
 def _remote_mcp_client_cls(client_type: str) -> Any | None:
@@ -3069,6 +3419,7 @@ CONNECTOR_NO_TOOLS = "未提供任何可用工具（工具可能已全部停用�
 CONNECTOR_NOT_IN_TEMPLATE = "不在管理端下发的 MCP 模板中，本轮不加载"
 CONNECTOR_TEMPLATE_MISMATCH = "与 MCP 模板的名称、传输类型或地址不一致，本轮不加载"
 CONNECTOR_RUNTIME_PARAMS_INVALID = "本轮调用凭证缺失或不合法"
+CONNECTOR_DISCOVERY_TIMEOUT = "工具发现超时（本轮已跳过该连接器）"
 
 
 def annotate_connector_catalog_result(
