@@ -1035,10 +1035,51 @@ def test_runtime_asset_transfer_does_not_create_session(
             imported = await invoke(ReqMethod.ASSETS_IMPORT, {"path": staged_path})
             assert imported == {"kind": "agent_template", "id": "my-expert", "pending_connectors": ["crm"]}
             assert adapter.imported_files["expert.json"] == (agent_source / "expert.json").read_bytes()
+
+            # 发布说明别名走同一个 AgentRuntime.invoke 路径：同样不得产生会话 metadata，
+            # 且导出结果与 assets.export(kind=agent_template) 等价。
+            aliased = await invoke(ReqMethod.AGENT_TEMPLATES_EXPORT_LOCAL, {"local_id": "my-expert"})
+            assert aliased["filename"] == exported["filename"]
         finally:
             await runtime.close()
 
     _run(roundtrip())
+
+
+def test_asset_export_aliases_are_stateless() -> None:
+    """agent_templates/agent_groups export_local 别名必须与 assets.export 同属无状态 RPC。
+
+    别名不在 is_stateless_method_request 的显式元组里，靠 ``agent_templates.`` /
+    ``agent_groups.`` 前缀命中；这里把判定钉住，避免前缀规则被收窄后悄悄退回
+    “走会话准备、给不存在的 session 写 metadata”。
+    """
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.runtime.service import is_stateless_method_request
+
+    for method in (
+        ReqMethod.ASSETS_EXPORT,
+        ReqMethod.AGENT_TEMPLATES_EXPORT_LOCAL,
+        ReqMethod.AGENT_GROUPS_EXPORT_LOCAL,
+    ):
+        request = AgentRequest(
+            request_id=method.value,
+            channel_id="web",
+            session_id="sess_alias_stateless",
+            req_method=method,
+            params={},
+        )
+        assert is_stateless_method_request(request) is True, method
+
+    # 负向对照：会话类 RPC 仍是“要走会话准备”的一侧，确认判定不是恒真。
+    session_request = AgentRequest(
+        request_id="session.create",
+        channel_id="web",
+        session_id="sess_alias_stateless",
+        req_method=ReqMethod.SESSION_CREATE,
+        params={},
+    )
+    assert is_stateless_method_request(session_request) is False
 
 
 def test_ws_adapter_error_convergence_and_passthrough(workspace, isolated_registry):
