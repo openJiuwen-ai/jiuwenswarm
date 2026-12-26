@@ -1752,6 +1752,8 @@ class SkillManager:
         self._source_registry = SourceRegistry()
         self._enterprise_source_ensure_lock = asyncio.Lock()
         self._enterprise_skill_source_fingerprint: str | None = None
+        self._applied_skill_source_signature: str | None = None
+        self._skill_source_apply_lock = asyncio.Lock()
         began = time.monotonic()
         from jiuwenswarm.agents.harness.team.bootstrap import TeamStoragePreparation
 
@@ -12371,27 +12373,14 @@ class SkillManager:
     ) -> list[dict[str, Any]] | None:
         """Return enabled ``kind=skill`` entries from enterprise source_config.
 
-        ``None`` means the skill kind is absent and the registry stays unchanged.
-        A list (including empty) means apply that kind from the slot.
+        ``None`` means the skill kind is absent. A list (including empty) means
+        apply that kind from the slot.
         """
-        if source_config is None:
-            return None
-        kind_rows: list[dict[str, Any]] = []
-        for row in source_config:
-            if not isinstance(row, dict):
-                continue
-            if str(row.get("kind") or "").strip().lower() == "skill":
-                kind_rows.append(row)
-        if not kind_rows:
-            return None
-        entries: list[dict[str, Any]] = []
-        for row in kind_rows:
-            if not bool(row.get("enabled", True)):
-                continue
-            entry = row.get("source_entry")
-            if isinstance(entry, dict):
-                entries.append(entry)
-        return entries
+        from jiuwenswarm.server.runtime.skill.enterprise_source_sync import (
+            source_entries_from_source_config,
+        )
+
+        return source_entries_from_source_config(source_config, "skill")
 
     @staticmethod
     def _skill_sources_fingerprint(raw_sources: list[dict[str, Any]]) -> str:
@@ -12406,7 +12395,8 @@ class SkillManager:
         depend on that chat. When the bound-source fingerprint is unchanged,
         already-registered sources stay in place so a list call keeps live
         Providers. Chat and plaza callers share that fingerprint through
-        ``apply_skill_source_configs``.
+        ``apply_skill_source_configs``. A loaded snapshot with no skill-source
+        slot clears previously applied sources.
         """
         if not is_enterprise() or request is None:
             return
@@ -12419,11 +12409,14 @@ class SkillManager:
                 load_effective_enterprise_config,
             )
             from jiuwenswarm.enterprise.config.effective.schemas import (
-                SOURCE_CONFIG_SLOT,
+                DEFAULT_AGENT_LOAD_SLOTS,
+            )
+            from jiuwenswarm.server.runtime.skill.enterprise_source_sync import (
+                enterprise_skill_sources_to_apply,
             )
 
             loaded = await load_effective_enterprise_config(
-                request, frozenset({SOURCE_CONFIG_SLOT})
+                request, DEFAULT_AGENT_LOAD_SLOTS
             )
         except Exception:  # noqa: BLE001
             logger.warning(
@@ -12431,11 +12424,7 @@ class SkillManager:
                 exc_info=True,
             )
             return
-        if loaded is None:
-            return
-        entries = self._skill_source_entries_from_source_config(
-            getattr(loaded, "source_config", None)
-        )
+        entries = enterprise_skill_sources_to_apply(loaded)
         if entries is None:
             return
         fingerprint = self._skill_sources_fingerprint(entries)
@@ -12490,31 +12479,41 @@ class SkillManager:
                 "source_count": len(self._source_registry.list()),
             }
 
-        configs = [self._parse_source_config(item) for item in raw_sources]
-        candidate = SourceRegistry()
-        configured_ids = {config.source_id for config in configs}
-        # 默认源由扩展工厂自决是否提供（含企业版门控），与配置源同表绑定。
-        self._register_default_sources(candidate, skip=configured_ids)
+        signature = json.dumps(raw_sources, sort_keys=True, default=str)
+        async with self._skill_source_apply_lock:
+            if signature == self._applied_skill_source_signature:
+                return {
+                    "applied": True,
+                    "source_count": len(self._source_registry.list()),
+                    "unchanged": True,
+                }
 
-        for config in configs:
-            extension = self._get_skill_source_extension(config.provider_type)
-            if extension is None:
-                raise SourceRegistryError(
-                    "source_misconfigured",
-                    f"provider_type is not registered: {config.provider_type}",
-                )
-            try:
-                candidate.bind_extension(config, extension)
-            except ValueError as exc:
-                raise SourceRegistryError("source_misconfigured", str(exc)) from exc
+            configs = [self._parse_source_config(item) for item in raw_sources]
+            candidate = SourceRegistry()
+            configured_ids = {config.source_id for config in configs}
+            # 默认源由扩展工厂自决是否提供（企业版内置源关闭），与配置源同表绑定。
+            self._register_default_sources(candidate, skip=configured_ids)
 
-        previous = self._source_registry
-        self._source_registry = candidate
-        await previous.close()
-        self._enterprise_skill_source_fingerprint = self._skill_sources_fingerprint(
-            raw_sources
-        )
-        return {"applied": True, "source_count": len(candidate.list())}
+            for config in configs:
+                extension = self._get_skill_source_extension(config.provider_type)
+                if extension is None:
+                    raise SourceRegistryError(
+                        "source_misconfigured",
+                        f"provider_type is not registered: {config.provider_type}",
+                    )
+                try:
+                    candidate.bind_extension(config, extension)
+                except ValueError as exc:
+                    raise SourceRegistryError("source_misconfigured", str(exc)) from exc
+
+            previous = self._source_registry
+            self._source_registry = candidate
+            self._applied_skill_source_signature = signature
+            self._enterprise_skill_source_fingerprint = self._skill_sources_fingerprint(
+                raw_sources
+            )
+            await previous.close()
+            return {"applied": True, "source_count": len(candidate.list())}
 
     def register_skill_source_provider(
         self,
