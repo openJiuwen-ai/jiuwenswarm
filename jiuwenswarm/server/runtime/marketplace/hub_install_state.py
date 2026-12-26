@@ -53,7 +53,7 @@ class HubInstallRecord:
     @classmethod
     def from_dict(cls, value: dict) -> "HubInstallRecord | None":
         raw_kind = value.get("kind")
-        if raw_kind not in {"agent_template", "agent_group", "plugin", "mcp", "system_plugin", "app"}:
+        if raw_kind not in ("agent_template", "agent_group", "plugin", "mcp", "system_plugin", "app"):
             try:
                 raw_kind = resolve_hub_asset_kind(
                     str(value.get("plugin_type") or "")
@@ -94,7 +94,9 @@ class HubInstallStateStore:
         """Read the ledger for queries; an unreadable file means "nothing known"."""
         return self._load(strict=False)
 
-    def _load(self, *, strict: bool) -> dict[str, HubInstallRecord]:
+    def _load(
+        self, *, strict: bool, unparsed: list[object] | None = None,
+    ) -> dict[str, HubInstallRecord]:
         if not self.path.is_file():
             return {}
         try:
@@ -112,11 +114,11 @@ class HubInstallStateStore:
             return {}
         result: dict[str, HubInstallRecord] = {}
         for value in records:
-            if not isinstance(value, dict):
-                continue
-            record = HubInstallRecord.from_dict(value)
+            record = HubInstallRecord.from_dict(value) if isinstance(value, dict) else None
             if record is not None:
                 result[ledger_key(record.source_id, record.asset_id)] = record
+            elif unparsed is not None:
+                unparsed.append(value)
         return result
 
     def _transaction(self, change) -> None:
@@ -126,11 +128,13 @@ class HubInstallStateStore:
         with portalocker.Lock(
             str(lock_path), mode="a+b", timeout=_LOCK_TIMEOUT, check_interval=0.05,
         ):
-            records = self._load(strict=True)
+            # Queries skip unknown entries, but rewriting the ledger must not discard them.
+            unparsed: list[object] = []
+            records = self._load(strict=True, unparsed=unparsed)
             if change(records):
-                self._write(records)
+                self._write(records, unparsed)
 
-    def _write(self, records: dict[str, HubInstallRecord]) -> None:
+    def _write(self, records: dict[str, HubInstallRecord], unparsed: list[object]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp_path: Path | None = None
         try:
@@ -143,8 +147,10 @@ class HubInstallStateStore:
                 delete=False,
             ) as stream:
                 temp_path = Path(stream.name)
+                # Keep current records last so they win if a later reader recognizes an old entry.
+                packages = unparsed + [asdict(records[key]) for key in sorted(records)]
                 json.dump(
-                    {"packages": [asdict(records[key]) for key in sorted(records)]},
+                    {"packages": packages},
                     stream,
                     ensure_ascii=False,
                     indent=2,

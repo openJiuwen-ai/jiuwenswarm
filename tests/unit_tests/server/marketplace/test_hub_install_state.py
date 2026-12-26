@@ -218,6 +218,45 @@ def _record(asset_id: str, package_id: str) -> HubInstallRecord:
     )
 
 
+@pytest.mark.parametrize("operation", ["upsert", "remove"])
+def test_mutation_preserves_unreadable_package_entries(tmp_path: Path, operation: str) -> None:
+    """Unrelated installs and removals must not erase recoverable package data."""
+    store = HubInstallStateStore(tmp_path)
+    store.upsert(_record("asset-1", "demo-mcp"))
+    data = json.loads(store.path.read_text(encoding="utf-8"))
+    incomplete = {**data["packages"][0], "asset_id": "asset-2", "package_id": "other-mcp"}
+    del incomplete["version"]
+    skipped = [incomplete, None]
+    data["packages"].extend(skipped)
+    store.path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert store.get("asset-2") is None
+    assert store.get("asset-1") is not None
+    if operation == "upsert":
+        store.upsert(_record("asset-3", "new-mcp"))
+        assert store.get("asset-3") is not None
+        assert store.get("asset-1") is not None
+    else:
+        store.remove("asset-1")
+        assert store.get("asset-1") is None
+
+    packages = json.loads(store.path.read_text(encoding="utf-8"))["packages"]
+    for entry in skipped:
+        assert packages.count(entry) == 1
+    assert store.get("asset-2") is None
+
+
+def test_malformed_kind_does_not_block_other_packages(tmp_path: Path) -> None:
+    store = HubInstallStateStore(tmp_path)
+    unknown = {"asset_id": "other", "kind": []}
+    store.path.write_text(json.dumps({"packages": [unknown]}), encoding="utf-8")
+
+    assert store.all() == {}
+    store.upsert(_record("asset-1", "demo-mcp"))
+    assert store.get("asset-1") is not None
+    assert unknown in json.loads(store.path.read_text(encoding="utf-8"))["packages"]
+
+
 def test_writes_take_a_cross_process_lock(tmp_path: Path) -> None:
     HubInstallStateStore(tmp_path).upsert(_record("asset-1", "demo-mcp"))
     assert (tmp_path / "hub_state.json.lock").exists()
