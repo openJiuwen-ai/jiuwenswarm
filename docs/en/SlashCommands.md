@@ -23,28 +23,53 @@ Executed locally in the terminal UI, not through Gateway control pipeline.
 | `/keybindings` | View, edit, or reset TUI keyboard shortcuts (alias `/keybind`) |
 | `/theme` | Switch theme |
 | `/config` | Modify configuration (currently local, planned to unify with Gateway) |
-| `/context` | Show context window usage and token breakdown (see below) |
+| `/context` | Show context window usage and token breakdown (see below; hidden from `/help`) |
 | `/workspace` | Manage trusted directories (see below) |
-| `/teamskills` | TeamSkills Hub publish/delete (`publish`/`delete`) |
+| `/teamskills` | TeamSkills Hub publish/delete (`publish`/`delete`; hidden from `/help`) |
 | `/export` | Export current conversation to file or clipboard (see below) |
 | `/status` | Show jiuwenswarm status overview, usage, config (see below) |
 | `/statusline` | Configure the TUI footer status bar with a custom command (see below) |
 | `/permissions` | Manage tool permissions (`allow`/`ask`/`deny`) |
-| `/evolve` | Trigger skill self-evolution for one skill (see below) |
+| `/evolve` | Trigger skill self-evolution for one skill (see below; all four `/evolve*` commands are hidden from `/help`) |
 | `/evolve_list` | Show one skill's evolution records (see below) |
 | `/evolve_simplify` | Simplify and consolidate one skill's evolution records (see below) |
 | `/evolve_rebuild` | Rebuild `SKILL.md` from archives and evolution records (see below) |
-| `/hooks` | Browse configured hooks (read-only, see below) |
+| `/hooks` | Browse configured hooks (read-only, see below; hidden from `/help`) |
 | `/simplify` | Code simplify review: checks reuse, quality, efficiency and auto-fixes (`code.*` only, see below) |
 | `/autofix-pr` | Fix the current branch's open PR until checks pass and review comments are addressed; auto-detects the forge (GitHub via `gh`, GitCode via REST); `--watch` re-runs until green/merged/closed (`code.*` only, see [Auto-fix PR](AutofixPR.md)) |
 | `/sandbox` | Set sandbox mode (see below) |
-| `/agents` | Manage Agent configs (list, get, create, update, enable, disable, delete, see below) |
+| `/agents` | Manage Agent configs (list, get, create, update, enable, disable, delete, see below; hidden from `/help`) |
 | `/auto-harness` | Auto-Harness task management (`run`/`schedule`/`issue`, see below) |
 | `/btw` | Ask a quick side question without interrupting the main conversation (see below) |
 | `/swarmflow` | SwarmFlow toggle, status, and token budget (`on` / `off` / `--budget`, see [TUI SwarmFlow Guide](TUISwarmFlowGuide.md)) |
 | `/swarmflows` | Full-screen SwarmFlow run tree viewer (alias `/swarmworkflows`, same guide) |
+| `/mode` | Switch run mode (parsed locally; see below for how its value set differs from the controlled-channel whitelist) |
+| `/switch` | Hand off to a third-party agent TUI (`/switch list` only, target picked interactively; registered only in supervised appliance mode; different from the same-named controlled-channel command) |
+| `/new` | Create and switch to a session |
+| `/rename` | Rename the current session title |
+| `/recap` | Generate a one-line session recap now |
+| `/plan` | Switch to plan mode, or send a planning request |
+| `/persist` | Start a Persist Session and send its first task |
+| `/resume` | Resume a previous conversation (alias `/continue`, see below) |
+| `/model` | View, add, edit, delete, or switch AI models (see below) |
+| `/mcp` | Manage MCP servers (see below) |
+| `/diff` | Interactive change review (see below) |
+| `/compact` | Compress the current context (see below) |
+| `/init` | Project initialization (see below) |
+| `/memory` | Manage memory settings and files (alias `/mem`, see below) |
+| `/cron` | Scheduled task (cron job) management (alias `/crontab`, see below) |
+| `/skills` | Skills management (see below; IM controlled channel recognizes only `/skills list`) |
+| `/branch` | Create a branch session at this point (alias `/fork`, see below) |
+| `/rewind` | Rewind the conversation to before a previous turn (alias `/checkpoint`, see below) |
+| `/review` | Review a pull request locally (see below) |
+| `/security-review` | Security review of pending changes on the current branch (see below) |
+| `/session` | Show the remote session URL and QR code (aliases `/remote`, `/sessions`; hidden from `/help`) |
+| `/usage` | Show session token usage (hidden from `/help`) |
+| `/debug` | Enable debug dump for the current request |
+| `/plugin` | Manage plugins (list/install/uninstall/enable/disable/marketplace; aliases `/plugins`, `/marketplace`; hidden from `/help`) |
+| `/reload-plugins` | Activate pending plugin changes in the current session (hidden from `/help`) |
 
-> Note: `/mode` controlled switching logic is primarily on Gateway side, see "`/mode` and `/switch`" below. The TUI local command additionally supports `/mode plan` and `/mode team.normal`; see the TUI guide for details.
+> Note: `/mode` and `/switch` have both a TUI-local parser and a Gateway controlled-channel parser, with different value whitelists; see "`/mode` and `/switch`" below.
 
 ### Web Local Parsing (Chat Input)
 
@@ -103,25 +128,21 @@ Failures show their cause. If the result is unconfirmed or times out, query the 
 
 Identified by Gateway and forwarded to AgentServer and other backend capabilities.
 
+The Gateway controlled channel parses only the commands below (the `GatewaySlashCommand` enum); any other `/xxx` text is forwarded to the Agent as ordinary chat.
+
 | Command | Description |
 |---|---|
-| `/plan` | Switch to planning sub-mode |
-| `/resume` | Resume historical session (see below) |
 | `/new_session` | Create new session (IM only) |
-| `/mode` | Mode switching (supports first-level entry and direct syntax) |
-| `/switch` | Switch second-level mode within current mode family |
-| `/skills` | Skills management (list, install, uninstall, marketplace, ClawHub, SkillNet) (see below) |
-| `/model` | Model view, add, edit, delete, switch (see below) |
-| `/mcp` | MCP server management (see below) |
-| `/diff` | Interactive change review: per-turn diffs + uncommitted working tree changes (see below) |
-| `/compact` | Compress current context (see below) |
-| `/init` | Project initialization (see below) |
+| `/mode` | Mode switching (value whitelist below) |
+| `/switch` | Switch second-level mode within current mode family (`plan` / `fast` / `normal` / `team` only) |
+| `/skills list` | List skills (other `/skills` subcommands are parsed by the TUI, see above) |
 | `/branch` | Create a branch session from current conversation point (see below) |
 | `/rewind` | Rewind conversation to before a specific turn (see below) |
-| `/memory` | Memory management (see below) |
-| `/cron` | Scheduled task (cron job) management (see below) |
 | `/review` | Code review a pull request (see below) |
 | `/security-review` | Security review of pending changes on the current branch (see below) |
+| `/join` | Claim a team session seat (IM only; after claiming, everything except `/exit` and read-only `/skills list` is rejected) |
+| `/exit` | Leave the claimed team seat (IM only) |
+| `/persist` | Start a Persist Session and submit its first task body (IM controlled channel; the TUI and Web commands of the same name are listed above) |
 
 ---
 
@@ -180,21 +201,23 @@ Manages directories AI can access for file read, edit, and execute operations.
 
 ### `/mode` and `/switch` (Controlled Channel)
 
-- First-level entry mapping:
-  - `/mode agent` -> `agent.plan`
-  - `/mode code` -> `code.normal`
-  - `/mode team` -> `team`
-- Direct syntax:
-  - `/mode agent.plan` -> `agent.plan`
-  - `/mode agent.fast` -> `agent.fast`
-  - `/mode code.normal` -> `code.normal`
-  - `/mode code.team` -> `code.team`
-- Second-level switching:
-  - agent family: `/switch plan` <-> `agent.plan`, `/switch fast` <-> `agent.fast`
-  - code family: `/switch normal` <-> `code.normal`, `/switch team` <-> `code.team`
-- Invalid combinations (e.g., `/switch fast` under `code.*`) return: `Invalid command`.
-- Controlled channels do not accept `/mode plan` or `/mode team.normal`.
+The controlled channel matches the `ModeSubcommand` whitelist verbatim, then normalizes through `DEPRECATION_MAP` to the current canonical. Anything outside the whitelist (`/mode plan`, `/mode team.normal`, `/mode agent.fast.plan`, ...) returns `Invalid command` immediately.
+
+- First-level entry and its resolved value:
+  - `/mode agent` -> `agent.work.normal` (the former plan / fast variants are merged into this profile)
+  - `/mode code` -> `agent.code.normal`
+  - `/mode team` -> `team.work.normal`
+- Legacy aliases (still accepted, normalized silently):
+  - `agent.plan` -> `agent.work.plan`, `agent.fast` -> `agent.work.normal`
+  - `code.normal` -> `agent.code.normal`, `code.plan` -> `agent.code.plan`, `code.team` -> `team.code.normal`
+  - `team.plan.normal` -> `team.work.plan`, `team.plan.code` -> `team.code.plan`
+- Full set of accepted values: `agent`, `code`, `team`, `agent.plan`, `agent.fast`, `code.plan`, `code.normal`, `code.team`, `team.plan`, `team.plan.normal`, `team.plan.code`, `agent.work.normal`, `agent.work.plan`, `agent.code.normal`, `agent.code.plan`, `minimal`, `team.work.normal`, `team.work.plan`, `team.code.normal`, `team.code.plan`, `ptc`, `ptc.work`, `ptc.code`, `ptc.work.normal`, `ptc.work.plan`, `ptc.code.normal`, `ptc.code.plan`.
+- Second-level switching (`/switch`, accepting only `plan` / `fast` / `normal` / `team`):
+  - agent family (`agent.work.normal`, `agent.work.plan`): both `/switch plan` and `/switch fast` land on `agent.work.normal` (plan / fast are merged, so nothing actually switches).
+  - code family (`agent.code.normal`, `agent.code.plan`, `team.code.normal`): `/switch plan` -> `agent.code.plan`, `/switch normal` -> `agent.code.normal`, `/switch team` -> `team.code.normal`; `/switch fast` has no effect in the code family.
+  - Any other current mode (including team modes), or a subcommand without a target in that family, returns: `Invalid command`.
 - Note: Standalone `/team` command removed, use `/mode team` instead.
+- The TUI-local `/mode` accepts a wider set: `plan`, `agent.plan`, `code.plan`, `team.plan`, `team.plan.normal`, `team.plan.code`, `agent.fast`, `code.normal`, `code.team`, plus two-segment shorthands `agent.work`, `agent.code`, `team.work`, `team.code`. Of these, `agent`, `team`, `plan` and `team.normal` keep the current mode's environment segment and plan phase (for example `/mode plan` inside `agent.code.*` yields `agent.code.plan`). `minimal` and `ptc.*` are accepted only by the controlled channel.
 
 ### `/resume`
 
@@ -356,14 +379,14 @@ Working tree changes are obtained via `git diff HEAD` (tracked files only). The 
 - Usage:
   - `/mcp list`: List all MCP servers (name, transport, enabled status);
   - `/mcp show [name]`: Show MCP config; without `name` shows enabled items, with `name` shows one server detail;
-  - `/mcp add --name <name> --transport <stdio|sse> ...`: Add a new MCP server;
+  - `/mcp add --name <name> --transport <stdio|sse|http> ...`: Add a new MCP server;
   - `/mcp update --name <name> ...`: Update MCP server config (transport / params / enabled status);
   - `/mcp enable <name>`: Enable a specific MCP server;
   - `/mcp disable <name>`: Disable a specific MCP server;
   - `/mcp remove <name>`: Remove a specific MCP server.
-- Transport parameters:
+- Transport parameters (`--transport` accepts `stdio`, `sse`, `http`, with `streamable-http` / `streamable_http` as tolerated aliases):
   - `stdio`: requires `--command`; optional `--args`, `--cwd`, `--env`;
-  - `sse`: requires `--url`; optional `--headers`, `--timeout_s`.
+  - `sse`, `http`: require `--url`; optional `--headers`, `--timeout_s`.
 - Examples:
   - `/mcp list`
   - `/mcp show`
@@ -381,18 +404,19 @@ Working tree changes are obtained via `git diff HEAD` (tracked files only). The 
 
 These commands are registered and parsed by the TUI, then forwarded as slash text through the normal chat channel. The actual evolution logic runs on the Agent / Team backend:
 
-- Agent mode: uses the single-Agent evolution runtime; automatic suggestions target regular Skills.
-- Team mode: uses the team evolution runtime; automatic suggestions target Team/Swarm Skills.
-- Code mode and `agent.fast` do not support these commands.
+- Applicable modes: only `agent.work.plan` and the whole team family (`team.work.normal`, `team.work.plan`, `team.code.normal`, `team.code.plan`).
+- Under `agent.work.normal`, `agent.code.*` and any other mode the TUI rejects the command with `<current mode> 模式下演进功能不可用。`
+- The evolution runtime follows the mode: `agent.work.plan` uses the single-Agent runtime, team modes use the team runtime.
+- All four commands are registered with `hidden: true`, so they are absent from `/help` but still executable.
 
 #### Subcommands
 
 | Command | Description |
 |---|---|
-| `/evolve <skill_name> [user_intent]` | Start an evolution review for the named Skill; trailing text is an optional review intent. The explicit command resolves the target's actual kind, so Team mode can manually evolve a regular Skill and normal mode can manually evolve a Team/Swarm Skill. |
-| `/evolve_list <skill_name>` | Show one skill's score-ordered evolution records with count, average score, usage/feedback stats, section, and content preview. |
+| `/evolve <skill_name> [<user_query>...]` | Start an evolution review for the named Skill; trailing text is an optional review intent. The explicit command resolves the target's actual kind, so Team mode can manually evolve a regular Skill and normal mode can manually evolve a Team/Swarm Skill. |
+| `/evolve_list <skill_name> [--sort score]` | Show one skill's score-ordered evolution records with count, average score, usage/feedback stats, section, and content preview. |
 | `/evolve_simplify <skill_name> [user_intent]` | Generate an approval-gated cleanup plan to merge duplicates, split long records, or remove low-value records. Trailing text is passed to the backend as intent. |
-| `/evolve_rebuild <skill_name> [user_intent]` | Generate a rebuild follow-up prompt and continue as a normal Agent / Team task to rebuild `SKILL.md`. |
+| `/evolve_rebuild <skill_name> [<user_query>...]` | Generate a rebuild follow-up prompt and continue as a normal Agent / Team task to rebuild `SKILL.md`. |
 
 #### Approval Flow
 
@@ -548,7 +572,7 @@ Manage cron jobs via RPC calls to the backend `CronController`, sharing the same
 | `description` | Yes | Job description — the input prompt the Agent receives when executing |
 | `targets` | No | Push channel, default `tui`; options: `tui`, `web`, `feishu`, `whatsapp`, `wecom`, `xiaoyi`, `wechat`, `dingtalk`, or `feishu_enterprise:<app_id>`. With `targets=tui`, results broadcast to all connected TUI windows; see [Scheduled tasks — Push to TUI](ScheduledTasks.md#push-to-tui-channel) |
 | `timezone` | No | IANA timezone, default `Asia/Shanghai` |
-| `mode` | No | Execution mode, default `agent.fast`. Options: `agent`, `agent.fast`, `agent.plan`, `plan`, `team`, `team.plan`, `code.team`. Team modes use streaming multi-agent execution; see [Scheduled tasks — Team mode](ScheduledTasks.md#team-mode-and-swarmflow-multi-agent-scheduled-jobs) |
+| `mode` | No | Execution mode, default `agent`. Accepted values follow `CRON_JOB_MODES`: `agent`, `plan`, `team`, `agent.plan`, `agent.fast`, `team.plan`, `team.plan.normal`, `team.plan.code`, `code`, `code.normal`, `code.plan`, `code.team`, `team.code`, `proactive.tick`, plus the 8 three-segment canonicals (`agent.work.*` / `agent.code.*` / `team.work.*` / `team.code.*`); `plan` and `agent.fast` are normalized to `agent` on write. Team modes use streaming multi-agent execution; see [Scheduled tasks — Team mode](ScheduledTasks.md#team-mode-and-swarmflow-multi-agent-scheduled-jobs) |
 | `timeout_seconds` | No | Per-run timeout in seconds (60–259200). Default 3600 (1 hour) for both normal and team modes |
 | `wake_offset_seconds` | No | Wake-up offset in seconds, default 0 |
 | `delete_after_run` | No | Auto-delete after one run, default false |
@@ -1108,10 +1132,11 @@ The command receives the following JSON data on each execution:
 | `session_id` | Current session ID |
 | `session_name` | Session title (set via `/rename`) |
 | `cwd` | Current working directory |
-| `mode` | Current mode (`agent.plan` / `agent.fast` / `code.normal` / `code.team` / `team`) |
+| `mode` | Current mode, one of the 8 canonicals: `agent.work.normal` / `agent.work.plan` / `agent.code.normal` / `agent.code.plan` / `team.work.normal` / `team.work.plan` / `team.code.normal` / `team.code.plan` |
 | `model` | Current model name |
 | `provider` | Model provider |
 | `version` | jiuwenswarm version |
+| `preferred_language` | Preferred language (`zh` / `en`) |
 | `connection` | Connection status (`idle` / `connecting` / `connected` / `reconnecting` / `auth_failed`) |
 | `theme` | Current theme name |
 | `accent_color` | Current accent color name |
