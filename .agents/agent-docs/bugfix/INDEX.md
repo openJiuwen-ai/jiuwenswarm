@@ -136,6 +136,7 @@ generated: true
 | [jiuwenswarm/server/utils](#module-jiuwenswarm-server-utils) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [packages/jiuwenswarm-office-addin](#module-packages-jiuwenswarm-office-addin) |
+| [quota-management](#module-quota-management) |
 | [scripts](#module-scripts) |
 | [session-management](#module-session-management) |
 | [skill-management](#module-skill-management) |
@@ -196,6 +197,7 @@ generated: true
 | [B_20261216_1641_clip-order-video-references](jiuwenswarm/server/runtime/designer/B_20261216_1641_clip-order-video-references.md) | B | 修复重跑背景音乐后镜头被串联为视频参考 | Huang, Zeyu | 无独立 D：修复现有分镜排序与画布素材输入的语义冲突，沿用镜头独立生成的约定，无独立设计。 |
 | [B_20261217_1611_design-media-worker-timeouts](jiuwenswarm/server/runtime/designer/B_20261217_1611_design-media-worker-timeouts.md) | B | 修复 Design 长程任务 Agent 遗漏超时覆写 | Huang, Zeyu | 无独立 D：修复已有媒体生成流程的超时配置，沿用各模型的执行时限，无独立设计。 |
 | [B_20261218_1013_web-unanswered-clarification-admission](jiuwenswarm/server/runtime/B_20261218_1013_web-unanswered-clarification-admission.md) | B | Unanswered clarification blocks fresh Web chat input | Chu Phan Hien | 无独立 D：Restores existing fresh-input and explicit-answer semantics using the existing continuation recovery path. No independent design or wire contract change. |
+| [B_20261226_1448_cluster-session-quota](runtime/B_20261226_1448_cluster-session-quota.md) | B | 企业版从侧栏删除集群会话后释放配额并刷新新建任务页 | 垚垚 | 无独立 D：根据问题 9065 复现并沿用现有会话删除和配额契约，无独立设计文档。 |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
 
@@ -1555,6 +1557,14 @@ generated: true
 | [B_20261204_1500_word-edit-card-undo](packages/jiuwenswarm-office-addin/B_20261204_1500_word-edit-card-undo.md) | B | Office Word 中"直接修改"的建议卡片点撤销报"edited since"，撤不回 | zhiwen | 无独立 D：建议卡片用书签记下改动范围、撤销时按书签恢复的既有方式不变，只修正书签覆盖的范围。无独立设计文档，取舍记录在本文。 |
 
 <a id="module-scripts"></a>
+<a id="module-quota-management"></a>
+
+## quota-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261226_1448_cluster-session-quota](runtime/B_20261226_1448_cluster-session-quota.md) | B | 企业版从侧栏删除集群会话后释放配额并刷新新建任务页 | 垚垚 | 无独立 D：根据问题 9065 复现并沿用现有会话删除和配额契约，无独立设计文档。 |
+
 
 ## scripts
 
@@ -1579,6 +1589,7 @@ generated: true
 | [B_20261218_1454_native-context-checkpoint](jiuwenswarm/server/runtime/session/B_20261218_1454_native-context-checkpoint.md) | B | 移除与 Core 步骤检查点重复的 Swarm 上下文快照写入 | 刘瑜 | 无独立 D：沿用 Core 的 S_02_session-step-checkpoints 和 Swarm 的历史回放、审批恢复契约，无独立设计。 |
 | [B_20261222_1545_cron-failure-duplicate-history](jiuwenswarm/server/runtime/session/B_20261222_1545_cron-failure-duplicate-history.md) | B | 定时任务失败补写重复写入 chat.error 与 chat.request_completed | liangfuqi | 无独立 D：修复现有错误历史去重契约在 EventBus 平台写入路径的缺口，并补充失败类 completion 的请求级去重，无独立设计文档。 |
 
+| [B_20261226_1448_cluster-session-quota](runtime/B_20261226_1448_cluster-session-quota.md) | B | 企业版从侧栏删除集群会话后释放配额并刷新新建任务页 | 垚垚 | 无独立 D：根据问题 9065 复现并沿用现有会话删除和配额契约，无独立设计文档。 |
 <a id="module-skill-management"></a>
 
 ## skill-management
@@ -1683,6 +1694,7 @@ generated: true
 | [B_20261222_1818_capacity-notice-on-session-create](jiuwenswarm/channels/web/frontend/B_20261222_1818_capacity-notice-on-session-create.md) | B | 并发名额已满时新建对话只提示创建失败，不给容量原因 | wangmingqi | 无独立 D：只在 Web 界面给已有的容量类错误补一条可辨认的提示，不改前后端契约，无独立设计。 |
 | [B_20261224_2002_symphony-mermaid-labels](jiuwenswarm/channels/web/B_20261224_2002_symphony-mermaid-labels.md) | B | 编排流程图遇到带引号的节点标签时回退为源码 | lin-xiaoyu | 无独立 D：修复既有编排工具结果的前端展示，沿用 planned_graph 数据格式，无独立设计。 |
 
+| [B_20261226_1448_cluster-session-quota](runtime/B_20261226_1448_cluster-session-quota.md) | B | 企业版从侧栏删除集群会话后释放配额并刷新新建任务页 | 垚垚 | 无独立 D：根据问题 9065 复现并沿用现有会话删除和配额契约，无独立设计文档。 |
 <a id="module-unclassified"></a>
 
 ## 未分类
