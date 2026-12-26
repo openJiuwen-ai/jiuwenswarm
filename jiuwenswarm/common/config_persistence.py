@@ -99,7 +99,16 @@ def commit_multimodal(config_path: Path, yaml_bytes: bytes, updates: dict[str, s
     journal_path = config_path.with_name(".multimodal-transaction.json")
     old_yaml = config_path.read_bytes()
     # Text-mode reads normalize CRLF, but recovery compares the original bytes.
-    old_env = env_path.read_bytes().decode("utf-8") if env_path.exists() else ""
+    if env_path.exists():
+        try:
+            old_env = env_path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            # A hand-edited .env (Notepad ANSI/GBK) must fail the transaction with
+            # our own code, not escape the OSError rollback guard as a bare
+            # UnicodeDecodeError (#7988).
+            raise MultimodalError("MM_STORAGE_FAILED") from None
+    else:
+        old_env = ""
     new_env = env_content(old_env, updates)
     if old_yaml == yaml_bytes and old_env == new_env:
         return
