@@ -5964,3 +5964,32 @@ def update_sandbox_runtime(patch: dict[str, Any]) -> dict[str, Any]:
 
     update_config(mutate)
     return merged
+
+
+DEFAULT_REASONING_SECRET_MASK_ENABLED = False
+REASONING_SECRET_MASK_ENABLED_ENV_VAR = "JIUWENSWARM_REASONING_SECRET_MASK_ENABLED"
+
+
+def get_reasoning_secret_mask_enabled(config: dict[str, Any] | None = None) -> bool:
+    """Return whether secrets are masked in the reasoning shown to users.
+
+    Masking is opt-in. ``JIUWENSWARM_REASONING_SECRET_MASK_ENABLED`` decides when
+    it is set to a non-blank value; otherwise ``reasoning_secret_mask.enabled``
+    in ``config.yaml`` does. A missing or malformed block keeps masking off.
+    The final answer is not affected by this switch.
+
+    Args:
+        config: Resolved configuration. It is read from ``config.yaml`` only
+            when the environment variable is not set and ``config`` is None.
+    """
+    env_value = os.getenv(REASONING_SECRET_MASK_ENABLED_ENV_VAR)
+    if env_value is not None and env_value.strip():
+        return coerce_config_bool(env_value, DEFAULT_REASONING_SECRET_MASK_ENABLED)
+    if config is None:
+        config = get_config()
+    if not isinstance(config, dict):
+        return DEFAULT_REASONING_SECRET_MASK_ENABLED
+    section = config.get("reasoning_secret_mask")
+    if not isinstance(section, dict):
+        return DEFAULT_REASONING_SECRET_MASK_ENABLED
+    return coerce_config_bool(section.get("enabled"), DEFAULT_REASONING_SECRET_MASK_ENABLED)
