@@ -299,7 +299,7 @@ test('startup failure without recovery preserves its original error and consumes
     BACKEND_HOST: '127.0.0.1', shuttingDown: false, path, recoveryRestartSignalPath: '',
     fs: { mkdir: async () => {}, unlink: async () => {} }, app: { getPath: () => '.' },
     spawnService: name => ({ name, exitCode: name === 'recovery' ? 1 : null }),
-    serviceTreeRunning: child => child.exitCode === null,
+    serviceTreeRunning: () => false,
     waitForTcp: async () => { throw startupError; },
     terminateService: async () => { throw new Error('Background stop failed'); },
     console: { error: (...args) => errors.push(args) },

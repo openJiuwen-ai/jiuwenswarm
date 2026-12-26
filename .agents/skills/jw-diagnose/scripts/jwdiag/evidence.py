@@ -175,7 +175,7 @@ def parse_log(text: str, source: str, ref: str) -> dict | None:
     severity = re.search(r"\b(ERROR|CRITICAL|WARNING|WORKER_CLOSED|TimeoutError|MemoryError)\b", text[:300])
     if severity:
         item["severity"] = severity.group()
-    if source in {"core", "fault", "async", "agent_async", "worker", "legacy_worker", "supervisor"}:
+    if source in {"core", "fault", "async", "agent_async", "worker", "legacy_worker", "legacy_worker_run", "supervisor"}:
         frame = FRAME.search(text)
         if frame:
             item.update(type="dump.frame", frame=frame_name(*frame.groups()))

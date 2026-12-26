@@ -281,6 +281,82 @@ test('InputArea mounts session-scoped conversation.input.model.before left of mo
   }
 });
 
+test('a scheduled team session unlocks its single-model selector when the team becomes idle', async () => {
+  const stores = [useChatStore, useSessionStore, useWorkspaceStore, useAuthStore];
+  const previous = stores.map((store) => store.getState());
+  const originalRequest = webClient.request;
+  const selections = [];
+  webClient.request = async (method, params) => {
+    if (method === 'session.selection.set') selections.push(params);
+    return { skills: [], commands: [], groups: [], agentGroups: [], items: [] };
+  };
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  useAuthStore.setState({ initialized: true, enabled: false, islogin: true, campaignState: 'off' });
+  useWorkspaceStore.setState({ workMode: 'work', projects: [] });
+
+  const sessionId = 'scheduled-team-session';
+  const chat = useChatStore.getState();
+  const sessions = useSessionStore.getState();
+  const initialSelection = { type: 'model', id: 'model-a' };
+  sessions.setAvailableModels([
+    { model_id: 'model-a', model_name: 'first-model' },
+    { model_id: 'model-b', model_name: 'second-model' },
+  ], 'first-model');
+  sessions.setAvailableModelGroups([{
+    model_group_id: 'model-group',
+    name: 'Model group',
+    enabled: true,
+    routes: [{ route_id: 'route', model_id: 'model-a', enabled: true }],
+  }]);
+  sessions.setCurrentSession({
+    session_id: sessionId,
+    mode: 'team',
+    cron_id: 'daily-task',
+    team_name: 'scheduled-team',
+    message_count: 2,
+    model_selection: initialSelection,
+  });
+  const member = { member_id: 'worker', name: 'Worker', status: 'ready', execution_status: 'idle' };
+  sessions.setTeamMembers(sessionId, [member]);
+  chat.ensureRuntime(sessionId);
+  chat.setActiveSessionId(sessionId);
+  chat.setProcessing(sessionId, true);
+
+  try {
+    await withWebUI(async ({ runtime, registry, root }) => {
+      const render = (isProcessing) => createElement(I18nextProvider, { i18n },
+        createElement(WebUIProvider, { runtime, registry },
+          createElement(WebUISlotProvider, { sessionId }, createElement(InputArea, { isProcessing })),
+        ),
+      );
+      const trigger = () => document.querySelector('[data-testid="chat-panel-model-selector-trigger"]');
+      await act(async () => root.render(render(true)));
+      assert.equal(trigger().disabled, true, 'the run is still in progress');
+
+      await act(async () => {
+        chat.setProcessing(sessionId, false);
+        sessions.setTeamMembers(sessionId, [{ ...member, execution_status: 'running' }]);
+        root.render(render(false));
+      });
+      assert.equal(trigger().disabled, true, 'a member is still executing');
+
+      await act(async () => sessions.setTeamMembers(sessionId, [member]));
+      assert.equal(trigger().disabled, false, 'the execution session is idle');
+      await act(async () => trigger().click());
+      assert.equal(document.querySelector('[data-testid="chat-panel-model-selector-group-option"]'), null);
+      const model = document.querySelector('[data-testid="chat-panel-model-selector-option"][data-variant="model-b"]');
+      assert.ok(model, 'the menu offers another single model');
+      await act(async () => model.click());
+      const selection = { type: 'model', id: 'model-b' };
+      assert.deepEqual(selections, [{ session_id: sessionId, model_selection: selection }]);
+      assert.deepEqual(sessions.getOutgoingModelParams(sessionId), { model_selection: selection });
+    });
+  } finally {
+    webClient.request = originalRequest;
+    stores.forEach((store, index) => store.setState(previous[index], true));
+  }
+});
+
 test('ConversationSidebar renders ModeItem with native mode-menu DOM, links header/selection, and opens task.mode.main', async () => {
   const previousWorkspace = useWorkspaceStore.getState();
   window.__JIUWENSWARM_EDITION__ = 'personal';

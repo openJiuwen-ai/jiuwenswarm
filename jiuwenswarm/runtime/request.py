@@ -265,8 +265,21 @@ def sync_chat_request_metadata(
             legacy_persist_session = False
     try:
         from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_metadata,
             sync_session_request_metadata,
         )
+
+        if not is_chat_turn and not get_session_metadata(
+            session_id, cache_bust=True, enable_writeback=False,
+        ):
+            # A read-only RPC must never conjure a Session. The Gateway routes
+            # session-less methods (``updater.check`` and other extension RPCs)
+            # with a temporary key (``sess_*``/``webhttp_*``), and the implicit
+            # creation fallback below would persist an empty, untitled session
+            # for it that the sidebar then lists as an unnamed conversation.
+            # Only chat turns may create implicitly; an existing session keeps
+            # its field synchronization.
+            return project_dir
 
         return sync_session_request_metadata(
             session_id=session_id,
@@ -522,10 +535,17 @@ async def prepare_chat_turn(
         from jiuwenswarm.agents.harness.ptc.config import (
             PTCRequestGateError,
             ensure_ptc_runtime_ready,
+            is_ptc_mode,
+            resolve_ptc_session_config,
             validate_ptc_request_gate,
         )
 
-        gate_failure = validate_ptc_request_gate(canonical_mode or mode)
+        gate_mode = canonical_mode or mode
+        if (is_ptc_mode(gate_mode) and session_metadata.get("channel_id") == "web"
+                and "permission_selection" in session_metadata):
+            gate_failure = validate_ptc_request_gate(gate_mode, resolve_ptc_session_config(session_metadata))
+        else:
+            gate_failure = validate_ptc_request_gate(gate_mode)
         if gate_failure is not None:
             gate_code, gate_message = gate_failure
             raise PTCRequestGateError(gate_message, code=gate_code)

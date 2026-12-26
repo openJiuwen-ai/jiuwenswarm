@@ -311,11 +311,11 @@ The script will execute the following steps in order:
 Artifacts are output to the following directory:
 - `./dist/workswarm-<version>-py3-none-any.whl` (main package)
 
-For PTC, install Rust and Cargo, then run
-`JIUWENSWARM_PTC_ENABLED=true bash scripts/build.sh` in a Python virtual environment.
-This also builds and verifies a platform-specific wheel in `dist/ptc-v8-native/`.
-Install it alongside the main wheel and set `JIUWENSWARM_PTC_ENABLED=true` at launch.
-The default build skips Rust/V8.
+Ordinary main wheel builds skip Rust/V8. To include PTC, provide the verified
+`JIUWENSWARM_PTC_V8_MANIFEST` and set `JIUWENSWARM_PTC_ENABLED=true`.
+The shell build also requires Rust and Cargo. Wheels with a bundled manifest
+enable PTC by default. Set `JIUWENSWARM_PTC_ENABLED=0` to disable it at launch.
+See the [PTC distribution guide](ptc-wheel-distribution.md).
 
 **Bundle four PTC targets on an Apple Silicon Mac**
 

@@ -283,6 +283,50 @@ def test_regular_chat_send_refreshes_activity_timestamps(sessions_dir) -> None:
     assert after["last_user_message_at"] > before["last_user_message_at"]
 
 
+def _readonly_request(request_id: str, session_id: str, params: dict | None = None) -> AgentRequest:
+    """无会话的只读 RPC：网关用临时 key（``sess_*``/``webhttp_*``）路由它。"""
+    return AgentRequest(
+        request_id=request_id,
+        channel_id="web",
+        session_id=session_id,
+        req_method=ReqMethod.UPDATER_CHECK,
+        params=params or {},
+        is_stream=False,
+    )
+
+
+def test_readonly_rpc_does_not_create_a_session(sessions_dir) -> None:
+    """#8868：只读 RPC 的临时 key 不得被兜底新建成侧边栏里的"未命名对话"。"""
+    request = _readonly_request("r-updater", "sess_deadbeef_123456")
+
+    assert sync_chat_request_metadata(request, None, "agent.work.normal") is None
+
+    _drain_writes()
+    assert not (sessions_dir / "sess_deadbeef_123456").exists()
+
+
+def test_readonly_rpc_still_synchronizes_an_existing_session(sessions_dir) -> None:
+    _init_session("s-readonly")
+    _drain_writes()
+
+    request = _readonly_request("r-readonly", "s-readonly", {"project_id": "proj-1"})
+    assert sync_chat_request_metadata(request, "/proj/lock", "agent.work.normal") == "/proj/lock"
+
+    _drain_writes()
+    after = _read_metadata("s-readonly")
+    assert after["project_dir"] == "/proj/lock"
+    assert after["project_id"] == "proj-1"
+
+
+def test_chat_turn_still_creates_a_session(sessions_dir) -> None:
+    """外部渠道与 HTTP 接入仍靠聊天轮次隐式建会话。"""
+    request = _chat_request("r-create", "fresh-session", {"mode": "agent.work.normal"})
+    sync_chat_request_metadata(request, None, "agent.work.normal")
+
+    _drain_writes()
+    assert _read_metadata("fresh-session")["channel_id"] == "web"
+
+
 def _voice_request(session_id: str, mode: str = "agent.code.normal") -> AgentRequest:
     return AgentRequest(
         request_id="task-1",
@@ -320,6 +364,57 @@ def test_design_voice_task_and_other_channels_keep_their_routing(sessions_dir):
     # Design tasks are bound by the Team stream on their own channel.
     assert resolve_request_owner_channel(_voice_request("chat-2", "team.design")) == "video_tool"
     assert resolve_request_owner_channel(_chat_request("r2", "chat-2", {"mode": "agent"})) == "web"
+
+
+@pytest.mark.parametrize("profile,allowed", [("full_access", True), ("default", False), ("automatic", False)])
+@pytest.mark.parametrize("input_mode", [None, "steer"])
+@pytest.mark.parametrize("global_enabled", [False, True])
+async def test_ptc_turn_uses_saved_web_permission_selection(monkeypatch, profile, allowed, input_mode, global_enabled):
+    from jiuwenswarm.agents.harness.ptc import config as ptc
+    from jiuwenswarm.runtime.request import prepare_chat_turn
+
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: False)
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: {
+        "ptc": {"enabled": True}, "permissions": {"enabled": global_enabled, "mode": "manual"},
+    })
+    monkeypatch.setattr(ptc, "PTC_GATEWAY_SUPPORTED", True)
+    monkeypatch.setattr(ptc, "ensure_ptc_runtime_ready", AsyncMock())
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda *args, **kwargs: {"channel_id": "web", "mode": "ptc.work.normal", "work_mode": "work",
+                                 "permission_selection": {"profile": profile, "revision": 1}},
+    )
+    request = AgentRequest(request_id="ptc", session_id="existing", channel_id="web",
+                           req_method=ReqMethod.CHAT_SEND,
+                           params={"mode": "ptc.work.normal", "query": "continue", "input_mode": input_mode})
+    manager = SimpleNamespace(wait_for_session_prewarm=AsyncMock(), get_agent_for_request=AsyncMock(return_value="agent"))
+    if allowed:
+        assert (await prepare_chat_turn(manager, request, "web", sync_metadata=False))[2] == "agent"
+    else:
+        with pytest.raises(ptc.PTCRequestGateError) as error:
+            await prepare_chat_turn(manager, request, "web", sync_metadata=False)
+        assert error.value.code == ptc.PTC_REQUIRES_FULL_ACCESS
+        manager.get_agent_for_request.assert_not_awaited()
+
+
+@pytest.mark.parametrize("channel,enterprise,expected", [("web", False, False), ("tui", False, True), ("web", True, True)])
+def test_ptc_runtime_uses_only_eligible_web_permission_selection(monkeypatch, channel, enterprise, expected):
+    from types import MethodType
+
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: enterprise)
+    monkeypatch.setattr("jiuwenswarm.server.runtime.session.lifecycle.raw_metadata", lambda _: {
+        "channel_id": channel, "permission_selection": {"profile": "full_access", "revision": 1},
+    })
+    adapter = SimpleNamespace(_session_instance_mode="ptc", _is_session_scoped_adapter=True,
+                              _channel_id=channel, _parent_session_id="session", _allows_session_permission_selection=lambda: False)
+    adapter._session_permission_selection = MethodType(JiuWenSwarmDeepAdapter._session_permission_selection, adapter)
+    config = {"permissions": {"enabled": True, "other_policy": "preserved"}}
+    effective = JiuWenSwarmDeepAdapter._session_permission_config(adapter, config)
+    assert effective["permissions"]["enabled"] is expected
+    assert effective["permissions"]["other_policy"] == "preserved"
+    assert config["permissions"]["enabled"] is True
 
 
 @pytest.mark.parametrize("channel", ["tui", "web", "feishu"])

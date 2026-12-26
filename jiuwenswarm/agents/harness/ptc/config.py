@@ -273,6 +273,26 @@ def validate_ptc_request_gate(
     return None
 
 
+def resolve_ptc_session_config(metadata: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Apply the trusted Web session selection to the PTC admission policy."""
+    from jiuwenswarm.common.permission_mode import project_permission_profile, read_permission_selection
+    from jiuwenswarm.enterprise import is_enterprise
+
+    root = _resolve_root_config(None)
+    if metadata.get("channel_id") != "web" or is_enterprise():
+        return root
+    selection = read_permission_selection(metadata)
+    if selection is None:
+        return root
+    permissions = root.get("permissions")
+    return {
+        **root,
+        "permissions": project_permission_profile(
+            dict(permissions) if isinstance(permissions, Mapping) else {}, selection["profile"],
+        ),
+    }
+
+
 async def ensure_ptc_runtime_ready(mode: Any) -> None:
     """Wait for the packaged component only after PTC entry has been admitted."""
     if not is_ptc_mode(mode):
@@ -311,5 +331,6 @@ __all__ = [
     "is_ptc_permission_satisfied",
     "load_ptc_config",
     "validate_ptc_request_gate",
+    "resolve_ptc_session_config",
     "ensure_ptc_runtime_ready",
 ]

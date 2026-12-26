@@ -5,16 +5,20 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import shutil
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from openjiuwen.core.events import (
-    EventHandler, EventType, ExtensionEventBus, HandlerId, HandlerLevel, MatchPattern, PackageMetadata,
+    Event, EventHandler, EventType, ExtensionEventBus, HandlerId, HandlerLevel, MatchPattern, PackageMetadata,
 )
 from openjiuwen.core.extension import ExtensionFailure, PackageResourceCleanup
+from openjiuwen.core.extension.manifest import load_manifest
 
 from jiuwenswarm.extensions_v2 import bootstrap
 from jiuwenswarm.common.version import get_runtime_version
@@ -31,6 +35,7 @@ from jiuwenswarm.extensions_v2.config import (
     resolve_install_report_path, resolve_install_report_settings,
 )
 from jiuwenswarm.extensions_v2.event_types.session_start import SessionStartEventBus
+from jiuwenswarm.extensions_v2.event_types.server_end import SERVER_END, ServerEndInput
 from jiuwenswarm.extensions_v2.management import ExtensionManager
 from jiuwenswarm.extensions_v2.webui.contributions import WebUICatalogService
 from jiuwenswarm.extensions_v2.webui.runtime import WebUIRuntime
@@ -94,6 +99,7 @@ class ExtensionAssembly:
 _ASSEMBLY: ExtensionAssembly | None = None
 _LOCK = asyncio.Lock()
 _LOCAL_CLI: Any = None
+BUNDLED_MEMORY_ID = "agent-memory"
 
 #: Delays between bounded retries when another host still owns the install scope.
 _ASSEMBLY_RETRY_DELAYS = (0.5, 2.0)
@@ -135,8 +141,10 @@ def _package_cleanup_callbacks(
             await assembly.webui.notify_packages_changed([package_id])
 
     async def cleanup_package_authorization(package_id: str, generation: int, reason: str) -> None:
-        del reason
         assembly.authorization.revoke_package(package_id, generation)
+        from jiuwenswarm.agents.harness.common.memory.system_plugin import cleanup_memory_package
+
+        await cleanup_memory_package(package_id, generation)
 
     return cleanup_package_views, cleanup_package_authorization
 
@@ -295,6 +303,10 @@ async def shutdown_extensions() -> None:
         assembly = _ASSEMBLY
         if assembly is None:
             return
+        try:
+            await assembly.bus.trigger(Event(SERVER_END, ServerEndInput(reason="worker_exit")))
+        except Exception:
+            logger.exception("[ExtensionsV2] server.end handler failed")
         if _LOCAL_CLI is not None:
             await _LOCAL_CLI.close()
             _LOCAL_CLI = None
@@ -438,6 +450,50 @@ def _build_authorization_service(bus: ExtensionEventBus, manager: ExtensionManag
                                        caller_is_live=live, supported=supported)
 
 
+def bundled_memory_root() -> Path:
+    """Locate the memory package shipped with this application."""
+    return Path(__file__).resolve().parents[1] / "resources" / "builtin_extension_pks" / BUNDLED_MEMORY_ID
+
+
+def _stage_bundled_memory(install_dir: Path) -> Path:
+    source = bundled_memory_root()
+    digest = hashlib.sha256()
+    for path in sorted(source.iterdir()):
+        if path.is_file():
+            digest.update(path.name.encode("utf-8"))
+            digest.update(path.read_bytes())
+    store = install_dir / ".builtins"
+    store.mkdir(parents=True, exist_ok=True)
+    root = store / f"agent-memory-{digest.hexdigest()}"
+    if not root.is_dir():
+        with tempfile.TemporaryDirectory(dir=store) as staging:
+            copied = Path(staging) / "agent-memory"
+            shutil.copytree(source, copied)
+            try:
+                copied.rename(root)
+            except OSError:
+                if not root.is_dir():
+                    raise
+    return root
+
+
+async def _register_bundled_memory(manager: ExtensionManager) -> str:
+    root = await asyncio.to_thread(_stage_bundled_memory, manager.install_dir)
+    manifest = await asyncio.to_thread(load_manifest, root)
+    await asyncio.to_thread(manager.register_managed_root, manifest.package_id, manifest.version, root)
+    return manifest.version
+
+
+async def _activate_bundled_memory(manager: ExtensionManager) -> None:
+    if BUNDLED_MEMORY_ID in manager.prepared_packages.reserved:
+        # Prepared packages are already registered and loaded by the manager.
+        return
+    version = await _register_bundled_memory(manager)
+    report = await manager.enable_version(BUNDLED_MEMORY_ID, version, skip_dependencies=True)
+    if report.status != "SUCCESS":
+        logger.error("[ExtensionsV2] bundled Agent Memory activation failed: %s", report.status)
+
+
 async def _activate_installed(
     manager: ExtensionManager, *, install_dir: Path, report_path: Path,
 ) -> None:
@@ -453,6 +509,10 @@ async def _activate_installed(
         logger.exception("[ExtensionsV2] failed to activate installed packages")
     if manager.startup_pending:
         return
+    try:
+        await _activate_bundled_memory(manager)
+    except Exception:
+        logger.exception("[ExtensionsV2] failed to activate bundled Agent Memory")
     try:
         from jiuwenswarm.extensions_v2.management import containers
 

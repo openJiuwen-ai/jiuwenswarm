@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import shutil
@@ -75,7 +76,7 @@ def _resolve_macos_ptc_switch(value: str | None) -> subprocess.CompletedProcess[
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        (None, "false"),
+        (None, "true"),
         ("false", "false"),
         ("0", "false"),
         ("true", "true"),
@@ -99,10 +100,10 @@ def test_packaging_switch_falls_back_to_disabled_for_unknown_values() -> None:
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [("TRUE", "true"), (" enabled ", "true"), (" On ", "true"), (" FALSE ", "false")],
+    [(None, "true"), ("TRUE", "true"), (" enabled ", "true"), (" On ", "true"), (" FALSE ", "false")],
 )
 def test_macos_packaging_switch_normalizes_case_and_whitespace(
-    value: str, expected: str
+    value: str | None, expected: str
 ) -> None:
     result = _resolve_macos_ptc_switch(value)
 
@@ -162,9 +163,23 @@ def test_macos_builds_use_shared_ptc_native_helper_and_enable_darwin_spec() -> N
 def test_shell_wheel_build_uses_optional_ptc_helper() -> None:
     source = (PROJECT_ROOT / "scripts" / "build.sh").read_text(encoding="utf-8")
     assert 'source "$PROJECT_ROOT/scripts/build-ptc-v8.sh"' in source
-    start = source.index("if ptc_build_enabled; then")
+    start = source.index('if [[ -n "${JIUWENSWARM_PTC_ENABLED:-}" ]] && ptc_build_enabled; then')
     assert 'build_ptc_native "$PROJECT_ROOT" "$PTC_PYTHON_PATH"' in source[start:source.index("\nfi", start)]
     assert source.index("uv sync") < start < source.index("python -m build --wheel")
+
+
+def test_frozen_packaging_switch_defaults_to_enabled(monkeypatch) -> None:
+    spec = (PROJECT_ROOT / "scripts" / "jiuwenswarm.spec").read_text(encoding="utf-8")
+    tree = ast.parse(spec)
+    function = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                    and node.name == "is_ptc_packaging_enabled")
+    namespace = {"os": os, "PTC_TRUE_VALUES": {"1", "true", "yes", "on", "enabled"},
+                 "PTC_FALSE_VALUES": {"0", "false", "no", "off", "disabled"}}
+    exec(compile(ast.Module(body=[function], type_ignores=[]), "jiuwenswarm.spec", "exec"), namespace)
+    monkeypatch.delenv(PTC_ENV_VAR, raising=False)
+    assert namespace[function.name]() is True
+    monkeypatch.setenv(PTC_ENV_VAR, "false")
+    assert namespace[function.name]() is False
 
 
 def test_macos_builds_verify_ptc_inside_the_frozen_backend() -> None:

@@ -276,7 +276,7 @@ export function MarketplacePage({
   const setSystemPluginEnabledMany = useSystemPluginStore((s) => s.setEnabledMany);
 
   const systemPluginHeaderAction = (pkg: SystemPluginSummary) => {
-    if (!pkg.installed) return undefined;
+    if (!pkg.installed || (pkg.source === 'builtin' && !pkg.canToggle)) return undefined;
     const packageId = pkg.packageId || pkg.id;
     const action = pkg.enabled
       ? t('connectorMarket.systemPlugin.disable')

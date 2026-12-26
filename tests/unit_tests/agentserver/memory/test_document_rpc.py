@@ -4,7 +4,6 @@ import pytest
 import yaml
 
 from jiuwenswarm.agents.harness.common.memory import document_rpc as rpc
-from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
 from jiuwenswarm.server.runtime import extension_package_manager as packages
 from jiuwenswarm.server.runtime import managed_memory_http as managed
 
@@ -15,8 +14,7 @@ def environment(monkeypatch, tmp_path, request):
     config = {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": {"agent_id": "main_agent"}}}}
     saved = {"plugin_names": ["other"], "mcp": ["connector"], "agent_template_name": "custom"}
     monkeypatch.setattr(rpc, "get_session_metadata", lambda *args, **kwargs: metadata.copy())
-    monkeypatch.setattr(rpc, "get_session_equipment", lambda *args, **kwargs: saved.copy())
-    monkeypatch.setattr(rpc, "save_session_equipment", lambda session_id, **kwargs: saved.update(kwargs))
+    monkeypatch.setattr(rpc, "update_session_metadata", lambda **kwargs: metadata.update(kwargs))
     monkeypatch.setattr(rpc, "get_config", lambda: config)
     monkeypatch.setattr(managed, "_memory_root", lambda: tmp_path / "managed")
     monkeypatch.setattr(managed, "bundled_memory_http_config", lambda: (config, {}))
@@ -80,7 +78,7 @@ async def test_document_scope_and_five_management_operations(environment, mode, 
     assert str(project.parent) in {item["path"] for item in opened["directories"]}
     for enabled in (True, False, True):
         await rpc.handle_document_memory("memory.toggle", str(tmp_path), {**params, "key": "memory_enabled", "value": enabled})
-        assert (MEMORY_PLUGIN_ID in saved["plugin_names"]) is enabled
+        assert environment[0]["agent_memory_enabled"] is enabled
         assert "other" in saved["plugin_names"] and saved["mcp"] == ["connector"]
         assert saved["agent_template_name"] == "custom"
 
@@ -120,9 +118,9 @@ async def test_missing_session_and_unavailable_plugin_fail(environment, monkeypa
             )
     with pytest.raises(ValueError, match="session"):
         await rpc.handle_document_memory("memory.list", "", {})
-    monkeypatch.setattr(packages, "is_plugin_allowed", lambda name: False)
-    with pytest.raises(ValueError, match="disabled"):
-        await rpc.handle_document_memory("memory.toggle", "", {"session_id": "tui", "key": "memory_enabled", "value": True})
+    assert (await rpc.handle_document_memory(
+        "memory.toggle", "", {"session_id": "tui", "key": "memory_enabled", "value": True},
+    ))["new_value"]
 
 
 async def test_unavailable_documents_do_not_block_plugin_selection(environment, monkeypatch):

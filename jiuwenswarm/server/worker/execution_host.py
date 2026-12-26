@@ -1300,6 +1300,9 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
 
                 try:
+                    from jiuwenswarm.agents.harness.common.memory.system_plugin import drain_system_memory_writes
+
+                    await drain_system_memory_writes()
                     await asyncio.to_thread(managed_memory_http.stop)
                 except Exception:  # noqa: BLE001
                     logger.warning("[AgentWebSocketServer] managed memory HTTP shutdown failed")

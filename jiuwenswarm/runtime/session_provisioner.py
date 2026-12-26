@@ -878,10 +878,25 @@ class RuntimeSessionProvisioner:
             from jiuwenswarm.agents.harness.ptc.config import (
                 PTCRequestGateError,
                 ensure_ptc_runtime_ready,
+                is_ptc_mode,
+                resolve_ptc_session_config,
                 validate_ptc_request_gate,
             )
 
-            ptc_gate_failure = validate_ptc_request_gate(canonical_mode)
+            from jiuwenswarm.common.permission_mode import PERMISSION_PROFILES
+            from jiuwenswarm.enterprise import is_enterprise
+
+            chosen_profile = provision_input.permissions_profile
+            if (is_ptc_mode(canonical_mode) and channel_id == "web" and final_work_mode in {"work", "code"}
+                    and execution_profile == "default" and not is_enterprise()
+                    and isinstance(chosen_profile, str) and chosen_profile in PERMISSION_PROFILES):
+                config = resolve_ptc_session_config({
+                    "channel_id": "web",
+                    "permission_selection": {"profile": chosen_profile, "revision": 0},
+                })
+                ptc_gate_failure = validate_ptc_request_gate(canonical_mode, config)
+            else:
+                ptc_gate_failure = validate_ptc_request_gate(canonical_mode)
             if ptc_gate_failure is not None:
                 gate_code, gate_message = ptc_gate_failure
                 raise SessionProvisionError(gate_message, code=gate_code)
@@ -1057,18 +1072,6 @@ class RuntimeSessionProvisioner:
             session_created = not metadata_exists
             if session_created:
                 created_id = session_id
-                from jiuwenswarm.agents.harness.common.memory.plugin import (
-                    MEMORY_PLUGIN_ID,
-                    memory_plugin_selected_by_default,
-                )
-
-                memory_params = {**params, "mode": canonical_mode}
-                initial_equipment = (
-                    {"session_equipment": {"plugin_names": [MEMORY_PLUGIN_ID]}}
-                    if not is_single_use_evaluation(canonical_mode)
-                    and execution_profile == "default" and (not is_swarm or resolved.is_team)
-                    and memory_plugin_selected_by_default(memory_params) else {}
-                )
                 permission_selection = None
                 if not explicit_tui_session and permission_session:
                     from jiuwenswarm.common.config import get_config
@@ -1130,7 +1133,6 @@ class RuntimeSessionProvisioner:
                         npc_member_sessions=member_sessions,
                         npc_session=npc_session,
                         permission_selection=permission_selection,
-                        **initial_equipment,
                     )
                     if member_sessions:
                         leader_user_id = str(provision_input.user_id or "").strip()

@@ -151,9 +151,9 @@ Session Coordinator 将恢复工作登记为 `TEAM_BACKGROUND`，接受常规取
 
 ## Worker 输出日志与故障取证
 
-resident 与 `front_loopback` 的 stdout 继承启动进程的输出，stderr 直接追加写入每次启动独立的 `runtime-worker-<UUID>[-<owner>].stderr.log`。可在启动应用或 Supervisor 前设置 `JIUWEN_WORKER_LOG_DIR` 指定目录；未设置或为空时，使用当前 Worker socket 路径父目录下的 `worker-logs`。自定义 socket 路径时，默认日志目录随之变化；`front_loopback` 同样按传入的 socket 路径选择默认日志目录。该设置不改变 IPC 端点位置。
+resident 与 `front_loopback` 的 stdout 继承启动进程的输出。每次启动的 stderr 直接追加写入独立的 `runtime-worker-<UUID>[-<owner>].stderr.log`。stderr、最新错误和 Supervisor 快照默认使用 `<数据目录>/logs/worker/`，并跟随 `logging.unified_dir` 和 `logging.worker.dir`。先前实例的历史文件可在原 IPC 路径旁的 `worker-logs/` 读取。
 
-建议为 `JIUWEN_WORKER_LOG_DIR` 使用绝对路径；相对路径按 Supervisor 当前工作目录解析。
+`JIUWEN_WORKER_LOG_DIR` 有值时优先用于这三个诊断文件。环境变量里的相对路径按 Supervisor 当前工作目录解析。日志目录与 IPC 端点独立配置。
 
 Supervisor 不再逐行读取并重标 Worker 输出，也不创建独立的 stdout 日志文件。stderr 可以包含正常 INFO 日志，不能据此判定 Worker 发生错误；排障时结合文件中的原始日志级别、异常堆栈与进程退出码。
 
@@ -163,9 +163,9 @@ Supervisor 不再逐行读取并重标 Worker 输出，也不创建独立的 std
 
 Worker 将顶层异常、HELLO 失败及 ERROR 日志（包括未处理的 asyncio 任务异常）写入诊断文件。HELLO 失败诊断在关闭 IPC 前落盘，确保父进程开始回收时已可读取；普通 ERROR 日志沿用后台写入。诊断写入失败不会替换原异常。Worker 启动失败后，Supervisor 在回收子进程时记录诊断路径及文件末尾最多 16 KiB 的内容；文件不可读或不存在时记录不可用原因。普通 stderr 仍只保存在原始文件中。
 
-Worker stderr 复用应用日志的大小与保留常量：20 MiB 触发轮转，最多保留 20 份归档。Worker 自己的后台线程每 5 秒检查文件，复制归档后截断原文件，保留原有文件描述符；resident Worker 在 Front 退出后仍继续轮转。归档名为 `runtime-worker-<UUID>[-<owner>].stderr_<UTC日期>_<UTC时间>_<纳秒>.log`，同一 Worker 的后缀递增去重，每份不超过 20 MiB。分块边界保留完整 UTF-8 字符。一次突发超过阈值时拆分归档；超过完整归档预算的旧内容被丢弃，最多保留最近 400 MiB。轮询期间当前文件可暂时超过阈值。
+Worker stderr 的轮转读取落盘目录所属服务的 `max_bytes` 和 `backup_count`。使用 Worker 日志目录或独立的 stderr 路径时，读取 `logging.worker`。服务配置缺省时采用全局设置，出厂默认 20 MiB、20 份。目录归属见[日志存放位置](日志.md#54-修改日志的存放位置)。为保留完整的 UTF-8 字符，stderr 的阈值至少为 4 字节。`backup_count: 0` 关闭轮转和历史清理线程。Worker 的后台线程每 5 秒检查文件，复制归档后截断原文件，保留原有文件描述符。resident Worker 在 Front 退出后继续轮转。归档名为 `runtime-worker-<UUID>[-<owner>].stderr_<本地日期>_<本地时间>_<纳秒>.log`，日期和时间取自轮转时的机器本地时间。同一 Worker 的归档按递增的纳秒后缀确定顺序。写入量跨过多个归档大小时会分块归档，保留预算为阈值乘以份数，默认最多 400 MiB。轮询期间当前文件可暂时超过阈值。
 
-Worker 的维护线程首次运行及之后每 60 秒还会清理同目录的历史文件，Front 启动不等待目录扫描：
+Worker 的维护线程首次运行及之后每 60 秒清理同目录的历史文件。以下为出厂轮转设置的留存预算。
 
 - 确认已关闭的 Worker 输出和已完成归档合计保留最新 20 个符合清理条件的文件，合计不超过 400 MiB。
 - `supervisor-<PID>-<时间戳>.txt` 诊断快照独立保留最新 20 份，合计不超过 400 MiB。
@@ -173,7 +173,7 @@ Worker 的维护线程首次运行及之后每 60 秒还会清理同目录的历
 - Linux/macOS 新基础文件名带有归属标识。Linux 使用内核启动 UUID、PID/用户命名空间、命名空间 init 启动时间及有效 UID 生成；macOS 使用内核启动会话 UUID 和有效 UID。POSIX 仅在标识与本地一致、且本地句柄扫描完整时删除基础日志或临时归档。其他实例的标识、无标识的旧文件、归属无法确认的文件（包括之前启动或命名空间遗留的日志）均保留在清理预算之外。本地未发现句柄或修改时间较旧，都不能证明远端 Pod 已关闭文件。已完成的归档不受归属标识限制。
 - 修改时间距今不足 60 秒的文件暂缓删除。Windows 根据文件共享状态确认基础日志可否删除，保护尚未关闭的 stderr 继承句柄，无需枚举系统进程。POSIX 先按数字真实、有效和保存 UID 筛选相关进程，再检查打开的文件；无法解析用户名、其他用户进程的文件不可读不会阻断清理。进程归属或句柄仍不可读、或扫描超过 2 秒时，保留基础日志并记录告警，不把部分扫描结果当作已关闭的证明，继续清理已完成的归档。归档被占用而无法删除时稍后重试，不阻断当前文件轮转。
 
-复制后截断与应用日志采用相同策略；复制快照与截断之间并发写入的内容可能丢失。维护工作在业务事件循环之外运行，维护失败记录告警，关闭时最多等待维护线程 0.2 秒。父进程已配置 stderr 文件但启动校验失败时，轮转不启动并记录告警；缺少父进程配置时仍正常静默跳过。参数沿用 `common/utils.py` 中的 `_LOG_FILE_MAX_BYTES` 与 `_LOG_FILE_BACKUP_COUNT`，不新增 `config.yaml` 配置项。
+stderr 直接写入继承的文件描述符。复制归档和截断之间写入 stderr 的内容可能丢失。维护工作在业务事件循环之外运行，维护失败记录告警，关闭时最多等待维护线程 0.2 秒。父进程已配置 stderr 文件但启动校验失败时，轮转不启动并记录告警。
 
 真实 Worker 启动时创建 `get_worker_logs_dir()/worker-<pid>-<time>.fault.log`。发生致命错误时，`faulthandler` 只记录当前线程的 Python 调用栈。Windows 上部分被捕获的原生异常也会触发记录。若启动时无法打开故障文件，Worker 改用 stderr，同样只记录当前线程。启动时保留最近八组故障日志，清理旧文件时一并删除对应的历史副本。
 

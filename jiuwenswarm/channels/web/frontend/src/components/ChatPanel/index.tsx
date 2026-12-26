@@ -1144,7 +1144,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   pendingPermissionChange,
   permissionControlPending,
   onSavePermission,
-  ptcEnabled = false,
+  ptcEnabled,
   ptcRequiresFullAccess = true,
   onSetGoal,
   onPauseGoal,

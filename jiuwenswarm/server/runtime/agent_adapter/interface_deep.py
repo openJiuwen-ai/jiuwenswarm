@@ -540,6 +540,8 @@ from jiuwenswarm.common.login_model_name import is_qualified_login_model_name
 from jiuwenswarm.common.mcp_config import (
     build_mcp_credential_resolver,
     build_mcp_server_config,
+    claim_prewarmed_mcp,
+    discard_probed_mcp,
     extract_enabled_mcp_server_entries,
     preflight_mcp_server_reachable,
     stdio_command_missing_reason,
@@ -1866,6 +1868,7 @@ class _RailBuildInfo:
 
 
 _AGENT_BUILD_CONCURRENCY = 1
+_MCP_REGISTER_CONCURRENCY = 6
 _EVAL_WORK_RAILS = frozenset({
     "_runtime_prompt_rail",
     "_filesystem_rail",
@@ -3952,16 +3955,15 @@ class JiuWenSwarmDeepAdapter:
         self, request: AgentRequest
     ) -> AgentResponse | None:
         """Apply agent_template / plugin equipment for the upcoming turn."""
-        from jiuwenswarm.agents.harness.common.memory.plugin import (
-            MEMORY_PLUGIN_ID,
-            default_memory_plugins,
-        )
+        from jiuwenswarm.server.runtime.extension_package_manager import _RETIRED_AGENT_PLUGINS
 
         params = dict(request.params) if isinstance(request.params, dict) else {}
         external_binding = getattr(self, "_external_harness_binding", None)
         if external_binding is not None:
             plugin_names = params.get("plugin_names")
-            if plugin_names not in (None, [], [MEMORY_PLUGIN_ID]):
+            if plugin_names is not None and (not isinstance(plugin_names, list) or any(
+                not isinstance(item, str) or item not in _RETIRED_AGENT_PLUGINS for item in plugin_names
+            )):
                 return self._equipment_error_response(
                     request,
                     "External Harness agent_template does not support plugins",
@@ -4041,7 +4043,6 @@ class JiuWenSwarmDeepAdapter:
                 else ""
             )
         explicit_plugin_selection = "plugin_names" in params
-        saved_plugins = None
         try:
             saved_equipment = {}
             if request.session_id and (
@@ -4053,10 +4054,7 @@ class JiuWenSwarmDeepAdapter:
 
                 saved_equipment = get_session_equipment(request.session_id, cache_bust=True)
             if not explicit_plugin_selection:
-                params["plugin_names"] = default_memory_plugins(
-                    request.session_id, params, self._current_plugin_names(),
-                    saved_equipment=saved_equipment,
-                )
+                params["plugin_names"] = saved_equipment.get("plugin_names", self._current_plugin_names())
             agent_template_name = params.get("agent_template_name")
             if isinstance(agent_template_name, str) and agent_template_name.strip():
                 params["agent_template_name"] = equipment.resolve_equipment_runtime_id(
@@ -4069,6 +4067,7 @@ class JiuWenSwarmDeepAdapter:
                     if isinstance(item, str) and item.strip()
                     else item
                     for item in plugin_names
+                    if not isinstance(item, str) or item not in _RETIRED_AGENT_PLUGINS
                 ]
                 if request.session_id:
                     saved_plugins = saved_equipment.get("plugin_names")
@@ -4091,45 +4090,7 @@ class JiuWenSwarmDeepAdapter:
         if connector_error is not None:
             return self._equipment_error_response(request, connector_error)
 
-        selected_plugins = params["plugin_names"]
         non_fresh_turn = self._wants_attach_goal(params) or self._has_conflicting_inflight_turn(request.session_id)
-        mounted_plugins = self._current_plugin_names()
-        memory_selected_before = MEMORY_PLUGIN_ID in (mounted_plugins if saved_plugins is None else saved_plugins)
-        check_memory_selection = non_fresh_turn and explicit_plugin_selection and isinstance(selected_plugins, list)
-        if (
-            check_memory_selection
-            and memory_selected_before != (MEMORY_PLUGIN_ID in selected_plugins)
-            and equipment.is_plugin_allowed(MEMORY_PLUGIN_ID)
-        ):
-            return self._equipment_error_response(
-                request, "equipment change rejected at non-fresh turn: plugin set changed",
-            )
-        keep_memory_binding = False
-        if isinstance(selected_plugins, list) and MEMORY_PLUGIN_ID in selected_plugins:
-            from jiuwenswarm.server.runtime.managed_memory_http import (
-                bundled_memory_available,
-            )
-
-            try:
-                config = self._config_base_cache or get_config()
-                memory_available = bundled_memory_available(config)
-            except ValueError as exc:
-                return self._equipment_error_response(request, str(exc))
-            if non_fresh_turn:
-                keep_memory_binding = MEMORY_PLUGIN_ID in mounted_plugins
-                if not keep_memory_binding:
-                    params["plugin_names"] = [name for name in selected_plugins if name != MEMORY_PLUGIN_ID]
-            elif not memory_available:
-                from jiuwenswarm.server.runtime.managed_memory_http import (
-                    bundled_memory_unavailable_reason,
-                )
-
-                params["plugin_names"] = [name for name in selected_plugins if name != MEMORY_PLUGIN_ID]
-                logger.warning(
-                    "Agent Memory is unavailable (%s); continuing the turn without memory",
-                    bundled_memory_unavailable_reason(config),
-                )
-
         # Rule3: can only load package at fresh turn(no peer in-flight turn / goal attached).
         # The current chat.send may already be reserved as busy for permission reload;
         # that self-reservation is not a conflicting turn.
@@ -4146,7 +4107,6 @@ class JiuWenSwarmDeepAdapter:
         try:
             async with get_plugin_runtime_manager(self).transition(
                 params, request.session_id or self._parent_session_id or "default",
-                keep_memory_binding=keep_memory_binding,
             ) as unchanged_runtime:
                 skip_plugin_mount = unchanged_runtime is True and not (
                     would_change or params["agent_template_name"] or app_package is not None
@@ -4171,7 +4131,7 @@ class JiuWenSwarmDeepAdapter:
         await asyncio.to_thread(save_session_equipment,
             request.session_id or "",
             agent_template_name=params.get("agent_template_name"),
-            plugin_names=selected_plugins,
+            plugin_names=params["plugin_names"],
             mcp=params.get("mcp"),
             **(
                 {"preset_mcp_applied": params.get("preset_mcp_applied")}
@@ -7449,9 +7409,14 @@ class JiuWenSwarmDeepAdapter:
                     if isinstance(item, str) and item.strip():
                         caller_mcp.add(item.strip())
         # Add: in needed but not yet self-loaded.
-        for name in needed_set - selected:
+        pending = sorted(needed_set - selected)
+        slots = asyncio.Semaphore(_MCP_REGISTER_CONCURRENCY)
+
+        async def register_one(name: str) -> None:
+            nonlocal changed, skipped_equipment_preset
             try:
-                await child.register_mcp_by_name(name)
+                async with slots:
+                    await child.register_mcp_by_name(name)
                 selected.add(name)
                 changed = True
             except Exception as exc:  # noqa: BLE001
@@ -7475,12 +7440,18 @@ class JiuWenSwarmDeepAdapter:
                         "[JiuWenSwarmDeepAdapter] reconcile skip equipment preset '%s': %s",
                         name, exc,
                     )
-                    continue
+                    return
                 failed_names.add(name)
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] reconcile add '%s' failed: %s",
                     name, exc,
                 )
+
+        if len(pending) == 1:
+            await register_one(pending[0])
+        elif pending:
+            await asyncio.gather(*(register_one(name) for name in pending))
+
         # Remove: self-loaded but not in needed. None (absent) and [] both
         # land here as needed_set=∅ → unload all self-loaded. init's config.yaml
         # MCPs are not in `selected`, so they survive.
@@ -14214,7 +14185,19 @@ class JiuWenSwarmDeepAdapter:
                 and getattr(self, "_external_harness_binding", None) is None)
 
     def _session_permission_selection(self) -> dict[str, Any] | None:
-        if not self._allows_session_permission_selection():
+        from jiuwenswarm.agents.harness.ptc.config import is_ptc_mode
+        from jiuwenswarm.enterprise import is_enterprise
+
+        # PTC requires the selected Full Access profile at both admission and
+        # runtime assembly, even though Smart permissions are unavailable in PTC.
+        ptc_session = (
+            is_ptc_mode(getattr(self, "_session_instance_mode", None))
+            and getattr(self, "_is_session_scoped_adapter", False)
+            and getattr(self, "_channel_id", None) == "web"
+            and getattr(self, "_external_harness_binding", None) is None
+            and not is_enterprise()
+        )
+        if not ptc_session and not self._allows_session_permission_selection():
             return None
         from jiuwenswarm.server.runtime.session.lifecycle import raw_metadata
 
@@ -17789,32 +17772,7 @@ class JiuWenSwarmDeepAdapter:
     async def _prepare_speculative_rails(
         self, session_id: str, mode: str, project_dir: str | None,
     ) -> None:
-        """Mount default session Rails without opening a turn or saving equipment."""
-        if is_eval_mode():
-            return
-        from jiuwenswarm.agents.harness.common.memory.plugin import (
-            MEMORY_PLUGIN_ID,
-            memory_plugin_selected_by_default,
-        )
-        from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
-        from jiuwenswarm.server.runtime.plugin_package_lifecycle import use_plugins
-
-        params = {"mode": mode, "plugin_names": [MEMORY_PLUGIN_ID]}
-        try:
-            if not memory_plugin_selected_by_default(params) or not managed_memory_http.status()["running"]:
-                return
-            with use_plugins([MEMORY_PLUGIN_ID]):
-                manager = self.get_plugin_runtime_manager()
-                async with manager.transition(params, session_id) as unchanged:
-                    if not unchanged:
-                        await self._load_plugins_for_request(params)
-                binding = manager.bindings.get(MEMORY_PLUGIN_ID)
-                for rail in binding.runtime.resources if binding else ():
-                    prepare_provider = getattr(rail, "prepare_provider", None)
-                    if callable(prepare_provider):
-                        await prepare_provider()
-        except Exception:
-            logger.debug("Optional memory Rail prewarm failed: session_id=%s", session_id, exc_info=True)
+        """Allow profiles to preload their session resources."""
 
     async def prepare_kernel(self, *, config_base: dict[str, Any] | None = None) -> Any:
         """Prepare shared model resources without an artificial session/Agent."""
@@ -21987,6 +21945,7 @@ class JiuWenSwarmDeepAdapter:
             names.extend(name for name in selected if isinstance(name, str))
         return list(dict.fromkeys(
             equipment.resolve_equipment_runtime_id("plugin_packages", name) for name in names
+            if name not in equipment._RETIRED_AGENT_PLUGINS
         ))
 
     async def _process_stream_with_plugin_reservation(
@@ -27126,23 +27085,12 @@ class JiuWenSwarmDeepAdapter:
 
     def get_plugin_runtime_host(self) -> PluginRuntimeHost:
         """Expose a fresh dependency snapshot without exposing adapter internals."""
-        from jiuwenswarm.agents.harness.common.memory.plugin import host_memory_context
         from jiuwenswarm.server.runtime.agent_adapter.plugin_runtime import (
             PluginRuntimeHost,
         )
 
         active_config = getattr(self, "_active_code_config", None)
         config = active_config() if callable(active_config) else self._config_base_cache or get_config()
-        builder = getattr(self._instance, "system_prompt_builder", None)
-        unified_memory_prompt = (
-            deprecate_mode(getattr(self, "_session_instance_mode", None))
-            in (NEW_AGENT_WORK_NORMAL, NEW_AGENT_CODE_NORMAL)
-            and getattr(self, "_session_instance_agent_definition", None) is None
-            and not getattr(self, "_custom_code_spec_active", False)
-            and self._client_app_package(self._parent_session_id) is None
-            and builder is not None
-            and builder.has_section("agent_role")
-        )
         return PluginRuntimeHost(
             instance=self._instance,
             loaded_plugins=self._loaded_plugins,
@@ -27152,13 +27100,7 @@ class JiuWenSwarmDeepAdapter:
             config=config,
             has_conflicting_turn=self._has_conflicting_inflight_turn,
             wants_attach_goal=self._wants_attach_goal,
-            memory_context=host_memory_context(
-                config,
-                agent_name=getattr(self, "_agent_name", None),
-                project_dir=getattr(self, "_memory_project_dir", None) or getattr(self, "_project_dir", None),
-                sdk_media_globals=self._jiuwen_memory_media_globals,
-                unified_memory_prompt=unified_memory_prompt,
-            ),
+            project_dir=getattr(self, "_memory_project_dir", None) or getattr(self, "_project_dir", None),
         )
 
 
@@ -27445,16 +27387,26 @@ class JiuWenSwarmDeepAdapter:
                     return True
 
             async def prepare():
-                shared = cfg.model_copy(deep=True, update={"server_id": f"{cfg.server_id}-{uuid.uuid4().hex}"})
-                reachable, reason = await preflight_mcp_server_reachable(shared)
-                if not reachable:
-                    raise RuntimeError(f"MCP '{cfg.server_name}' unreachable: {reason}")
-                result = await Runner.resource_mgr.add_mcp_server(shared, tag=tag)
-                check = getattr(result, "is_ok", None)
-                ok = bool(check()) if callable(check) else result is not False
-                if not ok:
-                    raise RuntimeError(f"MCP '{cfg.server_name}' registration failed")
-                return shared
+                warm_id = await claim_prewarmed_mcp(cfg)
+                server_id = warm_id or f"{cfg.server_id}-{uuid.uuid4().hex}"
+                try:
+                    shared = cfg.model_copy(deep=True, update={"server_id": server_id})
+                    if not warm_id or Runner.resource_mgr.get_mcp_server_config(warm_id) is None:
+                        reachable, reason = await preflight_mcp_server_reachable(shared)
+                        if not reachable:
+                            raise RuntimeError(f"MCP '{cfg.server_name}' unreachable: {reason}")
+                    # The SDK reuses the registered client by ID and applies the agent tag.
+                    result = await Runner.resource_mgr.add_mcp_server(shared, tag=tag)
+                    check = getattr(result, "is_ok", None)
+                    ok = bool(check()) if callable(check) else result is not False
+                    if not ok:
+                        raise RuntimeError(f"MCP '{cfg.server_name}' registration failed")
+                    return shared
+                except (Exception, asyncio.CancelledError):
+                    # After the one-shot claim, the kernel owns nothing until prepare returns.
+                    if warm_id:
+                        await discard_probed_mcp(cfg.server_name, server_id=warm_id)
+                    raise
 
             async def close(shared):
                 # Isolate SDK transport cancellation scopes from the caller.
@@ -27472,31 +27424,21 @@ class JiuWenSwarmDeepAdapter:
             self._registered_mcp_server_ids.add(shared.server_id)
             self._registered_mcp_servers[shared.server_id] = shared
             return True
-        # stdio: command 必须可执行（npx/uvx/node 等），否则 SDK 启动子进程会
-        # 抛 OSError 但被 connect() 的 except 吞掉，前端只看到笼统失败。
-        # 提前检查命令可用性（含失效的 Windows 应用别名），缺失则直接报
-        # "命令不存在"，不发到 SDK。
-        if str(cfg.client_type).strip().lower() == "stdio":
-            missing = await asyncio.to_thread(
-                stdio_command_missing_reason,
-                str((cfg.params or {}).get("command", "")),
-            )
-            if missing:
-                raise RuntimeError(f"MCP '{cfg.server_name}' {missing}")
-        # Pre-flight reachability check for HTTP-based MCP servers. If the host
-        # is down we skip registration here instead of entering the mcp
-        # streamable-http context — otherwise openjiuwen leaks orphaned anyio
-        # background tasks on the failed initialize() and logs noisy
-        # ``aclose()``/cancel-scope RuntimeErrors.
-        reachable, reason = await preflight_mcp_server_reachable(cfg)
-        if not reachable:
-            logger.warning(
-                "[JiuWenSwarmDeepAdapter] MCP server unreachable, skipping registration: "
-                "name=%s transport=%s path=%s reason=%s",
-                cfg.server_name, cfg.client_type, cfg.server_path, reason,
-            )
-            return False
+        # Adapters without a kernel must also consume the one-shot startup registration.
+        warm_id = await claim_prewarmed_mcp(cfg)
+        registered = False
         try:
+            if warm_id:
+                cfg = cfg.model_copy(deep=True, update={"server_id": warm_id})
+            if not warm_id or Runner.resource_mgr.get_mcp_server_config(warm_id) is None:
+                reachable, reason = await preflight_mcp_server_reachable(cfg)
+                if not reachable:
+                    logger.warning(
+                        "[JiuWenSwarmDeepAdapter] MCP server unreachable, skipping registration: "
+                        "name=%s transport=%s path=%s reason=%s",
+                        cfg.server_name, cfg.client_type, cfg.server_path, reason,
+                    )
+                    return False
             result = await Runner.resource_mgr.add_mcp_server(cfg, tag=tag)
             ok = True
             if result is not None:
@@ -27515,6 +27457,7 @@ class JiuWenSwarmDeepAdapter:
                 self._instance.ability_manager.add(cfg)
                 self._registered_mcp_server_ids.add(server_id)
                 self._registered_mcp_servers[server_id] = cfg
+                registered = True
                 return True
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] MCP server register failed: "
@@ -27551,7 +27494,9 @@ class JiuWenSwarmDeepAdapter:
                 cfg.server_name, exc,
             )
             raise
-
+        finally:
+            if warm_id and not registered:
+                await discard_probed_mcp(cfg.server_name, server_id=warm_id)
 
     async def load_enterprise_mcp_names(self, request: AgentRequest) -> set[str] | None:
         """Refresh this adapter's policy cache and return enabled MCP names.

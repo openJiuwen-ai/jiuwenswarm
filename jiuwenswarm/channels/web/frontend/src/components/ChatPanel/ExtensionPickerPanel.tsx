@@ -43,7 +43,6 @@ interface ExtensionPickerPanelProps {
   panelRef: RefObject<HTMLDivElement>;
   /** 一级"+"菜单展开方向：up 时面板与触发项底边齐平向上生长（见 PickerPanel direction） */
   direction?: 'up' | 'down';
-  teamMemoryOnly?: boolean;
 }
 
 /**
@@ -53,7 +52,7 @@ interface ExtensionPickerPanelProps {
  * 企业版隐藏插件页签，只保留连接器（与连接器广场对齐）。
  * 渲染在"+"菜单内部，与智能体/技能面板同款定位（见 ChatPanel.css .chat-agent-picker 规则）。
  */
-export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryOnly = false }: ExtensionPickerPanelProps) {
+export function ExtensionPickerPanel({ onClose, panelRef, direction }: ExtensionPickerPanelProps) {
   const { t, i18n } = useTranslation();
   const enterprise = isEnterprise();
   const activeSessionId = useChatStore((s) => s.activeSessionId);
@@ -62,12 +61,10 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
   const draftMode = useSessionStore((s) => s.runtimes[NEW_CONVERSATION_ID]?.mode);
   const draftDisabledPlugins = useSessionStore((s) => s.runtimes[NEW_CONVERSATION_ID]?.draftDisabledPlugins);
   const extensionsHydrated = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.extensionsHydrated);
-  const showDefaultSelection = workMode !== 'design' && (teamMemoryOnly
-    ? activeSessionId === NEW_CONVERSATION_ID || !extensionsHydrated
-    : activeSessionId === NEW_CONVERSATION_ID && draftMode === 'agent');
+  const showDefaultSelection = workMode !== 'design' && activeSessionId === NEW_CONVERSATION_ID && draftMode === 'agent';
   const enabledMcps = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.enabledMcps ?? []);
   const [selectedTab, setTab] = useState<'plugin' | 'mcp'>(enterprise ? 'mcp' : 'plugin');
-  const tab = teamMemoryOnly ? 'plugin' : selectedTab;
+  const tab = selectedTab;
   const [searchQuery, setSearchQuery] = useState('');
 
   const packages = usePluginPackageStore((s) => s.localPackages);
@@ -174,7 +171,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
     if (!enterprise) {
       void loadPluginList('mine', { silent: packages.length > 0 });
     }
-    if (!teamMemoryOnly) void loadConnectorList('local', { silent: myConnectors.length > 0 });
+    void loadConnectorList('local', { silent: myConnectors.length > 0 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -206,9 +203,8 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
 
   const filteredPlugins = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return packages.filter((p) => (!teamMemoryOnly || p.id === 'agent-memory-plugin')
-      && (!q || localizedText(p.displayName, i18n.language).toLowerCase().includes(q)));
-  }, [packages, searchQuery, i18n.language, teamMemoryOnly]);
+    return packages.filter((p) => !q || localizedText(p.displayName, i18n.language).toLowerCase().includes(q));
+  }, [packages, searchQuery, i18n.language]);
 
   const filteredMcps = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -246,10 +242,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
       return;
     }
     if (sid === NEW_CONVERSATION_ID) store.setDraftPluginEnabled(id, !isEnabled);
-    else if (isEnabled && teamMemoryOnly && !extensionsHydrated) {
-      // An older Team session can inherit the default before it has an equipment snapshot.
-      store.restoreSessionEquipment(sid, { plugin_names: [], mcp: enabledMcps });
-    } else if (isEnabled) store.removeEnabledPlugin(sid, id);
+    else if (isEnabled) store.removeEnabledPlugin(sid, id);
     else store.addEnabledPlugin(sid, id);
   }
 
@@ -319,9 +312,9 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
         direction={direction}
         testId="chat-panel-extension-picker-panel"
         rowHeight={LIST_ROW_HEIGHT}
-        itemCount={teamMemoryOnly ? filteredPlugins.length : Math.max(filteredPlugins.length, filteredMcps.length)}
+        itemCount={Math.max(filteredPlugins.length, filteredMcps.length)}
         tabs={
-          teamMemoryOnly ? undefined : enterprise ? (
+          enterprise ? (
             <Tabs
               role="tablist"
               wrapperTestId="chat-panel-extension-picker-tabs"

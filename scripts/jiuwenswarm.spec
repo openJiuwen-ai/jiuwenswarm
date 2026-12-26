@@ -30,7 +30,7 @@ PTC_FALSE_VALUES = frozenset(("0", "false", "no", "off", "disabled"))
 def is_ptc_packaging_enabled():
     raw_value = os.environ.get("JIUWENSWARM_PTC_ENABLED", "").strip().lower()
     if not raw_value:
-        return False
+        return True
     if raw_value in PTC_TRUE_VALUES:
         return True
     if raw_value in PTC_FALSE_VALUES:
@@ -273,6 +273,13 @@ if not memory_prompt_datas:
         raise SystemExit("PyInstaller could not collect jiuwen_memory/construction/prompts.yaml")
 datas += memory_prompt_datas
 datas += collect_data_files("jiuwen_memory_entry.portal", include_py_files=False)
+memory_local_available = importlib.util.find_spec("jiuwen_memory_entry.local") is not None
+if memory_local_available:
+    # Local home initialization reads the template beside the frozen module.
+    memory_local_datas = collect_data_files("jiuwen_memory_entry.local", includes=["service_template.yaml"])
+    if not memory_local_datas:
+        raise SystemExit("PyInstaller could not collect jiuwen_memory_entry/local/service_template.yaml")
+    datas += memory_local_datas
 # Newer Memory packages ship an optional onboarding skill; HTTP 0.2.2 does not require it.
 memory_skill_datas = collect_data_files(
     "jiuwen_memory_adapter.continuity", includes=["skills/jiuwen-memory/SKILL.md"],
@@ -358,6 +365,9 @@ http2_submodules = [
 lazy_runtime_submodules = []
 memory_bundle = runpy.run_path(os.path.join(project_root, "scripts", "memory_bundle.py"))
 lazy_runtime_submodules += list(memory_bundle["MEMORY_RUNTIME_MODULES"])
+if memory_local_available:
+    # The launcher names this module in a subprocess command instead of importing it.
+    lazy_runtime_submodules.append("jiuwen_memory_entry.local.service")
 for memory_package in memory_bundle["MEMORY_RUNTIME_PACKAGES"]:
     lazy_runtime_submodules += collect_submodules(memory_package, on_error="raise")
 

@@ -46,8 +46,11 @@ def test_importing_ptc_config_never_imports_native_v8():
 
 
 def test_is_ptc_enabled_env_overrides_config(monkeypatch):
+    from jiuwenswarm.common import ptc_config
+
+    monkeypatch.setattr(ptc_config, "PTC_DEFAULT_ENABLED", True)
     monkeypatch.delenv(PTC_ENABLED_ENV_VAR, raising=False)
-    assert is_ptc_enabled({}) is False
+    assert is_ptc_enabled({}) is True
     assert is_ptc_enabled({"ptc": {"enabled": True}}) is True
 
     monkeypatch.setenv(PTC_ENABLED_ENV_VAR, "false")
@@ -57,11 +60,30 @@ def test_is_ptc_enabled_env_overrides_config(monkeypatch):
     assert is_ptc_enabled({"ptc": {"enabled": False}}) is True
 
 
-def test_ptc_default_switch_is_disabled(monkeypatch):
+def test_ptc_default_switch_follows_available_runtime(monkeypatch, tmp_path):
     monkeypatch.delenv(PTC_ENABLED_ENV_VAR, raising=False)
 
-    assert PTC_DEFAULT_ENABLED is False
+    from jiuwenswarm.common import ptc_config
+
+    manifest = tmp_path / "ptc-v8-manifest.json"
+    source_manifest = tmp_path / "Cargo.toml"
+    monkeypatch.setattr(ptc_config, "_PTC_MANIFEST", manifest)
+    monkeypatch.setattr(ptc_config, "_PTC_SOURCE_MANIFEST", source_manifest)
+    assert not ptc_config._default_ptc_enabled()
+    source_manifest.write_text("", encoding="utf-8")
+    assert ptc_config._default_ptc_enabled()
+    source_manifest.unlink()
+    manifest.write_text("{}", encoding="utf-8")
+    assert ptc_config._default_ptc_enabled()
     assert load_ptc_config({}).enabled is PTC_DEFAULT_ENABLED
+
+
+def test_unknown_ptc_environment_values_disable_features(monkeypatch):
+    monkeypatch.setenv(PTC_ENABLED_ENV_VAR, "sometimes")
+    monkeypatch.setenv(PTC_STORE_ENABLED_ENV_VAR, "sometimes")
+    config = load_ptc_config({"ptc": {"enabled": True, "store_enabled": True}})
+    assert not config.enabled
+    assert not config.store_enabled
 
 
 def test_store_ablation_environment_overrides_ptc_config(monkeypatch):

@@ -66,8 +66,8 @@ import { ProjectDirectoryList, ProjectNameField } from '../../multi-session/side
 import { projectCreateErrorKey } from '../../multi-session/sidebar/projectCreateErrors';
 import {
   AGENT_MODE_OPTIONS,
-  DEFAULT_PTC_ENABLED,
   getAgentModeOptions,
+  getPtcComposerGate,
   PERMISSION_OPTIONS,
   PTC_MODE_OPTION,
 } from '../../config/chatConfig';
@@ -911,7 +911,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     pendingPermissionChange = false,
     permissionControlPending = false,
     onSavePermission,
-    ptcEnabled = DEFAULT_PTC_ENABLED,
+    ptcEnabled,
     ptcRequiresFullAccess = true,
     onSetGoal,
     onPauseGoal,
@@ -1297,6 +1297,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const isInterruptible = isProcessing || isPaused || isGoalActive;
   const permissionChangeWaitsForIdle = pendingPermissionChange && (isInterruptible || queuePaused || goalArmed);
   const isAgentMode = mode === 'agent';
+  const isPtcMode = mode === 'ptc';
   const isTeamMode = mode === 'team';
   // App editing creates a real session before the first prompt builds the team.
   const canConfigureTeam = activeSessionId === NEW_CONVERSATION_ID || (
@@ -1304,9 +1305,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     !activeSession.team_name && !activeSession.cron_id && !activeSession.agent_group_name &&
     !organizationTeam && !isProcessing && !boundTeamPermission
   );
-  // 首条消息建队后，空闲时可以为会话团队选择下一轮模型。
+  // 空闲的集群会话（含定时任务的执行会话）可以为下一轮选择模型。
   const teamModelSwitchable = Boolean(
-    isTeamMode && hasHistory && !activeSession?.cron_id && (!organizationTeam || organizationTeam.is_owner),
+    isTeamMode && hasHistory && (!organizationTeam || organizationTeam.is_owner),
   );
   // 集群模式下 leader 或任一成员在执行时不能切换模型。只看 isProcessing 不够：
   // leader 重试耗尽后它就是 false，而成员可能还在执行。
@@ -1316,12 +1317,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     const teamRuntime = s.runtimes[activeSessionId ?? ''];
     return teamRuntime?.mode === 'team' && isTeamExecuting(teamRuntime.teamLeader, teamRuntime.teamMembers);
   });
+  const supportsChatModelSelection = isAgentMode || isPtcMode || canConfigureTeam || teamModelSwitchable;
+  const chatModelSelectorDisabled =
+    !supportsChatModelSelection || isProcessing || composerDisabled || teamAgentsExecuting;
   const showTeamPermissionStatus = isTeamMode && (workMode === 'work' || workMode === 'code') && !organizationTeam;
-  const isPtcMode = mode === 'ptc';
-  const modeOptions = useMemo(() => getAgentModeOptions(ptcEnabled), [ptcEnabled]);
-  const ptcDisabledReadOnly = isPtcMode && !ptcEnabled;
-  const ptcNeedsFullAccess =
-    isPtcMode && ptcEnabled && ptcRequiresFullAccess && permissionProfile !== 'full_access';
+  const modeOptions = useMemo(() => getAgentModeOptions(ptcEnabled ?? false), [ptcEnabled]);
+  const ptcGate = getPtcComposerGate(isPtcMode, ptcEnabled, ptcRequiresFullAccess, permissionProfile);
   const enterprise = isEnterprise();
   const teamSessionLive = useSyncExternalStore(
     subscribeTeamSessionLive,
@@ -3242,11 +3243,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     // Block only when there is neither text, a ready attachment, nor a
     // selected skill to send.
     if ((!trimmedBase && !hasReadyMedia && selectedSkills.length === 0) || hasUploadingAttachments || hasAttachmentErrors || isPreparingFiles) return;
-    if (ptcDisabledReadOnly) {
+    if (ptcGate === 'loading') {
+      pushAttachmentAlert(t('connection.loadingConfig'));
+      return;
+    }
+    if (ptcGate === 'disabled') {
       pushAttachmentAlert(t('chat.ptc.disabledNotice'));
       return;
     }
-    if (ptcNeedsFullAccess) {
+    if (ptcGate === 'permission') {
       pushAttachmentAlert(t('chat.ptc.requiresFullAccessNotice'));
       return;
     }
@@ -3258,7 +3263,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     // In agent mode attachments queue with the task (taskQueue carries mediaItems).
     // Other non-team modes still go through the text-only onInterrupt channel where
     // attachments would be lost, so keep blocking there.
-    if (isInterruptible && !isTeamMode && !isAgentMode && hasReadyMedia) return;
+    if (isInterruptible && !isTeamMode && !isAgentMode && !isPtcMode && hasReadyMedia) return;
 
     // Design landing validates models after the click. The composer used to
     // clear before that check finished, so a missing model wiped the prompt.
@@ -3333,7 +3338,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     } else if (isTeamMode) {
       if (!teamFollowUpLiveReady(enterprise, sid, getTeamSessionLive(), NEW_CONVERSATION_ID)) return;
       if (!(await submitCurrent())) return;
-    } else if (queuePaused && isAgentMode && sid) {
+    } else if (queuePaused && (isAgentMode || isPtcMode) && sid) {
       // 队列已暂停时，弹窗提示用户选择
       const queueLen = useChatStore.getState().getRuntime(sid)?.taskQueue.length ?? 0;
       const shouldClear = window.confirm(t('chat.queuePausedConfirm', { count: queueLen }));
@@ -3348,7 +3353,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         sentViaTaskQueue = true;
       }
     } else if (isInterruptible) {
-      if (isAgentMode) {
+      if (isAgentMode || isPtcMode) {
         if (sid) {
           useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
           sentViaTaskQueue = true;
@@ -3403,6 +3408,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onInterrupt,
     mode,
     isAgentMode,
+    isPtcMode,
+    ptcGate,
     isTeamMode,
     enterprise,
     teamCreateBlocked,
@@ -3424,7 +3431,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // Attachments / listening count as "composer busy" so Stop stays hidden while
   // preparing a follow-up. A pending approval keeps Stop available and blocks Send.
   const hasDraft = hasTextDraft || attachments.length > 0 || isListening || isTranscribing;
-  const isImageInterruptBlocked = isInterruptible && !isTeamMode && !isAgentMode && readyMediaItems.length > 0;
+  const isImageInterruptBlocked = isInterruptible && !isTeamMode && !isAgentMode && !isPtcMode && readyMediaItems.length > 0;
   const hasRunningWork = (isProcessing && !isPaused) || ownerOrganizationIsProcessing;
   const showStop = !landingSubmitting && hasRunningWork && (!hasDraft || hasPendingQuestion);
   const hasReadyMedia = readyMediaItems.length > 0;
@@ -4491,7 +4498,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           attachmentAlertPortalTarget,
         )}
       <div ref={composerFrameRef} className="chat-input-frame" data-testid="chat-panel-input-frame">
-        {(ptcDisabledReadOnly || ptcNeedsFullAccess) && (
+        {ptcGate && (
           <div
             className="chat-input-ptc-notice"
             role="status"
@@ -4512,9 +4519,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
             }}
           >
             <span>
-              {ptcDisabledReadOnly
-                ? t('chat.ptc.disabledBanner')
-                : t('chat.ptc.requiresFullAccessBanner')}
+              {ptcGate === 'loading'
+                ? t('connection.loadingConfig')
+                : ptcGate === 'disabled'
+                  ? t('chat.ptc.disabledBanner')
+                  : t('chat.ptc.requiresFullAccessBanner')}
             </span>
           </div>
         )}
@@ -4875,7 +4884,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             : t('chat.placeholderTeamMode')
                         : isAutoHarnessMode
                           ? t('autoHarness.inputPlaceholder')
-                          : isAgentMode && isInterruptible
+                          : (isAgentMode || isPtcMode) && isInterruptible
                             ? t('chat.placeholderProcessingQueue')
                             : isInterruptible
                               ? t('chat.placeholderProcessing')
@@ -5331,7 +5340,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             />
                           )}
                         </div>
-                        {(!isTeamMode || (workMode !== 'design' && !enterprise)) && (
+                        {!isTeamMode && (
                           <div className="chat-attach-menu-item-anchor">
                             <button
                               type="button"
@@ -5362,7 +5371,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             </button>
                             {extensionPanelOpen && (
                               <ExtensionPickerPanel
-                                teamMemoryOnly={isTeamMode}
                                 panelRef={extensionPanelRef}
                                 direction={attachMenuDirection}
                                 onClose={() => setExtensionPanelOpen(false)}
@@ -6154,11 +6162,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   <DesignerModelSelector sessionId={activeSessionId ?? undefined}
                     disabled={isProcessing || composerDisabled} readOnly={!isDesignLanding} />
                 ) : <ChatModelSelector
-                  disabled={
-                    isProcessing || composerDisabled
-                    || (!isAgentMode && !teamModelSwitchable && !canConfigureTeam)
-                    || teamAgentsExecuting
-                  }
+                  disabled={chatModelSelectorDisabled}
                   includeModelGroups={!isDesignLanding && !switchingSingleTeamModel}
                 />}
 

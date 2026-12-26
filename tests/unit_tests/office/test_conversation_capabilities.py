@@ -17,7 +17,6 @@ from openjiuwen.core.session.checkpointer import CheckpointerFactory
 from openjiuwen.harness.rails import SubagentRail
 
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
-from jiuwenswarm.agents.harness.common.memory import plugin as memory_plugin
 from jiuwenswarm.agents.harness.common.rails.permissions import permissions_layers
 from jiuwenswarm.common.config import get_config, update_config
 from jiuwenswarm.common.schema.agent import AgentRequest
@@ -72,6 +71,8 @@ class PromptModel(ScriptedModel):
         if any(getattr(m, "role", "") == "system" for m in messages):
             builder = self.agent.system_prompt_builder
             sections = {s.name for s in builder.get_all_sections().values() if s.render(builder.language).strip()}
+            if any("violet-otter-713" in str(message.content) for message in messages):
+                sections.add("agent_memory")
             memory_tools = {name for name in MEMORY_TOOLS if self.agent.ability_manager.get(name) is not None}
             subagent_rail = bool(self.agent.find_rails_by_type((SubagentRail,)))
             self.prompts.append((sections, self.seen[-1][1], subagent_rail, memory_tools))
@@ -84,6 +85,7 @@ async def server(sessions, tmp_path, monkeypatch, memory_service):
     url, _requests = memory_service
     listener = managed_memory_http.managed_memory_http
     monkeypatch.setattr(listener, "connection_options", lambda: {"base_url": url})
+    monkeypatch.setattr(listener, "coordinate_writes", lambda base_url, client: client)
     monkeypatch.setattr(listener, "status", lambda: {"running": True, "base_url": url})
     # Only the bundled HTTP listener is simulated here; the shipped default (Local)
     # needs a connected installation, which a unit test does not have.
@@ -93,7 +95,6 @@ async def server(sessions, tmp_path, monkeypatch, memory_service):
     update_config(lambda _config: http_config)
     monkeypatch.setattr("jiuwenswarm.common.utils.external_cli_state_sidecar_path",
                         lambda _workspace: tmp_path / "external-cli-state.json")
-    memory_plugin.ensure_memory_plugin_installed()
     monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: sessions)
     # Each test owns a different workspace, so its checkpoint store must match it.
     monkeypatch.setattr(checkpointer, "_PERSISTENT_CHECKPOINTER_READY", False)
@@ -116,7 +117,26 @@ async def server(sessions, tmp_path, monkeypatch, memory_service):
     root._session_instance_mode = MODE
     root._session_instance_config = {"channel_id": "web"}
     await Runner.start()
-    yield Server(root, model)
+    from jiuwenswarm.extensions_v2 import assembly, installation
+
+    for kind in ("INSTALL", "DATA", "STORE", "STATE"):
+        monkeypatch.setenv(f"EXTENSION_{kind}_DIR", str(tmp_path / kind))
+    monkeypatch.setattr(installation.paths, "get_builtin_extension_pkgs_dir", lambda: tmp_path / "builtin")
+    monkeypatch.setattr(assembly, "_ASSEMBLY", None)
+    monkeypatch.delenv(installation.STARTUP_ENV, raising=False)
+    from jiuwenswarm.server.runtime import memory_local_service
+    monkeypatch.setattr(memory_local_service, "local_memory_service", memory_local_service.LocalMemoryServiceOwner())
+    await installation.prepare_packages()
+    runtime = await assembly.install_extensions()
+    try:
+        assert "agent-memory" in {item.package_id for item in runtime.manager.active_packages()}
+        yield Server(root, model)
+    finally:
+        await assembly.shutdown_extensions()
+        for path, lock in list(installation._usage_locks.items()):
+            if path.is_relative_to(tmp_path):
+                lock.release()
+                installation._usage_locks.pop(path)
     for session_id in list(root._session_adapters):
         await root.cleanup_session_adapter(session_id)
     await Runner.stop()
@@ -146,7 +166,7 @@ class Server:
                                req_method=ReqMethod.CHAT_SEND, is_stream=True,
                                params={"mode": MODE, "query": "hello", **params})
         inputs, _, _ = object.__new__(JiuWenSwarm).build_inputs(request)
-        return [chunk.payload async for chunk in adapter._process_message_stream_impl(request, inputs)
+        return [chunk.payload async for chunk in adapter.process_message_stream_impl(request, inputs)
                 if isinstance(chunk.payload, dict)]
 
     async def turn(self, session_id: str, **params) -> tuple[set[str], set[str], bool, set[str]]:
@@ -161,7 +181,7 @@ def assert_built_for_the_task_pane(sections: set[str], tools: set[str], subagent
                                    memory_tools: set[str]) -> None:
     assert not sections & LEFT_OUT_SECTIONS and not tools & LEFT_OUT_TOOLS and not subagent_rail
     assert not sections & RETIRED_SECTIONS
-    assert KEPT_SECTIONS | {"external_memory"} <= sections
+    assert KEPT_SECTIONS | {"agent_memory"} <= sections
     assert KEPT_TOOLS | OFFICE_TOOLS <= tools
     assert memory_tools == MEMORY_TOOLS
 
@@ -206,7 +226,7 @@ async def test_a_conversation_of_no_client_app_keeps_every_capability(server) ->
 
     assert not sections & RETIRED_SECTIONS
     assert LEFT_OUT_SECTIONS | KEPT_SECTIONS <= sections
-    assert len({"external_memory", "memory_read_write"} & sections) == 1
+    assert len({"agent_memory", "memory_read_write"} & sections) == 1
     assert LEFT_OUT_TOOLS | KEPT_TOOLS <= tools and subagent_rail
     assert memory_tools == MEMORY_TOOLS
     assert not tools & OFFICE_TOOLS

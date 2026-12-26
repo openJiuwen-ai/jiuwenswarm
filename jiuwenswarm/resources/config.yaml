@@ -136,54 +136,63 @@ symphony:
 # 启用 jiuwen 不跳过此任务；它仍写旧主题文件，与新文档记忆的 sync_turn 独立。
 auto_memory_enabled: false
 
-# 日志级别和存放位置。修改后重启相关服务。
-# 按需取消注释。目录支持绝对路径，也支持相对于数据目录的路径。
+# 日志配置。修改后重启服务。文件级别按 files > 服务 level > 全局 level 解析。
+# 每个服务都可以设置 dir、level、max_bytes 和 backup_count。共写文件使用落盘目录所属服务的配置。
+# Runtime SDK 的 runtime.log 由各自的 gateway、server、worker 段配置。
+# SDK 与普通日志使用同一套服务目录。
 logging:
-  level: INFO          # 文件日志的默认级别
-  console_level: INFO  # 控制台日志级别，省略时继承 level，可由 LOG_LEVEL 覆盖
-  # unified_dir: ""    # 日志根目录，默认使用数据目录下的 logs/
+  level: INFO          # 日志文件的默认最低级别
+  console_level: INFO  # JiuwenSwarm 控制台的最低级别，可用 LOG_LEVEL 覆盖
+
   # preview_user_content: false  # 关闭用户内容预览，默认开启
-  # full: INFO         # Gateway 组件的汇总日志 agent_gateway/full.log
+  # max_bytes: 20971520  # 单文件的轮转阈值，单位字节，默认 20 MiB
+  # backup_count: 20    # 每个日志保留的时间戳归档份数，0 表示关闭轮转
+
+  # unified_dir: ""  # 受管日志的根目录，默认 <数据目录>/logs，例如 logs-qa
+
+  # dir 留空时用 <日志根目录>/<服务名>。自定义路径末尾没有服务名时会补上。相对路径从数据目录算起。
+  # files 的键可写文件名或去掉 .log 的名字。旧的服务段内直接写法仍可用。
   # launcher:
-  #   dir: ""          # 启动器日志目录，默认为 <日志根>/launcher/
+  #   dir: ""
+
   # gateway:
-  #   dir: ""          # 网关日志目录，默认为 <日志根>/gateway/
-  #   gateway: INFO    # 网关运行日志
+  #   dir: ""
+  #   level: INFO
+  #   files:
+  #     gateway.log: INFO
+  #     runtime.log: INFO
+
   # server:
-  #   dir: ""          # AgentServer 日志目录，默认为 <日志根>/server/
-  #   agent_server: INFO  # AgentServer 运行日志
-  #   permissions: INFO   # 权限检查日志，省略时继承 agent_server
+  #   dir: ""
+  #   files:
+  #     agent_server.log: INFO
+  #     permissions.log: ERROR  # 省略时跟随 agent_server.log
+  #     runtime.log: INFO
+
   # worker:
-  #   dir: ""          # Worker 日志目录，默认为 <日志根>/worker/
-  #   jiuwen: INFO     # OpenJiuwen 通用日志
-  #   llm: INFO        # 模型调用日志
-  #   session: INFO    # 会话管理日志
-  #   runner: INFO     # 任务执行日志
-  #   server: INFO     # OpenJiuwen 服务日志
-  #   team: INFO       # 团队协作日志
-  #   sys_operation: INFO       # 系统操作日志
-  #   tool: INFO                # 工具调用日志
-  #   memory: INFO              # 框架记忆日志
-  #   context_engine: INFO      # 上下文引擎日志
-  #   harness_providers: INFO   # 外部智能体框架日志
-  #   jiuwen_memory: INFO       # JiuwenMemory 组件日志
-  #   security: INFO            # 安全模块日志
-  #   moa_jev: INFO             # 多模型协作事件日志
-  #   moa_reference: INFO       # 多模型协作引用日志
+  #   dir: ""  # 包含 stderr、最新启动错误及 Supervisor 快照。三项可用 JIUWEN_WORKER_LOG_DIR 覆盖目录
+  #   max_bytes: 10485760  # 同时用于每个 Worker 的 stderr 归档
+  #   backup_count: 5
+  #   files:
+  #     llm.log: WARNING
+  #     runtime.log: INFO
+  #     jiuwen_memory.log: INFO
+  #     browser_agent.log: INFO
+
   # channel:
-  #   dir: ""          # 渠道日志目录，默认为 <日志根>/channel/
-  #   channel: INFO    # 渠道运行日志
-  #   jiuwen: INFO     # Web 框架通用日志
-  #   ws-dev: INFO     # 前端开发服务的 WebSocket 诊断
-  #   desktop: INFO    # 桌面端运行日志
-  # runtime:
-  #   dir: ""          # Runtime 日志目录，默认为 <日志根>/runtime/
-  #   openjiuwen_runtime: INFO  # Runtime 组件日志
+  #   dir: ""
+  #   files:
+  #     channel.log: INFO
+  #     jiuwen.log: INFO
+  #     ws-dev.log: INFO
+  #     desktop.log: INFO
+
   # video:
-  #   dir: ""          # 音视频日志目录，默认为 <日志根>/video/
+  #   dir: ""  # 音视频诊断目录
 
 memory:
   plugin:
+    enabled: true                  # Global switch for the bundled Agent Memory system plugin.
     default_enabled: true
   # ============================================================
   # 记忆系统配置
@@ -209,11 +218,11 @@ memory:
 
   # ------------------------------------------------------------
   # Work/Code 主 Agent 的记忆插件沿用 builtin.jiuwen 的身份、模型和存储配置。
-  # Work 使用 JiuwenMemoryRail，Code 使用 JiuwenMemoryCodingRail。
-  # 会话插件开关控制装配；关闭后不会回退旧入口。
+  # Work/Code 主 Agent 由 agent-memory 系统插件订阅 turn.start / prompt.compose / turn.complete。
+  # 内置包自动加载，memory.plugin.default_enabled 默认开启，支持 TUI 会话开关。
   # Team 的 Jiuwen 记忆仍由 builtin.provider=jiuwen 独立选择。
-  # 默认使用 JiuwenMemory 0.2.2，通过 Swarm 托管的 HTTP 服务接入，不启动 Local 服务。
-  # 遗留 local 配置按接入 Local 前的配置处理；插件始终连接托管 HTTP 服务。
+  # Default transport is Local; legacy sdk/http user configs migrate to local on startup.
+  # managed: true means Worker owns a Swarm-specific Local home and service process.
   # 存量连接方式（memory.builtin.jiuwen.mode）：
   #   http — 连远程 agent-memory 服务；Runtime、模型、文档与看门狗由服务端配置和持有。
   #   sdk  — 进程内装配 Runtime/看门狗，以下 sdk 段覆盖 Provider 场景默认配置；
@@ -225,11 +234,15 @@ memory:
   # modes.team.*.memory.enabled, single-agent memory switches and memory.mode/engine.
   # Same identity shares USER.md; project/team keys isolate facts/conclusions.
   # SDK reuses one runtime per root;
-  # first runtime config wins until all users release it. HTTP stays remote.
+  # Local is the default for new installs and migrated sdk/http configs.
   builtin:
     provider: jiuwen              # 旧入口提供者选择；主 Agent 插件固定使用 agent-memory
     jiuwen:
-      mode: ${JIUWEN_MEMORY_MODE:-sdk}     # 兼容旧宿主配置；主 Agent 插件仍使用 HTTP 接入
+      mode: local                          # Default to the Swarm-managed Local service.
+      # Local service requires the bundled agent-memory version with local.swarm support.
+      # home: D:/JiuwenData/swarm-memory  # Optional dedicated home override.
+      managed: true                       # Worker starts and owns the Local service.
+      # HTTP-only settings below are ignored by Local mode.
       base_url: ${JIUWEN_MEMORY_BASE_URL:-http://127.0.0.1:8137}  # http：AgentMemory HTTP 服务
       api_key: ${JIUWEN_MEMORY_API_KEY:-}                          # http：可选 Bearer
       user_id: ${MEMORY_USER_ID:-__default__}     # 个人版内置 HTTP 的用户；空值或 __default__ 使用 developer

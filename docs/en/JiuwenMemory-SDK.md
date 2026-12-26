@@ -60,6 +60,12 @@ SDK mode auto-assembles the memory kernel in-process. The three backends answer 
 
 ### 1.4 Import video into memory from Web chat
 
+**Bundled personal HTTP service**. With a JiuwenMemory build that provides `configure_video_models`, enable memory management under Settings → Memory. Open Memory → Configuration in the sidebar to configure video understanding, audio transcription and embeddings separately. Restart after setting up both video and audio for the first time. Once the switches are active, you can pause and resume parsing without a restart. Until you save an embedding override, the existing embedder remains active (64-dimensional hashing in the template). Changing the embedding model requires a restart and the current index dimension. Even with matching dimensions, you may need to rebuild the index. The Portal does not migrate existing vectors.
+
+**HTTP and Local services** require a JiuwenMemory client and server with video tool support. The pinned 0.2.2 release only supports video tools through the SDK. Configure vision, ASR, embeddings, FFmpeg/FFprobe and authorized import directories before starting the service. The bundled HTTP server can use the model settings below and the session upload directory under Full access. Restart the service, verify that `GET /healthz` reports `video_ingest: true`, then open a new Work session. On remote HTTP, `file:///` refers to a server file. The client does not upload it. Personal deployments default to Local. Set `memory.builtin.jiuwen.mode` to `http` to use the bundled HTTP server.
+
+**In-process SDK** connections use the following steps.
+
 Enable the built-in JiuwenMemory SDK (`memory.engine: builtin`, `memory.builtin.provider: jiuwen`, and `memory.builtin.jiuwen.mode: sdk`) and turn on the agent's memory. Use a version of agent-memory with the automatic video assembly from `config_dict` introduced in commit `92e8624`.
 
 By default, Swarm passes a local 64-dimensional hashing embedder to the built-in JiuwenMemory SDK to vectorize text produced by video processing. This requires no embedding service configuration. To use a different embedder, set `memory.builtin.jiuwen.sdk.embedder.default` and the corresponding `globals.embedder_dim` in the SDK configuration.

@@ -40,6 +40,9 @@ def _views() -> tuple:
 
 
 def test_cold_build_then_page_only(root, monkeypatch):
+    for sid, tags in (("b", ["待处理", "Review"]), ("p", ["Pinned"])):
+        path = paths.get_agent_sessions_dir() / sid / "metadata.json"
+        lc.atomic_json(path, {**json.loads(path.read_bytes()), "tags": tags})
     with monkeypatch.context() as patch:
         patch.setattr(idx, "_rows", lambda directory: None)
         reference = _views()
@@ -51,6 +54,9 @@ def test_cold_build_then_page_only(root, monkeypatch):
     assert _views() == reference
     assert reference[3][0]["total"] == 2
     assert reference[3][0]["sessions"][0]["session_id"] == "b"
+    assert reference[2]["sessions"][0]["tags"] == ["Pinned"]
+    assert reference[3][0]["sessions"][0]["tags"] == ["待处理", "Review"]
+    assert reference[4][0]["sessions"][0]["tags"] == []
 
 
 def test_dirty_updates_and_logical_deletion(root, monkeypatch):
@@ -261,6 +267,7 @@ def test_cron_page_uses_index_and_repairs_legacy_binding(root, monkeypatch):
         lc.atomic_json(path, {
             "session_id": sid, "channel_id": "__cron__", "cron_id": job, "work_mode": "work",
             "last_user_message_at": 10, "title": sid, "message_count": 9,
+            **({"tags": ["日报", "Review"]} if job else {}),
         })
     idx._build(root)
     monkeypatch.setattr(pq, "collect_all_sessions_metadata", lambda: pytest.fail("unexpected scan"))
@@ -271,6 +278,7 @@ def test_cron_page_uses_index_and_repairs_legacy_binding(root, monkeypatch):
     assert error is None
     assert result["total"] == 2
     assert [row["title"] for row in result["sessions"]] == ["scheduled", "cron_123_job"]
+    assert [row["tags"] for row in result["sessions"]] == [["日报", "Review"], []]
     assert all(row["cron_id"] == "job" for row in result["sessions"])
     assert calls == [dict(session_id="cron_123_job", cron_id="job", project_id=params["project_id"], is_chat_turn=False)]
 

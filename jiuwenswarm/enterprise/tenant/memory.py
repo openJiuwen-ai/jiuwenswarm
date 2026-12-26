@@ -1,19 +1,13 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Bind the cluster's HTTP memory service to the current Swarm tenant."""
 
-import asyncio
-import logging
 import os
 import re
 from pathlib import Path
 
-import portalocker
-
-from jiuwenswarm.common.memory_config import external_memory_connection, external_memory_enabled
+from jiuwenswarm.common.memory_config import external_memory_connection
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
-from jiuwenswarm.enterprise.tenant.tenant_paths import build_tenant_key, get_multi_tenant_user_workspace_dir
-
-logger = logging.getLogger(__name__)
+from jiuwenswarm.enterprise.tenant.tenant_paths import build_tenant_key
 
 
 def _connection(tenant: str) -> tuple[str, str] | None:
@@ -25,28 +19,6 @@ def _connection(tenant: str) -> tuple[str, str] | None:
     except (OSError, ValueError):
         return None
     return external_memory_connection(key)
-
-
-async def seed_tenant_memory_plugin(tenant: str) -> None:
-    """HTTP can resolve the manager before binding the request context."""
-    if not external_memory_enabled():
-        return
-
-    def seed() -> None:
-        if _connection(tenant) is None:
-            return
-        from jiuwenswarm.agents.harness.common.memory.plugin import ensure_memory_plugin_installed
-
-        with TenantContext.scoped(tenant):
-            # All Pods must check the marker and publish the package under the same tenant lock.
-            lock_path = get_multi_tenant_user_workspace_dir(tenant) / ".agent-memory-plugin.lock"
-            with portalocker.Lock(str(lock_path), mode="a", timeout=5):
-                ensure_memory_plugin_installed()
-
-    try:
-        await asyncio.to_thread(seed)
-    except (OSError, ValueError, portalocker.exceptions.BaseLockException) as exc:
-        logger.warning("Tenant memory plugin install skipped: %s", exc)
 
 
 def tenant_memory_options() -> dict[str, str] | None:

@@ -1045,7 +1045,7 @@ async def _build_agent_template_list_card(
         "category": manifest_card.category,
         "tags": list(manifest_card.tags),
         "source": source,
-        "avatar": _resolve_package_avatar(pkg_dir, {"avatar": manifest_card.avatar}),
+        "avatar": resolve_package_avatar_url(manifest_card.avatar, package_dir=pkg_dir),
     }
     card["installed"] = bool(marketplace.get("installed", False)) if marketplace is not None else False
     card["connection_state"] = _connection_state(manifest_card.connectors, installed=bool(card["installed"]))
@@ -1113,7 +1113,9 @@ def _build_show_card(
         "source": public_source,
         "editable": public_source == "local",
         "update_time": _plugin_update_time(pkg_dir, manifest, marketplace),
-        "avatar": _resolve_plugin_card_avatar(pkg_dir, manifest, source=resolved_source),
+        "avatar": resolve_package_avatar_url(manifest.get("avatar"), package_dir=pkg_dir)
+        if package_type == "agent_template"
+        else _resolve_plugin_card_avatar(pkg_dir, manifest, source=resolved_source),
         "version": version if isinstance(version, str) else "",
         "details": details,
         "tags": tags if isinstance(tags, list) else [],
@@ -2041,13 +2043,7 @@ def _resolve_agent_template_definition_dir(name: Any) -> tuple[Path, str] | None
     )
 
 
-def _shipped_memory_plugin_dir(name: str) -> Path | None:
-    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
-
-    if name != MEMORY_PLUGIN_ID:
-        return None
-    root = get_equipment_resources_plugin_packages_dir()
-    return _package_dir_if_present(root, name) if root is not None else None
+_RETIRED_AGENT_PLUGINS = frozenset({"agent-memory-plugin"})
 
 
 def resolve_plugin_dir(name: Any) -> Path:
@@ -2061,14 +2057,10 @@ def resolve_plugin_dir(name: Any) -> Path:
 
 
 def resolve_plugin_runtime_dir(name: str) -> Path:
-    """Use shipped memory code for an installed built-in copy, even after upgrade."""
-    installed = resolve_plugin_dir(name)
-    shipped = _shipped_memory_plugin_dir(name)
-    if shipped is None:
-        return installed
-    if installed.parent.name != "built_in":
-        raise ValueError(f"plugin package conflict: {name} exists in both local and resources")
-    return _validate_package_manifest(shipped, "plugin", "plugin")
+    """Reject old installed copies even if a client still requests them."""
+    if name in _RETIRED_AGENT_PLUGINS:
+        raise ValueError(f"Retired plugin: {name}")
+    return resolve_plugin_dir(name)
 
 
 def plugin_package_exists(name: Any) -> bool:
@@ -3001,6 +2993,10 @@ async def list_agent_templates_with_hub(
     cards = await _list_equipment_with_hub(
         _AGENT_TEMPLATE_KIND, params, hub_port=hub_port, downloader=downloader
     )
+    for card in cards:
+        avatar = card.get("avatar")
+        if isinstance(avatar, str) and avatar.lower().startswith("data:image/"):
+            card["avatar"] = resolve_package_avatar_url(avatar)
     return _omit_enterprise_hidden_cards(_filter_allowed_cards("agent_template", cards))
 
 
@@ -3448,14 +3444,7 @@ def list_plugin_packages(params: dict | None = None) -> list[dict]:
         built_in_root=_built_in_root(_PLUGIN_PACKAGE_KIND),
         marketplace_by_id=market,
     )
-    from jiuwenswarm.agents.harness.common.memory.plugin import (
-        MEMORY_PLUGIN_ID,
-        memory_plugin_default_enabled,
-    )
-
-    for card in cards:
-        if card["id"] == MEMORY_PLUGIN_ID and card["installed"]:
-            card["default_enabled"] = memory_plugin_default_enabled()
+    cards = [card for card in cards if card["id"] not in _RETIRED_AGENT_PLUGINS]
     return _apply_list_source_filter(cards, params, package_kind=_PLUGIN_PACKAGE_KIND)
 
 
@@ -3489,18 +3478,8 @@ def _resolve_plugin_show_dir(name: str) -> tuple[Path, str] | None:
         built_in_root=_built_in_root(_PLUGIN_PACKAGE_KIND),
         resources_root=_resources_root(_PLUGIN_PACKAGE_KIND),
     )
-    if resolved is not None and resolved[1] == "builtin":
-        return _shipped_memory_plugin_dir(name) or resolved[0], resolved[1]
-    return resolved
+    return None if name in _RETIRED_AGENT_PLUGINS else resolved
 
-
-def bundled_memory_plugin_dir() -> Path:
-    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
-
-    resolved = _resolve_plugin_show_dir(MEMORY_PLUGIN_ID)
-    if resolved is None or resolved[1] != "builtin":
-        raise ValueError("Bundled memory plugin is unavailable")
-    return resolved[0]
 
 
 def show_plugin_package(name: str) -> dict | None:
@@ -3517,13 +3496,6 @@ def show_plugin_package(name: str) -> dict | None:
         marketplace=marketplace,
         source=source,
     )
-    if card is not None and source == "builtin":
-        from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
-
-        if pkg_dir.name == MEMORY_PLUGIN_ID:
-            from jiuwenswarm.server.runtime.managed_memory_http import public_memory_plugin_settings
-
-            card["memory_access"] = public_memory_plugin_settings()
     return card
 
 
@@ -3755,9 +3727,14 @@ async def show_agent_template_with_hub(
         return None
     if not _package_allowed("agent_template", name):
         return None
-    return await _show_equipment_with_hub(
+    card = await _show_equipment_with_hub(
         _AGENT_TEMPLATE_KIND, name, hub_port=hub_port, downloader=downloader
     )
+    if card is not None:
+        avatar = card.get("avatar")
+        if isinstance(avatar, str) and avatar.lower().startswith("data:image/"):
+            card["avatar"] = resolve_package_avatar_url(avatar)
+    return card
 
 
 async def show_plugin_package_with_hub(
@@ -6154,19 +6131,6 @@ def uninstall_plugin_package(params: dict) -> None:
     _rmtree(pkg_dir)
     remove_plugin_marketplace_entry(package_id)
     store.remove(record.asset_id if record is not None else requested_id)
-    # The bundled memory plugin is seeded once per home; recording the id here
-    # keeps a later start from reinstalling what the user just uninstalled.
-    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
-
-    if package_id == MEMORY_PLUGIN_ID:
-        try:
-            mark_builtin_package_seeded(_PLUGIN_PACKAGE_KIND, package_id)
-        except OSError as exc:
-            logger.warning(
-                "Uninstalled builtin memory plugin %s, but could not record the seed marker: %s. "
-                "The next start may reinstall it.",
-                package_id, exc,
-            )
 
 
 def is_agent_template_installed(package_id: str) -> bool:
@@ -6187,6 +6151,8 @@ def is_agent_group_installed(package_id: str) -> bool:
 
 def is_plugin_allowed(package_id: str) -> bool:
     """Return whether a plugin package is installed (legacy ``enabled`` ignored)."""
+    if package_id in _RETIRED_AGENT_PLUGINS:
+        return False
     for entry in read_plugin_marketplace_entries():
         if entry.get("id") == package_id:
             return bool(entry.get("installed", False))
