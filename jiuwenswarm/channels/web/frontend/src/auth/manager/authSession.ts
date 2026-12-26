@@ -5,6 +5,9 @@ import { FEDERATED_SESSION_KEY, readFederatedHandoff, readFederatedSession, toke
 const ACCESS_KEY = 'openjiuwen_access_token';
 const ACCESS_COOKIE = 'openjiuwen_user_access_token';
 const REFRESH_KEY = 'openjiuwen_refresh_token';
+const REFRESH_LOCK_NAME = 'openjiuwen_manager_refresh_lock';
+const REFRESH_LOCK_STORAGE_KEY = 'openjiuwen_manager_refresh_lock_ts';
+const REFRESH_LOCK_TTL_MS = 10_000;
 
 interface TokenBundle {
   access_token: string;
@@ -16,6 +19,34 @@ export const OIDC_USER_STORAGE_KEY = 'openjiuwen_oidc_user_storage_key';
 
 let refreshInFlight: Promise<boolean> | null = null;
 let redirectStarted = false;
+
+async function withCrossTabRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
+  const webLocks =
+    typeof navigator !== 'undefined' && navigator?.locks && typeof navigator.locks.request === 'function'
+      ? navigator.locks
+      : null;
+  if (webLocks) {
+    return webLocks.request(REFRESH_LOCK_NAME, async () => fn());
+  }
+  if (typeof localStorage === 'undefined') {
+    return fn();
+  }
+  const deadline = Date.now() + REFRESH_LOCK_TTL_MS;
+  while (Date.now() < deadline) {
+    const raw = localStorage.getItem(REFRESH_LOCK_STORAGE_KEY);
+    const ts = raw ? Number(raw) : 0;
+    if (!Number.isFinite(ts) || Date.now() - ts > REFRESH_LOCK_TTL_MS) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  localStorage.setItem(REFRESH_LOCK_STORAGE_KEY, String(Date.now()));
+  try {
+    return await fn();
+  } finally {
+    localStorage.removeItem(REFRESH_LOCK_STORAGE_KEY);
+  }
+}
 
 function storageValue(key: string): string | null {
   return typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
@@ -152,25 +183,33 @@ function isTokenBundle(value: unknown): value is TokenBundle {
 }
 
 async function performRefresh(fetcher: typeof fetch): Promise<boolean> {
-  const refreshToken = getManagerRefreshToken();
-  const accessBeforeRefresh = getManagerAccessToken();
-  if (!refreshToken) return false;
-  const response = await fetcher('/idp/v1/auth/refresh', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refresh_token: refreshToken }),
+  const initialRefresh = getManagerRefreshToken();
+  const initialAccess = getManagerAccessToken();
+  if (!initialRefresh) return false;
+  return withCrossTabRefreshLock(async () => {
+    const refreshToken = getManagerRefreshToken();
+    const accessBeforeRefresh = getManagerAccessToken();
+    if (!refreshToken) return false;
+    if (refreshToken !== initialRefresh || (accessBeforeRefresh && accessBeforeRefresh !== initialAccess)) {
+      return Boolean(accessBeforeRefresh);
+    }
+    const response = await fetcher('/idp/v1/auth/refresh', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    });
+    if (getManagerRefreshToken() !== refreshToken) {
+      return Boolean(getManagerAccessToken() && getManagerAccessToken() !== accessBeforeRefresh);
+    }
+    if (response.status === 401) return false;
+    if (!response.ok) throw new Error('Session renewal is temporarily unavailable');
+    const body: unknown = await response.json();
+    if (!isTokenBundle(body)) throw new Error('Invalid session renewal response');
+    if (getManagerRefreshToken() !== refreshToken) return Boolean(getManagerAccessToken());
+    setManagerTokens(body.access_token, body.refresh_token);
+    return true;
   });
-  if (getManagerRefreshToken() !== refreshToken) {
-    return Boolean(getManagerAccessToken() && getManagerAccessToken() !== accessBeforeRefresh);
-  }
-  if (response.status === 401) return false;
-  if (!response.ok) throw new Error('Session renewal is temporarily unavailable');
-  const body: unknown = await response.json();
-  if (!isTokenBundle(body)) throw new Error('Invalid session renewal response');
-  if (getManagerRefreshToken() !== refreshToken) return Boolean(getManagerAccessToken());
-  setManagerTokens(body.access_token, body.refresh_token);
-  return true;
 }
 
 export function refreshManagerSession(fetcher: typeof fetch = (...args) => fetch(...args)): Promise<boolean> {

@@ -229,6 +229,39 @@ async def test_identity_proxy_keeps_browser_binding_cookies_separate(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_identity_proxy_overwrites_login_surface_to_user(monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "off")
+    seen_surfaces: list[list[str]] = []
+
+    def identity(request):
+        seen_surfaces.append(request.headers.get_list("x-jiuwen-web-surface"))
+        return httpx.Response(200, stream=httpx.ByteStream(b'{"ok":true}'))
+
+    async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient",
+        lambda **kwargs: async_client(transport=httpx.MockTransport(identity), **kwargs),
+    )
+    app = create_app(Settings(
+        database=URL.create("postgresql+asyncpg", username="reader", database="manager"),
+        schema=None, identity="https://identity.example", manager="",
+        default_http="", default_ws="",
+    ))
+    async with (
+        app.router.lifespan_context(app),
+        async_client(transport=httpx.ASGITransport(app=app), base_url="https://web.example") as client,
+    ):
+        resp = await client.post(
+            "/idp/v1/auth/token",
+            data={"username": "alice", "password": "secret"},
+            headers={"X-Jiuwen-Web-Surface": "manager"},
+        )
+        assert resp.status_code == 200
+    assert seen_surfaces == [["user"]]
+
+
+@pytest.mark.asyncio
 async def test_agent_catalog_checks_live_admission_and_resource_scope():
     engine = create_async_engine("sqlite+aiosqlite://")
     catalog = Catalog(None)

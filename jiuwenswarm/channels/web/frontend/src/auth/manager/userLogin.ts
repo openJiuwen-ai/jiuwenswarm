@@ -5,8 +5,20 @@ import { beginFederatedSession } from './federationExpiry';
 export interface FederationConnection {
   connection_id: string;
   name: string;
+  provider_type?: string;
   surface?: 'manager' | 'user' | 'manager,user' | null;
   flow: 'browser_pkce' | 'server_code';
+  logout_url?: string | null;
+}
+
+export interface AuthEntryPolicy {
+  surface: 'user' | 'manager';
+  password_login_enabled: boolean;
+  federation_only: boolean;
+  auto_redirect_connection_id: string | null;
+  break_glass_enabled: boolean;
+  logout_url: string | null;
+  connections: FederationConnection[];
 }
 
 export interface FederationConfiguration {
@@ -87,6 +99,33 @@ export const AuthApi = {
   async federationConnections(): Promise<FederationConnection[]> {
     const { connections } = await request<{ connections: FederationConnection[] }>('/federation/connections');
     return connections.filter((connection) => connection.surface !== 'manager');
+  },
+  async entryPolicy(): Promise<AuthEntryPolicy> {
+    try {
+      const policy = await request<AuthEntryPolicy>('/entry-policy');
+      return {
+        surface: policy.surface ?? 'user',
+        password_login_enabled: policy.password_login_enabled !== false,
+        federation_only: Boolean(policy.federation_only),
+        auto_redirect_connection_id: policy.auto_redirect_connection_id || null,
+        break_glass_enabled: Boolean(policy.break_glass_enabled),
+        logout_url: policy.logout_url || null,
+        connections: Array.isArray(policy.connections)
+          ? policy.connections.filter((connection) => connection.surface !== 'manager')
+          : [],
+      };
+    } catch {
+      const connections = await AuthApi.federationConnections().catch(() => []);
+      return {
+        surface: 'user',
+        password_login_enabled: true,
+        federation_only: false,
+        auto_redirect_connection_id: null,
+        break_glass_enabled: false,
+        logout_url: null,
+        connections,
+      };
+    }
   },
   federationConfiguration(connectionId: string): Promise<FederationConfiguration> {
     return request(`/federation/${encodeURIComponent(connectionId)}/configuration`);
