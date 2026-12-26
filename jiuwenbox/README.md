@@ -683,23 +683,6 @@ network:
 
 ## Lite runtime
 
-Commands and file operations in one Lite sandbox can run concurrently, even on the
-same path. The engine enforces `max_concurrent`. Stop and cleanup signal all
-outstanding calls. Unconfirmed engine cleanup blocks workspace reuse.
-
-`write_file` stages each upload in a separate file in the target directory and calls
-`os.replace` after receiving all bytes and closing the file. On filesystems with
-atomic replacement, readers see a complete old or new version. The last successful
-replacement wins regardless of submission order. Callers must coordinate read-modify-write
-sequences, permission changes and commands that write directly, including appends.
-
-Uploads require Python 3 and a writable parent directory. By default the helper copies
-the owner, group and ordinary permissions observed before replacement. Explicit modes
-must be in 0000–0777. Destination symlinks, multiply linked files, special files and
-non-replaceable mounts fail. On Linux a POSIX access ACL on the destination or staging
-file prevents replacement. Extended attributes are not copied. A forced kill may leave
-a staging file.
-
 The default `process` runtime keeps one long-lived daemon per sandbox and runs
 background commands as additional child processes. The optional `lite` runtime
 takes a different approach: every command runs in a fresh isolated process that
@@ -743,6 +726,9 @@ create request takes precedence over the policy field. Accepted values are
 
 - One-shot execution: each `exec` builds a fresh isolation process; there is no
   warm pool and no daemon to keep alive between calls.
+- Commands and file operations can run concurrently in one sandbox. When uploads
+  target the same file, the last successful replacement wins. If order matters,
+  wait for each write to finish before starting the next.
 - Persistent files: the sandbox workspace is created on the host and reused
   across commands, so file changes made by one command are visible to the next.
   Files outside the authorized policy are not visible inside the sandbox.
