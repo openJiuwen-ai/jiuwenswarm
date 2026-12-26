@@ -18,30 +18,23 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 
 ## 单人 Work / Code 系统插件
 
-- 内置系统插件随应用自动安装并固定加载，普通插件管理页不显示该包。自动记忆默认开启，`memory.plugin.default_enabled` 设置会话默认值，TUI 可通过 `/memory toggle memory_enabled` 单独切换当前会话。
+- 内置系统插件随应用注册。`memory.plugin.enabled` 是应用级开关。显式开启时启动 Swarm 托管服务。Worker 注册插件后异步预热已开启的服务，不等待预热完成再进入 ready；首次符合条件的回合或打开托管 Portal 会复用同一准备过程。`memory.plugin.default_enabled` 设置会话默认值，TUI 的 `/memory toggle memory_enabled` 只改变当前会话。
 - 宿主在实际请求范围绑定会话及 Agent；系统插件核对原生 SessionContext 与运行时 Agent 身份，处理 Work/Code 主 Agent 及由可信 SwarmBuildContext 绑定的 Team 原生成员，并过滤不适用的后台回合。范围结束后继承的请求绑定失效。
 - `turn.start` 以稳定 turn ID 缓存用户文本，有界预取一次；`prompt.compose` 注入静态记忆说明及本轮缓存。成功的 `turn.complete` 排队 capture；失败、取消和重复完成不提交第二次，未完成缓存按期限清理。
 - schema 转为自有 ToolCard / LocalFunction，注入宿主身份、项目及 turn ID 后调用 Provider。延续 Provider 的显式工具与自动写回去重规则。
 - 会话结束、禁用、卸载和 Worker 退出时停止新调用，等待已接受的写回，再清理自有工具和 Provider。每个 Agent 的工具归属独立，不删除其他插件的工具。
 - `modes.code.memory.enabled` 单独控制项目说明书；Team 成员场景由同一系统插件处理，用户显式 MCP 连接器保持独立。Portal 只控制管理页和链接签发。
-
-## Work 视频记忆
-
-视频装配失败时，监听器以相同身份和访问控制重试一次纯文本配置，不重新发现视频目录。纯文本服务也失败时仍报告启动错误。已保存的 Embedding 维度与当前索引不一致时仅跳过该覆盖，保留宿主向量配置及 Portal 修正入口。视频工具补注册和提示词同步失败不影响已初始化的文本工具。日志不记录模型密钥或原始异常内容。
-
-个人版内置 HTTP 在 JiuwenMemory 提供 `configure_video_models` 且启用视频归档时挂载三项独立配置。视频理解与 ASR 按已保存项覆盖宿主缺省，`video_vision` 不再作为文本模型开放。Embedding 沿用当前索引维度，未保存覆盖时保留现有向量配置，保存后重启生效。配置读写沿用主模型的主体校验，覆盖和加密凭据按组织、用户隔离。没有外部导入授权时仅绑定专用媒体目录，不扩大会话或工作区的访问范围。
-
-内置 HTTP 监听器复用 SDK 的视频、ASR 和媒体目录配置，自动生成的会话上传目录绑定采用监听器认证主体和插件的 Agent、会话坐标。显式目录沿用原授权。外置服务独立维护视频配置，`file:///` 始终由服务端解析，不自动上传。
-
-Work 在 HTTP 初始化后按服务和适配器共同支持的能力补注册 `agent_memory_video_submit` 和 `agent_memory_video_status` 并同步提示词。旧版 JiuwenMemory 0.2.2 或服务未声明能力时保持原有工具集。Code 和 Team 不增加视频工具。
+- 全局关闭或 Worker 退出时，先拒绝新的记忆服务使用，排空已接收写入并释放 Provider，再撤销托管 Portal 登记、关闭内置 HTTP 及回收 Worker 持有的 Local 子进程。重新开启生成新的服务实例，既有数据保留。外部连接只释放客户端。`server.end` 的通知及总预算见 [S_28](../../../extensions_v2/S_28_server-end.md)。
 
 ## Local 首次连接与配置修复
 
-当前 HTTP 回退版本不进入下列保留的 Local 实现。遗留 `mode: local`、`connection: local` 和安装 ID 不启用 Local；插件仍解析托管 HTTP 地址及凭据。
+个人版 `mode: local` 或 `connection: local` 启用 Local。常驻 Worker 使用
+`LocalMemoryServiceOwner` 在 Worker 的后台预热或插件首次使用时准备连接。后台预热不阻塞 Worker ready，Team 装配可以先绑定成员坐标，实际回合接入前再完成尚未就绪的成员登记。
+`home` 绑定服务目录，`managed: true` 仅启动 Swarm 专属服务，不接管运行中的外部实例；
+关闭所有权后同时核对原始子进程退出、generation、nonce、closed 状态和 pending 清理项。
+外部实例只释放 Provider 连接与租约。首次连接继续遵循以下授权和配置保护规则。
 
-保留实现中，个人版 Local 启动由 `start_bundled_memory_http` 在线程中准备连接；插件预检复用
-`ensure_local_memory_connection`。下列约束适用于个人版 Local 连接，
-旧 SDK／HTTP 模式及会话插件选择契约继续有效。
+使用仅支持 HTTP 的发行依赖时沿用托管 HTTP 连接。启用 Local 需要支持 `local.swarm` 的 JiuwenMemory 依赖。
 
 - LOCAL-01：缺少安装 ID 或凭据无效时，仅宿主配置 `memory.builtin.jiuwen.allow_capture_all`
   为布尔值 `true` 才可自动创建／修复安装，明确授权保存用户 prompt 和最终回答。插件包默认值、
@@ -55,7 +48,7 @@ Work 在 HTTP 初始化后按服务和适配器共同支持的能力补注册 `a
 - LOCAL-04：通过宿主 `update_config` 的跨进程配置锁合并 `connection`、`install_id` 和
   `project`，缺失项目取安装记录的项目，保留其他字段及注释；连接失败不写入这些字段。
   重复补全不重写已经一致的文件。令牌不写入 Swarm 配置。
-- LOCAL-05：自动初始化使用目录内 `memory/` 文档根和 hashing 嵌入配置，默认启用词法检索，
+- LOCAL-05：自动初始化使用目录内 `memory/`（独立实例）或 `documents/`（Worker 托管实例）文档根和 hashing 嵌入配置，默认启用词法检索，
   关闭向量索引并移除 SQLite 索引的嵌入器注入；已有服务的向量配置保持原值。首次启动连接准备后及
   全局默认模型重载时，经安装令牌认证的 `/local/swarm/model-defaults` 同步模型默认值，
   保留服务侧显式覆盖；凭据加密保存。模型发布失败仅记录异常类型并允许后续重试。
@@ -67,6 +60,16 @@ Work 在 HTTP 初始化后按服务和适配器共同支持的能力补注册 `a
 实现入口为 `agents/harness/common/memory/local_connection.py`、`plugin.py` 和
 `server/runtime/managed_memory_http.py`；验证入口为
 `tests/unit_tests/agentserver/memory/test_local_connection.py` 及既有记忆、模型重载测试。
+
+## Work 视频记忆
+
+视频装配失败时，监听器以相同身份和访问控制重试一次纯文本配置，不重新发现视频目录。纯文本服务也失败时仍报告启动错误。已保存的 Embedding 维度与当前索引不一致时仅跳过该覆盖，保留宿主向量配置及 Portal 修正入口。视频工具补注册和提示词同步失败不影响已初始化的文本工具。日志不记录模型密钥或原始异常内容。
+
+个人版内置 HTTP 在 JiuwenMemory 提供 `configure_video_models` 且启用视频归档时挂载三项独立配置。视频理解与 ASR 按已保存项覆盖宿主缺省，`video_vision` 不再作为文本模型开放。Embedding 沿用当前索引维度，未保存覆盖时保留现有向量配置，保存后重启生效。配置读写沿用主模型的主体校验，覆盖和加密凭据按组织、用户隔离。没有外部导入授权时仅绑定专用媒体目录，不扩大会话或工作区的访问范围。
+
+内置 HTTP 监听器复用 SDK 的视频、ASR 和媒体目录配置，自动生成的会话上传目录绑定采用监听器认证主体和插件的 Agent、会话坐标。显式目录沿用原授权。外置服务独立维护视频配置，`file:///` 始终由服务端解析，不自动上传。
+
+Work 在 HTTP 初始化后按服务和适配器共同支持的能力补注册 `agent_memory_video_submit` 和 `agent_memory_video_status` 并同步提示词。旧版 JiuwenMemory 0.2.2 或服务未声明能力时保持原有工具集。Code 和 Team 不增加视频工具。
 
 ## 单人 Work / Code 外置 HTTP 服务
 

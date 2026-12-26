@@ -1,12 +1,26 @@
 # Coding Memory
 
-The built-in AgentServer plugin `agent-memory` handles Work and Code turns. Team creates member memory Rails directly.
+The built-in AgentServer plugin `agent-memory` handles Work and Code turns and eligible Team member turns.
 
 ## Configuration
 
-Swarm automatically installs and loads this built-in package. It is hidden from the ordinary plugin list. Automatic memory defaults to on. Set `memory.plugin.default_enabled` for new sessions or use `/memory toggle memory_enabled` in the TUI for a session override.
+Swarm registers the built-in package at startup and asynchronously warms an enabled Swarm-managed memory service without delaying Worker readiness. Toggle it under **Extensions → My Extensions → Plugins**; turning it on starts the service immediately. The first memory request and managed Portal reuse the background preparation. Set `memory.plugin.default_enabled` for new sessions or use `/memory toggle memory_enabled` in the TUI for a session override.
 
-`turn.start` recalls once per turn; `prompt.compose` reuses the cache across model calls. Successful `turn.complete` queues capture. Provider schemas remain model tools. Disable waits for accepted captures and removes owned tools.
+Built-in or deployment-managed HTTP remains the default. A separate LocalService uses `memory.builtin.jiuwen.mode: local` and requires an agent-memory version providing `local.swarm.SwarmLocalService`.
+
+```yaml
+memory:
+  builtin:
+    jiuwen:
+      mode: local
+      home: D:/JiuwenData/swarm-memory
+      managed: true
+      allow_capture_all: true
+```
+
+`managed: true` requires a dedicated home and refuses to adopt an existing service or independent configuration. New initialization and installation require explicit `allow_capture_all: true`. With `managed: false`, Swarm only releases its connection and lease at shutdown. Stored data is not migrated or deleted automatically.
+
+`turn.start` recalls once per turn and `prompt.compose` reuses the cache across model calls. Successful `turn.complete` queues capture. Provider schemas remain model tools. Turning off the plugin for the whole app or exiting the Worker drains accepted captures, removes owned tools and stops the managed service. Worker `server.end` completes before handlers are withdrawn. Local shutdown verifies both the instance acknowledgement and actual process exit. On timeout, the Worker can terminate its own surviving LocalServer through the original process handle. Forced termination can lose pending writes.
 
 `modes.code.memory.enabled` still controls the separate `ProjectMemoryRail`; the Portal option only controls its management page.
 

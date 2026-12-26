@@ -164,11 +164,11 @@ def get_jiuwen_builtin_mode(config: Optional[Dict[str, Any]] = None) -> str:
 
 
 def resolve_jiuwen_memory_mode(settings: Mapping[str, Any]) -> str:
-    """Resolve legacy transports without activating the retained Local code."""
+    """Resolve the transport supported by the installed memory package."""
     mode = str(settings.get("mode") or os.environ.get("JIUWEN_MEMORY_MODE", "")).strip().lower()
     if mode == "local" or (not mode and settings.get("connection") == "local"):
-        # Match the pre-Local host settings; the bundled plugin resolves HTTP.
-        return "sdk"
+        # HTTP-only distributions retain their legacy fallback.
+        return "local" if supports_local_memory() else "sdk"
     if mode in {"http", "sdk"}:
         return mode
     if mode:
@@ -766,7 +766,10 @@ def memory_connection_options(config, *, sdk_media_globals=None, security_provid
             raise ValueError("Connect Swarm to Local memory with jiuwen-memory connect jiuwenswarm")
         if not supports_local_memory():
             raise ValueError(LOCAL_MEMORY_DEPENDENCY_ERROR)
-        return {"connection": "local", "install_id": install_id, "local_scene": True}, None
+        return {
+            "connection": "local", "install_id": install_id, "local_scene": True,
+            "local_home": settings.get("local_home") or settings.get("home"),
+        }, None
     if mode == "http":
         from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
 
