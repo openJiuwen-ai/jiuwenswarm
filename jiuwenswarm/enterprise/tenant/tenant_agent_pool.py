@@ -342,6 +342,7 @@ class TenantAgentPool:
             if cached is not None:
                 if is_enterprise():
                     await self._ensure_tenant_mcp_builtins(tenant_key)
+                    await self._ensure_tenant_experts(tenant_key)
                 return cached
 
             logger.info(
@@ -378,6 +379,19 @@ class TenantAgentPool:
         if not mcp_builtins_seed_update_needed(workspace):
             return
         await asyncio.to_thread(seed_tenant_agent_workspace, tenant_root)
+
+    async def _ensure_tenant_experts(self, tenant_key: str) -> None:
+        """Seed configured external expert templates into an existing tenant workspace."""
+        from jiuwenswarm.enterprise.tenant.tenant_paths import (
+            seed_tenant_expert_packages,
+            tenant_expert_seed_update_needed,
+        )
+
+        tenant_root = get_multi_tenant_user_workspace_dir(tenant_key)
+        workspace = tenant_root / "agent" / "workspace"
+        if not tenant_expert_seed_update_needed(workspace):
+            return
+        await asyncio.to_thread(seed_tenant_expert_packages, workspace)
 
     async def adopt_manager(
         self, tenant_key: str, manager: AgentManager
