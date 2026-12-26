@@ -840,13 +840,14 @@ def strip_image_content_from_messages(
 ) -> int:
     """就地摘除历史里全部图片块，并把 attached 状态行改写为 omitted。
 
-    供图片被上游内容安全拦截（``the content of image_url.url field is unsafe``）
-    后的降级重试用：重试前把本轮窗口像素全部摘除，``[image #n attached]`` 状态行
-    改写为 ``[image #n omitted: unsafe]``（终态，[[S_22]]）——下一次注入不再把同一
-    路径重新物化，模型拿到纯文本窗口继续任务。改写就地生效（与
-    ``_apply_image_evictions`` / ``rewrite_orphan_attached_markers`` 同语义）。
+    供 ``MultimodalImageRail.on_model_exception`` 的降级重试（unsafe / request too
+    large / image url unreachable）调用：重试前把本轮窗口像素全部摘除，
+    ``[image #n attached]`` 状态行改写为 ``[image #n omitted: <reason>]``（终态，
+    [[S_22]]）——下一次注入不再把同一路径重新物化，模型拿到纯文本窗口继续任务。
+    改写就地生效（与 ``_apply_image_evictions`` / ``rewrite_orphan_attached_markers``
+    同语义）。
 
-    read_file 注入的图没有状态行：像素块就地换成 ``[image omitted: unsafe]`` 文本，
+    read_file 注入的图没有状态行：像素块就地换成 ``[image omitted: <reason>]`` 文本，
     保留其前面的路径说明行，模型仍可用 read_file 重读原文件。
 
     Returns:
