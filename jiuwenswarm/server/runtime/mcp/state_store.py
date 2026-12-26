@@ -33,15 +33,18 @@ Layout::
       "mounts": {}
     }
 
-Token values are NEVER stored here — only ``${VAR}`` placeholders. Real
-tokens live in ``mcp/credentials/<name>.json`` and are resolved at
-``McpServerConfig`` build time via the CredentialStore resolver.
+Access and refresh tokens live in the encrypted CredentialStore; connection
+headers keep placeholders. Deployment may temporarily write a one-time
+enrollment secret into the private state file. Keep it out of config views
+and use it only for AgentServer enrollment.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
@@ -67,23 +70,18 @@ def _mcp_root() -> Path:
 _lock = threading.Lock()
 
 
-def _state_path() -> Path:
-    return _mcp_root() / _STATE_FILE
-
-
-def _ensure_dir() -> Path:
-    root = _mcp_root()
-    root.mkdir(parents=True, exist_ok=True)
-    return root
+def _state_path(workspace_dir: Path | None = None) -> Path:
+    root = _mcp_root() if workspace_dir is None else Path(workspace_dir) / _MCP_ROOT
+    return root / _STATE_FILE
 
 
 def _empty_state() -> dict[str, Any]:
     return {"version": _STATE_VERSION, "mcp": {}, "mounts": {}}
 
 
-def _load() -> dict[str, Any]:
+def _load(path: Path | None = None) -> dict[str, Any]:
     """Read state.json; tolerant of BOM and a missing/corrupt file."""
-    p = _state_path()
+    p = path if path is not None else _state_path()
     if not p.is_file():
         return _empty_state()
     try:
@@ -102,17 +100,26 @@ def _load() -> dict[str, Any]:
     return data
 
 
-def _save(state: dict[str, Any]) -> None:
-    """Atomically write state.json (no BOM, sorted for diff stability)."""
-    _ensure_dir()  # ensure workspace mcp/ dir exists before writing
-    p = _state_path()
-    tmp = p.with_suffix(".tmp")
+def _save(state: dict[str, Any], *, path: Path | None = None) -> bool:
+    """Write a private state file atomically and report whether it persisted."""
+    p = path if path is not None else _state_path()
+    tmp = None
     try:
-        with tmp.open("w", encoding="utf-8") as fh:  # utf-8, no BOM
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=p.parent,
+                                         prefix=".state-", delete=False) as fh:
+            tmp = Path(fh.name)
             json.dump(state, fh, ensure_ascii=False, indent=2, sort_keys=True)
-        tmp.replace(p)
+        os.replace(tmp, p)
     except OSError as exc:
         logger.warning("[mcp.state] failed to write %s: %s", p, exc)
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("[mcp.state] could not remove temporary state file")
+        return False
+    return True
 
 
 def read_mcp_state() -> dict[str, Any]:
@@ -121,13 +128,13 @@ def read_mcp_state() -> dict[str, Any]:
         return _load()
 
 
-def get_mcp_record(name: str) -> dict[str, Any] | None:
+def get_mcp_record(name: str, *, workspace_dir: Path | None = None) -> dict[str, Any] | None:
     """Return one MCP's state record, or None if absent."""
     n = str(name or "").strip()
     if not n:
         return None
     with _lock:
-        return _load().get("mcp", {}).get(n)
+        return _load(_state_path(workspace_dir)).get("mcp", {}).get(n)
 
 
 def list_connected_mcps() -> list[dict[str, Any]]:
@@ -391,6 +398,20 @@ def set_mcp_state_if(name: str, *, expected: str, state: str) -> bool:
         return True
 
 
+def clear_mcp_bootstrap_secret(name: str, *, workspace_dir: Path, expected: str) -> bool:
+    """Clear the consumed secret without removing a replacement from a rotation."""
+    path = _state_path(workspace_dir)
+    with _lock:
+        st = _load(path)
+        record = st.get("mcp", {}).get(name)
+        if not isinstance(record, dict) or record.get("bootstrap_secret") != expected:
+            return False
+        record.pop("bootstrap_secret", None)
+        if record.get("auth_mode") == "bootstrap":
+            record["auth_mode"] = "oauth"
+        return _save(st, path=path)
+
+
 def record_to_mcp_entry(name: str, record: dict[str, Any]) -> dict[str, Any] | None:
     """Convert a state.json MCP record into an mcp.servers-shaped dict.
 
@@ -525,6 +546,7 @@ __all__ = [
     "remove_mcp_record",
     "set_mcp_state",
     "set_mcp_state_if",
+    "clear_mcp_bootstrap_secret",
     "set_mcp_enabled",
     "replace_default_mcps",
     "record_to_mcp_entry",
