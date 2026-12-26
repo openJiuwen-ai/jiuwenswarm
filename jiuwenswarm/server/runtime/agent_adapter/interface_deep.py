@@ -662,6 +662,7 @@ from jiuwenswarm.server.runtime.agent_adapter.evolution_slash import (
     EvolutionSlashContext,
     handle_evolution_slash_command,
 )
+from jiuwenswarm.common.chat_final import FINAL_MODE_APPEND
 from jiuwenswarm.server.runtime.agent_adapter.evolution_stream_filter import (
     EvolutionSelfCheckBuffer,
     FOLLOW_UP_ROUND_BOUNDARY_EVENT,
@@ -23683,16 +23684,6 @@ class JiuWenSwarmDeepAdapter:
                     boundary_phase = str(boundary_payload.get("phase") or "")
                     if boundary_source == FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK:
                         if boundary_phase == "start":
-                            if accumulated_text:
-                                yield AgentResponseChunk(
-                                    request_id=rid,
-                                    channel_id=cid,
-                                    payload=await note_chat_payload(
-                                        {"event_type": "chat.delta", "content": accumulated_text}
-                                    ),
-                                    is_complete=False,
-                                )
-                                accumulated_text = ""
                             if accumulated_reasoning:
                                 yield AgentResponseChunk(
                                     request_id=rid,
@@ -23703,6 +23694,23 @@ class JiuWenSwarmDeepAdapter:
                                     is_complete=False,
                                 )
                                 accumulated_reasoning = ""
+                            if accumulated_text:
+                                flush_et = (
+                                    "chat.delta"
+                                    if emitted_terminal_chat_final
+                                    else "chat.final"
+                                )
+                                if flush_et == "chat.final":
+                                    self._stream_content_run_kind = None
+                                yield AgentResponseChunk(
+                                    request_id=rid,
+                                    channel_id=cid,
+                                    payload=await note_chat_payload(
+                                        {"event_type": flush_et, "content": accumulated_text}
+                                    ),
+                                    is_complete=False,
+                                )
+                                accumulated_text = ""
                             self_check_buffer.start()
                         elif boundary_phase == "end" and self_check_buffer.active:
                             resolved_self_check = self_check_buffer.finalize()
@@ -23716,6 +23724,8 @@ class JiuWenSwarmDeepAdapter:
                                             "event_type": "chat.final",
                                             "content": resolved_self_check,
                                             "evolution_followup": True,
+                                            "final_mode": FINAL_MODE_APPEND,
+                                            "segment_id": f"evo-followup-{rid}",
                                         },
                                         preserve_run_answer=True,
                                     ),
@@ -23776,7 +23786,7 @@ class JiuWenSwarmDeepAdapter:
                             for cost in ("input_cost", "output_cost", "total_cost"):
                                 usage_accumulator[cost] += usage_meta.get(cost, 0.0) or 0.0
                         continue
-                    if chunk_type == "llm_output":
+                    if chunk_type in ("llm_output", "content_chunk"):
                         raw_payload = getattr(chunk, "payload", None)
                         if parse_model_retry_notice(raw_payload) is not None:
                             continue
@@ -23787,6 +23797,9 @@ class JiuWenSwarmDeepAdapter:
                         )
                         if isinstance(content, str) and content:
                             self_check_buffer.add_delta(content)
+                        continue
+                    if chunk_type in ("tool_call", "tool_update", "tool_result"):
+                        self_check_buffer.on_tool_boundary()
                         continue
                     if chunk_type == "answer":
                         parsed = await run_stream_parser(
@@ -23807,14 +23820,6 @@ class JiuWenSwarmDeepAdapter:
                                 parsed.get("error"),
                             )
                             continue
-                        if should_skip_duplicate_ask_user(parsed):
-                            continue
-                        yield AgentResponseChunk(
-                            request_id=rid,
-                            channel_id=cid,
-                            payload=await note_chat_payload(parsed),
-                            is_complete=False,
-                        )
                         continue
                     parsed = await run_stream_parser(
                         self._parse_stream_chunk_for_session,
@@ -23822,13 +23827,16 @@ class JiuWenSwarmDeepAdapter:
                         _parent_session_id=self._parent_session_id,
                     )
                     if parsed is None:
-                        if chunk_type in ("tool_call", "tool_update", "tool_result"):
-                            self_check_buffer.on_tool_boundary()
                         continue
                     parsed_et = parsed.get("event_type")
                     if parsed_et in ("chat.tool_call", "chat.tool_update", "chat.tool_result"):
                         self_check_buffer.on_tool_boundary()
-                    if parsed_et == "chat.reasoning":
+                        continue
+                    if parsed_et == "chat.delta":
+                        self_check_buffer.add_delta(str(parsed.get("content") or ""))
+                        continue
+                    if parsed_et == "chat.final":
+                        self_check_buffer.set_final(str(parsed.get("content") or ""))
                         continue
                     if parsed_et == "chat.error":
                         logger.warning(
@@ -23838,20 +23846,8 @@ class JiuWenSwarmDeepAdapter:
                             parsed.get("error"),
                         )
                         continue
-                    if parsed_et == "chat.delta":
-                        self_check_buffer.add_delta(str(parsed.get("content") or ""))
-                        continue
-                    if parsed_et == "chat.final":
-                        self_check_buffer.set_final(str(parsed.get("content") or ""))
-                        continue
-                    if should_skip_duplicate_ask_user(parsed):
-                        continue
-                    yield AgentResponseChunk(
-                        request_id=rid,
-                        channel_id=cid,
-                        payload=await note_chat_payload(parsed),
-                        is_complete=False,
-                    )
+                    # Strict isolation: suppress all internal reasoning, tool, usage,
+                    # and transient frames inside evolution_self_check rounds.
                     continue
                 if chunk_type == "answer":
                     pending_usage = usage_projection.drain()
@@ -24219,6 +24215,8 @@ class JiuWenSwarmDeepAdapter:
                                 "event_type": "chat.final",
                                 "content": resolved_self_check,
                                 "evolution_followup": True,
+                                "final_mode": FINAL_MODE_APPEND,
+                                "segment_id": f"evo-followup-{rid}",
                             },
                             preserve_run_answer=True,
                         ),

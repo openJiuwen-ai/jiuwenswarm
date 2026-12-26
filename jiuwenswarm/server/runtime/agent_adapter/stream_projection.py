@@ -16,12 +16,17 @@ from jiuwenswarm.agents.harness.common.recommendation.prompt_suggestion import U
 from jiuwenswarm.common.auth.chat_model_errors import annotate_chat_model_error
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.common.schema.message import EventType
-from jiuwenswarm.common.chat_final import ensure_final_mode_inplace
+from jiuwenswarm.common.chat_final import (
+    FINAL_MODE_APPEND,
+    FINAL_MODE_PATCH_SEGMENT,
+    ensure_final_mode_inplace,
+)
 from jiuwenswarm.runtime.session.model import PermissionCardExpiredError
 from jiuwenswarm.server.runtime.agent_adapter.evolution_stream_filter import (
     EvolutionSentinelStreamFilter,
     is_no_user_output_sentinel,
     is_silent_evolution_tool_event,
+    sanitize_self_check_output,
 )
 from jiuwenswarm.server.runtime.agent_adapter.execution_driver import ExecutionDriver
 from jiuwenswarm.server.runtime.session.history_io import skips_process_history
@@ -678,7 +683,21 @@ class StreamResponsePipeline:
                 if et in USER_INTERACTION_EVENTS:
                     await self.history_committer.persist_pending_reasoning()
             elif et == "chat.final":
-                if self._should_use_stream_sentinel_filter():
+                is_evo_followup = bool(
+                    isinstance(data.payload, Mapping)
+                    and data.payload.get("evolution_followup")
+                )
+                if is_evo_followup:
+                    sanitized_followup = sanitize_self_check_output(payload_content)
+                    if not sanitized_followup:
+                        await self.history_committer.persist_pending_final_text()
+                        return
+                    if sanitized_followup != payload_content:
+                        payload_content = sanitized_followup
+                        updated_payload = dict(data.payload)
+                        updated_payload["content"] = sanitized_followup
+                        data = replace(data, payload=updated_payload)
+                elif self._should_use_stream_sentinel_filter():
                     emit_final, resolved_final = self._evolution_sentinel_filter.consume_final(
                         payload_content
                     )
@@ -698,7 +717,14 @@ class StreamResponsePipeline:
                     self.history_committer.pending_reasoning_order = None
                     return
                 if isinstance(data.payload, dict):
-                    ensure_final_mode_inplace(data.payload)
+                    ensure_final_mode_inplace(
+                        data.payload,
+                        final_mode=(
+                            FINAL_MODE_APPEND
+                            if is_evo_followup
+                            else FINAL_MODE_PATCH_SEGMENT
+                        ),
+                    )
                 if self.projector.suppress_a2ui_stream or a2ui_split is not None:
                     first_a2ui_suppression = not self.projector.suppress_a2ui_stream
                     if first_a2ui_suppression:
@@ -778,7 +804,12 @@ class StreamResponsePipeline:
                     self.history_committer.pending_final_started_at
                 )
                 final_segment_order = self.history_committer.pending_final_order
-                if payload_content:
+                if is_evo_followup:
+                    # 保底自检气泡不得丢弃或覆写主轮尚未落盘的正文。
+                    await self.history_committer.persist_pending_final_text()
+                    final_segment_started_at = None
+                    final_segment_order = None
+                elif payload_content:
                     self.history_committer.reset_durable_pending_final()
                 else:
                     # 空 final 只是收尾/拆气泡信号（Goal 中间态 final 被降级成
@@ -810,7 +841,9 @@ class StreamResponsePipeline:
                         for k, v in event_data.items():
                             if k not in ("type", "timestamp", "content"):
                                 extra_fields[k] = v
-                if et in {"chat.final", "chat.tool_call"}:
+                if et in {"chat.final", "chat.tool_call"} and not (
+                    et == "chat.final" and payload_dict.get("evolution_followup")
+                ):
                     extra_fields = self.history_committer.attach_reasoning_content(
                         extra_fields
                     )
@@ -864,7 +897,10 @@ class StreamResponsePipeline:
                     extra=extra_fields if extra_fields else None,
                     mode=self.request.params.get("mode", "unknown"),
                 )
-                if et == "chat.final":
+                if et == "chat.final" and not (
+                    payload_dict.get("evolution_followup")
+                    and self.history_committer.final_content
+                ):
                     self.history_committer.final_content = str(
                         data.payload.get("content", "")
                     )
@@ -971,7 +1007,14 @@ class StreamResponsePipeline:
             )
             return
         if et == "chat.final":
-            ensure_final_mode_inplace(data)
+            ensure_final_mode_inplace(
+                data,
+                final_mode=(
+                    FINAL_MODE_APPEND
+                    if data.get("evolution_followup")
+                    else FINAL_MODE_PATCH_SEGMENT
+                ),
+            )
         if self.is_team_mode and await self.history_committer.handle_team_member_event(data):
             yield AgentResponseChunk(
                 request_id=self.rid, channel_id=self.cid, payload=data, is_complete=False,
@@ -1049,7 +1092,17 @@ class StreamResponsePipeline:
             if et in USER_INTERACTION_EVENTS:
                 await self.history_committer.persist_pending_reasoning()
         elif et == "chat.final":
-            if self._should_use_stream_sentinel_filter():
+            is_evo_followup = bool(data.get("evolution_followup"))
+            if is_evo_followup:
+                sanitized_followup = sanitize_self_check_output(payload_content)
+                if not sanitized_followup:
+                    await self.history_committer.persist_pending_final_text()
+                    return
+                if sanitized_followup != payload_content:
+                    payload_content = sanitized_followup
+                    data = dict(data)
+                    data["content"] = sanitized_followup
+            elif self._should_use_stream_sentinel_filter():
                 emit_final, resolved_final = self._evolution_sentinel_filter.consume_final(
                     payload_content
                 )
@@ -1067,6 +1120,14 @@ class StreamResponsePipeline:
                 self.history_committer.consume_durable_reasoning_content()
                 self.history_committer.pending_reasoning_order = None
                 return
+            ensure_final_mode_inplace(
+                data,
+                final_mode=(
+                    FINAL_MODE_APPEND
+                    if is_evo_followup
+                    else FINAL_MODE_PATCH_SEGMENT
+                ),
+            )
             if self.projector.suppress_a2ui_stream or a2ui_split is not None:
                 first_a2ui_suppression = not self.projector.suppress_a2ui_stream
                 if first_a2ui_suppression:
@@ -1120,7 +1181,10 @@ class StreamResponsePipeline:
                         )
                 should_record = False
             final_segment_started_at = self.history_committer.pending_final_started_at
-            if payload_content:
+            if is_evo_followup:
+                await self.history_committer.persist_pending_final_text()
+                final_segment_started_at = None
+            elif payload_content:
                 self.history_committer.reset_durable_pending_final()
             else:
                 # 同上：空 final 收尾时把气泡正文落盘，别丢历史。
@@ -1139,7 +1203,9 @@ class StreamResponsePipeline:
                     for k, v in event_data.items():
                         if k not in ("type", "timestamp", "content"):
                             extra_fields[k] = v
-            if et in {"chat.final", "chat.tool_call"}:
+            if et in {"chat.final", "chat.tool_call"} and not (
+                et == "chat.final" and data.get("evolution_followup")
+            ):
                 extra_fields = self.history_committer.attach_reasoning_content(
                     extra_fields
                 )
@@ -1191,7 +1257,10 @@ class StreamResponsePipeline:
                 extra=extra_fields if extra_fields else None,
                 mode=self.request.params.get("mode", "unknown"),
             )
-            if et == "chat.final":
+            if et == "chat.final" and not (
+                data.get("evolution_followup")
+                and self.history_committer.final_content
+            ):
                 self.history_committer.final_content = str(data.get("content", ""))
         if et == "chat.final":
             next_final_content = str(data.get("content", ""))
