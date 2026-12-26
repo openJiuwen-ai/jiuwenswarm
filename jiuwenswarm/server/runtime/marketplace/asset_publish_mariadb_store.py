@@ -224,7 +224,8 @@ class MariaDBPublishStore:
         params.update({field: draft[field] for field in _RESOURCE_FIELDS})
         params.update(
             operation_id=operation_id, draft_id=draft["draft_id"], active_key=key,
-            execution_status="queued", slot_no=sorted(free)[int(operation_id[:8], 16) % len(free)], owner_id=self.owner_id,
+            execution_status="queued", slot_no=sorted(free)[int(operation_id[:8], 16) % len(free)],
+            owner_id=self.owner_id,
             lease_epoch=1, lease_until=now + LEASE_SECONDS, created_at=now, updated_at=now,
         )
         await _insert(conn, "skill_publish_operations", params)
@@ -251,9 +252,12 @@ class MariaDBPublishStore:
         except PublishStoreError:
             raise PublishUploadError("artifact_changed") from None
         request = _request(draft["request_json"])
-        if (request.identity.kind != "skill" or request.artifact_sha256 != draft["artifact_sha256"]
-                or request.artifact_path.as_posix() != draft["artifact_path"]
-                or size != draft["size_bytes"]):
+        request_mismatch = request.identity.kind != "skill" or request.artifact_sha256 != draft["artifact_sha256"]
+        if (
+            request_mismatch
+            or request.artifact_path.as_posix() != draft["artifact_path"]
+            or size != draft["size_bytes"]
+        ):
             raise PublishUploadError("artifact_changed")
         return replace(request, artifact_path=path)
 

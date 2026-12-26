@@ -142,6 +142,65 @@ async def test_enterprise_rejects_legacy_ids_without_probing_existing_files(tmp_
         await server.close()
 
 
+@pytest.fixture
+def publish_startup(monkeypatch):
+    from jiuwenswarm.server.app_agentserver import _start_skill_publish_before_traffic
+    from jiuwenswarm.server.runtime.marketplace import asset_publish_tables as tables
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("TEAM_SKILLS_HUB_AUTH_MODE", "keycloak")
+    return _start_skill_publish_before_traffic, tables
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["gitcode", "invalid"])
+async def test_publish_startup_reports_auth_mode_before_database_access(publish_startup, monkeypatch, caplog, mode):
+    start, tables = publish_startup
+    monkeypatch.setenv("TEAM_SKILLS_HUB_AUTH_MODE", mode)
+    initialize = AsyncMock()
+    monkeypatch.setattr(tables, "initialize_publish_tables", initialize)
+    await start()
+    initialize.assert_not_awaited()
+    assert "TEAM_SKILLS_HUB_AUTH_MODE=keycloak" in caplog.text
+    assert "GATEWAY_DB_NAME" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_publish_startup_distinguishes_schema_and_connection_failures(publish_startup, monkeypatch, caplog):
+    from sqlalchemy.exc import OperationalError
+
+    start, tables = publish_startup
+    initialize = AsyncMock(side_effect=[
+        tables.PublishSchemaError("missing publish table"),
+        OperationalError("private SQL", {}, Exception(1045, "private credentials")),
+    ])
+    monkeypatch.setattr(tables, "initialize_publish_tables", initialize)
+    await start()
+    assert "schema" in caplog.text and "MariaDB upgrade guide" in caplog.text
+    caplog.clear()
+    await start()
+    assert "GATEWAY_DB_NAME" in caplog.text and "errno=1045" in caplog.text
+    assert "schema unavailable" not in caplog.text
+    assert "private" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_publish_startup_logs_only_stack_locations_for_unexpected_errors(publish_startup, monkeypatch, caplog):
+    start, tables = publish_startup
+    handler = SimpleNamespace(
+        database="test", connect=AsyncMock(), disconnect=AsyncMock(),
+        init_table=AsyncMock(side_effect=TypeError("private exception detail")),
+    )
+    monkeypatch.setattr(tables, "publish_handler", lambda: handler)
+    monkeypatch.setattr(tables, "fetch_all", AsyncMock(return_value=[]))
+    monkeypatch.setattr(tables, "fetch_one", AsyncMock(return_value={"eng": "InnoDB", "charset_name": "utf8mb4"}))
+    await start()
+    handler.disconnect.assert_awaited_once()
+    assert "TypeError" in caplog.text and "ensure_publish_tables" in caplog.text
+    assert "private exception detail" not in caplog.text
+    assert "GATEWAY_DB_NAME" not in caplog.text and "DDL failed" not in caplog.text
+
+
 @pytest.mark.asyncio
 async def test_enterprise_database_connection_failure_is_explicit(tmp_path, monkeypatch):
     from jiuwenswarm.server.runtime.marketplace import asset_publish_mariadb_store as store
@@ -249,7 +308,7 @@ def group_fs(tmp_path, monkeypatch):
     posix = SimpleNamespace(
         name="posix", getegid=lambda: 10000, geteuid=lambda: 10001, getgroups=lambda: [20000],
         O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2, O_DIRECTORY=4,
-        open=lambda path, flags: path, close=lambda fd: None, fstat=inspect_mode,
+        open=lambda path, flags, mode: path, close=lambda fd: None, fstat=inspect_mode,
         fchmod=lambda fd, mode: modes.update({fd: mode}),
         fchown=lambda fd, uid, gid: groups.update({fd: gid}),
     )
