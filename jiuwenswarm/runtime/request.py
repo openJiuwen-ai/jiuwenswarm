@@ -265,8 +265,21 @@ def sync_chat_request_metadata(
             legacy_persist_session = False
     try:
         from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_metadata,
             sync_session_request_metadata,
         )
+
+        if not is_chat_turn and not get_session_metadata(
+            session_id, cache_bust=True, enable_writeback=False,
+        ):
+            # A read-only RPC must never conjure a Session. The Gateway routes
+            # session-less methods (``updater.check`` and other extension RPCs)
+            # with a temporary key (``sess_*``/``webhttp_*``), and the implicit
+            # creation fallback below would persist an empty, untitled session
+            # for it that the sidebar then lists as an unnamed conversation.
+            # Only chat turns may create implicitly; an existing session keeps
+            # its field synchronization.
+            return project_dir
 
         return sync_session_request_metadata(
             session_id=session_id,
