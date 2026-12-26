@@ -71,6 +71,8 @@ DEFAULT_HASH_PROBE_SECONDS = 300.0
 # Legacy publish-scan cleanup only (publish review belongs to SkillHub).
 _LEGACY_PUBLISH_ROOT_ID = "publish"
 _LEGACY_PUBLISH_ARTIFACT_DIR = "publish_artifacts"
+_CLEANUP_MAX_ATTEMPTS = 3
+_CLEANUP_RETRY_BACKOFF_SECONDS = (5.0, 15.0)
 
 ASSET_KIND_SKILL = "skill"
 ASSET_KIND_SWARMSKILL = "swarmskill"
@@ -621,8 +623,22 @@ class ScanLedger:
 
         return self._mutate(mutator)
 
+    def has_legacy_publish_records(self) -> bool:
+        """Read-only check so startup cleanup does not write the ledger when clean."""
+
+        records = self._load_raw().get("records")
+        if not isinstance(records, dict):
+            return False
+        return any(
+            isinstance(rec, dict) and rec.get("root_id") == _LEGACY_PUBLISH_ROOT_ID
+            for rec in records.values()
+        )
+
     def purge_legacy_publish_records(self) -> int:
         """Remove legacy publish-scan records (publish review now belongs to SkillHub)."""
+
+        if not self.has_legacy_publish_records():
+            return 0
 
         def _apply(data: dict[str, Any]) -> int:
             records = data.get("records")
@@ -1797,6 +1813,9 @@ class AssetScanService:
         self._flush_task: asyncio.Task | None = None
         self._boot_id = uuid.uuid4().hex
         self._cleanup_done = False
+        self._cleanup_attempts = 0
+        self._cleanup_retry_after = 0.0
+        self._cleanup_exhausted = False
 
     def config(self) -> ScanConfig:
         return self._config_resolver()
@@ -2134,30 +2153,72 @@ class AssetScanService:
 
         Publish/upload review belongs to SkillHub; monitor-mode scans only
         cover local skill/swarmskill and agent-mcp assets.  This is a bounded,
-        idempotent startup cleanup; local scan records and snapshots are
-        untouched.
+        idempotent cleanup; local scan records and snapshots are untouched.
+        Failures propagate so the reconciler can retry a bounded number of
+        times instead of silently marking cleanup done.
         """
 
         removed_files = 0
         artifact_root = self.ledger.directory / _LEGACY_PUBLISH_ARTIFACT_DIR
         if artifact_root.exists() or artifact_root.is_symlink():
             try:
-                if artifact_root.is_dir() and not artifact_root.is_symlink():
+                if artifact_root.is_symlink():
+                    artifact_root.unlink()
+                    removed_files = 1
+                elif artifact_root.is_dir():
                     removed_files = sum(
                         1 for child in artifact_root.iterdir() if child.is_file() or child.is_symlink()
                     )
-                if artifact_root.is_symlink():
+                    shutil.rmtree(artifact_root)
+                elif artifact_root.is_file():
                     artifact_root.unlink()
-                else:
-                    shutil.rmtree(artifact_root, ignore_errors=True)
+                    removed_files = 1
             except OSError:
-                logger.debug("[asset-scan] legacy publish artifact cleanup failed", exc_info=True)
+                logger.warning("[asset-scan] legacy publish artifact cleanup failed", exc_info=True)
+                raise
         removed_records = 0
-        try:
-            removed_records = self.ledger.purge_legacy_publish_records()
-        except Exception:  # noqa: BLE001
-            logger.debug("[asset-scan] legacy publish record cleanup failed", exc_info=True)
+        if self.ledger.has_legacy_publish_records():
+            try:
+                removed_records = self.ledger.purge_legacy_publish_records()
+            except Exception:  # noqa: BLE001
+                logger.warning("[asset-scan] legacy publish record cleanup failed", exc_info=True)
+                raise
         return {"records": removed_records, "files": removed_files}
+
+    async def _maybe_run_cleanup(self) -> bool:
+        """Run startup cleanup independent of scan enablement, with bounded retry."""
+
+        if self._cleanup_done:
+            return True
+        if self._cleanup_exhausted:
+            return False
+        now = time.time()
+        if self._cleanup_attempts > 0 and now < self._cleanup_retry_after:
+            return False
+        ok = True
+        try:
+            await asyncio.to_thread(self.cleanup_stale_snapshots)
+        except Exception:  # noqa: BLE001
+            ok = False
+            logger.warning("[asset-scan] stale snapshot cleanup failed", exc_info=True)
+        try:
+            await asyncio.to_thread(self.cleanup_legacy_publish_data)
+        except Exception:  # noqa: BLE001
+            ok = False
+            logger.warning("[asset-scan] legacy publish cleanup failed", exc_info=True)
+        self._cleanup_attempts += 1
+        if ok:
+            self._cleanup_done = True
+            self._cleanup_retry_after = 0.0
+            self._cleanup_exhausted = False
+            return True
+        if self._cleanup_attempts >= _CLEANUP_MAX_ATTEMPTS:
+            self._cleanup_exhausted = True
+            logger.warning("[asset-scan] startup cleanup failed after %d attempts; giving up", self._cleanup_attempts)
+            return False
+        idx = min(self._cleanup_attempts - 1, len(_CLEANUP_RETRY_BACKOFF_SECONDS) - 1)
+        self._cleanup_retry_after = time.time() + _CLEANUP_RETRY_BACKOFF_SECONDS[idx]
+        return False
 
     # ── reconcile prepare/apply (worker thread) ────────────────────────────
 
@@ -2528,6 +2589,7 @@ class AssetScanService:
         scan: bool = True,
     ) -> dict[str, Any]:
         cfg = self.config()
+        await self._maybe_run_cleanup()
         if not cfg.enabled:
             return {
                 "requested": cfg.requested,
@@ -2540,16 +2602,6 @@ class AssetScanService:
                 "unchanged": 0,
                 "rejected": 0,
             }
-        if not self._cleanup_done:
-            self._cleanup_done = True
-            try:
-                await asyncio.to_thread(self.cleanup_stale_snapshots)
-            except Exception:  # noqa: BLE001
-                logger.debug("[asset-scan] stale snapshot cleanup failed", exc_info=True)
-            try:
-                await asyncio.to_thread(self.cleanup_legacy_publish_data)
-            except Exception:  # noqa: BLE001
-                logger.debug("[asset-scan] legacy publish cleanup failed", exc_info=True)
         root_specs = roots if roots is not None else await asyncio.to_thread(self._roots_provider)
         inflight_keys = set(self._inflight)
         prepared = await asyncio.to_thread(
@@ -2701,7 +2753,7 @@ class AssetScanService:
         try:
             while not stop_event.is_set():
                 try:
-                    first = not self._cleanup_done
+                    first = not self._cleanup_done and not self._cleanup_exhausted
                     await self.reconcile("startup" if first else "periodic")
                 except Exception:  # noqa: BLE001
                     logger.warning("[asset-scan] reconciler iteration failed", exc_info=True)

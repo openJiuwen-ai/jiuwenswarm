@@ -1912,3 +1912,106 @@ def test_publish_scan_api_removed_and_publish_paths_return_no_scan_fields():
     assert not hasattr(AssetPublishService, "_scan_publish_artifact")
     cfg = _cfg()
     assert not any(field.startswith("publish_") for field in cfg.__dataclass_fields__)
+
+
+def test_cleanup_runs_when_scan_disabled_and_cleans_regular_artifact_file(tmp_path: Path):
+    svc = _service(
+        tmp_path,
+        [],
+        lambda *_: _clean_payload(),
+        cfg=_cfg(requested=True, enabled=False, effective="off"),
+    )
+    svc.ledger.upsert_record(ASSET_KIND_SKILL, "publish", "legacy@1.0.0", {"status": "passed"})
+    svc.ledger.upsert_record(ASSET_KIND_SKILL, "agent_skills", "local", {"status": "passed"})
+    artifact = svc.ledger.directory / "publish_artifacts"
+    artifact.write_text("legacy artifact file", encoding="utf-8")
+
+    result = asyncio.run(svc.reconcile("startup", wait=True))
+
+    assert result["enabled"] is False
+    assert not artifact.exists()
+    assert all(rec.get("root_id") != "publish" for rec in svc.ledger.snapshot()["records"].values() if isinstance(rec, dict))
+    assert svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "local") is not None
+    assert svc._cleanup_done is True
+
+
+def test_cleanup_failure_retries_bounded_and_only_marks_done_on_success(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(mod, "_CLEANUP_RETRY_BACKOFF_SECONDS", (0.0, 0.0))
+    calls = {"n": 0}
+    svc = _service(tmp_path, [], lambda *_: _clean_payload(), cfg=_cfg(requested=True, enabled=False, effective="off"))
+
+    def always_fail():
+        calls["n"] += 1
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(svc, "cleanup_legacy_publish_data", always_fail)
+    for _ in range(5):
+        asyncio.run(svc.reconcile("startup", wait=True))
+    assert calls["n"] == 3
+    assert svc._cleanup_done is False and svc._cleanup_exhausted is True
+
+    calls2 = {"n": 0}
+    svc2 = _service(tmp_path / "second", [], lambda *_: _clean_payload(), cfg=_cfg(requested=True, enabled=False, effective="off"))
+
+    def fail_twice_then_ok():
+        calls2["n"] += 1
+        if calls2["n"] <= 2:
+            raise OSError("busy")
+        return {"records": 0, "files": 0}
+
+    monkeypatch.setattr(svc2, "cleanup_legacy_publish_data", fail_twice_then_ok)
+    for _ in range(4):
+        asyncio.run(svc2.reconcile("startup", wait=True))
+    assert calls2["n"] == 3
+    assert svc2._cleanup_done is True and svc2._cleanup_exhausted is False
+
+
+def test_clean_purge_and_cleanup_skip_ledger_write_when_no_legacy_records(tmp_path: Path, monkeypatch):
+    svc = _service(tmp_path, [], lambda *_: _clean_payload())
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("ledger should not be mutated when no legacy publish data exists")
+
+    monkeypatch.setattr(svc.ledger, "_mutate", boom)
+    assert svc.ledger.has_legacy_publish_records() is False
+    assert svc.ledger.purge_legacy_publish_records() == 0
+    assert svc.cleanup_legacy_publish_data() == {"records": 0, "files": 0}
+
+
+def test_find_record_exact_root_skips_legacy_publish_and_generic_include_risks_false(tmp_path: Path):
+    svc = _service(tmp_path, [], lambda *_: _clean_payload())
+    svc.ledger.upsert_record(ASSET_KIND_SKILL, "publish", "dup", {"status": "passed"})
+    svc.ledger.upsert_record(ASSET_KIND_SKILL, "agent_skills", "dup", {"status": "passed", "name": "dup"})
+    assert svc.ledger.find_record(ASSET_KIND_SKILL, "dup", root_id="publish") is None
+    assert svc.ledger.find_record(ASSET_KIND_SKILL, "dup", root_id="agent_skills")["status"] == "passed"
+    assert svc.ledger.find_record(ASSET_KIND_SKILL, "dup")["root_id"] == "agent_skills"
+    assert svc.ledger.find_record(ASSET_KIND_SKILL, "dup", root_ids=["publish"]) is None
+    assert svc.ledger.find_record(ASSET_KIND_SKILL, "dup", root_ids=["publish", "agent_skills"])["root_id"] == "agent_skills"
+
+    svc.ledger.upsert_record(
+        ASSET_KIND_SKILL,
+        "agent_skills",
+        "risky-skill",
+        {
+            "name": "risky-skill",
+            "status": "finding_present",
+            "scan_reason": "findings_present",
+            "risk_level": "high",
+            "coverage_level": "partial",
+            "scanner_source": "rest",
+            "scan_profile": mod.PROFILE_SKILL_V1,
+            "audit_ref": "scan-1",
+            "findings_summary": {
+                "count": 1,
+                "by_severity": {"high": 1},
+                "risks": [{"rule_id": "R1", "severity": "high"}],
+            },
+        },
+    )
+    detail_payload: dict = {"name": "risky-skill"}
+    attach_asset_scan_fields(detail_payload, ASSET_KIND_SKILL, "risky-skill", root_ids=("agent_skills",), service=svc, include_risks=True)
+    assert detail_payload["scan"]["findings_summary"]["risks"]
+    list_payload: dict = {"name": "risky-skill"}
+    attach_asset_scan_fields(list_payload, ASSET_KIND_SKILL, "risky-skill", root_ids=("agent_skills",), service=svc, include_risks=False)
+    assert "risks" not in list_payload["scan"]["findings_summary"]
+    assert list_payload["scan"]["findings_summary"]["count"] == 1
