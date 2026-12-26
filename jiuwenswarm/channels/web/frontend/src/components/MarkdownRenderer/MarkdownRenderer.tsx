@@ -42,6 +42,25 @@ function MarkdownLink({ href, children, ...props }: AnchorHTMLAttributes<HTMLAnc
   const isExternalLink = /^https?:/i.test(href ?? '');
 
   const handleClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    // Native fragment navigation can trigger the chat route's popstate listener.
+    if (href && isFragmentLink && onLinkClick) {
+      event.preventDefault();
+      const fragment = href.slice(1);
+      const preview = event.currentTarget.closest('[data-markdown-preview]');
+      if (!fragment || !preview) return;
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(fragment);
+      } catch {
+        return;
+      }
+      // GFM keeps percent escapes in footnote IDs, while heading IDs use decoded text.
+      const targets = Array.from(preview.querySelectorAll('[id]'));
+      const target = targets.find(element => element.id === fragment)
+        ?? targets.find(element => element.id === decoded);
+      target?.scrollIntoView({ block: 'start' });
+      return;
+    }
     if (!href || isFragmentLink || isExternalLink || !onLinkClick) {
       props.onClick?.(event);
       return;
@@ -109,7 +128,7 @@ export function MarkdownRenderer({ content, className, testId, isStreaming = fal
   const includeMathML = useContext(MarkdownIncludeMathMLContext);
 
   return (
-    <div className={className} data-testid={testId}>
+    <div className={className} data-testid={testId} data-markdown-preview={onLinkClick ? '' : undefined}>
       <MarkdownContentLinesContext.Provider value={contentLines}>
         <MarkdownStreamingContext.Provider value={isStreaming}>
           <MermaidCanvasMinHeightContext.Provider value={mermaidCanvasMinHeight}>
