@@ -248,23 +248,32 @@ class WebUIResourceService:
             return data, RESOURCE_MIME_TYPES[Path(path).suffix.lower()]
 
     async def drop(self, *, package_id: str = "", session_id: str = "", connection_id: str = "",
-                   generation: int | None = None) -> None:
+                   generation: int | None = None, close_session: bool = True) -> None:
         """Revoke a closed scope and wait for its active file writers before deleting output.
 
         ``generation`` names the retired activation when a hot reload cleans up the
         previous one. The successor is already active then, so revoking whatever the
         catalog currently returns would permanently block the new activation.
+        ``close_session=False`` revokes current session resources without permanently
+        blocking future generations or reopened uses of the same ``session_id``.
         """
-        await complete_before_cancel(self._drop(package_id, session_id, connection_id, generation))
+        await complete_before_cancel(self._drop(package_id, session_id, connection_id, generation, close_session))
+
+    async def reopen_session(self, session_id: str) -> None:
+        """Allow a previously archived session to publish WebUI resources again."""
+        if not session_id:
+            return
+        async with self._lock:
+            self._closed_sessions.discard(session_id)
 
     async def _drop(self, package_id: str, session_id: str, connection_id: str,
-                    generation: int | None = None) -> None:
+                    generation: int | None = None, close_session: bool = True) -> None:
         async with self._lock:
             if package_id:
                 record = self._catalog.active_package(package_id)
                 if record is not None and (generation is None or record.generation == generation):
                     self._revoked_activations[package_id] = record
-            if session_id:
+            if session_id and close_session:
                 self._closed_sessions.add(session_id)
             if connection_id:
                 self._closed_connections.add(connection_id)
