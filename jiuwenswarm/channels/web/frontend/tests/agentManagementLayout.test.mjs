@@ -640,6 +640,11 @@ test('unsupported expert files remain selectable and show the unsupported previe
   assert.ok(
     document.querySelector('[data-testid="agent-management-file-preview-content-state"][data-variant="unsupported"]'),
   );
+  const downloadButton = document.querySelector(
+    '[data-testid="agent-management-file-preview-content-download-btn"]',
+  );
+  assert.ok(downloadButton, '不支持预览的文件也应展示下载按钮');
+  assert.equal(downloadButton.disabled, true);
 });
 
 test('expert PDF files render through the shared browser preview', async () => {
