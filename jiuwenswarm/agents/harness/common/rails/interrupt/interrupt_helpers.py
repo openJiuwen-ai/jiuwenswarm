@@ -658,6 +658,9 @@ def build_permission_rail(
                             )
                         attempt = _matching_a4p_attempt()
                         if attempt is not None:
+                            # An approved preflight may have needed no token. Ask for the actual call.
+                            if is_enterprise() and attempt.status == "approved":
+                                return "interrupt"
                             return _deny_a4p_attempt(attempt)
                         return "interrupt"
                 except Exception as exc:
