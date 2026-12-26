@@ -2959,3 +2959,73 @@ def test_swarm_browser_agent_materializes_driver_before_build(
 
     assert build_swarm_browser_agent({}, ctx) is not None
     assert seen == [config]
+
+
+_HOST_AGENT_RAS = {
+    "enabled": True,
+    "detectors": {"repeat_tool": {"enabled": False}},
+    "recovery": {"notify_user_on_warning": False},
+}
+
+
+@pytest.mark.parametrize("mode", ["team", "code.team", "team.plan"])
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+def test_member_spec_passthrough_agent_ras_yaml(mode: str, role: str) -> None:
+    """Team members receive the same agent_ras YAML gate as the single-agent path."""
+    spec = build_member_deep_agent_spec(
+        {"agent_ras": _HOST_AGENT_RAS},
+        mode,
+        role,
+        DeepAgentSpec(),
+    )
+    assert spec.agent_ras == _HOST_AGENT_RAS
+    restored = DeepAgentSpec.model_validate_json(spec.model_dump_json())
+    assert restored.agent_ras == _HOST_AGENT_RAS
+
+
+def test_member_spec_agent_ras_enabled_false_writes_false() -> None:
+    spec = build_member_deep_agent_spec(
+        {"agent_ras": {"enabled": False, "detectors": {"repeat_tool": {"enabled": True}}}},
+        "team",
+        "leader",
+        DeepAgentSpec(),
+    )
+    assert spec.agent_ras is False
+
+
+def test_member_spec_missing_agent_ras_keeps_core_default() -> None:
+    spec = build_member_deep_agent_spec({}, "team", "teammate", DeepAgentSpec())
+    assert spec.agent_ras is None
+
+
+def test_member_spec_agent_ras_is_deep_copied_from_config() -> None:
+    config = {"agent_ras": {"enabled": True, "recovery": {"notify_user_on_warning": False}}}
+    spec = build_member_deep_agent_spec(config, "team", "leader", DeepAgentSpec())
+    spec.agent_ras["recovery"]["notify_user_on_warning"] = True
+    assert config["agent_ras"]["recovery"]["notify_user_on_warning"] is False
+
+
+def test_enrich_named_member_passthrough_agent_ras() -> None:
+    spec = _make_team_spec()
+    spec.predefined_members = [
+        TeamMemberSpec(
+            member_name="reviewer-1",
+            display_name="Reviewer",
+            role_type=TeamRole.TEAMMATE,
+        )
+    ]
+    spec.agents["reviewer-1"] = DeepAgentSpec()
+    enrich_team_spec_for_swarm(
+        spec,
+        session_id="s-ras",
+        mode="team",
+        channel_id="web",
+        config_base={"agent_ras": _HOST_AGENT_RAS},
+    )
+    assert spec.agents["leader"].agent_ras == _HOST_AGENT_RAS
+    assert spec.agents["teammate"].agent_ras == _HOST_AGENT_RAS
+    assert spec.agents["reviewer-1"].agent_ras == _HOST_AGENT_RAS
+    rebuilt = TeamAgentSpec.model_validate(spec.model_dump(mode="json"))
+    assert rebuilt.agents["leader"].agent_ras == _HOST_AGENT_RAS
+    assert rebuilt.agents["teammate"].agent_ras == _HOST_AGENT_RAS
+    assert rebuilt.agents["reviewer-1"].agent_ras == _HOST_AGENT_RAS
