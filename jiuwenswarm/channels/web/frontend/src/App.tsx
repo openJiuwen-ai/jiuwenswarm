@@ -6320,7 +6320,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
         onNewSession={handleNewSession}
         showNewSession={false}
         hiddenNavItems={hiddenNavItems}
-        applicationPlugins={isEnterprise() ? [] : visibleApplicationPlugins}
+        applicationPlugins={visibleApplicationPlugins}
         onNavItemHover={(key) => {
           const target = (
             key === 'chat' ||

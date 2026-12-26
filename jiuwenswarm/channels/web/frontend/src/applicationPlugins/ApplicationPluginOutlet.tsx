@@ -13,6 +13,7 @@ import {
   runApplicationPluginBeforeChatSend,
   runApplicationPluginBeforeTurn,
 } from './taskHooks';
+import { useSessionStore } from '../stores/sessionStore';
 import './applicationPlugins.css';
 
 export { registerApplicationPluginTaskHooks };
@@ -42,10 +43,25 @@ export async function flushApplicationConversationHistory(sessionId: string): Pr
   );
 }
 
+function createEnableSessionMcp(sessionId: string): (mcpName: string) => void {
+  return (mcpName: string) => {
+    const normalized = String(mcpName || '').trim();
+    if (!normalized || !sessionId || sessionId === 'new') return;
+    const store = useSessionStore.getState();
+    const runtime = store.getRuntime(sessionId);
+    if (runtime?.appliedPresetMcps?.includes(normalized)) return;
+    store.addEnabledMcp(sessionId, normalized);
+  };
+}
+
 /** Persist plugin-managed session inputs before dispatching a turn. Errors abort submission. */
 export async function applicationPluginBeforeTurn(ctx: ApplicationPluginBeforeTurnContext): Promise<void> {
+  const enrichedCtx: ApplicationPluginBeforeTurnContext = {
+    enableSessionMcp: createEnableSessionMcp(ctx.sessionId),
+    ...ctx,
+  };
   await runApplicationPluginBeforeTurn(
-    ctx,
+    enrichedCtx,
     Object.values(bundledModules).map((module) => module.applicationPluginBeforeTurn),
   );
 }

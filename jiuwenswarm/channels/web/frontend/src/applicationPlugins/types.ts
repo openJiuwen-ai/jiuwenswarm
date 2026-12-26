@@ -33,6 +33,7 @@ export interface ApplicationPluginBeforeTurnContext {
   sessionId: string;
   newSession?: boolean;
   agentTemplateName?: string | null;
+  enableSessionMcp?: (mcpName: string) => void;
 }
 
 export interface ApplicationPluginTaskComposerProps {
