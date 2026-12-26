@@ -234,6 +234,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         self._runtime.set_admission_controller(self._heartbeat_runtime.admission)
         self._runtime.set_session_delete_lifecycle(self._heartbeat_runtime)
         self._agent_manager.set_heartbeat_service(self._heartbeat_runtime)
+        self._runtime.tenant_strategy.set_heartbeat_service(self._heartbeat_runtime)
         self._install_session_message_service()
         from jiuwenswarm.server.worker.management_adapters import LazyAdapterRegistry
     
