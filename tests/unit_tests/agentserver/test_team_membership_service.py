@@ -25,15 +25,26 @@ STRANGER = OwnerIdentity(user_id="u-x", group_id="g2", bot_id="b1")
 
 
 class _FakeBackend:
-    def __init__(self, *, fail_reason: str | None = None):
+    def __init__(self, *, fail_reason: str | None = None, fail_once: bool = False,
+                 has_delete: bool = False):
         self.spawned: list[tuple[str, str | None]] = []
         self.fail_reason = fail_reason
+        self.fail_once = fail_once
+        self.deleted: list[str] = []
+        if has_delete:
+            self.delete_member = self._delete_member
 
     async def spawn_human_agent(self, *, member_name, display_name=None, desc=None, prompt=None):
         self.spawned.append((member_name, display_name))
+        if self.fail_once and len(self.spawned) == 1:
+            return SimpleNamespace(ok=False, reason="Member dev-1 already exists in team alpha_sess1")
         if self.fail_reason:
             return SimpleNamespace(ok=False, reason=self.fail_reason)
         return SimpleNamespace(ok=True, reason="")
+
+    async def _delete_member(self, member_name):
+        self.deleted.append(member_name)
+        return True
 
 
 @pytest.fixture
@@ -177,6 +188,79 @@ async def test_join_spawn_failure_surfaces(store, entity, runtime):
     with pytest.raises(svc.TeamMembershipError) as exc:
         await svc.join_team(identity=MEMBER, session_id="sess-1")
     assert exc.value.code == "SPAWN_FAILED"
+
+
+# ---------------------------------------------------------------- departed-seat filter
+
+
+@pytest.mark.asyncio
+async def test_db_member_roles_excludes_departed_human_seat(monkeypatch):
+    """A shut_down human_agent seat is excluded so its name can be re-joined."""
+    async def _fake_get_members(_team_name):
+        return [
+            {"member_id": "human-bob", "role": "human_agent", "status": "shut_down"},
+            {"member_id": "writer", "role": "teammate", "status": "shut_down"},
+            {"member_id": "human-alice", "role": "human_agent", "status": "dormant"},
+            {"member_id": "human-eva", "role": "human_agent", "status": "ready"},
+        ]
+
+    import jiuwenswarm.agents.harness.team.handlers.team_monitor_handler as handler_mod
+
+    monkeypatch.setattr(
+        handler_mod.TeamMonitorHandler, "get_member_list_from_db", _fake_get_members,
+    )
+    roles = await svc._db_member_roles("alpha_sess1")
+    assert "human-bob" not in roles
+    assert roles.get("writer") == "teammate"
+    assert roles.get("human-alice") == "human_agent"
+    assert roles.get("human-eva") == "human_agent"
+
+
+@pytest.mark.asyncio
+async def test_spawn_seat_reuses_on_already_exists_without_delete(store, entity, runtime):
+    """Without delete_member, a stale shut_down row degrades to (True, True) reuse."""
+    backend = _FakeBackend(
+        fail_reason="Member human-bob already exists in team alpha_sess1",
+    )
+    runtime["backend"] = backend
+    result = await svc.join_team(identity=MEMBER, session_id="sess-1", member_name="human-bob")
+    assert result.seat_ready and result.reused_seat
+    assert backend.spawned == [("human-bob", None)]
+    assert not hasattr(backend, "deleted") or not backend.deleted
+
+
+@pytest.mark.asyncio
+async def test_spawn_seat_clears_and_retries_on_already_exists_with_delete(store, entity, runtime):
+    """When delete_member is available, a stale shut_down row is cleared and the spawn retries."""
+    backend = _FakeBackend(fail_once=True, has_delete=True)
+    runtime["backend"] = backend
+    result = await svc.join_team(identity=MEMBER, session_id="sess-1", member_name="human-bob")
+    assert result.seat_ready and not result.reused_seat
+    assert backend.deleted == ["human-bob"]
+    assert len(backend.spawned) == 2
+
+
+@pytest.mark.asyncio
+async def test_join_departed_ai_seat_still_conflicts(store, entity, runtime):
+    """A shut_down non-human seat is kept in roles so _spawn_seat raises CONFLICT."""
+    backend = _FakeBackend()
+    runtime["backend"] = backend
+    runtime["roles"] = {"writer": "teammate"}
+    with pytest.raises(svc.TeamMembershipError) as exc:
+        await svc.join_team(identity=MEMBER, session_id="sess-1", member_name="writer")
+    assert exc.value.code == "CONFLICT"
+    assert backend.spawned == []
+
+
+@pytest.mark.asyncio
+async def test_join_dormant_human_seat_reuses_without_spawn(store, entity, runtime):
+    """A dormant human seat is not departed, so it is reused without spawn."""
+    backend = _FakeBackend()
+    runtime["backend"] = backend
+    runtime["roles"] = {"human-bob": "human_agent"}
+    result = await svc.join_team(identity=MEMBER, session_id="sess-1", member_name="human-bob")
+    assert result.seat_ready and result.reused_seat
+    assert backend.spawned == []
 
 
 # ---------------------------------------------------------------- leave
