@@ -273,13 +273,24 @@ def _build_officeace_cloud_provider(
 
     Config shape (memory.external.officeace_cloud):
         base_url: str    # OfficeAce memory endpoint
-        api_key: str     # 凭据（config 或 AGENTARTS_MEMORY_API_KEY 环境变量）
+        api_key: str     # 凭据（config 或 HUAWEICLOUD_SDK_MEMORY_API_KEY 环境变量）
         space_id: str    # space/library id（云端消费，PC 端不用）
     """
     emit_timing("memory_build_start", session_id=session_id)
     oa_cfg = ext_cfg.get("officeace_cloud") or {}
-    base_url = oa_cfg.get("base_url") or os.environ.get("AGENTARTS_MEMORY_BASE_URL", "")
-    api_key = oa_cfg.get("api_key") or os.environ.get("AGENTARTS_MEMORY_API_KEY", "")
+    # 回退链（config.yaml 模板为单层 ${VAR:-}，不支持嵌套默认值）：
+    #   显式 config > SDK 原生 env > 旧名 env > 默认（仅 base_url）
+    base_url = (
+        oa_cfg.get("base_url")
+        or os.environ.get("AGENTARTS_MEMORY_DATA_ENDPOINT", "")
+        or os.environ.get("AGENTARTS_MEMORY_BASE_URL", "")
+        or "https://memory.cn-southwest-2.huaweicloud-agentarts.com"
+    )
+    api_key = (
+        oa_cfg.get("api_key")
+        or os.environ.get("HUAWEICLOUD_SDK_MEMORY_API_KEY", "")
+        or os.environ.get("AGENTARTS_MEMORY_API_KEY", "")
+    )
     space_id = oa_cfg.get("space_id") or os.environ.get("AGENTARTS_MEMORY_SPACE_ID", "")
     actor_id = ext_cfg.get("user_id") or ""
 

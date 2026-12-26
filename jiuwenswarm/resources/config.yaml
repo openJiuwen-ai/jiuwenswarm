@@ -172,13 +172,18 @@ startup:
 # 必须在模板声明：启动清理（cleanup_override_against_template）与配置合并会删除模板中不存在的字段；
 # conf 保持空表 `{}` 作为开放分桶以保留用户覆盖的后端参数，默认保持 type: persistence 零变更。
 # 环境变量优先级高于本配置：
-#   CHECKPOINT_TYPE                     — 后端大类：persistence（默认）| jsonl | in_memory
-#   CHECKPOINT_DB_TYPE                  — 仅 type=persistence 时生效（sqlite / mysql / postgresql），type=jsonl 时忽略
+#   CHECKPOINT_TYPE                     — 后端大类：persistence（默认）| jsonl | agentarts-memory | in_memory
+#   CHECKPOINT_DB_TYPE                  — 仅 type=persistence 时生效（sqlite / mysql / postgresql），其他 type 时忽略
 #   CHECKPOINT_JSONL_ROOT               — 覆盖 jsonl 存储根目录（多租户入口自动追加 <service_id>/<agent_id>）
 #   CHECKPOINT_JSONL_MAX_SEGMENT_BYTES  — 覆盖 jsonl 单段净增量字节阈值（默认 1048576 = 1 MiB）
 #   CHECKPOINT_JSONL_MAX_SEGMENT_EVENTS — 覆盖 jsonl 单段事件条数阈值（默认 1000）
+#   AGENTARTS_MEMORY_DATA_ENDPOINT      — type=agentarts-memory 时的 AgentArts Memory 端点（HTTPS origin，SDK 原生变量名）
+#   AGENTARTS_MEMORY_SPACE_ID           — type=agentarts-memory 时的 Space ID
+#   HUAWEICLOUD_SDK_MEMORY_API_KEY      — type=agentarts-memory 时的访问凭据（Bearer，SDK 原生变量名，非空优先）
+#   AGENTARTS_MEMORY_API_KEY            — 访问凭据回退（SDK 名未设或为空时使用）
+#   AGENTARTS_CHECKPOINTER_EXTRACT_ENABLED — type=agentarts-memory 时的记忆提取开关（true/false/1/0，默认 false）
 checkpointer:
-  type: persistence             # 可选: persistence | jsonl | in_memory（环境变量 CHECKPOINT_TYPE 优先级更高）
+  type: persistence             # 可选: persistence | jsonl | agentarts-memory | in_memory（环境变量 CHECKPOINT_TYPE 优先级更高）
   conf: {}
   migration: {}                 # mode: off | verify | startup（默认，CHECKPOINT_MIGRATION_MODE 优先）
                                 # lock_timeout_seconds: 30（CHECKPOINT_MIGRATION_LOCK_TIMEOUT_SECONDS 优先）
@@ -189,6 +194,21 @@ checkpointer:
   #   max_segment_bytes: 1048576  # 默认 1 MiB（按本段 snapshot 后净增量字节数计）
   #   max_segment_events: 1000    # 默认 1000 条（与字节阈值取 OR 触发）
   #   fsync: true
+  #   max_open_handles: 128
+  #   idle_timeout_seconds: 300.0
+  # type=agentarts-memory 时白名单参数如下（base_url/space_id/api_key 必填；api_key 建议走
+  # HUAWEICLOUD_SDK_MEMORY_API_KEY 环境变量而非明文配置（SDK 原生变量名，与 DSH 插件
+  # 同机共享）；extract_enabled 开启后投影行参与记忆提取（见 CODEC.md EXTRACTION）；
+  # 编码规则见 agent-core 仓库
+  # openjiuwen/extensions/checkpointer/agentarts/CODEC.md）：
+  # conf:
+  #   base_url: "https://agentarts.example.com"   # 必填，仅 https（allow_insecure_http=true 仅供内网测试）
+  #   space_id: "space-uuid"                      # 必填
+  #   api_key: "..."                              # 必填（或 HUAWEICLOUD_SDK_MEMORY_API_KEY）
+  #   timeout_seconds: 30.0
+  #   extract_enabled: false                       # 记忆提取开关（或 AGENTARTS_CHECKPOINTER_EXTRACT_ENABLED）
+  #   max_segment_bytes: 1048576                  # snapshot 基线阈值（沿用 jsonl 语义）
+  #   max_segment_events: 1000
   #   max_open_handles: 128
   #   idle_timeout_seconds: 300.0
 
@@ -335,13 +355,17 @@ memory:
 
     # -- AgentArts Memory（OfficeAce 记忆，凭据直接读 config/env）--
     # 生效条件：provider='officeace_cloud'
-    # 无 pre-session 级别：凭据一次性绑定静态配置（config 段或
-    #   AGENTARTS_MEMORY_API_KEY/SPACE_ID/BASE_URL 环境变量）。
+    # 无 pre-session 级别：凭据一次性绑定静态配置（config 段或环境变量，
+    #   优先 SDK 原生名 HUAWEICLOUD_SDK_MEMORY_API_KEY / AGENTARTS_MEMORY_
+    #   SPACE_ID / AGENTARTS_MEMORY_DATA_ENDPOINT，旧名 AGENTARTS_MEMORY_
+    #   BASE_URL/API_KEY 保留为回退）。
     # 业务对话 thread_id 由 relay-claw chat.send 顶层下发 → ExternalMemoryRail
     #   透传给 provider.sync_turn 上报 pc-threads/{thread_id}/messages（PC 端）。
+    # 模板为单层 ${VAR:-}（common/config.py 解析器不支持嵌套默认值）；
+    # 旧名回退与默认地址在 external_memory_builder 兜底。
     officeace_cloud:
-      base_url: ${AGENTARTS_MEMORY_BASE_URL:-https://memory.cn-southwest-2.huaweicloud-agentarts.com}
-      api_key: ${AGENTARTS_MEMORY_API_KEY:-}
+      base_url: ${AGENTARTS_MEMORY_DATA_ENDPOINT:-}
+      api_key: ${HUAWEICLOUD_SDK_MEMORY_API_KEY:-}
       space_id: ${AGENTARTS_MEMORY_SPACE_ID:-}
 
     # -- Team（专家团）成员的外部记忆挂载策略（swarm.team_external_memory）--

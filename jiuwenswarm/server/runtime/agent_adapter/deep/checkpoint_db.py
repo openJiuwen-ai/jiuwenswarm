@@ -30,8 +30,9 @@ logger = logging.getLogger(__name__)
 
 
 DEFAULT_CHECKPOINT_TYPE = "persistence"
+CHECKPOINT_TYPE_AGENTARTS_MEMORY = "agentarts-memory"
 SUPPORTED_CHECKPOINT_TYPES: frozenset[str] = frozenset(
-    {"persistence", "jsonl", "in_memory"}
+    {"persistence", "jsonl", "in_memory", CHECKPOINT_TYPE_AGENTARTS_MEMORY}
 )
 
 
@@ -459,11 +460,12 @@ def get_configured_checkpoint_type(config: dict[str, Any] | None = None) -> str:
     Orthogonality with ``CHECKPOINT_DB_TYPE``:
         - ``CHECKPOINT_TYPE`` / ``checkpointer.type`` selects the top-level
           checkpointer backend family (``persistence`` | ``jsonl`` |
-          ``in_memory``). Unsupported backend names fail fast with
-          ``ValueError``.
+          ``agentarts-memory`` | ``in_memory``). Unsupported backend names fail fast
+          with ``ValueError``.
         - ``CHECKPOINT_DB_TYPE`` selects the SQL engine *inside*
           ``type="persistence"`` (``sqlite`` | ``mysql`` | ``postgresql``) and is
-          strictly ignored when ``type="jsonl"`` (or any non-persistence type).
+          strictly ignored when ``type`` is not persistence (e.g. ``"jsonl"``
+          or ``"agentarts-memory"``).
     """
     env_type = os.getenv("CHECKPOINT_TYPE", "").strip().lower()
     if env_type:
@@ -554,6 +556,42 @@ def build_checkpointer_conf(
             raise
         return {"root": str(root), **yaml_conf}
 
+    if cp_type == CHECKPOINT_TYPE_AGENTARTS_MEMORY:
+        # 远端权威后端：无本地目录，tenant 隔离由远端 space/session 命名空间承担。
+        # 键白名单交给 AgentArtsCheckpointerOptions.from_conf 严格校验；env 覆盖
+        # base_url / space_id / api_key / extract_enabled（api_key 不落 config.yaml
+        # 明文）。凭据变量名与 agentarts SDK 原生约定一致，同机部署
+        # 的所有 AgentArts 接入共享一组凭据：
+        #   AGENTARTS_MEMORY_DATA_ENDPOINT     → base_url（HTTPS origin，不含 /v1/core）
+        #   AGENTARTS_MEMORY_SPACE_ID          → space_id
+        #   HUAWEICLOUD_SDK_MEMORY_API_KEY     → api_key（Bearer，SDK 原生名，非空优先）
+        #   AGENTARTS_MEMORY_API_KEY           → api_key 回退（SDK 名未设或为空时使用）
+        #   AGENTARTS_CHECKPOINTER_EXTRACT_ENABLED → extract_enabled（true/false/1/0）
+        for env_name, key in (
+            ("AGENTARTS_MEMORY_DATA_ENDPOINT", "base_url"),
+            ("AGENTARTS_MEMORY_SPACE_ID", "space_id"),
+            ("HUAWEICLOUD_SDK_MEMORY_API_KEY", "api_key"),
+        ):
+            value = os.getenv(env_name, "").strip()
+            if value:
+                yaml_conf[key] = value
+        # 旧名回退：SDK 原生名未设或为空时用 AGENTARTS_MEMORY_API_KEY
+        #（env 覆盖 yaml conf 的既定规则不变）
+        if not os.getenv("HUAWEICLOUD_SDK_MEMORY_API_KEY", "").strip():
+            legacy = os.getenv("AGENTARTS_MEMORY_API_KEY", "").strip()
+            if legacy:
+                yaml_conf["api_key"] = legacy
+        extract_env = os.getenv("AGENTARTS_CHECKPOINTER_EXTRACT_ENABLED", "").strip().lower()
+        if extract_env in ("true", "1"):
+            yaml_conf["extract_enabled"] = True
+        elif extract_env in ("false", "0"):
+            yaml_conf["extract_enabled"] = False
+        elif extract_env:
+            raise ValueError(
+                f"AGENTARTS_CHECKPOINTER_EXTRACT_ENABLED must be true/false/1/0, got {extract_env!r}"
+            )
+        return yaml_conf
+
     if cp_type == "persistence":
         base_dir.mkdir(parents=True, exist_ok=True)
         return {
@@ -624,6 +662,9 @@ def format_checkpointer_log_target(checkpoint_type: str, conf: dict[str, Any]) -
     cp_type = (checkpoint_type or DEFAULT_CHECKPOINT_TYPE).strip().lower()
     if cp_type == "jsonl":
         return f"root={conf.get('root', '')}"
+    if cp_type == CHECKPOINT_TYPE_AGENTARTS_MEMORY:
+        # Never log the api_key.
+        return f"space={conf.get('space_id', '')} base_url={conf.get('base_url', '')}"
     if cp_type == "persistence":
         if "db_client" in conf:
             return f"db_client={type(conf['db_client']).__name__} path={conf.get('db_path', '')}"
@@ -649,6 +690,22 @@ _JSONL_CHECKPOINTER_INFLIGHT: dict[
     str, tuple[asyncio.AbstractEventLoop, asyncio.Future[Any]]
 ] = {}
 _JSONL_MIGRATION_BLOCKED: set[Path] = set()
+
+_AGENTARTS_CHECKPOINTER_BY_KEY: WeakValueDictionary = WeakValueDictionary()
+
+
+async def _reuse_agentarts_checkpointer(conf: dict[str, Any]) -> Any:
+    """Only share handles within the same event loop, credentials and options."""
+    from openjiuwen.extensions.checkpointer.agentarts.checkpointer import AgentArtsCheckpointerOptions
+
+    options = AgentArtsCheckpointerOptions.from_conf(conf)
+    key = (asyncio.get_running_loop(), options)
+    cached = _AGENTARTS_CHECKPOINTER_BY_KEY.get(key)
+    if cached is not None:
+        return cached
+    checkpointer = await CheckpointerFactory.create(CheckpointerConfig(type=CHECKPOINT_TYPE_AGENTARTS_MEMORY, conf=conf))
+    _AGENTARTS_CHECKPOINTER_BY_KEY[key] = checkpointer
+    return checkpointer
 
 
 def check_jsonl_migration(checkpointer: Any) -> None:
@@ -720,8 +777,13 @@ async def create_or_reuse_checkpointer(
     ``msvcrt`` self-contention (``SessionLockConflictError``). Deduplicating by
     resolved ``root`` ensures shared and adapter entries share one handle pool
     while preserving full isolation across distinct tenant directories.
+
+    For ``type="agentarts-memory"``, instances are deduplicated per
+    event loop and complete configuration, including credentials.
     """
     cp_type = (checkpoint_type or DEFAULT_CHECKPOINT_TYPE).strip().lower()
+    if cp_type == CHECKPOINT_TYPE_AGENTARTS_MEMORY:
+        return await _reuse_agentarts_checkpointer(conf)
     if cp_type != "jsonl":
         checkpointer = await CheckpointerFactory.create(
             CheckpointerConfig(type=cp_type, conf=conf),
@@ -884,6 +946,7 @@ def reset_shared_checkpoint_for_tests() -> None:
     _JSONL_CHECKPOINTER_BY_ROOT.clear()
     _JSONL_CHECKPOINTER_INFLIGHT.clear()
     _JSONL_MIGRATION_BLOCKED.clear()
+    _AGENTARTS_CHECKPOINTER_BY_KEY.clear()
     with _OWNED_SQLITE_CHECKPOINTERS_LOCK:
         _OWNED_SQLITE_CHECKPOINTERS.clear()
 
