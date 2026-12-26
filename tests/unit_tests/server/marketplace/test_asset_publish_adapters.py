@@ -695,3 +695,102 @@ def test_mcp_args_allows_numeric_token_budget_flags_and_rejects_secret_flags(
         with pytest.raises(PublishValidationError) as error:
             run(root, "mcp")
         assert error.value.code == "SENSITIVE_CONTENT"
+
+
+@pytest.mark.parametrize(
+    "schema_path",
+    [
+        "credentials.json",
+        "config/credentials.json",
+        "config/Credentials.JSON",
+        "config/token.json",
+        "config/tokens.json",
+        "out/token_schema.json",
+        "OUT/token_schema.json",
+        "Node_Modules/token_schema.json",
+        "__PYCACHE__/token_schema.json",
+        "config/secret.key",
+        "config/cert.p12",
+        "config/cert.pfx",
+        ".env",
+        ".env.local",
+    ],
+)
+def test_mcp_token_credentials_rejects_archive_excluded_schema_paths(tmp_path, schema_path):
+    root = package(
+        tmp_path,
+        "mcp",
+        integration={"type": "stdio-mcp", "file": "mcp.json"},
+        credentials={"type": "token", "file": schema_path},
+    )
+    write(
+        root,
+        "mcp.json",
+        {
+            "mcpServers": {
+                "demo": {
+                    "command": "python",
+                    "args": ["server.py"],
+                    "env": {"API_TOKEN": "${API_TOKEN}"},
+                }
+            }
+        },
+    )
+    write(root, schema_path, {"fields": [{"key": "API_TOKEN", "required": True}]})
+    with pytest.raises(PublishValidationError) as error:
+        run(root, "mcp")
+    assert error.value.code == "INVALID_REFERENCE"
+    assert error.value.field == "credentials.file"
+    assert "token_schema.json" in str(error.value)
+
+
+@pytest.mark.parametrize("template_name", [".env.example", ".env.template"])
+def test_mcp_token_credentials_does_not_flag_allowed_env_templates_as_excluded(
+    tmp_path, template_name
+):
+    root = package(
+        tmp_path,
+        "mcp",
+        integration={"type": "stdio-mcp", "file": "mcp.json"},
+        credentials={"type": "token", "file": template_name},
+    )
+    write(
+        root,
+        "mcp.json",
+        {
+            "mcpServers": {
+                "demo": {
+                    "command": "python",
+                    "args": ["server.py"],
+                    "env": {"API_TOKEN": "${API_TOKEN}"},
+                }
+            }
+        },
+    )
+    write(root, template_name, {"fields": [{"key": "API_TOKEN", "required": True}]})
+    assert run(root, "mcp")["wrapper"] is None
+
+
+@pytest.mark.parametrize(
+    "credentials_block,expected_code",
+    [
+        ({"type": "token"}, "INVALID_PACKAGE"),
+        ({"type": "token", "file": "   "}, "INVALID_PACKAGE"),
+        ({"type": "token", "file": "config/missing_schema.json"}, "INVALID_REFERENCE"),
+    ],
+)
+def test_mcp_token_credentials_rejects_missing_schema_even_for_skill_only(
+    tmp_path, credentials_block, expected_code
+):
+    root = package(
+        tmp_path,
+        "mcp",
+        integration={"type": "skill-only"},
+        credentials=credentials_block,
+        skills=[{"dir": "skills/demo"}],
+    )
+    write(root, "skills/demo/SKILL.md", "---\nname: demo\ndescription: d\n---\nBody\n")
+    with pytest.raises(PublishValidationError) as error:
+        run(root, "mcp")
+    assert error.value.code == expected_code
+    assert error.value.field == "credentials.file"
