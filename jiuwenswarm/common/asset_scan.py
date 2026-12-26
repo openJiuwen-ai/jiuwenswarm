@@ -1,31 +1,11 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Monitor-mode asset scan ledger and reconciler.
+"""Monitor-mode asset scan ledger and reconciler for skill/swarmskill and agent-mcp.
 
-Phase 1 intentionally covers only the asset kinds that the SkillHub machine
-scanner knows how to scan today: ``skill`` / ``swarmskill`` (REST ``/scans``)
-and ``agent-mcp`` packages (REST ``/package-scans``).  The ledger stores one
-record per ``(asset_kind, root_id, asset_id)`` and is independent from the
-user's enabled/installed state.  It never blocks installation, loading or
-connection.
-
-Publish/upload review belongs to SkillHub and is intentionally out of scope:
-publishing never enqueues scans, records ``publish_scan`` or keeps
-``publish_artifacts`` copies.  Legacy startup cleanup removes leftovers from
-older builds without touching local scan records or snapshots.
-
-Important invariants:
-
-* The first reconciliation of a root records existing content as
-  ``untracked`` baseline only; it does not scan stock assets.
-* A scan is scheduled only for a new asset or changed normalized content hash.
-* ``normalized_content_hash`` is independent of the skillscan service's
-  ``dir_hash`` (the service may pick a nested declaration root).
-* ``passed`` is fail-closed: no-LLM warnings, unknown/missing risk, a clean
-  ``overall_risk_level == "none"`` response, limits, failures and unavailable
-  scanners are never recorded as passed.
-* Scans receive an immutable ZIP snapshot so cleanup of the source directory
-  cannot race with the upload/scan.
+Invariants: the first reconcile of a root records stocks as untracked baseline;
+only new assets or changed normalized hashes are scanned; passed is fail-closed
+(warnings/unknown/failures never pass); scans use immutable snapshots; legacy
+publish leftovers are cleaned at startup without touching local records/snapshots.
 """
 
 from __future__ import annotations
@@ -80,45 +60,11 @@ ASSET_KIND_SKILL = "skill"
 ASSET_KIND_SWARMSKILL = "swarmskill"
 ASSET_KIND_AGENT_MCP = "agent-mcp"
 SUPPORTED_ASSET_KINDS = frozenset({ASSET_KIND_SKILL, ASSET_KIND_SWARMSKILL, ASSET_KIND_AGENT_MCP})
-
-SCAN_STATUSES = frozenset(
-    {
-        "pending",
-        "passed",
-        "generic_observed",
-        "finding_present",
-        "degraded",
-        "failed",
-        "unavailable",
-        "untracked",
-        "needs_review",
-    }
-)
-
 PROFILE_SKILL_V1 = "skill_v1"
 PROFILE_PACKAGE_GENERIC_V1 = "package_generic_v1"
-PROFILE_TYPED = "typed"
-
-_EXCLUDED_DIR_NAMES = frozenset(
-    {
-        ".archive",
-        "__pycache__",
-        ".git",
-        ".skills.tmp",
-        ".skills.bak",
-        "staging",
-        ".staging",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        ".venv",
-        "node_modules",
-    }
-)
+_EXCLUDED_DIR_NAMES = frozenset({".archive", "__pycache__", ".git", ".skills.tmp", ".skills.bak", "staging", ".staging", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "node_modules"})
 _EXCLUDED_FILE_NAMES = frozenset({".DS_Store", "Thumbs.db"})
 _EXCLUDED_SUFFIXES = frozenset({".pyc", ".pyo"})
-
-_RISK_ORDER = ("none", "info", "low", "medium", "high", "critical", "unknown")
 _RISK_SEVERITY = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 1, "none": 0}
 _NO_LLM_RE = re.compile(r"no\s+llm\s+client(?:\s+configured)?", re.IGNORECASE)
 _NESTED_DEP_DIR_NAMES = frozenset({"node_modules", ".venv", ".git", "staging", ".staging"})
@@ -145,21 +91,14 @@ def _now_iso() -> str:
 
 
 def _is_excluded_rel(parts: tuple[str, ...]) -> bool:
-    # Only asset-root metadata directories are pruned.  Nested directories such
-    # as scripts/node_modules, scripts/.venv or nested staging trees are part
-    # of the asset content: they are hashed, snapshotted and uploaded.
-    if len(parts) == 1 and parts[0] in _EXCLUDED_DIR_NAMES:
-        return True
-    if len(parts) > 1 and parts[0] in _EXCLUDED_DIR_NAMES:
-        return True
-    if parts[-1] in _EXCLUDED_FILE_NAMES:
+    # Only asset-root metadata directories are pruned; nested node_modules/.venv
+    # trees are asset content and must be hashed, snapshotted and uploaded.
+    if parts[0] in _EXCLUDED_DIR_NAMES or parts[-1] in _EXCLUDED_FILE_NAMES:
         return True
     return os.path.splitext(parts[-1])[1].lower() in _EXCLUDED_SUFFIXES
 
 
 def _iter_tree_files(root: Path) -> list[tuple[tuple[str, ...], Path]]:
-    """Return regular files in sorted relative-path order, rejecting symlinks."""
-
     root = Path(root)
     if root.is_symlink():
         raise SymlinkRejectedError(str(root))
@@ -168,26 +107,22 @@ def _iter_tree_files(root: Path) -> list[tuple[tuple[str, ...], Path]]:
     files: list[tuple[tuple[str, ...], Path]] = []
     for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
         base = Path(dirpath)
-        kept_dirs: list[str] = []
-        at_root = base == root
+        kept: list[str] = []
         for name in sorted(dirnames):
             full = base / name
             if full.is_symlink():
                 raise SymlinkRejectedError(str(full))
-            if at_root and name in _EXCLUDED_DIR_NAMES:
+            if base == root and name in _EXCLUDED_DIR_NAMES:
                 continue
-            kept_dirs.append(name)
-        dirnames[:] = kept_dirs
+            kept.append(name)
+        dirnames[:] = kept
         for name in sorted(filenames):
             full = base / name
             if full.is_symlink():
                 raise SymlinkRejectedError(str(full))
             rel = full.relative_to(root).parts
-            if _is_excluded_rel(rel):
-                continue
-            if not full.is_file():
-                continue
-            files.append((rel, full))
+            if not _is_excluded_rel(rel) and full.is_file():
+                files.append((rel, full))
     files.sort(key=lambda item: "/".join(item[0]))
     return files
 
@@ -196,22 +131,37 @@ def _iter_tree_files(root: Path) -> list[tuple[tuple[str, ...], Path]]:
 
 
 def compute_normalized_hash(root: Path) -> str:
-    """SHA-256 over relative POSIX path + type + bytes (``sha256-tree-v1``)."""
-
+    """SHA-256 over relative POSIX path + bytes (``sha256-tree-v1``)."""
     digest = hashlib.sha256()
     for rel_parts, full in _iter_tree_files(root):
-        rel = "/".join(rel_parts)
-        digest.update(b"F\0")
-        digest.update(rel.encode("utf-8", "surrogateescape"))
-        digest.update(b"\0")
+        digest.update(b"F\0" + "/".join(rel_parts).encode("utf-8", "surrogateescape") + b"\0")
         with full.open("rb") as handle:
-            while True:
-                chunk = handle.read(1024 * 1024)
-                if not chunk:
-                    break
+            while chunk := handle.read(1024 * 1024):
                 digest.update(chunk)
         digest.update(b"\0")
     return digest.hexdigest()
+
+
+def _zip_members(archive_bytes: bytes, max_members: int = DEFAULT_MAX_MEMBERS, *, skip_excluded: bool = False):
+    """Yield (relative posix path, bytes) for safe archive members."""
+    with zipfile.ZipFile(io.BytesIO(archive_bytes), "r") as zf:
+        infos = zf.infolist()
+        if len(infos) > max_members:
+            raise ScanLimitError("too_many_members")
+        for info in infos:
+            if info.is_dir():
+                continue
+            if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                raise SymlinkRejectedError(info.filename)
+            raw = info.filename.replace("\\", "/")
+            while raw.startswith("./"):
+                raw = raw[2:]
+            parts = tuple(part for part in raw.split("/") if part not in {"", "."})
+            if not parts or ".." in parts:
+                raise ValueError(f"unsafe archive member: {info.filename!r}")
+            if skip_excluded and _is_excluded_rel(parts):
+                continue
+            yield "/".join(parts), zf.read(info)
 
 
 def compute_zip_normalized_hash(
@@ -220,51 +170,23 @@ def compute_zip_normalized_hash(
     max_members: int = DEFAULT_MAX_MEMBERS,
     max_total_bytes: int | None = None,
 ) -> str:
-    """Normalized content hash over a ZIP artifact (actual uploaded bytes)."""
-
     entries: list[tuple[str, bytes]] = []
-    members = 0
     total = 0
-    with zipfile.ZipFile(io.BytesIO(archive_bytes), "r") as zf:
-        infos = zf.infolist()
-        if len(infos) > max_members:
-            raise ScanLimitError("too_many_members")
-        for info in infos:
-            if info.is_dir():
-                continue
-            mode = (info.external_attr >> 16) & 0o170000
-            if mode == 0o120000:
-                raise SymlinkRejectedError(info.filename)
-            raw = info.filename.replace("\\", "/")
-            while raw.startswith("./"):
-                raw = raw[2:]
-            parts = tuple(part for part in raw.split("/") if part not in {"", "."})
-            if not parts or any(part == ".." for part in parts):
-                raise ValueError(f"unsafe archive member: {info.filename!r}")
-            if _is_excluded_rel(parts):
-                continue
-            members += 1
-            if members > max_members:
-                raise ScanLimitError("too_many_members")
-            data = zf.read(info)
-            total += len(data)
-            if max_total_bytes is not None and total > max_total_bytes:
-                raise ScanLimitError("archive_too_large")
-            entries.append(("/".join(parts), data))
+    for rel, data in _zip_members(archive_bytes, max_members, skip_excluded=True):
+        total += len(data)
+        if max_total_bytes is not None and total > max_total_bytes:
+            raise ScanLimitError("archive_too_large")
+        entries.append((rel, data))
+    if len(entries) > max_members:
+        raise ScanLimitError("too_many_members")
     entries.sort(key=lambda item: item[0])
     digest = hashlib.sha256()
     for rel, data in entries:
-        digest.update(b"F\0")
-        digest.update(rel.encode("utf-8", "surrogateescape"))
-        digest.update(b"\0")
-        digest.update(data)
-        digest.update(b"\0")
+        digest.update(b"F\0" + rel.encode("utf-8", "surrogateescape") + b"\0" + data + b"\0")
     return digest.hexdigest()
 
 
 def create_snapshot(source_dir: Path, snapshot_root: Path) -> Path:
-    """Copy a scan target into a private snapshot directory safely."""
-
     snapshot_root.mkdir(parents=True, exist_ok=True)
     dest = Path(tempfile.mkdtemp(prefix="snap-", dir=snapshot_root))
     try:
@@ -284,50 +206,34 @@ def build_scan_zip_from_dir(
     max_archive_bytes: int = DEFAULT_MAX_ARCHIVE_BYTES,
     max_members: int = DEFAULT_MAX_MEMBERS,
 ) -> bytes:
-    """Build the ZIP uploaded for a snapshot, enforcing scanner upload limits."""
-
     files = _iter_tree_files(root_dir)
-    has_nested_deps = any(
-        any(part in _NESTED_DEP_DIR_NAMES for part in rel[:-1]) for rel, _full in files
-    )
+    nested = any(any(part in _NESTED_DEP_DIR_NAMES for part in rel[:-1]) for rel, _ in files)
+    too_large = "nested_dependency_archive_too_large" if nested else "archive_too_large"
+    too_many = "nested_dependency_too_many_members" if nested else "too_many_members"
     if len(files) > max_members:
-        raise ScanLimitError(
-            "nested_dependency_too_many_members" if has_nested_deps else "too_many_members"
-        )
-    total_uncompressed = sum(full.stat().st_size for _rel, full in files)
-    if total_uncompressed > max_archive_bytes:
-        raise ScanLimitError(
-            "nested_dependency_archive_too_large" if has_nested_deps else "archive_too_large"
-        )
+        raise ScanLimitError(too_many)
+    if sum(full.stat().st_size for _rel, full in files) > max_archive_bytes:
+        raise ScanLimitError(too_large)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for rel_parts, full in files:
             info = zipfile.ZipInfo("/".join(rel_parts))
             info.compress_type = zipfile.ZIP_DEFLATED
-            with full.open("rb") as handle:
-                zf.writestr(info, handle.read())
+            zf.writestr(info, full.read_bytes())
     data = buffer.getvalue()
     if not data or len(data) > max_archive_bytes:
-        raise ScanLimitError(
-            "nested_dependency_archive_too_large" if has_nested_deps else "archive_too_large"
-        )
+        raise ScanLimitError(too_large)
     return data
 
 
 # ── Ledger ──────────────────────────────────────────────────────────────────
 
 
-_LOCK_FALLBACK = threading.RLock()
-
-
 class _FileLock:
     def __init__(self, path: Path, thread_lock: threading.RLock, timeout: float = 30.0):
-        self._path = path
-        self._thread_lock = thread_lock
-        self._timeout = timeout
+        self._path, self._thread_lock, self._timeout = path, thread_lock, timeout
         self._handle = None
-        self._portalocker = None
-        self._flock = None
+        self._unlock = None
 
     def __enter__(self):
         timeout = max(0.001, float(self._timeout))
@@ -336,41 +242,18 @@ class _FileLock:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             self._handle = self._path.open("a+", encoding="utf-8")
-            try:
-                import fcntl
-
+            lock, unlock, busy = self._lock_functions()
+            if lock is not None:
                 deadline = time.monotonic() + timeout
                 while True:
                     try:
-                        fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        self._flock = fcntl
+                        lock()
+                        self._unlock = unlock
                         break
-                    except BlockingIOError:
+                    except busy as exc:
                         if time.monotonic() >= deadline:
-                            raise TimeoutError("asset scan ledger file lock timeout")
+                            raise TimeoutError("asset scan ledger file lock timeout") from exc
                         time.sleep(0.02)
-            except ImportError:
-                try:
-                    import portalocker  # type: ignore[import-not-found]
-
-                    lock_deadline = time.monotonic() + timeout
-                    while True:
-                        try:
-                            portalocker.lock(
-                                self._handle,
-                                portalocker.LOCK_EX | portalocker.LOCK_NB,
-                            )
-                            self._portalocker = portalocker
-                            break
-                        except portalocker.exceptions.LockException:
-                            if time.monotonic() >= lock_deadline:
-                                raise TimeoutError("asset scan ledger file lock timeout")
-                            time.sleep(0.02)
-                except ImportError:
-                    logger.warning(
-                        "[asset-scan] cross-process file lock unavailable; "
-                        "degrading to in-process lock only"
-                    )
         except BaseException:
             if self._handle is not None:
                 try:
@@ -382,17 +265,36 @@ class _FileLock:
             raise
         return self
 
+    def _lock_functions(self):
+        try:
+            import fcntl
+
+            fd = self._handle.fileno()
+            return (
+                lambda: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB),
+                lambda: fcntl.flock(fd, fcntl.LOCK_UN),
+                BlockingIOError,
+            )
+        except ImportError:
+            pass
+        try:
+            import portalocker  # type: ignore[import-not-found]
+
+            return (
+                lambda: portalocker.lock(self._handle, portalocker.LOCK_EX | portalocker.LOCK_NB),
+                lambda: portalocker.unlock(self._handle),
+                portalocker.exceptions.LockException,
+            )
+        except ImportError:
+            logger.warning("[asset-scan] cross-process file lock unavailable; degrading to in-process lock only")
+            return None, None, Exception
+
     def __exit__(self, exc_type, exc, tb):
         try:
             if self._handle is not None:
                 try:
-                    if self._portalocker is not None:
-                        try:
-                            self._portalocker.unlock(self._handle)
-                        except Exception:  # noqa: BLE001
-                            pass
-                    elif self._flock is not None:
-                        self._flock.flock(self._handle.fileno(), self._flock.LOCK_UN)
+                    if self._unlock is not None:
+                        self._unlock()
                 except Exception:  # noqa: BLE001
                     pass
                 self._handle.close()
@@ -402,23 +304,15 @@ class _FileLock:
 
 
 class ScanLedger:
-    """Persistent JSON ledger guarded by a thread lock + portalocker file lock.
+    """Persistent JSON ledger guarded by a thread lock + cross-process file lock.
 
-    Reads are served from an in-process cache validated by the ledger file's
-    ``(mtime_ns, size)`` signature.  Reconcile batches all record/root updates
-    into one locked read-modify-write transaction (``update_batch``) so a
-    reconcile over N assets performs a single JSON write instead of O(N)
-    whole-file rewrites.
+    Readers use a cached snapshot validated by the file's (inode, mtime, size)
+    signature; writers serialize and batch whole-ledger mutations.
     """
 
     def __init__(self, directory: Path | None = None):
         self._explicit_dir = Path(directory) if directory is not None else None
-        # Writers are serialized by _write_lock (held across file lock + JSON
-        # write); readers only take the short _cache_lock and read immutable
-        # cached snapshots, so API reads on the event loop don't block on a
-        # worker-thread ledger write.
-        self._write_lock = threading.RLock()
-        self._cache_lock = threading.Lock()
+        self._write_lock, self._cache_lock = threading.RLock(), threading.Lock()
         self._cache_data: dict[str, Any] | None = None
         self._cache_sig: tuple[int, int, int] | None = None
         self._cache_exists = False
@@ -446,14 +340,13 @@ class ScanLedger:
     def snapshot_root(self) -> Path:
         return self.directory / "snapshots"
 
-    def _empty(self) -> dict[str, Any]:
+    @staticmethod
+    def _empty() -> dict[str, Any]:
         return {"schema_version": SCHEMA_VERSION, "roots": {}, "records": {}, "events": []}
 
     def _file_signature(self) -> tuple[bool, tuple[int, int, int] | None]:
         try:
             st = self.path.stat()
-        except FileNotFoundError:
-            return False, None
         except OSError:
             return False, None
         return True, (st.st_ino, st.st_mtime_ns, st.st_size)
@@ -473,23 +366,22 @@ class ScanLedger:
             logger.warning("[asset-scan] ledger unreadable; starting from empty view", exc_info=True)
         return self._empty()
 
-    def _load_raw_locked(self) -> dict[str, Any]:
+    def _drop_cache(self) -> None:
+        with self._cache_lock:
+            self._cache_data, self._cache_sig, self._cache_exists = None, None, False
+
+    def _load_raw(self) -> dict[str, Any]:
         with self._cache_lock:
             exists, sig = self._file_signature()
             if self._cache_data is not None and self._cache_exists == exists and self._cache_sig == sig:
                 return self._cache_data
         data = self._read_disk()
         with self._cache_lock:
-            self._cache_data = data
-            self._cache_sig = sig
-            self._cache_exists = exists
+            self._cache_data, self._cache_sig, self._cache_exists = data, sig, exists
         return data
 
-    def _load_raw(self) -> dict[str, Any]:
-        return self._load_raw_locked()
-
     def snapshot(self) -> dict[str, Any]:
-        return copy.deepcopy(self._load_raw_locked())
+        return copy.deepcopy(self._load_raw())
 
     def _write_locked(self, data: dict[str, Any]) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -501,26 +393,18 @@ class ScanLedger:
             os.replace(tmp_name, self.path)
         finally:
             try:
-                if os.path.exists(tmp_name):
-                    os.unlink(tmp_name)
+                Path(tmp_name).unlink(missing_ok=True)
             except OSError:
                 pass
 
     def _mutate(self, mutator: Callable[[dict[str, Any]], Any], *, timeout: float = 30.0) -> Any:
         with _FileLock(self.lock_path, self._write_lock, timeout=timeout):
-            with self._cache_lock:
-                self._cache_data = None
-                self._cache_sig = None
-                self._cache_exists = False
-            data = copy.deepcopy(self._load_raw_locked())
+            self._drop_cache()
+            data = copy.deepcopy(self._load_raw())
             result = mutator(data)
             self._write_locked(data)
-            # Invalidate rather than re-stat: a concurrent writer could produce
-            # the same (mtime_ns, size) signature right after our replace.
-            with self._cache_lock:
-                self._cache_data = None
-                self._cache_sig = None
-                self._cache_exists = False
+            # Invalidate instead of re-stat: another writer may reuse the signature.
+            self._drop_cache()
             return result
 
     @staticmethod
@@ -532,93 +416,45 @@ class ScanLedger:
         return copy.deepcopy(raw) if isinstance(raw, dict) else None
 
     def find_record(
-        self,
-        asset_kind: str,
-        asset_id: str,
-        root_ids: Iterable[str] | None = None,
-        *,
-        root_id: str | None = None,
+        self, asset_kind: str, asset_id: str, root_ids: Iterable[str] | None = None, *, root_id: str | None = None
     ) -> dict[str, Any] | None:
         if root_id:
             if root_id == _LEGACY_PUBLISH_ROOT_ID:
                 return None
             return self.get_record(asset_kind, root_id, asset_id)
-        data = self._load_raw()
-        records = data.get("records", {})
+        records = self._load_raw().get("records", {})
         roots = list(root_ids) if root_ids is not None else None
-        if roots:
-            for root_id in roots:
-                if root_id == _LEGACY_PUBLISH_ROOT_ID:
-                    continue
-                rec = records.get(self._key(asset_kind, root_id, asset_id))
-                if isinstance(rec, dict):
-                    return copy.deepcopy(rec)
-        matches: list[dict[str, Any]] = []
-        for key, rec in records.items():
-            if not isinstance(rec, dict):
+        for candidate in roots or ():
+            if candidate == _LEGACY_PUBLISH_ROOT_ID:
                 continue
-            if rec.get("asset_kind") != asset_kind or rec.get("asset_id") != asset_id:
-                continue
-            if rec.get("root_id") == _LEGACY_PUBLISH_ROOT_ID:
-                continue
-            if roots is not None and rec.get("root_id") not in roots:
-                continue
-            matches.append(rec)
+            rec = records.get(self._key(asset_kind, candidate, asset_id))
+            if isinstance(rec, dict):
+                return copy.deepcopy(rec)
+        matches = [
+            rec for rec in records.values()
+            if isinstance(rec, dict) and rec.get("asset_kind") == asset_kind and rec.get("asset_id") == asset_id
+            and rec.get("root_id") != _LEGACY_PUBLISH_ROOT_ID and (roots is None or rec.get("root_id") in roots)
+        ]
         if not matches:
             return None
-        matches.sort(key=lambda rec: str(rec.get("updated_at") or ""), reverse=True)
-        return copy.deepcopy(matches[0])
+        return copy.deepcopy(max(matches, key=lambda rec: str(rec.get("updated_at") or "")))
 
-    def upsert_record(
-        self, asset_kind: str, root_id: str, asset_id: str, fields: Mapping[str, Any]
-    ) -> dict[str, Any]:
+    @staticmethod
+    def _merge_fields(existing: Mapping[str, Any], fields: Mapping[str, Any], asset_kind: str, root_id: str, asset_id: str, *, now: str | None = None) -> dict[str, Any]:
+        record = {**dict(existing), **dict(fields), "asset_kind": asset_kind, "root_id": root_id, "asset_id": asset_id, "updated_at": now or _now_iso()}
+        record.setdefault("created_at", record["updated_at"])
+        return record
+
+    def upsert_record(self, asset_kind: str, root_id: str, asset_id: str, fields: Mapping[str, Any]) -> dict[str, Any]:
         key = self._key(asset_kind, root_id, asset_id)
 
         def _apply(data: dict[str, Any]) -> dict[str, Any]:
             records = data.setdefault("records", {})
             existing = records.get(key) if isinstance(records.get(key), dict) else {}
-            now = _now_iso()
-            record = {
-                **existing,
-                **dict(fields),
-                "asset_kind": asset_kind,
-                "root_id": root_id,
-                "asset_id": asset_id,
-                "updated_at": now,
-            }
-            record.setdefault("created_at", now)
-            records[key] = record
-            return copy.deepcopy(record)
+            records[key] = self._merge_fields(existing, fields, asset_kind, root_id, asset_id)
+            return copy.deepcopy(records[key])
 
         return self._mutate(_apply)
-
-    def update_if_hash_matches(
-        self,
-        asset_kind: str,
-        root_id: str,
-        asset_id: str,
-        expected_hash: str,
-        fields: Mapping[str, Any],
-    ) -> bool:
-        key = self._key(asset_kind, root_id, asset_id)
-
-        def _apply(data: dict[str, Any]) -> bool:
-            records = data.setdefault("records", {})
-            existing = records.get(key)
-            if not isinstance(existing, dict) or existing.get("content_hash") != expected_hash:
-                return False
-            record = {
-                **existing,
-                **dict(fields),
-                "asset_kind": asset_kind,
-                "root_id": root_id,
-                "asset_id": asset_id,
-                "updated_at": _now_iso(),
-            }
-            records[key] = record
-            return True
-
-        return bool(self._mutate(_apply))
 
     def update_batch(self, mutator: Callable[[dict[str, Any]], Any]) -> Any:
         """Run one atomic read-modify-write transaction over the whole ledger."""
@@ -626,19 +462,13 @@ class ScanLedger:
         return self._mutate(mutator)
 
     def has_legacy_publish_records(self) -> bool:
-        """Read-only check so startup cleanup does not write the ledger when clean."""
-
         records = self._load_raw().get("records")
-        if not isinstance(records, dict):
-            return False
-        return any(
+        return isinstance(records, dict) and any(
             isinstance(rec, dict) and rec.get("root_id") == _LEGACY_PUBLISH_ROOT_ID
             for rec in records.values()
         )
 
     def purge_legacy_publish_records(self, *, timeout: float = 30.0) -> int:
-        """Remove legacy publish-scan records (publish review now belongs to SkillHub)."""
-
         if not self.has_legacy_publish_records():
             return 0
 
@@ -646,11 +476,7 @@ class ScanLedger:
             records = data.get("records")
             if not isinstance(records, dict):
                 return 0
-            legacy = [
-                key
-                for key, rec in records.items()
-                if isinstance(rec, dict) and rec.get("root_id") == _LEGACY_PUBLISH_ROOT_ID
-            ]
+            legacy = [key for key, rec in records.items() if isinstance(rec, dict) and rec.get("root_id") == _LEGACY_PUBLISH_ROOT_ID]
             for key in legacy:
                 records.pop(key, None)
             return len(legacy)
@@ -661,10 +487,7 @@ class ScanLedger:
         return root_id in self._load_raw().get("roots", {})
 
     def mark_root_initialized(self, root_id: str) -> None:
-        def _apply(data: dict[str, Any]) -> None:
-            data.setdefault("roots", {})[root_id] = {"initialized_at": _now_iso()}
-
-        self._mutate(_apply)
+        self._mutate(lambda data: data.setdefault("roots", {}).__setitem__(root_id, {"initialized_at": _now_iso()}))
 
 
 # ── Configuration ───────────────────────────────────────────────────────────
@@ -702,59 +525,43 @@ def _read_asset_scan_section() -> dict[str, Any]:
     section = raw.get("asset_scan")
     if isinstance(section, dict):
         return section
-    # config.yaml may nest feature switches under ``features``.
     features = raw.get("features")
-    if isinstance(features, dict) and isinstance(features.get("asset_scan"), dict):
-        return features["asset_scan"]
-    return {}
+    return features["asset_scan"] if isinstance(features, dict) and isinstance(features.get("asset_scan"), dict) else {}
 
 
-def _env_float(name: str, default: float, minimum: float = 0.01) -> float:
+def _env_num(name: str, default: float, cast: Callable[[str], Any], minimum: float) -> Any:
     raw = os.getenv(name, "").strip()
     if not raw:
         return default
     try:
-        value = float(raw)
+        value = cast(raw)
     except ValueError:
         return default
     return value if value >= minimum else default
 
 
-def _section_or_env_float(section: Mapping[str, Any], key: str, env: str, default: float) -> float:
+def _section_or_env(
+    section: Mapping[str, Any], key: str, env: str, default: Any, cast: Callable[[Any], Any], minimum: float
+) -> Any:
     raw = section.get(key)
     if raw is not None and not os.getenv(env, "").strip():
         try:
-            value = float(raw)
+            value = cast(raw)
+            if value >= minimum:
+                return value
         except (TypeError, ValueError):
-            value = default
-        if value >= 0.01:
-            return value
-    return _env_float(env, default)
+            pass
+    return _env_num(env, default, cast, minimum)
 
 
-def _section_or_env_int(
-    section: Mapping[str, Any], key: str, env: str, default: int, minimum: int = 1
-) -> int:
+def _section_positive_int(section: Mapping[str, Any], key: str, default: int) -> int:
     raw = section.get(key)
-    if raw is not None and not os.getenv(env, "").strip():
-        try:
-            value = int(raw)
-        except (TypeError, ValueError):
-            value = default
-        if value >= minimum:
-            return value
-    return _env_int(env, default, minimum)
-
-
-def _env_int(name: str, default: int, minimum: int = 1) -> int:
-    raw = os.getenv(name, "").strip()
     if not raw:
         return default
     try:
-        value = int(raw)
-    except ValueError:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
         return default
-    return value if value >= minimum else default
 
 
 def resolve_scan_config() -> ScanConfig:
@@ -770,55 +577,33 @@ def resolve_scan_config() -> ScanConfig:
     else:
         requested = agentos
     enabled = bool(requested and agentos)
-    effective = "monitor" if enabled else "off"
     url = str(
-        os.getenv("JIUWENSWARM_SKILLSCAN_URL", "")
-        or os.getenv("SKILLSCAN_URL", "")
-        or section.get("skillscan_url", "")
+        os.getenv("JIUWENSWARM_SKILLSCAN_URL", "") or os.getenv("SKILLSCAN_URL", "") or section.get("skillscan_url", "")
     ).strip()
     token = str(
-        os.getenv("JIUWENSWARM_SKILLSCAN_TOKEN", "")
-        or os.getenv("SKILLSCAN_TOKEN", "")
-        or section.get("skillscan_token", "")
+        os.getenv("JIUWENSWARM_SKILLSCAN_TOKEN", "") or os.getenv("SKILLSCAN_TOKEN", "") or section.get("skillscan_token", "")
     ).strip()
-    max_bytes = section.get("max_archive_bytes")
-    try:
-        max_bytes_int = int(max_bytes) if max_bytes else DEFAULT_MAX_ARCHIVE_BYTES
-    except (TypeError, ValueError):
-        max_bytes_int = DEFAULT_MAX_ARCHIVE_BYTES
-    max_members = section.get("max_members")
-    try:
-        max_members_int = int(max_members) if max_members else DEFAULT_MAX_MEMBERS
-    except (TypeError, ValueError):
-        max_members_int = DEFAULT_MAX_MEMBERS
+    retry_base = _env_num("JIUWENSWARM_ASSET_SCAN_RETRY_BASE", DEFAULT_RETRY_BASE_SECONDS, float, 0.01)
     return ScanConfig(
         requested=requested,
         enabled=enabled,
-        effective=effective,
+        effective="monitor" if enabled else "off",
         skillscan_url=url,
         skillscan_token=token,
-        interval_seconds=_env_float("JIUWENSWARM_ASSET_SCAN_INTERVAL_SECONDS", DEFAULT_SCAN_INTERVAL_SECONDS, 0.05),
-        poll_interval_seconds=_env_float("JIUWENSWARM_ASSET_SCAN_POLL_INTERVAL", DEFAULT_POLL_INTERVAL_SECONDS),
-        timeout_seconds=_env_float("JIUWENSWARM_ASSET_SCAN_TIMEOUT", DEFAULT_SCAN_TIMEOUT_SECONDS, 0.1),
-        max_archive_bytes=max(1, max_bytes_int),
-        max_members=max(1, max_members_int),
-        retry_base_seconds=_env_float("JIUWENSWARM_ASSET_SCAN_RETRY_BASE", DEFAULT_RETRY_BASE_SECONDS),
-        retry_max_seconds=max(
-            _env_float("JIUWENSWARM_ASSET_SCAN_RETRY_BASE", DEFAULT_RETRY_BASE_SECONDS),
-            _env_float("JIUWENSWARM_ASSET_SCAN_RETRY_MAX", DEFAULT_RETRY_MAX_SECONDS),
+        interval_seconds=_env_num("JIUWENSWARM_ASSET_SCAN_INTERVAL_SECONDS", DEFAULT_SCAN_INTERVAL_SECONDS, float, 0.05),
+        poll_interval_seconds=_env_num("JIUWENSWARM_ASSET_SCAN_POLL_INTERVAL", DEFAULT_POLL_INTERVAL_SECONDS, float, 0.01),
+        timeout_seconds=_env_num("JIUWENSWARM_ASSET_SCAN_TIMEOUT", DEFAULT_SCAN_TIMEOUT_SECONDS, float, 0.1),
+        max_archive_bytes=_section_positive_int(section, "max_archive_bytes", DEFAULT_MAX_ARCHIVE_BYTES),
+        max_members=_section_positive_int(section, "max_members", DEFAULT_MAX_MEMBERS),
+        retry_base_seconds=retry_base,
+        retry_max_seconds=max(retry_base, _env_num("JIUWENSWARM_ASSET_SCAN_RETRY_MAX", DEFAULT_RETRY_MAX_SECONDS, float, 0.01)),
+        retry_max_attempts=_env_num("JIUWENSWARM_ASSET_SCAN_RETRY_MAX_ATTEMPTS", DEFAULT_RETRY_MAX_ATTEMPTS, int, 1),
+        max_inflight_scans=_section_or_env(section, "max_inflight_scans", "JIUWENSWARM_ASSET_SCAN_MAX_INFLIGHT", DEFAULT_MAX_INFLIGHT_SCANS, int, 1),
+        retry_unavailable_base_seconds=_section_or_env(
+            section, "retry_unavailable_base_seconds", "JIUWENSWARM_ASSET_SCAN_UNAVAILABLE_RETRY_BASE", DEFAULT_UNAVAILABLE_RETRY_BASE_SECONDS, float, 0.01
         ),
-        retry_max_attempts=_env_int("JIUWENSWARM_ASSET_SCAN_RETRY_MAX_ATTEMPTS", DEFAULT_RETRY_MAX_ATTEMPTS),
-        max_inflight_scans=_section_or_env_int(
-            section, "max_inflight_scans", "JIUWENSWARM_ASSET_SCAN_MAX_INFLIGHT", DEFAULT_MAX_INFLIGHT_SCANS
-        ),
-        retry_unavailable_base_seconds=_section_or_env_float(
-            section, "retry_unavailable_base_seconds", "JIUWENSWARM_ASSET_SCAN_UNAVAILABLE_RETRY_BASE", DEFAULT_UNAVAILABLE_RETRY_BASE_SECONDS
-        ),
-        hash_probe_seconds=_section_or_env_float(
-            section,
-            "hash_probe_seconds",
-            "JIUWENSWARM_ASSET_SCAN_HASH_PROBE_SECONDS",
-            DEFAULT_HASH_PROBE_SECONDS,
+        hash_probe_seconds=_section_or_env(
+            section, "hash_probe_seconds", "JIUWENSWARM_ASSET_SCAN_HASH_PROBE_SECONDS", DEFAULT_HASH_PROBE_SECONDS, float, 0.01
         ),
     )
 
@@ -851,29 +636,46 @@ def _skill_kind(skill_dir: Path) -> str:
     try:
         from jiuwenswarm.server.runtime.skill.skill_type import SKILL_TYPE_SWARM, detect_skill_type
 
-        if detect_skill_type(skill_dir) == SKILL_TYPE_SWARM:
-            return ASSET_KIND_SWARMSKILL
+        return ASSET_KIND_SWARMSKILL if detect_skill_type(skill_dir) == SKILL_TYPE_SWARM else ASSET_KIND_SKILL
     except Exception:  # noqa: BLE001
-        pass
-    return ASSET_KIND_SKILL
+        return ASSET_KIND_SKILL
 
 
 def _has_skill_doc(directory: Path) -> bool:
     return (directory / "SKILL.md").is_file() or (directory / "skill.md").is_file()
 
 
+def _child_dirs(path: Path):
+    for child in sorted(path.iterdir(), key=lambda p: p.name):
+        if child.name.startswith((".", "_")) or child.is_symlink() or not child.is_dir():
+            continue
+        yield child
+
+
+def _skill_asset(
+    root: RootSpec, path: Path, asset_id: str, *, parent_id: str = "", parent_kind: str = ""
+) -> DiscoveredAsset:
+    return DiscoveredAsset(
+        asset_kind=_skill_kind(path),
+        root_id=root.root_id,
+        asset_id=asset_id,
+        name=path.name,
+        path=path,
+        scan_profile=PROFILE_SKILL_V1,
+        target_kind="skill",
+        parent_asset_id=parent_id,
+        parent_asset_kind=parent_kind,
+    )
+
+
 def _project_roots() -> list[RootSpec]:
     try:
-        from jiuwenswarm.common.paths import (
-            PROJECT_SKILL_DIR_NAMES,
-            get_default_project_workspace_dir,
-        )
+        from jiuwenswarm.common.paths import PROJECT_SKILL_DIR_NAMES, get_default_project_workspace_dir
     except Exception:  # noqa: BLE001
         return []
     candidates: list[tuple[str, Path]] = []
     try:
-        project_root = get_default_project_workspace_dir()
-        candidates.append(("default", Path(project_root)))
+        candidates.append(("default", Path(get_default_project_workspace_dir())))
     except Exception:  # noqa: BLE001
         pass
     for index, raw in enumerate(
@@ -881,21 +683,17 @@ def _project_roots() -> list[RootSpec]:
     ):
         if raw:
             candidates.append((f"env{index}", Path(raw).expanduser()))
-    # Registered projects may live outside the default projects root; their
-    # ``<project>/.agents/skills`` / ``<project>/.claude/skills`` directories are
-    # real skill roots loaded by interface_deep.py.  Include every visible
-    # project directory (and additional dirs) so those roots are tracked too.
+    # Registered projects may live outside the default projects root; include
+    # their .agents/skills and .claude/skills roots loaded by interface_deep.py.
     try:
         from jiuwenswarm.server.runtime.session.project_store import list_projects
 
         for project in list_projects():
             project_id = str(getattr(project, "project_id", "") or "project")
-            project_dirs = [getattr(project, "project_dir", "")]
-            project_dirs.extend(getattr(project, "additional_dirs", []) or [])
-            for dir_index, raw_dir in enumerate(project_dirs):
-                text = str(raw_dir or "").strip()
-                if text:
-                    candidates.append((f"project:{project_id}:{dir_index}", Path(text)))
+            dirs = [getattr(project, "project_dir", ""), *(getattr(project, "additional_dirs", []) or [])]
+            for dir_index, raw_dir in enumerate(dirs):
+                if str(raw_dir or "").strip():
+                    candidates.append((f"project:{project_id}:{dir_index}", Path(str(raw_dir).strip())))
     except Exception:  # noqa: BLE001 - optional project index
         logger.debug("[asset-scan] project registry not available", exc_info=True)
     roots: list[RootSpec] = []
@@ -904,23 +702,16 @@ def _project_roots() -> list[RootSpec]:
         for rel_parts in PROJECT_SKILL_DIR_NAMES:
             rel = "/".join(rel_parts)
             key = (str(project_dir.resolve(strict=False)), rel)
-            if key in seen:
-                continue
-            seen.add(key)
-            roots.append(
-                RootSpec(
-                    root_id=f"project_skills:{label}:{rel}",
-                    path=project_dir.joinpath(*rel_parts),
-                    mode="skill_dirs",
+            if key not in seen:
+                seen.add(key)
+                roots.append(
+                    RootSpec(f"project_skills:{label}:{rel}", project_dir.joinpath(*rel_parts), "skill_dirs")
                 )
-            )
     return roots
 
 
 def skill_scan_root_ids() -> tuple[str, ...]:
-    """All root ids that may hold skill-family records for API lookup."""
-
-    ids: list[str] = ["agent_skills", "mcp_bundled_skills"]
+    ids = ["agent_skills", "mcp_bundled_skills"]
     try:
         for root in _project_roots():
             if root.mode == "skill_dirs" and root.root_id not in ids:
@@ -931,23 +722,19 @@ def skill_scan_root_ids() -> tuple[str, ...]:
 
 
 def discover_roots() -> list[RootSpec]:
-    """Return the canonical asset roots covered by monitor Phase 1."""
-
     roots: list[RootSpec] = []
     try:
         from jiuwenswarm.common.paths import get_agent_skills_dir, get_workspace_dir
 
         workspace = Path(get_workspace_dir())
-        roots.append(RootSpec("agent_skills", Path(get_agent_skills_dir()), "skill_dirs"))
-        roots.append(RootSpec("mcp_bundled_skills", workspace / "mcp" / "skills", "mcp_skill_dirs"))
         mcp_root = workspace / "mcp"
-        roots.extend(
-            [
-                RootSpec("mcp.builtin", mcp_root / "mcp_builtins", "mcp_package_dirs", ASSET_KIND_AGENT_MCP),
-                RootSpec("mcp.hub", mcp_root / "mcp_hub", "mcp_package_dirs", ASSET_KIND_AGENT_MCP),
-                RootSpec("mcp.local", mcp_root / "mcp_local", "mcp_package_dirs", ASSET_KIND_AGENT_MCP),
-            ]
-        )
+        roots = [
+            RootSpec("agent_skills", Path(get_agent_skills_dir()), "skill_dirs"),
+            RootSpec("mcp_bundled_skills", mcp_root / "skills", "mcp_skill_dirs"),
+            RootSpec("mcp.builtin", mcp_root / "mcp_builtins", "mcp_package_dirs", ASSET_KIND_AGENT_MCP),
+            RootSpec("mcp.hub", mcp_root / "mcp_hub", "mcp_package_dirs", ASSET_KIND_AGENT_MCP),
+            RootSpec("mcp.local", mcp_root / "mcp_local", "mcp_package_dirs", ASSET_KIND_AGENT_MCP),
+        ]
     except Exception:  # noqa: BLE001
         logger.warning("[asset-scan] default root discovery failed", exc_info=True)
     roots.extend(_project_roots())
@@ -961,80 +748,27 @@ def _mcp_package_dir(directory: Path) -> bool:
 
 
 def discover_assets(root: RootSpec) -> list[DiscoveredAsset]:
-    """Enumerate assets under one root without following symlinks."""
-
     path = Path(root.path)
     if not path.is_dir() or path.is_symlink():
         return []
     assets: list[DiscoveredAsset] = []
-    if root.mode == "skill_dirs":
-        for child in sorted(path.iterdir(), key=lambda p: p.name):
-            if child.name.startswith(".") or child.name.startswith("_"):
-                continue
-            if child.is_symlink() or not child.is_dir():
-                continue
-            # Narrowed Phase 1: do not add special skillpack member/thin-pack
-            # scanning. A pack directory that already carries SKILL.md is covered
-            # naturally by the regular skill list/scan channel; container packs
-            # without a root skill document are left alone for now.
-            if not _has_skill_doc(child):
-                continue
-            kind = _skill_kind(child)
-            assets.append(
-                DiscoveredAsset(
-                    asset_kind=kind,
-                    root_id=root.root_id,
-                    asset_id=child.name,
-                    name=child.name,
-                    path=child,
-                    scan_profile=PROFILE_SKILL_V1,
-                    target_kind="skill",
-                )
-            )
-        return assets
-    if root.mode == "mcp_skill_dirs":
-        for child in sorted(path.iterdir(), key=lambda p: p.name):
-            if child.name.startswith(".") or child.name.startswith("_") or child.is_symlink() or not child.is_dir():
-                continue
+    for child in _child_dirs(path):
+        if root.mode == "skill_dirs":
+            # Phase 1 only: container packs without a root skill document are ignored.
             if _has_skill_doc(child):
-                assets.append(
-                    DiscoveredAsset(
-                        asset_kind=_skill_kind(child),
-                        root_id=root.root_id,
-                        asset_id=child.name,
-                        name=child.name,
-                        path=child,
-                        scan_profile=PROFILE_SKILL_V1,
-                        target_kind="skill",
+                assets.append(_skill_asset(root, child, child.name))
+        elif root.mode == "mcp_skill_dirs":
+            if _has_skill_doc(child):
+                assets.append(_skill_asset(root, child, child.name))
+                continue
+            for member in _child_dirs(child):
+                if _has_skill_doc(member):
+                    assets.append(
+                        _skill_asset(
+                            root, member, f"{child.name}:{member.name}", parent_id=child.name, parent_kind=ASSET_KIND_AGENT_MCP
+                        )
                     )
-                )
-                continue
-            # Bundled skills live under <workspace>/mcp/skills/<mcp>/<skill>/.
-            for member in sorted(child.iterdir(), key=lambda p: p.name):
-                if member.name.startswith(".") or member.name.startswith("_") or member.is_symlink():
-                    continue
-                if not member.is_dir() or not _has_skill_doc(member):
-                    continue
-                assets.append(
-                    DiscoveredAsset(
-                        asset_kind=_skill_kind(member),
-                        root_id=root.root_id,
-                        asset_id=f"{child.name}:{member.name}",
-                        name=member.name,
-                        path=member,
-                        scan_profile=PROFILE_SKILL_V1,
-                        target_kind="skill",
-                        parent_asset_id=child.name,
-                        parent_asset_kind=ASSET_KIND_AGENT_MCP,
-                    )
-                )
-        return assets
-    if root.mode == "mcp_package_dirs":
-        for child in sorted(path.iterdir(), key=lambda p: p.name):
-            if child.name.startswith(".") or child.name.startswith("_") or child.is_symlink():
-                continue
-            if not _mcp_package_dir(child):
-                continue
+        elif root.mode == "mcp_package_dirs" and _mcp_package_dir(child):
             assets.append(
                 DiscoveredAsset(
                     asset_kind=ASSET_KIND_AGENT_MCP,
@@ -1046,7 +780,6 @@ def discover_assets(root: RootSpec) -> list[DiscoveredAsset]:
                     target_kind="package",
                 )
             )
-        return assets
     return assets
 
 
@@ -1071,41 +804,15 @@ class RestScanError(RuntimeError):
 
 
 def _sanitized_env() -> dict[str, str]:
-    keep = {
-        "PATH",
-        "HOME",
-        "USERPROFILE",
-        "LANG",
-        "LC_ALL",
-        "PYTHONPATH",
-        "PYTHONHOME",
-        "VIRTUAL_ENV",
-        "SYSTEMROOT",
-        "TMPDIR",
-        "TEMP",
-        "TMP",
-    }
+    keep = {"PATH", "HOME", "USERPROFILE", "LANG", "LC_ALL", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP"}
     return {key: value for key, value in os.environ.items() if key.upper() in keep}
 
 
 def _extract_zip_to_dir(archive_bytes: bytes, dest: Path) -> None:
-    with zipfile.ZipFile(io.BytesIO(archive_bytes), "r") as zf:
-        infos = zf.infolist()
-        if len(infos) > DEFAULT_MAX_MEMBERS:
-            raise ScanLimitError("too_many_members")
-        for info in infos:
-            if info.is_dir():
-                continue
-            mode = (info.external_attr >> 16) & 0o170000
-            if mode == 0o120000:
-                raise SymlinkRejectedError(info.filename)
-            raw = info.filename.replace("\\", "/")
-            parts = [part for part in raw.split("/") if part not in {"", "."}]
-            if not parts or any(part == ".." for part in parts):
-                raise ValueError(f"unsafe archive member: {info.filename!r}")
-            target = dest.joinpath(*parts)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(zf.read(info))
+    for rel, data in _zip_members(archive_bytes):
+        target = dest.joinpath(*rel.split("/"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
 
 
 class SkillScanChannel:
@@ -1134,30 +841,22 @@ class SkillScanChannel:
 
     @staticmethod
     async def _terminate_process(proc: Any) -> None:
-        """Terminate the child's process group, escalate to kill, and reap it.
-
-        The group SIGKILL/taskkill escalation always runs — even if the leader
-        already exited (returncode set) — so SIGTERM-ignoring grandchildren that
-        keep the inherited pipes open cannot survive a CLI timeout.
-        """
-
+        """Terminate the child's process group, escalate to kill, and reap it."""
         if proc is None:
             return
         pid = getattr(proc, "pid", None)
-        is_posix = os.name != "nt"
+        posix = os.name != "nt"
         if proc.returncode is None:
             signalled = False
-            if is_posix and pid:
+            if posix and pid:
                 try:
                     os.killpg(int(pid), signal.SIGTERM)
                     signalled = True
-                except (ProcessLookupError, PermissionError, OSError):
-                    signalled = False
+                except OSError:
+                    pass
             if not signalled:
                 try:
                     proc.terminate()
-                except ProcessLookupError:
-                    pass
                 except Exception:  # noqa: BLE001
                     pass
             try:
@@ -1165,12 +864,13 @@ class SkillScanChannel:
             except Exception:  # noqa: BLE001
                 pass
         killed = False
-        if is_posix and pid:
+        if posix and pid:
             try:
+                # Always signal the group: grandchildren may outlive the leader.
                 os.killpg(int(pid), signal.SIGKILL)
                 killed = True
-            except (ProcessLookupError, PermissionError, OSError):
-                killed = False
+            except OSError:
+                pass
         elif os.name == "nt" and pid:
             try:
                 subprocess.run(
@@ -1182,19 +882,16 @@ class SkillScanChannel:
                 )
                 killed = True
             except Exception:  # noqa: BLE001
-                killed = False
+                pass
         if proc.returncode is None and not killed:
             try:
                 proc.kill()
-            except ProcessLookupError:
-                pass
             except Exception:  # noqa: BLE001
                 pass
         try:
             await asyncio.wait_for(proc.wait(), timeout=2.0)
         except Exception:  # noqa: BLE001
             pass
-        # Close pipe transports so no child keeps running on a deleted temp dir.
         transport = getattr(proc, "_transport", None)
         if transport is not None:
             try:
@@ -1206,42 +903,34 @@ class SkillScanChannel:
     def _endpoint(asset: DiscoveredAsset) -> str:
         return "/package-scans" if asset.target_kind == "package" else "/scans"
 
-    async def _scan_rest(
-        self, asset: DiscoveredAsset, archive_bytes: bytes, cfg: ScanConfig
-    ) -> ScannerOutcome:
+    @staticmethod
+    def _error_detail(response: Any) -> str:
+        try:
+            body = response.json()
+        except Exception:  # noqa: BLE001
+            return response.text[:200]
+        return str(body.get("detail") or body.get("error") or "") if isinstance(body, dict) else ""
+
+    async def _scan_rest(self, asset: DiscoveredAsset, archive_bytes: bytes, cfg: ScanConfig) -> ScannerOutcome:
         import httpx
 
         base = cfg.skillscan_url.rstrip("/")
         headers = {"Authorization": f"Bearer {cfg.skillscan_token}"} if cfg.skillscan_token else {}
-        endpoint = self._endpoint(asset)
         filename = f"{re.sub(r'[^A-Za-z0-9_.-]+', '_', asset.name) or 'asset'}.zip"
         timeout = httpx.Timeout(cfg.timeout_seconds, connect=min(10.0, cfg.timeout_seconds))
-        client_kwargs: dict[str, Any] = {"timeout": timeout, "headers": headers}
+        kwargs: dict[str, Any] = {"timeout": timeout, "headers": headers}
         if self._http_transport is not None:
-            client_kwargs["transport"] = self._http_transport
-        async with httpx.AsyncClient(**client_kwargs) as client:
+            kwargs["transport"] = self._http_transport
+        async with httpx.AsyncClient(**kwargs) as client:
             upload_timeout = httpx.Timeout(max(30.0, min(cfg.timeout_seconds, 120.0)), connect=min(10.0, cfg.timeout_seconds))
             try:
-                response = await client.post(
-                    f"{base}{endpoint}",
-                    files={"file": (filename, archive_bytes, "application/zip")},
-                    timeout=upload_timeout,
-                )
+                response = await client.post(f"{base}{self._endpoint(asset)}", files={"file": (filename, archive_bytes, "application/zip")}, timeout=upload_timeout)
             except httpx.RequestError as exc:
                 raise RestScanError(f"upload_failed: {exc}", fatal=False) from exc
             if response.status_code >= 400:
-                fatal = response.status_code in {400, 401, 403, 404, 413, 415, 422}
-                detail = ""
-                try:
-                    body = response.json()
-                    if isinstance(body, dict):
-                        detail = str(body.get("detail") or body.get("error") or "")
-                except Exception:  # noqa: BLE001
-                    detail = response.text[:200]
                 raise RestScanError(
-                    f"http_{response.status_code}: {detail}".strip(),
-                    status_code=response.status_code,
-                    fatal=fatal,
+                    f"http_{response.status_code}: {self._error_detail(response)}".strip(),
+                    status_code=response.status_code, fatal=response.status_code in {400, 401, 403, 404, 413, 415, 422},
                 )
             try:
                 created = response.json()
@@ -1250,12 +939,7 @@ class SkillScanChannel:
             if not isinstance(created, dict):
                 raise RestScanError("invalid_create_response", fatal=True)
             if created.get("risks") is not None or created.get("overall_risk_level") is not None:
-                return ScannerOutcome(
-                    source="rest",
-                    payload=created,
-                    scan_id=str(created.get("scan_id") or ""),
-                    flow_used=str(created.get("flow_used") or ""),
-                )
+                return ScannerOutcome(source="rest", payload=created, scan_id=str(created.get("scan_id") or ""), flow_used=str(created.get("flow_used") or ""))
             scan_id = str(created.get("scan_id") or "").strip()
             if not scan_id:
                 raise RestScanError("missing_scan_id", fatal=True)
@@ -1278,17 +962,11 @@ class SkillScanChannel:
                     raise RestScanError("invalid_poll_response", fatal=False)
                 if str(payload.get("status") or "").lower() == "running" and payload.get("risks") is None:
                     continue
-                return ScannerOutcome(
-                    source="rest",
-                    payload=payload,
-                    scan_id=scan_id,
-                    flow_used=str(payload.get("flow_used") or created.get("flow_used") or ""),
-                )
+                return ScannerOutcome(source="rest", payload=payload, scan_id=scan_id, flow_used=str(payload.get("flow_used") or created.get("flow_used") or ""))
 
     async def probe_cli(self) -> list[str] | None:
         if self._cli_probe_override is not None:
-            ok = bool(self._cli_probe_override())
-            if not ok:
+            if not self._cli_probe_override():
                 return None
             if self._cli_command_override is not None:
                 return list(self._cli_command_override)
@@ -1310,14 +988,7 @@ class SkillScanChannel:
             deadline = time.monotonic() + self._cli_probe_timeout
             try:
                 proc = await asyncio.wait_for(
-                    asyncio.create_subprocess_exec(
-                        *cmd,
-                        "--version",
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                        env=_sanitized_env(),
-                        **SkillScanChannel._spawn_group_kwargs(),
-                    ),
+                    asyncio.create_subprocess_exec(*cmd, "--version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_sanitized_env(), **self._spawn_group_kwargs()),
                     timeout=max(0.01, deadline - time.monotonic()),
                 )
                 await asyncio.wait_for(proc.wait(), timeout=max(0.01, deadline - time.monotonic()))
@@ -1333,9 +1004,7 @@ class SkillScanChannel:
         self._cli_probe_cache = (result, now)
         return result
 
-    async def _scan_cli(
-        self, asset: DiscoveredAsset, archive_bytes: bytes, cfg: ScanConfig
-    ) -> ScannerOutcome | None:
+    async def _scan_cli(self, asset: DiscoveredAsset, archive_bytes: bytes, cfg: ScanConfig) -> ScannerOutcome | None:
         cmd = await self.probe_cli()
         if not cmd:
             return None
@@ -1349,30 +1018,16 @@ class SkillScanChannel:
             subcommand = "package" if asset.target_kind == "package" else "skill"
             try:
                 proc = await asyncio.wait_for(
-                    asyncio.create_subprocess_exec(
-                        *cmd,
-                        subcommand,
-                        str(root),
-                        "--json",
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                        env=_sanitized_env(),
-                        **SkillScanChannel._spawn_group_kwargs(),
-                    ),
+                    asyncio.create_subprocess_exec(*cmd, subcommand, str(root), "--json", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_sanitized_env(), **self._spawn_group_kwargs()),
                     timeout=max(0.01, deadline - time.monotonic()),
                 )
-                stdout, stderr = await asyncio.wait_for(
-                    proc.communicate(),
-                    timeout=max(0.01, deadline - time.monotonic()),
-                )
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=max(0.01, deadline - time.monotonic()))
             except asyncio.TimeoutError as exc:
                 await self._terminate_process(proc)
                 proc = None
                 raise RuntimeError("cli_timeout") from exc
             if proc.returncode not in (0, 1):
-                raise RuntimeError(
-                    f"cli_exit_{proc.returncode}: {stderr.decode('utf-8', 'replace')[:200]}"
-                )
+                raise RuntimeError(f"cli_exit_{proc.returncode}: {stderr.decode('utf-8', 'replace')[:200]}")
             try:
                 payload = json.loads(stdout.decode("utf-8", "replace"))
             except ValueError as exc:
@@ -1385,9 +1040,7 @@ class SkillScanChannel:
                 await self._terminate_process(proc)
             shutil.rmtree(temp_dir, ignore_errors=True)
 
-    async def scan(
-        self, asset: DiscoveredAsset, archive_bytes: bytes, cfg: ScanConfig
-    ) -> ScannerOutcome:
+    async def scan(self, asset: DiscoveredAsset, archive_bytes: bytes, cfg: ScanConfig) -> ScannerOutcome:
         rest_error: RestScanError | None = None
         if cfg.skillscan_url:
             try:
@@ -1408,11 +1061,7 @@ class SkillScanChannel:
         if cli_outcome is not None:
             return cli_outcome
         if rest_error is not None:
-            return ScannerOutcome(
-                source="none",
-                error=str(rest_error),
-                unavailable=not rest_error.fatal,
-            )
+            return ScannerOutcome(source="none", error=str(rest_error), unavailable=not rest_error.fatal)
         return ScannerOutcome(source="none", error="skillscan_not_configured", unavailable=True)
 
 
@@ -1431,14 +1080,7 @@ def _walk_strings(value: Any) -> Iterable[str]:
 
 
 def _payload_warnings(payload: Mapping[str, Any]) -> list[str]:
-    """Collect structured stage warnings emitted by real skillscan results.
-
-    Real ``audit_log`` entries are :class:`AuditEvent` dicts with
-    ``event_type == "stage_warning"`` and their text in ``payload.warning``
-    (older flattened shapes use ``warning`` / ``message``).  Top-level
-    ``stage_warnings`` / ``warnings`` are also honored.
-    """
-
+    """Collect structured stage warnings from real skillscan result payloads."""
     warnings: list[str] = []
     audit = payload.get("audit_log")
     if isinstance(audit, list):
@@ -1450,8 +1092,7 @@ def _payload_warnings(payload: Mapping[str, Any]) -> list[str]:
                 continue
             text = event.get("warning") or event.get("message") or event.get("detail") or ""
             if not text and isinstance(event.get("payload"), Mapping):
-                inner = event["payload"]
-                text = inner.get("warning") or inner.get("message") or ""
+                text = event["payload"].get("warning") or event["payload"].get("message") or ""
             warnings.append(str(text or event))
     for key in ("stage_warnings", "warnings"):
         value = payload.get(key)
@@ -1470,20 +1111,13 @@ def _payload_warnings(payload: Mapping[str, Any]) -> list[str]:
 
 def has_no_llm_warning(payload: Mapping[str, Any]) -> bool:
     """Recognize skillscan's no-LLM degradation warning."""
-
     sources: list[Any] = [_payload_warnings(payload)]
-    for key in ("audit_log", "stage_warnings", "warnings"):
-        if key in payload:
-            sources.append(payload[key])
-    for text in _walk_strings(sources):
-        if _NO_LLM_RE.search(text):
-            return True
-    return False
+    sources.extend(payload[key] for key in ("audit_log", "stage_warnings", "warnings") if key in payload)
+    return any(_NO_LLM_RE.search(text) for text in _walk_strings(sources))
 
 
 def has_stage_warning(payload: Mapping[str, Any]) -> bool:
     """Any structured stage warning means coverage is incomplete (fail-closed)."""
-
     return bool(_payload_warnings(payload)) or has_no_llm_warning(payload)
 
 
@@ -1498,9 +1132,7 @@ def _max_risk(risks: list[dict[str, Any]]) -> str:
 
 def _normalize_overall_risk(raw: Any) -> str:
     text = str(raw or "").strip().lower()
-    if text in _RISK_SEVERITY:
-        return text
-    return "unknown"
+    return text if text in _RISK_SEVERITY else "unknown"
 
 
 def _summary_of_risks(risks: list[Any]) -> dict[str, Any]:
@@ -1512,34 +1144,12 @@ def _summary_of_risks(risks: list[Any]) -> dict[str, Any]:
         sev = str(item.get("severity") or "unknown").strip().lower() or "unknown"
         by_severity[sev] = by_severity.get(sev, 0) + 1
         if len(compact) < 20:
-            compact.append(
-                {
-                    "rule_id": str(item.get("rule_id") or "")[:160],
-                    "severity": sev,
-                    "risk_point": str(item.get("risk_point") or "")[:240],
-                    "file_path": str(item.get("file_path") or "")[:260],
-                    "line_number": item.get("line_number"),
-                }
-            )
+            compact.append({"rule_id": str(item.get("rule_id") or "")[:160], "severity": sev, "risk_point": str(item.get("risk_point") or "")[:240], "file_path": str(item.get("file_path") or "")[:260], "line_number": item.get("line_number")})
     return {"count": len(risks), "by_severity": by_severity, "risks": compact}
 
 
-def classify_scan_outcome(
-    asset: DiscoveredAsset,
-    outcome: ScannerOutcome,
-    cfg: ScanConfig,
-) -> dict[str, Any]:
-    """Map a raw skillscan result to fail-closed ledger fields.
-
-    The real skillscan contract (``ScanResult.status``) only emits
-    ``completed`` / ``failed`` — there is no ``passed`` status.  A clean
-    ``skill_v1`` result is only promoted to ``passed`` when the scanner
-    completed normally, reported ``overall_risk_level == "none"``, returned no
-    risks and emitted no no-LLM/degradation warning.  ``package_generic_v1``
-    clean results remain ``generic_observed`` / ``partial`` (the package flow
-    prompts are not yet typed for agent-mcp assurance).
-    """
-
+def classify_scan_outcome(asset: DiscoveredAsset, outcome: ScannerOutcome, cfg: ScanConfig) -> dict[str, Any]:
+    """Map a raw skillscan result to fail-closed ledger fields."""
     base: dict[str, Any] = {
         "scan_profile": asset.scan_profile,
         "scanner_source": outcome.source,
@@ -1553,35 +1163,18 @@ def classify_scan_outcome(
     if outcome.payload is None:
         status = "unavailable" if outcome.unavailable else "failed"
         reason = outcome.error or ("scanner_unavailable" if outcome.unavailable else "scan_failed")
-        return {**base, "status": status, "scan_reason": reason[:400], "coverage_level": "partial"}
-
+        return {**base, "status": status, "scan_reason": reason[:400]}
     payload = outcome.payload
     raw_status = str(payload.get("status") or "").strip().lower()
     raw_error = payload.get("error")
     audit_ref = str(payload.get("scan_id") or outcome.scan_id or "")
     flow_used = str(payload.get("flow_used") or outcome.flow_used or "")
+    out = {**base, "audit_ref": audit_ref, "flow_used": flow_used}
     if raw_status in {"failed", "error", "cancelled", "canceled"} or raw_error:
         reason = str(raw_error or payload.get("reason") or f"scanner_status_{raw_status or 'error'}")
-        return {
-            **base,
-            "status": "failed",
-            "scan_reason": reason[:400],
-            "risk_level": "unknown",
-            "coverage_level": "partial",
-            "audit_ref": audit_ref,
-            "flow_used": flow_used,
-        }
+        return {**out, "status": "failed", "scan_reason": reason[:400]}
     if raw_status != "completed":
-        return {
-            **base,
-            "status": "degraded",
-            "scan_reason": f"scanner_status_unrecognized:{raw_status or 'missing'}",
-            "risk_level": "unknown",
-            "coverage_level": "partial",
-            "audit_ref": audit_ref,
-            "flow_used": flow_used,
-        }
-
+        return {**out, "status": "degraded", "scan_reason": f"scanner_status_unrecognized:{raw_status or 'missing'}"}
     risks_raw = payload.get("risks")
     risks = [item for item in risks_raw if isinstance(item, Mapping)] if isinstance(risks_raw, list) else []
     overall = _normalize_overall_risk(payload.get("overall_risk_level"))
@@ -1594,83 +1187,47 @@ def classify_scan_outcome(
     cli_missing_audit = outcome.source == "cli" and not isinstance(payload.get("audit_log"), list)
     degraded_reason = "llm_degraded_no_llm_warning" if no_llm else "scanner_stage_warning"
     summary = _summary_of_risks(risks)
-
     if risks or overall in _FINDING_SEVERITIES:
         return {
-            **base,
+            **out,
             "status": "finding_present",
             "scan_reason": "findings_present",
             "risk_level": overall if overall in _RISK_SEVERITY else _max_risk(risks),
             "findings_summary": summary,
             "coverage_level": "partial" if (any_warning or cli_missing_audit) else "full_for_profile",
-            "audit_ref": audit_ref,
-            "flow_used": flow_used,
         }
     if any_warning:
-        return {
-            **base,
-            "status": "degraded",
-            "scan_reason": degraded_reason,
-            "risk_level": "unknown",
-            "findings_summary": summary,
-            "coverage_level": "partial",
-            "audit_ref": audit_ref,
-            "flow_used": flow_used,
-        }
+        return {**out, "status": "degraded", "scan_reason": degraded_reason, "findings_summary": summary}
     if overall == "unknown":
-        return {
-            **base,
-            "status": "degraded",
-            "scan_reason": "overall_risk_unknown",
-            "risk_level": "unknown",
-            "findings_summary": summary,
-            "coverage_level": "partial",
-            "audit_ref": audit_ref,
-            "flow_used": flow_used,
-        }
+        return {**out, "status": "degraded", "scan_reason": "overall_risk_unknown", "findings_summary": summary}
     if overall in {"none", "info"}:
         if overall == "none" and asset.scan_profile == PROFILE_SKILL_V1 and not cli_missing_audit:
             return {
-                **base,
+                **out,
                 "status": "passed",
                 "scan_reason": "scanner_explicit_passed",
                 "risk_level": "none",
                 "findings_summary": summary,
                 "coverage_level": "full_for_profile",
-                "audit_ref": audit_ref,
-                "flow_used": flow_used,
             }
         if overall == "none" and cli_missing_audit:
             return {
-                **base,
+                **out,
                 "status": "generic_observed",
                 "scan_reason": "cli_missing_audit_log",
                 "risk_level": "none",
                 "findings_summary": summary,
                 "coverage_level": "partial",
-                "audit_ref": audit_ref,
-                "flow_used": flow_used,
             }
         return {
-            **base,
+            **out,
             "status": "generic_observed",
             "scan_reason": "overall_risk_none_not_passed" if overall == "none" else "risk_info_observed",
             "risk_level": overall,
             "findings_summary": summary,
             "coverage_level": "partial",
-            "audit_ref": audit_ref,
-            "flow_used": flow_used,
         }
-    return {
-        **base,
-        "status": "degraded",
-        "scan_reason": f"unrecognized_overall_risk:{overall}",
-        "risk_level": "unknown",
-        "findings_summary": summary,
-        "coverage_level": "partial",
-        "audit_ref": audit_ref,
-        "flow_used": flow_used,
-    }
+    return {**out, "status": "degraded", "scan_reason": f"unrecognized_overall_risk:{overall}", "findings_summary": summary}
 
 
 # ── Service (reconciler + async scan queue) ─────────────────────────────────
@@ -1691,20 +1248,15 @@ def _retry_delay(cfg: ScanConfig, attempt: int, status: str = "failed") -> float
     base = float(cfg.retry_base_seconds)
     if status == "unavailable":
         base = max(base, float(cfg.retry_unavailable_base_seconds))
-    cap = max(base, float(cfg.retry_max_seconds))
     if base <= 0:
         return 0.0
-    exponent = max(0, int(attempt) - 1)
-    return min(cap, base * (2 ** exponent))
+    return min(max(base, float(cfg.retry_max_seconds)), base * (2 ** max(0, int(attempt) - 1)))
 
 
 def _retry_due(record: Mapping[str, Any], now: float, cfg: ScanConfig) -> bool:
-    if str(record.get("status") or "") not in _RETRYABLE_STATUSES:
+    if str(record.get("status") or "") not in _RETRYABLE_STATUSES or record.get("retry_exhausted"):
         return False
-    if record.get("retry_exhausted"):
-        return False
-    attempts = int(record.get("retry_count") or 0)
-    if attempts >= max(1, int(cfg.retry_max_attempts)):
+    if int(record.get("retry_count") or 0) >= max(1, int(cfg.retry_max_attempts)):
         return False
     try:
         next_ts = float(record.get("next_retry_at_ts") or 0.0)
@@ -1715,25 +1267,15 @@ def _retry_due(record: Mapping[str, Any], now: float, cfg: ScanConfig) -> bool:
 
 def _retry_reset_allowed(record: Mapping[str, Any], cfg: ScanConfig, cfg_key: str, boot_id: str) -> bool:
     """Allow an exhausted retry to restart after scanner config change or restart."""
-
     if not record.get("retry_exhausted"):
         return False
-    stored_cfg_key = record.get("scanner_config_key")
-    if stored_cfg_key is not None and str(stored_cfg_key) != cfg_key:
-        return True
-    stored_boot = record.get("retry_boot_id")
-    if stored_boot is not None and str(stored_boot) != boot_id:
-        return True
-    return False
+    cfg_changed = record.get("scanner_config_key") is not None and str(record["scanner_config_key"]) != cfg_key
+    boot_changed = record.get("retry_boot_id") is not None and str(record["retry_boot_id"]) != boot_id
+    return cfg_changed or boot_changed
 
 
-def _non_retryable_fields(retry_count: int = 0) -> dict[str, Any]:
-    return {
-        "retry_count": max(0, int(retry_count)),
-        "retry_exhausted": True,
-        "next_retry_at": "",
-        "next_retry_at_ts": 0.0,
-    }
+def _no_retry_fields(retry_count: int = 0) -> dict[str, Any]:
+    return {"retry_count": max(0, int(retry_count)), "retry_exhausted": True, "next_retry_at": "", "next_retry_at_ts": 0.0}
 
 
 def _completion_retry_fields(
@@ -1745,32 +1287,31 @@ def _completion_retry_fields(
     boot_id: str = "",
     retryable: bool = True,
 ) -> dict[str, Any]:
-    if status in _RETRYABLE_STATUSES:
-        if not retryable:
-            return _non_retryable_fields(retry_count_before)
-        count = max(0, int(retry_count_before)) + 1
-        if count >= max(1, int(cfg.retry_max_attempts)):
-            return {
-                "retry_count": count,
-                "retry_exhausted": True,
-                "next_retry_at": "",
-                "next_retry_at_ts": 0.0,
-                **({"retry_boot_id": boot_id} if boot_id else {}),
-            }
-        now_ts = time.time() if now is None else float(now)
-        next_ts = now_ts + _retry_delay(cfg, count, status)
+    if status not in _RETRYABLE_STATUSES:
         return {
-            "retry_count": count,
+            "retry_count": 0,
             "retry_exhausted": False,
-            "next_retry_at": _iso_from_ts(next_ts),
-            "next_retry_at_ts": next_ts,
+            "next_retry_at": "",
+            "next_retry_at_ts": 0.0,
             **({"retry_boot_id": boot_id} if boot_id else {}),
         }
+    if not retryable:
+        return _no_retry_fields(retry_count_before)
+    count = max(0, int(retry_count_before)) + 1
+    if count >= max(1, int(cfg.retry_max_attempts)):
+        return {
+            "retry_count": count,
+            "retry_exhausted": True,
+            "next_retry_at": "",
+            "next_retry_at_ts": 0.0,
+            **({"retry_boot_id": boot_id} if boot_id else {}),
+        }
+    next_ts = (time.time() if now is None else float(now)) + _retry_delay(cfg, count, status)
     return {
-        "retry_count": 0,
+        "retry_count": count,
         "retry_exhausted": False,
-        "next_retry_at": "",
-        "next_retry_at_ts": 0.0,
+        "next_retry_at": _iso_from_ts(next_ts),
+        "next_retry_at_ts": next_ts,
         **({"retry_boot_id": boot_id} if boot_id else {}),
     }
 
@@ -1823,26 +1364,20 @@ class AssetScanService:
     def config(self) -> ScanConfig:
         return self._config_resolver()
 
+    def _asset_key(self, asset: DiscoveredAsset) -> str:
+        return self.ledger._key(asset.asset_kind, asset.root_id, asset.asset_id)
+
     # ── coalesced ledger updates for scan results ──────────────────────────
 
-    def _queue_update(
-        self,
-        asset_kind: str,
-        root_id: str,
-        asset_id: str,
-        expected_hash: str,
-        fields: Mapping[str, Any],
-    ) -> None:
+    def _queue_update(self, asset_kind: str, root_id: str, asset_id: str, expected_hash: str, fields: Mapping[str, Any]) -> None:
         self._pending_updates.append((asset_kind, root_id, asset_id, expected_hash, dict(fields)))
-        task = self._flush_task
-        if task is None or task.done():
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                return
-            self._flush_task = loop.create_task(
-                self._debounced_flush(), name="asset-scan-ledger-flush"
-            )
+        if self._flush_task is not None and not self._flush_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._flush_task = loop.create_task(self._debounced_flush(), name="asset-scan-ledger-flush")
 
     async def _debounced_flush(self) -> None:
         try:
@@ -1856,10 +1391,7 @@ class AssetScanService:
                     raise
                 except Exception:  # noqa: BLE001 - keep the batch queued for retry
                     failures += 1
-                    logger.warning(
-                        "[asset-scan] ledger flush failed; batch kept for retry",
-                        exc_info=True,
-                    )
+                    logger.warning("[asset-scan] ledger flush failed; batch kept for retry", exc_info=True)
                     await asyncio.sleep(0.2)
         except asyncio.CancelledError:
             raise
@@ -1869,50 +1401,37 @@ class AssetScanService:
     async def _flush_pending_updates_once(self) -> None:
         if not self._pending_updates:
             return
-        batch = self._pending_updates
-        self._pending_updates = []
+        batch, self._pending_updates = self._pending_updates, []
         try:
             await asyncio.to_thread(self._apply_updates_batch, batch)
         except BaseException:
-            # Put the batch back in front so a busy ledger lock does not drop
-            # scan results; the next flush/reconcile persists them.
             self._pending_updates = batch + self._pending_updates
             raise
 
-    def _apply_updates_batch(
-        self, batch: list[tuple[str, str, str, str, dict[str, Any]]]
-    ) -> None:
+    def _apply_updates_batch(self, batch: list[tuple[str, str, str, str, dict[str, Any]]]) -> None:
         def _mutate(data: dict[str, Any]) -> None:
             records = data.setdefault("records", {})
             now_iso = _now_iso()
             for asset_kind, root_id, asset_id, expected_hash, fields in batch:
                 key = self.ledger._key(asset_kind, root_id, asset_id)
                 existing = records.get(key)
-                if not isinstance(existing, dict) or existing.get("content_hash") != expected_hash:
-                    continue
-                records[key] = {
-                    **existing,
-                    **dict(fields),
-                    "asset_kind": asset_kind,
-                    "root_id": root_id,
-                    "asset_id": asset_id,
-                    "updated_at": now_iso,
-                }
+                if isinstance(existing, dict) and existing.get("content_hash") == expected_hash:
+                    records[key] = self.ledger._merge_fields(existing, fields, asset_kind, root_id, asset_id, now=now_iso)
 
         self.ledger.update_batch(_mutate)
 
     # ── scanner invocation ─────────────────────────────────────────────────
 
-    async def _invoke_scanner(
-        self, asset: DiscoveredAsset, archive_bytes: bytes, cfg: ScanConfig
-    ) -> ScannerOutcome:
-        if self._scanner is not None:
-            raw = self._scanner(asset, archive_bytes, cfg)
-            if asyncio.iscoroutine(raw):
-                raw = await raw
-            if isinstance(raw, ScannerOutcome):
-                return raw
-            if isinstance(raw, Mapping) and {"source", "payload", "error", "unavailable"} & set(raw.keys()):
+    async def _invoke_scanner(self, asset: DiscoveredAsset, archive_bytes: bytes, cfg: ScanConfig) -> ScannerOutcome:
+        if self._scanner is None:
+            return await self.channel.scan(asset, archive_bytes, cfg)
+        raw = self._scanner(asset, archive_bytes, cfg)
+        if asyncio.iscoroutine(raw):
+            raw = await raw
+        if isinstance(raw, ScannerOutcome):
+            return raw
+        if isinstance(raw, Mapping):
+            if {"source", "payload", "error", "unavailable"} & set(raw.keys()):
                 return ScannerOutcome(
                     source=str(raw.get("source") or "none"),
                     payload=raw.get("payload") if isinstance(raw.get("payload"), dict) else None,
@@ -1920,15 +1439,11 @@ class AssetScanService:
                     unavailable=bool(raw.get("unavailable", False)),
                     scan_id=raw.get("scan_id"),
                 )
-            if isinstance(raw, Mapping):
-                return ScannerOutcome(source="rest", payload=dict(raw))
-            return ScannerOutcome(source="none", error="invalid_scanner_result", unavailable=False)
-        return await self.channel.scan(asset, archive_bytes, cfg)
+            return ScannerOutcome(source="rest", payload=dict(raw))
+        return ScannerOutcome(source="none", error="invalid_scanner_result", unavailable=False)
 
     async def _scanner_available(self, cfg: ScanConfig) -> bool:
-        if self._scanner is not None:
-            return True
-        if cfg.skillscan_url:
+        if self._scanner is not None or cfg.skillscan_url:
             return True
         try:
             return bool(await self.channel.probe_cli())
@@ -1937,139 +1452,52 @@ class AssetScanService:
 
     # ── scan task management ───────────────────────────────────────────────
 
-    def _active_slots(self) -> int:
-        return len(self._inflight)
-
-    def _retry_fields(
-        self,
-        status: str,
-        retry_before: int,
-        cfg: ScanConfig,
-        *,
-        retryable: bool = True,
-    ) -> dict[str, Any]:
-        return _completion_retry_fields(
-            status,
-            retry_before,
-            cfg,
-            boot_id=self._boot_id,
-            retryable=retryable,
-        )
-
-    async def _run_scan_for(
-        self,
-        snapshot: Path,
-        asset: DiscoveredAsset,
-        content_hash: str,
-        cfg: ScanConfig,
-        retry_count_before: int = 0,
-    ) -> None:
-        meta: dict[str, Any] = {
-            "content_hash": content_hash,
-            "hash_version": HASH_VERSION,
-            "name": asset.name,
-            "source_path": str(asset.path),
-            "parent_asset_id": asset.parent_asset_id,
-            "parent_asset_kind": asset.parent_asset_kind,
-            "scanner_config_key": _scanner_config_key(cfg),
-            "failure_kind": "",
-            "hash_failed": False,
+    async def _run_scan_for(self, snapshot: Path, asset: DiscoveredAsset, content_hash: str, cfg: ScanConfig, retry_count_before: int = 0) -> None:
+        meta = {
+            "content_hash": content_hash, "hash_version": HASH_VERSION, "name": asset.name, "source_path": str(asset.path),
+            "parent_asset_id": asset.parent_asset_id, "parent_asset_kind": asset.parent_asset_kind,
+            "scanner_config_key": _scanner_config_key(cfg), "failure_kind": "", "hash_failed": False,
         }
 
-        def _final(fields: dict[str, Any], *, retryable: bool = True) -> dict[str, Any]:
+        def _queue(fields: dict[str, Any], *, retryable: bool = True) -> None:
             fields = dict(fields)
-            fields.update(
-                self._retry_fields(
-                    str(fields.get("status") or "failed"),
-                    retry_count_before,
-                    cfg,
-                    retryable=retryable,
-                )
-            )
-            return fields
+            fields.update(_completion_retry_fields(str(fields.get("status") or "failed"), retry_count_before, cfg, boot_id=self._boot_id, retryable=retryable))
+            self._queue_update(asset.asset_kind, asset.root_id, asset.asset_id, content_hash, fields)
 
         def _fail(reason: str, *, retryable: bool = True) -> None:
-            self._queue_update(
-                asset.asset_kind,
-                asset.root_id,
-                asset.asset_id,
-                content_hash,
-                _final(
-                    {
-                        **meta,
-                        "status": "failed",
-                        "scan_reason": reason,
-                        "risk_level": "unknown",
-                        "coverage_level": "partial",
-                        "scanner_source": "none",
-                        "engine": "none",
-                        "scan_profile": asset.scan_profile,
-                    },
-                    retryable=retryable,
-                ),
-            )
+            _queue({**meta, "status": "failed", "scan_reason": reason, "risk_level": "unknown", "coverage_level": "partial", "scanner_source": "none", "engine": "none", "scan_profile": asset.scan_profile}, retryable=retryable)
 
         try:
             if not await self._scanner_available(cfg):
-                outcome = ScannerOutcome(
-                    source="none", error="skillscan_not_configured", unavailable=True
-                )
-                fields = classify_scan_outcome(asset, outcome, cfg)
+                fields = classify_scan_outcome(asset, ScannerOutcome(source="none", error="skillscan_not_configured", unavailable=True), cfg)
                 fields.update(meta)
-                self._queue_update(
-                    asset.asset_kind, asset.root_id, asset.asset_id, content_hash, _final(fields)
-                )
+                _queue(fields)
                 return
             try:
-                archive_bytes = await asyncio.to_thread(
-                    build_scan_zip_from_dir,
-                    snapshot,
-                    max_archive_bytes=cfg.max_archive_bytes,
-                    max_members=cfg.max_members,
-                )
+                archive_bytes = await asyncio.to_thread(build_scan_zip_from_dir, snapshot, max_archive_bytes=cfg.max_archive_bytes, max_members=cfg.max_members)
             except ScanLimitError as exc:
                 _fail(str(exc), retryable=False)
                 return
             except SymlinkRejectedError as exc:
                 _fail(f"symlink_rejected: {exc}", retryable=False)
                 return
-            outcome = await self._invoke_scanner(asset, archive_bytes, cfg)
-            fields = classify_scan_outcome(asset, outcome, cfg)
+            fields = classify_scan_outcome(asset, await self._invoke_scanner(asset, archive_bytes, cfg), cfg)
             fields.update(meta)
-            self._queue_update(
-                asset.asset_kind, asset.root_id, asset.asset_id, content_hash, _final(fields)
-            )
+            _queue(fields)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - scan failures must not crash the reconciler
             logger.warning("[asset-scan] scan failed for %s: %s", asset.asset_id, exc, exc_info=True)
             _fail(f"scan_exception: {type(exc).__name__}")
         finally:
-            try:
-                shutil.rmtree(snapshot, ignore_errors=True)
-            except Exception:  # noqa: BLE001
-                pass
+            shutil.rmtree(snapshot, ignore_errors=True)
 
-    def _start_scan_task(
-        self,
-        snapshot: Path,
-        asset: DiscoveredAsset,
-        content_hash: str,
-        cfg: ScanConfig,
-        retry_count_before: int,
-    ) -> None:
-        key = self.ledger._key(asset.asset_kind, asset.root_id, asset.asset_id)
-        task = asyncio.create_task(
-            self._run_scan_for(snapshot, asset, content_hash, cfg, retry_count_before),
-            name=f"asset-scan-{asset.asset_kind}-{asset.asset_id}",
-        )
+    def _start_scan_task(self, snapshot: Path, asset: DiscoveredAsset, content_hash: str, cfg: ScanConfig, retry_count_before: int) -> None:
+        key = self._asset_key(asset)
+        task = asyncio.create_task(self._run_scan_for(snapshot, asset, content_hash, cfg, retry_count_before), name=f"asset-scan-{asset.asset_kind}-{asset.asset_id}")
         self._inflight[key] = task
         self._tasks.add(task)
-
-        def _done(t: asyncio.Task, _key: str = key) -> None:
-            self._on_scan_done(_key, t)
-
-        task.add_done_callback(_done)
+        task.add_done_callback(lambda t, k=key: self._on_scan_done(k, t))
 
     def _on_scan_done(self, key: str, task: asyncio.Task) -> None:
         if self._inflight.get(key) is task:
@@ -2077,31 +1505,22 @@ class AssetScanService:
         self._tasks.discard(task)
         self._drain_queues()
 
-    def _spawn_scan(
-        self,
-        snapshot: Path,
-        asset: DiscoveredAsset,
-        content_hash: str,
-        cfg: ScanConfig,
-        retry_count_before: int = 0,
-    ) -> bool:
-        key = self.ledger._key(asset.asset_kind, asset.root_id, asset.asset_id)
-        max_inflight = max(1, int(cfg.max_inflight_scans))
+    def _spawn_scan(self, snapshot: Path, asset: DiscoveredAsset, content_hash: str, cfg: ScanConfig, retry_count_before: int = 0) -> bool:
+        key = self._asset_key(asset)
         if key in self._inflight:
             old = self._inflight.pop(key, None)
             if old is not None and not old.done():
                 old.cancel()
         if key in self._queued_scan_keys:
-            kept: list[tuple[Path, DiscoveredAsset, str, ScanConfig, int]] = []
+            kept = []
             for queued in self._scan_queue:
-                qkey = self.ledger._key(queued[1].asset_kind, queued[1].root_id, queued[1].asset_id)
-                if qkey == key:
+                if self._asset_key(queued[1]) == key:
                     shutil.rmtree(queued[0], ignore_errors=True)
                 else:
                     kept.append(queued)
             self._scan_queue = kept
             self._queued_scan_keys.discard(key)
-        if self._active_slots() >= max_inflight:
+        if len(self._inflight) >= max(1, int(cfg.max_inflight_scans)):
             self._scan_queue.append((snapshot, asset, content_hash, cfg, retry_count_before))
             self._queued_scan_keys.add(key)
             return False
@@ -2120,9 +1539,9 @@ class AssetScanService:
         except Exception:  # noqa: BLE001
             cfg = None
         max_inflight = max(1, int(cfg.max_inflight_scans)) if cfg else DEFAULT_MAX_INFLIGHT_SCANS
-        while self._scan_queue and self._active_slots() < max_inflight:
+        while self._scan_queue and len(self._inflight) < max_inflight:
             snapshot, asset, content_hash, qcfg, retry_before = self._scan_queue.pop(0)
-            key = self.ledger._key(asset.asset_kind, asset.root_id, asset.asset_id)
+            key = self._asset_key(asset)
             self._queued_scan_keys.discard(key)
             if key in self._inflight:
                 shutil.rmtree(snapshot, ignore_errors=True)
@@ -2134,63 +1553,43 @@ class AssetScanService:
         if not root.is_dir():
             return 0
         cutoff = time.time() - max(0.0, float(max_age_seconds))
-        removed = 0
         try:
             children = list(root.iterdir())
         except OSError:
             return 0
+        removed = 0
         for child in children:
             if not child.name.startswith("snap-") or not child.is_dir() or child.is_symlink():
                 continue
             try:
-                if child.stat().st_mtime >= cutoff:
-                    continue
+                if child.stat().st_mtime < cutoff:
+                    shutil.rmtree(child, ignore_errors=True)
+                    removed += 1
             except OSError:
                 continue
-            shutil.rmtree(child, ignore_errors=True)
-            removed += 1
         return removed
 
     def cleanup_legacy_publish_data(self, *, lock_timeout: float = 30.0) -> dict[str, int]:
-        """Remove publish-scan leftovers from older builds (no longer produced).
-
-        Publish/upload review belongs to SkillHub; monitor-mode scans only
-        cover local skill/swarmskill and agent-mcp assets.  This is a bounded,
-        idempotent cleanup; local scan records and snapshots are untouched.
-        Failures propagate so the reconciler can retry a bounded number of
-        times instead of silently marking cleanup done.
-        """
-
-        removed_files = 0
+        """Remove legacy publish-scan leftovers from older builds."""
         artifact_root = self.ledger.directory / _LEGACY_PUBLISH_ARTIFACT_DIR
-        if artifact_root.exists() or artifact_root.is_symlink():
-            try:
-                if artifact_root.is_symlink():
-                    artifact_root.unlink()
-                    removed_files = 1
-                elif artifact_root.is_dir():
-                    removed_files = sum(
-                        1 for child in artifact_root.iterdir() if child.is_file() or child.is_symlink()
-                    )
-                    shutil.rmtree(artifact_root)
-                elif artifact_root.is_file():
-                    artifact_root.unlink()
-                    removed_files = 1
-            except OSError:
-                logger.warning("[asset-scan] legacy publish artifact cleanup failed", exc_info=True)
-                raise
-        removed_records = 0
-        if self.ledger.has_legacy_publish_records():
-            try:
-                removed_records = self.ledger.purge_legacy_publish_records(timeout=lock_timeout)
-            except Exception:  # noqa: BLE001
-                logger.warning("[asset-scan] legacy publish record cleanup failed", exc_info=True)
-                raise
+        removed_files = 0
+        if artifact_root.is_symlink() or artifact_root.is_file():
+            artifact_root.unlink()
+            removed_files = 1
+        elif artifact_root.is_dir():
+            removed_files = sum(
+                1 for child in artifact_root.iterdir() if child.is_file() or child.is_symlink()
+            )
+            shutil.rmtree(artifact_root)
+        removed_records = (
+            self.ledger.purge_legacy_publish_records(timeout=lock_timeout)
+            if self.ledger.has_legacy_publish_records()
+            else 0
+        )
         return {"records": removed_records, "files": removed_files}
 
     async def _maybe_run_cleanup(self) -> bool:
         """Run startup cleanup independent of scan enablement, with bounded retry."""
-
         async with self._cleanup_lock:
             if self._cleanup_done:
                 return True
@@ -2198,49 +1597,33 @@ class AssetScanService:
             if self._cleanup_exhausted:
                 if now < self._cleanup_retry_after:
                     return False
-                # Exhausted only ends the rapid 5/15s retry window; allow one
-                # bounded probe per exhausted retry period (default hourly)
-                # instead of requiring a process restart.
                 self._cleanup_exhausted = False
                 self._cleanup_attempts = _CLEANUP_MAX_ATTEMPTS - 1
                 self._cleanup_retry_after = 0.0
             elif self._cleanup_attempts > 0 and now < self._cleanup_retry_after:
                 return False
             ok = True
-            try:
-                await asyncio.to_thread(self.cleanup_stale_snapshots)
-            except Exception:  # noqa: BLE001
-                ok = False
-                logger.warning("[asset-scan] stale snapshot cleanup failed", exc_info=True)
-            try:
-                await asyncio.to_thread(
-                    self.cleanup_legacy_publish_data, lock_timeout=_CLEANUP_LOCK_TIMEOUT_SECONDS
-                )
-            except Exception:  # noqa: BLE001
-                ok = False
-                logger.warning("[asset-scan] legacy publish cleanup failed", exc_info=True)
+            steps = (self.cleanup_stale_snapshots, lambda: self.cleanup_legacy_publish_data(lock_timeout=_CLEANUP_LOCK_TIMEOUT_SECONDS))
+            for step in steps:
+                try:
+                    await asyncio.to_thread(step)
+                except Exception:  # noqa: BLE001
+                    ok = False
+                    logger.warning("[asset-scan] startup cleanup step failed", exc_info=True)
             self._cleanup_attempts += 1
             if ok:
-                self._cleanup_done = True
-                self._cleanup_retry_after = 0.0
-                self._cleanup_exhausted = False
+                self._cleanup_done, self._cleanup_retry_after, self._cleanup_exhausted = True, 0.0, False
                 return True
             if self._cleanup_attempts >= _CLEANUP_MAX_ATTEMPTS:
                 self._cleanup_exhausted = True
                 self._cleanup_retry_after = time.time() + _CLEANUP_EXHAUSTED_RETRY_SECONDS
-                logger.warning(
-                    "[asset-scan] startup cleanup failed after %d attempts; will retry after %.0fs",
-                    self._cleanup_attempts,
-                    _CLEANUP_EXHAUSTED_RETRY_SECONDS,
-                )
+                logger.warning("[asset-scan] startup cleanup failed after %d attempts; will retry after %.0fs", self._cleanup_attempts, _CLEANUP_EXHAUSTED_RETRY_SECONDS)
                 return False
             idx = min(self._cleanup_attempts - 1, len(_CLEANUP_RETRY_BACKOFF_SECONDS) - 1)
             self._cleanup_retry_after = time.time() + _CLEANUP_RETRY_BACKOFF_SECONDS[idx]
             return False
 
     async def _run_cleanup_with_retry(self, stop_event: asyncio.Event | None = None) -> bool:
-        """Drive startup cleanup retries with short backoff, independent of scan period."""
-
         while True:
             if stop_event is not None and stop_event.is_set():
                 return self._cleanup_done
@@ -2254,12 +1637,12 @@ class AssetScanService:
             delay = max(0.05, next_at - now)
             if stop_event is None:
                 await asyncio.sleep(delay)
-            else:
-                try:
-                    await asyncio.wait_for(stop_event.wait(), timeout=delay)
-                    return self._cleanup_done
-                except asyncio.TimeoutError:
-                    continue
+                continue
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=delay)
+                return self._cleanup_done
+            except asyncio.TimeoutError:
+                continue
 
     # ── reconcile prepare/apply (worker thread) ────────────────────────────
 
@@ -2273,24 +1656,16 @@ class AssetScanService:
     ) -> dict[str, Any]:
         now = time.time()
         data = self.ledger.snapshot()
-        records = data.get("records", {}) if isinstance(data.get("records"), dict) else {}
-        roots = data.get("roots", {}) if isinstance(data.get("roots"), dict) else {}
+        records = data.get("records") if isinstance(data.get("records"), dict) else {}
+        roots = data.get("roots") if isinstance(data.get("roots"), dict) else {}
         cfg_key = _scanner_config_key(cfg)
-        counts = {
-            "discovered": 0,
-            "baseline": 0,
-            "scheduled": 0,
-            "unchanged": 0,
-            "rejected": 0,
-        }
+        counts = {"discovered": 0, "baseline": 0, "scheduled": 0, "unchanged": 0, "rejected": 0}
         items: list[_PreparedItem] = []
         roots_processed: list[tuple[str, bool, bool]] = []
         for root in root_specs:
             initialized = root.root_id in roots
             root_path = Path(root.path)
             if root_path.is_symlink() or not root_path.is_dir():
-                # Missing / symlinked roots were not enumerated at all; keep them
-                # uninitialized so stock assets appearing later still baseline.
                 roots_processed.append((root.root_id, False, initialized))
                 continue
             try:
@@ -2299,27 +1674,21 @@ class AssetScanService:
                 logger.warning("[asset-scan] failed to enumerate root %s", root.root_id, exc_info=True)
                 roots_processed.append((root.root_id, False, initialized))
                 continue
-            # Enumeration succeeded: the root is initialized now even if one
-            # poison asset fails hashing/snapshotting.  Per-asset failures get
-            # their own failed record with backoff retry.
+            # Enumeration succeeded: the root is initialized even if one poison
+            # asset fails hashing/snapshotting; per-asset failures retry.
             for asset in assets:
                 counts["discovered"] += 1
-                key = self.ledger._key(asset.asset_kind, asset.root_id, asset.asset_id)
+                key = self._asset_key(asset)
                 raw_existing = records.get(key)
                 existing = raw_existing if isinstance(raw_existing, dict) else None
-                retry_reset = existing is not None and _retry_reset_allowed(
-                    existing, cfg, cfg_key, self._boot_id
-                )
+                retry_reset = existing is not None and _retry_reset_allowed(existing, cfg, cfg_key, self._boot_id)
                 if existing is not None and existing.get("hash_failed"):
                     if existing.get("retry_exhausted"):
-                        probe_after = 0.0
                         try:
                             probe_after = float(existing.get("hash_probe_after_ts") or 0.0)
                         except (TypeError, ValueError):
                             probe_after = 0.0
                         if probe_after > 0 and probe_after <= now:
-                            # Exhausted retries still periodically re-probe the
-                            # hash in-process so a permission fix recovers.
                             retry_reset = True
                         elif not retry_reset:
                             counts["unchanged"] += 1
@@ -2331,61 +1700,30 @@ class AssetScanService:
                     active_hash = compute_normalized_hash(asset.path)
                 except SymlinkRejectedError as exc:
                     counts["rejected"] += 1
-                    items.append(
-                        _PreparedItem(
-                            asset=asset,
-                            action="failed",
-                            content_hash="",
-                            scan_reason=f"symlink_rejected: {exc}",
-                            failure_kind="symlink_rejected",
-                            retryable=False,
-                        )
-                    )
+                    items.append(_PreparedItem(asset=asset, action="failed", scan_reason=f"symlink_rejected: {exc}", failure_kind="symlink_rejected"))
                     continue
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("[asset-scan] hash failed for %s: %s", asset.asset_id, exc)
                     counts["rejected"] += 1
-                    retry_before = (
-                        int(existing.get("retry_count") or 0)
-                        if existing is not None and existing.get("hash_failed")
-                        else 0
-                    )
-                    if retry_reset:
-                        retry_before = 0
-                    items.append(
-                        _PreparedItem(
-                            asset=asset,
-                            action="failed",
-                            content_hash="",
-                            retry_count_before=retry_before,
-                            scan_reason=f"asset_read_failed: {type(exc).__name__}",
-                            failure_kind="asset_read_failed",
-                            retryable=True,
-                        )
-                    )
+                    retry_before = int(existing.get("retry_count") or 0) if existing is not None and existing.get("hash_failed") else 0
+                    items.append(_PreparedItem(asset=asset, action="failed", retry_count_before=0 if retry_reset else retry_before, scan_reason=f"asset_read_failed: {type(exc).__name__}", failure_kind="asset_read_failed", retryable=True))
                     continue
-                if (
-                    existing is not None
-                    and existing.get("content_hash") == active_hash
-                    and not existing.get("hash_failed")
-                ):
+                same_hash = existing is not None and existing.get("content_hash") == active_hash and not existing.get("hash_failed")
+                if same_hash:
                     status = str(existing.get("status") or "")
                     if status == "pending":
                         if key in inflight_keys:
                             counts["unchanged"] += 1
                             continue
-                        reason = str(existing.get("scan_reason") or "pending_resume")
-                        retry_before = int(existing.get("retry_count") or 0)
+                        reason, retry_before = str(existing.get("scan_reason") or "pending_resume"), int(existing.get("retry_count") or 0)
                     elif status in _RETRYABLE_STATUSES:
                         if retry_reset:
-                            reason = "retry_reset"
-                            retry_before = 0
+                            reason, retry_before = "retry_reset", 0
                         elif _retry_due(existing, now, cfg):
                             if key in inflight_keys:
                                 counts["unchanged"] += 1
                                 continue
-                            reason = "retry_scheduled"
-                            retry_before = int(existing.get("retry_count") or 0)
+                            reason, retry_before = "retry_scheduled", int(existing.get("retry_count") or 0)
                         else:
                             counts["unchanged"] += 1
                             continue
@@ -2394,24 +1732,17 @@ class AssetScanService:
                         continue
                 elif existing is None and not initialized:
                     counts["baseline"] += 1
-                    items.append(
-                        _PreparedItem(asset=asset, action="baseline", content_hash=active_hash)
-                    )
+                    items.append(_PreparedItem(asset=asset, action="baseline", content_hash=active_hash))
                     continue
                 else:
                     if not scan:
                         continue
                     if existing is not None and existing.get("hash_failed"):
-                        reason = "retry_scheduled"
-                        retry_before = (
-                            0 if retry_reset else int(existing.get("retry_count") or 0)
-                        )
+                        reason, retry_before = "retry_scheduled", (0 if retry_reset else int(existing.get("retry_count") or 0))
                     elif existing is None:
-                        reason = "new_asset"
-                        retry_before = 0
+                        reason, retry_before = "new_asset", 0
                     else:
-                        reason = "content_hash_changed"
-                        retry_before = 0
+                        reason, retry_before = "content_hash_changed", 0
                 if not scan:
                     continue
                 try:
@@ -2419,56 +1750,17 @@ class AssetScanService:
                     snapshot_hash = compute_normalized_hash(snapshot)
                 except SymlinkRejectedError as exc:
                     counts["rejected"] += 1
-                    items.append(
-                        _PreparedItem(
-                            asset=asset,
-                            action="failed",
-                            content_hash=active_hash,
-                            scan_reason=f"symlink_rejected: {exc}",
-                            failure_kind="symlink_rejected",
-                            retryable=False,
-                        )
-                    )
+                    items.append(_PreparedItem(asset=asset, action="failed", content_hash=active_hash, scan_reason=f"symlink_rejected: {exc}", failure_kind="symlink_rejected"))
                     continue
                 except Exception:  # noqa: BLE001
                     logger.warning("[asset-scan] snapshot failed for %s", asset.asset_id, exc_info=True)
                     counts["rejected"] += 1
-                    snap_retry_before = (
-                        int(existing.get("retry_count") or 0)
-                        if existing is not None and existing.get("content_hash") == active_hash
-                        else 0
-                    )
-                    if retry_reset:
-                        snap_retry_before = 0
-                    items.append(
-                        _PreparedItem(
-                            asset=asset,
-                            action="failed",
-                            content_hash=active_hash,
-                            retry_count_before=snap_retry_before,
-                            scan_reason="snapshot_failed",
-                            failure_kind="snapshot_failed",
-                            retryable=True,
-                        )
-                    )
+                    snap_retry_before = int(existing.get("retry_count") or 0) if existing is not None and existing.get("content_hash") == active_hash else 0
+                    items.append(_PreparedItem(asset=asset, action="failed", content_hash=active_hash, retry_count_before=0 if retry_reset else snap_retry_before, scan_reason="snapshot_failed", failure_kind="snapshot_failed", retryable=True))
                     continue
-                items.append(
-                    _PreparedItem(
-                        asset=asset,
-                        action="pending",
-                        content_hash=snapshot_hash,
-                        snapshot=snapshot,
-                        retry_count_before=retry_before,
-                        scan_reason=reason,
-                    )
-                )
+                items.append(_PreparedItem(asset=asset, action="pending", content_hash=snapshot_hash, snapshot=snapshot, retry_count_before=retry_before, scan_reason=reason))
             roots_processed.append((root.root_id, True, initialized))
-        return {
-            "items": items,
-            "roots": roots_processed,
-            "counts": counts,
-            "trigger": trigger,
-        }
+        return {"items": items, "roots": roots_processed, "counts": counts, "trigger": trigger}
 
     def _apply_reconcile(self, prepared: Mapping[str, Any], cfg: ScanConfig) -> list[_PreparedItem]:
         items = prepared.get("items") or []
@@ -2486,132 +1778,68 @@ class AssetScanService:
             now_iso = _now_iso()
             for item in items:
                 asset = item.asset
-                key = self.ledger._key(asset.asset_kind, asset.root_id, asset.asset_id)
+                key = self._asset_key(asset)
                 existing = records.get(key) if isinstance(records.get(key), dict) else None
                 base_record = {**existing} if existing else {}
+                ids = {"asset_kind": asset.asset_kind, "root_id": asset.root_id, "asset_id": asset.asset_id}
+                common = {
+                    "name": asset.name,
+                    "risk_level": "unknown",
+                    "coverage_level": "partial",
+                    "scan_profile": asset.scan_profile,
+                    "scanner_source": "none",
+                    "engine": "none",
+                    "trigger": trigger,
+                    "source_path": str(asset.path),
+                    "content_hash": item.content_hash,
+                    "hash_version": HASH_VERSION,
+                }
                 if item.action == "failed":
                     retry_fields = _completion_retry_fields(
-                        "failed",
-                        item.retry_count_before,
-                        cfg,
-                        boot_id=self._boot_id,
-                        retryable=item.retryable,
+                        "failed", item.retry_count_before, cfg, boot_id=self._boot_id, retryable=item.retryable
                     )
                     is_hash_failure = item.failure_kind == "asset_read_failed"
-                    if is_hash_failure and retry_fields.get("retry_exhausted"):
-                        retry_fields["hash_probe_after_ts"] = time.time() + max(
-                            0.01, float(cfg.hash_probe_seconds)
-                        )
-                    else:
-                        retry_fields["hash_probe_after_ts"] = 0.0
+                    retry_fields["hash_probe_after_ts"] = (
+                        time.time() + max(0.01, float(cfg.hash_probe_seconds))
+                        if is_hash_failure and retry_fields.get("retry_exhausted")
+                        else 0.0
+                    )
                     fields = {
-                        "name": asset.name,
+                        **common,
                         "status": "failed",
                         "scan_reason": item.scan_reason,
-                        "risk_level": "unknown",
-                        "coverage_level": "partial",
-                        "scan_profile": asset.scan_profile,
-                        "scanner_source": "none",
-                        "engine": "none",
-                        "trigger": trigger,
-                        "source_path": str(asset.path),
-                        "content_hash": item.content_hash,
-                        "hash_version": HASH_VERSION,
                         "failure_kind": item.failure_kind,
                         "hash_failed": is_hash_failure,
                         "scanner_config_key": cfg_key,
                         "retry_boot_id": self._boot_id,
                         **retry_fields,
                     }
-                    record = {
-                        **base_record,
-                        **fields,
-                        "asset_kind": asset.asset_kind,
-                        "root_id": asset.root_id,
-                        "asset_id": asset.asset_id,
-                        "updated_at": now_iso,
-                    }
+                    record = {**base_record, **fields, **ids, "updated_at": now_iso}
                     record.setdefault("created_at", now_iso)
                     records[key] = record
-                    continue
-                if item.action == "baseline":
+                elif item.action == "baseline":
                     if existing is not None:
                         continue
                     fields = {
-                        "name": asset.name,
-                        "status": "untracked",
-                        "scan_reason": "stock_baseline",
-                        "risk_level": "unknown",
-                        "coverage_level": "partial",
-                        "scan_profile": asset.scan_profile,
-                        "scanner_source": "none",
-                        "engine": "none",
-                        "findings_summary": {"count": 0, "by_severity": {}, "risks": []},
-                        "audit_ref": "",
-                        "content_hash": item.content_hash,
-                        "hash_version": HASH_VERSION,
-                        "trigger": trigger,
-                        "source_path": str(asset.path),
-                        "parent_asset_id": asset.parent_asset_id,
-                        "parent_asset_kind": asset.parent_asset_kind,
-                        "failure_kind": "",
-                        "hash_failed": False,
-                        "retry_count": 0,
-                        "retry_exhausted": False,
-                        "next_retry_at": "",
-                        "next_retry_at_ts": 0.0,
+                        **common, "status": "untracked", "scan_reason": "stock_baseline",
+                        "findings_summary": {"count": 0, "by_severity": {}, "risks": []}, "audit_ref": "",
+                        "parent_asset_id": asset.parent_asset_id, "parent_asset_kind": asset.parent_asset_kind,
+                        "failure_kind": "", "hash_failed": False, "retry_count": 0, "retry_exhausted": False,
+                        "next_retry_at": "", "next_retry_at_ts": 0.0,
                     }
-                    record = {
-                        **fields,
-                        "asset_kind": asset.asset_kind,
-                        "root_id": asset.root_id,
-                        "asset_id": asset.asset_id,
-                        "updated_at": now_iso,
-                        "created_at": now_iso,
-                    }
-                    records[key] = record
-                    continue
-                if item.action == "pending":
-                    if (
-                        existing is not None
-                        and existing.get("content_hash") == item.content_hash
-                        and existing.get("status") in {"passed", "generic_observed", "finding_present", "untracked"}
-                    ):
+                    records[key] = {**fields, **ids, "updated_at": now_iso, "created_at": now_iso}
+                elif item.action == "pending":
+                    if existing is not None and existing.get("content_hash") == item.content_hash and existing.get("status") in {"passed", "generic_observed", "finding_present", "untracked"}:
                         continue
                     fields = {
-                        "name": asset.name,
-                        "status": "pending",
-                        "scan_reason": item.scan_reason or "pending_resume",
-                        "risk_level": "unknown",
-                        "coverage_level": "partial",
-                        "scan_profile": asset.scan_profile,
-                        "scanner_source": "none",
-                        "engine": "none",
-                        "findings_summary": {"count": 0, "by_severity": {}, "risks": []},
-                        "audit_ref": "",
-                        "content_hash": item.content_hash,
-                        "hash_version": HASH_VERSION,
-                        "trigger": trigger,
-                        "source_path": str(asset.path),
-                        "parent_asset_id": asset.parent_asset_id,
-                        "parent_asset_kind": asset.parent_asset_kind,
-                        "failure_kind": "",
-                        "hash_failed": False,
-                        "scanner_config_key": cfg_key,
-                        "retry_boot_id": self._boot_id,
-                        "retry_count": int(item.retry_count_before),
-                        "retry_exhausted": False,
-                        "next_retry_at": "",
-                        "next_retry_at_ts": 0.0,
+                        **common, "status": "pending", "scan_reason": item.scan_reason or "pending_resume",
+                        "findings_summary": {"count": 0, "by_severity": {}, "risks": []}, "audit_ref": "",
+                        "parent_asset_id": asset.parent_asset_id, "parent_asset_kind": asset.parent_asset_kind,
+                        "failure_kind": "", "hash_failed": False, "scanner_config_key": cfg_key,
+                        "retry_boot_id": self._boot_id, "retry_count": int(item.retry_count_before),
+                        "retry_exhausted": False, "next_retry_at": "", "next_retry_at_ts": 0.0,
                     }
-                    record = {
-                        **base_record,
-                        **fields,
-                        "asset_kind": asset.asset_kind,
-                        "root_id": asset.root_id,
-                        "asset_id": asset.asset_id,
-                        "updated_at": now_iso,
-                    }
+                    record = {**base_record, **fields, **ids, "updated_at": now_iso}
                     record.setdefault("created_at", now_iso)
                     records[key] = record
                     pending_out.append(item)
@@ -2621,87 +1849,50 @@ class AssetScanService:
         self.ledger.update_batch(_mutate)
         return pending_out
 
-    async def _reconcile_locked(
-        self,
-        trigger: str,
-        *,
-        roots: list[RootSpec] | None = None,
-        wait: bool = False,
-        scan: bool = True,
-    ) -> dict[str, Any]:
+    async def _wait_for_background(self, *, include_scheduled: bool) -> None:
+        current = asyncio.current_task()
+        while True:
+            await self._flush_pending_updates_once()
+            self._drain_queues()
+            pending = [task for task in list(self._tasks) if task is not current and not task.done()]
+            candidates = [self._flush_task]
+            if include_scheduled:
+                candidates.append(self._scheduled_task)
+            pending.extend(task for task in candidates if task is not None and task is not current and not task.done())
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+                continue
+            if self._pending_updates:
+                continue
+            if self._scan_queue:
+                self._drain_queues()
+                continue
+            return
+
+    async def _reconcile_locked(self, trigger: str, *, roots: list[RootSpec] | None = None, wait: bool = False, scan: bool = True) -> dict[str, Any]:
         cfg = self.config()
         await self._maybe_run_cleanup()
         if not cfg.enabled:
-            return {
-                "requested": cfg.requested,
-                "enabled": False,
-                "effective": "off",
-                "trigger": trigger,
-                "discovered": 0,
-                "baseline": 0,
-                "scheduled": 0,
-                "unchanged": 0,
-                "rejected": 0,
-            }
+            return {"requested": cfg.requested, "enabled": False, "effective": "off", "trigger": trigger, "discovered": 0, "baseline": 0, "scheduled": 0, "unchanged": 0, "rejected": 0}
         root_specs = roots if roots is not None else await asyncio.to_thread(self._roots_provider)
-        inflight_keys = set(self._inflight)
-        prepared = await asyncio.to_thread(
-            self._prepare_reconcile, root_specs, trigger, scan, cfg, inflight_keys
-        )
+        prepared = await asyncio.to_thread(self._prepare_reconcile, root_specs, trigger, scan, cfg, set(self._inflight))
         try:
             pending = await asyncio.to_thread(self._apply_reconcile, prepared, cfg)
         except BaseException:
             for item in prepared.get("items") or []:
-                snapshot = getattr(item, "snapshot", None)
-                if snapshot is not None:
-                    shutil.rmtree(snapshot, ignore_errors=True)
+                if item.snapshot is not None:
+                    shutil.rmtree(item.snapshot, ignore_errors=True)
             raise
-        counts = {
-            "requested": cfg.requested,
-            "enabled": True,
-            "effective": cfg.effective,
-            "trigger": trigger,
-            **prepared["counts"],
-        }
+        counts = {"requested": cfg.requested, "enabled": True, "effective": cfg.effective, "trigger": trigger, **prepared["counts"]}
         for item in pending:
-            if item.snapshot is not None and self._spawn_scan(
-                item.snapshot, item.asset, item.content_hash, cfg, item.retry_count_before
-            ):
+            if item.snapshot is not None and self._spawn_scan(item.snapshot, item.asset, item.content_hash, cfg, item.retry_count_before):
                 counts["scheduled"] += 1
         self._drain_queues()
         if wait:
-            current = asyncio.current_task()
-            while True:
-                await self._flush_pending_updates_once()
-                self._drain_queues()
-                tasks = [
-                    task
-                    for task in list(self._tasks)
-                    if task is not current and not task.done()
-                ]
-                if tasks:
-                    await asyncio.gather(*tasks, return_exceptions=True)
-                    continue
-                flusher = self._flush_task
-                if flusher is not None and flusher is not current and not flusher.done():
-                    await asyncio.gather(flusher, return_exceptions=True)
-                    continue
-                if self._pending_updates:
-                    continue
-                if self._scan_queue:
-                    self._drain_queues()
-                    continue
-                break
+            await self._wait_for_background(include_scheduled=False)
         return counts
 
-    async def reconcile(
-        self,
-        trigger: str = "manual",
-        *,
-        roots: list[RootSpec] | None = None,
-        wait: bool = False,
-        scan: bool = True,
-    ) -> dict[str, Any]:
+    async def reconcile(self, trigger: str = "manual", *, roots: list[RootSpec] | None = None, wait: bool = False, scan: bool = True) -> dict[str, Any]:
         self._loop = asyncio.get_running_loop()
         async with self._reconcile_lock:
             return await self._reconcile_locked(trigger, roots=roots, wait=wait, scan=scan)
@@ -2712,16 +1903,12 @@ class AssetScanService:
             self._pending_trigger = trigger
         task = self._scheduled_task
         if task is None or task.done():
-            self._scheduled_task = asyncio.create_task(
-                self._drain_scheduled(), name="asset-scan-reconcile-scheduled"
-            )
+            self._scheduled_task = asyncio.create_task(self._drain_scheduled(), name="asset-scan-reconcile-scheduled")
 
     def schedule_reconcile(self, trigger: str = "operation") -> None:
         """Coalesce trigger bursts into at most one queued follow-up reconcile."""
-
         try:
-            cfg = self.config()
-            if not cfg.enabled:
+            if not self.config().enabled:
                 return
         except Exception:  # noqa: BLE001
             return
@@ -2751,38 +1938,11 @@ class AssetScanService:
             self._scheduled_task = None
 
     async def wait_idle(self, timeout: float | None = None) -> None:
-        async def _drain() -> None:
-            while True:
-                current = asyncio.current_task()
-                await self._flush_pending_updates_once()
-                self._drain_queues()
-                tasks = [
-                    task
-                    for task in list(self._tasks)
-                    if task is not current and not task.done()
-                ]
-                if tasks:
-                    await asyncio.gather(*tasks, return_exceptions=True)
-                    continue
-                flusher = self._flush_task
-                if flusher is not None and flusher is not current and not flusher.done():
-                    await asyncio.gather(flusher, return_exceptions=True)
-                    continue
-                scheduled = self._scheduled_task
-                if scheduled is not None and scheduled is not current and not scheduled.done():
-                    await asyncio.gather(scheduled, return_exceptions=True)
-                    continue
-                if self._pending_updates:
-                    continue
-                if self._scan_queue:
-                    self._drain_queues()
-                    continue
-                return
-
+        coro = self._wait_for_background(include_scheduled=True)
         if timeout is None:
-            await _drain()
+            await coro
         else:
-            await asyncio.wait_for(_drain(), timeout=timeout)
+            await asyncio.wait_for(coro, timeout=timeout)
 
     # ── background loop and summaries ──────────────────────────────────────
 
@@ -2791,9 +1951,7 @@ class AssetScanService:
         self._loop = asyncio.get_running_loop()
         cfg = self.config()
         period = interval if interval is not None else cfg.interval_seconds
-        cleanup_task = asyncio.create_task(
-            self._run_cleanup_with_retry(stop_event), name="asset-scan-startup-cleanup"
-        )
+        cleanup_task = asyncio.create_task(self._run_cleanup_with_retry(stop_event), name="asset-scan-startup-cleanup")
         try:
             while not stop_event.is_set():
                 try:
@@ -2809,50 +1967,35 @@ class AssetScanService:
             self._running = False
             if not cleanup_task.done():
                 cleanup_task.cancel()
-            # return_exceptions captures the cleanup task's own CancelledError
-            # without swallowing cancellation delivered to run_loop itself.
+            # return_exceptions captures cleanup_task's own CancelledError.
             await asyncio.gather(cleanup_task, return_exceptions=True)
 
     @staticmethod
-    def _summary_from_record(
-        cfg: ScanConfig,
-        record: Mapping[str, Any] | None,
-        *,
-        status: str | None = None,
-        reason: str | None = None,
-        include_risks: bool = True,
-    ) -> dict[str, Any]:
-        resolved_status = status if status is not None else str((record or {}).get("status") or "untracked")
-        resolved_reason = reason if reason is not None else str(
-            (record or {}).get("scan_reason")
-            or ("scan_monitor_disabled" if not cfg.enabled else "baseline_not_recorded")
-        )
+    def _summary_from_record(cfg: ScanConfig, record: Mapping[str, Any] | None, *, status: str | None = None, reason: str | None = None, include_risks: bool = True) -> dict[str, Any]:
+        r = record or {}
         return {
             "requested": cfg.requested,
             "enabled": cfg.enabled,
             "effective": cfg.effective,
-            "scan_status": resolved_status,
-            "scan_reason": resolved_reason,
-            "risk_level": str((record or {}).get("risk_level") or "unknown"),
-            "coverage_level": str((record or {}).get("coverage_level") or "partial"),
-            "scanner_source": str((record or {}).get("scanner_source") or "none"),
-            "scan_profile": str((record or {}).get("scan_profile") or ""),
-            "flow_used": str((record or {}).get("flow_used") or ""),
-            "retry_count": int((record or {}).get("retry_count") or 0),
-            "next_retry_at": str((record or {}).get("next_retry_at") or ""),
-            "retry_exhausted": bool((record or {}).get("retry_exhausted")),
-            "content_hash": str((record or {}).get("content_hash") or ""),
-            "findings_summary": AssetScanService._findings_summary_for_output(
-                (record or {}).get("findings_summary"), include_risks=include_risks
-            ),
-            "audit_ref": str((record or {}).get("audit_ref") or ""),
-            "updated_at": str((record or {}).get("updated_at") or ""),
+            "scan_status": status if status is not None else str(r.get("status") or "untracked"),
+            "scan_reason": reason if reason is not None else str(r.get("scan_reason") or ("scan_monitor_disabled" if not cfg.enabled else "baseline_not_recorded")),
+            "risk_level": str(r.get("risk_level") or "unknown"),
+            "coverage_level": str(r.get("coverage_level") or "partial"),
+            "scanner_source": str(r.get("scanner_source") or "none"),
+            "scan_profile": str(r.get("scan_profile") or ""),
+            "flow_used": str(r.get("flow_used") or ""),
+            "retry_count": int(r.get("retry_count") or 0),
+            "next_retry_at": str(r.get("next_retry_at") or ""),
+            "retry_exhausted": bool(r.get("retry_exhausted")),
+            "content_hash": str(r.get("content_hash") or ""),
+            "findings_summary": AssetScanService._findings_summary_for_output(r.get("findings_summary"), include_risks=include_risks),
+            "audit_ref": str(r.get("audit_ref") or ""),
+            "updated_at": str(r.get("updated_at") or ""),
         }
 
     @staticmethod
     def _findings_summary_for_output(raw: Any, *, include_risks: bool = True) -> dict[str, Any]:
-        fallback = {"count": 0, "by_severity": {}, "risks": []}
-        data = dict(raw) if isinstance(raw, Mapping) else fallback
+        data = dict(raw) if isinstance(raw, Mapping) else {"count": 0, "by_severity": {}, "risks": []}
         data.setdefault("count", 0)
         data.setdefault("by_severity", {})
         if include_risks:
@@ -2873,26 +2016,16 @@ class AssetScanService:
     ) -> dict[str, Any]:
         cfg = cfg or self.config()
         if asset_kind not in SUPPORTED_ASSET_KINDS:
-            return self._summary_from_record(
-                cfg, None, status="untracked", reason="unsupported_asset_kind"
-            )
+            return self._summary_from_record(cfg, None, status="untracked", reason="unsupported_asset_kind")
         roots = list(root_ids) if root_ids is not None else None
         record = self.ledger.find_record(asset_kind, asset_id, root_ids=roots, root_id=root_id)
         if record is not None and (record.get("asset_kind") or "") not in SUPPORTED_ASSET_KINDS:
-            return self._summary_from_record(
-                cfg, record, status="untracked", reason="unsupported_asset_kind"
-            )
+            return self._summary_from_record(cfg, record, status="untracked", reason="unsupported_asset_kind")
         return self._summary_from_record(cfg, record, include_risks=include_risks)
-
-def mod_profile_for(asset_kind: str) -> str:
-    if asset_kind in {ASSET_KIND_SKILL, ASSET_KIND_SWARMSKILL}:
-        return PROFILE_SKILL_V1
-    return PROFILE_PACKAGE_GENERIC_V1
 
 
 def flatten_scan_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
     """Return API fields: nested ``scan`` plus flat scan_* aliases for clients."""
-
     return {
         "scan": dict(summary),
         "scan_status": summary.get("scan_status"),
@@ -2916,17 +2049,10 @@ def attach_asset_scan_fields(
     include_risks: bool = True,
 ) -> dict[str, Any]:
     """Inject scan fields into an API list/detail item (in place + returned)."""
-
     if not isinstance(payload, dict):
         return payload
-    svc = service or get_scan_service()
-    summary = svc.get_summary(
-        asset_kind,
-        asset_id,
-        root_ids=root_ids,
-        cfg=cfg,
-        root_id=root_id,
-        include_risks=include_risks,
+    summary = (service or get_scan_service()).get_summary(
+        asset_kind, asset_id, root_ids=root_ids, cfg=cfg, root_id=root_id, include_risks=include_risks
     )
     payload.update(flatten_scan_summary(summary))
     return payload
@@ -2946,7 +2072,6 @@ def get_scan_service() -> AssetScanService:
 
 def set_scan_service(service: AssetScanService | None) -> None:
     """Test hook: replace/reset the process-wide service instance."""
-
     global _SERVICE
     with _SERVICE_LOCK:
         _SERVICE = service
@@ -2954,7 +2079,6 @@ def set_scan_service(service: AssetScanService | None) -> None:
 
 def schedule_asset_scan_reconcile(trigger: str = "operation") -> None:
     """Schedule a coalesced background reconcile after an asset write operation."""
-
     try:
         get_scan_service().schedule_reconcile(trigger)
     except Exception:  # noqa: BLE001
@@ -2964,42 +2088,16 @@ def schedule_asset_scan_reconcile(trigger: str = "operation") -> None:
 async def asset_scan_loop(stop_event: asyncio.Event, *, service: AssetScanService | None = None) -> None:
     svc = service or get_scan_service()
     if not svc.config().enabled:
-        # Disabled deployments still clean legacy publish artifacts/records at startup
-        # with bounded retries; run_loop is skipped so period 300s never gates cleanup.
+        # Disabled deployments still clean legacy publish leftovers at startup.
         await svc._run_cleanup_with_retry(stop_event)
         return
     await svc.run_loop(stop_event)
 
 
 __all__ = [
-    "ASSET_KIND_AGENT_MCP",
-    "ASSET_KIND_SKILL",
-    "ASSET_KIND_SWARMSKILL",
-    "AssetScanService",
-    "DiscoveredAsset",
-    "HASH_VERSION",
-    "RestScanError",
-    "RootSpec",
-    "ScanConfig",
-    "ScanLimitError",
-    "ScanLedger",
-    "ScannerOutcome",
-    "SkillScanChannel",
-    "SymlinkRejectedError",
-    "asset_scan_loop",
-    "attach_asset_scan_fields",
-    "classify_scan_outcome",
-    "compute_normalized_hash",
-    "compute_zip_normalized_hash",
-    "create_snapshot",
-    "discover_assets",
-    "discover_roots",
-    "flatten_scan_summary",
-    "get_scan_service",
-    "has_no_llm_warning",
-    "has_stage_warning",
-    "resolve_scan_config",
-    "schedule_asset_scan_reconcile",
-    "skill_scan_root_ids",
-    "set_scan_service",
+    "ASSET_KIND_AGENT_MCP", "ASSET_KIND_SKILL", "ASSET_KIND_SWARMSKILL", "AssetScanService", "DiscoveredAsset", "HASH_VERSION",
+    "RestScanError", "RootSpec", "ScanConfig", "ScanLimitError", "ScanLedger", "ScannerOutcome", "SkillScanChannel",
+    "SymlinkRejectedError", "asset_scan_loop", "attach_asset_scan_fields", "classify_scan_outcome", "compute_normalized_hash",
+    "compute_zip_normalized_hash", "create_snapshot", "discover_assets", "discover_roots", "flatten_scan_summary", "get_scan_service",
+    "has_no_llm_warning", "has_stage_warning", "resolve_scan_config", "schedule_asset_scan_reconcile", "skill_scan_root_ids", "set_scan_service",
 ]
