@@ -34,6 +34,7 @@ from zoneinfo import ZoneInfo
 from jiuwenswarm.agents.harness.code.rails.heartbeat.models import (
     HEARTBEAT_TERMINAL_STATUSES,
     HeartbeatJob,
+    DEFAULT_BUSY_SKIP_RETRY_SECONDS,
     SOURCE_AGENT_TOOL,
     SOURCE_SCHEDULE_RECOVERY,
     SCHEDULE_CRON,
@@ -393,11 +394,25 @@ class HeartbeatSchedulerService:
                     wait_timeout,
                 )
                 return
+            natural_next = self.compute_next_run(job, now)
+            if natural_next is None:
+                # A once job is past its due point: keep the existing expired semantics.
+                next_run_at = None
+            else:
+                # Session busy is transient: retry after a short backoff, but never
+                # later than the natural schedule (short-interval jobs unchanged;
+                # long-interval jobs no longer lose a whole interval).
+                retry_seconds = float(
+                    self._limits.get(
+                        "busy_skip_retry_seconds", DEFAULT_BUSY_SKIP_RETRY_SECONDS
+                    )
+                )
+                next_run_at = min(now + max(0.0, retry_seconds), natural_next)
             await self._store.skip_and_reschedule(
                 job.id,
                 now=now,
                 reason="session_busy_timeout",
-                next_run_at=self.compute_next_run(job, now),
+                next_run_at=next_run_at,
             )
             return
         run_id = self._new_run_id(job, now)
