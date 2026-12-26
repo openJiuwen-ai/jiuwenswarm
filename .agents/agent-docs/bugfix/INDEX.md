@@ -1118,6 +1118,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261128_1746_pid-file-atomic-write](jiuwenswarm/instance_manager/B_20261128_1746_pid-file-atomic-write.md) | B | 实例 PID 文件写入非原子与占用失败 | openjiuwen_ai | 无独立 D：局部修复以仓库既有的唯一临时文件 + os.replace 原子写约定为依据，无独立设计。 |
 | [B_20261210_1144_default-instance-persisted-ports](jiuwenswarm/instance_manager/B_20261210_1144_default-instance-persisted-ports.md) | B | default 实例状态只探基组端口不读持久化回退端口，回退启动后 --status 误报 stopped、--stop 空转 | gunner_heart | 无独立 D：按后端模块检视第一轮 IM-H1（唯一高危）执行，无新增设计文档。 |
+| [B_20261225_1514_windows-stop-owned-listener-fallback](jiuwenswarm/instance_manager/B_20261225_1514_windows-stop-owned-listener-fallback.md) | B | Windows 下 launcher 已死而子服务存活时 stop 永远失败且不清理孤儿 | gunner_beat | 无独立 D：局部缺陷修复，无独立设计；修复将 Windows 停止分支对齐到 POSIX 已有的 owned-listener 兜底语义，复用既有归属校验机制。 |
 
 <a id="module-jiuwenswarm-observability"></a>
 
