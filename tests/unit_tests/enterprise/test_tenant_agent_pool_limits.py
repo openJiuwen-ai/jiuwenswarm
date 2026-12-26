@@ -318,9 +318,6 @@ async def test_pool_binds_heartbeat_to_lazy_and_rebuilt_managers(
     monkeypatch.setattr(
         tenant_agent_pool, "seed_tenant_agent_workspace", lambda _root: None
     )
-    monkeypatch.setattr(
-        tenant_agent_pool, "seed_tenant_memory_plugin", AsyncMock()
-    )
     monkeypatch.setattr(tenant_agent_pool, "AgentManager", _HeartbeatManager)
     pool = TenantAgentPool(cache_max_size=1, cache_ttl=None)
     service = object()

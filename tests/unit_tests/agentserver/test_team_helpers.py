@@ -3635,7 +3635,7 @@ async def test_interactive_team_round_created_without_heartbeat_admission_or_mcp
     assert chunks[0].payload["event_type"] == "chat.processing_status_deferred"
     assert manager.is_round_active(session_id) is True
     assert manager.active_round_request_id(session_id) == "req-no-heartbeat"
-    await manager.release_round(session_id, "req-no-heartbeat", generation=1)
+    await manager.release_round(session_id, "req-no-heartbeat")
     assert manager.is_round_active(session_id) is False
 
 
@@ -3741,7 +3741,7 @@ async def test_interactive_team_followup_reopens_round_without_heartbeat_admissi
     assert chunks[0].payload["event_type"] == "chat.processing_status_deferred"
     assert manager.is_round_active(session_id) is True
     assert manager.is_round_owner(session_id, "req-reopen") is True
-    await manager.release_round(session_id, "req-reopen", generation=1)
+    await manager.release_round(session_id, "req-reopen")
 
 
 @pytest.mark.anyio
