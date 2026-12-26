@@ -226,15 +226,15 @@ function RenameDialog({
       <form
         className={project ? "conversation-path-dialog project-editor" : "conversation-path-dialog"}
         data-testid="multi-session-path-dialog"
-        onSubmit={(event) => {
+        onSubmit={async (event) => {
           event.preventDefault();
           const trimmed = value.trim();
-          if (!trimmed || folders.picking) return;
+          if (!trimmed || folders.busy) return;
           if (!project) {
             onSubmit(trimmed);
             return;
           }
-          const next = folders.resolve();
+          const next = await folders.resolve();
           if (!next || (project.primary && !next.primary)) return;
           onSubmit(trimmed,
             next.directories !== project.directories ? next.directories : undefined,
@@ -249,6 +249,7 @@ function RenameDialog({
           id="multi-session-path-dialog-input"
           className="conversation-path-dialog__input"
           data-testid="multi-session-path-dialog-input"
+          readOnly={folders.checking}
           value={value}
           onChange={(event) => setValue(event.target.value)}
           placeholder={placeholder}
@@ -265,10 +266,10 @@ function RenameDialog({
         )}
         {error ? <div className="conversation-path-dialog__error" data-testid="multi-session-path-dialog-error">{error}</div> : null}
         <div className="conversation-path-dialog__actions" data-testid="multi-session-path-dialog-actions">
-          {onRemove && <button type="button" className="conversation-project-remove-action" onClick={onRemove}
+          {onRemove && <button type="button" className="conversation-project-remove-action" onClick={onRemove} disabled={folders.checking}
             data-testid="multi-session-project-edit-remove">{t('multiSession.project.removeProject')}</button>}
           <button type="button" onClick={onCancel} data-testid="multi-session-path-dialog-cancel">{t('multiSession.project.cancel')}</button>
-          <button type="submit" disabled={folders.picking || !value.trim() || (!!project?.primary && !primary.trim())} data-testid="multi-session-path-dialog-confirm">{t(project ? 'common.save' : 'multiSession.project.confirm')}</button>
+          <button type="submit" disabled={folders.busy || !value.trim() || (!!project?.primary && !primary.trim())} data-testid="multi-session-path-dialog-confirm">{t(project ? 'common.save' : 'multiSession.project.confirm')}</button>
         </div>
       </form>
     </div>

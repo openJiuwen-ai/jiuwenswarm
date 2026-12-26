@@ -54,7 +54,7 @@ In both personal and enterprise editions, Gateway forwards `session.list`, `sess
 Choose **Create project** from the sidebar or the project menu in the chat composer. Enter a project name. The first folder you add becomes the primary working directory. If you provide only a name, WorkSwarm creates a default directory.
 
 - **Choose folder** opens the system picker on the machine running the service.
-- **Enter path manually** lets you supply an absolute path on that machine, such as `/srv/projects/api` on a remote server. Press Enter or select **Add** to add each folder. The field stays open for the next path. **Create project** and **Save** also include the last path you typed.
+- **Enter path manually** accepts an absolute path on that machine, such as `/srv/projects/api` on a remote server. Press Enter or select **Add**. The server checks that the folder exists before adding it to the list. If the path is invalid or the check fails, the field keeps your input so you can edit it or retry. **Create project** and **Save** also check any path still in the field before submitting.
 
 If the picker does not appear, switch directly to **Enter path manually**. Any later result from the previous picker is ignored.
 
@@ -295,6 +295,8 @@ Returns non-pinned sessions for a project. `default` returns unbound/fallback wo
 ---
 
 ### project.create - Create project
+
+To check a directory, send `{ "validate_only": true, "project_dir": "/srv/projects/api" }` without a project name. AgentServer requires an absolute path and returns `{ "available": true }` or `{ "available": false }`. This check does not create a directory, register a project or initialize Git. Project creation checks the directory again.
 
 Creates a project with an optional working directory. A directory may be shared by several projects within the same work mode, and names need not be unique, so same-name projects in different directories can coexist. Only a visible project with the same name and directory in the same work mode returns CONFLICT.
 

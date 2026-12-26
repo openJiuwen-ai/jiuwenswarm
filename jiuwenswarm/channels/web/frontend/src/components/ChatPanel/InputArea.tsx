@@ -4436,8 +4436,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
 
   const handleAddProjectDir = async () => {
     const name = projectNameDraft.trim();
-    if (!name || projectFolders.picking) return;
-    const next = projectFolders.resolve();
+    if (!name || projectFolders.busy) return;
+    const next = await projectFolders.resolve();
     if (!next) return;
     const { primary: projectDir, directories: additionalDirs } = next;
     setProjectDirError(null);
@@ -6469,6 +6469,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 <ProjectNameField id="chat-panel-work-dialog-name-input"
                   className="chat-work-dialog__input"
                   data-testid="chat-panel-work-dialog-name-input"
+                  readOnly={projectFolders.checking}
                   value={projectNameDraft}
                   onChange={(event) => setProjectNameDraft(event.target.value)}
                   placeholder={t('multiSession.project.namePlaceholder')}
@@ -6495,7 +6496,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   <button
                     type="submit"
                     data-testid="chat-panel-work-dialog-confirm"
-                    disabled={!projectNameDraft.trim() || projectFolders.picking}
+                    disabled={!projectNameDraft.trim() || projectFolders.busy}
                   >
                     {t('multiSession.project.createBlank')}
                   </button>
