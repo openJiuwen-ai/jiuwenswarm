@@ -259,6 +259,20 @@ def _transition_steps(
                 ),
                 None,
             )
+        for step in steps:
+            if (
+                step is not target
+                and str(step.get("id") or "").startswith(f"component_{component_id}_")
+                and step.get("status") in {"pending", "running"}
+            ):
+                # Finalize this component's own unfinished steps: phases
+                # that already ran read as succeeded, phases never reached
+                # read as skipped.  Other components' steps stay untouched.
+                if component_phase == "skipped" or step.get("status") == "pending":
+                    step["status"] = "skipped"
+                else:
+                    step["status"] = "succeeded"
+                step["finished_at"] = now
         if target is not None:
             target["status"] = "failed" if component_phase == "failed" else "skipped"
             target["detail"] = message
@@ -284,10 +298,29 @@ def _transition_steps(
             ):
                 step["status"] = "succeeded"
                 step["finished_at"] = now
-    for step in steps:
-        if step is not target and step.get("status") == "running":
-            step["status"] = "succeeded"
-            step["finished_at"] = now
+    if component_id:
+        # Parallel installs run up to four components at once.  This
+        # component's stage transition finalizes its own predecessor steps
+        # above and job-level (non-component) steps below, but must never
+        # touch another component's running step: that step ends only when
+        # its own component reports its next stage.
+        for step in steps:
+            if (
+                step is not target
+                and step.get("status") == "running"
+                and not str(step.get("id") or "").startswith("component_")
+            ):
+                step["status"] = "succeeded"
+                step["finished_at"] = now
+    elif target is not None:
+        # Sequential job-level flow: a new registered stage implies the
+        # previous running step finished.  Unregistered stages (e.g.
+        # node_runtime_download, base_snapshot) extend the step they belong
+        # to and must not finalize it while still in progress.
+        for step in steps:
+            if step is not target and step.get("status") == "running":
+                step["status"] = "succeeded"
+                step["finished_at"] = now
     if target is not None:
         if target.get("status") == "pending":
             target["status"] = "running"

@@ -2332,6 +2332,99 @@ class TestIssue2788SafeStop:
         metadata.assert_called_once_with({"app": process}, 123.5)
 
 
+class TestWindowsDeadLauncherOwnedListeners:
+    """A Windows launcher can exit on its own (crash, OOM, manual kill) while
+    its child services keep running and holding the instance ports.
+
+    ``terminate_service_tree`` is a no-op for a dead PID (psutil finds no
+    live tree), so the Windows branch must mirror the POSIX fallback and
+    surgically stop proven-owned listeners; strangers are never signalled.
+    """
+
+    @staticmethod
+    def test_windows_dead_launcher_sweeps_owned_listeners(tmp_path):
+        from jiuwenswarm.instance_manager import status as status_mod
+
+        config = InstanceConfig("manager", tmp_path, {"gateway": 20001})
+        write_pid_file(
+            config, 4242, started_at=100.0,
+            metadata={"schema_version": 2, "launcher": {"pid": 4242, "create_time": 100.0}},
+        )
+        ports_state = {"clear": False}
+
+        def fake_ports_are_clear(config, extra_ports=None):
+            return ports_state["clear"]
+
+        def fake_sweep(config, timeout, extra_ports=None):
+            # The orphaned child service gets stopped; its port frees up.
+            ports_state["clear"] = True
+            return True
+
+        with patch.object(status_mod.platform, "system", return_value="Windows"), \
+             patch.object(status_mod, "is_process_alive", return_value=False), \
+             patch.object(status_mod, "_ports_are_clear", side_effect=fake_ports_are_clear), \
+             patch.object(status_mod, "_stop_owned_listeners", side_effect=fake_sweep) as sweep, \
+             patch.object(status_mod, "_shutdown_instance_worker", return_value=True, raising=False), \
+             patch("jiuwenswarm.common.process_supervision.terminate_service_tree") as terminate:
+            assert status_mod.stop_instance_process(config) is True
+
+        terminate.assert_called_once()
+        sweep.assert_called_once()
+        assert read_pid_file(config) is None
+
+    @staticmethod
+    def test_windows_orphan_sweep_leaves_strangers_alive(tmp_path):
+        from jiuwenswarm.instance_manager import status as status_mod
+
+        config = InstanceConfig("manager", tmp_path, {"gateway": 20001})
+        write_pid_file(
+            config, 4242, started_at=100.0,
+            metadata={"schema_version": 2, "launcher": {"pid": 4242, "create_time": 100.0}},
+        )
+        with patch.object(status_mod.platform, "system", return_value="Windows"), \
+             patch.object(status_mod, "is_process_alive", return_value=False), \
+             patch.object(status_mod, "_ports_are_clear", return_value=False), \
+             patch.object(status_mod, "_find_owned_listener_pids", return_value=[]) as owned, \
+             patch.object(status_mod, "_shutdown_instance_worker", return_value=True, raising=False), \
+             patch("jiuwenswarm.common.process_supervision.terminate_service_tree"), \
+             patch.object(status_mod, "stop_process_by_pid") as kill_pid:
+            assert status_mod.stop_instance_process(config) is False
+
+        owned.assert_called_once()
+        kill_pid.assert_not_called()
+        # The dead launcher's record must survive a failed stop.
+        assert read_pid_file(config) is not None
+
+    @staticmethod
+    def test_windows_live_launcher_stop_does_not_sweep(tmp_path):
+        from jiuwenswarm.instance_manager import status as status_mod
+
+        config = InstanceConfig("manager", tmp_path, {"gateway": 20001})
+        write_pid_file(
+            config, 4242, started_at=100.0,
+            metadata={"schema_version": 2, "launcher": {"pid": 4242, "create_time": 100.0}},
+        )
+        alive = {"launcher": True}
+
+        def fake_alive(pid):
+            return alive["launcher"]
+
+        def fake_terminate(pid, timeout=10.0, expected_created=None):
+            alive["launcher"] = False
+
+        with patch.object(status_mod.platform, "system", return_value="Windows"), \
+             patch.object(status_mod, "is_process_alive", side_effect=fake_alive), \
+             patch.object(status_mod, "_pid_matches_record", return_value=True), \
+             patch.object(status_mod, "_ports_are_clear", return_value=True), \
+             patch.object(status_mod, "_stop_owned_listeners") as sweep, \
+             patch.object(status_mod, "_shutdown_instance_worker", return_value=True, raising=False), \
+             patch("jiuwenswarm.common.process_supervision.terminate_service_tree", side_effect=fake_terminate):
+            assert status_mod.stop_instance_process(config) is True
+
+        sweep.assert_not_called()
+        assert read_pid_file(config) is None
+
+
 @pytest.mark.parametrize("has_record", [False, True])
 def test_instance_stop_keeps_state_until_worker_exit_is_confirmed(monkeypatch, tmp_path, has_record):
     from jiuwenswarm.instance_manager import status as status_mod

@@ -3262,6 +3262,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     // `trimmed`, which the team onSubmit / plain-text onInterrupt channels
     // silently drop, and the post-send clear below swallows the selection.
     const submitContent = materializeComposerSkills(trimmed, selectedSkills);
+    const editor = inputRef.current;
+    const skillDraft = selectedSkills.length > 0 && editor
+      ? { text: readComposerText(editor), selectedSkills: [...selectedSkills], positions: readComposerSkillPositions(editor) }
+      : undefined;
     const hasReadyMedia = readyMediaItems.length > 0;
     // Block only when there is neither text, a ready attachment, nor a
     // selected skill to send.
@@ -3337,7 +3341,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         pushAttachmentAlert(t('chat.sessionModeSwitch.busy'));
         return;
       }
-      useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
+      useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems, skillDraft);
       sentViaTaskQueue = true;
     } else if (goalArmed && trimmedBase && sid && onSetGoal && sid !== NEW_CONVERSATION_ID) {
       // command.goal carries a text objective only; silently dropping attachments
@@ -3368,13 +3372,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         if (!(await submitCurrent())) return;
       } else {
         // 保持队列，新消息加入队列
-        useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
+        useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems, skillDraft);
         sentViaTaskQueue = true;
       }
     } else if (isInterruptible) {
       if (isAgentMode) {
         if (sid) {
-          useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
+          useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems, skillDraft);
           sentViaTaskQueue = true;
           // 目标 active 但当前没有任务在处理时，常规的自动排空触发点不会命中，主动兜底一次
           onDrainTaskQueueIfIdle?.(sid);

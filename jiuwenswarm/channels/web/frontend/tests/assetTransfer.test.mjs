@@ -91,6 +91,29 @@ test('download failures converge to ASSET_DOWNLOAD_FAILED', async () => {
   assert.equal(assetIssueKey(await netFail.catch((e) => e)), 'assetTransfer.errors.downloadFailed');
 });
 
+test('an interrupted download body uses the download error and does not save a file', async () => {
+  const body = new ReadableStream({
+    start(controller) {
+      controller.error(new Error('connection interrupted'));
+    },
+  });
+  let saved = false;
+  await assert.rejects(
+    exportAssetToLocalFile(
+      { kind: 'skill', local_id: 's1' },
+      {
+        request: async () => EXPORT_INFO,
+        fetchImpl: async () => new Response(body, { status: 200 }),
+        saveBlob: async () => { saved = true; },
+      },
+    ),
+    (err) => err instanceof AssetTransferError
+      && err.code === 'ASSET_DOWNLOAD_FAILED'
+      && assetIssueKey(err) === 'assetTransfer.errors.downloadFailed',
+  );
+  assert.equal(saved, false);
+});
+
 test('sha256 check: mismatch rejects; malformed/missing digest or absent crypto.subtle skip', async () => {
   const blob = new Blob(['zip-bytes']);
   const depsFor = (info, saved) => ({
