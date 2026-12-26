@@ -88,7 +88,11 @@ async def test_ptc_multimodal_outer_calls_survive_progressive_policy(monkeypatch
     _enable_multimodal_models(adapter)
     manager = AbilityManager()
     manager.set_tool_exposure_policy(True)
-    for tool in adapter._register_multimodal_tools("ptc-test"):
+    registered = adapter._register_multimodal_tools("ptc-test")
+    adapter._set_multimodal_runtime_state(registered)
+    live = {tool.card.name: tool for tool in adapter._get_multimodal_tools()}
+    for tool in registered:
+        assert live[tool.card.name] is tool
         manager.add(tool.card)
     manager.add(ToolCard(id="other", name="other", description="Deferred control"))
     partition = PTCTypeDeclarationGenerator.partition_tools(manager.list())
@@ -155,8 +159,10 @@ def test_code_spec_loads_multimodal_capabilities_without_tool_allowlist(monkeypa
 
 
 @pytest.mark.parametrize("adapter_type", [interface_deep.JiuWenSwarmDeepAdapter, JiuwenSwarmCodeAdapter])
-def test_work_and_code_reload_expose_same_multimodal_capabilities(monkeypatch, adapter_type):
+@pytest.mark.parametrize("mode", ["agent", "ptc"])
+def test_work_and_code_reload_expose_same_multimodal_capabilities(monkeypatch, adapter_type, mode):
     adapter = adapter_type()
+    adapter._session_instance_mode = mode
     _enable_multimodal_models(adapter)
     adapter._config_base_cache = {"modes": {"code": {"tools": []}}}
     adapter._tool_cards = []
@@ -167,6 +173,9 @@ def test_work_and_code_reload_expose_same_multimodal_capabilities(monkeypatch, a
     adapter._sync_multimodal_tools_for_runtime()
 
     assert set(adapter._instance.ability_manager.cards) == _ALL_MULTIMODAL_NAMES
+    assert adapter._sync_multimodal_tools_for_runtime()
+    for tool in adapter._get_multimodal_tools():
+        assert adapter._instance.ability_manager.cards[tool.card.name] is tool.card
 
     adapter._vision_model_config = None
     adapter._audio_model_config = None

@@ -29,3 +29,9 @@ designs: [D-20261202-1105-ptc-mode]
 Windows、Python 3.14.3，启用 JIUWENSWARM_PTC_ENABLED。新增回归修复前在两个适配器和一次性更新路径均失败。修复后运行 test_code_adapter_multimodal_tools、test_multimodal_capability_hot_reload、test_cron_runtime、test_ptc_rail_and_history、test_ptc_bridge_result_protocol、test_ptc_config_and_gates、symphony/test_toolkit，共 196 项通过。覆盖真实渐进式检查、两种脚本入口拒绝、模拟 Gateway 收到的补丁及编排服务收到的参数。
 
 未连接真实模型或启动原生 V8、Gateway 调度。工具注册策略、调度模式或编排 schema 变更后应重跑对应回归。
+
+## PR #17383 复查
+
+合入 develop 763015e0b 后，Work 和 Code 的实例身份测试均复现了适配器重新取回全局生成器的问题。改为深复制无状态工具并保留实际注册实例，避免写入受保护的卡片字段。连续热更新验证能力管理器与适配器持有同一张卡，禁用后清空记录。新增测试比对 Cron 和 PTC 两侧完整的 PTC 别名集合，原有参数化用例继续验证每个映射值。
+
+启用 PTC 和 pytest 的 asyncio 自动模式，原有七个测试文件加 test_cron_expr、test_cron_store、test_protocol_cron_contract，共 286 项通过。

@@ -3091,6 +3091,7 @@ class JiuWenSwarmDeepAdapter:
         self._image_gen_tool_registered: bool = False
         self._video_gen_tool_registered: bool = False
         self._visual_gen_tool_registered: bool = False
+        self._shared_generation_tools: list[Any] = []
         self._model: Model | None = None
         self._moa_runtime = None
         self._model_group_failover = None
@@ -27045,6 +27046,17 @@ class JiuWenSwarmDeepAdapter:
             params,
         )
 
+    @staticmethod
+    def _ptc_multimodal_tool(tool: Any) -> Any:
+        """Declare direct exposure without changing the process-wide generator."""
+        local_tool = copy.deepcopy(tool) if tool.card.stateless else tool
+        card = local_tool.card
+        card.exposure = ToolExposure.DIRECT
+        set_declared = getattr(card, "set_exposure_declared", None)
+        if callable(set_declared):
+            set_declared(True)
+        return local_tool
+
     def _build_multimodal_tool_groups(
         self, agent_id: str, *, fail_on_error: bool = False,
     ) -> dict[str, list[Any]]:
@@ -27099,16 +27111,7 @@ class JiuWenSwarmDeepAdapter:
             try:
                 tools = list(create())
                 if is_ptc_mode(self._session_instance_mode):
-                    # PTC exposes enabled multimodal tools only at the outer level.
-                    # Declare this before AbilityManager resolves progressive exposure.
-                    for index, tool in enumerate(tools):
-                        if tool.card.stateless:
-                            # Keep the shared registration id and isolate the session's card.
-                            tool = copy.copy(tool)
-                            tool._card = tool.card.model_copy()
-                            tools[index] = tool
-                        tool.card.exposure = ToolExposure.DIRECT
-                        tool.card.set_exposure_declared(True)
+                    tools = [self._ptc_multimodal_tool(tool) for tool in tools]
                 groups[label] = tools
             except Exception as exc:
                 logger.warning("[JiuWenSwarmDeepAdapter] %s build failed: %s", label, exc)
@@ -27262,12 +27265,10 @@ class JiuWenSwarmDeepAdapter:
 
     def _get_multimodal_tools(self) -> list[Any]:
         """Return the live instances tracked by this adapter."""
-        tools = [*self._vision_tools, *self._audio_tools, *self._video_tools, *self._image_gen_tools]
-        if self._video_gen_tool_registered:
-            tools.extend([generate_video, check_video_status])
-        if self._visual_gen_tool_registered:
-            tools.append(generate_visual)
-        return tools
+        return [
+            *self._vision_tools, *self._audio_tools, *self._video_tools,
+            *self._image_gen_tools, *self._shared_generation_tools,
+        ]
 
     def _register_multimodal_tools(
         self, agent_id: str, *, fail_on_error: bool = False,
@@ -27329,6 +27330,12 @@ class JiuWenSwarmDeepAdapter:
             name in by_name for name in MULTIMODAL_TOOL_GROUPS["generate_video tools"]
         )
         self._visual_gen_tool_registered = "generate_visual" in by_name
+        self._shared_generation_tools = [
+            by_name[name]
+            for group in ("generate_video tools", "generate_visual tool")
+            for name in MULTIMODAL_TOOL_GROUPS[group]
+            if name in by_name
+        ]
 
     async def _sync_tool_retrieval_prompt_rail_for_runtime(
         self,

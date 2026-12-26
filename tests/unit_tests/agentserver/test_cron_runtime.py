@@ -384,6 +384,14 @@ async def test_cron_tools_create_job_without_mcp_omits_field(tmp_path, monkeypat
     assert "mcp" not in push.payloads[0]["body"]["data"]
 
 
+def test_cron_ptc_aliases_match_ptc_entry_modes() -> None:
+    from jiuwenswarm.agents.harness.ptc.config import _PTC_MODE_ALIASES
+    from jiuwenswarm.runtime.cron.models import _CRON_JOB_MODE_ALIASES
+
+    cron_aliases = {name for name in _CRON_JOB_MODE_ALIASES if name.partition(".")[0] == "ptc"}
+    assert cron_aliases == _PTC_MODE_ALIASES
+
+
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
