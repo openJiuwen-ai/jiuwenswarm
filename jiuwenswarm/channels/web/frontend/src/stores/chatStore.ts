@@ -401,7 +401,7 @@ interface ChatState {
   replaceHistoryMessages: (sessionId: string, messages: Message[], retainLiveTeamSegments?: boolean) => void;
   updateMessage: (sessionId: string, id: string, updates: Partial<Message>) => void;
   setLastFinalReply: (sessionId: string, content: string, requestId?: string) => void;
-  appendStreamContent: (sessionId: string, content: string, streamKey?: string) => void;
+  appendStreamContent: (sessionId: string, content: string, streamKey?: string, snapshot?: boolean) => void;
   appendReasoning: (
     sessionId: string,
     content: string,
@@ -757,13 +757,13 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  appendStreamContent: (sessionId, content, streamKey = 'default') => {
+  appendStreamContent: (sessionId, content, streamKey = 'default', snapshot = false) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime || !runtime.currentStreamId) return state;
 
       const existingBuffer = runtime.streamBuffers.get(streamKey) || '';
-      const nextContent = foldEnterpriseStreamText(existingBuffer, content);
+      const nextContent = foldEnterpriseStreamText(existingBuffer, content, snapshot);
 
       return {
         runtimes: {
