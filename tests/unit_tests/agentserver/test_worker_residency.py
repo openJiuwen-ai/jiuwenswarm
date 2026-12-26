@@ -250,7 +250,6 @@ def test_cancel_with_legacy_request_id_param_retires_only_that_round() -> None:
     assert popup("expert", request("expert-turn")) == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "real_state", [None, "succeeded", "running", "waiting_for_input", "waiting_for_control", "queued"],
 )
@@ -291,7 +290,6 @@ async def test_restored_session_queries_and_observers_do_not_create_work(real_st
     assert all(bridge.events.records[f"observer-{index}"].active for index in range(3))
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("team_running", [True, False])
 async def test_inspection_transport_cannot_hide_registered_background_execution(team_running: bool, fact_store) -> None:
     """Team lifecycle, not a read RPC's context, owns actual background activity."""
@@ -353,8 +351,8 @@ def test_worker_duplicate_guard_spans_caller_sessions_and_preserves_new_owner():
     assert store.snapshot(second_session)["dispatches"][0]["dispatch_id"] == "replacement"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("delivered", [True, False])
+@pytest.mark.asyncio
 async def test_unary_reply_waits_for_real_gateway_delivery(delivered):
     holder = ConnHolder()
     conn = Connection()
@@ -612,7 +610,6 @@ def test_passive_team_subscription_is_not_session_work(attach_only):
     assert store.snapshot(observer)["is_processing"] is True
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("real_state", [None, "succeeded", "running", "waiting_for_input", "queued"])
 async def test_resume_does_not_treat_attach_execution_as_busy(real_state, fact_store):
     from jiuwenswarm.runtime.session.model import SessionExecutionHandle, SessionExecutionState, SessionWorkKind
@@ -810,9 +807,9 @@ async def test_runtime_failure_completes_accepted_warming_requests():
     assert conn.frames[-1]["error"] == "configuration failed"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("first_hello_fails", [False, True])
 @pytest.mark.parametrize("disconnect_error", [OSError, service.IpcError])
+@pytest.mark.asyncio
 async def test_resident_service_pins_identity_even_after_failed_first_hello(
     monkeypatch, first_hello_fails, disconnect_error,
 ):
@@ -962,8 +959,8 @@ async def test_stub_pins_identity_across_front_reconnections(monkeypatch):
     assert closed == [0, 1]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("ipc_opens", [True, False])
+@pytest.mark.asyncio
 async def test_resident_worker_startup_window_retries_without_spawning(monkeypatch, tmp_path, ipc_opens):
     from jiuwenswarm.server.lifecycle import Readiness
     from jiuwenswarm.server.supervisor import resident_lifecycle
