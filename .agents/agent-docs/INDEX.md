@@ -318,6 +318,7 @@ generated: true
 
 ## deploy/yuanrong
 
+| <a id="module-quota-management"></a><a id="module-web-ui"></a>`agent-runtime/session-management`<br>`agent-server`<br>`agent-server/enterprise/quota-management`<br>`channel-access/web-channel/web-ui` | `jiuwenswarm/server/runtime/session/session_archive.py`（files）<br>`jiuwenswarm/server/handlers/session.py`（files）<br>`jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx`（files）<br>`jiuwenswarm/channels/web/frontend/src/multi-session/sidebar/useSidebarMenu.tsx`（files）<br>`jiuwenswarm/channels/web/frontend/src/services/teamApi.ts`（files）<br>`tests/unit_tests/server/test_archive_lifecycle.py`（files）<br>`jiuwenswarm/channels/web/frontend/tests/appMount.test.mjs`（files） | [B_20261226_1448_cluster-session-quota](bugfix/runtime/B_20261226_1448_cluster-session-quota.md) | B | 企业版从侧栏删除集群会话后释放配额并刷新新建任务页 | 垚垚 | 无独立 D：根据问题 9065 复现并沿用现有会话删除和配额契约，无独立设计文档。 |
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261111_1528_unified-observability-config](features/F_20261111_1528_unified-observability-config.md) | F | Team 与单 Agent 可观测性配置统一为 observability 段 | alan_cheng | 无独立 D：用户在会话中确认的配置收敛改动，无独立设计编号。 |

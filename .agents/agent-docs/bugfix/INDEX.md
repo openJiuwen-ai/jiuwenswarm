@@ -130,6 +130,7 @@ generated: true
 | [jiuwenswarm/server/utils](#module-jiuwenswarm-server-utils) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [packages/jiuwenswarm-office-addin](#module-packages-jiuwenswarm-office-addin) |
+| [quota-management](#module-quota-management) |
 | [scripts](#module-scripts) |
 | [session-management](#module-session-management) |
 | [symphony-integration](#module-symphony-integration) |
@@ -141,6 +142,7 @@ generated: true
 | [tests/unit_tests/personal_context](#module-tests-unit_tests-personal_context) |
 | [tests/unit_tests/server](#module-tests-unit_tests-server) |
 | [tests/unit_tests/server/extensions](#module-tests-unit_tests-server-extensions) |
+| [web-ui](#module-web-ui) |
 | [未分类](#module-unclassified) |
 
 <a id="module-agent-gateway-channel_manager-web"></a>
@@ -185,6 +187,7 @@ generated: true
 | [B_20261215_1039_team-observer-round-state](jiuwenswarm/server/runtime/session/B_20261215_1039_team-observer-round-state.md) | B | 集群首轮挂流提前置闲与后续轮次恢复漏提交 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
 | [B_20261215_1544_symphony-subagent-todo](jiuwenswarm/agents/harness/common/rails/B_20261215_1544_symphony-subagent-todo.md) | B | Symphony 子智能体提交产物后待办仍显示进行中 | lin-xiaoyu | 无独立 D：复用子智能体已有的待办存储和活动事件，沿用节点产物提交契约。 |
 | [B_20261216_1641_clip-order-video-references](jiuwenswarm/server/runtime/designer/B_20261216_1641_clip-order-video-references.md) | B | 修复重跑背景音乐后镜头被串联为视频参考 | Huang, Zeyu | 无独立 D：修复现有分镜排序与画布素材输入的语义冲突，沿用镜头独立生成的约定，无独立设计。 |
+| [B_20261226_1448_cluster-session-quota](runtime/B_20261226_1448_cluster-session-quota.md) | B | 企业版从侧栏删除集群会话后释放配额并刷新新建任务页 | 垚垚 | 无独立 D：根据问题 9065 复现并沿用现有会话删除和配额契约，无独立设计文档。 |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
 
@@ -1457,6 +1460,14 @@ generated: true
 | [B_20261202_1120_wps-closed-document-leaves](packages/jiuwenswarm-office-addin/B_20261202_1120_wps-closed-document-leaves.md) | B | WPS 关闭的文档仍挂在打开的文件列表里，名称显示为 null | zhiwen | 无独立 D：文档登记靠侧边栏续租、租约到期即撤销的既有约定不变；WPS 侧边栏在文档关闭后自己停止续租，文档再打开时重新登记。无独立设计文档，取舍记录在本文。 |
 | [B_20261204_1500_word-edit-card-undo](packages/jiuwenswarm-office-addin/B_20261204_1500_word-edit-card-undo.md) | B | Office Word 中"直接修改"的建议卡片点撤销报"edited since"，撤不回 | zhiwen | 无独立 D：建议卡片用书签记下改动范围、撤销时按书签恢复的既有方式不变，只修正书签覆盖的范围。无独立设计文档，取舍记录在本文。 |
 
+<a id="module-quota-management"></a>
+
+## quota-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261226_1448_cluster-session-quota](runtime/B_20261226_1448_cluster-session-quota.md) | B | 企业版从侧栏删除集群会话后释放配额并刷新新建任务页 | 垚垚 | 无独立 D：根据问题 9065 复现并沿用现有会话删除和配额契约，无独立设计文档。 |
+
 <a id="module-scripts"></a>
 
 ## scripts
@@ -1478,6 +1489,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261215_1039_team-observer-round-state](jiuwenswarm/server/runtime/session/B_20261215_1039_team-observer-round-state.md) | B | 集群首轮挂流提前置闲与后续轮次恢复漏提交 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
+| [B_20261226_1448_cluster-session-quota](runtime/B_20261226_1448_cluster-session-quota.md) | B | 企业版从侧栏删除集群会话后释放配额并刷新新建任务页 | 垚垚 | 无独立 D：根据问题 9065 复现并沿用现有会话删除和配额契约，无独立设计文档。 |
 
 <a id="module-symphony-integration"></a>
 
@@ -1559,6 +1571,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261031_1006_ttse-runtime-fixture](tests/unit_tests/agentserver/B_20261031_1006_ttse-runtime-fixture.md) | B | TTSE runtime UT 使用版本化夹具修复整批 setup error | xinyang_bali | 无独立 D：修复用户报告的 CI 测试数据缺失，保持现有 plugin_runtime v1 与生产默认打包路径，无独立 D。 |
+
+<a id="module-web-ui"></a>
+
+## web-ui
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261226_1448_cluster-session-quota](runtime/B_20261226_1448_cluster-session-quota.md) | B | 企业版从侧栏删除集群会话后释放配额并刷新新建任务页 | 垚垚 | 无独立 D：根据问题 9065 复现并沿用现有会话删除和配额契约，无独立设计文档。 |
 
 <a id="module-unclassified"></a>
 
