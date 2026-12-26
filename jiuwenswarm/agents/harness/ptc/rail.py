@@ -28,6 +28,7 @@ from uuid import uuid4
 
 from openjiuwen.core.foundation.tool import ToolExposure, ToolInfo
 from openjiuwen.core.foundation.llm import UserMessage
+from openjiuwen.core.session import with_session
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
@@ -310,7 +311,9 @@ class PTCRail(DeepAgentRail):
                 extra[_PTC_NESTED_TOOL_CALL_COUNT_KEY] = count + 1
                 extra[_NESTED_TOOL_CALL_KEY] = True
             try:
-                res = await execute_fn(exec_ctx, tc, session=effective_session)
+                # File tools read the current session from the core context variable.
+                # Passing session to AbilityManager alone does not bind that context.
+                res = await with_session(effective_session)(execute_fn)(exec_ctx, tc, session=effective_session)
             finally:
                 if extra is not None:
                     raw_count = extra.get(_PTC_NESTED_TOOL_CALL_COUNT_KEY, 1)
@@ -345,7 +348,7 @@ class PTCRail(DeepAgentRail):
         if callable(get_fn):
             tool = get_fn(tool_name)
         if tool is not None and callable(getattr(tool, "invoke", None)):
-            return await tool.invoke(args)
+            return await with_session(effective_session)(tool.invoke)(args)
         raise RuntimeError(f"Tool '{tool_name}' could not be dispatched")
 
     def _normalize_deferred_exposure(self, partition: PTCToolPartition) -> None:
