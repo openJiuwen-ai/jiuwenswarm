@@ -100,15 +100,33 @@ def test_gateway_does_not_import_a4p_implementation():
 
 def test_a4p_implementation_does_not_import_gateway():
     # agent_gateway.common 是无状态纯组件的唯一真源，a4p 允许引用；其余子包禁止。
-    _assert_boundary(
-        set(PACKAGE.rglob("a4p*.py")) | set((PACKAGE / "agents/harness/common/a4p").rglob("*.py")),
-        lambda name: (
+    # 例外：企业版 cron 意图令牌 store 需要读写 Gateway 数据库（!12995），
+    # 仅该 store 放行 Gateway DB 访问器，其余 a4p 实现仍保持禁止。
+    gateway_db_store = PACKAGE / "agents/harness/common/a4p/gateway_cron_token_store.py"
+    a4p_files = (
+        set(PACKAGE.rglob("a4p*.py"))
+        | set((PACKAGE / "agents/harness/common/a4p").rglob("*.py"))
+    )
+
+    def imports_gateway(name: str) -> bool:
+        return (
             name == "gateway"
             or name.startswith("gateway.")
             or name == "agent_gateway"
             or name.startswith("agent_gateway.")
         )
-        and not name.startswith("agent_gateway.common"),
+
+    _assert_boundary(
+        a4p_files - {gateway_db_store},
+        lambda name: imports_gateway(name) and not name.startswith("agent_gateway.common"),
+    )
+    _assert_boundary(
+        [gateway_db_store],
+        lambda name: imports_gateway(name) and not (
+            name.startswith("agent_gateway.common")
+            or name.startswith("agent_gateway.storage.backends.db")
+            or name.startswith("agent_gateway.enterprise.db.database")
+        ),
     )
 
 
