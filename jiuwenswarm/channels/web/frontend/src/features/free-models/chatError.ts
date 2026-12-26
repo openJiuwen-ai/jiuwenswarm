@@ -38,10 +38,12 @@ const LIFECYCLE_ERROR_KEYS: Record<string, string> = {
 // 会话是新建的，在会话里换模型不会回写任务配置。
 const AMBIGUOUS_MODEL_SELECTION_MARKER = 'ambiguous legacy model name';
 
-// Core uses length for OpenAI and max_tokens for Anthropic output truncation.
-// Host localization may rewrite the wrapper to Chinese while leaving the diagnostic reason.
-const MODEL_OUTPUT_LIMIT_PATTERN =
-  /\[181001\] (?:model call failed, reason|模型调用失败，原因): model hit its output limit \(finish_reason=(?:length|max_tokens),/i;
+// Task failure summaries omit the model error wrapper that older chat records still include.
+const MODEL_OUTPUT_LIMIT_PATTERN = new RegExp(
+  String.raw`(?:^|\[181001\] (?:model call failed, reason|模型调用失败，原因): )` +
+    String.raw`model hit its output limit \(finish_reason=(?:length|max_tokens),`,
+  'i',
+);
 const MODEL_ENDPOINT_405_PATTERN = /\bHTTP 405,\s*(?:HTML|XML) error page\b/i;
 
 // Only the generic free-model failure can safely fall back to the credits-used-up hint.
@@ -91,8 +93,10 @@ export function modelErrorText(
   if (!PLACEHOLDER.test(original.trim())) return original;
   for (const field of [payload.message, payload.error, payload.detail]) {
     const value = field && typeof field === 'object' && 'message' in field ? field.message : field;
-    if (typeof value !== 'string' || !MODEL_FAILURE.test(value.trim())) continue;
-    const text = value.split(DIAGNOSTIC_TAIL, 1)[0].trim();
+    if (typeof value !== 'string') continue;
+    const message = value.trim();
+    if (!MODEL_FAILURE.test(message) && message.search(MODEL_OUTPUT_LIMIT_PATTERN) !== 0) continue;
+    const text = message.split(DIAGNOSTIC_TAIL, 1)[0].trim();
     if (!text || PLACEHOLDER.test(text)) continue;
     const chars = Array.from(text);
     return chars.length > 160 ? chars.slice(0, 159).join('') + '…' : text;
