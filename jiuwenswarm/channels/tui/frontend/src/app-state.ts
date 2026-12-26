@@ -263,6 +263,14 @@ const AUTO_RECAP_IDLE_THRESHOLD_MS = 5 * 60_000;
 const AUTO_RECAP_CHECK_INTERVAL_MS = 30_000;
 const ACTIVE_TURN_RECONNECT_TIMEOUT_MS = 60_000;
 const ACTIVE_NETWORK_CHECK_INTERVAL_MS = 8_000;
+// A chat.processing_status(idle) this recent is authoritative enough to skip
+// the "stop the previous round" preamble when the local state lags behind.
+const SERVER_IDLE_TRUST_MS = 30_000;
+// Grace period before acting on that evidence, so a turn that is genuinely
+// starting up (idle frame then first delta) is not cut short.
+const SERVER_IDLE_CONVERGE_MS = 3_000;
+// Bound memory: only the most recent request ids need the terminal latch.
+const FINALIZED_REQUEST_ID_LIMIT = 32;
 
 function isLocalFileSearchTool(name: string): boolean {
   return LOCAL_FILE_SEARCH_TOOL_NAMES.has(name.trim().toLowerCase());
@@ -455,6 +463,19 @@ export class CliPiAppState {
   private streamingStateBeforeQuestion: StreamingState | null = null;
   /** 当前回合的起始时间戳，用于在回合结束时计算执行耗时。 */
   private turnStartedAt: number | null = null;
+  /**
+   * Requests that already delivered their terminal frame. A late delta or
+   * reasoning chunk for one of them must not put the UI back into Responding.
+   */
+  private finalizedRequestIds: string[] = [];
+  /** Last chat.processing_status from the server, with the time it arrived. */
+  private serverProcessingStatus: { isProcessing: boolean; at: number } | null = null;
+  /**
+   * Pending convergence: the server reported idle while we still think a turn
+   * is running. Only terminal evidence can trigger this — a silent long task
+   * never sets it, so it cannot cut a running turn short.
+   */
+  private serverIdleConvergeTimer: ReturnType<typeof setTimeout> | null = null;
   /** ── Auto-recap 字段 ── */
   /** 最后一次用户交互时间戳，用于判断空闲时长。 */
   private lastActivityAt: number = Date.now();
@@ -523,6 +544,22 @@ export class CliPiAppState {
     setStreamingState: (state) => {
       this.setStreamingStateInternal(state);
       this.emitChange();
+    },
+    markRequestFinalized: (requestId) => {
+      if (!requestId) return;
+      this.finalizedRequestIds = [
+        ...this.finalizedRequestIds.filter((id) => id !== requestId),
+        requestId,
+      ].slice(-FINALIZED_REQUEST_ID_LIMIT);
+    },
+    isRequestFinalized: (requestId) => this.finalizedRequestIds.includes(requestId),
+    noteServerProcessingStatus: (isProcessing) => {
+      this.serverProcessingStatus = { isProcessing, at: Date.now() };
+      if (isProcessing) {
+        this.clearServerIdleConvergence();
+      } else if (this.streamingState === StreamingState.Responding) {
+        this.scheduleServerIdleConvergence();
+      }
     },
     setPendingQuestion: (question) => {
       // Run-scoped auto-approve: during a /autofix-pr run the user pre-authorized,
@@ -896,13 +933,29 @@ export class CliPiAppState {
     return this.connectionStatus === "connected" && this.streamingState === StreamingState.Responding;
   }
 
+  /** Fresh chat.processing_status(idle) from the server, if we have one. */
+  private isServerRecentlyIdle(): boolean {
+    const status = this.serverProcessingStatus;
+    if (status === null || status.isProcessing) return false;
+    return Date.now() - status.at <= SERVER_IDLE_TRUST_MS;
+  }
+
   private handleStreamingStateChanged(wasActiveResponseStream: boolean): void {
     const isActiveResponseStream = this.hasActiveResponseStream();
     if (isActiveResponseStream && !wasActiveResponseStream) {
       this.noteStreamActivity();
+      // A late delta can pull a "final dropped" round back to Responding after
+      // the processing_status(idle) frame already moved us to Idle (the frame
+      // path clears the convergence timer synchronously). Re-arm it: the last
+      // server evidence still says idle, so the stale Responding must converge
+      // instead of sticking until the 30s trust window expires.
+      if (this.isServerRecentlyIdle()) {
+        this.scheduleServerIdleConvergence();
+      }
       return;
     }
     if (!isActiveResponseStream) {
+      this.clearServerIdleConvergence();
       this.clearStreamStallWatchdog();
     }
   }
@@ -969,6 +1022,34 @@ export class CliPiAppState {
     // 重连看门狗），本函数在 reconnecting 下不会被调到，故公网保护语义不变。
     this.lastStreamActivityAt = Date.now();
     this.scheduleStreamStallWatchdog();
+  }
+
+  /**
+   * Converge on evidence, not on a timer: the server already said the session is
+   * idle, so the local Responding state is stale. A genuinely running turn is
+   * untouched because only a terminal status can schedule this.
+   */
+  private scheduleServerIdleConvergence(): void {
+    if (this.serverIdleConvergeTimer !== null) return;
+    this.serverIdleConvergeTimer = setTimeout(() => {
+      this.serverIdleConvergeTimer = null;
+      this.convergeToIdleIfServerIdle();
+    }, SERVER_IDLE_CONVERGE_MS);
+  }
+
+  private clearServerIdleConvergence(): void {
+    if (this.serverIdleConvergeTimer !== null) {
+      clearTimeout(this.serverIdleConvergeTimer);
+      this.serverIdleConvergeTimer = null;
+    }
+  }
+
+  private convergeToIdleIfServerIdle(): void {
+    if (this.streamingState !== StreamingState.Responding) return;
+    if (!this.isServerRecentlyIdle()) return;
+    this.setStreamingStateInternal(StreamingState.Idle);
+    this.clearStreamStallWatchdog();
+    this.emitChange();
   }
 
   private frameBelongsToActiveSession(frame: EventFrame): boolean {
@@ -1096,9 +1177,12 @@ export class CliPiAppState {
   }
 
   getSnapshot(): AppSnapshot {
+    // A fresh chat.processing_status(idle) from the server wins over a lagging
+    // local state, so an idle session is not reported (or routed) as busy.
     const isProcessing =
-      this.streamingState === StreamingState.Responding ||
-      this.streamingState === StreamingState.WaitingForConfirmation;
+      !this.isServerRecentlyIdle() &&
+      (this.streamingState === StreamingState.Responding ||
+        this.streamingState === StreamingState.WaitingForConfirmation);
     // cancellableWork 统一走 hasCancellableWork() 谓词，避免此处与
     // checkAutoRecap/checkMemoryRefresh 维护两份相同条件清单后漂移。
     const cancellableWork = this.hasCancellableWork();
@@ -1901,6 +1985,9 @@ export class CliPiAppState {
   readonly updateSession = (newId: string): void => {
     this.sessionId = newId;
     this.lastVisibleUserRequest = null;
+    // Switching sessions invalidates any cached server status: it described
+    // the previous session and must not gate the new one.
+    this.invalidateServerProcessingStatus();
     this.usageByModel.clear();
     this.resetCurrentUsageTokens();
     this.workflowRuns = [];
@@ -2279,8 +2366,19 @@ export class CliPiAppState {
       this.emitChange();
       return null;
     }
+    // The server's own status outranks a lagging local state: if it already
+    // reported idle, there is no round to stop and the interrupt preamble (plus
+    // its "stopping the previous task" pretence) would be wrong.
+    const serverSaysIdle = this.isServerRecentlyIdle();
+    if (serverSaysIdle && this.streamingState === StreamingState.Responding) {
+      this.setStreamingStateInternal(StreamingState.Idle);
+    }
     // Team 模式允许在 stream 未结束时直接 chat.send，不先发 cancel interrupt。
-    if (this.streamingState !== StreamingState.Idle && !isTeamMode(mode)) {
+    if (
+      this.streamingState !== StreamingState.Idle &&
+      !isTeamMode(mode) &&
+      !serverSaysIdle
+    ) {
       this.suppressInterruptResult = true;
       this.sendEventOnly("chat.interrupt", { intent: "cancel", mode: this.mode });
     }
@@ -2289,6 +2387,9 @@ export class CliPiAppState {
       params,
       true,
     );
+    // Locally submitted new round: the previous server idle status is stale
+    // evidence now, otherwise isProcessing misreports false for up to 30s.
+    this.invalidateServerProcessingStatus();
     if (planEntrySource) {
       this.pendingPlanEntrySource = null;
     }
@@ -2317,6 +2418,16 @@ export class CliPiAppState {
     return requestId;
   };
 
+  /**
+   * A locally initiated turn outranks any stale server idle: clear the cached
+   * chat.processing_status so the new round is not misreported as idle (and
+   * busy-guarded commands not unlocked) for up to SERVER_IDLE_TRUST_MS.
+   */
+  private invalidateServerProcessingStatus(): void {
+    this.serverProcessingStatus = null;
+    this.clearServerIdleConvergence();
+  }
+
   supplement(content: string, attachments?: FileAttachment[]): string | null {
     if (this.connectionStatus !== "connected") return null;
     const trimmed = content.trim();
@@ -2334,6 +2445,9 @@ export class CliPiAppState {
       mode: this.mode,
       ...(attachments?.length ? { attachments } : {}),
     });
+    // Supplement keeps the current round running: the server's idle status,
+    // if any, predates this input and must not gate the new turn.
+    this.invalidateServerProcessingStatus();
     this.lastError = null;
     this.resetCurrentUsageTokens();
     // 用户发言后重置自动回顾状态（supplement 也是用户消息）

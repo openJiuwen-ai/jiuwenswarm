@@ -217,6 +217,15 @@ export interface AppEventDelegate {
   /** Auto-activate extension (send activate_response with action="accept") */
   autoActivateExtension(interactionId: string): void;
   /**
+   * 标记某次请求已收到终态帧（chat.final）。
+   * 迟到进度帧据此被丢弃，避免把状态重新拉回 Responding。
+   */
+  markRequestFinalized?(requestId: string): void;
+  /** 该 request 是否已收到终态帧。 */
+  isRequestFinalized?(requestId: string): boolean;
+  /** 记录服务端权威处理状态（chat.processing_status）。 */
+  noteServerProcessingStatus?(isProcessing: boolean): void;
+  /**
    * 由 event-handlers 在收到 chat.interrupt_result 时调用；
    * 通知所有订阅器（等待型取消按 requestId + sessionId 关联）。
    */
@@ -558,6 +567,7 @@ function handleDelta(
 ): boolean {
   const content = typeof payload.content === "string" ? payload.content : "";
   if (!content) return false;
+  if (_isFinalizedFrame(delegate, payload)) return false;
 
   const entries = delegate.getEntries();
   if (payload.source_chunk_type === "llm_reasoning") {
@@ -669,6 +679,11 @@ function handleFinal(
   // connection drop, cancel path), the UI would be stuck in Responding.
   // Setting Idle here is safe — processing_status will override if needed.
   delegate.setStreamingState(StreamingState.Idle);
+  // Terminal latch: everything arriving for this request afterwards (a late
+  // delta/reasoning chunk from the same turn) must not resurrect Responding.
+  if (typeof payload.request_id === "string" && payload.request_id) {
+    delegate.markRequestFinalized?.(payload.request_id);
+  }
   return true;
 }
 
@@ -679,9 +694,20 @@ function handleReasoning(
 ): boolean {
   const content = typeof payload.content === "string" ? payload.content : "";
   if (!content) return false;
+  if (_isFinalizedFrame(delegate, payload)) return false;
   appendThinkingChunk(delegate, activeSessionId, content);
   delegate.setStreamingState(StreamingState.Responding);
   return true;
+}
+
+/** A frame for an already-finalized request must not move the UI state again. */
+function _isFinalizedFrame(
+  delegate: AppEventDelegate,
+  payload: Record<string, unknown>,
+): boolean {
+  const requestId = typeof payload.request_id === "string" ? payload.request_id : "";
+  if (!requestId) return false;
+  return delegate.isRequestFinalized?.(requestId) === true;
 }
 
 function handleError(
@@ -1223,6 +1249,7 @@ export function handleIncomingFrame(delegate: AppEventDelegate, frame: EventFram
     }
 
     case "chat.processing_status":
+      delegate.noteServerProcessingStatus?.(payload.is_processing === true);
       delegate.setStreamingState(
         payload.is_processing === true ? StreamingState.Responding : StreamingState.Idle,
       );
