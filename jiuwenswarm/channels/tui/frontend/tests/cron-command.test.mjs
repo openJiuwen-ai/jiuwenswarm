@@ -19,6 +19,9 @@ function makeContext() {
         if (method === "cron.job.create") {
           return { job: { id: "job-1", enabled: true, expired: false, ...params } };
         }
+        if (method === "cron.job.update") {
+          return { job: { id: params.id, name: "job-1", enabled: true, expired: false, ...params.patch } };
+        }
         throw new Error(`unexpected request: ${method}`);
       },
     },
@@ -54,6 +57,42 @@ for (const cronExpr of ["0 0 9 ? * 7 *", "0 9 * * 7"]) {
   assert.equal(items.length, 1);
   assert.equal(items[0].kind, "error");
   assert.match(items[0].content, /Invalid target channel: "xiaoyi"/);
+}
+
+// 一次性任务必须带 delete_after_run：调度器只认这个字段决定「执行后标记过期、
+// 不再排下一次」，不带的话点「立即执行」后到点还会再跑一次（#7919）。
+{
+  const { ctx, requests } = makeContext();
+  await command.action(ctx, 'add name=once cron_expr="0 30 17 29 4 ? 2027" description="one shot"');
+  const create = requests.find((request) => request.method === "cron.job.create");
+  assert.equal(create?.params.delete_after_run, true);
+}
+
+// 显式传 false 也按一次性强制为 true。
+{
+  const { ctx, requests } = makeContext();
+  await command.action(
+    ctx,
+    'add name=once cron_expr="0 30 17 29 4 ? 2027" description="one shot" delete_after_run=false',
+  );
+  const create = requests.find((request) => request.method === "cron.job.create");
+  assert.equal(create?.params.delete_after_run, true);
+}
+
+// 周期任务保持原样。
+{
+  const { ctx, requests } = makeContext();
+  await command.action(ctx, 'add name=daily cron_expr="0 0 9 * * ? *" description="daily"');
+  const create = requests.find((request) => request.method === "cron.job.create");
+  assert.equal(create?.params.delete_after_run, false);
+}
+
+// 改排程为一次性时补上 delete_after_run，否则后端会把它重置为 false。
+{
+  const { ctx, requests } = makeContext();
+  await command.action(ctx, 'update job-1 cron_expr="0 30 17 29 4 ? 2027"');
+  const update = requests.find((request) => request.method === "cron.job.update");
+  assert.equal(update?.params.patch.delete_after_run, true);
 }
 
 console.log("cron-command tests passed");
