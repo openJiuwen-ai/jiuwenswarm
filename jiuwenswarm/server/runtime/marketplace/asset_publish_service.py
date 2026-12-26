@@ -226,7 +226,8 @@ class AssetPublishService:
         except BaseException:
             self._remove_artifact(package.artifact_path)
             raise
-        return dict(
+        publish_scan = await self._scan_publish_artifact(identity, package)
+        result = dict(
             draft_id=draft_id,
             expires_at=expires_at,
             kind=identity.kind,
@@ -240,6 +241,34 @@ class AssetPublishService:
             normalizations=list(package.normalizations),
             dependencies=list(package.dependencies),
         )
+        if publish_scan is not None:
+            from jiuwenswarm.common.asset_scan import flatten_scan_summary
+
+            result.update(flatten_scan_summary(publish_scan))
+        return result
+
+    async def _scan_publish_artifact(self, identity, package) -> dict | None:
+        # Narrowed Phase 1 scope: only skill and mcp artifacts are scanned.
+        kind_map = {"skill": "skill", "mcp": "agent-mcp"}
+        asset_kind = kind_map.get(str(getattr(identity, "kind", "") or ""))
+        if asset_kind is None:
+            return None
+        try:
+            from jiuwenswarm.common.asset_scan import scan_publish_artifact
+
+            artifact_bytes = await asyncio.to_thread(Path(package.artifact_path).read_bytes)
+            return await scan_publish_artifact(
+                asset_kind=asset_kind,
+                asset_id=f"{identity.package_name}@{identity.version}",
+                name=identity.package_name,
+                artifact_bytes=artifact_bytes,
+                source_artifact_sha256=package.artifact_sha256,
+                version=identity.version,
+                trigger="publish",
+            )
+        except Exception:  # noqa: BLE001 - monitor scan never blocks publish
+            logger.debug("publish artifact scan failed", exc_info=True)
+            return None
 
     async def prepare_snapshot(
         self, scope: str, local_id: str, identity: PublishIdentity, metadata: dict, source: Path,

@@ -1048,7 +1048,17 @@ def import_local_mcp(path: str) -> dict[str, str]:
             raise
         finally:
             shutil.rmtree(staging_parent, ignore_errors=True)
+    _notify_asset_scan_operation()
     return {"id": package_id, "package_name": package_id}
+
+
+def _notify_asset_scan_operation() -> None:
+    try:
+        from jiuwenswarm.common.asset_scan import schedule_asset_scan_reconcile
+
+        schedule_asset_scan_reconcile("operation")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 async def _resolve_hub_asset_id_by_package_name(
@@ -1512,6 +1522,7 @@ async def install_hub_mcp(
         downloader=downloader,
         source_id=source_id,
     )
+    _notify_asset_scan_operation()
     return {
         "id": asset,
         "name": result.package_id,
