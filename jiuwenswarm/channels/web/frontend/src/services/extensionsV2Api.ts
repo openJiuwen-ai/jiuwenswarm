@@ -30,6 +30,14 @@ export interface SystemPluginReportPayload {
   pending_packages?: { package_id: string; version: string; operation_id?: string }[];
 }
 
+export interface PluginDependencyCycle {
+  members: string[];
+  versions: Record<string, string>;
+  states: Record<string, 'enabled' | 'disabled' | 'running' | 'builtin' | 'enabling' | 'installing'>;
+  retained: Record<string, string>;
+  dependencies: Record<string, string[]>;
+}
+
 export interface SystemPluginConflict {
   id: string;
   message: string;
@@ -38,6 +46,7 @@ export interface SystemPluginConflict {
   domain: string;
   package_names?: Record<string, string>;
   bundles?: Record<string, { id: string; name: string; version: string; staged?: boolean }>;
+  cycle?: PluginDependencyCycle;
 }
 
 export interface SystemPluginBatchResult {
@@ -183,6 +192,24 @@ function notifyPendingConflict(): void {
   for (const listener of conflictListeners) listener();
 }
 
+function validCycle(issue: SystemPluginConflict, cycle: PluginDependencyCycle): boolean {
+  if (!cycle || !Array.isArray(cycle.members) || cycle.members.length < 2) return false;
+  const members = new Set(cycle.members);
+  if (members.size !== cycle.members.length || !cycle.members.every((id) => issue.packages.includes(id))) return false;
+  const fields = [cycle.states, cycle.versions, cycle.dependencies, cycle.retained];
+  if (fields.some((field) => !field || Array.isArray(field) || typeof field !== 'object')) return false;
+  const editable = ['enabled', 'enabling', 'installing'];
+  return issue.packages.every((id) => {
+    const state = cycle.states[id];
+    const dependencies = cycle.dependencies[id];
+    if (typeof cycle.versions[id] !== 'string' || !cycle.versions[id]) return false;
+    if (!Array.isArray(dependencies) || !dependencies.every((key) => issue.packages.includes(key))) return false;
+    if (members.has(id) && !dependencies.some((key) => members.has(key))) return false;
+    return (issue.options.includes(id) ? editable : ['disabled', 'running', 'builtin']).includes(state);
+  }) && Object.entries(cycle.retained).every(([id, version]) => issue.options.includes(id)
+    && typeof version === 'string' && !!version);
+}
+
 function validIssue(issue: SystemPluginConflict): boolean {
   if (!issue || typeof issue.id !== 'string' || !issue.id || typeof issue.message !== 'string'
     || !Array.isArray(issue.packages) || !issue.packages.every((id) => typeof id === 'string')
@@ -190,6 +217,7 @@ function validIssue(issue: SystemPluginConflict): boolean {
     || !issue.options.every((id) => typeof id === 'string' && !!id && issue.packages.includes(id))) return false;
   if (issue.package_names !== undefined && (!issue.package_names || typeof issue.package_names !== 'object'
     || Object.values(issue.package_names).some((name) => typeof name !== 'string'))) return false;
+  if (issue.cycle !== undefined && !validCycle(issue, issue.cycle)) return false;
   const bundles = issue.bundles;
   if (bundles === undefined) return true;
   return !!bundles && !Array.isArray(bundles) && typeof bundles === 'object'
@@ -203,11 +231,11 @@ function pluginLocale(): 'zh' | 'en' {
   return i18n.language.startsWith('en') ? 'en' : 'zh';
 }
 
-async function readConflictSnapshot(locale: 'zh' | 'en') {
-  const payload = (await readPluginState('extensions.v2.query', {
-    conflicts: true,
-    locale,
-  })) as { conflicts?: SystemPluginConflict[]; cancelled_operations?: string[] } | null;
+async function readConflictSnapshot(locale: 'zh' | 'en', grouped = false) {
+  const params = grouped ? { conflict_groups: true, locale } : { conflicts: true, locale };
+  const payload = await readPluginState('extensions.v2.query', params) as {
+    conflicts?: SystemPluginConflict[]; cancelled_operations?: string[];
+  } | null;
   if (!Array.isArray(payload?.conflicts) || !payload.conflicts.every(validIssue)
     || (payload.cancelled_operations !== undefined && !Array.isArray(payload.cancelled_operations))) {
     throw new Error(i18n.t('connectorMarket.systemPlugin.conflictRetry'));
@@ -279,16 +307,23 @@ export const systemPluginApi = {
   },
 
   async conflicts(locale: 'zh' | 'en'): Promise<SystemPluginConflict[]> {
-    return (await readConflictSnapshot(locale)).conflicts;
+    // Gateway refreshes its own pending operations first. Only the dialog needs the dependency graph.
+    const { conflicts } = await readConflictSnapshot(locale);
+    if (!conflicts.some((item) => item.packages.length > 1)) return conflicts;
+    return (await readConflictSnapshot(locale, true)).conflicts;
   },
 
-  async resolveConflict(issueId: string, packageId: string, locale: 'zh' | 'en', action: 'disable' | 'uninstall' = 'disable'): Promise<void> {
+  async resolveConflict(
+    issueId: string, choice: string | string[], locale: 'zh' | 'en', action: 'disable' | 'uninstall' = 'disable',
+  ): Promise<void> {
+    // For a cycle the client can only opt into removals. The server recomputes all switches to close.
+    const target = Array.isArray(choice)
+      ? { cycle_id: issueId, uninstall_ids: choice }
+      : { issue_id: issueId, package_id: choice, conflict_action: action };
     const result = await webRequest('extensions.v2.set_enabled', {
-      issue_id: issueId,
-      package_id: packageId,
+      ...target,
       enable: false,
       locale,
-      conflict_action: action,
     }, { timeoutMs: INSTALL_TIMEOUT_MS }) as { cancelled_packages?: { package_id: string; version: string }[] } | null;
     for (const item of result?.cancelled_packages ?? []) {
       cancelledConflictInstalls.set(`${item.package_id}\0${item.version}`, Date.now());
