@@ -520,7 +520,6 @@ def _attach_mcp_scan_fields(
         from jiuwenswarm.common.asset_scan import (
             ASSET_KIND_AGENT_MCP,
             attach_asset_scan_fields,
-            attach_publish_scan_fields,
         )
 
         attach_asset_scan_fields(
@@ -529,9 +528,6 @@ def _attach_mcp_scan_fields(
             asset_id,
             root_ids=root_ids or ("mcp.local", "mcp.hub", "mcp.builtin"),
             include_risks=include_risks,
-        )
-        attach_publish_scan_fields(
-            payload, ASSET_KIND_AGENT_MCP, asset_id, include_risks=include_risks
         )
     except Exception:  # noqa: BLE001 - scan metadata must never break MCP APIs
         logger.debug("[mcp.registry] attach asset scan fields failed", exc_info=True)

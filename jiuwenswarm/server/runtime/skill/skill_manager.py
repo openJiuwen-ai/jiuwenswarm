@@ -1919,7 +1919,6 @@ class SkillManager:
                 ASSET_KIND_SKILL,
                 ASSET_KIND_SWARMSKILL,
                 attach_asset_scan_fields,
-                attach_publish_scan_fields,
                 skill_scan_root_ids,
             )
 
@@ -1934,9 +1933,6 @@ class SkillManager:
                 cfg=cfg,
                 root_id=root_id,
                 include_risks=include_risks,
-            )
-            attach_publish_scan_fields(
-                meta, kind, name, cfg=cfg, include_risks=include_risks
             )
         except Exception:  # noqa: BLE001 - scan metadata must never break list/detail
             logger.debug("[skills] attach asset scan fields failed", exc_info=True)
@@ -5532,34 +5528,6 @@ class SkillManager:
                 )
                 artifact_bytes = zip_path.read_bytes()
                 checksum_sha256 = hashlib.sha256(artifact_bytes).hexdigest().lower()
-                publish_name = (
-                    plugin_id
-                    or (Path(path_raw).name if path_raw else "")
-                    or (Path(file_raw).stem if file_raw else "")
-                    or "teamskills-skill"
-                )
-                publish_scan: dict[str, Any] | None = None
-                try:
-                    from jiuwenswarm.common.asset_scan import (
-                        enqueue_publish_artifact_scan,
-                        resolve_publish_asset_kind,
-                    )
-
-                    publish_asset_kind = resolve_publish_asset_kind(
-                        skill_dir=local_skill_dir,
-                        artifact_bytes=artifact_bytes,
-                    )
-                    publish_scan = await enqueue_publish_artifact_scan(
-                        asset_kind=publish_asset_kind,
-                        asset_id=f"{publish_name}@{plugin_version}:{checksum_sha256[:12]}",
-                        name=publish_name,
-                        artifact_bytes=artifact_bytes,
-                        source_artifact_sha256=checksum_sha256,
-                        version=plugin_version,
-                        trigger="publish",
-                    )
-                except Exception:  # noqa: BLE001 - monitor never blocks publish
-                    logger.debug("[skills] teamskills publish scan failed", exc_info=True)
                 response_data = await self._teamskills_hub_publish_request(
                     base_url=base_url,
                     zip_path=zip_path,
@@ -5598,8 +5566,6 @@ class SkillManager:
                     "name": name,
                     "version": version,
                 }
-                if publish_scan is not None:
-                    payload["scan"] = publish_scan
                 return payload
         except SkillRpcError:
             raise
