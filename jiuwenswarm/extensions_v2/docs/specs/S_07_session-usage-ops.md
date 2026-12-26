@@ -1,6 +1,6 @@
 # session.turns / session.usage 与统计查询 Ops 规约
 
-最近修订 2026-11-27。七项查询公共机制见 [S_08](S_08_session-query-events.md)，usage 使用说明见 [F_17](../features/F_17_session-usage.md)，turns 使用说明见 [F_20](../features/F_20_session-turns.md)。本规约维护字段和默认语义，特性文档解释填写方式。
+最近修订 2026-12-26。七项查询公共机制见 [S_08](S_08_session-query-events.md)，usage 使用说明见 [F_17](../features/F_17_session-usage.md)，turns 使用说明见 [F_20](../features/F_20_session-turns.md)。本规约维护字段和默认语义，特性文档解释填写方式。
 
 ## 1. 能力与默认来源
 
@@ -71,3 +71,7 @@
 | --- | --- | --- |
 | turns | 返回类型和默认口径保持；现在会派发 session.turns。不要再把累计收到的通知数当作权威轮次。 | 语义对齐 Claude 用户 prompt 轮次；本地只统计已提交且保留历史，未知为 None。 |
 | usage | 删除 breakdown=True/False；无明细用 usage()，需要已有分类用 breakdown='summary'。旧 context.context_window.input_tokens 改成 context.tokens，limit_tokens 改成 window，occupancy_rate 改成 percent（百分比单位）。旧 turn 不再是公开结果，单轮消耗仍可从现有用量通知的输入字段获取。 | 顶层及基础数字字段对齐 Claude；未采集额度/费用不造数。summary 仅返回已观测分类子集；full 默认明确不支持，不偷偷执行计数 API；columns 当前不生成网格。未知 window 可省略，这比 Claude 常态必有 window 更保守。 |
+
+## dev-stable 事件快照
+
+同一请求的实际模型和最近一次有效窗口进入通知上下文。递归复制只读容器后返回独立结果。显式未知保留未知。Leader 只消费匹配的模型调用，不把 teammate、重复上报或缺失配对的计数加进来。

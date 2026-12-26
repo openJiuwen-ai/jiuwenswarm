@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -103,3 +104,217 @@ async def test_public_session_ops_append_and_messages(host) -> None:
     assert receipt["message_id"] == "public-note"
     assert receipt["message"]["content"] == [{"type": "text", "text": "public note"}]
     assert messages[-1]["text"] == "public note"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_notes_preserve_raw_history_and_retry_identity(host):
+    _, directory, builder = host
+    ops = builder.build(session_context=SessionContext("s1"))
+    path = session_history.get_write_history_path("s1")
+    prefix = b'{"id":"platform","role":"user","content":"<file-content>body</file-content>"}'
+    path.write_bytes(prefix)
+    messages = [{"id": f"n-{idx}", "role": "user", "content": "note"} for idx in range(8)]
+    await asyncio.gather(*(ops.session.append(note) for note in messages * 2))
+    assert path.read_bytes().startswith(prefix + b"\n")
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    assert len(rows) == 9 and {r["extension_message_id"] for r in rows[1:]} == {m["id"] for m in messages}
+    with pytest.raises(host_api.SessionHistoryError, match="APPEND_ID_CONFLICT"):
+        await ops.session.append(dict(messages[0], content="other"))
+
+
+@pytest.mark.asyncio
+async def test_bad_tail_blocks_append_without_rewriting_history(host):
+    _, directory, builder = host
+    path = session_history.get_write_history_path("s1")
+    original = b'{"id":"before"}\n{"unfinished"'
+    path.write_bytes(original)
+    ops = builder.build(session_context=SessionContext("s1"))
+    with pytest.raises(host_api.SessionHistoryError, match="HISTORY_IO_FAILED"):
+        await ops.session.append({"id": "note", "role": "user", "content": "hi"})
+    assert path.read_bytes() == original
+
+
+@pytest.mark.asyncio
+async def test_facade_dispatches_main_transcript_and_preserves_product_grouping(host, monkeypatch):
+    from types import SimpleNamespace
+    from jiuwenswarm.extensions_v2 import assembly
+    from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
+
+    bus, directory, _ = host
+    monkeypatch.setattr(assembly, "get_extension_bus", lambda: bus)
+    seen = []
+
+    async def rewrite(event, ops, next_handler):
+        value = event.event_input
+        seen.append((value.door, value.uuid))
+        value.message.content[0]["text"] += "!"
+        return await next_handler(event)
+
+    bus.register_event_handler("session.append", rewrite, {})
+    facade = object.__new__(JiuWenSwarm)
+    facade._sessions_dir = directory.parent
+    request = SimpleNamespace(params={"mode": "agent"})
+    for role, text in [("user", "question"), ("assistant", "a"), ("assistant", "b")]:
+        await facade._append_transcript_message(
+            request=request, session_id="s1", request_id="r", channel_id="web", role=role,
+            content=text, timestamp=1234, event_type="chat.final" if role == "assistant" else None,
+        )
+    rows = [json.loads(line) for line in session_history.get_read_history_path("s1").read_bytes().splitlines()]
+    assert [row["content"] for row in rows] == ["question!", "a!", "b!"]
+    assert [row["id"] for row in rows] == ["r:user", "r:assistant", "r:assistant"]
+    assert seen == [(door, row["uuid"]) for door, row in zip(["prompt", "response", "response"], rows)]
+    assert len({row["uuid"] for row in rows}) == 3
+    assert not await session_history.try_append_platform_message(bus, sessions_root=directory / "other")
+    assert not await session_history.try_append_platform_message(bus, subagent_id="child")
+
+
+@pytest.mark.asyncio
+async def test_generation_change_during_handler_does_not_recreate_history(host):
+    bus, directory, builder = host
+
+    async def replace_session(event, ops, next_handler):
+        directory.rename(directory.with_name("retired"))
+        directory.mkdir()
+        (directory / "metadata.json").write_text("{}", encoding="utf-8")
+        return await next_handler(event)
+
+    bus.register_event_handler("session.append", replace_session, {})
+    ops = builder.build(session_context=SessionContext("s1"))
+    with pytest.raises(host_api.SessionHistoryError, match="SNAPSHOT_CHANGED"):
+        await ops.session.append({"id": "old", "role": "user", "content": "late"})
+    assert not session_history.get_read_history_path("s1").exists()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_caller_drains_commit_and_can_retry_legacy_key(host, monkeypatch):
+    import threading
+
+    _, directory, builder = host
+    started, release = threading.Event(), threading.Event()
+    commit = session_history.commit_history_append
+
+    def blocked(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return commit(*args, **kwargs)
+
+    monkeypatch.setattr(session_history, "commit_history_append", blocked)
+    ops = builder.build(session_context=SessionContext("s1"))
+    note = {"id": "cancelled", "role": "user", "content": "hello"}
+    task = asyncio.create_task(ops.session.append(note))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    path = session_history.get_read_history_path("s1")
+    row = json.loads(path.read_bytes())
+    marker = row["_session_append"]
+    marker["key"] = marker.pop("append_key")
+    path.write_text(json.dumps([row]), encoding="utf8")
+    assert (await ops.session.append(note))["status"] == "duplicate"
+    assert (await ops.session.append(dict(note, id="second")))["status"] == "persisted"
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    assert rows[0] == row and len(rows) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["bad_tail", "replaced", "unknown", "stat"])
+async def test_platform_history_failure_does_not_abort_or_replay(host, monkeypatch, failure):
+    from types import SimpleNamespace
+    from jiuwenswarm.extensions_v2 import assembly
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+
+    bus, directory, _ = host
+    monkeypatch.setattr(assembly, "get_extension_bus", lambda: bus)
+    monkeypatch.setattr(interface, "append_history_record", lambda **kw: pytest.fail("unsafe replay"))
+    path = session_history.get_write_history_path("s1")
+    broken = b'{"unfinished"'
+    if failure == "bad_tail":
+        path.write_bytes(broken)
+    elif failure == "stat":
+        def denied(*args):
+            raise PermissionError("unreadable metadata")
+
+        monkeypatch.setattr(session_history, "history_generation", denied)
+    elif failure == "unknown":
+        def uncertain(target, prefix, row, **kwargs):
+            with target.open("ab") as stream:
+                stream.write(row)
+            raise session_history.HistoryCommitError("APPEND_OUTCOME_UNKNOWN")
+
+        monkeypatch.setattr(session_history, "_commit_history_bytes", uncertain)
+
+    async def observe(event, ops, next_handler):
+        if failure == "replaced":
+            directory.rename(directory.with_name("retired"))
+            directory.mkdir()
+            (directory / "metadata.json").write_text("{}", encoding="utf-8")
+        return await next_handler(event)
+
+    bus.register_event_handler("session.append", observe, {})
+    facade = object.__new__(interface.JiuWenSwarm)
+    facade._sessions_dir = directory.parent
+    await facade._append_transcript_message(
+        request=SimpleNamespace(params={}), session_id="s1", request_id="r", channel_id="web",
+        role="assistant", content="final", timestamp=1234, event_type="chat.final",
+    )
+    if failure == "bad_tail":
+        assert path.read_bytes() == broken
+    elif failure == "unknown":
+        assert json.loads(path.read_bytes())["content"] == "final"
+    else:
+        assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_append_subscription_tracks_registration_and_removal(host):
+    from jiuwenswarm.extensions_v2.event_types.session_history import has_session_append_handlers
+
+    bus, _, _ = host
+
+    async def observe(event, ops, next_handler):
+        return await next_handler(event)
+
+    assert not has_session_append_handlers(bus)
+    handler_id = bus.register_event_handler("session.append", observe, {})
+    assert has_session_append_handlers(bus)
+    bus.unregister_event_handler(handler_id)
+    assert not has_session_append_handlers(bus)
+
+
+@pytest.mark.asyncio
+async def test_delete_drains_queued_child_before_removing_directory(host, monkeypatch):
+    import threading
+
+    _, directory, _ = host
+    started, release = threading.Event(), threading.Event()
+    write = session_history._write_subagent_items_sync
+    drain = session_history._flush_subagent_history_writes
+    writes = []
+
+    def delayed(*args):
+        started.set()
+        if release.wait(5):
+            write(*args)
+            writes.append(directory.exists())
+
+    def unblock_and_drain():
+        release.set()
+        drain()
+
+    monkeypatch.setattr(session_history, "_write_subagent_items_sync", delayed)
+    monkeypatch.setattr(session_history, "_flush_subagent_history_writes", unblock_and_drain)
+    session_history._batch_write_subagent_items("s1", "child", [{"content": "late"}], str(directory.parent))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        await asyncio.to_thread(session_history.remove_session_history_directory, "s1", directory, directory.parent)
+    finally:
+        release.set()
+        await asyncio.to_thread(drain)
+    assert writes == [True]
+    assert not directory.exists()

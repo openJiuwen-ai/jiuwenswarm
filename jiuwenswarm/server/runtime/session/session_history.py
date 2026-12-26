@@ -8,6 +8,7 @@ import json
 import os
 import queue
 import re
+import tempfile
 import threading
 import time
 from collections import OrderedDict
@@ -690,6 +691,102 @@ def _ensure_legacy_json_bootstrap(session_id: str, sessions_root: str | None = N
     return legacy_path
 
 
+def remove_session_history_directory(session_id: str, directory: Path, sessions_root: Path) -> None:
+    """Serialize deletion with durable appends, never recreating an absent directory."""
+    import shutil
+
+    flush_session_history(session_id, sessions_root=str(sessions_root))
+    # A queued child write can create the parent directory. Drain outside its writer lock.
+    _flush_subagent_history_writes()
+    with _FILE_LOCK:
+        shutil.rmtree(directory)
+
+
+class HistoryCommitError(RuntimeError):
+    """A stable, content-free reason for refusing a durable append."""
+
+
+def history_generation(session_id: str) -> tuple[int, int, int]:
+    """Identify the existing session directory without creating a deleted session."""
+    directory = _session_dir(session_id, create=False)
+    try:
+        stat = directory.stat()
+        if not (directory / "metadata.json").is_file():
+            raise HistoryCommitError("SESSION_NOT_FOUND")
+        return stat.st_dev, stat.st_ino, getattr(stat, "st_birthtime_ns", 0)
+    except FileNotFoundError as exc:
+        raise HistoryCommitError("SESSION_NOT_FOUND") from exc
+
+
+def _commit_history_bytes(path: Path, prefix: bytes, row: bytes, *, replace: bool) -> None:
+    if prefix and not prefix.endswith(b"\n"):
+        row = b"\n" + row
+    if replace:
+        # Publish a format migration only once the complete new file is closed.
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            staging = Path(tmp.name)
+        try:
+            staging.write_bytes(prefix + row)
+            os.replace(staging, path)
+        finally:
+            staging.unlink(missing_ok=True)
+        return
+    try:
+        with path.open("ab") as stream:
+            stream.write(row)
+    except OSError:
+        try:
+            with path.open("r+b") as stream:
+                stream.truncate(len(prefix))
+        except OSError as rollback:
+            raise HistoryCommitError("APPEND_OUTCOME_UNKNOWN") from rollback
+        raise
+
+
+def commit_history_append(
+    session_id: str, record: dict[str, Any], append_key: str, fingerprint: str,
+    generation: tuple[int, int, int], *, metadata: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Drain first, then validate, deduplicate and append under the platform writer lock."""
+    flush_session_history(session_id)
+    with _FILE_LOCK:
+        if history_generation(session_id) != generation:
+            raise HistoryCommitError("SNAPSHOT_CHANGED")
+        source = get_read_history_path(session_id)
+        target = (_history_file if use_legacy_history_json() else _history_jsonl_file)(
+            session_id, create=False,
+        )
+        try:
+            raw = source.read_bytes()
+        except FileNotFoundError:
+            raw = b""
+        array = raw.lstrip().startswith(b"[")
+        # The UI reader skips corrupt rows and folds file bodies. Never persist that projection.
+        rows = json.loads(raw) if array else [json.loads(line) for line in raw.split(b"\n") if line.strip()]
+        for existing in rows:
+            if not isinstance(existing, dict):
+                raise HistoryCommitError("HISTORY_IO_FAILED")
+            marker = existing.get("_session_append")
+            marker = marker if isinstance(marker, dict) else {}
+            key = marker.get("append_key", marker.get("key"))
+            # Ordinary rows share a request-level product id. Only extension notes
+            # have a deterministic id that can be used to recover older receipts.
+            same_note = append_key.startswith("extension:") and existing.get("id") == record["id"]
+            if key != append_key and not same_note:
+                continue
+            if key in (None, append_key) and marker.get("fingerprint") == fingerprint:
+                return existing, True
+            raise HistoryCommitError("APPEND_ID_CONFLICT")
+        if array:
+            raw = b"".join(json.dumps(item, ensure_ascii=False).encode() + b"\n" for item in rows)
+        row = dict(record, _session_append={"append_key": append_key, "fingerprint": fingerprint})
+        data = json.dumps(row, ensure_ascii=False).encode() + b"\n"
+        _commit_history_bytes(target, raw, data, replace=array or source != target)
+    if metadata is not None:
+        _update_history_metadata(record, metadata.get("channel_metadata"), None)
+    return row, False
+
+
 def write_history_records(
     session_id: str,
     records: list[dict[str, Any]],
@@ -1298,7 +1395,7 @@ def enrich_history_messages_session_id(
     return out
 
 
-def append_history_record(
+def _prepare_history_item(
     *,
     session_id: str,
     request_id: str,
@@ -1308,19 +1405,16 @@ def append_history_record(
     timestamp: float,
     event_type: str | None = None,
     extra: dict[str, Any] | None = None,
-    channel_metadata: dict[str, Any] | None = None,
     mode: str | None = None,
-    sessions_root: str | Path | None = None,
     task_id: str | None = None,
     subagent_id: str | None = None,
-) -> None:
-    """向指定 session 的 history.json 追加一条 JSONL 记录（可合并事件先缓冲）。"""
+) -> dict[str, Any] | None:
     sid = (session_id or "default").strip() or "default"
     if sid == PREWARM_SESSION_ID:
-        return  # Synthetic startup turns have no user-visible transcript.
+        return None  # Synthetic startup turns have no user-visible transcript.
     if _is_ephemeral_heartbeat_session(sid):
         logger.debug("skip heartbeat session history: session_id=%s event_type=%s", sid, event_type)
-        return
+        return None
     rid = str(request_id or "").strip()
     cid = str(channel_id or "").strip()
     role_norm = "assistant" if role == "assistant" else "user"
@@ -1335,7 +1429,7 @@ def append_history_record(
             sid,
             event_type or "",
         )
-        return
+        return None
 
     item: dict[str, Any] = {
         "id": f"{rid}:{role_norm}",
@@ -1371,7 +1465,116 @@ def append_history_record(
         item["subagent_id"] = child_id
     # skill_envs injected into bash tool_args.env must not be persisted.
     _strip_skill_env_from_history_item(item)
+    return item
 
+
+def _update_history_metadata(
+    item: dict[str, Any], channel_metadata: dict[str, Any] | None, sessions_root_s: str | None,
+) -> None:
+    sid, cid, rid = item["session_id"], item["channel_id"], item["request_id"]
+    role_norm, content_text, timestamp = item["role"], item["content"], item["timestamp"]
+    mode = item.get("mode")
+    # 更新会话元数据
+    try:
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            set_session_delivery_context,
+            update_session_metadata,
+        )
+        update_session_metadata(
+            session_id=sid,
+            channel_id=cid,
+            increment_message_count=True,
+            # 传入用户消息内容,用于自动生成标题
+            user_content=content_text if role_norm == "user" else None,
+            # 传入渠道元数据,首次写入时持久化
+            channel_metadata=channel_metadata,
+            mode=mode,
+            # 用户消息时刷新 last_user_message_at(用消息时间戳,比请求到达时刻更精确;
+            # 与 AgentServer 的 _sync_chat_request_metadata 互补,覆盖所有记录用户消息的路径)
+            last_user_message_at=float(timestamp) if role_norm == "user" else None,
+            sessions_root=sessions_root_s,
+        )
+        if role_norm == "user":
+            set_session_delivery_context(
+                session_id=sid,
+                channel_id=cid,
+                source_request_id=rid,
+                route_metadata=channel_metadata,
+                sessions_root=sessions_root_s,
+            )
+    except Exception as exc:
+        logger.warning("更新会话元数据失败: %s", exc)
+
+
+async def try_append_platform_message(bus: Any, **kwargs: Any) -> bool:
+    """Intercept main-session transcript messages only when there is a subscriber."""
+    if kwargs.get("subagent_id") or kwargs.get("event_type") not in (None, "chat.final"):
+        return False
+    root = kwargs.pop("sessions_root", None)
+    if root is not None and Path(root).absolute() != Path(get_agent_sessions_dir()).absolute():
+        return False
+    channel_metadata = kwargs.pop("channel_metadata", None)
+    item = _prepare_history_item(**kwargs)
+    if item is None:
+        return True
+
+    from uuid import uuid4
+    from openjiuwen.core.events import SessionContext
+    from jiuwenswarm.extensions_v2.compat.host_api import (
+        PreparedHistoryRecord, SessionHistoryError, dispatch_session_append,
+    )
+    from jiuwenswarm.server.runtime.session.extension_runs import active_run
+
+    sid = item["session_id"]
+    try:
+        generation = await asyncio.to_thread(history_generation, sid)
+    except HistoryCommitError as exc:
+        if str(exc) == "SESSION_NOT_FOUND":
+            # The first write of a new session may itself create the metadata.
+            return False
+        raise SessionHistoryError(str(exc)) from exc
+    except (OSError, ValueError) as exc:
+        raise SessionHistoryError("HISTORY_IO_FAILED") from exc
+    run = active_run(sid)
+    metadata = {"project_root": str(run.project_root)} if run and run.project_root else {}
+    context = SessionContext(sid, cwd=str(run.cwd) if run and run.cwd else None, metadata=metadata)
+    row_id = uuid4().hex
+    item["uuid"] = row_id
+    prepared = PreparedHistoryRecord(sid, item, {"channel_metadata": channel_metadata}, generation)
+    await dispatch_session_append(
+        bus, context, prepared, message_id=row_id, source="append_history_record",
+        append_key="platform:" + row_id, fingerprint=row_id, update_metadata=True,
+    )
+    return True
+
+
+def append_history_record(
+    *,
+    session_id: str,
+    request_id: str,
+    channel_id: str,
+    role: str,
+    content: Any,
+    timestamp: float,
+    event_type: str | None = None,
+    extra: dict[str, Any] | None = None,
+    channel_metadata: dict[str, Any] | None = None,
+    mode: str | None = None,
+    sessions_root: str | Path | None = None,
+    task_id: str | None = None,
+    subagent_id: str | None = None,
+) -> None:
+    """向指定 session 的 history.json 追加一条 JSONL 记录（可合并事件先缓冲）。"""
+    item = _prepare_history_item(
+        session_id=session_id, request_id=request_id, channel_id=channel_id,
+        role=role, content=content, timestamp=timestamp, event_type=event_type,
+        extra=extra, mode=mode, task_id=task_id, subagent_id=subagent_id,
+    )
+    if item is None:
+        return
+    sid, rid = item["session_id"], str(request_id or "").strip()
+    child_id = (subagent_id or "").strip() or None
+    role_norm = "assistant" if role == "assistant" else "user"
     sessions_root_s = str(sessions_root) if sessions_root else None
     et = event_type if (role_norm == "assistant" and event_type) else None
 
@@ -1394,39 +1597,7 @@ def append_history_record(
         except Exception as exc:
             logger.info("tool_stats 调度失败: %s", exc)
 
-    # 更新会话元数据
-    try:
-        from jiuwenswarm.server.runtime.session.session_metadata import (
-            set_session_delivery_context,
-            update_session_metadata,
-        )
-        update_session_metadata(
-            session_id=sid,
-            channel_id=cid,
-            increment_message_count=True,
-            # 传入用户消息内容,用于自动生成标题
-            user_content=content_text if role_norm == "user" else None,
-            # 传入渠道元数据,首次写入时持久化
-            channel_metadata=channel_metadata,
-            # A subagent record carries its own history mode, but it belongs
-            # to the parent product Session and must not replace that Session's
-            # routing mode with the internal ``subagent`` label.
-            mode=None if subagent_id else mode,
-            # 用户消息时刷新 last_user_message_at(用消息时间戳,比请求到达时刻更精确;
-            # 与 AgentServer 的 _sync_chat_request_metadata 互补,覆盖所有记录用户消息的路径)
-            last_user_message_at=float(timestamp) if role_norm == "user" else None,
-            sessions_root=sessions_root_s,
-        )
-        if role_norm == "user":
-            set_session_delivery_context(
-                session_id=sid,
-                channel_id=cid,
-                source_request_id=rid,
-                route_metadata=channel_metadata,
-                sessions_root=sessions_root_s,
-            )
-    except Exception as exc:
-        logger.warning("更新会话元数据失败: %s", exc)
+    _update_history_metadata(item, channel_metadata, sessions_root_s)
 
 
 def append_compact_history_records(

@@ -9,10 +9,24 @@
 | 所属模块 | `jiuwenswarm/extensions_v2/`、`jiuwenswarm/server/`、agent-core `core/single_agent`、`harness`、`agent_teams` |
 | 设计依据 | 目标 `origin/releases/0.2.11` @ `9e1a52f6`；已确认决策 D16=C、D17=A、D18=A、D19=A |
 | 关联 feature | [F_30 server.run_command](F_30_server-run-command.md)、[server F_10](../../../server/docs/features/F_10_extensions-server-run-command.md)、[server F_11](../../../server/docs/features/F_11_extension-v2-host-lifecycle-bridges.md) |
-| 最近修订 | 2026-12-24 |
-| 状态 | 已实现并通过定向验证；按当前宿主能力保留最小回移形态 |
+| 最近修订 | 2026-12-26 |
+| 状态 | 分期回移，范围与依赖见下节 |
 
-## 目标与范围
+## 合入后范围（2026-12-26）
+
+首期 D17、D19 反映当时分期。以下更新以 AgentServer、Team、Harness 为边界，排除 WebUI 与 Gateway。两仓须配套部署，合入 Core 后再更新 Swarm 的锁文件。
+
+| 路径 | 可观察行为 |
+|---|---|
+| 会话 | 普通主会话绑定实际模型，按包激活实例执行 start。记录本进程运行，删除成功与正常停机各按代次认领。 |
+| 历史 | 扩展备注和有订阅的主会话文本共用历史提交器。过滤记录、异根、Team 和子代理保持原路。 |
+| 提示词与工具 | 请求准备应用 prompt.context。DeepAgent 绑定会话与成员，驱动 turn、prompt.compose、分区与指定启动注册。附件缓存感知订阅变更。 |
+| Team | 监控事件桥随团队生命周期装卸。成员策略和检测器构建可查询各自的受限上下文。Leader 用量按调用配对。 |
+| 管理 | 检查单包激活报告与实际效果。临时争用有限重试，停机撤销两条总线。 |
+
+配套 Core 变更为已声明的插件成员增加 MemberRuntime 交接。宿主为已授权的投递提供 route_session_message。dev-stable 尚缺基线 SessionMessageService、持久邮箱与消费 Worker，不能把事件适配视为已上线跨会话发送。附件缓存只作用于实时模型窗口。未接入 release 的附件历史回放、历史管理 RPC、跨进程自动装配或自动启动恢复 sidecar。
+
+## 首期目标与范围
 
 按 D16=C 保持本地 `openjiuwen 0.1.16`，将 Extension V2 的主链路事件、查询、追加和 C2 子集从目标 release 回移到当前宿主，并保持插件可见的事件、Ops 和结果形状不变。
 
@@ -23,7 +37,7 @@
 - D12=C / D13=A：不引入 agent-gateway，不迁移 WebUI 扩展支持（后端运行时、前端及管理界面）。
 - 明确不迁移：`session.attach/detach`、`session.send/receive`、`prompt.context`、`session.files`、`prompt.compose/section`、`turn.*`、`agent.register`，以及团队事件/团队策略与可靠性事件。
 
-## 实现
+## 首期实现
 
 ### Agent-core 回移
 
@@ -42,7 +56,7 @@
 - `session.append`：兼容层实现扩展备注的准备、事件链与确定性提交；支持旧式 `{id, role, content}` 与结构化 `{id, message}`，使用 `_session_append` 做幂等/冲突判别，提交行保留 transcript 视图。
 - `server.run_command`：命令上下文读取当前会话已绑定的 workspace snapshot、活动模型和规范化 session id；不回退到进程 cwd 或额外模型解析。
 
-## 与 release 的差异
+## 首期与 release 的差异
 
 - `session.end` 的宿主触发点是显式 `session.delete`，不是目标 release 的 Runtime 会话代际结束；客户端断开、warm-pool 淘汰或普通页切换不会触发。
 - `session.append` 已接通扩展入口（`ops.session.append`）；当前 0.1.16 的同步平台 history 写入入口没有全部改造成异步 `try_append_platform_history` 桥接。
@@ -50,14 +64,14 @@
 - `prompt.attachment` 在本地 final-window 投影触发，并以缓存近似 release 的“附件变化时触发”；不移植目标 0.1.23 的持久化附件历史同步。
 - `ops.team` 缺少依赖团队事件的 `policy_context`、`reliability_context`；团队事件类型与构建事件不在本轮范围。
 
-## 拒绝的方案
+## 首期取舍
 
 - 不为 C2/团队/宿主事件升级到目标 `openjiuwen 0.1.23`：违反 D16=C。
 - 不把目标 release 的 AgentServer session/history Host 模块整体复制进来：违反 D14 / D17=A 的当前模块约束。
 - 不在 `cleanup_session_runtime` 上触发 `session.end`：该入口同时服务于客户端断开和 warm-pool 回收，会违反目标事件“临时断连不触发”的语义。
 - 不将团队扩展事件一并启用：D19=A 只保留 `ops.team` 只读查询。
 
-## 验证
+## 首期验证
 
 **验证依赖与复现（2026-12-24 更新）**
 

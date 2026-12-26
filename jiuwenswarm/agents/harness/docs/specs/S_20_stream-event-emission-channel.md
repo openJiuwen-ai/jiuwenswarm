@@ -8,7 +8,7 @@
 | 编号 / slug | S_20 / stream-event-emission-channel |
 | 关联模块（agent-core 仓） | `openjiuwen/core/session/stream/`（`base.py` 三 schema 与模式枚举 / `emitter.py` StreamEmitter + AsyncStreamQueue / `writer.py` StreamWriter 三型 / `manager.py` StreamWriterManager / `chunk_logging.py` 分块日志开关） |
 | 关联模块（jiuwenswarm 仓） | `agents/harness/common/rails/stream_event_rail.py`（发射面：六个 `_emit_*` + sid 解析 + cwd rebind + symphony 桥接）；`agents/harness/common/rails/symphony/tool_stream_events.py`（SymphonyToolStreamHandler）；装配层：`server/runtime/agent_adapter/interface_deep.py`（`_build_stream_event_rail` @9620 / `_RailBuildInfo` 注册 @10618）、`server/runtime/agent_adapter/interface_code.py`（@730）、`server/runtime/agent_adapter/interface_flash.py`（`_FLASH_RAIL_KEEP` @238 继承）、`server/runtime/skill_turbo/executor.py`（@471）、`agents/harness/team/team_runtime_inheritance.py`（@202）、`agents/harness/common/auto_harness/service.py`（@276）、`agents/swarm/providers/builtin_rails.py`（`swarm.stream_event` 命名空间）；消费侧：`jiuwenswarm/cli/events.py`（终态/交互判定）、`jiuwenswarm/perf/todo_tracker.py`（todo 快照旁路） |
-| 最近一次修订日期 | 2026-12-22 |
+| 最近一次修订日期 | 2026-12-26 |
 | 关联 feature | 暂无 |
 | 关联 bugfix | server/docs/bugfix/B_09_remote-cwd-rebind-and-enabled-gate.md（N5：remote 随路径存取） |
 
@@ -217,3 +217,7 @@ _runtime_cwd_remote: bool                # 远端工作区标记，随路径存�
 - [[S_06]] / [[S_09]]：SkillTurbo 引擎与 HITL 作答协议——本 spec 只管发射跳过名单（N9）与 ContextVar 绑定时机；改写语义归 [[S_21]]
 - [[S_10]]：输入侧守卫已把 StreamEventRail 本体预划本域（其边界声明与本 spec 范围节一致）；WorkspaceQuotaRail 等输入侧 rail 与本 rail 的 priority 顺序（80）见 S_07
 - jiuwenswarm 其它 AGENTS.md 体系：`server/runtime/agent_adapter/AGENTS.md`（装配集成面：cwd 注入 / metadata 转绑 / abort 调用点）、`jiuwenswarm/common/AGENTS.md`（todo_snapshot / tool_display 的实现归属）、`server/runtime/skill_turbo/AGENTS.md`（ContextVar 绑定族实现）——接缝在此登记，不复制内容
+
+## Team Leader 用量
+
+team.leader_usage 是服务内部帧。模型完成后携带调用标识与实际分项，通过 team_helpers 与同轮 context.usage 配对后发布 context.usage.updated。私有帧在宿主消费，不进入对外回复，teammate 和重复计数不参与汇总。

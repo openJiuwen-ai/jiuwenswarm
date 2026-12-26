@@ -2,11 +2,11 @@
 
 """Shared limits for text-only cross-session delivery hooks."""
 
+from jiuwenswarm.extensions_v2.compat.host_api import MAX_SESSION_MESSAGE_BYTES
+
 
 def valid_delivery_text(value: object) -> bool:
-    """Accept a nonempty body within the existing mailbox byte limit."""
-    from jiuwenswarm.extensions_v2.compat.host_api import MAX_SESSION_MESSAGE_BYTES
-
+    """Accept a nonempty body within the host message byte limit."""
     if not isinstance(value, str) or not value.strip():
         return False
     try:
