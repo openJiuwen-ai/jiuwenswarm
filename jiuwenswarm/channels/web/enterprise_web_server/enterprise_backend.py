@@ -149,6 +149,7 @@ def _allowed_identity_path(path: str) -> bool:
     return path in {
         "/v1/auth/token", "/v1/auth/refresh", "/v1/auth/logout",
         "/v1/auth/me", "/v1/auth/me/orgs", "/v1/auth/public_key",
+        "/v1/auth/entry-policy",
     } or path.startswith("/v1/auth/federation/")
 
 
@@ -430,7 +431,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     for task in tasks:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
-                    await websocket.close()
+                    if websocket.client_state.name != "DISCONNECTED":
+                        await websocket.close()
         except (HTTPException, WebSocketException, OSError, WebSocketDisconnect):
             if websocket.application_state.name == "CONNECTING":
                 await websocket.close(code=1008)

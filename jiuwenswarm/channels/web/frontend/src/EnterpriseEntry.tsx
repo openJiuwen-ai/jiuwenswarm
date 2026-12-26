@@ -1,4 +1,6 @@
+import { getManagerAccessToken } from './auth/manager/authSession';
 import { maintainBrowserSession } from './auth/manager/federation';
+import { tokenSchedule } from './auth/manager/federationExpiry';
 import { startUserPlaneKeepAlive } from './services/userPlaneAccess';
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -46,8 +48,11 @@ function normalizeContext(raw: Partial<EnterpriseAgentContext> | null | undefine
   };
 }
 
-async function loadAgentContexts(provider: EnterpriseAuthProvider): Promise<EnterpriseAgentContext[]> {
-  const listed = await provider.listAgentContexts();
+async function loadAgentContexts(
+  provider: EnterpriseAuthProvider,
+  signal?: AbortSignal,
+): Promise<EnterpriseAgentContext[]> {
+  const listed = await provider.listAgentContexts(signal);
   const rawContexts = Array.isArray(listed) ? listed : listed.contexts;
   return rawContexts.map(normalizeContext).filter((item): item is EnterpriseAgentContext => item !== null);
 }
@@ -143,6 +148,17 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
       return;
     }
     let cancelled = false;
+    let currentAccess = simulateLogin ? null : getManagerAccessToken();
+    const reloadOnAccountChange = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage) return;
+      const next = getManagerAccessToken();
+      if (next === currentAccess) return;
+      const previousSubject = currentAccess && tokenSchedule(currentAccess)?.subject;
+      const nextSubject = next && tokenSchedule(next)?.subject;
+      currentAccess = next;
+      if (!next || previousSubject !== nextSubject) window.location.reload();
+    };
+    if (!simulateLogin) window.addEventListener('storage', reloadOnAccountChange);
     const bootstrap = async () => {
       try {
         const preferred = parseRuntimeScope(window.location.search);
@@ -224,8 +240,9 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
     void bootstrap();
     return () => {
       cancelled = true;
+      if (!simulateLogin) window.removeEventListener('storage', reloadOnAccountChange);
     };
-  }, [enterprise, provider]);
+  }, [enterprise, provider, simulateLogin]);
 
   useEffect(() => {
     if (!enterprise || simulateLogin) return;
@@ -239,20 +256,51 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
     return startUserPlaneKeepAlive();
   }, [enterprise, simulateLogin]);
 
+  const selectedKey = context && agentContextKey(context.selected);
   const refreshContexts = useCallback(async (signal: AbortSignal) => {
-    if (!provider) return;
+    if (!provider || !selectedKey || contextSwitching) return;
     try {
-      const contexts = await loadAgentContexts(provider);
-      if (!signal.aborted) {
-        setContext(current => current && { ...current, contexts });
-        setContextError('');
+      const contexts = await loadAgentContexts(provider, signal);
+      if (signal.aborted) return;
+      const selected = contexts.find(item => agentContextKey(item) === selectedKey);
+      if (!selected) {
+        if (new URLSearchParams(window.location.search).get('debug_context') === '1') {
+          setContext(current => current && { ...current, contexts });
+          return;
+        }
+        setContext(null);
+        if (contexts.length) {
+          setPhase('loading');
+          window.location.replace(contextUrl(contexts[0], false, chatRoutePath({ kind: 'chat-new' })));
+        } else {
+          setPhase('empty');
+        }
+        return;
       }
+      applyScope(selected);
+      setContext(current => current && { ...current, contexts, selected });
+      setContextError('');
     } catch (refreshError) {
       if (!signal.aborted) {
         setContextError(refreshError instanceof Error ? refreshError.message : t('auth.manager.contextFailed'));
       }
     }
-  }, [provider, t]);
+  }, [contextSwitching, provider, selectedKey, t]);
+
+  useEffect(() => {
+    if (!selectedKey) return;
+    let controller: AbortController | undefined;
+    const refresh = () => {
+      if (controller) return;
+      controller = new AbortController();
+      void refreshContexts(controller.signal).finally(() => { controller = undefined; });
+    };
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      controller?.abort();
+    };
+  }, [refreshContexts, selectedKey]);
 
   const contextValue = useMemo<EnterpriseContextValue | null>(() => {
     if (!context || !provider) return null;
