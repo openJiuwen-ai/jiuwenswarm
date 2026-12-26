@@ -594,7 +594,7 @@ function ProjectCreateDialog({
   const [name, setName] = useState('');
   const folders = useProjectDirectories();
   const projectName = name.trim();
-  const canSubmit = Boolean(projectName) && !folders.picking;
+  const canSubmit = Boolean(projectName) && !folders.busy;
 
   return (
     <div
@@ -605,10 +605,10 @@ function ProjectCreateDialog({
       <form
         className="conversation-path-dialog project-editor"
         data-testid="multi-session-project-create-dialog"
-        onSubmit={(event) => {
+        onSubmit={async (event) => {
           event.preventDefault();
           if (canSubmit) {
-            const next = folders.resolve();
+            const next = await folders.resolve();
             if (next) onSubmit(projectName, next.primary, next.directories);
           }
         }}
@@ -631,6 +631,7 @@ function ProjectCreateDialog({
         <ProjectNameField id="multi-session-project-create-dialog-name"
           className="conversation-path-dialog__input"
           data-testid="multi-session-project-create-dialog-name"
+          readOnly={folders.checking}
           value={name}
           onChange={(event) => setName(event.target.value)}
           placeholder={t('multiSession.project.namePlaceholder')}

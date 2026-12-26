@@ -53,6 +53,7 @@ const enter = (init = {}) => act(async () => {
 });
 
 async function mount(t, primary = '', directories = []) {
+  window.request = async () => ({ available: true });
   const root = createRoot(document.getElementById('root'));
   let draft;
   function Form() {
@@ -67,7 +68,7 @@ async function mount(t, primary = '', directories = []) {
   await act(async () => root.render(createElement(Form)));
   return async () => {
     let result;
-    await act(async () => { result = draft.picking ? null : draft.resolve(); });
+    await act(async () => { result = await draft.resolve(); });
     return result;
   };
 }
@@ -90,6 +91,51 @@ test('manual entry needs no picker, keeps focus and includes the pending path on
   await type('/srv/docs');
   assert.deepEqual(await submit(), { primary: '/srv/api', directories: ['/srv/ui', '/srv/docs'] });
   assert.equal(input().value, '/srv/docs', 'preserve draft if the server rejects the submit');
+});
+
+test('Add, Enter and Save check only the typed folder and preserve invalid input', async (t) => {
+  const submit = await mount(t, '/srv/api');
+  const requests = [];
+  window.request = async (method, params) => {
+    requests.push([method, params]);
+    return { available: false };
+  };
+  await click('enter-path');
+  await type(' /srv/missing ');
+  await click('confirm-directory');
+  assert.match(get('path-error').textContent, /directoryUnavailable/);
+  assert.equal(input().value, ' /srv/missing ');
+  await enter();
+  assert.equal(await submit(), null);
+  assert.deepEqual(requests, Array(3).fill(['project.create', { project_dir: '/srv/missing', validate_only: true }]));
+  await type('');
+  assert.deepEqual(await submit(), { primary: '/srv/api', directories: [] });
+});
+
+test('failure can be retried and a late check cannot add a changed path or submit twice', async (t) => {
+  const submit = await mount(t);
+  await click('enter-path');
+  await type('/srv/one');
+  window.request = async () => { throw new Error('timeout'); };
+  await enter();
+  assert.match(get('path-error').textContent, /directoryCheckFailed/);
+  assert.equal(input().value, '/srv/one');
+  const pending = [];
+  window.request = () => new Promise(resolve => pending.push(resolve));
+  await enter();
+  assert.equal(get('confirm-directory').disabled, true);
+  assert.match(get('confirm-directory').textContent, /checkingDirectory/);
+  await enter();
+  assert.equal(await submit(), null);
+  assert.equal(pending.length, 1);
+  await type('/srv/two');
+  await enter();
+  await act(async () => pending[0]({ available: true }));
+  assert.equal(input().value, '/srv/two');
+  assert.equal(get('confirm-directory').disabled, true);
+  await act(async () => pending[1]({ available: true }));
+  assert.equal(input().value, '');
+  assert.deepEqual(await submit(), { primary: '/srv/two', directories: [] });
 });
 
 test('editing rejects relative and duplicate paths and preserves primary promotion and removal', async (t) => {
@@ -124,6 +170,7 @@ test('remote cancellation leaves manual entry available; a late picker cannot ov
   assert.equal(await submit(), null);
   await click('enter-path');
   await type('/srv/manual');
+  window.request = async () => ({ available: true });
   assert.deepEqual(await submit(), { primary: '/srv/manual', directories: [] });
   await enter();
   await act(async () => finish({ path: '/stale' }));
