@@ -6919,7 +6919,13 @@
       "notFound": "连接器在本机不存在或已被移除",
       "handshakeFailed": "服务握手失败，请检查连接器配置后重试",
       "invalidConfig": "连接器配置有误，请检查地址与必填参数",
-      "connectFailed": "连接失败，请检查配置后重试"
+      "connectFailed": "连接失败，请检查配置后重试",
+      "nameConflict": "该名称已被占用，请换一个名称后重试",
+      "nameConflictNamed": "连接器「{{name}}」与已有预置或本地连接器重名，请换一个名称后重试"
+    },
+    "presetConflict": {
+      "tag": "已停用",
+      "notice": "管理员已下发同名预置连接器，当前使用预置。请卸载或删除本地同名项后再使用其他来源。"
     },
     "card": {
       "connect": "连接",

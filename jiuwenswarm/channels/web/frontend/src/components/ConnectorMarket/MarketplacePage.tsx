@@ -865,7 +865,14 @@ export function MarketplacePage({
             connector.connectionState === 'connected' || connector.connectionState === 'connecting')
           .map((connector) => connector.runtimePackageName);
         if (connected.length) await disconnectConnectors?.(connected);
-        await uninstallConnectors?.(selectedMcpConnectors.map((connector) => connector.id), { sourceId });
+        await uninstallConnectors?.(
+          selectedMcpConnectors.map((connector) =>
+            enterpriseEdition && connector.source !== 'hub'
+              ? connector.runtimePackageName
+              : connector.id,
+          ),
+          { sourceId },
+        );
       } else if (action === 'enable') {
         await connectConnectors?.(selectedMcpConnectors.map((connector) => connector.runtimePackageName));
       } else {
@@ -1256,12 +1263,23 @@ export function MarketplacePage({
                 const { installed: mcpInstalled } = deriveMcpAvailability(connector.installed, cs);
                 // Preset card chrome is enterprise-only (personal never receives mcp_template cards).
                 const isPreset = enterpriseEdition && isPresetConnectorSource(connector.source);
+                const conflicted = enterpriseEdition && connector.conflictWithPreset === true;
                 return (
                   <MyMarketCard
                     key={connector.id}
                     title={connector.displayName}
-                    tags={isPreset ? [t('connectorMarket.filters.preset')] : undefined}
-                    description={connector.description ?? ''}
+                    tags={
+                      isPreset
+                        ? [t('connectorMarket.filters.preset')]
+                        : conflicted
+                          ? [t('connectorMarket.presetConflict.tag')]
+                          : undefined
+                    }
+                    description={
+                      conflicted
+                        ? t('connectorMarket.presetConflict.notice')
+                        : (connector.description ?? '')
+                    }
                     iconUrl={connector.icon ?? undefined}
                     state={isPreset ? 'connected' : cs}
                     busyKind={busyMap[connector.id] ?? busyMap[connector.runtimePackageName]}
@@ -1271,17 +1289,25 @@ export function MarketplacePage({
                     canOpenDetail={selectionMode || mcpInstalled || isPreset}
                     selection={selectionMode ? {
                       selected: selectedIds.has(connector.id),
-                      disabled: !selectableIds.has(connector.id),
+                      disabled: conflicted || !selectableIds.has(connector.id),
                       onToggle: () => toggleSelected(connector.id),
                     } : undefined}
-                    onUse={onUse ? () => onUse?.({ kind: 'mcp', id: connector.runtimePackageName }) : undefined}
+                    onUse={
+                      conflicted
+                        ? undefined
+                        : onUse
+                          ? () => onUse?.({ kind: 'mcp', id: connector.runtimePackageName })
+                          : undefined
+                    }
                     onQuickInstall={
-                      isPreset || cs === 'connected'
+                      // Conflicted leftovers stay uninstallable from detail, but
+                      // must not fall through to MarketCard's idle/error connect button.
+                      isPreset || conflicted || cs === 'connected'
                         ? undefined
                         : () => handleConnectorQuickAdd(connector.id)
                     }
                     quickAction={mcpInstalled ? 'connect' : 'install'}
-                    hideConnectedAction={isPreset ? !onUse : undefined}
+                    hideConnectedAction={isPreset || conflicted ? !onUse : undefined}
                     onCancelConnect={
                       isPreset
                         ? undefined

@@ -53,7 +53,7 @@ def test_preset_card_skips_disabled_template():
     )
 
 
-def test_merge_presets_skips_name_collision():
+def test_merge_presets_keeps_preset_on_name_collision():
     existing = [
         {
             "name": "preset-mcp-demo",
@@ -82,10 +82,14 @@ def test_merge_presets_skips_name_collision():
             },
         ],
     )
-    assert len(merged) == 2
+    assert len(merged) == 3
     assert merged[0]["source"] == "customize"
-    assert merged[1]["name"] == "other-preset"
+    assert merged[0]["conflict_with_preset"] is True
+    assert merged[0]["id"] == "local__preset-mcp-demo"
+    assert merged[1]["name"] == "preset-mcp-demo"
     assert merged[1]["source"] == "enterprise"
+    assert merged[2]["name"] == "other-preset"
+    assert merged[2]["source"] == "enterprise"
 
 
 @pytest.mark.asyncio
@@ -146,6 +150,93 @@ async def test_preset_show_tool_list_timeout_leaves_tools_empty(monkeypatch):
     assert card is not None
     await _attach_preset_connector_tools(card, entity)
     assert card["tools"] == []
+
+
+@pytest.mark.asyncio
+async def test_preset_show_tool_list_cancelled_error_leaves_tools_empty(monkeypatch):
+    entity = {
+        "enabled": True,
+        "mcp_entry": {
+            "name": "preset-mcp-demo",
+            "transport": "streamable-http",
+            "url": "http://127.0.0.1:9/orders",
+        },
+    }
+
+    async def cancel_connect(_entry):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_config.fetch_mcp_tools_via_temp_connection",
+        cancel_connect,
+    )
+    card = _enterprise_preset_card_from_entity(entity)
+    assert card is not None
+    await _attach_preset_connector_tools(card, entity)
+    assert card["tools"] == []
+    current = asyncio.current_task()
+    assert current is not None
+    assert current.cancelling() == 0
+
+
+@pytest.mark.asyncio
+async def test_fill_tools_fallback_skips_enterprise_preset_card(monkeypatch):
+    from jiuwenswarm.common.mcp_config import fill_mcp_tools_fallback
+
+    fetched = {"called": False}
+
+    async def fake_fetch(_entry):
+        fetched["called"] = True
+        return [{"name": "leftover_tool", "description": "from local"}]
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_config.get_mcp_server_config",
+        lambda name: {"name": name, "enabled": True, "url": "http://example/mcp"},
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_config.fetch_mcp_tools_via_temp_connection",
+        fake_fetch,
+    )
+    item = {
+        "name": "shared",
+        "source": "enterprise",
+        "connection_state": "connected",
+        "tools": [],
+    }
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    await fill_mcp_tools_fallback(item, "shared")
+    assert fetched["called"] is False
+    assert item["tools"] == []
+
+
+@pytest.mark.asyncio
+async def test_fill_tools_fallback_keeps_personal_edition_path(monkeypatch):
+    from jiuwenswarm.common.mcp_config import fill_mcp_tools_fallback
+
+    fetched = {"called": False}
+
+    async def fake_fetch(_entry):
+        fetched["called"] = True
+        return [{"name": "local_tool", "description": "from local"}]
+
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_config.get_mcp_server_config",
+        lambda name: {"name": name, "enabled": True, "url": "http://example/mcp"},
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_config.fetch_mcp_tools_via_temp_connection",
+        fake_fetch,
+    )
+    item = {
+        "name": "shared",
+        "source": "enterprise",
+        "connection_state": "connected",
+        "tools": [],
+    }
+    await fill_mcp_tools_fallback(item, "shared")
+    assert fetched["called"] is True
+    assert item["tools"] == [{"name": "local_tool", "description": "from local"}]
 
 
 @pytest.mark.asyncio

@@ -254,6 +254,11 @@ async def test_execute_uninstall_refuses_enterprise_preset(monkeypatch) -> None:
         return {"preset-connector"}
 
     monkeypatch.setattr(marketplace_ops, "_enterprise_preset_names", fake_preset_names)
+    from jiuwenswarm.server.runtime.mcp import registry
+    from jiuwenswarm.server.runtime.mcp import state_store
+
+    monkeypatch.setattr(registry, "resolve_package", lambda name: None)
+    monkeypatch.setattr(state_store, "get_mcp_record", lambda name: None)
 
     ok, payload = await marketplace_ops.execute_uninstall(
         object(), {"ids": ["preset-connector"]}, request=object()
