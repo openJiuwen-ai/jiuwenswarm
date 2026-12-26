@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -514,3 +515,322 @@ def test_cli_injected_ports_survive_stale_dotenv_override(
     assert os.environ["WEB_PORT"] == "19000"
     assert os.environ["AGENT_SERVER_PORT"] == "18092"
     assert os.environ["FRONTEND_PORT"] == "5173"
+
+
+@pytest.mark.parametrize("frontend_host", [
+    "localhost",
+    "LOCALHOST",
+    "127.0.0.1",
+    "127.5.4.3",
+    "::1",
+    " 127.0.0.1 ",
+])
+def test_lan_origin_hint_stays_silent_for_loopback_web_ui(frontend_host):
+    """A Web UI only this machine can reach never needs a LAN allowlist entry."""
+    lines = start_services._lan_origin_allowlist_hint(
+        frontend_host, True, {"127.0.0.1", "localhost", "none"},
+    )
+    assert lines is None
+
+
+def test_lan_origin_hint_stays_silent_when_origin_check_is_off():
+    """Installs upgraded from before 0.2.10 keep the check off: nothing to configure."""
+    assert start_services._lan_origin_allowlist_hint(
+        "0.0.0.0", False, {"127.0.0.1", "localhost", "none"},
+    ) is None
+
+
+def test_lan_origin_hint_stays_silent_once_a_lan_host_is_allowlisted():
+    assert start_services._lan_origin_allowlist_hint(
+        "0.0.0.0", True, {"127.0.0.1", "localhost", "none", "192.168.31.155"},
+    ) is None
+
+
+@pytest.mark.parametrize("frontend_host", ["0.0.0.0", "::", "", "192.168.31.155", "myhost.local"])
+def test_lan_origin_hint_explains_allowlist_for_lan_bound_web_ui(frontend_host):
+    """The fresh-install allowlist is loopback-only, so a LAN-bound Web UI cannot chat."""
+    lines = start_services._lan_origin_allowlist_hint(
+        frontend_host, True, {"127.0.0.1", "localhost", "none"},
+    )
+    assert lines is not None
+    joined = "\n".join(lines)
+    assert "局域网访问提示" in joined
+    assert "LAN access notice" in joined
+
+
+def test_lan_origin_hint_covers_an_empty_allowlist():
+    """Origin check on with no allowlisted host rejects every browser, LAN included."""
+    assert start_services._lan_origin_allowlist_hint("0.0.0.0", True, set()) is not None
+
+
+def _set_lan_origin_env(monkeypatch: pytest.MonkeyPatch, allowed_hosts: str) -> None:
+    monkeypatch.setenv("FRONTEND_HOST", "0.0.0.0")
+    monkeypatch.setenv("JIUWENSWARM_ENABLE_ORIGIN_CHECK", "1")
+    monkeypatch.delenv("AGENT_GATEWAY_ENABLE_ORIGIN_CHECK", raising=False)
+    monkeypatch.setenv("JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS", allowed_hosts)
+    monkeypatch.delenv("AGENT_GATEWAY_WS_ALLOWED_ORIGIN_HOSTS", raising=False)
+
+
+def test_lan_origin_hint_logs_env_file_and_setting(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path,
+):
+    _set_lan_origin_env(monkeypatch, "127.0.0.1,localhost,none")
+    env_file = tmp_path / "config" / ".env"
+    monkeypatch.setattr(start_services, "get_parsed_dotenv", lambda: None)
+    monkeypatch.setattr(start_services, "get_env_file", lambda: env_file)
+
+    with caplog.at_level(logging.INFO):
+        start_services._log_lan_origin_allowlist_hint(
+            {"web": SimpleNamespace(poll=lambda: None)},
+        )
+
+    joined = "\n".join(caplog.messages)
+    assert "LAN access notice" in joined
+    assert f"文件 / file: {env_file}" in joined
+    assert (
+        "JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS=127.0.0.1,localhost,none,<IP 或主机名 / IP or hostname>"
+        in joined
+    )
+
+
+def test_lan_origin_hint_names_the_named_instance_env_file(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path,
+):
+    """A named instance reads its own bootstrap .env, not the default one."""
+    _set_lan_origin_env(monkeypatch, "127.0.0.1,localhost,none")
+    bootstrap_env = tmp_path / "lan" / ".env"
+    monkeypatch.setattr(start_services, "get_parsed_dotenv", lambda: bootstrap_env)
+    monkeypatch.setattr(
+        start_services, "get_env_file",
+        lambda: pytest.fail("default .env path must not be used for a named instance"),
+    )
+
+    with caplog.at_level(logging.INFO):
+        start_services._log_lan_origin_allowlist_hint(
+            {"web": SimpleNamespace(poll=lambda: None)},
+        )
+
+    assert f"文件 / file: {bootstrap_env}" in "\n".join(caplog.messages)
+
+
+@pytest.mark.parametrize("case", ["origin-check-off", "lan-host-allowlisted", "loopback-bind"])
+def test_lan_origin_hint_logs_nothing_when_lan_access_already_works(
+    case,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path,
+):
+    """The gateway's own resolution decides: new-style AGENT_GATEWAY_* wins over .env."""
+    _set_lan_origin_env(monkeypatch, "127.0.0.1,localhost,none")
+    monkeypatch.setattr(start_services, "get_parsed_dotenv", lambda: None)
+    monkeypatch.setattr(start_services, "get_env_file", lambda: tmp_path / ".env")
+    if case == "origin-check-off":
+        monkeypatch.setenv("AGENT_GATEWAY_ENABLE_ORIGIN_CHECK", "0")
+    elif case == "lan-host-allowlisted":
+        monkeypatch.setenv("AGENT_GATEWAY_WS_ALLOWED_ORIGIN_HOSTS", "127.0.0.1,localhost,none,192.168.31.155")
+    else:
+        monkeypatch.setenv("FRONTEND_HOST", "localhost")
+
+    with caplog.at_level(logging.INFO):
+        start_services._log_lan_origin_allowlist_hint(
+            {"web": SimpleNamespace(poll=lambda: None)},
+        )
+
+    # The gateway also warns once that both name styles are set; only the hint must be absent.
+    assert "LAN access notice" not in "\n".join(caplog.messages)
+
+
+@pytest.mark.parametrize("processes", [{}, {"web-dev": SimpleNamespace(poll=lambda: None)}, {"web": SimpleNamespace(poll=lambda: 0)}])
+def test_lan_origin_hint_logs_nothing_without_a_running_web_process(
+    processes,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    """Only the static Web server binds FRONTEND_HOST; Vite dev and dead processes are skipped."""
+    _set_lan_origin_env(monkeypatch, "127.0.0.1,localhost,none")
+
+    with caplog.at_level(logging.INFO):
+        start_services._log_lan_origin_allowlist_hint(processes)
+
+    assert caplog.messages == []
+
+
+def test_run_processes_prints_lan_origin_hint_after_the_ready_banner(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path,
+):
+    """The hint must follow the port banner so the user reads the address first."""
+    _set_lan_origin_env(monkeypatch, "127.0.0.1,localhost,none")
+    monkeypatch.setattr(start_services, "get_parsed_dotenv", lambda: None)
+    monkeypatch.setattr(start_services, "get_env_file", lambda: tmp_path / ".env")
+    monkeypatch.setattr(start_services, "application_shutdown", nullcontext)
+    monkeypatch.setattr(
+        start_services, "_start_process",
+        lambda name, cmd, cwd, ports=None: SimpleNamespace(poll=lambda: None),
+    )
+    monkeypatch.setattr(
+        start_services, "_wait_for_services_ready",
+        lambda ports, processes: logging.info("服务已启动，端口信息如下："),
+    )
+    monkeypatch.setattr(start_services, "_wait_for_process_exit", lambda processes: 0)
+    monkeypatch.setattr(start_services, "_shutdown_services", lambda processes, commands, workspace: True)
+
+    with caplog.at_level(logging.INFO):
+        exit_code = start_services._run_processes([("web", [], tmp_path)], {})
+
+    assert exit_code == 0
+    banner_index = caplog.messages.index("服务已启动，端口信息如下：")
+    assert banner_index < len(caplog.messages) - 1
+    assert any("LAN access notice" in message for message in caplog.messages[banner_index + 1 :])
+
+
+def _write_instance_env_file(tmp_path, text: str):
+    env_file = tmp_path / "config" / ".env"
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text(text, encoding="utf-8")
+    return env_file
+
+
+def test_lan_origin_hint_reads_the_origin_settings_from_the_default_instance_env_file(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path,
+):
+    """A fresh install turns the check on in ~/.jiuwenswarm/config/.env, not in the shell."""
+    monkeypatch.setenv("FRONTEND_HOST", "0.0.0.0")
+    monkeypatch.delenv("JIUWENSWARM_ENABLE_ORIGIN_CHECK", raising=False)
+    monkeypatch.delenv("JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS", raising=False)
+    monkeypatch.delenv("AGENT_GATEWAY_ENABLE_ORIGIN_CHECK", raising=False)
+    monkeypatch.delenv("AGENT_GATEWAY_WS_ALLOWED_ORIGIN_HOSTS", raising=False)
+    env_file = _write_instance_env_file(
+        tmp_path,
+        "JIUWENSWARM_ENABLE_ORIGIN_CHECK=1\n"
+        "JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS=127.0.0.1,localhost,none\n",
+    )
+    monkeypatch.setattr(start_services, "get_parsed_dotenv", lambda: None)
+    monkeypatch.setattr(start_services, "get_env_file", lambda: env_file)
+
+    with caplog.at_level(logging.INFO):
+        start_services._log_lan_origin_allowlist_hint(
+            {"web": SimpleNamespace(poll=lambda: None)},
+        )
+
+    assert "LAN access notice" in "\n".join(caplog.messages)
+    # The services already run on the launcher's environment: the lookup must leave it alone.
+    assert "JIUWENSWARM_ENABLE_ORIGIN_CHECK" not in os.environ
+    assert "JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS" not in os.environ
+
+
+@pytest.mark.parametrize(
+    ("shell_setting", "expects_hint"),
+    [
+        pytest.param(
+            {"JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS": "127.0.0.1,localhost,none,192.168.31.155"},
+            True,
+            id="env-file-overrides-legacy-shell-allowlist",
+        ),
+        pytest.param(
+            {"AGENT_GATEWAY_WS_ALLOWED_ORIGIN_HOSTS": "127.0.0.1,localhost,none,192.168.31.155"},
+            False,
+            id="gateway-prefers-the-new-shell-name",
+        ),
+        pytest.param(
+            {"JIUWENSWARM_ENABLE_ORIGIN_CHECK": "0"},
+            True,
+            id="env-file-overrides-legacy-shell-switch",
+        ),
+    ],
+)
+def test_lan_origin_hint_resolves_settings_like_the_gateway_child(
+    shell_setting,
+    expects_hint,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path,
+):
+    """The gateway child loads the instance .env over the launcher's environment."""
+    for key in (
+        "JIUWENSWARM_ENABLE_ORIGIN_CHECK",
+        "JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS",
+        "AGENT_GATEWAY_ENABLE_ORIGIN_CHECK",
+        "AGENT_GATEWAY_WS_ALLOWED_ORIGIN_HOSTS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("FRONTEND_HOST", "0.0.0.0")
+    for key, value in shell_setting.items():
+        monkeypatch.setenv(key, value)
+    env_file = _write_instance_env_file(
+        tmp_path,
+        "JIUWENSWARM_ENABLE_ORIGIN_CHECK=1\n"
+        "JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS=127.0.0.1,localhost,none\n",
+    )
+    monkeypatch.setattr(start_services, "get_parsed_dotenv", lambda: None)
+    monkeypatch.setattr(start_services, "get_env_file", lambda: env_file)
+    launcher_env = dict(os.environ)
+
+    with caplog.at_level(logging.INFO):
+        start_services._log_lan_origin_allowlist_hint(
+            {"web": SimpleNamespace(poll=lambda: None)},
+        )
+
+    assert ("LAN access notice" in "\n".join(caplog.messages)) is expects_hint
+    # The services already run on the launcher's environment: the lookup must leave it alone.
+    assert dict(os.environ) == launcher_env, "launcher environment changed"
+
+
+def test_lan_origin_hint_restores_the_launcher_environment_when_the_lookup_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    monkeypatch.setenv("FRONTEND_HOST", "0.0.0.0")
+    monkeypatch.delenv("JIUWENSWARM_ENABLE_ORIGIN_CHECK", raising=False)
+    env_file = _write_instance_env_file(tmp_path, "JIUWENSWARM_ENABLE_ORIGIN_CHECK=1\n")
+    monkeypatch.setattr(start_services, "get_parsed_dotenv", lambda: None)
+    monkeypatch.setattr(start_services, "get_env_file", lambda: env_file)
+
+    with patch(
+        "agent_gateway.common.security.ws_origin.is_origin_check_enabled",
+        side_effect=RuntimeError("boom"),
+    ):
+        start_services._log_lan_origin_allowlist_hint(
+            {"web": SimpleNamespace(poll=lambda: None)},
+        )
+
+    assert "JIUWENSWARM_ENABLE_ORIGIN_CHECK" not in os.environ
+
+
+def test_run_processes_stays_up_when_the_lan_origin_hint_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path,
+):
+    """The hint is diagnostics only: a broken lookup must not take the services down."""
+    _set_lan_origin_env(monkeypatch, "127.0.0.1,localhost,none")
+    monkeypatch.setattr(start_services, "get_parsed_dotenv", lambda: None)
+    monkeypatch.setattr(start_services, "get_env_file", lambda: tmp_path / ".env")
+    monkeypatch.setattr(start_services, "application_shutdown", nullcontext)
+    monkeypatch.setattr(
+        start_services, "_start_process",
+        lambda name, cmd, cwd, ports=None: SimpleNamespace(poll=lambda: None),
+    )
+    monkeypatch.setattr(start_services, "_wait_for_services_ready", lambda ports, processes: None)
+    monkeypatch.setattr(start_services, "_wait_for_process_exit", lambda processes: 0)
+    monkeypatch.setattr(start_services, "_shutdown_services", lambda processes, commands, workspace: True)
+
+    def _fail(env_file):
+        raise ImportError("agent_gateway.common.security.ws_origin is unavailable")
+
+    monkeypatch.setattr(start_services, "_resolve_gateway_origin_settings", _fail)
+
+    with caplog.at_level(logging.DEBUG):
+        exit_code = start_services._run_processes([("web", [], tmp_path)], {})
+
+    assert exit_code == 0
+    assert not any("LAN access notice" in message for message in caplog.messages)
+    # The failure stays diagnosable without reaching the user as a startup error.
+    assert "ImportError: agent_gateway.common.security.ws_origin is unavailable" in caplog.text
