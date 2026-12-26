@@ -71,33 +71,47 @@ def _expand_sensitive_kw_literals(kw_alternation: str) -> tuple[str, ...]:
 
 _SENSITIVE_KW_LITERALS = _expand_sensitive_kw_literals(_SENSITIVE_KW)
 
+_KNOWN_AUTH_SCHEMES = r"(?:Bearer|Basic|Token|Digest|Negotiate|NTLM)"
+_KNOWN_AUTH_SCHEME_PREFIX_PATTERN = re.compile(
+    rf"^{_KNOWN_AUTH_SCHEMES}[ \t]+(.+)$", re.IGNORECASE
+)
 _KV_SENSITIVE_PATTERN = re.compile(
-    rf'(?i)(?P<prefix>["\']?[\w.-]{{0,128}}(?:{_SENSITIVE_KW})[\w.-]{{0,128}}["\']?\s*[:=]\s*)'
-    # 值：引号串；或认证方案 + 凭据（含 Digest 的多参数列表）；或裸标量（避免把
-    # `"credentials": {` 整段吃掉）。RFC 7235 的方案是任意 token，因此不封闭词表
-    # （Bearer/Basic/Token/Digest/Negotiate/NTLM...）；方案后的凭据与参数一并掩码，
-    # 避免只掩码方案词而把真实凭据留在日志里。凭据既可能是裸标量，也可能被引号包裹
-    # （`Bearer "eyJ..."`），单独列一支，避免在引号处截断后只剩方案被掩码。
+    rf'(?i)(?P<prefix>["\']?[\w.-]{{0,128}}(?:{_SENSITIVE_KW})[\w.-]{{0,128}}["\']?[ \t]*[:=][ \t]*)'
+    # 值：引号串；或常见认证方案 + 凭据（含 Digest 的多参数列表）；或裸标量（避免把
+    # `"credentials": {` 整段吃掉）。方案后的凭据与参数一并掩码，避免只掩码方案词而把
+    # 真实凭据留在日志里；凭据既可能是裸标量，也可能被引号包裹（`Bearer "eyJ..."`），
+    # 单独列一支，避免在引号处截断后只剩方案被掩码。非 authorization 键只识别常见
+    # 方案词，避免把 ``api_key=sk-123 status=200`` 这类普通值误判成「方案 + 凭据」
+    # 而吞掉相邻字段（RFC 7235 的任意方案词仅用于 authorization 头行级规则）。
     r'(?P<val>"[^"\r\n]*"|\'[^\'\r\n]*\''
-    r'|(?P<scheme>[A-Za-z][A-Za-z0-9_-]{0,31})\s+'
-    r'(?P<cred>[A-Za-z0-9_-]+\s*=\s*(?:"[^"\r\n]*"|\'[^\'\r\n]*\'|[^,\s"\'\}\]\{\[]+)'
+    rf'|{_KNOWN_AUTH_SCHEMES}[ \t]+'
+    r'(?:[A-Za-z0-9_-]+[ \t]*=[ \t]*(?:"[^"\r\n]*"|\'[^\'\r\n]*\'|[^,\s"\'\}\]\{\[]+)'
+    r'(?:[ \t]*,[ \t]*[A-Za-z0-9_-]+[ \t]*=[ \t]*(?:"[^"\r\n]*"|\'[^\'\r\n]*\'|[^,\s"\'\}\]\{\[]+))*'
     r'|"[^"\r\n]*"|\'[^\'\r\n]*\'|[^,\s"\'\}\]\{\[]+)'
-    r'(?:\s*,\s*[A-Za-z0-9_-]+\s*=\s*(?:"[^"\r\n]*"|\'[^\'\r\n]*\'|[^,\s"\'\}\]\{\[]+))*'
     r'|[^,\s"\'\}\]\{\[]+)'
 )
 _KV_SENSITIVE_REPLACEMENT = rf"\g<prefix>{DEFAULT_REPLACEMENT}"
 # 认证方案前缀：``Bearer <credential>`` 中的方案词。指纹只取凭据本体，
 # 与 common/utils.py 的 _BEARER_SENSITIVE_PATTERN、前端 vite.config.ts 的
 # “仅令牌本体”口径一致，保证同一凭据在不同层脱敏后指纹仍可关联。
-_AUTH_SCHEME_PREFIX_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}\s+(.+)$")
+_AUTH_SCHEME_PREFIX_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}[ \t]+(.+)$")
 # authorization 头整体掩码：与 common/utils.py 的 _mask_authorization_value 对齐——
-# 值未加引号时取到行尾（header 风格日志一行一个头），加引号时取配对引号。
-# RFC 7235 允许逗号分隔的多凭据（``Bearer abc, Bearer def``），KV 正则单次替换
-# 只吃首个凭据，后续裸凭据会逃逸在所有规则之外，因此单列一条行级规则。
+# 值未加引号时取到行尾（header 风格日志一行一个头），加引号时取配对引号；
+# 未闭合引号只掩码到行尾。RFC 7235 允许逗号分隔的多凭据（``Bearer abc, Bearer def``），
+# KV 正则单次替换只吃首个凭据，后续裸凭据会逃逸在所有规则之外，因此单列一条行级规则。
 _AUTHORIZATION_HEADER_VALUE_PATTERN = re.compile(
-    r'(?i)(?P<prefix>(?<![A-Za-z0-9])["\']?authorization["\']?\s*[:=]\s*)'
-    r'(?P<val>[A-Za-z][A-Za-z0-9_-]*\s+[^\r\n]+|"[^"\r\n]*"|\'[^\r\n\']*\')'
+    r'(?i)(?P<prefix>(?<![A-Za-z0-9])["\']?authorization["\']?[ \t]*[:=][ \t]*)'
+    r'(?P<val>[A-Za-z][A-Za-z0-9_-]*[ \t]+[^\r\n]+|"[^"\r\n]*"|\'[^\r\n\']*\'|"[^"\r\n]*|\'[^\r\n\']*)'
 )
+
+
+def _strip_wrapping_quote(value: str) -> str:
+    """去掉值两端成对引号；未闭合时去掉起始引号（引号只是语法，不进指纹）。"""
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        return value[1:-1]
+    if value[:1] in "'\"":
+        return value[1:]
+    return value
 
 
 def _fingerprint_match(match: re.Match[str]) -> str:
@@ -113,27 +127,13 @@ def _fingerprint_match(match: re.Match[str]) -> str:
         val = groups["val"] or ""
         if val[:1] in "{[":
             return match.group(0)
-        raw = (
-            val[1:-1]
-            if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\""
-            else val
-        )
+        raw = _strip_wrapping_quote(val)
         if "authorization" in prefix.lower():
-            cred = groups.get("cred")
-            if cred:
-                raw = (
-                    cred[1:-1]
-                    if len(cred) >= 2 and cred[0] == cred[-1] and cred[0] in "'\""
-                    else cred
-                )
-            else:
-                scheme_prefix = _AUTH_SCHEME_PREFIX_PATTERN.match(raw)
-                if scheme_prefix:
-                    raw = scheme_prefix.group(1)
-                    # 行级值形态 ``Bearer "eyJ..."``：剥离方案词后值仍被引号包裹，
-                    # 指纹输入需与 KV 路径、utils.py 的引号分支一致（不含引号）。
-                    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
-                        raw = raw[1:-1]
+            scheme_prefix = _AUTH_SCHEME_PREFIX_PATTERN.match(raw)
+        else:
+            scheme_prefix = _KNOWN_AUTH_SCHEME_PREFIX_PATTERN.match(raw)
+        if scheme_prefix:
+            raw = _strip_wrapping_quote(scheme_prefix.group(1))
         if is_already_masked(raw):
             return match.group(0)
         return f"{prefix}{masked_with_fp(raw)}"
