@@ -567,6 +567,17 @@ async def handle_session_delete(ctx: RequestContext) -> None:
                 team_name = str(metadata.get("team_name") or "").strip()
                 channel_id = str(metadata.get("channel_id") or request.channel_id or "").strip() or None
                 if not is_team_mode:
+                    try:
+                        from jiuwenswarm.extensions_v2.compat.host_api import notify_session_end
+
+                        await notify_session_end(target, reason="clear")
+                    except Exception:
+                        logger.warning(
+                            "[AgentWebSocketServer] session.delete session.end notification failed: "
+                            "session_id=%s",
+                            target,
+                            exc_info=True,
+                        )
                     from jiuwenswarm.server.runtime.session.kv_cache_product_hooks import (
                         evict_plan_session,
                     )

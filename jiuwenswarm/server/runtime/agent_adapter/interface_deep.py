@@ -1528,6 +1528,7 @@ class JiuWenSwarmDeepAdapter:
         self._sessions_awaiting_tool_permission: set[str] = set()
         self._steering_control: SteeringSession | None = None
         self._parent_session_id: str | None = None
+        self._session_workspace_snapshot: Any | None = None
         # 业务对话 ID（thread_id）：由 mark_as_session_scoped 从 bootstrap request 透传。
         # PC 端 OfficeAce 记忆 sync_turn 上报 pc-threads/{thread_id}/messages 用它，
         # 与 session_id（thread_id 的 sha256 哈希、不可逆）互为补充。
@@ -1935,6 +1936,11 @@ class JiuWenSwarmDeepAdapter:
         if handle is not None:
             handle.cancel()
         return handle is not None
+
+    @staticmethod
+    def _session_adapter_key(session_id: str | None) -> str:
+        """Expose the canonical per-session adapter key to command adapters."""
+        return _session_adapter_key(session_id)
 
     def is_prepared_session_unused(self, session_id: str | None) -> bool:
         return _session_adapter_key(session_id) in self._prepared_session_timers()
@@ -14189,6 +14195,104 @@ class JiuWenSwarmDeepAdapter:
             )
 
 
+    async def _ensure_extension_session_started(
+        self,
+        request: Any,
+        inputs: dict[str, Any],
+        model_info: dict[str, object] | None = None,
+    ) -> None:
+        """Notify newly activated packages after trusted runtime binding."""
+        if getattr(request, "req_method", None) is not ReqMethod.CHAT_SEND:
+            return
+        try:
+            from openjiuwen.core.events import SessionContext
+            from openjiuwen.core.sys_operation.cwd import get_cwd, get_project_root
+            from jiuwenswarm.extensions_v2.assembly import get_extension_manager
+            from jiuwenswarm.extensions_v2.compat.host_api import (
+                SESSION_MODEL_INFO_KEY,
+                capture_runtime_model_info,
+            )
+        except ImportError:
+            return
+        manager = get_extension_manager()
+        if manager is None:
+            return
+        cwd = get_cwd()
+        if not isinstance(cwd, str) or not cwd or not Path(cwd).is_absolute():
+            logger.debug("[ExtensionsV2] session.start skipped: cwd is not an absolute path")
+            return
+        if model_info is None:
+            model_info = capture_runtime_model_info(getattr(self, "_active_request_model", None))
+        metadata: dict[str, object] = {}
+        if self._project_dir:
+            project_root = get_project_root()
+            if isinstance(project_root, str) and project_root:
+                metadata["project_root"] = project_root
+        if model_info is not None:
+            metadata[SESSION_MODEL_INFO_KEY] = dict(model_info)
+        context = SessionContext(
+            request.session_id or "default",
+            cwd=cwd,
+            metadata=metadata,
+        )
+        await manager.ensure_session_started(
+            context,
+            request_id=request.request_id or "",
+            channel_id=request.channel_id or "",
+            is_interactive=inputs.get("supports_user_interaction", True) is True,
+            surface="desktop" if request.channel_id == "web" else None,
+        )
+
+    def _notify_extension_context_usage(
+        self,
+        *,
+        request_id: str,
+        session_id: str,
+        payload: dict[str, Any],
+        usage_accumulator: dict[str, Any],
+        summary: dict[str, Any],
+    ) -> None:
+        """Publish the finished round's usage without blocking the response."""
+        try:
+            from openjiuwen.core.sys_operation.cwd import get_cwd, get_project_root
+            from jiuwenswarm.extensions_v2.compat.host_api import capture_runtime_model_info
+            from jiuwenswarm.extensions_v2.event_types.context_usage import (
+                ContextUsageUpdate,
+                notify_context_usage,
+            )
+        except ImportError:
+            return
+        cache_hit_rate = summary.get("cache_hit_rate")
+        context_window_tokens = payload.get("context_window_tokens")
+        usage_percent = payload.get("usage_percent")
+        try:
+            notify_context_usage(
+                ContextUsageUpdate(
+                    session_id=session_id,
+                    request_id=request_id,
+                    input_tokens=int(usage_accumulator.get("input_tokens", 0) or 0),
+                    output_tokens=int(usage_accumulator.get("output_tokens", 0) or 0),
+                    total_tokens=int(usage_accumulator.get("total_tokens", 0) or 0),
+                    cache_tokens=int(usage_accumulator.get("cache_tokens", 0) or 0),
+                    cache_hit_rate=cache_hit_rate if isinstance(cache_hit_rate, str) else None,
+                    context_window_tokens=(
+                        context_window_tokens if isinstance(context_window_tokens, int) else None
+                    ),
+                    usage_percent=(
+                        float(usage_percent)
+                        if isinstance(usage_percent, (int, float)) and not isinstance(usage_percent, bool)
+                        else None
+                    ),
+                    model=payload.get("model") if isinstance(payload.get("model"), str) else None,
+                ),
+                cwd=get_cwd(),
+                project_root=get_project_root() if self._project_dir else None,
+                model_info=capture_runtime_model_info(getattr(self, "_active_request_model", None)),
+                context_usage=None,
+            )
+        except Exception:
+            logger.debug("[ExtensionsV2] context.usage.updated notification failed", exc_info=True)
+
     def _context_usage_fields(self, session_id: str) -> tuple[float | None, int | None]:
         context_usage_percent: float | None = None
         context_window_tokens: int | None = None
@@ -14261,6 +14365,13 @@ class JiuWenSwarmDeepAdapter:
             payload["usage_percent"] = context_usage_percent
         if context_window_tokens is not None:
             payload["context_window_tokens"] = context_window_tokens
+        self._notify_extension_context_usage(
+            request_id=request_id,
+            session_id=session_id,
+            payload=payload,
+            usage_accumulator=usage_accumulator,
+            summary=summary,
+        )
         return AgentResponseChunk(
             request_id=request_id,
             channel_id=channel_id,
@@ -16415,6 +16526,39 @@ class JiuWenSwarmDeepAdapter:
         mode: str = "agent",
         channel_id: str | None = None,
     ) -> dict[str, Any] | None:
+        """Dispatch host slash text through ``server.run_command`` when V2 is ready."""
+        try:
+            from jiuwenswarm.server.runtime.commands.adapter_commands import (
+                run_adapter_slash_command,
+            )
+        except ImportError:
+            logger.debug(
+                "[ExtensionsV2] slash command adapter unavailable; falling back to native",
+                exc_info=True,
+            )
+            return await self._handle_native_slash_command(
+                query, session_id, mode, channel_id=channel_id,
+            )
+        try:
+            return await run_adapter_slash_command(
+                self, query, session_id, mode, channel_id, self._handle_native_slash_command,
+            )
+        except ImportError:
+            logger.debug(
+                "[ExtensionsV2] slash command event path unavailable; falling back to native",
+                exc_info=True,
+            )
+            return await self._handle_native_slash_command(
+                query, session_id, mode, channel_id=channel_id,
+            )
+
+    async def _handle_native_slash_command(
+        self,
+        query: Any,
+        session_id: str = "default",
+        mode: str = "agent",
+        channel_id: str | None = None,
+    ) -> dict[str, Any] | None:
         """Intercept slash commands before agent invocation.
 
         Returns result dict if handled, None to proceed normally.
@@ -18115,6 +18259,7 @@ class JiuWenSwarmDeepAdapter:
                     ),
                 )
             )
+            await self._ensure_extension_session_started(request, inputs, None)
             html_followup_result = None
             if self._is_stream_rewrite_fast_path_eligible(
                 request,
@@ -19089,6 +19234,7 @@ class JiuWenSwarmDeepAdapter:
                         ),
                     )
                 )
+                await self._ensure_extension_session_started(request, inputs, None)
 
                 activate_response = request.params.get("activate_response")
                 if isinstance(activate_response, dict):
@@ -19631,6 +19777,7 @@ class JiuWenSwarmDeepAdapter:
                     ),
                 )
             )
+            await self._ensure_extension_session_started(request, inputs, None)
             direct_path_eligible = self._is_stream_rewrite_fast_path_eligible(
                 request,
                 pending_goal_op=pending_goal_op,
