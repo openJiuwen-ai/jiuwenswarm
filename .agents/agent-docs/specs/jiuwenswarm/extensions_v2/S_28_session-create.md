@@ -105,6 +105,6 @@ await ops.session.update_metadata({"review_stage": "done", "title": "本周评�
 - 同名键由最后一次写入整体覆盖，未传的键保留。对象和数组整体替换。`None` 写为 JSON `null`，不表示删除。空对象 `{}` 不产生写入。没有实际写入时，平台不预留 `extension_data`。
 - 在 `session.create` 内，调用完成表示已暂存。完整事件链放行时一起首次保存，拒绝时丢弃暂存内容。
 - 在其他已绑定会话的 Handler 内，成功返回时更新已经写入当前会话。缺少会话存档时不能写入。
-- 本期只提供新增和修改。`ops.session.metadata()` 仍只返回约定公开字段，不包含 `extension_data`。平台不会将扩展数据应用于模型、权限或其他会话配置。
+- 2026-12-26 修订。插件可通过 [`await ops.session.metadata()`](S_27_session-metadata.md) 读取已落盘的扩展字段。创建期间的暂存值在首次保存后才可查询。平台不会将扩展数据应用于模型、权限或其他会话配置。
 
 [调用链与验证](../../../feature-impl/F_20261224_1026_session-create.md) · [可安装示例](../../../../../examples/extensions_v2/session_create/README.md)

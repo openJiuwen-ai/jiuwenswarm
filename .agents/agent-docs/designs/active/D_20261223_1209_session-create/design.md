@@ -56,6 +56,8 @@ USER Handler 通过 `await ops.session.update_metadata(fields)` 向当前会话�
 
 ## 方案确认
 
-2026-12-25 需求方确认开放会话创建生命周期订阅，由插件选择模式。写入 Ops 仅支持向会话共享的 `extension_data` 新增和修改字段，直接使用插件传入的字段名。本期不增加读取、删除或自动消费能力。
+2026-12-25 需求方确认开放会话创建生命周期订阅，由插件选择模式。写入 Ops 仅支持向会话共享的 `extension_data` 新增和修改字段，直接使用插件传入的字段名。
+
+2026-12-26 确认通过已有的 `ops.session.metadata()` 查询已保存的扩展字段。没有扩展字段时保持原有返回结构。字段用途由插件自行约定，不增加删除接口。
 
 [实施记录](../../../feature-impl/F_20261224_1026_session-create.md) · [事件契约](../../../specs/jiuwenswarm/extensions_v2/S_28_session-create.md)

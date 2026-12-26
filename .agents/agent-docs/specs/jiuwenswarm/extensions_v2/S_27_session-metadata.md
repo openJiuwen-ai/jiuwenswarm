@@ -35,7 +35,7 @@ files:
 
 ## 2. session.metadata
 
-默认查询按当前绑定会话 ID 读取已保存的 24 个公开字段。表中的缺省值用于缺少相应字段的旧会话。
+2026-12-26 修订。默认查询按当前绑定会话 ID 返回原有 24 个公开字段。存档中有扩展字段时，额外返回 `extension_data`。表中的缺省值用于缺少相应字段的旧会话。
 
 沿用[会话查询公共协议](../../../../../jiuwenswarm/extensions_v2/docs/specs/S_08_session-query-events.md)。事件输入为 `{}`。默认链为匹配的 USER → 查询 BUILTIN → `session_query_core`。成功时事件输出 `{"value": 对象或 null}`，Ops 只返回其中的值。USER 可返回 `{"deny": "原因"}`，Ops 调用方收到 `SessionQueryDenied`。二者互斥。
 
@@ -65,6 +65,7 @@ files:
 | `pinned` | bool，false | 会话是否置顶 |
 | `pin_order` | int，0 | 置顶排序值 |
 | `tags` | 字符串数组，`[]` | 会话当前已保存的标签，沿用 [S_23](S_23_session-tags.md) |
+| `extension_data` | JSON 对象，可选 | 同一会话的插件通过 [`ops.session.update_metadata()`](S_28_session-create.md) 保存的共享字段。缺失或为空对象时省略。嵌套键保留原名，即使与平台字段同名也不覆盖顶层值 |
 
 CORE 通过 `read_metadata_with_status(cache_bust=True)` 读取已落盘内容，复用 `to_session_info` 和同一份元数据，只返回表中字段。默认查询不读取消息历史，不访问 Git 或运行中的会话实例。用户身份、权限配置、渠道和投递上下文、模型选择对象及内部检查点不公开。请求级 `SessionContext.metadata` 提供当前调用的上下文，两者用途不同。调用方得到独立副本，修改本地返回值不会保存。标签写入仍使用 `ops.session.tag(...)`。
 

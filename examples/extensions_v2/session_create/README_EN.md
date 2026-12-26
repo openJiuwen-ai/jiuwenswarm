@@ -56,4 +56,9 @@ All plugins in the session share the `extension_data` object in `metadata.json`.
 }
 ```
 
-`ops.session.metadata()` still returns only the original public fields. Check the saved file to verify the update.
+After creation succeeds, read the saved review stage from another handler bound to the same session. Staged fields become visible after the first save. The result omits `extension_data` when no extension fields are stored.
+
+```python
+metadata = await ops.session.metadata()
+stage = (metadata or {}).get("extension_data", {}).get("review_stage")
+```

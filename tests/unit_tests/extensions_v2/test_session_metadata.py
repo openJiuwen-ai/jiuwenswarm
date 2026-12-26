@@ -14,7 +14,7 @@ from openjiuwen.core.events import OPS_BUILD_EVENT_TYPE, Event, SessionContext
 from jiuwenswarm.common import paths, version
 from jiuwenswarm.extensions_v2 import assembly
 from jiuwenswarm.extensions_v2.event_types.server_run_command import CommandOrigin
-from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
+from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError, register_session_query_events
 from jiuwenswarm.extensions_v2.handler_ops.session_ops import register_session_ops
 from jiuwenswarm.runtime.session_lifecycle import (
     SessionDescriptor, SessionForegroundEvent, SessionKind, SessionLifecycleTarget,
@@ -44,12 +44,15 @@ def saved(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_update_metadata_merges_only_shared_extension_fields(saved):
     bus = assembly._AgentServerEventBus()
+    register_session_query_events(bus)
     register_session_ops(bus, invocation_guard=lambda ops: True)
     builder = await bus.trigger(Event(OPS_BUILD_EVENT_TYPE, None))
     ops = builder.build(session_context=SessionContext("session-a"))
     original = json.loads(saved.read_text(encoding="utf-8"))
     await ops.session.update_metadata({})
     assert json.loads(saved.read_text(encoding="utf-8")) == original
+    before = await ops.session.metadata()
+    assert "extension_data" not in before
 
     await ops.session.update_metadata({
         "title": {"label": "Review"}, "review": {"step": 1, "old": True}, "note": "draft",
@@ -60,6 +63,10 @@ async def test_update_metadata_merges_only_shared_extension_fields(saved):
     assert json.loads(saved.read_text(encoding="utf-8")) == {**original, "extension_data": expected}
     session_metadata._write_metadata_sync("session-a", stale)
     assert json.loads(saved.read_text(encoding="utf-8"))["extension_data"] == expected
+    result = await ops.session.metadata()
+    assert result == {**before, "extension_data": expected}
+    result["extension_data"]["review"]["step"] = 99
+    assert (await ops.session.metadata())["extension_data"] == expected
 
 
 def test_metadata_uses_bound_session_and_returns_public_copy(saved):
@@ -119,6 +126,7 @@ async def test_installed_plugin_reads_session_properties_across_views(saved, ins
         "channel_id": "web", "project_dir": "/projects/orders", "model": "saved-model", "model_mode": "manual",
         "moa_enabled": True, "team_name": "orders", "team_template_id": "review", "round_id": 7,
         "status": "idle", "persist_session": True, "cron_id": "daily",
+        "extension_data": {"review_stage": "pending"},
     }
     saved.write_text(json.dumps({**json.loads(saved.read_text(encoding="utf-8")), **stored}), encoding="utf-8")
     descriptor = SessionDescriptor(session_id="session-a", channel_id="web", mode="agent.work.normal",

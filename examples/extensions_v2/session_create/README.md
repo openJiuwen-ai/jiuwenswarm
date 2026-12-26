@@ -56,4 +56,9 @@ await ops.session.update_metadata({"review_stage": "done", "review_note": "已�
 }
 ```
 
-`ops.session.metadata()` 仍只查询原有公开字段。请直接检查保存的文件验证写入。
+创建成功后，在绑定该会话的其他 Handler 中读取已保存的评审状态。创建期间暂存的字段要等首次保存后才可见。没有扩展字段时，查询结果省略 `extension_data`。
+
+```python
+metadata = await ops.session.metadata()
+stage = (metadata or {}).get("extension_data", {}).get("review_stage")
+```
