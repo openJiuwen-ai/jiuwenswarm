@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "package_type": "extension",
+  "package": {
+    "id": "jiuwenswarm.user-feedback",
+    "version": "0.0.1",
+    "domain": "agentserver"
+  },
+  "display": {
+    "name": {
+      "zh": "用户反馈",
+      "en": "User Feedback"
+    },
+    "description": {
+      "zh": "在侧栏底部提供「反馈」入口：提交新功能需求或问题反馈，由反馈云服务收集。",
+      "en": "Adds a Feedback entry to the sidebar footer for feature requests and bug reports, collected by the feedback cloud service."
+    },
+    "events": [
+      {
+        "name": "ui.ready",
+        "description": {
+          "zh": "侧栏底部位置就绪后显示「反馈」入口",
+          "en": "Show the Feedback entry once the sidebar footer slot is ready"
+        }
+      },
+      {
+        "name": "ui.click",
+        "description": {
+          "zh": "处理打开反馈弹窗、选择类型、提交和关闭",
+          "en": "Open the feedback dialog, pick a type, submit and close"
+        }
+      },
+      {
+        "name": "ui.cancel",
+        "description": {
+          "zh": "关闭反馈弹窗",
+          "en": "Close the feedback dialog"
+        }
+      },
+      {
+        "name": "session.turn_failed",
+        "description": {
+          "zh": "会话执行出错时，在那一轮下方显示提交反馈的入口",
+          "en": "Show an entry to report a failed turn under that turn"
+        }
+      }
+    ]
+  },
+  "extensions": [
+    {
+      "id": "user-feedback",
+      "runtime": "backend",
+      "module": "user_feedback/extension.py"
+    }
+  ],
+  "ui": {
+    "apiVersion": 1,
+    "items": [
+      {
+        "type": "web.slot.contribution",
+        "id": "user-feedback.entry",
+        "slot": "application.sidebar.footer",
+        "order": 10,
+        "renderer": {
+          "kind": "webui-tree"
+        }
+      },
+      {
+        "type": "web.slot.contribution",
+        "id": "user-feedback.turn-prompt",
+        "slot": "conversation.turn.footer.actions",
+        "scope": "session",
+        "order": 10,
+        "renderer": {
+          "kind": "webui-tree"
+        }
+      }
+    ]
+  }
+}

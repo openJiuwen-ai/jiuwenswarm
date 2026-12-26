@@ -28,6 +28,8 @@ generated: true
 | [channels/web/frontend](#module-channels-web-frontend) |
 | [connectors](#module-connectors) |
 | [docs](#module-docs) |
+| [extension-runtime](#module-extension-runtime) |
+| [extension-webui](#module-extension-webui) |
 | [gateway](#module-gateway) |
 | [jiuwenmate](#module-jiuwenmate) |
 | [jiuwenswarm](#module-jiuwenswarm) |
@@ -75,6 +77,7 @@ generated: true
 | [tool-discovery](#module-tool-discovery) |
 | [web-gateway](#module-web-gateway) |
 | [web-ui](#module-web-ui) |
+| [worker-dispatch](#module-worker-dispatch) |
 
 <a id="module-agent-core-openjiuwen-agent_teams"></a>
 
@@ -229,6 +232,26 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261104-1141-npc-team-member-sessions](active/D_20261104_1141_npc-team-member-sessions/design.md) | NPC 主从会话与按需搜索工具 | in-development | kdgmpw | harness | 2026-11-04 |
+
+<a id="module-extension-runtime"></a>
+
+## extension-runtime
+
+### 开发后 (archive)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261222-1000-session-turn-failed](archive/D_20261222_1000_session-turn-failed/design.md) | 会话执行失败通知事件 session.turn_failed | shipped | Ziliang_Zhou | protocol | 2026-12-26 |
+
+<a id="module-extension-webui"></a>
+
+## extension-webui
+
+### 开发后 (archive)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261222-1000-session-turn-failed](archive/D_20261222_1000_session-turn-failed/design.md) | 会话执行失败通知事件 session.turn_failed | shipped | Ziliang_Zhou | protocol | 2026-12-26 |
 
 <a id="module-gateway"></a>
 
@@ -754,6 +777,17 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261123-1040-mcp-app-messaging-and-context](archive/D_20261123_1040_mcp-app-messaging-and-context/design.md) | MCP App 消息与上下文投递 | shipped | henry hu | protocol | 2026-11-23 |
 | [D-20261123-1040-swarmflow-host-recovery](archive/D_20261123_1040_swarmflow-host-recovery/design.md) | Team SwarmFlow 宿主归因与恢复协作 | shipped | henry hu | harness | 2026-11-23 |
+| [D-20261222-1000-session-turn-failed](archive/D_20261222_1000_session-turn-failed/design.md) | 会话执行失败通知事件 session.turn_failed | shipped | Ziliang_Zhou | protocol | 2026-12-26 |
+
+<a id="module-worker-dispatch"></a>
+
+## worker-dispatch
+
+### 开发后 (archive)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261222-1000-session-turn-failed](archive/D_20261222_1000_session-turn-failed/design.md) | 会话执行失败通知事件 session.turn_failed | shipped | Ziliang_Zhou | protocol | 2026-12-26 |
 
 ## 生命周期状态待核实
 

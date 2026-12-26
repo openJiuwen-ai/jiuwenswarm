@@ -1484,6 +1484,8 @@ function parseSessionHistoryTimelineEntry(
       errContent,
       (key, params) => i18n.t(key, params),
     );
+    const errorRequestId =
+      pickFirstString(record, ['request_id', 'rid']) ?? pickFirstString(payload, ['request_id', 'rid']);
     return {
       kind: 'message',
       terminalError: true,
@@ -1493,6 +1495,7 @@ function parseSessionHistoryTimelineEntry(
         content: errorMsg,
         timestamp: at,
         ...(!extractAutomation(payload) && !extractAutomation(record) ? { turnError: errorMsg } : {}),
+        ...(errorRequestId ? { turnErrorRequestId: errorRequestId } : {}),
         ...(forkedFromSessionId ? { forkedFromSessionId } : {}),
       },
     };

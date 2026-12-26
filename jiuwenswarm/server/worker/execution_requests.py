@@ -1881,7 +1881,8 @@ class ExecutionRequests:
                     on_control_event=_send_control_event,
                 )
 
-            for event in events:
+            failure_reported = False
+            for position, event in enumerate(events):
                 outcome_tracker.observe(event)
                 await self._persist_repeated_session_question(event, resume_state)
                 await self._send_runtime_event(
@@ -1891,6 +1892,8 @@ class ExecutionRequests:
                     streaming=False,
                     sequence=0,
                 )
+                if not failure_reported:
+                    failure_reported = self._report_turn_failure(request, event, started=position > 0)
             if resume_state is not None and resume_state.waiting_user:
                 outcome_tracker.waiting_user = True
             resume_outcome = outcome_tracker.outcome()
@@ -2810,6 +2813,7 @@ class ExecutionRequests:
                 self._expert_stream_requests[current_task] = request
 
         chunk_count = 0
+        failure_reported = False
         outcome_tracker = _TurnOutcomeTracker()
         keepalive = _StreamKeepalive(
             ws,
@@ -2883,6 +2887,11 @@ class ExecutionRequests:
                         request.request_id,
                     )
                     return
+                if sent_original and not failure_reported:
+                    # The error frame reached the client: report the failed turn
+                    # to extensions. An error sent as the first frame is a
+                    # refusal before the turn started and is not reported.
+                    failure_reported = self._report_turn_failure(request, event, started=chunk_count > 1)
             if resume_state is not None and resume_state.waiting_user:
                 outcome_tracker.waiting_user = True
             resume_outcome = outcome_tracker.outcome()
@@ -3213,6 +3222,64 @@ class ExecutionRequests:
             )
         async with send_lock:
             return await self.services.send(ws, wire)
+
+    def _report_turn_failure(
+        self, request: AgentRequest, event: RuntimeEvent, *, started: bool
+    ) -> bool:
+        """Report a failed turn to extensions once its error reached the client.
+
+        Returns whether a notification was scheduled, so one request reports
+        its first terminal error only. A heartbeat run and a turn that failed
+        before it started are not reported.
+        """
+
+        from jiuwenswarm.extensions_v2.event_types.session_turn_failure import (
+            DEFAULT_ERROR,
+            build_turn_failure,
+            notify_turn_failure,
+        )
+
+        if not started or self._is_heartbeat_request(request):
+            return False
+        # Build the same payload the client received; see _send_runtime_event.
+        payload = dict(event.payload) if isinstance(event.payload, dict) else {}
+        if not event.ok:
+            payload["event_type"] = "chat.error"
+            payload.setdefault("error", DEFAULT_ERROR)
+        if payload.get("event_type") == "chat.error":
+            self._annotate_model_error(payload, event.session_id)
+        failure = build_turn_failure(
+            session_id=str(event.session_id or request.session_id or ""),
+            request_id=str(event.request_id or request.request_id or ""),
+            channel_id=str(event.channel_id or request.channel_id or ""),
+            event_type=str(event.event_type or ""),
+            ok=bool(event.ok),
+            payload=payload,
+        )
+        if failure is None:
+            return False
+        return notify_turn_failure(failure, metadata=self._turn_failure_metadata(request)) is not None
+
+    @staticmethod
+    def _is_heartbeat_request(request: AgentRequest) -> bool:
+        """Whether the request runs a scheduled heartbeat job."""
+
+        params = request.params if isinstance(request.params, dict) else {}
+        automation = params.get("automation")
+        return isinstance(automation, dict) and automation.get("kind") == "heartbeat"
+
+    @staticmethod
+    def _turn_failure_metadata(request: AgentRequest) -> dict[str, Any]:
+        """Host facts handed to plugins with a turn failure."""
+
+        metadata: dict[str, Any] = {}
+        if request.channel_id:
+            metadata["channel_id"] = request.channel_id
+        request_metadata = getattr(request, "metadata", None)
+        ws_id = str(request_metadata.get("ws_id") or "").strip() if isinstance(request_metadata, dict) else ""
+        if ws_id:
+            metadata["ws_id"] = ws_id
+        return metadata
 
     async def _try_start_heartbeat_runtime(self) -> bool:
         """Best-effort idempotent recovery after checkpointer readiness."""
