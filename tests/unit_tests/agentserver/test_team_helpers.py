@@ -6562,6 +6562,13 @@ async def test_consume_stream_with_query_cold_interrupt_resume_submits_after_rec
         async def get_agent_team_monitor(team_name: str, session_id: str, hide_dm: bool = False):
             return None
 
+    remaining = []
+
+    async def wait_for_member(team, session, answer, deadline):
+        remaining.append(deadline - team_helpers.time.monotonic())
+        return remaining[-1] > 6
+
+    monkeypatch.setattr(team_helpers, "_wait_for_approval_owner", wait_for_member)
     fake_mgr = _resume_fake_manager(ready_calls)
     _patch_resume_env(monkeypatch, _FakeRunner, fake_mgr, broadcasted)
 
@@ -6574,6 +6581,8 @@ async def test_consume_stream_with_query_cold_interrupt_resume_submits_after_rec
     )
 
     # The no-input runtime start entry is used, never the normal run entry.
+    assert len(remaining) == 1
+    assert 6 < remaining[0] <= team_helpers._TEAM_RESUME_TOTAL_TIMEOUT_SECONDS
     assert len(start_calls) == 1
     assert "inputs" not in start_calls[0]
     assert run_calls == []

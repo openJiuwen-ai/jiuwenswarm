@@ -92,3 +92,21 @@ test('an answered live question cannot return as an unanswered history summary',
   seed(otherSession, questionHistory(otherSession, 'done'));
   assert.equal(messagesOf(otherSession).length, 1, 'request IDs are scoped to their own session');
 });
+
+test('removing a team card locally allows replay until the matching approval settles', () => {
+  const sid = 'team-dismiss';
+  const card = {
+    ...pendingQuestion('load'), source: 'permission_interrupt', teamApprovalOwner: 'alice', interruptId: 'one',
+  };
+  chat().consumePendingQuestion(sid, card, true);
+  seed(sid, []);
+  chat().enqueuePendingQuestion(sid, card);
+  assert.equal(chat().getRuntime(sid).pendingQuestions.length, 1);
+  chat().consumePendingQuestion(sid, card);
+  chat().enqueuePendingQuestion(sid, card);
+  assert.equal(chat().getRuntime(sid).pendingQuestions.length, 1);
+  chat().consumePendingQuestion(sid, card, true);
+  chat().enqueuePendingQuestion(sid, card);
+  chat().enqueuePendingQuestion(sid, { ...card, teamApprovalOwner: 'bob', interruptId: 'two' });
+  assert.deepEqual(chat().getRuntime(sid).pendingQuestions.map((q) => q.teamApprovalOwner), ['bob']);
+});

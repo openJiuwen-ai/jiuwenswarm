@@ -5886,6 +5886,8 @@
     "toggleOverview": "Overview",
     "expandDetails": "Details panel",
     "skillApproval": {
+      "leader": "Leader · {{name}}",
+      "teammate": "Teammate · {{name}}",
       "title": "Skill load approval",
       "trustBuiltin": "builtin",
       "trustPrebuilt": "enterprise prebuilt",

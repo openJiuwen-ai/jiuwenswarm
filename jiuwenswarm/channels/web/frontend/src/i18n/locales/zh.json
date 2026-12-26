@@ -5883,6 +5883,8 @@
     "toggleOverview": "缩略栏",
     "expandDetails": "详情面板",
     "skillApproval": {
+      "leader": "队长 · {{name}}",
+      "teammate": "成员 · {{name}}",
       "title": "Skill 加载审批",
       "trustBuiltin": "内置",
       "trustPrebuilt": "企业预置",
