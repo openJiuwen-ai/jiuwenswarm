@@ -1899,7 +1899,9 @@ class SkillManager:
             scan_root_ids = None
             scan_cfg = None
         for item in items:
-            self._attach_skill_scan_fields(item, root_ids=scan_root_ids, cfg=scan_cfg)
+            self._attach_skill_scan_fields(
+                item, root_ids=scan_root_ids, cfg=scan_cfg, include_risks=False
+            )
         return items
 
     @staticmethod
@@ -1909,6 +1911,7 @@ class SkillManager:
         root_ids: tuple[str, ...] | None = None,
         cfg: Any = None,
         root_id: str | None = None,
+        include_risks: bool = True,
     ) -> dict[str, Any]:
         """Expose monitor-mode scan fields on a skill list/detail payload."""
         try:
@@ -1930,6 +1933,7 @@ class SkillManager:
                 root_ids=effective_roots,
                 cfg=cfg,
                 root_id=root_id,
+                include_risks=include_risks,
             )
             attach_publish_scan_fields(meta, kind, name, cfg=cfg)
         except Exception:  # noqa: BLE001 - scan metadata must never break list/detail
@@ -5534,10 +5538,17 @@ class SkillManager:
                 )
                 publish_scan: dict[str, Any] | None = None
                 try:
-                    from jiuwenswarm.common.asset_scan import enqueue_publish_artifact_scan
+                    from jiuwenswarm.common.asset_scan import (
+                        enqueue_publish_artifact_scan,
+                        resolve_publish_asset_kind,
+                    )
 
+                    publish_asset_kind = resolve_publish_asset_kind(
+                        skill_dir=local_skill_dir,
+                        artifact_bytes=artifact_bytes,
+                    )
                     publish_scan = await enqueue_publish_artifact_scan(
-                        asset_kind="skill",
+                        asset_kind=publish_asset_kind,
                         asset_id=f"{publish_name}@{plugin_version}:{checksum_sha256[:12]}",
                         name=publish_name,
                         artifact_bytes=artifact_bytes,

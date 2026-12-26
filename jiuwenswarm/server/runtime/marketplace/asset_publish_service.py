@@ -249,14 +249,22 @@ class AssetPublishService:
 
     async def _scan_publish_artifact(self, identity, package) -> dict | None:
         # Narrowed Phase 1 scope: only skill and mcp artifacts are scanned.
-        kind_map = {"skill": "skill", "mcp": "agent-mcp"}
-        asset_kind = kind_map.get(str(getattr(identity, "kind", "") or ""))
-        if asset_kind is None:
+        identity_kind = str(getattr(identity, "kind", "") or "")
+        if identity_kind not in {"skill", "mcp"}:
             return None
         try:
-            from jiuwenswarm.common.asset_scan import enqueue_publish_artifact_scan
+            from jiuwenswarm.common.asset_scan import (
+                enqueue_publish_artifact_scan,
+                resolve_publish_asset_kind,
+            )
 
             artifact_bytes = await asyncio.to_thread(Path(package.artifact_path).read_bytes)
+            if identity_kind == "mcp":
+                asset_kind = "agent-mcp"
+            else:
+                asset_kind = resolve_publish_asset_kind(
+                    artifact_bytes=artifact_bytes, default="skill"
+                )
             return await enqueue_publish_artifact_scan(
                 asset_kind=asset_kind,
                 asset_id=f"{identity.package_name}@{identity.version}",
