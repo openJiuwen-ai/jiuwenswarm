@@ -8405,6 +8405,14 @@ async def _consume_stream_with_query(
                         )
                         continue
                     tm.pop_held_idle(session_id)
+                    _capture_idle_release = getattr(
+                        tm, "capture_idle_release_candidate", None
+                    )
+                    idle_release_candidate = (
+                        _capture_idle_release(session_id)
+                        if callable(_capture_idle_release)
+                        else None
+                    )
                     recovery_busy = False
                     if recovery_token is not None:
                         await _observe_recovery(parsed)
@@ -8478,8 +8486,46 @@ async def _consume_stream_with_query(
                         ),
                     )
                     terminal_broadcasted = True
-                    # Do not finalize here: the leader stream stays open after
-                    # idle. The open stream still owns the team.
+                    # Do not finalize the team here: the leader stream stays open
+                    # after idle and still owns the team. The round itself is
+                    # finished though (#9035): release it so the persistent
+                    # response owner parks and the versioned projection goes idle
+                    # (page shows "done") instead of staying RUNNING until the
+                    # stream eventually ends. The next input begins a fresh round,
+                    # which resumes the parked owner.
+                    from jiuwenswarm.enterprise.edition import is_enterprise
+
+                    if is_enterprise() and idle_release_candidate is not None:
+                        if callable(is_stale_idle) and is_stale_idle(
+                            session_id,
+                            idle_stream_id,
+                            idle_epoch,
+                        ):
+                            logger.info(
+                                "[TeamHelpers] idle round release skipped "
+                                "(stale activity epoch): channel_id=%s session_id=%s "
+                                "stream_id=%s idle_epoch=%s",
+                                _resolve_channel_id(channel_id),
+                                session_id,
+                                idle_stream_id,
+                                idle_epoch,
+                            )
+                            continue
+                        _release_idle_round = getattr(tm, "release_idle_round", None)
+                        if callable(_release_idle_round):
+                            try:
+                                await _release_idle_round(
+                                    session_id,
+                                    expected_request_id=idle_release_candidate,
+                                )
+                            except Exception:
+                                logger.warning(
+                                    "[TeamHelpers] idle round release failed: "
+                                    "channel_id=%s session_id=%s",
+                                    _resolve_channel_id(channel_id),
+                                    session_id,
+                                    exc_info=True,
+                                )
                     continue
                 elif (
                     is_leader
