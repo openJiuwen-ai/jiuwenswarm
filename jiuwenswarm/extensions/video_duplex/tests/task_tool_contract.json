@@ -124,7 +124,7 @@
       "answers": "5000"
     },
     "server_accepts": false,
-    "client_accepts": true
+    "client_accepts": false
   },
   {
     "id": "create-with-title",
@@ -155,8 +155,9 @@
       "task": "weather",
       "title": "first\nsecond"
     },
+    "client_output": {"task": "weather"},
     "server_accepts": false,
-    "client_accepts": false
+    "client_accepts": true
   },
   {
     "id": "reorder-without-version",
