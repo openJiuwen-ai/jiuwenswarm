@@ -18,6 +18,12 @@ export interface ProjectRemoveResult {
 }
 
 export const projectRegistryClient = {
+  // Omit name so older servers reject this request without creating a project.
+  // The first request may wait for the AgentServer worker to start.
+  checkDirectory: (projectDir: string) =>
+    webRequest<{ available: boolean }>('project.create', {
+      project_dir: projectDir, validate_only: true,
+    }, { timeoutMs: 30000 }),
   list: (filter: 'all' | 'pinned' | 'unpinned' = 'all', workMode?: WorkMode) =>
     webRequest<{ projects: ProjectInfo[] }>('project.list', {
       filter,
