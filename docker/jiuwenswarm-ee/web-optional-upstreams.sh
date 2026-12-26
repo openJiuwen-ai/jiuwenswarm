@@ -81,7 +81,8 @@ if [ "${JIUWENSWARM_EDITION:-personal}" = "enterprise" ]; then
     idp_headers="proxy_set_header Host \$http_host;
     proxy_set_header Accept-Encoding \"\";
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
-    proxy_set_header X-Forwarded-Host \$http_host;"
+    proxy_set_header X-Forwarded-Host \$http_host;
+    proxy_set_header X-Jiuwen-Web-Surface user;"
     if [ -n "$backend_target" ]; then
         printf 'set $web_server_target "%s";\n' "${backend_target%/}" >> "$CONF"
         cat >> "$CONF" <<EOF_IDP

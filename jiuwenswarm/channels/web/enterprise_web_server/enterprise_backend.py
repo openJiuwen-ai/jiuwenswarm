@@ -310,10 +310,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.delete_cookie(_CLUSTER_COOKIE, httponly=True, samesite="lax")
         return {"code": 200, "message": "success", "data": {"cleared": True}}
 
-    async def proxy(request: Request, origin: str, path: str, *, to_gateway=False):
+    async def proxy(
+        request: Request,
+        origin: str,
+        path: str,
+        *,
+        to_gateway=False,
+        extra_headers: dict[str, str] | None = None,
+    ):
         """Forward one HTTP request to ``origin`` with its headers and body as sent."""
         # Identity selects a registered OIDC callback by public host and port.
-        headers = _headers(request.headers, set() if origin == cfg.identity else {"host"})
+        exclude = set() if origin == cfg.identity else {"host"}
+        if extra_headers:
+            exclude = exclude | {name.lower() for name in extra_headers}
+        headers = _headers(request.headers, exclude)
+        if extra_headers:
+            headers.extend(extra_headers.items())
         content = None
         if (
             request.headers.get("content-length") or request.headers.get("transfer-encoding")
@@ -361,7 +373,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         path = "/" + path
         if not _allowed_identity_path(path):
             raise HTTPException(404)
-        return await proxy(request, cfg.identity, path)
+        return await proxy(
+            request,
+            cfg.identity,
+            path,
+            extra_headers={"X-Jiuwen-Web-Surface": "user"},
+        )
 
     @console.api_route("/{path:path}", methods=_METHODS)
     async def manager_workflow(request: Request, path: str):
