@@ -33,7 +33,7 @@ type Theme = { colors: Map<string, string>; majorFont: ThemeFont; minorFont: The
 type Part = { path: string; xml: XmlNode; rels: Map<string, Relationship> };
 type SlidePart = { part: Part };
 type Transform = { scaleX: number; scaleY: number; offsetX: number; offsetY: number };
-type Template = { background: PresentationFill; nodes: PresentationNode[]; placeholders: Map<string, PresentationShape> };
+type Template = { background: PresentationFill; nodes: PresentationNode[]; placeholders: Map<string, PresentationShape>; showMasterSp?: boolean };
 type TableStyle = { wholeTbl?: PresentationFill; band1H?: PresentationFill; firstRow?: PresentationFill };
 
 const EMUS_PER_PIXEL = 9_525;
@@ -357,14 +357,29 @@ async function parseTemplate(
   readBlob: (path: string) => Promise<Blob | undefined>,
   readXml: (path: string) => Promise<XmlNode | undefined>,
 ): Promise<Template> {
+  const showMasterSp = parseShowMasterSp(attr(part.xml, 'showMasterSp'));
   const tree = descendants(part.xml, 'spTree')[0];
-  if (!tree) return emptyTemplate();
+  if (!tree) return { ...emptyTemplate(), showMasterSp };
   const nodes = await parseNodes(tree.children, part, theme, ROOT_TRANSFORM, readBlob, readXml);
   const placeholders = new Map<string, PresentationShape>();
   nodes.forEach(node => {
     if (node.type === 'shape' && node.placeholderKey) placeholders.set(node.placeholderKey, node);
   });
-  return { background: parseBackground(part.xml, theme), nodes, placeholders };
+  return {
+    background: parseBackground(part.xml, theme),
+    nodes,
+    placeholders,
+    showMasterSp,
+  };
+}
+
+// ECMA-376 `showMasterSp` is an xsd:boolean: "1"/"true" show the master shapes,
+// "0"/"false" hide them, and the attribute defaults to true. On a slide layout
+// it applies to every slide using the layout unless the slide sets its own
+// value; PowerPoint writes the same attribute for "Hide background graphics".
+function parseShowMasterSp(value: string | undefined): boolean | undefined {
+  if (value === undefined) return undefined;
+  return !['0', 'false'].includes(value.trim().toLowerCase());
 }
 
 async function parseSlide(
@@ -381,7 +396,11 @@ async function parseSlide(
   const nodes = rawNodes.map(node =>
     inheritPlaceholder(node, layout.placeholders.get(node.placeholderKey ?? '') ?? master.placeholders.get(node.placeholderKey ?? '')),
   );
-  const templateNodes = [...master.nodes, ...layout.nodes].filter(node => !node.placeholderKey);
+  // The slide's own `showMasterSp` wins, then the layout's, then the default
+  // (true). Hiding master shapes keeps the layout's own shapes, the slide
+  // content and the master background fill.
+  const showMasterShapes = parseShowMasterSp(attr(part.xml, 'showMasterSp')) ?? layout.showMasterSp ?? true;
+  const templateNodes = [...(showMasterShapes ? master.nodes : []), ...layout.nodes].filter(node => !node.placeholderKey);
   const allNodes = [...templateNodes, ...nodes];
   const hasUnsupportedNodes = allNodes.some(node => node.type === 'unsupported');
   return {
