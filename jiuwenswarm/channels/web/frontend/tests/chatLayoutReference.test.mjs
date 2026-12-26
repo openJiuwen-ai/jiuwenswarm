@@ -46,7 +46,7 @@ test('employee chat uses the conversation list as the first content column', asy
   assert.match(css, /\.jiuwenmate-records__item--conversation::before\s*\{[^}]*inset:\s*2px 6px 2px 1px/);
   assert.match(css, /\.jiuwenmate-records__item--conversation > button\s*\{[^}]*align-items:\s*center/);
   assert.match(css, /\.jiuwenmate-records__item--conversation > button time\s*\{[^}]*margin-top:\s*12px/);
-  assert.match(css, /\.jiuwenmate-records__item--conversation\[aria-current='true'\]::before\s*\{[^}]*background:\s*var\(--jm-muted\)/);
+  assert.match(css, /\.jiuwenmate-records__item--conversation\[aria-current='true'\]::before\s*\{[^}]*background:\s*var\(--color-surface-hover\)/);
   assert.match(css, /\.jiuwenmate-records__item--conversation\s*\{[^}]*width:\s*calc\(100% \+ 14px\)[^}]*min-width:\s*0/);
   assert.match(css, /\.jiuwenmate-records__section\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)[^}]*min-width:\s*0/);
   assert.match(page, /record\.pinned \? 'jiuwenmate\.workspace\.unpinConversation' : 'jiuwenmate\.workspace\.pinConversation'/);

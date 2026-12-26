@@ -266,7 +266,7 @@ function CliStatusDisc({
     >
       <circle cx="12" cy="12" r="10" className={ringClassName} fill={filled ? 'currentColor' : 'none'} />
       {filled ? (
-        <circle cx="12" cy="12" r="4" className="text-white" fill="currentColor" />
+        <circle cx="12" cy="12" r="4" className="text-text-inverse" fill="currentColor" />
       ) : (
         <circle cx="12" cy="12" r="4" className="text-text-muted" fill="none" />
       )}

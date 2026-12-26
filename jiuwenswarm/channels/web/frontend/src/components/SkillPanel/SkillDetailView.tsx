@@ -824,7 +824,7 @@ export function SkillDetailView(props: SkillDetailViewProps) {
                 {sortedEvolutionEntries.map((entry) => (
                   <div
                     key={entry.id}
-                    className="border border-border py-4 px-4 bg-[var(--color-skill-evolution-card-surface)]"
+                    className="border border-border py-4 px-4 bg-[var(--color-surface-card-subtle)]"
                     style={{ borderRadius: '8px' }}
                   >
                     <div className="flex items-start justify-between gap-3">

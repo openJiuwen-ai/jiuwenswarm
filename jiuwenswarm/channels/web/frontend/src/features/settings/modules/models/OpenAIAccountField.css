@@ -37,7 +37,7 @@
 .settings-oauth__login-copy span,
 .settings-oauth__login-copy small,
 .settings-oauth__code span {
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: var(--font-size-xs);
   line-height: 18px;
 }
@@ -53,7 +53,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: var(--font-size-xs);
   line-height: 18px;
 }
@@ -98,7 +98,7 @@
   align-items: flex-end;
   gap: 12px;
   padding-top: 12px;
-  border-top: 1px solid var(--color-settings-border);
+  border-top: 1px solid var(--color-border-subtle);
 }
 
 .settings-oauth__code strong {

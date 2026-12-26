@@ -207,7 +207,7 @@ export function TeamMemberAvatar({
       <span
         aria-hidden="true"
         data-testid="team-member-avatar-expert-badge"
-        className="pointer-events-none absolute -bottom-0.5 -right-0.5 flex h-[11px] w-[11px] items-center justify-center rounded-full bg-amber-400 text-[7px] leading-none text-white ring-1 ring-card"
+        className="pointer-events-none absolute -bottom-0.5 -right-0.5 flex h-[11px] w-[11px] items-center justify-center rounded-full bg-warn text-[7px] leading-none text-text-inverse ring-1 ring-card"
       >
         ★
       </span>

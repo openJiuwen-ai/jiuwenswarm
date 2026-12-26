@@ -352,7 +352,7 @@ body.workspace-resize-active iframe {
     height: 32px;
     flex-shrink: 0;
     object-fit: contain;
-    color: white;
+    color: var(--color-text-inverse);
   }
 
   .brand-text {
@@ -436,7 +436,7 @@ body.workspace-resize-active iframe {
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    background: var(--effect-content-background);
+    background: var(--color-surface-shell);
   }
 
   /* Anchored dropdown menu (select, more-actions, etc.) */
@@ -449,7 +449,7 @@ body.workspace-resize-active iframe {
     border-radius: 6px;
     border: 1px solid var(--color-border-default);
     background: var(--color-surface-popover);
-    box-shadow: 0 2px 12px 0 rgba(0, 0, 0, 0.16);
+    box-shadow: var(--effect-chat-tooltip-shadow);
     white-space: nowrap;
     padding-block: 8px;
   }
@@ -639,7 +639,7 @@ body.workspace-resize-active iframe {
     gap: 6px;
     min-height: 32px;
     border-radius: 4px;
-    background: var(--color-tag-surface);
+    background: var(--color-tag-neutral-surface);
     color: var(--color-text-primary);
     padding: 0 16px;
     font-size: 14px;
@@ -1239,7 +1239,7 @@ body.workspace-resize-active iframe {
 
   .proactive-card:hover {
     transform: translateY(-2px);
-    box-shadow: var(--effect-proactive-card-hover);
+    box-shadow: var(--effect-card-hover);
   }
 
   .proactive-card-content {
@@ -1285,12 +1285,12 @@ body.workspace-resize-active iframe {
   .chat-input-task-queue {
     margin: 0 auto 12px;
     width: calc(100% - 48px);
-    border: 1px solid var(--color-chat-task-queue-border);
+    border: 1px solid var(--color-chat-composer-border);
     border-radius: 18px 18px 0 0;
     background-color: var(--color-surface-page);
     background-image: linear-gradient(rgba(var(--color-chat-composer-surface-rgb), 0.96),
         rgba(var(--color-chat-composer-surface-rgb), 0.96));
-    box-shadow: var(--effect-chat-task-queue-highlight);
+    box-shadow: var(--effect-chat-group-highlight);
     animation: rise 0.3s var(--ease-out);
   }
 
@@ -1319,7 +1319,7 @@ body.workspace-resize-active iframe {
     gap: 12px;
     padding: 9px 18px;
     border: 0;
-    border-bottom: 1px solid var(--color-chat-task-queue-divider);
+    border-bottom: 1px solid var(--color-chat-composer-border);
     background: transparent;
     font-size: 14px;
     font-weight: 600;
@@ -1577,7 +1577,7 @@ body.workspace-resize-active iframe {
   .team-event-group {
     margin: 0;
     width: 100%;
-    background: var(--color-team-event-surface);
+    background: var(--color-surface-elevated);
     overflow: hidden;
   }
 
@@ -1590,7 +1590,7 @@ body.workspace-resize-active iframe {
     gap: 12px;
     padding: 7px 12px;
     border: 0;
-    background: var(--color-team-event-summary-surface);
+    background: var(--color-surface-transparent);
     color: var(--color-text-primary);
     cursor: pointer;
     text-align: left;
@@ -2385,14 +2385,14 @@ body.workspace-resize-active iframe {
   }
 
   .tool-tree-item__detail-badge.is-success {
-    background: var(--color-feedback-success-subtle, rgba(22, 163, 74, 0.12));
+    background: var(--color-feedback-success-subtle);
     color: var(--color-feedback-success);
   }
 
   .tool-tree-item__detail-badge.is-error,
   .tool-tree-item__detail-badge.is-timeout {
-    background: rgba(220, 38, 38, 0.08);
-    color: rgba(185, 28, 28, 0.88);
+    background: rgba(var(--color-feedback-danger-rgb), 0.08);
+    color: var(--color-tag-danger-text);
     font-weight: 500;
   }
 
@@ -2402,7 +2402,7 @@ body.workspace-resize-active iframe {
   }
 
   .tool-tree-item__detail-pre.is-failed {
-    border-color: rgba(220, 38, 38, 0.14);
+    border-color: rgba(var(--color-feedback-danger-rgb), 0.14);
   }
 
   .tool-tree-item__detail-pre--name {
@@ -2411,7 +2411,7 @@ body.workspace-resize-active iframe {
   }
 
   .tool-tree-item__detail-status.is-error {
-    color: rgba(185, 28, 28, 0.78);
+    color: var(--color-tag-danger-text);
   }
 
   .tool-tree-item__detail-pre {
@@ -2421,7 +2421,7 @@ body.workspace-resize-active iframe {
     padding: 8px 10px;
     border-radius: 8px;
     background: var(--color-surface-muted);
-    border: 1px solid var(--color-border-subtle, var(--color-border-default));
+    border: 1px solid var(--color-border-default);
     color: var(--color-text-secondary);
     font-family: var(--font-mono);
     font-size: var(--font-size-2xs);
@@ -2589,7 +2589,7 @@ body.workspace-resize-active iframe {
   }
 
   .skill-action-btn:hover {
-    background: var(--color-skill-action-hover);
+    background: var(--color-surface-hover);
   }
 
   @media (prefers-reduced-motion: reduce) {

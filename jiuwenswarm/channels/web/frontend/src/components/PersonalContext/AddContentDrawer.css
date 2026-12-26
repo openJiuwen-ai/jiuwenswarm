@@ -7,7 +7,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(25, 25, 25, 0.4);
+  background: var(--color-backdrop);
   animation: pc-drawer-fade-in 0.15s ease;
 }
 
@@ -19,9 +19,9 @@
   width: 550px;
   max-width: 90vw;
   max-height: 88vh;
-  background: #ffffff;
+  background: var(--color-surface-card);
   border-radius: 16px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--effect-shadow-lg);
   animation: pc-drawer-pop-in 0.2s ease;
   overflow: hidden;
 }
@@ -38,13 +38,13 @@
   font-size: 18px;
   font-weight: 600;
   margin: 0;
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 .pc-drawer__close {
   background: transparent;
   border: none;
-  color: #808080;
+  color: var(--color-text-meta);
   cursor: pointer;
   padding: 4px;
   border-radius: 4px;
@@ -55,8 +55,8 @@
 }
 
 .pc-drawer__close:hover {
-  color: #191919;
-  background: #f5f5f5;
+  color: var(--color-text-primary);
+  background: var(--color-surface-floating);
 }
 
 .pc-drawer__body {
@@ -74,7 +74,7 @@
   justify-content: flex-end;
   gap: 8px;
   padding: 12px 24px;
-  border-top: 1px solid #f0f0f0;
+  border-top: 1px solid var(--color-border-card);
   flex-shrink: 0;
 }
 
@@ -84,7 +84,7 @@
   align-self: center;
   font-size: 12px;
   line-height: 18px;
-  color: #8a8f99;
+  color: var(--color-text-meta);
 }
 
 /* 表单字段 */
@@ -113,18 +113,18 @@
 .pc-drawer__field-label {
   font-size: 12px;
   font-weight: 400;
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 .pc-drawer__field label {
   font-size: 12px;
-  color: #808080;
+  color: var(--color-text-meta);
   font-weight: 400;
 }
 
 .pc-drawer__field-hint {
   font-size: 12px;
-  color: #808080;
+  color: var(--color-text-meta);
   margin-top: 2px;
   line-height: 18px;
 }
@@ -134,10 +134,10 @@
 /* 下拉选择：r6 */
 .pc-drawer__select {
   padding: 6px 10px;
-  border: 1px solid #dbdbdb;
+  border: 1px solid var(--color-text-divider);
   border-radius: 6px;
-  background: #ffffff;
-  color: #191919;
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
   font-size: 14px;
   width: 100%;
   box-sizing: border-box;
@@ -156,13 +156,13 @@
 
 .pc-drawer__freq-every {
   font-size: 14px;
-  color: #808080;
+  color: var(--color-text-meta);
 }
 
 .pc-drawer__link {
   background: none;
   border: none;
-  color: #1476ff;
+  color: var(--color-text-link);
   font-size: 14px;
   cursor: pointer;
   padding: 0;
@@ -176,12 +176,12 @@
 
 .pc-drawer__placeholder {
   padding: 12px;
-  border: 1px dashed #dbdbdb;
+  border: 1px dashed var(--color-text-divider);
   border-radius: 6px;
-  color: #808080;
+  color: var(--color-text-meta);
   font-size: 12px;
   text-align: center;
-  background: #fafafa;
+  background: var(--color-surface-highlight);
 }
 
 .pc-drawer__fields-group {
@@ -189,9 +189,9 @@
   flex-direction: column;
   gap: 12px;
   padding: 12px;
-  border: 1px solid #f0f0f0;
+  border: 1px solid var(--color-border-card);
   border-radius: 8px;
-  background: #fafafa;
+  background: var(--color-surface-highlight);
 }
 
 /* 资源选择 — 可删除标签容器 */
@@ -202,9 +202,9 @@
   align-items: center;
   min-height: 28px;
   padding: 3px 8px;
-  border: 1px solid #c2c2c2;
+  border: 1px solid var(--color-border-input-strong);
   border-radius: 6px;
-  background: #ffffff;
+  background: var(--color-surface-card);
 }
 
 .pc-drawer__chip {
@@ -213,8 +213,8 @@
   gap: 2px;
   padding: 2px 4px 2px 8px;
   border-radius: 4px;
-  background: #F5F5F5;
-  color: #191919;
+  background: var(--color-tag-neutral-surface);
+  color: var(--color-text-primary);
   font-size: 12px;
   cursor: pointer;
   transition: all 0.15s;
@@ -222,12 +222,12 @@
 }
 
 .pc-drawer__chip:hover {
-  background: #E8E8E8;
+  background: var(--color-surface-hover);
 }
 
 .pc-drawer__chip--active {
-  background: #F5F5F5;
-  color: #191919;
+  background: var(--color-tag-neutral-surface);
+  color: var(--color-text-primary);
 }
 
 .pc-drawer__chip-close {
@@ -236,22 +236,22 @@
   justify-content: center;
   width: 16px;
   height: 16px;
-  color: #808080;
+  color: var(--color-text-meta);
   font-size: 14px;
   line-height: 1;
 }
 
 .pc-drawer__chip-close:hover {
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 /* 信息提示：r8 #deecff */
 .pc-drawer__info {
   padding: 8px 12px;
   border-radius: 8px;
-  background: #deecff;
-  border: 1px solid #deecff;
-  color: #191919;
+  background: var(--color-tag-info-surface);
+  border: 1px solid var(--color-tag-info-surface);
+  color: var(--color-text-primary);
   font-size: 12px;
   line-height: 18px;
 }
@@ -286,9 +286,9 @@
   align-items: center;
   gap: 8px;
   padding: 12px;
-  border: 1px solid #f0f0f0;
+  border: 1px solid var(--color-border-card);
   border-radius: 8px;
-  background: #fafafa;
+  background: var(--color-surface-highlight);
   cursor: pointer;
   transition: all 0.15s;
   text-align: left;
@@ -296,11 +296,11 @@
 }
 
 .pc-drawer__provider-card:hover:not(:disabled) {
-  background: #f5f5f5;
+  background: var(--color-surface-floating);
 }
 
 .pc-drawer__provider-card--active {
-  border-color: #1476ff;
+  border-color: var(--color-action-primary);
 }
 
 .pc-drawer__provider-card--disabled {
@@ -312,8 +312,8 @@
   width: 32px;
   height: 32px;
   border-radius: 8px;
-  border: 1px solid #dbdbdb;
-  background: #ffffff;
+  border: 1px solid var(--color-text-divider);
+  background: var(--color-surface-card);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -339,18 +339,18 @@
 .pc-drawer__provider-name {
   flex: 1;
   font-size: 14px;
-  color: #191919;
+  color: var(--color-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .pc-drawer__provider-card--disabled .pc-drawer__provider-name {
-  color: #c2c2c2;
+  color: var(--color-text-disabled);
 }
 
 .pc-drawer__provider-authorize {
-  color: #1476ff;
+  color: var(--color-action-primary);
   font-size: 12px;
   cursor: pointer;
   flex-shrink: 0;
@@ -364,10 +364,10 @@
 /* 编辑模式：名称/来源锁定只读展示 */
 .pc-drawer__locked {
   padding: 6px 10px;
-  border: 1px solid #f0f0f0;
+  border: 1px solid var(--color-border-card);
   border-radius: 6px;
-  background: #fafafa;
-  color: #595959;
+  background: var(--color-surface-highlight);
+  color: var(--color-text-weak);
   font-size: 14px;
   width: 100%;
   box-sizing: border-box;
@@ -378,9 +378,9 @@
   align-items: center;
   gap: 8px;
   padding: 12px;
-  border: 1px solid #f0f0f0;
+  border: 1px solid var(--color-border-card);
   border-radius: 8px;
-  background: #fafafa;
+  background: var(--color-surface-highlight);
 }
 
 /* 高级配置折叠 */
@@ -390,7 +390,7 @@
   gap: 4px;
   background: none;
   border: none;
-  color: #191919;
+  color: var(--color-text-primary);
   font-size: 14px;
   cursor: pointer;
   padding: 0;
@@ -398,7 +398,7 @@
 }
 
 .pc-drawer__advanced-toggle:hover {
-  color: #1476ff;
+  color: var(--color-action-primary);
 }
 
 .pc-drawer__advanced-toggle--open svg {
@@ -414,9 +414,9 @@
   flex-direction: column;
   gap: 16px;
   padding: 12px;
-  border: 1px solid #f0f0f0;
+  border: 1px solid var(--color-border-card);
   border-radius: 8px;
-  background: #fafafa;
+  background: var(--color-surface-highlight);
 }
 
 
@@ -433,7 +433,7 @@
   padding: 4px 0;
   border: none;
   border-radius: 4px;
-  background: var(--color-personal-context-pill-surface);
+  background: var(--color-tag-neutral-surface);
   color: var(--color-text-weak);
   font-size: 12px;
   text-align: center;
@@ -442,8 +442,8 @@
 }
 
 .pc-drawer__freq-pill--active {
-  background: #1476ff;
-  color: #ffffff;
+  background: var(--color-action-primary);
+  color: var(--color-text-inverse);
 }
 
 /* 自定义日期范围 */
@@ -455,7 +455,7 @@
 
 .pc-drawer__date-sep {
   font-size: 14px;
-  color: #808080;
+  color: var(--color-text-meta);
 }
 
 /* 步进输入框：ui/Input（− 数值 +），容器仅约束宽度 */
@@ -521,7 +521,7 @@
 
 .pc-drawer__time-arrow {
   font-size: 14px;
-  color: #808080;
+  color: var(--color-text-meta);
   flex-shrink: 0;
 }
 
@@ -546,30 +546,30 @@
   width: 100%;
   height: 28px;
   padding: 0 10px;
-  border: 1px solid #dbdbdb;
+  border: 1px solid var(--color-text-divider);
   border-radius: 6px;
   font-size: 12px;
-  color: #191919;
-  background: #ffffff;
+  color: var(--color-text-primary);
+  background: var(--color-surface-card);
   outline: none;
   box-sizing: border-box;
 }
 
 .pc-drawer__date-input input:focus {
-  border-color: #1476ff;
+  border-color: var(--color-border-focus);
 }
 
 
 
 .pc-drawer__date-sep {
   font-size: 14px;
-  color: #808080;
+  color: var(--color-text-meta);
   flex-shrink: 0;
 }
 
 .pc-drawer__select-arrow {
   font-size: 12px;
-  color: #808080;
+  color: var(--color-text-meta);
   transform: rotate(-90deg);
   display: inline-block;
 }
@@ -578,9 +578,9 @@
 .pc-drawer__calendar-panel {
   margin-top: 8px;
   padding: 12px;
-  border: 1px solid #dbdbdb;
+  border: 1px solid var(--color-text-divider);
   border-radius: 8px;
-  background: #ffffff;
+  background: var(--color-surface-popover);
 }
 
 .pc-drawer__date-range {
@@ -599,17 +599,17 @@
   width: 100%;
   height: 28px;
   padding: 0 28px 0 10px;
-  border: 1px solid #dbdbdb;
+  border: 1px solid var(--color-text-divider);
   border-radius: 6px;
   font-size: 12px;
-  color: #191919;
-  background: #ffffff;
+  color: var(--color-text-primary);
+  background: var(--color-surface-card);
   outline: none;
   box-sizing: border-box;
 }
 
 .pc-drawer__date-input input:focus {
-  border-color: #1476ff;
+  border-color: var(--color-border-focus);
 }
 
 .pc-drawer__date-icon {
@@ -623,7 +623,7 @@
 
 .pc-drawer__date-sep {
   font-size: 14px;
-  color: #808080;
+  color: var(--color-text-meta);
   flex-shrink: 0;
 }
 
@@ -638,8 +638,8 @@
   height: 28px;
   border: none;
   border-radius: 999px;
-  background: #191919;
-  color: #ffffff;
+  background: var(--color-control-emphasis);
+  color: var(--color-text-inverse);
   font-size: 14px;
   cursor: pointer;
 }
@@ -656,8 +656,8 @@
   height: 28px;
   border: none;
   border-radius: 6px;
-  background: #F5F5F5;
-  color: #595959;
+  background: var(--color-tag-neutral-surface);
+  color: var(--color-text-weak);
   font-size: 12px;
   cursor: pointer;
   display: inline-flex;
@@ -669,8 +669,8 @@
 }
 
 .pc-drawer__mode-pill--active {
-  background: #1476FF;
-  color: #ffffff;
+  background: var(--color-action-primary);
+  color: var(--color-text-inverse);
 }
 
 /* + 添加 链接按钮 */
@@ -714,13 +714,13 @@
 }
 
 .pc-drawer__foot-btn--secondary {
-  border: 1px solid #595959;
-  background: #ffffff;
-  color: #191919;
+  border: 1px solid var(--color-button-border);
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
 }
 
 .pc-drawer__foot-btn--secondary:hover:not(:disabled) {
-  background: #f5f5f5;
+  background: var(--color-surface-floating);
 }
 
 .pc-drawer__foot-btn--secondary:disabled {
@@ -730,17 +730,17 @@
 
 .pc-drawer__foot-btn--primary {
   border: none;
-  background: #191919;
-  color: #ffffff;
+  background: var(--color-control-emphasis);
+  color: var(--color-text-inverse);
 }
 
 .pc-drawer__foot-btn--primary:hover:not(:disabled) {
-  background: #333333;
+  background: var(--color-control-emphasis-hover-strong);
 }
 
 .pc-drawer__foot-btn--primary:disabled {
-  background: #f0f0f0;
-  color: #c2c2c2;
+  background: var(--color-surface-muted);
+  color: var(--color-text-disabled);
   cursor: not-allowed;
 }
 
@@ -758,16 +758,16 @@
   width: 100%;
   min-height: 28px;
   padding: 3px 8px;
-  border: 1px solid #c2c2c2;
+  border: 1px solid var(--color-border-input-strong);
   border-radius: 6px;
-  background: #ffffff;
+  background: var(--color-surface-card);
   cursor: pointer;
   box-sizing: border-box;
   gap: 4px;
 }
 
 .pc-drawer__multi-select-trigger:hover {
-  border-color: #1476ff;
+  border-color: var(--color-action-primary);
 }
 
 .pc-drawer__multi-select-tags {
@@ -781,13 +781,13 @@
 
 .pc-drawer__multi-select-placeholder {
   font-size: 14px;
-  color: #808080;
+  color: var(--color-text-meta);
 }
 
 .pc-drawer__multi-select-arrow {
   flex-shrink: 0;
   font-size: 10px;
-  color: #808080;
+  color: var(--color-text-meta);
   transform: rotate(-90deg);
   display: inline-block;
 }
@@ -798,10 +798,10 @@
   left: 0;
   right: 0;
   margin-top: 4px;
-  background: #ffffff;
-  border: 1px solid #dbdbdb;
+  background: var(--color-surface-popover);
+  border: 1px solid var(--color-text-divider);
   border-radius: 6px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--effect-shadow-md);
   z-index: 10;
   overflow: hidden;
 }
@@ -813,8 +813,8 @@
   width: 100%;
   padding: 8px 12px;
   border: none;
-  background: #ffffff;
-  color: #191919;
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
   font-size: 14px;
   cursor: pointer;
   text-align: left;
@@ -823,17 +823,17 @@
 }
 
 .pc-drawer__multi-select-option:hover {
-  background: #f5f5f5;
+  background: var(--color-surface-floating);
 }
 
 .pc-drawer__multi-select-option--active {
-  color: #1476ff;
+  color: var(--color-action-primary);
 }
 
 .pc-drawer__multi-select-check {
   width: 16px;
   font-size: 14px;
-  color: #1476ff;
+  color: var(--color-action-primary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -877,15 +877,15 @@
   align-items: center;
   justify-content: center;
   z-index: 1100;
-  background: rgba(0, 0, 0, 0.28);
+  background: var(--color-backdrop);
 }
 
 .pc-drawer__calendar-modal {
   width: 600px;
   max-width: 90vw;
-  background: #fff;
+  background: var(--color-surface-popover);
   border-radius: 12px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--effect-shadow-xl);
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -898,26 +898,26 @@
   justify-content: space-between;
   font-size: 15px;
   font-weight: 600;
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 .pc-drawer__calendar-trigger {
   width: 100%;
   height: 36px;
-  border: 1px solid #e0e0e0;
+  border: 1px solid var(--color-border-default);
   border-radius: 6px;
-  background: #fff;
+  background: var(--color-surface-popover);
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 12px;
   font-size: 13px;
-  color: #191919;
+  color: var(--color-text-primary);
   cursor: pointer;
 }
 
 .pc-drawer__calendar-trigger:hover {
-  border-color: #1476ff;
+  border-color: var(--color-action-primary);
 }
 
 /* 双月日历 */
@@ -939,14 +939,14 @@
   height: 24px;
   border: none;
   background: transparent;
-  color: #191919;
+  color: var(--color-text-primary);
   cursor: pointer;
   font-size: 14px;
   border-radius: 4px;
 }
 
 .pc-cal__nav-btn:hover {
-  background: #f0f0f0;
+  background: var(--color-surface-muted);
 }
 
 .pc-cal__months {
@@ -966,7 +966,7 @@
   text-align: center;
   font-size: 13px;
   font-weight: 600;
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 .pc-cal__weekdays {
@@ -977,7 +977,7 @@
 
 .pc-cal__weekday {
   font-size: 11px;
-  color: #808080;
+  color: var(--color-text-meta);
   padding: 2px 0;
 }
 
@@ -993,7 +993,7 @@
   background: transparent;
   border-radius: 50%;
   font-size: 12px;
-  color: #191919;
+  color: var(--color-text-primary);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -1001,22 +1001,22 @@
 }
 
 .pc-cal__day--off {
-  color: #c2c2c2;
+  color: var(--color-text-disabled);
 }
 
 .pc-cal__day:hover {
-  background: #f0f0f0;
+  background: var(--color-surface-muted);
 }
 
 .pc-cal__day--start,
 .pc-cal__day--end {
-  background: #1476ff;
-  color: #ffffff;
+  background: var(--color-action-primary);
+  color: var(--color-text-inverse);
 }
 
 .pc-cal__day--inrange {
-  background: #deecff;
-  color: #191919;
+  background: var(--color-action-primary-subtle);
+  color: var(--color-text-primary);
   border-radius: 0;
 }
 

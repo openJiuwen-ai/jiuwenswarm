@@ -29,7 +29,7 @@ export function DocToSkillModal({ onCreateFromKnowledge, onClose }: DocToSkillMo
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
         <button
           type="button"
-          className="absolute inset-0 bg-black/60"
+          className="absolute inset-0 bg-backdrop-strong"
           onClick={onClose}
           aria-label={t('skills.docToSkillModal.cancel')}
         />
@@ -85,7 +85,7 @@ export function DocToSkillModal({ onCreateFromKnowledge, onClose }: DocToSkillMo
                     setDocToSkillFile(file);
                   }
                 }}
-                className="flex flex-col items-center justify-center gap-2 rounded-[12px] border-[1.25px] border-dashed border-[var(--color-text-divider)] cursor-pointer bg-[var(--color-skill-dropzone-surface)] hover:bg-[var(--color-skill-dropzone-hover-surface)]"
+                className="flex flex-col items-center justify-center gap-2 rounded-[12px] border-[1.25px] border-dashed border-[var(--color-text-divider)] cursor-pointer bg-[var(--color-skill-dropzone-surface)] hover:bg-[var(--color-surface-hover)]"
                 style={{ width: '502px', height: '160px' }}
               >
                 <Upload className="w-6 h-6 text-text-muted" />

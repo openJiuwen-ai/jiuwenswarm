@@ -449,7 +449,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
                 aria-pressed={type === opt.key}
                 data-testid="connector-market-register-mcp-type"
                 data-variant={opt.key}
-                className={`rounded-[6px] px-6 py-[5px] text-[14px] leading-[22px] ${type === opt.key ? 'bg-[color:var(--color-chat-accent)] text-white' : 'bg-bg-muted text-text-weak'}`}
+                className={`rounded-[6px] px-6 py-[5px] text-[14px] leading-[22px] ${type === opt.key ? 'bg-[color:var(--color-chat-accent)] text-text-inverse' : 'bg-bg-muted text-text-weak'}`}
               >
                 {opt.label}
               </button>
@@ -472,7 +472,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
                 aria-pressed={type === opt.key}
                 data-testid="connector-market-register-mcp-type"
                 data-variant={opt.key}
-                className={`rounded-[6px] px-6 py-[5px] text-[14px] leading-[22px] ${type === opt.key ? 'bg-[color:var(--color-chat-accent)] text-white' : 'bg-bg-muted text-text-weak'}`}
+                className={`rounded-[6px] px-6 py-[5px] text-[14px] leading-[22px] ${type === opt.key ? 'bg-[color:var(--color-chat-accent)] text-text-inverse' : 'bg-bg-muted text-text-weak'}`}
               >
                 {opt.label}
               </button>

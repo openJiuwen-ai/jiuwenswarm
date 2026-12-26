@@ -7369,6 +7369,8 @@ test('FileImport uploads picked files through the host service and emits the tic
     outcome = 'UPLOAD_TOO_LARGE';
     await pick([new window.File(['zip!'], 'big.zip')]);
     assert.equal(find('webui-file-import').dataset.variant, 'error');
+    assert.equal(find('webui-file-import-status').classList.contains('webui-file-import__status--error'), true);
+    assert.equal(find('webui-file-import-status').getAttribute('role'), 'alert');
     assert.match(find('webui-file-import-status').textContent, /太大|too large/);
     assert.equal(transport.dispatches.filter((request) => request.event === 'ui.change').length, 1);
     await act(async () => transport.render('pkg.theme', importTree({ label: 'Import folder', directory: true }), SETTINGS_SLOT));
@@ -7394,6 +7396,38 @@ test('FileImport stays disabled without a host import service', async () => {
   } finally {
     await view.unmount();
     runtime.dispose();
+  }
+});
+
+test('FileImport error status keeps readable danger contrast on light surfaces', () => {
+  const fileImportCss = readFileSync(new URL(
+    '../src/features/webui/renderer/adapters/webuiFileImport/FileImport.css', import.meta.url,
+  ), 'utf8');
+  const lightThemeCss = readFileSync(new URL(
+    '../src/styles/themes/default/light.css', import.meta.url,
+  ), 'utf8');
+  const rule = fileImportCss.match(/\.webui-file-import__status--error\s*\{([^}]*)\}/);
+  assert.ok(rule, 'FileImport.css should define .webui-file-import__status--error');
+  const colorVar = rule[1].match(/color:\s*var\((--color-[a-z0-9-]+)\)/i)?.[1];
+  assert.equal(colorVar, '--color-feedback-danger');
+  const readHex = (name) => lightThemeCss.match(new RegExp(`${name}:\\s*(#[0-9a-f]{6});`, 'i'))?.[1];
+  const luminance = (hex) => {
+    const [r, g, b] = [1, 3, 5]
+      .map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16) / 255)
+      .map((channel) => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (fg, bg) => {
+    const [l1, l2] = [luminance(fg), luminance(bg)].sort((a, b) => b - a);
+    return (l1 + 0.05) / (l2 + 0.05);
+  };
+  const errorHex = readHex(colorVar);
+  assert.ok(errorHex, `light.css should define ${colorVar}`);
+  for (const surface of ['--color-surface-card', '--color-surface-page']) {
+    const surfaceHex = readHex(surface);
+    assert.ok(surfaceHex, `light.css should define ${surface}`);
+    const ratio = contrast(errorHex, surfaceHex);
+    assert.ok(ratio >= 4.5, `${colorVar} (${errorHex}) on ${surface} (${surfaceHex}) contrast is ${ratio.toFixed(2)}:1`);
   }
 });
 

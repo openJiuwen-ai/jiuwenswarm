@@ -27,7 +27,7 @@
   left: 50%;
   max-width: min(520px, calc(100vw - 32px));
   padding: 9px 14px;
-  color: var(--color-feedback-danger-text);
+  color: var(--color-text-inverse);
   font-size: var(--font-size-sm);
   border-radius: var(--radius-md);
   background: var(--color-feedback-danger);
@@ -40,19 +40,19 @@
   display: grid;
   gap: 0;
   overflow: hidden;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-xl);
   background: var(--color-surface-card);
 }
 
 .settings-channels-panel__skeleton > div {
   height: 80px;
-  background: var(--color-settings-card-subtle);
+  background: var(--color-surface-card-subtle);
 }
 
 .settings-channels-panel__skeleton > div + div,
 .settings-channels-panel__channel-card + .settings-channels-panel__channel-card {
-  border-top: 1px solid var(--color-settings-border);
+  border-top: 1px solid var(--color-border-subtle);
 }
 
 .settings-channels-panel__channel-card {
@@ -113,7 +113,7 @@
 .settings-channels-panel__channel-description {
   min-width: 0;
   overflow: hidden;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 14px;
   line-height: 22px;
   text-overflow: ellipsis;
@@ -188,7 +188,7 @@
   gap: 12px;
   padding: 12px 16px;
   border-radius: var(--radius-md);
-  background: var(--color-settings-card-subtle);
+  background: var(--color-surface-card-subtle);
 }
 
 .settings-channels-panel__account-logo,
@@ -297,7 +297,7 @@
 .settings-channel-form__hint {
   margin-bottom: 16px;
   padding: 9px 12px;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: var(--font-size-xs);
   line-height: 1.5;
   border-radius: var(--radius-md);

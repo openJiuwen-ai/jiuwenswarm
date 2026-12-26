@@ -21,14 +21,14 @@ const STATUS_KEY: Record<string, string> = {
 };
 
 const STATUS_PILL_CLASS: Record<string, string> = {
-  completed: 'bg-emerald-500/10 text-emerald-500',
-  running: 'bg-blue-500/10 text-blue-500',
-  paused: 'bg-violet-500/10 text-violet-500',
-  failed: 'bg-red-500/10 text-red-500',
-  waiting_for_human: 'bg-amber-500/10 text-amber-500',
-  stopped: 'bg-gray-500/10 text-gray-500',
-  planned: 'bg-gray-500/10 text-gray-500',
-  pending: 'bg-gray-500/10 text-gray-500',
+  completed: 'bg-ok-subtle text-tag-success',
+  running: 'bg-tag-info text-tag-info',
+  paused: 'bg-team-paused/10 text-team-paused',
+  failed: 'bg-danger-subtle text-tag-danger',
+  waiting_for_human: 'bg-warn-subtle text-tag-warning',
+  stopped: 'bg-text-muted/10 text-secondary-on-muted',
+  planned: 'bg-text-muted/10 text-secondary-on-muted',
+  pending: 'bg-text-muted/10 text-secondary-on-muted',
 };
 
 export function RunGroupHeader({ name, shortId, status, runId, executor, collapsed, onToggle }: {
@@ -46,7 +46,7 @@ export function RunGroupHeader({ name, shortId, status, runId, executor, collaps
 }) {
   const { t } = useTranslation();
   const statusKey = STATUS_KEY[status];
-  const pillClass = STATUS_PILL_CLASS[status] ?? 'bg-gray-500/10 text-gray-500';
+  const pillClass = STATUS_PILL_CLASS[status] ?? 'bg-text-muted/10 text-secondary-on-muted';
   // 两行布局，第一行只放"脚本名 + run id"，第二行只放"执行者 + 状态"：
   // 单行时 240px 侧栏里 #runId / 执行者 / 状态三个不可压缩元素会把
   // ``min-w-0 truncate`` 的名字压成 0 宽、状态被右边界裁成半截。

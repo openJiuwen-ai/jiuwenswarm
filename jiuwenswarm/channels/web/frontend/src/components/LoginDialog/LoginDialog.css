@@ -14,14 +14,14 @@
 }
 
 .login-dialog__logout-btn.btn.primary {
-  background: #191919;
-  border-color: #191919;
+  background: var(--color-control-emphasis);
+  border-color: var(--color-control-emphasis);
   box-shadow: none;
 }
 
 .login-dialog__logout-btn.btn.primary:hover:not(:disabled) {
-  background: #1f2937;
-  border-color: #1f2937;
+  background: var(--color-control-emphasis-hover);
+  border-color: var(--color-control-emphasis-hover);
   box-shadow: none;
 }
 

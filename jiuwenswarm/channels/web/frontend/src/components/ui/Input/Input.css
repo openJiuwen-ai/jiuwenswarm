@@ -169,7 +169,7 @@
   bottom: 0;
   font-size: 12px;
   line-height: 18px;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary-on-muted);
   pointer-events: none;
   user-select: none;
 }

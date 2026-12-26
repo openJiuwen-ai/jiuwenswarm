@@ -30,7 +30,7 @@ export function OverwriteGoalConfirmModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/40"
+      className="fixed inset-0 z-[200] flex items-center justify-center bg-backdrop"
       data-testid="goal-bar-overwrite-confirm-modal"
     >
       <div

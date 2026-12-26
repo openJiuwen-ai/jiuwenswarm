@@ -45,7 +45,7 @@
     rgba(var(--color-surface-card-rgb), 0.5),
     rgba(var(--color-surface-card-rgb), 0.5)
   );
-  box-shadow: var(--effect-interaction-attached-highlight);
+  box-shadow: var(--effect-chat-group-highlight);
   padding-bottom: 1px;
 }
 

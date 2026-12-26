@@ -53,7 +53,7 @@ const TaskStatusIcon = ({ status }: { status: string }) => {
   switch (status) {
     case 'completed':
       return (
-        <svg className="w-4 h-4 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-4 h-4 text-ok" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
         </svg>
       );
@@ -62,20 +62,20 @@ const TaskStatusIcon = ({ status }: { status: string }) => {
     case 'planning':
     case 'in_review':
       return (
-        <svg className="w-4 h-4 text-blue-500 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-4 h-4 text-accent animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
         </svg>
       );
     case 'pending':
     case 'queued':
       return (
-        <svg className="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-4 h-4 text-text-meta" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
       );
     default:
       return (
-        <svg className="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-4 h-4 text-text-meta" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
       );
@@ -98,7 +98,7 @@ function CollapsibleTaskGroup({ title, count, expanded, onToggle, children }: Co
       <button
         onClick={onToggle}
         data-testid="member-task-drawer-collapsible-group-toggle"
-        className="w-full flex items-center justify-between px-4 py-3 bg-card hover:bg-gray-50 "
+        className="w-full flex items-center justify-between px-4 py-3 bg-card hover:bg-bg-hover "
       >
         <div className="flex items-center gap-2">
           <h3 className="text-sm font-medium text-text" data-testid="member-task-drawer-collapsible-group-title">{title}</h3>
@@ -186,7 +186,7 @@ export function MemberTaskDrawer({ memberId, onClose }: MemberTaskDrawerProps) {
     <div className="fixed inset-0 z-50 flex justify-end" data-testid="member-task-drawer-root">
       {/* 遮罩层 */}
       <div
-        className="absolute inset-0 bg-black/30 backdrop-blur-sm"
+        className="absolute inset-0 bg-backdrop backdrop-blur-sm"
         onClick={onClose}
         data-testid="member-task-drawer-overlay"
       />

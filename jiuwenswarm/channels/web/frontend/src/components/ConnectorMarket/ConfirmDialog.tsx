@@ -64,7 +64,7 @@ export function ConfirmDialog({
             onClick={onConfirm}
             disabled={busy}
             aria-busy={busy || undefined}
-            className="flex h-8 items-center justify-center rounded-lg bg-danger px-3 text-[13px] text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+            className="flex h-8 items-center justify-center rounded-lg bg-danger px-3 text-[13px] text-text-inverse hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
             data-testid="connector-market-confirm-ok"
           >
             {confirmLabel ?? t('connectorMarket.common.confirm')}

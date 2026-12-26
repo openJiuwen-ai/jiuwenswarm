@@ -62,7 +62,7 @@ export function MemberOverviewCard({
         data-testid="team-area-member-overview-card-header"
       >
         <span
-          className="absolute left-0 top-0 flex h-[18px] w-[18px] items-center justify-center text-[12px] leading-[18px] text-text bg-[var(--color-member-card-badge-surface)] rounded-tl-[4px] rounded-br-[8px] rounded-tr-none rounded-bl-none"
+          className="absolute left-0 top-0 flex h-[18px] w-[18px] items-center justify-center text-[12px] leading-[18px] text-text bg-[var(--color-tag-info-surface)] rounded-tl-[4px] rounded-br-[8px] rounded-tr-none rounded-bl-none"
           data-testid="team-area-member-overview-card-sequence"
         >
           {sequence}

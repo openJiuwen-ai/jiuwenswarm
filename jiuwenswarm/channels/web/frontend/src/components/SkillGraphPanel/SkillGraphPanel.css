@@ -414,11 +414,11 @@
   left: 14px;
   top: 14px;
   z-index: 1;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(var(--color-text-inverse-rgb), 0.16);
   border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.92);
+  background: var(--color-surface-chrome);
   padding: 6px 8px;
-  color: #4b5563;
+  color: var(--color-text-tertiary);
   font-size: var(--skill-graph-font-size-xs);
   line-height: 1.35;
   pointer-events: none;
@@ -492,11 +492,11 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(var(--color-text-inverse-rgb), 0.16);
   border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.92);
+  background: var(--color-surface-chrome);
   padding: 8px 10px;
-  color: #111827;
+  color: var(--color-text-primary);
   font-size: var(--skill-graph-font-size-xs);
 }
 
@@ -638,7 +638,7 @@
 }
 
 .skill-graph-panel__io-section--task {
-  border-left-color: #f26d7d;
+  border-left-color: var(--color-skill-graph-task-accent);
 }
 
 .skill-graph-panel__io-section h4 {

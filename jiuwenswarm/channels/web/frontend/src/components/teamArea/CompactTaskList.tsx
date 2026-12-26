@@ -119,7 +119,7 @@ export function CompactTaskList({
             data-variant="paused"
             title={t('team.taskEvents.paused')}
           >
-            <Pause className="h-4 w-4 shrink-0 text-violet-500" aria-hidden="true" />
+            <Pause className="h-4 w-4 shrink-0 text-team-paused" aria-hidden="true" />
           </span>
         ) : runIconSpins ? (
           <span

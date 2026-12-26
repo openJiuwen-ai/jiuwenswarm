@@ -173,7 +173,7 @@
 .settings-page__header-copy p {
   max-width: 70ch;
   margin: 4px 0 0;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 14px;
   font-weight: 400;
   line-height: 22px;
@@ -211,7 +211,7 @@
 
 .settings-page__readonly-notice {
   margin: 0;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 13px;
   line-height: 20px;
 }
@@ -221,7 +221,7 @@
 .settings-page__notice,
 .settings-page__empty {
   padding: 24px;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 12px;
   background: var(--color-surface-card);
 }
@@ -247,7 +247,7 @@
 }
 
 .settings-page__empty {
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 14px;
   line-height: 22px;
 }
@@ -338,10 +338,10 @@
   gap: 12px;
   padding: 10px 12px;
   margin-bottom: 16px;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 14px;
   line-height: 22px;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 8px;
   background: var(--color-surface-muted);
 }
@@ -385,7 +385,7 @@
   font-size: 14px;
   line-height: 22px;
   text-align: left;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 8px;
   background: var(--color-surface-card);
   cursor: pointer;
@@ -411,7 +411,7 @@
   flex: 0 0 16px;
   width: 16px;
   height: 16px;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
 }
 
 .settings-model-provider-select__value {
@@ -436,7 +436,7 @@
   box-sizing: border-box;
   padding: 6px;
   overflow-y: auto;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 8px;
   background: var(--color-surface-popover);
   box-shadow: var(--effect-shadow-lg);
@@ -451,7 +451,7 @@
   gap: 8px;
   padding: 10px;
   margin: -6px -6px 4px;
-  border-bottom: 1px solid var(--color-settings-border);
+  border-bottom: 1px solid var(--color-border-subtle);
   background: var(--color-surface-elevated);
 }
 
@@ -459,7 +459,7 @@
   flex: 0 0 16px;
   width: 16px;
   height: 16px;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
 }
 
 .settings-model-provider-select__search input {
@@ -481,7 +481,7 @@
 
 .settings-model-provider-select__group-label {
   padding: 8px 10px 4px;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 12px;
   font-weight: 600;
   line-height: 18px;
@@ -490,7 +490,7 @@
 .settings-model-provider-select__empty {
   margin: 0;
   padding: 18px 10px;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 14px;
   line-height: 22px;
   text-align: center;
@@ -556,7 +556,7 @@
   font: inherit;
   font-size: 14px;
   line-height: 22px;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 8px;
   outline: none;
   background: var(--color-surface-card);
@@ -596,7 +596,7 @@
   height: 32px;
   padding: 0;
   place-items: center;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -658,7 +658,7 @@
   z-index: 1000;
   padding: 6px;
   overflow-y: auto;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 8px;
   background: var(--color-surface-popover);
   box-shadow: var(--effect-shadow-lg);
@@ -703,7 +703,7 @@
 .settings-model-name-field__empty {
   margin: 0;
   padding: 14px 10px;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 14px;
   line-height: 22px;
   text-align: center;
@@ -711,7 +711,7 @@
 
 .settings-model-name-field__status {
   margin: 0;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 12px;
   line-height: 18px;
 }
@@ -807,7 +807,7 @@
   min-height: 80px;
   gap: 16px;
   padding: 16px;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-xl);
   background: var(--color-surface-card);
 }
@@ -850,7 +850,7 @@
 .settings-model-card__copy p {
   margin: 2px 0 0;
   overflow: hidden;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 14px;
   line-height: 22px;
   text-overflow: ellipsis;
@@ -873,7 +873,7 @@
 .settings-models-group-card {
   box-sizing: border-box;
   overflow: hidden;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 16px;
   background: var(--color-surface-card);
 }
@@ -885,7 +885,7 @@
   gap: 12px;
   min-height: 58px;
   padding: 12px 18px;
-  background: var(--color-surface-subtle, #fafafa);
+  background: var(--color-surface-card-subtle);
 }
 
 .settings-models-group-card__toggle {
@@ -929,7 +929,7 @@
 
 .settings-models-group-card__title-count {
   margin-left: 4px;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-weight: 400;
 }
 
@@ -937,7 +937,7 @@
   flex: 0 0 16px;
   width: 16px;
   height: 16px;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   transition: transform 0.15s ease;
 }
 
@@ -953,7 +953,7 @@
 }
 
 .settings-models-group-card__edit {
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-weight: 400;
 }
 
@@ -969,13 +969,13 @@
 
 .settings-models-group-card__routes {
   display: grid;
-  border-top: 1px solid var(--color-settings-border);
+  border-top: 1px solid var(--color-border-subtle);
 }
 
 .settings-models-group-card__empty {
   margin: 0;
   padding: 16px;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 14px;
   line-height: 22px;
 }
@@ -991,7 +991,7 @@
 }
 
 .settings-models-group-route + .settings-models-group-route {
-  border-top: 1px solid var(--color-settings-border);
+  border-top: 1px solid var(--color-border-subtle);
 }
 
 .settings-models-group-route--no-logo {
@@ -1004,7 +1004,7 @@
   width: 40px;
   height: 40px;
   object-fit: contain;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 8px;
 }
 
@@ -1041,7 +1041,7 @@
 .settings-models-group-route__copy p {
   margin: 3px 0 0;
   overflow: hidden;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 14px;
   line-height: 22px;
   text-overflow: ellipsis;
@@ -1066,7 +1066,7 @@
   line-height: 18px;
   white-space: nowrap;
   border-radius: 2px;
-  background: var(--color-surface-subtle, #f5f5f5);
+  background: var(--color-tag-neutral-surface);
 }
 
 .settings-models-group-route__set-default {
@@ -1079,7 +1079,7 @@
   width: 1px;
   min-height: 16px;
   margin: 4px 2px;
-  background: var(--color-settings-border);
+  background: var(--color-border-subtle);
 }
 
 .settings-models-group-route__actions .ui-button--icon-only svg {
@@ -1096,7 +1096,7 @@
   min-height: 320px;
   padding: 40px 24px;
   text-align: center;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 12px;
   background: var(--color-surface-card);
 }
@@ -1119,7 +1119,7 @@
 .settings-models__empty p,
 .settings-security__empty p {
   margin: 4px 0 20px;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 14px;
   line-height: 22px;
 }
@@ -1194,11 +1194,11 @@
 .settings-model-group-multiselect__empty {
   margin: 0;
   padding: 18px;
-  color: var(--color-settings-text-secondary);
+  color: var(--color-text-meta);
   font-size: 14px;
   line-height: 22px;
   text-align: center;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 8px;
 }
 
@@ -1218,7 +1218,7 @@
 
 .settings-model-group-multiselect__table {
   overflow: hidden;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 8px;
   background: var(--color-surface-card);
 }
@@ -1231,7 +1231,7 @@
   color: var(--color-text-secondary);
   font-size: 14px;
   line-height: 22px;
-  background: var(--color-surface-subtle, #f5f5f5);
+  background: var(--color-tag-neutral-surface);
 }
 
 .settings-model-group-multiselect__table-head span {
@@ -1241,7 +1241,7 @@
 }
 
 .settings-model-group-multiselect__table-head span + span {
-  border-left: 1px solid var(--color-settings-border);
+  border-left: 1px solid var(--color-border-subtle);
 }
 
 .settings-model-group-multiselect__route {
@@ -1251,7 +1251,7 @@
   min-width: 0;
   min-height: 72px;
   padding-left: 16px;
-  border-top: 1px solid var(--color-settings-border);
+  border-top: 1px solid var(--color-border-subtle);
 }
 
 .settings-model-group-multiselect__route[data-dragging='true'] {
@@ -1286,7 +1286,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 8px;
   background: var(--color-surface-card);
 }
@@ -1328,7 +1328,7 @@
   border: 1px solid var(--color-border-default);
   border-radius: var(--radius-md);
   background: var(--color-surface-popover);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--effect-shadow-lg);
 }
 
 .settings-model-group-route-picker__menu {
@@ -1418,7 +1418,7 @@
   min-height: 40px;
   gap: 8px;
   padding: 0 14px;
-  border-left: 1px solid var(--color-settings-border);
+  border-left: 1px solid var(--color-border-subtle);
 }
 
 .settings-model-group-multiselect__route-actions .ui-button {
@@ -1519,7 +1519,7 @@
   color: var(--color-text-primary);
   font-size: 14px;
   line-height: 22px;
-  border-color: var(--color-settings-border);
+  border-color: var(--color-border-subtle);
   border-radius: 8px;
   background-color: var(--color-surface-card);
 }
@@ -1535,15 +1535,15 @@
 }
 
 .settings-page__module[data-settings-module='agent'] .ui-switch:disabled {
-  border-color: #dbdbdb;
-  background: #dbdbdb;
+  border-color: var(--color-toggle-disabled);
+  background: var(--color-toggle-disabled);
   opacity: 1;
 }
 
 .settings-page .ui-dialog {
   width: min(560px, calc(100vw - 32px));
   max-height: calc(100vh - 64px);
-  border: 1px solid var(--color-settings-border);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 12px;
   background: var(--color-surface-content);
   box-shadow: var(--effect-shadow-lg);

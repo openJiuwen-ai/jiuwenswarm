@@ -602,7 +602,7 @@ export function SkillNetSearchModal({
                 data-testid="skill-net-search-modal-installed-toast-close"
                 className="ml-auto w-6 h-6 flex-shrink-0 flex items-center justify-center hover:bg-card/30 rounded-full "
               >
-                <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-4 h-4 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                 </svg>
               </button>
@@ -885,7 +885,7 @@ export function SkillNetSearchModal({
       <button
         type="button"
         data-testid="skill-net-search-modal-backdrop"
-        className="absolute inset-0 bg-black/60"
+        className="absolute inset-0 bg-backdrop-strong"
         onClick={onClose}
         aria-label={t("common.close")}
       />
@@ -933,7 +933,7 @@ export function SkillNetSearchModal({
                 data-testid="skill-net-search-modal-installed-toast-close"
                 className="ml-auto w-6 h-6 flex-shrink-0 flex items-center justify-center hover:bg-card/30 rounded-full "
               >
-                <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-4 h-4 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                 </svg>
               </button>
@@ -1008,7 +1008,7 @@ export function SkillNetSearchModal({
               {installingUrls.size >= SKILLNET_MAX_CONCURRENT_INSTALLS && (
                 <div
                   data-testid="skill-net-search-modal-concurrent-limit-banner"
-                  className="flex-shrink-0 rounded-lg border border-amber-500/45 bg-amber-500/12 px-3 py-2.5 text-sm font-medium text-text shadow-sm"
+                  className="flex-shrink-0 rounded-lg border border-warn/45 bg-warn/[0.12] px-3 py-2.5 text-sm font-medium text-text shadow-sm"
                   role="status"
                 >
                   {t("skills.skillNet.concurrentLimitReached", {
@@ -1204,7 +1204,7 @@ export function SkillNetSearchModal({
               role="dialog"
               aria-modal="true"
               aria-labelledby="skillnet-eval-dialog-title"
-              className="relative z-10 mb-2 sm:mb-0 flex w-full max-w-lg max-h-[min(82vh,640px)] flex-col rounded-2xl border border-border/80 bg-card shadow-[var(--effect-skill-evaluation-dialog-shadow)] overflow-hidden ring-1 ring-[var(--color-skill-evaluation-dialog-ring)]"
+              className="relative z-10 mb-2 sm:mb-0 flex w-full max-w-lg max-h-[min(82vh,640px)] flex-col rounded-2xl border border-border/80 bg-card shadow-[var(--effect-skill-evaluation-dialog-shadow)] overflow-hidden ring-1 ring-control-ring"
               onClick={(e) => e.stopPropagation()}
             >
               {evaluateOverlay.phase === "loading" ? (
@@ -1221,7 +1221,7 @@ export function SkillNetSearchModal({
                       type="button"
                       onClick={dismissEvaluateOverlay}
                       data-testid="skill-net-search-modal-evaluate-dialog-cancel" data-variant="cancel"
-                      className="flex-shrink-0 px-4 py-2 rounded-2xl text-sm font-medium text-text border border-gray-400 hover:border-gray-600 hover:bg-secondary/50 "
+                      className="flex-shrink-0 px-4 py-2 rounded-2xl text-sm font-medium text-text border border-border-strong hover:border-border-hover-strong hover:bg-secondary/50 "
                     >
                       {t("skills.skillNet.evaluateCancel")}
                     </button>
@@ -1260,7 +1260,7 @@ export function SkillNetSearchModal({
                         type="button"
                         onClick={dismissEvaluateOverlay}
                         data-testid="skill-net-search-modal-evaluate-dialog-close-header" data-variant="close-header"
-                        className="flex-shrink-0 px-4 py-2 rounded-2xl text-sm font-medium text-text border border-gray-400 hover:border-gray-600 hover:bg-secondary/50 "
+                        className="flex-shrink-0 px-4 py-2 rounded-2xl text-sm font-medium text-text border border-border-strong hover:border-border-hover-strong hover:bg-secondary/50 "
                       >
                         {t("skills.skillNet.evaluateModalClose")}
                       </button>
@@ -1305,7 +1305,7 @@ export function SkillNetSearchModal({
                       type="button"
                       onClick={dismissEvaluateOverlay}
                       data-testid="skill-net-search-modal-evaluate-dialog-close-footer" data-variant="close-footer"
-                      className="w-full py-2.5 rounded-xl text-sm font-medium text-text border border-gray-400 hover:border-gray-600 hover:bg-secondary/50 "
+                      className="w-full py-2.5 rounded-xl text-sm font-medium text-text border border-border-strong hover:border-border-hover-strong hover:bg-secondary/50 "
                     >
                       {t("skills.skillNet.evaluateModalClose")}
                     </button>
@@ -1326,7 +1326,7 @@ export function SkillNetSearchModal({
                         type="button"
                         onClick={dismissEvaluateOverlay}
                         data-testid="skill-net-search-modal-evaluate-dialog-close-error" data-variant="close-header"
-                        className="flex-shrink-0 px-4 py-2 rounded-2xl text-sm font-medium text-text border border-gray-400 hover:border-gray-600 hover:bg-secondary/50 "
+                        className="flex-shrink-0 px-4 py-2 rounded-2xl text-sm font-medium text-text border border-border-strong hover:border-border-hover-strong hover:bg-secondary/50 "
                       >
                         {t("skills.skillNet.evaluateModalClose")}
                       </button>

@@ -353,7 +353,7 @@ export function TeamMembersPanel({
                   </span>
                 </div>
                 <div
-                  className="mt-0.5 truncate text-xs text-[var(--color-team-member-item-id-text)]"
+                  className="mt-0.5 truncate text-xs text-[var(--color-text-secondary-on-muted)]"
                   data-testid="team-area-member-item-id"
                 >
                   {groupMemberNames}
@@ -417,7 +417,7 @@ function DetailTabSwitch({
 
   return (
     <div
-      className="grid grid-cols-2 rounded-md bg-[var(--color-tag-surface)] p-1 text-sm"
+      className="grid grid-cols-2 rounded-md bg-[var(--color-tag-neutral-surface)] p-1 text-sm"
       data-testid="team-area-detail-tab-switch"
     >
       <button
@@ -933,7 +933,7 @@ function MemberTaskDetail({
         <button
           type="button"
           onClick={toggleViewMode}
-          className="mr-4 flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-text-muted hover:bg-[var(--color-tag-surface)] hover:text-text"
+          className="mr-4 flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-text-muted hover:bg-[var(--color-tag-neutral-surface)] hover:text-text"
           title={viewMode === 'chat' ? t('team.memberChat.switchToList') : t('team.memberChat.switchToChat')}
           aria-label={viewMode === 'chat' ? t('team.memberChat.switchToList') : t('team.memberChat.switchToChat')}
           aria-pressed={viewMode === 'chat'}
@@ -1198,7 +1198,7 @@ function FinalSummaryList({ events }: { events: TeamMemberExecutionEvent[] }) {
   }
 
   return (
-    <div className="mt-5 border-t border-[var(--color-team-detail-divider)] pt-4" data-testid="team-area-final-summary">
+    <div className="mt-5 border-t border-[var(--color-border-default)] pt-4" data-testid="team-area-final-summary">
       <div className="mt-4">
         {events.map((event) => (
           <section

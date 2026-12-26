@@ -22,7 +22,7 @@ export function EditGoalModal({ initialObjective, onCancel, onSave }: EditGoalMo
   const canSave = Boolean(value.trim()) && value.trim() !== initialObjective.trim();
 
   return createPortal(
-    <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/40" data-testid="goal-bar-edit-modal">
+    <div className="fixed inset-0 z-[200] flex items-center justify-center bg-backdrop" data-testid="goal-bar-edit-modal">
       <div className="relative w-[420px] rounded-2xl border border-border bg-card p-5 shadow-lg" data-testid="goal-bar-edit-modal-card">
         <div className="mb-3 flex items-center justify-between">
           <div className="flex h-7 w-7 items-center justify-center rounded-full bg-secondary text-accent" data-testid="goal-bar-edit-modal-icon">
