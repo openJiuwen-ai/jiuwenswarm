@@ -388,14 +388,12 @@ async def test_shipped_agent_creator_localizes_display_and_keeps_english_instruc
     from openjiuwen.harness.rails import SkillUseRail
 
     from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
-    from jiuwenswarm.server.runtime.skill import skill_manager
 
     name = "agent-creator"
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
-    # Exercise the real catalog installation without copying unrelated builtins.
-    assert name in skill_manager._ENTERPRISE_BUILTIN_AUTO_INSTALL
-    monkeypatch.setattr(skill_manager, "_ENTERPRISE_BUILTIN_AUTO_INSTALL", frozenset({name}))
     manager = SkillManager(workspace_dir=str(tmp_path))
+    # Install only the shipped skill under test; the enterprise startup no longer installs builtins.
+    assert manager._install_builtin_skill_sync(name)["success"]
     installed = SkillManager._parse_skill_md(tmp_path / "skills" / name / "SKILL.md")
     assert installed is not None
     assert "修改专家" not in installed["description"]
@@ -433,11 +431,9 @@ async def test_shipped_agent_creator_localizes_display_and_keeps_english_instruc
 
 
 def test_agent_creator_english_guides_and_bilingual_scaffold(monkeypatch, tmp_path):
-    from jiuwenswarm.server.runtime.skill import skill_manager
-
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
-    monkeypatch.setattr(skill_manager, "_ENTERPRISE_BUILTIN_AUTO_INSTALL", frozenset({"agent-creator"}))
-    SkillManager(workspace_dir=str(tmp_path))
+    manager = SkillManager(workspace_dir=str(tmp_path))
+    assert manager._install_builtin_skill_sync("agent-creator")["success"]
     root = tmp_path / "skills" / "agent-creator"
     guide = (root / "SKILL.md").read_text(encoding="utf-8")
     for topic in ("fill-package", "manifest-spec", "persona-spec", "skill-spec", "tool-spec", "rail-spec", "code-quality"):
