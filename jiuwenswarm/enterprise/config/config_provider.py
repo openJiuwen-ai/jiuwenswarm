@@ -315,13 +315,16 @@ async def resolve_agent_config(
     routing: dict | None = None,
     cached_policy: Any = None,
 ) -> AgentConfigResult:
-    from jiuwenswarm.common.delegated_mcp import bind_policy
+    from jiuwenswarm.common.delegated_mcp import bind_policy, bind_principal_token
 
     bind_policy(None)
+    metadata = getattr(request, "metadata", None) if request is not None else None
+    bind_principal_token(
+        metadata.get("principal_token") if isinstance(metadata, dict) else ""
+    )
     if routing is None and request is not None:
         from jiuwenswarm.common.request_identity import web_routing_identity
 
-        metadata = getattr(request, "metadata", None)
         routing = (
             web_routing_identity(metadata if isinstance(metadata, dict) else None)
             or None

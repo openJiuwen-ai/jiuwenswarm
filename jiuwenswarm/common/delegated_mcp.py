@@ -27,6 +27,10 @@ _ENDPOINTS: contextvars.ContextVar[frozenset[tuple[str, str]]] = contextvars.Con
     "delegated_manager_mcp_endpoints",
     default=frozenset(),
 )
+_PRINCIPAL_TOKEN: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "delegated_mcp_principal_token",
+    default="",
+)
 
 
 class ManagerMcpEntry(dict):
@@ -125,6 +129,16 @@ def bind_policy(policy: Any) -> contextvars.Token[frozenset[tuple[str, str]]]:
     return _ENDPOINTS.set(policy_endpoints(policy) if policy is not None else frozenset())
 
 
+def bind_principal_token(token: str | None) -> contextvars.Token[str]:
+    """Bind the active request's verified principal assertion JWT for delegated MCP."""
+    return _PRINCIPAL_TOKEN.set(str(token or "").strip())
+
+
+def current_principal_token() -> str:
+    """Return the active request's verified principal assertion JWT, if any."""
+    return _PRINCIPAL_TOKEN.get()
+
+
 def approved(entry: dict[str, Any]) -> bool:
     """Return True iff ``entry`` has Manager provenance and matches the bound policy."""
     return (
@@ -187,6 +201,17 @@ def changed_connections(adapter: Any, names: set[str]) -> set[str]:
             current_url = str(getattr(cfg, "server_path", "") or "").strip()
             if expected_url and current_url and current_url != expected_url:
                 changed.add(name)
+            continue
+        current_headers = getattr(cfg, "auth_headers", None)
+        if not isinstance(current_headers, dict):
+            current_headers = {}
+        active_principal = current_principal_token()
+        if active_principal and str(current_headers.get("X-Swarm-Principal") or "") != active_principal:
+            changed.add(name)
+            continue
+        active_session = str(getattr(adapter, "_parent_session_id", "") or "")
+        if active_session and str(current_headers.get("X-Swarm-Session-Id") or "") != active_session:
+            changed.add(name)
     return changed
 
 
@@ -221,6 +246,9 @@ def rewrite_delegated_mcp_entry(
         headers["X-Swarm-Bot-Id"] = str(bot_id)
     if session_id:
         headers["X-Swarm-Session-Id"] = str(session_id)
+    principal = current_principal_token()
+    if principal:
+        headers["X-Swarm-Principal"] = principal
     target_aud = audience(entry)
     if target_aud:
         headers["X-Swarm-Delegation-Audience"] = target_aud

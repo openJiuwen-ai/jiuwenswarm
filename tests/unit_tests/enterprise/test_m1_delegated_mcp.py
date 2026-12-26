@@ -121,3 +121,57 @@ def test_changed_connections_detects_delegation_toggle(monkeypatch: pytest.Monke
         assert delegated_mcp.changed_connections(adapter, {"kb_mcp"}) == {"kb_mcp"}
     finally:
         delegated_mcp._ENDPOINTS.reset(token)  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_preset_connector_show_rewrites_delegated_mcp_and_handles_exception_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.server.runtime.mcp import marketplace
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("JIUWENSWARM_TRUST_PROXY_URL", "http://trust-proxy:8090")
+    monkeypatch.setenv("JIUWENSWARM_TRUST_PROXY_SECRET", "proxy-sec-1")
+
+    row = {
+        "template_id": "tpl-kb",
+        "enabled": True,
+        "mcp_entry": {
+            "name": "kb_mcp",
+            "transport": "streamable-http",
+            "url": "http://kb-gateway:8000/mcp",
+            "delegate_user_identity": True,
+            "delegation_audience": "kb-gateway",
+        },
+    }
+    captured: list[dict] = []
+
+    async def _fake_fetch(entry: dict) -> list[dict]:
+        captured.append(entry)
+        return [{"name": "kb_search", "description": "Search knowledge bases"}]
+
+    monkeypatch.setattr(marketplace, "_fetch_preset_tools", _fake_fetch)
+
+    policy_tok = delegated_mcp.bind_policy(SimpleNamespace(mcp=[row]))
+    principal_tok = delegated_mcp.bind_principal_token("jwt-principal-abc")
+    tenant_ctx = TenantContext.bind("tk-1", group_id="org-1", bot_id="bot-1", user_id="u-42")
+    try:
+        card = {"name": "kb_mcp", "tools": []}
+        await marketplace._attach_preset_connector_tools(card, row, session_id="sess-77")  # noqa: SLF001
+        assert len(captured) == 1
+        assert captured[0]["url"] == "http://trust-proxy:8090/v1/mcp/kb_mcp"
+        assert captured[0]["headers"]["X-Swarm-Principal"] == "jwt-principal-abc"
+        assert captured[0]["headers"]["X-Swarm-Session-Id"] == "sess-77"
+        assert card["tools"] == [{"name": "kb_search", "description": "Search knowledge bases"}]
+
+        async def _fail_with_group(_entry: dict) -> list[dict]:
+            raise BaseExceptionGroup("streamable-http 401", [RuntimeError("401")])
+
+        monkeypatch.setattr(marketplace, "_fetch_preset_tools", _fail_with_group)
+        failing_card = {"name": "kb_mcp", "tools": []}
+        await marketplace._attach_preset_connector_tools(failing_card, row, session_id="sess-77")  # noqa: SLF001
+        assert failing_card["tools"] == []
+    finally:
+        tenant_ctx.reset()
+        delegated_mcp._PRINCIPAL_TOKEN.reset(principal_tok)  # noqa: SLF001
+        delegated_mcp._ENDPOINTS.reset(policy_tok)  # noqa: SLF001

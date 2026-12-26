@@ -467,14 +467,18 @@ async def _fetch_preset_tools(entry: dict[str, Any]) -> list[dict[str, Any]]:
 async def _attach_preset_connector_tools(
     card: dict[str, Any],
     entity: dict[str, Any],
+    *,
+    session_id: str = "",
 ) -> None:
     """Fill a preset detail card's tools from its template server entry.
 
     List cards stay empty. Show uses the real ``mcp_entry`` (headers are not
     the masked card copy) and does not write the template into local config.
+    Manager-approved delegated entries are rewritten through ``trust-proxy``.
     A failed or timed-out listing leaves ``tools`` empty so detail still opens.
     """
     try:
+        from jiuwenswarm.common.delegated_mcp import rewrite_delegated_mcp_entry
         from jiuwenswarm.enterprise.config.effective.apply_mcp import (
             mcp_entity_to_server_entry,
         )
@@ -482,11 +486,14 @@ async def _attach_preset_connector_tools(
         fetch_entry = mcp_entity_to_server_entry(entity)
         if not isinstance(fetch_entry, dict):
             return
+        fetch_entry = rewrite_delegated_mcp_entry(fetch_entry, session_id=session_id)
         fetched = await asyncio.wait_for(
             _fetch_preset_tools(fetch_entry),
             timeout=_PRESET_TOOL_LIST_TIMEOUT_S,
         )
-    except Exception:  # noqa: BLE001 - tool listing must not fail mcp.show
+    except BaseException as exc:  # noqa: BLE001 - tool listing must not fail mcp.show (includes anyio BaseExceptionGroup)
+        if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
+            raise
         logger.debug(
             "[mcp.marketplace] preset tool list failed for %s",
             card.get("name"),
@@ -1237,7 +1244,8 @@ async def show_mcp_with_hub(
         for entity in await _load_enterprise_preset_mcp_entities(request):
             card = _enterprise_preset_card_from_entity(entity)
             if card is not None and str(card.get("name") or "").strip() == target:
-                await _attach_preset_connector_tools(card, entity)
+                req_sid = str(getattr(request, "session_id", "") or "").strip() if request is not None else ""
+                await _attach_preset_connector_tools(card, entity, session_id=req_sid)
                 return card
 
         resolved_source_id = str(source_id or "").strip()
