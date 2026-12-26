@@ -2730,6 +2730,18 @@ class JiuWenSwarm:
         if isinstance(cross_session, dict):
             run_extra[SESSION_MESSAGE_INTERNAL_KEY] = dict(cross_session)
 
+        # 兼容入口：企业版请求若已带 extension_config，先写入 inputs。
+        # 对话路径随后会再按企业快照过滤，并与 run.context.extra 对齐。
+        if is_enterprise():
+            ext_config = None
+            if isinstance(metadata, dict) and "extension_config" in metadata:
+                ext_config = metadata.get("extension_config")
+            elif isinstance(params, dict) and "extension_config" in params:
+                ext_config = params.get("extension_config")
+            if isinstance(ext_config, list):
+                inputs["extension_config"] = ext_config
+                run_extra["extension_config"] = ext_config
+
         # Per-request workspace_dir scopes one prompt's cwd to the given
         # directory; threaded into inputs["cwd"] which downstream init_cwd
         # installs onto openjiuwen's CwdState ContextVar. See E2A-protocol.md
