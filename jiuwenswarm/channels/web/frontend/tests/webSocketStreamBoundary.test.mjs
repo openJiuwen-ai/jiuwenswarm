@@ -1307,3 +1307,44 @@ test('reconnect restores only the active heartbeat when the start was missed', a
     await connection.dispose();
   }
 });
+
+test('evolution_followup chat.final with final_mode append adds a separate bubble without overwriting main answer', async (context) => {
+  const sessionId = 'evo-append-session';
+  const connection = await mountConnection(context, [sessionId]);
+  try {
+    const reqId = 'req-evo-append';
+    // Simulate main answer streaming without an intervening chat.final yet.
+    await act(async () => {
+      connection.receive('chat.delta', {
+        session_id: sessionId,
+        request_id: reqId,
+        content: '主回答：6 个文件首行已汇总写入 summary.txt 并核对一致。',
+      });
+    });
+    assert.equal(connection.runtime().messages.length, 1);
+
+    // Self-check emits an append-mode evolution_followup chat.final.
+    await act(async () => {
+      connection.receive('chat.final', {
+        session_id: sessionId,
+        request_id: reqId,
+        content: '本次多文件汇总核对流程稳定可复用，是否沉淀为一个新 Skill？',
+        evolution_followup: true,
+        final_mode: 'append',
+        segment_id: `evo-followup-${reqId}`,
+      });
+    });
+
+    const assistantMessages = connection.runtime().messages.filter((m) => m.role === 'assistant');
+    assert.equal(assistantMessages.length, 2);
+    assert.equal(assistantMessages[0].content, '主回答：6 个文件首行已汇总写入 summary.txt 并核对一致。');
+    assert.equal(assistantMessages[0].isStreaming, false);
+    assert.equal(assistantMessages[1].content, '本次多文件汇总核对流程稳定可复用，是否沉淀为一个新 Skill？');
+    assert.notEqual(
+      connection.runtime().lastFinalReply,
+      '本次多文件汇总核对流程稳定可复用，是否沉淀为一个新 Skill？'
+    );
+  } finally {
+    await connection.dispose();
+  }
+});
