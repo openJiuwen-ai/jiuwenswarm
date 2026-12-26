@@ -126,20 +126,105 @@ def test_apply_skill_display_falls_back_to_builtin_source(monkeypatch, tmp_path,
             "description_en": "Create new skills in English.",
         },
     )
-    monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.skill.skill_manager.get_builtin_skills_dir",
-        lambda: builtin_dir,
-    )
-
-    meta = SkillManager._parse_skill_md(local / "SKILL.md")
+    manager = _init_manager(monkeypatch, skills_dir, builtin_dir)
+    manager._state["local_skills"] = []
+    manager._state["installed_plugins"] = [{"name": local.name, "marketplace": "builtin"}]
+    meta = manager._scan_one_skill_dir(local)
     assert meta is not None
-    SkillManager._apply_skill_display(meta, local)
 
     assert meta["description_zh"] == "创建、修改、优化和评估单智能体技能。"
     assert meta["description"] == (
         "Create new skills in English." if preferred_language == "en" else "创建、修改、优化和评估单智能体技能。"
     )
     assert meta["display_name"] == "Skill Creator"
+
+
+@pytest.mark.asyncio
+async def test_existing_enterprise_builtin_uses_catalog_display(monkeypatch, tmp_path, preferred_language):
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    name = "agent-group-creator"
+    builtin = tmp_path / "builtin"
+    catalog = builtin / "workswarm-builtin" / "references" / "capabilities"
+    source = _make_skill_dir(catalog, name, description="Original trigger")
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(skill_manager, "_ENTERPRISE_BUILTIN_AUTO_INSTALL", frozenset({name}))
+    monkeypatch.setattr(skill_manager, "get_builtin_skills_dir", lambda: builtin)
+    workspace = tmp_path / "workspace"
+    SkillManager(workspace_dir=str(workspace))
+    local = workspace / "skills" / name
+    original = (local / "SKILL.md").read_bytes()
+
+    # Only the packaged copy gains translations on upgrade.
+    (source / "skill_display.md").write_text(
+        "---\ndescription_en: Create a group\ndescription_zh: 创建专家团\n---\n", encoding="utf-8",
+    )
+    manager = SkillManager(workspace_dir=str(workspace))
+    expected = "Create a group" if preferred_language == "en" else "创建专家团"
+    listed = await manager.handle_skills_list({})
+    page = await manager.handle_skills_list_page({"query": expected})
+    detail = await manager.handle_skills_get({"name": name})
+    assert page["total"] == 1
+    for item in (next(s for s in listed["skills"] if s["name"] == name), page["skills"][0], detail):
+        assert item["name"] == name
+        assert item["description"] == expected
+        assert item["description_en"] == "Create a group"
+        assert item["description_zh"] == "创建专家团"
+    assert detail["content"].strip() == f"# {name}"
+    assert (local / "SKILL.md").read_bytes() == original
+    assert not (local / "skill_display.md").exists()
+
+    (local / "skill_display.md").write_text("---\ndescription_en: Custom\n---\n", encoding="utf-8")
+    detail = await manager.handle_skills_get({"name": name})
+    assert detail["description"] == ("Custom" if preferred_language == "en" else "Original trigger")
+    assert detail["description_zh"] == "Original trigger"
+
+    (local / "skill_display.md").write_text("", encoding="utf-8")
+    detail = await manager.handle_skills_get({"name": name})
+    assert detail["description"] == "Original trigger"
+    assert detail["description_en"] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", ["flat", "catalog"])
+@pytest.mark.parametrize("owner", [
+    "unregistered", "frontmatter", "local", "user", "prebuilt", "other_dir", "conflict", "replaced",
+])
+async def test_same_name_does_not_grant_builtin_display(monkeypatch, tmp_path, config_file, layout, owner):
+    name = "plugin-creator"
+    builtin = tmp_path / "builtin"
+    root = builtin if layout == "flat" else builtin / "workswarm-builtin" / "references" / "capabilities"
+    _make_skill_dir(root, name, description="Same trigger", display={
+        "description_en": "Packaged description", "display_name_en": "Packaged name",
+    })
+    manager = _init_manager(monkeypatch, tmp_path / "skills", builtin)
+    local = _make_skill_dir(tmp_path / "skills", name, description="Same trigger")
+    record = {"name": name, "source_type": "builtin", "entity_dir": name}
+    if owner == "frontmatter":
+        # Frontmatter cannot establish installation provenance.
+        (local / "SKILL.md").write_text(
+            "---\nname: plugin-creator\nsource_type: builtin\ndescription: Same trigger\n---\n", encoding="utf-8",
+        )
+    elif owner != "unregistered":
+        manager._state["installed_plugins"] = [record]
+        if owner == "local":
+            manager._state["local_skills"] = [{"name": name, "source": "local"}]
+        elif owner in {"user", "prebuilt"}:
+            record.update(source_type=owner, marketplace="builtin")
+        elif owner == "other_dir":
+            record["entity_dir"] = "different"
+        elif owner == "conflict":
+            manager._state["installed_plugins"].append({"name": name, "source_type": "user"})
+        elif owner == "replaced":
+            with (local / "SKILL.md").open("a", encoding="utf-8") as stream:
+                stream.write("My custom instructions\n")
+
+    for item in (manager._scan_one_skill_dir(local), await manager.handle_skills_get({"name": name})):
+        assert "workspace_display" not in item
+        assert item["display_name"] == name
+        assert item["description"] == "Same trigger"
+        assert item["description_en"] == ""
+        assert item["display_name_en"] == ""
 
 
 def test_scan_local_skills_includes_display_fields(monkeypatch, tmp_path, preferred_language):
