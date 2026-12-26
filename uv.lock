@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11, <3.14"
 resolution-markers = [
     "python_full_version >= '3.13' and sys_platform == 'win32'",
@@ -3557,7 +3557,7 @@ wheels = [
 [[package]]
 name = "openjiuwen"
 version = "0.1.16"
-source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=dev-stable#809430bbae06203ca2a873fbe53d340dd3f2088d" }
+source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=dev-stable#1cc4eff55125fa7b42f0cc612908edcf23f9497d" }
 dependencies = [
     { name = "agentdescent" },
     { name = "aiofiles" },

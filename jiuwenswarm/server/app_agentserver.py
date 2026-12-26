@@ -619,6 +619,12 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
     )
 
     await start_configured_runtime_resources()
+    try:
+        from jiuwenswarm.extensions_v2.assembly import install_extensions
+
+        await install_extensions(server)
+    except Exception:  # noqa: BLE001 - extensions must not block chat startup
+        logger.exception("[AgentServer] extensions v2 install failed")
     if link_mtls.enforced:
         await server.start(listen=False)
     else:
@@ -771,6 +777,12 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[AgentServer] HTTP 入口关闭失败: %s", exc)
         await server.stop()
+        try:
+            from jiuwenswarm.extensions_v2.assembly import shutdown_extensions
+
+            await shutdown_extensions()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[AgentServer] extensions v2 shutdown failed: %s", exc)
         # jiuwenbox 关停顺序: 先 DELETE 远端沙箱, 再停 box-server 子进程。
         # shutdown_jiuwenbox_sandboxes 是 HTTP DELETE 给 box-server (清本进程 provider
         # 缓存里的 sandbox_id), 必须 box-server 还活着才能响应; 故它在 runner.stop()
