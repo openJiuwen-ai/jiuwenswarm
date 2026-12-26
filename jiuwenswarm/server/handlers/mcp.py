@@ -174,8 +174,12 @@ async def _collect_mcp_server_tools(
                 for sid, res in getattr(tool_mgr, "_mcp_server_resources", {}).items():
                     if getattr(res.config, "server_name", "") == name:
                         server_ids.append(sid)
+            from jiuwenswarm.common.mcp_config import (
+                filter_mcp_server_ids_for_current_tenant,
+            )
+
             seen_tool_names: set[str] = set()
-            for sid in server_ids:
+            for sid in filter_mcp_server_ids_for_current_tenant(server_ids):
                 for _tid in tool_mgr.get_mcp_tool_ids(sid):
                     _t = getattr(tool_mgr, "_tools", {}).get(_tid)
                     if _t is not None and hasattr(_t, "card"):
@@ -1118,8 +1122,12 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
                         for sid, res in getattr(tool_mgr, "_mcp_server_resources", {}).items():
                             if getattr(res.config, "server_name", "") == name:
                                 server_ids.append(sid)
+                    from jiuwenswarm.common.mcp_config import (
+                        filter_mcp_server_ids_for_current_tenant,
+                    )
+
                     seen_tool_names: set[str] = set()
-                    for sid in server_ids:
+                    for sid in filter_mcp_server_ids_for_current_tenant(server_ids):
                         tool_ids = tool_mgr.get_mcp_tool_ids(sid)
                         for tid in tool_ids:
                             tool = getattr(tool_mgr, "_tools", {}).get(tid)

@@ -19,6 +19,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
+from jiuwenswarm.common.edition import (
+    register_tenant_key_provider as _register_tenant_key_provider,
+)
+
 _TENANT_KEY_CV: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "tenant_key", default=None
 )
@@ -196,3 +200,6 @@ class TenantContext:
         _TENANT_GROUP_ID_CV.set("")
         _TENANT_BOT_ID_CV.set("")
         _TENANT_USER_ID_CV.set("")
+
+
+_register_tenant_key_provider(TenantContext.current_tenant_key)
