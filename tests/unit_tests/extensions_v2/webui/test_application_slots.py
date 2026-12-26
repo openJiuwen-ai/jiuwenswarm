@@ -551,6 +551,22 @@ def test_task_mode_menu_and_main_root_validation() -> None:
     )
     assert validate_request(UiRenderInput(target=menu_target, root=ok_item)).ok is True
     assert validate_request(
+        UiRenderInput(
+            target=menu_target,
+            root=RenderNode(
+                "ModeItem",
+                {"title": "Quick Analysis", "openPage": False},
+                events={"ui.click": {"id": "mode.select"}},
+            ),
+        )
+    ).ok is True
+    assert validate_request(
+        UiRenderInput(
+            target=menu_target,
+            root=RenderNode("ModeItem", {"title": "Quick Analysis", "openPage": "no"}),
+        )
+    ).ok is False
+    assert validate_request(
         UiRenderInput(target=menu_target, root=RenderNode("Button", {"value": "数据分析"}))
     ).ok is False
     assert validate_request(UiRenderInput(target=other_target, root=ok_item)).ok is False

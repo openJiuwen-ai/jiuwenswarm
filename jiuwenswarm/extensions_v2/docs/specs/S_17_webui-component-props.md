@@ -122,13 +122,13 @@ Tabs 隐藏页签的节点也计入整树预算。更小的组件字段限制优
 | Form.Item | 见第 4.23 节 | 无名项用于布局；具名项在表单内绑定一个直接子控件 |
 | MediaSurface | 不允许 | Gateway 应用背景使用；只能作为树根 |
 | ApplicationSurface | 不允许 | Gateway 应用形态与 WebUI 域（浏览器里运行的页内包）使用；只能作为 application.presentation 的树根 |
-| ModeItem | 不允许 | 只能作为 task.mode.menu 的树根；由宿主模式菜单直接渲染标题、副标题、图标与勾选态 |
+| ModeItem | 不允许 | 只能作为 task.mode.menu 的树根；由宿主模式菜单直接渲染标题、副标题、图标与勾选态；openPage（可选布尔，默认 true）为 false 时选中后保留原生聊天页而不打开 task.mode.main |
 | MenuItem | 不允许 | 只能作为 application.menu 的树根；由宿主侧栏直接渲染标题、图标、排序、禁用态与可选主页面跳转（支持 `opensMainPage`、`menuPolicy` 与纯 JSON `extra` 透传） |
 | Tabs | 不允许 | 内容必须放在 items[].children |
 | 其余已实现组件 | 不允许 | 包括 Button、Text、Iframe、文件组件和媒体组件 |
 
-页内插件必须在清单中显式声明输入区视图的 `scope`。输入框下方的 `conversation.input.below` 在新会话欢迎页使用 `draft`，在已有会话中使用 `session`。工作栏右侧的 `conversation.input.footer.actions` 仅在新会话工作栏显示时挂载，作用域为 `draft`。显示名额见[槽位目录](../../../resources/extensions_v2/webui/slots.json)。
-草稿只在当前页面内生效，`ops.page.sessionId` 为 `undefined`。插件可用 `ops.page.workMode` 决定内容。仅输入框下方的草稿视图可调用 `ops.conversationInput.setDraft(text)` 用纯文本（字符串，最多 32768 个 UTF-16 码元）替换输入框内容，同时清空已选技能和技能位置，保留附件，不发送消息。输入框尚未挂载时调用不产生效果，已失效的调用会被拒绝。草稿不接收服务端帧，也不向服务端发送就绪通知。
+页内插件必须在清单中显式声明输入区视图的 `scope`。输入框下方的 `conversation.input.below` 和模型选择器左侧的 `conversation.input.model.before` 在新会话欢迎页使用 `draft`，在已有会话中使用 `session`。工作栏右侧的 `conversation.input.footer.actions` 仅在新会话工作栏显示时挂载，作用域为 `draft`。显示名额见[槽位目录](../../../resources/extensions_v2/webui/slots.json)。
+草稿只在当前页面内生效，`ops.page.sessionId` 为 `undefined`。插件可用 `ops.page.workMode` 决定内容。仅输入框下方与模型选择器左侧的草稿视图可调用 `ops.conversationInput.setDraft(text)` 用纯文本（字符串，最多 32768 个 UTF-16 码元）替换输入框内容，同时清空已选技能和技能位置，保留附件，不发送消息。输入框尚未挂载时调用不产生效果，已失效的调用会被拒绝。草稿不接收服务端帧，也不向服务端发送就绪通知。
 
 页内插件可在会话列表标题前后使用 `conversation.list.item.prefix` 和 `conversation.list.item.suffix`。
 每处显示一个 Icon 或关闭预览的 Image，禁止绑定交互。会话行上下文与布局见[页面组合](../../../channels/web/frontend/src/features/webui/docs/specs/S_03_page-composition.md)。
@@ -136,7 +136,7 @@ Tabs 隐藏页签的节点也计入整树预算。更小的组件字段限制优
 Panel / Iframe / ModeItem / MenuItem 只能作为允许其使用的槽位的树根。
 `conversation.panel.right` 的根白名单为 Panel / Iframe，二者的 title 同时作为右侧页签名称，可选的 icon 作为页签图标。
 `application.menu` 只接受 MenuItem 根（`strictRoot`），由 `SessionSidebar` 通过 `useApplicationMenu` 与原生导航项按 `order` 统一排序并折叠溢出；字段含必填 `title`（`LocalizedText`，UTF-8 ≤ 200 字节）与 `icon`（`WEBUI_ICON_NAMES` 白名单），可选 `order`（整数 `[-10000, 10000]`，默认 `1000`）、`disabled`（默认 `false`）、`opensMainPage`（默认 `true`）、`menuPolicy` 与纯 JSON `extra`，支持可选 `ui.click` 事件（无 data）。`menuPolicy` 可包含 `enableOverflow`（布尔值，默认取宿主 `false`，仅插件显式开启后折叠“更多”）、`maxVisible`（整数 `[1, 20]`，默认取宿主 `8`）、`orderOverrides`（`[{ builtin, order }]`，用于覆盖原生项排序，项内 `builtin` 唯一、非空且不含首尾空白、UTF-8 ≤ 200 字节、不得为 `__proto__`/`constructor`/`prototype`，`order` 为整数 `[-10000, 10000]`）和 `priority`（整数 `[-10000, 10000]`，默认 `0`，数值越大越优先）。多个 `MenuItem` 冲突时，`enableOverflow`、`maxVisible` 与 `orderOverrides` 同 `builtin` 键均按 `priority` 降序裁决，同优先级按 `(packageId, instanceKey, entry.key)` 字典升序取第一个声明该字段的有效 `MenuItem`。
-`task.mode.menu` 只接受 ModeItem 根，点击后按同包同 `instanceKey` 打开 `task.mode.main` 并派发可选的 `ui.click`。
+`task.mode.menu` 只接受 ModeItem 根，点击后派发可选的 `ui.click`；`openPage` 默认 true 时以同包同 `instanceKey` 打开 `task.mode.main`，为 false 时保留原生聊天页并保持该模式选中。
 `application.menu.main`、`task.function.main` 和 `task.mode.main` 允许 Iframe 专用根，也允许普通组件树。
 `application.menu`、`application.menu.main`、`task.function`、`task.function.main`、`task.mode.menu` 与 `task.mode.main` 使用应用作用域，按当前 Web 连接隔离，不携带 `session_id`；
 空对话也可挂载，切换会话不重新挂载入口、不改变实例归属或关闭已打开的页面。入口与页面共享包和实例标识。

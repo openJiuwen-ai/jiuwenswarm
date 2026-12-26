@@ -114,6 +114,7 @@ const modules = await Promise.all([
   vite.ssrLoadModule('/src/stores/sessionStore.ts'),
   vite.ssrLoadModule('/src/stores/workspaceStore.ts'),
   vite.ssrLoadModule('/src/stores/authStore.ts'),
+  vite.ssrLoadModule('/src/stores/acpSessionStore.ts'),
   vite.ssrLoadModule('/src/services/webClient.ts'),
 ]);
 
@@ -135,6 +136,7 @@ const [
   { useSessionStore },
   { useWorkspaceStore },
   { useAuthStore },
+  { useAcpSessionStore },
   { webClient },
 ] = modules;
 
@@ -168,7 +170,7 @@ async function withWebUI(run) {
   }
 }
 
-test('InputArea mounts session-scoped conversation.input.model.before left of model selector in active sessions', async () => {
+test('InputArea mounts conversation.input.model.before in draft homepage and active sessions', async () => {
   const stores = [useChatStore, useSessionStore, useWorkspaceStore, useAuthStore];
   const previous = stores.map((store) => store.getState());
   const originalRequest = webClient.request;
@@ -219,19 +221,35 @@ test('InputArea mounts session-scoped conversation.input.model.before left of mo
         });
       };
 
-      // New conversation: sessionId in WebUISlotProvider is null, so session-scoped slot does not dispatch ui.ready.
+      // New conversation: sessionId in WebUISlotProvider is null, so the slot mounts in draft scope on the browser side.
       await renderForSession(null);
 
       const newConvReady = transport.dispatches.find(
         (d) => d.event === 'ui.ready' && d.target.slotId === 'conversation.input.model.before',
       );
-      assert.equal(newConvReady, undefined, 'session-scoped slot must not dispatch ui.ready without a sessionId');
+      assert.equal(newConvReady, undefined, 'draft-scoped slot must not dispatch a service ui.ready');
+      assert.equal(
+        runtime.getScopeSnapshot('', 'conversation.input.model.before').mounted,
+        true,
+        'new conversation homepage must mount conversation.input.model.before in draft scope',
+      );
 
       // Active conversation: session-scoped slot dispatches ui.ready with sessionId and renders left of model selector.
       useChatStore.getState().ensureRuntime('sess-active');
       useSessionStore.getState().ensureRuntime('sess-active');
       useChatStore.getState().setActiveSessionId('sess-active');
       await renderForSession('sess-active');
+
+      assert.equal(
+        runtime.getScopeSnapshot('', 'conversation.input.model.before').mounted,
+        false,
+        'draft slot must unmount after leaving the new conversation homepage',
+      );
+      assert.equal(
+        runtime.getScopeSnapshot('sess-active', 'conversation.input.model.before').mounted,
+        true,
+        'active session must mount the slot in session scope',
+      );
 
       const ready = transport.dispatches.find(
         (d) => d.event === 'ui.ready' && d.target.slotId === 'conversation.input.model.before',
@@ -571,6 +589,125 @@ test('ConversationSidebar renders ModeItem with native mode-menu DOM, links head
       await act(async () => workBtn.click());
       await renderHost();
       assert.equal(newCalls, 1, 'selecting current built-in mode while in plugin mode must return to chat');
+      assert.equal(document.querySelector('[data-testid="multi-session-work-mode-label"]')?.textContent, '工作');
+    });
+  } finally {
+    useWorkspaceStore.setState(previousWorkspace, true);
+    delete window.__JIUWENSWARM_EDITION__;
+    localStorage.clear();
+  }
+});
+
+test('ConversationSidebar keeps native chat when ModeItem declares openPage false', async () => {
+  const previousWorkspace = useWorkspaceStore.getState();
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  useWorkspaceStore.setState({ workMode: 'work', projects: [], pinnedSessions: [], loadProjects: async () => true });
+
+  try {
+    await withWebUI(async ({ transport, runtime, registry, root }) => {
+      let activePage = null;
+      let selectedMode = null;
+      let newCalls = 0;
+
+      const renderHost = async () => {
+        await act(async () => {
+          root.render(
+            createElement(
+              I18nextProvider,
+              { i18n },
+              createElement(
+                WebUIProvider,
+                { runtime, registry },
+                createElement(
+                  WebUISlotProvider,
+                  {
+                    sessionId: null,
+                    activePage,
+                    selectedMode,
+                    onSelectMode: (next) => {
+                      selectedMode = next;
+                    },
+                    onOpenPage: (target) => {
+                      activePage = target;
+                    },
+                  },
+                  createElement(ConversationSidebar, {
+                    activeSessionId: null,
+                    onNew: () => {
+                      newCalls += 1;
+                    },
+                    onSelect: noop,
+                    onOpenCron: noop,
+                    isCronActive: false,
+                    peek: false,
+                  }),
+                  activePage ? createElement(WebUIPageHost, { target: activePage }) : null,
+                ),
+              ),
+            ),
+          );
+        });
+      };
+
+      await renderHost();
+      await act(async () => {
+        transport.injectRenderFrame({
+          target: {
+            scope: 'application',
+            slot_id: 'task.mode.menu',
+            package_id: 'pkg.dataswarm',
+            instance_key: 'data-analysis',
+          },
+          schema_version: 1,
+          revision: 1,
+          mode: 'replace',
+          root: {
+            component: 'ModeItem',
+            props: {
+              title: { zh: '数据分析', en: 'Data Analysis' },
+              icon: 'database',
+              openPage: false,
+            },
+            events: { 'ui.click': { id: 'mode.dataswarm' } },
+          },
+        });
+      });
+
+      const trigger = document.querySelector('[data-testid="multi-session-work-mode-trigger"]');
+      await act(async () => trigger.click());
+      const pluginBtn = document.querySelector('[data-testid="multi-session-work-mode-menu-plugin"]');
+      await act(async () => pluginBtn.click());
+      await renderHost();
+
+      assert.equal(activePage, null, 'openPage false must not open task.mode.main');
+      assert.deepEqual(selectedMode, {
+        sessionId: '',
+        packageId: 'pkg.dataswarm',
+        instanceKey: 'data-analysis',
+      });
+      assert.equal(newCalls, 0, 'selecting a native-chat custom mode must not leave the current view');
+      assert.equal(
+        transport.dispatches.filter((d) => d.event === 'ui.ready' && d.target.slotId === 'task.mode.main').length,
+        0,
+        'native-chat custom mode must not request task.mode.main',
+      );
+      assert.ok(
+        transport.dispatches.find((d) => d.event === 'ui.click' && d.target.slotId === 'task.mode.menu'),
+        'selecting native-chat custom mode still dispatches ui.click',
+      );
+      assert.equal(document.querySelector('[data-testid="multi-session-work-mode-label"]')?.textContent, '数据分析');
+
+      const triggerAfterSelect = document.querySelector('[data-testid="multi-session-work-mode-trigger"]');
+      await act(async () => triggerAfterSelect.click());
+      const activePluginBtn = document.querySelector('[data-testid="multi-session-work-mode-menu-plugin"]');
+      const workBtn = document.querySelector('[data-testid="multi-session-work-mode-menu-work"]');
+      assert.equal(activePluginBtn?.getAttribute('aria-checked'), 'true');
+      assert.equal(workBtn?.getAttribute('aria-checked'), 'false');
+
+      await act(async () => workBtn.click());
+      await renderHost();
+      assert.equal(selectedMode, null, 'switching back to a built-in mode clears the custom mode selection');
+      assert.equal(newCalls, 1, 'switching from native-chat custom mode returns to a new native chat');
       assert.equal(document.querySelector('[data-testid="multi-session-work-mode-label"]')?.textContent, '工作');
     });
   } finally {
@@ -1033,6 +1170,174 @@ test('ConversationSidebar keeps task.mode.main open while the mode menu slot rel
       assert.equal(closeCalls, 1, 'losing the ModeItem after reload should still close the plugin page');
     });
   } finally {
+    useWorkspaceStore.setState(previousWorkspace, true);
+    delete window.__JIUWENSWARM_EDITION__;
+    localStorage.clear();
+  }
+});
+
+test('ConversationSidebar hides active selection without dropping the real active session id', async () => {
+  const previousWorkspace = useWorkspaceStore.getState();
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  const session = {
+    session_id: 'sess-active',
+    title: '会话 A',
+    created_at: '2026-12-01T00:00:00.000Z',
+    updated_at: '2026-12-01T00:00:00.000Z',
+    pinned: true,
+  };
+  useWorkspaceStore.setState({
+    workMode: 'work',
+    projects: [],
+    pinnedSessions: [session],
+    loadProjects: async () => true,
+  });
+
+  try {
+    await withWebUI(async ({ runtime, registry, root }) => {
+      const renderSidebar = async (hideActiveSessionSelection) => {
+        await act(async () => {
+          root.render(
+            createElement(
+              I18nextProvider,
+              { i18n },
+              createElement(
+                WebUIProvider,
+                { runtime, registry },
+                createElement(
+                  WebUISlotProvider,
+                  { sessionId: 'sess-active' },
+                  createElement(ConversationSidebar, {
+                    activeSessionId: 'sess-active',
+                    hideActiveSessionSelection,
+                    onNew: noop,
+                    onSelect: noop,
+                    onOpenCron: noop,
+                    isCronActive: false,
+                    peek: false,
+                  }),
+                ),
+              ),
+            ),
+          );
+        });
+      };
+
+      await renderSidebar(true);
+      const hiddenItem = document.querySelector('[data-variant="sess-active"]');
+      assert.ok(hiddenItem, 'active session should still be listed');
+      assert.equal(hiddenItem.classList.contains('is-active'), false, 'plugin page must hide list selection');
+
+      await renderSidebar(false);
+      const activeItem = document.querySelector('[data-variant="sess-active"]');
+      assert.ok(activeItem.classList.contains('is-active'), 'normal chat page keeps list selection');
+    });
+  } finally {
+    useWorkspaceStore.setState(previousWorkspace, true);
+    delete window.__JIUWENSWARM_EDITION__;
+    localStorage.clear();
+  }
+});
+
+test('ConversationSidebar waits for navigation confirmation before selecting a plugin mode', async () => {
+  const previousWorkspace = useWorkspaceStore.getState();
+  const previousAcpState = useAcpSessionStore.getState();
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  useWorkspaceStore.setState({ workMode: 'work', projects: [], pinnedSessions: [], loadProjects: async () => true });
+  useAcpSessionStore.setState({ active: true, enabled: false, load: async () => {} });
+
+  try {
+    await withWebUI(async ({ transport, runtime, registry, root }) => {
+      let allowOpen = false;
+      let openPageCalls = 0;
+      let selectedMode = null;
+
+      const renderHost = async () => {
+        await act(async () => {
+          root.render(
+            createElement(
+              I18nextProvider,
+              { i18n },
+              createElement(
+                WebUIProvider,
+                { runtime, registry },
+                createElement(
+                  WebUISlotProvider,
+                  {
+                    sessionId: null,
+                    selectedMode,
+                    onSelectMode: (next) => {
+                      selectedMode = next;
+                    },
+                    onOpenPage: () => {
+                      openPageCalls += 1;
+                      return allowOpen;
+                    },
+                  },
+                  createElement(ConversationSidebar, {
+                    activeSessionId: null,
+                    onNew: noop,
+                    onSelect: noop,
+                    onOpenCron: noop,
+                    isCronActive: false,
+                    peek: false,
+                  }),
+                ),
+              ),
+            ),
+          );
+        });
+      };
+
+      await renderHost();
+      await act(async () => {
+        transport.injectRenderFrame({
+          target: {
+            scope: 'application',
+            slot_id: 'task.mode.menu',
+            package_id: 'pkg.dataswarm',
+            instance_key: 'data-analysis',
+          },
+          schema_version: 1,
+          revision: 1,
+          mode: 'replace',
+          root: {
+            component: 'ModeItem',
+            props: { title: { zh: '数据分析', en: 'Data Analysis' } },
+            events: { 'ui.click': { id: 'mode.dataswarm' } },
+          },
+        });
+      });
+
+      const clickPluginMode = async () => {
+        const trigger = document.querySelector('[data-testid="multi-session-work-mode-trigger"]');
+        await act(async () => trigger.click());
+        const pluginBtn = document.querySelector('[data-testid="multi-session-work-mode-menu-plugin"]');
+        await act(async () => pluginBtn.click());
+      };
+
+      await clickPluginMode();
+      assert.equal(openPageCalls, 1);
+      assert.equal(
+        transport.dispatches.filter((d) => d.event === 'ui.click' && d.target.slotId === 'task.mode.menu').length,
+        0,
+        'cancelled navigation must not dispatch ui.click',
+      );
+      assert.equal(useAcpSessionStore.getState().active, true, 'cancelled navigation must keep ACP selection');
+      assert.equal(selectedMode, null);
+
+      allowOpen = true;
+      await clickPluginMode();
+      assert.equal(openPageCalls, 2);
+      assert.equal(
+        transport.dispatches.filter((d) => d.event === 'ui.click' && d.target.slotId === 'task.mode.menu').length,
+        1,
+        'confirmed navigation dispatches ui.click once',
+      );
+      assert.equal(useAcpSessionStore.getState().active, false, 'confirmed navigation clears ACP selection');
+    });
+  } finally {
+    useAcpSessionStore.setState(previousAcpState, true);
     useWorkspaceStore.setState(previousWorkspace, true);
     delete window.__JIUWENSWARM_EDITION__;
     localStorage.clear();
