@@ -34,6 +34,17 @@ test('cron failed final is not spoken', () => {
   assert.equal(shouldSpeakCronFinal({ is_placeholder: false, status: ' FAILED ' }), false);
 });
 
+test('cron skipped final is not spoken', () => {
+  // skipped 是 CRON_TERMINAL_STATUSES 里的终态，其 final 也可能是占位/说明文本。
+  assert.equal(shouldSpeakCronFinal({ is_placeholder: false, status: 'skipped' }), false);
+  assert.equal(shouldSpeakCronFinal({ is_placeholder: false, status: ' SKIPPED ' }), false);
+});
+
+test('non-terminal cron status final is not spoken', () => {
+  assert.equal(shouldSpeakCronFinal({ is_placeholder: false, status: 'running' }), false);
+  assert.equal(shouldSpeakCronFinal({ is_placeholder: false, status: 'awaiting_approval' }), false);
+});
+
 test('cron placeholder final is not spoken', () => {
   assert.equal(shouldSpeakCronFinal({ is_placeholder: true, status: 'succeeded' }), false);
   assert.equal(shouldSpeakCronFinal({ is_placeholder: true }), false);
