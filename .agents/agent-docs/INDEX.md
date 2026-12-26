@@ -109,6 +109,7 @@ generated: true
 | [jiuwenswarm/server/runtime/marketplace](#module-jiuwenswarm-server-runtime-marketplace) |
 | [jiuwenswarm/server/runtime/mcp](#module-jiuwenswarm-server-runtime-mcp) |
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
+| [jiuwenswarm/server/runtime/session/kv_cache](#module-jiuwenswarm-server-runtime-session-kv_cache) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
@@ -465,6 +466,9 @@ generated: true
 | [F_20261210_1135_eval-mode-assembly-trim](features/F_20261210_1135_eval-mode-assembly-trim.md) | F | 评测模式装配裁剪（复用 JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY） | kdgmpw | 无独立 D：按用户确认的三项决策实施：复用 JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY、激进裁剪、三模式覆盖；无独立设计文档。 |
 | [F_20261216_1439_normal-file-tools](features/F_20261216_1439_normal-file-tools.md) | F | normal 补充文件编辑与搜索工具 | MengHan18 | 无独立 D：用户明确授权在最新 releases/0.2.10 的 normal 模式补充四个现有文件工具，不另建方案。 |
 | [B_20261209_1932_session_startup_latency](bugfix/jiuwenswarm/B_20261209_1932_session_startup_latency.md) | B | Work、Code、Minimal 新会话首条消息的前处理耗时 | kdgmpw | 无独立 D：根据本地首条消息性能分析和用户明确的开发任务实施局部修复。 |
+| [B_20261221_2256_normal-stream-timeout-retry](bugfix/jiuwenswarm/agents/harness/minimal/B_20261221_2256_normal-stream-timeout-retry.md) | B | Normal 流式响应超时与重试缺失 | MengHan18 | 无独立 D：基于 Normal 现有运行契约与 Core 流式超时及重试能力的局部修复。 |
+| [B_20261222_1100_eval-session-kv-cache-release](bugfix/jiuwenswarm/runtime/B_20261222_1100_eval-session-kv-cache-release.md) | B | 一次性评测会话缺少 KV Cache 终态释放 | MengHan18 | 无独立 D：补齐现有一次性评测会话的终态资源释放，复用 Runtime 会话生命周期参与者契约。 |
+| [B_20261223_1636_normal-tool-feedback](bugfix/jiuwenswarm/agents/harness/minimal/B_20261223_1636_normal-tool-feedback.md) | B | 减少 Normal 重复命令并明确文件编辑前置条件 | MengHan18 | 无独立 D：用户已确认按一体机 A 版时间线迁移工具行为，沿用本修复记录，无独立设计。 |
 
 <a id="module-jiuwenswarm-agents-harness-team"></a>
 
@@ -798,6 +802,7 @@ generated: true
 | [B_20261203_1615_rea-linux-runtime-and-entry](bugfix/jiuwenswarm/common/B_20261203_1615_rea-linux-runtime-and-entry.md) | B | REA 在 Linux 使用兼容的受管 Node 运行时并隐藏未验证入口 | zhongxiaotian | 无独立 D：小范围修复现有 REA 安装清单、宿主平台配置契约与入口可见性，无独立设计。 |
 | [B_20261209_1932_session_startup_latency](bugfix/jiuwenswarm/B_20261209_1932_session_startup_latency.md) | B | Work、Code、Minimal 新会话首条消息的前处理耗时 | kdgmpw | 无独立 D：根据本地首条消息性能分析和用户明确的开发任务实施局部修复。 |
 | [B_20261218_1115_litellm-agent-id-spend-attribution](bugfix/jiuwenswarm/common/B_20261218_1115_litellm-agent-id-spend-attribution.md) | B | 一体机模型调用未携带 agent_id，LiteLLM 消费日志无法按产品线归因 | liangfuqi | 无独立 D：仅在一体机的 LiteLLM 请求体上补齐归因字段，不改模型选择、路由、计费与请求参数语义；无独立设计。 |
+| [B_20261221_2256_normal-stream-timeout-retry](bugfix/jiuwenswarm/agents/harness/minimal/B_20261221_2256_normal-stream-timeout-retry.md) | B | Normal 流式响应超时与重试缺失 | MengHan18 | 无独立 D：基于 Normal 现有运行契约与 Core 流式超时及重试能力的局部修复。 |
 | [B_20261223_1439_workspace-secrets](bugfix/jiuwenswarm/server/runtime/B_20261223_1439_workspace-secrets.md) | B | 修复市场发布密钥明文存储与 MCP 凭据弱密钥问题 | kdgmpw | 无独立 D：用户确认方案 A，参照 GitCode PR 13020、13021，未单独立项设计。 |
 | [S_01_affinity-settings](specs/jiuwenswarm/common/kv_cache_affinity_config/S_01_affinity-settings.md) | S | 算力亲和设置与模型能力契约 | MengHan18 | — |
 | [S_01_builtin-catalog](specs/jiuwenswarm/server/runtime/skill/builtin-catalog.md) | S | 内置能力目录规约 | kdgmpw | — |
@@ -1073,6 +1078,7 @@ generated: true
 | [B_20261130_1225_team-worker-interruption](bugfix/jiuwenswarm/runtime/B_20261130_1225_team-worker-interruption.md) | B | Worker 退出后 Team 运行展示与停止确认收尾 | 刘瑜 | 无独立 D：修正既有中断、停止确认与快照可用性契约，不新增自动任务重放设计。 |
 | [B_20261207_0902_swarm-request-latency](bugfix/jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 | [B_20261209_1932_session_startup_latency](bugfix/jiuwenswarm/B_20261209_1932_session_startup_latency.md) | B | Work、Code、Minimal 新会话首条消息的前处理耗时 | kdgmpw | 无独立 D：根据本地首条消息性能分析和用户明确的开发任务实施局部修复。 |
+| [B_20261222_1100_eval-session-kv-cache-release](bugfix/jiuwenswarm/runtime/B_20261222_1100_eval-session-kv-cache-release.md) | B | 一次性评测会话缺少 KV Cache 终态释放 | MengHan18 | 无独立 D：补齐现有一次性评测会话的终态资源释放，复用 Runtime 会话生命周期参与者契约。 |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 | [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
 
@@ -1239,6 +1245,8 @@ generated: true
 | [B_20261201_2001_code-capability-search](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261201_2001_code-capability-search.md) | B | Code 会话能力检索的恢复与热重载 | lin-xiaoyu | 无独立 D：依据对话中确认的修复方案与现有 Symphony 会话冻结约定，无独立设计文档。 |
 | [B_20261203_0854_team-reply-history](bugfix/jiuwenswarm/server/B_20261203_0854_team-reply-history.md) | B | 修复集群模式历史恢复丢失轮内回复 | kdgmpw | 无独立 D：沿用既有模型调用和历史恢复协议，补齐团队回复的分段身份。 |
 | [B_20261209_1932_session_startup_latency](bugfix/jiuwenswarm/B_20261209_1932_session_startup_latency.md) | B | Work、Code、Minimal 新会话首条消息的前处理耗时 | kdgmpw | 无独立 D：根据本地首条消息性能分析和用户明确的开发任务实施局部修复。 |
+| [B_20261222_1519_normal-eval-kvc-binding](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261222_1519_normal-eval-kvc-binding.md) | B | Normal 评测会话未登记推理模型，结束时可能漏发缓存清理请求 | MengHan18 | 无独立 D：补齐现有 Normal 评测会话的 KV Cache 释放链路，沿用已有配置和协议。 |
+| [B_20261223_1636_normal-tool-feedback](bugfix/jiuwenswarm/agents/harness/minimal/B_20261223_1636_normal-tool-feedback.md) | B | 减少 Normal 重复命令并明确文件编辑前置条件 | MengHan18 | 无独立 D：用户已确认按一体机 A 版时间线迁移工具行为，沿用本修复记录，无独立设计。 |
 | [S_01_app-agent-interaction](specs/mcpApps/S_01_app-agent-interaction.md) | S | MCP App 到 Agent 交互规约 | LI Jinyang | — |
 | [S_01_multimodal-tool-loading](specs/jiuwenswarm/server/runtime/agent_adapter/S_01_multimodal-tool-loading.md) | S | Work / Code 多模态工具加载契约 | 待确认 | — |
 | [S_01_team-goal-config](specs/jiuwenswarm/agents/harness/team/S_01_team-goal-config.md) | S | Swarm 团队 Goal 配置契约 | alan_cheng | — |
@@ -1319,6 +1327,14 @@ generated: true
 | [B_20261221_2128_cron-failure-duplicate-history](bugfix/jiuwenswarm/server/runtime/session/B_20261221_2128_cron-failure-duplicate-history.md) | B | 定时任务失败补写重复写入 chat.error 与 chat.request_completed | liangfuqi | 无独立 D：修复现有错误历史去重契约在 EventBus 平台写入路径的缺口，并补充失败类 completion 的请求级去重，无独立设计文档。 |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 | [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
+
+<a id="module-jiuwenswarm-server-runtime-session-kv_cache"></a>
+
+## jiuwenswarm/server/runtime/session/kv_cache
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261222_1519_normal-eval-kvc-binding](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261222_1519_normal-eval-kvc-binding.md) | B | Normal 评测会话未登记推理模型，结束时可能漏发缓存清理请求 | MengHan18 | 无独立 D：补齐现有 Normal 评测会话的 KV Cache 释放链路，沿用已有配置和协议。 |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
 

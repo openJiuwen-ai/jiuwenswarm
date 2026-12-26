@@ -224,6 +224,7 @@ models:
         # endpoint_profile：仅 OpenAI 协议生效的端点方言；Anthropic 时忽略。
         endpoint_profile: ${ENDPOINT_PROFILE:-openai}
         timeout: 1800
+        stream_idle_timeout: 300
         verify_ssl: false
         custom_headers: {}
       model_config_obj: {}

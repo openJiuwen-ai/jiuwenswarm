@@ -2213,9 +2213,11 @@ class AgentRuntime:
         prepare_request(request)
         channel_id = request.channel_id or "default"
         foreground = request.req_method in self._chat_turn_methods()
-        activity_participants = (
-            self._participant_registry.snapshot_activity() if foreground else ()
+        turn_participants = (
+            self._participant_registry.snapshot_activity()
+            if foreground or request.req_method == ReqMethod.CHAT_SEND else ()
         )
+        activity_participants = turn_participants if foreground else ()
         activity_execution_started = False
         activity_execution_succeeded = False
         admitted = (
@@ -2351,13 +2353,15 @@ class AgentRuntime:
                         await manager.end_foreground_chat()
                     except BaseException as exc:
                         end_error = exc
-                if activity_execution_started:
+                if request.req_method == ReqMethod.CHAT_SEND and eval_sessions.contains(request.session_id):
+                    await self._release_evaluation_turn(
+                        agent, request, turn_participants, succeeded=activity_execution_succeeded,
+                    )
+                elif activity_execution_started:
                     self._record_session_execution_finished(
                         request,
                         succeeded=activity_execution_succeeded,
                     )
-                if request.req_method == ReqMethod.CHAT_SEND and eval_sessions.contains(request.session_id):
-                    await self._release_evaluation_turn(agent, request.session_id)
 
             primary_error: BaseException | None = cancellation or execution_error
             if primary_error is not None:
@@ -2972,9 +2976,11 @@ class AgentRuntime:
         channel_id = request.channel_id or "default"
         is_chat_turn = request.req_method in self._chat_turn_methods()
         foreground = is_chat_turn and not background
-        activity_participants = (
-            self._participant_registry.snapshot_activity() if foreground else ()
+        turn_participants = (
+            self._participant_registry.snapshot_activity()
+            if foreground or request.req_method == ReqMethod.CHAT_SEND else ()
         )
+        activity_participants = turn_participants if foreground else ()
         activity_execution_started = False
         activity_execution_succeeded = False
         admitted = (
@@ -3174,13 +3180,15 @@ class AgentRuntime:
                         await manager.end_foreground_chat()
                     except BaseException as exc:
                         end_error = exc
-                if activity_execution_started:
+                if request.req_method == ReqMethod.CHAT_SEND and eval_sessions.contains(request.session_id):
+                    await self._release_evaluation_turn(
+                        agent, request, turn_participants, succeeded=activity_execution_succeeded,
+                    )
+                elif activity_execution_started:
                     self._record_session_execution_finished(
                         request,
                         succeeded=activity_execution_succeeded,
                     )
-                if request.req_method == ReqMethod.CHAT_SEND and eval_sessions.contains(request.session_id):
-                    await self._release_evaluation_turn(agent, request.session_id)
 
             if mailbox_turn and (
                 not activity_execution_succeeded or plan_error is not None
@@ -3565,15 +3573,51 @@ class AgentRuntime:
             if callable(close_stream):
                 await close_stream()
 
-    @staticmethod
-    async def _release_evaluation_turn(agent: Any, session_id: str) -> None:
+    async def _release_evaluation_turn(
+        self, agent: Any, request: AgentRequest, turn_participants: tuple[Any, ...], *, succeeded: bool,
+    ) -> None:
+        session_id = request.session_id
+        # Only release resources of participants active when the turn started.
+        # A provider kept for terminal cleanup after affinity is disabled must
+        # not make cache-management calls for new affinity-OFF sessions.
+        participants = tuple(
+            participant for participant in self._participant_registry.snapshot_delete()
+            if any(participant is active for active in turn_participants)
+        )
+        target = self._activity_target(request) if participants else None
         try:
-            if agent is not None:
-                await agent.cleanup_session_runtime(session_id)
-        except Exception:
-            logger.warning("Failed to release evaluation session %s", session_id, exc_info=True)
+            if target is not None:
+                for participant in participants:
+                    try:
+                        await participant.before_delete(target)
+                    except Exception:
+                        logger.warning("Evaluation session %s delete preparation failed", session_id, exc_info=True)
+            # Mark the session terminal before execution_finished can schedule
+            # an activity hint such as offload for this single-use session.
+            self._record_session_execution_finished(request, succeeded=succeeded)
+            if target is not None:
+                for participant in participants:
+                    try:
+                        await participant.release_resources(target)
+                    except Exception:
+                        logger.warning("Evaluation session %s resource release failed", session_id, exc_info=True)
         finally:
-            eval_sessions.release(session_id, remember=True)
+            try:
+                if agent is not None:
+                    await agent.cleanup_session_runtime(session_id)
+            except Exception:
+                logger.warning("Failed to release evaluation session %s", session_id, exc_info=True)
+            finally:
+                try:
+                    if target is not None:
+                        for participant in participants:
+                            try:
+                                await participant.delete_committed(target)
+                            except Exception:
+                                logger.warning("Evaluation session %s delete commit failed", session_id, exc_info=True)
+                finally:
+                    self._participant_registry.forget_target(session_id)
+                    eval_sessions.release(session_id, remember=True)
 
     async def cleanup_session(
         self,

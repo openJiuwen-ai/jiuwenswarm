@@ -1165,6 +1165,106 @@ async def test_runtime_activity_tracking_off_skips_target_and_history(monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("affinity", [False, True])
+@pytest.mark.parametrize("outcome", ["success", "error", "cancelled"])
+async def test_evaluation_turn_releases_kvc_before_local_cleanup(
+    monkeypatch, streaming, affinity, outcome,
+) -> None:
+    from jiuwenswarm.common import eval_sessions, model_catalog
+    from jiuwenswarm.runtime.session_lifecycle import RuntimeParticipantRegistry
+    from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_session_lifecycle_participant import (
+        KVCacheSessionLifecycleParticipant,
+    )
+
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    sid = f"eval-kvc-{streaming}-{affinity}-{outcome}"
+    calls = []
+    monkeypatch.setattr(model_catalog, "get_config", lambda: {"models": {"defaults": [{
+        "model_id": "eval-model", "is_default": True,
+        "model_client_config": {
+            "model_name": "eval-model",
+            "extensions": {"kv_cache": {"mode": "affinity", "affinity_field": "agent_hint"}},
+        },
+    }]}})
+
+    async def release(identity):
+        assert identity.cache_id == identity.parent_cache_id == sid
+        assert eval_sessions.contains(sid)
+        calls.append("release")
+        return True
+
+    guard = MagicMock()
+    guard.task_started.return_value = None
+    guard.delete.side_effect = lambda **kwargs: calls.append("before_delete")
+    guard.task_finished.side_effect = lambda **kwargs: calls.append("finished")
+    guard.task_finished.return_value = None
+    guard.forget.side_effect = lambda *args: calls.append("committed")
+    participant = KVCacheSessionLifecycleParticipant(SimpleNamespace(release=release))
+    monkeypatch.setattr(participant, "_guard", lambda: guard)
+    registry = RuntimeParticipantRegistry()
+    # Even when affinity is disabled, the owner can retain a terminal-only
+    # participant for older sessions. New OFF sessions must not evict remotely.
+    registry.replace_session_participants(activity=(participant,) if affinity else (), delete=(participant,))
+    manager = FakeAgentManager()
+    runtime = AgentRuntime(
+        agent_manager=manager, initializer=AsyncMock(), plan_controller=FakePlanController(),
+        participant_registry=registry,
+    )
+    runtime._trigger_before_chat_request_hook = AsyncMock()
+
+    async def cleanup(session_id):
+        assert session_id == sid
+        assert eval_sessions.contains(sid)
+        calls.append("cleanup")
+
+    manager.agent.cleanup_session_runtime = cleanup
+    if outcome != "success":
+        async def fail(request):
+            if outcome == "cancelled":
+                raise asyncio.CancelledError()
+            raise RuntimeError("model failed")
+
+        if streaming:
+            async def fail_stream(request):
+                await fail(request)
+                yield  # pragma: no cover
+
+            manager.agent.process_message_stream = fail_stream
+        else:
+            manager.agent.process_message = fail
+
+    request = AgentRequest(
+        request_id=sid, channel_id="web", session_id=sid, req_method=ReqMethod.CHAT_SEND,
+        params={"query": "hello", "mode": "normal", "work_mode": "work"},
+    )
+    eval_sessions.register(sid, {
+        "session_id": sid, "mode": "normal", "channel_id": "web",
+        "model_selection": {"type": "model", "id": "eval-model"},
+    })
+    try:
+        async def run():
+            if streaming:
+                return await _collect_events(runtime.stream(request, trigger_hook=False))
+            return await runtime.invoke(request, trigger_hook=False)
+
+        if outcome == "cancelled":
+            with pytest.raises(asyncio.CancelledError):
+                await run()
+        else:
+            events = await run()
+            if outcome == "success":
+                assert events[-1].event_type == "chat.final"
+        expected = ["before_delete", "finished", "release", "cleanup", "committed"] if affinity else ["cleanup"]
+        assert calls == expected
+        assert not eval_sessions.contains(sid)
+        assert registry.target(sid) is None
+    finally:
+        eval_sessions.release(sid)
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_start_and_close_are_idempotent() -> None:
     manager = FakeAgentManager()
     initialize_calls = 0

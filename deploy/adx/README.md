@@ -101,6 +101,8 @@ vim .env.custom
 | `API_BASE`       | 大模型 API 基础地址       | `""` |
 | `API_KEY`        | 大模型鉴权密钥            | `""` |
 
+默认对话模型的 `model_client_config.stream_idle_timeout` 为 300 秒，控制两次有效流式输出间的最大等待时间。`models.agentos` 中缺少该字段的模型也使用 300 秒；显式配置优先（`null` 表示禁用此空闲超时）。
+
 #### 向量模型接口配置
 
 | 变量               | 说明            | 默认值  |

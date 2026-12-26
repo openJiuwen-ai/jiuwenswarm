@@ -53,7 +53,7 @@ def build_minimal_spec(
         enable_task_loop=False, enable_task_planning=False,
         enable_async_subagent=False, enable_subagent_runtime=False,
         add_general_purpose_agent=False, enable_skill_discovery=False,
-        enable_security_rail=False, enable_model_anomaly_detection_rail=False,
+        enable_security_rail=False, enable_model_anomaly_detection_rail=True,
         enable_tool_resilience_rail=False, enable_read_image_multimodal=True,
         enable_sys_operation=True, progressive_tool=ProgressiveToolSpec(enabled=False),
         auto_create_workspace=False, restrict_to_sandbox=True,

@@ -8,18 +8,25 @@ from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import os
+import random
+import re
+import secrets
 from pathlib import Path
 from typing import Any, AsyncIterator
 
 from agent_gateway.common.model_selection import ModelSelection
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.single_agent import AgentCard
+from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.core.single_agent.skills.skill_manager import Skill
 from openjiuwen.core.foundation.llm import UserMessage
+from openjiuwen.core.sys_operation.cwd import get_cwd
+from openjiuwen.harness.tools.base_tool import ToolOutput
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.session.agent import create_agent_session
 from openjiuwen.core.session.checkpointer.noop import NoopCheckpointer
 from openjiuwen.harness.rails.context_engineer.context_processor_rail import ContextProcessorRail
+from openjiuwen.harness.rails.model_anomaly_detection_rail import ModelAnomalyDetectionRail
 from openjiuwen.harness.schema.build_context import BuildContext
 from openjiuwen.harness.schema.deep_agent_spec import ModelSpec, SysOperationSpec
 from openjiuwen.harness.tools import BashTool, ReadFileTool, SkillTool
@@ -44,12 +51,13 @@ from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
 from jiuwenswarm.agents.harness.minimal.attachments import MinimalAttachments, render_skill
 from jiuwenswarm.agents.harness.minimal.prompt import (
-    BASH_DESCRIPTION, READ_FILE_DESCRIPTION, READ_FILE_LIMIT_DESCRIPTION, SKILL_TOOL_DESCRIPTION,
+    EDIT_FILE_GUIDANCE, SKILL_TOOL_DESCRIPTION, WRITE_FILE_DESCRIPTION, normal_bash_description,
 )
 from jiuwenswarm.agents.harness.minimal.spec import (
     RAILS_PROVIDER, TOOLS_PROVIDER, build_minimal_spec, register_minimal_spec_providers,
 )
 from jiuwenswarm.common.config import get_config, get_sandbox_endpoint, get_sandbox_runtime
+from jiuwenswarm.common.agentos_runtime import AGENTOS_DEFAULT_WORKSPACE, is_agentos_runtime
 from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_eval_mode, is_normal_mode
 from jiuwenswarm.common.model_catalog import ModelCatalog
 from jiuwenswarm.common.model_routing_registry import ModelExecutionContext, ModelSelectionResolver
@@ -63,15 +71,293 @@ from jiuwenswarm.server.runtime.agent_adapter.permission_rail_group import PERMI
 from jiuwenswarm.server.runtime.agent_adapter.permission_continuation import discard_permission_continuation
 from jiuwenswarm.server.runtime.agent_adapter.user_turn import TEAM_USER_TURN_KEY, UserTurn
 from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import TurnOperationSpec
+from jiuwenswarm.server.runtime.moa_retry import exception_chain
 from jiuwenswarm.server.runtime.model_compiler_adapter import build_model_from_selection
 from jiuwenswarm.server.utils.stream_utils import parse_stream_chunk
+
+
+def _evaluation_root(params: dict[str, Any]) -> str | None:
+    """Use an existing task directory inside the user's mounted AgentOS workspace."""
+    cwd = params.get("cwd")
+    if not (is_eval_mode() and is_agentos_runtime() and isinstance(cwd, str)):
+        return None
+    root = Path(AGENTOS_DEFAULT_WORKSPACE)
+    path = Path(cwd)
+    trusted = params.get("trusted_dirs")
+    if not isinstance(trusted, list) or cwd not in trusted or path == root or not path.is_relative_to(root):
+        return None
+    try:
+        if path.resolve(strict=True) == path and path.is_dir():
+            return str(path)
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
+class _EvaluationModelRail(ModelAnomalyDetectionRail):
+    """Count transient failures per model request across multi-step tasks."""
+
+    async def on_model_exception(self, ctx: AgentCallbackContext) -> None:
+        # Only extend retries for a structured, short-lived provider rate limit.
+        limited = any(
+            getattr(error, "status_code", None) == 429 and str(getattr(error, "code", "")) == "1302"
+            for error in exception_chain(ctx.exception)
+        )
+        if not limited:
+            await super().on_model_exception(ctx)
+            return
+        previous = self.transient_max_retries, self.transient_base_delay_seconds
+        try:
+            self.transient_max_retries = 5
+            self.transient_base_delay_seconds = random.uniform(0.25, 0.75)
+            await super().on_model_exception(ctx)
+        finally:
+            self.transient_max_retries, self.transient_base_delay_seconds = previous
+
+    async def after_model_call(self, ctx: AgentCallbackContext) -> None:
+        await super().after_model_call(ctx)
+        if ctx.exception is None:
+            self.transient_retry_count = 0
 
 
 def _normalize_session_id(session_id: str | None) -> str:
     return str(session_id or "").strip()
 
 
-def _build_session_tools(operation: Any, get_skills: Any) -> list[Any]:
+class _NormalBashTool(BashTool):
+    """Keep the raw tool output and omit only the exact command echo in model text."""
+
+    async def invoke(self, inputs: dict[str, Any], **kwargs: Any) -> ToolOutput:
+        result = await super().invoke(inputs, **kwargs)
+        self._mark_echo(result, inputs)
+        return result
+
+    async def stream(self, inputs: dict[str, Any], **kwargs: Any) -> AsyncIterator[ToolOutput]:
+        async with aclosing(super().stream(inputs, **kwargs)) as results:
+            async for result in results:
+                self._mark_echo(result, inputs)
+                yield result
+
+    @staticmethod
+    def _mark_echo(result: ToolOutput, inputs: dict[str, Any]) -> None:
+        command = inputs.get("command")
+        if isinstance(command, str) and isinstance(result.data, dict) and "content" in result.data:
+            # Keep concurrent calls separate and the original serialized result intact.
+            result._normal_command = command.strip()
+
+    def render_for_llm(self, output: ToolOutput) -> str:
+        text = super().render_for_llm(output)
+        command = getattr(output, "_normal_command", None)
+        if command:
+            echo = f"Command: {command}\n"
+            start = text.find(echo + "Stdout: ")
+            if start == 0 or (start > 0 and text[start - 1] == "\n"):
+                return text[:start] + text[start + len(echo):]
+        return text
+
+
+class _SandboxEvalBashTool(_NormalBashTool):
+    """The SDK saves large output on the host, outside the tool sandbox."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._jobs = {}
+        self.card.input_params = deepcopy(self.card.input_params)
+        props = self.card.input_params["properties"]
+        props["job_id"] = {
+            "type": "string",
+            "description": 'Poll a continuing job with command="" instead of running it again.',
+        }
+        props["timeout"]["description"] = (
+            "Foreground wait in seconds (default 20). Slow commands can continue "
+            "as jobs within the sandbox limit. Poll the returned job_id."
+        )
+        props["max_output_chars"]["description"] = (
+            "Output budget (default 50000 chars). Long output keeps the start and tail, "
+            "including stderr. Use a smaller budget for targeted reads. Deployment limits apply."
+        )
+
+    def _parse_inputs(self, inputs: dict[str, Any]) -> Any:
+        # The SDK caps even explicit sizes at 20k by default. Keep caller and
+        # deployment overrides under SDK control, without changing process env.
+        if "max_output_chars" in inputs or os.getenv("BASH_TOOL_MAX_OUTPUT_CHARS"):
+            return super()._parse_inputs(inputs)
+        return replace(super()._parse_inputs(inputs), max_output_chars=50_000)
+
+    def _budget(self, inputs):
+        limit = self._parse_inputs(inputs).max_output_chars
+        if not os.getenv("BASH_TOOL_MAX_OUTPUT_CHARS") and limit == 20000:
+            try:
+                limit = max(limit, min(50000, int(inputs.get("max_output_chars", limit))))
+            except (TypeError, ValueError):
+                pass
+        return limit
+
+    @staticmethod
+    def _clip(result, limit):
+        data = result.data
+        if not limit or not isinstance(data, dict) or not isinstance(data.get("content"), str):
+            return result
+        raw = data["content"]
+        if len(raw) <= limit:
+            return result
+
+        def trim(s, size):
+            if size <= 0:
+                return ""
+            if len(s) <= size:
+                return s
+            marker = "\n... [truncated] ...\n"
+            if size <= len(marker):
+                return s[-size:]
+            head = (size - len(marker)) // 3
+            return s[:head] + marker + s[-(size - len(marker) - head):]
+
+        command = getattr(result, "_normal_command", "")
+        header, sep, body = raw.partition(f"Command: {command}\nStdout: ")
+        merged, footer, code = body.rpartition("\nExit Code: ")
+        stdout, tag, stderr = merged.rpartition("\n\nStderr: ")
+        if sep and tag and footer and len(code) < 32:
+            # Reserve half for the error stream and give unused space back to stdout.
+            err_size = min(len(stderr), max(limit // 2, limit - len(stdout)))
+            text = (header + sep + trim(stdout, limit - err_size) + tag
+                    + trim(stderr, err_size) + footer + code)
+        else:
+            text = trim(raw, limit)
+        data["content"] = text
+        if result.error == raw:
+            result.error = text
+        return result
+
+    async def _execute(self, inputs, kwargs):
+        # Ask Core for both streams instead of a host-only preview, then
+        # bound the output before it reaches tool history or a pending job.
+        limit = self._budget(inputs)
+        result = await super().invoke(dict(inputs, max_output_chars=0), **kwargs)
+        return self._clip(result, limit)
+
+    async def _poll(self, key, wait):
+        task = self._jobs[key][1]
+        done, _ = await asyncio.wait({task}, timeout=wait)
+        if not done:
+            return ToolOutput(success=True, data={"content": (
+                'Command still running. Do not restart or consume unfinished output. '
+                f'Check progress or poll bash: {{"command":"","job_id":"{key}"}}'
+            )})
+        self._jobs.pop(key, None)
+        return task.result()
+
+    async def invoke(self, inputs, **kwargs):
+        if "job_id" in inputs:
+            key = inputs["job_id"]
+            if not isinstance(key, str) or key not in self._jobs:
+                return ToolOutput(success=False, error="Unknown or finished job_id in this session.")
+            if inputs.get("command"):
+                return ToolOutput(success=False, error=(
+                    f'Command not run. Poll only: {{"command":"","job_id":"{key}"}}. '
+                    'For a separate command omit job_id.'
+                ))
+            return await self._poll(key, 5)
+        p = self._parse_inputs(inputs)
+        identity = (p.command, p.workdir or get_cwd(), p.shell_type)
+        for key, (other, _) in self._jobs.items():
+            if identity == other:
+                return await self._poll(key, 3)
+        if not p.command or p.run_in_background:
+            return await super().invoke(inputs, **kwargs)
+        # Yield control earlier by default without shortening the command's
+        # existing execution budget. Respect explicit waits and deployment caps.
+        wait = p.timeout if "timeout" in inputs else min(20, p.timeout)
+        hard = p.timeout if "timeout" in inputs else self._resolve_timeout(p.timeout + 300)
+        if hard <= p.timeout or len(self._jobs) >= 4:
+            return await self._execute(inputs, kwargs)
+        key = secrets.token_hex(6)
+        task = asyncio.create_task(self._execute(dict(inputs, timeout=hard), kwargs))
+        self._jobs[key] = (identity, task)
+        try:
+            return await self._poll(key, wait)
+        except asyncio.CancelledError:
+            self._jobs.pop(key, None)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+
+    async def close_jobs(self):
+        tasks = [task for _, task in self._jobs.values()]
+        self._jobs.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def stream(self, inputs, **kwargs):
+        if "job_id" in inputs:
+            yield await self.invoke(inputs, **kwargs)
+            return
+        budget = self._budget(inputs)
+        async with aclosing(super().stream(dict(inputs, max_output_chars=0), **kwargs)) as results:
+            async for result in results:
+                yield self._clip(result, budget)
+
+    def render_for_llm(self, output: Any) -> str:
+        text = super().render_for_llm(output)
+        return re.sub(
+            r"(?m)^(Stdout: <persisted-output>\nOutput too large \([0-9.]+[KMG]?B\)\.) "
+            r"Full output saved to: /tmp/openjiuwen_bash_outputs-\d+/bash_[0-9a-f]{12}\.txt(?=\n\nPreview \(first )",
+            r"\1 Preview only. Read a bounded range from the original input for more detail.",
+            text,
+            count=1,
+        )
+
+
+_EVAL_FILE_GUIDANCE = (
+    "Work directly in the current directory. Inspect related inputs together, selecting the fields needed. "
+    "For data or document tasks, prefer one reproducible script to many shell probes: process the inputs, "
+    "produce the requested artifacts and check them against the requirements in the same run. "
+    "Print compact diagnostics. Fix specific failures, then recheck affected outputs. "
+    "Once all requirements are verified, stop calling tools and report the result concisely.\n"
+    "Read an existing file in full before overwriting it with write_file. "
+    "Prefer edit_file for targeted changes. Read a file before editing it unless "
+    "you just created or edited it in this session."
+)
+
+
+def _configure_eval_tools(tools):
+    for tool in tools:
+        card = tool.card
+        if card.name == "bash":
+            card.description = (
+                "Fresh shell in the current workspace. Use relative paths. Use workdir only to change directory. "
+                "Batch related checks in one command or script, preserve exit codes and print concise results. "
+                'For a running job, poll with command="" and job_id. '
+                "For explicit run_in_background, log to a file and track the PID. "
+                "Respect permissions and leave changes uncommitted unless requested."
+            )
+        elif card.name == "read_file":
+            card.description = (
+                "Read a file. Text includes line numbers. offset skips lines (0 starts at the first line)."
+            )
+        elif card.name == "edit_file":
+            card.description = (
+                "Replace exact text in an existing file. Use a unique old_string "
+                "unless replacing all matches. Reread if the file changed."
+            )
+            from .normal_file_recovery import EvalEditor
+
+            if isinstance(tool, EvalEditor):
+                tool.direct_edit = True
+            else:
+                card.description += " Read the target with read_file first."
+        elif card.name == "write_file":
+            card.description = "Create or fully replace a file. Read all lines before overwriting existing content."
+            if "retry_id" in card.input_params["properties"]:
+                card.description += (
+                    " To reuse a draft after reading, use file_path and retry_id (omit content). "
+                    "For new text use file_path and content (omit retry_id)."
+                )
+
+
+def _build_session_tools(operation: Any, get_skills: Any, *, sandboxed: bool = False) -> list[Any]:
     """Build the Minimal tool set.
 
     Evaluation mode keeps the file and shell tools: the skill tool belongs to
@@ -80,21 +366,46 @@ def _build_session_tools(operation: Any, get_skills: Any) -> list[Any]:
     Args:
         operation: Resolved system operation bound to this session.
         get_skills: Callable returning the enabled skill list for SkillTool.
+        sandboxed: Whether the operation uses an isolated sandbox.
     """
     # The pinned Core builds an invalid ripgrep command on Windows PowerShell.
     search_tool = "bash" if os.name == "nt" else "grep"
-    tools = [BashTool(operation, language="en"),
-             ReadFileTool(operation, language="en", enable_image_multimodal=True)]
-    tools[0].card.description = BASH_DESCRIPTION.format(search_tool=search_tool)
-    tools[1].card.description = READ_FILE_DESCRIPTION.format(search_tool=search_tool)
-    tools[1].card.input_params["properties"]["limit"]["description"] = READ_FILE_LIMIT_DESCRIPTION
-    tools.append(EditFileTool(operation, language="en"))
+    evaluation = sandboxed and is_eval_mode()
+    write_description = WRITE_FILE_DESCRIPTION.format(search_tool=search_tool)
+    if evaluation and os.getenv("JIUWENSWARM_EVAL_FILE_RECOVERY", "1") == "1":
+        from .normal_file_recovery import EvalEditor, EvalReader, EvalWriter
+
+        reader = EvalReader(operation, language="en", enable_image_multimodal=True)
+        edit_tool = EvalEditor(reader)
+        write_tool = EvalWriter(reader)
+        write_description += " " + EvalWriter.RETRY_GUIDANCE
+    else:
+        reader = ReadFileTool(operation, language="en", enable_image_multimodal=True)
+        edit_tool = EditFileTool(operation, language="en")
+        write_tool = WriteFileTool(operation, language="en")
+    shell = _SandboxEvalBashTool if evaluation else _NormalBashTool
+    tools = [shell(operation, language="en"), reader]
+    tools[0].card.description = normal_bash_description(
+        tools[0].card.description, sandboxed=evaluation
+    )
+    if search_tool == "bash":
+        for tool in tools:
+            tool.card.description = tool.card.description.replace("grep to locate text", "bash to locate text")
+    if evaluation:
+        tools[0].card.description += (
+            "\n- Group related read-only checks into one bounded command. Inspect file names and sizes first. "
+            "For large inputs, select the relevant rows, columns or line ranges at the source. "
+            "If output is truncated, narrow the read instead of opening a host temporary preview path."
+        )
+    edit_tool.card.description = EDIT_FILE_GUIDANCE.format(search_tool=search_tool) + edit_tool.card.description
+    tools.append(edit_tool)
     if search_tool == "grep":
         tools.append(GrepTool(operation, language="en"))
-    tools.extend([
-        GlobTool(operation, language="en"),
-        WriteFileTool(operation, language="en"),
-    ])
+    tools.append(GlobTool(operation, language="en"))
+    write_tool.card.description = write_description
+    tools.append(write_tool)
+    if evaluation:
+        _configure_eval_tools(tools)
     if not is_eval_mode():
         skill_tool = SkillTool(operation, get_skills=get_skills, language="en")
         skill_tool.card.description = SKILL_TOOL_DESCRIPTION
@@ -118,6 +429,7 @@ class _MinimalSession:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task: asyncio.Task | None = None
     pending: list[dict[str, Any]] = field(default_factory=list)
+    job_shell: _SandboxEvalBashTool | None = None
 
 
 class MinimalAdapter:
@@ -271,6 +583,8 @@ class MinimalAdapter:
 
         await self._discard_pending(sid, state)
         try:
+            if state.job_shell is not None:
+                await state.job_shell.close_jobs()
             await state.agent.stop()
         finally:
             unregister_preflight_rail(sid)
@@ -429,6 +743,8 @@ class MinimalAdapter:
                 self._overrides.get("project_dir"), workspace,
             )
             project = next((value for value in candidates if str(value or "").strip()), None)
+            if not project and runtime.get("enabled"):
+                project = _evaluation_root(params)
             paths = bind_session_runtime_workspace(
                 internal_workspace_dir=get_agent_workspace_dir(), project_dir=project, session_id=sid,
             )
@@ -457,7 +773,7 @@ class MinimalAdapter:
                 else "auto (PowerShell or Git Bash on Windows)" if os.name == "nt"
                 else "auto (POSIX shell; use bash.shell_type for Bash)"
             ), platform_name="sandbox" if sandboxed else None)
-            tools = _build_session_tools(operation, self._skills)
+            tools = _build_session_tools(operation, self._skills, sandboxed=sandboxed)
             try:
                 permission = self._permission_rail(
                     model=model, sid=sid, paths=paths, operation=operation,
@@ -472,7 +788,7 @@ class MinimalAdapter:
                 # Evaluation runs are unattended: no approval rails or
                 # permission gate; the stream rail keeps the queue object but
                 # never has to drain it.
-                rails = [attachments, self._compression_rail(),
+                rails = [attachments, self._compression_rail(), _EvaluationModelRail(),
                          JiuSwarmStreamEventRail(root_permission_queue=queue,
                                                  project_interruption_snapshots=True,
                                                  checkpoint_model_steps=False)]
@@ -490,6 +806,8 @@ class MinimalAdapter:
                 kv_cache_affinity_config=self._affinity_config(model),
                 max_iterations=(self._config_cache.get("react") or {}).get("max_iterations"),
             )
+            if sandboxed and is_eval_mode():
+                spec.system_prompt += "\n\n" + _EVAL_FILE_GUIDANCE
             context = BuildContext(language="en", tool_owner_id=f"minimal:{sid}", extras={
                 TOOLS_PROVIDER: tools, RAILS_PROVIDER: rails,
             })
@@ -514,6 +832,8 @@ class MinimalAdapter:
             state = _MinimalSession(agent, paths, operation_id, attachments, identity, operation, sandboxed, queue, permission)
             if not restore_history:
                 state.prewarm_sandbox = deepcopy((endpoint, runtime))
+            if isinstance(tools[0], _SandboxEvalBashTool):
+                state.job_shell = tools[0]
             self._sessions[sid] = state
             self._instance = agent
             return state
@@ -523,7 +843,16 @@ class MinimalAdapter:
         """Own the injected Session without changing the process-wide checkpointer."""
         session = None
         if is_eval_mode():
-            session = create_agent_session(session_id=sid, card=state.agent.card, checkpointer=NoopCheckpointer())
+            from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_runtime import (
+                get_kv_cache_runtime,
+            )
+
+            session = create_agent_session(
+                session_id=sid,
+                card=state.agent.card,
+                checkpointer=NoopCheckpointer(),
+                kv_cache_runtime=get_kv_cache_runtime(),
+            )
         try:
             if session is not None:
                 await session.pre_run(inputs=inputs)
@@ -532,8 +861,12 @@ class MinimalAdapter:
                 async for chunk in stream:
                     yield chunk
         finally:
-            if session is not None:
-                await session.post_run()
+            try:
+                if state.job_shell is not None:
+                    await state.job_shell.close_jobs()
+            finally:
+                if session is not None:
+                    await session.post_run()
 
     async def process_message_stream_impl(
         self, request: AgentRequest, inputs: dict[str, Any],

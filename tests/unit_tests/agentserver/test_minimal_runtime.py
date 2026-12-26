@@ -34,8 +34,9 @@ if os.name != "nt":
 
 @contextmanager
 def local_model(tool_path: Path | None = None, *, tool_name="read_file", tool_args=None, tool_batch=None,
-                reviewer_reply=None, tool_call_at=1, tool_sequence=None):
+                reviewer_reply=None, tool_call_at=1, tool_sequence=None, stall_first_stream=False):
     calls = []
+    retry_started = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -44,6 +45,8 @@ def local_model(tool_path: Path | None = None, *, tool_name="read_file", tool_ar
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append(body)
+            if len(calls) > 1:
+                retry_started.set()
             batch = None
             if tool_sequence is not None and len(calls) <= len(tool_sequence):
                 batch = tool_sequence[len(calls) - 1]
@@ -82,6 +85,11 @@ def local_model(tool_path: Path | None = None, *, tool_name="read_file", tool_ar
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
+            if stall_first_stream and len(calls) == 1 and body.get("stream"):
+                self.wfile.write(raw.split(b"\n\n", 1)[0] + b"\n\n")
+                self.wfile.flush()
+                retry_started.wait(timeout=5)
+                return
             self.wfile.write(raw)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -102,7 +110,7 @@ async def sdk():
     await Runner.stop()
 
 
-async def adapter_for(monkeypatch, tmp_path, url, permissions=None):
+async def adapter_for(monkeypatch, tmp_path, url, permissions=None, *, stream_idle_timeout=None):
     config = {"models": {"defaults": [{
         "model_id": "minimal-test", "is_default": True,
         "model_client_config": {"client_provider": "OpenAI", "api_base": url,
@@ -110,6 +118,8 @@ async def adapter_for(monkeypatch, tmp_path, url, permissions=None):
         "model_config_obj": {"temperature": 0, "max_tokens": 200},
     }]}, "permissions": permissions or {"enabled": False},
         "react": {"max_iterations": 5, "context_engine_config": {"enable_tiktoken_counter": False}}}
+    if stream_idle_timeout is not None:
+        config["models"]["defaults"][0]["model_client_config"]["stream_idle_timeout"] = stream_idle_timeout
     monkeypatch.setattr(minimal, "get_config", lambda: config)
     monkeypatch.setattr(minimal, "get_agent_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(minimal, "ensure_persistent_checkpointer", AsyncMock())
@@ -118,6 +128,111 @@ async def adapter_for(monkeypatch, tmp_path, url, permissions=None):
     adapter = minimal.MinimalAdapter()
     await adapter.create_instance({"project_dir": str(tmp_path)})
     return adapter
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("affinity", "capable"), [
+    pytest.param(False, True, id="off"),
+    pytest.param(True, True, id="on-supported"),
+    pytest.param(True, False, id="on-unsupported"),
+])
+@pytest.mark.parametrize("explicit", [False, True], ids=["default-model", "selected-model"])
+async def test_normal_eval_evicts_only_the_bound_model_session(sdk, monkeypatch, tmp_path, affinity, capable, explicit):
+    from jiuwenswarm.common import eval_sessions, model_catalog
+    from jiuwenswarm.runtime.session_lifecycle import SessionDescriptor, SessionKind, SessionLifecycleTarget
+    from jiuwenswarm.server.runtime.session.kv_cache import kv_cache_application_runtime, kv_cache_model_provider
+    from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_session_lifecycle_participant import (
+        KVCacheSessionLifecycleParticipant,
+    )
+
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    monkeypatch.setattr(kv_cache_application_runtime, "_runtime", None)
+    turn = request()
+    with local_model() as (url, calls), local_model() as (other_url, other_calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url)
+        try:
+            config = adapter._config_cache
+            config["kv_cache_affinity_config"] = {"enable_kv_cache_affinity": affinity}
+            add_second_model(adapter)
+            primary, other = config["models"]["defaults"]
+            other["model_client_config"]["api_base"] = other_url
+            # A different endpoint can support affinity even when the active model does not.
+            for entry in ([primary, other] if capable else [other]):
+                entry["model_client_config"]["extensions"] = {
+                    "kv_cache": {"mode": "affinity", "affinity_field": "agent_hint"},
+                }
+            monkeypatch.setattr(kv_cache_model_provider, "get_config", lambda: config)
+            monkeypatch.setattr(model_catalog, "get_config", lambda: config)
+            metadata = {"session_id": turn.session_id, "mode": "normal"}
+            if explicit:
+                metadata["model_selection"] = {"type": "model", "id": "minimal-test"}
+                turn.params["model_selection"] = metadata["model_selection"]
+            eval_sessions.register(turn.session_id, metadata)
+            fallback = Mock(wraps=kv_cache_model_provider.create_default_kv_cache_model)
+            monkeypatch.setattr(kv_cache_model_provider, "create_default_kv_cache_model", fallback)
+            runtime = kv_cache_application_runtime.get_kv_cache_runtime()
+            result = await adapter.process_message_impl(turn, {"query": "Ping"})
+            assert result.ok
+            assert len(calls) == 1
+            assert calls[0]["model"] == "minimal-test"
+            assert not other_calls
+            target = SessionLifecycleTarget(
+                descriptor=SessionDescriptor(
+                    session_id=turn.session_id, channel_id=turn.channel_id, mode="normal", work_mode="normal",
+                ),
+                kind=SessionKind.AGENT,
+            )
+            if not affinity:
+                assert runtime is None
+                assert "agent_hint" not in calls[0]
+                assert len(calls) == 1
+                return
+            participant = KVCacheSessionLifecycleParticipant(runtime)
+            if not explicit and capable:
+                # Changing the default before cleanup must not redirect the eviction.
+                primary["is_default"] = False
+                other["is_default"] = True
+            await participant.release_resources(target)
+            assert not other_calls
+            fallback.assert_not_called()
+            if not capable:
+                assert "agent_hint" not in calls[0]
+                assert len(calls) == 1
+                return
+            assert calls[0]["agent_hint"]["session_id"] == turn.session_id
+            assert len(calls) == 2
+            assert calls[1]["model"] == calls[0]["model"] == "minimal-test"
+            assert calls[1]["stream"] is False
+            hint = calls[1]["agent_hint"]
+            assert hint["session_id"] == turn.session_id
+            assert hint["context_management"] == {
+                "manage_request": True, "edits": [{"type": "evict", "target": "session"}],
+            }
+        finally:
+            eval_sessions.release(turn.session_id)
+            await adapter.cleanup()
+            await kv_cache_application_runtime.close_kv_cache_runtime()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("eval_mode", [True, False])
+async def test_normal_retries_idle_stream_before_tool_execution(sdk, monkeypatch, tmp_path, eval_mode):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1" if eval_mode else "0")
+    target = tmp_path / "unfinished.txt"
+    arguments = {"file_path": str(target), "content": "unfinished"}
+    with local_model(target, tool_name="write_file", tool_args=arguments,
+                     stall_first_stream=True) as (url, calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url, stream_idle_timeout=0.2)
+        try:
+            result = await adapter.process_message_impl(request(), {"query": "Write the file."})
+            assert result.ok
+            assert result.payload["content"] == "PONG"
+            assert len(calls) == 2
+            assert all("stream_idle_timeout" not in call for call in calls)
+            assert not target.exists()
+            assert not any(message["role"] == "tool" for message in calls[1]["messages"])
+        finally:
+            await adapter.cleanup()
 
 
 @pytest.mark.asyncio
@@ -337,9 +452,44 @@ async def test_minimal_bash_edits_and_tests_real_file(sdk, monkeypatch, tmp_path
             await adapter.process_message_impl(request(), {"query": "Create and test result.py."})
             assert target.exists(), calls[-1]["messages"]
             assert target.read_text() == "assert 1 + 1 == 2\n"
-            assert "TEST_OK" in str(calls[-1]["messages"])
+            results = [m["content"] for m in calls[-1]["messages"] if m["role"] == "tool"]
+            assert len(results) == 1
+            assert "TEST_OK" in results[0] and "Exit Code: 0" in results[0]
+            assert f"Command: {command}" not in results[0]
         finally:
             await adapter.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("success", [True, False])
+async def test_minimal_bash_omits_only_the_echo_from_model_text(monkeypatch, success):
+    command = "python - <<'PY'\nprint('hello')\nPY"
+    prefix = "Warning\n" if success else "Timed out\nWarning\n"
+    streams = "Stdout: Command: echo keep\nStdout: real\n\nStderr: details\nExit Code: " + ("0" if success else "-1")
+    original = prefix + f"Command: {command}\n" + streams
+    raw = minimal.ToolOutput(success=success, data={"content": original}, error=None if success else original)
+    before = raw.model_dump()
+    monkeypatch.setattr(minimal.BashTool, "invoke", AsyncMock(return_value=raw))
+    tool = minimal._build_session_tools(None, lambda: [])[0]
+    result = await tool.invoke({"command": command})
+    assert tool.render_for_llm(result) == prefix + streams
+    assert result.model_dump() == before
+    assert minimal.BashTool(None, language="en").render_for_llm(result) == original
+
+
+@pytest.mark.asyncio
+async def test_minimal_bash_stream_keeps_chunks_and_unmatched_commands(monkeypatch):
+    async def stream(_self, _inputs):
+        yield minimal.ToolOutput(success=True, data={"text": "ok"})
+        yield minimal.ToolOutput(success=True, data={"content": "Command: echo ok\nStdout: ok"})
+
+    monkeypatch.setattr(minimal.BashTool, "stream", stream)
+    tool = minimal._build_session_tools(None, lambda: [])[0]
+    chunks = [chunk async for chunk in tool.stream({"command": "echo ok"})]
+    other = [chunk async for chunk in tool.stream({"command": "echo other"})]
+    assert chunks[0].data == {"text": "ok"}
+    assert tool.render_for_llm(chunks[1]) == "Stdout: ok"
+    assert tool.render_for_llm(other[1]) == "Command: echo ok\nStdout: ok"
 
 
 @pytest.mark.asyncio
@@ -454,16 +604,10 @@ async def test_minimal_tool_schemas_match_sdk(sdk, monkeypatch, tmp_path):
                 if "call_goal" not in tool.card.input_params["properties"]:
                     parameters["properties"].pop("call_goal", None)
                 if tool.card.name == "read_file":
-                    read_description = actual["read_file"]["description"]
-                    assert read_description == minimal.READ_FILE_DESCRIPTION.format(search_tool=search_tool)
-                    assert read_description != tool.card.description
-                    assert f"Use {search_tool} for content searches" in read_description
-                    limit = parameters["properties"]["limit"]
-                    assert limit["description"] == minimal.READ_FILE_LIMIT_DESCRIPTION
-                    sdk_limit = tool.card.input_params["properties"]["limit"]
-                    assert sdk_limit["description"] != minimal.READ_FILE_LIMIT_DESCRIPTION
-                    # Only minimal's wording differs; keep the SDK schema intact.
-                    limit["description"] = sdk_limit["description"]
+                    assert actual["read_file"]["description"] == tool.card.description.replace("grep", search_tool)
+                if tool.card.name == "bash":
+                    sdk_description = tool.card.description.replace("grep", search_tool)
+                    assert actual["bash"]["description"].startswith(sdk_description.split("For background work")[0])
                 assert parameters == tool.card.input_params
             assert "run_in_background" in actual["bash"]["parameters"]["properties"]
             description = actual["bash"]["description"]
@@ -471,11 +615,9 @@ async def test_minimal_tool_schemas_match_sdk(sdk, monkeypatch, tmp_path):
             assert len(actual) == len(calls[0]["tools"])
             for available in ("edit_file", "write_file", "glob"):
                 assert available in description
-            assert f"{search_tool} for content search" in description
+            assert f"{search_tool} to locate text" in description
             if os.name == "nt":
                 assert "grep" not in description and "grep" not in actual["read_file"]["description"]
-            assert "Use bash for builds, tests, git commands" in description
-            assert "Use read_file for bounded text and image reads" in description
             assert "Run focused tests first" in description
             system = [item["content"] for item in calls[0]["messages"] if item["role"] == "system"]
             assert system == [SYSTEM_PROMPT]
@@ -483,16 +625,21 @@ async def test_minimal_tool_schemas_match_sdk(sdk, monkeypatch, tmp_path):
             assert "Wait for prerequisite results" in system[0]
             assert "do not edit the same file concurrently" in system[0]
             assert "issue multiple tool calls" not in description
-            assert "Before editing an existing file, use read_file" in actual["edit_file"]["description"]
-            assert "do not repeat the full suite unchanged" in description
+            sdk_edit = next(tool for tool in expected if tool.card.name == "edit_file")
+            assert actual["edit_file"]["description"].endswith(sdk_edit.card.description)
+            assert "Prefer edit_file for partial changes" in actual["edit_file"]["description"]
+            assert "read all lines with read_file" in actual["write_file"]["description"]
+            for name in ("edit_file", "write_file"):
+                assert f"{search_tool}, cat and sed" in actual[name]["description"]
+            assert "After a timeout" in description
+            assert "Do not repeat the full suite unchanged" in description
             assert "Report incomplete verification when blocked" in description
             assert "Preserve the test command's exit code" in description
-            assert "avoid long sleeps" in description
-            assert "Do not assume automatic completion notifications" in description
-            assert "you will be notified" not in description
-            assert "Never skip hooks" in description
-            assert "timeout in seconds" in description
-            assert "default 300, max 3600" in description
+            assert "check the returned PID" in description
+            assert "await notification" not in description
+            assert "returned path if accessible" in description
+            assert "do not bypass hooks" in description
+            assert "default 300, max 3600" in actual["bash"]["parameters"]["properties"]["timeout"]["description"]
             skill_description = actual["skill_tool"]["description"]
             assert "known, enabled skill" in skill_description
             assert "<skill> attachment directly" in skill_description

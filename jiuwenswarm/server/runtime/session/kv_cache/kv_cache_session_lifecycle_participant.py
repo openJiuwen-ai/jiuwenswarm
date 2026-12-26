@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import nullcontext
 
 from openjiuwen.core.kv_cache.kv_cache_config import (
     KVC_TERMINAL_CLEANUP_TIMEOUT_SECONDS,
@@ -57,8 +58,22 @@ class KVCacheSessionLifecycleParticipant:
         )
 
     async def release_resources(self, target: SessionLifecycleTarget) -> None:
+        binding_scope = nullcontext()
         if not self._target_supports_affinity(target):
-            return
+            from jiuwenswarm.common import eval_sessions
+            from jiuwenswarm.common.eval_mode import is_normal_evaluation
+            from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_runtime import (
+                bound_model_only,
+            )
+
+            if target.kind is not SessionKind.AGENT or not is_normal_evaluation(target.descriptor.mode):
+                return
+            metadata = eval_sessions.read(target.descriptor.session_id)
+            if metadata is None or metadata.get("model_selection") is not None:
+                return
+            # Normal can infer with the default model without persisting a selection.
+            # Only Core's live binding may authorize eviction for this turn.
+            binding_scope = bound_model_only()
         # Keep Session construction lazy: when KVC is disabled this participant
         # is never installed, so the OFF path does not load Agent Core's KVC
         # session implementation or perform KVC-derived work.
@@ -75,7 +90,8 @@ class KVCacheSessionLifecycleParticipant:
             kv_cache_runtime=self._runtime,
         )
         async with asyncio.timeout(KVC_TERMINAL_CLEANUP_TIMEOUT_SECONDS):
-            await session.release_kvc()
+            with binding_scope:
+                await session.release_kvc()
 
     async def delete_failed(
         self,
