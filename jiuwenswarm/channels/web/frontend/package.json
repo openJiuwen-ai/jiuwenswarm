@@ -146,6 +146,7 @@
     "test:front-query-responses": "node --test --test-concurrency=1 tests/workspaceStore.test.mjs tests/sessionsPanelQueries.test.mjs",
     "test:chat-error": "node --test tests/chatError.test.mjs",
     "test:quota-reset": "node --test tests/quotaReset.test.mjs",
+    "test:team-quota-label": "node --test tests/teamQuotaLabel.test.mjs",
     "test:frontend-platform": "tsc src/utils/frontendPlatform.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/frontend-platform --skipLibCheck --noEmitOnError && node --test tests/frontendPlatform.test.mjs",
     "test:ime-composition": "tsc src/components/ChatPanel/imeComposition.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/ime-composition --skipLibCheck --noEmitOnError && node --test tests/imeComposition.test.mjs",
     "test:skill-argument-completion": "esbuild src/components/ChatPanel/slashCommands/skillArgumentCompletion.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/skill-argument-completion/skillArgumentCompletion.mjs && node --test tests/skillArgumentCompletion.test.mjs",

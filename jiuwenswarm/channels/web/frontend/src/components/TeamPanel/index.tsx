@@ -5,6 +5,7 @@ import {
   getTeamQuota,
   listTeams,
   stopTeam,
+  TEAM_QUOTA_INT32_MAX,
   type TeamEntity,
   type TeamQuotaSnapshot,
   type TeamStatus,
@@ -357,19 +358,11 @@ export function TeamPanel({ onSessionsDeleted }: TeamPanelProps) {
                   <span data-testid="team-panel-quota">
                     {t('teams.quota', {
                       used: quota.teams.used,
-                      limit: quota.teams.limit,
-                      default: quota.teams.default,
-                    })}
-                  </span>
-                </>
-              ) : null}
-              {quota?.org ? (
-                <>
-                  {' · '}
-                  <span data-testid="team-panel-org-quota">
-                    {t('teams.orgQuota', {
-                      used: quota.org.used,
-                      limit: quota.org.limit,
+                      // INT32_MAX = 不限制：用户面显示文案而非数字（D-20261225-1743）。
+                      limit:
+                        quota.teams.limit === TEAM_QUOTA_INT32_MAX
+                          ? t('teams.unlimited')
+                          : quota.teams.limit,
                     })}
                   </span>
                 </>

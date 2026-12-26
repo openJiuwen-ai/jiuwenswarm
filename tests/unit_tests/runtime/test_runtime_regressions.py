@@ -59,9 +59,12 @@ async def test_checkpoint_rejects_unknown_sqlite_journal_mode(monkeypatch, tmp_p
 
 # --- from test_cron_job_mutations.py ---
 
-@pytest.mark.parametrize("package", ["agent_gateway.runtime.cron", "jiuwenswarm.runtime.cron"])
-def test_cron_store_rejects_groups_on_create_and_update(package):
-    mutations = import_module(f"{package}.cron_job_mutations")
+@pytest.mark.parametrize(
+    "module_name",
+    ["agent_gateway.cron.domain.cron_job_mutations", "jiuwenswarm.runtime.cron.cron_job_mutations"],
+)
+def test_cron_store_rejects_groups_on_create_and_update(module_name):
+    mutations = import_module(module_name)
     # gateway 已将 build_new_cron_job 改名为 build_cron_job，jiuwenswarm 本地副本仍保留旧名。
     builder = getattr(mutations, "build_cron_job", None) or getattr(mutations, "build_new_cron_job")
     params = {

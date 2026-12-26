@@ -13,7 +13,7 @@ import dataclasses
 
 from e2a import cron_models as protocol
 
-from agent_gateway.runtime.cron import models as gateway_models
+from agent_gateway.cron.domain import models as gateway_models
 from jiuwenswarm.runtime.cron import models as jiuwenswarm_models
 
 
