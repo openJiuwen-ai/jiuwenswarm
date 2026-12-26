@@ -121,6 +121,12 @@
       "revision": "c00546704a147e0364155407a446d2f5a50cdf01"
     }
   ],
+  "cross-channel-history-retrieval": [
+    {
+      "digest": "26efc5d73522e3996849780fa167bc738830120dcf9e380593ef60451169335a",
+      "revision": "c00546704a147e0364155407a446d2f5a50cdf01"
+    }
+  ],
   "deepseek-harness-plugin-converter": [
     {
       "digest": "7cc4b4bf5263342a9d27095b82ad774f108d93ac256c7797d44ae093264f1e79",
