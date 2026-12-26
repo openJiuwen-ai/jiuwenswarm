@@ -110,7 +110,9 @@ def _check_positive_finite(value: object, maximum: float, err: str) -> float:
 
 
 def _check_abs_path(value: object, err: str) -> str:
-    if not isinstance(value, str) or not value.startswith("/") or value.startswith("//") or "\x00" in value:
+    if not isinstance(value, str) or "\x00" in value:
+        raise ValueError(err)
+    if not value.startswith("/") or value.startswith("//"):
         raise ValueError(err)
     if len(value.encode("utf-8", "surrogateescape")) > 4095 or posixpath.normpath(value) != value:
         raise ValueError(err)
@@ -167,7 +169,7 @@ def _parse_bwrap_options(
         arity = arity_map.get(flag)
         if arity is None or idx + arity >= total:
             raise ValueError("invalid_bwrap_args")
-        values = tokens[idx + 1 : idx + 1 + arity]
+        values = tokens[idx + 1:idx + 1 + arity]
         parsed.append((flag, values))
         idx += 1 + arity
     return parsed
@@ -315,7 +317,9 @@ class CgroupLimits:
             if not isinstance(cpu, (list, tuple)) or len(cpu) != 2:
                 raise ValueError("invalid_limits")
             quota, period = cpu
-            if not _is_strict_int(quota) or not _is_strict_int(period) or quota <= 0 or period <= 0:
+            if not _is_strict_int(quota) or not _is_strict_int(period):
+                raise ValueError("invalid_limits")
+            if quota <= 0 or period <= 0:
                 raise ValueError("invalid_limits")
             cpu_pair = (int(quota), int(period))
         pids = obj["pids_max"]
@@ -394,7 +398,9 @@ class NetworkPayload:
             if not isinstance(row, (list, tuple)) or len(row) != 3:
                 raise ValueError("invalid_network_payload")
             kind, address, port = row
-            if kind not in ("dns", "ip") or not isinstance(address, str) or not address or "\x00" in address:
+            if kind not in ("dns", "ip") or not isinstance(address, str):
+                raise ValueError("invalid_network_payload")
+            if not address or "\x00" in address:
                 raise ValueError("invalid_network_payload")
             if not _is_strict_int(port) or not 1 <= port <= 65535:
                 raise ValueError("invalid_network_payload")
@@ -513,7 +519,8 @@ def decode_run_payload(data: object) -> RunPayload:
     network = NetworkPayload.from_dict(data["network"])
     prefix_flags = {flag for flag, _ in _parse_bwrap_options(bwrap.prefix[1:], _BWRAP_PREFIX_ARITY)}
     has_unshare_net = "--unshare-net" in prefix_flags
-    if (network.mode == "host" and has_unshare_net) or (network.mode != "host" and not has_unshare_net):
+    expected_unshare_net = network.mode != "host"
+    if has_unshare_net != expected_unshare_net:
         raise ValueError("invalid_bwrap_args")
     bpf = data["bpf"]
     if not isinstance(bpf, str) or len(bpf) > _MAX_BPF_HEX_CHARS or len(bpf) % 2 != 0:

@@ -147,7 +147,7 @@ def build_mounts(config: dict, plan: CompiledPlan | dict) -> BwrapConfig:
 def build_bwrap_args(config: dict, plan: CompiledPlan) -> BwrapArgs:
     """Build immutable bwrap argument fragments in Engine without per-run FDs."""
     bwrap = build_mounts(config, plan)
-    prefix, suffix = bwrap._render_args_parts()
+    prefix, suffix = bwrap.render_args_parts()
     prefix[0] = config["bwrap"]
     return BwrapArgs(
         binary=config["bwrap"],

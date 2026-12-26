@@ -291,7 +291,10 @@ def validate_filesystem(filesystem: FilesystemPolicy) -> None:
     for path in (*targets, *host_paths):
         normalized = posixpath.normpath("/" + path.lstrip("/")) if path.startswith("/") else path
         if any(under(normalized, root) for root in bootstrap_roots):
-            raise PolicyEngine._reserved_workspace_error(path)
+            raise PolicyValidationError(
+                f"Policy cannot directly reference '{path}'; this path is reserved "
+                "for server-managed backing storage"
+            )
     for target in targets:
         # Lexical aliases must not bypass Lite's trusted launcher boundary.
         normalized = posixpath.normpath("/" + target.lstrip("/"))
@@ -309,20 +312,20 @@ def _snapshot_value(value: object, depth: int = 0) -> tuple[object, object]:
         raise _UncacheablePolicy()
     if value is None:
         return None, ["N"]
-    if type(value) is bool:
-        return value, ["B", value]
-    if type(value) is int:
-        return value, ["I", value]
-    if type(value) is float:
-        if not math.isfinite(value):
-            raise _UncacheablePolicy()
-        return value, ["F", value]
-    if type(value) is str:
-        return value, ["S", value]
     if isinstance(value, enum.Enum):
         _, canonical_inner = _snapshot_value(value.value, depth + 1)
         return value, ["E", type(value).__qualname__, canonical_inner]
-    if type(value) is list:
+    if isinstance(value, bool):
+        return value, ["B", value]
+    if isinstance(value, int):
+        return value, ["I", value]
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise _UncacheablePolicy()
+        return value, ["F", value]
+    if isinstance(value, str):
+        return value, ["S", value]
+    if isinstance(value, list):
         plain_items = []
         canon_items = []
         for item in value:
@@ -330,7 +333,7 @@ def _snapshot_value(value: object, depth: int = 0) -> tuple[object, object]:
             plain_items.append(p_item)
             canon_items.append(c_item)
         return plain_items, ["L", canon_items]
-    if type(value) is tuple:
+    if isinstance(value, tuple):
         plain_items = []
         canon_items = []
         for item in value:
@@ -380,7 +383,7 @@ def _snapshot_value(value: object, depth: int = 0) -> tuple[object, object]:
         plain_dict = {}
         canon_pairs = []
         for k, v in value.items():
-            if type(k) is not str:
+            if not isinstance(k, str):
                 raise _UncacheablePolicy()
             p_val, c_val = _snapshot_value(v, depth + 1)
             plain_dict[k] = p_val
@@ -397,7 +400,7 @@ def _resolve_process_identity_from_data(
         return (deployment["uid"], deployment["gid"])
     user = process_data.get("run_as_user")
     group = process_data.get("run_as_group")
-    if type(user) is not str or type(group) is not str:
+    if not isinstance(user, str) or not isinstance(group, str):
         raise _UncacheablePolicy()
     resolved = []
     for value, kind in ((user, "user"), (group, "group")):
@@ -428,7 +431,7 @@ class PolicySnapshot:
 
 def _contains_dynamic_path_markers(value: object) -> bool:
     """Return True if any string inside a mount/filesystem structure contains '$' or '~'."""
-    if type(value) is str:
+    if isinstance(value, str):
         return "$" in value or "~" in value
     if isinstance(value, Mount):
         return _contains_dynamic_path_markers(value.source) or _contains_dynamic_path_markers(value.target)
@@ -454,18 +457,14 @@ def snapshot_policy(policy: SandboxPolicy, deployment: dict) -> PolicySnapshot:
             return PolicySnapshot(key=None, policy=policy)
         if isinstance(policy.network.rules, EgressRules):
             rules = policy.network.rules
-            if (
-                isinstance(rules.allowed_ips, (tuple, list))
-                and isinstance(rules.blocked_ips, (tuple, list))
-                and isinstance(rules.allowed_ports, (tuple, list))
-                and isinstance(rules.blocked_ports, (tuple, list))
-            ):
-                total = (
-                    len(rules.allowed_ips)
-                    + len(rules.blocked_ips)
-                    + len(rules.allowed_ports)
-                    + len(rules.blocked_ports)
-                )
+            rule_lists = (
+                rules.allowed_ips,
+                rules.blocked_ips,
+                rules.allowed_ports,
+                rules.blocked_ports,
+            )
+            if all(isinstance(seq, (tuple, list)) for seq in rule_lists):
+                total = sum(len(seq) for seq in rule_lists)
                 if total > _MAX_RULE_ENTRIES:
                     return PolicySnapshot(key=None, policy=policy)
         if isinstance(policy.mounts, (tuple, list)) and len(policy.mounts) > 128:

@@ -407,7 +407,7 @@ def main(target_stdout: int, target_stderr: int) -> None:
         # 从 memfd 读回引擎写入的轻量运行协议快照并严格校验
         try:
             payload = decode_run_payload(unpack(bootstrap))
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        except (OSError, ValueError, TypeError):
             os.close(target_stdout)
             os.close(target_stderr)
             close_stdio()

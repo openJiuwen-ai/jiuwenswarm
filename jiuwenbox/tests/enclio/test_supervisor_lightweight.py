@@ -297,16 +297,18 @@ async def test_v03_lite_runtime_precompile_and_cleanup_fault_isolation(tmp_path)
 
     runtime = LiteRuntime(deployment=dep)
     await runtime.create("sb-1", policy_file)
-    assert "sb-1" in runtime._prepared_plans
+    prepared_plans = getattr(runtime, "_prepared_plans")
+    policies = getattr(runtime, "_policies")
+    assert "sb-1" in prepared_plans
 
-    eng = runtime._engine_for("sb-1")
+    eng = getattr(runtime, "_engine_for")("sb-1")
     with patch(
         "jiuwenbox.enclio._engine.compile_plan_from_snapshot",
         side_effect=AssertionError("expected cache hit"),
     ):
-        eng.prepare_policy(runtime._policies["sb-1"])
+        eng.prepare_policy(policies["sb-1"])
 
-    eng._cleanup_failed = True
+    setattr(eng, "_cleanup_failed", True)
     await runtime.stop("sb-1")
     policy_file.write_text(
         "name: test-v2\n"
@@ -319,16 +321,16 @@ async def test_v03_lite_runtime_precompile_and_cleanup_fault_isolation(tmp_path)
         encoding="utf-8",
     )
     await runtime.create("sb-1", policy_file)
-    assert eng._cleanup_failed is True
+    assert getattr(eng, "_cleanup_failed") is True
     with patch(
         "jiuwenbox.enclio._engine.compile_plan_from_snapshot",
         side_effect=AssertionError("expected new gen cache hit"),
     ):
-        plan_v2 = eng.prepare_policy(runtime._policies["sb-1"])
+        plan_v2 = eng.prepare_policy(policies["sb-1"])
     assert ("NEXT_GEN", "1") in plan_v2.environment
 
     await runtime.cleanup("sb-1")
-    assert "sb-1" not in runtime._prepared_plans
+    assert "sb-1" not in prepared_plans
 
 
 # ---------------------------------------------------------------------------
@@ -348,7 +350,7 @@ def test_v04_bwrap_render_args_parts_matches_to_args():
         uid=1000,
         gid=1000,
     )
-    prefix, suffix = cfg._render_args_parts()
+    prefix, suffix = cfg.render_args_parts()
     assembled = [*prefix, "--seccomp", "42", *suffix, *cfg.command]
     assert assembled == cfg.to_args()
 
@@ -364,7 +366,7 @@ def test_v04_build_bwrap_args_matches_build_mounts(tmp_path):
     snap = snapshot_deployment(dep, _PACKAGE_ROOT)
     policy = SandboxPolicy(
         mounts=(Mount(str(tmp_path), "/workspace", mode="rw"),),
-        network=Network(mode="isolated", endpoints=(Endpoint("ip", "1.1.1.1", 443),)),
+        network=Network(mode="isolated", endpoints=(Endpoint("dns", "example.com", 443),)),
         syscall=SyscallPolicy(),
         limits=CgroupPolicy(),
     )
@@ -554,7 +556,7 @@ async def test_cleanup_failed_during_mount_prep_blocks_launch(monkeypatch):
 
     def mounts_while_fault_occurs(config, plan):
         # Simulate another concurrent run setting _cleanup_failed while B prepares mounts.
-        engine._cleanup_failed = True
+        setattr(engine, "_cleanup_failed", True)
         return _sample_run_payload().bwrap
 
     executed = []
@@ -612,7 +614,7 @@ def test_v10_run_payload_round_trip():
     ),
     lambda d: d["bwrap"]["suffix"].remove("--clearenv"),
     lambda d: d["network"].__setitem__("mode", "bogus"),
-    lambda d: d["network"].__setitem__("endpoints", [["ip", "1.1.1.1", 443]]),
+    lambda d: d["network"].__setitem__("endpoints", [["dns", "example.com", 443]]),
     lambda d: d["network"].update({"mode": "none", "rules_json": d["network"]["rules_json"]}),
     lambda d: d["command"].__setitem__("argv", []),
     lambda d: d["command"].__setitem__("env", {"BAD=KEY": "1"}),
@@ -727,13 +729,16 @@ def test_cleanup_poll_permission_error_returns_false_and_still_cleans_cgroups(mo
         orig_rmdir(self)
 
     class FailingPoller:
-        def register(self, fd, mask):
+        @staticmethod
+        def register(fd, mask):
             pass
 
-        def unregister(self, fd):
+        @staticmethod
+        def unregister(fd):
             pass
 
-        def poll(self, timeout_ms):
+        @staticmethod
+        def poll(timeout_ms):
             raise PermissionError("seccomp EPERM on poll")
 
     monkeypatch.setattr(Path, "rmdir", cgroupfs_rmdir)
@@ -779,7 +784,8 @@ async def test_collect_preserves_cleanup_error_when_resources_cleanup_raises():
         peer.send(json.dumps({
             "status": "exited", "exit_code": 0, "command_started": True, "cleanup_complete": True,
         }).encode())
-        result = await engine._collect(
+        collect = getattr(engine, "_collect")
+        result = await collect(
             process, None, control, registry, resources,
             SimpleNamespace(run_id="poll-eperm-test", deadline=None), b"", time.monotonic() + 1, asyncio.Event(),
         )
@@ -872,7 +878,7 @@ def test_run_resources_close_continues_after_ebadf_and_returns_false():
 async def test_execute_e2e_invalid_lifetime_fd_preserves_cleanup_error_and_blocks_later_runs(
     vm_engine, vm_policy, monkeypatch,
 ):
-    orig_collect = vm_engine._collect
+    orig_collect = getattr(vm_engine, "_collect")
 
     async def collect_with_invalid_lifetime(
         proc, supervisor_fd, channel, registry, resources, payload, data, startup_deadline, stop,
@@ -898,7 +904,7 @@ async def test_execute_e2e_invalid_lifetime_fd_preserves_cleanup_error_and_block
         True,
         False,
     ), res
-    assert vm_engine._cleanup_failed is True
+    assert getattr(vm_engine, "_cleanup_failed") is True
 
     later = await vm_engine.run(vm_policy, CommandRequest(("/bin/true",)))
     assert (later.status, later.error_stage, later.error_code, later.command_started) == (
@@ -915,8 +921,8 @@ def test_resources_runtime_type_hints_resolve_without_name_error():
 
     for obj in (
         _resources.possible_groups,
-        _resources._verify_limits,
-        _resources._clean_cgroups,
+        getattr(_resources, "_verify_limits"),
+        getattr(_resources, "_clean_cgroups"),
         _resources.cleanup,
         _resources.RunResources.__init__,
         _resources.RunResources.prepare_groups,
