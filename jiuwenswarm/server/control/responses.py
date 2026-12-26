@@ -28,7 +28,11 @@ def parse_int_param(
     elif isinstance(raw, float) and raw.is_integer():
         value = int(raw)
     elif isinstance(raw, str) and raw.strip().isdigit():
-        value = int(raw.strip())
+        try:
+            value = int(raw.strip())
+        except ValueError:
+            # Non-decimal Unicode digits (e.g. "²") or overlong digit strings.
+            value = default
     value = max(minimum, min(value, maximum))
     return value
 
