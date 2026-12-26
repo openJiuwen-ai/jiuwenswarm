@@ -118,6 +118,7 @@ generated: true
 | [model-management](#module-model-management) |
 | [observability](#module-observability) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
+| [protocol-contracts](#module-protocol-contracts) |
 | [scripts](#module-scripts) |
 | [session-management](#module-session-management) |
 | [symphony-integration](#module-symphony-integration) |
@@ -230,6 +231,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261224_1642_app-market-env-check](F_20261224_1642_app-market-env-check.md) | F | 应用安装与运行前环境检测解耦 | kdgmpw | 无独立 D：根据本次会话中用户指定的整合方案实施，无独立设计文档。 |
+| [F_20261224_1451_expert-team-editing](F_20261224_1451_expert-team-editing.md) | F | 专家团编辑（agent_groups.update） | joker320 | 无独立 D：依据仓外已评审的《JiuwenSwarm 专家/专家团编辑功能方案设计》（2026-12-10 评审轮）；无独立仓内 D 文档。代码注释中的 § 编号与 decision 编号按该方案章节/待决策点编号，内容已收录于本文各节，可在仓内直接解析。 |
 
 <a id="module-code-agent"></a>
 
@@ -1173,6 +1175,13 @@ generated: true
 |---|---|---|---|---|
 | [F_20261202_1605_ptc-mode-p0](F_20261202_1605_ptc-mode_ptc-mode-p0.md) | F | PTC 模式 P0 与跨脚本状态、输出治理特性实施 | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D_20261202_1105_ptc-mode/design.md) |
 | [F_20261218_1559_ptc-helper-streaming](F_20261218_1559_ptc-helper-streaming.md) | F | PTC helpers 按完成顺序流式产出 | yangzequ | D-20261217-1531-ptc-mode-design（非本仓或待定位） |
+<a id="module-protocol-contracts"></a>
+
+## protocol-contracts
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261224_1451_expert-team-editing](F_20261224_1451_expert-team-editing.md) | F | 专家团编辑（agent_groups.update） | joker320 | 无独立 D：依据仓外已评审的《JiuwenSwarm 专家/专家团编辑功能方案设计》（2026-12-10 评审轮）；无独立仓内 D 文档。代码注释中的 § 编号与 decision 编号按该方案章节/待决策点编号，内容已收录于本文各节，可在仓内直接解析。 |
 
 <a id="module-scripts"></a>
 
@@ -1211,6 +1220,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261223_1231_extension-skill-register](F_20261223_1231_extension-skill-register.md) | F | 扩展事件 skill.register 跨仓实现与验证归档 | yangzequ | D-20261223-1055-extension-skill-register（非本仓或待定位） |
 | [F_20261223_2119_extension-rail-register](F_20261223_2119_extension-rail-register.md) | F | 扩展事件 rail.register 宿主接入与文档同步归档 | yangzequ | D-20261222-1956-extension-rail-register（非本仓或待定位） |
+| [F_20261224_1451_expert-team-editing](F_20261224_1451_expert-team-editing.md) | F | 专家团编辑（agent_groups.update） | joker320 | 无独立 D：依据仓外已评审的《JiuwenSwarm 专家/专家团编辑功能方案设计》（2026-12-10 评审轮）；无独立仓内 D 文档。代码注释中的 § 编号与 decision 编号按该方案章节/待决策点编号，内容已收录于本文各节，可在仓内直接解析。 |
 
 <a id="module-tenant-management"></a>
 
@@ -1274,6 +1284,7 @@ generated: true
 | [F_20261221_1722_enterprise-web-mcp](F_20261221_1722_enterprise-web-mcp.md) | F | 企业版 Web /mcp 命令（批次二） | hanxinyang | 无独立 D：无独立 D：按需求实施。 |
 | [F_20261223_1045_custom-model-discovery](F_20261223_1045_custom-model-discovery.md) | F | 自定义模型自动拉取模型列表并以手输兜底 | huangyuzhe | 无独立 D：在既有 config.validate_model 上增加一种可选操作，并复用既有 ModelNameField 与下拉呈现，属局部增量，无独立设计。落点与覆盖范围两项取舍已由需求方确认，见「实际实现与开发决策」。 |
 | [F_20261224_2158_enterprise-expert-self-create](F_20261224_2158_enterprise-expert-self-create.md) | F | 企业版用户自建与上传专家包 | whds5279 | 无独立 D：无独立 D：在既有 assets.import / 专家包白名单契约上开放企业版用户自建入口；Gateway 侧路径与上传门禁契约见 agent-gateway S_02_user_plane_expert_http，管理面开关见 agent-runtime 专家包设计。 |
+| [F_20261224_1451_expert-team-editing](F_20261224_1451_expert-team-editing.md) | F | 专家团编辑（agent_groups.update） | joker320 | 无独立 D：依据仓外已评审的《JiuwenSwarm 专家/专家团编辑功能方案设计》（2026-12-10 评审轮）；无独立仓内 D 文档。代码注释中的 § 编号与 decision 编号按该方案章节/待决策点编号，内容已收录于本文各节，可在仓内直接解析。 |
 
 <a id="module-work-agent"></a>
 

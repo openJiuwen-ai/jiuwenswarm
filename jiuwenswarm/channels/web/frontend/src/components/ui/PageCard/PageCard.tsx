@@ -11,8 +11,9 @@ export interface PageCardActionProps {
 }
 
 /** 悬停浮现的单个主操作按钮（.page-card__actions，占位在标题行右侧文档流内）。
- *  与 action / actionSlot 的取舍优先级：action > defaultButton > actionSlot，
- *  同时传多个时只渲染最高优先级的一个，其余静默忽略（不做告警）。 */
+ *  与 action 互斥：action 优先，传了 action 时 defaultButton/actionSlot 均忽略。
+ *  defaultButton 与 actionSlot 可同传：两者并排渲染在悬停容器内（actionSlot 在前，
+ *  如「⋯」菜单 + 主按钮），只传其一时行为不变。 */
 export interface PageCardDefaultButton {
   text: string;
   onClick?: (e: MouseEvent<HTMLButtonElement>) => void;
@@ -102,6 +103,7 @@ export function PageCard({
 
   const defaultButtonAction = defaultButton ? (
     <div className="page-card__actions" onClick={(e) => e.stopPropagation()}>
+      {actionSlot}
       <button
         type="button"
         className={['page-card__default-button', defaultButton.className].filter(Boolean).join(' ')}

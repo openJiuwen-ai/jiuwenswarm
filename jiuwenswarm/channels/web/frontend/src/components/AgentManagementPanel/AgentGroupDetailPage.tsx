@@ -12,6 +12,7 @@ import type {
 import { AssetExportButton } from '../AssetTransfer/AssetExportButton';
 import { DefinitionFilePreview } from './DefinitionFilePreview';
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
+import EditIcon from '../../assets/work-mode/edit.svg?react';
 import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
 import UninstallIcon from '../../assets/agent-management/uninstall.svg?react';
 import { DetailPromptChip, DetailSection, EntityAvatar, EntityHeader, MarkdownPane, PageToolbar, Tabs } from '../ui';
@@ -41,6 +42,7 @@ type AgentGroupDetailPageProps = {
   onUsePrompt?: (id: string, prompt: string) => void;
   onInstall: (id: string, displayName: string) => void;
   onUninstall: (id: string) => void;
+  onEdit?: (id: string) => void;
 };
 
 export function AgentGroupDetailPage({
@@ -68,6 +70,7 @@ export function AgentGroupDetailPage({
   onUsePrompt,
   onInstall,
   onUninstall,
+  onEdit,
 }: AgentGroupDetailPageProps) {
   const { t } = useTranslation();
   if (detailStatus === 'loading')
@@ -205,6 +208,21 @@ export function AgentGroupDetailPage({
                   {busy
                     ? t('agentManagement.group.actions.uninstalling')
                     : t('agentManagement.group.actions.uninstall')}
+                </button>
+              ) : null}
+              {/* 本地创建即可编辑，不要求已安装：编辑改的是包内容，与安装状态无关 */}
+              {detail.source === 'local' && onEdit ? (
+                <button
+                  type="button"
+                  className="detail-action"
+                  data-testid="agent-group-detail-action"
+                  data-variant="edit"
+                  disabled={busy}
+                  aria-busy={busy}
+                  onClick={() => onEdit(detail.id)}
+                >
+                  <EditIcon aria-hidden="true" />
+                  {t('agentManagement.actions.edit')}
                 </button>
               ) : null}
               {detail.installed ? (
