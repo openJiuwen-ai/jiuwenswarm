@@ -412,15 +412,110 @@ async def test_merged_list_prefers_builtin_when_hub_package_conflicts(
 
 
 @pytest.mark.anyio
-async def test_show_prefers_builtin_when_hub_package_conflicts(
+async def test_show_by_package_name_respects_explicit_source(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """A conflicting Hub install cannot override built-in detail resolution."""
+    from agent_gateway.extensions.sdk.connector_source import (
+        ConnectorCandidate,
+        ConnectorDetail,
+        ConnectorSearchResult,
+        ConnectorSourceConfig,
+        ConnectorSourceProvider,
+    )
+    from jiuwenswarm.server.runtime.mcp.marketplace_ops import execute_show
+
+    class OtherSource(ConnectorSourceProvider):
+        source_id = "other-hub"
+        provider_type = "openjiuwen-hub"
+        display_name = "Other Hub"
+        capabilities = frozenset({"search", "get_detail"})
+
+        async def search(self, request, context):
+            assert request.q == "hub-mcp"
+            item = ConnectorCandidate(
+                source_id=self.source_id,
+                asset_id="other-id",
+                package_name="hub-mcp",
+                display_name="Other MCP",
+                version_id="2.0.0",
+            )
+            return ConnectorSearchResult(items=(item,), total=1)
+
+        async def get_detail(self, connector_ref, version_id, context):
+            if connector_ref.asset_id != "other-id":
+                raise KeyError(connector_ref.asset_id)
+            return ConnectorDetail(
+                source_id=self.source_id,
+                asset_id="other-id",
+                package_name="hub-mcp",
+                display_name="Other MCP",
+                version_id="2.0.0",
+            )
+
+        async def get_artifact(self, connector_ref, version_id, context):
+            raise AssertionError("show must not download packages")
+
+    monkeypatch.setattr(marketplace, "get_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(marketplace.registry, "get_workspace_dir", lambda: tmp_path)
+    await marketplace.install_hub_mcp(
+        "mcp-asset-uuid", hub_port=FakeHub(), downloader=FakeDownloader()
+    )
+    monkeypatch.setattr(marketplace, "_is_enterprise_edition", lambda: True)
+    manager = ConnectorSourceManager()
+    provider = OtherSource()
+    manager.register_provider(
+        ConnectorSourceConfig(
+            source_id=provider.source_id,
+            provider_type=provider.provider_type,
+            capabilities=provider.capabilities,
+        ),
+        provider,
+        display_name=provider.display_name,
+    )
+
+    ok, payload = await execute_show(
+        {"id": "hub-mcp", "source_id": "other-hub"}, manager=manager
+    )
+    assert ok
+    item = payload["item"]
+    assert item["source_id"] == "other-hub"
+    assert item["id"] == "other-id"
+    assert item["version"] == "2.0.0"
+    assert item["installed"] is False
+
+    for source in ("openjiuwen-hub", None, " "):
+        detail = await marketplace.show_mcp_with_hub("hub-mcp", source_id=source)
+        assert detail["id"] == "mcp-asset-uuid"
+        assert detail["installedVersion"] == "1.2.0"
+
+
+@pytest.mark.anyio
+async def test_show_unknown_source_does_not_return_installed_package(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(marketplace, "get_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(marketplace.registry, "get_workspace_dir", lambda: tmp_path)
+    await marketplace.install_hub_mcp(
+        "mcp-asset-uuid", hub_port=FakeHub(), downloader=FakeDownloader()
+    )
+    monkeypatch.setattr(marketplace, "_is_enterprise_edition", lambda: True)
+    with pytest.raises(ValueError, match="not registered"):
+        await marketplace.show_mcp_with_hub(
+            "hub-mcp", source_id="missing", manager=ConnectorSourceManager()
+        )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("local_source", ["built_in", "local"])
+async def test_show_prefers_local_when_hub_package_conflicts(
+    tmp_path: Path, monkeypatch, local_source: str
+) -> None:
+    """A conflicting Hub install cannot override local detail or its timestamp."""
     monkeypatch.setattr(marketplace, "get_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(
         marketplace.registry,
         "get_mcp",
-        lambda name: {"name": name, "source": "built_in"},
+        lambda name: {"name": name, "source": local_source, "update_time": 111},
     )
     (tmp_path / "mcp" / "mcp_hub" / "duplicate").mkdir(parents=True)
     marketplace._state().upsert(
@@ -431,12 +526,14 @@ async def test_show_prefers_builtin_when_hub_package_conflicts(
             version="1.0.0",
             checksum_sha256="abc123",
             installed_at="2026-09-02T00:00:00Z",
+            update_time=222,
         )
     )
 
     detail = await marketplace.show_mcp_with_hub("duplicate", hub_port=FakeHub())
 
-    assert detail["source"] == "built_in"
+    assert detail["source"] == local_source
+    assert detail["update_time"] == 111
     assert detail["id"] == "duplicate"
     assert detail["installed"] is True
 
