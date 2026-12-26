@@ -320,7 +320,7 @@ def test_credential_write_failure_is_not_reported_as_success(tmp_path, monkeypat
     def fail(*args):
         raise OSError('synthetic write failure')
     monkeypatch.setattr(os, 'replace', fail)
-    with pytest.raises(OSError):
+    with pytest.raises(RuntimeError):
         store.replace_all('example', {'OAUTH_ACCESS_TOKEN': 'synthetic'})
     assert store.get_all('example') == {}
 
