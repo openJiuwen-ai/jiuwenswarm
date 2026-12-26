@@ -158,6 +158,8 @@ interface ConnectorState {
   detailCache: Record<string, ConnectorDetail>;
   isLoading: boolean;
   error: string | null;
+  /** Enterprise catalogue list failed; kept after toast clears so the plaza can show retry. */
+  catalogListFailed: boolean;
   /** 最近一次 connect/installPackage 失败的原始 wire 错误码；供消费方按 installOutcome 策略判定结果是否未知。 */
   errorCode: string | null;
   // 成功操作后的反馈文案（连接成功/删除成功等），顶层 index.tsx 订阅它弹绿色 Toast，
@@ -495,6 +497,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
   detailCache: {},
   isLoading: false,
   error: null,
+  catalogListFailed: false,
   errorCode: null,
   successMessage: null,
   noticeMessage: null,
@@ -547,6 +550,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         isLoading: true,
         error: null,
+        ...(catalog ? { catalogListFailed: false } : {}),
         // A pending page 1 must not be raced by an append against the old window.
         listMeta: {
           ...state.listMeta,
@@ -582,7 +586,12 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
           && metaSignature(get().listMeta[bucket]) === metaSignature(nextMeta)
         ) {
           // 早些时候的非静默请求可能已被本次静默请求顶掉，收尾它的 loading 态。
-          if (get().isLoading) set({ isLoading: false });
+          if (get().isLoading || (catalog && get().catalogListFailed)) {
+            set({
+              ...(get().isLoading ? { isLoading: false } : {}),
+              ...(catalog ? { catalogListFailed: false } : {}),
+            });
+          }
           return true;
         }
       }
@@ -605,6 +614,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
             ? { ...state.listParams, [bucket]: requestParams }
             : state.listParams,
           ...(catalog && explicitSourceId ? { catalogSourceId: explicitSourceId } : {}),
+          ...(catalog ? { catalogListFailed: false } : {}),
           isLoading: false,
         };
       });
@@ -615,6 +625,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
         set({
           isLoading: false,
           error: error instanceof Error ? error.message : String(error),
+          ...(catalog ? { catalogListFailed: true } : {}),
         });
       }
       return false;

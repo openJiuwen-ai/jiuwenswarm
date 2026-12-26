@@ -1432,3 +1432,171 @@ test('system plugin detail explains a busy package instead of showing the raw er
     assert.doesNotMatch(host.textContent, /in-flight/);
   });
 });
+
+function plazaProps(overrides = {}) {
+  return {
+    ...marketProps({ install: [], connect: [], use: [], detail: [] }, 'mcp', 'mcp', 'agent'),
+    ...overrides,
+  };
+}
+
+test('enterprise connector plaza shows loading while sources are pending', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    resetState();
+    globalThis.connectorActionState.isLoading = false;
+    globalThis.connectorActionState.catalogListFailed = false;
+    globalThis.connectorActionState.builtinConnectors = [];
+    await render(MarketplacePage, plazaProps({
+      connectorSources: [],
+      selectedConnectorSourceId: '',
+      connectorSourcesLoading: true,
+    }), async host => {
+      const empty = host.querySelector('[data-testid="connector-market-empty"]');
+      assert.ok(empty);
+      assert.match(empty.textContent, /加载连接器中/);
+      assert.doesNotMatch(empty.textContent, /没有找到匹配的结果/);
+      assert.equal(host.querySelector('[data-testid="connector-market-empty-retry"]'), null);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('enterprise connector plaza keeps loading after sources resolve but catalog has not started', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    resetState();
+    globalThis.connectorActionState.isLoading = false;
+    globalThis.connectorActionState.catalogListFailed = false;
+    globalThis.connectorActionState.catalogSourceId = null;
+    globalThis.connectorActionState.builtinConnectors = [];
+    await render(MarketplacePage, plazaProps({
+      connectorSources: [{ source_id: 'east', display_name: '研发' }],
+      selectedConnectorSourceId: 'east',
+      connectorSourcesLoading: false,
+    }), async host => {
+      const empty = host.querySelector('[data-testid="connector-market-empty"]');
+      assert.ok(empty);
+      assert.match(empty.textContent, /加载连接器中/);
+      assert.doesNotMatch(empty.textContent, /没有找到匹配的结果/);
+      assert.equal(host.querySelector('[data-testid="connector-market-empty-retry"]'), null);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('enterprise connector plaza shows retry after catalog load failure', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    resetState();
+    const retries = [];
+    globalThis.connectorActionState.isLoading = false;
+    globalThis.connectorActionState.catalogListFailed = true;
+    globalThis.connectorActionState.builtinConnectors = [];
+    globalThis.connectorActionState.loadList = async (...args) => {
+      retries.push(args);
+      return true;
+    };
+    await render(MarketplacePage, plazaProps({
+      connectorSources: [{ source_id: 'east', display_name: '研发' }],
+      selectedConnectorSourceId: 'east',
+    }), async host => {
+      const empty = host.querySelector('[data-testid="connector-market-empty"]');
+      assert.ok(empty);
+      assert.match(empty.textContent, /该来源暂时无法加载/);
+      assert.doesNotMatch(empty.textContent, /没有找到匹配的结果/);
+      const retry = host.querySelector('[data-testid="connector-market-empty-retry"]');
+      assert.ok(retry);
+      const callsBeforeRetry = retries.length;
+      await act(async () => retry.click());
+      assert.equal(retries.length, callsBeforeRetry + 1);
+      const retryCall = retries.at(-1);
+      assert.equal(retryCall[1].sourceId, 'east');
+      assert.equal(retryCall[1].refresh, true);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('enterprise connector plaza keeps search-empty copy after a successful empty query', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    resetState();
+    globalThis.connectorActionState.isLoading = false;
+    globalThis.connectorActionState.catalogListFailed = false;
+    globalThis.connectorActionState.catalogSourceId = 'west';
+    globalThis.connectorActionState.builtinConnectors = [];
+    await render(MarketplacePage, plazaProps({
+      connectorSources: [{ source_id: 'west', display_name: '财务' }],
+      selectedConnectorSourceId: 'west',
+    }), async host => {
+      const empty = host.querySelector('[data-testid="connector-market-empty"]');
+      assert.ok(empty);
+      assert.match(empty.textContent, /没有找到匹配的结果/);
+      assert.equal(host.querySelector('[data-testid="connector-market-empty-retry"]'), null);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('enterprise connector plaza keeps a sources retry when cached cards are still visible', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    resetState();
+    const retries = [];
+    const refreshes = [];
+    globalThis.connectorActionState.isLoading = false;
+    globalThis.connectorActionState.catalogListFailed = false;
+    globalThis.connectorActionState.builtinConnectors = [{
+      id: 'cached-mcp',
+      runtimePackageName: 'cached-mcp',
+      displayName: 'Cached MCP',
+      description: 'cached catalogue card',
+      category: '',
+      installed: false,
+      connectionState: 'disconnected',
+    }];
+    await render(MarketplacePage, plazaProps({
+      connectorSources: [{ source_id: 'east', display_name: '研发' }],
+      selectedConnectorSourceId: 'east',
+      connectorSourcesError: true,
+      onRetryConnectorSources: () => { retries.push('sources'); },
+      onRefresh: async () => { refreshes.push('list'); },
+    }), async host => {
+      assert.equal(host.querySelector('[data-testid="connector-market-empty"]'), null);
+      const banner = host.querySelector('[data-testid="connector-market-sources-error"]');
+      assert.ok(banner);
+      assert.match(banner.textContent, /该来源暂时无法加载/);
+      await act(async () => host.querySelector('[data-testid="connector-market-sources-retry"]').click());
+      assert.deepEqual(retries, ['sources']);
+      await act(async () => host.querySelector('[data-testid="connector-market-refresh"]').click());
+      assert.deepEqual(retries, ['sources', 'sources']);
+      assert.deepEqual(refreshes, []);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('personal connector plaza keeps the original empty copy while idle', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  try {
+    resetState();
+    globalThis.connectorActionState.isLoading = false;
+    globalThis.connectorActionState.catalogListFailed = true;
+    globalThis.connectorActionState.builtinConnectors = [];
+    await render(MarketplacePage, plazaProps(), async host => {
+      const empty = host.querySelector('[data-testid="connector-market-empty"]');
+      assert.ok(empty);
+      assert.match(empty.textContent, /没有找到匹配的结果/);
+      assert.doesNotMatch(empty.textContent, /该来源暂时无法加载/);
+      assert.equal(host.querySelector('[data-testid="connector-market-empty-retry"]'), null);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
