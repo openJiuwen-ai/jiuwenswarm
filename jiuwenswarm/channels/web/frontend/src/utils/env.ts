@@ -6,6 +6,20 @@
 
 import { isEnterprise } from '../edition';
 
+/**
+ * 产品版本号：仅企业版生效——由流水线编包时经构建参数注入
+ * （VITE_PRODUCT_VERSION）。
+ * 个人版固定返回空串：设置页回退显示后端运行包版本（config.get 的 app_version），
+ * 不受构建参数影响。
+ */
+export function getProductVersion(): string {
+  if (!isEnterprise()) {
+    return '';
+  }
+  const raw = import.meta.env.VITE_PRODUCT_VERSION;
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
 function normalizeBase(input: string): string {
   return input.replace(/\/+$/, "");
 }
