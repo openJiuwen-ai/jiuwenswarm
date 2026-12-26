@@ -845,11 +845,10 @@ for (const cleanupCode of ['filesystem_error', 'filesystem_busy']) {
   test(`uninstall removes the card and reports ${cleanupCode}`, async () => {
     const directory = '/workspace/apps/gomoku';
     const error = 'Could not remove application directory';
-    const archive = cleanupCode === 'filesystem_busy' ? '/workspace/apps/.app-archive/gomoku-abc123' : '';
     const ctx = await mount(method => {
       if (method === 'app_market.list') return { apps: [{ ...app, source: 'hub' }] };
       if (method === 'app_market.uninstall') {
-        return { cleanup_code: cleanupCode, cleanup_warning: error, work_dir: directory, preserved_dir: archive };
+        return { cleanup_code: cleanupCode, cleanup_warning: error, work_dir: directory };
       }
       return response(method);
     });
@@ -863,10 +862,8 @@ for (const cleanupCode of ['filesystem_error', 'filesystem_busy']) {
       assert.deepEqual(ctx.calls.find(call => call.method === 'app_market.uninstall')?.params, {
         app_id: 'gomoku', remove_files: true,
       });
-      const expectedNotice = archive
-        ? i18next.t('appMarket.cleanupWithArchive', {
-            message: i18next.t('appMarket.cleanupFilesystemBusy', { directory }), directory: archive,
-          })
+      const expectedNotice = cleanupCode === 'filesystem_busy'
+        ? i18next.t('appMarket.cleanupFilesystemBusy', { directory })
         : i18next.t('appMarket.cleanupFailed', { directory, error });
       assert.equal(actionNotice().textContent, expectedNotice);
       assert.equal(actionNotice().dataset.variant, 'error');
@@ -877,20 +874,26 @@ for (const cleanupCode of ['filesystem_error', 'filesystem_busy']) {
   });
 }
 
-test('cleaning local files names the directory and reports the archive', async () => {
-  const archived = '/workspace/apps/.app-archive/gomoku-abc123';
+test('cleaning local files confirms the directory and reports success', async () => {
   const ctx = await mount((method) => {
-    if (method === 'app_market.delete') return { deleted: true, preserved_dir: archived };
+    if (method === 'app_market.delete') return { deleted: true };
     return response(method);
   });
   try {
+    let prompt;
+    window.confirm = message => {
+      prompt = message;
+      return true;
+    };
     await menuClick('app-market-delete');
+    assert.ok(prompt.includes('/workspace/apps/gomoku'));
+    assert.ok(prompt.includes('data/') && prompt.includes('.git'));
     assert.deepEqual(ctx.calls.find(call => call.method === 'app_market.delete')?.params, {
       app_id: 'gomoku', remove_files: true, confirm_work_dir: '/workspace/apps/gomoku',
     });
     assert.equal(
       actionNotice().textContent,
-      i18next.t('appMarket.deleteCleanArchived', { directory: archived }),
+      i18next.t('appMarket.deleteCleanSuccess'),
     );
     assert.equal(actionNotice().dataset.variant, 'success');
   } finally {
