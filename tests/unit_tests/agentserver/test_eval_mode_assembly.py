@@ -225,39 +225,32 @@ def test_eval_todo_writes_are_available_within_the_agent_tool_policy(monkeypatch
     assert manager.jiuwenswarm_tool_allowlist == {"todo_write", "read_file"}
 
 
-class _FakeCard:
-    def __init__(self, name: str = "") -> None:
-        self.name = name
-        self.description = ""
-        self.input_params = {"properties": {"limit": {"description": ""}}}
-
-
-class _FakeTool:
-    def __init__(self, *_args, **_kwargs) -> None:
-        self.card = _FakeCard()
-
-
-@pytest.mark.parametrize(("platform", "search_tool", "base_count"), [("nt", "bash", 5), ("posix", "grep", 6)])
-def test_minimal_tools_drop_skill_tool_in_eval_mode(monkeypatch, platform, search_tool, base_count):
+@pytest.mark.parametrize(("platform", "search_tool"), [("nt", "bash"), ("posix", "grep")])
+def test_minimal_tools_drop_skill_tool_in_eval_mode(monkeypatch, platform, search_tool):
     monkeypatch.setattr(minimal_module, "os", SimpleNamespace(name=platform))
-    monkeypatch.setattr(minimal_module, "BashTool", _FakeTool)
-    monkeypatch.setattr(minimal_module, "ReadFileTool", _FakeTool)
-    monkeypatch.setattr(minimal_module, "SkillTool", _FakeTool)
-    monkeypatch.setattr(minimal_module, "EditFileTool", _FakeTool)
-    monkeypatch.setattr(minimal_module, "GrepTool", _FakeTool)
-    monkeypatch.setattr(minimal_module, "GlobTool", _FakeTool)
-    monkeypatch.setattr(minimal_module, "WriteFileTool", _FakeTool)
+    operation = object()
+    sdk_read = minimal_module.ReadFileTool(operation, language="en", enable_image_multimodal=True).card
+    sdk_bash = minimal_module.BashTool(operation, language="en").card
 
     monkeypatch.delenv(EVAL_ENV, raising=False)
-    full = minimal_module._build_session_tools(object(), lambda: [])
+    full = minimal_module._build_session_tools(operation, lambda: [])
     monkeypatch.setenv(EVAL_ENV, "1")
-    trimmed = minimal_module._build_session_tools(object(), lambda: [])
+    trimmed = minimal_module._build_session_tools(operation, lambda: [])
 
-    assert len(full) == base_count + 1
-    assert len(trimmed) == base_count
-    for tools in (full, trimmed):
-        assert f"{search_tool} for content search" in tools[0].card.description
-        assert f"Use {search_tool} for content searches" in tools[1].card.description
+    expected = {"bash", "read_file", "edit_file", "glob", "write_file", search_tool}
+    for tools, names in ((full, expected | {"skill_tool"}), (trimmed, expected)):
+        cards = {tool.card.name: tool.card for tool in tools}
+        assert set(cards) == names
+        assert len(tools) == len(names)
+        assert cards["read_file"].description == sdk_read.description.replace("grep", search_tool)
+        assert cards["read_file"].input_params == sdk_read.input_params
+        assert cards["bash"].input_params == sdk_bash.input_params
+        for name in ("bash", "read_file"):
+            assert f"{search_tool} to locate text" in cards[name].description
+        for name in ("edit_file", "write_file"):
+            assert f"{search_tool}, cat and sed" in cards[name].description
+        if platform == "nt":
+            assert all("grep" not in card.description for card in cards.values())
 
 
 def test_eval_disables_smart_permission_during_session_preparation(monkeypatch):

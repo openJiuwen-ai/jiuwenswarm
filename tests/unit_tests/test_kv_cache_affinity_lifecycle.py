@@ -451,6 +451,52 @@ async def test_historical_session_uses_cached_default_binding(
 
 
 @pytest.mark.asyncio
+async def test_unbound_normal_evaluation_never_evicts_the_cached_default(monkeypatch):
+    from jiuwenswarm.common import eval_sessions
+    from jiuwenswarm.runtime.session_lifecycle import SessionDescriptor, SessionKind, SessionLifecycleTarget
+    from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_session_lifecycle_participant import (
+        KVCacheSessionLifecycleParticipant,
+    )
+
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    fallback = _AffinityModel()
+    monkeypatch.setattr(kv_cache_model_provider, "create_default_kv_cache_model", lambda: fallback)
+    runtime = kv_cache_application_runtime.get_kv_cache_runtime()
+    participant = KVCacheSessionLifecycleParticipant(runtime)
+    historical = KVCacheIdentity("history", "history")
+    assert await runtime.prepare(historical)
+    sid = "normal-cancelled-before-inference"
+    target = SessionLifecycleTarget(
+        descriptor=SessionDescriptor(session_id=sid, channel_id="web", mode="normal", work_mode="work"),
+        kind=SessionKind.AGENT,
+    )
+    release = runtime.release
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def pause_release(identity):
+        if identity.cache_id == sid:
+            entered.set()
+            await resume.wait()
+        return await release(identity)
+
+    monkeypatch.setattr(runtime, "release", pause_release)
+    eval_sessions.register(sid, {"session_id": sid, "mode": "normal"})
+    pending = asyncio.create_task(participant.release_resources(target))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        # The historical session can still use the fallback during evaluation cleanup.
+        assert await runtime.release(KVCacheIdentity("other", "other"))
+        resume.set()
+        await pending
+        assert [action for action, _ in fallback.calls] == ["prefetch", "evict"]
+    finally:
+        resume.set()
+        await asyncio.gather(pending, return_exceptions=True)
+        eval_sessions.release(sid)
+
+
+@pytest.mark.asyncio
 async def test_runtime_action_failure_does_not_escape_session_boundary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

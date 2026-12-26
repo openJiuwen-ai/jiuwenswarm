@@ -13,6 +13,15 @@ def test_default_model_config_does_not_set_context_window():
     assert "context_window" not in model_config
 
 
+def test_adx_default_model_stream_idle_timeout():
+    repo_root = Path(__file__).resolve().parents[2]
+    config_file = repo_root / "deploy" / "adx" / "conf" / "gateway-config.template.yaml"
+    data = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    client = data["models"]["defaults"][0]["model_client_config"]
+    assert client["timeout"] == 1800
+    assert client["stream_idle_timeout"] == 300
+
+
 def test_default_model_group_routing_timeout_matches_single_model():
     repo_root = Path(__file__).resolve().parents[2]
     config_file = repo_root / "jiuwenswarm" / "resources" / "config.yaml"

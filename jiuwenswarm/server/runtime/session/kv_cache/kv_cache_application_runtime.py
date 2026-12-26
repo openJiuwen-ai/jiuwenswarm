@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from openjiuwen.core.kv_cache.kv_cache_config import KVC_TERMINAL_CLEANUP_TIMEOUT_SECONDS
 from openjiuwen.core.kv_cache.kv_cache_runtime import KVCacheRuntime
@@ -15,10 +18,24 @@ logger = logging.getLogger(__name__)
 _runtime: KVCacheRuntime | None = None
 _default_model = None
 _default_model_entries = None
+_bound_only = ContextVar("kvc_bound_only", default=False)
+
+
+@contextmanager
+def bound_model_only() -> Iterator[None]:
+    """Disable cold-session fallback for this operation without affecting other tasks."""
+    token = _bound_only.set(True)
+    try:
+        yield
+    finally:
+        _bound_only.reset(token)
 
 
 def _get_default_model():
     global _default_model, _default_model_entries
+    if _bound_only.get():
+        return None
+
     from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider import (
         create_default_kv_cache_model,
         get_config,
@@ -94,4 +111,4 @@ def _consume_shutdown_result(task: asyncio.Task[None]) -> None:
         logger.warning("KVC background shutdown failed: %s", exc)
 
 
-__all__ = ["close_kv_cache_runtime", "get_kv_cache_runtime"]
+__all__ = ["bound_model_only", "close_kv_cache_runtime", "get_kv_cache_runtime"]

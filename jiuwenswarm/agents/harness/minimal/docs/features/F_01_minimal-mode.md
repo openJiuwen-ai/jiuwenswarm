@@ -12,6 +12,7 @@ files:
 - jiuwenswarm/agents/harness/minimal/spec.py
 - jiuwenswarm/agents/harness/minimal/prompt.py
 - tests/unit_tests/agentserver/test_minimal_runtime.py
+- tests/unit_tests/agentserver/test_eval_mode_assembly.py
 - pyproject.toml
 - uv.lock
 designs: []
@@ -20,8 +21,23 @@ design_note: 依据跨仓 docs_design/F-极简模式开发/02_方案/01_JiuwenSw
 
 # 独立 minimal 后端模式
 
-创建日期：2026-11-26；修订日期：2026-12-18。
+创建日期：2026-11-26；修订日期：2026-12-24。
 当前契约见 [S_01_minimal-mode](../specs/S_01_minimal-mode.md)。
+
+## 2026-12-24 复用 Code 所用的 Core 工具说明
+
+Normal 补齐文件工具后，单独维护整份 Bash、read_file 和 limit 说明容易与 Core 的分页及搜索指引脱节。
+现在直接沿用 read_file 和 limit 的英文说明。编辑与覆盖前需要读取哪些内容，仍由 edit_file 和 write_file 说明。
+Windows 不提供 grep，Bash 和 read_file 均提示用 bash 搜索。
+
+Bash 从 Core 英文说明出发。Normal 后台启动只返回进程号，提示自行查看进程及日志。
+截断输出的路径可能在沙箱中不可读，此时提示缩小输出范围。保留测试超时定位和退出码指引。
+工具集合、参数、执行逻辑与命令回显去重均保持原样。
+
+Windows、Python 3.13.5、锁定 Core `30ee1a88d` 下，`test_eval_mode_assembly.py` 和
+`test_minimal_runtime.py` 共 107 项通过，2 项 Windows 不装配 grep 的执行用例跳过。
+用真实工具卡检查两种平台的装配分支，并用本地 HTTP 模型替身检查最终请求、后台执行和回显去重。
+未在 Linux 原生环境运行，也未重测 Office 或 SWE 的性能。
 
 ## 2026-12-18：细化 Normal 工具调用和测试指导
 

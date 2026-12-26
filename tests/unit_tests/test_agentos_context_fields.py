@@ -28,6 +28,7 @@
 core 默认行为决定，agentos 不参与。
 """
 
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -35,7 +36,7 @@ import pytest
 from openjiuwen.core.context_engine.schema.config import ContextEngineConfig
 from openjiuwen.core.foundation.llm.schema.config import ModelRequestConfig
 from openjiuwen.harness import DeepAgent
-from jiuwenswarm.common.config import get_default_models
+from jiuwenswarm.common.config import get_default_models, load_models_config
 from jiuwenswarm.common.context_window import (
     DEFAULT_CONTEXT_WINDOW_TOKENS,
     resolve_context_window_tokens,
@@ -98,6 +99,23 @@ def _config(*, agentos=None, react_cw: int | None = 65536) -> dict:
 
 class TestAgentosConfigLoading:
     """get_default_models 对 agentos 列表的加载行为。"""
+
+    @staticmethod
+    @pytest.mark.parametrize("configured, expected", [({}, 300), ({"stream_idle_timeout": 90}, 90),
+                                                     ({"stream_idle_timeout": None}, None)])
+    def test_agentos_stream_idle_timeout(configured, expected):
+        entry = _agentos_block()
+        entry["model_id"] = "agentos-id"
+        entry["model_client_config"].update(configured)
+        cfg = _config(agentos=[entry])
+        original = deepcopy(cfg)
+        catalog = load_models_config(cfg)
+        agentos = catalog["by_id"]["agentos-id"]["entry"]
+        model = build_model_from_entry(agentos["model_client_config"], agentos["model_config_obj"])
+        assert model.model_client_config.stream_idle_timeout == expected
+        assert get_default_models(cfg)[-1]["model_client_config"]["stream_idle_timeout"] == expected
+        assert "stream_idle_timeout" not in catalog["defaults"][0]["model_client_config"]
+        assert cfg == original
 
     @staticmethod
     def test_agentos_list_appended_with_source_and_no_default():

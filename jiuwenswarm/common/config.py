@@ -2313,6 +2313,8 @@ def get_agentos_models(config: dict[str, Any] | None = None) -> list[dict[str, A
         if _recover_model_fields(agentos_entry):
             logger.warning("Ignoring invalid fields in AgentOS model entry; edit config.yaml to repair it")
         agentos_client = agentos_entry.get("model_client_config")
+        if isinstance(agentos_client, dict):
+            agentos_client.setdefault("stream_idle_timeout", 300)
         if isinstance(agentos_client, dict) and agentos_client.get("api_key"):
             agentos_client["api_key"] = _decrypt_model_api_key(
                 agentos_client["api_key"],
