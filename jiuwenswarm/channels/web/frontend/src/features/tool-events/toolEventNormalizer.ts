@@ -163,6 +163,23 @@ function compareStable(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
+function mermaidNodeLabel(label: string, nodeId: string): string {
+  const text = label.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim() || nodeId;
+  // A word joiner prevents Mermaid from treating \n or \N in a path as a line break.
+  const escaped = text
+    .replace(/\\(?=n)/gi, '\\\u2060')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/["\\`%#]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
+    // Mermaid scans the whole line for direction statements, even inside quotes.
+    .replace(/direction\s/g, 'direction\\u0020');
+  if (escaped === text) return `("${text}")`;
+
+  // The flowchart lexer does not understand backslash escapes. YAML decodes them after tokenization.
+  return `@{ shape: rounded, labelType: text, label: "${escaped}" }`;
+}
+
 /** 将合法的 planned_graph JGF 投影成 Mermaid，同一对节点之间的产物映射共用一条有向边。 */
 export function plannedGraphToMermaid(rawOutput: unknown): string | undefined {
   const output = asRecord(rawOutput);
@@ -216,9 +233,10 @@ export function plannedGraphToMermaid(rawOutput: unknown): string | undefined {
       },
     })}}%%`,
     'flowchart LR',
-    ...nodeIds.map((nodeId) =>
-      `${renderedNodeIds.get(nodeId)}(${JSON.stringify(String(asRecord(nodes[nodeId])?.label || nodeId))})`
-    ),
+    ...nodeIds.map(nodeId => {
+      const label = String(asRecord(nodes[nodeId])?.label || '');
+      return `${renderedNodeIds.get(nodeId)}${mermaidNodeLabel(label, nodeId)}`;
+    }),
     ...new Set(normalizedEdges.map(
       ({ source, target }) => `${renderedNodeIds.get(source)} --> ${renderedNodeIds.get(target)}`,
     )),
