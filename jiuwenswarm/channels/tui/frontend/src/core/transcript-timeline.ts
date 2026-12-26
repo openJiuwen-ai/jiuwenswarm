@@ -20,6 +20,33 @@ function toTimestampMs(value: string | undefined): number {
   return Number.isNaN(ts) ? Number.NaN : ts;
 }
 
+// 每次 render 都会对全量历史重算时间线，实测 21784 条 `at` + 8687 条 `startedAt`
+// 合计 Date.parse 约 11.5ms，占 buildTranscriptEntries 的 76%。这些时间字符串在
+// 各自对象上唯一（无重复可省），所以只能按「对象身份」缓存，字符串键缓存几乎全 miss。
+// 前提：HistoryItem.at / ToolExecution.startedAt 只在对象构造时赋值，此后不可修改
+// （构造点见 history-parser.ts 各 recordTimestampIso 分支与 app-state-helpers.ts:159）；
+// 若将来出现原地改写，缓存会返回旧值，必须改成新对象。
+// WeakMap 不阻止回收；coalesceToolGroupEntries 重建出的新对象自动 miss 并重算，语义不变。
+const entryTimestampCache = new WeakMap<HistoryItem, number>();
+const executionTimestampCache = new WeakMap<ToolExecution, number>();
+
+/** 按对象身份缓存 HistoryItem.at 的解析结果，供时间线构建与历史重排共用。 */
+export function getHistoryEntryTimestampMs(entry: HistoryItem): number {
+  const cached = entryTimestampCache.get(entry);
+  if (cached !== undefined) return cached;
+  const ts = toTimestampMs(entry.at);
+  entryTimestampCache.set(entry, ts);
+  return ts;
+}
+
+function cachedExecutionTimestampMs(execution: ToolExecution): number {
+  const cached = executionTimestampCache.get(execution);
+  if (cached !== undefined) return cached;
+  const ts = toTimestampMs(execution.startedAt);
+  executionTimestampCache.set(execution, ts);
+  return ts;
+}
+
 function compareTimelineItems(a: TimelineItem, b: TimelineItem): number {
   const aValid = Number.isFinite(a.timestampMs);
   const bValid = Number.isFinite(b.timestampMs);
@@ -39,14 +66,14 @@ function buildTimelineItems(entries: HistoryItem[], executions: ToolExecution[])
     )
     .map((entry, index) => ({
       type: "message",
-      timestampMs: toTimestampMs(entry.at),
+      timestampMs: getHistoryEntryTimestampMs(entry),
       sourceIndex: index,
       entry,
     }));
 
   const executionItems: TimelineItem[] = executions.map((execution, index) => ({
     type: "tool_execution",
-    timestampMs: toTimestampMs(execution.startedAt),
+    timestampMs: cachedExecutionTimestampMs(execution),
     sourceIndex: entries.length + index,
     execution,
   }));

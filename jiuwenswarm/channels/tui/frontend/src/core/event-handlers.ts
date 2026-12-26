@@ -191,15 +191,32 @@ export interface AppEventDelegate {
   clearSuppressInterruptResult(): void;
   /** 清除本地中断请求标志（streaming 结束后调用） */
   clearInterruptRequested(): void;
-  pushHistoryEntry(entry: HistoryItem): void;
+  /**
+   * 推入一条历史条目；`page` 是承载该条目的帧上的批次标识，用于给本批 resolver
+   * 回填快照 id（条目帧先于 done 帧到达，是快照唯一的可得来源）。
+   */
+  pushHistoryEntry(
+    entry: HistoryItem,
+    page?: { cursor: string | null; snapshotId?: string },
+  ): void;
   scheduleHistoryFlush(): void;
+  /** `history.message` 流的本批结束帧：回填该批的游标与是否还有更早批次。 */
+  notifyHistoryPageDone(
+    cursor: string | null,
+    page: { nextCursor: string | null; hasMore: boolean },
+    sessionId?: string,
+    snapshotId?: string,
+  ): void;
+  /** `history.message` 流的本批错误帧：终止该批等待。 */
+  notifyHistoryPageError(
+    cursor: string | null,
+    error: Error,
+    sessionId?: string,
+    snapshotId?: string,
+  ): void;
   safeRestoreHistory(sessionId: string): void;
   /** 放行统一启动屏障；普通启动分配 ID，`--session` 恢复或登记显式 ID。 */
   initializeBootSession(): void;
-  /** 报告 history.get 流返回的分页元数据（本页 page_idx / total_pages）。 */
-  reportHistoryPageMeta(meta: { pageIdx?: number; totalPages?: number }): void;
-  /** 某一页 history.get 流已结束（收到 `status: done` 帧），由 app-state 决定是否继续拉下一页。 */
-  notifyHistoryPageDone(pageIdx: number): void;
   /** cancel 成功后判断是否需要自动回退 */
   tryAutoRestoreAfterCancel(): Promise<void>;
   /** 累加 chat.usage_summary 事件的 token/cost 数据（按 model 分桶）。 */
@@ -1364,24 +1381,72 @@ export function handleIncomingFrame(delegate: AppEventDelegate, frame: EventFram
     }
 
     case "history.message": {
-      // 先感知分页元数据（done 帧不会产生 entry，但必须让 app-state 感知）。
-      const pageIdxRaw = payload.page_idx;
-      const totalPagesRaw = payload.total_pages;
-      delegate.reportHistoryPageMeta({
-        pageIdx: typeof pageIdxRaw === "number" ? pageIdxRaw : undefined,
-        totalPages: typeof totalPagesRaw === "number" ? totalPagesRaw : undefined,
-      });
+      // 服务端 done/error 帧会回带本次请求的 cursor，用它把帧配回对应的批次。
+      const frameCursor =
+        typeof payload.cursor === "string" && payload.cursor !== "" ? payload.cursor : null;
+      // 切会话后新首页的 cursor 键与旧会话一样是空串，光靠 cursor 配不唯一；
+      // done/error 帧都带 session_id，一并传下去做归属校验。
+      const frameSessionId =
+        typeof payload.session_id === "string" && payload.session_id !== ""
+          ? payload.session_id
+          : undefined;
+      // 同一会话内连做两次恢复时，cursor 键与 session_id 都可能撞车（首页键都是空串），
+      // 上一轮在途的 done 帧会把旧快照的 next_cursor 灌进新一轮的批次里。服务端为每次
+      // 请求把 `snapshot_id` 同时写进条目帧与 done 帧（`server/front/router.py` 的
+      // `_dispatch_history_stream` 取自同一个 data），同一快照内所有帧同值、快照一变
+      // 必然不同，因此拿它做快照一致性校验：不同快照的帧不得结算本批。
+      const frameSnapshotId =
+        typeof payload.snapshot_id === "string" && payload.snapshot_id !== ""
+          ? payload.snapshot_id
+          : undefined;
+      // 错误帧：本批失败，交给 restoreHistory 决定是否容忍。
+      // 服务端条目帧顶层不带 status（`_dispatch_history_stream` 的条目分支只有
+      // `event_type`/`message`/分页元数据），`status: "error"` 只出现在 cursor 失效
+      // 的错误帧（payload 无 message/role/content）。这里仍要求帧不携带条目字段，
+      // 避免把带 status 的历史条目误判成整批失败。
+      if (
+        typeof payload.status === "string" &&
+        payload.status.trim().toLowerCase() === "error" &&
+        payload.message === undefined &&
+        payload.role === undefined &&
+        payload.content === undefined
+      ) {
+        const message =
+          typeof payload.error === "string" && payload.error
+            ? payload.error
+            : "history.get failed";
+        delegate.notifyHistoryPageError(
+          frameCursor,
+          new Error(message),
+          frameSessionId,
+          frameSnapshotId,
+        );
+        return connectionChanged;
+      }
+      // done 帧：本批消息已全部到达，用其分页元数据推进游标，本身不产生 entry。
       if (isHistoryDonePayload(payload)) {
-        if (typeof pageIdxRaw === "number") {
-          delegate.notifyHistoryPageDone(pageIdxRaw);
-        }
+        const nextCursor =
+          typeof payload.next_cursor === "string" && payload.next_cursor !== ""
+            ? payload.next_cursor
+            : null;
+        delegate.notifyHistoryPageDone(
+          frameCursor,
+          {
+            nextCursor,
+            hasMore: payload.has_more === true,
+          },
+          frameSessionId,
+          frameSnapshotId,
+        );
         return connectionChanged;
       }
       const entry = parseHistoryFrame(frame);
       if (!entry) {
         return connectionChanged;
       }
-      delegate.pushHistoryEntry(entry);
+      // 条目帧先于 done 帧到达，是本批快照 id 唯一的可得来源：用它给本批 resolver
+      // 回填快照标记，done 帧到达时据此判定是否属于同一快照。
+      delegate.pushHistoryEntry(entry, { cursor: frameCursor, snapshotId: frameSnapshotId });
       delegate.scheduleHistoryFlush();
       return connectionChanged;
     }
