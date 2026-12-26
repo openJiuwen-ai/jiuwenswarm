@@ -17,7 +17,7 @@ files:
   - jiuwenswarm/server/worker/gateway_bridge.py
   - jiuwenswarm/server/front/router.py
 created: 2026-12-08
-updated: 2026-12-16
+updated: 2026-12-17
 design-id: D-20261207-1057-session-execution-state-boundaries
 related: [F_20261207_1601_session_state_demolition]
 ---
@@ -28,9 +28,9 @@ related: [F_20261207_1601_session_state_demolition]
 | --- | --- |
 | 类型 | spec |
 | 关联模块 | `jiuwenswarm/server`、`jiuwenswarm/server/runtime/session`、`jiuwenswarm/server/worker`、`jiuwenswarm/server/supervisor`、`jiuwenswarm/channels/web/frontend` |
-| 最近一次修订日期 | 2026-12-16 |
-| 关联 feature | [F_20261207_1601_session_state_demolition](../../../features/F_20261207_1601_session_state_demolition.md) |
-| 关联设计 | [D-20261207-1057](../../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
+| 最近一次修订日期 | 2026-12-17 |
+| 关联 feature | [F_20261207_1601_session_state_demolition](../../../../../features/F_20261207_1601_session_state_demolition.md) |
+| 关联设计 | [D-20261207-1057](../../../../../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
 
 ## 1. 权威存储（M0 冻结）
 
@@ -97,6 +97,13 @@ revision+1 → 状态生产者立即以 E2A server-push 形状发布版本化 id
 attach-only 请求不产生事实；重复收敛幂等（同 state/reason 返回现投影）；
 无订阅/断连由回放窗口＋metadata 查询兜底；不得在通用 `_deliver` 里挂
 状态迁移（提交点必须在收敛分支本体）。
+
+**Team 常驻流上的工作流恢复**：单个工作流暂停后，团队可以收敛到
+`waiting_for_input`。同一监视器收到该 run 的 `workflow_started`
+（`relaunch_kind=resume`）时，若原请求仍是当前代常驻流最近停驻的轮次，
+TeamManager 用原请求 ID 重开轮次，经轮次上报提交 `running`。已有活动轮次保留其归属。
+恢复 RPC 受理、普通进度和观察连接均不触发该转换。工作流完成后，Leader 汇报并收敛时
+仍由原有路径提交空闲状态，后续重复终态继续去重。
 
 **单 agent pause 收敛（2026-12-09 增补，方案 A 同族）**：单 agent 的 pause
 按设计只挂起 ReAct 循环不取消执行（`skip_coordinator_cancel=True`），因此
