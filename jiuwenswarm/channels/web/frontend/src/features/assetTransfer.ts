@@ -158,20 +158,23 @@ export async function exportAssetToLocalFile(
 ): Promise<BlobSaveResult> {
   const info = await requestAssetExport(params, deps);
   const doFetch = deps.fetchImpl ?? gatewayFetch;
-  let response: Response;
+  let blob: Blob;
+  let failedStatus: number | undefined;
   try {
     // Use the server-issued download URL without adding a deployment prefix.
-    response = await doFetch(info.download_url);
+    const response = await doFetch(info.download_url);
+    if (!response.ok) {
+      failedStatus = response.status;
+      throw new Error(`download failed: HTTP ${response.status}`);
+    }
+    blob = await response.blob();
   } catch (error) {
     throw new AssetTransferError(
       'ASSET_DOWNLOAD_FAILED',
       error instanceof Error ? error.message : String(error),
+      failedStatus,
     );
   }
-  if (!response.ok) {
-    throw new AssetTransferError('ASSET_DOWNLOAD_FAILED', `download failed: HTTP ${response.status}`, response.status);
-  }
-  const blob = await response.blob();
   // 完整性校验：仅当服务端给出规范 64 位十六进制 sha256 时执行；摘要缺失、
   // 形态非法或本机无 crypto.subtle（纯 HTTP 部署）时静默跳过，不阻断下载。
   const expected = (info.sha256 ?? '').trim().toLowerCase();
