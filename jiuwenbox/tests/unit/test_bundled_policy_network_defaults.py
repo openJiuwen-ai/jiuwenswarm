@@ -81,3 +81,23 @@ def test_only_policies_with_allowed_domains_enable_dns_exception(monkeypatch):
     monkeypatch.setattr(network_module, "resolve_domains", lambda *_a, **_k: [])
     domain_policy = NetworkRulePolicy(default="deny", allowed_domains=["example.com"])
     assert network_module.build_network_rules(domain_policy).allow_dns is True
+
+
+def test_lite_default_policy_denies_tcp53(monkeypatch):
+    from jiuwenbox.enclio._proxy import _egress_allows
+    from jiuwenbox.server.runtime.lite import _egress_rules_from_policy
+
+    policy = _load("lite-policy.yaml")
+    rules = _egress_rules_from_policy(policy)
+    assert rules.default_deny is True
+    assert rules.allow_dns is False
+    public_ip = str(ipaddress.IPv4Address(bytes((203, 0, 113, 10))))
+    assert _egress_allows(public_ip, 53, rules) is False
+
+    monkeypatch.setattr(network_module, "resolve_domains", lambda *_a, **_k: [])
+    domain_policy = _load("lite-policy.yaml")
+    domain_policy = domain_policy.model_copy(deep=True)
+    domain_policy.network.egress.allowed_domains = ["example.com"]
+    domain_rules = _egress_rules_from_policy(domain_policy)
+    assert domain_rules.allow_dns is True
+    assert _egress_allows(public_ip, 53, domain_rules) is True

@@ -55,11 +55,13 @@ class EgressRules:
     Carries the resolved ``ResolvedNetworkRules`` output in a serializable,
     frozen form. Empty collections are valid (e.g. ``default_deny=True`` with
     all lists empty means "deny all"). The proxy applies the §3 contract
-    (port check → TCP 53 exception → blocked IPs → default → allowed IPs) to
-    each candidate numeric address after the existing public-IP safety check.
+    (port check → conditional TCP 53 exception → blocked IPs → default →
+    allowed IPs) to each candidate numeric address after the existing
+    public-IP safety check.
     """
 
     default_deny: bool = False
+    allow_dns: bool = True
     allowed_ips: tuple[str, ...] = ()
     blocked_ips: tuple[str, ...] = ()
     allowed_ports: tuple[int, ...] = ()
@@ -68,6 +70,7 @@ class EgressRules:
     def to_json(self) -> str:
         return json.dumps({
             "default_deny": self.default_deny,
+            "allow_dns": self.allow_dns,
             "allowed_ips": list(self.allowed_ips),
             "blocked_ips": list(self.blocked_ips),
             "allowed_ports": list(self.allowed_ports),
@@ -88,10 +91,12 @@ class EgressRules:
         obj = json.loads(data)
         if not isinstance(obj, dict):
             raise ValueError("invalid_rules_json")
-        if set(obj.keys()) != {"default_deny", "allowed_ips", "blocked_ips",
-                                "allowed_ports", "blocked_ports"}:
+        if set(obj.keys()) != {"default_deny", "allow_dns", "allowed_ips",
+                                "blocked_ips", "allowed_ports", "blocked_ports"}:
             raise ValueError("invalid_rules_json")
         if not isinstance(obj["default_deny"], bool):
+            raise ValueError("invalid_rules_json")
+        if not isinstance(obj["allow_dns"], bool):
             raise ValueError("invalid_rules_json")
         for key in ("allowed_ips", "blocked_ips"):
             raw = obj[key]
@@ -123,6 +128,7 @@ class EgressRules:
             raise ValueError("invalid_rules_json")
         return cls(
             default_deny=obj["default_deny"],
+            allow_dns=obj["allow_dns"],
             allowed_ips=tuple(obj["allowed_ips"]),
             blocked_ips=tuple(obj["blocked_ips"]),
             allowed_ports=tuple(obj["allowed_ports"]),

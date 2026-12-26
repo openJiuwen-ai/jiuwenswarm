@@ -196,9 +196,10 @@ network:
   #   isolated: dedicated netns with Process-compatible egress rules
   #     (default allow/deny + allow/block IP/CIDR/domain/port lists).
   #     An empty allow-list with default: deny is valid and blocks all
-  #     egress except TCP 53 (DNS), which the proxy always permits under
-  #     default: deny so the sandbox can resolve names. Add 53 to
-  #     blocked_ports to also deny proxied TCP 53.
+  #     egress, including TCP 53 (DNS) (UDP traffic does not go through
+  #     the Lite TCP proxy). The TCP 53 (DNS) exception is enabled only
+  #     when allowed_domains is non-empty, matching the Process iptables
+  #     allow_dns gate. Add 53 to blocked_ports to also deny proxied TCP 53.
   #     No implicit 80/443 ports are injected.
   #   host: share the pod network with no namespace firewall; egress/ingress
   #     rules below are not applied by the Lite engine in this mode
