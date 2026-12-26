@@ -73,6 +73,7 @@ _LEGACY_PUBLISH_ROOT_ID = "publish"
 _LEGACY_PUBLISH_ARTIFACT_DIR = "publish_artifacts"
 _CLEANUP_MAX_ATTEMPTS = 3
 _CLEANUP_RETRY_BACKOFF_SECONDS = (5.0, 15.0)
+_CLEANUP_LOCK_TIMEOUT_SECONDS = 3.0
 
 ASSET_KIND_SKILL = "skill"
 ASSET_KIND_SWARMSKILL = "swarmskill"
@@ -634,7 +635,7 @@ class ScanLedger:
             for rec in records.values()
         )
 
-    def purge_legacy_publish_records(self) -> int:
+    def purge_legacy_publish_records(self, *, timeout: float = 30.0) -> int:
         """Remove legacy publish-scan records (publish review now belongs to SkillHub)."""
 
         if not self.has_legacy_publish_records():
@@ -653,7 +654,7 @@ class ScanLedger:
                 records.pop(key, None)
             return len(legacy)
 
-        return int(self._mutate(_apply))
+        return int(self._mutate(_apply, timeout=timeout))
 
     def root_initialized(self, root_id: str) -> bool:
         return root_id in self._load_raw().get("roots", {})
@@ -1816,6 +1817,7 @@ class AssetScanService:
         self._cleanup_attempts = 0
         self._cleanup_retry_after = 0.0
         self._cleanup_exhausted = False
+        self._cleanup_lock = asyncio.Lock()
 
     def config(self) -> ScanConfig:
         return self._config_resolver()
@@ -2148,7 +2150,7 @@ class AssetScanService:
             removed += 1
         return removed
 
-    def cleanup_legacy_publish_data(self) -> dict[str, int]:
+    def cleanup_legacy_publish_data(self, *, lock_timeout: float = 30.0) -> dict[str, int]:
         """Remove publish-scan leftovers from older builds (no longer produced).
 
         Publish/upload review belongs to SkillHub; monitor-mode scans only
@@ -2179,7 +2181,7 @@ class AssetScanService:
         removed_records = 0
         if self.ledger.has_legacy_publish_records():
             try:
-                removed_records = self.ledger.purge_legacy_publish_records()
+                removed_records = self.ledger.purge_legacy_publish_records(timeout=lock_timeout)
             except Exception:  # noqa: BLE001
                 logger.warning("[asset-scan] legacy publish record cleanup failed", exc_info=True)
                 raise
@@ -2188,37 +2190,66 @@ class AssetScanService:
     async def _maybe_run_cleanup(self) -> bool:
         """Run startup cleanup independent of scan enablement, with bounded retry."""
 
-        if self._cleanup_done:
-            return True
-        if self._cleanup_exhausted:
+        async with self._cleanup_lock:
+            if self._cleanup_done:
+                return True
+            if self._cleanup_exhausted:
+                return False
+            now = time.time()
+            if self._cleanup_attempts > 0 and now < self._cleanup_retry_after:
+                return False
+            ok = True
+            try:
+                await asyncio.to_thread(self.cleanup_stale_snapshots)
+            except Exception:  # noqa: BLE001
+                ok = False
+                logger.warning("[asset-scan] stale snapshot cleanup failed", exc_info=True)
+            try:
+                await asyncio.to_thread(
+                    self.cleanup_legacy_publish_data, lock_timeout=_CLEANUP_LOCK_TIMEOUT_SECONDS
+                )
+            except Exception:  # noqa: BLE001
+                ok = False
+                logger.warning("[asset-scan] legacy publish cleanup failed", exc_info=True)
+            self._cleanup_attempts += 1
+            if ok:
+                self._cleanup_done = True
+                self._cleanup_retry_after = 0.0
+                self._cleanup_exhausted = False
+                return True
+            if self._cleanup_attempts >= _CLEANUP_MAX_ATTEMPTS:
+                self._cleanup_exhausted = True
+                logger.warning(
+                    "[asset-scan] startup cleanup failed after %d attempts; giving up",
+                    self._cleanup_attempts,
+                )
+                return False
+            idx = min(self._cleanup_attempts - 1, len(_CLEANUP_RETRY_BACKOFF_SECONDS) - 1)
+            self._cleanup_retry_after = time.time() + _CLEANUP_RETRY_BACKOFF_SECONDS[idx]
             return False
-        now = time.time()
-        if self._cleanup_attempts > 0 and now < self._cleanup_retry_after:
-            return False
-        ok = True
-        try:
-            await asyncio.to_thread(self.cleanup_stale_snapshots)
-        except Exception:  # noqa: BLE001
-            ok = False
-            logger.warning("[asset-scan] stale snapshot cleanup failed", exc_info=True)
-        try:
-            await asyncio.to_thread(self.cleanup_legacy_publish_data)
-        except Exception:  # noqa: BLE001
-            ok = False
-            logger.warning("[asset-scan] legacy publish cleanup failed", exc_info=True)
-        self._cleanup_attempts += 1
-        if ok:
-            self._cleanup_done = True
-            self._cleanup_retry_after = 0.0
-            self._cleanup_exhausted = False
-            return True
-        if self._cleanup_attempts >= _CLEANUP_MAX_ATTEMPTS:
-            self._cleanup_exhausted = True
-            logger.warning("[asset-scan] startup cleanup failed after %d attempts; giving up", self._cleanup_attempts)
-            return False
-        idx = min(self._cleanup_attempts - 1, len(_CLEANUP_RETRY_BACKOFF_SECONDS) - 1)
-        self._cleanup_retry_after = time.time() + _CLEANUP_RETRY_BACKOFF_SECONDS[idx]
-        return False
+
+    async def _run_cleanup_with_retry(self, stop_event: asyncio.Event | None = None) -> bool:
+        """Drive startup cleanup retries with short backoff, independent of scan period."""
+
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                return self._cleanup_done
+            if self._cleanup_done:
+                return True
+            if self._cleanup_exhausted:
+                return False
+            await self._maybe_run_cleanup()
+            if self._cleanup_done or self._cleanup_exhausted:
+                return self._cleanup_done
+            delay = max(0.05, self._cleanup_retry_after - time.time())
+            if stop_event is None:
+                await asyncio.sleep(delay)
+            else:
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=delay)
+                    return self._cleanup_done
+                except asyncio.TimeoutError:
+                    continue
 
     # ── reconcile prepare/apply (worker thread) ────────────────────────────
 
@@ -2750,6 +2781,9 @@ class AssetScanService:
         self._loop = asyncio.get_running_loop()
         cfg = self.config()
         period = interval if interval is not None else cfg.interval_seconds
+        cleanup_task = asyncio.create_task(
+            self._run_cleanup_with_retry(stop_event), name="asset-scan-startup-cleanup"
+        )
         try:
             while not stop_event.is_set():
                 try:
@@ -2763,6 +2797,11 @@ class AssetScanService:
                     continue
         finally:
             self._running = False
+            if not cleanup_task.done():
+                cleanup_task.cancel()
+            # return_exceptions captures the cleanup task's own CancelledError
+            # without swallowing cancellation delivered to run_loop itself.
+            await asyncio.gather(cleanup_task, return_exceptions=True)
 
     @staticmethod
     def _summary_from_record(
@@ -2792,6 +2831,7 @@ class AssetScanService:
             "retry_count": int((record or {}).get("retry_count") or 0),
             "next_retry_at": str((record or {}).get("next_retry_at") or ""),
             "retry_exhausted": bool((record or {}).get("retry_exhausted")),
+            "content_hash": str((record or {}).get("content_hash") or ""),
             "findings_summary": AssetScanService._findings_summary_for_output(
                 (record or {}).get("findings_summary"), include_risks=include_risks
             ),
@@ -2914,6 +2954,9 @@ def schedule_asset_scan_reconcile(trigger: str = "operation") -> None:
 async def asset_scan_loop(stop_event: asyncio.Event, *, service: AssetScanService | None = None) -> None:
     svc = service or get_scan_service()
     if not svc.config().enabled:
+        # Disabled deployments still clean legacy publish artifacts/records at startup
+        # with bounded retries; run_loop is skipped so period 300s never gates cleanup.
+        await svc._run_cleanup_with_retry(stop_event)
         return
     await svc.run_loop(stop_event)
 

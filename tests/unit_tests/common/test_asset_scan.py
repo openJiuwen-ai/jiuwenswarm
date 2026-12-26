@@ -29,6 +29,7 @@ from jiuwenswarm.common.asset_scan import (
     ScannerOutcome,
     SkillScanChannel,
     SymlinkRejectedError,
+    asset_scan_loop,
     attach_asset_scan_fields,
     build_scan_zip_from_dir,
     classify_scan_outcome,
@@ -1940,7 +1941,7 @@ def test_cleanup_failure_retries_bounded_and_only_marks_done_on_success(tmp_path
     calls = {"n": 0}
     svc = _service(tmp_path, [], lambda *_: _clean_payload(), cfg=_cfg(requested=True, enabled=False, effective="off"))
 
-    def always_fail():
+    def always_fail(**_kwargs):
         calls["n"] += 1
         raise PermissionError("denied")
 
@@ -1953,7 +1954,7 @@ def test_cleanup_failure_retries_bounded_and_only_marks_done_on_success(tmp_path
     calls2 = {"n": 0}
     svc2 = _service(tmp_path / "second", [], lambda *_: _clean_payload(), cfg=_cfg(requested=True, enabled=False, effective="off"))
 
-    def fail_twice_then_ok():
+    def fail_twice_then_ok(**_kwargs):
         calls2["n"] += 1
         if calls2["n"] <= 2:
             raise OSError("busy")
@@ -2001,6 +2002,7 @@ def test_find_record_exact_root_skips_legacy_publish_and_generic_include_risks_f
             "scanner_source": "rest",
             "scan_profile": mod.PROFILE_SKILL_V1,
             "audit_ref": "scan-1",
+            "content_hash": "hash-risky",
             "findings_summary": {
                 "count": 1,
                 "by_severity": {"high": 1},
@@ -2011,7 +2013,161 @@ def test_find_record_exact_root_skips_legacy_publish_and_generic_include_risks_f
     detail_payload: dict = {"name": "risky-skill"}
     attach_asset_scan_fields(detail_payload, ASSET_KIND_SKILL, "risky-skill", root_ids=("agent_skills",), service=svc, include_risks=True)
     assert detail_payload["scan"]["findings_summary"]["risks"]
+    assert detail_payload["scan"]["content_hash"] == "hash-risky"
     list_payload: dict = {"name": "risky-skill"}
     attach_asset_scan_fields(list_payload, ASSET_KIND_SKILL, "risky-skill", root_ids=("agent_skills",), service=svc, include_risks=False)
     assert "risks" not in list_payload["scan"]["findings_summary"]
     assert list_payload["scan"]["findings_summary"]["count"] == 1
+    assert list_payload["scan"]["content_hash"] == "hash-risky"
+
+
+def test_asset_scan_loop_disabled_cleans_legacy_and_lock_busy_retries_short(tmp_path: Path, monkeypatch):
+    assert 2.0 <= mod._CLEANUP_LOCK_TIMEOUT_SECONDS <= 5.0
+    monkeypatch.setattr(mod, "_CLEANUP_LOCK_TIMEOUT_SECONDS", 0.15)
+    monkeypatch.setattr(mod, "_CLEANUP_RETRY_BACKOFF_SECONDS", (0.05, 0.05))
+    svc = _service(
+        tmp_path,
+        [],
+        lambda *_: _clean_payload(),
+        cfg=_cfg(requested=True, enabled=False, effective="off", interval_seconds=60),
+    )
+    svc.ledger.upsert_record(ASSET_KIND_SKILL, "publish", "legacy@1.0.0", {"status": "passed"})
+    artifact = svc.ledger.directory / "publish_artifacts"
+    artifact.mkdir(parents=True, exist_ok=True)
+    (artifact / "legacy.zip").write_bytes(b"legacy")
+
+    async def scenario():
+        import fcntl
+
+        svc.ledger.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(svc.ledger.lock_path, "a+")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stop = asyncio.Event()
+        start = time.monotonic()
+        task = asyncio.create_task(asset_scan_loop(stop, service=svc))
+        try:
+            await asyncio.sleep(0.28)
+            assert svc._cleanup_done is False
+            assert svc._cleanup_attempts >= 1
+            assert svc.ledger.has_legacy_publish_records() is True
+            assert time.monotonic() - start < 1.5
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            handle.close()
+        await asyncio.wait_for(task, timeout=2.0)
+        elapsed = time.monotonic() - start
+        assert svc._cleanup_done is True
+        assert svc.ledger.has_legacy_publish_records() is False
+        assert not artifact.exists()
+        assert elapsed < 2.5
+
+    asyncio.run(scenario())
+
+
+def test_asset_scan_loop_disabled_gives_up_after_bounded_lock_timeouts(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(mod, "_CLEANUP_LOCK_TIMEOUT_SECONDS", 0.08)
+    monkeypatch.setattr(mod, "_CLEANUP_RETRY_BACKOFF_SECONDS", (0.02, 0.02))
+    svc = _service(
+        tmp_path,
+        [],
+        lambda *_: _clean_payload(),
+        cfg=_cfg(requested=True, enabled=False, effective="off", interval_seconds=60),
+    )
+    svc.ledger.upsert_record(ASSET_KIND_SKILL, "publish", "legacy@1.0.0", {"status": "passed"})
+
+    async def scenario():
+        import fcntl
+
+        handle = open(svc.ledger.lock_path, "a+")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            stop = asyncio.Event()
+            start = time.monotonic()
+            task = asyncio.create_task(asset_scan_loop(stop, service=svc))
+            await asyncio.wait_for(task, timeout=2.0)
+            elapsed = time.monotonic() - start
+            assert svc._cleanup_done is False
+            assert svc._cleanup_exhausted is True
+            assert svc._cleanup_attempts == mod._CLEANUP_MAX_ATTEMPTS
+            assert elapsed < 1.5
+            assert svc.ledger.has_legacy_publish_records() is True
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            handle.close()
+
+    asyncio.run(scenario())
+
+
+def test_asset_scan_loop_enabled_runs_cleanup_before_long_period(tmp_path: Path):
+    svc = _service(
+        tmp_path,
+        [],
+        lambda *_: _clean_payload(),
+        cfg=_cfg(requested=True, enabled=True, effective="monitor", interval_seconds=60),
+    )
+    svc.ledger.upsert_record(ASSET_KIND_SKILL, "publish", "legacy@1.0.0", {"status": "passed"})
+    artifact = svc.ledger.directory / "publish_artifacts"
+    artifact.mkdir(parents=True, exist_ok=True)
+    (artifact / "legacy.zip").write_bytes(b"legacy")
+
+    async def scenario():
+        stop = asyncio.Event()
+        task = asyncio.create_task(asset_scan_loop(stop, service=svc))
+        try:
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not svc._cleanup_done:
+                await asyncio.sleep(0.02)
+            assert svc._cleanup_done is True
+            assert svc.ledger.has_legacy_publish_records() is False
+            assert not artifact.exists()
+        finally:
+            stop.set()
+            await asyncio.wait_for(task, timeout=2.0)
+            await svc.wait_idle(timeout=1.0)
+
+    asyncio.run(scenario())
+
+
+def test_cleanup_legacy_publish_data_short_lock_timeout_raises_and_retries(tmp_path: Path, monkeypatch):
+    svc = _service(tmp_path, [], lambda *_: _clean_payload())
+    svc.ledger.upsert_record(ASSET_KIND_SKILL, "publish", "legacy@1.0.0", {"status": "passed"})
+    import fcntl
+
+    handle = open(svc.ledger.lock_path, "a+")
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        start = time.monotonic()
+        with pytest.raises(TimeoutError):
+            svc.cleanup_legacy_publish_data(lock_timeout=0.12)
+        elapsed = time.monotonic() - start
+        assert 0.08 <= elapsed < 1.0
+        assert svc.ledger.has_legacy_publish_records() is True
+    finally:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+    result = svc.cleanup_legacy_publish_data(lock_timeout=0.2)
+    assert result["records"] == 1
+    assert svc.ledger.has_legacy_publish_records() is False
+
+
+def test_asset_scan_loop_cancel_propagates_and_cleans_up_background_task(tmp_path: Path):
+    svc = _service(
+        tmp_path,
+        [],
+        lambda *_: _clean_payload(),
+        cfg=_cfg(requested=True, enabled=True, effective="monitor", interval_seconds=60),
+    )
+
+    async def scenario():
+        stop = asyncio.Event()
+        task = asyncio.create_task(asset_scan_loop(stop, service=svc))
+        await asyncio.sleep(0.05)
+        assert svc._running is True
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2.0)
+        assert svc._running is False
+        bg = [t for t in asyncio.all_tasks() if t.get_name() == "asset-scan-startup-cleanup" and not t.done()]
+        assert bg == []
+
+    asyncio.run(scenario())
