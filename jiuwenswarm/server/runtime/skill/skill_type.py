@@ -69,7 +69,7 @@ def resolve_skillpack_member_type(skill_dir: Path | None) -> str:
     kind = str(metadata.get("kind") or "").strip().lower()
     if kind in {"", "skill"}:
         return "skill"
-    if kind in _SWARM_KINDS:
+    if is_swarm_kind(kind):
         return "swarm_skill"
     return "skillpack" if kind == "skillpack" else "unknown"
 
@@ -82,7 +82,7 @@ def detect_skill_type(skill_dir: Path | None) -> str:
     if is_skillpack(skill_dir):
         return SKILL_TYPE_SKILLPACK
 
-    if _frontmatter_kind_is_swarm(skill_dir):
+    if is_swarm_kind(_read_frontmatter_kind(skill_dir)):
         return SKILL_TYPE_SWARM
 
     if _has_multimedia_asset(skill_dir):
@@ -90,9 +90,9 @@ def detect_skill_type(skill_dir: Path | None) -> str:
     return SKILL_TYPE_SKILL
 
 
-def _frontmatter_kind_is_swarm(skill_dir: Path) -> bool:
-    """SKILL.md frontmatter 的 kind 是否为 ``swarm-skill`` / ``team-skill``."""
-    return _read_frontmatter_kind(skill_dir) in _SWARM_KINDS
+def is_swarm_kind(kind: object) -> bool:
+    """Return whether the frontmatter kind identifies a swarm skill or its legacy alias."""
+    return isinstance(kind, str) and kind.strip() in _SWARM_KINDS
 
 
 def _read_frontmatter_kind(skill_dir: Path) -> str:
