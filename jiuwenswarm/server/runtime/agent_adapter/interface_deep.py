@@ -28154,6 +28154,8 @@ def _agent_def_to_subagent_config(
         skills=agent_def.skills,
         max_iterations=agent_def.max_iterations,
         enable_task_loop=True,
+        # Feeds the Web subagent panel's tool activity for custom agents (issue #8971).
+        rails=[SubagentToolActivityRail()],
     )
 
 

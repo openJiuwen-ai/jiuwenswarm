@@ -22,6 +22,9 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.tools.base_tool import ToolOutput
 from openjiuwen.harness.workspace.workspace import Workspace
 
+from jiuwenswarm.agents.harness.common.rails.subagent_tool_activity_rail import (
+    SubagentToolActivityRail,
+)
 from jiuwenswarm.server.runtime.debug_trace import invoke_subagent_with_trace
 
 if TYPE_CHECKING:
@@ -237,6 +240,7 @@ class AgentTool(Tool):
             "system_prompt": spec.system_prompt,
             "tools": parent_tool_cards,
             "mcps": spec.mcps,
+            "rails": [SubagentToolActivityRail()],
             "enable_task_loop": spec.enable_task_loop,
             "max_iterations": spec.max_iterations if spec.max_iterations is not None else parent_config.max_iterations,
             "workspace": workspace,
