@@ -266,6 +266,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261221_2120_swarmflow-approval-frames-lost-reply-swallowed](jiuwenswarm/server/B_20261221_2120_swarmflow-approval-frames-lost-reply-swallowed.md) | B | 企业版 swarmflow 审批回复送达后 UI 无反馈：后台 run 事件帧在 gateway WebChannel 全断 request-target-gone（缺陷 A）+ swarmflow_reply 被 worker 分发层吞掉未达适配器（缺陷 B） | taoliankuan123 | 无独立 D：2026-12-21 tlk 实测两笔 swarmflow 会话取证（B_20261219_1800 修复上线后的验证轮）。租约/保活层已被证实修复生效，本单记录其下游暴露出的两个独立缺陷：缺陷 A/B 均已定案并修复（2026-12-21）：缺陷 A 落在 agent-gateway release 分支 `fix/web-outbound-session-fallback-release`（3a9eb70c0，请求级目标失效后回退会话桶，develop 与 release 该策略一致、非 cherry-pick 缺失而是设计适配缺失）；缺陷 B 根因为多租户 AgentManager 池 TTL/LRU 淘汰 dispose 了宿主等待中 run 的 Manager（回复到达秒级触发 cleanup 的实测实锤），落在 jiuwenswarm `fix/agentserver-run-keepalive-release`（e62143a573，run 存活期续约池槽位，与租约续期同构）。 |
+| [B_20261223_2004_rea-mcp-status-downgrade](gateway/channel_manager/B_20261223_2004_rea-mcp-status-downgrade.md) | B | rea.status.get 瞬态探针失败持久降级 MCP 状态且无自愈路径 | gunner_beat | 无独立 D：局部缺陷修复，无独立设计；降级写本身是既有设计（有单测钉死），本修复只收敛读路径副作用并补恢复路径。 |
+| [B_20261225_1542_rea-transition-steps-parallel](gateway/channel_manager/B_20261225_1542_rea-transition-steps-parallel.md) | B | 并行安装的阶段切换全局清扫误收尾其它组件运行中步骤与未注册 stage 所属步骤 | gunner_beat | 无独立 D：局部缺陷修复，无独立设计；清扫语义按「组件级并行、作业级顺序」收窄，复用既有步骤状态机，不改变 RPC 与前端契约。 |
 
 <a id="module-jiuwenbox-src-jiuwenbox-proxy"></a>
 
