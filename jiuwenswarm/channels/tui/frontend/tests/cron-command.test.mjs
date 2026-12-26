@@ -37,14 +37,42 @@ const command = createCronCommand();
   assert.equal(items.at(-1)?.kind, "info");
 }
 
-// 7 is not a croniter DOW value and must be rejected locally in both formats.
-for (const cronExpr of ["0 0 9 ? * 7 *", "0 9 * * 7"]) {
+// 7 and 8 are outside the locally validated DOW range and must be rejected in
+// both formats.  (croniter itself also accepts 7 as a Sunday alias; aligning
+// the range is a separate change so this fix stays scoped to #7680.)
+for (const cronExpr of ["0 0 9 ? * 7 *", "0 9 * * 7", "0 0 9 ? * 8 *", "0 9 * * 8"]) {
   const { ctx, items, requests } = makeContext();
   await command.action(ctx, `add name=invalid cron_expr="${cronExpr}" description="weekly reminder"`);
   assert.equal(requests.length, 0);
   assert.equal(items.length, 1);
   assert.equal(items[0].kind, "error");
   assert.match(items[0].content, /dow\(0-6; 0=Sun\) 字段无效/);
+}
+
+// croniter accepts weekday/month names and last-day shapes; the TUI must not
+// reject them before the backend sees the expression (#7680).
+for (const cronExpr of [
+  "0 9 * * MON",
+  "0 0 9 ? * MON *",
+  "0 0 9 ? * MON-FRI *",
+  "0 0 9 1 JAN ? *",
+  "0 0 9 L * ? *",
+  "0 0 9 ? * L5 *",
+  "0 0 9 ? * 5#3 *",
+]) {
+  const { ctx, requests } = makeContext();
+  await command.action(ctx, `add name=aliased cron_expr="${cronExpr}" description="weekly reminder"`);
+  const create = requests.find((request) => request.method === "cron.job.create");
+  assert.equal(create?.params.cron_expr, cronExpr);
+}
+
+// Shapes croniter itself rejects must still fail locally instead of being
+// forwarded to the backend.
+for (const cronExpr of ["0 0 9 ? * MONDAY *", "0 0 9 ? * 5L *", "0 0 9 ? * 1#9 *"]) {
+  const { ctx, items, requests } = makeContext();
+  await command.action(ctx, `add name=invalid cron_expr="${cronExpr}" description="weekly reminder"`);
+  assert.equal(requests.length, 0);
+  assert.equal(items[0].kind, "error");
 }
 
 {

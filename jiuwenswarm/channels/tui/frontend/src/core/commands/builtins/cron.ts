@@ -172,12 +172,13 @@ interface CronFieldRange {
   min: number;
   max: number;
   allowQuestion: boolean;
+  allowLast?: boolean;
 }
 
 const CRON_5FIELD_RANGES: CronFieldRange[] = [
   { min: 0, max: 59, allowQuestion: false }, // minute
   { min: 0, max: 23, allowQuestion: false }, // hour
-  { min: 1, max: 31, allowQuestion: true },  // day
+  { min: 1, max: 31, allowQuestion: true, allowLast: true },  // day
   { min: 1, max: 12, allowQuestion: false }, // month
   // croniter uses 0=Sunday through 6=Saturday for both 5- and 7-field
   // expressions.  Do not use Quartz's 1-7 numbering here: this command
@@ -189,7 +190,7 @@ const CRON_7FIELD_RANGES: CronFieldRange[] = [
   { min: 0, max: 59, allowQuestion: false }, // second
   { min: 0, max: 59, allowQuestion: false }, // minute
   { min: 0, max: 23, allowQuestion: false }, // hour
-  { min: 1, max: 31, allowQuestion: true },  // day
+  { min: 1, max: 31, allowQuestion: true, allowLast: true },  // day
   { min: 1, max: 12, allowQuestion: false }, // month
   { min: 0, max: 6, allowQuestion: true },   // dow (0=Sun,6=Sat)
   // year handled separately
@@ -198,9 +199,42 @@ const CRON_7FIELD_RANGES: CronFieldRange[] = [
 const FIELD_NAMES_5 = ["minute(0-59)", "hour(0-23)", "day(1-31)", "month(1-12)", "dow(0-6; 0=Sun)"];
 const FIELD_NAMES_7 = ["second(0-59)", "minute(0-59)", "hour(0-23)", "day(1-31)", "month(1-12)", "dow(0-6; 0=Sun)", "year"];
 
+// croniter 的星期缩写（sun=0...sat=6）与月份缩写（jan=1...dec=12），大小写不敏感。
+// 后端 validate_cron_expression 直接调 croniter.is_valid，这些写法在 Web 与后端一直
+// 合法，TUI 此前只做 parseInt 把它们判成非法（#7680）。词边界与
+// channels/web/frontend/src/components/CronPanel/cronWeekAlpha.ts 保持一致：
+// MONDAY / LMON 这类 croniter 本身也不认的写法不会被替换，仍会被判非法。
+const DOW_ALPHA_TO_NUM: Record<string, string> = {
+  sun: "0",
+  mon: "1",
+  tue: "2",
+  wed: "3",
+  thu: "4",
+  fri: "5",
+  sat: "6",
+};
+const MONTH_ALPHA_TO_NUM: Record<string, string> = {
+  jan: "1",
+  feb: "2",
+  mar: "3",
+  apr: "4",
+  may: "5",
+  jun: "6",
+  jul: "7",
+  aug: "8",
+  sep: "9",
+  oct: "10",
+  nov: "11",
+  dec: "12",
+};
+const DOW_ALPHA_PATTERN = /\b(sun|mon|tue|wed|thu|fri|sat)\b/gi;
+const MONTH_ALPHA_PATTERN = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/gi;
+
 function isValidCronValue(value: string, range: CronFieldRange): boolean {
   if (value === "*") return true;
   if (range.allowQuestion && value === "?") return true;
+  // day 字段的 L = 当月最后一天；croniter 接受，TUI 此前判为非法（#7680）
+  if (range.allowLast && value === "L") return true;
 
   const parts = value.split(",");
   for (const part of parts) {
@@ -213,8 +247,8 @@ function isValidCronValue(value: string, range: CronFieldRange): boolean {
     } else if (part.includes("-")) {
       if (!isValidCronRange(part, range.min, range.max)) return false;
     } else {
-      const num = parseInt(part, 10);
-      if (isNaN(num)) return false;
+      if (!/^\d+$/.test(part)) return false;
+      const num = Number(part);
       if (num < range.min || num > range.max) return false;
     }
   }
@@ -222,12 +256,37 @@ function isValidCronValue(value: string, range: CronFieldRange): boolean {
 }
 
 function isValidCronRange(range: string, min: number, max: number): boolean {
-  const [startStr, endStr] = range.split("-");
-  if (!startStr || !endStr) return false;
-  const start = parseInt(startStr, 10);
-  const end = parseInt(endStr, 10);
-  if (isNaN(start) || isNaN(end)) return false;
+  const bounds = range.split("-");
+  if (bounds.length !== 2) return false;
+  const [startStr, endStr] = bounds;
+  if (!/^\d+$/.test(startStr) || !/^\d+$/.test(endStr)) return false;
+  const start = Number(startStr);
+  const end = Number(endStr);
   return start >= min && end <= max && start <= end;
+}
+
+function normalizeAlphas(
+  value: string,
+  pattern: RegExp,
+  table: Record<string, string>,
+): string {
+  return value.replace(pattern, (match) => table[match.toLowerCase()] ?? match);
+}
+
+// dow 字段除数字/区间/步长外，croniter 还接受两种"整段"形状：
+//   L{n}     当月最后一个星期 n（L 在前；5L 不合法）
+//   {n}#{k}  当月第 k 个星期 n
+// 它们无法走通用的数值解析，单独判断；其余部分仍交给 isValidCronValue。
+function isValidDowValue(value: string): boolean {
+  if (value === "*" || value === "?") return true;
+  for (const part of value.split(",")) {
+    if (/^L[0-6]$/i.test(part)) continue;
+    if (/^[0-6]#[1-5]$/.test(part)) continue;
+    if (!isValidCronValue(part, { min: 0, max: 6, allowQuestion: true })) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function validateCronExpr(expr: string): string | null {
@@ -251,6 +310,32 @@ function validateCronExpr(expr: string): string | null {
       const yearNum = parseInt(fields[i], 10);
       if (isNaN(yearNum) || yearNum < 1970 || yearNum > 2099) {
         return `${names[i]} 字段无效: year 需为 1970-2099 或 *`;
+      }
+      continue;
+    }
+
+    // month / dow 字段先做 croniter 的缩写归一化，再做数值校验；
+    // dow 额外接受 L{n} 与 {n}#{k} 形状。报错时仍回显用户原始写法。
+    if (i === (fieldCount === 5 ? 3 : 4)) {
+      const normalized = normalizeAlphas(
+        fields[i],
+        MONTH_ALPHA_PATTERN,
+        MONTH_ALPHA_TO_NUM,
+      );
+      if (!isValidCronValue(normalized, ranges[i])) {
+        return `${names[i]} 字段无效: "${fields[i]}"`;
+      }
+      continue;
+    }
+
+    if (i === (fieldCount === 5 ? 4 : 5)) {
+      const normalized = normalizeAlphas(
+        fields[i],
+        DOW_ALPHA_PATTERN,
+        DOW_ALPHA_TO_NUM,
+      );
+      if (!isValidDowValue(normalized)) {
+        return `${names[i]} 字段无效: "${fields[i]}"`;
       }
       continue;
     }
