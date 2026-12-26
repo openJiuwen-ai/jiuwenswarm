@@ -1644,7 +1644,7 @@ def _remove_hub_mcp_package(package_id: str) -> bool:
     from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
 
     # Disconnect also removes skills and state. Leave both intact if cleanup needs a retry.
-    CredentialStore(workspace_dir=get_workspace_dir()).delete_mcp(package_id)
+    CredentialStore(workspace_dir=resolve_mcp_workspace_dir(get_workspace_dir)).delete_mcp(package_id)
     try:
         registry.disconnect_mcp(package_id)
     except (KeyError, ValueError):
