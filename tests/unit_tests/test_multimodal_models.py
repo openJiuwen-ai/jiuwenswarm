@@ -503,3 +503,114 @@ def test_boolean_is_not_a_catalogue_schema_version():
     state["schema_version"] = True
     with pytest.raises(MultimodalError, match="MM_UNSUPPORTED_SCHEMA"):
         validate_catalogue(state)
+
+
+def catalogue_error(state):
+    with pytest.raises(MultimodalError) as error:
+        validate_catalogue(state)
+    return error.value
+
+
+@pytest.mark.parametrize("models", [None, {}, "models", 1])
+def test_damaged_catalogue_names_models_as_not_a_list(models):
+    state = empty_state()
+    state["models"] = models
+    error = catalogue_error(state)
+    assert error.payload["code"] == "MM_CONFIG_READ_FAILED"
+    assert error.payload["message_key"] == "settingsPanel.multimodal.errors.MM_CONFIG_READ_FAILED"
+    assert error.payload["field_errors"] == [{"field": "models", "key": "not_a_list"}]
+    assert str(error) == "MM_CONFIG_READ_FAILED: models=not_a_list"
+
+
+def test_damaged_catalogue_names_tools_block_and_missing_bindings():
+    state = empty_state()
+    state["tools"] = []
+    assert catalogue_error(state).payload["field_errors"] == [{"field": "tools", "key": "not_a_dict"}]
+
+    state = empty_state()
+    state["tools"].pop("video")
+    assert catalogue_error(state).payload["field_errors"] == [{"field": "tools.video", "key": "missing"}]
+
+    state = empty_state()
+    state["tools"]["audio"] = None
+    assert catalogue_error(state).payload["field_errors"] == [{"field": "tools.audio", "key": "not_a_dict"}]
+
+
+def test_damaged_catalogue_names_non_boolean_tool_switches():
+    state = create(empty_state(), model_for(["vision"]))
+    state["tools"]["vision"]["enabled"] = 1
+    error = catalogue_error(state)
+    assert error.payload["field_errors"] == [{"field": "tools.vision.enabled", "key": "not_a_bool"}]
+    assert str(error) == "MM_CONFIG_READ_FAILED: tools.vision.enabled=not_a_bool"
+
+
+@pytest.mark.parametrize("model_id,key", [("vision-model", "invalid"), (None, "invalid")])
+def test_damaged_catalogue_names_invalid_model_identifiers(model_id, key):
+    state = create(empty_state(), model_for(["vision"]))
+    state["models"][0]["model_id"] = model_id
+    state["tools"]["vision"]["model_id"] = None
+    state["tools"]["vision"]["enabled"] = False
+    error = catalogue_error(state)
+    assert error.payload["field_errors"] == [{"field": "models[0].model_id", "key": key}]
+
+
+def test_damaged_catalogue_names_duplicate_model_identifiers():
+    state = create(empty_state(), model_for(["vision"]))
+    state["models"].append(deepcopy(state["models"][0]))
+    error = catalogue_error(state)
+    assert error.payload["field_errors"] == [{"field": "models[1].model_id", "key": "duplicate"}]
+
+
+@pytest.mark.parametrize("capabilities,key", [
+    (None, "invalid"), ([], "invalid"), (["vision", "vision"], "invalid"), (["unknown"], "invalid"),
+    ("vision", "invalid"), ([None], "invalid"),
+])
+def test_damaged_catalogue_names_capabilities_that_match_no_purpose(capabilities, key):
+    state = create(empty_state(), model_for(["vision"]))
+    state["tools"]["vision"] = {"model_id": None, "enabled": False}
+    state["models"][0]["purpose"] = "generation"
+    state["models"][0]["capabilities"] = capabilities
+    error = catalogue_error(state)
+    assert error.payload["field_errors"] == [{"field": "models[0].capabilities", "key": key}]
+
+
+def test_damaged_catalogue_names_capabilities_that_contradict_the_purpose():
+    state = create(empty_state(), model_for(["vision"]))
+    state["models"][0]["purpose"] = "generation"
+    error = catalogue_error(state)
+    assert error.payload["field_errors"] == [{"field": "models[0].capabilities", "key": "purpose_mismatch"}]
+
+
+def test_damaged_catalogue_names_dangling_tool_reference():
+    state = create(empty_state(), model_for(["vision"]))
+    state["tools"]["vision"]["model_id"] = f"mm_{uuid4()}"
+    error = catalogue_error(state)
+    assert error.payload["field_errors"] == [{"field": "tools.vision.model_id", "key": "unknown_reference"}]
+
+
+def test_damaged_catalogue_names_tool_bound_to_model_without_its_capability():
+    model = model_for(["vision"])
+    state = create(empty_state(), model)
+    state["tools"]["audio"]["model_id"] = model["model_id"]
+    error = catalogue_error(state)
+    assert error.payload["field_errors"] == [{"field": "tools.audio.model_id", "key": "capability_mismatch"}]
+
+
+def test_damaged_catalogue_accumulates_fields_without_exposing_configured_values():
+    state = create(empty_state(), model_for(["vision"]))
+    state["models"][0]["model_id"] = "not-a-model-id"
+    state["tools"]["vision"]["model_id"] = f"mm_{uuid4()}"
+    state["tools"]["audio"]["enabled"] = "true"
+    error = catalogue_error(state)
+    assert error.payload["field_errors"] == [
+        {"field": "models[0].model_id", "key": "invalid"},
+        {"field": "tools.vision.model_id", "key": "unknown_reference"},
+        {"field": "tools.audio.enabled", "key": "not_a_bool"},
+    ]
+    assert str(error) == (
+        "MM_CONFIG_READ_FAILED: models[0].model_id=invalid; "
+        "tools.vision.model_id=unknown_reference; tools.audio.enabled=not_a_bool"
+    )
+    for configured_value in ("test-key", "model-a", "example.invalid", "OpenAI"):
+        assert configured_value not in str(error)
+    assert error.payload["code"] == "MM_CONFIG_READ_FAILED"
