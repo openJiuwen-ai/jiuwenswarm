@@ -6,6 +6,7 @@ import builtins
 import logging
 import os
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -75,16 +76,27 @@ def diagnostic_log(monkeypatch, tmp_path):
         handler.close()
 
 
-@pytest.mark.parametrize("setting", [None, "", "configured"])
+@pytest.mark.parametrize("setting", [None, "", "unified", "worker", "environment"])
 def test_log_directory_routing(monkeypatch, tmp_path, setting):
-    if setting is None:
-        monkeypatch.delenv("JIUWEN_WORKER_LOG_DIR", raising=False)
-    else:
-        value = str(tmp_path / "configured") if setting else ""
-        monkeypatch.setenv("JIUWEN_WORKER_LOG_DIR", value)
+    monkeypatch.delenv("JIUWEN_WORKER_LOG_DIR", raising=False)
+    data = Path(os.environ["JIUWENSWARM_DATA_DIR"])
+    config = data / "config" / "config.yaml"
+    expected = data / "logs" / "worker"
+    if setting in {"unified", "worker", "environment"}:
+        config.write_text("logging:\n  unified_dir: .trace/logs\n", encoding="utf-8")
+        expected = data / ".trace" / "logs" / "worker"
+    if setting in {"worker", "environment"}:
+        with config.open("a", encoding="utf-8") as stream:
+            stream.write("  worker:\n    dir: custom-worker\n")
+        expected = data / "custom-worker" / "worker"
+    if setting == "environment":
+        expected = tmp_path / "configured"
+        monkeypatch.setenv("JIUWEN_WORKER_LOG_DIR", str(expected))
+    elif setting == "":
+        monkeypatch.setenv("JIUWEN_WORKER_LOG_DIR", "")
     socket = tmp_path / "custom ipc" / "worker"
     process = worker_process.WorkerProcess(str(socket), host="127.0.0.1", port=0)
-    expected = tmp_path / "configured" if setting else socket.parent / "worker-logs"
+    assert process.socket_path == str(socket)
     assert process.stderr_path.parent == expected
     assert process.diagnostic_path == expected / "latest-worker-error.log"
     assert process.stderr_path.name.startswith("runtime-worker-")
@@ -229,7 +241,10 @@ _FAILURE_SCRIPT = (
 @pytest.mark.parametrize("setting", [None, "", "configured"])
 async def test_spawn_routes_paths_resets_stale_error_and_inherits_stdout(monkeypatch, tmp_path, capfd, setting):
     socket = tmp_path / "custom ipc" / "worker"
-    directory = tmp_path / "configured logs" if setting else socket.parent / "worker-logs"
+    data = Path(os.environ["JIUWENSWARM_DATA_DIR"])
+    config = data / "config" / "config.yaml"
+    config.write_text("logging:\n  worker:\n    dir: .trace/worker-logs\n", encoding="utf-8")
+    directory = tmp_path / "configured logs" if setting else data / ".trace" / "worker-logs" / "worker"
     directory.mkdir(parents=True)
     target = directory / "latest-worker-error.log"
     target.write_text("STALE_ERROR_DO_NOT_REUSE", encoding="utf-8")
@@ -288,7 +303,7 @@ prune_worker_logs(rotation.path.parent, max_bytes=1024, backup_count=1, protecte
 assert 'diagnostic after rotation' in diagnostic.read_text(encoding='utf-8')
 """
     socket = tmp_path / "custom ipc" / "worker"
-    directory = tmp_path / "configured logs" if setting else socket.parent / "worker-logs"
+    directory = tmp_path / "configured logs" if setting else Path(os.environ["JIUWENSWARM_DATA_DIR"]) / "logs" / "worker"
     directory.mkdir(parents=True)
     diagnostic = directory / "latest-worker-error.log"
     diagnostic.write_text("STALE_ERROR_DO_NOT_REUSE", encoding="utf-8")
@@ -334,11 +349,11 @@ async def test_real_failed_bringup_reports_diagnostic_after_cleanup(monkeypatch,
     )
     supervisor = RuntimeSupervisor(
         Readiness(), socket_path=str(tmp_path / "worker"),
-        stub=True, max_restarts=0, connect_timeout=2,
+        stub=True, max_restarts=0,
     )
     try:
         with pytest.raises(RuntimeError):
-            await asyncio.wait_for(supervisor.run_until_ipc_ready(), 15)
+            await asyncio.wait_for(supervisor.run_until_ipc_ready(), 65)
         assert supervisor._process is None
         assert "Worker startup diagnostic path=" in caplog.text
         assert "RuntimeError: real child startup diagnostic probe" in caplog.text

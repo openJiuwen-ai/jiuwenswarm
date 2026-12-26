@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import sys
@@ -70,6 +72,32 @@ _ASSET_PUBLISH_OPERATIONS = {
 
 class _RequestBodyTooLarge(Exception):
     """请求体超过和 WebSocket 相同的单条上限。"""
+
+
+class AgentTokenMiddleware:
+    """Authenticate before routing and keep service credentials out of request metadata."""
+
+    def __init__(self, app: ASGIApp, digest: bytes) -> None:
+        self.app = app
+        self._digest = digest
+
+    def _valid_token(self, values: list[bytes]) -> bool:
+        if len(values) != 1 or len(values[0]) < 32:
+            return False
+        return hmac.compare_digest(hashlib.sha256(values[0]).digest(), self._digest)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            headers = scope.get("headers", [])
+            values = [v for k, v in headers if k.lower() == b"x-agent-rpc-token"]
+            probe = scope["method"] == "GET" and scope["path"] == f"{API_PREFIX}/health"
+            if not probe and not self._valid_token(values):
+                response = JSONResponse({"ok": False, "error": {"code": "UNAUTHORIZED"}}, status_code=401)
+                await response(scope, receive, send)
+                return
+            if values:
+                scope = dict(scope, headers=[(k, v) for k, v in headers if k.lower() != b"x-agent-rpc-token"])
+        await self.app(scope, receive, send)
 
 
 class RequestBodyLimitMiddleware:

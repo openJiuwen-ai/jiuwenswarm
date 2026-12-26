@@ -106,6 +106,7 @@ export type WatchCronExecutionOptions = {
   stopOnReplaySettle?: boolean;
   /** develop：统一会话未必是 cron_ 前缀，靠 cron_id 元数据放行。 */
   hasCronMetadata?: boolean;
+  onSettled?: () => void;
 };
 
 /**
@@ -175,6 +176,7 @@ export function watchCronExecutionSession(
           if (settled) {
             stopped = true;
             controller.abort();
+            opts.onSettled?.();
             return;
           }
         }
@@ -202,20 +204,37 @@ export function watchCronExecutionSessions(
   foregroundHasCronMetadata = false,
 ): () => void {
   const unique = [...new Set(sessionIds.map((id) => String(id || '').trim()).filter(Boolean))];
+  if (getWebTransport() !== 'http') return () => undefined;
   // WebHttpClient already owns the active enterprise session, including
   // reconnect, permission recovery and readiness for team follow-ups.
   const background = unique.filter((id) => !isEnterprise() || id !== foregroundSessionId);
-  const stoppers = background.map((id) =>
-    watchCronExecutionSession(id, {
-      stopOnSettled: true,
-      // 前台：仅新鲜终态停订；后台：回放终态也可停。
-      stopOnReplaySettle: id !== foregroundSessionId,
-      // 后台会话来自 lastRun / active_session_id，已是 cron 执行会话（未必 cron_ 前缀）
-      hasCronMetadata:
-        id === foregroundSessionId ? foregroundHasCronMetadata : true,
-    }),
+  const pending = background.filter(
+    (id) => id !== foregroundSessionId || foregroundHasCronMetadata || isCronExecutionSession(id),
   );
+  const active = new Map<string, () => void>();
+  let disposed = false;
+  const startNext = () => {
+    const id = pending.shift();
+    if (!id || disposed) return;
+    active.set(
+      id,
+      watchCronExecutionSession(id, {
+        onSettled: () => {
+          active.delete(id);
+          startNext();
+        },
+        stopOnSettled: true,
+        // 前台：仅新鲜终态停订；后台：回放终态也可停。
+        stopOnReplaySettle: id !== foregroundSessionId,
+        // 后台会话来自 lastRun / active_session_id，已是 cron 执行会话（未必 cron_ 前缀）
+        hasCronMetadata: id === foregroundSessionId ? foregroundHasCronMetadata : true,
+      }),
+    );
+  };
+  const maxConcurrentRuns = 2;
+  for (let slot = 0; slot < maxConcurrentRuns; slot++) startNext();
   return () => {
-    for (const stop of stoppers) stop();
+    disposed = true;
+    for (const stop of active.values()) stop();
   };
 }

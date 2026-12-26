@@ -162,6 +162,7 @@ def test_connector_to_mcp_entry_shape(tmp_path: Path) -> None:
         "transport": "sse", "url": "https://x/sse",
         "headers": {"Authorization": "Bearer ${T}"},
         "server_id_scope": "mcp:baidu",
+        "description": "百度地图服务",
     }
     entry = ss.record_to_mcp_entry("baidu", record)
     assert entry["name"] == "baidu"
@@ -170,6 +171,7 @@ def test_connector_to_mcp_entry_shape(tmp_path: Path) -> None:
     assert entry["headers"] == {"Authorization": "Bearer ${T}"}
     assert "enabled" not in entry
     assert entry["server_id_scope"] == "mcp:baidu"
+    assert entry["description"] == "百度地图服务"
 
 
 def test_connector_to_mcp_entry_skill_only_returns_none() -> None:

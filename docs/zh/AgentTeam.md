@@ -250,38 +250,22 @@ Agent Team 模式下同样支持技能（Skills）的使用和开发。团队中
 
 ### 2.5 Team Memory
 
-**Round 定义**：Agent Team 中一轮完整的团队协作周期，通常包含任务分配、执行、汇报和汇总等阶段。
+Agent Team 使用 Agent Memory 的 Team 场景。成员各自有稳定的记忆身份，并在授权范围内访问项目和团队共享记忆；记忆不再以 `TEAM_MEMORY.md` 文件作为团队记忆的读写契约。
 
-Agent Team 模式下，每个团队都有自己的双层记忆：成员各自的**个人记忆**（独立读写）和团队共享的 **`TEAM_MEMORY.md`**（所有成员只读，Leader 在 round 结束后由提取 agent 自动写入）。
+**当前接入方式**：Team Leader 和 Jiuwen 原生 Teammate 都由内置 Agent Memory 系统插件协调。系统插件在每位成员调用模型前预取相关个人画像、项目记忆和团队记忆，并在成功回合完成后提交对话来源供 Agent Memory 自动提取。显式保存、检索、读取、编辑和删除通过 Team 记忆工具完成。成员登记状态、团队/项目坐标以及敏感内容过滤共同限制可访问内容。
 
-**团队生命周期与记忆行为：**
+Team 记忆工具包括 `team_memory_search`、`team_memory_read`、`team_memory_write`、`team_memory_edit` 和 `team_memory_delete`。Leader 与成员都可以使用这些工具，具体范围由当前成员身份和 Agent Memory 授权决定。日常协作结果依赖回合自动提取；显式写入工具用于用户明确要求保存、修改或删除记忆的场景，避免对同一内容重复写入。
 
-| 生命周期 | 个人记忆 | 团队记忆 | 适用场景 |
-|----------|----------|----------|----------|
-| **临时团队（temporary）** | 只读访问父 agent 的 workspace 记忆 | 无 | 单次任务、即用即弃 |
-| **持久团队（persistent）** | 每个成员独立读写 | 自动提取 + 跨 round 累积 | 长期协作、需经验沉淀 |
+| 行为 | Leader | Jiuwen 原生成员 |
+| --- | --- | --- |
+| 对话前预取个人与共享记忆 | 支持 | 支持 |
+| 搜索、读取 Team 记忆 | 按授权支持 | 按授权支持 |
+| 显式写入、编辑 Team 记忆 | 按授权支持 | 按授权支持 |
+| 提交完成回合来源供自动提取 | 支持 | 支持 |
 
-**详细说明：**
+Team 组装保留一个轻量成员身份绑定 Rail，用来把 SwarmBuildContext 中可信的团队、项目和成员坐标交给系统插件；记忆 Provider、工具注册、回合预取、提示词注入和自动回写由系统插件统一管理。它不再另行创建 Team Memory Provider 或执行第二次读写。
 
-- **临时团队**：
-  - 成员只读访问父 agent 的 workspace 记忆，无法污染源记忆
-  - 无团队记忆，团队销毁后不留痕
-  - 适合单次任务、即用即弃的场景
-
-- **持久团队**：
-  - 每个成员拥有独立的个人记忆，支持读写操作
-  - 团队记忆由 Leader 在每个 round 结束后自动提取，并跨 round 累积
-  - 预定义成员的原有 workspace 通过 symlink 自动延续
-  - 适合长期协作、需要经验沉淀的场景
-
-**记忆层级与访问权限：**
-
-| 层级 | 访问权限 | 写入方 |
-|------|----------|--------|
-| 个人记忆 | 该成员独占 | 成员自身（在会话中调用记忆工具） |
-| 团队记忆 | 所有成员只读 | Leader 在 round 结束后由提取 agent 自动写入 |
-
-完整的存储布局、提取分类（`[decision]` / `[lesson]` / `[member]` / `[context]`）、跨团队/跨成员隔离机制详见 [记忆系统 → Agent Team 团队记忆](记忆.md#进阶agent-swarm-团队记忆)。
+以上成员级行为适用于运行在 Jiuwen Harness 中的 Team 成员。外部 CLI 成员需要由各自的 Harness/工具协议提供对应的记忆工具入口，才能获得相同能力。
 
 ### 2.6 SwarmFlow 工作流的启停与恢复
 
@@ -469,7 +453,7 @@ Agent Team 提供团队共享工作区，成员之间可以围绕同一批中间
 Agent Team 的文件结构分为两个层级：**团队共享工作区**和**成员独立工作空间**。
 
 - **团队共享工作区（team-workspace）**：所有团队成员共享的目录，存放团队产出物。每个 Agent Team Session 会独立创建一个文件夹，文件夹下包含 team-workspace。
-- **成员独立工作空间（workspaces）**：每个 Agent 的专属空间，存放各自的配置、记忆和待办事项。
+- **成员独立工作空间（workspaces）**：每个 Agent 的专属空间，存放各自的配置、待办事项和其他工作文件。长期记忆由 Agent Memory 按成员身份管理，不以成员工作空间中的 `memory/` 或 `coding_memory/` 目录作为读写入口。
 
 > 技能实体不在这棵树里，它只存在于全局技能库 `~/.jiuwenswarm/agent/workspace/skills/`；这里的 `skills-visibility.json` 只声明"看得见库里的哪些技能"。
 
@@ -487,8 +471,6 @@ Agent Team 的文件结构分为两个层级：**团队共享工作区**和**成
     └── workspaces/                     ← 各成员独立工作空间
         └── <agent_name>_workspace/     ← 各 Agent 的独立空间
             ├── AGENT.md                ← 智能体配置
-            ├── memory/                 ← 个人长期记忆（general 场景）
-            ├── coding_memory/          ← 个人编码记忆（coding 场景）
             ├── skills-visibility.json  ← 成员技能可见性声明（不是技能本体）
             ├── todo/                   ← 待办事项
             └── ...                     ← 其他 Agent 专属文件

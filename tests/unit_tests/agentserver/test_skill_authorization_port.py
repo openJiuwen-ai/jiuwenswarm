@@ -241,6 +241,13 @@ async def test_enterprise_prewarm_installs_live_permission_chain(monkeypatch, ba
     adapter._is_session_scoped_adapter = True
     adapter._config_base_cache = {}
     adapter._permission_state = SimpleNamespace(permission_update_in_progress=False)
+    adapter._instance = None
+    adapter._video_model_config = False
+    adapter._image_gen_model_config = False
+    adapter._vision_tools = []
+    adapter._audio_tools = []
+    adapter._video_tools = []
+    adapter._image_gen_tools = []
     adapter._requested_model_name = lambda request: "test-model"
     adapter._has_valid_model_config = lambda name: False
     adapter._load_enterprise_config = AsyncMock(return_value=SimpleNamespace(
@@ -249,6 +256,8 @@ async def test_enterprise_prewarm_installs_live_permission_chain(monkeypatch, ba
     adapter._ensure_permission_rail_live_registered = AsyncMock()
     adapter._ensure_skill_authorization_registered = ensure_skill
     adapter._create_model = lambda config: None
+    adapter._model_config_source = "enterprise_policy"
+    adapter._enterprise_session_models_applied = False
     await adapter._ensure_enterprise_models(object())
     adapter._ensure_permission_rail_live_registered.assert_awaited_once()
     ensure_skill.assert_awaited_once_with()

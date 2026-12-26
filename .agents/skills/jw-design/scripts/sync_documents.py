@@ -393,6 +393,13 @@ def planned_outputs(
     current = current_document.resolve() if current_document else None
     if current and (not current.is_relative_to(root) or not current.is_file()):
         raise ValueError("The selected document must exist inside the managed document root")
+    # Only the repository's managed F directory has been retired. Standalone
+    # historical snapshots and module-local docs/features keep their layouts.
+    managed_root = root.match(".agents/agent-docs")
+    if managed_root:
+        for path in (root / "features").rglob("*"):
+            if path.suffix.lower() == ".md" and path.is_file():
+                raise ValueError(f"{path}: retired features layout, use feature-impl instead")
     paths = source_document_paths(root)
     docs = [read_document(path, root) for path in paths]
     selected = None if metadata_paths is None else {path.resolve() for path in metadata_paths}
@@ -421,6 +428,8 @@ def planned_outputs(
         return index_sections is None or section in index_sections or (not has_sources and not path.exists())
 
     for section in ("features", "feature-impl", "bugfix", "specs"):
+        if section == "features" and managed_root:
+            continue
         if section == "features" and (root / "feature-impl").is_dir() and not any(doc.section == "features" for doc in docs):
             continue
         if section == "feature-impl" and not (root / section).is_dir():

@@ -19,6 +19,7 @@ _NON_MESSAGES = frozenset({
     "context.compact_boundary", "context.compact_summary", "context.compact_task",
     "context.rewind_summary",
     "chat.subagent_activity", "chat.ptc_activity", "chat.subtask_update", "chat.error",
+    "chat.command.mcp",
 })
 
 

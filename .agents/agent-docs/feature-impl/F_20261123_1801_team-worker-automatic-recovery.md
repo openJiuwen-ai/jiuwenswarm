@@ -87,7 +87,7 @@ flowchart TD
 
 ## 取证的实际增强与边界
 
-Supervisor 快照增加时间、Worker 实例、可得退出码、内存、线程数和系统可用内存。快照保留沿用上游 Worker 日志维护。真实 Worker 的 faulthandler 把循环阻塞/致命错误的 Python 线程栈单独落盘，保留最近八份，健康心跳截断超过 5 MiB 的当前阻塞栈文件；stderr 路由不改。
+Supervisor 快照增加时间、Worker 实例、可得退出码、内存、线程数和系统可用内存。快照保留沿用上游 Worker 日志维护。真实 Worker 遇到致命错误或 Windows 上部分可恢复的原生异常时，`faulthandler` 只记录当前线程的 Python 调用栈。故障文件单独落盘，保留最近八组。独立线程在当前文件超过 5 MiB 时，先把末尾 5 MiB 保存为唯一的 `.fault.log.1` 历史副本，再原地清空当前文件。心跳处理不参与日志维护。循环阻塞时，Supervisor 通过心跳收集业务栈并写入快照的 `worker_stall_context`。
 
 没有引入操作系统 minidump。已有 Windows `0xc0000005` 事故仍未定位到原生模块；Python 栈与资源快照改善下次定位，不能证明访问冲突或所有心跳失联已经根治。
 

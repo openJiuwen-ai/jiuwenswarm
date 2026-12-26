@@ -1,10 +1,12 @@
 """Resource identity, sampling, and account isolation checks."""
 import asyncio
+import time
 from types import SimpleNamespace
 
 import psutil
 import pytest
 
+from jiuwenswarm.extensions.app_market import resources as app_resources
 from jiuwenswarm.extensions.app_market.manager import AppMarketManager
 from jiuwenswarm.extensions.app_market.resources import AppServiceResources, SystemResources
 
@@ -98,7 +100,7 @@ def test_manager_filters_app_resources_by_owner(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_real_market_service_reports_memory_and_releases_metrics_after_stop(tmp_path):
+async def test_real_market_service_reports_memory_and_releases_metrics_after_stop(monkeypatch, tmp_path):
     page = tmp_path / "index.html"
     page.write_text("<html><title>Resource test</title></html>", encoding="utf-8")
     manager = AppMarketManager(str(tmp_path / "market"))
@@ -113,11 +115,18 @@ async def test_real_market_service_reports_memory_and_releases_metrics_after_sto
     try:
         # A fresh manager has no Popen records for the surviving application.
         restarted = AppMarketManager(str(tmp_path / "market"))
-        first = await restarted.resources("alice")
-        assert first["apps"][0]["memoryBytes"] > 0
-        await asyncio.sleep(3)
-        second = await restarted.resources("alice")
-        assert second["apps"][0]["cpuPercent"] >= 0
+        clock = [10.0]
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                app_resources,
+                "time",
+                SimpleNamespace(monotonic=lambda: clock[0], time=time.time),
+            )
+            first = await restarted.resources("alice")
+            assert first["apps"][0]["memoryBytes"] > 0
+            clock[0] += 3.0
+            second = await restarted.resources("alice")
+            assert second["apps"][0]["cpuPercent"] >= 0
         assert (await manager.resources("bob"))["apps"] == []
     finally:
         await manager.stop_app(started["instance_id"], "alice")

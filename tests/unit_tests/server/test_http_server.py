@@ -1510,3 +1510,182 @@ async def test_front_mtls_bind_failure_does_not_mark_listener_ready(monkeypatch)
     with pytest.raises(OSError, match="cannot bind TLS listener"):
         await agent_http_server.start_http_if_enabled(AgentServerFront().router)
     assert agent_http_server._running is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [None, "off", "observe", "invalid"])
+async def test_enterprise_http_refuses_unauthenticated_start(monkeypatch, mode) -> None:
+    from jiuwenswarm.server import agent_http_server as http
+
+    monkeypatch.delenv("JIUWENSWARM_AGENT_RPC_TOKEN", raising=False)
+    monkeypatch.setattr(http, "_running", None)
+    monkeypatch.setattr(http, "_config_section", lambda: {})
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("AGENT_HTTP_ENABLED", "true")
+    monkeypatch.setenv("AGENT_HTTP_HOST", "127.0.0.1")
+    if mode is None:
+        monkeypatch.delenv("JIUWENSWARM_LINK_MTLS_MODE", raising=False)
+    else:
+        monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", mode)
+    serve = AsyncMock()
+    monkeypatch.setattr(http.AgentHTTPServer, "_serve_bound", serve)
+    with pytest.raises(RuntimeError, match="JIUWENSWARM_AGENT_RPC_TOKEN"):
+        await http.start_http_if_enabled(Mock())
+    serve.assert_not_called()
+    assert http._running is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "agentserver", "10.0.0.1"])
+async def test_nonlocal_http_rejects_observe_profile(monkeypatch, host) -> None:
+    from jiuwenswarm.server.agent_http_server import AgentHTTPServer
+
+    monkeypatch.delenv("JIUWENSWARM_AGENT_RPC_TOKEN", raising=False)
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    server = AgentHTTPServer(Mock(), host=host, link_mtls=SimpleNamespace(enforced=False))
+    with pytest.raises(RuntimeError, match="JIUWENSWARM_AGENT_RPC_TOKEN"):
+        await server.start()
+
+
+@pytest.mark.asyncio
+async def test_enterprise_http_checks_binding_before_routing(monkeypatch, builtin_http_routes) -> None:
+    from jiuwenswarm.server.agent_http_server import AgentHTTPServer
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("JIUWENSWARM_AGENT_RPC_TOKEN", "ab" * 32)
+    profile = Mock(enforced=True)
+    profile.uvicorn_ssl_kwargs.return_value = {}
+    profile.authorize_request.side_effect = ValueError("untrusted peer")
+    listener = AgentHTTPServer(AppServices(), host="0.0.0.0", link_mtls=profile)
+
+    async def capture(server) -> None:
+        server.started = True
+
+    monkeypatch.setattr(listener, "_serve_bound", capture)
+    await listener.start()
+    try:
+        transport = httpx.ASGITransport(app=listener._uvicorn.config.app)
+        async with httpx.AsyncClient(transport=transport, base_url="https://test") as client:
+            denied = await client.get(
+                "/api/v1/health", headers={"X-User-Id": "test", "X-Agent-RPC-Token": "ab" * 32},
+            )
+            assert denied.status_code == 403
+            assert denied.json()["error"]["code"] == "LINK_BINDING_MISMATCH"
+            profile.authorize_request.side_effect = None
+            assert (await client.get("/api/v1/health")).status_code == 200
+    finally:
+        await listener.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enterprise", [True, False])
+async def test_enterprise_token_listener(monkeypatch, builtin_http_routes, enterprise) -> None:
+    import hashlib
+    from jiuwenswarm.server.agent_http_server import AgentHTTPServer
+    from jiuwenswarm.extensions.runtime_management_extension.pod_http_client import HttpSseAgentServerClient
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "off")
+    monkeypatch.setenv("JIUWENSWARM_AGENT_RPC_TOKEN", "short")
+    listener = AgentHTTPServer(AppServices(), port=0)
+    with pytest.raises(RuntimeError, match="JIUWENSWARM_AGENT_RPC_TOKEN"):
+        await listener.start()
+    def register(app, services) -> None:
+        @app.get("/api/v1/sessions")
+        async def sessions(request: Request):
+            assert "x-agent-rpc-token" not in request.headers
+            return {"ok": True}
+
+    monkeypatch.setattr("jiuwenswarm.server.agent_http_routes._register_declared_routes", register)
+    token = "ab" * 32
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    monkeypatch.setenv("JIUWENSWARM_AGENT_RPC_TOKEN", token)
+    headers = HttpSseAgentServerClient()._request_headers({"x-agent-rpc-token": "spoof"})
+    if enterprise:
+        for invalid in (None, "", "a" * 63, "z" * 64, digest):
+            if invalid is not None:
+                monkeypatch.setenv("JIUWENSWARM_AGENT_RPC_TOKEN_SHA256", invalid)
+            with pytest.raises(RuntimeError, match="JIUWENSWARM_AGENT_RPC_TOKEN"):
+                await listener.start()
+        monkeypatch.delenv("JIUWENSWARM_AGENT_RPC_TOKEN")
+        monkeypatch.setenv("JIUWENSWARM_AGENT_RPC_TOKEN_SHA256", "z" * 64)
+        with pytest.raises(RuntimeError, match="JIUWENSWARM_AGENT_RPC_TOKEN_SHA256"):
+            await listener.start()
+        monkeypatch.setenv("JIUWENSWARM_AGENT_RPC_TOKEN_SHA256", digest)
+    else:
+        monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    await listener.start()
+    try:
+        port = listener._uvicorn.servers[0].sockets[0].getsockname()[1]
+        path = "/api/v1/sessions"
+        key = "X-Agent-RPC-Token"
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+            assert (await client.get("/api/v1/health")).status_code == 200
+            for invalid_headers in ({}, {"X-User-Id": "other"}, {key: "wrong"}, {key: digest}, [(key, token), (key, token)]):
+                response = await client.get(path, headers=invalid_headers)
+                assert response.status_code == 401
+                assert token not in response.text
+            assert (await client.get("/api/v1/events/stream")).status_code == 401
+            assert (await client.post("/api/v1/chat", content=b"bad json")).status_code == 401
+            assert headers == {key: token}
+            assert (await client.get(path, headers=headers)).status_code == 200
+    finally:
+        await listener.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["localhost", "LOCALHOST.", "127.0.0.2", "::1"])
+async def test_personal_loopback_http_without_token(monkeypatch, builtin_http_routes, host) -> None:
+    from jiuwenswarm.server.agent_http_server import AgentHTTPServer
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    monkeypatch.delenv("JIUWENSWARM_AGENT_RPC_TOKEN", raising=False)
+    listener = AgentHTTPServer(AppServices(), host=host, port=0)
+
+    async def capture(server) -> None:
+        assert server.config.host in {"127.0.0.1", "127.0.0.2", "::1"}
+        server.started = True
+
+    monkeypatch.setattr(listener, "_serve_bound", capture)
+    await listener.start()
+    await listener.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edition, websocket_ready", [("personal", False), ("enterprise", False), ("enterprise", True)])
+async def test_required_http_auth_failure_propagates(monkeypatch, edition, websocket_ready) -> None:
+    from jiuwenswarm.server import agent_http_server as http
+    from jiuwenswarm.server.app_agentserver import _start_front_http
+
+    monkeypatch.setattr(http, "_running", None)
+    monkeypatch.setattr(http, "_config_section", lambda: {})
+    monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+    monkeypatch.setenv("AGENT_HTTP_ENABLED", "true")
+    monkeypatch.setenv("AGENT_HTTP_HOST", "0.0.0.0")
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "off")
+    monkeypatch.delenv("JIUWENSWARM_AGENT_RPC_TOKEN", raising=False)
+    with pytest.raises(http.HTTPAuthConfigurationError):
+        await _start_front_http(Mock(), websocket_ready=websocket_ready)
+    assert http._running is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edition", ["personal", "agentos", ""])
+async def test_optional_http_auth_failure_keeps_websocket_only(monkeypatch, edition) -> None:
+    from jiuwenswarm.server import agent_http_server as http
+    from jiuwenswarm.server.app_agentserver import _start_front_http
+
+    monkeypatch.setattr(http, "_running", None)
+    monkeypatch.setattr(http, "_config_section", lambda: {})
+    monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+    monkeypatch.setenv("AGENT_HTTP_ENABLED", "true")
+    monkeypatch.setenv("AGENT_HTTP_HOST", "0.0.0.0")
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "off")
+    monkeypatch.delenv("JIUWENSWARM_AGENT_RPC_TOKEN", raising=False)
+    serve = AsyncMock()
+    monkeypatch.setattr(http.AgentHTTPServer, "_serve_bound", serve)
+    front = Mock()
+    await _start_front_http(front, websocket_ready=True)
+    serve.assert_not_called()
+    front.activate_control.assert_not_called()
+    assert http._running is None

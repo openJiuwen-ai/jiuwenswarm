@@ -4812,6 +4812,13 @@ async def recover_interrupted_team(
         )
         if spec.team_name != recipe["team_name"]:
             raise team_recovery.RecoveryAdmissionError("Recovery resolved a different Team")
+        # Cold recovery never re-runs build_team, so edited package personas
+        # reach the restored leader only through its member_prompt lane.
+        from jiuwenswarm.agents.harness.team.persona_lane_sync import (
+            sync_leader_prompt_lane,
+        )
+
+        await asyncio.to_thread(sync_leader_prompt_lane, spec)
         if generation is not None:
             manager.begin_round(session_id, f"recovery-{record['token']}", generation=generation, terminal_armed=True)
         await _start_team_stream_round(
@@ -5638,11 +5645,6 @@ async def _process_team_message_stream(
             query = f"Player input:\n{query}"
             turn = turn.with_text(query)
         group_input = None if (private_group_heartbeat or npc_team) else _group_chat_input(request, query)
-        if not private_group_heartbeat and not npc_team and isinstance(request_params, dict):
-            from jiuwenswarm.agents.harness.common.memory.plugin import persist_team_memory_selection
-
-            mode = (request.metadata or {}).get("mode") or request_params.get("mode") or "team"
-            persist_team_memory_selection(session_id, {**request_params, "mode": mode})
     except ValueError as exc:
         yield AgentResponseChunk(
             request_id=rid, channel_id=channel_id,
@@ -6215,6 +6217,15 @@ async def _process_team_message_stream(
             leader_harness=team_leader_harness,
         )
         smart_fallback = (getattr(team_spec, "metadata", None) or {}).pop("team_smart_permission_fallback", False)
+        # Spec assembly also runs on follow-up turns, so gate the lane sync on
+        # residency: live teams keep their in-memory config, cold starts get
+        # edited package personas, and a fresh launch no-ops (no lane yet).
+        if not await _team_session_has_runtime(team_manager, session_id):
+            from jiuwenswarm.agents.harness.team.persona_lane_sync import (
+                sync_leader_prompt_lane,
+            )
+
+            await asyncio.to_thread(sync_leader_prompt_lane, team_spec)
         if (
             str(getattr(team_spec, "bootstrap_mode", "")) == "framework"
             and _framework_bootstrap_will_build(session_id)

@@ -44,7 +44,6 @@ from openjiuwen.agent_evolving.checkpointing.evolution_store import (
 from jiuwenswarm.common.builtin_skills import (
     BUILTIN_CATALOG_NAME,
     builtin_catalog_member_conflict,
-    builtin_capability_install_hint,
     builtin_catalog_name_conflict,
     catalog_capability_available,
     list_installed_catalog_capabilities,
@@ -89,6 +88,21 @@ from jiuwenswarm.server.runtime.skill.archive_store import (
     update_publish_remote_metadata,
     version_content_dir,
     write_skillhub_first_install_index,
+)
+from jiuwenswarm.server.runtime.skill.skilldev.state_utils import (
+    get_registered_skill_names,
+    get_skill_enabled,
+    get_state_file,
+    list_disabled_skills,
+    list_execution_disabled_skills,
+    normalize_local_skills,
+    normalize_skill_configs,
+    remove_skill_config,
+    set_skill_enabled,
+)
+from jiuwenswarm.server.runtime.skill.source_registry import (
+    SourceRegistry,
+    SourceRegistryError,
 )
 from jiuwenswarm.server.runtime.skill.skill_files import (
     DEFAULT_TEXT_PREVIEW_MAX_BYTES,
@@ -743,8 +757,8 @@ _BUILTIN_SKILL_UI_WHITELIST = frozenset(
         "workswarm-builtin",
     }
 )
-# 企业场景内置自动安装范围（个人版 UI 白名单不变）：
-# 对应 builtin_skills_catalog 第 1/2/3 类。
+# 企业场景内置技能范围（个人版 UI 白名单不变）：对应 builtin_skills_catalog 第 1/2/3 类。
+# 企业版不再自动安装内置技能，这份名单只用于启动清理时保留对应的 builtin 记录。
 _ENTERPRISE_CREATOR_BUILTIN_SKILLS = frozenset(
     {
         "skill-creator",
@@ -907,19 +921,6 @@ _KNOWLEDGE_SKILL_MISSING_SKILL_MD = {
     "zh": "未在输出目录找到有效 Skill（缺少 SKILL.md）",
     "en": "No valid Skill was found in the output directory (SKILL.md is missing)",
 }
-
-
-from jiuwenswarm.server.runtime.skill.skilldev.state_utils import (
-    get_registered_skill_names,
-    get_skill_enabled,
-    get_state_file,
-    list_disabled_skills,
-    list_execution_disabled_skills,
-    normalize_local_skills,
-    normalize_skill_configs,
-    remove_skill_config,
-    set_skill_enabled,
-)
 
 
 class SkillNetEmptyDownloadError(Exception):
@@ -1559,12 +1560,6 @@ def _handle_copy_error(
     }
 
 
-from jiuwenswarm.server.runtime.skill.source_registry import (
-    SourceRegistry,
-    SourceRegistryError,
-)
-
-
 def _state_transactional(method: Callable[..., Any]) -> Callable[..., Any]:
     """Wrap a synchronous SkillManager mutation in the workspace lock.
 
@@ -1612,7 +1607,7 @@ def _parse_list_page_int(
     if key not in params:
         return default
     value = params[key]
-    if type(value) is int:
+    if isinstance(value, int) and not isinstance(value, bool):
         number = value
     elif isinstance(value, str) and _LIST_PAGE_INT_TEXT.fullmatch(value.strip()):
         digits = value.strip()
@@ -1755,6 +1750,10 @@ class SkillManager:
         self._service_id = str(service_id or "").strip() or None
         self._agent_id = str(agent_id or "").strip() or None
         self._source_registry = SourceRegistry()
+        self._enterprise_source_ensure_lock = asyncio.Lock()
+        self._enterprise_skill_source_fingerprint: str | None = None
+        self._applied_skill_source_signature: str | None = None
+        self._skill_source_apply_lock = asyncio.Lock()
         began = time.monotonic()
         from jiuwenswarm.agents.harness.team.bootstrap import TeamStoragePreparation
 
@@ -1798,8 +1797,11 @@ class SkillManager:
         except Exception:  # noqa: BLE001
             logger.debug("[SkillManager] builtin skill source registration skipped", exc_info=True)
         if is_enterprise():
-            # 白名单内置自动装进租户工作区；非白名单旧 builtin 账本仍清理。
-            self._sync_enterprise_builtin_skills()
+            # 企业版不自动安装内置技能：逐个拷进共享卷上的租户工作区会让新用户的
+            # 首条请求多等数秒。已装的不动，非白名单旧 builtin 账本仍清理。
+            self._remove_enterprise_builtin_skills(
+                keep_names=_ENTERPRISE_BUILTIN_AUTO_INSTALL
+            )
             self._register_unmanaged_local_skills()
         # SkillNet 异步安装：install 立即返回 install_id，后台下载；完成后调用 hook 重载 Agent
         self._skillnet_install_complete_hook: Callable[[], Awaitable[None]] | None = None
@@ -1883,8 +1885,8 @@ class SkillManager:
         await asyncio.to_thread(self._register_unmanaged_local_skills)
         language = _knowledge_skill_language()
         local = self._scan_local_skills(language=language)
-        # 企业版：白名单内置已在启动时装进租户工作区，由 local 扫描带出；
-        # 不再把未安装的包内目录技能直接挂到列表（与可执行集一致）。
+        # 企业版：工作区里已有的内置技能由 local 扫描带出；未安装的包内目录技能
+        # 不直接挂到列表（与可执行集一致）。
         builtin = [] if is_enterprise() else self._scan_builtin_skills(language=language)
         marketplace = [] if is_enterprise() else self._scan_marketplace_skills(language=language)
         return local + builtin + marketplace
@@ -2768,7 +2770,6 @@ class SkillManager:
 
         policy = load_symphony_config(config)
         roots = configured_skill_roots(policy)
-        has_expert_sources = any(source.type == "expert" for source in policy.capability.sources)
         configured_enabled = policy.retrieval.enabled
         enabled = configured_enabled
         settings = policy.retrieval
@@ -2921,7 +2922,6 @@ class SkillManager:
                     index_state=public_index_state,
                 )
             )
-        build_supported = configured_enabled and (candidate_scale == "large" or has_expert_sources)
         logs = build.get("logs") if isinstance(build.get("logs"), list) else []
         return {
             "enabled": enabled,
@@ -2935,7 +2935,7 @@ class SkillManager:
             "index_state": public_index_state,
             "index_required": False,
             "index_recommended": False,
-            "build_supported": build_supported,
+            "build_supported": bool(build.get("build_supported")),
             "build_status": str(build.get("status") or "idle"),
             "build_stage": str(build.get("stage") or ""),
             "build_progress": float(build.get("progress") or 0.0),
@@ -2977,14 +2977,16 @@ class SkillManager:
                 "build_status": status["build_status"],
                 "detail": "Enable Skill retrieval before building its taxonomy.",
             }
-        if not status["build_supported"]:
+        # In-flight checks deliberately omit the budget to avoid a second catalog scan.
+        pending = status["build_status"] == "running" and status["build_stage"] in {"queued", "checking"}
+        if not pending and not status["build_supported"]:
             return {
                 "success": False,
                 "error_code": "skill_index_not_needed",
-                "effective_strategy": "small_full",
+                "effective_strategy": status["effective_strategy"],
                 "build_status": status["build_status"],
                 "detail": (
-                    "The complete Skill metadata snapshot fits below the configured "
+                    "The combined Skill and expert metadata fits below the configured "
                     "threshold; no taxonomy build is needed."
                 ),
             }
@@ -2999,13 +3001,16 @@ class SkillManager:
             from jiuwenswarm.common.symphony_config import load_symphony_config
             from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
-            model = None
-            try:
-                model = get_swarm_symphony_service().runtime().model
-            except (RuntimeError, ValueError):
-                if not load_symphony_config(config).retrieval.index_build.task.allow_fallback_tree:
-                    raise
-            payload = self._skill_taxonomy_runtime(model=model).start_build(force=force)
+            if pending:
+                payload = self._skill_taxonomy_runtime().start_build(force=force, pending_id=status["build_id"])
+            else:
+                model = None
+                try:
+                    model = get_swarm_symphony_service().runtime().model
+                except (RuntimeError, ValueError):
+                    if not load_symphony_config(config).retrieval.index_build.task.allow_fallback_tree:
+                        raise
+                payload = self._skill_taxonomy_runtime(model=model).start_build(force=force)
         except Exception as exc:
             logger.exception("Unable to start Skill taxonomy build")
             return {
@@ -3113,7 +3118,8 @@ class SkillManager:
             "detail": 'Browse the Skill taxonomy with capability_search, type=["skill"] and operation=list.',
         }
 
-    async def handle_skills_graph_build(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_graph_build(params: dict) -> dict:
         """Start a background Skill Graph build."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
@@ -3125,35 +3131,40 @@ class SkillManager:
         )
         return await get_swarm_symphony_service().start_refresh_graph(force=force)
 
-    async def handle_skills_graph_status(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_graph_status(params: dict) -> dict:
         """Return Skill Graph build and freshness status."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
         del params
         return await get_swarm_symphony_service().graph_status()
 
-    async def handle_skills_graph_get(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_graph_get(params: dict) -> dict:
         """Return the current published Skill Graph."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
         del params
         return await get_swarm_symphony_service().graph()
 
-    async def handle_skills_graph_cancel(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_graph_cancel(params: dict) -> dict:
         """Cancel the active Skill Graph build while retaining checkpoints."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
         del params
         return await get_swarm_symphony_service().cancel_build()
 
-    async def handle_skills_experience_list(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_experience_list(params: dict) -> dict:
         """List retained Symphony experience candidates."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
         del params
         return get_swarm_symphony_service().list_experience_candidates()
 
-    async def handle_skills_experience_request(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_experience_request(params: dict) -> dict:
         """Re-open one retained candidate through the normal approval prompt."""
         from jiuwenswarm.runtime.symphony.experience import _parse_recipe_reference
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
@@ -3575,8 +3586,7 @@ class SkillManager:
             return {"success": False, "detail": str(exc)}
 
         # 内置安装只能安装总目录或其顶层内置技能。总目录成员必须通过
-        # workswarm-builtin 使用，不能复制成独立技能；企业版自动安装直接
-        # 调用 _install_builtin_skill_sync，不受此入口限制。
+        # workswarm-builtin 使用，不能复制成独立技能。
         ready = self._catalog_capability_ready(self._skills_dir, name)
         if ready is not None:
             return ready
@@ -4176,7 +4186,8 @@ class SkillManager:
             "skill": job.get("skill"),
         }
 
-    async def handle_skills_skillnet_evaluate(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_skillnet_evaluate(params: dict) -> dict:
         """使用 skillnet-ai 的 evaluate，LLM 配置复用 react.model_client_config + model_name."""
         skill_url = str(params.get("url", "")).strip()
         if not skill_url:
@@ -10612,11 +10623,13 @@ class SkillManager:
 
         dl = SkillDownloader(api_token=SkillManager._get_github_token())
         _configure_skillnet_requests_session(dl.session)
-        parsed = dl._parse_github_url(skill_url)
-        if not parsed:
+        # Match SkillNet's owner/repo/tree-or-blob/ref/path layout for diagnostics.
+        segments = skill_url.rstrip("/").split("/")
+        if len(segments) < 7:
             return ""
 
-        owner, repo, ref, dir_path, _ = parsed
+        owner, repo, ref = segments[3], segments[4], segments[6]
+        dir_path = "/".join(segments[7:])
         api = f"https://api.github.com/repos/{owner}/{repo}/contents/{dir_path}?ref={ref}"
         try:
             with _skillnet_network_context():
@@ -10741,7 +10754,8 @@ class SkillManager:
             logger.warning("git pull 异常: %s", exc)
             return None
 
-    async def _git_get_commit(self, repo_path: Path) -> str | None:
+    @staticmethod
+    async def _git_get_commit(repo_path: Path) -> str | None:
         """获取当前 HEAD commit hash."""
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -12207,7 +12221,8 @@ class SkillManager:
                 "failed": failed,
             }
 
-    async def handle_skill_sync_reload(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skill_sync_reload(params: dict) -> dict:
         """WS ``skills.sync.reload``：HTTP apply 落盘后的进程间通知.
 
         web server 进程执行 ``/skill-sync/apply`` 落盘后经 AgentServer WS
@@ -12354,6 +12369,80 @@ class SkillManager:
             allow_insecure_http=allow_insecure_http,
         )
 
+    @staticmethod
+    def _skill_source_entries_from_source_config(
+        source_config: list[dict[str, Any]] | None,
+    ) -> list[dict[str, Any]] | None:
+        """Return enabled ``kind=skill`` entries from enterprise source_config.
+
+        ``None`` means the skill kind is absent. A list (including empty) means
+        apply that kind from the slot.
+        """
+        from jiuwenswarm.server.runtime.skill.enterprise_source_sync import (
+            source_entries_from_source_config,
+        )
+
+        return source_entries_from_source_config(source_config, "skill")
+
+    @staticmethod
+    def _skill_sources_fingerprint(raw_sources: list[dict[str, Any]]) -> str:
+        """Return a stable fingerprint for one bound ``skill_sources`` list."""
+        return json.dumps(raw_sources, sort_keys=True, default=str)
+
+    async def ensure_enterprise_skill_sources(self, request: Any) -> None:
+        """Apply bound enterprise skill sources before plaza list/search/install.
+
+        Session prewarm builds adapters without a request, so ``source_config``
+        is otherwise applied only on the first chat. Source RPCs must not
+        depend on that chat. When the bound-source fingerprint is unchanged,
+        already-registered sources stay in place so a list call keeps live
+        Providers. Chat and plaza callers share that fingerprint through
+        ``apply_skill_source_configs``. A loaded snapshot with no skill-source
+        slot clears previously applied sources.
+        """
+        if not is_enterprise() or request is None:
+            return
+        async with self._enterprise_source_ensure_lock:
+            await self._ensure_enterprise_skill_sources_locked(request)
+
+    async def _ensure_enterprise_skill_sources_locked(self, request: Any) -> None:
+        try:
+            from jiuwenswarm.enterprise.config.effective import (
+                load_effective_enterprise_config,
+            )
+            from jiuwenswarm.enterprise.config.effective.schemas import (
+                DEFAULT_AGENT_LOAD_SLOTS,
+            )
+            from jiuwenswarm.server.runtime.skill.enterprise_source_sync import (
+                enterprise_skill_sources_to_apply,
+            )
+
+            loaded = await load_effective_enterprise_config(
+                request, DEFAULT_AGENT_LOAD_SLOTS
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[SkillManager] enterprise skill source load failed",
+                exc_info=True,
+            )
+            return
+        entries = enterprise_skill_sources_to_apply(loaded)
+        if entries is None:
+            return
+        fingerprint = self._skill_sources_fingerprint(entries)
+        if fingerprint == self._enterprise_skill_source_fingerprint:
+            return
+        try:
+            await self.apply_skill_source_configs(
+                [{"custom_config": {"skill_sources": entries}}]
+            )
+        except Exception:  # noqa: BLE001
+            logger.error(
+                "[SkillManager] enterprise skill source apply failed",
+                exc_info=True,
+            )
+            return
+
     async def apply_skill_source_configs(
         self,
         extension_config: list[dict[str, Any]] | None,
@@ -12362,6 +12451,8 @@ class SkillManager:
 
         Distinguishes ``skill_sources`` absent (leave registry unchanged) from
         an explicit empty array (clear configured sources, keep defaults only).
+        A successful apply records the bound-source fingerprint so chat and
+        plaza callers skip rebuilding the same live Providers.
         """
         raw_sources: list[dict[str, Any]] = []
         # 任一 extension 显式带了 skill_sources 键（含 []）即视为本次要应用。
@@ -12390,28 +12481,41 @@ class SkillManager:
                 "source_count": len(self._source_registry.list()),
             }
 
-        configs = [self._parse_source_config(item) for item in raw_sources]
-        candidate = SourceRegistry()
-        configured_ids = {config.source_id for config in configs}
-        # 默认源由扩展工厂自决是否提供（含企业版门控），与配置源同表绑定。
-        self._register_default_sources(candidate, skip=configured_ids)
+        signature = json.dumps(raw_sources, sort_keys=True, default=str)
+        async with self._skill_source_apply_lock:
+            if signature == self._applied_skill_source_signature:
+                return {
+                    "applied": True,
+                    "source_count": len(self._source_registry.list()),
+                    "unchanged": True,
+                }
 
-        for config in configs:
-            extension = self._get_skill_source_extension(config.provider_type)
-            if extension is None:
-                raise SourceRegistryError(
-                    "source_misconfigured",
-                    f"provider_type is not registered: {config.provider_type}",
-                )
-            try:
-                candidate.bind_extension(config, extension)
-            except ValueError as exc:
-                raise SourceRegistryError("source_misconfigured", str(exc)) from exc
+            configs = [self._parse_source_config(item) for item in raw_sources]
+            candidate = SourceRegistry()
+            configured_ids = {config.source_id for config in configs}
+            # 默认源由扩展工厂自决是否提供（企业版内置源关闭），与配置源同表绑定。
+            self._register_default_sources(candidate, skip=configured_ids)
 
-        previous = self._source_registry
-        self._source_registry = candidate
-        await previous.close()
-        return {"applied": True, "source_count": len(candidate.list())}
+            for config in configs:
+                extension = self._get_skill_source_extension(config.provider_type)
+                if extension is None:
+                    raise SourceRegistryError(
+                        "source_misconfigured",
+                        f"provider_type is not registered: {config.provider_type}",
+                    )
+                try:
+                    candidate.bind_extension(config, extension)
+                except ValueError as exc:
+                    raise SourceRegistryError("source_misconfigured", str(exc)) from exc
+
+            previous = self._source_registry
+            self._source_registry = candidate
+            self._applied_skill_source_signature = signature
+            self._enterprise_skill_source_fingerprint = self._skill_sources_fingerprint(
+                raw_sources
+            )
+            await previous.close()
+            return {"applied": True, "source_count": len(candidate.list())}
 
     def register_skill_source_provider(
         self,
@@ -14035,7 +14139,7 @@ class SkillManager:
         """定位包内置技能源目录：顶层扁平布局，或 workswarm-builtin/capabilities。
 
         仓库资源已收敛为单一目录 Skill（``workswarm-builtin/references/capabilities/<name>``），
-        企业版自动安装仍按扁平名复制进租户工作区；二者都要能解析到源。
+        显式安装仍按扁平名复制进工作区；二者都要能解析到源。
         """
         builtin_dir = get_builtin_skills_dir()
         if not _exists_long(builtin_dir):
@@ -14108,47 +14212,6 @@ class SkillManager:
         self._save_state()
         self._refresh_agent_data_indexes()
         return {"success": True}
-
-    @_state_transactional
-    def _sync_enterprise_builtin_skills(self) -> None:
-        """企业版：清理非自动安装名单的旧 builtin，并装进租户工作区。
-
-        自动安装范围 = 创作者/资产脚手架 ∪ 办公文档 ∪ 知识检索记忆。
-        不覆盖已存在的 prebuilt/user/本地目录；仅补齐缺失副本。
-        """
-        if not is_enterprise():
-            return
-
-        self._remove_enterprise_builtin_skills(
-            keep_names=_ENTERPRISE_BUILTIN_AUTO_INSTALL
-        )
-
-        builtin_dir = get_builtin_skills_dir()
-        if not _is_dir_long(builtin_dir):
-            return
-
-        claimed_names = {
-            str(record.get("name") or "").strip()
-            for record in self.list_skill_installations()
-            if isinstance(record, dict) and str(record.get("name") or "").strip()
-        }
-        for name in sorted(_ENTERPRISE_BUILTIN_AUTO_INSTALL):
-            if name in claimed_names:
-                continue
-            # 源可能在扁平目录，也可能在 workswarm-builtin/capabilities。
-            if self._resolve_builtin_skill_source_dir(name) is None:
-                continue
-            dest = _safe_child_path(self._skills_dir, name, "skill")
-            if _is_dir_long(dest):
-                # 目录已被其它来源或手工拷贝占用，不覆盖。
-                continue
-            result = self._install_builtin_skill_sync(name)
-            if not result.get("success"):
-                logger.warning(
-                    "[SkillManager] 企业版白名单内置安装跳过: name=%s detail=%s",
-                    name,
-                    result.get("detail"),
-                )
 
     @_state_transactional
     def _remove_enterprise_builtin_skills(

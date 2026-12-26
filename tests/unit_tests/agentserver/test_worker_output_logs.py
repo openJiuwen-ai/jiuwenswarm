@@ -28,7 +28,7 @@ def _isolated_worker_data(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "_workspace_base_dir", None)
 
 
-def test_worker_stderr_follows_overridden_socket_directory(tmp_path, monkeypatch):
+def test_worker_stderr_keeps_owner_token_with_custom_socket(tmp_path, monkeypatch):
     monkeypatch.delenv("JIUWEN_WORKER_LOG_DIR", raising=False)
     owner = "a" * 32
     monkeypatch.setattr(output_logs, "_local_log_owner", lambda: owner)
@@ -36,7 +36,7 @@ def test_worker_stderr_follows_overridden_socket_directory(tmp_path, monkeypatch
 
     process = process_module.WorkerProcess(str(socket), host="127.0.0.1", port=18092)
 
-    assert process.stderr_path.parent == socket.parent / "worker-logs"
+    assert process.stderr_path.parent == tmp_path / "isolated-data" / "logs" / "worker"
     assert process.diagnostic_path.parent == process.stderr_path.parent
     assert output_logs._LOG_NAME.fullmatch(process.stderr_path.name).group("owner") == owner
 
@@ -171,6 +171,196 @@ def test_archive_delete_failure_does_not_stop_rotation(tmp_path, monkeypatch):
     rotation.rotate()
     assert len(list(tmp_path.glob("*.stderr_*.log"))) == 2
     assert path.read_bytes() == b""
+
+
+def test_fault_log_pruning_tolerates_concurrent_cleanup(tmp_path, monkeypatch):
+    missing = tmp_path / "worker-1-old.fault.log"
+    missing.touch()
+    stat = Path.stat
+
+    def removed_by_another_worker(path, *args, **kwargs):
+        if path == missing:
+            raise FileNotFoundError
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", removed_by_another_worker)
+    output_logs.prune_worker_fault_logs(tmp_path)
+
+
+def test_fault_log_limit_keeps_the_open_handler_and_other_files(tmp_path):
+    limit = 5 * 1024 * 1024
+    other = tmp_path / "worker-2-old.fault.log"
+    other.write_bytes(b"other")
+    path = tmp_path / "worker-1-current.fault.log"
+    archive = path.with_suffix(".log.1")
+    with path.open("a", encoding="utf-8") as stream:
+        fault = output_logs._FaultLog(stream)
+        os.write(stream.fileno(), b"a" * limit)
+        fault.check_size()
+        assert os.fstat(stream.fileno()).st_size == limit
+        assert not archive.exists()
+        os.write(stream.fileno(), b"x")
+        fault.check_size()
+        assert os.fstat(stream.fileno()).st_size == 0
+        assert archive.read_bytes() == b"a" * (limit - 1) + b"x"
+        os.write(stream.fileno(), b"discarded prefix" + b"b" * limit)
+        fault.check_size()
+        assert archive.read_bytes() == b"b" * limit
+        os.write(stream.fileno(), b"next fault")
+    assert path.read_bytes() == b"next fault"
+    assert other.read_bytes() == b"other"
+    assert set(tmp_path.glob("worker-*")) == {path, archive, other}
+
+
+@pytest.mark.parametrize("failure", ["stale_temp", "fsync", "replace"])
+def test_fault_log_failed_archive_preserves_both_files_and_retries(tmp_path, monkeypatch, failure):
+    monkeypatch.setattr(output_logs, "_FAULT_LOG_MAX_BYTES", 4)
+    path = tmp_path / "worker-1-current.fault.log"
+    archive = path.with_suffix(".log.1")
+    archive.write_bytes(b"old")
+    path.write_bytes(b"prefix-tail")
+    with path.open("a", encoding="utf-8") as stream:
+        fault = output_logs._FaultLog(stream)
+        with monkeypatch.context() as patch:
+            if failure == "stale_temp":
+                path.with_suffix(".log.tmp").write_bytes(b"incomplete")
+            elif failure == "fsync":
+                patch.setattr(os, "fsync", _fail_fault_archive)
+            else:
+                patch.setattr(Path, "replace", _fail_fault_archive)
+            fault.check_size()
+        assert archive.read_bytes() == b"old"
+        assert path.read_bytes() == b"prefix-tail"
+        assert not path.with_suffix(".log.tmp").exists()
+        fault.check_size()
+        assert archive.read_bytes() == b"tail"
+        assert path.read_bytes() == b""
+
+
+def _fail_fault_archive(*_args):
+    raise OSError("archive unavailable")
+
+
+def test_fault_log_rechecks_size_before_truncating(tmp_path, monkeypatch):
+    monkeypatch.setattr(output_logs, "_FAULT_LOG_MAX_BYTES", 4)
+    path = tmp_path / "worker-1-current.fault.log"
+    path.write_bytes(b"original")
+    replace = Path.replace
+    with path.open("a", encoding="utf-8") as stream:
+        fault = output_logs._FaultLog(stream)
+
+        def append_during_copy(source, target):
+            os.write(stream.fileno(), b"late")
+            return replace(source, target)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "replace", append_during_copy)
+            fault.check_size()
+        assert path.read_bytes() == b"originallate"
+        fault.check_size()
+        assert path.with_suffix(".log.1").read_bytes() == b"late"
+        assert path.read_bytes() == b""
+
+
+def test_fault_log_rejects_a_replaced_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(output_logs, "_FAULT_LOG_MAX_BYTES", 4)
+    path = tmp_path / "worker-1-current.fault.log"
+    original = tmp_path / "old.log"
+    with original.open("a", encoding="utf-8") as stream:
+        fault = output_logs._FaultLog(stream)
+        fault._path = path
+        path.write_bytes(b"another file")
+        fault.check_size()
+        assert path.read_bytes() == b"another file"
+        assert not path.with_suffix(".log.1").exists()
+
+
+def test_fault_log_retries_without_interrupting_stderr_rotation(tmp_path, monkeypatch):
+    stderr = _stderr(tmp_path)
+    stderr.write_bytes(b"s" * 40)
+    rotation = output_logs.WorkerLogRotation(stderr, max_bytes=32, backup_count=2, interval=0.01)
+    monkeypatch.setattr(output_logs, "_FAULT_LOG_CHECK_INTERVAL", 0.01)
+    monkeypatch.setattr(output_logs, "_FAULT_LOG_MAX_BYTES", 4)
+    truncate = os.ftruncate
+    calls = []
+    trimmed = threading.Event()
+
+    def fail_once(fd, size):
+        calls.append(threading.current_thread())
+        if len(calls) == 1:
+            raise OSError("temporary storage failure")
+        truncate(fd, size)
+        trimmed.set()
+
+    monkeypatch.setattr(output_logs.os, "ftruncate", fail_once)
+    path = tmp_path / "worker-1-current.fault.log"
+    with path.open("a", encoding="utf-8") as stream:
+        os.write(stream.fileno(), b"prefix-tail")
+        with output_logs.maintain_worker_fault_log(stream):
+            rotation.start()
+            try:
+                assert trimmed.wait(timeout=3)
+            finally:
+                rotation.stop()
+        assert os.fstat(stream.fileno()).st_size == 0
+    assert path.with_suffix(".log.1").read_bytes() == b"tail"
+    assert [thread.name for thread in calls] == ["worker-fault-log"] * 2
+    assert stderr.read_bytes() == b""
+    assert sum(f.stat().st_size for f in tmp_path.glob("*.stderr_*.log")) == 40
+
+
+def test_fault_log_blocked_archive_allows_heartbeat_stderr_and_shutdown(tmp_path, monkeypatch):
+    from jiuwenswarm.server.worker.diagnostics import LoopBeat
+    from jiuwenswarm.server.worker.service import _install_heartbeat_fast_path
+
+    responders = []
+    replies = []
+    conn = SimpleNamespace(set_heartbeat_responder=responders.append, send_direct=replies.append)
+    _install_heartbeat_fast_path(conn, LoopBeat())
+    respond, = responders
+    stderr = _stderr(tmp_path)
+    stderr.write_bytes(b"s" * 40)
+    rotation = output_logs.WorkerLogRotation(stderr, max_bytes=32, backup_count=2, interval=0.01)
+    monkeypatch.setattr(output_logs, "_rotation", rotation)
+    monkeypatch.setattr(output_logs, "_FAULT_LOG_CHECK_INTERVAL", 0.01)
+    monkeypatch.setattr(output_logs, "_FAULT_LOG_MAX_BYTES", 4)
+    entered = threading.Event()
+    resume = threading.Event()
+    replace = Path.replace
+    threads = []
+    path = tmp_path / "worker-1-current.fault.log"
+    path.write_bytes(b"original")
+
+    def block_archive(source, target):
+        if target == path.with_suffix(".log.1"):
+            threads.append(threading.current_thread())
+            entered.set()
+            resume.wait(timeout=5)
+        return replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", block_archive)
+    try:
+        with path.open("a", encoding="utf-8") as stream:
+            with output_logs.maintain_worker_fault_log(stream):
+                assert entered.wait(timeout=3)
+                rotation.start()
+                try:
+                    respond({"probe_id": "during-archive"})
+                    assert replies[0]["probe_id"] == "during-archive"
+                    deadline = time.monotonic() + 2
+                    while stderr.read_bytes():
+                        assert time.monotonic() < deadline, "fault archiving blocked stderr rotation"
+                        time.sleep(0.01)
+                finally:
+                    rotation.stop()
+                began = time.monotonic()
+        assert time.monotonic() - began < 1
+    finally:
+        resume.set()
+        for thread in threads:
+            thread.join(timeout=3)
+    assert path.read_bytes() == b"original"
+    assert not threads[0].is_alive()
 
 
 def test_blocked_log_maintenance_does_not_extend_worker_shutdown(tmp_path, monkeypatch):
@@ -673,27 +863,36 @@ raise RuntimeError('original exception after rotation')
 
 
 @pytest.mark.asyncio
-async def test_real_worker_entrypoint_rotates_at_application_default_limit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("limit, archive_count", [(20 * 1024 * 1024, 2), (4096, 1)])
+async def test_real_worker_entrypoint_uses_worker_rotation_settings(tmp_path, monkeypatch, limit, archive_count):
+    if limit != 20 * 1024 * 1024:
+        config = Path(os.environ["JIUWENSWARM_DATA_DIR"]) / "config" / "config.yaml"
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            f"logging:\n  worker:\n    max_bytes: {limit}\n    backup_count: {archive_count}\n",
+            encoding="utf-8",
+        )
     script = """
 import asyncio, os, sys
 from pathlib import Path
 from jiuwenswarm.server.worker import main, stub
 from jiuwenswarm.server.worker.output_logs import STDERR_LOG_ENV
+limit = int(sys.argv.pop(1))
 async def serve(*args, **kwargs):
-    os.write(2, b'x' * (20 * 1024 * 1024 + 1024))
+    os.write(2, b'x' * (limit + 1024))
     path = Path(os.environ[STDERR_LOG_ENV])
     deadline = asyncio.get_running_loop().time() + 10
-    while path.stat().st_size >= 20 * 1024 * 1024 and asyncio.get_running_loop().time() < deadline:
+    while path.stat().st_size >= limit and asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(0.05)
-    assert path.stat().st_size < 20 * 1024 * 1024
-    os.write(2, b'default rotation completed\\n')
+    assert path.stat().st_size < limit
+    os.write(2, b'rotation completed\\n')
 stub.serve_stub = serve
 sys.argv = ['worker', '--socket', 'unused.pipe', '--stub', *sys.argv[1:]]
 main.main()
 """
     monkeypatch.setattr(
         process_module, "build_worker_command",
-        lambda *_args, **_kwargs: [sys.executable, "-c", script],
+        lambda *_args, **_kwargs: [sys.executable, "-c", script, str(limit)],
     )
     process = process_module.WorkerProcess(str(tmp_path / "worker.pipe"), host="127.0.0.1", port=18092)
     try:
@@ -701,10 +900,9 @@ main.main()
         result = await process.wait(timeout=25)
         assert result == 0, process.stderr_path.read_text(encoding="utf-8", errors="replace")[-4000:]
         archives = list(process.stderr_path.parent.glob("*.stderr_*.log"))
-        assert len(archives) == 2
-        assert max(path.stat().st_size for path in archives) == 20 * 1024 * 1024
-        assert all(path.stat().st_size <= 20 * 1024 * 1024 for path in archives)
-        assert b'default rotation completed' in process.stderr_path.read_bytes()
+        assert len(archives) == archive_count
+        assert max(path.stat().st_size for path in archives) == limit
+        assert b'rotation completed' in process.stderr_path.read_bytes()
     finally:
         await process.stop()
 

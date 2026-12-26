@@ -222,7 +222,10 @@ def parse_stream_chunk(
     )
 
     parsed = decode_stream_chunk(chunk, _has_streamed_content=_has_streamed_content)
-    return SUBAGENT_PROJECTION.consume(parsed) if isinstance(parsed, SubagentStreamEvent) else parsed
+    consumed = SUBAGENT_PROJECTION.consume(parsed) if isinstance(parsed, SubagentStreamEvent) else parsed
+    from jiuwenswarm.common.execution_guard_messages import localize_parsed_guard_payload
+
+    return localize_parsed_guard_payload(consumed)
 
 
 def decode_session_output_phase(chunk: Any) -> dict[str, Any] | None:
@@ -239,6 +242,17 @@ def decode_session_output_phase(chunk: Any) -> dict[str, Any] | None:
 
 
 def decode_stream_chunk(
+    chunk: Any, *, _has_streamed_content: bool = False,
+) -> dict[str, Any] | SubagentStreamEvent | None:
+    """Purely decode agent output into payloads or neutral SDK events."""
+    from jiuwenswarm.common.execution_guard_messages import localize_parsed_guard_payload
+
+    return localize_parsed_guard_payload(
+        _decode_stream_chunk_body(chunk, _has_streamed_content=_has_streamed_content)
+    )
+
+
+def _decode_stream_chunk_body(
     chunk: Any, *, _has_streamed_content: bool = False,
 ) -> dict[str, Any] | SubagentStreamEvent | None:
     """Purely decode agent output into payloads or neutral SDK events.
@@ -324,13 +338,23 @@ def parse_model_retry_notice(payload: Any) -> dict[str, Any] | None:
     count = ""
     if "attempt" in metadata and "max_attempts" in metadata:
         count = f"{metadata['attempt']}/{metadata['max_attempts']}"
+    from jiuwenswarm.common.execution_guard_messages import (
+        localize_retry_notice_fallback,
+        localize_retry_reason,
+    )
+
+    language = resolve_team_notice_language()
     reason = model_failure_summary(payload.get("content"))
     if reason:
-        language = resolve_team_notice_language()
         counter = f"（{count}）" if language == "zh" else f" ({count})"
-        content = t("model_retry.notice", language=language, reason=reason, counter=counter if count else "")
+        content = t(
+            "model_retry.notice",
+            language=language,
+            reason=localize_retry_reason(reason, language=language),
+            counter=counter if count else "",
+        )
     else:
-        content = f"Model call failed; retrying ({count})." if count else "Model call failed; retrying."
+        content = localize_retry_notice_fallback(count, language=language)
     return {
         "event_type": "chat.notice",
         "notice_type": "model_retry",

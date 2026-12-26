@@ -1182,8 +1182,387 @@ async def test_deep_adapter_syncs_model_language_and_respects_ttse_review_interv
     assert adapter._evolution_interrupt_rail is None
 
 
+def test_self_check_sanitizer_strips_thinking_mixed_sentinels_and_internal_tags() -> None:
+    from jiuwenswarm.server.runtime.agent_adapter.evolution_stream_filter import (
+        EvolutionSelfCheckBuffer,
+        contains_internal_evolution_marker,
+        is_no_user_output_sentinel,
+        sanitize_self_check_output,
+    )
+
+    assert is_no_user_output_sentinel("<no_user_output/>") is True
+    assert is_no_user_output_sentinel("<NO_USER_OUTPUT>") is True
+    assert is_no_user_output_sentinel("<think>internal</think>\n<NO_USER_OUTPUT/>") is True
+    assert contains_internal_evolution_marker("已派发。<NO_USER_OUTPUT/>") is True
+    assert contains_internal_evolution_marker("<unified_evolution_self_check_followup>") is True
+
+    # Mixed sentinel + explanation, variant tag, or inline thinking must suppress cleanly.
+    assert sanitize_self_check_output("已后台派发 TTSE，无需追问。<NO_USER_OUTPUT/>") is None
+    assert sanitize_self_check_output("<think>让我分析一下</think>\n<NO_USER_OUTPUT>") is None
+    assert sanitize_self_check_output("<think>仅思考未输出</think>") is None
+    assert sanitize_self_check_output("<unified_evolution_self_check_followup></unified_evolution_self_check_followup>") is None
+
+    # Genuine suggestion preceded by inline <think> strips thinking and preserves the suggestion.
+    assert (
+        sanitize_self_check_output(
+            "<think>多步流程值得沉淀</think>\n本次 6 文件汇总核对流程稳定可复用，是否沉淀为一个新 Skill？"
+        )
+        == "本次 6 文件汇总核对流程稳定可复用，是否沉淀为一个新 Skill？"
+    )
+
+    buf = EvolutionSelfCheckBuffer()
+    buf.start()
+    buf.add_delta("<think>内部检查</think>无需打扰用户。<NO_USER_OUTPUT/>")
+    assert buf.finalize() is None
 
 
+@pytest.mark.asyncio
+async def test_self_check_round_appends_without_overwriting_main_answer_or_leaking_tools_and_reasoning(
+    monkeypatch,
+) -> None:
+    """Self-check rounds suppress all internal tools/thinking, emit final_mode=append, and protect history."""
+    from jiuwenswarm.common.chat_final import FINAL_MODE_APPEND
+    from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
+    from jiuwenswarm.server.runtime.agent_adapter.evolution_stream_filter import (
+        FOLLOW_UP_ROUND_BOUNDARY_EVENT,
+        FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK,
+    )
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+    from jiuwenswarm.server.runtime.agent_adapter.stream_projection import StreamResponsePipeline
+
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._instance = SimpleNamespace(get_context_usage=lambda **_kwargs: {})
+    adapter._is_session_scoped_adapter = True
+    adapter._evolution_manager = SimpleNamespace(silent_tool_names={"commit_ttse_induction"})
+    monkeypatch.setattr(adapter, "_has_valid_model_config", lambda _model_name="": True)
+    monkeypatch.setattr(adapter, "_bind_runtime_cron_context", lambda **_kwargs: None)
+    monkeypatch.setattr(adapter, "_reset_runtime_cron_context", lambda _tokens: None)
+    monkeypatch.setattr(adapter, "_resolve_model_for_request", lambda _request: None)
+    monkeypatch.setattr(adapter, "_apply_model_to_react_agent", lambda _model, **_kwargs: None)
+    monkeypatch.setattr(adapter, "_mark_session_active", lambda _session_id: None)
+    monkeypatch.setattr(adapter, "_register_session_agent_task", lambda _session_id: None)
+    monkeypatch.setattr(adapter, "_unregister_session_agent_task", lambda _session_id: None)
+    monkeypatch.setattr(adapter, "_unmark_session_active", lambda _session_id, **_kwargs: None)
+    monkeypatch.setattr(adapter, "_update_runtime_config", AsyncMock(return_value=None))
+    from openjiuwen.harness import observability as harness_observability
+    from jiuwenswarm.agents.harness import agent_observability as swarm_agent_observability
+
+    monkeypatch.setattr(harness_observability, "open_agent_run_span", lambda **_kwargs: object())
+    monkeypatch.setattr(harness_observability, "close_agent_run_span", lambda _h, **_kw: None)
+    monkeypatch.setattr(swarm_agent_observability, "sync_agent_observability", lambda **_kwargs: None)
+
+    class _FakeStream:
+        def __init__(self, items: list[Any]) -> None:
+            self._items = items
+
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            for item in self._items:
+                yield item
+
+        async def close(self, *, abort_active_round: bool = False) -> None:
+            del abort_active_round
+
+    chunks = [
+        SimpleNamespace(type="llm_output", payload={"content": "主回答：6 个文件已汇总并核对一致。"}),
+        SimpleNamespace(
+            type="answer",
+            payload={"output": "主回答：6 个文件已汇总并核对一致。", "result_type": "answer"},
+        ),
+        SimpleNamespace(
+            type=FOLLOW_UP_ROUND_BOUNDARY_EVENT,
+            payload={"phase": "start", "source": FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK},
+        ),
+        SimpleNamespace(type="llm_reasoning", payload={"content": "自检内部思考链不可泄露"}),
+        SimpleNamespace(
+            type="tool_call",
+            payload={"tool_call": {"id": "sc-tool-1", "name": "ttse_consult", "arguments": "{}"}},
+        ),
+        SimpleNamespace(
+            type="tool_result",
+            payload={"tool_result": {"tool_name": "ttse_consult", "result": "ok"}},
+        ),
+        SimpleNamespace(
+            type="llm_output",
+            payload={"content": "<think>内联思考</think>是否将该多文件核对流程沉淀为新 Skill？"},
+        ),
+        SimpleNamespace(
+            type="answer",
+            payload={
+                "output": "<think>内联思考</think>是否将该多文件核对流程沉淀为新 Skill？",
+                "result_type": "answer",
+            },
+        ),
+        SimpleNamespace(
+            type=FOLLOW_UP_ROUND_BOUNDARY_EVENT,
+            payload={"phase": "end", "source": FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK},
+        ),
+    ]
+    monkeypatch.setattr(
+        adapter,
+        "_attach_and_send_inputs",
+        AsyncMock(return_value=(_FakeStream(chunks), False)),
+    )
+    req = AgentRequest(
+        request_id="req-evo-append-1",
+        channel_id="web",
+        session_id="sess-evo-append-1",
+        params={"query": "依次读取 6 个文件", "mode": "agent"},
+        is_stream=True,
+    )
+    payloads = [
+        c.payload
+        async for c in adapter.process_message_stream_impl(req, {"query": "依次读取 6 个文件"})
+        if isinstance(c.payload, dict)
+    ]
+
+    # Zero leaked reasoning, <think>, or internal tool events from self-check round.
+    assert all("自检内部思考链" not in str(p) for p in payloads)
+    assert all("内联思考" not in str(p) for p in payloads)
+    assert all("ttse_consult" not in str(p) for p in payloads)
+
+    finals = [p for p in payloads if p.get("event_type") == "chat.final"]
+    assert len(finals) == 2
+    assert finals[0]["content"] == "主回答：6 个文件已汇总并核对一致。"
+    assert finals[1]["content"] == "是否将该多文件核对流程沉淀为新 Skill？"
+    assert finals[1]["evolution_followup"] is True
+    assert finals[1]["final_mode"] == FINAL_MODE_APPEND
+    assert finals[1]["segment_id"] == "evo-followup-req-evo-append-1"
+
+    # Verify StreamResponsePipeline protects main pending text & does NOT attach stale reasoning to evolution_followup.
+    from jiuwenswarm.server.runtime.agent_adapter.history_committer import HistoryCommitter
+    from jiuwenswarm.server.runtime.agent_adapter.stream_projector import StreamProjector
+
+    recorded: list[dict[str, Any]] = []
+
+    async def _write_record(**record: Any) -> None:
+        recorded.append(record)
+
+    async def _run_history_io(fn, **kwargs):
+        return await fn(**{k: v for k, v in kwargs.items() if k != "wait_for_write"})
+
+    pipeline = StreamResponsePipeline.__new__(StreamResponsePipeline)
+    pipeline.request = req
+    pipeline.adapter = SimpleNamespace(
+        handles_evolution_self_check_in_stream=True,
+        silent_evolution_tool_names=frozenset({"commit_ttse_induction"}),
+    )
+    pipeline.session_id = req.session_id
+    pipeline.rid = req.request_id
+    pipeline.cid = req.channel_id
+    pipeline.is_team_mode = False
+    pipeline.is_proactive_request = False
+    pipeline.proactive_pending_final = None
+    pipeline.saw_proactive_tool_call_since_final = False
+    pipeline._evolution_sentinel_filter = EvolutionSentinelStreamFilter()
+    pipeline.projector = StreamProjector(
+        block_buffer=SimpleNamespace(key_for=lambda _p: None, consume=lambda *_a: None),
+        split_probe=lambda _previous, _content: None,
+        extend_probe=lambda previous, content: previous + content,
+    )
+    pipeline.ports = SimpleNamespace(
+        normalize_nested_stream_chunk=lambda chunk: chunk,
+        run_history_io=_run_history_io,
+        append_history_record=_write_record,
+        append_compact_history_from_payload=lambda **_kw: None,
+        should_probe_a2ui_stream=lambda **_kw: False,
+        should_defer_a2ui_processing_status=lambda **_kw: False,
+        make_a2ui_pending_render_chunk=lambda **_kw: None,
+        with_web_agent_template_payload=lambda payload, *_a, **_kw: payload,
+        with_web_agent_template_metadata=lambda extra, *_a, **_kw: extra,
+        with_heartbeat_history_metadata=lambda extra, *_a, **_kw: extra,
+        with_cross_session_history_metadata=lambda extra, *_a, **_kw: extra,
+        resolve_final_record_timestamp=lambda **_kw: 1000.0,
+    )
+    pipeline.history_committer = HistoryCommitter(
+        params=req.params,
+        session_id=req.session_id,
+        request_id=req.request_id,
+        channel_id=req.channel_id,
+        write_record=_write_record,
+        decorate_web=lambda extra, *_a, **_kw: extra,
+        decorate_heartbeat=lambda extra, *_a, **_kw: extra,
+        decorate_cross_session=lambda extra, *_a, **_kw: extra,
+        resolve_final_timestamp=lambda *_a, **_kw: 1000.0,
+    )
+    # Simulate unflushed main delta + stale reasoning before evolution_followup final arrives.
+    async for _ in pipeline._project_chunk(
+        AgentResponseChunk(
+            request_id=req.request_id,
+            channel_id=req.channel_id,
+            payload={"event_type": "chat.delta", "content": "主回答正文"},
+            is_complete=False,
+        )
+    ):
+        pass
+    async for _ in pipeline._project_chunk(
+        AgentResponseChunk(
+            request_id=req.request_id,
+            channel_id=req.channel_id,
+            payload={"event_type": "chat.reasoning", "content": "不应附着到自检的思考"},
+            is_complete=False,
+        )
+    ):
+        pass
+    emitted_followup: list[AgentResponseChunk] = []
+    async for item in pipeline._project_chunk(
+        AgentResponseChunk(
+            request_id=req.request_id,
+            channel_id=req.channel_id,
+            payload={
+                "event_type": "chat.final",
+                "content": "是否沉淀为新 Skill？",
+                "evolution_followup": True,
+            },
+            is_complete=False,
+        )
+    ):
+        emitted_followup.append(item)
+
+    assert len(emitted_followup) == 1
+    assert emitted_followup[0].payload["final_mode"] == FINAL_MODE_APPEND
+    final_records = [r for r in recorded if r.get("event_type") == "chat.final"]
+    assert [r["content"] for r in final_records] == ["主回答正文", "是否沉淀为新 Skill？"]
+    assert "reasoning_content" not in (final_records[1].get("extra") or {})
+    assert pipeline.history_committer.final_content == "主回答正文"
 
 
+@pytest.mark.asyncio
+async def test_stream_projection_preserves_normal_literal_sentinel_and_sanitizes_tagged_followup() -> None:
+    """Normal turns quoting sentinel text stay intact; tagged follow-ups strip tags and silent follow-ups preserve main text."""
+    from jiuwenswarm.common.chat_final import FINAL_MODE_APPEND
+    from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
+    from jiuwenswarm.server.runtime.agent_adapter.history_committer import HistoryCommitter
+    from jiuwenswarm.server.runtime.agent_adapter.stream_projection import StreamResponsePipeline
+    from jiuwenswarm.server.runtime.agent_adapter.stream_projector import StreamProjector
+
+    def _build_pipeline():
+        recorded: list[dict[str, Any]] = []
+
+        async def _write_record(**record) -> None:
+            recorded.append(record)
+
+        async def _run_history_io(fn, **_kwargs):
+            return await fn(**{k: v for k, v in _kwargs.items() if k != "wait_for_write"})
+
+        req = AgentRequest(
+            request_id="req-evo-sanitize-1",
+            channel_id="web",
+            session_id="sess-evo-sanitize-1",
+            params={"query": "解释哨兵"},
+        )
+        p = StreamResponsePipeline.__new__(StreamResponsePipeline)
+        p.request = req
+        p.adapter = SimpleNamespace(
+            silent_evolution_tool_names=frozenset({"commit_ttse_induction"}),
+            handles_evolution_self_check_in_stream=True,
+        )
+        p.session_id = req.session_id
+        p.rid = req.request_id
+        p.cid = req.channel_id
+        p.is_team_mode = False
+        p.is_proactive_request = False
+        p.proactive_pending_final = None
+        p.saw_proactive_tool_call_since_final = False
+        p._evolution_sentinel_filter = EvolutionSentinelStreamFilter()
+        p.projector = StreamProjector(
+            block_buffer=SimpleNamespace(key_for=lambda _p: None, consume=lambda *_a: None),
+            split_probe=lambda _previous, _content: None,
+            extend_probe=lambda previous, content: previous + content,
+        )
+        p.ports = SimpleNamespace(
+            normalize_nested_stream_chunk=lambda chunk: chunk,
+            run_history_io=_run_history_io,
+            append_history_record=_write_record,
+            append_compact_history_from_payload=lambda **_kw: None,
+            should_probe_a2ui_stream=lambda **_kw: False,
+            should_defer_a2ui_processing_status=lambda **_kw: False,
+            make_a2ui_pending_render_chunk=lambda **_kw: None,
+            with_web_agent_template_payload=lambda payload, *_a, **_kw: payload,
+            with_web_agent_template_metadata=lambda extra, *_a, **_kw: extra,
+            with_heartbeat_history_metadata=lambda extra, *_a, **_kw: extra,
+            with_cross_session_history_metadata=lambda extra, *_a, **_kw: extra,
+            resolve_final_record_timestamp=lambda **_kw: 1000.0,
+        )
+        p.history_committer = HistoryCommitter(
+            params=req.params,
+            session_id=req.session_id,
+            request_id=req.request_id,
+            channel_id=req.channel_id,
+            write_record=_write_record,
+            decorate_web=lambda extra, *_a, **_kw: extra,
+            decorate_heartbeat=lambda extra, *_a, **_kw: extra,
+            decorate_cross_session=lambda extra, *_a, **_kw: extra,
+            resolve_final_timestamp=lambda *_a, **_kw: 1000.0,
+        )
+        return req, p, recorded
+
+    # 1. Normal turn mentioning <NO_USER_OUTPUT/> in prose must NOT be dropped (chunk & mapping).
+    req, p1, rec1 = _build_pipeline()
+    normal_answer = "哨兵标记 `<NO_USER_OUTPUT/>` 用于表示保底自检无需向用户输出。"
+    emitted_normal = [
+        item
+        async for item in p1._project_chunk(
+            AgentResponseChunk(
+                request_id=req.request_id,
+                channel_id=req.channel_id,
+                payload={"event_type": "chat.final", "content": normal_answer},
+                is_complete=False,
+            )
+        )
+    ]
+    assert len(emitted_normal) == 1
+    assert emitted_normal[0].payload["content"] == normal_answer
+    assert any(r.get("event_type") == "chat.final" and r.get("content") == normal_answer for r in rec1)
+
+    _, p1m, rec1m = _build_pipeline()
+    emitted_normal_map = [
+        item
+        async for item in p1m._project_mapping({"event_type": "chat.final", "content": normal_answer})
+    ]
+    assert len(emitted_normal_map) == 1
+    assert emitted_normal_map[0].payload["content"] == normal_answer
+    assert any(r.get("event_type") == "chat.final" and r.get("content") == normal_answer for r in rec1m)
+
+    # 2. Tagged evolution_followup strips wrapper tags and emits the valid suggestion with append mode.
+    req2, p2, rec2 = _build_pipeline()
+    tagged_suggestion = "<unified_evolution_self_check_followup>建议沉淀为新 Skill？</unified_evolution_self_check_followup>"
+    emitted_tagged = [
+        item
+        async for item in p2._project_chunk(
+            AgentResponseChunk(
+                request_id=req2.request_id,
+                channel_id=req2.channel_id,
+                payload={
+                    "event_type": "chat.final",
+                    "content": tagged_suggestion,
+                    "evolution_followup": True,
+                },
+                is_complete=False,
+            )
+        )
+    ]
+    assert len(emitted_tagged) == 1
+    assert emitted_tagged[0].payload["content"] == "建议沉淀为新 Skill？"
+    assert emitted_tagged[0].payload["final_mode"] == FINAL_MODE_APPEND
+    assert any(r.get("event_type") == "chat.final" and r.get("content") == "建议沉淀为新 Skill？" for r in rec2)
+
+    # 3. Silent evolution_followup after unflushed main-round delta persists main text instead of wiping it.
+    req3, p3, rec3 = _build_pipeline()
+    async for _ in p3._project_mapping({"event_type": "chat.delta", "content": "主轮未落盘正文"}):
+        pass
+    emitted_silent = [
+        item
+        async for item in p3._project_mapping(
+            {
+                "event_type": "chat.final",
+                "content": "<think>无需沉淀</think><NO_USER_OUTPUT/>",
+                "evolution_followup": True,
+            }
+        )
+    ]
+    assert emitted_silent == []
+    assert [r["content"] for r in rec3 if r.get("event_type") == "chat.final"] == ["主轮未落盘正文"]
 

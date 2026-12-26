@@ -61,10 +61,17 @@ def _application_defaults(tmp_path: Path) -> dict[str, Any]:
     }
     return {
         "loggers": {
-            f"jiuwenswarm_log.{name}": {"log_file": str(path), "output": ["file"]}
-            for name, path in files.items()
+            **{
+                f"jiuwenswarm_log.{name}": {
+                    "log_file": str(path), "output": ["file"], "max_bytes": 20971520, "backup_count": 20,
+                }
+                for name, path in files.items()
+            },
+            "browser_agent": {"level": logging.INFO, "max_bytes": 20971520, "backup_count": 20},
         },
-        "lock_path": f"{tmp_path / 'run'}/",
+        "max_bytes": 20971520,
+        "backup_count": 20,
+        "lock_on_log_file": True,
     }
 
 

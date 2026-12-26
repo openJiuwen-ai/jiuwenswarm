@@ -516,9 +516,13 @@ async def resolve_model_response_language_async(user_id: str | None) -> str:
     return "auto"
 
 
-from jiuwenswarm.common.i18n import register_runtime_language_provider
+from jiuwenswarm.common.i18n import (
+    register_runtime_language_provider,
+    register_ui_language_provider,
+)
 
 register_runtime_language_provider(resolve_runtime_language)
+register_ui_language_provider(configured_preferred_language)
 
 
 __all__ = (

@@ -1,6 +1,6 @@
 import { readOutputOrder, isSuppressedOutput } from './sessionOutput';
 import type { OutputOrder } from '../types/message';
-import { Message, MessageRole, UsageSummary, FileDownloadItem, MediaItem, WsEvent, ToolExecution, AskUserQuestionPayload, Question, UserAnswer, SessionTokenUsageSnapshot, parseSessionTokenUsageSnapshot } from '../types';
+import { Message, MessageRole, UsageSummary, FileDownloadItem, MediaItem, WsEvent, ToolExecution, AskUserQuestionPayload, Question, UserAnswer, SessionTokenUsageSnapshot, parseSessionTokenUsageSnapshot, McpCommandPayload, McpServerItem, McpToolItem } from '../types';
 import { webClient } from '../services/webClient';
 import { normalizeFinalContent } from '../utils/finalContent';
 import { describeChatError, modelErrorText } from './free-models/chatError';
@@ -37,6 +37,11 @@ import {
 } from './contextUsage/contextUsageModel';
 import { isEnterprise } from '../edition';
 import { isTeamAgentMode } from './planMode/wireMode';
+import {
+  formatMcpDetail,
+  formatMcpError,
+  formatMcpList,
+} from '../components/ChatPanel/slashCommands/mcpFormat';
 import {
   applyPtcActivityToState,
   applyPtcToolResultToState,
@@ -1113,6 +1118,138 @@ function formatCompactBoundarySummary(record: Record<string, unknown>): string {
   return processor || line;
 }
 
+function readMcpHistoryServerItem(value: unknown): McpServerItem | null {
+  if (!isRecord(value)) return null;
+  const name = typeof value.name === 'string' ? value.name.trim() : '';
+  if (!name) return null;
+  const item: McpServerItem = { name };
+  if (typeof value.transport === 'string') item.transport = value.transport;
+  if (typeof value.enabled === 'boolean') item.enabled = value.enabled;
+  if (typeof value.url === 'string' && value.url.trim()) item.url = value.url.trim();
+  if (typeof value.description === 'string' && value.description.trim()) {
+    item.description = value.description.trim();
+  }
+  if (typeof value.tool_count === 'number' && Number.isFinite(value.tool_count)) {
+    item.tool_count = value.tool_count;
+  }
+  if (value.tool_count_status === 'ok' || value.tool_count_status === 'unavailable') {
+    item.tool_count_status = value.tool_count_status;
+  }
+  return item;
+}
+
+function readMcpHistoryToolItem(value: unknown): McpToolItem | null {
+  if (!isRecord(value)) return null;
+  const name = typeof value.name === 'string' ? value.name.trim() : '';
+  if (!name) return null;
+  const tool: McpToolItem = { name };
+  if (typeof value.description === 'string' && value.description.trim()) {
+    tool.description = value.description.trim();
+  }
+  return tool;
+}
+
+function readMcpHistoryPayload(value: unknown): McpCommandPayload | null {
+  if (!isRecord(value)) return null;
+  const type = typeof value.type === 'string' ? value.type.trim() : '';
+  if (type === 'list') {
+    if (!Array.isArray(value.items)) return null;
+    const items: McpServerItem[] = [];
+    for (const rawItem of value.items) {
+      const item = readMcpHistoryServerItem(rawItem);
+      if (item) items.push(item);
+    }
+    return { type: 'list', items };
+  }
+  if (type === 'detail') {
+    const item = readMcpHistoryServerItem(value.item);
+    if (!item) return null;
+    const payload: McpCommandPayload = { type: 'detail', item };
+    if (Array.isArray(value.tools)) {
+      const tools: McpToolItem[] = [];
+      for (const rawTool of value.tools) {
+        const tool = readMcpHistoryToolItem(rawTool);
+        if (tool) tools.push(tool);
+      }
+      payload.tools = tools;
+    }
+    return payload;
+  }
+  return null;
+}
+
+function normalizeMcpHistoryCommandLine(raw: string, payload: McpCommandPayload | null): string {
+  const command = raw.trim();
+  if (/^\/mcp(?:\s|$)/.test(command)) return command;
+  if (payload?.type === 'detail') return `/mcp show ${payload.item.name}`;
+  return '/mcp list';
+}
+
+/** 重建持久化的 /mcp 命令输出：只存规范命令与精简结构，文案按当前语言现算。 */
+function buildMcpHistoryTimelineEntry(
+  record: Record<string, unknown>,
+  payload: Record<string, unknown>,
+  sessionId: string,
+  at: string,
+): HistoryTimelineEntry | null {
+  const fullPayload = { ...payload, ...record };
+  const errorCode =
+    pickFirstString(payload, ['mcp_error_code']) ?? pickFirstString(record, ['mcp_error_code']);
+  const rawPayload = payload.mcp_payload ?? record.mcp_payload;
+  const mcpPayload = readMcpHistoryPayload(rawPayload);
+  const commandInput = normalizeMcpHistoryCommandLine(
+    pickFirstString(payload, ['command_input'])
+      ?? pickFirstString(record, ['command_input'])
+      ?? (typeof record.content === 'string' ? record.content : ''),
+    mcpPayload,
+  );
+  const restoredId =
+    pickFirstString(fullPayload, ['id', 'message_id']) ?? `hist-mcp-command-${sessionId}-${at}`;
+  if (!mcpPayload && !errorCode) {
+    // Payload was dropped (for example by wire truncation): keep the command
+    // line visible and degrade to plain text with the generic failure copy.
+    const fallbackOutput = formatMcpError({});
+    return {
+      kind: 'message',
+      message: {
+        id: restoredId,
+        role: 'system',
+        content: `${commandInput}\n${fallbackOutput}`,
+        timestamp: at,
+        isCommandOutput: true,
+        commandName: 'mcp',
+        commandInput,
+        commandOutput: fallbackOutput,
+      },
+    };
+  }
+  let commandOutput: string;
+  if (errorCode) {
+    commandOutput = formatMcpError({ code: errorCode });
+  } else if (mcpPayload?.type === 'detail') {
+    commandOutput = formatMcpDetail(mcpPayload.item);
+  } else if (mcpPayload?.type === 'list') {
+    commandOutput = formatMcpList(mcpPayload.items);
+  } else {
+    commandOutput = formatMcpError({});
+  }
+  commandOutput = commandOutput.trim();
+  return {
+    kind: 'message',
+    message: {
+      id: restoredId,
+      role: 'system',
+      content: commandOutput ? `${commandInput}\n${commandOutput}` : commandInput,
+      timestamp: at,
+      isCommandOutput: true,
+      commandName: 'mcp',
+      commandInput,
+      commandOutput,
+      ...(mcpPayload ? { mcpCommandResult: mcpPayload } : {}),
+    },
+  };
+}
+
 function parseHistoryTimelineEntry(
   record: Record<string, unknown>,
   sessionId: string,
@@ -1238,6 +1375,10 @@ function parseSessionHistoryTimelineEntry(
         ? 'subagent_activity'
         : 'subagent_message';
     return { kind, at: replay.at, payload: replay.payload };
+  }
+
+  if (eventType === 'chat.command.mcp') {
+    return buildMcpHistoryTimelineEntry(record, eventPayload, sessionId, at);
   }
 
   if (eventType === 'chat.notice') {

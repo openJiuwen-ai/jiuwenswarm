@@ -22,6 +22,7 @@ SLOT_TO_CONFIG_KEY: dict[TemplateRefSlot, str] = {
     TemplateRefSlot.VIDEO_MODEL: "video",
     TemplateRefSlot.IMAGE_GEN_MODEL: "image_gen",
 }
+_ENTERPRISE_MULTIMODAL_SLOTS = ("vision", "audio", "video", "image_gen")
 
 
 def model_headers_from_data(data: Any) -> dict[str, str] | None:
@@ -127,25 +128,27 @@ def _valid_model_entries(entities: list[Any]) -> list[dict[str, Any]]:
     return entries
 
 
-def apply_enterprise_models_to_config(
+def apply_enterprise_llm_models_to_config(
     config_base: dict[str, Any],
     enterprise: EffectiveEnterpriseConfig,
 ) -> tuple[dict[str, Any], bool]:
-    """深拷贝 ``config_base`` 并写入企业模型与 Embedding 槽位；返回 ``(merged, applied_any)``。
+    """深拷贝 ``config_base`` 并写入企业大模型槽位；返回 ``(merged, applied_any)``。
 
     * ``default_model``：展开槽位内**全部**有效模板到 ``models.defaults``，供用户面切换；
       ``models.default`` / ``react`` 仍取列表**首项**作为启动默认。
     * 其余模型槽位：仍只取首项写入 ``SLOT_TO_CONFIG_KEY`` 对应键。
+    * 视觉 / 音频 / 视频 / 生图：先清掉工作区残留槽位，模板配了才写回。
     """
-    embedding_entities = getattr(enterprise, "embedding", None)
-    if not enterprise.models and not embedding_entities:
-        return config_base, False
-
     merged = copy.deepcopy(config_base)
     models_section = merged.get("models")
     if not isinstance(models_section, dict):
         models_section = {}
         merged["models"] = models_section
+    for slot_name in _ENTERPRISE_MULTIMODAL_SLOTS:
+        models_section.pop(slot_name, None)
+
+    if not enterprise.models:
+        return merged, False
 
     applied = False
     default_entries: list[dict[str, Any]] = []
@@ -170,10 +173,13 @@ def apply_enterprise_models_to_config(
             default_entries = entries
         first = entries[0]
         mcc = first.get("model_client_config") or {}
-        models_section[config_key] = {
+        slot_config = {
             "model_client_config": dict(mcc),
             "model_config_obj": dict(first.get("model_config_obj") or {}),
         }
+        if config_key in _ENTERPRISE_MULTIMODAL_SLOTS:
+            slot_config["enabled"] = True
+        models_section[config_key] = slot_config
         applied = True
 
     if default_entries:
@@ -211,17 +217,38 @@ def apply_enterprise_models_to_config(
             if isinstance(mco, dict) and mco:
                 react["model_config_obj"] = dict(mco)
 
+    return merged, applied
+
+
+def apply_enterprise_embedding_to_config(
+    config_base: dict[str, Any],
+    enterprise: EffectiveEnterpriseConfig,
+) -> tuple[dict[str, Any], bool]:
+    """深拷贝 ``config_base`` 并写入企业向量模型槽位；返回 ``(merged, applied_any)``。"""
+    merged = copy.deepcopy(config_base)
+    embedding_entities = getattr(enterprise, "embedding", None)
     if isinstance(embedding_entities, dict):
         embedding_entities = [embedding_entities]
-    if isinstance(embedding_entities, list):
-        for entity in embedding_entities:
-            if not isinstance(entity, dict):
-                continue
-            embed_section = embedding_entity_to_config_section(entity)
-            if not all(embed_section.values()):
-                continue
-            merged["embed"] = embed_section
-            applied = True
-            break
+    if not isinstance(embedding_entities, list):
+        return merged, False
 
-    return merged, applied
+    for entity in embedding_entities:
+        if not isinstance(entity, dict):
+            continue
+        embed_section = embedding_entity_to_config_section(entity)
+        if not all(embed_section.values()):
+            continue
+        merged["embed"] = embed_section
+        return merged, True
+
+    return merged, False
+
+
+def apply_enterprise_models_to_config(
+    config_base: dict[str, Any],
+    enterprise: EffectiveEnterpriseConfig,
+) -> tuple[dict[str, Any], bool]:
+    """深拷贝 ``config_base`` 并依次写入企业大模型与向量模型槽位。"""
+    merged, llm_applied = apply_enterprise_llm_models_to_config(config_base, enterprise)
+    merged, embedding_applied = apply_enterprise_embedding_to_config(merged, enterprise)
+    return merged, llm_applied or embedding_applied

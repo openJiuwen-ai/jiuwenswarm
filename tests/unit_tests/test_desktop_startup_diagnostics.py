@@ -496,8 +496,10 @@ def test_start_services_terminates_peer_waiter_after_first_readiness_failure(
 ) -> None:
     """A failed readiness probe must not leave the other probe timing out."""
     from jiuwenswarm.common import system_plugin_recovery
+    from jiuwenswarm.extensions_v2 import installation
 
     monkeypatch.setattr(system_plugin_recovery, "begin_system_plugin_recovery_session", lambda: None)
+    monkeypatch.setattr(installation, "prepare_for_launch", lambda: None)
     runtime = _runtime(desktop_app, tmp_path, monkeypatch)
     agent_process = types.SimpleNamespace(poll=lambda: None)
     gateway_process = types.SimpleNamespace(poll=lambda: None)
@@ -507,6 +509,7 @@ def test_start_services_terminates_peer_waiter_after_first_readiness_failure(
     web_terminated = threading.Event()
     peer_results = {}
     terminated = []
+    released_waiters = []
 
     monkeypatch.setattr(runtime, "_preflight_gateway_singleton", lambda: None)
     monkeypatch.setattr(desktop_app, "_warmup_page_cache_background", lambda: None)

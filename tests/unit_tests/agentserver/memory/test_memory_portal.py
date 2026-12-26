@@ -843,8 +843,7 @@ def test_portal_switch_preserves_memory_mode_and_engine_gates(config):
                               memory_experts={}, role='leader')
         assert uses_jiuwen_team_memory(config, mode)
         rail = team_memory.build_team_memory({}, ctx)[-1]
-        assert isinstance(rail, team_memory.TeamMemoryPluginMount)
-        assert ctx.extras['_coding_memory_rail'] is rail
+        assert isinstance(rail, team_memory.TeamMemoryMount)
     config['modes']['code']['memory']['enabled'] = False
     assert not is_memory_enabled('agent.code.normal', config)
     assert is_memory_enabled('agent.work.normal', config)

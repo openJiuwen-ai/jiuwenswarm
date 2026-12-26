@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 import json
 import logging
+import re
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,13 @@ _CANONICAL_SENTINELS = (
     f"`{NO_USER_OUTPUT_SENTINEL}`",
 )
 _MAX_SENTINEL_BUFFER_CHARS = 48
+_THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think>", re.IGNORECASE | re.DOTALL)
+_UNCLOSED_THINK_RE = re.compile(r"<think\b[^>]*>.*\Z", re.IGNORECASE | re.DOTALL)
+_NO_USER_OUTPUT_SENTINEL_RE = re.compile(r"<\s*/?\s*NO_USER_OUTPUT\s*/?\s*>", re.IGNORECASE)
+_SELF_CHECK_TAG_RE = re.compile(
+    r"</?\s*unified_evolution_self_check_followup\b[^>]*>",
+    re.IGNORECASE,
+)
 _SILENT_TOOL_EVENT_TYPES = frozenset({
     "chat.tool_call",
     "chat.tool_result",
@@ -106,23 +114,71 @@ def is_silent_evolution_tool_event(
     return bool(tool_name and tool_name in silent_tool_names)
 
 
+def _strip_optional_code_fence(text: str) -> str:
+    stripped = (text or "").strip()
+    if stripped.startswith("```") and stripped.endswith("```") and len(stripped) >= 6:
+        inner = stripped[3:-3].strip()
+        lines = inner.splitlines()
+        if len(lines) >= 2 and lines[0].strip().isalnum():
+            inner = "\n".join(lines[1:]).strip()
+        return inner
+    if stripped.startswith("`") and stripped.endswith("`") and len(stripped) >= 2:
+        return stripped[1:-1].strip()
+    return stripped
+
+
+def _strip_inline_thinking(text: str) -> str:
+    cleaned = _THINK_BLOCK_RE.sub("", text or "")
+    cleaned = _UNCLOSED_THINK_RE.sub("", cleaned)
+    return cleaned
+
+
+def contains_internal_evolution_marker(text: str) -> bool:
+    """Return True when text contains raw internal self-check sentinel or wrapper tags."""
+    if not text:
+        return False
+    return bool(
+        _NO_USER_OUTPUT_SENTINEL_RE.search(text)
+        or _SELF_CHECK_TAG_RE.search(text)
+    )
+
+
 def is_no_user_output_sentinel(text: str) -> bool:
     """Return True when text is solely the silent fallback self-check sentinel.
 
     Also tolerates optional single-backtick or triple-backtick markdown fences
-    (e.g. `````\\n<NO_USER_OUTPUT/>\\n`````).
+    (e.g. `````\\n<NO_USER_OUTPUT/>\\n`````), case/slash variants, and leading
+    inline ``<think>...</think>`` blocks.
     """
     stripped = (text or "").strip()
     if stripped in _CANONICAL_SENTINELS:
         return True
-    if stripped.startswith("```") and stripped.endswith("```") and len(stripped) >= 6:
-        inner = stripped[3:-3].strip()
-        # Strip optional language identifier on the opening fence line (e.g. ```xml\n<NO_USER_OUTPUT/>).
-        lines = inner.splitlines()
-        if len(lines) >= 2 and lines[0].strip().isalnum():
-            inner = "\n".join(lines[1:]).strip()
-        return inner in _CANONICAL_SENTINELS
-    return False
+    unwrapped = _strip_optional_code_fence(_strip_inline_thinking(stripped))
+    if unwrapped in _CANONICAL_SENTINELS:
+        return True
+    return bool(_NO_USER_OUTPUT_SENTINEL_RE.fullmatch(unwrapped))
+
+
+def sanitize_self_check_output(text: str) -> str | None:
+    """Sanitize a buffered evolution_self_check round reply before user/history emission.
+
+    Returns ``None`` when the round should remain silent:
+    - empty after stripping inline ``<think>...</think>`` blocks;
+    - contains any ``<NO_USER_OUTPUT/>`` sentinel variant (even mixed with brief
+      explanation text or markdown fences);
+    - contains only internal ``<unified_evolution_self_check_followup>`` tags.
+    """
+    if not text:
+        return None
+    cleaned = _strip_inline_thinking(text)
+    if _NO_USER_OUTPUT_SENTINEL_RE.search(cleaned):
+        return None
+    if _SELF_CHECK_TAG_RE.search(cleaned):
+        cleaned = _SELF_CHECK_TAG_RE.sub("", cleaned)
+    cleaned = cleaned.strip()
+    if not cleaned or is_no_user_output_sentinel(cleaned):
+        return None
+    return cleaned
 
 
 def _matches_closing_fence_prefix(tail: str) -> bool:
@@ -231,11 +287,7 @@ class EvolutionSelfCheckBuffer:
         self._active = False
         self._deltas.clear()
         self._final_text = ""
-        if not resolved or not resolved.strip():
-            return None
-        if is_no_user_output_sentinel(resolved):
-            return None
-        return resolved.strip()
+        return sanitize_self_check_output(resolved)
 
 
 class EvolutionSentinelStreamFilter:
@@ -309,7 +361,9 @@ __all__ = [
     "FOLLOW_UP_ROUND_BOUNDARY_EVENT",
     "FOLLOW_UP_SOURCE_EVOLUTION_SELF_CHECK",
     "NO_USER_OUTPUT_SENTINEL",
+    "contains_internal_evolution_marker",
     "extract_tool_name_from_stream_payload",
     "is_no_user_output_sentinel",
     "is_silent_evolution_tool_event",
+    "sanitize_self_check_output",
 ]

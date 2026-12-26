@@ -5998,6 +5998,18 @@ class AgentRuntime:
             from jiuwenswarm.server.runtime.session.end_notifications import ExtensionSessionEndParticipant
 
             self._participant_registry.register_host_run_end(ExtensionSessionEndParticipant())
+        # Reconcile interrupted swaps before any enumeration/install: heal
+        # crash-left backups (invalid target -> rollback, valid -> clear)
+        # and sweep stale staging dirs.
+        try:
+            from jiuwenswarm.server.runtime.extension_package_manager import (
+                reconcile_interrupted_package_swaps,
+            )
+
+            for kind in ("agent_groups", "agent_templates"):
+                reconcile_interrupted_package_swaps(kind)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("interrupted package swap reconcile skipped: %s", exc)
         # Shipped AgentGroups must be usable on first start; a bad package only warns.
         try:
             from jiuwenswarm.server.runtime.extension_package_manager import (
@@ -6007,12 +6019,6 @@ class AgentRuntime:
             ensure_builtin_agent_groups_installed()
         except Exception as exc:  # noqa: BLE001
             logger.warning("builtin agent_group install skipped: %s", exc)
-        try:
-            from jiuwenswarm.agents.harness.common.memory.plugin import ensure_memory_plugin_installed
-
-            await asyncio.to_thread(ensure_memory_plugin_installed)
-        except (OSError, ValueError) as exc:
-            logger.warning("builtin Agent Memory plugin install skipped: %s", exc)
 
     async def _rollback_start(self) -> None:
         """Undo partially initialized owned dependencies after start failure."""

@@ -13,6 +13,7 @@ by ordinary chat or by a lookup for an unrelated method.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import uuid
 import logging
 from pathlib import Path
@@ -30,6 +31,7 @@ from jiuwenswarm.server.runtime.skill.archive_store import ARCHIVE_DIRNAME
 from jiuwenswarm.server.runtime.agent_adapter.management_routes import (
     _SKILLDEV_METHODS,
     _SKILL_ROUTES,
+    _SKILL_SOURCE_ENSURE_HANDLERS,
     _SESSION_ASSET_ROUTES,
     _SKILL_VISIBILITY_WRITE_HANDLERS,
     _SKILL_SYNC_HANDLERS,
@@ -178,6 +180,22 @@ class ManagementRequests:
         handler_name = _SKILL_ROUTES[request.req_method]
         handler = getattr(self._host._skill_manager, handler_name)
         try:
+            if handler_name in _SKILL_SOURCE_ENSURE_HANDLERS:
+                ensure = getattr(
+                    self._host._skill_manager,
+                    "ensure_enterprise_skill_sources",
+                    None,
+                )
+                if callable(ensure):
+                    try:
+                        pending = ensure(request)
+                        if inspect.isawaitable(pending):
+                            await pending
+                    except Exception:  # noqa: BLE001
+                        logger.warning(
+                            "[skills] enterprise source hydrate failed",
+                            exc_info=True,
+                        )
             params = dict(request.params) if isinstance(request.params, dict) else {}
             # Identity lives on request.metadata (not business params). Source
             # SPI builders read it via params["_request_metadata"].
@@ -724,6 +742,12 @@ class ManagementRequests:
                 )
             elif method == ReqMethod.AGENT_GROUPS_CREATE:
                 payload = package_manager.create_agent_group(params)
+            elif method == ReqMethod.AGENT_GROUPS_UPDATE:
+                # Two-phase member sync: a drift hit without forceMemberSync
+                # returns {"needsMemberSync": [...]} without writing; it must
+                # reach the frontend verbatim (confirm dialog), so this skips
+                # the generic payload={} branch.
+                payload = package_manager.update_agent_group(params)
             elif method == ReqMethod.AGENT_GROUPS_IMPORT_LOCAL:
                 payload = package_manager.import_agent_group(params)
             elif method == ReqMethod.AGENT_GROUPS_INSTALL:
@@ -994,6 +1018,7 @@ class ManagementRequests:
             ReqMethod.ASSETS_EXPORT,
             ReqMethod.ASSETS_IMPORT,
             ReqMethod.ASSETS_STAGE_LOCAL,
+            ReqMethod.ASSETS_STAGE_URL,
         ):
             return None
         from jiuwenswarm.server.runtime.assets import service
@@ -1014,6 +1039,8 @@ class ManagementRequests:
                 )
             elif request.req_method == ReqMethod.ASSETS_IMPORT:
                 payload = await asyncio.to_thread(service.import_asset, params)
+            elif request.req_method == ReqMethod.ASSETS_STAGE_URL:
+                payload = await asyncio.to_thread(service.stage_url_asset, params, request)
             else:
                 payload = await asyncio.to_thread(service.stage_local_asset, params)
         except Exception as exc:  # noqa: BLE001 入口统一收敛，异常不出栈

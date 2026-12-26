@@ -178,6 +178,102 @@ def test_parallel_component_progress_never_moves_backwards() -> None:
     rea_setup_handlers._JOBS.pop("job-1", None)
 
 
+def test_parallel_transition_keeps_other_components_running() -> None:
+    """并行增强安装中，一个组件切换阶段不得把其它组件正在 running 的步骤标成 succeeded。"""
+    plan = [
+        {
+            "id": "java",
+            "label": "Java",
+            "install_mode": "managed",
+            "auto_install": True,
+        },
+        {
+            "id": "adb",
+            "label": "ADB",
+            "install_mode": "managed",
+            "auto_install": True,
+        },
+    ]
+    job = {
+        "kind": "enhanced",
+        "steps": rea_setup_handlers._enhanced_steps(plan),
+        "current_step_id": None,
+    }
+    rea_setup_handlers._transition_steps(job, "enhanced_plan", "planning", None)
+    rea_setup_handlers._transition_steps(job, "component_java_download", "downloading", None)
+    rea_setup_handlers._transition_steps(job, "component_adb_download", "downloading", None)
+
+    # Java finishes its download and moves to verify; ADB must stay downloading.
+    rea_setup_handlers._transition_steps(job, "component_java_verify", "verifying", None)
+
+    steps = {step["id"]: step for step in job["steps"]}
+    assert steps["component_java_download"]["status"] == "succeeded"
+    assert steps["component_java_verify"]["status"] == "running"
+    assert steps["component_adb_download"]["status"] == "running"
+
+
+def test_unregistered_stage_does_not_finalize_running_step() -> None:
+    """未注册 stage（node_runtime_download/base_snapshot）是所属步骤的延伸，不得提前收尾它。"""
+    job = {
+        "kind": "base",
+        "steps": rea_setup_handlers._base_steps(),
+        "current_step_id": None,
+    }
+    rea_setup_handlers._transition_steps(job, "resolving_node", "resolving", None)
+    rea_setup_handlers._transition_steps(job, "node_runtime_download", "downloading", None)
+
+    steps = {step["id"]: step for step in job["steps"]}
+    assert steps["node_npx"]["status"] == "running"
+
+
+def test_failed_component_finalizes_only_its_own_steps() -> None:
+    """组件失败时收尾自己的前序步骤（跑过的 succeeded、没跑的 skipped），别的组件不受影响。"""
+    plan = [
+        {
+            "id": "java",
+            "label": "Java",
+            "install_mode": "managed",
+            "auto_install": True,
+        },
+        {
+            "id": "adb",
+            "label": "ADB",
+            "install_mode": "managed",
+            "auto_install": True,
+        },
+    ]
+    job = {
+        "kind": "enhanced",
+        "steps": rea_setup_handlers._enhanced_steps(plan),
+        "current_step_id": None,
+    }
+    rea_setup_handlers._transition_steps(job, "enhanced_plan", "planning", None)
+    rea_setup_handlers._transition_steps(job, "component_java_download", "downloading", None)
+    rea_setup_handlers._transition_steps(job, "component_adb_download", "downloading", None)
+    rea_setup_handlers._transition_steps(job, "component_java_failed", "download failed", None)
+
+    steps = {step["id"]: step for step in job["steps"]}
+    assert steps["component_java_download"]["status"] == "succeeded"
+    assert steps["component_java_install"]["status"] == "skipped"
+    assert steps["component_java_verified"]["status"] == "failed"
+    assert steps["component_adb_download"]["status"] == "running"
+
+
+def test_sequential_flow_still_finalizes_previous_stage() -> None:
+    """守卫：顺序作业流在注册阶段切换时仍收尾上一阶段（既有行为不变）。"""
+    job = {
+        "kind": "base",
+        "steps": rea_setup_handlers._base_steps(),
+        "current_step_id": None,
+    }
+    rea_setup_handlers._transition_steps(job, "resolving_node", "resolving", None)
+    rea_setup_handlers._transition_steps(job, "preparing_rea", "preparing", None)
+
+    steps = {step["id"]: step for step in job["steps"]}
+    assert steps["node_npx"]["status"] == "succeeded"
+    assert steps["rea_package"]["status"] == "running"
+
+
 async def test_cancel_handler_requests_cooperative_cancellation() -> None:
     class FakeChannel:
         def __init__(self) -> None:

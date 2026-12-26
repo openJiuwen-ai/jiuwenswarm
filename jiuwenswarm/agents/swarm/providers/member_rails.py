@@ -685,7 +685,9 @@ def _build_model_anomaly_detection(
     if rail_cfg.get("enabled", False) is not True:
         return None
     try:
-        return ModelAnomalyDetectionRail(
+        from jiuwenswarm.common.model_retry import resolve_ui_runtime_language
+
+        rail = ModelAnomalyDetectionRail(
             max_retries=rail_cfg.get("max_retries", 2),
             repeat_min_pattern_chars=rail_cfg.get("repeat_min_pattern_chars", 2),
             repeat_max_pattern_chars=rail_cfg.get("repeat_max_pattern_chars", 64),
@@ -696,6 +698,10 @@ def _build_model_anomaly_detection(
             tool_loop_compact=rail_cfg.get("tool_loop_compact"),
             transient_max_retries=rail_cfg.get("transient_max_retries", 3),
         )
+        set_ui_language = getattr(rail, "set_ui_language", None)
+        if callable(set_ui_language):
+            set_ui_language(resolve_ui_runtime_language())
+        return rail
     except Exception as exc:
         logger.warning("[SwarmRails] ModelAnomalyDetectionRail create failed: %s", exc)
         return None

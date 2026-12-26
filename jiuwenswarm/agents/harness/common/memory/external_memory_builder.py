@@ -14,6 +14,8 @@ Any failure returns None — the main flow is never blocked.
 
 import logging
 import os
+from pathlib import Path
+from threading import Lock
 from typing import Any, Dict, Optional
 
 from jiuwenswarm.common.config import coerce_config_bool
@@ -25,6 +27,8 @@ from .external_memory_config import (
 from .config import _load_config, get_embed_config, is_embed_enabled
 
 logger = logging.getLogger(__name__)
+_memory_log_lock = Lock()
+_memory_log_handler: logging.FileHandler | None = None
 
 _BUILTIN_PROVIDERS = {"openjiuwen", "mem0", "openviking"}
 
@@ -254,11 +258,19 @@ def _build_jiuwen_provider(ext_cfg: Dict[str, Any], full_config: Optional[Dict[s
         # agent-memory two-level namespace dict.
         sdk_cfg = j_cfg.get("sdk") or {}
         config_dict = _build_jiuwen_sdk_config_dict(sdk_cfg, full_config)
+        globals_ = config_dict["globals"]
+        handler = None
+        if globals_.get("log_file"):
+            path = Path(globals_["log_file"])
+            handler = _jiuwen_memory_log_handler(path, globals_.get("log_level", "INFO"))
+            globals_.pop("log_file")
+            globals_["log_output"] = "both"
         provider = JiuwenMemoryProvider(
             mode="sdk",
             tenant_id=tenant_id,
             user_id=user_id,
             config_dict=config_dict,
+            log_handler=handler,
             infer_turns=infer_turns,
             save_assistant_turns=save_assistant_turns,
         )
@@ -303,6 +315,26 @@ def _build_jiuwen_provider(ext_cfg: Dict[str, Any], full_config: Optional[Dict[s
         base_url, tenant_id,
     )
     return provider
+
+
+def _jiuwen_memory_log_handler(path: Path, level: str) -> logging.FileHandler:
+    """Keep the process-owned handler for JiuwenMemory's one-time logging setup."""
+    from jiuwenswarm.common.utils import create_service_log_handler
+
+    global _memory_log_handler
+    path = path.expanduser().absolute()
+    threshold = logging.getLevelNamesMapping().get(level)
+    if threshold is None:
+        raise ValueError("Invalid JiuwenMemory log level.")
+    with _memory_log_lock:
+        if _memory_log_handler is None:
+            _memory_log_handler = create_service_log_handler(path, "worker", level=threshold)
+        elif (
+            Path(_memory_log_handler.baseFilename).resolve() != path.resolve()
+            or _memory_log_handler.level != threshold
+        ):
+            raise ValueError("JiuwenMemory logging is already configured for this process. Restart to change it.")
+        return _memory_log_handler
 
 
 def _build_jiuwen_sdk_config_dict(
@@ -372,9 +404,9 @@ def _build_jiuwen_sdk_config_dict(
             # The memory feature has no level of its own, so jiuwen_memory.log takes the level configured
             # for it in config.yaml, or ``level`` when none is written. The module accepts a level name only.
             try:
-                from jiuwenswarm.common.paths import configured_log_levels
+                from jiuwenswarm.common.paths import log_level_for_file
 
-                name = logging.getLevelName(configured_log_levels().of("worker", "jiuwen_memory"))
+                name = logging.getLevelName(log_level_for_file(log_file, fallback="worker"))
                 log_level = name if name.isalpha() and name.isupper() else ""
             except Exception:  # noqa: BLE001 - the level of one log must not keep memory from being set up
                 log_level = ""

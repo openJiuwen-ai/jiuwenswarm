@@ -124,6 +124,7 @@ const messages = {
     submitted: '已提交',
     unconfirmed: '提交结果未确认',
     observed: '这里只显示本地可确定的提交状态；远端发布状态请以 Hub 为准。',
+    invalidParameters: '发布请求参数无效，请重新打开发布面板。若问题仍存在，请联系管理员。',
     requestFailed: '请求未完成，请重试或重新登录。',
     undefinedPlaceholder: '连接器配置包含未声明的参数。请检查凭证占位符：宿主 OAuth 仅自动提供 OAUTH_ACCESS_TOKEN，其他参数需声明凭证字段。此问题与 Hub 登录无关。',
     invalidAgentMcp: 'Hub 拒绝了连接器包校验（invalid_agent_mcp）。请检查清单及凭证声明；OAuth 认证头应由宿主提供，而非作为手填 Token 字段发布。请更新宿主后重新检查发布内容，不要反复重新登录。',
@@ -254,6 +255,7 @@ const messages = {
     submitted: 'Submitted',
     unconfirmed: 'Submission result unconfirmed',
     observed: 'Only locally confirmed submission states are shown here; check the Hub for remote publication status.',
+    invalidParameters: 'Invalid publish request parameters. Reopen the publish panel. If the issue persists, contact your administrator.',
     requestFailed: 'The request did not complete. Retry or sign in again.',
     undefinedPlaceholder: 'The connector configuration contains an undeclared parameter. Host OAuth supplies only OAUTH_ACCESS_TOKEN; other parameters need credential schema fields. This is not a Hub sign-in error.',
     invalidAgentMcp: 'Hub rejected connector package validation (invalid_agent_mcp). Check the manifest and credentials declaration. The host must supply OAuth authorization headers, not publish them as manual token fields. Update the host and check the package again instead of repeatedly signing in.',
@@ -720,7 +722,7 @@ function AssetPublishDrawer({
       closeTestId="asset-publish-close"
       footer={
         <>
-          {!review && !showResult && invalid && (
+          {!review && !showResult && state.description && invalid && (
             <p className="asset-publish-footer-validation" data-testid="asset-publish-validation">
               {text('invalid')}
             </p>
