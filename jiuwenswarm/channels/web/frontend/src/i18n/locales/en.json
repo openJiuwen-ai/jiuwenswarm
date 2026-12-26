@@ -7288,6 +7288,7 @@
       "mcp": "No connectors available",
       "plugin": "No plugins available",
       "searchNoResult": "No matches found",
+      "sourceUnavailable": "This source is temporarily unavailable",
       "loadingPlugin": "Loading plugins...",
       "loadingMcp": "Loading connectors...",
       "loadingMyPlugin": "Loading my plugins...",

@@ -7285,6 +7285,7 @@
       "mcp": "暂无可用的连接器",
       "plugin": "暂无可用的插件",
       "searchNoResult": "没有找到匹配的结果",
+      "sourceUnavailable": "该来源暂时无法加载",
       "loadingPlugin": "加载插件中...",
       "loadingMcp": "加载连接器中...",
       "loadingMyPlugin": "加载我的插件中...",
