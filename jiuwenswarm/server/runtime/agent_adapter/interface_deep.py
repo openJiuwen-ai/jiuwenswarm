@@ -174,6 +174,7 @@ from agent_gateway.common.mode_matrix import (
     NEW_AGENT_WORK_PLAN,
     deprecate_mode,
     is_code_profile_mode,
+    is_ptc_mode,
     is_single_agent_mode,
     is_team_mode,
 )
@@ -27042,7 +27043,19 @@ class JiuWenSwarmDeepAdapter:
                 groups[label] = []
                 continue
             try:
-                groups[label] = list(create())
+                tools = list(create())
+                if is_ptc_mode(self._session_instance_mode):
+                    # PTC exposes enabled multimodal tools only at the outer level.
+                    # Declare this before AbilityManager resolves progressive exposure.
+                    for index, tool in enumerate(tools):
+                        if tool.card.stateless:
+                            # Keep the shared registration id and isolate the session's card.
+                            tool = copy.copy(tool)
+                            tool._card = tool.card.model_copy()
+                            tools[index] = tool
+                        tool.card.exposure = ToolExposure.DIRECT
+                        tool.card.set_exposure_declared(True)
+                groups[label] = tools
             except Exception as exc:
                 logger.warning("[JiuWenSwarmDeepAdapter] %s build failed: %s", label, exc)
                 if fail_on_error:

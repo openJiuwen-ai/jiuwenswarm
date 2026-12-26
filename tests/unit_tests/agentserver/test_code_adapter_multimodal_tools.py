@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -69,6 +69,57 @@ def _enable_multimodal_models(adapter):
     adapter._image_gen_model_config = _IMAGE_GEN_RUNTIME
     adapter._video_gen_model_config = True
     adapter._visual_gen_model_config = True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter_type", [interface_deep.JiuWenSwarmDeepAdapter, JiuwenSwarmCodeAdapter])
+async def test_ptc_multimodal_outer_calls_survive_progressive_policy(monkeypatch, adapter_type):
+    from openjiuwen.core.foundation.tool import ToolCard, ToolExposure
+    from openjiuwen.core.single_agent.ability_manager import AbilityManager
+    from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
+    from jiuwenswarm.agents.harness.ptc.bridge import PTCSubCallBridge
+    from jiuwenswarm.agents.harness.ptc.declarations import PTCTypeDeclarationGenerator
+    from jiuwenswarm.agents.harness.ptc.runtime.base import PTCSubCallError
+
+    monkeypatch.setattr(interface_deep, "register_tool", lambda tool, owner: None)
+    adapter = adapter_type()
+    adapter._session_instance_mode = "ptc"
+    assert not adapter._register_multimodal_tools("ptc-test")
+    _enable_multimodal_models(adapter)
+    manager = AbilityManager()
+    manager.set_tool_exposure_policy(True)
+    for tool in adapter._register_multimodal_tools("ptc-test"):
+        manager.add(tool.card)
+    manager.add(ToolCard(id="other", name="other", description="Deferred control"))
+    partition = PTCTypeDeclarationGenerator.partition_tools(manager.list())
+    assert set(partition.outer_direct_names) == _ALL_MULTIMODAL_NAMES
+    assert [card.name for card in partition.deferred_cards] == ["other"]
+
+    # A second manager must not change a shared generator's PTC exposure.
+    ordinary = AbilityManager()
+    ordinary.set_tool_exposure_policy(True)
+    ordinary.add(interface_deep.generate_video.card)
+    assert ordinary.get("generate_video").exposure == ToolExposure.DEFERRED
+    progressive = ProgressiveToolRail(DeepAgentConfig())
+    agent = SimpleNamespace(ability_manager=manager)
+    assert progressive._get_direct_tool_names(agent) == _ALL_MULTIMODAL_NAMES
+    executor = AsyncMock()
+    bridge = PTCSubCallBridge(
+        run_id="test", description="test", parent_tool_call_id="outer",
+        allowed_tool_names=_ALL_MULTIMODAL_NAMES, executor=executor,
+    )
+    for name in sorted(_ALL_MULTIMODAL_NAMES):
+        ctx = SimpleNamespace(agent=agent, inputs=SimpleNamespace(tool_name=name), extra={})
+        await progressive.before_tool_call(ctx)
+        assert not ctx.extra.get("_skip_tool"), name
+        with pytest.raises(PTCSubCallError, match="not callable inside PTC"):
+            await bridge.invoke_tool(name, {})
+        with pytest.raises(PTCSubCallError, match="not callable inside PTC"):
+            await bridge.invoke_tool("tool_call", {"name": name, "args": {}})
+    executor.assert_not_awaited()
+    ctx.inputs.tool_name = "other"
+    await progressive.before_tool_call(ctx)
+    assert ctx.extra["_skip_tool"]
 
 
 @pytest.mark.parametrize("configured", [[], sorted(_ALL_MULTIMODAL_NAMES)])
