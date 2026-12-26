@@ -379,7 +379,7 @@ class BwrapConfig:
             kept.append((src, dst))
         return kept
 
-    def _render_args_parts(self) -> tuple[list[str], list[str]]:
+    def render_args_parts(self) -> tuple[list[str], list[str]]:
         """Render bwrap arguments split around ``--seccomp <fd>`` (excluding command).
 
         Returns ``(prefix, suffix)`` so callers that inject a per-run seccomp FD
@@ -583,7 +583,7 @@ class BwrapConfig:
         can be serialised multiple times without losing or duplicating
         entries.
         """
-        prefix, suffix = self._render_args_parts()
+        prefix, suffix = self.render_args_parts()
         if self.seccomp_fd is not None:
             return [*prefix, "--seccomp", str(self.seccomp_fd), *suffix, *self.command]
         return [*prefix, *suffix, *self.command]
