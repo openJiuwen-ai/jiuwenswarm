@@ -121,7 +121,20 @@ jiuwenswarm-web --host 0.0.0.0 --port <custom-port>
 jiuwenswarm-app
 ```
 
-Then access via `http://<server-ip>:<port>`.
+Then access via `http://<server-ip>:<port>`. Access from another computer also requires the WebSocket Origin allowlist; see the next question.
+
+### Q: The Web page opens from another computer but stays on the loading screen and cannot chat
+
+The page opening means the Web frontend is reachable. The WebSocket connection that chat depends on was rejected by the Origin check: the log shows `WebSocket /ws 403` and `origin_not_allowed`. Since 0.2.10, a fresh installation only trusts pages served from this machine by default.
+
+Add the IP or hostname used to reach the server to the allowlist, then restart:
+
+```
+# ~/.jiuwenswarm/config/.env
+JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS=127.0.0.1,localhost,none,<ip-or-hostname-used-to-access>
+```
+
+The allowlist matches hostnames exactly: wildcards are not supported and entries must not include a port. See the [Quickstart](Quickstart.md) for the environment variable alternative.
 
 
 ## Version Upgrades
