@@ -48,6 +48,86 @@ export function parseArgs(raw: string): string[] {
   return raw.trim().split(/\s+/).filter(Boolean);
 }
 
+/**
+ * Parse `key=value` arguments while honoring double-quoted values.
+ *
+ * Only assignments outside quotes are treated as arguments: text such as
+ * `status=done` inside description="…" stays part of the value instead of
+ * being extracted as another parameter. Backslashes are kept literally, so
+ * description="C:\logs\" keeps the trailing backslash.
+ */
+export function parseKeyValueArgs(raw: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  let i = 0;
+
+  while (i < raw.length) {
+    while (i < raw.length && /\s/.test(raw[i])) i++;
+    if (i >= raw.length) break;
+
+    const keyStart = i;
+    while (i < raw.length && /\w/.test(raw[i])) i++;
+    const key = raw.slice(keyStart, i);
+
+    if (!key || raw[i] !== "=") {
+      // Not an assignment: skip the whole token, quoted spans included.
+      i = skipToken(raw, keyStart);
+      continue;
+    }
+    i++;
+
+    if (raw[i] === '"') {
+      const quoted = readQuoted(raw, i);
+      if (quoted) {
+        // A quoted value always wins, matching the previous
+        // quoted-before-unquoted parsing order.
+        result[key] = quoted.value;
+        i = quoted.end;
+        continue;
+      }
+      // Unterminated quote: drop the opening quote and take the rest of the
+      // token, so trailing arguments are not swallowed and no stray quote
+      // character is written into the value.
+      const tail = readUnquoted(raw, i + 1);
+      i += 1 + tail.length;
+      if (!(key in result)) result[key] = tail;
+      continue;
+    }
+
+    const value = readUnquoted(raw, i);
+    i += value.length;
+    if (!(key in result)) result[key] = value;
+  }
+
+  return result;
+}
+
+function readQuoted(raw: string, start: number): { value: string; end: number } | null {
+  const close = raw.indexOf('"', start + 1);
+  if (close === -1) return null;
+  return { value: raw.slice(start + 1, close), end: close + 1 };
+}
+
+function readUnquoted(raw: string, start: number): string {
+  let end = start;
+  while (end < raw.length && !/\s/.test(raw[end])) end++;
+  return raw.slice(start, end);
+}
+
+function skipToken(raw: string, start: number): number {
+  let i = start;
+  while (i < raw.length && !/\s/.test(raw[i])) {
+    if (raw[i] === '"') {
+      const quoted = readQuoted(raw, i);
+      if (quoted) {
+        i = quoted.end;
+        continue;
+      }
+    }
+    i++;
+  }
+  return i;
+}
+
 export function formatValue(value: unknown): string {
   if (typeof value === "string") return value;
   try {
