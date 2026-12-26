@@ -328,7 +328,7 @@ def test_level_reload_updates_queued_sinks(files_initialized):
     from jiuwenswarm.common.paths import get_channel_logs_dir, get_gateway_logs_dir
 
     root = utils.setup_logger("INFO")
-    gateway = logging.getLogger("jiuwenswarm.app")
+    gateway = logging.getLogger("agent_gateway.routing")
     channel = logging.getLogger("jiuwenswarm.channels.web")
     if files_initialized:
         gateway.info("Initialize the log files")
