@@ -143,6 +143,23 @@ def _build_task_execution_rail() -> TaskExecutionRail | None:
     return task_rail
 
 
+def _build_sensitive_text_recovery_rail() -> Any | None:
+    """Build SensitiveTextRecoveryRail for text-sensitive 403 one-shot recovery."""
+    try:
+        from jiuwenswarm.agents.harness.common.rails.sensitive_text_recovery_rail import (
+            SensitiveTextRecoveryRail,
+        )
+
+        rail = SensitiveTextRecoveryRail()
+        logger.info("[JiuWenSwarmDeepAdapter] SensitiveTextRecoveryRail create success")
+        return rail
+    except Exception as exc:
+        logger.warning(
+            "[JiuWenSwarmDeepAdapter] SensitiveTextRecoveryRail create failed: %s", exc
+        )
+        return None
+
+
 def _build_extension_config_debug_rail() -> Any | None:
     """Build ExtensionConfigDebugRail when explicitly enabled.
 

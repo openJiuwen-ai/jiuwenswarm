@@ -1253,11 +1253,24 @@ execution_guard:
   # 在飞期间父流本就静默，改用 delegation_timeout_seconds——它应高于子代理
   # completion_timeout，既不抢在子超时前误杀，也不让丢帧把看门狗永久关掉。
   # HITL（ask_user / 计划审批）等待人工输入期间暂停计时。
+  # DeepResearch（deepresearch_execute）整条 workflow 跑在
+  # 一次工具调用里且进度帧经 gateway 直推、不进本队列，帧流续期感知不到产出：
+  # 改用 long_tool_timeout_seconds 静默阈值，并由工具产物心跳续期——
+  # tool_activity_window_seconds 内有真实产物（SDK chunk / 落盘产物 / HTML
+  # 生成完成）即视同推进；真挂起后从最后一次心跳起算、到点优雅止损
+  # （TurnStalled，checkpoint 保留可续跑）。实测健康完整版研究 17~29 分钟、
+  # 单节点最长静默约 300s。心跳键经 rail 双写下发（workflow_id + 帧原始 id），
+  # bridge/alias 恢复场景看门狗按帧键查询必命中。
+  # 注意：deepresearch_stream 是 @tool 直注册的低层兼容接口、无心跳下传点，
+  # 不纳入本层级，保持 tool_timeout_seconds 总时长语义（评审 2026-12-26）——
+  # 配小 long_tool_timeout_seconds 不会影响它。
   turn_stall:
     enabled: true
     timeout_seconds: 600
     tool_timeout_seconds: 1800
     delegation_timeout_seconds: 7200
+    long_tool_timeout_seconds: 1800
+    tool_activity_window_seconds: 300
   # 防死循环 rail：重复调用 / ping-pong / 未知工具打断（force-finish）。
   # 工具循环保护类断路器，与 tool_failure_loop / agent_ras.repeat_tool 一同默认关闭。
   # non_retryable_tool 检测器也在此开关下。

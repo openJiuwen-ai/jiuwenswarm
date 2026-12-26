@@ -77,6 +77,7 @@ from jiuwenswarm.common.chat_final import (
     reasoning_only_empty_reply_fallback_text,
     turn_stalled_fallback_text,
 )
+from jiuwenswarm.common.tool_activity import prune_tool_activity
 from jiuwenswarm.server.runtime.agent_adapter.turn_stall_guard import TurnStallGuard
 from jiuwenswarm.server.utils.stream_utils import (
     MODEL_EMPTY_RESPONSE_CODE,
@@ -4156,6 +4157,8 @@ class JiuWenSwarm:
         # 合入顺序须 relay-claw 先行，否则累积的 <a2ui 前半 + probe 污染无法清洗。
         a2ui_probe_enabled = is_a2ui_probe_channel(cid)
         _yielded_from_queue = 0
+        # DeepResearch 旁路心跳修剪节流:poll 每 0.1s 一轮,约 60s 修剪一次。
+        _tool_activity_prune_ticks = 0
         logger.info(
             "[JiuWenSwarm] consumer loop starting: request_id=%s is_team=%s is_first=%s",
             rid, is_team_mode, is_team_first_request,
@@ -4186,17 +4189,34 @@ class JiuWenSwarm:
                 delegation_timeout = 7200.0
             if delegation_timeout < tool_stall_timeout:
                 delegation_timeout = tool_stall_timeout
+            try:
+                long_tool_timeout = float(
+                    _stall_policy.get("long_tool_timeout_seconds", 1800.0)
+                )
+            except (TypeError, ValueError):
+                long_tool_timeout = 1800.0
+            # 注意:long_tool 是"静默阈值"(由工具产物心跳续期),与 tool_timeout
+            # 无大小序约束——运维可把它配得比普通工具阈值更小,心跳保证不会误杀。
+            try:
+                tool_activity_window = float(
+                    _stall_policy.get("tool_activity_window_seconds", 300.0)
+                )
+            except (TypeError, ValueError):
+                tool_activity_window = 300.0
             if stall_timeout <= 0:
                 stall_enabled = False
         except Exception:
             stall_enabled, stall_timeout, tool_stall_timeout = True, 600.0, 1800.0
             delegation_timeout = 7200.0
+            long_tool_timeout = 1800.0
+            tool_activity_window = 300.0
         # 未闭合工具调用按集合记：并行批里快工具先返回，不能让仍在跑的长
         # 工具跟着退回回合阈值（见 turn_stall_guard）。
         guard = TurnStallGuard(
             stall_timeout=stall_timeout,
             tool_timeout=tool_stall_timeout,
             delegation_timeout=delegation_timeout,
+            long_tool_timeout=long_tool_timeout,
         )
 
         def _recover_missing_final() -> AgentResponseChunk | None:
@@ -4217,6 +4237,13 @@ class JiuWenSwarm:
                 try:
                     item = await asyncio.wait_for(stream_queue.get(), timeout=0.1)
                 except asyncio.TimeoutError:
+                    # DeepResearch 旁路产物心跳:活动窗内有真实产物即视同有进展
+                    # (进度帧经 gateway 直推、不进本队列,帧流续期感知不到)。
+                    guard.renew_from_tool_activity(activity_window=tool_activity_window)
+                    _tool_activity_prune_ticks += 1
+                    if _tool_activity_prune_ticks >= 600:
+                        prune_tool_activity()
+                        _tool_activity_prune_ticks = 0
                     effective_stall_timeout = guard.effective_timeout()
                     # HITL 等人工输入期间不计时；同步委派期间改用更长的
                     # delegation_timeout（子调用自身 completion_timeout 兜底）。

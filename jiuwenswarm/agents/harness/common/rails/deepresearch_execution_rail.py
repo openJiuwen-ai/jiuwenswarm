@@ -687,6 +687,9 @@ class DeepResearchExecutionRail(DeepAgentRail):
             materials_context = await materials_context
         token = bind_deepresearch_execution_context(
             tool_call_id=workflow_id,
+            # 帧原始 id（重写前）：bridge/alias 场景与 workflow_id 不同，
+            # 工具侧产物心跳按双键写入，看门狗按帧键查询必命中（评审 2026-12-26）。
+            frame_tool_call_id=tool_call_id,
             state=states.get(workflow_id),
             user_input=_resume_input(ctx, tool_call_id),
             model=model,
