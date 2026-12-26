@@ -120,6 +120,7 @@ from jiuwenswarm.server.runtime.session.session_metadata import (
 from jiuwenswarm.server.worker.execution_support import (
     _GATEWAY_ADAPTER_LEGACY_METHODS,
     _request_query_text,
+    _ChatTiming,
     _SessionMessageResumeState,
     _StreamKeepalive,
     _TurnOutcomeTracker,
@@ -2793,6 +2794,7 @@ class ExecutionRequests:
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
         """流式处理：调用 process_message_stream，逐条发送 E2AResponse 线 JSON。"""
+        timing = _ChatTiming()
         session_id = self._organization_stream_key(request)
         targeted_expert = self._is_targeted_expert_chat(request)
         resume_state = None if targeted_expert else await self._open_session_message_resume(request)
@@ -2854,6 +2856,7 @@ class ExecutionRequests:
                 if event.event_type == PLAN_MODE_EXITED_EVENT_TYPE:
                     await _send_control_event(event)
                     continue
+                timing.observe(event)
                 outcome_tracker.observe(event)
                 await self._persist_repeated_session_question(event, resume_state)
                 chunk_count += 1
@@ -2900,6 +2903,7 @@ class ExecutionRequests:
             try:
                 # 尽早阻止新的 keepalive；Runtime 清理仍先完成，以尽快释放其资源。
                 keepalive.signal_stop()
+                timing.finish(request.request_id, chunk_count)
                 try:
                     if runtime_stream is not None:
                         close_stream = getattr(runtime_stream, "aclose", None)

@@ -15589,8 +15589,14 @@ class JiuWenSwarmDeepAdapter:
         agent_definition: dict[str, Any] | None = None,
     ) -> None:
         try:
+            started = time.monotonic()
             await self._create_instance(config, mode=mode, sub_mode=sub_mode,
                                         agent_definition=agent_definition)
+            logger.info(
+                "[AgentServer] cold start session_id=%s build_ms=%.1f",
+                getattr(self, "_parent_session_id", None),
+                (time.monotonic() - started) * 1000,
+            )
         except BaseException:
             await self.close_moa_runtime(suppress_errors=True)
             if self._uses_smart_permission_lifecycle(self._config_base_cache or {}):
