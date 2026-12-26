@@ -19,6 +19,7 @@ generated: true
 | [agent-harness](#module-agent-harness) |
 | [agent-plugin-runtime](#module-agent-plugin-runtime) |
 | [agent-runtime/applications/manager/identity_center](#module-agent-runtime-applications-manager-identity_center) |
+| [agent-server](#module-agent-server) |
 | [agent_gateway/channel_manager/web](#module-agent_gateway-channel_manager-web) |
 | [agent_gateway/common](#module-agent_gateway-common) |
 | [agent_gateway/message_handler](#module-agent_gateway-message_handler) |
@@ -93,6 +94,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261203_1441_federation-session-expiry](F_20261203_1441_federation-session-expiry.md) | F | 企业用户登录授权到期与静默续期 | u010240195 | 无独立 D：需求方直接确认了续期默认值、退出条件和登录页提示的交互。 |
 
+<a id="module-agent-server"></a>
+
+## agent-server
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261225_1156_skill-publish-mariadb](F_20261225_1156_skill-publish-mariadb.md) | F | 企业版普通 Skill 发布迁移至 MariaDB | waunlee | 无独立 D：依据仓外《企业版 Skill 发布存储改造设计（MariaDB）》V1.1 实施，无仓内 D 编号。 |
+
 <a id="module-agent_gateway-channel_manager-web"></a>
 
 ## agent_gateway/channel_manager/web
@@ -132,6 +141,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261221_1722_enterprise-web-mcp](F_20261221_1722_enterprise-web-mcp.md) | F | 企业版 Web /mcp 命令（批次二） | hanxinyang | 无独立 D：无独立 D：按需求实施。 |
+| [F_20261225_1156_skill-publish-mariadb](F_20261225_1156_skill-publish-mariadb.md) | F | 企业版普通 Skill 发布迁移至 MariaDB | waunlee | 无独立 D：依据仓外《企业版 Skill 发布存储改造设计（MariaDB）》V1.1 实施，无仓内 D 编号。 |
 
 <a id="module-jiuwenswarm"></a>
 

@@ -37,6 +37,9 @@ _ROLE_MD_NAMES: Final[frozenset[str]] = frozenset(
     }
 )
 
+PUBLISH_UPLOADS: Final = "uploads/publishing"
+_UPLOAD_ROOT: Final = "agent/workspace/uploads"
+
 _PREFIX_RULES: Final[tuple[tuple[str, WorkspaceZone], ...]] = (
     ("agent/workspace/projects/", WorkspaceZone.SESSION_WORKSPACE),
     ("agent/workspace/todo/", WorkspaceZone.SESSION_TODO),
@@ -50,7 +53,8 @@ _PREFIX_RULES: Final[tuple[tuple[str, WorkspaceZone], ...]] = (
     ("agent/workspace/messages/", WorkspaceZone.RUNTIME),
     ("agent/workspace/prompt_attachment/", WorkspaceZone.ARTIFACT),
     ("agent/workspace/received_files/", WorkspaceZone.ARTIFACT),
-    ("agent/workspace/uploads/", WorkspaceZone.ARTIFACT),
+    (f"agent/workspace/{PUBLISH_UPLOADS}/", WorkspaceZone.RUNTIME),
+    (f"{_UPLOAD_ROOT}/", WorkspaceZone.ARTIFACT),
 )
 
 
@@ -121,4 +125,5 @@ def classify_zone(relative_path: str | None) -> WorkspaceZone:
 
 
 def is_deletable(relative_path: str | None) -> bool:
-    return classify_zone(relative_path) in DELETABLE_ZONES
+    # A recursive delete of uploads would bypass the narrower publishing rule.
+    return classify_zone(relative_path) in DELETABLE_ZONES and normalize_relative_path(relative_path) != _UPLOAD_ROOT
