@@ -59,7 +59,7 @@ def _build_skill_zip_bytes_flat_root(*, skill_name: str) -> bytes:
 def test_get_team_skills_hub_base_url_default(monkeypatch):
     monkeypatch.delenv("TEAM_SKILLS_HUB_BASE_URL", raising=False)
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir="dummy")
-    assert manager.get_team_skills_hub_base_url() == "https://swarmskills.openjiuwen.com"
+    assert manager.get_team_skills_hub_base_url() == "https://agentichub.openjiuwen.com"
 
 
 def test_get_team_skills_hub_base_url_env_override(monkeypatch):
@@ -72,7 +72,7 @@ def test_get_team_skills_hub_base_url_default_without_override(monkeypatch):
     """未配置 TEAM_SKILLS_HUB_BASE_URL 时应回退默认值。"""
     monkeypatch.delenv("TEAM_SKILLS_HUB_BASE_URL", raising=False)
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir="dummy")
-    assert manager.get_team_skills_hub_base_url() == "https://swarmskills.openjiuwen.com"
+    assert manager.get_team_skills_hub_base_url() == "https://agentichub.openjiuwen.com"
 
 
 @pytest.mark.asyncio
@@ -315,6 +315,36 @@ async def test_handle_skills_swarm_skills_hub_recommend_unauth_posts_without_hea
     assert payload["user_id"] == ""
     assert payload["count"] == 1
     assert payload["skills"][0]["asset_id"] == "cold-skill"
+
+
+@pytest.mark.asyncio
+async def test_handle_skills_swarm_skills_hub_recommend_falls_back_when_exchange_fails(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("TEAM_SKILLS_HUB_SYSTEM_TOKEN", raising=False)
+    monkeypatch.setenv("TEAM_SKILLS_HUB_USER_TOKEN", "expired-pat")
+    manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
+
+    async def _fail_exchange(*_args, **_kwargs):
+        raise RuntimeError("Agentic Hub 登录凭证无效，请重新登录")
+
+    async def _fake_post_data(path, **kwargs):  # noqa: ANN001
+        assert path == "/api/v1/recommend"
+        headers = kwargs.get("headers") or {}
+        assert "Authorization" not in headers
+        return {
+            "request_id": "r-fallback",
+            "user_id": "",
+            "source": "topk_install",
+            "items": [{"asset_id": "cold-skill", "score": 1.0}],
+        }
+
+    monkeypatch.setattr(manager, "_ensure_teamskills_hub_user_token", _fail_exchange)
+    manager.set_mock_post_data(_fake_post_data)
+    payload = await manager.handle_skills_swarm_skills_hub_recommend({"top_k": 3, "enrich": False})
+    assert payload["success"] is True
+    assert payload["source"] == "topk_install"
+    assert payload["user_id"] == ""
 
 
 @pytest.mark.asyncio

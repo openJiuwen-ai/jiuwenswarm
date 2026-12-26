@@ -39,7 +39,11 @@ def keycloak_hub_url(value: str | None) -> str:
         raise PublishContextError("INVALID_HUB_CONFIGURATION") from None
     if parsed.scheme != "https" or not host:
         raise PublishContextError("INVALID_HUB_CONFIGURATION")
-    if host.rstrip(".") == "swarmskills.openjiuwen.com" or any(
+    public_hub = host.rstrip(".") in {
+        "swarmskills.openjiuwen.com",
+        "agentichub.openjiuwen.com",
+    }
+    if public_hub or any(
         (parsed.username is not None, parsed.password is not None, parsed.query, parsed.fragment)
     ):
         raise PublishContextError("INVALID_HUB_CONFIGURATION")

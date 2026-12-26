@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""SwarmSkillHub Skill Source extension entry.
+"""Agentic Hub Skill Source extension entry.
 
 Registers the ``swarmskillhub`` Provider factory into the ExtensionRegistry;
 AgentServer binds configured sources through ``SourceRegistry.bind_extension``.
@@ -37,11 +37,11 @@ SWARM_SKILL_HUB_PROVIDER_TYPE = "swarmskillhub"
 
 _CONFIG_PATH = Path(__file__).parent / "config.yaml"
 
-_DEFAULT_BASE_URL = "https://swarmskills.openjiuwen.com"
+_DEFAULT_BASE_URL = "https://agentichub.openjiuwen.com"
 _DEFAULT_TIMEOUT = 60.0
 _ENV_REF_RE = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
 
-# 与 SkillManager legacy Team Skills Hub 白名单保持一致的内置下载主机。
+# 与 SkillManager legacy Agentic Hub 白名单保持一致的内置下载主机。
 _DEFAULT_ALLOWED_DOWNLOAD_HOSTS: tuple[str, ...] = (
     "openjiuwen-market.obs.*.myhuaweicloud.com",
 )
@@ -64,7 +64,7 @@ def _load_config() -> dict[str, Any]:
         data = yaml.safe_load(_CONFIG_PATH.read_text(encoding="utf-8")) or {}
         return data if isinstance(data, dict) else {}
     except Exception:  # noqa: BLE001
-        logger.warning("读取 SwarmSkillHub config.yaml 失败，使用内置默认配置", exc_info=True)
+        logger.warning("读取 Agentic Hub config.yaml 失败，使用内置默认配置", exc_info=True)
         return {}
 
 
@@ -132,12 +132,12 @@ def default_download_allowed_hosts(endpoint: str, source_id: str) -> tuple[str, 
 
 
 class SwarmSkillHubSourceExtension(SkillSourceExtension):
-    """Factory creating configured SwarmSkillHub Provider instances."""
+    """Factory creating configured Agentic Hub Provider instances."""
 
     provider_type = SWARM_SKILL_HUB_PROVIDER_TYPE
 
     def default_source_config(self) -> SourceConfig | None:
-        """注册内置 SwarmSkillHub 参考源（个人版/企业版统一走代码注册）。
+        """注册内置 Agentic Hub 参考源（个人版/企业版统一走代码注册）。
 
         开关与配置由扩展包自决：endpoint 未显式配置时 create_provider
         回落内置默认地址，不会因缺配置注册失败。
@@ -156,7 +156,7 @@ class SwarmSkillHubSourceExtension(SkillSourceExtension):
             # config.yaml 的 endpoint 是 URL，直接用；否则内置默认地址兜底。
             endpoint = str(config.endpoint_ref or "").strip() or _DEFAULT_BASE_URL
         display_name = (
-            str(config.options.get("display_name") or "").strip() or "SwarmSkillHub"
+            str(config.options.get("display_name") or "").strip() or "Agentic Hub"
         )
         try:
             timeout = float(_config_value("timeout") or _DEFAULT_TIMEOUT)

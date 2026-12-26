@@ -39,7 +39,7 @@ def test_publish_owner_requires_gateway_transport(monkeypatch, owner):
     assert publish_owner(gateway, params, mode="keycloak") == owner
 
 
-@pytest.mark.parametrize("url", ["http://private.example", "https://swarmskills.openjiuwen.com.", "https://user@example.com"])
+@pytest.mark.parametrize("url", ["http://private.example", "https://swarmskills.openjiuwen.com.", "https://agentichub.openjiuwen.com", "https://user@example.com"])
 def test_keycloak_destination_rejects_public_insecure_or_credentialized_url(url):
     with pytest.raises(PublishContextError, match="INVALID_HUB_CONFIGURATION"):
         keycloak_hub_url(url)

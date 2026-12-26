@@ -893,7 +893,7 @@ class _WindowApi:
         base = (
             os.getenv("SKILLHUB_OAUTH_BASE_URL")
             or os.getenv("TEAM_SKILLS_HUB_BASE_URL")
-            or "https://swarmskills.openjiuwen.com"
+            or "https://agentichub.openjiuwen.com"
         ).rstrip("/")
         parsed, expected = urlsplit(url), urlsplit(base)
         if (parsed.scheme, parsed.netloc) != (expected.scheme, expected.netloc):

@@ -178,7 +178,7 @@ JiuwenSwarm 支持三种执行模式，按需切换：
 
 - 提交 Bug、功能建议或使用问题：[Issues](https://gitcode.com/openJiuwen/jiuwenswarm/issues)
 - 提交代码、文档或示例：[Pull Requests](https://gitcode.com/openJiuwen/jiuwenswarm/pulls)
-- 分享 Skill：[Swarm Skills Hub](https://swarmskills.openjiuwen.com/)
+- 分享 Skill：[Agentic Hub](https://agentichub.openjiuwen.com/)
 
 贡献前请阅读 [贡献指南](docs/zh/贡献指南.md)，了解调试流程、代码风格和提交规范。贡献路径地图见 [openJiuwen 贡献页面](https://openjiuwen.com/contribute)。
 
@@ -192,7 +192,7 @@ JiuwenSwarm 支持三种执行模式，按需切换：
 | --- | --- | --- |
 | 官网 | 产品介绍、动态与生态建设 | [访问官网](https://openjiuwen.com) |
 | SIG | 技术路线、工程实践、生态共建 | [加入 SIG](https://openjiuwen.com/community/sig-center) |
-| Swarm Skills Hub | 浏览、发布和复用 JiuwenSwarm Skill | [访问 Swarm Skills Hub](https://swarmskills.openjiuwen.com/) |
+| Agentic Hub | 浏览、发布和复用 JiuwenSwarm Skill | [访问 Agentic Hub](https://agentichub.openjiuwen.com/) |
     
 ## License  
 

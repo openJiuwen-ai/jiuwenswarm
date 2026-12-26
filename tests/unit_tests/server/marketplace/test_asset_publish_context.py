@@ -114,6 +114,7 @@ def test_keycloak_hub_url_accepts_configured_https_url(monkeypatch):
         "https://hub.example.test?option=value",
         "https://hub.example.test#fragment",
         "https://swarmskills.openjiuwen.com",
+        "https://agentichub.openjiuwen.com",
     ],
 )
 def test_keycloak_hub_url_rejects_invalid_configuration(url):

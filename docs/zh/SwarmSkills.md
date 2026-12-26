@@ -394,10 +394,10 @@ Swarm Skills 需要在 Agent Team 集群模式下运行。在使用前，请确�
 
 用户通常通过以下步骤开始使用 Swarm Skills：
 
-**步骤一：从 Swarm Skills Hub 获取现成技能**
+**步骤一：从 Agentic Hub 获取现成技能**
 
 1. 打开 jiuwenSwarm 的「技能」面板
-2. 点击「Swarm Skills Hub 在线搜索」
+2. 点击「Agentic Hub 在线搜索」
 3. 输入关键词搜索所需的团队技能（如"医疗会诊"、"研究报告"等）
 4. 点击「安装」将技能装入全局技能库
 
@@ -414,7 +414,7 @@ Swarm Skills 需要在 Agent Team 集群模式下运行。在使用前，请确�
 /teamskills install <asset_id> --version 1.0.0
 ```
 
-> **提示**：`<asset_id>` 是 Swarm Skills Hub 上的技能唯一标识（如 `sk-123`），搜索结果中会显示。
+> **提示**：`<asset_id>` 是 Agentic Hub 上的技能唯一标识（如 `sk-123`），搜索结果中会显示。
 
 > **技能装在哪里**：无论 Swarm Skill 还是普通 Agent Skill，安装后都只存在一份实体，统一位于全局技能库 `~/.jiuwenswarm/agent/workspace/skills/`。团队和团队成员不会各自拿到一份副本，它们只有一份可见性声明，用来决定各自能看见库里的哪些技能（默认继承全库）。因此安装一次即对全团队生效，无需在团队内再分发。
 
@@ -473,7 +473,7 @@ Swarm Skills 采用标准化的结构定义（5 文件规范），具备跨框�
 - 协作标准基于通用的角色-流程-边界模型，不依赖特定框架的实现细节
 - 可适配到支持相关协作标准的其他 AI Agent 平台
 - 便于在不同框架间迁移和共享团队协作经验
-- Swarm Skills Hub 作为社区共享平台，促进跨框架的技能生态共建
+- Agentic Hub 作为社区共享平台，促进跨框架的技能生态共建
 
 ---
 
@@ -828,7 +828,7 @@ python3 /root/.jiuwenswarm/agent/workspace/skills/swarmskill-creator/scripts/val
 2. **明确转换价值**：单 Agent 形式下丢失了什么？这成为 Swarm Skill 的"为什么"
 3. **继续从步骤 2 开始**，按 CREATE 流程完成
 
-### 5.4 上传到 Swarm Skills Hub
+### 5.4 上传到 Agentic Hub
 
 创建完成后，可以将 Swarm Skill 分享到社区，共建团队技能生态。可以通过 WorkSwarm 桌面端（推荐）、Hub 网站或 TUI 命令行发布。
 
@@ -875,11 +875,11 @@ python3 scripts/validate_swarmskill.py path/to/<swarmskill-name>/
 
 **其他发布方式**
 
-- **Hub 网站**：在 [Swarm Skills Hub](https://swarmskills.openjiuwen.com) 使用 GitHub 或 GitCode 登录后，通过发布入口上传包含 `SKILL.md` 的目录。详见 Hub 文档 [发布 SwarmSkill](https://github.com/openJiuwen-ai/skillhub/blob/develop/docs/zh/4.%20%E7%94%A8%E6%88%B7%E6%8C%87%E5%8D%97/%E5%8F%91%E5%B8%83SwarmSkill.md)。
+- **Hub 网站**：在 [Agentic Hub](https://agentichub.openjiuwen.com) 使用 GitHub 或 GitCode 登录后，通过发布入口上传包含 `SKILL.md` 的目录。详见 Hub 文档 [发布 SwarmSkill](https://github.com/openJiuwen-ai/skillhub/blob/develop/docs/zh/4.%20%E7%94%A8%E6%88%B7%E6%8C%87%E5%8D%97/%E5%8F%91%E5%B8%83SwarmSkill.md)。
 - **TUI 命令行**（CLI 方式）：
 
   ```
-  # 发布到 Swarm Skills Hub（需要鉴权）
+  # 发布到 Agentic Hub（需要鉴权）
   /teamskills publish path/to/<swarmskill-name> --version 1.0.0 --token <TOKEN>
 
   # 如需覆盖已有版本，添加 --force
@@ -950,13 +950,13 @@ A: 可以。使用 `swarmskill-creator` 的 MODIFY 模式修改本地副本，�
 
 A: 是的。SKILL.md、roles/、workflow.md、bind.md、dependencies.yaml 都是必需文件。验证器会检查所有 5 个文件是否齐全。`examples/`、`templates/`、`assets/` 等扩展目录是可选的。
 
-**Q: Swarm Skills Hub 的默认地址是什么？**
+**Q: Agentic Hub 的默认地址是什么？**
 
-A: 默认地址为 `https://swarmskills.openjiuwen.com`，可通过环境变量 `TEAM_SKILLS_HUB_BASE_URL` 覆盖。
+A: 默认地址为 `https://agentichub.openjiuwen.com`，可通过环境变量 `TEAM_SKILLS_HUB_BASE_URL` 覆盖。
 
 **Q: 发布时需要 Hub API Token 吗？**
 
-A: 不需要。通过 WorkSwarm 或 Hub 网站发布时，使用 GitHub 或 GitCode 登录即可。只有 TUI 的 `/teamskills publish` 命令需要 Token，详见 [5.4 上传到 Swarm Skills Hub](#54-上传到-swarm-skills-hub)。
+A: 不需要。通过 WorkSwarm 或 Hub 网站发布时，使用 GitHub 或 GitCode 登录即可。只有 TUI 的 `/teamskills publish` 命令需要 Token，详见 [5.4 上传到 Agentic Hub](#54-上传到-agentic-hub)。
 
 **Q: 在哪里查看 Swarm Skill 是否已通过审核？**
 

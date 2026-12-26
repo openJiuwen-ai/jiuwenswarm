@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""SwarmSkillHub protocol adapter for the common Skill Source SPI."""
+"""Agentic Hub protocol adapter for the common Skill Source SPI."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ class SwarmSkillHubProvider(SkillSourceProvider):
 
     source_id = SWARM_SKILL_HUB_SOURCE_ID
     provider_type = "swarmskillhub"
-    display_name = "SwarmSkillHub"
+    display_name = "Agentic Hub"
     capabilities = frozenset({"search", "check_updates", "get_artifact"})
 
     def __init__(
@@ -66,7 +66,7 @@ class SwarmSkillHubProvider(SkillSourceProvider):
         base_url: str,
         *,
         source_id: str = SWARM_SKILL_HUB_SOURCE_ID,
-        display_name: str = "SwarmSkillHub",
+        display_name: str = "Agentic Hub",
         timeout: float = 60.0,
         verify_ssl: bool = True,
         allow_insecure_http: bool = False,
@@ -76,7 +76,7 @@ class SwarmSkillHubProvider(SkillSourceProvider):
         self.display_name = _text(display_name) or self.source_id
         self._base_url = str(base_url or "").strip().rstrip("/")
         if not self._base_url:
-            raise ValueError("SwarmSkillHub base_url is required")
+            raise ValueError("Agentic Hub base_url is required")
         self._timeout = timeout
         self.verify_ssl = verify_ssl
         self.allow_insecure_http = bool(allow_insecure_http)
@@ -100,29 +100,29 @@ class SwarmSkillHubProvider(SkillSourceProvider):
             await self.start()
         client = self._client
         if client is None:
-            raise RuntimeError("SwarmSkillHub 客户端未初始化")
+            raise RuntimeError("Agentic Hub 客户端未初始化")
         try:
             response = await client.get(f"{self._base_url}{path}", params=params)
         except Exception as exc:
-            raise RuntimeError(f"无法连接 SwarmSkillHub: {exc}") from exc
+            raise RuntimeError(f"无法连接 Agentic Hub: {exc}") from exc
         if not response.is_success:
             detail = (response.text or "").strip()[:300]
-            raise RuntimeError(f"SwarmSkillHub API 错误 HTTP {response.status_code}: {detail}")
+            raise RuntimeError(f"Agentic Hub API 错误 HTTP {response.status_code}: {detail}")
         try:
             payload = response.json()
         except Exception as exc:
-            raise RuntimeError(f"SwarmSkillHub API 响应不是合法 JSON: {exc}") from exc
+            raise RuntimeError(f"Agentic Hub API 响应不是合法 JSON: {exc}") from exc
         if not isinstance(payload, dict):
-            raise RuntimeError("SwarmSkillHub API 响应格式错误")
+            raise RuntimeError("Agentic Hub API 响应格式错误")
         try:
             code = int(payload.get("code", 200))
         except (TypeError, ValueError) as exc:
-            raise RuntimeError("SwarmSkillHub API code 格式错误") from exc
+            raise RuntimeError("Agentic Hub API code 格式错误") from exc
         if code != 200:
-            raise RuntimeError(_text(payload.get("message")) or "SwarmSkillHub API 返回失败")
+            raise RuntimeError(_text(payload.get("message")) or "Agentic Hub API 返回失败")
         data = payload.get("data")
         if not isinstance(data, dict):
-            raise RuntimeError("SwarmSkillHub API data 格式错误")
+            raise RuntimeError("Agentic Hub API data 格式错误")
         return data
 
     async def search(
@@ -154,18 +154,18 @@ class SwarmSkillHubProvider(SkillSourceProvider):
         data = await self._get_data("/api/v1/plugins", query)
         raw_items = data.get("items")
         if not isinstance(raw_items, list):
-            raise RuntimeError("SwarmSkillHub items 格式错误")
+            raise RuntimeError("Agentic Hub items 格式错误")
         items: list[SkillCandidate] = []
         for raw in raw_items:
             if not isinstance(raw, dict):
-                raise RuntimeError("SwarmSkillHub item 格式错误")
+                raise RuntimeError("Agentic Hub item 格式错误")
             skill_id = _text(raw.get("asset_id") or raw.get("skill_id") or raw.get("id"))
             name = _text(raw.get("name")) or skill_id
             version_id = _text(raw.get("latest_version_id") or raw.get("version_id") or raw.get("latest_version"))
             if not skill_id or not version_id or not name:
                 raise SwarmSkillHubResponseError(
                     "source_response_invalid",
-                    "SwarmSkillHub item 缺少 asset_id/latest_version/name",
+                    "Agentic Hub item 缺少 asset_id/latest_version/name",
                 )
             tags_raw = raw.get("labels", raw.get("tags", []))
             tags: list[str] = []
@@ -310,7 +310,7 @@ class SwarmSkillHubProvider(SkillSourceProvider):
         if not download_url:
             raise SwarmSkillHubResponseError(
                 "artifact_descriptor_invalid",
-                "SwarmSkillHub 未返回 download_url",
+                "Agentic Hub 未返回 download_url",
             )
         metadata: dict[str, Any] = {}
         for key in (

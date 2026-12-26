@@ -19,6 +19,17 @@ from jiuwenswarm.server.runtime.marketplace.hub_publish_client import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _keep_publish_client_tokens(monkeypatch):
+    async def _passthrough(_base_url, token, **_kwargs):
+        return token
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.marketplace.hub_publish_client.ensure_hub_session_token",
+        _passthrough,
+    )
+
+
 @pytest.fixture
 def draft(tmp_path):
     data = io.BytesIO()
@@ -99,6 +110,76 @@ async def test_upload_tls_verification(draft, monkeypatch, kind, setting, expect
     ).publish(draft, auth=PublishAuth("user-token"))
     assert result.asset_id == "asset-1"
     assert verification == [expected_verify]
+
+
+@pytest.mark.asyncio
+async def test_publish_exchanges_provider_token_for_session_bearer(draft, monkeypatch):
+    from jiuwenswarm.server.runtime.marketplace.hub_session_auth import (
+        ensure_hub_session_token,
+        reset_hub_session_cache,
+    )
+
+    reset_hub_session_cache()
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.marketplace.hub_publish_client.ensure_hub_session_token",
+        ensure_hub_session_token,
+    )
+    seen = []
+
+    async def handler(request):
+        seen.append(str(request.url.path))
+        if request.url.path == "/api/v1/auth/token":
+            assert request.headers["authorization"] == "Bearer secret-user-token"
+            return httpx.Response(
+                200, json={"code": 200, "data": {"token": "skhub_sess_uploaded"}}
+            )
+        assert request.headers["authorization"] == "Bearer skhub_sess_uploaded"
+        return httpx.Response(200, json={"code": 200, "data": response_data(draft)})
+
+    result = await HubPublishClient(
+        base_url="https://hub.example.test", transport=httpx.MockTransport(handler)
+    ).publish(draft, auth=PublishAuth("secret-user-token", "gitcode"))
+    assert result.asset_id == "asset-1"
+    assert seen == ["/api/v1/auth/token", "/api/v1/plugins"]
+    reset_hub_session_cache()
+
+
+@pytest.mark.asyncio
+async def test_publish_reexchanges_session_after_unauthorized(draft, monkeypatch):
+    from jiuwenswarm.server.runtime.marketplace.hub_session_auth import (
+        ensure_hub_session_token,
+        reset_hub_session_cache,
+    )
+
+    reset_hub_session_cache()
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.marketplace.hub_publish_client.ensure_hub_session_token",
+        ensure_hub_session_token,
+    )
+    seen = []
+
+    async def handler(request):
+        seen.append((request.url.path, request.headers.get("authorization")))
+        if request.url.path == "/api/v1/auth/token":
+            exchange_count = len([path for path, _ in seen if path == "/api/v1/auth/token"])
+            token = "skhub_sess_old" if exchange_count == 1 else "skhub_sess_new"
+            return httpx.Response(200, json={"code": 200, "data": {"token": token}})
+        if request.headers.get("authorization") == "Bearer skhub_sess_old":
+            return httpx.Response(401, json={"detail": {"error": "unauthorized"}})
+        assert request.headers.get("authorization") == "Bearer skhub_sess_new"
+        return httpx.Response(200, json={"code": 200, "data": response_data(draft)})
+
+    result = await HubPublishClient(
+        base_url="https://hub.example.test", transport=httpx.MockTransport(handler)
+    ).publish(draft, auth=PublishAuth("secret-user-token", "gitcode"))
+    assert result.asset_id == "asset-1"
+    assert [path for path, _ in seen] == [
+        "/api/v1/auth/token",
+        "/api/v1/plugins",
+        "/api/v1/auth/token",
+        "/api/v1/plugins",
+    ]
+    reset_hub_session_cache()
 
 
 @pytest.mark.asyncio
@@ -185,7 +266,7 @@ async def test_known_rejections_are_not_retried_or_leaked(draft, status, code):
     )
     with pytest.raises(PublishUploadError) as exc:
         await client.publish(draft, auth=PublishAuth("secret-user-token"))
-    assert len(calls) == 1
+    assert len(calls) == (2 if status == 401 else 1)
     assert exc.value.http_status == status
     assert not exc.value.outcome_unknown
     assert exc.value.code == code

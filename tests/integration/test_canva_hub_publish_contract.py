@@ -96,6 +96,13 @@ async def test_canva_upload_matches_real_hub_contract_offline(tmp_path, monkeypa
             "visibility": "public",
         }})
 
+    async def _passthrough(_base_url, token, **_kwargs):
+        return token
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.marketplace.hub_publish_client.ensure_hub_session_token",
+        _passthrough,
+    )
     client = HubPublishClient(base_url="https://hub.example.invalid", transport=httpx.MockTransport(handler))
     result = await client.publish(
         PublishRequest(identity, package.artifact_path, package.artifact_sha256),

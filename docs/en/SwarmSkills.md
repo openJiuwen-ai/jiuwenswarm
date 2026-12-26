@@ -381,10 +381,10 @@ tools:
 
 Users typically begin using Swarm Skills through the following steps:
 
-**Step 1: Acquire a Swarm Skill from Team Skills Hub**
+**Step 1: Acquire a Swarm Skill from Agentic Hub**
 
 1. Open JiuwenSwarm's "Skills" panel
-2. Click "Team Skills Hub Online Search"
+2. Click "Agentic Hub Online Search"
 3. Enter keywords to search for the team skill you need (e.g., "medical consultation", "research report")
 4. Click "Install" to add the skill to the global skill library
 
@@ -401,7 +401,7 @@ You can also search and install via command line:
 /teamskills install <asset_id> --version 1.0.0
 ```
 
-> **Tip**: `<asset_id>` is the unique skill identifier on Team Skills Hub (e.g., `sk-123`), shown in search results.
+> **Tip**: `<asset_id>` is the unique skill identifier on Agentic Hub (e.g., `sk-123`), shown in search results.
 
 > **Where skills are installed**: Swarm Skills and ordinary Agent Skills alike exist in exactly one place after installation — the global skill library `~/.jiuwenswarm/agent/workspace/skills/`. Neither the team nor its members get their own copy; each holds only a visibility declaration deciding which skills in that library it may see (inheriting the whole library by default). Installing once therefore applies to the whole team, with nothing to distribute inside the team.
 
@@ -460,7 +460,7 @@ Swarm Skills use a standardized structure definition (5-file specification) with
 - Collaboration standards are based on a universal role-workflow-boundary model, not dependent on specific framework implementation details
 - Adaptable to other AI Agent platforms supporting similar collaboration standards
 - Facilitates migration and sharing of team collaboration experience across different frameworks
-- Team Skills Hub serves as a community sharing platform, promoting cross-framework skill ecosystem development
+- Agentic Hub serves as a community sharing platform, promoting cross-framework skill ecosystem development
 
 ***
 
@@ -815,7 +815,7 @@ Use `swarmskill-creator`'s CONVERT mode to transform an existing single-Agent Sk
 2. **Articulate the conversion value**: What is lost in single-Agent form? This becomes the Swarm Skill's "why"
 3. **Continue from Step 2** following the CREATE workflow
 
-### 5.4 Publishing to Swarm Skills Hub
+### 5.4 Publishing to Agentic Hub
 
 After creation, you can share your Swarm Skill with the community to build the team skill ecosystem together. You can publish from the WorkSwarm desktop app (recommended), from the Hub website, or from the TUI command line.
 
@@ -865,11 +865,11 @@ Ensure exit code is 0 (compliant).
 
 **Other ways to publish**
 
-- **Hub website**: sign in to [Swarm Skills Hub](https://swarmskills.openjiuwen.com) with GitHub or GitCode and upload a folder that contains `SKILL.md` from the Hub's publish page. See the Hub guide [发布 SwarmSkill](https://github.com/openJiuwen-ai/skillhub/blob/develop/docs/zh/4.%20%E7%94%A8%E6%88%B7%E6%8C%87%E5%8D%97/%E5%8F%91%E5%B8%83SwarmSkill.md) (Chinese).
+- **Hub website**: sign in to [Agentic Hub](https://agentichub.openjiuwen.com) with GitHub or GitCode and upload a folder that contains `SKILL.md` from the Hub's publish page. See the Hub guide [发布 SwarmSkill](https://github.com/openJiuwen-ai/skillhub/blob/develop/docs/zh/4.%20%E7%94%A8%E6%88%B7%E6%8C%87%E5%8D%97/%E5%8F%91%E5%B8%83SwarmSkill.md) (Chinese).
 - **TUI command line** (CLI path):
 
   ```
-  # Publish to Swarm Skills Hub (requires authentication)
+  # Publish to Agentic Hub (requires authentication)
   /teamskills publish path/to/<swarmskill-name> --version 1.0.0 --token <TOKEN>
 
   # To overwrite an existing version, add --force
@@ -941,13 +941,13 @@ A: Yes. Use `swarmskill-creator`'s MODIFY mode to edit the local copy. After mod
 
 A: Yes. SKILL.md, roles/, workflow\.md, bind.md, and dependencies.yaml are all required files. The validator checks that all 5 files are present. Extension directories like `examples/`, `templates/`, and `assets/` are optional.
 
-**Q: What is the default Swarm Skills Hub URL?**
+**Q: What is the default Agentic Hub URL?**
 
-A: The default URL is `https://swarmskills.openjiuwen.com`, which can be overridden via the `TEAM_SKILLS_HUB_BASE_URL` environment variable.
+A: The default URL is `https://agentichub.openjiuwen.com`, which can be overridden via the `TEAM_SKILLS_HUB_BASE_URL` environment variable.
 
 **Q: Do I need a Hub API token to publish?**
 
-A: No. When you publish from WorkSwarm or the Hub website, you sign in with GitHub or GitCode. A token is only used by the TUI `/teamskills publish` command; see [5.4 Publishing to Swarm Skills Hub](#54-publishing-to-swarm-skills-hub).
+A: No. When you publish from WorkSwarm or the Hub website, you sign in with GitHub or GitCode. A token is only used by the TUI `/teamskills publish` command; see [5.4 Publishing to Agentic Hub](#54-publishing-to-agentic-hub).
 
 **Q: Where can I check whether my Swarm Skill has been approved?**
 
