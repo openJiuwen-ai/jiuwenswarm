@@ -683,26 +683,22 @@ network:
 
 ## Lite runtime
 
-Lite schedules concurrent commands through the engine's existing `max_concurrent` limit.
-Within one sandbox, `read_file` calls on the same normalized path can overlap.
-A `write_file` call takes an exclusive turn on that path. Later readers wait
-behind queued writers. Unrelated paths proceed independently. Callers waiting
-for file access use no engine slots and are cancelled by stop or cleanup.
+Commands and file operations in one Lite sandbox can run concurrently, even on the
+same path. The engine enforces `max_concurrent`. Stop and cleanup signal all
+outstanding calls. Unconfirmed engine cleanup blocks workspace reuse.
 
-For regular files, `write_file` stages the full payload in the target directory
-and publishes it with an atomic rename. This requires a writable parent directory.
-A short upload or failed replacement leaves the previous version intact. Existing
-owner, group and ordinary permission bits are retained unless an explicit mode
-overrides the permissions. Symlinks at the destination, multiply linked files,
-special files and non-replaceable mounts fail instead of falling back to truncation.
-Only ordinary mode bits (0000–0777) are accepted. On Linux, a POSIX access ACL
-on the destination or staging file prevents replacement. Extended attributes
-are not copied. A forced kill may leave a staging file. Unconfirmed engine cleanup blocks workspace reuse.
+`write_file` stages each upload in a separate file in the target directory and calls
+`os.replace` after receiving all bytes and closing the file. On filesystems with
+atomic replacement, readers see a complete old or new version. The last successful
+replacement wins regardless of submission order. Callers must coordinate read-modify-write
+sequences, permission changes and commands that write directly, including appends.
 
-This ordering covers only those two APIs in the same Lite runtime and sandbox.
-Commands, directory listings, aliases through other mounts or symlinked parents,
-and other processes are outside it. The last successful replacement wins.
-Coordinate read-modify-write sequences and conflicting commands in the caller.
+Uploads require Python 3 and a writable parent directory. By default the helper copies
+the owner, group and ordinary permissions observed before replacement. Explicit modes
+must be in 0000–0777. Destination symlinks, multiply linked files, special files and
+non-replaceable mounts fail. On Linux a POSIX access ACL on the destination or staging
+file prevents replacement. Extended attributes are not copied. A forced kill may leave
+a staging file.
 
 The default `process` runtime keeps one long-lived daemon per sandbox and runs
 background commands as additional child processes. The optional `lite` runtime

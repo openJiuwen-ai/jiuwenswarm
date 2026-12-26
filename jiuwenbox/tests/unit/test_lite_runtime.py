@@ -17,8 +17,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -47,6 +49,7 @@ from jiuwenbox.server.runtime.lite import (
     _LIST_DIR_SCRIPT,
     _READ_FILE_SCRIPT,
     _SEARCH_FILES_SCRIPT,
+    _WRITE_FILE_SCRIPT,
     _check_path,
     _egress_rules_from_policy,
     _map_file_error,
@@ -1775,3 +1778,99 @@ async def test_stop_cancels_engine_slot_waiters(tmp_path, monkeypatch):
     assert all(isinstance(result, SandboxStateError) for result in results)
     assert len(started) == dep.max_concurrent
     assert rt._states["solo"].inflight == 0
+
+
+@pytest.mark.asyncio
+async def test_same_path_reads_and_writes_share_engine_capacity(tmp_path: Path) -> None:
+    entered = asyncio.Event()
+    dep = _deployment()
+
+    async def script(policy, command, cancel):
+        if len(engine.calls) == 3:
+            entered.set()
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        return RunResult("file", "exited", exit_code=0, stdout=base64.b64encode(b"ok"))
+
+    engine = FakeEngine(dep, script=script)
+    rt = LiteRuntime(dep, engine=engine)
+    await rt.create("sb1", _policy_file(tmp_path))
+    results = await asyncio.gather(
+        rt.write_file("sb1", "/tmp/a.txt", b"A"),
+        rt.write_file("sb1", "/tmp/a.txt", b"B"),
+        rt.read_file("sb1", "/tmp/a.txt"),
+    )
+    assert all(result.ok for result in results)
+    assert rt._states["sb1"].inflight == 0
+
+
+def _run_write_helper(
+    path: Path, data: bytes, *, size: int | None = None, mode: str = "", parents: str = "1",
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-I", "-S", "-c", _WRITE_FILE_SCRIPT, "lite-write",
+         str(path), parents, mode, str(len(data) if size is None else size)],
+        input=data, capture_output=True, timeout=5, check=False,
+    )
+
+
+def test_atomic_write_preserves_old_version_and_mode(tmp_path: Path) -> None:
+    path = tmp_path / "new dir" / "a file"
+    assert _run_write_helper(path, b"x", parents="0").returncode != 0
+    assert _run_write_helper(path, b"original", mode="640").returncode == 0
+    with path.open("rb") as previous:
+        assert _run_write_helper(path, b"new\x00data").returncode == 0
+        assert previous.read() == b"original"
+    assert path.read_bytes() == b"new\x00data"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o640
+    assert _run_write_helper(path, b"", mode="600").returncode == 0
+    assert path.read_bytes() == b""
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_short_upload_keeps_previous_file_and_removes_temp(tmp_path: Path) -> None:
+    path = tmp_path / "target"
+    path.write_bytes(b"previous")
+    assert _run_write_helper(path, b"short", size=100).returncode != 0
+    assert _run_write_helper(path, b"new", mode="4755").returncode != 0
+    assert path.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_atomic_write_rejects_links_and_directories(tmp_path: Path) -> None:
+    path = tmp_path / "target"
+    path.write_bytes(b"previous")
+    link = tmp_path / "alias"
+    link.symlink_to(path)
+    assert _run_write_helper(link, b"new").returncode != 0
+    assert link.is_symlink()
+    link.unlink()
+    os.link(path, link)
+    assert _run_write_helper(path, b"new").returncode != 0
+    assert _run_write_helper(tmp_path, b"new").returncode == 45
+    assert path.read_bytes() == link.read_bytes() == b"previous"
+
+
+def test_overlapping_uploads_publish_only_complete_versions(tmp_path: Path) -> None:
+    path = tmp_path / "shared"
+    path.write_bytes(b"old")
+    path.chmod(0o644)
+    prefix = b"A" * (2 * 1024 * 1024)
+    argv = [
+        sys.executable, "-I", "-S", "-c", _WRITE_FILE_SCRIPT, "lite-write",
+        str(path), "0", "", str(len(prefix) + 1),
+    ]
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stderr=subprocess.PIPE) as writer:
+        try:
+            writer.stdin.write(prefix)
+            writer.stdin.flush()
+            assert path.read_bytes() == b"old"
+            assert _run_write_helper(path, b"B", mode="600").returncode == 0
+            assert path.read_bytes() == b"B"
+            _, error = writer.communicate(b"Z", timeout=10)
+            assert writer.returncode == 0, error
+        finally:
+            if writer.poll() is None:
+                writer.kill()
+    assert path.read_bytes() == prefix + b"Z"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert list(tmp_path.iterdir()) == [path]

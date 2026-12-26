@@ -24,10 +24,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections import deque
-from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -168,21 +165,11 @@ def _sandbox_backing_root(sandbox_id: str, deployment: Deployment | None = None)
     return str(Path(_backing_root(deployment)) / "sandboxes" / sandbox_id)
 
 
-@dataclass(eq=False)
-class _FileBatch:
-    """A single writer or consecutive readers sharing one turn."""
-
-    writing: bool
-    ready: asyncio.Event = field(default_factory=asyncio.Event)
-    users: int = 0
-
-
 @dataclass
 class _LiteState:
     """Per-sandbox adapter state. Object identity is the generation token."""
 
     active: set[asyncio.Event] = field(default_factory=set)
-    files: dict[str, deque[_FileBatch]] = field(default_factory=dict)
     cleanup_failed: bool = False
     resolution: ResolutionSession | None = None
     # Once closing, no new command is accepted, but the object stays in
@@ -191,53 +178,16 @@ class _LiteState:
 
     @property
     def inflight(self) -> int:
-        """Count running calls and calls waiting for file access or an engine slot."""
+        """Count running calls and calls waiting for an engine slot."""
         return len(self.active)
 
-    @asynccontextmanager
-    async def admit(self, path: str | None, writing: bool) -> AsyncIterator[asyncio.Event]:
-        """Register before waiting. File waiters take no engine slots."""
-        cancel = asyncio.Event()
-        self.active.add(cancel)
-        try:
-            if path is None:
-                yield cancel
-                return
-
-            key = posixpath.normpath("/" + path.lstrip("/"))
-            queue = self.files.setdefault(key, deque())
-            # Do not let later readers overtake a queued writer.
-            if writing or not queue or queue[-1].writing:
-                queue.append(_FileBatch(writing))
-            batch = queue[-1]
-            batch.users += 1
-            try:
-                if queue[0] is not batch:
-                    await batch.ready.wait()
-                if self.closing:
-                    raise SandboxStateError("sandbox closed while waiting for file access")
-                yield cancel
-            finally:
-                batch.users -= 1
-                if not batch.users:
-                    queue.remove(batch)
-                    if not queue:
-                        del self.files[key]
-                    else:
-                        queue[0].ready.set()
-        finally:
-            self.active.remove(cancel)
-
     def close(self) -> None:
-        """Stop admission, signal engine calls and wake file waiters."""
+        """Close admission and signal both running and slot-waiting calls."""
         self.closing = True
         if self.resolution is not None:
             self.resolution.cancelled = True
         for event in self.active:
             event.set()
-        for queue in self.files.values():
-            for batch in queue:
-                batch.ready.set()
 
 
 class LiteRuntime(RuntimeAdapter):
@@ -458,27 +408,19 @@ class LiteRuntime(RuntimeAdapter):
         return state is not None and not state.closing and state.resolution is None
 
     # ------------------------------------------------------------------ #
-    # 4. exec and file helpers share a single engine.run() call site
+    # 4. exec — the only direct engine.run() call site
     # ------------------------------------------------------------------ #
     async def exec(self, sandbox_id: str, request: RuntimeExecRequest) -> ExecResult:
         """Run one command: let the engine bound concurrent executions."""
-        return await self._execute(sandbox_id, request)
-
-    async def _execute(
-        self,
-        sandbox_id: str,
-        request: RuntimeExecRequest,
-        *,
-        path: str | None = None,
-        writing: bool = False,
-    ) -> ExecResult:
         state = self._states.get(sandbox_id)
         if state is None or state.closing or state.resolution is not None:
             raise SandboxNotFoundError(f"Sandbox '{sandbox_id}' not found")
 
         # State is confined to one event loop. No await between lookup and
         # registration, or during retirement. create() fences live generations.
-        async with state.admit(path, writing) as ev:
+        ev = asyncio.Event()
+        state.active.add(ev)
+        try:
             result = await self._engine_for(sandbox_id).run(
                 self._policies[sandbox_id],
                 CommandRequest(
@@ -496,6 +438,8 @@ class LiteRuntime(RuntimeAdapter):
                 self._pending[_workspace_of(sandbox_id, self._deployment)] = sandbox_id
                 if _status_value(result.status) != "cleanup_error":
                     raise SandboxStateError(f"run {result.run_id} cleanup unconfirmed")
+        finally:
+            state.active.remove(ev)
         return to_exec_result(result)
 
     # ------------------------------------------------------------------ #
@@ -572,15 +516,11 @@ class LiteRuntime(RuntimeAdapter):
         *,
         stdin: bytes = b"",
         timeout: float | None = None,
-        path: str | None = None,
-        writing: bool = False,
     ) -> ExecResult:
         """Single file-op entry: share exec admission and cancellation."""
-        return await self._execute(
+        return await self.exec(
             sandbox_id,
             RuntimeExecRequest(command=argv, stdin_data=stdin, timeout=timeout),
-            path=path,
-            writing=writing,
         )
 
     async def write_file(
@@ -603,8 +543,6 @@ class LiteRuntime(RuntimeAdapter):
                     f"{mode:o}" if mode is not None else "", str(len(content)),
                 ],
                 stdin=content,
-                path=sandbox_path,
-                writing=True,
             )
         except SandboxStateError as exc:
             return RuntimeFileOpResult(ok=False, error="sandbox_state", detail=str(exc))
@@ -619,7 +557,6 @@ class LiteRuntime(RuntimeAdapter):
             r = await self._run_helper(
                 sandbox_id,
                 ["bash", "-c", _READ_FILE_SCRIPT, "lite-read", sandbox_path],
-                path=sandbox_path,
             )
         except SandboxStateError as exc:
             return RuntimeFileOpResult(ok=False, error="sandbox_state", detail=str(exc))
@@ -949,23 +886,6 @@ if mode and not 0 <= int(mode, 8) <= 0o777:
 parent = os.path.dirname(path)
 if parents == "1":
     os.makedirs(parent, exist_ok=True)
-try:
-    old = os.lstat(path)
-except FileNotFoundError:
-    old = None
-if old is not None:
-    if stat.S_ISDIR(old.st_mode):
-        sys.exit(45)
-    if not stat.S_ISREG(old.st_mode) or old.st_nlink != 1:
-        sys.exit("atomic write requires a regular file with one link")
-    # Directory write permission alone must not authorize a file overwrite.
-    if not os.access(path, os.W_OK):
-        sys.exit(13)
-
-    # Replacing an inode must not silently discard a file-specific ACL.
-    if sys.platform == "linux" and "system.posix_acl_access" in os.listxattr(path):
-        sys.exit("atomic replacement of a file with an ACL is not supported")
-
 fd, tmp = tempfile.mkstemp(dir=parent, prefix=".lite-write-")
 try:
     with os.fdopen(fd, "wb") as out:
@@ -979,7 +899,22 @@ try:
             out.write(chunk)
             remaining -= len(chunk)
         out.flush()
+        # Another upload may have replaced the destination while stdin was streaming.
+        try:
+            old = os.lstat(path)
+        except FileNotFoundError:
+            old = None
         if old is not None:
+            if stat.S_ISDIR(old.st_mode):
+                sys.exit(45)
+            if not stat.S_ISREG(old.st_mode) or old.st_nlink != 1:
+                sys.exit("atomic write requires a regular file with one link")
+            if not os.access(path, os.W_OK):
+                sys.exit(13)
+
+            if sys.platform == "linux" and "system.posix_acl_access" in os.listxattr(path):
+                sys.exit("atomic replacement of a file with an ACL is not supported")
+
             created = os.fstat(fd)
             if (created.st_uid, created.st_gid) != (old.st_uid, old.st_gid):
                 os.fchown(fd, old.st_uid, old.st_gid)
