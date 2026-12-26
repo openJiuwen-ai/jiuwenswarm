@@ -29,7 +29,7 @@ def test_adx_tool_card_uses_shared_agentos_workspace(monkeypatch, tmp_path, runt
     monkeypatch.setattr(builder, 'get_sandbox_endpoint', lambda: source)
     card = builder.create_sandbox_sysop_card('https://adx.example', 'adx-environment')
     assert card is not None
-    assert card.gateway_config.isolation.custom_id == 'default'
+    assert card.gateway_config.isolation.custom_id == 'default_tool_home'
     launch = card.gateway_config.launcher_config
     assert launch.sandbox_type == 'adx-environment'
     extra = launch.extra_params
@@ -46,6 +46,8 @@ def test_adx_tool_card_uses_shared_agentos_workspace(monkeypatch, tmp_path, runt
     assert launch.extra_params['user'] == '1000'
     assert launch.extra_params['group'] == '1000'
     assert launch.extra_params['mounts'] == [
+        {'host_path': '/home/agentos/users/alice/.tool-home',
+         'target': str(home), 'options': ['rw']},
         {'host_path': '/home/agentos/users/alice/.jiuwenswarm/agent/workspace',
          'target': str(workspace), 'options': ['rw']},
         {'host_path': '/home/agentos/users/alice/.jiuwenswarm/.agent_teams',
@@ -64,7 +66,7 @@ def test_adx_tool_card_uses_same_default_id_across_projects(monkeypatch, tmp_pat
         project_dir.mkdir()
         card = builder.create_sandbox_sysop_card('https://adx.example', 'adx-environment', project_dir=project_dir)
         assert card is not None
-        assert card.gateway_config.isolation.custom_id == 'default'
+        assert card.gateway_config.isolation.custom_id == 'default_tool_home'
 
 
 @pytest.mark.parametrize('user_dir', ['', '/', 'relative/path', '/home/users/../other'])
