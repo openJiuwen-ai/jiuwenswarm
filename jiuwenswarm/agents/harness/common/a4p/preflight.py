@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 from weakref import WeakValueDictionary
@@ -62,10 +63,13 @@ async def evaluate_action(session_id: str, action: dict[str, Any]) -> str:
             rail,
             permission_config_getter=lambda: snapshot,
         )
-        result = await evaluator.evaluate(
-            _ActionInvocation(tool_name=action["name"], tool_args=action["params"]),
-            scene_approval_is_final=True,
-        )
+        # Publish only the base snapshot. The evaluator applies skill permissions once per action.
+        context = getattr(rail, "preflight_context", None)
+        with context(session_id) if callable(context) else nullcontext():
+            result = await evaluator.evaluate(
+                _ActionInvocation(tool_name=action["name"], tool_args=action["params"]),
+                scene_approval_is_final=True,
+            )
         # A failed refresh must not silently fall back to a different policy.
         if result.source == "fail_closed":
             return "unknown"
