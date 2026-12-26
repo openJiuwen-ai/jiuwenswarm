@@ -63,6 +63,16 @@ test('展示层归一保留：字面 \\n 还原为真换行、去掉开头空行
   );
 });
 
+test('代码围栏内的字面 \\n 保持原样，不被还原成真换行', () => {
+  const body = '```json\n{"message": "第一行\\n第二行\\n第三行\\n第四行"}\n```';
+  assert.equal(normalizeFinalContent({ content: body }), body);
+});
+
+test('未闭合的代码围栏内同样不还原字面 \\n', () => {
+  const body = '正在输出的示例：\n```json\n{"a": "1\\n2\\n3\\n4"}';
+  assert.equal(normalizeFinalContent({ content: body }), body);
+});
+
 test('非字符串 content 返回空串', () => {
   assert.equal(normalizeFinalContent({ content: null }), '');
   assert.equal(normalizeFinalContent({ content: { output: 'x' } }), '');
