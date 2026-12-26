@@ -146,6 +146,7 @@ from jiuwenswarm.server.runtime.agent_adapter.todo_close_text_hold import (
     TodoCloseTextHold,
     is_todo_close_control,
 )
+from jiuwenswarm.telemetry.call_role import stamp_agent_run_call_role
 
 from jiuwenswarm.agents.harness.common.tools.deepresearch import (
     get_deepresearch_tools,
@@ -358,6 +359,8 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.observability_helpers import 
     _extract_iteration_from_chunk,
     _extract_iteration_from_obj,
     _resolve_observability_mode,
+    _resolve_parent_session_id,
+    _run_span_parent_session_kwargs,
 )
 from jiuwenswarm.server.runtime.agent_adapter.deep.agent_config_helpers import (
     _SESSION_ADAPTER_IDLE_TTL_ENV,
@@ -7639,7 +7642,7 @@ class JiuWenSwarmDeepAdapter:
                 FlashBashSysOperationRail,
             )
 
-            fs_rail = FlashBashSysOperationRail()
+            fs_rail = FlashBashSysOperationRail(with_code_tool=True)
             logger.info("[JiuWenSwarmDeepAdapter] SysOperationRail create success")
         except Exception as exc:
             logger.warning(
@@ -7648,7 +7651,7 @@ class JiuWenSwarmDeepAdapter:
                 exc,
             )
             try:
-                fs_rail = SysOperationRail()
+                fs_rail = SysOperationRail(with_code_tool=True)
                 logger.info(
                     "[JiuWenSwarmDeepAdapter] stock SysOperationRail fallback "
                     "create success"
@@ -18311,12 +18314,22 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.agents.harness.agent_observability import (
                 sync_agent_observability,
             )
-            sync_agent_observability()
-            _run_span = open_agent_run_span(
-                session_id=session_id,
-                request_id=request.request_id,
-                mode=_resolve_observability_mode(request.params),
+            _observability_enabled = sync_agent_observability()
+            # 仅 team 观测时远程成员会临时持有引擎 tracing 开关；这里以本次
+            # 请求自己的 sync 判定门控根 span，避免成员运行期间明确关闭观测
+            # 的普通会话意外建根 span。
+            _run_span = (
+                open_agent_run_span(
+                    session_id=session_id,
+                    request_id=request.request_id,
+                    mode=_resolve_observability_mode(request.params),
+                    **_run_span_parent_session_kwargs(_resolve_parent_session_id(request.params)),
+                )
+                if _observability_enabled
+                else None
             )
+            # run root 打调用角色：heartbeat / 主动推荐推送标记为 auxiliary，其余 primary。
+            stamp_agent_run_call_role(_run_span, session_id=session_id, params=request.params)
             attach_goal = _wants_attach_goal(request.params)
             dispatch_mode = _resolve_input_dispatch_mode(request.params)
             if attach_goal:
@@ -19911,12 +19924,21 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.agents.harness.agent_observability import (
                 sync_agent_observability,
             )
-            sync_agent_observability(force=_dbg_settings.otel_enabled)
-            _run_span = open_agent_run_span(
-                session_id=session_id,
-                request_id=rid,
-                mode=_resolve_observability_mode(request.params),
+            _observability_enabled = sync_agent_observability(force=_dbg_settings.otel_enabled)
+            # 同 streaming 路径：以本次请求的 sync 判定门控根 span，成员桥接
+            # 持有的引擎全局开关不能代表本会话的观测配置。
+            _run_span = (
+                open_agent_run_span(
+                    session_id=session_id,
+                    request_id=rid,
+                    mode=_resolve_observability_mode(request.params),
+                    **_run_span_parent_session_kwargs(_resolve_parent_session_id(request.params)),
+                )
+                if _observability_enabled
+                else None
             )
+            # run root 打调用角色：heartbeat / 主动推荐推送标记为 auxiliary，其余 primary。
+            stamp_agent_run_call_role(_run_span, session_id=session_id, params=request.params)
             _otel_trace_id = ""
             _otel_span_id = ""
             if _run_span is not None:

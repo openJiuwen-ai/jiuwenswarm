@@ -171,7 +171,7 @@ def _release_file_exporter_fanout(runtime: str) -> None:
             logger.warning("[AgentObservability] file exporter fan-out shutdown failed: %s", exc)
 
 
-def sync_agent_observability(*, force: bool = False) -> None:
+def sync_agent_observability(*, force: bool = False) -> bool:
     """Synchronize single-agent observability state with current config.
 
     Called before each ``Runner.run_agent_streaming`` / ``Runner.run_agent`` so
@@ -191,6 +191,14 @@ def sync_agent_observability(*, force: bool = False) -> None:
     ``_force_ever_enabled``) to avoid init/shutdown churn across alternating
     requests; the normal config hot-reload teardown is unchanged when evolution
     is disabled.
+
+    Returns:
+        Whether observability should be open for *this* request. Callers that
+        gate a run root span on the verdict must not consult the process-wide
+        tracing flag directly: a remote member run may legitimately hold the
+        engine tracing flag (team-only observability) while ordinary sessions
+        run with observability disabled, so this per-request config verdict is
+        authoritative for whether a root span may be opened.
     """
     global _agent_observability_active, _force_ever_enabled
 
@@ -215,7 +223,7 @@ def sync_agent_observability(*, force: bool = False) -> None:
             logger.warning("[AgentObservability] trajectory runtime stop failed: %s", exc)
         if _agent_observability_active:
             shutdown_agent_observability()
-        return
+        return False
 
     try:
         traces_dir = str(cfg.get("traces_dir") or get_user_workspace_dir() / ".trace")
@@ -262,6 +270,7 @@ def sync_agent_observability(*, force: bool = False) -> None:
                 "Agent evolution observability initialization failed"
             ) from exc
         logger.warning("[AgentObservability] init failed: %s", exc)
+    return True
 
 
 def shutdown_agent_observability() -> None:
@@ -281,6 +290,102 @@ def shutdown_agent_observability() -> None:
         logger.info("[AgentObservability] disabled")
     except Exception as exc:
         logger.warning("[AgentObservability] shutdown failed: %s", exc)
+
+
+def acquire_member_run_tracing() -> bool:
+    """Hold single-agent tracing for a remote member execution round.
+
+    冷启动的远程成员进程可能只初始化了 team 观测：共享 provider 已就绪，但
+    ``open_agent_run_span`` 以单 agent tracing 开关短路，team 初始化不置位该
+    开关，成员根 span 因此静默缺失。这里仅在“开关未开且共享 provider 已就绪”
+    时补一次 acquire，让成员根 span 真正创建；开关已开（别人持有，不重复
+    acquire）或全局观测未启用（不为成员运行强拉 provider）都返回 False。
+
+    Returns:
+        True 表示本次调用持有了 demand，调用方必须在成员执行轮结束后调用
+        :func:`release_member_run_tracing` 释放；False 表示无事可做或不可桥接。
+    """
+    try:
+        from openjiuwen.extensions.observability.config import ObservabilityConfig
+        from openjiuwen.harness.observability import (
+            acquire_observability as _engine_acquire,
+            is_initialized as _engine_initialized,
+            is_tracing_enabled as _engine_tracing_enabled,
+        )
+    except Exception as exc:
+        logger.debug("[AgentObservability] member run tracing bridge unavailable: %s", exc)
+        return False
+    try:
+        if _engine_tracing_enabled():
+            return False
+        if not _engine_initialized():
+            return False
+        # Provider 已就绪时引擎忽略 acquire 的 config，这里只需要 demand + 开关。
+        _engine_acquire(ObservabilityConfig())
+        return True
+    except Exception as exc:
+        logger.warning("[AgentObservability] member run tracing bridge failed: %s", exc)
+        return False
+
+
+def release_member_run_tracing(acquired: bool) -> None:
+    """Release the single-agent tracing demand acquired for a member run.
+
+    只释放 :func:`acquire_member_run_tracing` 返回 True 时持有的 demand；
+    provider 是否真的关闭由 SDK 的 demand 计数决定，team 仍持有时不卸载。
+    """
+    if not acquired:
+        return
+    try:
+        from openjiuwen.harness.observability import release_observability as _engine_release
+
+        _engine_release()
+    except Exception as exc:
+        logger.warning("[AgentObservability] member run tracing release failed: %s", exc)
+
+
+# close_agent_run_span 的 exception 参数在 uv.lock 锁定 rev 与配套 PR 中均已
+# 存在，但更早的已发布版本（0.1.21 一线）没有。检测结果按进程缓存，避免每轮
+# 成员执行反射签名；不支持时丢参降级并按进程告警一次，span 仍正常关闭。
+_MEMBER_RUN_CLOSE_EXCEPTION_SUPPORTED: bool | None = None
+_MEMBER_RUN_CLOSE_EXCEPTION_WARNED = False
+
+
+def _close_agent_run_span_supports_exception() -> bool:
+    """Whether the installed openjiuwen close_agent_run_span accepts exception."""
+    global _MEMBER_RUN_CLOSE_EXCEPTION_SUPPORTED
+    if _MEMBER_RUN_CLOSE_EXCEPTION_SUPPORTED is not None:
+        return _MEMBER_RUN_CLOSE_EXCEPTION_SUPPORTED
+    supported = False
+    try:
+        from openjiuwen.harness.observability import close_agent_run_span
+
+        supported = "exception" in inspect.signature(close_agent_run_span).parameters
+    except Exception:
+        supported = False
+    _MEMBER_RUN_CLOSE_EXCEPTION_SUPPORTED = supported
+    return supported
+
+
+def _member_run_close_exception_kwargs(exception: BaseException | None) -> dict[str, Any]:
+    """Build the exception kwargs for close_agent_run_span with legacy degradation.
+
+    失败轮次必须把异常传给引擎，让根 span 记 ERROR（error.type + exception
+    事件）而不是默认 OK；引擎签名不支持该参数时丢参并按进程告警一次，至少
+    保证 span 正常关闭，openjiuwen 升级后自动恢复上报。
+    """
+    global _MEMBER_RUN_CLOSE_EXCEPTION_WARNED
+    if exception is None:
+        return {}
+    if _close_agent_run_span_supports_exception():
+        return {"exception": exception}
+    if not _MEMBER_RUN_CLOSE_EXCEPTION_WARNED:
+        _MEMBER_RUN_CLOSE_EXCEPTION_WARNED = True
+        logger.warning(
+            "openjiuwen close_agent_run_span has no exception parameter; "
+            "failed member run root spans close without error status until openjiuwen is upgraded"
+        )
+    return {}
 
 
 # The dev-stable telemetry integration still exposes this legacy run-root API.
@@ -345,6 +450,7 @@ def _open_legacy_agent_run_span(
         JIUWENCLAW_APP_ID,
         JIUWENCLAW_CHANNEL_ID,
         JIUWENCLAW_DOMAIN_ID,
+        JIUWENCLAW_MODE,
         JIUWENCLAW_REQUEST_ID,
         JIUWENCLAW_SESSION_ID,
         JIUWENCLAW_USER_ID,
@@ -383,6 +489,8 @@ def _open_legacy_agent_run_span(
             JIUWENCLAW_SESSION_ID: session_id or "",
             JIUWENCLAW_REQUEST_ID: request_id or "",
             JIUWENCLAW_CHANNEL_ID: channel_id or "",
+            JIUWENCLAW_MODE: mode or "",
+            # Legacy key kept for compatibility with existing dashboards.
             "jiuwenswarm.mode": mode or "",
         }
         for primary, alias, value in (
@@ -506,3 +614,68 @@ def close_agent_run_span(handle: Any, *, session_id: str = "") -> None:
         clear_current_request_id()
     except Exception as exc:
         logger.debug("[AgentObservability] clear root context failed: %s", exc)
+
+
+def bind_agent_run_trace_attributes(
+    span: Any,
+    *,
+    session_id: str = "",
+    mode: str = "",
+    channel_id: str = "",
+) -> None:
+    """Bind request-scope trace attributes onto an engine-owned run root.
+
+    The engine's ``openjiuwen.harness.observability.open_agent_run_span`` owns
+    the run root lifecycle but does not bind this platform's trace attributes;
+    hosts that open the engine root without an incoming wire request — a remote
+    teammate execution loop runs process-internally, so no request binding has
+    ever populated the trace attributes — call this so the request-scope values
+    (mode, session identity) still reach child spans via the registry's on-start
+    inheritance and in-flight backfill. Empty values are skipped.
+    """
+    try:
+        if span is None:
+            return
+        runtime = _get_unified_runtime()
+        if not runtime.is_unified_active() or runtime.span_registry is None:
+            return
+        from jiuwenswarm.extensions.identity_provider import IdentityStore
+        from jiuwenswarm.telemetry.attributes import (
+            APP_ID,
+            DOMAIN_ID,
+            JIUWENCLAW_APP_ID,
+            JIUWENCLAW_CHANNEL_ID,
+            JIUWENCLAW_DOMAIN_ID,
+            JIUWENCLAW_MODE,
+            JIUWENCLAW_SESSION_ID,
+            JIUWENCLAW_USER_ID,
+            USER_ID,
+        )
+
+        try:
+            identity = IdentityStore.get_identity()
+        except Exception:
+            identity = None
+        attributes: dict[str, Any] = {}
+        for key, value in (
+            (JIUWENCLAW_SESSION_ID, session_id),
+            (JIUWENCLAW_CHANNEL_ID, channel_id),
+            (JIUWENCLAW_MODE, mode),
+            # Legacy key kept for compatibility with existing dashboards.
+            ("jiuwenswarm.mode", mode),
+            (USER_ID, getattr(identity, "user_id", None)),
+            (JIUWENCLAW_USER_ID, getattr(identity, "user_id", None)),
+            (DOMAIN_ID, getattr(identity, "domain_id", None)),
+            (JIUWENCLAW_DOMAIN_ID, getattr(identity, "domain_id", None)),
+            (APP_ID, getattr(identity, "app_id", None)),
+            (JIUWENCLAW_APP_ID, getattr(identity, "app_id", None)),
+        ):
+            if value not in (None, ""):
+                attributes[key] = value
+        if not attributes:
+            return
+        runtime.span_registry.bind_trace_attributes(
+            span.get_span_context().trace_id, attributes
+        )
+    except Exception as exc:
+        logger.debug("[AgentObservability] run trace attribute binding failed: %s", exc)

@@ -104,7 +104,7 @@ def build_statusline_setup_agent_config(
         ),
         system_prompt=STATUSLINE_SETUP_SYSTEM_PROMPT,
         model=model,
-        rails=[SysOperationRail()],
+        rails=[SysOperationRail(with_code_tool=True)],
         workspace=workspace,
         sys_operation=sys_operation,
         language=language,

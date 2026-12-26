@@ -20,12 +20,14 @@ from openjiuwen.agent_teams.observability import (
 )
 
 from jiuwenswarm.common.config import get_config
+from jiuwenswarm.telemetry.call_role import install_call_role_span_processor
 from jiuwenswarm.telemetry.config import TelemetryConfig, load_telemetry_config
 from jiuwenswarm.telemetry.enrichment.callbacks import RichTelemetryCallbacks
 from jiuwenswarm.telemetry.metrics import TelemetryMetrics
 from jiuwenswarm.telemetry.provider import ProviderBundle, build_provider_bundle
 from jiuwenswarm.telemetry.request_context import TraceBindingRegistry
 from jiuwenswarm.telemetry.session import SessionTelemetry, get_session_telemetry
+from jiuwenswarm.telemetry.span_identity import install_identity_span_processor
 from jiuwenswarm.telemetry.span_registry import SpanRegistryProcessor
 
 
@@ -261,6 +263,17 @@ class TelemetryRuntime:
             self._set_status("traces", False, install_error)
             return None
         self._set_status("registry", True)
+        if not install_identity_span_processor(provider):
+            # Traces still flow without identity attributes; reflux stitching
+            # (claw_version / os.*) degrades loudly instead of silently.
+            _LOGGER.warning(
+                "identity span processor not installed; reflux spans will miss claw_version/os attributes",
+            )
+        if not install_call_role_span_processor(provider):
+            # 调用角色缺失时回流数据无法区分主/辅助调用，只能依赖旧版判别规则。
+            _LOGGER.warning(
+                "call role span processor not installed; reflux spans will miss jiuwenclaw.call.role",
+            )
         self._set_status("traces", True)
         self._tracer_provider = provider
         self._span_registry = span_registry

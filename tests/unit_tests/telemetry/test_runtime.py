@@ -17,6 +17,7 @@ from jiuwenswarm.telemetry.runtime import (
     RuntimeState,
     TelemetryRuntime,
 )
+from jiuwenswarm.telemetry.span_identity import IdentityEnrichmentSpanProcessor
 
 
 class ProxyTracerProvider:
@@ -351,7 +352,9 @@ async def test_agentserver_injects_provider_and_registers_callbacks(
     )
 
     assert state is RuntimeState.ACTIVE
-    assert env.tracer.processors == [env.span_registry]
+    # Registry first, then the reflux identity stamp (claw_version / os.*).
+    assert env.tracer.processors[0] is env.span_registry
+    assert isinstance(env.tracer.processors[1], IdentityEnrichmentSpanProcessor)
     _, kwargs = env.init_core.call_args
     assert kwargs == {
         "tracer_provider_override": env.tracer,

@@ -214,7 +214,7 @@ def build_member_rails(
         logger.warning("[TeamRuntime] AccelPromptRail failed: %s", exc)
 
     try:
-        rails_list.append(AccelSysOperationRail())
+        rails_list.append(AccelSysOperationRail(with_code_tool=True))
         logger.info("[TeamRuntime] AccelSysOperationRail created")
     except Exception as exc:
         logger.warning("[TeamRuntime] AccelSysOperationRail failed: %s", exc)

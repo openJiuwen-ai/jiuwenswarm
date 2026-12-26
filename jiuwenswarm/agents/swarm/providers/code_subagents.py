@@ -117,7 +117,7 @@ def build_code_agent(factory_kwargs: dict[str, Any], ctx: SwarmBuildContext) -> 
         # CodingMemoryRail.
         from openjiuwen.harness.rails import SysOperationRail
 
-        rails = [SysOperationRail(), coding_memory_rail]
+        rails = [SysOperationRail(with_code_tool=True), coding_memory_rail]
     spec = build_code_agent_config(
         model,
         rails=rails,
