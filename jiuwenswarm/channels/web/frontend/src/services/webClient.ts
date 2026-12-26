@@ -396,7 +396,7 @@ class WebClient {
     params?: Record<string, unknown>,
     options: WebRequestOptions = {},
   ): Promise<T> {
-    if (isEnterprise() && isEnterpriseControlPlaneAssetMethod(method)) {
+    if (isEnterprise() && isEnterpriseControlPlaneAssetMethod(method, params)) {
       return dispatchEnterpriseControlPlaneAssetRequest<T>(method, params ?? {}, {
         fetcher: (input, init) => managerAuthenticatedFetch(input, init ?? {}),
       });

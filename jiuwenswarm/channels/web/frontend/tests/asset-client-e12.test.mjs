@@ -55,6 +55,13 @@ test('controlPlaneBridge routes enterprise skill/expert/connector RPCs directly 
   assert.equal(isEnterpriseControlPlaneAssetMethod('skills.source.install'), true);
   assert.equal(isEnterpriseControlPlaneAssetMethod('skills.uninstall'), true);
   assert.equal(isEnterpriseControlPlaneAssetMethod('agent_templates.list'), true);
+  assert.equal(isEnterpriseControlPlaneAssetMethod('agent_templates.list', { filter: 'mine' }), false);
+  assert.equal(isEnterpriseControlPlaneAssetMethod('agent_templates.list', { filter: 'local' }), false);
+  assert.equal(isEnterpriseControlPlaneAssetMethod('agent_templates.list', { filter: 'hub' }), true);
+  assert.equal(isEnterpriseControlPlaneAssetMethod('mcp.list', { filter: 'local' }), false);
+  assert.equal(isEnterpriseControlPlaneAssetMethod('mcp.list', { filter: 'builtin', source_id: 'enterprise_catalog' }), true);
+  assert.equal(isEnterpriseControlPlaneAssetMethod('mcp.show', { id: 'preset-mcp' }), false);
+  assert.equal(isEnterpriseControlPlaneAssetMethod('mcp.show', { id: 'jira-mcp', source_id: 'enterprise_catalog' }), true);
   assert.equal(isEnterpriseControlPlaneAssetMethod('mcp.install'), true);
   assert.equal(isEnterpriseControlPlaneAssetMethod('chat.send'), false);
   assert.equal(isEnterpriseControlPlaneAssetMethod('mcp.connect'), false);

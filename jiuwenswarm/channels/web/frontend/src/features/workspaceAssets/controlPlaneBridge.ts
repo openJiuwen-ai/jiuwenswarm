@@ -47,8 +47,43 @@ const ENTERPRISE_CONTROL_PLANE_ASSET_METHODS = new Set([
   'plugin_packages.uninstall',
 ]);
 
-export function isEnterpriseControlPlaneAssetMethod(method: string): boolean {
-  return ENTERPRISE_CONTROL_PLANE_ASSET_METHODS.has(method);
+const RUNTIME_LOCAL_LIST_METHODS = new Set([
+  'mcp.list',
+  'agent_templates.list',
+  'agent_groups.list',
+  'plugin_packages.list',
+]);
+
+const RUNTIME_SHOW_METHODS = new Set([
+  'mcp.show',
+  'agent_templates.show',
+  'plugin_packages.show',
+]);
+
+export function isEnterpriseControlPlaneAssetMethod(
+  method: string,
+  params?: Record<string, unknown>,
+): boolean {
+  if (!ENTERPRISE_CONTROL_PLANE_ASSET_METHODS.has(method)) {
+    return false;
+  }
+  if (!params) {
+    return true;
+  }
+  if (RUNTIME_LOCAL_LIST_METHODS.has(method)) {
+    const filter = (pickString(params.filter) ?? '').toLowerCase();
+    const sourceId = pickString(params.source_id);
+    if ((filter === 'local' || filter === 'mine') && sourceId !== 'enterprise_catalog') {
+      return false;
+    }
+  }
+  if (RUNTIME_SHOW_METHODS.has(method)) {
+    const sourceId = pickString(params.source_id);
+    if (sourceId !== 'enterprise_catalog') {
+      return false;
+    }
+  }
+  return true;
 }
 
 function pickString(value: unknown): string | undefined {
