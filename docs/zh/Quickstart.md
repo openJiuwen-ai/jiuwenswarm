@@ -80,6 +80,22 @@ FRONTEND_HOST=0.0.0.0 jiuwenswarm-start
 
 然后在其他电脑的浏览器中访问 `http://<Linux服务器IP>:<Web UI端口>`。Web UI 默认端口为 `5173`；如果启动时自动切换了端口，请使用终端实际显示的 Web UI 端口。请同时确保 Linux 防火墙或云安全组允许该端口访问，并仅向可信网络或来源 IP 开放。
 
+从其他电脑访问时，还需要把访问所用的 IP 或主机名加入 WebSocket 来源白名单，否则页面能打开，但会一直停在加载界面，无法对话。编辑 `~/.jiuwenswarm/config/.env`，在 `JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS` 末尾追加该 IP 或主机名，然后重启：
+
+```
+JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS=127.0.0.1,localhost,none,<Linux服务器IP>
+```
+
+白名单按主机名精确匹配：不支持通配符，条目不要带端口；换用其他 IP 或主机名访问时需要一并追加。Web 前端监听非本机地址、而白名单尚未放行任何非本机主机名时，`jiuwenswarm-start` 会在端口信息下方打印配置提示。
+
+也可以不修改 `.env`，改为在启动命令中设置环境变量 `AGENT_GATEWAY_WS_ALLOWED_ORIGIN_HOSTS`：
+
+```bash
+FRONTEND_HOST=0.0.0.0 AGENT_GATEWAY_WS_ALLOWED_ORIGIN_HOSTS=127.0.0.1,localhost,none,<Linux服务器IP> jiuwenswarm-start
+```
+
+这里必须使用 `AGENT_GATEWAY_*` 变量名：`.env` 中已有的 `JIUWENSWARM_*` 变量会覆盖终端里的同名设置，而网关优先读取 `AGENT_GATEWAY_*`。新旧变量同时存在且取值不同时，网关日志会出现一条告警，可以忽略。旧版本的网关可能只识别 `JIUWENSWARM_*`，设置后仍无法对话时，请改用上面修改 `.env` 的方式。
+
 ### 端口冲突自动处理
 
 JiuWenSwarm 默认使用一组固定端口（`18092 / 19000 / 19001 / 5173`）。若启动时检测到某端口已被占用（例如上一次未完全停止、或被其他应用占用），系统会**自动向上扫描相邻索引寻找可用的端口组**并使用，而不会直接退出：
