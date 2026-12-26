@@ -373,6 +373,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         raise HTTPException(404)
 
     app.include_router(console)
+    from .enterprise_hub_oauth import register as register_hub_oauth
+
+    register_hub_oauth(app, current_user)
 
     @app.api_route("/{path:path}", methods=_METHODS)
     async def gateway_proxy(request: Request, path: str):
