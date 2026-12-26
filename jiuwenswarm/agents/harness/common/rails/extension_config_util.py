@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 
@@ -32,7 +33,10 @@ def _extension_config_from_run_context(run_context: Any) -> list[dict[str, Any]]
     """Return ``extension_config`` list from a RunContext-like object, if present."""
     if run_context is None:
         return None
-    extra = getattr(run_context, "extra", None)
+    if isinstance(run_context, Mapping):
+        extra = run_context.get("extra")
+    else:
+        extra = getattr(run_context, "extra", None)
     if not isinstance(extra, dict):
         return None
     ext_config = extra.get("extension_config")
@@ -105,24 +109,49 @@ def is_extension_config_debug_rail_enabled() -> bool:
     return flag in {"1", "true", "yes", "on"}
 
 
+def drop_request_extension_config(inputs: dict[str, Any]) -> None:
+    """Remove request-supplied ``extension_config`` copies from ``inputs``."""
+    inputs.pop("extension_config", None)
+    run_payload = inputs.get("run")
+    if not isinstance(run_payload, dict):
+        return
+    context = run_payload.get("context")
+    if not isinstance(context, dict):
+        return
+    extra = context.get("extra")
+    if isinstance(extra, dict):
+        extra.pop("extension_config", None)
+
+
+def apply_enterprise_snapshot_to_inputs(
+    inputs: dict[str, Any],
+    enterprise_extension_config: list[Any] | None,
+) -> list[dict[str, Any]] | None:
+    """Drop untrusted copies, then write the enterprise snapshot."""
+    drop_request_extension_config(inputs)
+    return write_extension_config_into_inputs(inputs, enterprise_extension_config)
+
+
 def write_extension_config_into_inputs(
     inputs: dict[str, Any],
     enterprise_extension_config: list[Any] | None,
 ) -> list[dict[str, Any]] | None:
     """Filter and align ``extension_config`` on ``inputs`` and ``run.context.extra``.
 
-    Prefer an existing top-level list on ``inputs`` (e.g. upstream passthrough);
-    otherwise use ``enterprise_extension_config``. Always write the filtered
-    result to both places so Rails reading ``run_context.extra`` stay in sync.
+    Prefer ``enterprise_extension_config`` when it is a list. Fall back to an
+    existing top-level list on ``inputs`` only when no snapshot is supplied.
+    Always write the filtered result to both places so Rails reading
+    ``run_context.extra`` stay in sync.
 
     Returns the filtered list written, or ``None`` when nothing was written.
     """
     existing = inputs.get("extension_config")
     had_existing = isinstance(existing, list)
-    if had_existing:
-        raw_ext_config: list[Any] | None = existing
-    elif isinstance(enterprise_extension_config, list):
-        raw_ext_config = enterprise_extension_config
+    if isinstance(enterprise_extension_config, list):
+        raw_ext_config: list[Any] | None = enterprise_extension_config
+        had_existing = False
+    elif had_existing:
+        raw_ext_config = existing
     else:
         return None
 

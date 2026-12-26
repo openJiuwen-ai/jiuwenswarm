@@ -39,7 +39,7 @@ def _template_label(cfg: dict[str, Any]) -> Any:
 class ExtensionConfigDebugRail(DeepAgentRail):
     """在工具调用前打印扩展配置脱敏摘要的调试 Rail（需环境变量开启）。"""
 
-    priority = 45  # 比 TaskExecutionRail (85) 更优先执行
+    priority = 45  # 数值越大越先执行；45 晚于更高 priority 的 rail
 
     @staticmethod
     def _get_extension_config(ctx: AgentCallbackContext) -> list[dict[str, Any]] | None:
