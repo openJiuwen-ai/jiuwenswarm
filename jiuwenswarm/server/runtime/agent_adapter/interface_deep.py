@@ -464,6 +464,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import (
     _build_extension_config_debug_rail,
     _build_heartbeat_rail,
     _build_llm_retry_rail,
+    _build_sensitive_text_recovery_rail,
     _build_skill_protocol_prompt_rail,
     _build_remote_skill_read_only_prompt_rail,
     _build_task_execution_rail,
@@ -9796,6 +9797,12 @@ class JiuWenSwarmDeepAdapter:
                     "max_visual_tokens": config.get("multimodal_image_token_budget"),
                     "max_count": config.get("multimodal_image_max_count"),
                 },
+            ),
+            # priority=81,在 multimodal(82) 之后、stream(80) 之前:文本敏感
+            # 403 的裁剪重试只在图片形态未被消费时接管(正则不含 input image)。
+            _RailBuildInfo(
+                "_sensitive_text_recovery_rail",
+                _build_sensitive_text_recovery_rail,
             ),
             _RailBuildInfo(
                 "_deepresearch_execution_rail",

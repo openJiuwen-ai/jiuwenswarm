@@ -403,6 +403,22 @@ def _validate_bridge_output(artifact: _BridgeArtifact) -> None:
         raise DeepResearchRuntimeError("sdk_bridge_output_invalid") from exc
 
 
+# 样式桥接子进程的单次超时(秒):远大于健康生成的常见耗时,只兜真挂起。
+# env 覆写 <=0 时关闭超时(回滚开关)。
+_STYLIZE_BRIDGE_TIMEOUT_S_DEFAULT = 180.0
+
+
+def _stylize_bridge_timeout_s() -> float:
+    raw = os.environ.get("DEEPRESEARCH_STYLIZE_BRIDGE_TIMEOUT_S", "")
+    if not raw.strip():
+        return _STYLIZE_BRIDGE_TIMEOUT_S_DEFAULT
+    try:
+        value = float(raw)
+    except ValueError:
+        return _STYLIZE_BRIDGE_TIMEOUT_S_DEFAULT
+    return value if value > 0 else 0.0
+
+
 @asynccontextmanager
 async def stylize_report_archive(
     *,
@@ -447,9 +463,24 @@ async def stylize_report_archive(
             cleanup = asyncio.create_task(_stop_bridge_process(process))
             await _await_cleanup_task(cleanup)
             raise
-        await _write_bridge_request(process, payload)
-        stdout = await _bounded_read(process.stdout, _BRIDGE_STDOUT_MAX_BYTES)
-        returncode = await process.wait()
+        # sdk_bridge 子进程与调用方之间无内建寿限约定:样式生成的 LLM 请求
+        # 挂起会把整个 completed 收尾拖死(问题单 2026-12-25 第 3 次误杀正卡在
+        # 该阶段)。超时同时覆盖 stdin 写入(子进程不读会满写挂起)与读取/等待,
+        # 超时转成 DeepResearchRuntimeError,由 _generate_report_html 的既有
+        # except 分支回退离线 HTML,报告仍交付。
+        stylize_timeout_s = _stylize_bridge_timeout_s()
+        try:
+            if stylize_timeout_s > 0:
+                async with asyncio.timeout(stylize_timeout_s):
+                    await _write_bridge_request(process, payload)
+                    stdout = await _bounded_read(process.stdout, _BRIDGE_STDOUT_MAX_BYTES)
+                    returncode = await process.wait()
+            else:
+                await _write_bridge_request(process, payload)
+                stdout = await _bounded_read(process.stdout, _BRIDGE_STDOUT_MAX_BYTES)
+                returncode = await process.wait()
+        except TimeoutError as exc:
+            raise DeepResearchRuntimeError("sdk_bridge_stylize_timeout") from exc
         if stderr_task is not None:
             await stderr_task
         try:

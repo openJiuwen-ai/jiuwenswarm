@@ -17,6 +17,20 @@ facade 消费者只看到父会话流。工具真正在跑时静默是预期行�
 回合阈值会盖回工具阈值。委派类工具在飞期间改用独立的
 ``delegation_timeout``：它高于子调用常见寿限，既不会抢在子超时前误杀，
 又能在结果帧丢失时把无限等待收成一次可诊断的 ``TurnStalled``。
+
+DeepResearch 是第三类：整条 workflow（大纲 → 并行调研 → 报告交付）跑在
+一次工具调用里，进度帧经 gateway 直推、不进父流 ``stream_queue``，帧流
+续期感知不到产出——固定 1800s 会把 29 分钟级健康研究在收尾阶段误杀
+（问题单 2026-12-25，会话 ``deb58661``）。这类工具改用独立的
+``long_tool_timeout`` **静默阈值**，并由工具产物心跳
+（``common.tool_activity`` 注册表）续期：窗内有真实产物即视同推进，
+真挂起（超过活动窗无任何产物）后从最后一次心跳起算、到点优雅止损。
+
+心跳下传链路经由 DeepResearchExecutionRail → execution ``_call_sdk``
+私有通道，仅覆盖业务入口 ``deepresearch_execute``；``deepresearch_stream``
+是 @tool 直注册的低层兼容接口、无心跳下传点，保持普通工具总时长语义，
+不纳入本层级（评审 2026-12-26：无心跳的工具纳入静默层级后，运维配小的
+``long_tool_timeout`` 反而会成为新的提前误杀面）。
 """
 
 from __future__ import annotations
@@ -26,10 +40,20 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from jiuwenswarm.common.tool_activity import clear_tool_activity, last_tool_activity
+
 logger = logging.getLogger(__name__)
 
 # 同步阻塞到子代理结束的工具：静默期间不算 stall，改走 delegation_timeout。
 DELEGATION_TOOL_NAMES = frozenset({"task_tool", "subagent_wait"})
+
+# 旁路推送型长工具：整条 workflow 在一次工具调用内执行，进度帧经 gateway
+# 直推、不进 stream_queue；按 long_tool_timeout 静默阈值计时，并由工具产物
+# 心跳（common.tool_activity）续期。
+# 仅含 deepresearch_execute（业务入口，心跳键经 execution._call_sdk 私有通道
+# 下传、rail 侧按帧 id 双写）；deepresearch_stream 是 @tool 直注册的低层兼容
+# 接口、无心跳下传点，保持 tool_timeout 总时长语义（评审 2026-12-26）。
+DEEP_RESEARCH_TOOL_NAMES = frozenset({"deepresearch_execute"})
 
 _HITL_EVENTS = frozenset({"chat.ask_user_question", "plan.approval_required"})
 
@@ -63,6 +87,7 @@ class TurnStallGuard:
         stall_timeout: float,
         tool_timeout: float,
         delegation_timeout: float | None = None,
+        long_tool_timeout: float | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._clock = clock
@@ -71,6 +96,11 @@ class TurnStallGuard:
         # 委派在飞时必须有界：结果帧丢失时不能把看门狗永久关掉。
         self._delegation_timeout = (
             delegation_timeout if delegation_timeout and delegation_timeout > 0 else tool_timeout
+        )
+        # DeepResearch 静默阈值与 delegation 同款有界回退：未配置或非法时
+        # 退回 tool_timeout，不会把看门狗永久关掉。
+        self._long_tool_timeout = (
+            long_tool_timeout if long_tool_timeout and long_tool_timeout > 0 else tool_timeout
         )
         self._last_progress_at = clock()
         self.hitl_waiting = False
@@ -94,17 +124,46 @@ class TurnStallGuard:
     def delegation_in_flight(self) -> bool:
         return any(name in DELEGATION_TOOL_NAMES for name in self._open_tools.values())
 
+    @property
+    def deepresearch_in_flight(self) -> bool:
+        return any(name in DEEP_RESEARCH_TOOL_NAMES for name in self._open_tools.values())
+
     def stall_armed(self, *, enabled: bool) -> bool:
         """看门狗是否计时：只有 HITL 等人工输入期间不计时。"""
         return bool(enabled) and not self.hitl_waiting
 
     def effective_timeout(self) -> float:
-        """按在飞内容选阈值：委派 > 普通工具 > 回合静默。"""
+        """按在飞内容选阈值：委派 > DeepResearch 长任务 > 普通工具 > 回合静默。"""
         if self.delegation_in_flight:
             return self._delegation_timeout
+        if self.deepresearch_in_flight:
+            return self._long_tool_timeout
         if self._open_tools:
             return self._tool_timeout
         return self._stall_timeout
+
+    def renew_from_tool_activity(self, *, activity_window: float) -> bool:
+        """DeepResearch 旁路产物心跳：活动窗内仍有真实产物即视同有进展。
+
+        DeepResearch 的进度帧经 gateway 直推、不进 adapter 的 ``stream_queue``，
+        帧流续期（``note_frame``）感知不到工具产出。心跳由工具自身在产出
+        chunk / 落盘产物 / 样式桥接进度时写入 ``common.tool_activity`` 注册表；
+        本方法仅当在飞工具属于 DeepResearch 且其 ``tool_call_id`` 的心跳仍在
+        活动窗内时把 ``_last_progress_at`` 拉到当前。真挂起（超过活动窗无任何
+        产物）后停止续期，``elapsed`` 从最后一次心跳起算，
+        ``long_tool_timeout`` 到点照常触发。
+        """
+        if not self.deepresearch_in_flight:
+            return False
+        now = self._clock()
+        for call_id, name in self._open_tools.items():
+            if name not in DEEP_RESEARCH_TOOL_NAMES:
+                continue
+            last = last_tool_activity(call_id)
+            if last is not None and now - last <= activity_window:
+                self._last_progress_at = now
+                return True
+        return False
 
     def note_frame(
         self,
@@ -154,9 +213,8 @@ class TurnStallGuard:
 
     def _close_tool(self, payload: Mapping[str, Any]) -> None:
         call_id = _tool_field(payload, _TOOL_ID_KEYS)
-        if call_id and self._open_tools.pop(call_id, None) is not None:
-            if call_id in self._anonymous_open:
-                self._anonymous_open.remove(call_id)
+        if call_id and call_id in self._open_tools:
+            self._close_key(call_id)
             return
         # id 缺失或与开启帧不一致（顶层/嵌套形状不同、build_tool_result_payload
         # 写出 None 等）：先按工具名配对，再按唯一未闭合调用兜底，绝不静默 no-op。
@@ -183,6 +241,9 @@ class TurnStallGuard:
         )
 
     def _close_key(self, key: str) -> None:
-        self._open_tools.pop(key, None)
+        name = self._open_tools.pop(key, None) or ""
+        if name in DEEP_RESEARCH_TOOL_NAMES:
+            # DeepResearch 终态：清掉心跳，后续 renewal 不再命中。
+            clear_tool_activity(key)
         if key in self._anonymous_open:
             self._anonymous_open.remove(key)

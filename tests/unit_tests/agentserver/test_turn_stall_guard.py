@@ -9,18 +9,34 @@ cancelled the turn while three subagents were still writing. The subagent
 streams are not mirrored onto the parent (mirroring only exists on the
 persistent subagent runtime, not on ``task_tool``), so the parent is silent
 by design while delegation runs.
+
+DeepResearch tier (problem ticket 2026-12-25, session ``deb58661``): the whole
+workflow runs inside one ``deepresearch_execute`` call whose progress frames
+bypass ``stream_queue`` — the watchdog must switch to a silence threshold
+renewed by tool-product heartbeats instead of the plain tool timeout.
 """
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any, AsyncIterator, List
 
 import pytest
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
+from jiuwenswarm.common import tool_activity
 from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
+from jiuwenswarm.server.runtime.agent_adapter import turn_stall_guard as guard_module
 from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
 from jiuwenswarm.server.runtime.agent_adapter.turn_stall_guard import TurnStallGuard
+
+
+@pytest.fixture(autouse=True)
+def _isolate_tool_activity_registry():
+    """进程级心跳注册表按测试隔离,防跨测试残留污染断言。"""
+    tool_activity.prune_tool_activity(clock=lambda: 1.0e18)
+    yield
+    tool_activity.prune_tool_activity(clock=lambda: 1.0e18)
 
 
 class _Clock:
@@ -37,11 +53,13 @@ def _guard(
     stall: float = 600.0,
     tool: float = 1800.0,
     delegation: float | None = 7200.0,
+    long_tool: float | None = None,
 ) -> TurnStallGuard:
     return TurnStallGuard(
         stall_timeout=stall,
         tool_timeout=tool,
         delegation_timeout=delegation,
+        long_tool_timeout=long_tool,
         clock=clock,
     )
 
@@ -83,6 +101,137 @@ def test_delegation_timeout_falls_back_to_tool_timeout_when_invalid() -> None:
     guard = _guard(clock, tool=1800.0, delegation=0.0)
     guard.note_frame("chat.tool_call", _tool_call("c-task", "task_tool"))
     assert guard.effective_timeout() == 1800.0
+
+
+def test_deepresearch_in_flight_uses_long_tool_timeout() -> None:
+    """DeepResearch 整条 workflow 在一次工具调用内:用静默阈值而非普通工具阈值。"""
+    clock = _Clock()
+    guard = _guard(clock, tool=1800.0, long_tool=3600.0)
+
+    guard.note_frame("chat.tool_call", _tool_call("c-dr", "deepresearch_execute"))
+    assert guard.deepresearch_in_flight is True
+    assert guard.effective_timeout() == 3600.0
+
+    guard.note_frame("chat.tool_result", {"event_type": "chat.tool_result", "tool_call_id": "c-dr"})
+    assert guard.deepresearch_in_flight is False
+    assert guard.effective_timeout() == 600.0
+
+
+def test_stream_tool_keeps_plain_tool_timeout() -> None:
+    """deepresearch_stream 低层兼容接口无心跳下传点:保持 tool_timeout 总时长语义。
+
+    评审 2026-12-26:stream 不纳入静默层级——否则配小的 long_tool_timeout
+    (依赖心跳保证不误杀)会对无心跳的 stream 直调形成新的提前误杀面。
+    """
+    clock = _Clock()
+    guard = _guard(clock, tool=1800.0, long_tool=120.0)
+
+    guard.note_frame("chat.tool_call", _tool_call("c-drs", "deepresearch_stream"))
+    assert guard.deepresearch_in_flight is False
+    assert guard.effective_timeout() == 1800.0
+
+
+def test_long_tool_timeout_falls_back_to_tool_timeout_when_invalid() -> None:
+    clock = _Clock()
+    guard = _guard(clock, tool=1800.0, long_tool=0.0)
+    guard.note_frame("chat.tool_call", _tool_call("c-dr", "deepresearch_execute"))
+    assert guard.effective_timeout() == 1800.0
+
+
+def test_deepresearch_heartbeat_within_window_renews_silence() -> None:
+    """活动窗内有产物心跳:静默被续期,不触发看门狗。"""
+    clock = _Clock()
+    guard = _guard(clock, stall=600.0, tool=1800.0, long_tool=30.0)
+
+    guard.note_frame("chat.tool_call", _tool_call("c-dr", "deepresearch_execute"))
+    clock.now = 20.0
+    tool_activity.note_tool_activity("c-dr", clock=clock)
+    clock.now = 25.0
+    assert guard.renew_from_tool_activity(activity_window=10.0) is True
+    assert guard.elapsed() == pytest.approx(0.0)
+
+
+def test_alias_divergence_frame_key_heartbeat_renews() -> None:
+    """bridge/alias 分叉(评审 2026-12-26 Must Fix):帧键=模型新 id,执行态键=旧
+    workflow_id,双写后按帧键续期必命中——修复前只写执行态键会静默失效。"""
+    clock = _Clock()
+    guard = _guard(clock, stall=600.0, tool=1800.0, long_tool=30.0)
+
+    guard.note_frame("chat.tool_call", _tool_call("frame-NEW", "deepresearch_execute"))
+    clock.now = 20.0
+    tool_activity.note_tool_activity("wf-OLD", clock=clock)     # 执行态键(旧 workflow_id)
+    tool_activity.note_tool_activity("frame-NEW", clock=clock)  # 帧键(模型新 id)
+    clock.now = 25.0
+    assert guard.renew_from_tool_activity(activity_window=10.0) is True
+    assert guard.elapsed() == pytest.approx(0.0)
+
+
+def test_single_workflow_key_heartbeat_misses_frame_key() -> None:
+    """只写执行态键不写帧键 = 评审指出的失配失效模式:renew 不命中。
+
+    锁定双写的必要性:该形态下 DeepResearch 退回总时长语义(基线 1800s 误杀),
+    且无任何日志/报错可观测。
+    """
+    clock = _Clock()
+    guard = _guard(clock, stall=600.0, tool=1800.0, long_tool=30.0)
+
+    guard.note_frame("chat.tool_call", _tool_call("frame-NEW", "deepresearch_execute"))
+    clock.now = 20.0
+    tool_activity.note_tool_activity("wf-OLD", clock=clock)  # 仅执行态键
+    clock.now = 25.0
+    assert guard.renew_from_tool_activity(activity_window=10.0) is False
+
+
+def test_interaction_resume_frame_id_rewritten_to_workflow_key() -> None:
+    """HITL 大纲 resume:rail 把 ctx.inputs.tool_call.id 重写回原始 id
+    (interaction 后缀命中重写条件),帧键=workflow_id,单键即命中。"""
+    clock = _Clock()
+    guard = _guard(clock, stall=600.0, tool=1800.0, long_tool=30.0)
+
+    guard.note_frame("chat.tool_call", _tool_call("wf-OLD", "deepresearch_execute"))
+    clock.now = 20.0
+    tool_activity.note_tool_activity("wf-OLD", clock=clock)
+    clock.now = 25.0
+    assert guard.renew_from_tool_activity(activity_window=10.0) is True
+
+
+def test_deepresearch_stale_heartbeat_stops_renewal() -> None:
+    """真挂起(超活动窗无产物):停止续期,从最后一次心跳起算,到点照常触发。"""
+    clock = _Clock()
+    guard = _guard(clock, stall=600.0, tool=1800.0, long_tool=30.0)
+
+    guard.note_frame("chat.tool_call", _tool_call("c-dr", "deepresearch_execute"))
+    clock.now = 20.0
+    tool_activity.note_tool_activity("c-dr", clock=clock)
+    clock.now = 25.0
+    # 心跳新鲜:续期成功,elapsed 归零
+    assert guard.renew_from_tool_activity(activity_window=10.0) is True
+    clock.now = 100.0
+    # 心跳已过期(100-20=80 > 10):停止续期,elapsed 从最后一次续期(25)起算
+    assert guard.renew_from_tool_activity(activity_window=10.0) is False
+    assert guard.elapsed() == pytest.approx(75.0)
+
+
+def test_non_deepresearch_heartbeat_does_not_renew() -> None:
+    """普通工具的心跳不参与续期(阈值语义不变)。"""
+    clock = _Clock()
+    guard = _guard(clock, stall=600.0, tool=1800.0)
+
+    guard.note_frame("chat.tool_call", _tool_call("c-edit", "edit_file"))
+    tool_activity.note_tool_activity("c-edit", clock=clock)
+    assert guard.renew_from_tool_activity(activity_window=10.0) is False
+
+
+def test_deepresearch_close_clears_heartbeat() -> None:
+    """终态后清除心跳:renewal 不再命中,残留条目不会被无关续期误用。"""
+    clock = _Clock()
+    guard = _guard(clock, stall=600.0, tool=1800.0, long_tool=30.0)
+
+    guard.note_frame("chat.tool_call", _tool_call("c-dr", "deepresearch_execute"))
+    tool_activity.note_tool_activity("c-dr", clock=clock)
+    guard.note_frame("chat.tool_result", {"event_type": "chat.tool_result", "tool_call_id": "c-dr"})
+    assert tool_activity.last_tool_activity("c-dr") is None
+    assert guard.renew_from_tool_activity(activity_window=10.0) is False
 
 
 def test_quick_tool_still_armed_and_uses_tool_timeout() -> None:
@@ -336,23 +485,26 @@ def _patch_facade(
     adapter: _ScriptedAdapter,
     stall_timeout: float,
     delegation_timeout: float = 7200.0,
+    long_tool_timeout: float | None = None,
+    tool_timeout: float | None = None,
 ) -> None:
     monkeypatch.setattr(facade, "_adapter", adapter)
     monkeypatch.setattr(facade, "_sdk_name", "harness")
     monkeypatch.setattr(interface_module, "append_history_record", lambda **_kw: None)
+    policy: dict[str, Any] = {
+        "enabled": True,
+        "timeout_seconds": stall_timeout,
+        "tool_timeout_seconds": tool_timeout if tool_timeout is not None else stall_timeout,
+        "delegation_timeout_seconds": delegation_timeout,
+    }
+    if long_tool_timeout is not None:
+        policy["long_tool_timeout_seconds"] = long_tool_timeout
     monkeypatch.setattr(
         interface_module,
         "get_config",
         lambda: {
             "preferred_language": "zh",
-            "execution_guard": {
-                "turn_stall": {
-                    "enabled": True,
-                    "timeout_seconds": stall_timeout,
-                    "tool_timeout_seconds": stall_timeout,
-                    "delegation_timeout_seconds": delegation_timeout,
-                }
-            },
+            "execution_guard": {"turn_stall": policy},
         },
     )
     monkeypatch.setattr(interface_module, "get_memory_mode", lambda _cfg: "off")
@@ -434,3 +586,88 @@ async def test_non_delegation_tool_still_trips_turn_stall(monkeypatch: pytest.Mo
     chunks = await _run(facade)
 
     assert len(_stalled_errors(chunks)) == 1
+
+
+@pytest.mark.asyncio
+async def test_deepresearch_tier_overrides_tool_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DeepResearch 在飞:静默阈值(long_tool)盖过普通工具阈值。
+
+    问题单 2026-12-25:整条 workflow 在一次 deepresearch_execute 内,健康完整版
+    研究实测 17~29 分钟且进度帧经 gateway 直推、不进本队列——旧逻辑按 1800s
+    工具阈值在第 3 次尝试收尾阶段误杀。本测试证明 deepresearch 层级生效:
+    tool_timeout=0.3 会被普通工具触发,而 deepresearch 用 long_tool=2.0 不触发。
+    """
+    facade = JiuWenSwarm()
+    script = [
+        (0.0, _chunk("chat.tool_call", tool_call={"tool_call_id": "c-dr", "name": "deepresearch_execute"})),
+        (1.2, _chunk("chat.final", content="done")),
+    ]
+    _patch_facade(
+        monkeypatch,
+        facade,
+        _ScriptedAdapter(script),
+        stall_timeout=600.0,
+        long_tool_timeout=2.0,
+        tool_timeout=0.3,
+    )
+
+    chunks = await _run(facade)
+
+    assert _stalled_errors(chunks) == []
+    assert any(
+        isinstance(chunk.payload, dict) and chunk.payload.get("event_type") == "chat.final"
+        for chunk in chunks
+    )
+
+
+@pytest.mark.asyncio
+async def test_deepresearch_silence_beyond_long_tool_trips_turn_stall(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """有界性:真挂起(无任何产物心跳)仍要收成一次可诊断的 TurnStalled。"""
+    facade = JiuWenSwarm()
+    script = [
+        (0.0, _chunk("chat.tool_call", tool_call={"tool_call_id": "c-dr", "name": "deepresearch_execute"})),
+        (1.2, _chunk("chat.final", content="done")),
+    ]
+    _patch_facade(
+        monkeypatch,
+        facade,
+        _ScriptedAdapter(script),
+        stall_timeout=600.0,
+        long_tool_timeout=0.3,
+        tool_timeout=2.0,
+    )
+
+    chunks = await _run(facade)
+
+    assert len(_stalled_errors(chunks)) == 1
+
+
+@pytest.mark.asyncio
+async def test_deepresearch_heartbeat_renewal_prevents_turn_stall(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """活动窗内有产物心跳:静默被续期,长研究不被误杀。"""
+    facade = JiuWenSwarm()
+    script = [
+        (0.0, _chunk("chat.tool_call", tool_call={"tool_call_id": "c-dr", "name": "deepresearch_execute"})),
+        (1.2, _chunk("chat.final", content="done")),
+    ]
+    _patch_facade(
+        monkeypatch,
+        facade,
+        _ScriptedAdapter(script),
+        stall_timeout=600.0,
+        long_tool_timeout=0.3,
+        tool_timeout=2.0,
+    )
+    monkeypatch.setattr(guard_module, "last_tool_activity", lambda _call_id: time.monotonic())
+
+    chunks = await _run(facade)
+
+    assert _stalled_errors(chunks) == []
+    assert any(
+        isinstance(chunk.payload, dict) and chunk.payload.get("event_type") == "chat.final"
+        for chunk in chunks
+    )
