@@ -174,8 +174,12 @@ The Worker maintenance thread cleans up historical files on its first run and ev
 
 Stderr writes go directly to the inherited descriptor. Output written between copying the archive and truncating the active file can be lost. Maintenance runs outside the business event loop, failures produce warnings, and shutdown waits at most 0.2 seconds for the maintenance thread. When a configured stderr file cannot be validated at startup, rotation stays disabled and emits a warning.
 
-Real Workers also write fatal and stalled-loop Python stacks to `get_worker_logs_dir()/worker-<pid>-<time>.fault.log`, separate from stderr. Eight files are retained; healthy heartbeats truncate the current stall log above 5 MiB, with a fatal stack potentially appending more data. These are not native OS minidumps and cannot replace native access-violation stack analysis.
+At startup, a real Worker creates `get_worker_logs_dir()/worker-<pid>-<time>.fault.log`. On fatal errors and some handled native exceptions on Windows, `faulthandler` records only the Python stack of the faulting thread. If the Worker cannot open the fault log, it uses stderr and still records only that thread. Startup cleanup keeps the eight most recent fault logs and removes each expired log with its backup.
 
-The Worker process owns the fault file. Repeated enabling does not reopen it. Normal exit disables diagnostic timers and handlers before closing the file; failed enabling also releases any opened file.
+A dedicated thread checks the current file every five seconds by default. Only when the file exceeds 5 MiB does the thread save the last 5 MiB to `worker-<pid>-<time>.fault.log.1`, replacing the previous backup. It then truncates the current file in place. If archiving fails or the thread detects a write during the copy, it keeps the current file intact and retries on the next check. The file can exceed the threshold between checks or during retries.
+
+Heartbeat processing performs no fault log I/O. Maintenance never requests a stack dump. Analyzing native access violations still requires evidence such as an OS minidump. For business-loop stalls, check `worker_stall_context` in the Supervisor diagnostic snapshot for the stack reported by the Worker heartbeat.
+
+The Worker process owns the fault file. Repeated enabling does not reopen it. On normal exit the Worker disables the fault handler, signals the maintenance thread to stop, and closes the file. Failed startup also releases any opened file.
 
 Supervisor incidents include observation time, Worker instance, available exit code, RSS, thread count and available system memory. No command lines, model inputs or queued business payloads are collected. Evidence failures do not block recovery; these improvements do not prove the underlying heartbeat or crash cause is fixed.
