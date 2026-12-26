@@ -1141,32 +1141,62 @@ def test_schedule_reconcile_coalesces_burst_and_works_from_worker_thread(tmp_pat
     assert all_calls[-1] == "thread-op"
 
 
-def test_baseline_hash_failure_does_not_initialize_root_and_recovers(tmp_path: Path, monkeypatch):
-    asset = _skill_asset(tmp_path)
-    root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
-    calls = []
-    svc = _service(tmp_path, [root], lambda *_: calls.append(1) or _clean_payload())
+def test_poison_asset_failure_does_not_block_root_and_recovers_with_retry(tmp_path: Path, monkeypatch):
+    # A poison asset failing hash must not keep the whole root uninitialized:
+    # other new skills installed during the failure window are still scanned,
+    # while the poison asset gets its own failed record with retry backoff.
+    root_dir = tmp_path / "skills"
+    for name in ("good-1", "good-2"):
+        d = root_dir / name
+        (d / "scripts").mkdir(parents=True)
+        (d / "SKILL.md").write_text("# good\n", encoding="utf-8")
+        (d / "scripts" / "run.py").write_text("print('ok')\n", encoding="utf-8")
+    poison = root_dir / "poison"
+    (poison / "scripts").mkdir(parents=True)
+    (poison / "SKILL.md").write_text("# poison\n", encoding="utf-8")
+    (poison / "scripts" / "run.py").write_text("print('x')\n", encoding="utf-8")
+    root = RootSpec("agent_skills", root_dir, "skill_dirs")
+    calls: list[str] = []
+    cfg = _cfg(retry_base_seconds=0.0, retry_max_attempts=5)
+    svc = _service(tmp_path, [root], lambda asset, *_a: calls.append(asset.asset_id) or _clean_payload(), cfg=cfg)
     original_hash = mod.compute_normalized_hash
+    poisoned = {"on": True}
 
-    def deny_once(path):
-        if Path(path) == asset.path:
-            raise PermissionError("temporarily denied")
+    def maybe_deny(path):
+        if poisoned["on"] and Path(path) == poison:
+            raise PermissionError("poison denied")
         return original_hash(path)
 
-    monkeypatch.setattr(mod, "compute_normalized_hash", deny_once)
-    counts = asyncio.run(svc.reconcile("startup", wait=True))
-    assert counts["baseline"] == 0
-    assert svc.ledger.root_initialized("agent_skills") is False
-    assert svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "demo-skill") is None
-
-    monkeypatch.setattr(mod, "compute_normalized_hash", original_hash)
-    recovered = asyncio.run(svc.reconcile("startup", wait=True))
-    assert recovered["baseline"] == 1 and recovered["scheduled"] == 0
+    monkeypatch.setattr(mod, "compute_normalized_hash", maybe_deny)
+    first = asyncio.run(svc.reconcile("startup", wait=True))
+    assert first["baseline"] == 2
     assert svc.ledger.root_initialized("agent_skills") is True
-    rec = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "demo-skill")
-    assert rec["status"] == "untracked"
-    assert rec["risk_level"] == "unknown"
-    assert calls == []  # stock baseline recovered without scanning
+    poison_rec = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "poison")
+    assert poison_rec["status"] == "failed"
+    assert poison_rec["scan_reason"].startswith("asset_read_failed")
+    assert poison_rec["hash_failed"] is True and poison_rec["retry_count"] == 1
+    assert calls == []
+
+    # A skill installed while the poison asset is still failing must be scanned.
+    fresh = root_dir / "fresh"
+    (fresh / "scripts").mkdir(parents=True)
+    (fresh / "SKILL.md").write_text("# fresh\n", encoding="utf-8")
+    (fresh / "scripts" / "run.py").write_text("print('ok')\n", encoding="utf-8")
+    asyncio.run(svc.reconcile("operation", wait=True))
+    assert "fresh" in calls
+    fresh_rec = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "fresh")
+    assert fresh_rec["status"] == "passed"
+    poison_rec = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "poison")
+    assert poison_rec["status"] == "failed" and poison_rec["retry_count"] == 2
+
+    # After the poison asset recovers it is retried (retry_base=0 => due).
+    poisoned["on"] = False
+    calls.clear()
+    asyncio.run(svc.reconcile("operation", wait=True))
+    assert "poison" in calls
+    poison_rec = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "poison")
+    assert poison_rec["status"] == "passed"
+    assert poison_rec["retry_count"] == 0
 
 
 def test_project_roots_include_registered_project_dirs(tmp_path: Path, monkeypatch):
@@ -1487,3 +1517,430 @@ def test_root_missing_or_symlink_delays_baseline_until_directory_appears(tmp_pat
     assert rec["status"] == "untracked" and rec["risk_level"] == "unknown"
     assert calls == []
     assert svc.ledger.root_initialized("agent_skills") is True
+
+
+def test_any_stage_warning_is_fail_closed_degraded(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    real_warnings = [
+        {"timestamp": 1.0, "event_type": "stage_warning", "scan_id": "s", "skill_dir_hash": "h", "stage_name": "semgrep", "payload": {"warning": "no static-analysis backend available (opengrep or ast-grep-py)"}},
+        {"timestamp": 2.0, "event_type": "stage_warning", "scan_id": "s", "skill_dir_hash": "h", "stage_name": "semgrep", "payload": {"warning": "opengrep scan timed out"}},
+        {"timestamp": 3.0, "event_type": "stage_warning", "scan_id": "s", "skill_dir_hash": "h", "stage_name": "llm_discovery", "payload": {"warning": "LLM batch truncated: 5 of 20 chunks skipped"}},
+        {"timestamp": 4.0, "event_type": "stage_warning", "scan_id": "s", "skill_dir_hash": "h", "stage_name": "llm_tp4", "payload": {"warning": "no code chunks; skipping TP4"}},
+        {"timestamp": 5.0, "event_type": "stage_warning", "scan_id": "s", "skill_dir_hash": "h", "stage_name": "context", "payload": {"warning": "archive.zip: refused member '../evil' (unsafe path)"}},
+    ]
+    for event in real_warnings:
+        payload = {
+            "status": "completed",
+            "overall_risk_level": "none",
+            "risks": [],
+            "audit_log": [event],
+        }
+        fields = classify_scan_outcome(asset, ScannerOutcome(source="rest", payload=payload), _cfg())
+        assert fields["status"] == "degraded", event
+        assert fields["coverage_level"] == "partial"
+        assert fields["risk_level"] == "unknown"
+        assert fields["status"] != "passed"
+    # top-level warnings / stage_warnings are warnings too
+    for top_key in ("warnings", "stage_warnings"):
+        payload = {"status": "completed", "overall_risk_level": "none", "risks": [], top_key: ["semgrep fallback"]}
+        fields = classify_scan_outcome(asset, ScannerOutcome(source="rest", payload=payload), _cfg())
+        assert fields["status"] == "degraded" and fields["coverage_level"] == "partial"
+
+
+def test_cli_without_audit_log_is_capped_and_warning_with_findings_degrades_coverage(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    payload = {"status": "completed", "overall_risk_level": "none", "risks": []}
+    fields = classify_scan_outcome(asset, ScannerOutcome(source="cli", payload=payload), _cfg())
+    assert fields["status"] == "generic_observed"
+    assert fields["scan_reason"] == "cli_missing_audit_log"
+    assert fields["coverage_level"] == "partial"
+    warning_payload = {
+        "status": "completed",
+        "overall_risk_level": "medium",
+        "risks": [{"rule_id": "R", "severity": "medium"}],
+        "audit_log": [{"event_type": "stage_warning", "stage_name": "semgrep", "payload": {"warning": "opengrep error"}}],
+    }
+    found = classify_scan_outcome(asset, ScannerOutcome(source="rest", payload=warning_payload), _cfg())
+    assert found["status"] == "finding_present" and found["coverage_level"] == "partial"
+
+
+def test_publish_result_readable_by_asset_api_and_boundary_safe(tmp_path: Path):
+    svc = _service(tmp_path, [], lambda *_: _clean_payload("pub-api"))
+
+    async def run():
+        await svc.enqueue_publish_artifact_scan(
+            asset_kind=ASSET_KIND_SKILL,
+            asset_id="pub-skill@1.2.0",
+            name="pub-skill",
+            artifact_bytes=_make_zip({"SKILL.md": b"pub"}),
+            source_artifact_sha256="pub-api-sha",
+            version="1.2.0",
+        )
+        await svc.wait_idle(timeout=3.0)
+
+    asyncio.run(run())
+    set_scan_service(svc)
+    try:
+        payload = {"name": "pub-skill"}
+        mod.attach_publish_scan_fields(payload, ASSET_KIND_SKILL, "pub-skill")
+        assert payload["publish_scan"]["scan_status"] == "passed"
+        assert payload["publish_scan"]["risk_level"] == "none"
+        other = {"name": "pub"}
+        mod.attach_publish_scan_fields(other, ASSET_KIND_SKILL, "pub")
+        assert "publish_scan" not in other
+        # Exact root lookup does not return a same-named record from another root.
+        svc.ledger.upsert_record(ASSET_KIND_SKILL, "project_skills:p:0:agent", "dup", {"status": "finding_present"})
+        svc.ledger.upsert_record(ASSET_KIND_SKILL, "agent_skills", "dup", {"status": "passed"})
+        assert svc.ledger.find_record(ASSET_KIND_SKILL, "dup", root_id="project_skills:p:0:agent")["status"] == "finding_present"
+        assert svc.ledger.find_record(ASSET_KIND_SKILL, "dup", root_id="agent_skills")["status"] == "passed"
+        # Publishing the same asset id under another version reports the newest.
+        async def run_more():
+            await svc.enqueue_publish_artifact_scan(
+                asset_kind=ASSET_KIND_SKILL,
+                asset_id="pub-skill@1.3.0",
+                name="pub-skill",
+                artifact_bytes=_make_zip({"SKILL.md": b"pub2"}),
+                source_artifact_sha256="pub-api-sha-2",
+                version="1.3.0",
+            )
+            await svc.wait_idle(timeout=3.0)
+
+        asyncio.run(run_more())
+        newest = {"name": "pub-skill"}
+        mod.attach_publish_scan_fields(newest, ASSET_KIND_SKILL, "pub-skill")
+        assert newest["publish_scan"]["scan_status"] == "passed"
+    finally:
+        set_scan_service(None)
+
+
+def test_publish_pending_times_out_and_self_heals_to_retry(tmp_path: Path):
+    svc = _service(
+        tmp_path,
+        [],
+        lambda *_: _clean_payload("pub-heal"),
+        cfg=_cfg(
+            publish_pending_timeout_seconds=0.01,
+            retry_base_seconds=0.0,
+            retry_max_seconds=10.0,
+            retry_max_attempts=3,
+        ),
+    )
+    artifact = _make_zip({"SKILL.md": b"heal"})
+    token = "heal-sha"
+    artifact_path = svc._publish_artifact_path(token)
+    svc._write_publish_artifact(artifact_path, artifact)
+    svc.ledger.upsert_record(
+        ASSET_KIND_SKILL,
+        "publish",
+        "heal-skill@1.0.0",
+        {
+            "name": "heal-skill",
+            "version": "1.0.0",
+            "source_artifact_sha256": token,
+            "publish_artifact_path": str(artifact_path),
+            "publish_requested_at_ts": time.time() - 10,
+            "status": "pending",
+            "scan_reason": "publish_artifact_pending",
+            "risk_level": "unknown",
+            "coverage_level": "partial",
+            "scanner_source": "none",
+            "engine": "none",
+            "content_hash": "",
+            "pending_since_ts": time.time() - 10,
+            "retry_count": 0,
+            "retry_exhausted": False,
+            "next_retry_at": "",
+            "next_retry_at_ts": 0.0,
+            "scanner_config_key": mod._scanner_config_key(svc.config()),
+        },
+    )
+    asyncio.run(svc.reconcile("periodic", wait=True))
+    rec = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "heal-skill@1.0.0")
+    assert rec["status"] == "failed"
+    assert rec["scan_reason"] == "publish_artifact_timeout"
+    assert rec["retry_count"] == 1 and rec["retry_exhausted"] is False
+    asyncio.run(svc.reconcile("periodic", wait=True))
+    final = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "heal-skill@1.0.0")
+    assert final["status"] == "passed" and final["risk_level"] == "none"
+    # Missing bytes cannot be retried: terminal unavailable, not stuck pending.
+    svc.ledger.upsert_record(
+        ASSET_KIND_SKILL, "publish", "gone@1.0.0",
+        {
+            "name": "gone", "source_artifact_sha256": "gone-sha",
+            "status": "pending", "risk_level": "unknown", "coverage_level": "partial",
+            "pending_since_ts": time.time() - 10, "retry_count": 0,
+            "retry_exhausted": False, "next_retry_at_ts": 0.0,
+        },
+    )
+    asyncio.run(svc.reconcile("periodic", wait=True))
+    gone = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "gone@1.0.0")
+    assert gone["status"] == "failed"
+    assert gone["scan_reason"] == "publish_artifact_unavailable"
+    assert gone["retry_exhausted"] is True
+
+
+def test_publish_republish_replaces_inflight_and_queued_respects_max_inflight(tmp_path: Path):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    seen: list[str] = []
+
+    async def scanner(asset, archive_bytes, cfg):
+        import zipfile as _zf
+        with _zf.ZipFile(io.BytesIO(archive_bytes)) as z:
+            body = z.read("SKILL.md").decode()
+        seen.append(f"{asset.asset_id}:{body}")
+        if body == "first":
+            started.set()
+            await release.wait()
+        return _clean_payload("pub-replace")
+
+    cfg = _cfg(max_inflight_scans=1)
+    svc = _service(tmp_path, [], scanner, cfg=cfg)
+
+    async def run():
+        s1 = await svc.enqueue_publish_artifact_scan(
+            asset_kind=ASSET_KIND_SKILL, asset_id="same@1.0.0", name="same",
+            artifact_bytes=_make_zip({"SKILL.md": b"first"}), source_artifact_sha256="sha-first", version="1.0.0",
+        )
+        assert s1["scan_status"] == "pending"
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        s2 = await svc.enqueue_publish_artifact_scan(
+            asset_kind=ASSET_KIND_SKILL, asset_id="same@2.0.0", name="same",
+            artifact_bytes=_make_zip({"SKILL.md": b"second"}), source_artifact_sha256="sha-second", version="2.0.0",
+        )
+        assert s2["scan_status"] == "pending"
+        # A different asset while slots are full is queued with an explicit reason.
+        s3 = await svc.enqueue_publish_artifact_scan(
+            asset_kind=ASSET_KIND_SKILL, asset_id="other@1.0.0", name="other",
+            artifact_bytes=_make_zip({"SKILL.md": b"other"}), source_artifact_sha256="sha-other", version="1.0.0",
+        )
+        assert s3["scan_reason"] == "publish_artifact_queued"
+        release.set()
+        await svc.wait_idle(timeout=5.0)
+
+    asyncio.run(run())
+    assert any(item.endswith(":second") for item in seen)
+    # The old task was cancelled; even if it saw first bytes before cancellation
+    # its token CAS cannot overwrite the new publish record.
+    rec_same = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "same@2.0.0")
+    assert rec_same["status"] == "passed"
+    assert rec_same["source_artifact_sha256"] == "sha-second"
+    rec_other = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "other@1.0.0")
+    assert rec_other["status"] == "passed"
+
+
+def test_unavailable_scanner_short_circuits_without_building_zip_and_resets_on_config_change(tmp_path: Path, monkeypatch):
+    asset = _skill_asset(tmp_path)
+    root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
+    zip_calls: list[int] = []
+    monkeypatch.setattr(mod, "build_scan_zip_from_dir", lambda *a, **k: zip_calls.append(1) or b"zip")
+    channel = SkillScanChannel(cli_probe=lambda: False)
+    svc = AssetScanService(
+        ledger=ScanLedger(tmp_path / "ledger"),
+        channel=channel,
+        roots_provider=lambda: [root],
+        config_resolver=lambda: _cfg(skillscan_url="", retry_max_attempts=2, retry_unavailable_base_seconds=60.0),
+    )
+    asyncio.run(svc.reconcile("startup", wait=True))
+    _skill_asset(tmp_path, name="fresh")
+    asyncio.run(svc.reconcile("operation", wait=True))
+    rec = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "fresh")
+    assert rec["status"] == "unavailable"
+    assert zip_calls == []  # short-circuited before building any ZIP
+    delay = float(rec["next_retry_at_ts"]) - time.time()
+    assert delay > 30.0  # unavailable uses a longer retry window
+
+    # Exhaust retries, then change scanner config -> retry resets and rescans.
+    svc.ledger.upsert_record(
+        ASSET_KIND_SKILL, "agent_skills", "fresh",
+        {"retry_exhausted": True, "retry_count": 2, "next_retry_at_ts": 0.0},
+    )
+    new_cfg = _cfg(skillscan_url="http://scanner.local", retry_max_attempts=2)
+    svc._config_resolver = lambda: new_cfg
+    svc._scanner = lambda *_: _clean_payload("after-config-change")
+    counts = asyncio.run(svc.reconcile("operation", wait=True))
+    assert counts["scheduled"] == 1
+    rec = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "fresh")
+    assert rec["status"] == "passed"
+
+
+def test_max_inflight_config_env_and_queue_drains_beyond_cap(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_ASSET_SCAN_MODE", "monitor")
+    monkeypatch.setenv("JIUWENSWARM_ASSET_SCAN_MAX_INFLIGHT", "7")
+    monkeypatch.setenv("JIUWENSWARM_ASSET_SCAN_UNAVAILABLE_RETRY_BASE", "90")
+    monkeypatch.setattr("jiuwenswarm.common.agentos_runtime.is_agentos_runtime", lambda: True)
+    cfg = mod.resolve_scan_config()
+    assert cfg.max_inflight_scans == 7
+    assert cfg.retry_unavailable_base_seconds == 90.0
+
+    root_dir = tmp_path / "skills"
+    root_dir.mkdir()
+    root = RootSpec("agent_skills", root_dir, "skill_dirs")
+    active = {"now": 0, "peak": 0}
+
+    async def scanner(asset, *_a):
+        active["now"] += 1
+        active["peak"] = max(active["peak"], active["now"])
+        await asyncio.sleep(0.02)
+        active["now"] -= 1
+        return _clean_payload(f"q-{asset.asset_id}")
+
+    svc = _service(tmp_path, [root], scanner, cfg=_cfg(max_inflight_scans=2))
+    asyncio.run(svc.reconcile("startup", wait=True))
+    for i in range(6):
+        name = f"s{i}"
+        d = root_dir / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(f"# {name}", encoding="utf-8")
+    asyncio.run(svc.reconcile("operation", wait=True))
+    records = svc.ledger.snapshot()["records"]
+    assert all(rec["status"] == "passed" for rec in records.values())
+    assert active["peak"] <= 2
+
+
+def test_cli_timeout_kills_process_group_grandchild(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    pid_file = tmp_path / "cli_pid.txt"
+    grand_pid_file = tmp_path / "grand_pid.txt"
+    script = tmp_path / "hang_tree.py"
+    script.write_text(
+        "import os, subprocess, sys, time\n"
+        "if '--version' in sys.argv:\n"
+        "    raise SystemExit(0)\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"open({str(grand_pid_file)!r}, 'w').write(str(child.pid))\n"
+        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    channel = SkillScanChannel(cli_probe=lambda: True, cli_command=[sys.executable, str(script)])
+    outcome = asyncio.run(channel.scan(asset, _make_zip({"SKILL.md": b"x"}), _cfg(skillscan_url="", timeout_seconds=0.4)))
+    assert outcome.source == "none" and outcome.error and "cli_timeout" in outcome.error
+    pids = [int(pid_file.read_text()), int(grand_pid_file.read_text())]
+    deadline = time.monotonic() + 3.0
+    alive = set(pids)
+    while time.monotonic() < deadline and alive:
+        for pid in list(alive):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                alive.discard(pid)
+            else:
+                # A zombie is already dead; check /proc state when available.
+                try:
+                    stat = Path(f"/proc/{pid}/stat").read_text()
+                    if ") Z " in stat:
+                        alive.discard(pid)
+                except OSError:
+                    alive.discard(pid)
+        if alive:
+            time.sleep(0.05)
+    for pid in alive:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+    assert not alive, f"descendant processes survived CLI timeout: {alive}"
+
+
+def test_nested_dependency_limit_is_actionable_and_not_retried(tmp_path: Path):
+    root = RootSpec("agent_skills", tmp_path / "skills", "skill_dirs")
+    (tmp_path / "skills").mkdir()
+    calls: list[str] = []
+    svc = _service(tmp_path, [root], lambda asset, *_a: calls.append(asset.asset_id) or _clean_payload(), cfg=_cfg(max_members=3))
+    asyncio.run(svc.reconcile("startup", wait=True))
+    root_dir = tmp_path / "skills" / "heavy"
+    (root_dir / "scripts" / "node_modules" / "pkg").mkdir(parents=True)
+    (root_dir / "SKILL.md").write_text("heavy", encoding="utf-8")
+    for i in range(4):
+        (root_dir / "scripts" / "node_modules" / "pkg" / f"f{i}.js").write_text("x", encoding="utf-8")
+    asyncio.run(svc.reconcile("operation", wait=True))
+    rec = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "heavy")
+    assert rec["status"] == "failed"
+    assert rec["scan_reason"] == "nested_dependency_too_many_members"
+    assert rec["retry_exhausted"] is True
+    again = asyncio.run(svc.reconcile("operation", wait=True))
+    assert again["scheduled"] == 0 and calls == []
+
+
+def test_ledger_file_lock_timeout_is_effective(tmp_path: Path):
+    import fcntl
+
+    ledger = ScanLedger(tmp_path / "ledger")
+    ledger.upsert_record(ASSET_KIND_SKILL, "r", "a", {"status": "passed"})
+    lock_path = ledger.lock_path
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        t0 = time.monotonic()
+        with pytest.raises(TimeoutError):
+            with mod._FileLock(lock_path, ledger._write_lock, timeout=0.1):
+                pass
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.0
+    # Once released, normal writes work again.
+    ledger.upsert_record(ASSET_KIND_SKILL, "r", "b", {"status": "passed"})
+    assert ledger.get_record(ASSET_KIND_SKILL, "r", "b")["status"] == "passed"
+
+
+def test_unavailable_retry_exhausted_resets_after_process_restart(tmp_path: Path):
+    root_dir = tmp_path / "skills"
+    root_dir.mkdir()
+    root = RootSpec("agent_skills", root_dir, "skill_dirs")
+    cfg = _cfg(retry_base_seconds=0.0, retry_max_attempts=1, retry_unavailable_base_seconds=60.0)
+    first = AssetScanService(
+        ledger=ScanLedger(tmp_path / "ledger"),
+        channel=SkillScanChannel(cli_probe=lambda: False),
+        roots_provider=lambda: [root],
+        config_resolver=lambda: cfg,
+    )
+    asyncio.run(first.reconcile("startup", wait=True))
+    d = root_dir / "fresh"
+    d.mkdir()
+    (d / "SKILL.md").write_text("# fresh", encoding="utf-8")
+    asyncio.run(first.reconcile("operation", wait=True))
+    rec = first.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "fresh")
+    assert rec["status"] == "unavailable"
+    assert rec["retry_exhausted"] is True
+    assert rec.get("retry_boot_id") == first._boot_id
+    # Same process stays exhausted.
+    asyncio.run(first.reconcile("operation", wait=True))
+    assert first.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "fresh")["status"] == "unavailable"
+    # A restarted service (new boot id) gets one fresh retry chance.
+    second = AssetScanService(
+        ledger=ScanLedger(tmp_path / "ledger"),
+        channel=SkillScanChannel(cli_probe=lambda: True, cli_command=[sys.executable, "-c", "import sys"]),
+        roots_provider=lambda: [root],
+        config_resolver=lambda: _cfg(retry_base_seconds=0.0, retry_max_attempts=1),
+        scanner=lambda *_a: _clean_payload("after-restart"),
+    )
+    counts = asyncio.run(second.reconcile("periodic", wait=True))
+    assert counts["scheduled"] == 1
+    final = second.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "fresh")
+    assert final["status"] == "passed"
+
+
+def test_prepared_snapshots_are_removed_when_ledger_apply_fails(tmp_path: Path):
+    root_dir = tmp_path / "skills"
+    root_dir.mkdir()
+    root = RootSpec("agent_skills", root_dir, "skill_dirs")
+    svc = _service(tmp_path, [root], lambda *_: _clean_payload())
+    asyncio.run(svc.reconcile("startup", wait=True))
+    d = root_dir / "fresh"
+    d.mkdir()
+    (d / "SKILL.md").write_text("# fresh", encoding="utf-8")
+    original_update_batch = svc.ledger.update_batch
+    calls = {"n": 0}
+
+    def failing_update_batch(mutator):
+        calls["n"] += 1
+        raise RuntimeError("ledger write failed")
+
+    svc.ledger.update_batch = failing_update_batch  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="ledger write failed"):
+        asyncio.run(svc.reconcile("operation", wait=True))
+    assert calls["n"] >= 1
+    snap_root = svc.ledger.snapshot_root
+    leftovers = [p.name for p in snap_root.iterdir() if p.name.startswith("snap-")] if snap_root.is_dir() else []
+    assert leftovers == []
+    svc.ledger.update_batch = original_update_batch  # type: ignore[method-assign]

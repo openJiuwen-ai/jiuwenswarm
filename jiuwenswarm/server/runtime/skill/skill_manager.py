@@ -1888,28 +1888,50 @@ class SkillManager:
         builtin = [] if is_enterprise() else self._scan_builtin_skills(language=language)
         marketplace = [] if is_enterprise() else self._scan_marketplace_skills(language=language)
         items = local + builtin + marketplace
+        scan_root_ids = None
+        scan_cfg = None
+        try:
+            from jiuwenswarm.common.asset_scan import resolve_scan_config, skill_scan_root_ids
+
+            scan_root_ids = skill_scan_root_ids()
+            scan_cfg = resolve_scan_config()
+        except Exception:  # noqa: BLE001
+            scan_root_ids = None
+            scan_cfg = None
         for item in items:
-            self._attach_skill_scan_fields(item)
+            self._attach_skill_scan_fields(item, root_ids=scan_root_ids, cfg=scan_cfg)
         return items
 
     @staticmethod
-    def _attach_skill_scan_fields(meta: dict[str, Any]) -> dict[str, Any]:
+    def _attach_skill_scan_fields(
+        meta: dict[str, Any],
+        *,
+        root_ids: tuple[str, ...] | None = None,
+        cfg: Any = None,
+        root_id: str | None = None,
+    ) -> dict[str, Any]:
         """Expose monitor-mode scan fields on a skill list/detail payload."""
         try:
             from jiuwenswarm.common.asset_scan import (
                 ASSET_KIND_SKILL,
                 ASSET_KIND_SWARMSKILL,
                 attach_asset_scan_fields,
+                attach_publish_scan_fields,
                 skill_scan_root_ids,
             )
 
             kind = ASSET_KIND_SWARMSKILL if meta.get("skill_type") == SKILL_TYPE_SWARM else ASSET_KIND_SKILL
+            name = str(meta.get("name") or "")
+            effective_roots = root_ids if root_ids is not None else skill_scan_root_ids()
             attach_asset_scan_fields(
                 meta,
                 kind,
-                str(meta.get("name") or ""),
-                root_ids=skill_scan_root_ids(),
+                name,
+                root_ids=effective_roots,
+                cfg=cfg,
+                root_id=root_id,
             )
+            attach_publish_scan_fields(meta, kind, name, cfg=cfg)
         except Exception:  # noqa: BLE001 - scan metadata must never break list/detail
             logger.debug("[skills] attach asset scan fields failed", exc_info=True)
         return meta

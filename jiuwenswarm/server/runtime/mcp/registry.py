@@ -509,7 +509,11 @@ def _attach_mcp_scan_fields(
     if not isinstance(payload, dict) or "scan" in payload:
         return payload
     try:
-        from jiuwenswarm.common.asset_scan import ASSET_KIND_AGENT_MCP, attach_asset_scan_fields
+        from jiuwenswarm.common.asset_scan import (
+            ASSET_KIND_AGENT_MCP,
+            attach_asset_scan_fields,
+            attach_publish_scan_fields,
+        )
 
         attach_asset_scan_fields(
             payload,
@@ -517,6 +521,7 @@ def _attach_mcp_scan_fields(
             asset_id,
             root_ids=root_ids or ("mcp.local", "mcp.hub", "mcp.builtin"),
         )
+        attach_publish_scan_fields(payload, ASSET_KIND_AGENT_MCP, asset_id)
     except Exception:  # noqa: BLE001 - scan metadata must never break MCP APIs
         logger.debug("[mcp.registry] attach asset scan fields failed", exc_info=True)
     return payload
@@ -1489,6 +1494,8 @@ def _finalize_cli(name: str, install_result: Any, *, install_only: bool = False)
         skills_installed: list[str] = []
     else:
         skills_installed = install_mcp_skills(n).get("installed", [])
+        if skills_installed:
+            _notify_asset_scan_operation()
     entry: dict[str, Any] | None = None
     mcp_cfg = _marketplace_mcp_cfg(n)
     # Only register an MCP server when the package explicitly declares one
