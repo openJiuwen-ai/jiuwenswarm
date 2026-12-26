@@ -172,7 +172,14 @@ function ModelRouteMultiSelect({
                     onDrop={(event) => {
                       event.preventDefault();
                       const sourceId = draggingId || event.dataTransfer.getData('text/plain');
-                      if (sourceId) onChange(moveRoute(value, sourceId, index));
+                      if (sourceId) {
+                        const next = moveRoute(value, sourceId, index);
+                        // Same guard as the default button: dragging must not
+                        // turn a disabled route into the group default (index 0),
+                        // neither by landing on it nor by dragging the first
+                        // enabled route away.
+                        if (next[0] === value[0] || next[0].enabled !== false) onChange(next);
+                      }
                       setDraggingId(null);
                     }}
                   >
@@ -331,7 +338,7 @@ function ModelRouteMultiSelect({
                       <Button
                         size="sm"
                         variant="quiet"
-                        disabled={disabled || index === 0}
+                        disabled={disabled || index === 0 || route.enabled === false}
                         onClick={() => onChange(moveRoute(value, route._key, 0))}
                         data-testid="settings-model-group-dialog-route-default"
                         data-variant={route.route_id || route._key}
