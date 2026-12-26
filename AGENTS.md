@@ -32,6 +32,10 @@ Python 使用四空格缩进、`snake_case` 函数与模块、`PascalCase` 类�
 
 前端遵循 `.prettierrc.cjs`：两空格、单引号、分号、120 列；组件使用 `PascalCase`。仓库配置了 Ruff、Pylint、mypy、ESLint 和 Prettier，但本地协作约束禁止运行格式化与静态检查工具。保持修改处的现有风格。
 
+## 注释与日志
+
+- 代码注释（含 docstring）与日志打印一律使用英文，禁止中文或其他非英文内容；用户可见的多语言文案通过 i18n 资源维护（见「国际化」）。
+
 ## 测试要求
 
 使用 pytest、pytest-asyncio、pytest-mock 和 pytest-cov。新增测试采用纯函数，文件命名 `test_*.py` 或 `*_test.py`，函数命名 `test_*`；覆盖正常、失败与回归路径。
