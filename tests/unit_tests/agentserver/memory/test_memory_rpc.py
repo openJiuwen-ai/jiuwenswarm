@@ -72,7 +72,7 @@ async def test_missing_non_memory_file_remains_rejected(tmp_path):
     result = await memory_rpc.handle_memory_edit(
         str(workspace),
         {
-            "path": "notes.md",
+            "path": ".jiuwen/notes.md",
             "project_dir": str(project_dir),
         },
     )
@@ -80,4 +80,4 @@ async def test_missing_non_memory_file_remains_rejected(tmp_path):
     assert result["exists"] is False
     assert result["editable"] is False
     assert result["reason"] == "memory file does not exist"
-    assert not (project_dir / "notes.md").exists()
+    assert not (project_dir / ".jiuwen" / "notes.md").exists()
