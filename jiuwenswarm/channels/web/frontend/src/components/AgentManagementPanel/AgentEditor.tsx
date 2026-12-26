@@ -5,6 +5,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { type AgentDraft, type McpOption, type RequestStatus, type SkillOption } from '../../features/agentManagement';
 import { AGENT_DESCRIPTION_MAX_LENGTH, AGENT_NAME_MAX_LENGTH } from '../../features/agentManagement/limits';
+import { isEnterprise } from '../../edition';
 import { AgentTagPicker } from './AgentTagPicker';
 import { DeleteCardIcon } from './cardActions';
 import { SkillPickerDrawer } from './SkillPickerDrawer';
@@ -209,40 +210,42 @@ export function AgentEditor({
               />
             </div>
 
-            <div className="mb-4">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-[13px] font-medium text-text">{t('agentManagement.form.useExternalHarness')}</div>
-                  <p className="mt-1 text-[12px] text-text-muted">{t('agentManagement.form.useExternalHarnessHint')}</p>
-                </div>
-                <Switch
-                  checked={draft.useExternalHarness}
-                  onChange={(checked) =>
-                    update(checked ? { useExternalHarness: true, mcpRefs: [] } : { useExternalHarness: false })
-                  }
-                  aria-label={t('agentManagement.form.useExternalHarness')}
-                  data-testid="agent-editor-external-harness"
-                />
-              </div>
-              {draft.useExternalHarness ? (
-                <div className="mt-3">
-                  <div className="mb-1.5 text-[13px] font-medium text-text">
-                    {t('agentManagement.form.externalHarnessProvider')}
+            {!isEnterprise() ? (
+              <div className="mb-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-medium text-text">{t('agentManagement.form.useExternalHarness')}</div>
+                    <p className="mt-1 text-[12px] text-text-muted">{t('agentManagement.form.useExternalHarnessHint')}</p>
                   </div>
-                  <RadioGroup
-                    aria-label={t('agentManagement.form.externalHarnessProvider')}
-                    value={draft.externalHarnessProvider}
-                    options={[
-                      { value: 'claudecode', label: 'Claude' },
-                      { value: 'codex', label: 'Codex' },
-                    ]}
-                    onChange={(value) =>
-                      update({ externalHarnessProvider: value === 'codex' ? 'codex' : 'claudecode' })
+                  <Switch
+                    checked={draft.useExternalHarness}
+                    onChange={(checked) =>
+                      update(checked ? { useExternalHarness: true, mcpRefs: [] } : { useExternalHarness: false })
                     }
+                    aria-label={t('agentManagement.form.useExternalHarness')}
+                    data-testid="agent-editor-external-harness"
                   />
                 </div>
-              ) : null}
-            </div>
+                {draft.useExternalHarness ? (
+                  <div className="mt-3">
+                    <div className="mb-1.5 text-[13px] font-medium text-text">
+                      {t('agentManagement.form.externalHarnessProvider')}
+                    </div>
+                    <RadioGroup
+                      aria-label={t('agentManagement.form.externalHarnessProvider')}
+                      value={draft.externalHarnessProvider}
+                      options={[
+                        { value: 'claudecode', label: 'Claude' },
+                        { value: 'codex', label: 'Codex' },
+                      ]}
+                      onChange={(value) =>
+                        update({ externalHarnessProvider: value === 'codex' ? 'codex' : 'claudecode' })
+                      }
+                    />
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             <div className="mb-4">
               <label className="mb-1.5 block text-[13px] font-medium text-text">

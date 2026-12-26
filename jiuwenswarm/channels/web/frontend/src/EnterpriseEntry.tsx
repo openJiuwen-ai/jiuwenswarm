@@ -42,6 +42,7 @@ function normalizeContext(raw: Partial<EnterpriseAgentContext> | null | undefine
     allow_local_skill_upload: raw?.allow_local_skill_upload === true,
     allow_skill_publish: raw?.allow_skill_publish === true,
     allow_custom_connector: raw?.allow_custom_connector === true,
+    allow_local_expert_upload: raw?.allow_local_expert_upload === true,
     group_name: String(raw?.group_name || '').trim(),
   };
 }
