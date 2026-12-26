@@ -4633,6 +4633,114 @@ async def test_process_team_message_stream_applies_selected_skills_before_follow
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "params,expected", [({"mcp": ["maps"]}, ["maps"]), ({"mcp": []}, []), ({}, ["previous"])],
+)
+async def test_team_chat_persists_mcp_selection_before_creating_cron(monkeypatch, params, expected):
+    from openjiuwen.harness.tools.cron import CronToolContext
+
+    from jiuwenswarm.agents.harness.common.tools.cron.cron_runtime import _CronToolsCronBackend
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        get_session_equipment,
+        save_session_equipment,
+    )
+
+    session_id = "sess-team-cron-mcp"
+    save_session_equipment(
+        session_id,
+        agent_template_name="research",
+        plugin_names=["memory"],
+        mcp=["previous"],
+        preset_mcp_applied=["preset"],
+    )
+    created = []
+
+    async def create_cron(session_id, query, *, run_context=None):
+        created.append(_CronToolsCronBackend._inherit_session_mcp(
+            {"name": "job"}, context=CronToolContext(channel_id="web", session_id=session_id),
+        ))
+        return True, None
+
+    manager = _followup_manager(session_id)()
+    manager.interact = create_cron
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda _channel_id: manager)
+    request = _runtime_followup_request(session_id, "req-team-cron-mcp", params=params)
+    chunks = [
+        chunk async for chunk in team_helpers.process_team_message_stream(request, {"query": "create job"}, object())
+    ]
+
+    assert chunks[-1].is_complete is True
+    assert get_session_equipment(session_id) == {
+        "agent_template_name": "research",
+        "plugin_names": ["memory"],
+        "mcp": expected,
+        "preset_mcp_applied": ["preset"],
+    }
+    assert created == [{"name": "job", **({"mcp": expected} if expected else {})}]
+
+
+@pytest.mark.anyio
+async def test_team_permission_mismatch_preserves_mcp_selection(monkeypatch):
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_equipment, save_session_equipment
+
+    session_id = "sess-team-mcp-rejected"
+    save_session_equipment(session_id, mcp=["previous"])
+    manager = _followup_manager(session_id)()
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda _channel_id: manager)
+    monkeypatch.setattr(
+        team_helpers,
+        "resolve_team_permission_selection",
+        AsyncMock(return_value={"profile": "default", "revision": 1, "bound_team_name": "other-team"}),
+    )
+    request = _runtime_followup_request(session_id, "req-team-mcp-rejected", params={"mcp": ["maps"]})
+    chunks = [
+        chunk async for chunk in team_helpers.process_team_message_stream(request, {"query": "create job"}, object())
+    ]
+
+    assert chunks[0].payload["event_type"] == "chat.error"
+    assert "team_permission_binding_mismatch" in chunks[0].payload["error"]
+    assert manager.interact_calls == []
+    assert get_session_equipment(session_id, cache_bust=True)["mcp"] == ["previous"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("operation", ["get_session_equipment", "save_session_equipment"])
+async def test_team_chat_continues_when_mcp_snapshot_storage_fails(monkeypatch, caplog, operation):
+    session_id = "sess-team-mcp-snapshot-error"
+    manager = _followup_manager(session_id)()
+    manager.interact = AsyncMock(return_value=(True, None))
+    read = Mock(return_value={})
+    write = Mock()
+    operations = {"get_session_equipment": read, "save_session_equipment": write}
+    operations[operation].side_effect = OSError("api_key=synthetic-snapshot-secret")
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda _channel_id: manager)
+    monkeypatch.setattr(team_helpers, "get_session_equipment", read)
+    monkeypatch.setattr(team_helpers, "save_session_equipment", write)
+
+    request = _runtime_followup_request(session_id, "req-team-mcp-snapshot-error", params={"mcp": ["maps"]})
+    chunks = [
+        chunk async for chunk in team_helpers.process_team_message_stream(request, {"query": "continue"}, object())
+    ]
+
+    operations[operation].assert_called_once()
+    if operation == "get_session_equipment":
+        write.assert_not_called()
+    assert not any(chunk.payload and chunk.payload.get("event_type") == "chat.error" for chunk in chunks)
+    assert chunks[-1].is_complete is True
+    manager.interact.assert_awaited_once()
+    assert "failed to persist team MCP selection" in caplog.text
+    assert "synthetic-snapshot-secret" not in caplog.text
+
+
+def test_team_mcp_snapshot_storage_does_not_swallow_cancellation(monkeypatch):
+    read = Mock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr(team_helpers, "get_session_equipment", read)
+
+    with pytest.raises(asyncio.CancelledError):
+        team_helpers._persist_team_mcp_selection("sess-team-mcp-cancelled", ["maps"])
+
+
+@pytest.mark.anyio
 async def test_process_team_message_stream_retries_followup_while_native_starts(monkeypatch):
     class _FakeManager(_InactiveTeamRuntimeManagerMixin):
         interact_calls: list[tuple[str, str]] = []
