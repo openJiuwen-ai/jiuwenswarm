@@ -38,6 +38,7 @@ const LABELS = {
   download: 'Download',
   downloadFailed: 'Download failed',
   noPreview: 'no preview',
+  binaryDownload: 'download to view',
 };
 
 const copyButton = () => document.querySelector('[data-testid="file-preview-content-copy-btn"]');
@@ -107,4 +108,32 @@ test('不支持预览的文件仍提供下载按钮并下载原文件', async ()
     proto.click = originalClick;
     await act(async () => { rootEl.unmount(); });
   }
+});
+
+test('不支持预览的文件也显示标题和可用的下载按钮', async () => {
+  const rootEl = createRoot(document.getElementById('root'));
+  await act(async () => {
+    rootEl.render(React.createElement(FilePreviewContent, {
+      selected: true,
+      selectedPreviewable: false,
+      file: { path: 'assets/index.mjs', content: null, downloadUrl: '/file-api/download?token=asset' },
+      status: 'success',
+      errorText: '',
+      labels: LABELS,
+      testId: 'file-preview-content',
+    }));
+  });
+  assert.equal(
+    document.querySelector('[data-testid="file-preview-content-title"]').textContent,
+    'index.mjs',
+  );
+  assert.equal(copyButton(), null);
+  const downloadButton = document.querySelector('[data-testid="file-preview-content-download-btn"]');
+  assert.ok(downloadButton, '不支持预览的文件仍应渲染下载按钮');
+  assert.equal(downloadButton.disabled, false);
+  assert.ok(
+    document.querySelector('[data-testid="file-preview-content-state"][data-variant="unsupported"]'),
+  );
+  rootEl.unmount();
+  await act(async () => {});
 });

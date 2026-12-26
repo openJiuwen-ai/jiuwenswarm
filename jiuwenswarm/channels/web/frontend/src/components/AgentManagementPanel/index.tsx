@@ -52,7 +52,6 @@ import {
   buildGroupCatalogViewModel,
   collectCategories,
   initialAgentManagementState,
-  isPreviewableFile,
   mergeAgentDetailWithCatalog,
   mergeAgentGroupDetailWithCatalog,
 } from '../../features/agentManagement';
@@ -765,10 +764,7 @@ export function AgentManagementPanel({
 
   const handleSelectFile = async (relativePath: string) => {
     const revision = ++fileRevisionRef.current;
-    if (!selectedId || !isPreviewableFile(relativePath)) {
-      dispatch({ type: 'file.unsupported', relativePath });
-      return;
-    }
+    if (!selectedId) return;
     dispatch({ type: 'file.loading', relativePath });
     try {
       const content = await client.getDefinitionFile(selectedId, relativePath);
@@ -854,7 +850,7 @@ export function AgentManagementPanel({
 
   const handleSelectGroupFile = async (relativePath: string) => {
     const revision = ++groupFileRevisionRef.current;
-    if (!groupSelectedId || !isPreviewableFile(relativePath)) {
+    if (!groupSelectedId) {
       setGroupSelectedFilePath(relativePath);
       setGroupFileContent(null);
       setGroupFileStatus('success');
