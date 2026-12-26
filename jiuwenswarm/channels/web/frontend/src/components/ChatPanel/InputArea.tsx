@@ -1297,6 +1297,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const isInterruptible = isProcessing || isPaused || isGoalActive;
   const permissionChangeWaitsForIdle = pendingPermissionChange && (isInterruptible || queuePaused || goalArmed);
   const isAgentMode = mode === 'agent';
+  const isPtcMode = mode === 'ptc';
   const isTeamMode = mode === 'team';
   // App editing creates a real session before the first prompt builds the team.
   const canConfigureTeam = activeSessionId === NEW_CONVERSATION_ID || (
@@ -1316,11 +1317,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     const teamRuntime = s.runtimes[activeSessionId ?? ''];
     return teamRuntime?.mode === 'team' && isTeamExecuting(teamRuntime.teamLeader, teamRuntime.teamMembers);
   });
-  const supportsChatModelSelection = isAgentMode || canConfigureTeam || teamModelSwitchable;
+  const supportsChatModelSelection = isAgentMode || isPtcMode || canConfigureTeam || teamModelSwitchable;
   const chatModelSelectorDisabled =
     !supportsChatModelSelection || isProcessing || composerDisabled || teamAgentsExecuting;
   const showTeamPermissionStatus = isTeamMode && (workMode === 'work' || workMode === 'code') && !organizationTeam;
-  const isPtcMode = mode === 'ptc';
   const modeOptions = useMemo(() => getAgentModeOptions(ptcEnabled ?? false), [ptcEnabled]);
   const ptcGate = getPtcComposerGate(isPtcMode, ptcEnabled, ptcRequiresFullAccess, permissionProfile);
   const enterprise = isEnterprise();
