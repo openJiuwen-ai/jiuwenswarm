@@ -17,6 +17,7 @@ PERMISSION_LEVEL_RANK = {
     "ask": 1,
     "deny": 2,
 }
+_PERMISSION_LEVEL_BY_RANK = {rank: level for level, rank in PERMISSION_LEVEL_RANK.items()}
 
 
 @dataclass(frozen=True)
@@ -92,4 +93,4 @@ def stricter_permission_level(left: str, right: str) -> str:
     right_level = str(right or "ask").strip().lower()
     left_rank = PERMISSION_LEVEL_RANK.get(left_level, PERMISSION_LEVEL_RANK["ask"])
     right_rank = PERMISSION_LEVEL_RANK.get(right_level, PERMISSION_LEVEL_RANK["ask"])
-    return left_level if left_rank >= right_rank else right_level
+    return _PERMISSION_LEVEL_BY_RANK[max(left_rank, right_rank)]
