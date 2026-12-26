@@ -53,6 +53,8 @@ JiuwenSwarm session data is stored in the local workspace with the following str
 - The two types are mutually exclusive in project view; `project.list` `session_count` only counts regular sessions
 - **Heartbeat jobs**: resume the regular session in which the job was created and do not create a separate heartbeat session directory
 
+In the web heartbeat panel, changing only the name or prompt keeps the next run at its scheduled time. Interval jobs keep their cadence, and one-shot jobs retain the original seconds. Changing the schedule or time zone recalculates the next run for enabled jobs.
+
 One-shot heartbeat dates, times, and expiry checks use the timezone selected in the form (`Asia/Shanghai` by default; `UTC` is also available), independently of the operating system timezone. Automated tests must generate future dates and times in that same timezone rather than entering a UTC runner's local time into a Shanghai-time form.
 
 You can change a cron heartbeat's timezone while it is paused. The new timezone is saved immediately and takes effect when the job is re-enabled. An explicit `null` or empty timezone in an update resets it to `Asia/Shanghai`.
