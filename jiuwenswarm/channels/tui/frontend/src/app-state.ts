@@ -150,6 +150,12 @@ export interface AppSnapshot {
    * 用于渲染与本地交互（如 Esc）；Ctrl+C 的中断请求仍以服务端为准，不依赖此值放行。
    */
   cancellableWork: boolean;
+  /**
+   * 历史恢复是否仍在进行（含最后一批条目的落地）。
+   * 恢复期的行数变化全部来自「更老内容插入到已有内容之前/之中」，没有任何底部追加，
+   * 因此渲染层必须跳过滚动偏移补偿——否则每插入一页就把偏移按行数差放大一次。
+   */
+  historyRestoring: boolean;
   isPaused: boolean;
   isInterrupted: boolean;
   activeSubtasks: SubtaskState[];
@@ -376,6 +382,12 @@ export class CliPiAppState {
   private historyFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private toolTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   private historyRequestToken = 0;
+  /**
+   * 历史恢复在途标志。为 true 时渲染层跳过滚动偏移补偿：
+   * 恢复期的行数增长全部是「把更老的内容插到已有内容之前或之中」，视口底部内容不受影响，
+   * 偏移（距底部行数）本应保持原值。
+   */
+  private historyRestoring = false;
   private sessionProjectDir: string | undefined;
   /** history.get 流返回的分页总数；由 `history.message` 事件帧的 `total_pages` 持续刷新。 */
   private historyTotalPages: number | null = null;
@@ -1128,6 +1140,7 @@ export class CliPiAppState {
       lastError: this.lastError,
       isProcessing,
       cancellableWork,
+      historyRestoring: this.historyRestoring,
       isPaused: this.streamingState === StreamingState.Paused,
       isInterrupted: this.streamingState === StreamingState.Interrupted,
       activeSubtasks: [...this.activeSubtasks.values()].sort((a, b) => a.index - b.index),
@@ -2562,6 +2575,9 @@ export class CliPiAppState {
     this.historyEntries = [];
     this.historyTotalPages = null;
     this.historyPageDoneResolvers.clear();
+    // 从清空旧条目起就进入恢复态：接下来每一批 apply 都是「补更老的内容」，
+    // 渲染层必须知道这一段不该做滚动偏移补偿。
+    this.historyRestoring = true;
     this.clearToolExecutionState();
     if (this.historyFlushTimer) {
       clearTimeout(this.historyFlushTimer);
@@ -2573,6 +2589,9 @@ export class CliPiAppState {
       metadata = await this.request("session.get_metadata", { session_id: targetSessionId });
     } catch (error) {
       if (requestToken !== this.historyRequestToken) return;
+      // 恢复没开始就失败：必须退出恢复态，否则锚定补偿被永久跳过。
+      this.historyRestoring = false;
+      this.emitChange();
       const message = this.preferredLanguage === "zh"
         ? "无法读取会话信息，历史未恢复。请重新连接或恢复该会话后重试。"
         : "Session details could not be loaded; history was not restored. Reconnect or resume the session and retry.";
@@ -2674,6 +2693,9 @@ export class CliPiAppState {
       }
     } catch (error) {
       if (requestToken === this.historyRequestToken) {
+        // 翻页中途失败：同样要退出恢复态，否则一条异常就把锚定补偿永久关掉。
+        this.historyRestoring = false;
+        this.emitChange();
         throw error;
       }
       return;
@@ -2682,6 +2704,10 @@ export class CliPiAppState {
     setTimeout(() => {
       if (requestToken !== this.historyRequestToken) return;
       this.applyHistoryEntriesToTranscript();
+      // 最后一批条目落地后才退出恢复态：标志必须先于清除完成这一帧渲染，
+      // 否则收尾那一帧的大幅行数增长又会被当成底部追加补偿一次。
+      this.historyRestoring = false;
+      this.emitChange();
     }, 80);
   };
 

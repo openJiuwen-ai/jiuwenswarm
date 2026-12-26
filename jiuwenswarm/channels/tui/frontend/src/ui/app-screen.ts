@@ -1829,6 +1829,13 @@ export class AppScreen implements Component, Focusable {
   private lastBtwOverlayKey: string | null = null;
   private lastTranscriptLineCount = 0;
   private lastTranscriptLineWidth = 0;
+  /**
+   * 上一帧渲染时历史是否仍在恢复。
+   * 退出恢复态的那一帧必须也跳过补偿：最后一批条目的行数增长已经发生，但基线
+   * （lastTranscriptLineCount）还停在恢复期内，此时按差值补偿会把这一页又加一遍。
+   * 用「本帧或上帧处于恢复态」判定，不依赖标志清除与渲染请求的先后时序。
+   */
+  private lastRenderHistoryRestoring = false;
   /** Image attachments keyed by composer `@path` tokens (e.g. cached base64 for terminal preview). */
   private composerAttachments: FileAttachment[] = [];
   private pastedTextById = new Map<number, string>();
@@ -3343,15 +3350,24 @@ export class AppScreen implements Component, Focusable {
         transcriptMayScroll,
       ),
     );
-    if (
-      this.transcriptScrollOffset > 0 &&
-      this.lastTranscriptLineWidth === width &&
-      transcriptLineCount > this.lastTranscriptLineCount
-    ) {
-      this.transcriptScrollOffset += transcriptLineCount - this.lastTranscriptLineCount;
+    if (this.transcriptScrollOffset > 0 && this.lastTranscriptLineWidth === width) {
+      // 偏移量是「距底部的行数」，必须随总行数双向调整：行数变多时加上差值保持视口不动，
+      // 行数变少时同样要减去差值。只做「变多」单向补偿会让每次收缩都虚高一截且永不回退，
+      // 流式输出中代码块开合等行数涨落会把它累加成一路滚到顶（表现为滚轮/翻页失控）。
+      const lineDelta = transcriptLineCount - this.lastTranscriptLineCount;
+      // 但「距底部」这个语义只在内容从底部追加时成立。历史分页恢复补的是更老的内容，
+      // 它们按时间戳重排后落进已有条目之前或之中，底部那段内容一格都没动，offset
+      // 本来就该保持原值。恢复期必须整段跳过补偿：实测恢复期的插入既不改变首条 id 也不
+      // 改变末条 id（更老内容按时间戳落进中间），任何基于首尾 id 的方向判别都会恒为
+      // false，于是每页把 +66 行当成底部追加累加——一次滚轮就能把 offset 从 3 推到 1739，
+      // 表现为「轻轻滑一下就停不下来」。恢复进行中直接用状态标志短路，不靠 id 猜方向。
+      if (lineDelta !== 0 && !snapshot.historyRestoring && !this.lastRenderHistoryRestoring) {
+        this.transcriptScrollOffset = Math.max(0, this.transcriptScrollOffset + lineDelta);
+      }
     }
     this.lastTranscriptLineCount = transcriptLineCount;
     this.lastTranscriptLineWidth = width;
+    this.lastRenderHistoryRestoring = snapshot.historyRestoring;
     const btwOverlayKey = snapshot.btwOverlay
       ? `${snapshot.btwOverlay.question}\0${snapshot.btwOverlay.answer}`
       : null;
