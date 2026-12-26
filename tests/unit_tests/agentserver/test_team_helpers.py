@@ -8944,6 +8944,7 @@ async def test_consume_workflow_events_keeps_held_idle_on_natural_completion(mon
         spawned_members: set = set()
         seen_activity: dict = {}
         seen_human_waiting: set = set()
+        paused_round_owners: dict = {}
         async def events(self):
             for e in events:
                 yield e
@@ -8969,6 +8970,8 @@ async def test_consume_workflow_events_keeps_held_idle_on_natural_completion(mon
     # fake, so the fake records and we assert here.
     assert tm.pops == 0 and tm.held is not None
     assert not [e for e in broadcasted if e.get("event_type") == "chat.processing_status"]
+    workflow_updates = [e for e in broadcasted if e.get("event_type") == "workflow.updated"]
+    assert [e["workflow"]["status"] for e in workflow_updates] == ["running", "completed"]
 
 
 @pytest.mark.anyio
