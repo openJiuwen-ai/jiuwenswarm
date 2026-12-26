@@ -197,6 +197,7 @@ async def test_agentserver_accepts_evobench_suite_and_generic_harness_refs(
     assert profile["member_optimizer"]["sibling_candidate_count"] == 1
     assert profile["member_optimizer"]["max_issue_attempts_per_batch"] == 8
     assert profile["member_optimizer"]["max_repair_rounds_per_batch"] == expected_repair_rounds
+    assert profile["scheduling"]["full_evaluation_concurrency"] == 2
     assert profile["rsi_runtime"] == {
         "domain": "office",
         "execution_mode": "local",

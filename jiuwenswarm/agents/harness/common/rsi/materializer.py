@@ -327,6 +327,7 @@ class RsiTaskMaterializer:
                 "evaluation_strategy": "hybrid",
                 "coordination_strategy": "team_first_single_pass",
                 "full_evaluation_enabled": True,
+                "full_evaluation_concurrency": profile_options["rollout_concurrency"],
             },
             "promotion": {
                 "policy_version": "continuous_two_stage_v2",
@@ -796,7 +797,7 @@ def _profile_options(options: Mapping[str, Any] | None) -> dict[str, Any]:
         "sibling_candidate_count": _profile_int(
             raw, "sibling_candidate_count", default=1, minimum=1
         ),
-        "rollout_concurrency": _profile_int(raw, "rollout_concurrency", default=1, minimum=1),
+        "rollout_concurrency": _profile_int(raw, "rollout_concurrency", default=2, minimum=1),
         "improver_policy_ref": str(raw.get("improver_policy_ref") or "").strip(),
     }
     if values["sibling_candidate_count"] != 1 or values["improver_policy_ref"]:
