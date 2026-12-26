@@ -4,6 +4,7 @@ import argparse
 import json
 import locale
 import logging
+import math
 import os
 import re
 import sys
@@ -105,7 +106,12 @@ def _to_float_ts(v: Any, tz: timezone) -> float | None:
         return None
 
     if isinstance(v, (int, float)):
-        f = float(v)
+        try:
+            f = float(v)
+        except OverflowError:
+            return None
+        if not math.isfinite(f):
+            return None
         if f > 1e12:
             return f / 1000.0
         return f
