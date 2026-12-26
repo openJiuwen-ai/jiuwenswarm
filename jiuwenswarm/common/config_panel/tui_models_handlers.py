@@ -272,6 +272,7 @@ CLI_CONFIG_SET_ENV_MAP = {
     "vision_provider": "VISION_PROVIDER",
     "email_address": "EMAIL_ADDRESS",
     "email_token": "EMAIL_TOKEN",
+    "embed_enabled": "EMBED_ENABLED",
     "embed_api_key": "EMBED_API_KEY",
     "embed_api_base": "EMBED_API_BASE",
     "embed_model": "EMBED_MODEL",
@@ -413,6 +414,8 @@ def build_config_schema() -> list[dict]:
         {"key": "audio_api_key", "label": "音频API Key", "group": "Audio", "type": "password",
          "sensitive": True, "source": "env", "default": empty},
         # Embedding
+        {"key": "embed_enabled", "label": "启用向量模型", "group": "Embedding", "type": "toggle",
+         "source": "env", "default": "true"},
         {"key": "embed_api_key", "label": "嵌入API Key", "group": "Embedding", "type": "password",
          "sensitive": True, "source": "env", "default": empty},
         {"key": "embed_api_base", "label": "嵌入API地址", "group": "Embedding", "type": "string",
@@ -484,6 +487,7 @@ async def config_get_handler(
         param_key: (os.getenv(env_key) or "")
         for param_key, env_key in CLI_CONFIG_SET_ENV_MAP.items()
     }
+    payload["embed_enabled"] = payload.get("embed_enabled") or "true"
     payload["app_version"] = get_runtime_version()
     try:
         raw = get_config_raw()
@@ -729,6 +733,7 @@ async def config_set_handler(
         "audio": "audio_",
     }
     _embed_param_key_map = {
+        "embed_enabled": "embed_enabled",
         "embed_api_key": "embed_api_key",
         "embed_api_base": "embed_api_base",
         "embed_model": "embed_model",
