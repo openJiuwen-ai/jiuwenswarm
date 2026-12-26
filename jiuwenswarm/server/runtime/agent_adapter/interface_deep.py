@@ -203,6 +203,9 @@ from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
     is_jiuwen_builtin_memory,
     jiuwen_builtin_config_fingerprint,
 )
+from jiuwenswarm.agents.harness.common.rails.custom_subagent_tools_hook import (
+    set_custom_subagent_disallowed_tools,
+)
 from jiuwenswarm.agents.harness.common.rails.subagent_tool_activity_rail import (
     SubagentToolActivityRail,
 )
@@ -28144,7 +28147,7 @@ def _agent_def_to_subagent_config(
         description=agent_def.description,
     )
 
-    return SubAgentConfig(
+    config = SubAgentConfig(
         agent_card=card,
         system_prompt=agent_def.prompt,
         tools=tools,
@@ -28157,6 +28160,10 @@ def _agent_def_to_subagent_config(
         # Feeds the Web subagent panel's tool activity for custom agents (issue #8971).
         rails=[SubagentToolActivityRail()],
     )
+    # Wildcard tools are expanded after the parent's ability manager is ready;
+    # carry the definition's exclusions so both resolvers can apply them.
+    set_custom_subagent_disallowed_tools(config, agent_def.disallowed_tools)
+    return config
 
 
 def _load_custom_subagents(

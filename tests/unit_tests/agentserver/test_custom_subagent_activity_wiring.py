@@ -197,6 +197,18 @@ def test_custom_agent_all_declared_tools_disallowed_resolves_to_empty():
     parent.ability_manager.list.assert_not_called()
 
 
+def test_custom_agent_wildcard_honors_disallowed_tools():
+    spec = _agent_def_to_subagent_config(
+        _agent_definition("reviewer", tools=["*"], disallowed_tools=["Bash", "Grep"]),
+        MagicMock(),
+        "/tmp/workspace",
+    )
+
+    resolve_custom_subagent_tools(_parent_with_cards(_tool_cards()), spec)
+
+    assert sorted(tool.name for tool in spec.tools) == ["glob", "ls", "read_file"]
+
+
 def test_resolution_is_idempotent_for_already_resolved_tools():
     spec = _spec_with_tools(["Read"])
     parent = _parent_with_cards(_tool_cards())
@@ -264,6 +276,23 @@ def test_agent_tool_custom_agent_all_disallowed_tools_gets_no_tools(tmp_path):
         tool._create_sub_agent(agent_def, "session_custom_subagent_none")
 
     assert create_deep_agent.call_args.kwargs["tools"] == []
+
+
+def test_agent_tool_custom_agent_wildcard_honors_disallowed_tools(tmp_path):
+    parent_agent = _agent_tool_parent(tmp_path)
+    agent_def = _agent_definition("reviewer", tools=["*"], disallowed_tools=["Bash", "Grep"])
+    tool = AgentTool(MagicMock(), parent_agent, [agent_def])
+    with patch(
+        "openjiuwen.harness.factory.create_deep_agent",
+        return_value=MagicMock(),
+    ) as create_deep_agent:
+        tool._create_sub_agent(agent_def, "session_custom_reviewer_wildcard")
+
+    assert sorted(card.name for card in create_deep_agent.call_args.kwargs["tools"]) == [
+        "glob",
+        "ls",
+        "read_file",
+    ]
 
 
 @pytest.mark.asyncio
