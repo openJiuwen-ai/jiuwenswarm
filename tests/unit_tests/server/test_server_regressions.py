@@ -746,6 +746,62 @@ def test_reset_only_changes_existing_activation_fields(tmp_path):
     reset_harness_packages_state(path)
     assert path.read_bytes() == previous
 
+
+# --- video conversation event validation ---
+
+def _video_event_request(params: dict) -> AgentRequest:
+    return AgentRequest(
+        request_id="req-video",
+        channel_id="video_duplex",
+        user_id="u1",
+        params=params,
+    )
+
+def _patch_video_session_store(monkeypatch):
+    from jiuwenswarm.server.handlers import video_conversation
+
+    monkeypatch.setattr(video_conversation, "validate_session_id", lambda sid: sid)
+    monkeypatch.setattr(lifecycle, "guard", lambda session: None)
+    monkeypatch.setattr(
+        session_metadata, "get_session_metadata",
+        lambda *args, **kwargs: {"user_id": "u1", "title": "", "mode": "agent"},
+    )
+    monkeypatch.setattr(
+        history, "enqueue_history_commit",
+        lambda prepared, **kwargs: SimpleNamespace(done=lambda: True, exception=lambda: None),
+    )
+    captured = {}
+
+    def fake_prepare(**kwargs):
+        captured.update(kwargs)
+        return dict(kwargs)
+
+    monkeypatch.setattr(history, "prepare_history_record", fake_prepare)
+    return captured
+
+def test_video_conversation_rejects_bool_timestamp(monkeypatch):
+    from jiuwenswarm.server.handlers import video_conversation
+
+    _patch_video_session_store(monkeypatch)
+    request = _video_event_request({
+        "event_id": "evt-bool", "role": "user", "content": "hi",
+        "event_type": None, "timestamp": True,
+    })
+    with pytest.raises(ValueError):
+        video_conversation.append_video_conversation(request)
+
+def test_video_conversation_accepts_numeric_timestamp(monkeypatch):
+    from jiuwenswarm.server.handlers import video_conversation
+
+    captured = _patch_video_session_store(monkeypatch)
+    request = _video_event_request({
+        "event_id": "evt-num", "role": "user", "content": "hi",
+        "event_type": None, "timestamp": 1765000000.5,
+    })
+    video_conversation.append_video_conversation(request)
+    assert captured["timestamp"] == 1765000000.5
+    assert captured["role"] == "user"
+
 # --- from test_startup_logging_config.py ---
 
 def test_logging_section_and_cross_section_alias(tmp_path, monkeypatch):
