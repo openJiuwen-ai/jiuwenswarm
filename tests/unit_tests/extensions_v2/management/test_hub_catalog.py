@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import json
 import tempfile
+import zipfile
 from pathlib import Path
 from shutil import copytree
 from types import SimpleNamespace
@@ -34,6 +36,7 @@ from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
 from jiuwenswarm.server.runtime.marketplace.hub_asset_port import (
     HubAssetDetail,
     HubAssetSummary,
+    HubResolvedDownload,
 )
 from jiuwenswarm.server.runtime.marketplace.hub_asset_type_adapter import (
     get_hub_asset_type_contract,
@@ -436,6 +439,63 @@ async def test_hub_file_tree_and_content_use_the_skillhub_files_endpoint(
         "1.0.0",
         "README.md",
     )
+
+
+@pytest.mark.asyncio
+async def test_hub_file_content_falls_back_to_archive_for_binary_download(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.server.runtime import extension_package_manager as catalog
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(
+            "webui.login-demo/manifest.json",
+            json.dumps(
+                {"package_type": "extension", "name": "webui.login-demo"}
+            ),
+        )
+        archive.writestr(
+            "webui.login-demo/assets/avatar.png",
+            b"\x89PNG\r\n\x1a\n\x00\x01",
+        )
+    archive_body = buffer.getvalue()
+    port = _FilePort(None)
+
+    async def resolve_download(request):
+        return HubResolvedDownload(
+            kind=request.kind,
+            asset_id=request.asset_id,
+            version=request.version,
+            download_url="https://example.com/archive.zip",
+            checksum_sha256="a" * 64,
+            package_name="webui.login-demo",
+        )
+
+    class _Downloader:
+        async def download_bytes(self, artifact: HubResolvedDownload) -> bytes:
+            assert artifact.download_url == "https://example.com/archive.zip"
+            return archive_body
+
+    port.resolve_download = resolve_download
+    monkeypatch.setattr(hub_catalog, "query_system_plugin", _query(_hub_detail()))
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.marketplace.hub_extensions.create_default_hub_asset_port",
+        lambda: port,
+    )
+    monkeypatch.setattr(catalog, "create_package_hub_port", lambda kind: port)
+    monkeypatch.setattr(
+        catalog,
+        "_create_package_hub_downloader",
+        lambda kind, **kwargs: _Downloader(),
+    )
+
+    content = await hub_file_content(
+        "8c64541f99f540949a70d9d69ec08c92", "assets/avatar.png"
+    )
+
+    assert content["content"] is None
+    assert content["download_url"].startswith("data:application/octet-stream;base64,")
 
 
 @pytest.mark.asyncio

@@ -3230,6 +3230,14 @@ class TestListShowAndFileRead:
         pkg = seed_package(extension_workspace, AGENT_TEMPLATES, "alpha")
         (pkg / "README.md").write_text("body", encoding="utf-8")
         (pkg / "model.json").write_text("{}", encoding="utf-8")
+        assets = pkg / "assets"
+        assets.mkdir(parents=True)
+        (assets / "index.mjs").write_text("export default 1", encoding="utf-8")
+        (pkg / "settings.conf").write_text(
+            "api_key = sk-secret\nname = demo", encoding="utf-8"
+        )
+        (assets / "logo.bin").write_bytes(b"\x00\xff\xfe")
+        (pkg / ".env").write_text("SECRET=1", encoding="utf-8")
         tree = catalog.list_agent_template_files("alpha")
         paths = {n["path"] for n in tree}
         assert "README.md" in paths
@@ -3240,6 +3248,23 @@ class TestListShowAndFileRead:
         with pytest.raises((ValueError, RuntimeError)):
             catalog.read_agent_template_file("alpha", "../secret.txt")
         assert catalog.read_agent_template_file("alpha", "model.json")["content"] == "{}"
+        with pytest.raises((ValueError, RuntimeError)):
+            catalog.read_agent_template_file("alpha", ".env")
+        script = catalog.read_agent_template_file("alpha", "assets/index.mjs")
+        assert script["content"] is None
+        assert script["download_url"].startswith("data:text/plain;charset=utf-8;base64,")
+        assert base64.b64decode(script["download_url"].split(",", 1)[1]).decode(
+            "utf-8"
+        ) == "export default 1"
+        secret = catalog.read_agent_template_file("alpha", "settings.conf")
+        assert secret["content"] is None
+        assert secret["download_url"].startswith("data:text/plain;charset=utf-8;base64,")
+        decoded = base64.b64decode(secret["download_url"].split(",", 1)[1]).decode("utf-8")
+        assert "sk-secret" not in decoded
+        assert "name = demo" in decoded
+        binary = catalog.read_agent_template_file("alpha", "assets/logo.bin")
+        assert binary["content"] is None
+        assert binary["download_url"].startswith("/file-api/download?")
 
 
 class TestUpdateAndDeleteAgentTemplate:

@@ -1379,6 +1379,14 @@ async def test_remote_hub_expert_zip_preview_lists_nested_previewable_files(
                     b"\x00\x01",
                 )
                 archive.writestr(
+                    f"{artifact.package_name}/tools/settings.conf",
+                    "api_key = sk-hidden-secret\nname = demo",
+                )
+                archive.writestr(
+                    f"{artifact.package_name}/__pycache__/ignored.pyc",
+                    b"\x00\x01",
+                )
+                archive.writestr(
                     f"{artifact.package_name}/docs/guide.pdf",
                     b"%PDF-1.4",
                 )
@@ -1399,8 +1407,15 @@ async def test_remote_hub_expert_zip_preview_lists_nested_previewable_files(
     pdf_preview = await catalog.read_agent_template_file_with_hub(
         asset_id, "docs/guide.pdf", hub_port=hub, downloader=downloader
     )
+    binary_preview = await catalog.read_agent_template_file_with_hub(
+        asset_id, "tools/secret.bin", hub_port=hub, downloader=downloader
+    )
+    text_download = await catalog.read_agent_template_file_with_hub(
+        asset_id, "tools/settings.conf", hub_port=hub, downloader=downloader
+    )
 
     assert any(entry["path"] == "manifest.json" for entry in tree)
+    assert not any("__pycache__" in entry["path"] for entry in tree)
     persona = next(entry for entry in tree if entry["path"] == "persona/")
     assert any(child["path"] == "persona/sales.md" for child in persona["children"])
     assert preview["content"].startswith("# persona")
@@ -1408,6 +1423,17 @@ async def test_remote_hub_expert_zip_preview_lists_nested_previewable_files(
     assert "******" in preview["content"]
     assert pdf_preview["content"] is None
     assert pdf_preview["download_url"].startswith("data:application/pdf;base64,")
+    assert binary_preview["content"] is None
+    assert binary_preview["download_url"].startswith("data:application/octet-stream;base64,")
+    assert text_download["content"] is None
+    assert text_download["download_url"].startswith(
+        "data:text/plain;charset=utf-8;base64,"
+    )
+    decoded = base64.b64decode(text_download["download_url"].split(",", 1)[1]).decode(
+        "utf-8"
+    )
+    assert "sk-hidden-secret" not in decoded
+    assert "name = demo" in decoded
     assert downloader.calls == 1
     assert not (
         extension_workspace / "plugins" / "agent_templates" / "hub_preview"

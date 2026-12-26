@@ -129,29 +129,31 @@ export function FilePreviewContent({
           {labels.selectPrompt}
         </div>
       ) : null}
-      {selected && !selectedPreviewable ? (
+      {selected && !file && !selectedPreviewable ? (
         <div className="file-preview-state" data-testid={stateTestId} data-variant="unsupported">
           {labels.notPreviewable}
         </div>
       ) : null}
-      {selected && selectedPreviewable && file ? (
+      {selected && file ? (
         <>
           <header className="file-preview-content__header">
             <span className="file-preview-content__header-title" title={file.path} data-testid={`${testId}-title`}>
               {getPreviewFileLabel(file.path)}
             </span>
             <div className="file-preview-content__header-actions">
-              <button
-                type="button"
-                onClick={handleCopy}
-                disabled={status !== 'success' || !file.content}
-                aria-label={labels.copy}
-                title={labels.copy}
-                data-testid={`${testId}-copy-btn`}
-              >
-                <FileCopyIcon width={16} height={16} aria-hidden="true" />
-                {copyState === 'copied' ? labels.copied : copyState === 'failed' ? labels.copyFailed : null}
-              </button>
+              {selectedPreviewable ? (
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  disabled={status !== 'success' || !file.content}
+                  aria-label={labels.copy}
+                  title={labels.copy}
+                  data-testid={`${testId}-copy-btn`}
+                >
+                  <FileCopyIcon width={16} height={16} aria-hidden="true" />
+                  {copyState === 'copied' ? labels.copied : copyState === 'failed' ? labels.copyFailed : null}
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={handleDownload}
@@ -165,6 +167,11 @@ export function FilePreviewContent({
             </div>
           </header>
           <div className="file-preview-content__body" data-testid={`${testId}-body`}>
+            {!selectedPreviewable && status !== 'error' && (status !== 'loading' || showStaleContentDuringLoading) ? (
+              <div className="file-preview-state" data-testid={stateTestId} data-variant="unsupported">
+                {labels.notPreviewable}
+              </div>
+            ) : null}
             {status === 'loading' && !showStaleContentDuringLoading ? (
               <div className="file-preview-state" data-testid={stateTestId} data-variant="loading">
                 {labels.loading}
@@ -179,7 +186,10 @@ export function FilePreviewContent({
                 {errorText || labels.readError}
               </div>
             ) : null}
-            {(status === 'success' || showStaleContentDuringLoading) && file.content != null && isMarkdown ? (
+            {selectedPreviewable &&
+            (status === 'success' || showStaleContentDuringLoading) &&
+            file.content != null &&
+            isMarkdown ? (
               <article className="file-preview-markdown" data-testid={`${testId}-markdown`}>
                 {markdownParts.frontMatter ? (
                   <pre className="file-preview-markdown__frontmatter" data-testid={`${testId}-markdown-frontmatter`}>
@@ -193,17 +203,24 @@ export function FilePreviewContent({
                 />
               </article>
             ) : null}
-            {(status === 'success' || showStaleContentDuringLoading) && file.content != null && isPython ? (
+            {selectedPreviewable &&
+            (status === 'success' || showStaleContentDuringLoading) &&
+            file.content != null &&
+            isPython ? (
               <div className="file-preview-code-frame" data-testid={`${testId}-code`}>
                 <CodePreview content={file.content} name={getPreviewFileLabel(file.path)} />
               </div>
             ) : null}
-            {(status === 'success' || showStaleContentDuringLoading) && file.content != null && isJson ? (
+            {selectedPreviewable &&
+            (status === 'success' || showStaleContentDuringLoading) &&
+            file.content != null &&
+            isJson ? (
               <pre className="file-preview-code" data-testid={`${testId}-code`}>
                 {formattedContent || ' '}
               </pre>
             ) : null}
-            {(status === 'success' || showStaleContentDuringLoading) &&
+            {selectedPreviewable &&
+            (status === 'success' || showStaleContentDuringLoading) &&
             file.content != null &&
             !isMarkdown &&
             !isPython &&
@@ -212,12 +229,12 @@ export function FilePreviewContent({
                 {file.content || ' '}
               </pre>
             ) : null}
-            {status === 'success' && file.content == null && isImage && file.downloadUrl ? (
+            {selectedPreviewable && status === 'success' && file.content == null && isImage && file.downloadUrl ? (
               <div className="file-preview-image" data-testid={`${testId}-image`}>
                 <img src={file.downloadUrl} alt={getPreviewFileLabel(file.path)} />
               </div>
             ) : null}
-            {status === 'success' && file.content == null && isPdf && binaryPreviewUrl ? (
+            {selectedPreviewable && status === 'success' && file.content == null && isPdf && binaryPreviewUrl ? (
               <iframe
                 title={getPreviewFileLabel(file.path)}
                 src={binaryPreviewUrl}
@@ -225,7 +242,10 @@ export function FilePreviewContent({
                 data-testid={`${testId}-pdf`}
               />
             ) : null}
-            {status === 'success' && file.content == null && !((isImage || isPdf) && file.downloadUrl) ? (
+            {selectedPreviewable &&
+            status === 'success' &&
+            file.content == null &&
+            !((isImage || isPdf) && file.downloadUrl) ? (
               <div
                 className="file-preview-state"
                 data-testid={stateTestId}
