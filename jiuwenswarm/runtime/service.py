@@ -5471,6 +5471,20 @@ class AgentRuntime:
 
         manager = get_team_manager(request.channel_id)
         session_id = request.session_id or "default"
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if is_enterprise():
+            # Enterprise session-live forwards the round output without owning an
+            # execution. Probing interactive waiters would demote every chat to
+            # NONE, so the round loses its persistent busy owner and a short
+            # interaction handoff pushes is_processing=false early (#9035).
+            # Key on the persistent execution instead: the first real user chat
+            # becomes the persistent owner, and later chats act as follow-ups.
+            return (
+                TeamWaiterKind.NONE
+                if self._session_coordinator.has_active_persistent_team_owner(session_id)
+                else TeamWaiterKind.PERSISTENT
+            )
         return (
             TeamWaiterKind.NONE
             if manager.has_interactive_waiter(session_id)
