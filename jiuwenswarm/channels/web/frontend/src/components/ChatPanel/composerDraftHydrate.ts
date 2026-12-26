@@ -62,24 +62,15 @@ export function readComposerTextBefore(editor: HTMLElement, range: Range): strin
   return composerNodeText(beforeRange.cloneContents());
 }
 
-/**
- * Materialize selected Skill chips at the front of the outgoing message.
- *
- * Model-facing prompts use a stable ``skill marker + user query`` shape even
- * when the chip was inserted at the caret or recovered from a selected Skill
- * that the editor DOM did not render.
- */
+// Keep chips where the user inserted them. During IME composition the editor may
+// lack a selected chip, so prepend only selections without a position.
 export function materializeComposerSkills(
   content: string,
   selectedSkills: readonly string[],
 ): string {
   const skills = [...new Set(selectedSkills.map((name) => name.trim()).filter(Boolean))];
-  if (skills.length === 0) return content;
-  let remainder = content;
-  for (const skill of skills) {
-    remainder = remainder.split(`{{skill:${skill}}}`).join('');
-  }
-  return `${skills.map((skill) => `{{skill:${skill}}}`).join('')}${remainder}`;
+  const missing = skills.map((skill) => `{{skill:${skill}}}`).filter((marker) => !content.includes(marker));
+  return missing.join('') + content;
 }
 
 export function replaceComposerDraftText(editor: HTMLElement, text: string): void {
