@@ -218,6 +218,7 @@
     "test:cron-schedule-convert": "esbuild src/components/CronPanel/scheduleConvert.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/cron-schedule-convert/scheduleConvert.mjs && node --test tests/cronScheduleConvert.test.mjs",
     "test:cron-confirm-focus": "node --test tests/cronConfirmDialogFocus.test.mjs",
     "test:cron-schedule-editor": "node --test tests/cronScheduleEditor.test.mjs",
+    "test:cron-final-speech": "node --test tests/cronFinalSpeech.test.mjs",
     "test:skill-graph-layout": "tsc src/components/SkillGraphPanel/skillGraphLayout.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/skill-graph-layout --skipLibCheck --noEmitOnError && node --test tests/skillGraphLayout.test.mjs",
     "test:skill-graph-polling": "tsc src/components/SkillGraphPanel/skillGraphPolling.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/skill-graph-polling --skipLibCheck --noEmitOnError && node --test tests/skillGraphPolling.test.mjs",
     "test:personal-context-date-range": "node --test tests/personalContextAddContentDateRange.test.mjs",
