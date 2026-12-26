@@ -683,7 +683,26 @@ network:
 
 ## Lite runtime
 
-Commands and file operations in one Lite sandbox can overlap up to the engine's `max_concurrent` limit. They share a workspace. Callers must order conflicting writes. Stop and cleanup cancel all outstanding calls. Unconfirmed engine cleanup blocks workspace reuse.
+Lite schedules concurrent commands through the engine's existing `max_concurrent` limit.
+Within one sandbox, `read_file` calls on the same normalized path can overlap.
+A `write_file` call takes an exclusive turn on that path. Later readers wait
+behind queued writers. Unrelated paths proceed independently. Callers waiting
+for file access use no engine slots and are cancelled by stop or cleanup.
+
+For regular files, `write_file` stages the full payload in the target directory
+and publishes it with an atomic rename. This requires a writable parent directory.
+A short upload or failed replacement leaves the previous version intact. Existing
+owner, group and ordinary permission bits are retained unless an explicit mode
+overrides the permissions. Symlinks at the destination, multiply linked files,
+special files and non-replaceable mounts fail instead of falling back to truncation.
+Only ordinary mode bits (0000–0777) are accepted. On Linux, a POSIX access ACL
+on the destination or staging file prevents replacement. Extended attributes
+are not copied. A forced kill may leave a staging file. Unconfirmed engine cleanup blocks workspace reuse.
+
+This ordering covers only those two APIs in the same Lite runtime and sandbox.
+Commands, directory listings, aliases through other mounts or symlinked parents,
+and other processes are outside it. The last successful replacement wins.
+Coordinate read-modify-write sequences and conflicting commands in the caller.
 
 The default `process` runtime keeps one long-lived daemon per sandbox and runs
 background commands as additional child processes. The optional `lite` runtime
