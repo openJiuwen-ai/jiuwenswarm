@@ -2501,8 +2501,14 @@ def test_publish_lock_timeout_keeps_overlay_and_completes_after_lock_release(tmp
             fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
         finally:
             holder.close()
-        await svc.wait_idle(timeout=8.0)
+        deadline = time.monotonic() + 8.0
         final = svc.get_publish_summary(ASSET_KIND_SKILL, "locked")
+        while time.monotonic() < deadline:
+            final = svc.get_publish_summary(ASSET_KIND_SKILL, "locked")
+            if final is not None and final.get("scan_status") == "passed":
+                break
+            await asyncio.sleep(0.05)
+        await svc.wait_idle(timeout=3.0)
         record = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "locked@1.0.0")
         return mid, final, record
 
@@ -2737,3 +2743,191 @@ def test_publish_same_token_terminal_cleanup_keeps_artifact_needed_by_other_vers
     assert v1 is not None and v1["status"] == "passed" and v1["superseded"] is True
     assert v2 is not None and v2["status"] == "failed" and not v2.get("retry_exhausted")
     assert artifact_exists, "v1 terminal cleanup must not delete bytes v2 needs for retry"
+
+
+def test_deferred_worker_slow_write_cannot_drop_newer_republish_same_key(tmp_path: Path, monkeypatch):
+    import fcntl
+    import threading
+
+    scanned: list[bytes] = []
+
+    def scanner(_asset, artifact_bytes, *_a):
+        with zipfile.ZipFile(io.BytesIO(artifact_bytes)) as zf:
+            content = zf.read("SKILL.md")
+        scanned.append(content)
+        return _clean_payload(f"ok-{content.decode()}")
+
+    cfg = _cfg(publish_placeholder_timeout_seconds=0.05, max_inflight_scans=4)
+    svc = _service(tmp_path, [], scanner, cfg=cfg)
+    original = svc._ensure_publish_placeholder
+    token_a = "a" * 64
+    token_b = "b" * 64
+    attempts: dict[str, int] = {}
+    a_holding = threading.Event()
+    release_a = threading.Event()
+    a_done = threading.Event()
+    allow_b = threading.Event()
+    lock_path = svc.ledger.lock_path
+
+    def fake_placeholder(pseudo, fields, pending_fields, *, timeout=30.0):
+        token = str(fields.get("source_artifact_sha256") or "")
+        count = attempts.get(token, 0) + 1
+        attempts[token] = count
+        if token == token_a:
+            if count == 1:
+                return mod.PUBLISH_BEGIN_TIMEOUT
+            # Slow ledger write: hold the real cross-process lock while the
+            # same-key republish B arrives and defers its own entry.
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            holder = lock_path.open("a+", encoding="utf-8")
+            fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+            a_holding.set()
+            try:
+                release_a.wait(3.0)
+            finally:
+                try:
+                    fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
+                finally:
+                    holder.close()
+            try:
+                return original(pseudo, fields, pending_fields, timeout=timeout)
+            finally:
+                a_done.set()
+        if token == token_b:
+            if count == 1:
+                return mod.PUBLISH_BEGIN_TIMEOUT
+            allow_b.wait(3.0)
+            return original(pseudo, fields, pending_fields, timeout=timeout)
+        return original(pseudo, fields, pending_fields, timeout=timeout)
+
+    monkeypatch.setattr(svc, "_ensure_publish_placeholder", fake_placeholder)
+    key = svc.ledger._key(ASSET_KIND_SKILL, "publish", "race@1.0.0")
+
+    async def run():
+        await svc.enqueue_publish_artifact_scan(
+            asset_kind=ASSET_KIND_SKILL,
+            asset_id="race@1.0.0",
+            name="race",
+            artifact_bytes=_make_zip({"SKILL.md": b"A"}),
+            source_artifact_sha256=token_a,
+            version="1.0.0",
+        )
+        assert await asyncio.to_thread(a_holding.wait, 3.0)
+        entry_a = svc._deferred_publish.get(key)
+        assert entry_a is not None
+        await svc.enqueue_publish_artifact_scan(
+            asset_kind=ASSET_KIND_SKILL,
+            asset_id="race@1.0.0",
+            name="race",
+            artifact_bytes=_make_zip({"SKILL.md": b"B"}),
+            source_artifact_sha256=token_b,
+            version="1.0.1",
+        )
+        deadline = time.monotonic() + 3.0
+        entry_b = None
+        while time.monotonic() < deadline:
+            candidate = svc._deferred_publish.get(key)
+            if (
+                isinstance(candidate, dict)
+                and candidate is not entry_a
+                and str(candidate.get("fields", {}).get("source_artifact_sha256") or "") == token_b
+            ):
+                entry_b = candidate
+                break
+            await asyncio.sleep(0.02)
+        assert entry_b is not None, "B should defer while A's slow write holds the ledger lock"
+        assert svc.get_publish_summary(ASSET_KIND_SKILL, "race")["scan_status"] == "pending"
+        release_a.set()
+        assert await asyncio.to_thread(a_done.wait, 3.0)
+        # Old worker A returned OK while E2 (B) is the current deferred entry.
+        await asyncio.sleep(0.1)
+        assert svc._deferred_publish.get(key) is entry_b, "old worker must not pop newer deferred entry"
+        mid = svc.get_publish_summary(ASSET_KIND_SKILL, "race")
+        assert mid is not None and mid["scan_status"] == "pending"
+        assert scanned == [], "old request A must not be scanned"
+        allow_b.set()
+        deadline = time.monotonic() + 5.0
+        final = svc.get_publish_summary(ASSET_KIND_SKILL, "race")
+        while time.monotonic() < deadline:
+            final = svc.get_publish_summary(ASSET_KIND_SKILL, "race")
+            if final is not None and final.get("scan_status") == "passed":
+                break
+            await asyncio.sleep(0.03)
+        await svc.wait_idle(timeout=3.0)
+        return final
+
+    final = asyncio.run(run())
+    assert scanned == [b"B"], f"expected only newer B scanned, got {scanned!r}"
+    assert final is not None and final["audit_ref"] == "ok-B"
+    record = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "race@1.0.0")
+    assert record is not None and record["source_artifact_sha256"] == token_b
+    assert record["status"] == "passed" and record["superseded"] is False
+    overlay_entry = svc._publish_pending_overlay.get(key)
+    assert overlay_entry is None
+
+
+def test_abandoned_failed_overlay_is_persisted_and_cleared_on_periodic_reconcile(tmp_path: Path):
+    svc = _service(tmp_path, [], lambda *_: _clean_payload(), cfg=_cfg())
+    pseudo = DiscoveredAsset(
+        asset_kind=ASSET_KIND_SKILL,
+        root_id="publish",
+        asset_id="stuck@1.0.0",
+        name="stuck",
+        path=Path("stuck"),
+        scan_profile=mod.PROFILE_SKILL_V1,
+        target_kind="skill",
+    )
+    fields = svc._publish_fields(pseudo, "e" * 64, version="1.0.0")
+    fields["publish_requested_at_ts"] = time.time()
+    fields["publish_request_seq"] = mod._next_publish_seq()
+    fields["publish_request_id"] = "abandoned-request"
+    key = svc.ledger._key(ASSET_KIND_SKILL, "publish", "stuck@1.0.0")
+    svc._mark_publish_overlay_failed(
+        pseudo, fields, svc.config(), reason="publish_artifact_lock_timeout"
+    )
+    assert key in svc._publish_overlay_keep
+    asyncio.run(svc.reconcile("periodic", wait=True))
+    assert key not in svc._publish_pending_overlay
+    assert key not in svc._publish_overlay_keep
+    record = svc.ledger.get_record(ASSET_KIND_SKILL, "publish", "stuck@1.0.0")
+    assert record is not None
+    assert record["status"] == "failed"
+    assert record["scan_reason"] == "publish_artifact_lock_timeout"
+    assert record["retry_exhausted"] is True
+
+
+def test_mcp_attach_scan_fields_slim_list_keeps_detail_risks(tmp_path: Path, monkeypatch):
+    from jiuwenswarm.server.runtime.mcp import registry
+
+    svc = _service(tmp_path, [], lambda *_: _clean_payload(), cfg=_cfg())
+    svc.ledger.upsert_record(
+        ASSET_KIND_AGENT_MCP,
+        "mcp.local",
+        "risky-mcp",
+        {
+            "name": "risky-mcp",
+            "status": "finding_present",
+            "scan_reason": "risk_info_observed",
+            "risk_level": "medium",
+            "coverage_level": "partial",
+            "scanner_source": "rest",
+            "scan_profile": mod.PROFILE_PACKAGE_GENERIC_V1,
+            "audit_ref": "scan-1",
+            "findings_summary": {
+                "count": 1,
+                "by_severity": {"medium": 1},
+                "risks": [{"rule_id": "R1", "severity": "medium"}],
+            },
+        },
+    )
+    set_scan_service(svc)
+    try:
+        detail = {"name": "risky-mcp"}
+        registry._attach_mcp_scan_fields(detail, "risky-mcp", include_risks=True)
+        assert detail["scan"]["findings_summary"]["risks"]
+        listed = {"name": "risky-mcp"}
+        registry._attach_mcp_scan_fields(listed, "risky-mcp", include_risks=False)
+        assert "risks" not in listed["scan"]["findings_summary"]
+        assert listed["scan"]["findings_summary"]["count"] == 1
+    finally:
+        set_scan_service(None)

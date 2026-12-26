@@ -430,6 +430,8 @@ def _build_summary(
     meta: dict[str, Any],
     connected_names: set[str],
     connecting_names: set[str] | None = None,
+    *,
+    include_scan_risks: bool = False,
 ) -> dict[str, Any]:
     integration_type = package.integration_type
     bundled = _bundled_skill_names(package)
@@ -499,12 +501,18 @@ def _build_summary(
         # 连接状态用 connection_state 单字段表达；会话级启用走 chat.send 的
         # ``mcp`` 字段（非持久 flag），不在此返回 enabled/connected 冗余字段。
     }
-    _attach_mcp_scan_fields(data, name, root_ids=(root_id,))
+    _attach_mcp_scan_fields(
+        data, name, root_ids=(root_id,), include_risks=include_scan_risks
+    )
     return data
 
 
 def _attach_mcp_scan_fields(
-    payload: dict[str, Any], asset_id: str, *, root_ids: tuple[str, ...] | None = None
+    payload: dict[str, Any],
+    asset_id: str,
+    *,
+    root_ids: tuple[str, ...] | None = None,
+    include_risks: bool = True,
 ) -> dict[str, Any]:
     if not isinstance(payload, dict) or "scan" in payload:
         return payload
@@ -520,8 +528,11 @@ def _attach_mcp_scan_fields(
             ASSET_KIND_AGENT_MCP,
             asset_id,
             root_ids=root_ids or ("mcp.local", "mcp.hub", "mcp.builtin"),
+            include_risks=include_risks,
         )
-        attach_publish_scan_fields(payload, ASSET_KIND_AGENT_MCP, asset_id)
+        attach_publish_scan_fields(
+            payload, ASSET_KIND_AGENT_MCP, asset_id, include_risks=include_risks
+        )
     except Exception:  # noqa: BLE001 - scan metadata must never break MCP APIs
         logger.debug("[mcp.registry] attach asset scan fields failed", exc_info=True)
     return payload
@@ -543,7 +554,9 @@ def _build_detail(
     connected_names: set[str],
     connecting_names: set[str] | None = None,
 ) -> dict[str, Any] | None:
-    summary = _build_summary(name, package, meta, connected_names, connecting_names)
+    summary = _build_summary(
+        name, package, meta, connected_names, connecting_names, include_scan_risks=True
+    )
     mcp_spec = _mask_mcp_spec(package.server_config or {})
     cli_present = package.integration_type == "cli"
     # skills: full {name, description} list (bundled_skills is just names).
@@ -699,7 +712,12 @@ def list_marketplace_mcps(mcp_filter: str = "builtin") -> list[dict[str, Any]]:
                     "tags": [],
                     "tags_i18n": [],
                 })
-                _attach_mcp_scan_fields(out[-1], name, root_ids=("mcp.local", "mcp.hub", "mcp.builtin"))
+                _attach_mcp_scan_fields(
+                    out[-1],
+                    name,
+                    root_ids=("mcp.local", "mcp.hub", "mcp.builtin"),
+                    include_risks=False,
+                )
                 seen_names.add(name)
         except Exception as exc:  # noqa: BLE001
             logger.debug("[mcp.registry] custom MCP list append failed: %s", exc)
