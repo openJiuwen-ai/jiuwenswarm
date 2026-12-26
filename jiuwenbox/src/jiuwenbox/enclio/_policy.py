@@ -1,15 +1,19 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Public inputs and bounded, pure policy compilation."""
 
+import enum
 import json
 import math
 import os
 import posixpath
+import pwd
 import re
-import ipaddress
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
+
+from pydantic import BaseModel
 
 from jiuwenbox.models.policy import BindMount, CgroupPolicy, FilesystemPolicy, ProcessPolicy, SyscallPolicy
 from jiuwenbox.server.runtime.errors import PolicyValidationError
@@ -17,20 +21,22 @@ from jiuwenbox.supervisor.daemon_ipc import MAX_HEADER_BYTES, MAX_STDIN_BYTES
 from jiuwenbox.supervisor.posix_id import resolve_posix_id
 
 from ._address import endpoint
+from ._protocol import (
+    CgroupLimits,
+    EgressRules,
+    PROXY_ENV,
+    PROXY_URL,
+    _MAX_RULE_ENTRIES,
+    _MAX_RULES_JSON_BYTES,
+    _validate_egress_rules,
+)
 
 Kind = Literal["directory", "file"]
 Mode = Literal["ro", "rw"]
 RUNTIME_LINKS = {"/bin": "usr/bin", "/sbin": "usr/sbin", "/lib": "usr/lib", "/lib64": "usr/lib64"}
-PROXY_URL = "http://127.0.0.1:18080"
-PROXY_ENV = {
-    "http_proxy": PROXY_URL, "https_proxy": PROXY_URL,
-    "all_proxy": "socks5h://127.0.0.1:18080", "no_proxy": "",
-}
 _ENV_KEY = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*")
-
-# Budget for the egress rule snapshot: total IP/port entries and serialized size.
-_MAX_RULE_ENTRIES = 4096
-_MAX_RULES_JSON_BYTES = 256 * 1024
+_MAX_POLICY_KEY_BYTES = 512 * 1024
+_MAX_POLICY_KEY_DEPTH = 12
 
 
 @dataclass(frozen=True)
@@ -46,88 +52,6 @@ class Endpoint:
     kind: Literal["dns", "ip"]
     address: str
     port: int
-
-
-@dataclass(frozen=True)
-class EgressRules:
-    """Immutable Process-compatible egress rule snapshot.
-
-    Carries the resolved ``ResolvedNetworkRules`` output in a serializable,
-    frozen form. Empty collections are valid (e.g. ``default_deny=True`` with
-    all lists empty means "deny all"). The proxy applies the §3 contract
-    (port check → TCP 53 exception → blocked IPs → default → allowed IPs) to
-    each candidate numeric address after the existing public-IP safety check.
-    """
-
-    default_deny: bool = False
-    allowed_ips: tuple[str, ...] = ()
-    blocked_ips: tuple[str, ...] = ()
-    allowed_ports: tuple[int, ...] = ()
-    blocked_ports: tuple[int, ...] = ()
-
-    def to_json(self) -> str:
-        return json.dumps({
-            "default_deny": self.default_deny,
-            "allowed_ips": list(self.allowed_ips),
-            "blocked_ips": list(self.blocked_ips),
-            "allowed_ports": list(self.allowed_ports),
-            "blocked_ports": list(self.blocked_ports),
-        }, sort_keys=True)
-
-    @classmethod
-    def from_json(cls, data: str) -> "EgressRules":
-        """Reconstruct a rule snapshot from its JSON encoding.
-
-        Accepts only the object shape produced by ``to_json``; any structural
-        deviation (missing keys, wrong types, non-integer ports, invalid
-        CIDR/IP entries, or rule-budget overflow) is rejected so a corrupted
-        or truncated snapshot cannot loosen egress. This mirrors the
-        compile-time checks in :func:`_validate_egress_rules` so the proxy
-        rejects an invalid snapshot at startup before any connection.
-        """
-        obj = json.loads(data)
-        if not isinstance(obj, dict):
-            raise ValueError("invalid_rules_json")
-        if set(obj.keys()) != {"default_deny", "allowed_ips", "blocked_ips",
-                                "allowed_ports", "blocked_ports"}:
-            raise ValueError("invalid_rules_json")
-        if not isinstance(obj["default_deny"], bool):
-            raise ValueError("invalid_rules_json")
-        for key in ("allowed_ips", "blocked_ips"):
-            raw = obj[key]
-            if not isinstance(raw, list) or any(not isinstance(v, str) for v in raw):
-                raise ValueError("invalid_rules_json")
-            # Validate every IP/CIDR entry at deserialization so an invalid
-            # entry is rejected at proxy startup, not silently skipped by
-            # _ip_matches at connection time.
-            for entry in raw:
-                try:
-                    ipaddress.ip_network(entry, strict=False)
-                except ValueError as exc:
-                    raise ValueError("invalid_rules_json") from exc
-        for key in ("allowed_ports", "blocked_ports"):
-            raw = obj[key]
-            if not isinstance(raw, list):
-                raise ValueError("invalid_rules_json")
-            for port in raw:
-                if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
-                    raise ValueError("invalid_rules_json")
-        # Rule-budget check: total entries must not exceed the limit so
-        # a corrupted or oversized snapshot cannot loosen egress.
-        total = (len(obj["allowed_ips"]) + len(obj["blocked_ips"])
-                 + len(obj["allowed_ports"]) + len(obj["blocked_ports"]))
-        if total > _MAX_RULE_ENTRIES:
-            raise ValueError("invalid_rules_json")
-        encoded = data.encode()
-        if len(encoded) > _MAX_RULES_JSON_BYTES:
-            raise ValueError("invalid_rules_json")
-        return cls(
-            default_deny=obj["default_deny"],
-            allowed_ips=tuple(obj["allowed_ips"]),
-            blocked_ips=tuple(obj["blocked_ips"]),
-            allowed_ports=tuple(obj["allowed_ports"]),
-            blocked_ports=tuple(obj["blocked_ports"]),
-        )
 
 
 @dataclass(frozen=True)
@@ -197,12 +121,12 @@ class RunResult:
 
 
 @dataclass(frozen=True)
-class Plan:
+class CompiledPlan:
     cwd: str
     mode: str
     endpoints: tuple[tuple[str, str, int], ...]
     syscall_json: str
-    limits_json: str
+    limits: CgroupLimits
     filesystem_json: str
     environment: tuple[tuple[str, str], ...]
     identity: tuple[int, int]
@@ -210,6 +134,15 @@ class Plan:
     # when the plan uses the legacy exact-endpoint whitelist (direct engine
     # callers, E22) or a non-isolated mode.
     rules_json: str = ""
+
+    @property
+    def limits_json(self) -> str:
+        """Compatibility view for callers expecting serialized cgroup limits."""
+        return json.dumps(self.limits.to_dict(), sort_keys=True)
+
+
+# Backwards-compatible internal alias.
+Plan = CompiledPlan
 
 
 def absolute(path: str) -> str:
@@ -288,6 +221,47 @@ def snapshot_deployment(config: Deployment, package_root: str) -> dict:
     }
 
 
+def _bootstrap_fallback_tempdir() -> str:
+    """Resolve the POSIX default tempdir under BOOTSTRAP_ENV (no TMPDIR/TEMP/TMP)."""
+    from jiuwenbox.server.workspace import _writable_directory
+
+    for candidate in ("/tmp", "/var/tmp", "/usr/tmp"):
+        if _writable_directory(Path(candidate)):
+            return candidate
+    return "/tmp"
+
+
+def _bootstrap_reserved_roots() -> tuple[str, ...]:
+    """Compute reserved state roots resolved under BOOTSTRAP_ENV without mkdir.
+
+    BOOTSTRAP_ENV strips HOME, TMPDIR, and JIUWENBOX_HOME. Resolve strictly
+    from pwd.getpwuid(geteuid()) (never Engine's HOME) and POSIX fallback
+    tempdirs ("/tmp", "/var/tmp", "/usr/tmp") without reading Engine's TMPDIR
+    or tempfile.tempdir cache.
+    """
+    from jiuwenbox.server.workspace import _writable_directory
+
+    euid = os.geteuid()
+    roots: list[str] = []
+    try:
+        home = Path(pwd.getpwuid(euid).pw_dir)
+    except KeyError:
+        home = None
+    if home is not None:
+        candidate = home / ".jiuwenbox"
+        try:
+            if candidate.exists() or candidate.is_symlink():
+                if _writable_directory(candidate):
+                    roots.append(str(candidate))
+            elif _writable_directory(home):
+                roots.append(str(candidate))
+        except OSError:
+            pass
+    if not roots:
+        roots.append(str(Path(_bootstrap_fallback_tempdir()) / f"jiuwenbox-state-{euid}"))
+    return tuple(roots)
+
+
 def validate_filesystem(filesystem: FilesystemPolicy) -> None:
     # Service-managed storage paths belong to the caller's environment.
     # Import lazily so policy lookup is only performed when validation is needed.
@@ -307,6 +281,20 @@ def validate_filesystem(filesystem: FilesystemPolicy) -> None:
         *(row if isinstance(row, str) else row.path for row in (*filesystem.directories, *filesystem.files)),
         *(row.sandbox_path for row in (*filesystem.bind_mounts, *bulk_binds, *filesystem.device)),
     ]
+    host_paths = [
+        *(row.host_path for row in (*filesystem.bind_mounts, *bulk_binds, *filesystem.device)),
+    ]
+    # Also reject paths under the default BOOTSTRAP_ENV state root so moving
+    # build_mounts() from Supervisor to Engine never relaxes reserved-path checks
+    # when Engine runs with an explicit JIUWENBOX_HOME override.
+    bootstrap_roots = tuple(posixpath.normpath(root) for root in _bootstrap_reserved_roots())
+    for path in (*targets, *host_paths):
+        normalized = posixpath.normpath("/" + path.lstrip("/")) if path.startswith("/") else path
+        if any(under(normalized, root) for root in bootstrap_roots):
+            raise PolicyValidationError(
+                f"Policy cannot directly reference '{path}'; this path is reserved "
+                "for server-managed backing storage"
+            )
     for target in targets:
         # Lexical aliases must not bypass Lite's trusted launcher boundary.
         normalized = posixpath.normpath("/" + target.lstrip("/"))
@@ -314,51 +302,276 @@ def validate_filesystem(filesystem: FilesystemPolicy) -> None:
             raise ValueError("reserved_sandbox_path")
 
 
-def _validate_egress_rules(rules: EgressRules) -> str:
-    """Validate port values, IP/CIDR format and budget, returning the JSON encoding."""
-    for port in (*rules.allowed_ports, *rules.blocked_ports):
-        if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
-            raise ValueError("invalid_network_rules")
-    for ip in (*rules.allowed_ips, *rules.blocked_ips):
+class _UncacheablePolicy(Exception):
+    """Sentinel raised when a policy input cannot be canonically snapshotted."""
+
+
+def _snapshot_value(value: object, depth: int = 0) -> tuple[object, object]:
+    """Build an independent plain copy and a type-preserving canonical key in one pass."""
+    if depth > _MAX_POLICY_KEY_DEPTH:
+        raise _UncacheablePolicy()
+    if value is None:
+        return None, ["N"]
+    if isinstance(value, enum.Enum):
+        _, canonical_inner = _snapshot_value(value.value, depth + 1)
+        return value, ["E", type(value).__qualname__, canonical_inner]
+    if isinstance(value, bool):
+        return value, ["B", value]
+    if isinstance(value, int):
+        return value, ["I", value]
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise _UncacheablePolicy()
+        return value, ["F", value]
+    if isinstance(value, str):
+        return value, ["S", value]
+    if isinstance(value, list):
+        plain_items = []
+        canon_items = []
+        for item in value:
+            p_item, c_item = _snapshot_value(item, depth + 1)
+            plain_items.append(p_item)
+            canon_items.append(c_item)
+        return plain_items, ["L", canon_items]
+    if isinstance(value, tuple):
+        plain_items = []
+        canon_items = []
+        for item in value:
+            p_item, c_item = _snapshot_value(item, depth + 1)
+            plain_items.append(p_item)
+            canon_items.append(c_item)
+        return tuple(plain_items), ["T", canon_items]
+    if isinstance(value, Mount):
+        p_src, c_src = _snapshot_value(value.source, depth + 1)
+        p_dst, c_dst = _snapshot_value(value.target, depth + 1)
+        p_kind, c_kind = _snapshot_value(value.kind, depth + 1)
+        p_mode, c_mode = _snapshot_value(value.mode, depth + 1)
+        return Mount(p_src, p_dst, p_kind, p_mode), ["Mount", c_src, c_dst, c_kind, c_mode]
+    if isinstance(value, Endpoint):
+        p_kind, c_kind = _snapshot_value(value.kind, depth + 1)
+        p_addr, c_addr = _snapshot_value(value.address, depth + 1)
+        p_port, c_port = _snapshot_value(value.port, depth + 1)
+        return Endpoint(p_kind, p_addr, p_port), ["Endpoint", c_kind, c_addr, c_port]
+    if isinstance(value, EgressRules):
+        p_dd, c_dd = _snapshot_value(value.default_deny, depth + 1)
+        p_ai, c_ai = _snapshot_value(value.allowed_ips, depth + 1)
+        p_bi, c_bi = _snapshot_value(value.blocked_ips, depth + 1)
+        p_ap, c_ap = _snapshot_value(value.allowed_ports, depth + 1)
+        p_bp, c_bp = _snapshot_value(value.blocked_ports, depth + 1)
+        return EgressRules(p_dd, p_ai, p_bi, p_ap, p_bp), ["EgressRules", c_dd, c_ai, c_bi, c_ap, c_bp]
+    if isinstance(value, Network):
+        p_mode, c_mode = _snapshot_value(value.mode, depth + 1)
+        p_eps, c_eps = _snapshot_value(value.endpoints, depth + 1)
+        p_rules, c_rules = _snapshot_value(value.rules, depth + 1)
+        return Network(p_mode, p_eps, p_rules), ["Network", c_mode, c_eps, c_rules]
+    if isinstance(value, BaseModel):
+        extra = getattr(value, "__pydantic_extra__", None)
+        if extra:
+            raise _UncacheablePolicy()
+        raw = value.__dict__
+        plain_dict: dict[str, object] = {}
+        canon_fields = []
+        for name in sorted(type(value).model_fields):
+            if name in raw:
+                p_val, c_val = _snapshot_value(raw[name], depth + 1)
+                plain_dict[name] = p_val
+                canon_fields.append([name, c_val])
+        return plain_dict, ["M", type(value).__qualname__, canon_fields]
+    if isinstance(value, Mapping):
+        if len(value) > 2048:
+            raise _UncacheablePolicy()
+        plain_dict = {}
+        canon_pairs = []
+        for k, v in value.items():
+            if not isinstance(k, str):
+                raise _UncacheablePolicy()
+            p_val, c_val = _snapshot_value(v, depth + 1)
+            plain_dict[k] = p_val
+            canon_pairs.append([k, c_val])
+        canon_pairs.sort(key=lambda item: item[0])
+        return plain_dict, ["D", canon_pairs]
+    raise _UncacheablePolicy()
+
+
+def _resolve_process_identity_from_data(
+    process_data: dict[str, object] | None, deployment: dict,
+) -> tuple[int, int]:
+    if process_data is None:
+        return (deployment["uid"], deployment["gid"])
+    user = process_data.get("run_as_user")
+    group = process_data.get("run_as_group")
+    if not isinstance(user, str) or not isinstance(group, str):
+        raise _UncacheablePolicy()
+    resolved = []
+    for value, kind in ((user, "user"), (group, "group")):
         try:
-            ipaddress.ip_network(ip, strict=False)
-        except ValueError as exc:
-            raise ValueError("invalid_network_rules") from exc
-    total = (len(rules.allowed_ips) + len(rules.blocked_ips)
-             + len(rules.allowed_ports) + len(rules.blocked_ports))
-    if total > _MAX_RULE_ENTRIES:
-        raise ValueError("invalid_network_rules")
-    encoded = rules.to_json()
-    if len(encoded.encode()) > _MAX_RULES_JSON_BYTES:
-        raise ValueError("invalid_network_rules")
-    return encoded
+            resolved.append(resolve_posix_id(value, kind=kind))
+        except ValueError:
+            # Match ProcessRuntime's unresolved identity fallback.
+            resolved.append(65534)
+    return (resolved[0], resolved[1])
 
 
-def compile_plan(policy: SandboxPolicy, deployment: dict) -> Plan:
-    mode = policy.network.mode
+@dataclass(frozen=True)
+class PolicySnapshot:
+    """Single-pass independent snapshot shared by cache key lookup and compilation."""
+
+    key: bytes | None
+    policy: SandboxPolicy
+    mounts: tuple[Mount, ...] | None = None
+    default_cwd: str | None = None
+    network: Network | None = None
+    filesystem_data: dict[str, object] | None = None
+    syscall_data: dict[str, object] | None = None
+    limits_data: dict[str, object] | None = None
+    environment: tuple[tuple[str, str], ...] | None = None
+    process_data: dict[str, object] | None = None
+    resolved_identity: tuple[int, int] | None = None
+
+
+def _contains_dynamic_path_markers(value: object) -> bool:
+    """Return True if any string inside a mount/filesystem structure contains '$' or '~'."""
+    if isinstance(value, str):
+        return "$" in value or "~" in value
+    if isinstance(value, Mount):
+        return _contains_dynamic_path_markers(value.source) or _contains_dynamic_path_markers(value.target)
+    if isinstance(value, (list, tuple)):
+        return any(_contains_dynamic_path_markers(item) for item in value)
+    if isinstance(value, dict):
+        return any(_contains_dynamic_path_markers(v) for v in value.values())
+    return False
+
+
+def snapshot_policy(policy: SandboxPolicy, deployment: dict) -> PolicySnapshot:
+    """Capture an independent policy snapshot and content key in a single pass.
+
+    Both cache lookup and plan compilation consume this snapshot so UID/GID
+    resolution and mutable nested fields cannot diverge between key and plan.
+    """
+    if not isinstance(policy, SandboxPolicy):
+        return PolicySnapshot(key=None, policy=policy)
+    try:
+        if not isinstance(policy.network, Network):
+            return PolicySnapshot(key=None, policy=policy)
+        if isinstance(policy.network.endpoints, (tuple, list)) and len(policy.network.endpoints) > 256:
+            return PolicySnapshot(key=None, policy=policy)
+        if isinstance(policy.network.rules, EgressRules):
+            rules = policy.network.rules
+            rule_lists = (
+                rules.allowed_ips,
+                rules.blocked_ips,
+                rules.allowed_ports,
+                rules.blocked_ports,
+            )
+            if all(isinstance(seq, (tuple, list)) for seq in rule_lists):
+                total = sum(len(seq) for seq in rule_lists)
+                if total > _MAX_RULE_ENTRIES:
+                    return PolicySnapshot(key=None, policy=policy)
+        if isinstance(policy.mounts, (tuple, list)) and len(policy.mounts) > 128:
+            return PolicySnapshot(key=None, policy=policy)
+        if not isinstance(policy.syscall, SyscallPolicy) or not isinstance(policy.limits, CgroupPolicy):
+            return PolicySnapshot(key=None, policy=policy)
+        if policy.filesystem_policy is not None and not isinstance(policy.filesystem_policy, FilesystemPolicy):
+            return PolicySnapshot(key=None, policy=policy)
+        if policy.process is not None and not isinstance(policy.process, ProcessPolicy):
+            return PolicySnapshot(key=None, policy=policy)
+
+        _, c_dep_uid = _snapshot_value(deployment["uid"])
+        _, c_dep_gid = _snapshot_value(deployment["gid"])
+        _, c_dep_host = _snapshot_value(deployment["allow_host_network"])
+        _, c_dep_backing = _snapshot_value(deployment["backing_root"])
+        _, c_dep_runtime = _snapshot_value(deployment["runtime"])
+
+        p_mounts, c_mounts = _snapshot_value(policy.mounts)
+        p_cwd, c_cwd = _snapshot_value(policy.default_cwd)
+        p_network, c_network = _snapshot_value(policy.network)
+        p_syscall, c_syscall = _snapshot_value(policy.syscall)
+        p_limits, c_limits = _snapshot_value(policy.limits)
+        _, c_version = _snapshot_value(policy.version)
+        p_fs, c_fs = _snapshot_value(policy.filesystem_policy)
+        p_env, c_env = _snapshot_value(policy.environment)
+        p_process, c_process = _snapshot_value(policy.process)
+
+        if not isinstance(p_mounts, (tuple, list)):
+            raise _UncacheablePolicy()
+        if not isinstance(p_env, dict):
+            raise _UncacheablePolicy()
+        # Filesystem/mount paths with '$' or '~' depend on live process env at
+        # compile time; bypass caching so env changes take effect immediately.
+        if _contains_dynamic_path_markers(p_mounts) or _contains_dynamic_path_markers(p_fs):
+            raise _UncacheablePolicy()
+        resolved_identity = _resolve_process_identity_from_data(p_process, deployment)
+        _, c_identity = _snapshot_value(resolved_identity)
+
+        canonical = {
+            "deployment": [c_dep_uid, c_dep_gid, c_dep_host, c_dep_backing, c_dep_runtime],
+            "policy": [
+                c_mounts, c_cwd, c_network, c_syscall, c_limits,
+                c_version, c_fs, c_env, c_process, c_identity,
+            ],
+        }
+        encoded = json.dumps(canonical, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    except (_UncacheablePolicy, TypeError, ValueError, AttributeError, KeyError, RecursionError):
+        return PolicySnapshot(key=None, policy=policy)
+    if len(encoded) > _MAX_POLICY_KEY_BYTES:
+        return PolicySnapshot(key=None, policy=policy)
+    return PolicySnapshot(
+        key=encoded,
+        policy=policy,
+        mounts=tuple(p_mounts),
+        default_cwd=p_cwd,
+        network=p_network,
+        filesystem_data=p_fs,
+        syscall_data=p_syscall,
+        limits_data=p_limits,
+        environment=tuple(sorted(p_env.items())),
+        process_data=p_process,
+        resolved_identity=resolved_identity,
+    )
+
+
+def policy_cache_key(policy: SandboxPolicy, deployment: dict) -> bytes | None:
+    """Build a bounded, type-preserving content key for policy compilation caching."""
+    return snapshot_policy(policy, deployment).key
+
+
+def _compile_plan_parts(
+    *,
+    default_cwd: object,
+    network: Network,
+    raw_mounts: object,
+    filesystem_data: dict[str, object] | None,
+    environment_map: Mapping[str, str],
+    syscall_data: dict[str, object],
+    limits_data: dict[str, object],
+    process_data: dict[str, object] | None,
+    resolved_identity: tuple[int, int] | None,
+    deployment: dict,
+) -> CompiledPlan:
+    mode = network.mode
     if mode not in ("none", "host", "isolated") or (mode == "host" and not deployment["allow_host_network"]):
         raise ValueError("network_mode_denied")
     # The endpoint whitelist (direct engine callers, E22) and the egress rule
     # snapshot (Lite Runtime YAML, E01-E27) are mutually exclusive. Neither
     # is carried for non-isolated modes.
-    has_endpoints = bool(policy.network.endpoints)
-    has_rules = policy.network.rules is not None
+    has_endpoints = bool(network.endpoints)
+    has_rules = network.rules is not None
     if mode != "isolated" and (has_endpoints or has_rules):
         raise ValueError("invalid_network_rules")
     if mode == "isolated" and has_endpoints == has_rules:
         # Must carry exactly one of the two; both set or both empty is invalid.
         raise ValueError("invalid_network_rules")
-    if has_endpoints and len(policy.network.endpoints) > 256:
+    if has_endpoints and len(network.endpoints) > 256:
         raise ValueError("invalid_network_rules")
     endpoints = tuple(sorted({
-        endpoint(row.kind, row.address, row.port) for row in policy.network.endpoints
+        endpoint(row.kind, row.address, row.port) for row in network.endpoints
     }))
-    rules_json = _validate_egress_rules(policy.network.rules) if has_rules else ""
-    if len(policy.mounts) > 128:
+    rules_json = _validate_egress_rules(network.rules) if has_rules else ""
+    if len(raw_mounts) > 128:
         raise ValueError("mount_budget")
-    mounts = tuple(_mount(entry) for entry in policy.mounts)
+    mounts = tuple(_mount(entry) for entry in raw_mounts)
     filesystem = FilesystemPolicy.model_validate(
-        policy.filesystem_policy.model_dump() if policy.filesystem_policy is not None else {"read_write": ["/tmp"]},
+        filesystem_data if filesystem_data is not None else {"read_write": ["/tmp"]},
     )
     filesystem.bind_mounts.extend(
         BindMount(host_path=row.source, sandbox_path=row.target, mode=row.mode) for row in mounts
@@ -369,32 +582,75 @@ def compile_plan(policy: SandboxPolicy, deployment: dict) -> Plan:
         raise ValueError("invalid_filesystem_policy") from exc
     if (filesystem.directories or filesystem.files) and deployment["backing_root"] is None:
         raise ValueError("backing_root_required")
-    environment = dict(policy.environment)
+    environment = dict(environment_map)
     validate_environment(environment)
-    syscall = SyscallPolicy.model_validate(policy.syscall.model_dump())
+    syscall = SyscallPolicy.model_validate(syscall_data)
     for architecture in (syscall.arm64, syscall.x86_64):
         if len(architecture.blocked) > 1024 or any(len(name) > 128 for name in architecture.blocked):
             raise ValueError("syscall_budget")
     identity = (deployment["uid"], deployment["gid"])
-    if policy.process is not None:
-        process = ProcessPolicy.model_validate(policy.process.model_dump())
-        resolved = []
-        for value, kind in ((process.run_as_user, "user"), (process.run_as_group, "group")):
-            try:
-                resolved.append(resolve_posix_id(value, kind=kind))
-            except ValueError:
-                # Match ProcessRuntime's unresolved identity fallback.
-                resolved.append(65534)
-        identity = (resolved[0], resolved[1])
-    return Plan(
-        absolute(policy.default_cwd),
-        mode, endpoints,
-        syscall.model_dump_json(),
-        CgroupPolicy.model_validate(policy.limits.model_dump()).model_dump_json(),
-        filesystem.model_dump_json(),
-        tuple(sorted(environment.items())),
-        identity,
-        rules_json,
+    if process_data is not None:
+        process = ProcessPolicy.model_validate(process_data)
+        if resolved_identity is not None:
+            identity = resolved_identity
+        else:
+            resolved = []
+            for value, kind in ((process.run_as_user, "user"), (process.run_as_group, "group")):
+                try:
+                    resolved.append(resolve_posix_id(value, kind=kind))
+                except ValueError:
+                    # Match ProcessRuntime's unresolved identity fallback.
+                    resolved.append(65534)
+            identity = (resolved[0], resolved[1])
+    cgroup_model = CgroupPolicy.model_validate(limits_data)
+    limits = CgroupLimits(
+        memory_max=cgroup_model.memory_max,
+        cpu_max=cgroup_model.cpu_max,
+        pids_max=cgroup_model.pids_max,
+    )
+    return CompiledPlan(
+        cwd=absolute(default_cwd),
+        mode=mode,
+        endpoints=endpoints,
+        syscall_json=syscall.model_dump_json(),
+        limits=limits,
+        filesystem_json=filesystem.model_dump_json(),
+        environment=tuple(sorted(environment.items())),
+        identity=identity,
+        rules_json=rules_json,
+    )
+
+
+def compile_plan_from_snapshot(snapshot: PolicySnapshot, deployment: dict) -> CompiledPlan:
+    """Compile a plan strictly from an immutable PolicySnapshot."""
+    if snapshot.key is None:
+        return compile_plan(snapshot.policy, deployment)
+    return _compile_plan_parts(
+        default_cwd=snapshot.default_cwd,
+        network=snapshot.network,
+        raw_mounts=snapshot.mounts,
+        filesystem_data=snapshot.filesystem_data,
+        environment_map=dict(snapshot.environment),
+        syscall_data=snapshot.syscall_data,
+        limits_data=snapshot.limits_data,
+        process_data=snapshot.process_data,
+        resolved_identity=snapshot.resolved_identity,
+        deployment=deployment,
+    )
+
+
+def compile_plan(policy: SandboxPolicy, deployment: dict) -> CompiledPlan:
+    return _compile_plan_parts(
+        default_cwd=policy.default_cwd,
+        network=policy.network,
+        raw_mounts=policy.mounts,
+        filesystem_data=policy.filesystem_policy.model_dump() if policy.filesystem_policy is not None else None,
+        environment_map=dict(policy.environment),
+        syscall_data=policy.syscall.model_dump(),
+        limits_data=policy.limits.model_dump(),
+        process_data=policy.process.model_dump() if policy.process is not None else None,
+        resolved_identity=None,
+        deployment=deployment,
     )
 
 

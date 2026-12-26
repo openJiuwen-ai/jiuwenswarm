@@ -1,6 +1,8 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """One-run HTTP, CONNECT and SOCKS5 proxy using an isolated listener FD."""
 
+from __future__ import annotations
+
 import errno
 import ipaddress
 import os
@@ -18,7 +20,7 @@ from ._filters import install_proxy_filter
 from ._linux import (
     PROXY_PORT, PR_SET_DUMPABLE, close_extra, parent_death, prctl, receive_fd,
 )
-from ._policy import EgressRules
+from ._protocol import EgressRules
 
 _MAX_CONNECTIONS = 32
 _MAX_HEAD = 8192

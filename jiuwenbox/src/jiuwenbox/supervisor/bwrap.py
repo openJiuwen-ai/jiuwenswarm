@@ -379,13 +379,12 @@ class BwrapConfig:
             kept.append((src, dst))
         return kept
 
-    def to_args(self) -> list[str]:
-        """Convert this config into a bwrap argument list.
+    def render_args_parts(self) -> tuple[list[str], list[str]]:
+        """Render bwrap arguments split around ``--seccomp <fd>`` (excluding command).
 
-        ``to_args`` is side-effect free: ``self.ro_binds`` / ``self.rw_binds``
-        are read-only inside this method so the same ``BwrapConfig`` instance
-        can be serialised multiple times without losing or duplicating
-        entries.
+        Returns ``(prefix, suffix)`` so callers that inject a per-run seccomp FD
+        and command at launch time can assemble the exact same argument list as
+        :meth:`to_args` via list concatenation without placeholder substitution.
         """
         args: list[str] = [BWRAP_BINARY]
         bwrap_managed_mounts: set[str] = {
@@ -564,21 +563,29 @@ class BwrapConfig:
                 continue
             args.extend(["--remount-ro", path])
 
-        if self.seccomp_fd is not None:
-            args.extend(["--seccomp", str(self.seccomp_fd)])
-
+        suffix: list[str] = []
         if self.workdir:
-            args.extend(["--chdir", self.workdir])
+            suffix.extend(["--chdir", self.workdir])
 
-        args.extend(self.extra_args)
+        suffix.extend(self.extra_args)
 
         # environment variables
         for key, value in self.env.items():
-            args.extend(["--setenv", key, value])
+            suffix.extend(["--setenv", key, value])
 
-        # the command to run inside the sandbox
-        args.extend(self.command)
+        return args, suffix
 
-        return args
+    def to_args(self) -> list[str]:
+        """Convert this config into a bwrap argument list.
+
+        ``to_args`` is side-effect free: ``self.ro_binds`` / ``self.rw_binds``
+        are read-only inside this method so the same ``BwrapConfig`` instance
+        can be serialised multiple times without losing or duplicating
+        entries.
+        """
+        prefix, suffix = self.render_args_parts()
+        if self.seccomp_fd is not None:
+            return [*prefix, "--seccomp", str(self.seccomp_fd), *suffix, *self.command]
+        return [*prefix, *suffix, *self.command]
 
 
