@@ -25,6 +25,21 @@ class SourceRegistryError(RuntimeError):
         self.code = code
 
 
+_PROVIDER_RESPONSE_INVALID_CODE = "source_response_invalid"
+
+
+def source_failure_code(exc: BaseException) -> str:
+    """Error code a provider failure must surface to the client.
+
+    A provider that answered but returned an unusable payload raises an error
+    tagged with ``source_response_invalid`` (``SwarmSkillHubResponseError``),
+    so an invalid response is not reported as an unreachable source.
+    """
+    code = getattr(exc, "skill_source_code", None) or getattr(exc, "code", None)
+    if isinstance(code, str) and code.strip() == _PROVIDER_RESPONSE_INVALID_CODE:
+        return code.strip()
+    return "source_unavailable"
+
 @dataclass
 class _ProviderEntry:
     config: SourceConfig
