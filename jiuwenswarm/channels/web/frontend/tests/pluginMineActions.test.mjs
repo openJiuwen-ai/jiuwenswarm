@@ -311,6 +311,83 @@ test('my installed disconnected MCP retains the connect action', async () => {
   });
 });
 
+function setEdition(edition) {
+  window.__JIUWENSWARM_EDITION__ = edition;
+}
+
+function conflictedMineConnector(connectionState = 'disconnected') {
+  return {
+    id: 'local__shared',
+    name: 'shared',
+    runtimePackageName: 'shared',
+    displayName: 'shared leftover',
+    description: '',
+    category: '',
+    installed: true,
+    connectionState,
+    source: 'customize',
+    conflictWithPreset: true,
+  };
+}
+
+test('enterprise conflicted leftover MCP hides the idle connect action', async () => {
+  await i18next.changeLanguage('zh');
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  setEdition('enterprise');
+  try {
+    const calls = resetState();
+    const leftover = conflictedMineConnector('disconnected');
+    globalThis.connectorActionState.connectors = [leftover];
+    globalThis.connectorActionState.myConnectors = [leftover];
+    await render(MarketplacePage, marketProps(calls, 'my', 'mcp'), async host => {
+      assert.match(host.textContent, /已停用/);
+      assert.equal(host.querySelector('[data-testid="connector-market-card-install"]'), null);
+      assert.equal(host.querySelector('[data-testid="connector-market-card-use"]'), null);
+      assert.deepEqual(calls.connect, []);
+    });
+  } finally {
+    setEdition(previousEdition);
+  }
+});
+
+test('enterprise conflicted leftover MCP hides the error retry action', async () => {
+  await i18next.changeLanguage('zh');
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  setEdition('enterprise');
+  try {
+    const calls = resetState();
+    const leftover = conflictedMineConnector('error');
+    globalThis.connectorActionState.connectors = [leftover];
+    globalThis.connectorActionState.myConnectors = [leftover];
+    await render(MarketplacePage, marketProps(calls, 'my', 'mcp'), async host => {
+      assert.equal(host.querySelector('[data-testid="connector-market-card-install"]'), null);
+      assert.deepEqual(calls.connect, []);
+    });
+  } finally {
+    setEdition(previousEdition);
+  }
+});
+
+test('personal edition still shows connect when a card is marked conflicted', async () => {
+  await i18next.changeLanguage('zh');
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  setEdition('personal');
+  try {
+    const calls = resetState();
+    const leftover = { ...conflictedMineConnector('disconnected'), id: 'shared' };
+    globalThis.connectorActionState.connectors = [leftover];
+    globalThis.connectorActionState.myConnectors = [leftover];
+    await render(MarketplacePage, marketProps(calls, 'my', 'mcp'), async host => {
+      const connect = host.querySelector('[data-testid="connector-market-card-install"]');
+      assert.equal(connect.textContent, '连接');
+      await act(async () => connect.click());
+      assert.deepEqual(calls.connect, ['shared']);
+    });
+  } finally {
+    setEdition(previousEdition);
+  }
+});
+
 for (const [surface, props] of [
   ['my extensions', calls => marketProps(calls, 'my', 'plugin', 'system')],
   ['plugin marketplace', calls => marketProps(calls, 'plugin', 'plugin', 'system')],

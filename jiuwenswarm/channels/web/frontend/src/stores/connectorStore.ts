@@ -187,7 +187,7 @@ interface ConnectorState {
   ) => Promise<boolean>;
   loadDetail: (
     name: string,
-    options?: { refresh?: boolean; sourceId?: string; id?: string },
+    options?: { refresh?: boolean; sourceId?: string; id?: string; source?: string },
   ) => Promise<void>;
   /** Merge catalogue/search hits into the lookup view used by detail pages. */
   rememberConnectors: (items: ConnectorSummary[]) => void;
@@ -320,10 +320,16 @@ function preserveFailureState(
 
 // Enterprise catalogue show is scoped by source_id; same package name from two
 // sources must not share one cache slot. Personal / customize omit sourceId → bare name.
-export function detailCacheKey(name: string, sourceId?: string | null): string {
+export function detailCacheKey(
+  name: string,
+  sourceId?: string | null,
+  source?: string | null,
+): string {
   const id = String(name || '').trim();
   const src = (typeof sourceId === 'string' ? sourceId : '').trim();
-  return src ? `${src}:${id}` : id;
+  const kind = isEnterprise() && typeof source === 'string' ? source.trim() : '';
+  const base = src ? `${src}:${id}` : id;
+  return kind ? `${base}:${kind}` : base;
 }
 
 // connect/disconnect/enable/disable/registerCustom 成功后，name 对应的 detail 缓存（含 tools）
@@ -336,7 +342,11 @@ function invalidateDetail(detailCache: Record<string, ConnectorDetail>, name: st
   let changed = false;
   const next = { ...detailCache };
   for (const key of Object.keys(next)) {
-    if (key === wanted || key.endsWith(suffix)) {
+    if (
+      key === wanted
+      || key.endsWith(suffix)
+      || (isEnterprise() && (key.startsWith(`${wanted}:`) || key.includes(`:${wanted}:`)))
+    ) {
       delete next[key];
       changed = true;
     }
@@ -396,6 +406,11 @@ function friendlyMcpFailure(fields: McpFailureFields): string {
   if (fields.code === 'MCP_HANDSHAKE_FAILED') return i18n.t('connectorMarket.errors.handshakeFailed');
   if (fields.code === 'MCP_INVALID_CONFIG') return i18n.t('connectorMarket.errors.invalidConfig');
   if (fields.code === 'MCP_CONNECT_FAILED') return i18n.t('connectorMarket.errors.connectFailed');
+  if (isEnterprise() && fields.code === 'MCP_NAME_CONFLICT') {
+    return fields.name
+      ? i18n.t('connectorMarket.errors.nameConflictNamed', { name: fields.name })
+      : i18n.t('connectorMarket.errors.nameConflict');
+  }
   // A connector absent from this machine (e.g. a package references one that
   // was never installed): the raw backend text is English, map to actionable copy.
   if (fields.code === 'MCP_NOT_FOUND') {
@@ -629,12 +644,15 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       options != null && Object.prototype.hasOwnProperty.call(options, 'sourceId')
         ? (typeof options.sourceId === 'string' && options.sourceId.trim()) || undefined
         : get().catalogSourceId || undefined;
-    const cacheKey = detailCacheKey(name, sourceId);
+    const cacheKey = detailCacheKey(name, sourceId, options?.source);
     if (!options?.refresh && get().detailCache[cacheKey]) return;
     const showId =
       (typeof options?.id === 'string' && options.id.trim()) || name;
     try {
-      const detail = await connectorApi.show(showId, { sourceId });
+      const detail = await connectorApi.show(showId, {
+        sourceId,
+        source: isEnterprise() ? options?.source : undefined,
+      });
       set((state) => ({
         detailCache: { ...state.detailCache, [cacheKey]: detail },
       }));
@@ -743,7 +761,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         busyMap: { ...state.busyMap, [assetId]: undefined },
         // settle 直接消费 store.error：安装失败也必须写映射好的成品文案，不透后端原文。
-        error: friendlyCliError(error),
+        error: friendlyCliError(error, options?.packageName),
         errorCode: failureCodeOf(error),
       }));
       scheduleQuickRefresh(get);
@@ -784,9 +802,10 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
         return {
           connectors: state.connectors.map(keepCatalogCard),
           builtinConnectors: state.builtinConnectors.map(keepCatalogCard),
-          myConnectors: state.myConnectors.filter(
-            (item) => item.id !== assetId && item.runtimePackageName !== runtimeName,
-          ),
+          myConnectors: state.myConnectors.filter((item) => {
+            if (isEnterprise() && item.source === 'preset') return true;
+            return item.id !== assetId && item.runtimePackageName !== runtimeName;
+          }),
           detailCache,
           busyMap: { ...state.busyMap, [identifier]: undefined },
           successMessage: successKey.mcpUninstalled,
@@ -1031,7 +1050,9 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         connectors: state.connectors.filter((c) => c.name !== name),
         builtinConnectors: state.builtinConnectors.filter((c) => c.name !== name),
-        myConnectors: state.myConnectors.filter((c) => c.name !== name),
+        myConnectors: state.myConnectors.filter(
+          (c) => (isEnterprise() && c.source === 'preset') || c.name !== name,
+        ),
         detailCache: invalidateDetail(state.detailCache, name),
         busyMap: { ...state.busyMap, [name]: undefined },
       }));

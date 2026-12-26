@@ -430,19 +430,26 @@ async def execute_disconnect(
 
 
 async def execute_register_custom(
-    services: Any, params: dict[str, Any] | None
+    services: Any,
+    params: dict[str, Any] | None,
+    *,
+    request: Any | None = None,
 ) -> tuple[bool, dict[str, Any]]:
     """Persist a user-defined MCP config. Returns ``(ok, payload)``."""
     from jiuwenswarm.server.runtime.mcp.registry import McpRegistryError
 
     name = ""
     try:
+        from jiuwenswarm.server.runtime.mcp.marketplace import (
+            reject_enterprise_preset_name_conflict,
+        )
         from jiuwenswarm.server.runtime.mcp.registry import register_custom_mcp
 
         params = params or {}
         name = str(params.get("name", "")).strip()
         if not name:
             raise ValueError("mcp name is required")
+        await reject_enterprise_preset_name_conflict(name, request)
         config = {k: v for k, v in params.items() if k != "name"}
         entry = await asyncio.to_thread(register_custom_mcp, name, config)
         was_connected = bool(entry.pop("was_connected", False))

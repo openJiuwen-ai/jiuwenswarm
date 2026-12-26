@@ -324,3 +324,32 @@ test('已连接 hub 连接器卸载：删除语义弹窗正常打开并走 mcp.u
   assert.ok(!q('connector-market-confirm-dialog'), '卸载完成后弹窗应关闭');
   assert.equal(backCalls, 1, '卸载成功后应返回列表');
 });
+
+test('enterprise conflicted customize leftover stays on unbind while connected', async () => {
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    useConnectorStore.setState({
+      connectors: [],
+      myConnectors: [{
+        ...CONNECTED_MCP,
+        id: 'local__demo-echo',
+        conflictWithPreset: true,
+      }],
+    });
+    await renderDetail('local__demo-echo');
+
+    const actionBtn = q('connector-market-mcp-detail-unbind');
+    assert.ok(actionBtn, '冲突残留自定义项应保留解绑按钮');
+    assert.equal(actionBtn.textContent.trim(), 'Disconnect', '连接态冲突自定义项应先解绑');
+
+    await act(async () => { actionBtn.click(); });
+    assert.ok(q('connector-market-confirm-dialog'), '点解绑后应弹出确认弹窗');
+    await act(async () => { await new Promise((r) => setImmediate(r)); });
+    await act(async () => {});
+    assert.ok(q('connector-market-confirm-dialog'), '连接态解绑弹窗不应被自动关窗');
+    assert.ok(dialogTitle().includes('Disconnect demo-echo?'), '弹窗应保持解绑语义');
+  } finally {
+    window.__JIUWENSWARM_EDITION__ = previousEdition;
+  }
+});
