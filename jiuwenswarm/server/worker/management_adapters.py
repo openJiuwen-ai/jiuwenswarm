@@ -77,6 +77,7 @@ _PROVIDERS = {
                 ReqMethod.WORKSPACE_USAGE.value,
                 ReqMethod.WORKSPACE_DOWNLOAD.value,
                 ReqMethod.WORKSPACE_PREVIEW.value,
+                ReqMethod.WORKSPACE_QUOTA_POLICY_REFRESH.value,
                 ReqMethod.FILE_DOWNLOAD_VERIFIED_CHUNK.value,
                 ReqMethod.IM_FILE_PERSIST.value,
             }

@@ -465,7 +465,7 @@ async def _run(host: str, port: int) -> None:
             exc_info=True,
         )
 
-    # 企业版：冷加载配额策略 + 启动用量后台校准（离开对话热路径）。
+    # 企业版：Front 冷加载配额策略。用量校准在 Worker 上跑，因为真实盘和进程内缓存都在 Worker。
     try:
         from jiuwenswarm.enterprise import is_enterprise
 
@@ -481,17 +481,6 @@ async def _run(host: str, port: int) -> None:
     except Exception:  # noqa: BLE001
         logger.warning(
             "[AgentServer] workspace_quota_policy cold load skipped",
-            exc_info=True,
-        )
-    try:
-        from jiuwenswarm.enterprise.capabilities.workspace.usage_reconciler import (
-            start_usage_reconciler,
-        )
-
-        start_usage_reconciler()
-    except Exception:  # noqa: BLE001
-        logger.warning(
-            "[AgentServer] workspace usage reconciler start skipped",
             exc_info=True,
         )
 

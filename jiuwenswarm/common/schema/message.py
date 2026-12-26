@@ -688,6 +688,7 @@ class ReqMethod(Enum):
     WORKSPACE_USAGE = "workspace.usage"
     WORKSPACE_ENTRIES_DELETE = "workspace.entries.delete"
     WORKSPACE_DOWNLOAD = "workspace.download"
+    WORKSPACE_QUOTA_POLICY_REFRESH = "workspace.quota_policy.refresh"
     SKILLS_SOURCE_PROVIDERS = "skills.source.providers"
     SKILLS_SOURCE_SEARCH = "skills.source.search"
     SKILLS_SOURCE_INSTALL = "skills.source.install"
