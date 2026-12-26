@@ -26552,7 +26552,8 @@ class JiuWenSwarmDeepAdapter:
         return self._resolve_runtime_language()
 
 
-    def _build_extension_config_debug_rail(self) -> Any | None:
+    @staticmethod
+    def _build_extension_config_debug_rail() -> Any | None:
         """Mount ExtensionConfigDebugRail only when explicitly enabled.
 
         Off by default. Enterprise only; set ``AGENT_EXTENSION_CONFIG_DEBUG_RAIL``
