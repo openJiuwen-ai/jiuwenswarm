@@ -342,12 +342,14 @@ def test_team_store_actor_call_timeout_has_a_message():
         thread.join(timeout=2)
 
 
-def test_team_store_actor_call_reconnects_when_cancel_does_not_finish():
+def test_team_store_actor_call_reconnects_when_cancel_does_not_finish(monkeypatch):
     import asyncio
+    import sys
     import threading
 
     from jiuwenswarm.infrastructure.db.team_store_actor import TeamStoreActor
 
+    monkeypatch.setattr(sys.modules[TeamStoreActor.__module__], "_CANCEL_GRACE_SEC", 0.05)
     actor = TeamStoreActor()
     actor._call_timeout = 0.05
     loop = asyncio.new_event_loop()
@@ -361,24 +363,31 @@ def test_team_store_actor_call_reconnects_when_cancel_does_not_finish():
     actor._thread = thread
     actor._ready = True
     replaced = threading.Event()
+    release = threading.Event()
 
     async def _replace():
         replaced.set()
 
     actor._replace_handler = _replace  # type: ignore[method-assign]
+    original_reconnect = actor._reconnect
+
+    def _release_and_reconnect():
+        release.set()
+        original_reconnect()
+
+    actor._reconnect = _release_and_reconnect  # type: ignore[method-assign]
     thread.start()
 
     async def _block_the_thread():
-        # A synchronous sleep does not observe cancellation, so the call
+        # A synchronous wait does not observe cancellation, so the call
         # has to drop the connection instead of waiting on this coroutine.
-        import time
-
-        time.sleep(1.5)
+        release.wait(timeout=5.0)
 
     try:
         with pytest.raises(TimeoutError, match="timed out after"):
             actor.call(lambda: _block_the_thread())
         assert replaced.wait(timeout=2)
     finally:
+        release.set()
         loop.call_soon_threadsafe(loop.stop)
         thread.join(timeout=2)

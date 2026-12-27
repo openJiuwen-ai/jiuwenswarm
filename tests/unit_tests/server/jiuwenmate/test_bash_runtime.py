@@ -4,9 +4,27 @@ import asyncio
 import importlib
 import os
 import sys
+import time
 from types import SimpleNamespace
 
+import psutil
 import pytest
+
+
+def _is_process_stopped(proc: psutil.Process) -> bool:
+    try:
+        return not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
+async def _wait_process_stopped(proc: psutil.Process, timeout: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _is_process_stopped(proc):
+            return True
+        await asyncio.sleep(0.01)
+    return _is_process_stopped(proc)
 
 
 def _sh(command: str) -> str:
@@ -99,9 +117,24 @@ async def test_bash_timeout_is_not_transparently_retried(tmp_path):
 @pytest.mark.asyncio
 async def test_timeout_stops_children_before_their_late_side_effect(tmp_path):
     bash, office = tool(tmp_path)
-    result = await bash.invoke({"command": _sh('python -c "from pathlib import Path; import time; time.sleep(2); Path(\'late-side-effect\').touch()"'), "timeout": 1})
+    pid_file = office / "child.pid"
+    result = await bash.invoke({
+        "command": _sh(
+            'python -c "import os, time; from pathlib import Path; '
+            "tmp = Path('child.pid.tmp'); tmp.write_text(str(os.getpid())); "
+            "tmp.replace('child.pid'); time.sleep(2); Path('late-side-effect').touch()\""
+        ),
+        "timeout": 1,
+    })
     assert not result.success
-    await asyncio.sleep(1.2)
+    assert pid_file.exists()
+    pid = int(pid_file.read_text().strip())
+    try:
+        proc = psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        proc = None
+    if proc is not None:
+        assert await _wait_process_stopped(proc)
     assert not (office / "late-side-effect").exists()
 
 
@@ -116,15 +149,24 @@ async def test_stream_uses_the_same_environment(tmp_path):
 @pytest.mark.asyncio
 async def test_background_process_is_stopped_at_invocation_cleanup(tmp_path):
     bash, office = tool(tmp_path)
-    result = await bash.invoke({"command": _sh('python -c "import time; from pathlib import Path; Path(\'started\').touch(); time.sleep(6); Path(\'leaked\').touch()"'), "run_in_background": True})
+    pid_file = office / "started.pid"
+    result = await bash.invoke({
+        "command": _sh(
+            'python -c "import os, time; from pathlib import Path; '
+            "tmp = Path('started.pid.tmp'); tmp.write_text(str(os.getpid())); "
+            "tmp.replace('started.pid'); time.sleep(6); Path('leaked').touch()\""
+        ),
+        "run_in_background": True,
+    })
     assert result.success, result
     for _ in range(100):
-        if (office / "started").exists():
+        if pid_file.exists():
             break
         await asyncio.sleep(0.01)
-    assert (office / "started").exists()
+    assert pid_file.exists()
+    proc = psutil.Process(int(pid_file.read_text().strip()))
     await bash.aclose()
-    await asyncio.sleep(6.1)
+    assert await _wait_process_stopped(proc)
     assert not (office / "leaked").exists()
 
 
