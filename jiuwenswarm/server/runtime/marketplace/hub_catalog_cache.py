@@ -77,6 +77,7 @@ class HubCatalogCache:
         self.tasks = {}
         self.failures = {}
         self.invalidated = set()
+        self._kind_versions: dict[str, int] = {}
         self.semaphore = asyncio.Semaphore(2)
         from .hub_avatar_cache import HubAvatarCache
         self.avatars = HubAvatarCache()
@@ -163,7 +164,9 @@ class HubCatalogCache:
         can_schedule = key not in self.tasks and not self.closed and len(self.tasks) < self.max_entries
         retry_ready = not failure or now >= failure[1]
         if needs_load and can_schedule and retry_ready:
-            self.tasks[key] = asyncio.create_task(self._refresh(key, loader, public, entry, kind))
+            # Capture the version before the task can queue behind another refresh.
+            version = self._kind_versions.get(kind, 0)
+            self.tasks[key] = asyncio.create_task(self._refresh(key, loader, public, entry, kind, version))
         state = (
             "fresh"
             if entry and key not in self.invalidated and now - entry[0] < ttl
@@ -185,15 +188,19 @@ class HubCatalogCache:
             sidecar['total'] = payload['total']
         return copy.deepcopy(payload), sidecar
 
-    async def _refresh(self, key, loader, public, old, kind=None):
+    async def _refresh(self, key, loader, public, old, kind, version):
         try:
             async with self.semaphore:
                 async with asyncio.timeout(90):
                     async for snapshot in loader():
+                        if self._kind_versions.get(kind, 0) != version:
+                            return
                         if not isinstance(snapshot, dict) or snapshot.get('success') is False:
                             raise ValueError('Hub failed')
                         if not old or not old[1].get('complete') or snapshot.get('complete'):
                             self._put(key, {**snapshot, **({'catalog_kind': kind} if kind else {})}, public)
+                    if self._kind_versions.get(kind, 0) != version:
+                        return
                     self.failures.pop(key, None)
                     self.invalidated.discard(key)
         except Exception as exc:
@@ -361,6 +368,7 @@ async def cached_asset_catalog(port, kind, *, refresh=False, preload=False):
 def invalidate_hub_catalog(kind: str):
     """Mark only the published kind stale, preserving all visible cards."""
     for cache in _caches.values():
+        cache._kind_versions[kind] = cache._kind_versions.get(kind, 0) + 1
         stale = time.time() - cache.ttl - 1
         for key, (updated, payload) in list(cache.entries.items()):
             if payload.get('catalog_kind') == kind:
