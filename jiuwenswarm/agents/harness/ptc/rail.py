@@ -14,7 +14,7 @@ Implements Sections 5.2, 5.11.1, and INV-01 / INV-02 / INV-06:
     sections.
   - Injects `ptc_programmatic_tools` prompt section at priority 74
     (`SystemPromptPriority.PTC_PROGRAMMATIC_TOOLS`).
-  - Freezes `run_code.description` with the 11-tool high-frequency TS
+  - Freezes `run_code.description` with the high-frequency tool TS
     signatures intersected with live registrations.
 - Cleans up any lingering active Script Run / Isolate on `after_invoke`.
 """
