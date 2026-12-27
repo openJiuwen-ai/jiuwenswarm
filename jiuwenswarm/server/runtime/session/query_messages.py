@@ -59,7 +59,8 @@ def _block_text(content: object) -> str:
 
 
 def _pair_result(calls: dict, request_id: object, result: dict[str, Any]) -> None:
-    for call in calls.get((request_id, result["tool_use_id"]), []):
+    # Later calls can reuse the same ID, especially in histories without request IDs.
+    for call in calls.pop((request_id, result["tool_use_id"]), []):
         call["text"] = result["text"]
         if "result" in result:
             call["result"] = copy.deepcopy(result["result"])
