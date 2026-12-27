@@ -18,7 +18,7 @@ Top-level commands from `createBuiltinCommands()` in `jiuwenswarm/channels/tui/f
 | `/keybindings` | `/keybind` | View / edit / reset TUI keybindings | `/keybindings`, `/keybindings list` | All |
 | `/hooks` | - | Browse configured hooks (read-only) | `/hooks` | All |
 | `/exit` | `/quit` | Exit the TUI | `/exit` | All |
-| `/clear` | `/reset`, `/new` | New session ID, clear transcript (rejected while busy) | `/clear` | All |
+| `/clear` | `/reset` | New session ID, clear transcript (rejected while busy) | `/clear` | All |
 | `/copy` | - | Copy the Nth most recent assistant reply to clipboard | `/copy` or `/copy 2` | All |
 | `/theme` | - | Switch dark / light theme | `/theme dark` | All |
 | `/color` | - | Set prompt accent color | `/color blue` | All |
@@ -26,10 +26,10 @@ Top-level commands from `createBuiltinCommands()` in `jiuwenswarm/channels/tui/f
 | `/config` | `/settings`, `/setting` | View / set backend config | `/config`, `/config get`, `/config set key value` | All |
 | `/context` | - | Context window and token usage | `/context` | All |
 | `/diff` | - | Interactive turn diffs + uncommitted working tree | `/diff` | All |
-| `/evolve` | - | Start a Skill evolution review | `/evolve myskill fix error handling` | Agent / Team |
-| `/evolve_list` | - | List evolution entries for a Skill | `/evolve_list myskill` | Agent / Team |
-| `/evolve_rebuild` | - | Rebuild SKILL.md from archive and evolution records | `/evolve_rebuild myskill strengthen errors` | Agent / Team |
-| `/evolve_simplify` | - | Organize / merge evolution notes for a Skill | `/evolve_simplify myskill merge duplicates` | Agent / Team |
+| `/evolve` | - | Start a Skill evolution review | `/evolve myskill fix error handling` | `agent.work.plan` and the whole team family only |
+| `/evolve_list` | - | List evolution entries for a Skill | `/evolve_list myskill` | `agent.work.plan` and the whole team family only |
+| `/evolve_rebuild` | - | Rebuild SKILL.md from archive and evolution records | `/evolve_rebuild myskill strengthen errors` | `agent.work.plan` and the whole team family only |
+| `/evolve_simplify` | - | Organize / merge evolution notes for a Skill | `/evolve_simplify myskill merge duplicates` | `agent.work.plan` and the whole team family only |
 | `/init` | - | Initialize `JIUWENSWARM.md` / `JIUWENSWARM.local.md` in **Code mode** | `/init` | **`code.*` only** |
 | `/mcp` | - | Manage MCP servers | `/mcp list`, `/mcp add ...` | All |
 | `/mode` | - | Switch or view mode | `/mode`, `/mode agent`, `/mode team` | All |
@@ -54,6 +54,18 @@ Top-level commands from `createBuiltinCommands()` in `jiuwenswarm/channels/tui/f
 | `/simplify` | - | Code simplification review (reuse, quality, efficiency) with auto-fix | `/simplify`, `/simplify src/auth/` | **`code.*` only** |
 | `/swarmflow` | - | SwarmFlow toggle / status / budget (`on` / `off` / `--budget`) | `/swarmflow on` | **Recommended `team`** |
 | `/swarmflows` | `/swarmworkflows` | Full-screen SwarmFlow run tree | `/swarmflows` | **Recommended `team`** (requires `/swarmflow on`) |
+| `/new` | - | Create and switch to a session (standalone, not a `/clear` alias) | `/new`, `/new --work`, `/new --code [directory]`, `/new --persist` | All |
+| `/persist` | - | Start a Persist session and send its first task | `/persist fix login bug` | All |
+| `/recap` | - | Generate a one-line session recap now | `/recap` | All |
+| `/cron` | `/crontab` | Manage scheduled cron jobs | `/cron list`, `/cron add ...` | All |
+| `/statusline` | `/sl` | Configure the custom status line footer | `/statusline set ...` | All |
+| `/auto-harness` | - | Auto-Harness task management (run / schedule / issue) | `/auto-harness schedule list` | All |
+| `/autofix-pr` | - | Fix the open PR of the current branch until checks and review comments are resolved | `/autofix-pr 123`, `/autofix-pr --watch` | **`code.*` only** |
+| `/debug` | - | Turn on the debug dump for this turn | `/debug <prompt>` | All |
+| `/usage` | - | Show session token usage (hidden from `/help`) | `/usage` | All |
+| `/session` | `/remote`, `/sessions` | Show the remote session URL and QR code (hidden from `/help`) | `/session` | All |
+| `/plugin` | `/plugins`, `/marketplace` | Manage plugins (list / install / uninstall / enable / disable / marketplace; hidden from `/help`) | `/plugin list` | All |
+| `/reload-plugins` | - | Activate pending plugin changes (hidden from `/help`) | `/reload-plugins` | All |
 
 > SwarmFlow walkthrough: **[TUI SwarmFlow Guide](TUISwarmFlowGuide.md)**.
 
