@@ -1,6 +1,10 @@
 # Team Organization 使用指南
 
-Team Organization 在 Agent Team 之上组织多个独立 Team。每个 Team 继续管理自己的成员；各 Team Leader 通过共享任务池、可靠消息和组织工作空间共同完成一个根任务。
+> **英文版：** [English Version](../en/TeamOrganization.md)
+>
+> 本文面向**开发与联调**：用例复现依赖源码仓库（`uv sync` / `npm ci` / 源码 dev 启动）。只使用安装包的读者可先体验界面与开关，再参考本文核对预期行为。
+
+Team Organization 在 [Agent Team](AgentTeam.md) 之上组织多个独立 Team。每个 Team 继续管理自己的成员；各 Team Leader 通过共享任务池、可靠消息和组织工作空间共同完成一个根任务。
 
 > Team Organization 目前通过 Team Leader 自主调用 `org_*` 工具运行，没有单独的 `/organization` 命令。请先进入 Team 模式，再用明确的提示词要求 Leader 创建组织、专家 Team 和任务树。
 
@@ -61,7 +65,7 @@ modes:
 
 Summary Team 会读取同一份 Team 默认模型配置；如果默认模型缺失，Summary Team 无法启动。当前 Team Organization 为同进程版本，参与组织的 Team Leader 由同一 AgentServer 进程管理，并共享同一 `TeamDatabase` 实例与本机工作空间。联调建议使用 SQLite 和 `inprocess`；仅改用 PostgreSQL 不会开启跨进程组织协作。
 
-Team Organization 是默认关闭的实验特性。在 Web 的「更多 → 配置 → 实验特性 → Team Organization」中打开「启用 Team Organization」，或在用户配置文件 `~/.jiuwenswarm/config/config.yaml` 中增加：
+Team Organization 是默认关闭的实验特性。在 Web 的「更多 → 设置 → 实验功能」中打开「启用 Swarm Organization 界面」，或在用户配置文件 `~/.jiuwenswarm/config/config.yaml` 中增加：
 
 ```yaml
 experimental:
@@ -220,7 +224,7 @@ uv run --no-sync jiuwenswarm-start dev
 请检查刚才的协作过程，不要创建新工作：告诉我有哪些专家团参与、四项工作是否都已完成并通过验收、最终汇总是否完成，以及最终建议保存在哪里。如有尚未处理的团队消息，也请说明。
 ```
 
-## 五、常见问题
+## 五、联调检查清单
 
 联调时还应检查实验开关和团队隔离：
 

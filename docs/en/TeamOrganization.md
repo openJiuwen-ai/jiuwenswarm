@@ -1,6 +1,10 @@
 # Team Organization User Guide
 
-Team Organization coordinates multiple independent Agent Teams. Each Team retains its own members, while Team Leaders share an organization task pool, reliable messages, and workspace to deliver a root task.
+> **Chinese version:** [中文](../zh/TeamOrganization使用指南.md)
+>
+> This guide targets **development and integration**: the walkthroughs assume a source checkout (`uv sync` / `npm ci` / source dev startup). If you use an installed build, try the UI and switch first, then use this guide to check the expected behavior.
+
+Team Organization coordinates multiple independent [Agent Teams](AgentTeam.md). Each Team retains its own members, while Team Leaders share an organization task pool, reliable messages, and workspace to deliver a root task.
 
 > There is no separate `/organization` command. Enter Team mode and explicitly ask the Leader to create the Organization, expert Teams, and task tree with the injected `org_*` tools.
 
@@ -54,7 +58,7 @@ The configured `$agent_leader`, teammates, and Summary Team must have resolvable
 
 Summary Team uses the same default Team model configuration and cannot start if that configuration is missing. The current Organization runtime is in-process: participating Team Leaders share one AgentServer process, the same `TeamDatabase` instance, and local artifact storage. SQLite and `inprocess` transport are suitable for testing; PostgreSQL alone does not enable cross-process Organization execution.
 
-Team Organization is experimental and disabled by default. Under **More → Configuration → Experimental → Team Organization**, turn on **Enable Team Organization**, or set the following in the user configuration, preserving existing experimental settings:
+Team Organization is experimental and disabled by default. Under **More → Settings → Experimental**, turn on **Enable Swarm Organization UI**, or set the following in the user configuration, preserving existing experimental settings:
 
 ```yaml
 experimental:
@@ -199,7 +203,7 @@ This checks the collaboration flow, not identical model wording, timing, or tool
 Check the collaboration without creating new work: identify the participating Teams, whether all four items are completed and accepted, whether final aggregation is complete, and where the recommendation is saved. Also report any unhandled Team messages.
 ```
 
-## 5. Common questions
+## 5. Integration checklist
 
 Also check the experimental switch and Team isolation:
 
