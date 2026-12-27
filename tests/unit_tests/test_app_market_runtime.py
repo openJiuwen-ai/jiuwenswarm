@@ -593,3 +593,115 @@ def test_force_kill_runs_taskkill_off_event_loop(monkeypatch):
 
     assert seen["argv"][1:] == ["/F", "/T", "/PID", "4321"]
     assert seen["thread"] is not threading.main_thread()
+
+
+def test_wait_for_running_uses_bounded_backoff_and_clamps_to_timeout(tmp_path, monkeypatch):
+    from jiuwenswarm.extensions.app_market.app_market import market_service
+    from jiuwenswarm.extensions.app_market.app_market.models import AppInstance
+
+    async def scenario():
+        manager = AppMarketManager(str(tmp_path / "market"))
+        service = manager._service
+        now = [0.0]
+        delays: list[float] = []
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(loop, "time", lambda: now[0])
+
+        async def fake_sleep(delay: float) -> None:
+            delays.append(round(delay, 6))
+            now[0] += delay
+
+        async def pending_pull(*_args):
+            return None
+
+        monkeypatch.setattr(market_service.asyncio, "sleep", fake_sleep)
+        monkeypatch.setattr(service._status_manager, "poll_pull", pending_pull)
+        instance = AppInstance(instance_id="inst-1", app_id="app-1", port=1234, status_token="tok")
+        manifest = AppManifest(app_id="app-1", name="app-1", version="1", run_type="static")
+
+        assert not await service._wait_for_running(instance, manifest, timeout=3.0)
+        assert delays == [0.05, 0.1, 0.2, 0.4, 0.8, 1.0, 0.45]
+
+        # A sub-interval timeout must not overshoot its deadline.
+        now[0] = 0.0
+        delays.clear()
+        assert not await service._wait_for_running(instance, manifest, timeout=0.01)
+        assert delays == [0.01]
+
+    asyncio.run(scenario())
+
+
+def test_graceful_shutdown_uses_bounded_backoff(tmp_path, monkeypatch):
+    from jiuwenswarm.extensions.app_market.app_market import market_service
+    from jiuwenswarm.extensions.app_market.app_market.models import AppInstance
+
+    async def scenario():
+        manager = AppMarketManager(str(tmp_path / "market"))
+        service = manager._service
+        now = [0.0]
+        delays: list[float] = []
+        checks = [0]
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(loop, "time", lambda: now[0])
+
+        async def fake_sleep(delay: float) -> None:
+            delays.append(round(delay, 6))
+            now[0] += delay
+
+        async def ok_shutdown(*_args):
+            return True
+
+        def fake_is_alive(_pid: int) -> bool:
+            checks[0] += 1
+            return checks[0] <= 6
+
+        monkeypatch.setattr(market_service.asyncio, "sleep", fake_sleep)
+        monkeypatch.setattr(service._status_manager, "request_shutdown", ok_shutdown)
+        monkeypatch.setattr(service._supervisor, "track_children", lambda _pid: None)
+        monkeypatch.setattr(service._supervisor, "is_alive", fake_is_alive)
+        instance = AppInstance(instance_id="inst-1", app_id="app-1", pid=9999, port=1234, status_token="tok")
+
+        await service._graceful_shutdown(instance)
+        assert delays == [0.02, 0.04, 0.08, 0.16, 0.25]
+
+    asyncio.run(scenario())
+
+
+def test_supervisor_stop_uses_bounded_backoff_and_clamps_to_timeout(monkeypatch):
+    from jiuwenswarm.extensions.app_market.app_market import process_supervisor
+
+    async def scenario():
+        supervisor = ProcessSupervisor()
+        now = [0.0]
+        delays: list[float] = []
+        checks = [0]
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(loop, "time", lambda: now[0])
+
+        async def fake_sleep(delay: float) -> None:
+            delays.append(round(delay, 6))
+            now[0] += delay
+
+        def fake_is_alive(_pid: int) -> bool:
+            checks[0] += 1
+            return checks[0] <= 7
+
+        async def fake_finish_stop(_pid: int) -> bool:
+            return True
+
+        monkeypatch.setattr(process_supervisor.asyncio, "sleep", fake_sleep)
+        monkeypatch.setattr(supervisor, "track_children", lambda _pid: None)
+        monkeypatch.setattr(supervisor, "is_alive", fake_is_alive)
+        monkeypatch.setattr(supervisor, "_finish_stop", fake_finish_stop)
+        if sys.platform == "win32":
+            async def fake_force_kill(_pid: int) -> None:
+                return None
+
+            monkeypatch.setattr(supervisor, "force_kill", fake_force_kill)
+        else:
+            monkeypatch.setattr(process_supervisor.os, "killpg", lambda *_args: None)
+
+        assert await supervisor.stop(pid=9999, timeout=1.0)
+        assert delays == [0.02, 0.04, 0.08, 0.16, 0.32, 0.38]
+
+    asyncio.run(scenario())

@@ -29,6 +29,11 @@ _HUB_RUNTIME_ENV_KEYS = frozenset({
     "PROCESSOR_IDENTIFIER", "OS",
 })
 
+_RUNNING_POLL_INITIAL_INTERVAL = 0.05
+_RUNNING_POLL_MAX_INTERVAL = 1.0
+_SHUTDOWN_POLL_INITIAL_INTERVAL = 0.02
+_SHUTDOWN_POLL_MAX_INTERVAL = 0.25
+
 
 def _application_env(manifest: AppManifest | None, app_id: str = "") -> dict[str, str]:
     if (manifest.source == "hub" if manifest is not None else app_id.startswith("hub-")):
@@ -375,10 +380,11 @@ class MarketService:
         push 模式：检查 StatusManager 中的状态。
         pull 模式：定期查询应用 /_workswarm/status。
         """
-        loop = asyncio.get_event_loop()
-        start_time = loop.time()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        poll_interval = _RUNNING_POLL_INITIAL_INTERVAL
 
-        while loop.time() - start_time < timeout:
+        while loop.time() < deadline:
             # 检查 push 模式状态（已被 handle_push 更新）
             state = self._status_manager.get_state(instance.instance_id)
             if state == "running":
@@ -400,7 +406,11 @@ class MarketService:
                     )
                     return True
 
-            await asyncio.sleep(1)
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(poll_interval, remaining))
+            poll_interval = min(poll_interval * 2, _RUNNING_POLL_MAX_INTERVAL)
 
         return False
 
@@ -485,13 +495,19 @@ class MarketService:
             self._logger.info(
                 "已请求应用自行停止: instance=%s port=%d", instance.instance_id, instance.port
             )
-            deadline = asyncio.get_event_loop().time() + 8
-            while asyncio.get_event_loop().time() < deadline:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 8
+            poll_interval = _SHUTDOWN_POLL_INITIAL_INTERVAL
+            while loop.time() < deadline:
                 self._supervisor.track_children(instance.pid)
                 if not self._supervisor.is_alive(instance.pid):
                     self._logger.info("应用已自行退出: instance=%s", instance.instance_id)
                     return
-                await asyncio.sleep(0.25)
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(min(poll_interval, remaining))
+                poll_interval = min(poll_interval * 2, _SHUTDOWN_POLL_MAX_INTERVAL)
             self._logger.warning(
                 "应用未在宽限期内自行退出，回退强制终止: instance=%s", instance.instance_id
             )
