@@ -945,12 +945,16 @@ generated: true
 | [B_20261210_1112_config-string-boolean-boundaries](bugfix/jiuwenswarm/common/B_20261210_1112_config-string-boolean-boundaries.md) | B | 配置读取边界的字符串 "false" 被解析为 true | liujiayu75 | 无独立 D：沿用既有 coerce_config_bool 解析契约，只把配置读取入口接到该函数，不改变配置项默认值。 |
 | [B_20261130_1533_team-migration-links](bugfix/jiuwenswarm/common/B_20261130_1533_team-migration-links.md) | B | 团队 Skill 视图迁移兼容根内成员工作区链接 | 刘瑜 | 无独立 D：修正迁移校验与既有 Core 成员工作区链接布局的兼容性，无独立设计。 |
 | [B_20261218_1115_litellm-agent-id-spend-attribution](bugfix/jiuwenswarm/common/B_20261218_1115_litellm-agent-id-spend-attribution.md) | B | 一体机模型调用未携带 agent_id，LiteLLM 消费日志无法按产品线归因 | liangfuqi | 无独立 D：仅在一体机的 LiteLLM 请求体上补齐归因字段，不改模型选择、路由、计费与请求参数语义；无独立设计。 |
+| [B_20261209_1932_session_startup_latency](bugfix/jiuwenswarm/B_20261209_1932_session_startup_latency.md) | B | Work、Code、Minimal 新会话首条消息的前处理耗时 | kdgmpw | 无独立 D：根据本地首条消息性能分析和用户明确的开发任务实施局部修复。 |
+| [B_20261223_1439_workspace-secrets](bugfix/jiuwenswarm/server/runtime/B_20261223_1439_workspace-secrets.md) | B | 修复市场发布密钥明文存储与 MCP 凭据弱密钥问题 | kdgmpw | 无独立 D：用户确认方案 A，参照 GitCode PR 13020、13021，未单独立项设计。 |
 | [S_01_affinity-settings](specs/jiuwenswarm/common/kv_cache_affinity_config/S_01_affinity-settings.md) | S | 算力亲和设置与模型能力契约 | MengHan18 | — |
 | [S_01_builtin-catalog](specs/jiuwenswarm/server/runtime/skill/builtin-catalog.md) | S | 内置能力目录规约 | kdgmpw | — |
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
 | [S_01_rea-macos-hopper-configuration](specs/jiuwenswarm/common/S_01_rea-macos-hopper-configuration.md) | S | macOS Hopper 手动配置规约 | xiaotian077 | — |
 | [S_01_vllm-omni-duplex](specs/jiuwenswarm/extensions/video_duplex/S_01_vllm-omni-duplex.md) | S | vLLM-Omni 受管双工会话与工具调用契约 | chickeyton | — |
 | [S_06_tool-call-timeouts](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_tool-call-timeouts.md) | S | 单工具与子任务超时配置 | lizhiyuan | — |
+| [S_04_workspace-secrets](specs/jiuwenswarm/server/runtime/S_04_workspace-secrets.md) | S | 发布密钥与 MCP 凭据存储契约 | kdgmpw | — |
+| [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 
@@ -1690,7 +1694,18 @@ generated: true
 | [B_20261116_2059_hub-package-root](bugfix/jiuwenswarm/server/runtime/B_20261116_2059_hub-package-root.md) | B | Hub 安装把包内子资产 manifest 误判为多个包根 | openjiuwen_ai | 无独立 D：仅修正包根识别的深度判定，不改变 Hub 包格式、安装状态机与 marketplace 契约；无独立设计。 |
 | [B_20261130_1519_app-publish-version-authority](bugfix/jiuwenswarm/extensions/app_market/B_20261130_1519_app-publish-version-authority.md) | B | 应用发布版本与入口声明的归属 | kdgmpw | 无独立 D：沿用 S_03 的应用分发与安装契约，补充 #7389 的版本归属规则。 |
 | [B_20261201_1050_hub-install-state-lock](bugfix/jiuwenswarm/server/runtime/marketplace/B_20261201_1050_hub-install-state-lock.md) | B | Hub 安装账本读-改-写缺乏跨进程锁导致安装记录丢失 | openjiuwen_ai | 无独立 D：复用同目录 extension_install_state 已有的事务与 portalocker 锁实现，属缺陷修复，无独立设计文档。 |
+| [B_20261223_1439_workspace-secrets](bugfix/jiuwenswarm/server/runtime/B_20261223_1439_workspace-secrets.md) | B | 修复市场发布密钥明文存储与 MCP 凭据弱密钥问题 | kdgmpw | 无独立 D：用户确认方案 A，参照 GitCode PR 13020、13021，未单独立项设计。 |
 | [S_03_app-hub-distribution](specs/jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md) | S | Hub 应用分发与本地安装契约 | kdgmpw | — |
+| [S_04_workspace-secrets](specs/jiuwenswarm/server/runtime/S_04_workspace-secrets.md) | S | 发布密钥与 MCP 凭据存储契约 | kdgmpw | — |
+
+<a id="module-jiuwenswarm-server-runtime-mcp"></a>
+
+## jiuwenswarm/server/runtime/mcp
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261223_1439_workspace-secrets](bugfix/jiuwenswarm/server/runtime/B_20261223_1439_workspace-secrets.md) | B | 修复市场发布密钥明文存储与 MCP 凭据弱密钥问题 | kdgmpw | 无独立 D：用户确认方案 A，参照 GitCode PR 13020、13021，未单独立项设计。 |
+| [S_04_workspace-secrets](specs/jiuwenswarm/server/runtime/S_04_workspace-secrets.md) | S | 发布密钥与 MCP 凭据存储契约 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-server-runtime-mcp"></a>
 
