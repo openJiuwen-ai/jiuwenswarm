@@ -108,6 +108,23 @@ test('single-agent mode keeps command visibility and execution', () => {
   assert.equal(shouldExecuteRegisteredSlashCommand('persist', '任务', 'agent'), true);
 });
 
+test('PTC hides and does not execute plan and goal while preserving other commands', () => {
+  const commands = [{ name: 'plan' }, { name: 'GOAL' }, { name: 'persist' }, { name: 'compact' }];
+  for (const enterprise of [false, true]) {
+    assert.deepEqual(getWebSlashCommandsForMode(commands, 'ptc', enterprise), commands.slice(2));
+    assert.equal(shouldExecuteRegisteredSlashCommand('plan', '', 'ptc', { enterprise }), false);
+    assert.equal(shouldExecuteRegisteredSlashCommand('GOAL', 'set objective', 'ptc', { enterprise }), false);
+    assert.equal(shouldExecuteRegisteredSlashCommand('persist', '', 'ptc', { enterprise }), true);
+    assert.equal(getWebSlashCommandsForMode(commands, 'agent', enterprise), commands);
+    assert.equal(shouldExecuteRegisteredSlashCommand('plan', '', 'agent', { enterprise }), true);
+    assert.equal(shouldExecuteRegisteredSlashCommand('goal', '', 'agent', { enterprise }), true);
+  }
+  assert.deepEqual(getWebSlashCommandsForMode(commands, 'team'), []);
+  assert.deepEqual(getWebSlashCommandsForMode(commands, 'team', true), commands);
+  assert.equal(shouldExecuteRegisteredSlashCommand('plan', '', 'team', { enterprise: true }), true);
+  assert.equal(shouldExecuteRegisteredSlashCommand('goal', '', 'team', { enterprise: true }), true);
+});
+
 test('plan entry is blocked while a real goal is unfinished', () => {
   for (const status of ['active', 'paused', 'blocked']) {
     const goal = { status };
