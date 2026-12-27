@@ -6,7 +6,7 @@ Responsibility split (D-03 / Section 5.11.1):
 - ``PTCPromptSection`` focuses on strategy, top-level direct exceptions, and the
   frozen deferred-tools catalogue.
 - ``run_code.description`` embeds runtime primitives + deterministic TS
-  signatures for the locked 11 high-frequency ``DIRECT`` tools (intersected with
+  signatures for high-frequency ``DIRECT`` tools (intersected with
   active ``AbilityManager`` registrations).
 """
 

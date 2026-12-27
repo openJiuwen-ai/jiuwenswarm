@@ -8,7 +8,7 @@ Implements Section 5.11.1 of D-20261202-1105-ptc-mode:
   (`ask_user`, `send_file_to_user`, client tools, Plan transition tools),
   subagent & delegation family, and multimodal tool family.
 - Class B (high-frequency `DIRECT` tools embedded as TS signatures in `run_code.description`):
-  Locked 7 categories / 11 tools intersected with active `AbilityManager` registrations.
+  Selected tools intersected with active `AbilityManager` registrations.
 - Class C (deferred / long-tail tools discovered via `ALL_TOOLS` + `tools.tool_search`
   and invoked via `tools.tool_call({ name, args })`).
 - Class D (outer-hidden meta tools moved inside script namespace): `tool_search`, `tool_call`.
@@ -81,7 +81,7 @@ PTC_OUTER_DIRECT_TOOLS: frozenset[str] = (
     | PTC_CODING_MEMORY_TOOLS
 )
 
-# Locked 7 categories / 11 high-frequency DIRECT tools (ordered for deterministic output).
+# Script-direct tools ordered for deterministic output.
 PTC_HIGH_FREQ_DIRECT_TOOLS: tuple[str, ...] = (
     "bash",
     "todo_write",
@@ -92,6 +92,7 @@ PTC_HIGH_FREQ_DIRECT_TOOLS: tuple[str, ...] = (
     "grep",
     "glob",
     "skill_tool",
+    "symphony_compose_graph",
     "tool_search",
     "tool_call",
 )
@@ -339,6 +340,7 @@ _HIGH_FREQ_RETURN_TYPES: dict[str, str] = {
         "directory_tree_partial_errors?: string; discovered_skill_names: string[]; "
         "discovered_skill_names_truncated: boolean }"
     ),
+    "symphony_compose_graph": "Record<string, unknown>",
     "tool_search": (
         "{ query: string; results: Array<{ name: string; description: string; "
         "parameters: Record<string, unknown> }>; count: number }"

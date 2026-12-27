@@ -109,7 +109,7 @@ def _sample_tool_cards(*, optimized_search: bool = False) -> list[ToolCard]:
         ToolCard(id="subagent_spawn", name="subagent_spawn", description="Spawn subagent", input_params={}),
         ToolCard(id="subagent_wait", name="subagent_wait", description="Wait subagent", input_params={}),
         ToolCard(id="visual_question_answering", name="visual_question_answering", description="VQA", input_params={}),
-        # Class B: locked 11 high-frequency DIRECT tools
+        # Class B: high-frequency DIRECT tools
         ToolCard(
             id="bash",
             name="bash",
@@ -142,6 +142,10 @@ def _sample_tool_cards(*, optimized_search: bool = False) -> list[ToolCard]:
         ),
         ToolCard(id="glob", name="glob", description="Glob paths", input_params={}),
         ToolCard(id="skill_tool", name="skill_tool", description="Read skill", input_params={}),
+        ToolCard(
+            id="symphony_compose_graph", name="symphony_compose_graph", description="Plan task",
+            input_params={"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+        ),
         ToolCard(id="tool_search", name="tool_search", description="Search deferred tools", input_params=search_params),
         ToolCard(
             id="tool_call",
