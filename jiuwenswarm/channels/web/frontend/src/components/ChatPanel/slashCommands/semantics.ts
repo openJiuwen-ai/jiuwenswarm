@@ -6,13 +6,18 @@ export function supportsWebSlashCommands(mode: string, enterprise = false): bool
   return mode !== 'team' || enterprise;
 }
 
+function isSlashCommandSupportedInMode(name: string, mode: string): boolean {
+  return mode !== 'ptc' || !['plan', 'goal'].includes(name.toLowerCase());
+}
+
 /** 统一给快捷面板做模式过滤。 */
 export function getWebSlashCommandsForMode<T extends { name: string }>(
   commands: T[],
   mode: string,
   enterprise = false,
 ): T[] {
-  return supportsWebSlashCommands(mode, enterprise) ? commands : [];
+  if (!supportsWebSlashCommands(mode, enterprise)) return [];
+  return mode === 'ptc' ? commands.filter((command) => isSlashCommandSupportedInMode(command.name, mode)) : commands;
 }
 
 /** 菜单和执行入口共用：命令默认需要真实会话，显式声明 false 才允许在欢迎页使用。 */
@@ -93,6 +98,7 @@ export function shouldExecuteRegisteredSlashCommand(
 ): boolean {
   const normalizedName = name.toLowerCase();
   if (!supportsWebSlashCommands(mode, options.enterprise ?? false)) return false;
+  if (!isSlashCommandSupportedInMode(normalizedName, mode)) return false;
   if (options.allowedArgs === null) return false;
   if (!isSlashCommandArgsAllowed(args, options.allowedArgs ?? undefined)) return false;
   return !['fork', 'plan'].includes(normalizedName) || args.trim().length === 0;
