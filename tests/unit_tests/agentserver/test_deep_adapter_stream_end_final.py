@@ -583,3 +583,28 @@ async def test_nonstreaming_failure_does_not_return_raw_dict_diagnostics(monkeyp
 
     assert not result.ok
     assert result.payload["error"] == "ReadTimeout"
+
+
+async def test_delta_append_logs_at_debug_level_not_warning(monkeypatch, caplog):
+    """chat.delta 是正常流式事件：逐 delta 明细只落 DEBUG，不刷 WARNING。"""
+    import logging
+
+    adapter = _adapter_ready(monkeypatch)
+    chunks = [
+        SimpleNamespace(type="llm_output", payload={"content": "你"}),
+        SimpleNamespace(type="llm_output", payload={"content": "好"}),
+        _usage_chunk(),
+    ]
+
+    with caplog.at_level(logging.WARNING):
+        await _run_stream(adapter, chunks)
+    assert not [r for r in caplog.records if "run delta append" in r.getMessage()]
+
+    caplog.clear()
+    with caplog.at_level(
+        logging.DEBUG, logger="jiuwenswarm.server.runtime.agent_adapter.interface_deep",
+    ):
+        await _run_stream(adapter, chunks)
+    records = [r for r in caplog.records if "run delta append" in r.getMessage()]
+    assert len(records) == 2
+    assert all(record.levelno == logging.DEBUG for record in records)

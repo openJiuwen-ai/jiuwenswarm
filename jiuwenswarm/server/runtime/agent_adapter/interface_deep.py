@@ -23115,7 +23115,7 @@ class JiuWenSwarmDeepAdapter:
                 if isinstance(text, str) and text:
                     if event_type == "chat.delta":
                         run_answer_deltas.append(text)
-                        logger.warning(
+                        logger.debug(
                             "[DeepAdapter] run delta append rid=%s own_llm_started=%s "
                             "deltas=%d text=%r",
                             rid, own_llm_started, len(run_answer_deltas), text[:40],
