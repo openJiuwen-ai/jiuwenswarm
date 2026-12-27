@@ -121,6 +121,17 @@ class PTCRail(DeepAgentRail):
 
     priority = 80
 
+    @staticmethod
+    def _expose_outer_tools(agent: Any) -> None:
+        """Keep registered outer-only tools directly visible on this PTC agent."""
+        for card in _list_ability_tool_cards(getattr(agent, "ability_manager", None)):
+            if is_outer_direct_tool(_get_tool_name(card), card):
+                card.exposure = ToolExposure.DIRECT
+
+    async def before_invoke(self, ctx: AgentCallbackContext) -> None:
+        """Resolve outer exposure before progressive discovery caches its catalog."""
+        self._expose_outer_tools(ctx.agent)
+
     def __init__(
         self,
         *,
@@ -160,6 +171,7 @@ class PTCRail(DeepAgentRail):
         """Attach ``run_code`` and ``wait_code`` to *agent* without loading V8."""
         super().init(agent)
         self._active_agent = agent
+        self._expose_outer_tools(agent)
         if getattr(self, "system_prompt_builder", None) is None:
             self.system_prompt_builder = getattr(agent, "system_prompt_builder", None)
         cfg = self._config or load_ptc_config()
@@ -369,6 +381,7 @@ class PTCRail(DeepAgentRail):
             self._active_agent = agent
         ability_mgr = getattr(agent, "ability_manager", None) if agent is not None else None
         cards = _list_ability_tool_cards(ability_mgr)
+        self._expose_outer_tools(agent)
 
         # Also inspect inputs.tools if AbilityManager cards were not populated (e.g. unit test mocks).
         inputs = getattr(ctx, "inputs", None)
@@ -401,7 +414,11 @@ class PTCRail(DeepAgentRail):
         """Filter top-level ``inputs.tools`` and inject frozen PTC prompt section."""
         self._active_session = getattr(ctx, "session", None)
         self._active_session_id = _session_id_from_ctx(ctx)
-        partition = self._ensure_frozen_surface(ctx)
+        self._ensure_frozen_surface(ctx)
+        # Runtime settings can register outer tools after the prompt is frozen.
+        # Their visibility follows the live registry on every model call.
+        agent = getattr(ctx, "agent", None) or self._active_agent
+        self._expose_outer_tools(agent)
 
         # 1. Replace conflicting progressive disclosure sections with ptc_programmatic_tools (priority 74).
         builder = getattr(self, "system_prompt_builder", None) or getattr(
@@ -460,10 +477,10 @@ class PTCRail(DeepAgentRail):
                 seen_names.add("wait_code")
 
             # Guarantee any Class A tool registered as DEFERRED still remains visible top-level.
-            ability_mgr = getattr(self._active_agent, "ability_manager", None)
+            ability_mgr = getattr(agent, "ability_manager", None)
             for card in _list_ability_tool_cards(ability_mgr):
                 cname = _get_tool_name(card)
-                if cname in partition.outer_direct_names and cname not in seen_names and cname not in PTC_ENTRY_TOOLS:
+                if is_outer_direct_tool(cname, card) and cname not in seen_names and cname not in PTC_ENTRY_TOOLS:
                     kept.append(_card_to_outer_tool_item(card, tools_list))
                     seen_names.add(cname)
 

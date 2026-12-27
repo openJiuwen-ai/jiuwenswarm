@@ -65,11 +65,20 @@ PTC_MULTIMODAL_TOOLS: frozenset[str] = frozenset(
     }
 )
 
+PTC_CODING_MEMORY_TOOLS: frozenset[str] = frozenset(
+    {
+        "agent_memory_coding_memory_write",
+        "agent_memory_coding_memory_read",
+        "agent_memory_coding_memory_edit",
+    }
+)
+
 PTC_OUTER_DIRECT_TOOLS: frozenset[str] = (
     PTC_ENTRY_TOOLS
     | PTC_USER_INTERACTION_TOOLS
     | PTC_SUBAGENT_DELEGATION_TOOLS
     | PTC_MULTIMODAL_TOOLS
+    | PTC_CODING_MEMORY_TOOLS
 )
 
 # Locked 7 categories / 11 high-frequency DIRECT tools (ordered for deterministic output).

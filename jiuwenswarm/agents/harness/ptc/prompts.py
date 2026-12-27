@@ -28,6 +28,9 @@ This session runs in **PTC mode**. Instead of invoking individual tools one roun
 - **Top-level direct exceptions**: Only `run_code`, `wait_code`, user interaction & delivery tools (`ask_user`, `send_file_to_user`, client tools), subagent delegation tools (`task_tool`, `subagent_spawn`, `subagent_wait`, `subagent_send_input`, `subagent_list`, `subagent_close`, `subagent_resume`), and multimodal tools (`visual_question_answering`, `image_ocr`, `generate_image`, audio/video tools) remain top-level. Call them directly outside `run_code` when needed.
 - **Tool choice inside scripts**: Prefer `tools.read_file`, `tools.edit_file`, `tools.write_file`, `tools.glob`, and `tools.grep` for routine file work, and target the given workspace path directly with `tools.glob` (do NOT run `ls -la` or `find` on an unrelated repo/parent root). When you need language-level AST parsing, test execution, or a dedicated tool fails, use `tools.bash` directly (for non-trivial scripts, write a temp file with `tools.write_file` and run it instead of fragile nested inline quoting).
 
+- Call multimodal tools directly from the top-level tool list. Do not search for them or invoke them inside `run_code`.
+- When available, call `agent_memory_coding_memory_write`, `agent_memory_coding_memory_read`, and `agent_memory_coding_memory_edit` directly from the top-level tool list. Do not search for them or invoke them inside `run_code`.
+
 ## 2. Script Execution Strategy
 - **Batch full phases into one script**: Avoid using `run_code` as a single-step REPL with 1–2 tool calls per turn. Chain fetch → parse → filter → compute → aggregate inside one script so each turn completes a meaningful phase.
 - **Parallelize independent I/O with `helpers.mapConcurrent` (cap 8)**: By default, use the frozen helper for bounded, fault-isolated fan-out instead of handwritten `for` + `Promise.all` loops:
@@ -67,6 +70,9 @@ _ZH_PROMPT_TEMPLATE = """# 程序化工具调用（PTC）
 - **纯 JS 沙箱无宿主模块**：沙箱内不存在 `import`/`export`、`require`、`fs`、`fetch`、`process` 或 `setTimeout`，所有文件、网络与工具操作只能通过 `await tools.*` 完成。
 - **外层直调例外工具**：仅 `run_code`、`wait_code`、用户交互与交付工具（`ask_user`、`send_file_to_user`、客户端工具）、子代理与委派工具（`task_tool`、`subagent_wait`、`subagent_spawn`、`subagent_send_input`、`subagent_list`、`subagent_close`、`subagent_resume`）以及多模态工具族（`visual_question_answering`、`image_ocr`、`generate_image`、音视频工具）保留在外层与 `run_code`/`wait_code` 平级；需要时直接在 `run_code` 外部调用。
 - **脚本内工具选择边界**：常规文件读写与搜索优先使用 `tools.read_file`、`tools.edit_file`、`tools.write_file`、`tools.glob`、`tools.grep`，并直接针对任务给定工作区路径使用 `tools.glob`（**不要**对无关父目录或大仓库根目录运行 `ls -la` / `find`）。当需要语言级解析（如 Python `ast`）、运行测试或专用工具报错时，可直接使用 `tools.bash`（较长脚本优先先用 `tools.write_file` 写临时文件再执行，避免多层引号转义出错）。
+
+- 多模态工具从外层工具列表直接调用，无需通过 `tool_search` 搜索，不能在 `run_code` 内调用。
+- `agent_memory_coding_memory_write`、`agent_memory_coding_memory_read`、`agent_memory_coding_memory_edit` 可用时从外层工具列表直接调用，无需通过 `tool_search` 搜索，不能在 `run_code` 内调用。
 
 ## 2. 脚本执行策略
 - **单脚本完成完整阶段**：避免把 `run_code` 当成每轮只调 1–2 个工具的单步 REPL；尽量在同一脚本内串完「获取 → 解析 → 过滤 → 计算 → 汇总」，减少无谓的 LLM 往返轮次。
