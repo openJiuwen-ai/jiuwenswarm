@@ -586,7 +586,11 @@ async def test_nonstreaming_failure_does_not_return_raw_dict_diagnostics(monkeyp
 
 
 async def test_delta_append_logs_at_debug_level_not_warning(monkeypatch, caplog):
-    """chat.delta 是正常流式事件：逐 delta 明细只落 DEBUG，不刷 WARNING。"""
+    """chat.delta 是正常流式事件：逐 delta 明细只落 DEBUG，不刷 WARNING。
+
+    tests/conftest.py 的 _jiuwenswarm_logs_reach_caplog 已把 jiuwenswarm 日志
+    转投 caplog（setup_logger 会关闭 propagate），这里无需再挂 handler。
+    """
     import logging
 
     adapter = _adapter_ready(monkeypatch)
