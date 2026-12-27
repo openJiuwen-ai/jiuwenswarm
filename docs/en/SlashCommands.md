@@ -25,7 +25,7 @@ Executed locally in the terminal UI, not through Gateway control pipeline.
 | `/config` | Modify configuration (currently local, planned to unify with Gateway) |
 | `/context` | Show context window usage and token breakdown (see below; hidden from `/help`) |
 | `/workspace` | Manage trusted directories (see below) |
-| `/teamskills` | TeamSkills Hub publish/delete (`publish`/`delete`; hidden from `/help`) |
+| `/teamskills` | TeamSkills Hub management (`init/validate/pack/info/search/list/install/uninstall/config/publish/delete`; hidden from `/help`) |
 | `/export` | Export current conversation to file or clipboard (see below) |
 | `/status` | Show jiuwenswarm status overview, usage, config (see below) |
 | `/statusline` | Configure the TUI footer status bar with a custom command (see below) |
