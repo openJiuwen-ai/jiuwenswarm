@@ -6,10 +6,13 @@ import json
 # TEST ONLY: URL literals use reserved domains or mocked loopback endpoints;
 # these tests do not open sockets or contact running services.
 
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
 
+import httpx
 import pytest
+import truststore
 
 from jiuwenswarm.server import agent_ws_server as agent_ws_server_module
 from jiuwenswarm.server.runtime.mcp import state_store as state_store_mod
@@ -1407,6 +1410,51 @@ async def test_handle_command_mcp_update(server, fake_ws, monkeypatch):
             "ok": True,
         }
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entrypoint", ["handle_command_mcp_for_test", "_handle_command_mcp"])
+@pytest.mark.parametrize(("action", "profile", "policy"), [
+    ("add", "", "default"),
+    ("add", "agentos", "system"),
+    ("update", "agentos", "disabled"),
+])
+async def test_command_mcp_http_alias_preflight(server, fake_ws, monkeypatch, entrypoint, action, profile, policy):
+    """Exercise both command dispatchers through the HTTP probe, stopping before persistence."""
+    from jiuwenswarm.common import mcp_config
+    from jiuwenswarm.server.handlers import mcp as mcp_handlers
+
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", profile)
+    entry = {
+        "name": "demo", "transport": " HTTP ", "url": "https://example.test/mcp?key=private",
+        "headers": {"Authorization": "Bearer secret"},
+    }
+    params = {"action": action, **entry}
+    if action == "update":
+        params = {"action": action, "name": "demo", "server_tls_verify": False}
+    module = mcp_handlers if entrypoint == "handle_command_mcp_for_test" else agent_ws_server_module
+    monkeypatch.setattr(module, "get_mcp_server_config", lambda name: entry)
+    log = MagicMock()
+    monkeypatch.setattr(mcp_config, "logger", log)
+    transport = httpx.MockTransport(lambda request: httpx.Response(401))
+    create = MagicMock(wraps=partial(httpx.AsyncClient, transport=transport))
+    monkeypatch.setattr(httpx, "AsyncClient", create)
+    request = AgentRequest(
+        request_id="mcp-tls", channel_id="web", req_method=ReqMethod.COMMAND_MCP, params=params,
+    )
+    await getattr(server, entrypoint)(fake_ws, request, asyncio.Lock())
+
+    assert fake_ws.sent[0]["payload"]["type"] == f"{action}_failed"
+    assert "401" in fake_ws.sent[0]["payload"]["error"]
+    create.assert_called_once()
+    verify = create.call_args.kwargs["verify"]
+    if policy == "system":
+        assert isinstance(verify, truststore.SSLContext)
+    else:
+        assert verify is (policy == "default")
+    log.info.assert_called_once_with(
+        "[mcp-preflight] server=%r transport=%s tls_policy=%s", "demo", "streamable-http", policy,
+    )
 
 
 @pytest.mark.asyncio

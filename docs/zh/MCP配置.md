@@ -52,7 +52,7 @@ mcp:
 |------|------|------|------|
 | `name` | string | 是 | 服务标识，需全局唯一 |
 | `enabled` | bool | 是 | 是否启用该服务 |
-| `transport` | string | 是 | 传输协议：`stdio`、`sse`、`streamable-http` |
+| `transport` | string | 是 | 可选 `stdio`、`sse`、`streamable-http`。`http` 是 `streamable-http` 的别名，不改变 URL 的协议。 |
 | `command` | string | stdio 时必填 | 启动命令（如 `python`、`npx`） |
 | `args` | list | 否 | 命令参数列表 |
 | `cwd` | string | 否 | 工作目录 |

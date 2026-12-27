@@ -75,6 +75,7 @@ generated: true
 | [jiuwenswarm/common/schema](#module-jiuwenswarm-common-schema) |
 | [jiuwenswarm/debug_launcher.py](#module-jiuwenswarm-debug_launcher-py) |
 | [jiuwenswarm/enterprise/config](#module-jiuwenswarm-enterprise-config) |
+| [jiuwenswarm/enterprise/config/effective](#module-jiuwenswarm-enterprise-config-effective) |
 | [jiuwenswarm/enterprise/team](#module-jiuwenswarm-enterprise-team) |
 | [jiuwenswarm/extensions/app_market](#module-jiuwenswarm-extensions-app_market) |
 | [jiuwenswarm/extensions/sdk](#module-jiuwenswarm-extensions-sdk) |
@@ -651,6 +652,7 @@ generated: true
 | [B_20261211_1800_webui-versions-and-disabled-reload](bugfix/jiuwenswarm/extensions_v2/B_20261211_1800_webui-versions-and-disabled-reload.md) | B | WebUI 插件版本读取与禁用后的重载 | xiaoyao42 | 无独立 D：修复既有 V2 插件发布与重载行为，沿用 S_02 包管理协议，无独立设计。 |
 | [B_20261211_1843_webui-single-startup-splash](bugfix/jiuwenswarm/channels/web/frontend/B_20261211_1843_webui-single-startup-splash.md) | B | WebUI 开场先于工作台配置，单次启动只选一个动画 | xiaoyao42 | 无独立 D：依据明确的网页开场时序和优先级要求修复，沿用现有清单与插件宿主，无独立设计。 |
 | [B_20261216_1914_webui-release-build](bugfix/extensions/B_20261216_1914_webui-release-build.md) | B | WebUI 挂载范围和首次访问判断导致 0.2.10 前端构建失败 | xiaoyao42 | 无独立 D：修正现有挂载类型和入口状态判断，沿用原有协议与首次访问规则。 |
+| [B_20261227_1114_mcp-http-transport](bugfix/jiuwenswarm/common/B_20261227_1114_mcp-http-transport.md) | B | 统一 MCP 的 HTTP 传输别名并记录探活证书策略 | kdgmpw | 无独立 D：根据合入后的检视结果修复远程 MCP 传输别名，沿用既有证书策略。 |
 | [S_01_app-agent-interaction](specs/mcpApps/S_01_app-agent-interaction.md) | S | MCP App 到 Agent 交互规约 | LI Jinyang | — |
 | [S_01_iframe-message-bridge](specs/jiuwenswarm/channels/web/frontend/webui/S_01_iframe-message-bridge.md) | S | 插件 Iframe 消息桥与轨迹选区归属规约 | wangcan103 | — |
 | [S_01_plugin-marketplace](specs/jiuwenswarm/server/runtime/S_01_plugin-marketplace.md) | S | 插件市场列表归属与操作契约 | lizhiyuan | — |
@@ -806,6 +808,7 @@ generated: true
 | [B_20261218_1115_litellm-agent-id-spend-attribution](bugfix/jiuwenswarm/common/B_20261218_1115_litellm-agent-id-spend-attribution.md) | B | 一体机模型调用未携带 agent_id，LiteLLM 消费日志无法按产品线归因 | liangfuqi | 无独立 D：仅在一体机的 LiteLLM 请求体上补齐归因字段，不改模型选择、路由、计费与请求参数语义；无独立设计。 |
 | [B_20261221_2256_normal-stream-timeout-retry](bugfix/jiuwenswarm/agents/harness/minimal/B_20261221_2256_normal-stream-timeout-retry.md) | B | Normal 流式响应超时与重试缺失 | MengHan18 | 无独立 D：基于 Normal 现有运行契约与 Core 流式超时及重试能力的局部修复。 |
 | [B_20261223_1439_workspace-secrets](bugfix/jiuwenswarm/server/runtime/B_20261223_1439_workspace-secrets.md) | B | 修复市场发布密钥明文存储与 MCP 凭据弱密钥问题 | kdgmpw | 无独立 D：用户确认方案 A，参照 GitCode PR 13020、13021，未单独立项设计。 |
+| [B_20261227_1114_mcp-http-transport](bugfix/jiuwenswarm/common/B_20261227_1114_mcp-http-transport.md) | B | 统一 MCP 的 HTTP 传输别名并记录探活证书策略 | kdgmpw | 无独立 D：根据合入后的检视结果修复远程 MCP 传输别名，沿用既有证书策略。 |
 | [S_01_affinity-settings](specs/jiuwenswarm/common/kv_cache_affinity_config/S_01_affinity-settings.md) | S | 算力亲和设置与模型能力契约 | MengHan18 | — |
 | [S_01_builtin-catalog](specs/jiuwenswarm/server/runtime/skill/builtin-catalog.md) | S | 内置能力目录规约 | kdgmpw | — |
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
@@ -862,6 +865,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261209_1932_session_startup_latency](bugfix/jiuwenswarm/B_20261209_1932_session_startup_latency.md) | B | Work、Code、Minimal 新会话首条消息的前处理耗时 | kdgmpw | 无独立 D：根据本地首条消息性能分析和用户明确的开发任务实施局部修复。 |
+
+<a id="module-jiuwenswarm-enterprise-config-effective"></a>
+
+## jiuwenswarm/enterprise/config/effective
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261227_1114_mcp-http-transport](bugfix/jiuwenswarm/common/B_20261227_1114_mcp-http-transport.md) | B | 统一 MCP 的 HTTP 传输别名并记录探活证书策略 | kdgmpw | 无独立 D：根据合入后的检视结果修复远程 MCP 传输别名，沿用既有证书策略。 |
 
 <a id="module-jiuwenswarm-enterprise-team"></a>
 
@@ -1119,6 +1130,7 @@ generated: true
 | [B_20261127_1718_rea-live-mcp-availability](bugfix/jiuwenswarm/channels/web/B_20261127_1718_rea-live-mcp-availability.md) | B | REA 能力状态必须以 Workswarm 实际 MCP 可调用为准 | zhongxiaotian | 无独立 D：修复现有 REA 安装与状态展示契约，不改变组件清单、可安装分类或卡片分组。 |
 | [B_20261130_1225_team-worker-interruption](bugfix/jiuwenswarm/runtime/B_20261130_1225_team-worker-interruption.md) | B | Worker 退出后 Team 运行展示与停止确认收尾 | 刘瑜 | 无独立 D：修正既有中断、停止确认与快照可用性契约，不新增自动任务重放设计。 |
 | [B_20261207_0902_swarm-request-latency](bugfix/jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
+| [B_20261227_1114_mcp-http-transport](bugfix/jiuwenswarm/common/B_20261227_1114_mcp-http-transport.md) | B | 统一 MCP 的 HTTP 传输别名并记录探活证书策略 | kdgmpw | 无独立 D：根据合入后的检视结果修复远程 MCP 传输别名，沿用既有证书策略。 |
 | [S_02_mcp-agentos-tls](specs/jiuwenswarm/common/S_02_mcp-agentos-tls.md) | S | AgentOS 远程 MCP 证书策略 | kdgmpw | — |
 | [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
 
