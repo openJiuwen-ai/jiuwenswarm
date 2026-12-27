@@ -73,7 +73,7 @@ def mcp_entity_to_server_entry(entity: dict[str, Any]) -> dict[str, Any] | None:
     normalized["name"] = name
     transport = str(normalized.get("transport", "")).strip().lower()
     if transport:
-        # 与 build_mcp_server_config / SDK 对齐：http 是 streamable-http 别名
+        # Normalize template aliases before passing the transport to Core.
         if transport in {"http", "streamable_http"}:
             transport = "streamable-http"
         normalized["transport"] = transport

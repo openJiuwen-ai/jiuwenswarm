@@ -22,7 +22,7 @@ design_note: 按用户确认的方案接入 agent-core 的系统信任库能力�
 在[按服务配置 TLS](F_20261204_1654_mcp-server-tls.md)的基础上实现[运行时证书策略](../specs/jiuwenswarm/common/S_02_mcp-agentos-tls.md)。
 依赖 agent-core 的 `v0.1.22.agent_os` 合入提交 `7512ccf46f44d6b72a9351e82125ba21f76e4522`。
 Swarm 按部署环境选择策略，Core 创建证书上下文。复用现有 `server_tls_verify`，无需新增环境变量、持久化字段或 UI。
-只有 AgentOS 需要将 `http` 映射为 Core 识别的传输名，个人版保留原有配置和服务 ID。
+初版仅在 AgentOS 映射 `http`，个人版仍会把该别名传给 Core。后续修复统一了两种环境的传输映射，详见[当前契约](../specs/jiuwenswarm/common/S_02_mcp-agentos-tls.md)。
 
 ## 验证
 

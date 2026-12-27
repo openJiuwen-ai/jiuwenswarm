@@ -52,7 +52,7 @@ mcp:
 |-------|------|----------|-------------|
 | `name` | string | Yes | Server identifier; must be globally unique |
 | `enabled` | bool | Yes | Whether to enable this server |
-| `transport` | string | Yes | Transport protocol: `stdio`, `sse`, or `streamable-http` |
+| `transport` | string | Yes | Use `stdio`, `sse`, or `streamable-http`. The alias `http` selects `streamable-http` and leaves the URL scheme unchanged. |
 | `command` | string | Required for stdio | Launch command (e.g. `python`, `npx`) |
 | `args` | list | No | Command arguments |
 | `cwd` | string | No | Working directory |

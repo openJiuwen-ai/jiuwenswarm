@@ -102,6 +102,21 @@ def test_transport_tls_is_independent_from_token_tls(monkeypatch, transport):
     assert token_only.params == {"ssl_verify": False}
 
 
+@pytest.mark.parametrize("profile", ["", "agentos"])
+def test_http_alias_creates_streamable_client(monkeypatch, profile):
+    from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import StreamableHttpClient
+    from openjiuwen.core.runner.resources_manager.tool_manager import ToolMgr
+
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", profile)
+    entry = {"name": "demo", "transport": "http", "url": "https://example.test/mcp"}
+    cfg = build_mcp_server_config(entry, server_id_scope="test")
+    canonical = build_mcp_server_config({**entry, "transport": "streamable-http"}, server_id_scope="test")
+    assert cfg.server_id == canonical.server_id
+    assert cfg.server_path == entry["url"]
+    assert cfg.use_system_truststore is (profile == "agentos")
+    assert isinstance(ToolMgr._create_client(cfg), StreamableHttpClient)
+
+
 def test_agentos_tls_policy_is_runtime_only(monkeypatch):
     entry = {"name": "demo", "transport": "sse", "url": "https://example.test/sse",
              "dynamic_token_url": "https://auth.example/token", "ssl_verify": False}

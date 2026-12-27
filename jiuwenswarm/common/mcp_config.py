@@ -135,13 +135,13 @@ def resolve_node_package_runner(
 
 def build_remote_mcp_transport(transport: str, entry: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Select the Core client and TLS policy from the trusted runtime profile."""
-    agentos = is_agentos_runtime()
-    # Core only recognizes the canonical Streamable HTTP names for system trust.
-    if agentos and transport == "http":
+    # HTTP is a Swarm alias, not a registered Core client type.
+    transport = transport.strip().lower()
+    if transport == "http":
         transport = "streamable-http"
     if entry.get("server_tls_verify") is False:
         return transport, {"server_tls_verify": False}
-    if agentos:
+    if is_agentos_runtime():
         return transport, {"use_system_truststore": True}
     return transport, {}
 
@@ -319,6 +319,15 @@ async def preflight_mcp_server_reachable(
     url = (getattr(cfg, "server_path", "") or "").strip()
     if not url:
         return False, "invalid url: empty"
+
+    if url.lower().startswith("https://"):
+        policy = "system" if cfg.use_system_truststore else "default"
+        if not cfg.server_tls_verify:
+            policy = "disabled"
+        logger.info(
+            "[mcp-preflight] server=%r transport=%s tls_policy=%s",
+            cfg.server_name, transport, policy,
+        )
 
     # Per-server timeout_s wins; else 10s default.
     params = getattr(cfg, "params", None) or {}
