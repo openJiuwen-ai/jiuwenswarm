@@ -95,6 +95,16 @@ location ^~ /manager-api/v1/user-console/ {
     rewrite ^/manager-api/(.*)$ /api/$1 break;
     proxy_pass $web_server_target;
 }
+location ^~ /marketplace-oauth/ {
+    proxy_pass $web_server_target;
+}
+location = /oauth/hub/callback {
+    access_log off;
+    proxy_pass $web_server_target;
+}
+location = /oauth/hub/done {
+    proxy_pass $web_server_target;
+}
 location = /manager-api { return 404; }
 location ^~ /manager-api/ { return 404; }
 location = /file-api { return 307 /file-api/; }
