@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+from fractions import Fraction
 import math
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -107,7 +108,9 @@ async def _usage(arguments: Mapping[str, object], context: SessionContext) -> di
     if authoritative and _finite(tokens):
         public["tokens"] = tokens
         if "window" in public:
-            public["percent"] = min(100, math.floor(tokens / public["window"] * 100 + 0.5))
+            # Keep half-percent ties exact until rounding (e.g. 145 of 1000 tokens).
+            percent = Fraction(tokens) * 100 / Fraction(public["window"])
+            public["percent"] = min(100, math.floor(percent + Fraction(1, 2)))
     if arguments.get("breakdown") == "summary":
         breakdown = _summary_breakdown(raw)
         if breakdown is not None:
