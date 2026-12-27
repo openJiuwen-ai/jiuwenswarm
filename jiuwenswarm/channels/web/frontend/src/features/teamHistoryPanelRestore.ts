@@ -987,7 +987,8 @@ async function reconcilePanelFromSnapshot(
     const response = await webClient.request<TeamSnapshotResponse>(
       'team.snapshot',
       { session_id: sessionId, ...(ownerId ? { team_name: ownerId } : {}) },
-      { signal, timeoutMs: 5000 }
+      // Enterprise snapshots also restore unanswered approvals. Use the history request budget.
+      { signal, timeoutMs: isEnterprise() ? 30_000 : 5000 }
     );
     const snapshotTasks = Array.isArray(response?.tasks) ? response.tasks : [];
     const snapshotState: TeamHistoryPanelState = { ...state, runtimeAvailable: response?.runtime_available };

@@ -814,7 +814,10 @@ def enrich_team_spec_for_swarm(
             base.memory_experts = tuple(spec.metadata.pop("memory_experts", ()))
 
     project_skills_dirs = get_project_skills_dirs(project_dir)
-    if project_skills_dirs:
+    # Keep concurrent teams independent of the process-wide SDK default.
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if project_skills_dirs or is_enterprise():
         skills_dirs = [global_skills_dir, *project_skills_dirs]
         for name, member_spec in list(spec.agents.items()):
             spec.agents[name] = _with_project_skill_dirs(member_spec, skills_dirs)

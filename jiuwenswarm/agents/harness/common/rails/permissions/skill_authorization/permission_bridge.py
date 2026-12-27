@@ -2,6 +2,7 @@
 
 """Project an approved Skill into the existing request permission snapshot."""
 
+from collections.abc import Callable
 from contextvars import ContextVar
 from contextlib import contextmanager
 from typing import Any
@@ -37,16 +38,27 @@ def gate_handled(ctx: Any) -> bool:
     return marker is True or bool(call_id and marker == call_id)
 
 
-def compose_active_permissions(snapshot: Any) -> Any:
+_MemberLimit = Callable[[dict[str, Any]], dict[str, Any]]
+
+
+def _compose_grant(snapshot: dict, active: Any, member_limit: _MemberLimit | None) -> dict:
+    effective = compose_tool_permissions(snapshot, active.overlay_snapshot)
+    # A skill may relax the base policy, but never an explicit teammate restriction.
+    return member_limit(effective) if member_limit else effective
+
+
+def compose_active_permissions(snapshot: Any, member_limit: _MemberLimit | None = None) -> Any:
     scope = _SCOPE.get()
     if not isinstance(snapshot, dict) or scope is None or not is_skill_authorization_enabled(snapshot):
         return snapshot
     active = get_skill_grant_store().get_active(*scope)
-    return compose_tool_permissions(snapshot, active.overlay_snapshot) if active else snapshot
+    return _compose_grant(snapshot, active, member_limit) if active else snapshot
 
 
 class SkillAuthorizationPermissionRail(JiuwenSwarmPermissionInterruptRail):
     """Keep the current permission rail and its persistence/queue contracts."""
+
+    member_permission_limit: _MemberLimit | None = None
 
     @property
     def permission_engine(self):
@@ -55,7 +67,8 @@ class SkillAuthorizationPermissionRail(JiuwenSwarmPermissionInterruptRail):
     def get_permissions_snapshot(self):
         return self._host.get_permissions_snapshot()
 
-    def set_skill_scope_resolver(self, resolver) -> None:
+    def set_skill_scope_resolver(self, resolver, *, preflight_scope: str = MAIN_AGENT_SCOPE_ID) -> None:
+        self._preflight_scope = preflight_scope
         self._skill_scope_resolver = resolver
 
     def skill_check_context(self, ctx):
@@ -64,7 +77,7 @@ class SkillAuthorizationPermissionRail(JiuwenSwarmPermissionInterruptRail):
 
     def preflight_context(self, session_id: str):
         # Only the interactive leader owns the A4P tool. Its before-tool scope has already ended.
-        scope = (session_id, MAIN_AGENT_SCOPE_ID) if getattr(self, "_skill_scope_resolver", None) else None
+        scope = (session_id, self._preflight_scope) if getattr(self, "_skill_scope_resolver", None) else None
         return self._bind_skill_scope(scope)
 
     @staticmethod
@@ -81,11 +94,11 @@ class SkillAuthorizationPermissionRail(JiuwenSwarmPermissionInterruptRail):
         if _SCOPE.get() is None:
             return None
         base = dict(get_permission_manager().get_config(self.permission_key))
-        effective = compose_active_permissions(base)
+        effective = compose_active_permissions(base, self.member_permission_limit)
         return effective if effective is not base else None
 
     def get_permission_snapshot(self, session_id: str | None = None) -> dict[str, Any]:
-        return compose_active_permissions(super().get_permission_snapshot(session_id))
+        return compose_active_permissions(super().get_permission_snapshot(session_id), self.member_permission_limit)
 
     async def _first_permission_check(self, tool_name, normalized_name, tool_args, session_id):
         # Only publish the host snapshot. Publishing a temporary allow here
@@ -104,7 +117,7 @@ class SkillAuthorizationPermissionRail(JiuwenSwarmPermissionInterruptRail):
         base = dict(get_permission_manager().get_config(self.permission_key))
         effective = base
         if is_skill_authorization_enabled(base):
-            effective = compose_tool_permissions(base, active.overlay_snapshot)
+            effective = _compose_grant(base, active, self.member_permission_limit)
         with self._native_access_binding(normalized_name, tool_args):
             return await check_tool_permission(normalized_name, tool_args, config=effective)
 

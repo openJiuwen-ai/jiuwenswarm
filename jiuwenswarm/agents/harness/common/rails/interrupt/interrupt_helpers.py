@@ -259,6 +259,8 @@ def build_permission_rail(
     trusted_search_urls: Any = None,
     channel_id: str = "",
     session_artifact_paths: Any = None,
+    permission_key: str | None = None,
+    is_team_teammate: bool = False,
     base_rail_factory: Callable[..., Any] | None = None,
     policy_evaluator_factory: Callable[..., Any] | None = None,
     member_permissions_override: Mapping[str, str] | None = None,
@@ -272,6 +274,8 @@ def build_permission_rail(
         model_name: Model name for risk assessment
         session_id: Host identity for User/Session compose and persist
         installed_permissions: Composed initial snapshot for explicit auto mode
+        permission_key: Optional per-instance manager registration for a team member.
+        is_team_teammate: Keep the session-level preflight rail owned by the leader.
         member_permissions_override: Optional teammate-level tool restrictions.
             Applied as a tightening overlay to the published policy and every
             refreshed host snapshot.
@@ -332,7 +336,7 @@ def build_permission_rail(
     normalized_member_id = str(member_id or "").strip()
     if normalized_member_override and not normalized_member_id:
         raise ValueError("member_id_required_for_member_permissions_override")
-    member_scoped_permissions = bool(normalized_member_override)
+    member_scoped_permissions = is_team_teammate or bool(normalized_member_override)
     from jiuwenswarm.agents.harness.common.a4p.preflight import unregister_preflight_rail
 
     # Member rails carry their own permission_key; never let them replace or
@@ -1196,20 +1200,22 @@ def build_permission_rail(
         from jiuwenswarm.agents.harness.common.rails.permissions.permission_key import (
             session_permission_key,
         )
-        permission_key = session_permission_key(bound_session_id)
-        if member_scoped_permissions:
-            permission_key = f"{permission_key}/member:{normalized_member_id}"
+        resolved_key = permission_key or session_permission_key(bound_session_id)
+        if normalized_member_override and not permission_key:
+            resolved_key = f"{resolved_key}/member:{normalized_member_id}"
         permission_rail = (base_rail_factory or permission_rail_class)(
             config=permission_config,
             tool_names=tool_names,
             llm=llm,
             model_name=model_name,
             host=host,
-            permission_key=permission_key,
+            permission_key=resolved_key,
             exact_persist_callback=(
                 _persist_exact_allow_rule if enable_auto_permission else None
             ),
         )
+        if normalized_member_override and hasattr(permission_rail, "member_permission_limit"):
+            permission_rail.member_permission_limit = _narrow_member_permissions
         if bound_session_id and isinstance(permission_rail, JiuwenSwarmPermissionInterruptRail):
             permission_rail.subagent_approvals.session_id = bound_session_id
             permission_rail.subagent_approvals.bound_channel_id = bound_channel_id
@@ -1290,6 +1296,7 @@ def build_permission_rail(
             not enable_auto_permission
             and full_permissions
             and not normalized_member_override
+            and not permission_key
         ):
             logger.warning("[InterruptHelpers] PermissionInterruptRail create failed: %s", exc)
             return None
