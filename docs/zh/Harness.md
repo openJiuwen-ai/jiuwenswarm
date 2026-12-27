@@ -259,6 +259,7 @@ JiuwenSwarm 的视频工具由独立的 `models.video` 模型配置驱动：
 
 - 视觉、音频、视频理解读取 `config.yaml` 的 `models.vision/audio/video`，支持 `model_config` 和 `model_client_config`。配置需要包含 API key、地址、模型名及 provider；能力开关优先读取 `VISION_ENABLED`、`AUDIO_ENABLED`、`VIDEO_ENABLED`，其次读取对应模型块的 `enabled`。未显式设置开关的完整旧配置继续生效。
 - 启用并配置好能力后，自动加载对应的全部工具，无需在 `modes.code.tools` 中逐个声明。该列表继续选择普通 Code 工具；旧列表中的多模态名称不会重复注册。图片生成 `generate_image`、视频生成 `generate_video` / `check_video_status`、可视化生成 `generate_visual` 同样沿用 Work 的各能力配置条件。
+- PTC 下，已注册的多模态工具由模型在外层直接调用。小艺 `image_reading` 仍由 `channels.xiaoyi.phone_tools_enabled` 独立控制。
 - 默认 Code 会将这些工具装配进生成的 `DeepAgentSpec`；模型参数仍来自应用配置。显式传入的自定义 Spec 由调用方控制工具集合，不受默认自动加载或配置热更新扩展。
 - 配置热更新会更新视觉／音频工具实例的模型参数，并在能力开启或关闭时添加或移除工具。工具仍受已有 Agent 工具权限约束。
 - 多模态局部热更新遇到工具构建失败时，会保留该组已运行的工具，其他能力组继续更新；默认 Code 全量 Spec 替换遇到多模态构建或注册失败时，会回滚到原实例和注册记录。
