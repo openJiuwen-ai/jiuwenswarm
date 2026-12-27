@@ -78,6 +78,20 @@ _KV_SENSITIVE_PATTERN = re.compile(
 )
 _KV_SENSITIVE_REPLACEMENT = rf"\g<prefix>{DEFAULT_REPLACEMENT}"
 
+# PEM 私钥整块（-----BEGIN <LABEL>----- 到 -----END <LABEL>-----，覆盖 PKCS#8 / PKCS#1 /
+# EC / OPENSSH / PGP 等常见头）：不是键值形态，builtin_kv_sensitive 覆盖不到，单列一条。
+# 与 jiuwenswarm.common.utils._PEM_PRIVATE_KEY_BLOCK_PATTERN 保持同形：组1=BEGIN 标记
+# 及其后空白（保留），组2=密钥体（附指纹）；没有 END 标记的截断块把到文本末尾的
+# 内容全部当作密钥体，避免残缺密钥体外泄。
+_PEM_PRIVATE_KEY_LABEL_PATTERN = r"[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?"
+_PEM_PRIVATE_KEY_END_MARKER = rf"-----END {_PEM_PRIVATE_KEY_LABEL_PATTERN}-----"
+_PEM_PRIVATE_KEY_BLOCK_PATTERN = re.compile(
+    rf"(-----BEGIN {_PEM_PRIVATE_KEY_LABEL_PATTERN}-----\s*)"
+    rf"(\S(?:.*?\S)?(?=\s*{_PEM_PRIVATE_KEY_END_MARKER})"
+    rf"|(?![\s\S]*{_PEM_PRIVATE_KEY_END_MARKER})\S[\s\S]*)",
+    re.DOTALL,
+)
+
 
 def _fingerprint_match(match: re.Match[str]) -> str:
     """``with_fingerprint=True`` 时的统一替换。
@@ -160,7 +174,7 @@ class CompiledMaskingRule:
     with_fingerprint: bool = False
 
 
-# priority 越小越先执行。顺序：大体积 data-uri → PII（无指纹）→ 敏感 KV（有指纹）。
+# priority 越小越先执行。顺序：大体积 data-uri → PEM 私钥块（有指纹）→ PII（无指纹）→ 敏感 KV（有指纹）。
 _BUILTIN_RULES: list[CompiledMaskingRule] = [
     CompiledMaskingRule(
         "builtin_data_image",
@@ -168,6 +182,15 @@ _BUILTIN_RULES: list[CompiledMaskingRule] = [
         "data:image/*;base64,******",
         name="Data URI Image",
         priority=10,
+    ),
+    # --- PEM 私钥块：先于 PII / KV 规则执行，整块密钥体掩码并附指纹 ---
+    CompiledMaskingRule(
+        "builtin_pem_private_key",
+        _PEM_PRIVATE_KEY_BLOCK_PATTERN,
+        DEFAULT_REPLACEMENT,
+        name="PEM Private Key",
+        priority=15,
+        with_fingerprint=True,
     ),
     # --- PII（邮箱 / 手机 / 身份证）：纯掩码，不附指纹 ---
     CompiledMaskingRule(
