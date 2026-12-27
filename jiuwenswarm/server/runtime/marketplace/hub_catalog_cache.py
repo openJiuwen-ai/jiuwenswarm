@@ -224,6 +224,13 @@ class HubCatalogCache:
         finally:
             self.tasks.pop(key, None)
 
+    def invalidate_memory(self, kind: str):
+        """Mark visible entries stale and reject older refreshes for this kind."""
+        self._kind_versions[kind] = self._kind_versions.get(kind, 0) + 1
+        for key, (updated, payload) in list(self.entries.items()):
+            if payload.get('catalog_kind') == kind:
+                self.invalidated.add(key)
+
     async def close(self):
         self.closed = True
         tasks = list(self.tasks.values())
@@ -368,11 +375,8 @@ async def cached_asset_catalog(port, kind, *, refresh=False, preload=False):
 def invalidate_hub_catalog(kind: str):
     """Mark only the published kind stale, preserving all visible cards."""
     for cache in _caches.values():
-        cache._kind_versions[kind] = cache._kind_versions.get(kind, 0) + 1
+        cache.invalidate_memory(kind)
         stale = time.time() - cache.ttl - 1
-        for key, (updated, payload) in list(cache.entries.items()):
-            if payload.get('catalog_kind') == kind:
-                cache.invalidated.add(key)
         if cache.db:
             try:
                 for key, encoded in cache.db.execute('SELECT key, payload FROM catalog').fetchall():
