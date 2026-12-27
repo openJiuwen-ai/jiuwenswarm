@@ -374,6 +374,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(console)
 
+    def _is_forbidden_workspace_asset_subpath(path: str) -> bool:
+        import posixpath
+        from urllib.parse import unquote
+
+        decoded = unquote(path).replace("\\", "/")
+        parts = [segment for segment in decoded.split("/") if segment]
+        if any(segment == ".." for segment in parts):
+            return True
+        normalized = posixpath.normpath("/" + decoded).lstrip("/")
+        first = normalized.split("/", 1)[0]
+        return first in {"admin", "internal"}
+
+    @app.api_route("/api/v1/workspace-assets/{path:path}", methods=_METHODS)
+    @app.api_route("/manager-api/v1/workspace-assets/{path:path}", methods=_METHODS)
+    async def workspace_assets_proxy(request: Request, path: str):
+        if not cfg.manager or _is_forbidden_workspace_asset_subpath(path):
+            raise HTTPException(404)
+        return await proxy(request, cfg.manager, f"/api/v1/workspace-assets/{path}")
+
     @app.api_route("/{path:path}", methods=_METHODS)
     async def gateway_proxy(request: Request, path: str):
         root, _, _ = path.partition("/")
