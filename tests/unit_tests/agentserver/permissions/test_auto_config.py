@@ -54,7 +54,7 @@ def test_auto_mode_preserves_disabled_boundary_and_defaults_to_ask() -> None:
     normalized = normalize_permissions_for_runtime(raw)
     assert normalized["enabled"] is False
     assert normalized["defaults"]["*"] == "ask"
-    assert normalized["auto"]["reviewer_timeout_ms"] == 60000
+    assert normalized["auto"]["reviewer_timeout_ms"] == 200_000
     assert normalized["auto"]["intent_max_turn_chars"] == 16_000
     assert normalized["auto"]["intent_max_total_chars"] == 48_000
     assert "reviewer_min_confidence" not in normalized["auto"]

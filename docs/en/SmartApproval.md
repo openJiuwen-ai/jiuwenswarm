@@ -162,7 +162,7 @@ permissions:
   auto:
     intent_max_turn_chars: 16000
     intent_max_total_chars: 48000
-    reviewer_timeout_ms: 60000
+    reviewer_timeout_ms: 200000
     reviewer_output_format: json_object
     persistent_audit_enabled: false
     bounded_write_max_files: 3
@@ -173,7 +173,7 @@ permissions:
 | --- | --- |
 | `intent_max_turn_chars` | Maximum characters per trusted user turn. Defaults to 16,000 and cannot exceed it. |
 | `intent_max_total_chars` | Maximum characters across up to 20 trusted turns. Defaults to 48,000 and cannot exceed it. |
-| `reviewer_timeout_ms` | Maximum time allowed for a review. A timeout sends the request to manual review; it never causes the request to be allowed automatically. |
+| `reviewer_timeout_ms` | Timeout for a single review in milliseconds. Defaults to 200,000 (200 seconds). A timeout sends the request to manual review and never grants automatic approval. |
 | `reviewer_output_format` | `json_object` (default) requests JSON mode on the built-in OpenAI-compatible Chat transport; `prompt` disables this default. Explicit model formats and other protocols are preserved. |
 | `persistent_audit_enabled` | Writes approval decisions to a persistent audit log. |
 | `bounded_write_max_files` | Maximum number of files allowed on the bounded-write fast path. |

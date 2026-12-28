@@ -22,6 +22,7 @@ from openjiuwen.harness.security.permission_engine.toolguard.shell_ast import (
 )
 
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import (
+    DEFAULT_REVIEWER_TIMEOUT_MS,
     normalize_reviewer_output_format,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.generated_artifact_delivery import (
@@ -873,7 +874,7 @@ class AutoReviewer:
         self,
         *,
         client: ReviewerClient,
-        timeout_ms: int = 60000,
+        timeout_ms: int = DEFAULT_REVIEWER_TIMEOUT_MS,
         reviewer_output_format: str | None = None,
     ) -> None:
         self.client = client

@@ -146,7 +146,7 @@ class AutoPermissionLifecycleMixin:
         """Apply effective permissions through the standard base rail."""
         permission_config = deepcopy(config)
         auto_options = normalize_auto_permission_options(permission_config.get("auto"))
-        timeout_ms = int(auto_options.get("reviewer_timeout_ms", 60000))
+        timeout_ms = int(auto_options["reviewer_timeout_ms"])
 
         persistent_audit_writer = None
         if auto_options.get("persistent_audit_enabled") is True:
