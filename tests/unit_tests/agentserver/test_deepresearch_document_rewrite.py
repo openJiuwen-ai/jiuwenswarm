@@ -1886,6 +1886,78 @@ def test_commit_rejects_citation_missing_from_final_result_whitelist(tmp_path):
 
 
 @pytest.mark.parametrize(
+    "citation_fields",
+    [
+        pytest.param({}, id="missing-field"),
+        pytest.param({"citation_messages": None}, id="null-field"),
+        pytest.param({"citation_messages": {}}, id="empty-object"),
+        pytest.param({"citation_messages": {"data": None}}, id="null-data"),
+    ],
+)
+def test_commit_rejects_unlisted_citation_with_empty_snapshot(tmp_path, citation_fields):
+    body = "claim [[2]](https://missing.example/source) remains\n"
+    report, provenance = _write_document(tmp_path, body)
+    snapshot_path = report.with_name(provenance["final_result_path"])
+    snapshot = {"response_content": body, **citation_fields}
+    snapshot_bytes = json.dumps(snapshot, ensure_ascii=False).encode("utf-8")
+    snapshot_path.write_bytes(snapshot_bytes)
+    provenance["final_result_sha256"] = hashlib.sha256(snapshot_bytes).hexdigest()
+    provenance_path = report.with_suffix(".provenance.json")
+    provenance_path.write_text(json.dumps(provenance), encoding="utf-8")
+    original_provenance = provenance_path.read_bytes()
+
+    prepared = _prepare(
+        tmp_path, report, body.rstrip("\n"), visible="claim [2] remains",
+    )
+    with pytest.raises(RewriteError) as caught:
+        commit_rewrite(
+            context_token=prepared["context_token"],
+            session_id="S1",
+            structured_result=_structured_payload(prepared),
+        )
+
+    assert caught.value.code == "FORMAT_CONFLICT"
+    assert str(caught.value) == "citation is outside the final-result whitelist"
+    assert list(tmp_path.glob("*.md")) == [report]
+    assert report.read_bytes() == body.encode("utf-8")
+    assert snapshot_path.read_bytes() == snapshot_bytes
+    assert provenance_path.read_bytes() == original_provenance
+
+
+@pytest.mark.parametrize(
+    "snapshot",
+    [
+        pytest.param(None, id="null-snapshot"),
+        pytest.param([], id="array-snapshot"),
+        pytest.param(False, id="bool-snapshot"),
+        pytest.param({"citation_messages": []}, id="array-field"),
+        pytest.param({"citation_messages": False}, id="bool-field"),
+        pytest.param({"citation_messages": 0}, id="number-field"),
+        pytest.param({"citation_messages": ""}, id="string-field"),
+        pytest.param({"citation_messages": {"data": {}}}, id="object-data"),
+        pytest.param({"citation_messages": {"data": False}}, id="bool-data"),
+        pytest.param({"citation_messages": {"data": 0}}, id="number-data"),
+        pytest.param({"citation_messages": {"data": ""}}, id="string-data"),
+        pytest.param({"citation_messages": {"data": ["invalid"]}}, id="invalid-item"),
+    ],
+)
+def test_prepare_rejects_malformed_empty_citation_snapshot(tmp_path, snapshot):
+    report, provenance = _write_document(tmp_path, "claim\n")
+    snapshot_path = report.with_name(provenance["final_result_path"])
+    snapshot_bytes = json.dumps(snapshot).encode("utf-8")
+    snapshot_path.write_bytes(snapshot_bytes)
+    provenance["final_result_sha256"] = hashlib.sha256(snapshot_bytes).hexdigest()
+    report.with_suffix(".provenance.json").write_text(json.dumps(provenance), encoding="utf-8")
+
+    with pytest.raises(RewriteError) as caught:
+        _prepare(tmp_path, report, "claim")
+
+    assert caught.value.code == "DOCUMENT_NOT_FOUND"
+    assert str(caught.value) == "report citation data is invalid"
+    assert snapshot_path.read_bytes() == snapshot_bytes
+
+
+@pytest.mark.parametrize(
     "mutation",
     [
         "missing_id",
