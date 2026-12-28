@@ -132,6 +132,17 @@ export function makeEventDedupKey(eventName: string, payload: Record<string, unk
         content: payload.content,
       })}`
       : '';
+  // Worker recovery notices share one status pill per session and transition
+  // quickly (e.g. checking -> recovered within 1.5s); include status/content
+  // explicitly so a follow-up state update is never dropped even with a shared id.
+  const workerRecoveryKey =
+    eventName === 'chat.notice' && payload.notice_type === 'worker_recovery'
+      ? `::worker-recovery:${stringifyPayloadForDedup({
+        message_id: payload.message_id,
+        recovery_status: payload.recovery_status,
+        content: payload.content,
+      })}`
+      : '';
   // chat.error 同一 request_id 可能先后到达两条不同来源的错误：流失败时
   // gateway 即时补发一帧（_finish_failed_stream），cron 失败后调度器还会
   // 补一条失败记录推送（scheduler 的 cron-failure 帧）。二者 request_id 相同
@@ -142,5 +153,5 @@ export function makeEventDedupKey(eventName: string, payload: Record<string, unk
     eventName === 'chat.error' && typeof payload.error === 'string'
       ? `::err:${payload.error}`
       : '';
-  return `${eventName}::${payloadSessionId}::${payloadEventType}::${contentKey}${processingFlag}${goalTerminalFlag}${lifecycleFrameKey}${segmentKey}${modelRetryKey}${chatErrorKey}`;
+  return `${eventName}::${payloadSessionId}::${payloadEventType}::${contentKey}${processingFlag}${goalTerminalFlag}${lifecycleFrameKey}${segmentKey}${modelRetryKey}${workerRecoveryKey}${chatErrorKey}`;
 }

@@ -6460,6 +6460,8 @@
     "connectionClosedWithCode": "Connection closed ({{code}})",
     "connectionClosed": "Connection closed",
     "workerExecutionInterrupted": "The runtime restarted and interrupted this task. Check its results before starting another run.",
+    "workerRecoveryChecking": "The runtime restarted and interrupted the foreground connection. Checking team recovery status...",
+    "workerRecoveryContinued": "The runtime restarted and interrupted the foreground connection. The team has recovered and is continuing execution.",
     "connectionUnavailable": "Connection unavailable",
     "requestTimeout": "Request timed out",
     "requestAborted": "Request aborted",
