@@ -305,7 +305,9 @@ async def test_registry_is_thread_safe_and_release_is_idempotent(environment):
         assert observability.plugin_trajectory_demand_count() == 32
         list(pool.map(lambda lease: lease.release(), leases + leases))
     assert observability.plugin_trajectory_demand_count() == 0
-    assert len(environment.released) == 1
+    # The always-on trajectory store keeps a capture demand after the last
+    # plugin lease is released, so the provider is not released here.
+    assert len(environment.released) == 0
 
 
 @pytest.mark.asyncio
