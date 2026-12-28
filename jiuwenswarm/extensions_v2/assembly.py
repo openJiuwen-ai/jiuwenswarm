@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from openjiuwen.core.events import (
-    EventHandler, EventType, ExtensionEventBus, HandlerId, HandlerLevel, MatchPattern, PackageMetadata,
+    Event, EventHandler, EventType, ExtensionEventBus, HandlerId, HandlerLevel, MatchPattern, PackageMetadata,
 )
 from openjiuwen.core.extension import ExtensionFailure, PackageResourceCleanup
 
@@ -33,6 +33,7 @@ from jiuwenswarm.extensions_v2.config import (
     resolve_install_report_path, resolve_install_report_settings,
 )
 from jiuwenswarm.extensions_v2.event_types.session_start import SessionStartEventBus
+from jiuwenswarm.extensions_v2.event_types.server_end import SERVER_END, ServerEndInput, register_server_end_event
 from jiuwenswarm.extensions_v2.management import ExtensionManager
 from jiuwenswarm.extensions_v2.webui.contributions import WebUICatalogService
 from jiuwenswarm.extensions_v2.webui.runtime import WebUIRuntime
@@ -167,6 +168,7 @@ def _host_registrations(
 
     def register_event_types(bus: ExtensionEventBus) -> None:
         bootstrap.register_event_types(bus, assembly.webui, state_reader=assembly.state_reader)
+        register_server_end_event(bus)
 
     def register_handlers(bus: ExtensionEventBus) -> None:
         bootstrap.register_handlers(
@@ -358,6 +360,10 @@ async def shutdown_extensions() -> None:
         assembly = _ASSEMBLY
         if assembly is None:
             return
+        try:
+            await assembly.bus.trigger(Event(SERVER_END, ServerEndInput(reason="worker_exit")))
+        except Exception:
+            logger.exception("[ExtensionsV2] server.end handler failed")
         if _LOCAL_CLI is not None:
             await _LOCAL_CLI.close()
             _LOCAL_CLI = None
