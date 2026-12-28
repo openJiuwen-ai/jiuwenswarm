@@ -19,6 +19,30 @@ test('repairs only structurally valid collapsed GFM tables', () => {
   assert.equal(repairCollapsedGfmTables('| a | b | | -- | --- | | 1 | 2 |'), '| a | b | | -- | --- | | 1 | 2 |');
 });
 
+test('repairs collapsed tables whose cells contain escaped pipes', () => {
+  assert.equal(
+    repairCollapsedGfmTables('| Name | Value || --- | --- || A | escaped \\| pipe |'),
+    '| Name | Value |\n| --- | --- |\n| A | escaped \\| pipe |',
+  );
+  assert.equal(
+    repairCollapsedGfmTables('| Name | Value || --- | --- || A | plain |'),
+    '| Name | Value |\n| --- | --- |\n| A | plain |',
+  );
+});
+
+test('keeps escaped pipes inside cells and ignores them at row boundaries', () => {
+  assert.equal(
+    repairCollapsedGfmTables('| A \\| B | C || --- | --- || one \\| two \\| three | four |'),
+    '| A \\| B | C |\n| --- | --- |\n| one \\| two \\| three | four |',
+  );
+  assert.equal(
+    repairCollapsedGfmTables('| A | \\| || --- | --- || B | \\| |'),
+    '| A | \\| |\n| --- | --- |\n| B | \\| |',
+  );
+  const fenced = '```text\n| Name | Value || --- | --- || A | escaped \\| pipe |\n```';
+  assert.equal(repairCollapsedGfmTables(fenced), fenced);
+});
+
 test('does not repair collapsed table syntax inside compatible backtick or tilde fences', () => {
   for (const markdown of ['```text\n| a | b | | --- | --- | | 1 | 2 |\n```', '~~~~text\n| a | b | | --- | --- | | 1 | 2 |\n~~~~']) {
     assert.equal(repairCollapsedGfmTables(markdown), markdown);
