@@ -14,6 +14,7 @@ generated: true
 
 | 模块 |
 |---|
+| [agent-core/sandbox](#module-agent-core-sandbox) |
 | [agent-gateway/channel_manager/web](#module-agent-gateway-channel_manager-web) |
 | [agent-gateway/extensions/runtime_management_extension](#module-agent-gateway-extensions-runtime_management_extension) |
 | [agent-harness](#module-agent-harness) |
@@ -131,6 +132,7 @@ generated: true
 | [jiuwenswarm/server/utils](#module-jiuwenswarm-server-utils) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [packages/jiuwenswarm-office-addin](#module-packages-jiuwenswarm-office-addin) |
+| [sandbox-service](#module-sandbox-service) |
 | [scripts](#module-scripts) |
 | [session-management](#module-session-management) |
 | [symphony-integration](#module-symphony-integration) |
@@ -143,6 +145,14 @@ generated: true
 | [tests/unit_tests/server](#module-tests-unit_tests-server) |
 | [tests/unit_tests/server/extensions](#module-tests-unit_tests-server-extensions) |
 | [未分类](#module-unclassified) |
+
+<a id="module-agent-core-sandbox"></a>
+
+## agent-core/sandbox
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261228_1730_jiuwenbox-gateway-idle-evict](jiuwenswarm/server/B_20261228_1730_jiuwenbox-gateway-idle-evict.md) | B | AgentServer 网关 idle 驱逐误删仍在使用的 jiuwenbox 共享沙箱 | hanjiahui | 无独立 D：无独立设计文档。根因与主修复在 agent-core 沙箱网关；本仓只同步 idle_ttl_seconds 注释，使其与 Box reaper 回收语义一致。主修复记录见 agent-core B_20261228_1730_jiuwenbox-gateway-idle-evict。 |
 
 <a id="module-agent-gateway-channel_manager-web"></a>
 
@@ -186,6 +196,7 @@ generated: true
 | [B_20261215_1039_team-observer-round-state](jiuwenswarm/server/runtime/session/B_20261215_1039_team-observer-round-state.md) | B | 集群首轮挂流提前置闲与后续轮次恢复漏提交 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
 | [B_20261215_1544_symphony-subagent-todo](jiuwenswarm/agents/harness/common/rails/B_20261215_1544_symphony-subagent-todo.md) | B | Symphony 子智能体提交产物后待办仍显示进行中 | lin-xiaoyu | 无独立 D：复用子智能体已有的待办存储和活动事件，沿用节点产物提交契约。 |
 | [B_20261216_1641_clip-order-video-references](jiuwenswarm/server/runtime/designer/B_20261216_1641_clip-order-video-references.md) | B | 修复重跑背景音乐后镜头被串联为视频参考 | Huang, Zeyu | 无独立 D：修复现有分镜排序与画布素材输入的语义冲突，沿用镜头独立生成的约定，无独立设计。 |
+| [B_20261228_1730_jiuwenbox-gateway-idle-evict](jiuwenswarm/server/B_20261228_1730_jiuwenbox-gateway-idle-evict.md) | B | AgentServer 网关 idle 驱逐误删仍在使用的 jiuwenbox 共享沙箱 | hanjiahui | 无独立 D：无独立设计文档。根因与主修复在 agent-core 沙箱网关；本仓只同步 idle_ttl_seconds 注释，使其与 Box reaper 回收语义一致。主修复记录见 agent-core B_20261228_1730_jiuwenbox-gateway-idle-evict。 |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
 
@@ -1468,6 +1479,14 @@ generated: true
 | [B_20261202_0036_slash-command-plain-notice](packages/jiuwenswarm-office-addin/B_20261202_0036_slash-command-plain-notice.md) | B | 侧边栏输入 /plan、/fork 显示红色 COMMAND_UNKNOWN 错误 | zhiwen | 无独立 D：侧边栏把一轮失败映射为提示的既有方式不变，只新增一种普通提示。无独立设计文档，取舍记录在本文。 |
 | [B_20261202_1120_wps-closed-document-leaves](packages/jiuwenswarm-office-addin/B_20261202_1120_wps-closed-document-leaves.md) | B | WPS 关闭的文档仍挂在打开的文件列表里，名称显示为 null | zhiwen | 无独立 D：文档登记靠侧边栏续租、租约到期即撤销的既有约定不变；WPS 侧边栏在文档关闭后自己停止续租，文档再打开时重新登记。无独立设计文档，取舍记录在本文。 |
 | [B_20261204_1500_word-edit-card-undo](packages/jiuwenswarm-office-addin/B_20261204_1500_word-edit-card-undo.md) | B | Office Word 中"直接修改"的建议卡片点撤销报"edited since"，撤不回 | zhiwen | 无独立 D：建议卡片用书签记下改动范围、撤销时按书签恢复的既有方式不变，只修正书签覆盖的范围。无独立设计文档，取舍记录在本文。 |
+
+<a id="module-sandbox-service"></a>
+
+## sandbox-service
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261228_1730_jiuwenbox-gateway-idle-evict](jiuwenswarm/server/B_20261228_1730_jiuwenbox-gateway-idle-evict.md) | B | AgentServer 网关 idle 驱逐误删仍在使用的 jiuwenbox 共享沙箱 | hanjiahui | 无独立 D：无独立设计文档。根因与主修复在 agent-core 沙箱网关；本仓只同步 idle_ttl_seconds 注释，使其与 Box reaper 回收语义一致。主修复记录见 agent-core B_20261228_1730_jiuwenbox-gateway-idle-evict。 |
 
 <a id="module-scripts"></a>
 

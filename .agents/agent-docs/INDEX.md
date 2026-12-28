@@ -16,6 +16,7 @@ generated: true
 |---|
 | [agent-core/openjiuwen/agent_teams](#module-agent-core-openjiuwen-agent_teams) |
 | [agent-core/openjiuwen/core/events](#module-agent-core-openjiuwen-core-events) |
+| [agent-core/sandbox](#module-agent-core-sandbox) |
 | [agent-gateway/agent_gateway/channel_manager/web](#module-agent-gateway-agent_gateway-channel_manager-web) |
 | [agent-gateway/agent_gateway/common](#module-agent-gateway-agent_gateway-common) |
 | [agent-gateway/agent_gateway/message_handler](#module-agent-gateway-agent_gateway-message_handler) |
@@ -158,6 +159,7 @@ generated: true
 | [openjiuwen/agent_teams](#module-openjiuwen-agent_teams) |
 | [packages/jiuwenswarm-office-addin](#module-packages-jiuwenswarm-office-addin) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
+| [sandbox-service](#module-sandbox-service) |
 | [scripts](#module-scripts) |
 | [server/runtime/agent_adapter](#module-server-runtime-agent_adapter) |
 | [server/runtime/mcp](#module-server-runtime-mcp) |
@@ -188,6 +190,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [D-20261202-1105-ptc-mode](designs/active/D-20261202-1105-ptc-mode/design.md) | D | JiuwenSwarm PTC（程序化工具调用）模式设计方案（主进程协程 + rusty_v8 内嵌引擎版） | yangzequ | — |
+
+<a id="module-agent-core-sandbox"></a>
+
+## agent-core/sandbox
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261228_1730_jiuwenbox-gateway-idle-evict](bugfix/jiuwenswarm/server/B_20261228_1730_jiuwenbox-gateway-idle-evict.md) | B | AgentServer 网关 idle 驱逐误删仍在使用的 jiuwenbox 共享沙箱 | hanjiahui | 无独立 D：无独立设计文档。根因与主修复在 agent-core 沙箱网关；本仓只同步 idle_ttl_seconds 注释，使其与 Box reaper 回收语义一致。主修复记录见 agent-core B_20261228_1730_jiuwenbox-gateway-idle-evict。 |
 
 <a id="module-agent-gateway-agent_gateway-channel_manager-web"></a>
 
@@ -246,6 +256,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261215_1039_team-observer-round-state](bugfix/jiuwenswarm/server/runtime/session/B_20261215_1039_team-observer-round-state.md) | B | 集群首轮挂流提前置闲与后续轮次恢复漏提交 | douran | [D-20261207-1057-session-execution-state-boundaries](designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
+| [B_20261228_1730_jiuwenbox-gateway-idle-evict](bugfix/jiuwenswarm/server/B_20261228_1730_jiuwenbox-gateway-idle-evict.md) | B | AgentServer 网关 idle 驱逐误删仍在使用的 jiuwenbox 共享沙箱 | hanjiahui | 无独立 D：无独立设计文档。根因与主修复在 agent-core 沙箱网关；本仓只同步 idle_ttl_seconds 注释，使其与 Box reaper 回收语义一致。主修复记录见 agent-core B_20261228_1730_jiuwenbox-gateway-idle-evict。 |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
 
@@ -2090,6 +2101,14 @@ generated: true
 | [F_20261202_1605_ptc-mode-p0](features/F_20261202_1605_ptc-mode-p0.md) | F | PTC 模式 P0 实施（I-01～I-04：模式矩阵、入口闸门、主进程内嵌 V8 运行时与双通道历史隔离） | yangzequ | [D-20261202-1105-ptc-mode](designs/active/D-20261202-1105-ptc-mode/design.md) |
 | [S_01_ptc-runtime-contract](specs/jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md) | S | PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约 | yangzequ | — |
 
+<a id="module-sandbox-service"></a>
+
+## sandbox-service
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261228_1730_jiuwenbox-gateway-idle-evict](bugfix/jiuwenswarm/server/B_20261228_1730_jiuwenbox-gateway-idle-evict.md) | B | AgentServer 网关 idle 驱逐误删仍在使用的 jiuwenbox 共享沙箱 | hanjiahui | 无独立 D：无独立设计文档。根因与主修复在 agent-core 沙箱网关；本仓只同步 idle_ttl_seconds 注释，使其与 Box reaper 回收语义一致。主修复记录见 agent-core B_20261228_1730_jiuwenbox-gateway-idle-evict。 |
+
 <a id="module-scripts"></a>
 
 ## scripts
@@ -2255,6 +2274,7 @@ generated: true
 | <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a><a id="module-agent_gateway-message_handler"></a>`channel-access/xiaoyi-channel`（文档级关联）<br>`channel-access/gateway-messaging`（文档级关联） | `agent_gateway/channel_manager/im_platforms/xiaoyi/xiaoyi_connect.py`（files）<br>`agent_gateway/message_handler/join_exit_handlers.py`（files）<br>`tests/unit_tests/gateway/test_xiaoyi_team_delivery.py`（files）<br>`agent_gateway/channel_manager/im_platforms/xiaoyi`（历史模块声明）<br>`agent_gateway/message_handler`（历史模块声明） | [B_20261028_1445_xiaoyi-team-join-delivery](bugfix/gateway/channel_manager/im_platforms/xiaoyi/B_20261028_1445_xiaoyi-team-join-delivery.md) | B | 小艺成员加入团队后仅在通知栏收到 Team Leader 消息 | zhongxiaotian | 无独立 D：当前团队席位和 fan-out 契约未变化，本次仅修复小艺平台任务生命周期。 |
 | <a id="module-jiuwenbox-src-jiuwenbox-proxy"></a>`privacy-proxy`（文档级关联） | `jiuwenbox/src/jiuwenbox/proxy/inference_privacy_proxy_manager.py`（files）<br>`jiuwenbox/src/jiuwenbox/proxy/inference_privacy_proxy.py`（files）<br>`jiuwenbox/tests/unit/test_proxy_manager_delete_clears_route_state.py`（files）<br>`jiuwenbox/tests/unit/test_proxy_manager_readd_after_last_delete.py`（files）<br>`jiuwenbox/tests/unit/test_proxy_manager_update_keeps_routes.py`（files）<br>`jiuwenbox/tests/unit/test_inference_privacy_proxy_stop.py`（files）<br>`jiuwenbox/src/jiuwenbox/proxy`（历史模块声明） | [B_20261204_0538_proxy-route-lifecycle](bugfix/jiuwenbox/proxy/B_20261204_0538_proxy-route-lifecycle.md) | B | 修复推理隐私代理路由生命周期（删除、删除最后路由、更新、停止与监听关停） | yuanyujie1993 | 无独立 D：针对 InferencePrivacyProxyManager 路由增删改停与 InferencePrivacyProxy 监听关停的一组缺陷修复，不修改 REST 接口与路由状态语义，未配置代理时仍返回 503。 |
 | <a id="module-jiuwenbox-src-jiuwenbox-server"></a>`sandbox-service`（文档级关联） | `jiuwenbox/src/jiuwenbox/server/sandbox_manager.py`（files）<br>`tests/unit_tests/test_jiuwenbox_idle_reaper.py`（files）<br>`jiuwenbox/src/jiuwenbox/server`（历史模块声明） | [B_20261124_2040_sandbox-idle-reaper-busy-guard](bugfix/jiuwenbox/server/B_20261124_2040_sandbox-idle-reaper-busy-guard.md) | B | 沙箱空闲回收补齐忙状态判定与在途操作保护 | Xiangju Zhu | 无独立 D：针对 jiuwenbox SandboxManager 空闲回收判定与活跃时间戳更新的最小修复，不修改对外 HTTP 协议与默认 TTL 配置，无独立设计文档。 |
+| <a id="module-agent-server"></a><a id="module-sandbox-service"></a><a id="module-agent-core-sandbox"></a>`agent-server`<br>`sandbox-service`<br>`agent-core/sandbox`（外仓声明） | `jiuwenswarm/common/config.py`（files） | [B_20261228_1730_jiuwenbox-gateway-idle-evict](bugfix/jiuwenswarm/server/B_20261228_1730_jiuwenbox-gateway-idle-evict.md) | B | AgentServer 网关 idle 驱逐误删仍在使用的 jiuwenbox 共享沙箱 | hanjiahui | 无独立 D：无独立设计文档。根因与主修复在 agent-core 沙箱网关；本仓只同步 idle_ttl_seconds 注释，使其与 Box reaper 回收语义一致。主修复记录见 agent-core B_20261228_1730_jiuwenbox-gateway-idle-evict。 |
 | <a id="module-jiuwenswarm"></a><a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>`agent-runtime`（文档级关联）<br>`agent-runtime/agent-harness/agent-plugin-runtime`（文档级关联） | `jiuwenswarm/openjiuwen_fs_rwlock_patch.py`（files）<br>`jiuwenswarm/server/runtime/agent_adapter/plugin_runtime.py`（files）<br>`jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（files）<br>`tests/unit_tests/test_openjiuwen_fs_rwlock_patch.py`（files）<br>`tests/unit_tests/agentserver/test_ttse_plugin_runtime.py`（files）<br>`scripts/package_ttse_plugin.py`（files）<br>`tests/unit_tests/server/extensions/test_ttse_plugin_package.py`（files）<br>`jiuwenswarm`（历史模块声明）<br>`jiuwenswarm/server/runtime/agent_adapter`（历史模块声明） | [B_20261031_0946_ttse-codecheck-boundaries](bugfix/jiuwenswarm/B_20261031_0946_ttse-codecheck-boundaries.md) | B | TTSE 相关 CodeCheck 受保护访问与关闭条件复杂度修复 | xinyang_bali | 无独立 D：按用户提供的 20 项 CodeCheck 清单修复实现边界，沿用当前 TTSE 通用运行契约，无独立 D。 |
 | <a id="module-jiuwenswarm-agents-harness-team"></a>`channel-access/web-channel/web-ui`（历史登记映射）<br>`agent-runtime/agent-harness/team-agent`（历史登记映射） | `jiuwenswarm/channels/web/frontend/src/features/interruptSettleGuard.ts`（files）<br>`jiuwenswarm/channels/web/frontend/src/stores/chatStore.ts`（files）<br>`jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts`（files）<br>`jiuwenswarm/channels/web/frontend/src/App.tsx`（files）<br>`jiuwenswarm/channels/web/frontend/tests/interruptSettleGuard.test.mjs`（files）<br>`jiuwenswarm/channels/web/frontend/package.json`（files）<br>`tests/unit_tests/agentserver/test_team_manager_registry.py`（files）<br>`jiuwenswarm/channels/web/frontend`（历史模块声明）<br>`jiuwenswarm/agents/harness/team`（历史模块声明） | [B_20261112_1405_stop-btn-stuck-after-skip](bugfix/jiuwenswarm/B_20261112_1405_stop-btn-stuck-after-skip.md) | B | 集群模式跳过后停止按钮永久卡死：interrupt 收尾窗口护栏 | xiajing | 无独立 D：依据现场日志与轨迹定位，无独立设计文档；修复范围限定前端状态机护栏，并补后端判据不变量测试。 |
 | `channel-access/web-channel/web-ui`（历史登记映射） | `jiuwenswarm/channels/web/frontend/src/features/planMode/planModeGate.ts`（files）<br>`jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx`（files）<br>`jiuwenswarm/channels/web/frontend/src/App.tsx`（files）<br>`jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json`（files）<br>`jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json`（files）<br>`jiuwenswarm/channels/web/frontend/tests/permissionAnswerTransport.test.mjs`（files）<br>`jiuwenswarm/channels/web/frontend`（历史模块声明） | [B_20261117_1522_team-plan-toggle-lock](bugfix/jiuwenswarm/B_20261117_1522_team-plan-toggle-lock.md) | B | 集群会话计划模式开关是假开关：建队后冻结并让位动态工作流 | chenchunzhou | 无独立 D：由 issue 6361 现象逆向定位，无独立设计文档；方案与取舍记录在 OpenSpec 变更 issue-6361-team-plan-toggle-lock 的 proposal/design/specs，修复范围限定 Web 前端开关闸门与提示文案。 |
