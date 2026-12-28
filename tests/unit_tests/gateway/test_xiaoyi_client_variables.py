@@ -1242,6 +1242,72 @@ async def test_ask_user_mirror_capability_skips_gateway_resume(cfg_file):
         _cleanup_tasks(ch)
 
 
+@pytest.mark.asyncio
+async def test_mirrored_ask_user_does_not_swallow_phone_text(cfg_file):
+    """残留的镜像待答项不应拦截/消费手机端后续普通文本消息。"""
+    captured, sent = [], []
+    ch = _make_channel(captured, sent)
+    try:
+        ch.register_mirrored_ask_user(
+            {
+                "event_type": "chat.ask_user_question",
+                "request_id": "call_mirror_2",
+                "source": "ask_user_interrupt",
+                "questions": [
+                    {
+                        "question": "继续吗？",
+                        "tool_call_id": "call_mirror_2",
+                        "options": [{"label": "是"}, {"label": "否"}],
+                    }
+                ],
+            },
+            {
+                "xiaoyi_conversation_id": "conv-1",
+                "xiaoyi_root_session_id": "root-1",
+                "im_sender_user_id": "ag",
+                "origin_request_id": "desktop-run-b",
+                "origin_channel_id": "desktop",
+            },
+            "desktop_x",
+        )
+        await ch._handle_message_stream(
+            _build_stream_msg("手机端的新普通消息", task="task-phone")
+        )
+        assert captured, "镜像待答项不应吞掉手机普通文本消息"
+        assert captured[-1].req_method == ReqMethod.CHAT_SEND
+        assert captured[-1].params.get("query", "").startswith("手机端的新普通消息")
+        assert "conv-1" in ch._pending_approvals
+    finally:
+        _cleanup_tasks(ch)
+
+
+@pytest.mark.asyncio
+async def test_mirrored_ask_user_timeout_skips_gateway_cancel(cfg_file):
+    """镜像待答项超时不由网关取消/收口，避免以桌面 run id 下发虚假终态帧。"""
+    captured, sent = [], []
+    ch = _make_channel(captured, sent)
+    try:
+        pending = {
+            "request_id": "call_mirror_3",
+            "source": "ask_user_interrupt",
+            "task_id": "desktop-run-b",
+            "origin_request_id": "desktop-run-b",
+            "origin_channel_id": "desktop",
+            "created_at": time.time() - 3 * 60,
+            "session_id": "top-1",
+            "agent_id": "ag",
+            "device_id": "dev",
+            "push_id": "push",
+            "ask_user_tabs": True,
+            "mirrored_from_desktop": True,
+        }
+        await ch._cancel_timed_out_ask_user("conv-1", pending)
+        assert captured == []
+        assert sent == []
+    finally:
+        _cleanup_tasks(ch)
+
+
 def _build_ask_answer_msg(answers, source, conv="conv-1", top="top-1", task="task-1"):
     """端侧结构化应答帧：仅含 askUserAnswer data part，无 text/file。"""
     return {

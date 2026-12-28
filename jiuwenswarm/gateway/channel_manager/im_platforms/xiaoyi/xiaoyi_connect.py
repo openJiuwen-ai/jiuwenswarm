@@ -3805,6 +3805,10 @@ class XiaoyiChannel(BaseChannel):
         pending = self._pending_approvals.get(logical_session)
         if not pending:
             return None
+        if pending.get("mirrored_from_desktop"):
+            # 桌面发起的镜像 AskUser 由桌面端续跑，网关不拦截、不消费手机端
+            # 普通文本 / PermissionReply；否则残留条目会把后续普通消息吃掉。
+            return None
         if time.time() - float(pending.get("created_at", 0)) > _APPROVAL_EXPIRE_S:
             self._pending_approvals.pop(logical_session, None)
             logger.info(f"XiaoYi: 待答复审批已过期，按普通消息处理 session={logical_session}")
@@ -4571,6 +4575,16 @@ class XiaoyiChannel(BaseChannel):
         self, logical_session: str, pending: dict[str, Any]
     ) -> None:
         """超时的待答审批：终止挂起运行并收口两端卡片。"""
+        if pending.get("mirrored_from_desktop"):
+            # 镜像待答项 task_id 为桌面 run，网关无对应活跃任务；跳过取消/收口，
+            # 避免以桌面 run id 向手机下发虚假终态帧，由桌面端负责超时收口。
+            logger.info(
+                "XiaoYi: 镜像 AskUser 超时跳过网关取消，由桌面端收口 "
+                "session=%s request_id=%s",
+                logical_session,
+                pending.get("request_id"),
+            )
+            return
         session_id = str(pending.get("session_id") or "").strip()
         task_id = str(pending.get("task_id") or "").strip()
         if not session_id or not task_id:
