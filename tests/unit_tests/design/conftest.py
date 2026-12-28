@@ -28,15 +28,7 @@ def _pin_preferred_language(monkeypatch: pytest.MonkeyPatch) -> None:
 
 _DIRECTOR_LLM_PHASES = (
     "author_creative_brief",
-    "review_brief",
     "author_storyboard",
-    "review_storyboard",
-    "design_execution_graph",
-    "plan",
-    "validate_plan",
-    "review_storyboard_once",
-    "finalize",
-    "review",
 )
 
 

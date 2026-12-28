@@ -11,7 +11,7 @@ authored tool-call prompts are preserved by video_call_contract.
 from __future__ import annotations
 
 import os
-import re
+from dataclasses import replace
 from typing import Any
 
 from jiuwenswarm.common.schema.designer_graph import (
@@ -30,6 +30,7 @@ from jiuwenswarm.server.runtime.designer.pipeline.content_language import (
     sentence,
     strip_phrase,
 )
+from jiuwenswarm.server.runtime.designer.pipeline.source_requirements import _mentions_name, cast_name_index, shot_wardrobe
 from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import (
     ReferenceSlot,
     covered_names,
@@ -68,14 +69,13 @@ _PHRASES: dict[str, dict[str, str]] = {
         "camera": "The camera {cam}.",
         "in_scene_ref": "in the scene from {scene_word}",
         "in_scene_plain": "in the scene",
-        "offscreen_heard": "{who}{wearing} is {in_scene}, outside this camera frame, and is heard.",
-        "offscreen_wearing": ", wearing {wardrobe},",
+        "offscreen_heard": "{who} is {in_scene}, outside this camera frame, and is heard.",
         "cast_from": "{who} from {image_word}",
         "cast_name": "{who}",
         "cast_wearing": "wearing {wardrobe}",
         "turnaround_refs": (
-            "{images}: each is one person shown from the front, side, and back, with a head close-up; "
-            "draw that person once in the shot."
+            "{images}: each identifies one subject across the views on its sheet; "
+            "depict that subject once in the shot."
         ),
         "group_variation": (
             "Within the group, each person differs in gesture, timing, and attention; "
@@ -84,7 +84,6 @@ _PHRASES: dict[str, dict[str, str]] = {
         "cast_seat": "{seat} {in_scene}",
         "cast_in_scene": "{in_scene}",
         "cast_partial": "is {in_scene}, partially visible",
-        "cast_out_of_frame": "is {in_scene}, outside this camera frame",
         "shot_brief": "Film shot {idx} only. Camera {camera}. Action: {action}.",
         "shot_brief_scene": "Scene: {scene}.",
         "shot_brief_cast": "Focus cast on screen: {cast}.",
@@ -110,17 +109,15 @@ _PHRASES: dict[str, dict[str, str]] = {
         "camera": "镜头：{cam}。",
         "in_scene_ref": "位于 {scene_word} 的场景中",
         "in_scene_plain": "位于场景中",
-        "offscreen_heard": "{who}{wearing}{in_scene}，在本镜头画框之外，只闻其声。",
-        "offscreen_wearing": "（身穿{wardrobe}）",
+        "offscreen_heard": "{who}{in_scene}，在本镜头画框之外，只闻其声。",
         "cast_from": "{who}（{image_word}）",
         "cast_name": "{who}",
         "cast_wearing": "身穿{wardrobe}",
-        "turnaround_refs": "{images} 各是一个人的正面、侧面、背面三视图加头部特写，镜头里每人只出现一次。",
+        "turnaround_refs": "{images} 各格内的不同视图均对应同一主体，镜头里每个主体只出现一次。",
         "group_variation": "组内每个人的手势、节奏与注意力各不相同，没有两个人是同一姿势。",
         "cast_seat": "{seat}，{in_scene}",
         "cast_in_scene": "{in_scene}",
         "cast_partial": "{in_scene}，部分可见",
-        "cast_out_of_frame": "{in_scene}，在本镜头画框之外",
         "shot_brief": "仅拍第{idx}镜。镜头：{camera}。动作：{action}。",
         "shot_brief_scene": "场景：{scene}。",
         "shot_brief_cast": "出镜角色：{cast}。",
@@ -128,14 +125,8 @@ _PHRASES: dict[str, dict[str, str]] = {
     },
 }
 
-_BAD_DIRECTIVE = re.compile(
-    r"(?i)(\bforbid\b|\bforbidden\b|\bdo not\b|\bdon't\b|\bnever\b|"
-    r"\banti-penetration\b|\bstyle lock\b|\bwardrobe lock\b|\bclothing lock\b|"
-    r"\boccupancy\b|\bmust not\b|\bdoes not appear\b|\bstays fully offscreen\b|"
-    r"\bno morphing\b|\bno teleport|\bno extras\b|\bno subtitles\b|"
-    r"\bno whip\b|\bno style\b|\balready_done\b|"
-    r"\bfor example\b|\be\.g\.\b|\beg\b)"
-)
+def _internal_label(text: str) -> bool:
+    return text.strip().upper().startswith(("STYLE LOCK:", "WARDROBE LOCK:", "CLOTHING LOCK:", "ALREADY_DONE:"))
 
 
 def shot_brief_prompt(
@@ -183,7 +174,11 @@ def clip_scene_label(cfg: dict[str, Any] | None) -> str:
 
 def active_video_family(model: str | None = None) -> str:
     """wan | seedance | minimax, from the configured video model."""
-    text = (model or os.getenv("VIDEO_GEN_MODEL_NAME") or "").strip().lower()
+    from jiuwenswarm.server.runtime.designer.pipeline.model_capacity import configured_video_model_id
+
+    text = (model or configured_video_model_id() or os.getenv("VIDEO_GEN_MODEL_NAME") or "").strip().lower()
+    if "wan2.6-r2v" in text:
+        return "wan2-r2v"
     if "seedance" in text or "doubao-seedance" in text:
         return "seedance"
     if "minimax" in text or "hailuo" in text:
@@ -235,8 +230,6 @@ def on_screen_names(cfg: dict[str, Any], graph: dict[str, Any] | None) -> list[s
 def _style_phrase(cfg: dict[str, Any]) -> str:
     style = cfg.get("style_lock") if isinstance(cfg.get("style_lock"), dict) else {}
     look = str(style.get("look") or style.get("medium") or "").strip()
-    look = re.split(r"\s+[—–-]\s+|\bnever\b|\bno style\b", look, maxsplit=1, flags=re.I)[0]
-    look = look.strip(" .;")
     return look
 
 
@@ -254,7 +247,7 @@ def _storyboard_action_text(cfg: dict[str, Any], action: str = "") -> str:
         if idx > 0:
             text = text[:idx]
     text = text.strip()
-    if not text or _BAD_DIRECTIVE.search(text):
+    if not text or _internal_label(text):
         return ""
     return text
 
@@ -319,7 +312,7 @@ def _sound_line(cfg: dict[str, Any], lang: str = "en") -> str:
     cues = [
         str(c).strip()
         for c in (cfg.get("sfx") if isinstance(cfg.get("sfx"), list) else [])
-        if str(c).strip() and not _BAD_DIRECTIVE.search(str(c))
+        if str(c).strip() and not _internal_label(str(c))
     ][:3]
     if cues:
         line = phrase(_PHRASES, lang, "sound_cues_only", cues=list_separator(lang).join(cues))
@@ -348,6 +341,8 @@ def exited_ids(cfg: dict[str, Any] | None) -> list[str]:
 
 def exited_names(cfg: dict[str, Any], graph: dict[str, Any] | None) -> list[str]:
     on = {n.casefold() for n in on_screen_names(cfg, graph)}
+    exited = {_name_for_id(cid, graph).casefold() for cid in cfg.get("exited_ids") or []}
+    on.update(n.casefold() for n in _partial_names(cfg, graph) if n.casefold() not in exited)
     out: list[str] = []
     for token in exited_ids(cfg):
         label = _name_for_id(token, graph)
@@ -415,7 +410,7 @@ def _language_display(code: str) -> str:
     if key in known:
         return known[key]
     # Already a language name (e.g. "English") — keep as-is.
-    if re.fullmatch(r"[A-Za-z][A-Za-z\s-]{1,40}", raw):
+    if 2 <= len(raw) <= 41 and raw.isascii() and raw.replace("-", "").replace(" ", "").isalpha():
         return raw[0].upper() + raw[1:]
     return raw
 
@@ -435,7 +430,7 @@ def _language_sentence(cfg: dict[str, Any], content_lang: str = "en") -> str:
     if not lang:
         return ""
     name = _language_display(lang)
-    if not name or _BAD_DIRECTIVE.search(name):
+    if not name or _internal_label(name):
         return ""
     name = dialogue_language_display(lang, name, content_lang)
     return phrase(_PHRASES, content_lang, "dialogue_language", name=name)
@@ -593,14 +588,14 @@ def ensure_story_lock_coverage(
         display = _language_display(lang).lower()
         shown = dialogue_language_display(lang, display, content_lang)
         mentioned = "spoken dialogue" in pl or "对白" in pl or (
-            display and re.search(rf"(?i)\b{re.escape(display)}\b", pl)
+            display and _mentions_name(pl, display)
         ) or (shown != display and shown in pl)
         # Short codes (en/zh) must not match as substrings of other words.
         if not mentioned and lang and len(lang) > 3:
             mentioned = lang.lower() in pl
         if not mentioned and lang and len(lang) <= 3:
             mentioned = bool(
-                re.search(rf"(?i)\b(?:in\s+)?{re.escape(lang)}\b", pl)
+                _mentions_name(pl, lang)
             )
         if not mentioned:
             additions.append(lang_sent)
@@ -616,7 +611,7 @@ def ensure_story_lock_coverage(
         notes.append("story_cover_time_of_day")
 
     look = _style_phrase(cfg)
-    if look and not _BAD_DIRECTIVE.search(look):
+    if look and not _internal_label(look):
         look_l = look.lower()
         # Soft style already at end of compose — only fill if wholly missing.
         if look_l not in pl and not any(
@@ -630,14 +625,14 @@ def ensure_story_lock_coverage(
     # exact same sentence, so nothing here classifies prose by keyword.
     crowd = _ensure_crowd_state(cfg)
     hold = _scrub_lock_phrase(str(crowd.get("hold") or ""))
-    if hold and hold.lower() not in pl and not _BAD_DIRECTIVE.search(hold):
+    if hold and hold.lower() not in pl and not _internal_label(hold):
         additions.append(sentence(hold, content_lang))
         notes.append("story_cover_crowd_state")
 
     # Opening holds when prior shots exist but prose omitted them.
     for hold_line in (cfg.get("pose_holds") or [])[:3]:
         text_h = str(hold_line or "").strip()
-        if not text_h or _BAD_DIRECTIVE.search(text_h):
+        if not text_h or _internal_label(text_h):
             continue
         key = text_h.lower()[:40]
         if key and key not in pl:
@@ -659,18 +654,7 @@ def _scrub_lock_phrase(text: str) -> str:
     value = str(text or "").strip()
     if not value:
         return ""
-    value = re.sub(
-        r"(?i)\b(?:positioning(?:\s+lock)?|staging(?:\s+lock)?|seat\s+holds?|"
-        r"continuity\s+state|people in frame now)\s*:\s*",
-        "",
-        value,
-    ).strip()
-    value = re.split(
-        r"(?i)\b(?:do not|don't|never|forbid|forbidden|must not)\b",
-        value,
-        maxsplit=1,
-    )[0].strip(" ,;.—-")
-    if not value or _BAD_DIRECTIVE.search(value):
+    if not value or _internal_label(value):
         return ""
     return value[:280]
 
@@ -696,8 +680,7 @@ def _ensure_crowd_state(cfg: dict[str, Any]) -> dict[str, Any]:
 
         state = infer_crowd_state(
             cfg,
-            prior_text=str(cfg.get("previous_clip_wan_prompt") or ""),
-            events=list(cfg.get("previous_clip_finished_events") or []),
+            events=[],
         )
         cfg["crowd_state"] = state
     except Exception:  # noqa: BLE001
@@ -715,30 +698,11 @@ def _continuity_story_lines(cfg: dict[str, Any], lang: str = "en") -> list[str]:
 
         for line in start_end_story_lines(cfg, lang):
             text = sentence(line, lang)
-            if text and not _BAD_DIRECTIVE.search(text):
+            if text and not _internal_label(text):
                 lines.append(text)
     except Exception:  # noqa: BLE001
         pass
     holds = [str(x).strip() for x in (cfg.get("pose_holds") or []) if str(x).strip()]
-    if not holds and not lines:
-        try:
-            from jiuwenswarm.server.runtime.designer.pipeline.clip_story_state import (
-                pose_holds_from_events,
-            )
-
-            events = list(cfg.get("previous_clip_finished_events") or [])
-            if not events and cfg.get("beat_done"):
-                events = [
-                    {"type": "beat", "already_done": str(x)}
-                    for x in (cfg.get("beat_done") or [])
-                    if str(x).strip()
-                ]
-            holds = pose_holds_from_events(events)
-            if holds:
-                cfg["pose_holds"] = holds
-        except Exception:  # noqa: BLE001
-            holds = []
-    prior_action = str(cfg.get("previous_clip_action") or "")
     this_action = str(cfg.get("clip_action") or cfg.get("action") or "")
     try:
         from jiuwenswarm.server.runtime.designer.pipeline.storyboard_clip_state import (
@@ -750,16 +714,16 @@ def _continuity_story_lines(cfg: dict[str, Any], lang: str = "en") -> list[str]:
     start_pose = strip_phrase(str(start.get("pose") or ""))
     for hold in holds[:4]:
         text = sentence(hold, lang)
-        if _is_action_restatement and _is_action_restatement(text, prior_action, this_action):
+        if _is_action_restatement and _is_action_restatement(text, this_action):
             continue
         if start_pose and start_pose in text and any(start_pose in line for line in lines):
             continue
-        if text and not _BAD_DIRECTIVE.search(text) and text not in lines:
+        if text and not _internal_label(text) and text not in lines:
             lines.append(text)
 
     crowd = _ensure_crowd_state(cfg)
     hold = _scrub_lock_phrase(str(crowd.get("hold") or ""))
-    if hold and not _BAD_DIRECTIVE.search(hold):
+    if hold and not _internal_label(hold):
         lines.append(sentence(hold, lang))
 
     cont = _continue_line(cfg, lang)
@@ -768,44 +732,78 @@ def _continuity_story_lines(cfg: dict[str, Any], lang: str = "en") -> list[str]:
     return lines
 
 
-def _wardrobe_for(token: str, cfg: dict[str, Any], graph: dict[str, Any] | None, lang: str = "en") -> str:
-    """Short wearable phrase for one cast member — from costume_lock / analysis."""
-    name = _name_for_id(token, graph) or str(token or "").strip()
-    if not name:
-        return ""
-    # Per-id map if present.
-    by_id = cfg.get("costume_by_id") if isinstance(cfg.get("costume_by_id"), dict) else {}
-    raw = str(by_id.get(token) or by_id.get(name) or "").strip()
-    if not raw:
-        lock = str(cfg.get("costume_lock") or "").strip()
-        # "Mother: dusty rose…; Young Child: pale yellow…"
-        for chunk in re.split(r"[;；\n]+", lock):
-            chunk = chunk.strip()
-            if not chunk:
-                continue
-            if ":" in chunk or "：" in chunk:
-                who, rest = re.split(r"[:：]", chunk, maxsplit=1)
-                if who.strip().casefold() == name.casefold() or who.strip() == token:
-                    raw = rest.strip()
-                    break
-            elif name.casefold() in chunk.casefold():
-                raw = chunk
-                break
-        if not raw and lock and len(on_screen_names(cfg, graph)) <= 1:
-            raw = lock
-    if not raw:
-        for char in _analysis(graph).get("characters") or []:
-            if not isinstance(char, dict):
-                continue
-            if str(char.get("name") or "") == name or str(char.get("id") or "") == token:
-                raw = str(char.get("costume_lock") or char.get("description") or "").strip()
-                break
-    raw = _scrub_lock_phrase(raw)
-    if not raw:
-        return ""
-    from jiuwenswarm.server.runtime.designer.pipeline.clothing_lock import wearable_phrase
+def _wardrobe_for(token: str, cfg: dict, graph: dict | None, lang: str = "en") -> str:
+    name = _name_for_id(token, graph)
+    cid = cast_name_index(_analysis(graph)).get(name.casefold())
+    for source in (cfg, (graph or {}).get("metadata") or {}):
+        for field in ("costume_by_id", "wardrobe_lock", "costume_lock"):
+            record = source.get(field)
+            if isinstance(record, dict):
+                detail = record.get(cid) or record.get(name)
+                if isinstance(detail, str) and detail.strip():
+                    return detail.strip()
+            elif isinstance(record, str):
+                for item in record.replace("；", ";").split(";"):
+                    key, sep, detail = item.replace("：", ":").partition(":")
+                    if sep and key.strip().casefold() in {name.casefold(), str(cid).casefold()}:
+                        return detail.strip()
+    # Older project files serialize named records in the production Bible.
+    for line in str(((graph or {}).get("metadata") or {}).get("production_specs") or "").splitlines():
+        label, _, value = line.partition(":")
+        if label.removeprefix("- ").strip() == f"{cid}={name}":
+            return value.partition("wardrobe=")[2].partition("]")[0].partition(",")[0].strip()
+    return ""
 
-    return wearable_phrase(raw, name=name, lang=lang)[:160]
+
+def _cast_look(name: str, cfg: dict, graph: dict | None, *, partial: bool, attached: bool, lang: str) -> tuple[str, str]:
+    """Read one appearance from the cast record, restricted to this shot's visible region."""
+    from jiuwenswarm.server.runtime.designer.pipeline.clothing_lock import appearance, normalize_clothing_parts
+
+    analysis = _analysis(graph)
+    cid = cast_name_index(analysis).get(name.casefold())
+    actor = next((ch for ch in analysis.get("characters") or [] if isinstance(ch, dict) and ch.get("id") == cid), {})
+    parts = normalize_clothing_parts(actor.get("clothing_parts"))
+    state = (cfg.get("cast_states") or {}).get(cid) or {}
+    keys = state.get("visible_identity_attributes")
+    identity = str(actor.get("description") or "")
+    if partial or isinstance(keys, list) and keys:
+        attrs = appearance(actor)
+        selected = keys if isinstance(keys, list) else []
+        identity = ", ".join(dict.fromkeys(attrs[k] for k in selected if isinstance(k, str) and k in attrs))
+    slots = state.get("visible_slots")
+    if partial or (state.get("visible_parts") and state.get("excluded_parts")):
+        if isinstance(slots, list):
+            if not slots:
+                return identity, ""
+            look = shot_wardrobe(name, cfg, graph, garment_slots=tuple(slots))
+            return identity, look or ", ".join(parts[k] for k in slots if isinstance(k, str) and k in parts)
+        if partial:
+            legacy = "" if attached or state.get("visible_parts") else _wardrobe_for(name, cfg, graph, lang)
+            return identity, shot_wardrobe(name, cfg, graph) or legacy
+    look = shot_wardrobe(name, cfg, graph) or ", ".join(parts.values())
+    return identity, look or ("" if attached else _wardrobe_for(name, cfg, graph, lang))
+
+
+def clip_wardrobes(cfg: dict[str, Any], graph: dict[str, Any], covered: frozenset[str]) -> dict[str, str] | None:
+    """Share the same visible appearance with the clip agent and the delivery prompt."""
+    # Legacy graphs can have only numeric cast placeholders with no name mapping.
+    # Their existing named locks cannot be matched to a visible person reliably.
+    tokens = cfg.get("on_screen") or cfg.get("character_ids") or []
+    if (tokens and all(str(t).startswith("char_") for t in tokens)
+            and not (cfg.get("cast_names") or _analysis(graph).get("characters")
+                     or cfg.get("occupancy") or cfg.get("offscreen"))):
+        return None
+    gone = {n.casefold() for n in exited_names(cfg, graph)}
+    looks = {}
+    partial = _partial_names(cfg, graph)
+    for name in dict.fromkeys(on_screen_names(cfg, graph) + partial):
+        if name.casefold() in gone:
+            continue
+        _, look = _cast_look(name, cfg, graph, partial=name in partial, attached=name.casefold() in covered,
+                             lang=current_content_language())
+        if look:
+            looks[name] = look
+    return looks
 
 
 _SEAT_ZONES: dict[str, dict[str, str]] = {
@@ -824,26 +822,20 @@ _SEAT_ZONES: dict[str, dict[str, str]] = {
         "background": "背景",
     },
 }
-_SNAKE_TOKEN = re.compile(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+")
+def _internal_token(value: str) -> bool:
+    return "_" in value and all(part.isalnum() for part in value.split("_"))
+
 
 
 def _seat_text(value: Any) -> str:
     """Authored seat prose; snake_case placeholders and key=value lock syntax stay in config."""
     text = _scrub_lock_phrase(value) if isinstance(value, str) else ""
-    if not text or "=" in text or _SNAKE_TOKEN.fullmatch(text):
+    if not text or "=" in text or _internal_token(text):
         return ""
     return text
 
 
 def _seat_anchor_for(token: str, name: str, cfg: dict[str, Any], graph: dict[str, Any] | None) -> dict[str, Any]:
-    seats = cfg.get("seat_anchors") if isinstance(cfg.get("seat_anchors"), dict) else {}
-    anchor = seats.get(token) if isinstance(seats.get(token), dict) else None
-    if anchor is None:
-        for key, value in seats.items():
-            if isinstance(value, dict) and _name_for_id(str(key), graph).casefold() == name.casefold():
-                return value
-    if isinstance(anchor, dict):
-        return anchor
     blocking = cfg.get("blocking") if isinstance(cfg.get("blocking"), dict) else {}
     for pos in blocking.get("positions") or []:
         if not isinstance(pos, dict):
@@ -852,6 +844,14 @@ def _seat_anchor_for(token: str, name: str, cfg: dict[str, Any], graph: dict[str
         if str(pos.get("character_id") or "") == token or who.casefold() == name.casefold():
             # Blocking pose mirrors cast_actions, which the cast sentence already states.
             return {k: v for k, v in pos.items() if k != "pose"}
+    seats = cfg.get("seat_anchors") if isinstance(cfg.get("seat_anchors"), dict) else {}
+    anchor = seats.get(token) if isinstance(seats.get(token), dict) else None
+    if anchor is None:
+        for key, value in seats.items():
+            if isinstance(value, dict) and _name_for_id(str(key), graph).casefold() == name.casefold():
+                return value
+    if isinstance(anchor, dict):
+        return anchor
     return {}
 
 
@@ -880,6 +880,10 @@ def _seat_for(token: str, cfg: dict[str, Any], graph: dict[str, Any] | None, lan
         else:
             bits.append(f"near {landmark}" if landmark.lower().startswith("the ") else f"near the {landmark}")
     screen = _seat_text(anchor.get("screen"))
+    if anchor.get("world_side") and (cfg.get("blocking") or {}).get("camera_facing"):
+        projected = (cfg.get("screen_axis") or {}).get(anchor.get("character_id"))
+        if projected:
+            screen = f"{anchor['world_side']} ({projected.replace('_', ' ')})"
     if screen:
         bits.append(screen)
 
@@ -894,7 +898,7 @@ def _seat_for(token: str, cfg: dict[str, Any], graph: dict[str, Any] | None, lan
             if str(char.get("id") or "") == raw or str(char.get("name") or "") == raw:
                 return str(char.get("name") or "").strip()
         # Unresolvable snake_case lock tokens are config, not prose.
-        return "" if _SNAKE_TOKEN.fullmatch(raw) else raw
+        return "" if _internal_token(raw) else raw
 
     gaze = _ref_name(anchor.get("looks_at"))
     if gaze and gaze.casefold() != name.casefold():
@@ -919,7 +923,7 @@ def _action_for(token: str, cfg: dict[str, Any], graph: dict[str, Any] | None, f
 
     def _raw_doing(line: str) -> str:
         text = str(line or "").strip().rstrip(".")
-        if not text or _BAD_DIRECTIVE.search(text):
+        if not text or _internal_label(text):
             return ""
         if beat and text.casefold() == beat.casefold():
             return ""
@@ -928,13 +932,6 @@ def _action_for(token: str, cfg: dict[str, Any], graph: dict[str, Any] | None, f
     for key, value in actions.items():
         if str(key) == token or _name_for_id(str(key), graph).casefold() == name.casefold():
             return _raw_doing(str(value or ""))
-    # No own entry: prefer this character's clause inside a shared "A ... while B ..." beat.
-    if beat and name and " while " in beat.lower():
-        for part in re.split(r"(?i)\s+while\s+", beat):
-            if name.casefold() in part.casefold():
-                cleaned = _raw_doing(part)
-                if cleaned:
-                    return cleaned
     return ""
 
 
@@ -946,10 +943,11 @@ def _partial_names(cfg: dict[str, Any], graph: dict[str, Any] | None) -> list[st
         if str(x).strip()
     ]
     on = {n.casefold() for n in on_screen_names(cfg, graph)}
+    explicit = {_name_for_id(cid, graph).casefold() for cid in occ.get("partial") or []}
     out: list[str] = []
     for token in ids:
         label = _name_for_id(token, graph)
-        if label and label.casefold() not in on and label.casefold() not in {x.casefold() for x in out}:
+        if label and label.casefold() not in on - explicit and label not in out:
             out.append(label)
     return out
 
@@ -1017,7 +1015,9 @@ def _story_cast_sentence(
     seat: str,
     doing: str,
     in_scene: str,
+    identity: str = "",
     visibility: str = "full",
+    region: str = "",
     lang: str = "en",
     group: bool = False,
 ) -> str:
@@ -1027,27 +1027,24 @@ def _story_cast_sentence(
     glued onto an auxiliary verb whose tense would corrupt it.
     """
     zh = lang == "zh"
-    if image_word:
-        bits = [phrase(_PHRASES, lang, "cast_from", who=who, image_word=image_word)]
-    else:
-        bits = [phrase(_PHRASES, lang, "cast_name", who=who)]
+    subject = phrase(_PHRASES, lang, "cast_from" if image_word else "cast_name", who=who, image_word=image_word)
+    if region:
+        subject = f"仅可见{subject}的{region}" if zh else f"Only the {region} of {subject} is in frame"
+    bits = [subject]
+    if identity:
+        bits.append(identity)
     if wardrobe:
-        bits.append(phrase(_PHRASES, lang, "cast_wearing", wardrobe=wardrobe))
+        bits.append((("可见衣物：" if zh else "visible clothing: ") + wardrobe) if region else
+                    phrase(_PHRASES, lang, "cast_wearing", wardrobe=wardrobe))
     if visibility == "full":
-        if seat:
-            bits.append(phrase(_PHRASES, lang, "cast_seat", seat=seat, in_scene=in_scene))
-        else:
-            bits.append(phrase(_PHRASES, lang, "cast_in_scene", in_scene=in_scene))
-    elif visibility == "partial":
+        bits.append(phrase(_PHRASES, lang, "cast_seat" if seat else "cast_in_scene", seat=seat, in_scene=in_scene))
+    elif not region:
         bits.append(phrase(_PHRASES, lang, "cast_partial", in_scene=in_scene))
-    else:
-        # In-setting but out of this frame (not exited). Positive camera framing only.
-        bits.append(phrase(_PHRASES, lang, "cast_out_of_frame", in_scene=in_scene))
     text = ("，" if zh else ", ").join(bits)
     identity = text if text.endswith((".", "。")) else sentence(text, lang)
     out = identity
     if doing:
-        if who and who.casefold() not in doing.casefold():
+        if who and not _mentions_name(doing, who):
             # Name binds the clause; a CJK clause takes no space, Latin does.
             sep = "" if doing[:1] and "一" <= doing[0] <= "鿿" else " "
             doing = f"{who}{sep}{doing}"
@@ -1077,25 +1074,34 @@ def compose_practice_prompt(
     The place itself is named by the reference binding appended at call time.
     """
     cfg = cfg if isinstance(cfg, dict) else {}
-    family = active_video_family(model)
-    gone = {x.casefold() for x in exited_ids(cfg)}
+    family = active_video_family(model or (cfg.get("discovered_reference_model") if slots is not None else None))
     gone_names = {n.casefold() for n in exited_names(cfg, graph)}
     tokens = [
         t
         for t in _on_screen_tokens(cfg)
-        if t.casefold() not in gone and _name_for_id(t, graph).casefold() not in gone_names
+        if _name_for_id(t, graph).casefold() not in gone_names
     ]
     names = [n for n in on_screen_names(cfg, graph) if n.casefold() not in gone_names]
     lang = current_content_language()
     zh = lang == "zh"
-    sheet_names = _sheet_names(slots, graph)
-    # One predicate for the whole call: a slot covers every name its character
-    # answers to, so a combined sheet also covers the second person it draws.
-    sheet_names_by_slot = {
-        slot.index: covered_names([slot], graph)
-        for slot in slots or []
-        if slot.role == "character"
-    }
+    partial = [who for who in _partial_names(cfg, graph) if who.casefold() not in gone_names]
+    visible = {who.casefold() for who in names + partial}
+    # Address the same identity in the action, turnaround instructions and
+    # final binding. Two turnarounds can occupy a single numbered image.
+    cast_references = {}
+    for slot in slots or []:
+        if slot.role != "character":
+            continue
+        word = _image_word(slot.index, family)
+        if not slot.panels:
+            for alias in covered_names([slot], graph):
+                cast_references.setdefault(alias, word)
+            continue
+        for number, panel in enumerate(slot.panels, 1):
+            member = replace(slot, label=panel.label, node_id=panel.node_id, panels=())
+            panel_word = f"{word}从左到右第{number}格" if zh else f"panel {number} from the left of {word}"
+            for alias in covered_names([member], graph):
+                cast_references.setdefault(alias, panel_word)
     if slots is None:
         scene_word = _image_word(len(tokens) + 1, family)
         extras: list[tuple[str, str]] = []
@@ -1116,13 +1122,7 @@ def compose_practice_prompt(
     def cast_word(position: int, who: str) -> str:
         if slots is None:
             return _image_word(position, family)
-        folded = who.casefold()
-        for slot in slots:
-            if slot.role == "character" and folded in sheet_names_by_slot.get(
-                slot.index, frozenset()
-            ):
-                return _image_word(slot.index, family)
-        return ""
+        return cast_references.get(who.casefold(), "")
 
     sentences: list[str] = []
     bible = cfg.get("scene_specs") if isinstance(cfg.get("scene_specs"), dict) else {}
@@ -1130,7 +1130,7 @@ def compose_practice_prompt(
     props = [
         _scrub_lock_phrase(str(x))
         for x in objects[:4]
-        if str(x).strip() and not _BAD_DIRECTIVE.search(str(x))
+        if str(x).strip() and not _internal_label(str(x))
     ]
     props = [p for p in props if p]
     tod_lock = cfg.get("time_of_day_lock") if isinstance(cfg.get("time_of_day_lock"), dict) else {}
@@ -1162,34 +1162,140 @@ def compose_practice_prompt(
     # Per-cast clauses below only anchor it to reference images — they are a
     # complement, never a replacement, so this sentence is never dropped.
     action_text = _storyboard_action_text(cfg, action)
+    if gone_names and action_text:
+        # Never promote a departed actor's separate stage direction to an action.
+        action_text = "; ".join(part.strip() for part in action_text.replace("；", ";").split(";")
+                                if not any(_mentions_name(part, name) for name in gone_names))
     if action_text:
         action_sentence = sentence(action_text, lang)
         if action_sentence not in sentences:
             sentences.append(action_sentence)
 
+    from jiuwenswarm.server.runtime.designer.pipeline.storyboard_clip_state import hand_label
+
+    analysis = _analysis(graph)
+    cast = cast_name_index(analysis)
+    props_by_id = {obj["id"]: obj.get("name") or obj["id"] for obj in analysis.get("movable_props") or []
+                   if isinstance(obj, dict) and obj.get("id")}
+
+    from jiuwenswarm.server.runtime.designer.pipeline.scene_scope import absent_props
+
+    excluded = absent_props(cfg)
+    places = {}
+    for scene in analysis.get("scenes") or []:
+        if isinstance(scene, dict) and scene.get("id") == cfg.get("setting_id"):
+            sid = scene["id"]
+            places[sid] = scene.get("name") or ""
+            anchors = scene.get("anchors") or {}
+            if isinstance(anchors, dict):
+                places.update(anchors)
+                places.update({f"{sid}.{key}": value for key, value in anchors.items()})
+
+    def assignments(snapshot: dict, *, endpoint: bool = False) -> list[str]:
+        owners = snapshot.get("prop_owners") or {}
+        lines = []
+        for prop, owner in owners.items():
+            if prop in excluded:
+                continue
+            cid = cast.get(str(owner).casefold())
+            who = _name_for_id(cid, graph) if cid else props_by_id.get(owner, places.get(owner, owner))
+            if cid and who.casefold() not in visible:
+                continue
+            ref = cast_references.get(who.casefold()) if cid else ""
+            hand = (snapshot.get("prop_hands") or {}).get(prop) if cid else ""
+            details = [who, ref, hand_label(hand, zh) if hand else ""]
+            if endpoint:
+                details.extend((snapshot.get(key) or {}).get(prop) for key in ("prop_states", "prop_locations"))
+            lines.append(f"{props_by_id.get(prop, prop)}: " + " ".join(
+                str(places.get(v, v)) for v in details if v
+            ))
+        if endpoint:
+            for key in ("prop_states", "prop_locations"):
+                lines.extend(f"{props_by_id.get(prop, prop)}: {places.get(value, value)}" for prop, value in
+                             (snapshot.get(key) or {}).items() if prop not in owners and prop not in excluded)
+        return lines
+
+    def owners_line(state: str, label: str) -> None:
+        snapshot = cfg.get(state) or {}
+        lines = assignments(snapshot, endpoint=True)
+        lines.extend(f"{name} {value}" for name, value in (snapshot.get("fixture_states") or {}).items())
+        if lines:
+            sentences.append(f"{label}: {', '.join(lines)}.")
+
+    from jiuwenswarm.server.runtime.designer.pipeline.storyboard_clip_state import visible_region
+
+    regions = {}
+    positions = {}
+    for cid, item in (cfg.get("cast_states") or {}).items():
+        if not isinstance(item, dict) or _name_for_id(cid, graph) not in names + partial:
+            continue
+        who = _name_for_id(cid, graph) or cid
+        if item.get("position"):
+            positions.setdefault(str(item["position"]), []).append((item.get("mark_index"), who))
+        dest = item.get("destination_anchor_id")
+        if isinstance(dest, str) and dest in places:
+            sentences.append(sentence(f"{who} {'终点' if zh else 'destination'}: {places[dest]}", lang))
+        part = visible_region(item.get("visible_parts"))
+        if part and who in partial:
+            regions[who] = part
+        elif part:
+            label = ("仅可见" if zh else "only visible") if item.get("excluded_parts") else ("可见" if zh else "visible")
+            sentences.append(sentence(f"{who} {label}: {part}", lang))
+        if item.get("excluded_parts"):
+            sentences.append(sentence(f"{who} {'始终在画外' if zh else 'keep outside frame'}: {item['excluded_parts']}", lang))
+    for place, group in positions.items():
+        if len(group) > 1 and all(_mentions_name(place, name) for _, name in group):
+            sentences.append(sentence(place, lang))
+            continue
+        if all(type(rank) is int for rank, _ in group):
+            group.sort(key=lambda pair: pair[0])
+        else:
+            group.sort(key=lambda pair: (names + partial).index(pair[1]))
+        roster = list_separator(lang).join(name for _, name in group)
+        if len(group) > 1:
+            roster = ("依次分列" if zh else "Distinct places in order: ") + roster
+        sentences.append(sentence(f"{roster}: {place}", lang))
+
+    path = cfg.get("walk_path")
+    if isinstance(path, str) and path.strip():
+        sentences.append(sentence(path, lang))
+    owners_line("start_state", "开场道具归属" if zh else "Opening prop holders")
+    for beat in cfg.get("state_beats") or []:
+        if not isinstance(beat, dict):
+            continue
+        details = [str(beat.get("action") or "")]
+        for cid, part in (beat["visible_parts"] if isinstance(beat.get("visible_parts"), dict) else {}).items():
+            if visible_region(part) and _name_for_id(cid, graph).casefold() in visible:
+                details.append(f"{_name_for_id(cid, graph) or cid}: {part}")
+        details.extend(assignments(beat))
+        detail = ", ".join(filter(None, details))
+        if detail:
+            sentences.append(f"{beat.get('time') or ''} {detail}.".strip())
+    owners_line("end_state", "结束道具归属" if zh else "Closing prop holders")
+
     turnaround = _turnaround_cast(graph)
     turnaround_words: list[str] = []
-    for index, token in enumerate(tokens, start=1):
+    for index, token in enumerate(tokens + partial, start=1):
         who = _name_for_id(token, graph) or str(token)
-        if who.casefold() in gone_names:
+        limited = index > len(tokens)
+        if who.casefold() in gone_names or (not limited and who in partial):
             continue
-        image_word = cast_word(index, who)
+        image_word = "" if limited and slots is None else cast_word(index, who)
         known_turnaround = token.casefold() in turnaround or who.casefold() in turnaround
-        if image_word and known_turnaround and image_word not in turnaround_words:
+        if not limited and image_word and known_turnaround and image_word not in turnaround_words:
             turnaround_words.append(image_word)
-        # A character sheet already shows the wardrobe, so words are only for a
-        # person whose own sheet is not attached to this call.
-        has_sheet = bool(image_word) and slots is not None
-        wardrobe = "" if has_sheet else _wardrobe_for(token, cfg, graph, lang)
+        identity, wardrobe = _cast_look(who, cfg, graph, partial=limited, attached=bool(image_word and slots), lang=lang)
         sentences.append(
             _story_cast_sentence(
                 who=who,
                 image_word=image_word,
+                identity=identity,
                 wardrobe=wardrobe,
-                seat=_seat_for(token, cfg, graph, lang),
-                doing=_action_for(token, cfg, graph, action),
+                seat="" if limited else _seat_for(token, cfg, graph, lang),
+                doing=_action_for(token, cfg, graph, "" if limited else action),
                 in_scene=in_scene,
-                visibility="full",
+                visibility="partial" if limited else "full",
+                region=regions.get(who, ""),
                 lang=lang,
                 group=_cast_form_for(token, who, graph) == "group",
             )
@@ -1207,45 +1313,24 @@ def compose_practice_prompt(
     for word, label in extras:
         sentences.append(phrase(_PHRASES, lang, "connected_still", word=word, label=label))
 
-    for who in _partial_names(cfg, graph):
-        if who.casefold() in gone_names:
-            continue
-        # Same rule as the main cast: a sheet attached for this person already
-        # shows the wardrobe, so the words would only compete with it.
-        partial_wardrobe = (
-            "" if who.casefold() in sheet_names else _wardrobe_for(who, cfg, graph, lang)
-        )
-        sentences.append(
-            _story_cast_sentence(
-                who=who,
-                image_word=phrase(_PHRASES, lang, "cast_references"),
-                wardrobe=partial_wardrobe,
-                seat=_seat_for(who, cfg, graph, lang),
-                doing=_action_for(who, cfg, graph, ""),
-                in_scene=in_scene,
-                visibility="partial",
-                lang=lang,
-            )
-        )
-
     # Still-in-setting offscreen: only if they speak this shot (heard). Never name exited.
     speakers = _speaker_names(cfg, graph)
     for who in offscreen_names(cfg, graph):
-        if who.casefold() in gone_names or who.casefold() in {n.casefold() for n in names}:
+        if who.casefold() in gone_names or who.casefold() in visible:
             continue
         if who.casefold() not in speakers:
             # Omitted from the call — occupancy lock stays on the node.
             continue
-        wardrobe = (
-            "" if who.casefold() in sheet_names else _wardrobe_for(who, cfg, graph, lang)
-        )
-        wearing = phrase(_PHRASES, lang, "offscreen_wearing", wardrobe=wardrobe) if wardrobe else ""
         sentences.append(
-            phrase(_PHRASES, lang, "offscreen_heard", who=who, wearing=wearing, in_scene=in_scene)
+            phrase(_PHRASES, lang, "offscreen_heard", who=who, in_scene=in_scene)
         )
 
     cam = strip_phrase(camera or cfg.get("camera") or "")
-    if cam and not _BAD_DIRECTIVE.search(cam):
+    if cam and not _internal_label(cam):
+        if scene_word and cfg.get("setting_id"):
+            sentences.append((f"{scene_word}仅提供空间布局，按本镜头机位投影，只显示视野内的物体。" if zh else
+                              f"Use {scene_word} for geography. Reproject fixed landmarks from this camera, "
+                              "showing only those in view."))
         if zh:
             sentences.append(phrase(_PHRASES, lang, "camera", cam=cam))
         elif cam.lower().startswith("the camera"):
@@ -1255,7 +1340,7 @@ def compose_practice_prompt(
                 f"The camera {cam[0].lower() + cam[1:] if cam[:1].isupper() else cam}."
             )
 
-    sentences.extend(_speech_lines(cfg, graph, names, lang))
+    sentences.extend(_speech_lines(cfg, graph, names + partial, lang))
     lang_sent = _language_sentence(cfg, lang)
     if lang_sent:
         sentences.append(lang_sent)
@@ -1266,20 +1351,11 @@ def compose_practice_prompt(
     if sound:
         sentences.append(sound)
     look = _style_phrase(cfg)
-    if look and not _BAD_DIRECTIVE.search(look):
+    if look and not _internal_label(look):
         sentences.append(sentence(look, lang))
 
-    text = join_sentences([s for s in sentences if s and not _BAD_DIRECTIVE.search(s)], lang)
-    text = re.sub(r"[ \s]+", " ", text)
-    text = re.sub(r"\s+\.", ".", text)
-    # Final safety: strip any exited names that leaked via speech/continue text.
-    for gone_name in exited_names(cfg, graph):
-        if gone_name and gone_name.casefold() not in {n.casefold() for n in names}:
-            if gone_name.isascii():
-                text = re.sub(rf"(?i)\b{re.escape(gone_name)}\b[^.]*\.?", "", text)
-            else:
-                text = re.sub(rf"{re.escape(gone_name)}[^.。]*[.。]?", "", text)
-    text = re.sub(r"\s{2,}", " ", text).strip()
+    text = join_sentences([s for s in sentences if s and not _internal_label(s)], lang)
+    text = " ".join(text.split()).replace(" .", ".")
     text, _cov_notes = ensure_story_lock_coverage(text, cfg, graph=graph)
     return text
 

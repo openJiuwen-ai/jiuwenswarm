@@ -107,19 +107,13 @@ async def test_cast_free_upload_survives_director_rebuild(
     reads = [{"slot": 1, "subject": subject, "roles": [role], "video_binding": binding}]
     analysis = stamp_creative_intent(analysis, reads, refs)
 
-    replies = iter([reply, {"ok": True, "issues": [], "shot_fixes": []}])
-
-    async def model(**kwargs):
-        return {"ok": True, "text": json.dumps(next(replies))}
-
-    monkeypatch.setattr(orchestration, "call_model_tool", model)
+    monkeypatch.setattr(orchestration, "call_model_tool", lambda **kw: pytest.fail("Unexpected model call"))
     graph = build_smart_video_graph(project_id="product", prompt="Show this product", analysis=analysis)
     attach_user_references_to_graph(graph, refs)
-    monkeypatch.setattr(orchestration, "list_configured_models", lambda: ["test-model"])
     director = orchestration.Director()
-    await director.design_execution_graph(graph)
+    director.build_execution_graph(graph)
     graph["metadata"]["modality_plan"] = {"global_rating_modality": "text"}
-    assert (await director.validate_plan(graph))["ok"]
+    assert director.validate_plan_structure(graph)["ok"]
     assert not any(node_pipeline(n) == "character" for n in graph["nodes"])
     assert any(node_pipeline(n) == "scene" for n in graph["nodes"]) == has_setting
     clip = next(n for n in graph["nodes"] if node_pipeline(n) == "clip")

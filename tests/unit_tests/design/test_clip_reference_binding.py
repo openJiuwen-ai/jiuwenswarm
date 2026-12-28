@@ -276,10 +276,9 @@ def test_shot_brief_names_the_scene_as_plain_text() -> None:
 def test_analysis_without_named_scenes_is_rejected() -> None:
     from jiuwenswarm.server.runtime.designer.script_analysis import (
         _normalize_llm_analysis,
-        heuristic_analysis,
     )
 
-    base = heuristic_analysis("Ada reads in a library.")
+    base = {"user_prompt": "Ada reads in a library."}
     parsed = {
         "characters": [{"id": "char_1", "name": "Ada", "description": "green cardigan"}],
         "clips": [{"clip_index": 1, "action": "Ada reads.", "on_screen": ["char_1"], "setting_id": "set_1"}],

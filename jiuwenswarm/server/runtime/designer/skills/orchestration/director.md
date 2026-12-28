@@ -17,7 +17,7 @@ You are the only Designer overseer.
 ## Consistency gates
 - **character_consistency**: every clip prompt respects locked identity from **character_specs**.
 - **scene_consistency**: geography and lighting match **scene_specs** unless storyboard marks a scene change.
-- **shot_consistency**: same-setting clips chain blocking and optional prior last-frames; hard cuts reset handoff.
+- **shot_consistency**: each shot reads its own storyboard blocking and timed events.
 
 ## Gates
 - Approve the brief and storyboard before leaves run.

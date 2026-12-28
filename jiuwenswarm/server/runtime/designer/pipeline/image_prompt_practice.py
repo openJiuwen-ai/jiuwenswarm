@@ -7,7 +7,6 @@ no LOCK banners, forbid lists, or worked examples. Domain-agnostic.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from jiuwenswarm.server.runtime.designer.pipeline.content_language import (
@@ -73,34 +72,10 @@ _PHRASES: dict[str, dict[str, str]] = {
     },
 }
 
-_BAD = re.compile(
-    r"(?i)(\bforbid\b|\bforbidden\b|\bdo not\b|\bdon't\b|\bnever\b|"
-    r"\bmust not\b|\bno people\b|\bno faces\b|\bno bodies\b|"
-    r"\bstyle lock\b|\bspatial lock\b|\baspect lock\b|\btime of day lock\b|"
-    r"\bclothing lock\b|\bstaging lock\b|\bfor example\b|\be\.g\.\b)"
-)
-_SETTING_ID = re.compile(r"(?i)^(set|scene|setting)[_\s-]?\d+$")
-_INSTRUCTION_PLACE = re.compile(
-    r"(?i)("
-    r"keep one coherent|one coherent interior|coherent scene|primary setting|"
-    r"^setting$|static objects locked|no scene specs|never invent|as appropriate"
-    r")"
-)
-_PLACEHOLDER_PROP = re.compile(
-    r"(?i)("
-    r"primary landmark|architecture massing|secondary props|floor/ground plane|"
-    r"background depth cues|that define the scene|locked landmarks|as appropriate"
-    r")"
-)
-_EXTERIOR = (
-    "rooftop", "terrace", "balcony", "street", "outdoor", "exterior", "sky",
-    "garden", "courtyard", "beach", "park", "天台", "阳台", "户外", "室外",
-    "街道", "院子", "天空",
-)
-_INTERIOR = (
-    "room", "kitchen", "office", "interior", "bedroom", "hallway", "hall",
-    "室内", "房间", "厨房", "客厅", "办公室",
-)
+def _internal(text: str) -> bool:
+    return text.casefold().startswith(("primary landmark /", "background depth cues (", "keep one coherent place")) or any(key in text.upper() for key in (
+        "STYLE LOCK:", "SPATIAL LOCK:", "ASPECT LOCK:", "TIME OF DAY LOCK:", "CLOTHING LOCK:", "STAGING LOCK:",
+    ))
 
 
 def _cfg(cfg: dict[str, Any] | None) -> dict[str, Any]:
@@ -110,7 +85,6 @@ def _cfg(cfg: dict[str, Any] | None) -> dict[str, Any]:
 def _style_look(cfg: dict[str, Any]) -> str:
     style = cfg.get("style_lock") if isinstance(cfg.get("style_lock"), dict) else {}
     look = str(style.get("look") or style.get("medium") or "").strip()
-    look = re.split(r"\s+[—–-]\s+|\bnever\b|\bno style\b", look, maxsplit=1, flags=re.I)[0]
     return look.strip(" .;")
 
 
@@ -121,38 +95,27 @@ def _style_is_covered(text: str, look: str) -> bool:
         return True
     if style in body:
         return True
-    filler = {"across", "every", "feature", "coherent", "forms", "shapes", "rendering"}
-    cues = {token for token in re.findall(r"[\w-]+", style) if len(token) > 4 and token not in filler}
-    return bool(cues and any(token in body for token in cues))
+    return False
 
 
 def _visual_lighting(text: str) -> str:
-    """Drop planner clauses. Keep only the light the image can show."""
-    body = re.split(r"(?i)\b(?:do not|don't|never|forbid)\b", str(text or ""), maxsplit=1)[0]
-    body = re.sub(
-        r"(?i)\s*;?\s*keep\s+[\w /+-]+\s+across\s+same-setting\s+shots",
-        "",
-        body,
-    )
-    body = re.sub(r"(?i)\s*;?\s*no relight mid-scene", "", body)
-    return body.strip(" ,;.—-")
+    return str(text or "").partition(";")[0].strip()
 
 
 def visual_place_name(text: Any) -> str:
     """A place the image model can draw. Setting ids and lock sentences are not places."""
     raw = str(text or "").strip()
-    raw = re.sub(r"(?i)^(set|scene|setting)[_\s-]?\d+\s*[:.\-]\s*", "", raw).strip()
-    if not raw or _SETTING_ID.match(raw) or _INSTRUCTION_PLACE.search(raw):
-        return ""
-    if _PLACEHOLDER_PROP.search(raw) or _BAD.search(raw):
-        return ""
-    return re.split(r"[.。]", raw, maxsplit=1)[0].strip()[:160]
+    prefix, _, detail = raw.replace("：", ":").partition(":")
+    key = prefix.casefold().replace("-", "_").replace(" ", "_").split("_")
+    if len(key) == 2 and key[0] in {"scene", "setting", "set"} and key[1].isdecimal():
+        raw = detail.strip()
+    return "" if _internal(raw) else raw.replace("。", ".").partition(".")[0].strip()[:160]
 
 
 def visual_prop_list(raw: Any) -> list[str]:
     """Concrete props only. Planner placeholders are not objects in the frame."""
     if isinstance(raw, str):
-        parts = re.split(r"[,;\n，、]+", raw)
+        parts = raw.translate(str.maketrans(";\n，、", ",,,,")).split(",")
     elif isinstance(raw, list):
         parts = list(raw)
     else:
@@ -160,21 +123,11 @@ def visual_prop_list(raw: Any) -> list[str]:
     out: list[str] = []
     for item in parts:
         text = str(item or "").strip()
-        if not text or any(p.search(text) for p in (_BAD, _PLACEHOLDER_PROP, _INSTRUCTION_PLACE)):
+        if not text or _internal(text):
             continue
         if text not in out:
             out.append(text[:160])
     return out[:6]
-
-
-def _enclosure_phrase(place: str, lang: str = "en") -> str:
-    text = str(place or "")
-    low = text.lower()
-    if any(word in text or word in low for word in _EXTERIOR):
-        return phrase(_PHRASES, lang, "exterior")
-    if any(word in text or word in low for word in _INTERIOR):
-        return phrase(_PHRASES, lang, "interior")
-    return ""
 
 
 def _tod_phrase(cfg: dict[str, Any], lang: str = "en") -> str:
@@ -212,7 +165,6 @@ def _scene_phrase(cfg: dict[str, Any]) -> str:
     ):
         place = visual_place_name(raw)
         if place:
-            place = re.sub(r"(?i)\bset[_\s-]?\d+\s*[:：]\s*", "", place)
             return place.strip().rstrip("。.;；")
     return ""
 
@@ -224,13 +176,7 @@ def _props_phrase(cfg: dict[str, Any], lang: str = "en") -> str:
 
 def looks_like_lock_essay(prompt: str) -> bool:
     text = str(prompt or "")
-    if not text.strip():
-        return True
-    if _BAD.search(text):
-        return True
-    if re.search(r"(?i)\b(?:STYLE|SPATIAL|ASPECT|TIME OF DAY|CLOTHING|STAGING)\s+LOCK\b", text):
-        return True
-    return False
+    return not text.strip() or _internal(text) or text.casefold().count(" no ") > 1
 
 
 def compose_scene_specs_prompt(
@@ -253,7 +199,8 @@ def compose_scene_specs_prompt(
     props = _props_phrase(cfg, lang)
     look = _style_look(cfg)
     bits = [sentence(place, lang)]
-    enclosure = _enclosure_phrase(place, lang)
+    kind = _cfg(cfg.get("scene_specs")).get("enclosure")
+    enclosure = phrase(_PHRASES, lang, kind) if kind in ("interior", "exterior") else ""
     if enclosure:
         bits.append(enclosure)
     bits.append(phrase(_PHRASES, lang, "setting_is_empty"))
@@ -265,7 +212,7 @@ def compose_scene_specs_prompt(
     arch = visual_place_name((spatial or {}).get("architecture"))
     if arch and arch.casefold() not in place.casefold():
         bits.append(sentence(arch, lang))
-    if look and not _BAD.search(look):
+    if look and not _internal(look):
         bits.append(sentence(look, lang))
     bits.append(phrase(_PHRASES, lang, "one_clear_image"))
     # Optional seed: only keep positive fragments that add place detail.
@@ -273,7 +220,7 @@ def compose_scene_specs_prompt(
     if seed_text and not looks_like_lock_essay(seed_text) and len(seed_text) < 400:
         bits.insert(1, sentence(seed_text, lang))
     text = join_sentences(bits, lang)
-    return re.sub(r"\s+", " ", text).strip()
+    return " ".join(text.split())
 
 
 _REFERENCE_SHEET_TASKS = frozenset({"character_specs", "medium_change"})
@@ -318,7 +265,7 @@ def compose_character_sheet_prompt(
         or phrase(_PHRASES, lang, "the_character")
     ).strip()
     costume = str(cfg.get("costume_lock") or "").strip()
-    costume = re.split(r"(?i)\b(?:do not|don't|never|forbid)\b", costume, maxsplit=1)[0]
+
     costume = wearable_phrase(costume, name=name, lang=lang).strip(" ,;.—-")[:200]
     look = _style_look(cfg)
     is_group = str(cfg.get("cast_form") or "").strip().lower() == "group"
@@ -333,16 +280,16 @@ def compose_character_sheet_prompt(
         opening,
         phrase(_PHRASES, lang, "neutral_backdrop" if is_group else "identity_only"),
     ]
-    if costume and not _BAD.search(costume):
+    if costume and not _internal(costume):
         bits.append(phrase(_PHRASES, lang, "wearing", costume=costume))
-    if look and not _BAD.search(look):
+    if look and not _internal(look):
         bits.append(sentence(look, lang))
     bits.append(phrase(_PHRASES, lang, "one_clear_image"))
     seed_text = str(seed or "").strip()
     if seed_text and not looks_like_lock_essay(seed_text) and len(seed_text) < 300:
         bits.insert(1, sentence(seed_text, lang))
     text = join_sentences(bits, lang)
-    return re.sub(r"\s+", " ", text).strip()
+    return " ".join(text.split())
 
 
 def ensure_still_tool_prompt(

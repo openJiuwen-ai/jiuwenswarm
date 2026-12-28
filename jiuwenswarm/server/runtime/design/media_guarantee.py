@@ -65,6 +65,7 @@ class MediaGuaranteeBackend:
         self._run = run
         self._bridge = bridge
         self._media_root = media_root
+        self.generations: dict[str, Any] = {}
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -78,22 +79,43 @@ class MediaGuaranteeBackend:
         call_key: str | None = None,
     ) -> AgentResult:
         node_id = str(opts.get("label") or "")
-        from jiuwenswarm.common.schema.designer_graph import node_uses_agent_runtime
+        from jiuwenswarm.common.schema.designer_graph import node_pipeline, node_uses_agent_runtime
 
         node = next((item for item in self._graph.get("nodes") or [] if item.get("id") == node_id), None)
-        handler_node = node is not None and not node_uses_agent_runtime(node)
+        # The authoring chain already created these documents. Publish them through
+        # their text handlers, which also own explicit canvas edits. Independent
+        # text nodes and projects without authored documents keep their workers.
+        role = node_pipeline(node) if node is not None else ""
+        authored = (
+            role in {"brief", "storyboard"}
+            and node_id == f"n_{role}"
+            and not (node.get("config") or {}).get("user_added")
+            and bool(str((self._graph.get("metadata") or {}).get(f"approved_{role}") or "").strip())
+        )
+        handler_node = node is not None and (authored or not node_uses_agent_runtime(node))
         member_call = handler_node or (schema_json is not None and bool(node_id))
+        # The tool stages a checked file before the worker sends its final receipt.
+        # Only this invocation can supply a fallback for an interrupted worker.
+        self.generations.pop(node_id, None)
         try:
             if handler_node:
                 result = await self._execute_handler(node)
             else:
                 result = await self._inner.run(prompt, opts, schema_json, call_key=call_key)
+            if member_call and not self._bridge.produced_for(node_id):
+                if error := self._member_error(node_id):
+                    raise _MediaGuaranteeDeclined(error)
+                if node_id in self.generations:
+                    receipt = self._recover_media(node)
+                    if receipt is not None:
+                        return receipt
+                    raise _MediaGuaranteeDeclined(f"node {node_id} did not produce a usable file")
         except Exception as exc:
             if not member_call:
                 raise
             # The engine retries a raising call, and every retry re-runs the
             # member's paid generation: a member call ends here instead.
-            receipt = self._receipt(node_id)
+            receipt = self._receipt(node_id) or self._recover_media(node)
             if receipt is not None:
                 return receipt
             self._bridge.mark_node_failed(
@@ -112,7 +134,7 @@ class MediaGuaranteeBackend:
         return result
 
     async def _execute_handler(self, node: dict[str, Any]) -> AgentResult:
-        """Imported workflows and upload nodes bypass the agent worker."""
+        """Publish authored documents, imported workflows and uploads directly."""
         from jiuwenswarm.server.runtime.designer.handlers import get_node_handler
         from jiuwenswarm.server.runtime.designer.handlers.types import NodeExecutionContext
         from jiuwenswarm.server.runtime.designer.node_agent import (
@@ -134,6 +156,24 @@ class MediaGuaranteeBackend:
             _node_expects_media(node) and not _result_satisfies_required_media(result, node, ctx)
         ):
             raise ValueError(f"node {node_id} handler did not produce required media")
+        return self._publish(node_id, result)
+
+    def _recover_media(self, node: dict | None) -> AgentResult | None:
+        from jiuwenswarm.server.runtime.designer.handlers.common import path_from_uri
+        from jiuwenswarm.server.runtime.designer.node_agent import _ref_media_family, _required_media_family
+
+        node_id = str((node or {}).get("id") or "")
+        result = self.generations.pop(node_id, None)
+        if result is None or not node or self._member_error(node_id):
+            return None
+        family = _required_media_family(node)
+        ref = result.output_ref or {}
+        path = path_from_uri(str(ref.get("uri") or ""))
+        if not family or not path or not path.is_file() or not path.stat().st_size or _ref_media_family(ref) != family:
+            return None
+        return self._publish(node_id, result)
+
+    def _publish(self, node_id: str, result: Any) -> AgentResult:
         produced = {
             "text": str(result.message or ""),
             "output_ref": result.output_ref,
@@ -141,13 +181,7 @@ class MediaGuaranteeBackend:
             "warning": str(result.warning or ""),
         }
         self._bridge.on_node_result(node_id, produced)
-        return AgentResult(
-            text=produced["text"],
-            structured={
-                "output_ref": result.output_ref,
-                "output_refs": result.output_refs or [],
-            },
-        )
+        return self._receipt(node_id) or AgentResult(text=produced["text"])
 
     def _receipt(self, node_id: str) -> AgentResult | None:
         produced = self._bridge.produced_for(node_id)

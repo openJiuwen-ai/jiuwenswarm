@@ -132,9 +132,9 @@ def test_audio_nodes_not_created_when_brief_wants_bgm(monkeypatch) -> None:
     Director.__new__(Director).validate_plan_structure(graph)
     assert cfg["generate"]["prompt"] == prompt
     cfg["user_added"] = True
-    Director.__new__(Director).review_leaf_media_prompt(graph, clip)
-    reviewed = clip["config"]
-    assert "bgm_lock" not in reviewed and reviewed["director_lock_gate"]["bgm_lock"] is False
+    Director().onboard_user_added_nodes(graph)
+    assert "bgm_lock" not in clip["config"] and "director_lock_gate" not in clip["config"]
+    assert clip["config"]["generate"]["prompt"] == prompt
 
 
 def test_director_adds_no_audio_nodes_without_music_backend(monkeypatch) -> None:

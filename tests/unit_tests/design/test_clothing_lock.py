@@ -11,7 +11,7 @@ from jiuwenswarm.server.runtime.designer.pipeline.clothing_lock import (
 
 def test_extract_clothing_parts_shirt_trousers_colors():
     parts = extract_clothing_parts(
-        "young man in a light blue short-sleeve button-up shirt and dark charcoal trousers, black shoes"
+        "top=light blue short-sleeve button-up shirt; bottom=dark charcoal trousers; footwear=black shoes"
     )
     assert "top" in parts
     assert "blue" in parts["top"]
@@ -28,7 +28,8 @@ def test_enrich_character_sets_detailed_costume_lock():
     ch = {
         "id": "char_1",
         "name": "年轻人",
-        "description": "short black hair, light blue shirt, dark trousers, sneakers",
+        "description": "short black hair",
+        "clothing_parts": {"top": "light blue shirt", "bottom": "dark trousers", "footwear": "sneakers"},
     }
     lock = enrich_character_clothing(ch)
     assert "年轻人" in lock

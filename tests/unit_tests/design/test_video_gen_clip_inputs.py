@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from jiuwenswarm.agents.harness.common.tools import gen_toolkits as gt
+from jiuwenswarm.server.runtime.designer import video_submission as gt
 from jiuwenswarm.server.runtime.designer import media_generation as mg
 
 
@@ -46,19 +46,20 @@ def test_wan3_references_include_the_first_frame(tmp_path: Path) -> None:
     extra = _png(tmp_path / "character.png", b"png-extra")
     params = _wan_body("wan3.0-video", first_frame=frame, reference_images=[frame, extra])
     assert params["model"] == "wan3.0-video"
-    assert "img_url" not in params and "shot_type" not in params and "resolution" not in params
-    assert params["size"] == "1280*720"
+    assert "img_url" not in params and "shot_type" not in params and "size" not in params
+    assert params["resolution"] == "720P"
     assert [item["type"] for item in params["media"]] == ["reference_image", "reference_image"]
 
 
 def test_wan3_lone_first_frame_is_image_to_video(tmp_path: Path) -> None:
     params = _wan_body("wan3.0-video", first_frame=_png(tmp_path / "shot1.png"))
-    assert str(params["img_url"]).startswith("data:image/png;base64,")
+    assert "img_url" not in params
+    assert params["media"] == [{"type": "first_frame", "url": "data:image/png;base64,cG5n"}]
     assert params["resolution"] == "720P" and params["audio"] is False
     assert "shot_type" not in params and "size" not in params and "ratio" not in params
 
 
-def test_wan3_img_url_uses_requested_resolution(tmp_path: Path) -> None:
+def test_wan3_first_frame_uses_requested_resolution(tmp_path: Path) -> None:
     params = _wan_body(
         "wan3.0-video", size="480*854", resolution="1080p", first_frame=_png(tmp_path / "shot1.png")
     )
@@ -96,12 +97,12 @@ def test_non_wan3_model_keeps_img_url_for_a_lone_first_frame(tmp_path: Path) -> 
     assert "img_url" in params and "reference_urls" not in params and "media" not in params
 
 
-def test_text_only_default_size() -> None:
+def test_text_only_default_resolution() -> None:
     params = _wan_body("wan3.0-video")
-    assert params["size"] == "1280*720" and "img_url" not in params
+    assert params["resolution"] == "720P" and "img_url" not in params
 
 
-def test_reference_mode_480p_uses_size_not_resolution(tmp_path: Path) -> None:
+def test_reference_mode_480p_uses_resolution(tmp_path: Path) -> None:
     params = _wan_body(
         "wan3.0-video",
         size="854*480",
@@ -109,12 +110,12 @@ def test_reference_mode_480p_uses_size_not_resolution(tmp_path: Path) -> None:
         reference_images=[_png(tmp_path / "character.png")],
         reference_mode=True,
     )
-    assert params["size"] == "832*480" and "resolution" not in params and "media" in params
+    assert params["resolution"] == "480P" and "size" not in params and "media" in params
 
 
-def test_text_only_480p_uses_size_not_resolution() -> None:
+def test_text_only_480p_uses_resolution() -> None:
     params = _wan_body("wan3.0-video", size="854*480", resolution="480p")
-    assert params["size"] == "832*480" and "resolution" not in params and "img_url" not in params
+    assert params["resolution"] == "480P" and "size" not in params and "img_url" not in params
 
 
 # --------------------------------------------------------------------------- #
@@ -168,7 +169,7 @@ async def test_polling_uses_the_video_tool_timeout(
 
     monkeypatch.setenv("VIDEO_GEN_PROTOCOL", protocol)
     pending = "Video job test is still running."
-    monkeypatch.setattr(mg.gen_toolkits, "submit_video", AsyncMock(return_value=pending))
+    monkeypatch.setattr(mg.video_submission, "submit_video", AsyncMock(return_value=pending))
     check = AsyncMock(return_value=pending)
     monkeypatch.setattr(mg.gen_toolkits, "check_video", check)
     monkeypatch.setattr(mg, "_VIDEO_POLL_SECONDS", 0)
@@ -199,7 +200,7 @@ def test_generate_video_waits_for_the_job(
     async def instant(_seconds: float) -> None:
         return None
 
-    monkeypatch.setattr(mg.gen_toolkits, "submit_video", fake_submit)
+    monkeypatch.setattr(mg.video_submission, "submit_video", fake_submit)
     monkeypatch.setattr(mg.gen_toolkits, "check_video", fake_check)
     monkeypatch.setattr(mg.asyncio, "sleep", instant)
     character = _png(tmp_path / "character.png")
@@ -242,7 +243,7 @@ def test_generate_video_keeps_polling_while_provider_is_unreachable(
     async def instant(_seconds: float) -> None:
         return None
 
-    monkeypatch.setattr(mg.gen_toolkits, "submit_video", fake_submit)
+    monkeypatch.setattr(mg.video_submission, "submit_video", fake_submit)
     monkeypatch.setattr(mg.gen_toolkits, "check_video", fake_check)
     monkeypatch.setattr(mg.asyncio, "sleep", instant)
     request = mg.DesignerVideoRequest(prompt="shot", aspect_ratio="16:9", resolution="720P")
@@ -255,7 +256,7 @@ def test_generate_video_reports_backend_errors_and_bad_references(
     async def failing_submit(*_args: Any) -> str:
         return "[ERROR]: DashScope video generation submit failed: InvalidParameter: bad size"
 
-    monkeypatch.setattr(mg.gen_toolkits, "submit_video", failing_submit)
+    monkeypatch.setattr(mg.video_submission, "submit_video", failing_submit)
     result = asyncio.run(mg.generate_video(mg.DesignerVideoRequest(prompt="shot", aspect_ratio="16:9", resolution="720P")))
     assert result == {"error": "[ERROR]: DashScope video generation submit failed: InvalidParameter: bad size"}
 
@@ -290,9 +291,47 @@ def test_generate_video_snaps_duration_to_the_called_model(
         submitted.append(request)
         return "Video generated successfully!\nSaved to: /tmp/v.mp4"
 
-    monkeypatch.setattr(mg.gen_toolkits, "submit_video", fake_submit)
+    monkeypatch.setattr(mg.video_submission, "submit_video", fake_submit)
     request = mg.DesignerVideoRequest(
         prompt="shot", aspect_ratio="16:9", resolution="720P", duration=requested, model=model
     )
     asyncio.run(mg.generate_video(request))
     assert submitted[0].duration_seconds == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend,model,tier,seconds", [
+    ("minimax", "MiniMax-H3", "480p", 5),
+    ("modelark", "doubao-seedance-2-5-260628", "480p", 25),
+    ("modelark", "doubao-seedance-2-5-260628", "4k", 25),
+    ("dashscope", "wan3.0-video", "720p", 5),
+])
+async def test_designer_receipt_matches_the_wire_without_altering_shared_submission(
+    monkeypatch, tmp_path, backend, model, tier, seconds,
+):
+    import hashlib
+    import json
+    from tests.unit_tests.agents import test_gen_toolkits as native
+    from jiuwenswarm.server.runtime.designer import media_generation as mg
+
+    handlers = {"minimax": native._mm_video_handler, "modelark": native._ark_video_handler,
+                "dashscope": native._ds_video_handler}
+    bases = {"minimax": native._MM_GLOBAL, "modelark": native._ARK_INTL,
+             "dashscope": "https://dashscope.aliyuncs.com/api/v1"}
+    seen = native._patch_client(monkeypatch, handlers[backend](["SUCCEEDED" if backend == "dashscope" else "succeeded"]))
+    target = gt.GenerationTarget(backend, "test", bases[backend], model)
+    monkeypatch.setattr(mg, "_target", lambda *_: target)
+    monkeypatch.setattr(mg, "_VIDEO_POLL_SECONDS", 0)
+    request = mg.DesignerVideoRequest("Maya holds a disk.", "16:9", tier, duration=seconds,
+                                      reference_images=("https://example.invalid/card.png",), capture_request=True)
+    result = await mg.generate_video(request, save_dir=str(tmp_path))
+    body = native._body(seen[0])
+    encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    receipt = result["submitted_request"]["transport"]
+    assert receipt["sha256"] == hashlib.sha256(encoded).hexdigest()
+    params = body.get("parameters", body)
+    assert receipt["settings"]["duration"] == params["duration"] == seconds
+    expected = {"minimax": "768P", "modelark": tier, "dashscope": "720P"}
+    assert receipt["settings"]["resolution"] == params["resolution"] == expected[backend]
+    assert "example.invalid" not in str(receipt)
+    assert not hasattr(mg.gen_toolkits.VideoRequest, "payload_observer")

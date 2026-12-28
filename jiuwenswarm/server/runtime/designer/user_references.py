@@ -13,7 +13,6 @@ import base64
 import json
 import logging
 import os
-import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -75,7 +74,7 @@ _MIME_SUFFIX = {
     "audio/ogg": ".ogg",
     "audio/mp4": ".m4a",
 }
-_DATA_URI_RE = re.compile(r"^data:([^;,]+);base64,(.+)$", re.DOTALL | re.IGNORECASE)
+
 
 
 class UserReferenceError(ValueError):
@@ -135,7 +134,7 @@ def analysis_prompt_with_references(prompt: str, refs: list[dict[str, Any]] | No
     return (
         f"{prefix}\n\n"
         "REFERENCE_MEDIA (not a story event; do not turn into a shot):\n"
-        "Original files are the authority; do not reduce them to a style-only summary. "
+        "Use each file in its requested role. For a supplied soundtrack set audio.include_music=true. "
         "Slots in attachment order:\n"
         f"{roster}"
     )
@@ -316,6 +315,10 @@ def identity_reference_images_for_node(ctx: Any, node: dict[str, Any] | None) ->
 
 def user_reference_video_path(graph: dict[str, Any] | None) -> Path | None:
     paths = user_reference_paths(graph, kind=KIND_VIDEO)
+    if len(paths) > 1:
+        from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import ClipReferenceError
+
+        raise ClipReferenceError(f"This clip has {len(paths)} uploaded reference videos. Select one for the clip.")
     return paths[0] if paths else None
 
 
@@ -603,7 +606,7 @@ def _image_destinations(
     *,
     cast_nodes: list[dict[str, Any]],
     scene_nodes: list[dict[str, Any]],
-    clip_ids: list[str],
+    clips: list[dict[str, Any]],
 ) -> list[str]:
     """Person → character sheet, place → scene card, prop → clip generation."""
     subject = str(route.get("subject") or "").strip().lower()
@@ -622,7 +625,7 @@ def _image_destinations(
         ]
         if matched:
             return matched
-        if len(cast_nodes) == 1 and str(cast_nodes[0].get("id") or ""):
+        if not wanted and len(cast_nodes) == 1 and str(cast_nodes[0].get("id") or ""):
             return [str(cast_nodes[0].get("id"))]
         return []
     if subject == "scene":
@@ -634,11 +637,13 @@ def _image_destinations(
         ]
         if matched:
             return matched
-        if len(scene_nodes) == 1 and str(scene_nodes[0].get("id") or ""):
+        if not wanted and len(scene_nodes) == 1 and str(scene_nodes[0].get("id") or ""):
             return [str(scene_nodes[0].get("id"))]
-        return [] if scene_nodes else list(clip_ids)
+        if wanted:
+            return [n["id"] for n in clips if (n.get("config") or {}).get("setting_id") == wanted]
+        return [] if scene_nodes else [n["id"] for n in clips]
     if subject == "object":
-        return list(clip_ids)
+        return [n["id"] for n in clips]
     return []
 
 
@@ -651,58 +656,78 @@ def _reference_node_ids(graph: dict[str, Any]) -> dict[str, str]:
 
 def _reference_node_id(item: dict[str, Any], order: int) -> str:
     node_id = str(item.get("node_id") or "")
-    if re.fullmatch(r"n_ref_[0-9]+", node_id):
+    if node_id.startswith("n_ref_") and node_id[6:].isascii() and node_id[6:].isdecimal():
         return node_id
     ref_id = str(item.get("id") or "")
-    return f"n_{ref_id}" if re.fullmatch(r"ref_[0-9]+", ref_id) else f"{REFERENCE_NODE_PREFIX}{order:02d}"
+    return f"n_{ref_id}" if ref_id.startswith("ref_") and ref_id[4:].isascii() and ref_id[4:].isdecimal() else f"{REFERENCE_NODE_PREFIX}{order:02d}"
+
+
+def _use_originals(graph: dict, replacements: dict[str, str]) -> None:
+    """Replace generated cards with their uploaded sources before execution."""
+    nodes = [node for node in graph["nodes"] if node["id"] not in replacements]
+    graph["nodes"] = nodes
+    uploads = {n["id"] for n in nodes if is_user_reference_node(n)}
+    masters = graph.get("metadata", {}).get("scene_masters") or {}
+    for sid, nid in masters.items():
+        masters[sid] = replacements.get(nid, nid)
+    for node in nodes:
+        cfg = node.get("config") or {}
+        for packet in (cfg, cfg.get("identity_refs") or {}):
+            for field in ("inputs", "character_node_ids", "attachment_node_order"):
+                ids = packet.get(field)
+                if isinstance(ids, list) and all(isinstance(n, str) for n in ids):
+                    packet[field] = list(dict.fromkeys(replacements.get(n, n) for n in ids))
+            for field in ("scene_node_id", "master_scene_node_id"):
+                if packet.get(field) in replacements:
+                    packet[field] = replacements[packet[field]]
+    # Automatic and manually connected copies are one input.
+    kept = []
+    seen = set()
+    for edge in graph["edges"]:
+        if edge["target"] in replacements:
+            continue
+        source = replacements.get(edge["source"], edge["source"])
+        key = source, edge["target"], edge.get("kind", "data")
+        if key in seen and source in uploads:
+            continue
+        seen.add(key)
+        kept.append({**edge, "source": source})
+    graph["edges"] = kept
 
 
 def attach_user_reference_nodes(graph: dict[str, Any]) -> list[str]:
-    """Show each upload as its own canvas node.
+    """Bind uploads by their classified purpose, preserving unclassified canvas edits."""
+    from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
+        BINDING_VERBATIM, ROLE_CHARACTER, ROLE_SCENE, ROLE_STYLE, classified_image_slots,
+    )
 
-    The node is a passthrough asset: the original file is the authority, so the
-    runner must never regenerate it. An image is wired onward only after the
-    supervisor has looked at it: a person goes to the matching character sheet,
-    a place goes to the matching scene card, and a prop goes into clip generation.
-    Video and audio stay on Brief.
-    """
     refs = graph_user_references(graph)
     if not refs:
         return []
     nodes = [n for n in (graph.get("nodes") or []) if isinstance(n, dict)]
     edges = [e for e in (graph.get("edges") or []) if isinstance(e, dict)]
-    existing = {str(n.get("id") or "") for n in nodes}
     node_ids = _reference_node_ids(graph)
-    edge_ids = {str(e.get("id") or "") for e in edges}
-    brief_ids = [
-        str(n.get("id"))
-        for n in nodes
-        if node_pipeline(n) == NODE_ROLE_BRIEF and str(n.get("id") or "")
-    ]
-    cast_nodes = [
-        n
-        for n in nodes
-        if node_pipeline(n) == NODE_ROLE_CHARACTER and str(n.get("id") or "")
-    ]
-    scene_nodes = [
-        n
-        for n in nodes
-        if node_pipeline(n) == NODE_ROLE_SCENE and str(n.get("id") or "")
-    ]
-    clip_ids = [
-        str(n.get("id"))
-        for n in nodes
-        if node_pipeline(n) == NODE_ROLE_CLIP and str(n.get("id") or "")
-    ]
-    cast_ids = {str(n.get("id")) for n in cast_nodes}
-    scene_ids = {str(n.get("id")) for n in scene_nodes}
+    pairs = {(e["source"], e["target"]) for e in edges if e.get("kind", "data") == "data"}
+    meta = graph.get("metadata") or {}
+    analysis = meta.get("script_analysis") or {}
+    slots = {s["slot"]: s for s in classified_image_slots(analysis) if s.get("slot")}
+    replacements: dict[str, str] = {}
+    by_id = {n["id"]: n for n in nodes}
+    audio = analysis.get("audio") or meta.get("audio_intent") or {}
+    brief_ids = [n["id"] for n in nodes if node_pipeline(n) == NODE_ROLE_BRIEF]
+    clips = [n for n in nodes if node_pipeline(n) == NODE_ROLE_CLIP]
+    generated = [n for n in nodes if not is_uploaded_media_node(n) and not n.get("config", {}).get("user_added")]
+    cast_nodes = [n for n in generated if node_pipeline(n) == NODE_ROLE_CHARACTER]
+    scene_nodes = [n for n in generated if node_pipeline(n) == NODE_ROLE_SCENE]
+    cast_ids = {n["id"] for n in cast_nodes}
+    scene_ids = {n["id"] for n in scene_nodes}
+    audio_files = [r for r in refs if r.get("kind") == KIND_AUDIO]
     node_type_by_kind = {
         KIND_IMAGE: NODE_TYPE_IMAGE,
         KIND_VIDEO: NODE_TYPE_VIDEO,
         KIND_AUDIO: NODE_TYPE_AUDIO,
     }
     added: list[str] = []
-    wired_edges = False
     image_slot = 0
     for order, item in enumerate(refs, start=1):
         kind = str(item.get("kind") or KIND_IMAGE).strip().lower()
@@ -718,6 +743,8 @@ def attach_user_reference_nodes(graph: dict[str, Any]) -> list[str]:
         if kind == KIND_IMAGE:
             image_slot += 1
             route = _reference_route(graph, item, image_slot)
+            if image_slot in slots:
+                slots[image_slot].update(node_id=node_id, path=str(path.resolve()))
         subject = str(route.get("subject") or "").strip().lower()
         if subject:
             item["subject"] = subject
@@ -730,155 +757,77 @@ def attach_user_reference_nodes(graph: dict[str, Any]) -> list[str]:
         resolved = path.resolve()
         filename = str(item.get("filename") or resolved.name)
         mime = str(item.get("mime_type") or _guess_mime(kind, resolved.suffix))
-        if node_id in existing:
-            for node in nodes:
-                if str(node.get("id") or "") != node_id:
-                    continue
-                cfg = dict(node.get("config") or {})
-                cfg.pop("user_added", None)
-                cfg.pop("kind", None)
-                cfg["delegate"] = "handler"
-                cfg["force_handler"] = True
-                cfg["skip_llm"] = True
-                cfg["read_only"] = True
-                cfg["immutable_source"] = True
-                # Rebase onto the project-materialized file when Enter copied
-                # base64/temp analysis paths into ``.designer/refs``.
-                cfg["user_reference_id"] = ref_id
-                cfg["user_reference_kind"] = kind
-                cfg["user_reference_path"] = str(resolved)
-                cfg["interaction_mode"] = "upload"
-                upload = dict(cfg.get("upload") or {})
-                upload.update(
-                    {"filename": filename, "asset_id": ref_id, "mime_type": mime}
-                )
-                cfg["upload"] = upload
-                cfg["materials"] = [
-                    {
-                        "id": ref_id,
-                        "filename": filename,
-                        "mime_type": mime,
-                        "uri": resolved.as_uri(),
-                    }
-                ]
-                if subject:
-                    cfg["user_reference_subject"] = subject
-                node["config"] = cfg
-                node["output_ref"] = {
-                    "kind": node_type,
-                    "uri": resolved.as_uri(),
-                    "mime_type": mime,
-                    "label": filename,
-                }
-                break
-        if node_id not in existing:
-            ref_config: dict[str, Any] = {
-                "role": node_type,
-                "user_reference_id": ref_id,
-                "user_reference_kind": kind,
-                "user_reference_path": str(resolved),
-                "interaction_mode": "upload",
-                "upload": {
-                    "filename": filename,
-                    "asset_id": ref_id,
-                    "mime_type": mime,
-                },
-                "materials": [
-                    {
-                        "id": ref_id,
-                        "filename": filename,
-                        "mime_type": mime,
-                        "uri": resolved.as_uri(),
-                    }
-                ],
-                "inputs": [],
-                "delegate": "handler",
-                "force_handler": True,
-                "skip_llm": True,
-                "read_only": True,
-                "immutable_source": True,
-                "director_task": (
-                    "User-attached reference. Keep the original file as the "
-                    "visual/audio authority; never regenerate or restyle it."
-                ),
+        if node_id not in by_id:
+            by_id[node_id] = {
+                "id": node_id, "type": node_type, "label": f"Reference {order}: {filename}",
+                "layout": {"x": -300.0, "y": float(120 + (order - 1) * 180), "width": 220, "height": 140},
+                "config": {"role": node_type, "inputs": [], "director_task": "Use this original uploaded file."},
             }
-            if subject:
-                ref_config["user_reference_subject"] = subject
-            nodes.append(
-                {
-                    "id": node_id,
-                    "type": node_type,
-                    "label": f"Reference {order}: {filename}",
-                    "config": ref_config,
-                    "layout": {
-                        "x": -300.0,
-                        "y": float(120 + (order - 1) * 180),
-                        "width": 220,
-                        "height": 140,
-                    },
-                    "output_ref": {
-                        "kind": node_type,
-                        "uri": resolved.as_uri(),
-                        "mime_type": mime,
-                        "label": filename,
-                    },
-                }
-            )
-            existing.add(node_id)
+            nodes.append(by_id[node_id])
             added.append(node_id)
+        upload = by_id[node_id]
+        cfg = upload.setdefault("config", {})
+        cfg.pop("user_added", None)
+        cfg.pop("kind", None)
+        cfg.update(
+            delegate="handler", force_handler=True, skip_llm=True, read_only=True, immutable_source=True,
+            user_reference_id=ref_id, user_reference_kind=kind, user_reference_path=str(resolved),
+            interaction_mode="upload",
+            upload={**(cfg.get("upload") or {}), "filename": filename, "asset_id": ref_id, "mime_type": mime},
+            materials=[{"id": ref_id, "filename": filename, "mime_type": mime, "uri": resolved.as_uri()}],
+        )
+        if subject:
+            cfg["user_reference_subject"] = subject
+        upload["output_ref"] = {"kind": node_type, "uri": resolved.as_uri(), "mime_type": mime, "label": filename}
         targets = list(brief_ids)
-        if kind == KIND_IMAGE and route:
-            targets.extend(
-                _image_destinations(
-                    route,
-                    cast_nodes=cast_nodes,
-                    scene_nodes=scene_nodes,
-                    clip_ids=clip_ids,
-                )
-            )
+        if kind == KIND_AUDIO and (
+            item.get("role") in {"music", "soundtrack"} or
+            (audio.get("include_music") and len(audio_files) == 1 and item.get("role", DEFAULT_ROLE) == DEFAULT_ROLE)
+        ):
+            plan = meta.get("audio_plan") or {}
+            music = plan.get("music") or {}
+            score = by_id.get(music.get("node"))
+            if score and node_pipeline(score) == "music":
+                replacements[score["id"]] = node_id
+            targets.extend(n["id"] for n in nodes if node_pipeline(n) == "compose")
+            if music:
+                music.update(requested=True, supported=True, rendered=True, node=node_id, notes="")
+                plan["note"] = meta["audio_support_note"] = ""
+                meta.setdefault("audio_routing", {}).update(music_nodes=False, music_supported=True)
+        if kind == KIND_IMAGE and route and not (cfg.get("character_ids") or cfg.get("setting_id")):
+            slot = slots.get(image_slot, {})
+            bindings = slot.get("bindings") or {}
+            matched = _image_destinations(route, cast_nodes=cast_nodes, scene_nodes=scene_nodes, clips=clips)
+            if slot.get("roles") == [ROLE_STYLE]:
+                item["role"] = "style"
+            elif bindings.get(ROLE_CHARACTER) == BINDING_VERBATIM and subject == "character" and matched:
+                cards = [by_id[n]["config"] for n in matched]
+                cfg["character_ids"] = [cid for card in cards for cid in card.get("character_ids") or []]
+                cfg["character_matches"] = slot.get("character_matches") or {}
+                replacements.update(dict.fromkeys(matched, node_id))
+            elif bindings.get(ROLE_SCENE) == BINDING_VERBATIM and subject == "scene" and scene_ids.intersection(matched):
+                plate = by_id[matched[0]]["config"]
+                cfg.update(setting_id=plate.get("setting_id"), scene_specs=plate.get("scene_specs"))
+                replacements[matched[0]] = node_id
+            else:
+                targets.extend(matched)
         for target in targets:
             edge_id = f"e_{node_id}_{target}"
-            if edge_id in edge_ids:
+            if (node_id, target) in pairs:
                 continue
             edges.append(
                 {"id": edge_id, "source": node_id, "target": target, "kind": "data"}
             )
-            edge_ids.add(edge_id)
-            wired_edges = True
-            for node in nodes:
-                if str(node.get("id") or "") != target:
-                    continue
-                cfg = dict(node.get("config") or {})
-                inputs = [str(x) for x in (cfg.get("inputs") or [])]
-                if node_id not in inputs:
-                    inputs.append(node_id)
-                cfg["inputs"] = inputs
-                task = str(cfg.get("director_task") or "").strip()
-                hint = ""
-                if target in cast_ids:
-                    cfg["character_source_reference"] = ref_id
-                    hint = (
-                        " A user reference image of this person is wired in. "
-                        "Derive the character sheet from it (face, clothing, palette) "
-                        "instead of inventing a look."
-                    )
-                elif target in scene_ids:
-                    hint = (
-                        " A user reference image of this place is wired in. "
-                        "Derive the scene card from it instead of inventing a location."
-                    )
-                elif target in clip_ids:
-                    hint = (
-                        " A user reference image is wired into this clip. "
-                        "Pass that file in as a reference image when generating the shot."
-                    )
-                if hint and hint.strip() not in task:
-                    cfg["director_task"] = f"{task}{hint}".strip()
-                node["config"] = cfg
-    if not added and not wired_edges:
-        return []
+            pairs.add((node_id, target))
+            target_cfg = by_id[target].setdefault("config", {})
+            inputs = target_cfg.setdefault("inputs", [])
+            if node_id not in inputs:
+                inputs.append(node_id)
+            if target in cast_ids:
+                target_cfg["character_source_reference"] = ref_id
     graph["nodes"] = nodes
     graph["edges"] = edges
+    _use_originals(graph, replacements)
     meta = dict(graph.get("metadata") or {})
     meta["user_reference_nodes"] = user_reference_node_ids(graph)
     graph["metadata"] = meta
@@ -1046,6 +995,10 @@ def remove_user_references(
         if str(cfg.get("character_source_reference") or "") in ref_ids:
             cfg.pop("character_source_reference")
     meta = graph["metadata"]
+    music = (meta.get("audio_plan") or {}).get("music") or {}
+    if music.get("node") in dropped:
+        music.update(node="", rendered=False, supported=False)
+        meta.setdefault("audio_routing", {})["music_supported"] = False
     _prune_clip_sources(graph["nodes"], dropped, refs, kept)
     meta["user_references"] = kept
     meta["user_reference_nodes"] = user_reference_node_ids(graph)
@@ -1303,7 +1256,8 @@ def _public_record(item: dict[str, Any], index: int) -> dict[str, Any]:
         "size_bytes": int(item.get("size_bytes") or 0),
         "order": index,
     }
-    if re.fullmatch(r"n_ref_[0-9]+", str(item.get("node_id") or "")):
+    node_id = str(item.get("node_id") or "")
+    if node_id.startswith("n_ref_") and node_id[6:].isascii() and node_id[6:].isdecimal():
         record["node_id"] = item["node_id"]
     subject = str(item.get("subject") or "").strip().lower()
     if subject in {"character", "scene", "object"}:
@@ -1435,9 +1389,9 @@ def _decode_inline_bytes(item: dict[str, Any]) -> bytes | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     text = raw.strip()
-    match = _DATA_URI_RE.match(text)
-    if match:
-        text = match.group(2)
+    header, sep, encoded = text.partition(",")
+    if sep and header.casefold().startswith("data:") and header.casefold().endswith(";base64"):
+        text = encoded
     try:
         payload = base64.b64decode(text, validate=False)
     except ValueError as exc:

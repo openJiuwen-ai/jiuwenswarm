@@ -1006,14 +1006,22 @@ async def test_music_handler_copies_user_audio(
 
 
 def test_analysis_prompt_reference_roster_is_not_a_shot() -> None:
-    from jiuwenswarm.server.runtime.designer.script_analysis import heuristic_analysis
     from jiuwenswarm.server.runtime.designer.smart_graph import default_spatial_lock
 
     prompt = analysis_prompt_with_references(
         "Generate a 10-second video: a troop charges the Demon King's castle.",
         [{"filename": "castle-1.png", "kind": "image"}],
     )
-    analysis = heuristic_analysis(prompt)
+    from jiuwenswarm.server.runtime.designer.script_analysis import _normalize_llm_analysis
+
+    assert "REFERENCE_MEDIA" in prompt
+    parsed = {
+        "characters": [{"id": "lead", "name": "Captain", "description": "helmet"}],
+        "scenes": [{"id": "gate", "name": "Castle gate", "description": "stone walls"}],
+        "clips": [{"clip_index": 1, "action": "The troop charges.", "on_screen": ["lead"], "setting_id": "gate"}],
+    }
+    analysis = _normalize_llm_analysis(parsed, {"user_prompt": prompt})
+    assert analysis and len(analysis["clips"]) == 1
     actions = " ".join(str(shot.get("action") or "") for shot in analysis["clips"])
     assert "User attached" not in actions
     assert "REFERENCE_MEDIA" not in actions

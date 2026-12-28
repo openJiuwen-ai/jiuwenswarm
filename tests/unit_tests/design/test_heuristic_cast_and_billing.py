@@ -8,10 +8,7 @@ import pytest
 
 from jiuwenswarm.server.runtime.designer import model_tools
 from jiuwenswarm.server.runtime.designer.handlers.image_nodes import _character_prompt
-from jiuwenswarm.server.runtime.designer.script_analysis import (
-    _heuristic_characters,
-    heuristic_analysis,
-)
+from jiuwenswarm.server.runtime.designer.script_analysis import _cast_id_maps, resolve_cast_token_list
 from jiuwenswarm.server.runtime.designer.smart_graph import (
     apply_runtime_delegate,
     build_smart_video_graph,
@@ -46,26 +43,19 @@ DINNER_ANALYSIS = {
 
 
 def test_article_and_bare_role_do_not_split_cast() -> None:
-    names = [str(c.get("name") or "") for c in _heuristic_characters(DINNER)]
-    low = [n.lower() for n in names]
-    assert low.count("father") == 1
-    assert "the father" not in low
-    child_names = [n for n in low if "child" in n]
-    assert child_names == ["young child"]
-    assert "the child" not in low
-    assert sum(1 for n in low if n == "mother") == 1
+    cast = copy.deepcopy(DINNER_ANALYSIS["characters"])
+    cast[0]["aliases"] = ["the father"]
+    cast[2]["aliases"] = ["the child"]
+    ids, names = _cast_id_maps(cast)
+    tokens = ["The father", "father", "mother", "the child", "Young child"]
+    assert resolve_cast_token_list(tokens, valid_ids=ids, by_name=names) == ["char_1", "char_2", "char_3"]
 
 
 def test_leaving_man_stays_a_second_person() -> None:
-    prompt = (
-        "A man speaks at the front while another man gets up and leaves, "
-        "and a woman listens with a child next to her."
-    )
-    names = [str(c.get("name") or "").lower() for c in _heuristic_characters(prompt)]
-    assert any(n == "man" for n in names)
-    assert any("leaving" in n or n.endswith(" 2") for n in names)
-    assert any(n == "woman" for n in names)
-    assert any("child" in n for n in names)
+    cast = [{"id": "a", "name": "Man"}, {"id": "b", "name": "Leaving man", "aliases": ["man 2"]}]
+    ids, names = _cast_id_maps(cast)
+    tokens = ["Man", "man 2", "Leaving man"]
+    assert resolve_cast_token_list(tokens, valid_ids=ids, by_name=names) == ["a", "b"]
 
 
 def test_solo_prompt_is_one_person_on_a_plain_backdrop() -> None:
@@ -178,7 +168,7 @@ def test_402_marks_chat_unavailable_and_fails_closed() -> None:
         graph = build_smart_video_graph(
             project_id="proj_402",
             prompt="A father reads a letter.",
-            analysis=heuristic_analysis("A father reads a letter."),
+            analysis=copy.deepcopy(DINNER_ANALYSIS),
         )
         # Graph stamping stays blunt — no demote-to-handler and no nested
         # require_llm. Billing is enforced at call_model_tool until the next entry.

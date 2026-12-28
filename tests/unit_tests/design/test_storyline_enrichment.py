@@ -115,53 +115,6 @@ async def test_director_brief_prompt_requires_visible_story_and_script_plan(
 
 
 @pytest.mark.asyncio
-async def test_brief_review_preserves_approved_enrichment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, str] = {}
-
-    async def fake_model_call(**kwargs: object) -> dict[str, object]:
-        captured["system"] = str(kwargs["system"])
-        captured["prompt"] = str(kwargs["prompt"])
-        return {
-            "ok": True,
-            "text": json.dumps(
-                {
-                    "ok": True,
-                    "patched_brief_markdown": "",
-                    "notes": "Approved enrichment is consistent.",
-                    "issues": [],
-                }
-            ),
-        }
-
-    monkeypatch.setattr(orchestration, "call_model_tool", fake_model_call)
-    graph = {
-        "description": "Create a 30 second video for Christmas celebration.",
-        "nodes": [],
-        "metadata": {
-            "approved_brief": (
-                "# Brief\n\n## Creative concept\nA gift reveals shared memories.\n\n"
-                "## Narrative/content arc\nSetup, discovery, and payoff.\n\n"
-                "## Timed beat plan\n0-8s setup; 8-22s discovery; 22-30s payoff.\n\n"
-                "## Script/speech plan\nNarrator: \"Make this Christmas last.\""
-            ),
-            "script_analysis": {
-                "characters": [{"id": "char_1", "name": "Celebrant"}],
-                "clips": [{"clip_index": 1, "action": "A gift arrives."}],
-            },
-        },
-    }
-
-    await Director().review_brief(graph)
-
-    assert "Preserve its creative concept, narrative/content arc" in captured["system"]
-    assert "not stated verbatim" in captured["system"]
-    assert "A gift reveals shared memories" in captured["prompt"]
-    assert "A gift reveals shared memories" in graph["metadata"]["approved_brief"]
-
-
-@pytest.mark.asyncio
 async def test_director_storyboard_materializes_enriched_speech_into_clip_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -222,7 +175,7 @@ async def test_director_storyboard_materializes_enriched_speech_into_clip_config
     ]
 
     async def fake_model_call(**kwargs: object) -> dict[str, object]:
-        captured["system"] = str(kwargs["system"])
+        captured["brief"] = json.loads(str(kwargs["prompt"]))["approved_brief"]
         return {
             "ok": True,
             "text": json.dumps(
@@ -267,18 +220,23 @@ async def test_director_storyboard_materializes_enriched_speech_into_clip_config
         },
     }
 
+    approved = graph["metadata"]["approved_brief"]
     await Director().author_storyboard(graph)
+    Director().build_execution_graph(graph)
+    assert graph["metadata"]["approved_brief"] == approved
+    second = next(n for n in graph["nodes"] if n["id"] == "n_clip_2")
 
-    system = captured["system"]
-    assert "Materialize the Brief's entire narrative/content arc" in system
-    assert "no filler, repeated action" in system
-    assert "speech_by_character and speech_line" in system
-    assert "later clips can speak them" in system
+    assert captured["brief"] == approved
+    compiled = [node["config"] for node in graph["nodes"] if node["id"].startswith("n_clip_")]
+    assert sorted(row["clip_index"] for row in compiled) == [1, 2, 3, 4]
+    for row in compiled:
+        expected = shots[row["clip_index"] - 1]
+        assert row.get("speech_by_character", {}) == expected["speech_by_character"]
     analysis = graph["metadata"]["script_analysis"]
     assert len(analysis["clips"]) == 4
-    assert graph["nodes"][1]["config"]["speech_line"] == (
+    assert second["config"]["speech_line"] == (
         "char_1: This brings everyone together."
     )
-    assert graph["nodes"][1]["config"]["speech_by_character"] == {
+    assert second["config"]["speech_by_character"] == {
         "char_1": "This brings everyone together."
     }

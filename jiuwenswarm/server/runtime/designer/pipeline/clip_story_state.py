@@ -1,13 +1,8 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Clip-to-clip story state: prior Wan *text*, finished events, seat anchors.
-
-Last-frame stills are not layout. The next clip agent continues from the previous
-Wan prompt; the next Wan API call gets a NEW prompt plus compact locks only.
-"""
+"""Shot-local cast occupancy, staging and crowd state."""
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
@@ -139,22 +134,44 @@ def extract_finished_events(
 def _norm_ids(raw: Any) -> list[str]:
     """Normalize an id list, tolerating a bare id or a comma-separated string."""
     if isinstance(raw, str):
-        raw = [part for part in re.split(r"[,;、\s]+", raw) if part]
+        raw = raw.translate(str.maketrans(",;、", "   ")).split()
     if not isinstance(raw, (list, tuple, set)):
         return []
     return [str(x).strip() for x in raw if str(x).strip()]
 
 
+def partial_cast_ids(shot: dict[str, Any] | None) -> list[str]:
+    return _norm_ids(((shot or {}).get("occupancy") or {}).get("partial"))
+
+
+def mark_partial_cast(shot: dict[str, Any], partial: set[str]) -> None:
+    """Keep partial entrances out of full-body requirements and complete exclusions."""
+    if not partial:
+        return
+    occupancy = dict(shot.get("occupancy") or {})
+    occupancy["partial"] = list(dict.fromkeys([*_norm_ids(occupancy.get("partial")), *sorted(partial)]))
+    partial = set(occupancy["partial"])
+    for field in ("must_appear", "must_not_appear", "featured"):
+        occupancy[field] = [cid for cid in _norm_ids(occupancy.get(field)) if cid not in partial]
+    offscreen = list(dict.fromkeys([*_norm_ids(shot.get("offscreen")), *sorted(partial)]))
+    shot["offscreen"] = offscreen
+    occupancy["offscreen"] = list(offscreen)
+    if str(occupancy.get("rule") or "").startswith(("SCENE COMPOSE:", "SAME-SCENE COMPOSE:")):
+        occupancy["rule"] = (
+            "Show the must_appear cast. For each partially visible subject, show only the body part "
+            "specified by the storyboard. Keep all other offscreen and absent subjects outside the frame. "
+            + str((occupancy.get("crowd_lock") or {}).get("rule") or "")
+        ).strip()
+    shot["occupancy"] = occupancy
+
+
 def on_screen_ids(cfg: dict[str, Any] | None) -> list[str]:
     cfg = cfg if isinstance(cfg, dict) else {}
     occ = cfg.get("occupancy") if isinstance(cfg.get("occupancy"), dict) else {}
-    return list(
-        dict.fromkeys(
-            _norm_ids(cfg.get("on_screen"))
-            or _norm_ids(cfg.get("character_ids"))
-            or _norm_ids(occ.get("must_appear"))
-        )
-    )
+    declared = cfg.get("on_screen")
+    visible = _norm_ids(declared if declared is not None else cfg.get("character_ids"))
+    excluded = set(offscreen_ids(cfg)) | set(_norm_ids(occ.get("partial")))
+    return [cid for cid in dict.fromkeys(visible + _norm_ids(occ.get("must_appear"))) if cid not in excluded]
 
 
 def offscreen_ids(cfg: dict[str, Any] | None) -> list[str]:
@@ -203,16 +220,16 @@ def narrative_from_wan_prompt(text: str, *, limit: int = 2500) -> str:
         if skip_block:
             if not line.strip():
                 skip_block = False
-            elif re.match(r"^[A-Z][A-Z /_-]{3,}:", line.strip()):
+            elif ":" in line and line.partition(":")[0].isupper():
                 skip_block = any(m in line.upper() for m in _LOCK_MARKERS)
                 if skip_block:
                     continue
             else:
                 continue
         lines.append(line)
-    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    cleaned = "\n".join(lines).strip()
     if not cleaned:
-        cleaned = re.sub(r"\s+", " ", raw)[:limit]
+        cleaned = " ".join(raw.split())[:limit]
     return cleaned[:limit]
 
 
@@ -254,47 +271,6 @@ def seat_anchors_from_cfg(cfg: dict[str, Any] | None) -> dict[str, dict[str, str
     return {k: v for k, v in out.items() if v}
 
 
-def setting_seat_store(graph: dict[str, Any] | None) -> dict[str, dict[str, dict[str, str]]]:
-    graph = graph if isinstance(graph, dict) else {}
-    meta = graph.get("metadata") if isinstance(graph.get("metadata"), dict) else {}
-    store = meta.get("setting_seat_map") if isinstance(meta.get("setting_seat_map"), dict) else {}
-    return store
-
-
-def merge_setting_seats(
-    graph: dict[str, Any] | None,
-    *,
-    setting_id: str,
-    anchors: dict[str, dict[str, str]],
-    still_present: list[str] | None = None,
-    exited: list[str] | None = None,
-) -> dict[str, dict[str, str]]:
-    """Update per-setting seat map; drop people who left this setting."""
-    graph = graph if isinstance(graph, dict) else {}
-    sid = str(setting_id or "").strip() or "set_1"
-    meta = dict(graph.get("metadata") or {})
-    store = dict(meta.get("setting_seat_map") or {}) if isinstance(meta.get("setting_seat_map"), dict) else {}
-    current = dict(store.get(sid) or {}) if isinstance(store.get(sid), dict) else {}
-    for cid, anchor in (anchors or {}).items():
-        if isinstance(anchor, dict) and str(cid).strip():
-            prev = dict(current.get(cid) or {}) if isinstance(current.get(cid), dict) else {}
-            prev.update({k: str(v).strip() for k, v in anchor.items() if str(v).strip()})
-            current[str(cid).strip()] = prev
-    gone = {str(x).strip() for x in (exited or []) if str(x).strip()}
-    if gone:
-        for cid in list(current):
-            if cid in gone:
-                current.pop(cid, None)
-    if still_present is not None:
-        keep = {str(x).strip() for x in still_present if str(x).strip()}
-        # Keep anchors for people who remain; do not wipe unknown ids.
-        _ = keep
-    store[sid] = current
-    meta["setting_seat_map"] = store
-    graph["metadata"] = meta
-    return current
-
-
 def compact_wan_story_clause(
     cfg: dict[str, Any] | None,
     *,
@@ -312,18 +288,9 @@ def ensure_prior_clip_story_on_cfg(
     cfg: dict[str, Any] | None,
     graph: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """Legacy prior-clip Wan pull — skipped when storyboard start_state is present.
-
-    Continuity authority is storyboard start/end. This helper is a no-op for
-    modern graphs so leaf agents never receive prior Wan prose as lore.
-    """
-    out = dict(cfg or {})
-    if isinstance(out.get("start_state"), dict) and out.get("start_state"):
-        out.pop("continuity_clip_node_id", None)
-        return out
-    # Older graphs without start_state: still avoid dumping Wan into leaf context.
-    out.pop("continuity_clip_node_id", None)
-    return out
+    """Discard legacy handoffs even for callers without a storyboard."""
+    return {key: value for key, value in (cfg or {}).items()
+            if key != "continuity_clip_node_id" and not key.startswith(("previous_clip_", "prior_clip_"))}
 
 
 def apply_story_state_to_next_cfg(
@@ -336,127 +303,17 @@ def apply_story_state_to_next_cfg(
     graph: dict[str, Any] | None = None,
     characters: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Stamp prior narrative + already_done + seat holds onto the next clip config."""
-    cfg = dict(next_cfg or {})
-    src = from_cfg if isinstance(from_cfg, dict) else {}
-    try:
-        from jiuwenswarm.server.runtime.designer.pipeline.clip_prompt_handoff import (
-            _same_setting,
-        )
+    """Legacy callers may supply a prior result. Only resolve this storyboard row."""
+    from jiuwenswarm.server.runtime.designer.pipeline.shot_consistency_contract import merge_storyboard_consistency
 
-        if src and not _same_setting(src, cfg):
-            # Different room: keep plot already_done notes only — never seats/prior Wan text.
-            for key in (
-                "previous_clip_wan_prompt",
-                "previous_clip_action",
-                "previous_clip_speech",
-                "seat_anchors",
-            ):
-                cfg.pop(key, None)
-            cfg["previous_clip_handoff_ready"] = False
-            return cfg
-    except Exception:  # noqa: BLE001
-        pass
-    narrative = narrative_from_wan_prompt(from_prompt, limit=2500)
-    action = str(from_action or src.get("clip_action") or "").strip()
-    seed = " ".join(x for x in (action, narrative) if x)
-    src_on = on_screen_ids(src)
-    events = extract_finished_events(
-        seed,
-        characters=characters,
-        on_screen=src_on,
-        clip_index=from_clip_index,
-        source=src,
-    )
-    done = [str(x).strip() for x in (cfg.get("already_done") or []) if str(x).strip()]
-    for item in events:
-        note = str(item.get("already_done") or "").strip()
-        if note and note not in done:
-            done.append(note)
-    cfg["already_done"] = done[:16]
-    cfg["previous_clip_finished_events"] = events[:12]
-    # Always give the next agent positive prior story state. Prefer cleaned Wan
-    # body; fall back to clip_action so already_done is never alone without prior.
-    if narrative:
-        cfg["previous_clip_wan_prompt"] = narrative
-    elif action:
-        cfg["previous_clip_wan_prompt"] = action
-    if action:
-        cfg["previous_clip_action"] = action
-    if from_clip_index:
-        cfg["previous_clip_clip_index"] = int(from_clip_index)
-
-    cfg = stamp_continuity_story_fields(
-        cfg,
-        events=events,
-        prior_cfg=src,
-        prior_text=narrative or action,
-    )
-
-    exited = [
-        str(e.get("character_id") or "").strip()
-        for e in events
-        if e.get("type") == "exit" and e.get("character_id")
-    ]
-    # Carry prior exited_ids within the same setting.
-    prior_exited = _norm_ids(src.get("exited_ids")) + _norm_ids(
-        (src.get("occupancy") or {}).get("exited") if isinstance(src.get("occupancy"), dict) else []
-    )
-    this_on = set(on_screen_ids(cfg))
-    # Storyboard return: anyone listed on_screen again is no longer exited.
-    carried_exit = [cid for cid in list(dict.fromkeys(prior_exited + exited)) if cid and cid not in this_on]
-    if carried_exit:
-        cfg["exited_ids"] = carried_exit
-        off = [c for c in offscreen_ids(cfg) if c not in this_on]
-        for cid in carried_exit:
-            if cid not in off:
-                off.append(cid)
-        cfg["offscreen"] = [c for c in off if c not in this_on]
-        occ = dict(cfg.get("occupancy") or {}) if isinstance(cfg.get("occupancy"), dict) else {}
-        occ["exited"] = list(carried_exit)
-        must_not = _norm_ids(occ.get("must_not_appear"))
-        for cid in carried_exit:
-            if cid not in must_not:
-                must_not.append(cid)
-        occ["must_not_appear"] = must_not
-        must = [c for c in _norm_ids(occ.get("must_appear")) if c not in carried_exit]
-        if must:
-            occ["must_appear"] = must
-        cfg["occupancy"] = occ
-        # Strip exited from on_screen / cast_names so prompts cannot spawn them.
-        cfg["on_screen"] = [c for c in on_screen_ids(cfg) if c not in set(carried_exit)]
-        if isinstance(cfg.get("cast_names"), list):
-            # cast_names may be display names — drop tokens that match exited ids only.
-            pass
-
-    forced_off = list(carried_exit)
-    sid = str(cfg.get("setting_id") or src.get("setting_id") or "").strip()
-    src_seats = seat_anchors_from_cfg(src)
-    remaining = [c for c in src_on if c not in set(forced_off)]
-    merged = merge_setting_seats(
-        graph,
-        setting_id=sid,
-        anchors=src_seats,
-        still_present=remaining,
-        exited=forced_off,
-    )
-    this_seats: dict[str, dict[str, str]] = {}
-    store = merged if sid else {}
-    for cid in on_screen_ids(cfg):
-        if cid in store:
-            this_seats[cid] = dict(store[cid])
-    local = seat_anchors_from_cfg(cfg)
-    for cid, anchor in local.items():
-        this_seats.setdefault(cid, {}).update(anchor)
-    if this_seats:
-        cfg["seat_anchors"] = this_seats
+    cfg, _ = merge_storyboard_consistency(next_cfg, graph=graph)
+    cfg["crowd_state"] = infer_crowd_state(cfg)
     return cfg
 
 
 _STORY_STATE_PHRASES: dict[str, dict[str, str]] = {
     "en": {
-        "onset_hold": "The motion is already under way and continues without restarting.",
-        "crowd_in_frame": "Extras remain visible in the background, same layout as before.",
+        "crowd_in_frame": "Extras are visible in the background.",
         "crowd_background_hold": "Extras stay distant in the background, unchanged.",
         "crowd_off_camera": "Extras are off-camera elsewhere in the setting.",
         "crowd_exited": "The area is clear of the earlier crowd — they already left.",
@@ -465,8 +322,7 @@ _STORY_STATE_PHRASES: dict[str, dict[str, str]] = {
         "crowd_density": "{hold}, density {density}.",
     },
     "zh": {
-        "onset_hold": "动作已在进行中，接着往下演，不从头重来。",
-        "crowd_in_frame": "群众演员仍在背景中可见，站位与之前相同。",
+        "crowd_in_frame": "背景中可见群众演员。",
         "crowd_background_hold": "群众演员远远留在背景中，保持不变。",
         "crowd_off_camera": "群众演员在场景中的别处，不在镜头内。",
         "crowd_exited": "此前的人群已经离开，这片区域空了下来。",
@@ -477,13 +333,6 @@ _STORY_STATE_PHRASES: dict[str, dict[str, str]] = {
 }
 
 
-def pose_holds_from_events(events: list[dict[str, str]] | None) -> list[str]:
-    """Opening hold for the video body; finished-beat notes stay agent-facing on the node."""
-    if any(str(item.get("type") or "").strip().lower() == "onset" for item in events or []):
-        return [phrase(_STORY_STATE_PHRASES, current_content_language(), "onset_hold")]
-    return []
-
-
 def infer_crowd_state(
     cfg: dict[str, Any] | None,
     *,
@@ -491,30 +340,19 @@ def infer_crowd_state(
     prior_text: str = "",
     events: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Per-shot crowd disposition for story-form prompts (domain-agnostic).
-
-    The disposition comes from the shot's agent-authored crowd declaration, from a
-    structured ``crowd_exit`` event, or from the prior shot's declaration when the
-    group carries over. ``prior_text`` is accepted for call-site compatibility but
-    is no longer scanned: reading prose here made the decision language-dependent
-    and was the root cause of #10377.
-    """
+    """Use the storyboard declaration for this shot, including authored crowd events."""
     cfg = cfg if isinstance(cfg, dict) else {}
-    prior = prior_cfg if isinstance(prior_cfg, dict) else {}
     crowd = cfg.get("crowd_lock") if isinstance(cfg.get("crowd_lock"), dict) else {}
     if not crowd:
         occ = cfg.get("occupancy") if isinstance(cfg.get("occupancy"), dict) else {}
         crowd = occ.get("crowd_lock") if isinstance(occ.get("crowd_lock"), dict) else {}
     bible = cfg.get("scene_specs") if isinstance(cfg.get("scene_specs"), dict) else {}
-    prior_crowd = prior.get("crowd_state") if isinstance(prior.get("crowd_state"), dict) else {}
-    prior_lock = prior.get("crowd_lock") if isinstance(prior.get("crowd_lock"), dict) else {}
-
     disposition = str(crowd.get("disposition") or "").strip().lower()
     present = crowd.get("present")
     if isinstance(present, str):
         present = _tri_state(present)
-    density = str(crowd.get("density") or prior_lock.get("density") or "").strip()
-    rule = str(crowd.get("rule") or prior_lock.get("rule") or "").strip()
+    density = str(crowd.get("density") or "").strip()
+    rule = str(crowd.get("rule") or "").strip()
     if not rule and isinstance(bible.get("crowd"), dict):
         rule = str(bible["crowd"].get("rule") or "").strip()
 
@@ -522,14 +360,6 @@ def infer_crowd_state(
     if any(str(e.get("type") or "") == "crowd_exit" for e in (events or [])):
         disposition = "exited"
         present = False
-    elif str(prior_crowd.get("disposition") or "").lower() == "exited":
-        # Carry exited unless this shot's lock says they returned.
-        if present is True or disposition in {"in_frame", "background_hold", "returned"}:
-            disposition = disposition or "in_frame"
-        else:
-            disposition = "exited"
-            present = False
-
     if not disposition:
         if present is False:
             disposition = "empty"
@@ -570,48 +400,6 @@ def infer_crowd_state(
         "rule": rule,
         "hold": hold,
     }
-
-
-def stamp_continuity_story_fields(
-    cfg: dict[str, Any],
-    *,
-    events: list[dict[str, str]] | None = None,
-    prior_cfg: dict[str, Any] | None = None,
-    prior_text: str = "",
-) -> dict[str, Any]:
-    """Stamp beat_done / pose_holds / crowd_state for story-form clip prompts."""
-    cfg = dict(cfg or {})
-    events = list(events or cfg.get("previous_clip_finished_events") or [])
-    beat_done = [str(x).strip() for x in (cfg.get("beat_done") or []) if str(x).strip()]
-    for item in events:
-        note = str(item.get("already_done") or "").strip()
-        if note and note not in beat_done:
-            beat_done.append(note)
-    # Also fold plain already_done notes.
-    for note in cfg.get("already_done") or []:
-        text = str(note or "").strip()
-        if text and text not in beat_done:
-            beat_done.append(text)
-    cfg["beat_done"] = beat_done[:16]
-    cfg["previous_clip_finished_events"] = events[:12]
-    holds = pose_holds_from_events(events)
-    prior_holds = [
-        str(x).strip()
-        for x in ((prior_cfg or {}).get("pose_holds") or [])
-        if str(x).strip()
-    ]
-    merged_holds: list[str] = []
-    for h in holds + prior_holds:
-        if h and h not in merged_holds:
-            merged_holds.append(h)
-    cfg["pose_holds"] = merged_holds[:8]
-    cfg["crowd_state"] = infer_crowd_state(
-        cfg,
-        prior_cfg=prior_cfg,
-        prior_text=prior_text or str(cfg.get("previous_clip_wan_prompt") or ""),
-        events=events,
-    )
-    return cfg
 
 
 def cap_r2v_reference_paths(paths: list[Path], *, max_refs: int = 5) -> list[Path]:

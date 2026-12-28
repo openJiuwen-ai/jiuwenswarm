@@ -1,15 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Clip spec policies — domain-agnostic (any brief / any setting).
-
-Plan A commercial path (ensemble_master / setting-master):
-  Per setting_id, the FIRST clip spec is a MASTER image that GENERATES the environment
-  together with ALL named cast who appear in that setting (clearly visible, blocked).
-  No scene specs template. Character spec sheets = identity locks only (few Image-N slots).
-  Later same-set clip specs EDIT the prior/master (reframe / zoom / pose / exits).
-  New setting_id → new master with that setting's ensemble, then edit again.
-
-Plan B (setting_master): shot-1 master with featured cast; later edit prior.
-"""
+"""Resolve each shot against its own visible cast and shared scene specifications."""
 
 from __future__ import annotations
 
@@ -39,8 +29,8 @@ def compute_setting_ensembles(
         prop_ids = {str(x) for x in (shot.get("prop_ids") or []) if str(x)} | prop_chars
         sources = (
             list(shot.get("ensemble_cast_ids") or [])
-            or list(shot.get("compose_cast_ids") or [])
-            or (
+            + list(shot.get("compose_cast_ids") or [])
+            + (
                 list(shot.get("character_ids") or [])
                 + list(shot.get("on_screen") or [])
                 + list(shot.get("visible_cast_ids") or [])
@@ -186,7 +176,9 @@ def _crowd_lock_for_setting(
     placement = str(declared.get("placement") or "").strip().lower()
     if placement not in _CROWD_PLACEMENTS:
         placement = ""
-    if not disposition and placement:
+    if present is False and disposition != "exited":
+        disposition = "empty"
+    elif not disposition and placement:
         disposition = _PLACEMENT_DISPOSITION[placement]
     if present is None and disposition:
         present = disposition not in {"empty", "exited", "unspecified"}
@@ -254,11 +246,11 @@ def resolve_shot_cast_roles(
     """
     ban = set(prop_ids)
     ensemble = [c for c in setting_ensemble if c not in ban]
+    # An explicitly empty shot can have a featured speaker outside the frame.
+    declared = shot.get("on_screen")
     visible = _cid_list(
-        shot.get("on_screen")
-        or shot.get("visible_cast_ids")
-        or shot.get("featured_cast_ids")
-        or shot.get("character_ids"),
+        declared if isinstance(declared, list) else
+        shot.get("visible_cast_ids") or shot.get("featured_cast_ids") or shot.get("character_ids"),
         exclude=ban,
     )
     offscreen = _cid_list(
@@ -267,11 +259,6 @@ def resolve_shot_cast_roles(
         or shot.get("off_screen_cast_ids"),
         exclude=ban,
     )
-    # Fail closed: never promote the whole setting ensemble to on_screen.
-    # Empty visible → featured-only or first explicit character_id, else [].
-    if not visible:
-        featured_only = _cid_list(shot.get("featured_cast_ids"), exclude=ban)
-        visible = list(featured_only[:1]) if featured_only else []
     # Visible wins over offscreen if both listed.
     off_set = {c for c in offscreen if c not in visible}
     # Anyone in setting ensemble not visible → offscreen (still "in scene").
@@ -300,13 +287,11 @@ def resolve_shot_cast_roles(
 
 
 def apply_compose_character_specs_setting_policy(analysis: dict[str, Any]) -> dict[str, Any]:
-    """Per setting_id: first clip spec composes THIS SCENE's visible cast into a generated setting;
-    later same-set clip specs edit that composed clip spec (architecture locked).
+    """Compile each shot from its own cast and the shared setting specification."""
+    from jiuwenswarm.server.runtime.designer.pipeline.scene_scope import canonicalize_settings
 
-    Not every film character appears in every scene. Storyboard decides per shot who is
-    visible, who is offscreen, and what each visible person is doing.
-    """
     out = analysis if isinstance(analysis, dict) else {}
+    canonicalize_settings(out)
     shots = [s for s in (out.get("clips") or []) if isinstance(s, dict)]
     characters = [c for c in (out.get("characters") or []) if isinstance(c, dict)]
     by_id = {str(c.get("id")): c for c in characters if c.get("id")}
@@ -333,22 +318,12 @@ def apply_compose_character_specs_setting_policy(analysis: dict[str, Any]) -> di
         if place:
             setting_place[sid] = place[:280]
 
-    prev_set = ""
     crowd_by_set: dict[str, dict[str, Any]] = {}
-    compose_actions_by_set: dict[str, dict[str, str]] = {}
-    try:
-        from jiuwenswarm.server.runtime.designer.pipeline.clip_scope import (
-            user_asked_coverage,
-        )
-
-        coverage = user_asked_coverage(str(out.get("user_prompt") or ""))
-    except Exception:  # noqa: BLE001
-        coverage = False
+    coverage = any(row.get("shot_relation") == "angle_variant" for row in shots)
     for i, shot in enumerate(shots, start=1):
         shot["clip_index"] = i
         sid = str(shot.get("setting_id") or "set_1").strip() or "set_1"
-        setting_changed = bool(prev_set) and sid != prev_set
-        is_first_of_set = (i == 1) or setting_changed or not prev_set
+        is_first_of_set = sid not in crowd_by_set
 
         roles = resolve_shot_cast_roles(
             shot,
@@ -391,11 +366,6 @@ def apply_compose_character_specs_setting_policy(analysis: dict[str, Any]) -> di
         crowd_by_set[sid] = crowd
         shot["crowd_lock"] = crowd
 
-        exited = {
-            str(x)
-            for x in (shot.get("exiting_character_ids") or shot.get("exiting") or [])
-            if str(x)
-        }
         absent = [c for c in all_human_ids if c not in ensemble]
         # The place comes only from a named scene (or an authored shot setting
         # description). Inventing one from the action prose put a beat summary
@@ -404,12 +374,12 @@ def apply_compose_character_specs_setting_policy(analysis: dict[str, Any]) -> di
         if place:
             shot["setting_description"] = place
 
+        shot["clip_strategy"] = "compose_from_character_specs"
+        for legacy in ("same_setting_prior_edit", "ensemble_master", "is_scene_master", "scene_prompt_handoff_from"):
+            shot.pop(legacy, None)
+        shot.pop("scene_distinctness", None)
+        shot.pop("setting_lock", None)
         if is_first_of_set:
-            shot["clip_strategy"] = "compose_from_character_specs"
-            shot["same_setting_prior_edit"] = False
-            shot["ensemble_master"] = False
-            shot["is_scene_master"] = True
-            compose_actions_by_set[sid] = dict(actions)
             other_sets = [s for s in setting_place if s != sid]
             distinct = (
                 f"NEW SCENE `{sid}` — different scene from {', '.join(other_sets)}. "
@@ -420,36 +390,13 @@ def apply_compose_character_specs_setting_policy(analysis: dict[str, Any]) -> di
                 distinct
                 + (f"Scene: {place}. " if place else "")
                 + "Do not reuse architecture/landmarks from other setting_ids. "
-                "This clip spec IS the scene master (setting + visible cast) — not an empty plate."
+                "Use this setting plate and this shot’s visible cast."
             )
         else:
-            # Same setting: still compose from character specs (not edit prior image).
-            # Consistency comes from shared scene_specs + prompt handoff from master clip spec.
-            shot["clip_strategy"] = "compose_from_character_specs"
-            shot["same_setting_prior_edit"] = False
-            shot["ensemble_master"] = False
-            shot["is_scene_master"] = False
-            prior_actions = compose_actions_by_set.get(sid) or {}
             shot["setting_lock"] = {
                 "setting_id": sid,
                 "scene_name": place or setting_place.get(sid) or "",
-                "rule": (
-                    (
-                        "SAME SCENE LOCK: compose again from character specs using the "
-                        "scene specs + master scene prompt (handoff). Keep architecture, lighting, "
-                        "landmarks, crowd, and fixed props identical. Change ONLY camera view + "
-                        "on_screen + cast_actions. Never invent new set dressing; never borrow "
-                        "another setting_id."
-                    )
-                    if coverage
-                    else (
-                        "SAME SCENE LOCK: same scene, lighting, landmarks, and wardrobe. "
-                        "This clip is the NEXT time window — film THIS shot's action only. "
-                        "Do not restage the previous window from a new angle. Never borrow "
-                        "another setting_id."
-                    )
-                ),
-                "compose_cast_actions": prior_actions,
+                "rule": "Keep this setting's fixed geography. Use this row's camera, cast, wardrobe and actions.",
             }
             if str(shot.get("shot_relation") or "").lower() == "hard_cut":
                 shot["setting_master_hard_cut"] = True
@@ -481,9 +428,9 @@ def apply_compose_character_specs_setting_policy(analysis: dict[str, Any]) -> di
         )
         shot["occupancy"] = {
             **(shot.get("occupancy") if isinstance(shot.get("occupancy"), dict) else {}),
-            "must_appear": [c for c in visible if c not in exited],
+            "must_appear": list(visible),
             "offscreen": list(offscreen),
-            "must_not_appear": sorted(set(absent) | exited | set(offscreen)),
+            "must_not_appear": sorted((set(absent) | set(offscreen)) - set(visible)),
             "featured": list(featured),
             "cast_actions": actions,
             "doing": doing_bits,
@@ -494,20 +441,31 @@ def apply_compose_character_specs_setting_policy(analysis: dict[str, Any]) -> di
                     "must_appear people doing cast_actions. Offscreen cast stay out of "
                     "frame. Absent cast (other scenes) must not appear. "
                     if is_first_of_set
-                    else "SAME-SCENE COMPOSE: reuse scene specs + master prompt; include ONLY "
+                    else "SAME-SCENE COMPOSE: use the shared scene specs; include ONLY "
                     "this shot's on_screen + cast_actions from character specs. Do not erase "
                     "must_appear; do not draw offscreen/absent; do not invent new props. "
                 )
                 + str(crowd.get("rule") or "")
             ),
         }
-        prev_set = sid
 
+    from jiuwenswarm.server.runtime.designer.pipeline.scene_scope import cast_labels, fixed_objects, movable_names, scene_records
+
+    places = scene_records(out)
+    cast = cast_labels(out)
+    portable = movable_names(out)
     # Per-setting scene locks (hierarchical views) for Director / graph stamps.
     scene_locks: dict[str, dict[str, Any]] = {}
     for shot in shots:
         sid = str(shot.get("setting_id") or "set_1")
         bible = shot.get("scene_specs") if isinstance(shot.get("scene_specs"), dict) else None
+        if bible and sid in places:
+            desc = places[sid].get("description")
+            bible = dict(bible)
+            if desc:
+                bible.update(description=desc, architecture=desc)
+            bible["objects"] = fixed_objects(bible.get("objects") or [], portable, cast)
+            shot["scene_specs"] = bible
         if bible and sid not in scene_locks:
             scene_locks[sid] = dict(bible)
         elif bible and sid in scene_locks:
@@ -527,7 +485,7 @@ def apply_compose_character_specs_setting_policy(analysis: dict[str, Any]) -> di
         "rule": (
             "Scene specs per setting_id (Qwen image) + character spec sheets. "
             "Clips use R2V: on-screen character specs + scene specs. Same-setting clips "
-            "continue from previous_clip_wan_prompt. Lock time-of-day / lighting / "
+            "use their own storyboard beats, time-of-day, lighting, "
             "language / style across every same-setting shot."
         ),
     }
@@ -646,6 +604,8 @@ def _expand_blocking_to_visible(
             "and seats unless storyboard moves someone."
         ),
     }
+    if blocking.get("camera_facing"):
+        out["camera_facing"] = blocking["camera_facing"]
     landmark = str(blocking.get("landmark") or "").strip()
     if landmark:
         out["landmark"] = landmark

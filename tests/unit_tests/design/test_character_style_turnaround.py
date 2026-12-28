@@ -161,7 +161,7 @@ def _clip_prompt(on_screen: list[str]) -> str:
 
 def test_clip_prompt_says_a_turnaround_reference_is_one_person() -> None:
     text = _clip_prompt(["char_1", "char_2"])
-    assert "Image 1: each is one person shown from the front, side, and back, with a head close-up" in text
+    assert "Image 1: each identifies one subject across the views on its sheet" in text
     assert "Image 2: each" not in text
 
 
@@ -187,6 +187,6 @@ def test_turnaround_instruction_uses_only_the_attached_character_slot(
 
     assert "Image 1: each" not in text
     if attach_character:
-        assert "Image 2: each is one person" in text
+        assert "Image 2: each identifies one subject" in text
     else:
         assert "front, side, and back" not in text

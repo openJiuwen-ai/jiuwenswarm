@@ -299,22 +299,6 @@ class RunCoordinator:
                 cascade=cascade,
                 run_id=run_id,
             )
-            # Compile observability (user request 2026-10-11): one line per
-            # scheduled agent() call so the run log answers "did the edited
-            # upstream reach this node's compiled prompt" without opening the
-            # script file. Full prompts ride the backend's node-input log.
-            import re as _re
-
-            for match in _re.finditer(
-                r"label=([\"'])(?P<label>.*?)\1, phase=([\"'])(?P<phase>.*?)\3",
-                script,
-            ):
-                logger.info(
-                    "[design-compile] run=%s node=%s phase=%s",
-                    run_id,
-                    match.group("label"),
-                    match.group("phase"),
-                )
             # Worker backend (terminal state 2026-10-12): the agent-core
             # TeamWorkerBackend — every worker derives from the design team's
             # teammate base spec, per-call role templates ride
@@ -402,7 +386,7 @@ class RunCoordinator:
                 "run": run,
                 "bridge": bridge,
                 "media_root": self.media_root,
-                "generations": {},
+                "generations": backend.generations,
             }
             # Concurrency observability: keep the last trigger's backend alive on
             # the coordinator so STs / diagnostics can read max_in_flight (a
@@ -472,6 +456,7 @@ class RunCoordinator:
         failed_nodes = [
             nid for nid, output in outputs.items() if bridge.workflow_output_failed(nid, output)
         ]
+        _refresh_blocked_nodes(graph, run, set(failed_nodes))
         if failed_nodes:
             run["status"] = "failed"
             failed_set = set(failed_nodes)
@@ -572,6 +557,29 @@ class RunCoordinator:
     ) -> None:
         """Persist node output refs onto the graph (canvas display)."""
         states = run.get("node_states") or {}
+        guarded = {n["id"]: (n.get("config") or {})["selected_media_attempt"]
+                   for n in graph.get("nodes") or [] if (n.get("config") or {}).get("selected_media_attempt")}
+        if guarded:
+            from jiuwenswarm.server.runtime.designer.pipeline.shot_revision import current_attempt
+
+            def merge(stored):
+                changed = False
+                for n in stored.get("nodes") or []:
+                    nid = n["id"]
+                    output = (states.get(nid) or {}).get("output_ref")
+                    attempt = guarded.get(nid)
+                    if not output or n.get("output_ref") == output:
+                        continue
+                    if (n.get("config") or {}).get("selected_media_attempt") and (
+                        not attempt or not current_attempt(stored, nid, attempt)
+                    ):
+                        continue
+                    n["output_ref"] = output
+                    changed = True
+                return changed
+
+            self._store.update_existing(graph["graph_id"], merge)
+            return
         changed = False
         for node in graph.get("nodes") or []:
             node_id = str(node.get("id") or "")
@@ -582,6 +590,23 @@ class RunCoordinator:
                 changed = True
         if changed:
             self._store.save_graph(graph)
+
+
+def _refresh_blocked_nodes(graph: dict, run: dict, failed: set[str]) -> None:
+    """Refresh derived gate errors after a partial retry. Keep provider errors intact."""
+    states = run.get("node_states") or {}
+    for nid, state in states.items():
+        if not str(state.get("error") or "").startswith("upstream node failed:"):
+            continue
+        blocked = [edge["source"] for edge in graph.get("edges") or [] if edge.get("target") == nid
+                   and (edge.get("source") in failed or
+                        (states.get(edge.get("source")) or {}).get("status") == "failed")]
+        if blocked:
+            state["error"] = "upstream node failed: " + ", ".join(dict.fromkeys(blocked)) + " — node not executed"
+        else:
+            state.pop("error", None)
+            if state.get("status") == "failed":
+                state["status"] = "pending"
 
 
 def _write_script(run_dir: Path, trigger_scope: str, source: str) -> Path:

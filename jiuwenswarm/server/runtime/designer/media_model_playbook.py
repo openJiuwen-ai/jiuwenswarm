@@ -7,7 +7,6 @@ and media tools keep identity / style / positioning consistent.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 # ---------------------------------------------------------------------------
@@ -86,13 +85,10 @@ Use for character specs and scene specs / images.
   backend (Director / leaf context). Prefer dense shot-ready prose; do not pad.
 - FORMAT: the canvas image settings fix the aspect ratio and size of every still; do not
   write ratios or sizes into prompts.
-- EVERY on-screen character gets character specs before any clip, including an unnamed group that shares one look.
-- First clip of a setting_id: compose_from_character_specs — GENERATE the setting AND place ONLY
-    storyboard on_screen cast with cast_actions. Author a detailed SCENE SPECS (objects,
-  lighting, crowd, hierarchical views: front/left/right/side/top/bottom).
-- Later clips in same setting_id: ALSO compose_from_character_specs from character specs, but reuse the
-  SCENE PROMPT HANDOFF / scene specs so architecture stays deterministic. Change only view +
-  on_screen/doing. Never edit a prior clip image as the primary ref.
+- Prepare identity sheets for visible and partially visible people. Show only the
+  body parts assigned in this shot. A voice alone does not put someone in frame.
+- Use a shared room plate for each setting. Each clip independently combines the
+  setting and the required character sheets according to its storyboard row.
 - Multi-ref prompting: name each slot ("Image 1 is Pastor… Image 2 is Young Man…").
   State placements (screen-left/right), gaze targets, and what must NOT change.
 - CROWD LOCK: if the first KF shows a congregation/extras, keep them in every later KF
@@ -102,12 +98,12 @@ Use for character specs and scene specs / images.
 WAN3_VIDEO_PLAYBOOK = """
 ## Configured video model (call_video_model) — PRIMARY film path
 Every clip: R2V from the scene specs + on-screen character specs.
-Same-setting later clips keep prior continuity in agent context (not last-frame pixels).
+Every shot reads its own opening, timed beats, and closing state from the storyboard.
 Do not attach the peopled master as last environment (clones / people who left).
 Prompt formula: Character + Action + Lines + Scene.
   Name character1… in attach order; speech_line exact or silent.
 Always lead with positive story-form binding (no LOCK banners on the tool body):
-  SAME-SCENE GATE: agree with THIS storyboard row; continue from previous clip;
+  SAME-SCENE GATE: follow THIS storyboard row and its opening state;
   do not repeat finished actions unless this row / user prompt asks to repeat
 Keep clips short (~5s); one primary camera move; obey VIDEO PROMPT LIMIT from the
 configured VIDEO_GEN backend.
@@ -118,42 +114,13 @@ STORYBOARD_DETAIL_RULES = """
 Group shots by setting_id / place. For EACH scene block author a SCENE SPECS:
 objects + locations, lighting, crowd size/positions, and hierarchical views
 (front/left/right/side/top/bottom) so coverage is coherent and things do not appear
-from nowhere. For EACH scene:
-1. First clip = compose_from_character_specs: Qwen generates the setting AND places cast
-   from character spec sheets. Include scene specs in the brief.
-2. Later clips in the SAME scene = compose_from_character_specs again with SCENE PROMPT
-   HANDOFF from the master (reuse architecture; change view/cast only).
-3. New setting_id → new scene specs + compose master, then handoffs again.
+from nowhere. Reuse each setting's room plate and scene specs. Every clip uses
+its own cast, wardrobe exceptions, blocking, start state, timed beats and end state.
 Per shot also list: timeline, camera/view_key, placements, motion, speech_line,
 character_ids, continuity_lock, style_lock, shot_relation, clip_strategy,
 clip_prompt. Diversify angles within a locked geography/style.
 Node labels should read like: character: [Name]; scene [n]: clip [n]; scene [n]: clip [n].
 """.strip()
-
-SUPERVISOR_CORRECTION_HINTS = """
-When correcting leaf agents / drafting node prompts:
-- Character specs = identity only. Every clip composes cast INTO the locked scene specs
-  (style_lock + setting text + hierarchical views). Same-setting later clips: reuse master
-  scene prompt handoff — do not edit prior clip images as the primary ref.
-- Clip: DETAILED Wan R2V prompt with the brief/storyboard STYLE LOCK + CONTACT lock
-  + set/orientation + cast/prop locks (not STYLE HOLD alone).
-- NON-NEGOTIABLE film-wide locks on EVERY clip: style_lock, spatial_lock,
-  costume/identity, occupancy, screen axis. Aspect ratio and resolution come from
-  the canvas video settings and are passed to the model directly.
-- If agents ignore storyboard facing/objects/speech OR drop any lock, rewrite
-  director_task / generate.prompt once (no loops).
-""".strip()
-
-MANAGER_CORRECTION_HINTS = """
-Director one-pass corrections (locks bind ALL agents — leaf rewrites cannot drop them):
-- Reject / rewrite shots that all share the same facing or that omit placement/motion/speech/objects.
-- Require camera_rig + screen_positions + speech_line; stamp setting_id + clip_strategy.
-- BEFORE media calls: gate every clip prompt for style_lock, spatial_lock,
-  costume/identity, occupancy, and prior continuity; re-inject missing locks.
-- Graph = brief→storyboard→character specs→scene specs→R2V clips→compose.
-- Prune only true orphans; every kept node must reach compose.
-""".strip()
-
 
 def playbook_for_role(role: str) -> str:
     role_l = str(role or "").lower()
@@ -164,10 +131,6 @@ def playbook_for_role(role: str) -> str:
         chunks.append(QWEN_IMAGE_PLAYBOOK)
     if role_l in {"clip", "video"}:
         chunks.append(WAN3_VIDEO_PLAYBOOK)
-    if role_l in {"director", "brief", "storyboard"}:
-        chunks.append(SUPERVISOR_CORRECTION_HINTS)
-    if role_l in {"director"}:
-        chunks.append(MANAGER_CORRECTION_HINTS)
     return "\n\n".join(chunks)
 
 
@@ -311,22 +274,22 @@ def _infer_style_lock(prompt: str, scene_desc: str) -> dict[str, str]:
     return {k: str(v)[:280] for k, v in lock.items()}
 
 
-_VISUAL_STYLE_LINE_RE = re.compile(
-    r"(?im)^\s*(?:[-*]\s*)?(?:\*\*)?"
-    r"(?:visual\s+style|art\s+style|style|视觉风格|画风)"
-    r"(?:\*\*)?\s*[:：]\s*(.+?)\s*$"
-)
-_VISUAL_STYLE_HEADING_RE = re.compile(
-    r"(?im)^\s*#{1,6}\s*(?:visual\s+style|art\s+style|style|视觉风格|画风)"
-    r"\s*$\s*^\s*(?:[-*]\s*)?(.+?)\s*$"
-)
-
-
 def authored_visual_style(text: str) -> str:
-    """The Visual Style wording the Brief wrote, verbatim; '' when it states none."""
-    body = str(text or "").strip()
-    match = _VISUAL_STYLE_HEADING_RE.search(body) or _VISUAL_STYLE_LINE_RE.search(body)
-    return match.group(1).strip().strip("*").strip()[:280] if match else ""
+    """Read the authored style field or its Markdown section."""
+    labels = {"visual style", "art style", "style", "视觉风格", "画风"}
+    heading = False
+    for raw in str(text or "").splitlines():
+        line = raw.strip().lstrip("-* ").strip()
+        if not line:
+            continue
+        if heading and not line.startswith("#"):
+            return line.strip("* ")[:280]
+        label, sep, value = line.replace("：", ":", 1).partition(":")
+        key = " ".join(label.strip("#* ").casefold().split())
+        heading = line.startswith("#") and key in labels
+        if sep and key in labels and value.strip("* "):
+            return value.strip("* ")[:280]
+    return ""
 
 
 def style_lock_from_brief(
@@ -336,9 +299,8 @@ def style_lock_from_brief(
 ) -> dict[str, str]:
     """Read the authored Brief/Storyboard style without inventing a leaf default."""
     body = str(text or "").strip()
-    match = _VISUAL_STYLE_LINE_RE.search(body) or _VISUAL_STYLE_HEADING_RE.search(body)
-    if match:
-        authored = match.group(1).strip().strip("*").strip()
+    authored = authored_visual_style(body)
+    if authored:
         inferred = default_style_lock(authored)
         # Preserve uncommon authored media that are more specific than our small
         # canonical vocabulary.
@@ -360,7 +322,7 @@ def ensure_visual_style_statement(
 ) -> str:
     """Ensure an authored artifact visibly states its style authority."""
     body = str(text or "").rstrip()
-    if _VISUAL_STYLE_LINE_RE.search(body) or _VISUAL_STYLE_HEADING_RE.search(body):
+    if authored_visual_style(body):
         return body
     style = style_lock if isinstance(style_lock, dict) else {}
     look = str(style.get("look") or style.get("medium") or "").strip()
@@ -434,9 +396,14 @@ def synchronize_graph_style_from_brief(
         if isinstance(meta.get("style_lock"), dict)
         else {}
     )
-    user_style = default_style_lock(
-        str(graph.get("description") or meta.get("user_prompt") or "")
-    )
+    original = str(graph.get("description") or meta.get("user_prompt") or "")
+    messages = (analysis.get("source_requirements") or {}).get("messages") or []
+    intent = str(meta.get("approved_brief") or original) if len(messages) > 1 else original
+    user_style = default_style_lock(original)
+    for message in messages[1:]:
+        edited_style = default_style_lock(message)
+        if not is_default_style_look(edited_style.get("look")):
+            user_style = edited_style
     # Never let a later authored artifact contradict an explicit user medium.
     # For prompts without a recognized style cue, Brief/Storyboard remains the
     # authority and may carry a richer Director inference.
@@ -452,10 +419,7 @@ def synchronize_graph_style_from_brief(
             build_production_specs,
         )
 
-        bible = build_production_specs(
-            analysis,
-            user_prompt=str(graph.get("description") or meta.get("user_prompt") or ""),
-        )
+        bible = build_production_specs(analysis, user_prompt=intent)
         analysis["production_specs"] = bible
         meta["production_specs"] = bible
     except Exception:  # noqa: BLE001
@@ -676,7 +640,7 @@ def format_image_ref_bindings(bindings: list[dict[str, Any]] | None) -> str:
     """Explicit Image N → role map so multimodal models know which ref is which.
 
     ``bindings`` items: {index:int, role:str, name?:str}
-    roles: first_frame | prior_clip | identity | environment
+    roles: first_frame | identity | environment
     """
     if not bindings:
         return ""
@@ -698,10 +662,7 @@ def format_image_ref_bindings(bindings: list[dict[str, Any]] | None) -> str:
                 "preserve its art style, faces, clothing, architecture, and lighting."
             )
         elif role == "prior_clip":
-            lines.append(
-                f"Image {idx} is the PRIOR CLIP to EDIT — keep the same room geometry "
-                "and style; only update pose/action/blocking for this clip."
-            )
+            continue
         elif role == "identity":
             who = name or "this cast member"
             lines.append(

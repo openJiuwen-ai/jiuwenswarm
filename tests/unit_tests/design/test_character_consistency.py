@@ -7,7 +7,6 @@ from jiuwenswarm.server.runtime.designer.pipeline.clip_prompt_handoff import (
 from jiuwenswarm.server.runtime.designer.pipeline.character_consistency import (
     character_consistency_clause,
     character_consistency_from_prior,
-    extract_already_done_beats,
 )
 from jiuwenswarm.server.runtime.designer.audio_locks import (
     resolve_video_audio_request,
@@ -15,24 +14,22 @@ from jiuwenswarm.server.runtime.designer.audio_locks import (
 )
 
 
-def test_extract_already_done_forbids_restarting_run():
-    beats = extract_already_done_beats("the man starts running toward the door")
-    joined = " ".join(beats).lower()
-    assert beats
-    assert "onset" in joined or "do not" in joined
-    assert "run" in joined
+def test_prior_action_never_creates_forbidden_beats():
+    assert character_consistency_from_prior(prior_action="the man starts running toward the door") == (
+        character_consistency_from_prior(prior_action="the man stands still")
+    )
 
 
-def test_character_consistency_clause_optional_helper_still_works():
+def test_optional_helper_only_uses_independent_architecture():
     card = character_consistency_from_prior(
         prior_action="woman begins walking away from the altar",
         prior_prompt="HUGE FULL WAN PROMPT " * 80,
         clip_index=1,
-        node_id="n_clip_1",
+        node_id="n_clip_1", bible={"scene_name": "Blue hall"},
     )
     clause = character_consistency_clause(card)
-    assert "CHARACTER CONSISTENCY" in clause
-    assert "ALREADY_DONE" in clause
+    assert "Blue hall" in clause
+    assert "ALREADY_DONE" not in clause and "altar" not in str(card) and "WAN" not in str(card)
 
 
 def test_stamp_handoff_saves_own_prompt_and_does_not_stamp_next_clip():
@@ -63,10 +60,9 @@ def test_stamp_handoff_saves_own_prompt_and_does_not_stamp_next_clip():
     c1 = graph["nodes"][0]["config"]
     c2 = graph["nodes"][1]["config"]
     assert c1["last_wan_prompt"].startswith("SHOT1_ONLY_IDENTITY_MARKER")
-    assert c1["handoff_artifact_ready"] is True
+    assert "handoff_artifact_ready" not in c1 and "clip_wan_prompt_log" not in graph["metadata"]
     assert "previous_clip_action" not in c2
     assert "previous_clip_wan_prompt" not in c2
-    # Soft-dep may keep a short readiness marker, but clause must not paste the marker.
     clause = handoff_clause_for_prompt(
         [
             {
@@ -79,10 +75,10 @@ def test_stamp_handoff_saves_own_prompt_and_does_not_stamp_next_clip():
         this_clip_index=2,
         this_action="man enters the hallway",
     )
-    assert "PREVIOUS CLIP HAD" in clause
+    assert "PREVIOUS CLIP HAD" not in clause
     assert "YOUR ASSIGNMENT" in clause
     assert "SHOT1_ONLY_IDENTITY_MARKER" not in clause
-    assert "man starts running" in clause
+    assert "man starts running" not in clause
     assert "man enters the hallway" in clause
     assert "do not" in clause.lower() or "do NOT" in clause
 
