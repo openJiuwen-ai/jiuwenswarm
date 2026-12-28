@@ -71,9 +71,20 @@ def memory_plugin_default_enabled() -> bool:
     return uses_personal_memory_service()
 
 
+def _memory_routing(settings: Mapping[str, Any]) -> dict[str, Any]:
+    keys = ("user_id", "scope_id", "agent_id", "session_id", "session_end_extract")
+    return {key: settings[key] for key in keys if key in settings}
+
+
 async def system_memory_options(config: dict[str, Any]) -> dict[str, Any]:
     import asyncio
 
+    settings = get_jiuwen_builtin_config(config)
+    if uses_personal_memory_service() and not external_memory_enabled() and plugin_uses_local_memory(settings):
+        from jiuwenswarm.server.runtime.memory_local_service import local_memory_service
+
+        connection = await local_memory_service.prepare(config, settings)
+        return {**_memory_routing(settings), **connection}
     return await asyncio.to_thread(resolve_memory_plugin_options, config)
 
 
@@ -95,10 +106,7 @@ def resolve_memory_plugin_options(
     if not uses_personal_memory_service():
         raise ValueError("Built-in memory HTTP is unavailable in multi-tenant deployments")
     settings = get_jiuwen_builtin_config(mutable_config(host_config))
-    routing = {
-        name: settings[name] for name in ("user_id", "scope_id", "agent_id", "session_id", "session_end_extract")
-        if name in settings
-    }
+    routing = _memory_routing(settings)
     if plugin_uses_local_memory(settings):
         if not supports_local_memory():
             raise ValueError(LOCAL_MEMORY_DEPENDENCY_ERROR)

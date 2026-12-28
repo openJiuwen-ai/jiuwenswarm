@@ -8,7 +8,7 @@ const VARIANT_CLASS: Record<HeartbeatStatusVariant, string> = {
   scheduled: 'text-cron-running',
   paused: 'text-text-muted',
   completed: 'text-text-muted',
-  expired: 'text-amber-600',
+  expired: 'text-warn',
 };
 
 export default function HeartbeatStatusBadge({ status }: { status: HeartbeatJobStatus }) {

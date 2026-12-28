@@ -2436,7 +2436,7 @@ documents:
         targets: [protocol-contracts]
         reason: message.py 声明 Web 与 AgentServer 之间的 mcp.* 接口。
   feature-impl/F_20261209_1122_plugin-package-api-v2.md:
-    source_sha256: d8a1dc273e217c2344fe85f065311b366887070b714fbb344f0921fb6ea9bded
+    source_sha256: 750c46d77f30abbb5567734ec03dab47602fa77af9e615dc54006c14ffa862ef
     references:
       jiuwenswarm/common/schema:
         disposition: mapped
@@ -2557,7 +2557,7 @@ documents:
         targets: []
         reason: 配置信息.md 是配置说明。
   feature-impl/F_20261214_1744_session-metadata.md:
-    source_sha256: 061174236614e97a81edd927ba28ee805e0e62e3c0883fcd9cd268e83921198a
+    source_sha256: d38c683cfce198dfdc2cdbbc3031d2d5af1f9670790a8f5b429239f37d9afa20
     references:
       jiuwenswarm/extensions_v2:
         disposition: mapped

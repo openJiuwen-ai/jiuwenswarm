@@ -782,11 +782,11 @@ async def install_hub_app(
             HubAssetQuery(kind="app", asset_id=asset, version=str(version or "").strip())
         )
     except HubNotFoundError as exc:
-        raise AppInstallError(
-            "not_found", f"Hub 上找不到该应用版本: {exc}"
-        ) from exc
+        logger.warning("Hub app version not found while installing: %s", exc)
+        raise AppInstallError("not_found", "Hub 上找不到该应用版本") from exc
     except HubProtocolError as exc:
-        raise AppInstallError("hub_unavailable", f"无法访问 Hub: {exc}") from exc
+        logger.warning("Hub request failed while installing: %s", exc)
+        raise AppInstallError("hub_unavailable", "无法访问 Hub") from exc
     _require_app_detail(detail)
     _check_detail(detail)
 
@@ -1026,9 +1026,11 @@ async def update_hub_app(
             HubAssetQuery(kind="app", asset_id=asset_id, version=str(version or "").strip())
         )
     except HubNotFoundError as exc:
-        raise AppInstallError("not_found", f"Hub 上找不到该应用版本: {exc}") from exc
+        logger.warning("Hub app version not found while updating: %s", exc)
+        raise AppInstallError("not_found", "Hub 上找不到该应用版本") from exc
     except HubProtocolError as exc:
-        raise AppInstallError("hub_unavailable", f"无法访问 Hub: {exc}") from exc
+        logger.warning("Hub request failed while updating: %s", exc)
+        raise AppInstallError("hub_unavailable", "无法访问 Hub") from exc
     _require_app_detail(detail)
     _check_detail(detail)
     expected = (expected_sha256 or detail.checksum_sha256).lower()

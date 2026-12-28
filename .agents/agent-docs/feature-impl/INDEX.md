@@ -337,6 +337,7 @@ generated: true
 | [F_20261223_1231_extension-skill-register](F_20261223_1231_extension-skill-register.md) | F | 扩展事件 skill.register 跨仓实现与验证归档 | yangzequ | D-20261223-1055-extension-skill-register（非本仓或待定位） |
 | [F_20261223_2119_extension-rail-register](F_20261223_2119_extension-rail-register.md) | F | 扩展事件 rail.register 宿主接入与文档同步归档 | yangzequ | D-20261222-1956-extension-rail-register（非本仓或待定位） |
 | [F_20261224_1026_session-create](F_20261224_1026_session-create.md) | F | 会话创建前的插件扩展点 | 刘瑜 | [D-20261223-1209-session-create](../designs/active/D_20261223_1209_session-create/design.md) |
+| [F_20261226_1731_server-start](F_20261226_1731_server-start.md) | F | Worker 启动通知 server.start | 刘瑜 | [D-20261226-1731-server-start](../designs/active/D_20261226_1731_server-start/design.md) |
 
 <a id="module-extension-webui"></a>
 
@@ -1307,6 +1308,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261216_0853_first-turn-ipc-evaluation](F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
+| [F_20261226_1731_server-start](F_20261226_1731_server-start.md) | F | Worker 启动通知 server.start | 刘瑜 | [D-20261226-1731-server-start](../designs/active/D_20261226_1731_server-start/design.md) |
 
 <a id="module-unclassified"></a>
 

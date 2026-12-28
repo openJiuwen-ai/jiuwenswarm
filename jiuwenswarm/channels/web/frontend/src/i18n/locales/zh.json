@@ -368,7 +368,7 @@
     "deleteCleanFiles": "删除并清理文件",
     "removeKeepSuccess": "已下架，本地文件已保留",
     "deleteCleanSuccess": "应用已删除并清理本地文件",
-    "deleteCleanConfirm": "确定删除应用“{{name}}”及目录 {{directory}} 中的全部文件（包括 data/ 和 .git）？文件将永久删除，无法恢复。",
+    "deleteCleanConfirm": "确定删除应用“{{name}}”及目录 {{directory}} 中的全部文件（包括 data/ 和 .git）？文件将永久删除，无法恢复。应用存放在该目录之外的数据不会被删除。",
     "cleanupFailed": "应用已下架，目录 {{directory}} 未能完全清理：{{error}}",
     "cleanupFilesystemBusy": "应用已下架，目录 {{directory}} 被占用，未能完全清理，请确认。",
     "cleanupKeptUnverified": "本地文件未删除：应用目录无法核验，已保留：{{directory}}",
@@ -7223,15 +7223,6 @@
         "hint": "填写完整的 MCP 服务 URL 和 API Key，保存后重新连接记忆服务。",
         "url": "MCP 服务 URL",
         "key": "API Key"
-      },
-      "memoryAccess": {
-        "managedHttp": "内置 HTTP 服务",
-        "serviceRunning": "服务运行中",
-        "serviceStopped": "服务未启动",
-        "localService": "本机记忆服务",
-        "localConfigured": "已配置接入，使用记忆时按需启动服务。",
-        "localUnconfigured": "请运行 jiuwen-memory connect jiuwenswarm 完成本机记忆接入。",
-        "localUnsupported": "请安装支持 Swarm Local 记忆的 jiuwenmemory 版本。"
       },
       "breadcrumbMcp": "连接器详情",
       "mcpDisconnectedBanner": "当前插件依赖的连接器未连接，无法正常使用",

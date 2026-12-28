@@ -481,7 +481,18 @@ def _normalize_config(config: dict[str, Any] | None) -> None:
 # Runtime model overrides and AgentOS deployment defaults are applied afresh
 # after that cache, and callers always receive independent mutable snapshots.
 _FileStamp = tuple[int, int, int, int, int]
-_YAML_PARSE_CACHE: dict[str, tuple[_FileStamp, dict[str, Any]]] = {}
+
+
+@dataclass
+class _ParsedYaml:
+    """Parsed YAML; ``facts`` are derived from it on first use and stay valid while the file keeps ``stamp``."""
+
+    stamp: _FileStamp
+    tree: dict[str, Any]
+    facts: tuple[tuple[str, ...], bool, bool] | None = None
+
+
+_YAML_PARSE_CACHE: dict[str, _ParsedYaml] = {}
 _YAML_PARSE_CACHE_LOCK = threading.Lock()
 
 
@@ -546,6 +557,15 @@ def _has_credential_env_refs(names: Iterable[str]) -> bool:
     )
 
 
+def _yaml_facts(tree: dict[str, Any]) -> tuple[tuple[str, ...], bool, bool]:
+    """Environment names and live credential references of a parsed file."""
+    return (
+        tuple(sorted(_config_env_names(tree))),
+        _contains_exec_reference(tree),
+        _contains_secret_reference(tree),
+    )
+
+
 def _resolved_config(path: Path | None = None, *, read_only: bool = False) -> dict[str, Any]:
     """Return a private copy unless a scalar reader borrows the snapshot without mutating or exposing it."""
     path = path or Path(get_config_file())
@@ -556,7 +576,7 @@ def _resolved_config(path: Path | None = None, *, read_only: bool = False) -> di
         cached = _RESOLVED_CONFIG_CACHE.get(key)
         parsed = _YAML_PARSE_CACHE.get(key)
     if cached is not None and parsed is not None and stamp is not None:
-        current_file = cached.stamp == stamp == parsed[0]
+        current_file = cached.stamp == stamp == parsed.stamp
         current_readers = cached.crypto_provider is provider and cached.reader is reader
         reusable_snapshot = (
             current_file and current_readers and not _has_credential_env_refs(cached.names)
@@ -566,8 +586,24 @@ def _resolved_config(path: Path | None = None, *, read_only: bool = False) -> di
             if dependencies is not None:
                 dependencies.update(zip(cached.names, cached.values))
             return cached.config if read_only else deepcopy(cached.config)
-    base = reader(path)
-    names = tuple(sorted(_config_env_names(base)))
+    # resolve_env_vars builds a fresh tree and never writes to its input, so the
+    # cached parse is read in place; a replaced reader owns whatever it returns.
+    borrow = stamp is not None and reader is _YAML_PARSE_READER
+    if borrow and (parsed is None or parsed.stamp != stamp):
+        reader(path)
+        with _YAML_PARSE_CACHE_LOCK:
+            parsed = _YAML_PARSE_CACHE.get(key)
+        borrow = parsed is not None and parsed.stamp == stamp
+    if borrow:
+        base = parsed.tree
+        if parsed.facts is None:
+            with _YAML_PARSE_CACHE_LOCK:
+                parsed.facts = _yaml_facts(base)
+        facts = parsed.facts
+    else:
+        base = reader(path)
+        facts = _yaml_facts(base)
+    names, has_exec_ref, has_secret_ref = facts
     values = tuple(os.getenv(name) for name in names)
     resolved = resolve_env_vars(base)
     _normalize_config(resolved)
@@ -575,8 +611,8 @@ def _resolved_config(path: Path | None = None, *, read_only: bool = False) -> di
     # Credential resolvers and crypto extensions can recover without any YAML,
     # environment or bridge identity change. Reuse only their parsed YAML.
     live_credentials = (
-        _contains_exec_reference(base)
-        or _contains_secret_reference(base)
+        has_exec_ref
+        or has_secret_ref
         or _has_credential_env_refs(names)
     )
     if live_credentials and _TURN_CONFIG.get() is not None:
@@ -634,8 +670,8 @@ def _read_with_retry(
     if stamp is not None:
         with _YAML_PARSE_CACHE_LOCK:
             cached = _YAML_PARSE_CACHE.get(cache_key)
-        if cached is not None and cached[0] == stamp:
-            return resolve_env_vars(cached[1]) if resolve_environment else deepcopy(cached[1])
+        if cached is not None and cached.stamp == stamp:
+            return resolve_env_vars(cached.tree) if resolve_environment else deepcopy(cached.tree)
 
     for attempt in range(max_attempts):
         try:
@@ -645,7 +681,7 @@ def _read_with_retry(
                 parsed = safe_yaml_load(f) or {}
             if stamp is not None:
                 with _YAML_PARSE_CACHE_LOCK:
-                    _YAML_PARSE_CACHE[cache_key] = (stamp, deepcopy(parsed))
+                    _YAML_PARSE_CACHE[cache_key] = _ParsedYaml(stamp, deepcopy(parsed))
             return resolve_env_vars(parsed) if resolve_environment else parsed
         except yaml.YAMLError:
             if attempt < max_attempts - 1:
@@ -653,6 +689,10 @@ def _read_with_retry(
                 continue
             raise
     return {}
+
+
+# The reader that fills ``_YAML_PARSE_CACHE``; tests may replace the module attribute.
+_YAML_PARSE_READER = _read_with_retry
 
 
 _CONFIG_WARMED = threading.Event()
@@ -4856,11 +4896,16 @@ def _migrate_legacy_symphony_config(
     return True
 
 
-def _backup_legacy_symphony_config(user_config_path: Path) -> None:
-    backup = user_config_path.with_name(f"{user_config_path.name}.symphony-legacy.bak")
+def _backup_legacy_config(user_config_path: Path, migration: str) -> Path:
+    backup = user_config_path.with_name(f"{user_config_path.name}.{migration}-legacy.bak")
     if backup.exists():
         backup = backup.with_name(f"{backup.stem}.{uuid.uuid4().hex}.bak")
     shutil.copy2(user_config_path, backup)
+    return backup
+
+
+def _backup_legacy_symphony_config(user_config_path: Path) -> None:
+    backup = _backup_legacy_config(user_config_path, "symphony")
     logger.warning(
         "Migrated legacy Symphony settings; original configuration is in %s. "
         "Old indexes need rebuilding; retired builder model/cache options are not used by the Runtime.",
@@ -5079,6 +5124,7 @@ def migrate_config_from_template(
         # 必须在 _deep_merge 之前执行，否则旧子节点会被静默丢弃而非迁移。
         _migrate_legacy_agent_submode_memory(user_data)
         _migrate_legacy_kv_cache_affinity_config(user_data)
+        legacy_memory_transport_migrated = _migrate_legacy_memory_transport(user_data)
         legacy_symphony_migrated = _migrate_legacy_symphony_config(user_data, template_data)
         # team_observability / agent_observability（以及旧的两个 team/agent 开关）
         # -> observability.enabled
@@ -5126,6 +5172,8 @@ def migrate_config_from_template(
             changes += 1
         if legacy_symphony_migrated:
             changes += 1
+        if legacy_memory_transport_migrated:
+            changes += 1
 
         # Guard against an empty result overwriting a valid user config
         if not user_data:
@@ -5148,6 +5196,12 @@ def migrate_config_from_template(
         if changes:
             if legacy_symphony_migrated:
                 _backup_legacy_symphony_config(user_config_path)
+            if legacy_memory_transport_migrated:
+                backup = _backup_legacy_config(user_config_path, "agent-memory")
+                logger.warning(
+                    "Migrating legacy agent-memory mode to Worker-managed Local (original configuration: %s)",
+                    backup,
+                )
             dump_yaml_round_trip(user_config_path, user_data)
             return True
 
@@ -5222,6 +5276,26 @@ def _get_agentos_model(models: dict[str, Any], name: str) -> dict[str, Any] | No
         if name in (entry_name, alias):
             return entry
     return None
+
+
+def _migrate_legacy_memory_transport(user_data: dict[str, Any]) -> bool:
+    """Migrate legacy transports once, before template defaults are merged."""
+    memory = user_data.get("memory")
+    builtin = memory.get("builtin") if isinstance(memory, dict) else None
+    settings = builtin.get("jiuwen") if isinstance(builtin, dict) else None
+    if not isinstance(settings, dict) or settings.get("transport_migrated") is True:
+        return False
+
+    mode = settings.get("mode")
+    normalized = mode.strip().lower() if isinstance(mode, str) else ""
+    legacy_template_value = normalized.startswith("${jiuwen_memory_mode")
+    if normalized in {"sdk", "http"} or legacy_template_value:
+        settings["mode"] = "local"
+        settings["managed"] = True
+        settings["transport_migrated"] = True
+        return True
+
+    return False
 
 
 
