@@ -30,6 +30,8 @@ WebUI 包声明 `package.domain = "webui"`。包根包含 `manifest.json` 和 `a
 
 ### 身份和开场
 
+主页面 HTML 的启动描述携带当前发布的静态身份候选 `identities`。Python Web 服务直接注入该描述，Vite 开发服务在每次生成主页面时通过 `GET /webui/current.json?view=first-paint` 读取同一份描述。该请求不等待发布，响应禁止缓存。发布待定时描述为空对象或仅包含部署前缀，内置冲突时不提供身份候选。普通 `/webui/current.json` 查询保持原有语义。首屏等待画面可以在刷新时再次显示，不消耗或重置独立开场的播放机会。
+
 `manifest.appearance` 提供静态外观，路径相对包根。动态视图用 `ops.assets.url` 取得当前包的发布地址，调用 `ops.appearance.apply` 替换指定部件。同包设置视图仅在本包外观声明已挂载时可更新外观。撤回动态值后恢复静态部件。选中整个 `identity` 后不从落选主题拼接字段。
 
 WebUI 身份支持 `name`、`logo`、`favicon`、`sidebarLogo` 以及静音等待画面 `splash`。画面包含 `kind`（`image` 或 `html`）、`src`，以及可选的 `layout`（`center` 或 `viewport`）、双语 `label` 和 `poster`。静态名称可用双语对象或兼容字符串，动态名称为字符串。静态 `identity.appIcon` 可声明平台图标资源，宿主校验后不用于运行时外观或替换系统图标。身份持久化必须匹配原贡献的版本和激活代次。缺失的展示字段沿用宿主默认值。Gateway 的身份协议保持原有字段。

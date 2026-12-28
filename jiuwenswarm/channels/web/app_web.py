@@ -3904,6 +3904,13 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if req_path == "/webui/current.json":
             if self._check_desktop_access():
                 return None
+            if parsed.query == "view=first-paint":
+                from jiuwenswarm.channels.web.webui_startup import webui_startup_for_html
+
+                startup = webui_startup_for_html(
+                    _get_user_workspace_dir(), deployment_path=deployment_path, builtin_conflicts=self.builtin_conflicts,
+                )
+                return self._webui_descriptor_head(startup)
             return self._webui_current_head()
         if req_path.startswith("/webui/releases/"):
             return self._webui_resource_head(parsed.path)
@@ -4030,7 +4037,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             return None
-        body = json.dumps(public_webui_startup(startup, webui_deployment_path()), ensure_ascii=False).encode("utf-8")
+        return self._webui_descriptor_head(public_webui_startup(startup, webui_deployment_path()))
+
+    def _webui_descriptor_head(self, descriptor: dict) -> io.BytesIO:
+        body = json.dumps(descriptor, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
