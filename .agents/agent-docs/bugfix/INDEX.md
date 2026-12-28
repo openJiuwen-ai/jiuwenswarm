@@ -203,6 +203,7 @@ generated: true
 | [B_20261216_1529_a4p-hot-reload](jiuwenswarm/server/runtime/agent_adapter/B_20261216_1529_a4p-hot-reload.md) | B | 个人版 A4P 开关保存后会话仍沿用旧值 | yukuanj | 无独立 D：修复既有 Web 配置保存与下一轮请求的行为不一致，无独立设计。 |
 | [B_20261225_1839_team-compact-leader-context](jiuwenswarm/server/runtime/agent_adapter/B_20261225_1839_team-compact-leader-context.md) | B | 企业版 Team 模式手动压缩误用外层空壳上下文 | hanxinyang | 无独立 D：修复团队会话手动压缩与用量快照取错上下文对象的问题，沿用既有手动压缩和团队 leader 上下文契约，无独立设计。 |
 | [B_20261229_0944_forced-local-memory-shutdown](jiuwenswarm/server/supervisor/B_20261229_0944_forced-local-memory-shutdown.md) | B | 强制结束托管 Local 后清理运行记录并标记关停失败 | y00841611 | 无独立 D：修复现有 Worker 托管 Local 的强退回执和运行记录，沿用既有生命周期协议，无独立设计。 |
+| [B_20261228_0930_execution-error-provider-message](jiuwenswarm/server/runtime/agent_adapter/B_20261228_0930_execution-error-provider-message.md) | B | 轮次失败消息整段透传：提取 SDK body 内的 provider message 给用户看人话 | gunner_beat | 无独立 D：修复既有错误展示提取链的前置缺口，复用 model_failure_summary/mask_sensitive 既有净化工具，无独立设计。 |
 
 <a id="module-agent-server"></a>
 

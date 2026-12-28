@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import ast
 import copy
 import hashlib
 import importlib
@@ -2840,6 +2841,57 @@ class _TeamLeaderContext:
     react_agent: Any
     context_engine: Any
     session: Any = None
+
+
+# Provider error body embedded in SDK-wrapped model-call failures, e.g.
+# ``... RateLimitError: Error code: 429 - {'error': {'message': ...}}``. The
+# body is a Python repr (single quotes) or JSON (double quotes).
+_ERROR_BODY_RE = re.compile(r"Error code: \d+ - (\{.*\})", re.DOTALL)
+# Wrapped model-failure prefix the round failure path carries verbatim; the
+# optional [Retry n/m] markers match the existing model_failure_summary /
+# chat_model_errors conventions.
+_MODEL_FAILURE_PREFIX_RE = re.compile(
+    r"^\s*(?:\[Retry \d+/\d+\]\s*)*(?:\[181001\]|model (?:call|invoke) failed\b|模型调用失败)", re.I,
+)
+# Upper bound for the embedded body we are willing to literal_eval.
+_MAX_PROVIDER_BODY_CHARS = 8192
+
+
+def _extract_provider_error_message(raw: str) -> Optional[str]:
+    """Extract the provider's own ``message`` from a wrapped model-call failure.
+
+    Round failures carry the whole SDK text (``[181001] model call failed,
+    reason: ... Error code: 429 - {...}``) verbatim; the human-readable part is
+    buried in the body's ``error.message``. ``ast.literal_eval`` handles both
+    the Python repr (single quotes) and JSON (double quotes) shapes, and keeps
+    messages intact even when they contain commas, quotes or nested structures.
+    Returns None when the body cannot be located or parsed — the caller keeps
+    its existing fallbacks, the error is never dropped.
+    """
+    match = _ERROR_BODY_RE.search(raw)
+    if not match:
+        return None
+    body_text = match.group(1).strip()
+    if (
+        not (body_text.startswith("{") and body_text.endswith("}"))
+        or len(body_text) > _MAX_PROVIDER_BODY_CHARS
+    ):
+        return None
+    try:
+        # Malformed bodies raise a broad failure set here: unhashable dict/list
+        # keys raise TypeError, deep nesting raises RecursionError, truncated
+        # text raises ValueError/SyntaxError. Any of them means "no usable
+        # body", not a user-visible crash.
+        body = ast.literal_eval(body_text)
+    except Exception:
+        return None
+    if not isinstance(body, dict):
+        return None
+    error_obj = body.get("error") if isinstance(body.get("error"), dict) else body
+    message = error_obj.get("message") if isinstance(error_obj, dict) else None
+    if isinstance(message, str) and message.strip():
+        return mask_sensitive(message.strip())
+    return None
 
 
 class JiuWenSwarmDeepAdapter:
@@ -24903,10 +24955,20 @@ class JiuWenSwarmDeepAdapter:
                     r"^\s*(?:\[181001\]|model (?:call|invoke) failed[:,]|模型调用失败[：:])", value, re.I,
                 ):
                     continue
-                reason = model_failure_summary(value)
+                reason = _extract_provider_error_message(value) or model_failure_summary(value)
                 if reason:
                     message = reason
                     break
+        elif isinstance(message, str) and _MODEL_FAILURE_PREFIX_RE.match(message) and _ERROR_BODY_RE.search(message):
+            # The round failure path carries the whole wrapped provider text
+            # verbatim (SDK body included). Surface the provider's own readable
+            # message from the embedded body; when the body exists but cannot
+            # be parsed, degrade to the one-line summary. Texts without a body
+            # keep the original prefix intact — the frontend keys display
+            # decisions (e.g. the model output limit notice) on it. The error
+            # is never dropped either way.
+            extracted = _extract_provider_error_message(message)
+            message = extracted or model_failure_summary(message) or message
         return {
             "event_type": ERROR_EVENT_TYPE,
             "code": fields.get("code", "execution_error"),
