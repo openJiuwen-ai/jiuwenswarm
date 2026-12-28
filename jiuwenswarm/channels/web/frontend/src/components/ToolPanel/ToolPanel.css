@@ -343,9 +343,9 @@ details[open] > .organization-tree__row > .organization-tree__chevron { transfor
   max-height: calc(100vh - 68px - 32px);
   overflow-y: auto;
   scrollbar-gutter: stable;
-  border-left: 1px solid var(--color-border-default, rgb(240, 240, 240));
+  border-left: 1px solid var(--color-border-default);
   border-radius: 16px;
-  box-shadow: 0 2px 16px 0 rgba(0, 0, 0, 0.08);
+  box-shadow: var(--effect-shadow-md);
   z-index: 30;
   isolation: isolate;
 }
@@ -363,7 +363,7 @@ details[open] > .organization-tree__row > .organization-tree__chevron { transfor
 }
 
 .tool-panel-floating > .tool-panel-collapsed-content > div:not(:last-child) {
-  border-bottom: 1px solid var(--color-tool-panel-divider, var(--color-border-default));
+  border-bottom: 1px solid var(--color-border-card, var(--color-border-default));
 }
 
 .toolpanel-status-card:hover {

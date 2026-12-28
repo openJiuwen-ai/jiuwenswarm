@@ -69,7 +69,7 @@ export function UploadSkillModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <button
         type="button"
-        className="absolute inset-0 bg-black/60"
+        className="absolute inset-0 bg-backdrop-strong"
         onClick={onClose}
         aria-label={t('skills.uploadSkillModal.cancel')}
       />
@@ -88,7 +88,7 @@ export function UploadSkillModal({
         {/* 提示行 */}
         <div className="px-6 pt-4">
           <div
-            className="flex items-start gap-1.5 rounded-[8px] px-4 py-2 text-xs text-text bg-[var(--color-skill-notice-surface)]"
+            className="flex items-start gap-1.5 rounded-[8px] px-4 py-2 text-xs text-text bg-[var(--color-tag-info-surface)]"
             style={{ width: '502px' }}
           >
             <TipIcon className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -115,7 +115,7 @@ export function UploadSkillModal({
               setUploadSkillFile(file);
             }}
             className={
-              `${SKILL_UPLOAD_DROP_ZONE_CLASS} flex flex-col items-center justify-center gap-2 rounded-[12px] border border-dashed border-border cursor-pointer bg-[var(--color-skill-dropzone-surface)] hover:bg-[var(--color-skill-dropzone-hover-surface)]`
+              `${SKILL_UPLOAD_DROP_ZONE_CLASS} flex flex-col items-center justify-center gap-2 rounded-[12px] border border-dashed border-border cursor-pointer bg-[var(--color-skill-dropzone-surface)] hover:bg-[var(--color-surface-hover)]`
             }
             style={{ width: '502px', height: '160px' }}
           >

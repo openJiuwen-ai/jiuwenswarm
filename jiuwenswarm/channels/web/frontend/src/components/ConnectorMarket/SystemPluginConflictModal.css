@@ -12,7 +12,7 @@
   display: grid;
   place-items: center;
   padding: 24px;
-  background: var(--color-overlay-cron-dialog);
+  background: var(--color-backdrop);
 }
 
 .system-conflict-overlay:not([open]) {
@@ -33,7 +33,7 @@
   border: 1px solid var(--color-border-default);
   border-radius: 18px;
   background: var(--color-surface-elevated);
-  box-shadow: var(--effect-chat-modal-shadow);
+  box-shadow: var(--effect-modal-shadow);
   color: var(--color-text-primary);
   overflow-wrap: anywhere;
 }

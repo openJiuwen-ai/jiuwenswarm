@@ -66,7 +66,7 @@
 }
 
 .app-market-detail__label {
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary-on-muted);
   font-size: 12px;
   line-height: 18px;
 }
@@ -401,7 +401,7 @@
 
 .app-market-resources {
   margin-left: auto;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary-on-muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -422,7 +422,7 @@
 .app-market-usage-low { color: var(--color-feedback-success); }
 .app-market-usage-medium { color: var(--color-feedback-warning); }
 .app-market-usage-high { color: var(--color-feedback-danger); }
-.app-market-usage-unknown { color: var(--color-text-muted); }
+.app-market-usage-unknown { color: var(--color-text-secondary-on-muted); }
 
 /* The editor session header shares its row with the right panel's tab bar. Once
    the panel is widened the chat column can no longer fit the labelled action, so

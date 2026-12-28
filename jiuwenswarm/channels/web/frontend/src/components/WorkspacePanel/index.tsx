@@ -580,7 +580,7 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
     <>
       {expandOpen ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-backdrop-strong"
           onClick={() => {
             if (!expandBusy) setExpandOpen(false);
           }}
@@ -673,7 +673,7 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
       ) : null}
       {expandSuccessOpen ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-backdrop-strong"
           onClick={() => setExpandSuccessOpen(false)}
         >
           <div

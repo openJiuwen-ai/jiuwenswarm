@@ -412,7 +412,7 @@ export function FileViewer({ filePath, fileName, reloadNonce = 0 }: FileViewerPr
                   <>
                     {renderGroup('进行中', inProgress, 'text-accent', '▶')}
                     {renderGroup('待处理', pending, 'text-text-muted', '○')}
-                    {renderGroup('已完成', completed, 'text-green-600', '✓')}
+                    {renderGroup('已完成', completed, 'text-ok', '✓')}
                     {renderGroup('已取消', cancelled, 'text-danger', '×')}
                   </>
                 );

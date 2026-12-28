@@ -21,6 +21,7 @@ function translucentColor(token) {
 
 /** @type {import('tailwindcss').Config} */
 export default {
+  darkMode: ['selector', '[data-color-mode="dark"]'],
   content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
   theme: {
     extend: {
@@ -36,7 +37,6 @@ export default {
         },
         card: {
           DEFAULT: color('--color-surface-card'),
-          foreground: color('--color-text-card'),
         },
         panel: {
           DEFAULT: color('--color-surface-panel'),
@@ -64,7 +64,7 @@ export default {
         accent: {
           DEFAULT: color('--color-action-primary'),
           hover: color('--color-action-primary-hover'),
-          subtle: color('--color-action-primary-subtle'),
+          subtle: translucentColor('--color-action-primary-subtle'),
           foreground: color('--color-action-primary-text'),
         },
         secondary: {
@@ -79,48 +79,68 @@ export default {
           'emphasis-foreground': color('--color-control-emphasis-text'),
           'emphasis-hover': color('--color-control-emphasis-hover'),
           'emphasis-hover-strong': color('--color-control-emphasis-hover-strong'),
-          ring: color('--color-control-ring'),
+          ring: translucentColor('--color-control-ring'),
         },
         // Semantic colors
         ok: {
           DEFAULT: color('--color-feedback-success'),
-          subtle: color('--color-feedback-success-subtle'),
+          subtle: translucentColor('--color-feedback-success-subtle'),
         },
         warn: {
           DEFAULT: color('--color-feedback-warning'),
-          subtle: color('--color-feedback-warning-subtle'),
+          subtle: translucentColor('--color-feedback-warning-subtle'),
         },
         danger: {
           DEFAULT: color('--color-feedback-danger'),
-          subtle: color('--color-feedback-danger-subtle'),
+          subtle: translucentColor('--color-feedback-danger-subtle'),
         },
         info: color('--color-feedback-info'),
+        backdrop: {
+          DEFAULT: translucentColor('--color-backdrop'),
+          strong: translucentColor('--color-backdrop-strong'),
+        },
+        team: {
+          paused: color('--color-team-status-paused'),
+          verify: color('--color-team-status-verify'),
+          dormant: color('--color-team-status-dormant'),
+          subworkflow: color('--color-tag-team-text'),
+        },
         cron: {
           running: color('--color-cron-running'),
-          action: color('--color-cron-action'),
+          action: color('--color-control-emphasis'),
           'action-hover': color('--color-cron-action-hover'),
           'action-foreground': color('--color-cron-action-foreground'),
           'action-link': color('--color-cron-action-link'),
-          'auto-managed-surface': color('--color-cron-auto-managed-surface'),
-          'auto-managed-text': color('--color-cron-auto-managed-text'),
           'table-header-surface': color('--color-cron-table-header-surface'),
         },
         connector: {
-          'tag-surface': color('--color-tag-surface'),
           'tool-icon-surface': color('--color-connector-tool-icon-surface'),
           'tool-icon-border': color('--color-connector-tool-icon-border'),
-          'add-hover-surface': color('--color-connector-add-hover-surface'),
+          'add-hover-surface': translucentColor('--color-feedback-info-subtle'),
           'json-paste-surface': color('--color-connector-json-paste-surface'),
         },
         overlay: {
-          'cron-dialog': color('--color-overlay-cron-dialog'),
-          'cron-drawer': color('--color-overlay-cron-drawer'),
+          'cron-dialog': translucentColor('--color-backdrop'),
+          'cron-drawer': translucentColor('--color-backdrop'),
         },
         muted: {
           DEFAULT: color('--color-text-secondary'),
           foreground: color('--color-text-secondary'),
           strong: color('--color-text-tertiary'),
         },
+      },
+      textColor: {
+        'tag-success': 'var(--color-tag-success-text)',
+        'tag-danger': 'var(--color-tag-danger-text)',
+        'tag-warning': 'var(--color-tag-warning-text)',
+        'tag-info': 'var(--color-tag-info-text)',
+        'secondary-on-muted': 'var(--color-text-secondary-on-muted)',
+      },
+      backgroundColor: {
+        'tag-info': 'var(--color-tag-info-surface)',
+      },
+      borderColor: {
+        'border-hover-strong': 'var(--color-border-hover-strong)',
       },
       fontFamily: {
         body: ['var(--font-body)'],
@@ -163,7 +183,6 @@ export default {
         md: 'var(--effect-shadow-md)',
         lg: 'var(--effect-shadow-lg)',
         xl: 'var(--effect-shadow-xl)',
-        glow: 'var(--effect-shadow-glow)',
         focus: 'var(--effect-focus-ring)',
       },
       animation: {
