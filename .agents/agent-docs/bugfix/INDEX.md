@@ -580,6 +580,7 @@ generated: true
 | [B_20261216_1506_skill-detail-limit](jiuwenswarm/server/runtime/marketplace/B_20261216_1506_skill-detail-limit.md) | B | Skill 发布时缺少 SkillHub 具体上传错误的中英文提示 | waunlee | 无独立 D：发布记录新增可选的错误原因和参数，复用现有发布流程与网页语言包。 |
 | [B_20261217_1343_jiuwenmate-placeholder-model-hint](B_20261217_1343_jiuwenmate-placeholder-model-hint.md) | B | 小九模型选择器静默丢弃未生效模型连接（占位 api_key 命中黑名单无引导） | ZHANgPP_ | 无独立 D：目录静默过滤契约（holes 保位 + name#index 寻址）不变的局部修复，仅透出被丢弃条目。 |
 | [B_20261225_1700_enterprise-preset-name-conflict](jiuwenswarm/server/runtime/mcp/B_20261225_1700_enterprise-preset-name-conflict.md) | B | 企业版预置连接器与广场/自定义同名后运行时身份冲突 | meizi6 | 无独立 D：依据企业连接器整体设计中运行时身份为 mcp.servers[].name 的约定，以及 GitCode issue 8876 的已确认处理规则；无独立 D 文档。 |
+| [B_20261228_1749_enterprise-expert-chat-create-skill](jiuwenswarm/channels/web/frontend/B_20261228_1749_enterprise-expert-chat-create-skill.md) | B | 企业版聊天创建专家预选了不存在的内置总目录技能 | whds5279 | 无独立 D：前端入口预选技能与会话模式的局部修复，无独立设计。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src"></a>
 

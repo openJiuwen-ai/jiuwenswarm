@@ -53,6 +53,7 @@ import { reenterJiuwenMate } from './features/jiuwenmate/publicNav';
 import type { JiuwenMateExistingPage } from './features/jiuwenmate/types';
 import { SkillPanel } from './components/SkillPanel';
 import { AgentManagementPanel } from './components/AgentManagementPanel';
+import { resolveChatCreateSkill } from './features/agentManagement/port';
 import { WorkspacePanel } from './components/WorkspacePanel/index';
 import { ApprovalsPanel } from './components/ApprovalsPanel/index';
 import { useWorkspaceQuotaEnabled } from './features/workspace/useWorkspaceQuotaEnabled';
@@ -6449,11 +6450,12 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
               onUseGroupPrompt={handleUseGroupPrompt}
               onCreateViaChat={() => requestSessionNavigation('new', {
                 initialInputValue: t('agentManagement.actions.createViaChatPrompt'),
-                initialSelectedSkills: ['workswarm-builtin'],
+                initialSelectedSkills: [resolveChatCreateSkill('agent', isEnterprise())],
+                forceMode: 'agent',
               })}
               onCreateGroupViaChat={() => requestSessionNavigation('new', {
                 initialInputValue: t('agentManagement.group.actions.createViaChatPrompt'),
-                initialSelectedSkills: ['workswarm-builtin'],
+                initialSelectedSkills: [resolveChatCreateSkill('group', isEnterprise())],
                 forceMode: 'agent',
               })}
               navigationRequest={agentManagementNavigationRequest}
