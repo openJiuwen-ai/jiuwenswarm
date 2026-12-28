@@ -280,7 +280,8 @@ import { actionKey } from './features/a2ui/actionDefaults';
 import { submitForTurn, syncSubmissionTurns } from './features/a2ui/submission';
 import { setMcpAppMessageHandler } from './features/mcpApps/mcpAppContext';
 import { executeDesktopSave } from './utils/desktopSave';
-import { restoreSessionEquipment, shouldApplyEquipmentSnapshot } from './utils/enabledExtensions';
+import { pruneEnabledExtensions, restoreSessionEquipment, shouldApplyEquipmentSnapshot } from './utils/enabledExtensions';
+import { useConnectorStore } from './stores/connectorStore';
 import { generateUuidV4 } from './utils/uuid';
 import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
 import { enabledApplicationPlugins } from './applicationPlugins/manifest';
@@ -2529,7 +2530,11 @@ function AppContent({
           turnStartedSinceRequest: !snapshotMatchesCurrentTurn,
           extensionsHydrated: localExtensionsHydrated,
         })) {
-          restoreSessionEquipment(targetSessionId, session.session_equipment);
+          restoreSessionEquipment(
+            targetSessionId,
+            session.session_equipment,
+            isEnterprise() ? { retainMcps: true } : undefined,
+          );
         }
       }
       if (sessionIdRef.current === targetSessionId) {
@@ -4289,6 +4294,14 @@ function AppContent({
     setActiveNav('chat');
     requestComposerFocus();
   }, [disposeInFlightHistoryHandles, mode, navigate, requestComposerFocus, setCurrentSession, setSelectedProject]);
+
+  useEffect(() => {
+    if (!isEnterprise() || sessionId !== NEW_CONVERSATION_ID) return;
+    const silent = useConnectorStore.getState().myConnectors.length > 0;
+    void useConnectorStore.getState().loadList('local', { silent }).then(() => {
+      pruneEnabledExtensions(NEW_CONVERSATION_ID);
+    });
+  }, [sessionId]);
 
   // 监听从 SkillPanel 发来的"新建会话并插入技能"事件
   useEffect(() => {
