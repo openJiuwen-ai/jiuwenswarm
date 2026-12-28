@@ -405,8 +405,11 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [D-20261228-1456-audit-jsonl-rotation](designs/active/D-20261228-1456-audit-jsonl-rotation/design.md) | D | 智能审批持久审计日志的安全轮转 | nypdmax | — |
 | [F_20261223_2008_trusted-intent-limits](features/F_20261223_2008_trusted-intent-limits.md) | F | 扩大智能审批单轮可信指令窗口 | nypdmax | 无独立 D：沿用根上下文和已安装的自动审批策略，直接落实已确认的容量调整。 |
+| [F_20261228_1512_audit-jsonl-rotation](features/F_20261228_1512_audit-jsonl-rotation.md) | F | 智能审批持久审计日志轮转 | nypdmax | [D-20261228-1456-audit-jsonl-rotation](designs/active/D-20261228-1456-audit-jsonl-rotation/design.md) |
 | [S_01_trusted-intent-limits](specs/jiuwenswarm/agents/harness/common/rails/permissions/S_01_trusted-intent-limits.md) | S | 智能审批可信指令上限 | nypdmax | — |
+| [S_02_persistent-audit-rotation](specs/jiuwenswarm/agents/harness/common/rails/permissions/S_02_persistent-audit-rotation.md) | S | 智能审批持久审计的轮转与隐私 | nypdmax | — |
 
 <a id="module-jiuwenswarm-agents-harness-common-rails-project_memory"></a>
 
@@ -771,6 +774,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [D-20261103-1123-builtin-skill-catalog](designs/active/D-20261103-1123-builtin-skill-catalog/design.md) | D | 内置 Skill 总目录与按需加载设计方案 | kdgmpw | — |
+| [D-20261228-1456-audit-jsonl-rotation](designs/active/D-20261228-1456-audit-jsonl-rotation/design.md) | D | 智能审批持久审计日志的安全轮转 | nypdmax | — |
 | [F_20261103_1149_builtin-skill-catalog](features/builtin-skill-catalog.md) | F | 内置能力总目录实施记录 | kdgmpw | [D-20261103-1123-builtin-skill-catalog](designs/active/D-20261103-1123-builtin-skill-catalog/design.md) |
 | [F_20261110_1438_opencode-go-provider](features/F_20261110_1438_opencode-go-provider.md) | F | 新增 opencode-go 模型供应商 | wang_njust_608 | 无独立 D：需求与方案由本地 Spec Kit 资产 specs/001-opencode-go-provider/ 承载（spec/plan/tasks，仅本地保留、不入库），未另建 .agents/agent-docs 下的 D 编号；上游供应商预设归 agent-gateway 仓。 |
 | [F_20261110_2026_affinity-settings](features/F_20261110_2026_affinity-settings.md) | F | 实验功能算力亲和开关与自定义模型能力接入 | MengHan18 | 无独立 D：外部初始方案为 docs_HM_kvc/E前端开关打开/01 和 02；全局准入和交互按用户确认的 04 小白版文档替代，无仓库内 D 标识。 |
@@ -787,6 +791,7 @@ generated: true
 | [F_20261213_1744_first-turn-attribution](features/F_20261213_1744_first-turn-attribution.md) | F | 首轮配置复用、无项目目录扫描和性能归因 | kdgmpw | 无独立 D：按用户提供的分段归因方案直接实施，延续 F_20261212_1411_first-turn-performance，保留权限、检查点和框架装配顺序。 |
 | [F_20261214_2023_normal-evaluation](features/F_20261214_2023_normal-evaluation.md) | F | Normal 一次性评测与并发开销优化 | kdgmpw | 无独立 D：用户明确要求在现有评测开关下实现一次性 Normal 会话，沿用已实测的优化方案。 |
 | [F_20261226_2215_agentos-mcp-truststore](features/F_20261226_2215_agentos-mcp-truststore.md) | F | AgentOS 使用系统信任库校验远程 MCP 服务 | kdgmpw | 无独立 D：按用户确认的方案接入 agent-core 的系统信任库能力。 |
+| [F_20261228_1512_audit-jsonl-rotation](features/F_20261228_1512_audit-jsonl-rotation.md) | F | 智能审批持久审计日志轮转 | nypdmax | [D-20261228-1456-audit-jsonl-rotation](designs/active/D-20261228-1456-audit-jsonl-rotation/design.md) |
 | [B_20261103_1636_builtin-catalog-upgrade](bugfix/jiuwenswarm/server/runtime/skill/builtin-catalog-upgrade.md) | B | 旧内置技能未归一与应用市场入口不明显 | kdgmpw | [D-20261103-1123-builtin-skill-catalog](designs/active/D-20261103-1123-builtin-skill-catalog/design.md) |
 | [B_20261112_1716_affinity-status-read](bugfix/jiuwenswarm/server/control/B_20261112_1716_affinity-status-read.md) | B | 控制面遗漏亲和状态导致开关与说明不一致 | MengHan18 | 无独立 D：修复 F_20261110_2026_affinity-settings 的读入口遗漏及用户反馈的开启交互。 |
 | [B_20261112_2025_permission-profile-refresh](bugfix/jiuwenswarm/server/B_20261112_2025_permission-profile-refresh.md) | B | 刷新后智能审批档位错误回显为默认权限 | nypdmax | 无独立 D：补齐既有 config.get/config.set 权限档位回显契约，无独立设计；审批决策与持久化格式不变。 |
@@ -814,6 +819,7 @@ generated: true
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
 | [S_01_rea-macos-hopper-configuration](specs/jiuwenswarm/common/S_01_rea-macos-hopper-configuration.md) | S | macOS Hopper 手动配置规约 | xiaotian077 | — |
 | [S_02_mcp-agentos-tls](specs/jiuwenswarm/common/S_02_mcp-agentos-tls.md) | S | AgentOS 远程 MCP 证书策略 | kdgmpw | — |
+| [S_02_persistent-audit-rotation](specs/jiuwenswarm/agents/harness/common/rails/permissions/S_02_persistent-audit-rotation.md) | S | 智能审批持久审计的轮转与隐私 | nypdmax | — |
 | [S_04_workspace-secrets](specs/jiuwenswarm/server/runtime/S_04_workspace-secrets.md) | S | 发布密钥与 MCP 凭据存储契约 | kdgmpw | — |
 | [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
 

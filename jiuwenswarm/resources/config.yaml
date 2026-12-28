@@ -1398,7 +1398,7 @@ permissions:
     reviewer_timeout_ms: 200000
     # 内置 OpenAI 兼容 Chat 默认请求 JSON 模式。设为 prompt 可关闭这一默认行为。
     reviewer_output_format: json_object
-    # 是否额外写入 permission_audit/auto_permission.jsonl。该文件不自动轮转。
+    # 是否将脱敏审批记录另存到 permission_audit/auto_permission.jsonl。每个文件上限 20 MiB，自动轮转，最多保留 20 个备份。
     persistent_audit_enabled: false
     # 单次 send_file_to_user 可自动批准的文件数上限。超限时整批不能自动放行。
     bounded_write_max_files: 3
