@@ -354,9 +354,10 @@ class LiteSandboxEngine:
                 )
             finally:
                 mount_cancel.cancel()
+                if not mount_task.done():
+                    self._pending_mounts.add(mount_task)
+                    mount_task.add_done_callback(self._reap_pending_mount)
             if not mount_task.done():
-                self._pending_mounts.add(mount_task)
-                mount_task.add_done_callback(self._reap_pending_mount)
                 if stop.is_set():
                     return RunResult(run_id, "cancelled")
                 now = time.monotonic()
