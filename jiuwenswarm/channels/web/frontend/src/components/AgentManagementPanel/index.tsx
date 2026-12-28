@@ -241,8 +241,8 @@ function getFriendlyErrorMessage(
   if (/^file too large:/i.test(normalizedMessage)) {
     return translate('agentManagement.files.fileTooLarge');
   }
-  if (/^file not previewable:/i.test(normalizedMessage)) {
-    return translate('agentManagement.files.notPreviewable');
+  if (/^file not visible:/i.test(normalizedMessage)) {
+    return translate('agentManagement.files.fileUnavailable');
   }
   const connector = /^connector not connected:\s*(.+)$/i.exec(normalizedMessage)?.[1];
   if (connector) return translate('agentManagement.states.connectorUnavailableNamed', { connector });

@@ -4304,9 +4304,10 @@ def _decode_text_for_redaction(rel: str, data: bytes) -> str | None:
     for bom, encoding in _TEXT_BOMS:
         if data.startswith(bom):
             try:
-                return data.decode(encoding)
-            except UnicodeDecodeError as exc:
-                raise ValueError(f"invalid text encoding: {rel}") from exc
+                text = data.decode(encoding)
+            except UnicodeDecodeError:
+                return None
+            return text if _text_looks_readable(text) else None
     if b"\x00" in data:
         return _decode_utf16_without_bom(data)
     if _has_control_bytes(data):
@@ -4348,7 +4349,7 @@ def _read_previewable_file_from_zip(
 ) -> dict:
     rel = str(rel_path or "").strip().replace("\\", "/")
     if not _is_visible_package_path(rel):
-        raise ValueError(f"file not previewable: {rel}")
+        raise ValueError(f"file not visible: {rel}")
     relative = PurePosixPath(rel)
     if relative.is_absolute() or ".." in relative.parts or not relative.parts:
         raise ValueError(f"path escapes package: {rel}")
@@ -4505,7 +4506,7 @@ def _read_previewable_file(pkg_dir: Path, rel_path: str) -> dict:
     """Read one visible package file: previewable files as text, others as a download URL."""
     rel = str(rel_path or "").strip().replace("\\", "/")
     if not _is_visible_package_path(rel):
-        raise ValueError(f"file not previewable: {rel}")
+        raise ValueError(f"file not visible: {rel}")
     full_path = _reject_preview_path_symlink(pkg_dir, rel)
     size = full_path.stat().st_size
     if not _is_previewable_file(rel):

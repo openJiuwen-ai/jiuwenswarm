@@ -98,7 +98,7 @@ async def read_system_plugin_file(
 
     rel = str(path or "").strip().replace("\\", "/")
     if not _is_visible_package_path(rel):
-        raise ValueError(f"file not previewable: {rel}")
+        raise ValueError(f"file not visible: {rel}")
     if rel.lower().endswith(".pdf"):
         return await _read_system_plugin_archive_file(detail, rel)
     payload = await _version_files(detail, with_content=rel)
