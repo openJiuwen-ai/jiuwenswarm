@@ -79,11 +79,25 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
     bridge = WorkerGatewayBridge(holder)
     beat = LoopBeat()
     dispatcher = WorkerDispatcher(bridge, beat=beat)
+    loaded: dict[str, Any] = {"runtime": None}
+    start_notified = False
 
     async def mark_ready() -> None:
+        nonlocal start_notified
         if before_admission is not None:
             dispatcher.idle_maintenance = before_admission()
         await dispatcher.mark_ready()
+        if start_notified or dispatcher.shutdown_requested:
+            return
+
+        from jiuwenswarm.server.worker.runtime_host import WorkerRuntime
+
+        runtime = loaded["runtime"]
+        if isinstance(runtime, WorkerRuntime) and not runtime.stop_event.is_set():
+            from jiuwenswarm.extensions_v2.assembly import notify_server_start
+
+            start_notified = True
+            runtime.spawn(notify_server_start(), name="server-start")
 
     signals = RuntimeSignalSink(holder, on_ready=mark_ready)
     server = session_source
@@ -99,7 +113,6 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
         clock = trace_state.get("clock")
         if clock is not None:
             clock.mark("ipc_listening")
-    loaded: dict[str, Any] = {"runtime": None}
     runtime_task: asyncio.Task | None = None
     beat_task = asyncio.create_task(_beat_loop(beat), name="worker-loop-beat")
     instance = bridge.events.instance
