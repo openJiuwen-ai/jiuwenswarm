@@ -1068,6 +1068,10 @@ def _write_config_atomic(
                 gid = previous.st_gid if previous is not None else owner_gid
                 if uid is not None and gid is not None:
                     os.fchown(handle.fileno(), int(uid), int(gid))
+            # Flush the Python user-space buffer to the kernel before fsync;
+            # otherwise small writes remain buffered and fsync persists an
+            # empty/truncated temp file.
+            handle.flush()
             os.fsync(handle.fileno())
         _replace_with_retry(Path(tmp_path), config_path)
         tmp_path = ""
