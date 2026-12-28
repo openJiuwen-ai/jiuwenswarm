@@ -1236,16 +1236,6 @@ class TeamManager:
         if not has_binding:
             self._apply_session_scoped_team_name(spec, session_id=session_id)
         self.apply_team_plan_mode(spec, request_metadata=request_metadata)
-        enrich_team_spec_for_swarm(
-            spec,
-            session_id=session_id,
-            mode=mode,
-            project_dir=project_dir,
-            request_id=request_id,
-            channel_id=channel_id,
-            request_metadata=request_metadata,
-            config_base=runtime_config,
-        )
         if swarmflow_config is not None:
             # Apply only keys present on the session overlay. Missing keys keep
             # whatever ``config_loader`` already put on the team template
@@ -1273,6 +1263,17 @@ class TeamManager:
                         spec.worktree = spec.worktree.model_copy(update={"enabled": True})
                 elif worktree_flag is False:
                     spec.worktree = None
+        # Resolve session worktree overrides before computing member sandbox mounts.
+        enrich_team_spec_for_swarm(
+            spec,
+            session_id=session_id,
+            mode=mode,
+            project_dir=project_dir,
+            request_id=request_id,
+            channel_id=channel_id,
+            request_metadata=request_metadata,
+            config_base=runtime_config,
+        )
         return spec
 
     @staticmethod
