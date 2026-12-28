@@ -179,7 +179,7 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
         ) or "server_id_scope" in value
         if is_mcp_server_entry:
             return {
-                k: (v if k in mcp_credential_keys else resolve_env_vars(v, field_path=(*path, str(k))))
+                k: (deepcopy(v) if k in mcp_credential_keys else resolve_env_vars(v, field_path=(*path, str(k))))
                 for k, v in value.items()
             }
         if path in (("sandbox",), ("gateway", "adx", "builtin_launch")) and "image_env" in value:
@@ -276,12 +276,21 @@ def _normalize_config(config: dict[str, Any] | None) -> None:
             _ch_conf["send_file_allowed"] = True
 
 
+@dataclass
+class _ParsedYaml:
+    """Parsed YAML; ``facts`` are derived from it on first use and stay valid while the file keeps ``stamp``."""
+
+    stamp: tuple[int, int]
+    tree: dict[str, Any]
+    facts: tuple[tuple[str, ...], bool] | None = None
+
+
 # Parsed YAML per file path, keyed on the file's identity so an edit — by this
 # process or any other — invalidates it. Resolved snapshots additionally carry
 # the values of referenced environment variables and crypto-provider identity.
 # Runtime model overrides and AgentOS deployment defaults are applied afresh
 # after that cache, and callers always receive independent mutable snapshots.
-_YAML_PARSE_CACHE: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+_YAML_PARSE_CACHE: dict[str, _ParsedYaml] = {}
 _YAML_PARSE_CACHE_LOCK = threading.Lock()
 
 
@@ -330,6 +339,14 @@ def _has_credential_env_refs(names: Iterable[str]) -> bool:
     return any("api_key" in name.lower() or "token" in name.lower() for name in names)
 
 
+def _yaml_facts(tree: dict[str, Any]) -> tuple[tuple[str, ...], bool]:
+    """Environment names and live credential references of a parsed file."""
+    return (
+        tuple(sorted(_config_env_names(tree))),
+        _contains_exec_reference(tree),
+    )
+
+
 def _resolved_config() -> dict[str, Any]:
     """Cache normalization, while every caller retains its own mutable snapshot."""
     path = Path(get_config_file())
@@ -340,21 +357,37 @@ def _resolved_config() -> dict[str, Any]:
         cached = _RESOLVED_CONFIG_CACHE.get(key)
         parsed = _YAML_PARSE_CACHE.get(key)
     if cached is not None and parsed is not None and stamp is not None:
-        current_file = cached.stamp == stamp == parsed[0]
+        current_file = cached.stamp == stamp == parsed.stamp
         current_readers = cached.crypto_provider is provider and cached.reader is reader
         reusable_snapshot = (
             current_file and current_readers and not _has_credential_env_refs(cached.names)
         )
         if reusable_snapshot and cached.values == tuple(os.getenv(name) for name in cached.names):
             return deepcopy(cached.config)
-    base = reader(path)
-    names = tuple(sorted(_config_env_names(base)))
+    # resolve_env_vars builds a fresh tree and never writes to its input, so the
+    # cached parse is read in place; a replaced reader owns whatever it returns.
+    borrow = stamp is not None and reader is _YAML_PARSE_READER
+    if borrow and (parsed is None or parsed.stamp != stamp):
+        reader(path)
+        with _YAML_PARSE_CACHE_LOCK:
+            parsed = _YAML_PARSE_CACHE.get(key)
+        borrow = parsed is not None and parsed.stamp == stamp
+    if borrow:
+        base = parsed.tree
+        if parsed.facts is None:
+            with _YAML_PARSE_CACHE_LOCK:
+                parsed.facts = _yaml_facts(base)
+        facts = parsed.facts
+    else:
+        base = reader(path)
+        facts = _yaml_facts(base)
+    names, has_exec_ref = facts
     values = tuple(os.getenv(name) for name in names)
     resolved = resolve_env_vars(base)
     _normalize_config(resolved)
     # Credential resolvers and crypto extensions can recover without any YAML,
     # environment or bridge identity change. Reuse only their parsed YAML.
-    live_credentials = _contains_exec_reference(base) or _has_credential_env_refs(names)
+    live_credentials = has_exec_ref or _has_credential_env_refs(names)
     if stamp is not None and not live_credentials and _yaml_file_stamp(path) == stamp:
         if (values == tuple(os.getenv(name) for name in names)
                 and get_crypto_provider() is provider and _read_with_retry is reader):
@@ -403,8 +436,8 @@ def _read_with_retry(filepath: Path, max_attempts: int = 3) -> dict[str, Any]:
     if stamp is not None:
         with _YAML_PARSE_CACHE_LOCK:
             cached = _YAML_PARSE_CACHE.get(cache_key)
-        if cached is not None and cached[0] == stamp:
-            return deepcopy(cached[1])
+        if cached is not None and cached.stamp == stamp:
+            return deepcopy(cached.tree)
 
     for attempt in range(max_attempts):
         try:
@@ -414,7 +447,7 @@ def _read_with_retry(filepath: Path, max_attempts: int = 3) -> dict[str, Any]:
                 parsed = safe_yaml_load(f) or {}
             if stamp is not None:
                 with _YAML_PARSE_CACHE_LOCK:
-                    _YAML_PARSE_CACHE[cache_key] = (stamp, deepcopy(parsed))
+                    _YAML_PARSE_CACHE[cache_key] = _ParsedYaml(stamp, deepcopy(parsed))
             return parsed
         except yaml.YAMLError:
             if attempt < max_attempts - 1:
@@ -422,6 +455,10 @@ def _read_with_retry(filepath: Path, max_attempts: int = 3) -> dict[str, Any]:
                 continue
             raise
     return {}
+
+
+# The reader that fills ``_YAML_PARSE_CACHE``; tests may replace the module attribute.
+_YAML_PARSE_READER = _read_with_retry
 
 
 _CONFIG_WARMED = threading.Event()
