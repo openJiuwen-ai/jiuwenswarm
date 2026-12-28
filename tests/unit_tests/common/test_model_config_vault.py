@@ -470,6 +470,32 @@ def _fsync_fail_for(predicate):
     return _fake
 
 
+@pytest.mark.parametrize("payload_size", [128, 16 * 1024])
+def test_fsync_sees_flushed_complete_config(tmp_path, monkeypatch, payload_size) -> None:
+    path, old = _config(tmp_path)
+    comment = "#" + "x" * payload_size + "\n"
+    new = "models:\n  agentos: []\n" + comment
+    assert len(new.encode("utf-8")) > payload_size
+    observed: list[bytes] = []
+    real_fsync = os.fsync
+
+    def _spy(fd):
+        try:
+            target = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            target = ""
+        if ".atomic-" in target:
+            with open(target, "rb") as snapshot:
+                observed.append(snapshot.read())
+        return real_fsync(fd)
+
+    monkeypatch.setattr(sg.os, "fsync", _spy)
+    result = _apply(tmp_path, path, old, new, [_ops_set("mdl_a", "sk-a")])
+    assert result["ok"] is True
+    assert observed == [new.encode("utf-8")]
+    assert path.read_text(encoding="utf-8") == new
+
+
 def test_pre_commit_fsync_failure_rolls_back_vault(tmp_path, monkeypatch) -> None:
     path, old = _config(tmp_path)
     new = "models:\n  agentos: []\n# pre-commit\n"
