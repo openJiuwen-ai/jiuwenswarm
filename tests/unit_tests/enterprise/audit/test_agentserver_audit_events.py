@@ -6,6 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.file_store import (
+    FileSkillGrantStore,
+    bind_session_file_context,
+    clear_session_file_context,
+)
 from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import (
     SkillAuthorizationRail,
 )
@@ -19,7 +24,38 @@ from openjiuwen.harness.rails.skills.skill_authorization_rail import (
 )
 from openjiuwen.harness.security.skill_authorization.grant_store import (
     get_skill_authorization_generation,
+    peek_skill_grant_store,
+    set_skill_grant_store,
 )
+
+
+@pytest.fixture(autouse=True)
+def isolated_skill_authorization(tmp_path, monkeypatch):
+    """Keep the process-wide grant store and session identity off real user state.
+
+    ``get_skill_authorization_generation`` reads the global store, so a
+    ``FileSkillGrantStore`` installed by an earlier test made this module fail
+    with ``AbortError [110600]`` once no session context was bound.
+    """
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization import (
+        file_store,
+    )
+
+    monkeypatch.setattr(file_store, "_WORKER_OWNERS", {})
+    sessions = tmp_path / "sessions"
+    (sessions / "audit-session").mkdir(parents=True)
+    original = peek_skill_grant_store()
+    set_skill_grant_store(
+        FileSkillGrantStore(sessions_root=lambda: sessions, data_root=lambda: tmp_path)
+    )
+    bind_session_file_context("audit-session", sessions)
+    yield
+    clear_session_file_context()
+    file_store._close_worker_locks(remove_files=True)
+    if original is None:
+        set_skill_grant_store(None)
+    else:
+        set_skill_grant_store(original)
 
 
 class _Proc:
