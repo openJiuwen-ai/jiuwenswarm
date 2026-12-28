@@ -196,6 +196,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("skills.get", "GET", "/skills/{name}"),
     ("skills.uninstall", "DELETE", "/skills/{name}"),
     ("skills.toggle", "POST", "/skills/{name}/actions/toggle"),
+    ("skills.rescan", "POST", "/skills/{name}/actions/rescan"),
     ("extensions.list", "GET", "/extensions"),
     ("extensions.import", "POST", "/extensions"),
     ("extensions.delete", "DELETE", "/extensions/{name}"),
