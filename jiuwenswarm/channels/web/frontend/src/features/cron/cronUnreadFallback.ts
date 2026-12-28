@@ -86,7 +86,8 @@ export function shouldSpeakCronFinal(
 ): boolean {
   if (!cronMeta || typeof cronMeta !== 'object') return true;
   if (cronMeta.is_placeholder === true) return false;
-  const status = typeof cronMeta.status === 'string' ? cronMeta.status.trim().toLowerCase() : '';
+  // 归一化写法与上方 shouldMarkCronUnreadFromFinal 对齐：后端 status 恒为字符串。
+  const status = String(cronMeta.status || '').trim().toLowerCase();
   // 与 shouldMarkCronUnreadFromFinal 的终态集合对齐：只有 succeeded 或空 status 值得朗读。
   return status === '' || status === 'succeeded';
 }
