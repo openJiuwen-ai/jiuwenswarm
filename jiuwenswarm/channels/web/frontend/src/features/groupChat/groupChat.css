@@ -239,7 +239,7 @@ button.group-chat-member-row:hover:not(:disabled) { background: var(--color-surf
   border: 1px solid var(--color-border-default);
   border-radius: 10px;
   padding: 6px;
-  background: var(--color-surface-elevated);
+  background: var(--color-surface-popover);
 }
 .group-chat-mention-menu button { width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; padding: 8px 10px; border-radius: 8px; }
 .group-chat-mention-menu button:hover,
@@ -326,7 +326,7 @@ button.group-chat-member-row:hover:not(:disabled) { background: var(--color-surf
 @media (max-width: 760px) {
   .group-chat-workspace { position: relative; }
   .group-chat-workspace .resize-divider { display: none; }
-  .group-chat-panel { position: absolute; inset: 0 0 0 auto; width: min(360px, 100%) !important; z-index: 20; background: var(--color-surface-panel); }
+  .group-chat-panel { position: absolute; inset: 0 0 0 auto; width: min(360px, 100%) !important; z-index: 20; background: var(--color-surface-popover); }
   .group-chat-panel-close { display: inline-flex; }
   .group-chat-panel.is-plugin > header { padding-right: 56px; }
   .group-chat-panel.is-plugin:has(> .group-chat-plugin-body > .webui-iframe > .webui-iframe__controls) > header {

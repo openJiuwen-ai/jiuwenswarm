@@ -416,7 +416,7 @@
   z-index: 1;
   border: 1px solid rgba(var(--color-text-inverse-rgb), 0.16);
   border-radius: var(--radius-sm);
-  background: var(--color-surface-chrome);
+  background: var(--color-surface-popover);
   padding: 6px 8px;
   color: var(--color-text-tertiary);
   font-size: var(--skill-graph-font-size-xs);
@@ -494,7 +494,7 @@
   gap: 8px;
   border: 1px solid rgba(var(--color-text-inverse-rgb), 0.16);
   border-radius: var(--radius-sm);
-  background: var(--color-surface-chrome);
+  background: var(--color-surface-popover);
   padding: 8px 10px;
   color: var(--color-text-primary);
   font-size: var(--skill-graph-font-size-xs);
