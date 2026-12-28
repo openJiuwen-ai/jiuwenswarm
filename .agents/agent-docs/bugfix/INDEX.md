@@ -659,6 +659,7 @@ generated: true
 | [B_20261217_1343_jiuwenmate-placeholder-model-hint](B_20261217_1343_jiuwenmate-placeholder-model-hint.md) | B | 小九模型选择器静默丢弃未生效模型连接（占位 api_key 命中黑名单无引导） | ZHANgPP_ | 无独立 D：目录静默过滤契约（holes 保位 + name#index 寻址）不变的局部修复，仅透出被丢弃条目。 |
 | [B_20261217_2012_expert-plaza-search](jiuwenswarm/channels/web/frontend/B_20261217_2012_expert-plaza-search.md) | B | 专家广场按关键词搜索时混入无关的已安装专家 | dingchi | 无独立 D：修复现有广场搜索与个人目录的展示边界，沿用 agent_templates.list 契约，无独立设计。 |
 | [B_20261225_1700_enterprise-preset-name-conflict](jiuwenswarm/server/runtime/mcp/B_20261225_1700_enterprise-preset-name-conflict.md) | B | 企业版预置连接器与广场/自定义同名后运行时身份冲突 | meizi6 | 无独立 D：依据企业连接器整体设计中运行时身份为 mcp.servers[].name 的约定，以及 GitCode issue 8876 的已确认处理规则；无独立 D 文档。 |
+| [B_20261228_0859_user-plane-file-api-outlets](jiuwenswarm/channels/web/frontend/B_20261228_0859_user-plane-file-api-outlets.md) | B | 企业版 /file-api 其余裸出口未走用户面凭据通道 | xiaozouwyx | 无独立 D：沿用 B_20261224_1746 的 user-plane 凭据通道，仅收编其余裸出口。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src"></a>
 

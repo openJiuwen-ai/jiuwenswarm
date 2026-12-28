@@ -622,6 +622,7 @@ generated: true
 | [S_03_skill-list-page](specs/jiuwenswarm/server/runtime/skill/S_03_skill-list-page.md) | S | 技能列表分页查询规约 | william9200000 | — |
 | [S_06_web-background-notification](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_web-background-notification.md) | S | Web 空闲后台结果接流规约 | dingchi | — |
 | [S_05_agent-group-connector-install](specs/jiuwenswarm/server/runtime/S_05_agent-group-connector-install.md) | S | 专家团导入与连接器安装校验规约 | weichenhao | — |
+| [B_20261228_0859_user-plane-file-api-outlets](bugfix/jiuwenswarm/channels/web/frontend/B_20261228_0859_user-plane-file-api-outlets.md) | B | 企业版 /file-api 其余裸出口未走用户面凭据通道 | xiaozouwyx | 无独立 D：沿用 B_20261224_1746 的 user-plane 凭据通道，仅收编其余裸出口。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-applicationPlugins"></a>
 
