@@ -19,9 +19,6 @@ import logging
 import os
 import re
 import shutil
-import signal
-import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -556,10 +553,7 @@ def _read_asset_scan_section() -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {}
     section = raw.get("asset_scan")
-    if isinstance(section, dict):
-        return section
-    features = raw.get("features")
-    return features["asset_scan"] if isinstance(features, dict) and isinstance(features.get("asset_scan"), dict) else {}
+    return section if isinstance(section, dict) else {}
 
 
 def _env_num(name: str, default: float, cast: Callable[[str], Any], minimum: float) -> Any:
@@ -610,14 +604,8 @@ def resolve_scan_config() -> ScanConfig:
     else:
         requested = agentos
     enabled = bool(requested and agentos)
-    url = str(
-        os.getenv("JIUWENSWARM_SKILLSCAN_URL", "") or os.getenv("SKILLSCAN_URL", "") or section.get("skillscan_url", "")
-    ).strip()
-    token = str(
-        os.getenv("JIUWENSWARM_SKILLSCAN_TOKEN", "")
-        or os.getenv("SKILLSCAN_TOKEN", "")
-        or section.get("skillscan_token", "")
-    ).strip()
+    url = str(os.getenv("JIUWENSWARM_SKILLSCAN_URL", "") or section.get("skillscan_url", "")).strip()
+    token = str(os.getenv("JIUWENSWARM_SKILLSCAN_TOKEN", "") or section.get("skillscan_token", "")).strip()
     retry_base = _env_num("JIUWENSWARM_ASSET_SCAN_RETRY_BASE", DEFAULT_RETRY_BASE_SECONDS, float, 0.01)
     return ScanConfig(
         requested=requested,
@@ -876,12 +864,12 @@ def discover_assets(root: RootSpec) -> list[DiscoveredAsset]:
     return assets
 
 
-# ── Scan channel (REST primary, sanitized CLI fallback) ─────────────────────
+# ── Scan channel (REST) ────────────────────────────────────────────────────
 
 
 @dataclass
 class ScannerOutcome:
-    source: str = "none"  # rest | cli | none
+    source: str = "none"  # rest | none
     payload: dict[str, Any] | None = None
     error: str | None = None
     unavailable: bool = False
@@ -896,105 +884,11 @@ class RestScanError(RuntimeError):
         self.fatal = fatal
 
 
-def _sanitized_env() -> dict[str, str]:
-    keep = {
-        "PATH", "HOME", "USERPROFILE", "LANG", "LC_ALL", "PYTHONPATH", "PYTHONHOME",
-        "VIRTUAL_ENV", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP",
-    }
-    return {key: value for key, value in os.environ.items() if key.upper() in keep}
-
-
-def _extract_zip_to_dir(archive_bytes: bytes, dest: Path) -> None:
-    for rel, data in _zip_members(archive_bytes):
-        target = dest.joinpath(*rel.split("/"))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-
-
 class SkillScanChannel:
-    """REST-first scanner with a capability-probed, sanitized CLI fallback."""
+    """REST scanner client for the deployed skillscan service."""
 
-    def __init__(
-        self,
-        *,
-        http_transport: Any | None = None,
-        cli_probe: Callable[[], bool] | None = None,
-        cli_command: list[str] | None = None,
-        cli_probe_timeout: float = 10.0,
-    ):
+    def __init__(self, *, http_transport: Any | None = None):
         self._http_transport = http_transport
-        self._cli_probe_override = cli_probe
-        self._cli_command_override = cli_command
-        self._cli_probe_timeout = max(0.05, float(cli_probe_timeout))
-        self._cli_probe_cache: tuple[list[str] | None, float] | None = None
-
-    @staticmethod
-    def _spawn_group_kwargs() -> dict[str, Any]:
-        if os.name == "nt":
-            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            return {"creationflags": flags} if flags else {}
-        return {"start_new_session": True}
-
-    @staticmethod
-    async def _terminate_process(proc: Any) -> None:
-        """Terminate the child's process group, escalate to kill, and reap it."""
-        if proc is None:
-            return
-        pid = getattr(proc, "pid", None)
-        posix = os.name != "nt"
-        if proc.returncode is None:
-            signalled = False
-            if posix and pid:
-                try:
-                    os.killpg(int(pid), signal.SIGTERM)
-                    signalled = True
-                except OSError:
-                    pass
-            if not signalled:
-                try:
-                    proc.terminate()
-                except Exception:  # noqa: BLE001
-                    pass
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=1.5)
-            except Exception:  # noqa: BLE001
-                pass
-        killed = False
-        if posix and pid:
-            try:
-                # Always signal the group: grandchildren may outlive the leader.
-                os.killpg(int(pid), signal.SIGKILL)
-                killed = True
-            except OSError:
-                pass
-        elif os.name == "nt" and pid:
-            try:
-                taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
-                subprocess.run(
-                    [taskkill, "/T", "/F", "/PID", str(pid)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=3.0,
-                    check=False,
-                )
-                killed = True
-            except Exception:  # noqa: BLE001
-                pass
-        if proc.returncode is None and not killed:
-            try:
-                proc.kill()
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=2.0)
-        except Exception:  # noqa: BLE001
-            pass
-        transport = getattr(proc, "_transport", None)
-        if transport is not None:
-            try:
-                transport.close()
-            except Exception:  # noqa: BLE001
-                pass
 
     @staticmethod
     def _endpoint(asset: DiscoveredAsset) -> str:
@@ -1073,123 +967,17 @@ class SkillScanChannel:
                 flow_used = str(payload.get("flow_used") or created.get("flow_used") or "")
                 return ScannerOutcome(source="rest", payload=payload, scan_id=scan_id, flow_used=flow_used)
 
-    async def probe_cli(self) -> list[str] | None:
-        if self._cli_probe_override is not None:
-            if not self._cli_probe_override():
-                return None
-            if self._cli_command_override is not None:
-                return list(self._cli_command_override)
-            found = shutil.which("security-skill-scan")
-            return [found] if found else None
-        now = time.monotonic()
-        if self._cli_probe_cache is not None and now - self._cli_probe_cache[1] < 60.0:
-            return self._cli_probe_cache[0]
-        candidates: list[list[str]] = []
-        if self._cli_command_override is not None:
-            candidates.append(list(self._cli_command_override))
-        found = shutil.which("security-skill-scan")
-        if found:
-            candidates.append([found])
-        candidates.append([sys.executable, "-m", "security_skill_scan"])
-        result: list[str] | None = None
-        for cmd in candidates:
-            proc = None
-            deadline = time.monotonic() + self._cli_probe_timeout
-            try:
-                proc = await asyncio.wait_for(
-                    asyncio.create_subprocess_exec(
-                        *cmd,
-                        "--version",
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                        env=_sanitized_env(),
-                        **self._spawn_group_kwargs(),
-                    ),
-                    timeout=max(0.01, deadline - time.monotonic()),
-                )
-                await asyncio.wait_for(proc.wait(), timeout=max(0.01, deadline - time.monotonic()))
-                if proc.returncode == 0:
-                    result = cmd
-                    break
-            except Exception:  # noqa: BLE001
-                await self._terminate_process(proc)
-                continue
-            finally:
-                if proc is not None and proc.returncode is None:
-                    await self._terminate_process(proc)
-        self._cli_probe_cache = (result, now)
-        return result
-
-    async def _scan_cli(self, asset: DiscoveredAsset, archive_bytes: bytes, cfg: ScanConfig) -> ScannerOutcome | None:
-        cmd = await self.probe_cli()
-        if not cmd:
-            return None
-        temp_dir = Path(tempfile.mkdtemp(prefix="jiuwenswarm-asset-scan-cli-"))
-        proc = None
-        deadline = time.monotonic() + cfg.timeout_seconds
-        try:
-            root = temp_dir / "target"
-            root.mkdir()
-            _extract_zip_to_dir(archive_bytes, root)
-            subcommand = "package" if asset.target_kind == "package" else "skill"
-            try:
-                proc = await asyncio.wait_for(
-                    asyncio.create_subprocess_exec(
-                        *cmd,
-                        subcommand,
-                        str(root),
-                        "--json",
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                        env=_sanitized_env(),
-                        **self._spawn_group_kwargs(),
-                    ),
-                    timeout=max(0.01, deadline - time.monotonic()),
-                )
-                stdout, stderr = await asyncio.wait_for(
-                    proc.communicate(), timeout=max(0.01, deadline - time.monotonic())
-                )
-            except asyncio.TimeoutError as exc:
-                await self._terminate_process(proc)
-                proc = None
-                raise RuntimeError("cli_timeout") from exc
-            if proc.returncode not in (0, 1):
-                raise RuntimeError(f"cli_exit_{proc.returncode}: {stderr.decode('utf-8', 'replace')[:200]}")
-            try:
-                payload = json.loads(stdout.decode("utf-8", "replace"))
-            except ValueError as exc:
-                raise RuntimeError("cli_invalid_json") from exc
-            if not isinstance(payload, dict):
-                raise RuntimeError("cli_invalid_result")
-            return ScannerOutcome(source="cli", payload=payload)
-        finally:
-            if proc is not None and proc.returncode is None:
-                await self._terminate_process(proc)
-            shutil.rmtree(temp_dir, ignore_errors=True)
-
     async def scan(self, asset: DiscoveredAsset, archive_bytes: bytes, cfg: ScanConfig) -> ScannerOutcome:
-        rest_error: RestScanError | None = None
-        if cfg.skillscan_url:
-            try:
-                return await self._scan_rest(asset, archive_bytes, cfg)
-            except RestScanError as exc:
-                rest_error = exc
-                logger.warning("[asset-scan] REST scan failed for %s: %s", asset.asset_id, exc)
-                if exc.fatal:
-                    return ScannerOutcome(source="none", error=str(exc), unavailable=False)
-            except Exception as exc:  # noqa: BLE001
-                rest_error = RestScanError(f"rest_error: {exc}", fatal=False)
-                logger.warning("[asset-scan] REST scan error for %s: %s", asset.asset_id, exc)
+        if not cfg.skillscan_url:
+            return ScannerOutcome(source="none", error="skillscan_not_configured", unavailable=True)
         try:
-            cli_outcome = await self._scan_cli(asset, archive_bytes, cfg)
+            return await self._scan_rest(asset, archive_bytes, cfg)
+        except RestScanError as exc:
+            logger.warning("[asset-scan] REST scan failed for %s: %s", asset.asset_id, exc)
+            return ScannerOutcome(source="none", error=str(exc), unavailable=not exc.fatal)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("[asset-scan] CLI fallback failed for %s: %s", asset.asset_id, exc)
-            return ScannerOutcome(source="none", error=f"cli_failed: {exc}", unavailable=False)
-        if cli_outcome is not None:
-            return cli_outcome
-        if rest_error is not None:
-            return ScannerOutcome(source="none", error=str(rest_error), unavailable=not rest_error.fatal)
-        return ScannerOutcome(source="none", error="skillscan_not_configured", unavailable=True)
+            logger.warning("[asset-scan] REST scan error for %s: %s", asset.asset_id, exc)
+            return ScannerOutcome(source="none", error=f"rest_error: {exc}", unavailable=True)
 
 
 # ── Result classification ───────────────────────────────────────────────────
@@ -1319,7 +1107,6 @@ def classify_scan_outcome(asset: DiscoveredAsset, outcome: ScannerOutcome, cfg: 
             overall = max_risk
     no_llm = has_no_llm_warning(payload)
     any_warning = has_stage_warning(payload)
-    cli_missing_audit = outcome.source == "cli" and not isinstance(payload.get("audit_log"), list)
     degraded_reason = "llm_degraded_no_llm_warning" if no_llm else "scanner_stage_warning"
     summary = _summary_of_risks(risks)
     if risks or overall in _FINDING_SEVERITIES:
@@ -1329,14 +1116,14 @@ def classify_scan_outcome(asset: DiscoveredAsset, outcome: ScannerOutcome, cfg: 
             "scan_reason": "findings_present",
             "risk_level": overall if overall in _RISK_SEVERITY else _max_risk(risks),
             "findings_summary": summary,
-            "coverage_level": "partial" if (any_warning or cli_missing_audit) else "full_for_profile",
+            "coverage_level": "partial" if any_warning else "full_for_profile",
         }
     if any_warning:
         return {**out, "status": "degraded", "scan_reason": degraded_reason, "findings_summary": summary}
     if overall == "unknown":
         return {**out, "status": "degraded", "scan_reason": "overall_risk_unknown", "findings_summary": summary}
     if overall in {"none", "info"}:
-        if overall == "none" and asset.scan_profile == PROFILE_SKILL_V1 and not cli_missing_audit:
+        if overall == "none" and asset.scan_profile == PROFILE_SKILL_V1:
             return {
                 **out,
                 "status": "passed",
@@ -1344,15 +1131,6 @@ def classify_scan_outcome(asset: DiscoveredAsset, outcome: ScannerOutcome, cfg: 
                 "risk_level": "none",
                 "findings_summary": summary,
                 "coverage_level": "full_for_profile",
-            }
-        if overall == "none" and cli_missing_audit:
-            return {
-                **out,
-                "status": "generic_observed",
-                "scan_reason": "cli_missing_audit_log",
-                "risk_level": "none",
-                "findings_summary": summary,
-                "coverage_level": "partial",
             }
         return {
             **out,
@@ -1593,12 +1371,7 @@ class AssetScanService:
         return ScannerOutcome(source="none", error="invalid_scanner_result", unavailable=False)
 
     async def _scanner_available(self, cfg: ScanConfig) -> bool:
-        if self._scanner is not None or cfg.skillscan_url:
-            return True
-        try:
-            return bool(await self.channel.probe_cli())
-        except Exception:  # noqa: BLE001
-            return False
+        return self._scanner is not None or bool(cfg.skillscan_url)
 
     # ── scan task management ───────────────────────────────────────────────
 
