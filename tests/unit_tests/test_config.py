@@ -34,6 +34,7 @@ from jiuwenswarm.common.config import (
     get_symphony_evolution_enabled,
     get_ttse_embedding_config,
     get_ttse_enabled,
+    is_embed_model_enabled,
     migrate_config_from_template,
     prune_external_cli_path_histories_in_config,
     replace_teams_in_config,
@@ -1362,6 +1363,44 @@ class TestConfigFunctions:
                 }
             }
         }
+        assert get_ttse_embedding_config(config) == {}
+
+    @pytest.mark.parametrize("switch_value", ["disabled", " DISABLED ", "off", "0"])
+    def test_ttse_embedding_disabled_by_disabled_token(
+        self, monkeypatch: pytest.MonkeyPatch, switch_value: str
+    ):
+        monkeypatch.delenv("EMBED_ENABLED", raising=False)
+        config = {
+            "embed": {"embed_enabled": switch_value},
+            "react": {
+                "ttse": {
+                    "embedding": {
+                        "api_key": "k",
+                        "base_url": "https://example.invalid/v1",
+                        "model": "m",
+                    }
+                }
+            },
+        }
+        assert is_embed_model_enabled(config) is False
+        assert get_ttse_embedding_config(config) == {}
+
+    def test_ttse_embedding_disabled_by_env_disabled_token(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("EMBED_ENABLED", "disabled")
+        config = {
+            "react": {
+                "ttse": {
+                    "embedding": {
+                        "api_key": "k",
+                        "base_url": "https://example.invalid/v1",
+                        "model": "m",
+                    }
+                }
+            }
+        }
+        assert is_embed_model_enabled(config) is False
         assert get_ttse_embedding_config(config) == {}
 
     def test_ttse_embedding_config_switch_wins_over_env(

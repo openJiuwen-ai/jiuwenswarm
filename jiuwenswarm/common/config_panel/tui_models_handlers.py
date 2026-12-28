@@ -732,8 +732,9 @@ async def config_set_handler(
         "video": "video_",
         "audio": "audio_",
     }
+    # The on/off switch is env-only (EMBED_ENABLED), matching the Web channel;
+    # only connection parameters are mirrored into config.yaml ``embed``.
     _embed_param_key_map = {
-        "embed_enabled": "embed_enabled",
         "embed_api_key": "embed_api_key",
         "embed_api_base": "embed_api_base",
         "embed_model": "embed_model",

@@ -1047,6 +1047,22 @@ def get_ttse_enabled(config: dict[str, Any] | None) -> bool:
     return coerce_config_bool(_get_ttse_config(config).get("enabled"), False)
 
 
+def parse_embed_enabled(value: Any, default: bool = True) -> bool:
+    """Parse the vector model switch shared by TTSE and memory subsystems.
+
+    Accepts the common false tokens plus ``"disabled"``; other non-empty values
+    stay enabled and missing/blank values keep ``default``.
+    """
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in {"0", "false", "no", "off", "disabled"}:
+        return False
+    return True
+
+
 def is_embed_model_enabled(config: dict[str, Any] | None) -> bool:
     """Return whether the vector model switch is enabled.
 
@@ -1059,7 +1075,7 @@ def is_embed_model_enabled(config: dict[str, Any] | None) -> bool:
         raw = os.getenv("EMBED_ENABLED")
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         return True
-    return coerce_config_bool(raw, True)
+    return parse_embed_enabled(raw, True)
 
 
 def get_ttse_embedding_config(config: dict[str, Any] | None) -> dict[str, str]:

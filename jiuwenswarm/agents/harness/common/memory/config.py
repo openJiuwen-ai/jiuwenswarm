@@ -241,15 +241,14 @@ def _load_config() -> Dict[str, Any]:
 
 
 def _parse_embed_enabled(value: Any, default: bool = True) -> bool:
-    """Parse the vector model enabled switch, keeping legacy configs enabled."""
-    if value is None or value == "":
-        return default
-    if isinstance(value, bool):
-        return value
-    text = str(value).strip().lower()
-    if text in {"0", "false", "no", "off", "disabled"}:
-        return False
-    return True
+    """Parse the vector model enabled switch, keeping legacy configs enabled.
+
+    Delegates to the shared parser so TTSE and memory agree on values such as
+    ``"disabled"``.
+    """
+    from jiuwenswarm.common.config import parse_embed_enabled
+
+    return parse_embed_enabled(value, default)
 
 
 def _resolve_embed_enabled(embed_config: Optional[Dict[str, Any]]) -> bool:
