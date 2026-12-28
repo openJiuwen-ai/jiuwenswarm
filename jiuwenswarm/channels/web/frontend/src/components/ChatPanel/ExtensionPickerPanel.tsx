@@ -89,6 +89,8 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
   const connectingPluginIdRef = useRef<string | null>(null);
 
   const myConnectors = useConnectorStore((s) => s.myConnectors);
+  const mineConnectorsFull = useConnectorStore((s) => s.mineConnectorsFull);
+  const mineListLoaded = useConnectorStore((s) => s.mineListLoaded);
   const connectorLoading = useConnectorStore((s) => s.isLoading);
   const busyMap = useConnectorStore((s) => s.busyMap);
   const loadConnectorList = useConnectorStore((s) => s.loadList);
@@ -186,7 +188,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
   useEffect(() => {
     if (!activeSessionId) return;
     pruneEnabledExtensions(activeSessionId);
-  }, [activeSessionId, installedMap, pluginConnectionStateMap, myConnectors, workMode, enabledPlugins]);
+  }, [activeSessionId, installedMap, pluginConnectionStateMap, myConnectors, mineConnectorsFull, mineListLoaded, workMode, enabledPlugins]);
 
   useEffect(() => {
     // 授权/连接弹窗（ConnectTokenModal/CliAuthModal，含 pluginInstallFlow/pluginReconnectFlow
