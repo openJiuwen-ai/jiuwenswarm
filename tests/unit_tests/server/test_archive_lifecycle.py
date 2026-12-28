@@ -841,6 +841,40 @@ async def test_delete_cron_sessions_accepts_running_child(archive):
 
 
 @pytest.mark.asyncio
+async def test_cron_delete_releases_only_completed_team_sessions(archive, monkeypatch):
+    from jiuwenswarm.enterprise.team import session_cleanup
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+    from jiuwenswarm.server.runtime import team_binding_store
+
+    service, create, root, runtime = archive
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(TenantContext, "current_user_id", lambda: "alice")
+    for sid in ("cron_ok", "cron_failed"):
+        create(sid, cron_id="job_a", mode="team", team_name="team_a", user_id="alice")
+    bindings = team_binding_store.TeamBindingStore(root / "bindings.json")
+    bindings.create(team_name="team_a", template_id="default")
+    bindings.bind_session(team_name="team_a", session_id="cron_failed")
+    monkeypatch.setattr(team_binding_store, "get_team_binding_store", lambda: bindings)
+    purge = Mock()
+    monkeypatch.setattr(session_cleanup, "purge_team_for_deleted_session", purge)
+
+    async def delete_session(*, channel_id, session_id):
+        lc.update("session", session_id, delete_metadata=lc.raw_metadata(session_id))
+        return SimpleNamespace(ok=session_id == "cron_ok", error_code="DELETE_FAILED", error_message="busy")
+
+    runtime.delete_session.side_effect = delete_session
+    result = await service.delete_cron_sessions("job_a", "web")
+
+    # Both requests were accepted, but only one finalizer completed.
+    assert result["succeeded_count"] == 2
+    assert lc.state("session", "cron_ok")["operation"]["status"] == "completed"
+    assert lc.state("session", "cron_failed")["operation"]["status"] == "failed"
+    purge.assert_called_once_with(
+        session_id="cron_ok", owner_user_id="alice", require_owner=True, session_only=True,
+    )
+
+
+@pytest.mark.asyncio
 async def test_delete_cron_sessions_locks_each_project_once(archive, monkeypatch):
     service, create, _, _ = archive
     create("cron_job_a")  # matched by naming convention

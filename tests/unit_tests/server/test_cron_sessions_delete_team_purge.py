@@ -1,9 +1,10 @@
-"""cron.sessions.delete must drop enterprise team occupancy after a successful delete."""
+"""Cron delete handlers leave quota release to the session finalizer."""
 
 from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -36,30 +37,22 @@ def _cron_delete_payload() -> dict:
         "succeeded_count": 1,
         "failed_count": 1,
         "results": [
-            {"session_id": "cron_ok", "ok": True, "accepted": True},
+            {"session_id": "cron_ok", "ok": True, "accepted": True, "finalizing": True},
             {"session_id": "cron_busy", "ok": False, "code": "SESSION_BUSY"},
             {"ok": True},
         ],
     }
 
 
-def _patch_purge(monkeypatch) -> list[str]:
-    purged: list[str] = []
-
-    async def _run_team_store(fn, **kwargs):
-        purged.append(str(kwargs.get("session_id") or ""))
-        return None
-
-    monkeypatch.setattr(
-        "jiuwenswarm.infrastructure.db.team_store_actor.run_team_store",
-        _run_team_store,
-    )
-    return purged
+def _patch_purge(monkeypatch) -> Mock:
+    purge = Mock()
+    monkeypatch.setattr("jiuwenswarm.enterprise.team.session_cleanup.purge_team_for_deleted_session", purge)
+    return purge
 
 
 @pytest.mark.asyncio
-async def test_http_cron_sessions_delete_purges_successful_team_sessions(monkeypatch):
-    purged = _patch_purge(monkeypatch)
+async def test_http_cron_sessions_delete_defers_purge_to_finalizer(monkeypatch):
+    purge = _patch_purge(monkeypatch)
 
     class _Service:
         def __init__(self, runtime) -> None:
@@ -91,12 +84,12 @@ async def test_http_cron_sessions_delete_purges_successful_team_sessions(monkeyp
 
     assert sink.responses[0].ok is True
     assert sink.responses[0].payload["succeeded_count"] == 1
-    assert purged == ["cron_ok"]
+    purge.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_http_cron_sessions_delete_skips_purge_when_archive_fails(monkeypatch):
-    purged = _patch_purge(monkeypatch)
+    purge = _patch_purge(monkeypatch)
 
     class _Service:
         def __init__(self, runtime) -> None:
@@ -125,12 +118,12 @@ async def test_http_cron_sessions_delete_skips_purge_when_archive_fails(monkeypa
     await handle_cron_sessions_delete(ctx)
 
     assert sink.responses[0].ok is False
-    assert purged == []
+    purge.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_ws_cron_sessions_delete_purges_successful_team_sessions(monkeypatch):
-    purged = _patch_purge(monkeypatch)
+async def test_ws_cron_sessions_delete_defers_purge_to_finalizer(monkeypatch):
+    purge = _patch_purge(monkeypatch)
 
     class _Service:
         async def delete_cron_sessions(self, cron_id, channel_id):
@@ -157,4 +150,4 @@ async def test_ws_cron_sessions_delete_purges_successful_team_sessions(monkeypat
     handled = await server._handle_lifecycle_request(ws, request, asyncio.Lock())
 
     assert handled is True
-    assert purged == ["cron_ok"]
+    purge.assert_not_called()
