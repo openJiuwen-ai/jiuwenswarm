@@ -1,11 +1,16 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""工作区用量后台校准：定时全量 du，离开对话热路径。"""
+"""工作区用量后台校准：定时全量 du，离开对话热路径。
+
+校准完成后只向 Gateway 上报用量，由 Gateway 写入 ``workspace_quota_usage``。
+AgentServer 不写 Gateway 库。
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -17,11 +22,13 @@ from jiuwenswarm.enterprise.capabilities.workspace.quota import (
 
 logger = logging.getLogger(__name__)
 
+USAGE_REPORT_EVENT = "workspace.quota.usage_report"
+
 _TASK: asyncio.Task | None = None
 _STOP: asyncio.Event | None = None
 
 
-async def _push_gateway_usage(
+async def _report_gateway_usage(
     *,
     user_id: str,
     group_id: str,
@@ -31,17 +38,30 @@ async def _push_gateway_usage(
     if not (user_id and bot_id):
         return
     try:
-        from agent_gateway.enterprise.capabilities.workspace.quota import upsert_usage_cache
+        from jiuwenswarm.common.host_services import send_runtime_push
 
-        await upsert_usage_cache(
-            user_id=user_id,
-            group_id=group_id,
-            bot_id=bot_id,
-            used_bytes=used_bytes,
+        delivered = await send_runtime_push(
+            {
+                "request_id": f"workspace-usage-{uuid.uuid4().hex}",
+                "channel_id": "web",
+                "payload": {
+                    "event_type": USAGE_REPORT_EVENT,
+                    "user_id": user_id,
+                    "group_id": group_id,
+                    "bot_id": bot_id,
+                    "used_bytes": int(used_bytes),
+                },
+            }
         )
+        if not delivered:
+            logger.warning(
+                "[workspace.quota] gateway usage report not delivered user_id=%s bot_id=%s",
+                user_id,
+                bot_id,
+            )
     except Exception:  # noqa: BLE001
-        logger.debug(
-            "[workspace.quota] gateway usage upsert skipped",
+        logger.warning(
+            "[workspace.quota] gateway usage report skipped",
             exc_info=True,
         )
 
@@ -58,12 +78,12 @@ async def _reconcile_one(entry: Any) -> None:
         )
     except Exception:  # noqa: BLE001
         logger.warning(
-            "[workspace.quota] reconcile du failed root=%s",
+            "[workspace.quota] reconcile scan failed root=%s",
             root,
             exc_info=True,
         )
         return
-    await _push_gateway_usage(
+    await _report_gateway_usage(
         user_id=entry.user_id,
         group_id=entry.group_id,
         bot_id=entry.bot_id,
