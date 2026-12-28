@@ -50,6 +50,16 @@ class PortalModels:
             imports.mkdir(parents=True, exist_ok=True, mode=0o700)
             media["local_media_roots"] = [{"scope": self.scope, "root": str(imports)}]
 
+    @staticmethod
+    def prepare_deferred_video(sdk: dict[str, Any]) -> bool:
+        """Enable first-save activation when Memory supports a dormant video route."""
+        if not sdk["globals"].get("video_archive") or "video_vision" in sdk["llm"]:
+            return False
+        from jiuwen_memory_adapter.jiuwenswarm import pipeline_profiles
+
+        configure = getattr(pipeline_profiles, "configure_deferred_video_pipeline", None)
+        return configure is not None and configure(sdk, sdk["globals"].get("local_media_roots") or [])
+
     def apply(self, sdk: dict[str, Any]) -> dict[str, Any]:
         """Return non-secret Embedding defaults and apply saved overrides after host defaults."""
         if "video_vision" in sdk["llm"]:
@@ -67,6 +77,8 @@ class PortalModels:
             "provider": "openai", "local_path": "", "model": "", "base_url": "",
             "dimension": params.get("embedder_dim", sdk["globals"]["embedder_dim"]),
         }
+        if (spec if isinstance(spec, str) else spec.get("target")) == "hashing":
+            defaults.update(provider="hashing", model="hashing", no_auth=True)
         embedding = self.saved.get("embedding")
         if embedding and embedding.get("provider"):
             if embedding.get("dimension") != defaults["dimension"]:
