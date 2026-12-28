@@ -1077,8 +1077,35 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="api key value; omit to read it from stdin or an interactive prompt",
     )
+    apply_keys = subparsers.add_parser(
+        "apply-model-api-keys",
+        help="transactionally apply model-vault operations and exact config.yaml content",
+    )
+    apply_keys.add_argument("--config-path", required=True, help="absolute config.yaml path")
+    apply_keys.add_argument("--vault-dir", required=True, help="absolute per-user vault dir")
+    resolve_keys = subparsers.add_parser(
+        "resolve-model-api-keys",
+        help="resolve bound model api_key references to plaintext for trusted readers",
+    )
+    resolve_keys.add_argument("--vault-dir", required=True, help="absolute per-user vault dir")
     args = parser.parse_args(argv)
 
+    if args.command in ("apply-model-api-keys", "resolve-model-api-keys"):
+        from jiuwenswarm.common.security import model_config_vault as mv
+
+        try:
+            request = mv.read_request_from_stdin()
+            if args.command == "apply-model-api-keys":
+                result = mv.apply_model_config(
+                    request,
+                    config_path=args.config_path,
+                    vault_dir=args.vault_dir,
+                )
+            else:
+                result = mv.resolve_model_api_keys(request, vault_dir=args.vault_dir)
+        except Exception as exc:  # noqa: BLE001 - structured, secret-free error
+            return mv.emit_error(exc)
+        return mv.emit_result(result)
     if args.command == "migrate-model-api-keys":
         try:
             result = migrate_model_api_keys(
