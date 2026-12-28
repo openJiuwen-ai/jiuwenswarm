@@ -132,7 +132,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 if gateway_method is None:
                     return False, {"code": "METHOD_NOT_FOUND", "error": f"Unknown Gateway method: {method.value}"}
                 if method == ReqMethod.CHAT_SEND:
-                    from agent_gateway.southbound.client import is_failed_agent_chunk
+                    from agent_gateway.runtime.events import is_failed_agent_chunk
                     from e2a.gateway_normalize import e2a_from_agent_fields
 
                     envelope = e2a_from_agent_fields(

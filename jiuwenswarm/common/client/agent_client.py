@@ -1,9 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""转发别名：实现已迁 ``gateway.common.client.agent_client``。"""
+"""从 ``agent_gateway`` 顶层转发 ``AgentServerClient``。"""
 
-from agent_gateway.common.client.agent_client import (  # noqa: F401
-    AgentServerClient,
-)
+from agent_gateway import AgentServerClient
 
 __all__ = ["AgentServerClient"]
