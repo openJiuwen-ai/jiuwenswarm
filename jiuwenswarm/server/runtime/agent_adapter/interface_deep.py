@@ -188,6 +188,7 @@ from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
     is_jiuwen_builtin_memory,
     jiuwen_builtin_config_fingerprint,
 )
+from jiuwenswarm.agents.harness.common.tools import extra_tools_env
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import MULTIMODAL_TOOL_GROUPS
 from jiuwenswarm.common.i18n import t as translate
 from jiuwenswarm.common.permission_mode import project_permission_profile
@@ -2649,8 +2650,8 @@ class JiuWenSwarmDeepAdapter:
     # (see _load_extra_tools_from_env): session-scoped adapters rebuild per
     # session, and extra tools register process-shared under their card id,
     # so the same module must resolve to the same instances on every build.
-    _EXTRA_TOOLS_CACHE: dict[str, list[Any]] = {}
-    _EXTRA_TOOLS_CACHE_LOCK = threading.Lock()
+    _EXTRA_TOOLS_CACHE: dict[str, list[Any]] = extra_tools_env.EXTRA_TOOLS_CACHE
+    _EXTRA_TOOLS_CACHE_LOCK = extra_tools_env.EXTRA_TOOLS_CACHE_LOCK
     # Goal stream bookkeeping (see __init__ for what each one tracks). Declared
     # on the class as well so the goal helpers stay safe to call on an instance
     # that has not run through __init__.
@@ -11716,63 +11717,11 @@ class JiuWenSwarmDeepAdapter:
     def _load_extra_tools_from_env() -> list[Any]:
         """Load extra tools from AGENT_EXTRA_TOOLS env var.
 
-        Env format (semicolon-separated module paths):
-            AGENT_EXTRA_TOOLS=path.to.module1;path.to.module2
-
-        Each module must expose a ``register_tools()`` function that returns
-        a list of Tool instances. Only honored under enterprise edition.
-
-        Results are cached per module for the process lifetime: session-scoped
-        adapters rebuild per session, and extra tools register process-shared
-        under their card id — without the cache, a factory returning fresh
-        instances would register a new id on every build (registry leak,
-        since stateless registrations are never torn down). Failures are not
-        cached, so a transient failure retries on the next build.
+        Delegates to the shared ``extra_tools_env`` loader (process-level cache
+        keyed by module path) so single-agent adapters and the team-mode
+        ``swarm.agent_extra_tools`` provider resolve the same tool instances.
         """
-        from jiuwenswarm.enterprise import is_enterprise
-
-        if not is_enterprise():
-            return []
-        env_value = os.getenv("AGENT_EXTRA_TOOLS", "").strip()
-        if not env_value:
-            return []
-
-        extra_tools: list[Any] = []
-        for module_path in [p.strip() for p in env_value.split(";") if p.strip()]:
-            try:
-                # The lock spans cache lookup + import + factory call: concurrent
-                # session builds must not race past a not-yet-written cache entry
-                # and invoke register_tools() twice (double-checked locking cannot
-                # close that gap when the factory runs between the checks).
-                with JiuWenSwarmDeepAdapter._EXTRA_TOOLS_CACHE_LOCK:
-                    cached = JiuWenSwarmDeepAdapter._EXTRA_TOOLS_CACHE.get(module_path)
-                    if cached is None:
-                        mod = importlib.import_module(module_path)
-                        register_fn = getattr(mod, "register_tools", None)
-                        if register_fn is None:
-                            logger.warning(
-                                "[JiuWenSwarmDeepAdapter] Extra tool module '%s' has no register_tools(), skipping",
-                                module_path,
-                            )
-                            continue
-                        tools = register_fn()
-                        if tools and not isinstance(tools, list):
-                            tools = [tools]
-                        cached = tools or []
-                        JiuWenSwarmDeepAdapter._EXTRA_TOOLS_CACHE[module_path] = cached
-                        logger.info(
-                            "[JiuWenSwarmDeepAdapter] Loaded %d tool(s) from '%s'",
-                            len(cached),
-                            module_path,
-                        )
-                extra_tools.extend(cached)
-            except Exception as exc:
-                logger.warning(
-                    "[JiuWenSwarmDeepAdapter] Failed to load extra tools from '%s': %s",
-                    module_path,
-                    exc,
-                )
-        return extra_tools
+        return extra_tools_env.load_extra_tools_from_env()
 
     @staticmethod
     def _load_extra_rails_from_env() -> list[Any]:
