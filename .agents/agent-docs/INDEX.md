@@ -626,6 +626,7 @@ generated: true
 | [F_20261202_1605_ptc-mode-p0](features/F_20261202_1605_ptc-mode-p0.md) | F | PTC 模式 P0 实施（I-01～I-04：模式矩阵、入口闸门、主进程内嵌 V8 运行时与双通道历史隔离） | yangzequ | [D-20261202-1105-ptc-mode](designs/active/D-20261202-1105-ptc-mode/design.md) |
 | [B_20261207_2317_ptc-ci-runtime-boundaries](bugfix/jiuwenswarm/B_20261207_2317_ptc-ci-runtime-boundaries.md) | B | PTC CI 回归中的适配器兼容与 Front/Runtime 边界修复 | yangzequ | [D-20261202-1105-ptc-mode](designs/active/D-20261202-1105-ptc-mode/design.md) |
 | [S_01_ptc-runtime-contract](specs/jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md) | S | PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约 | yangzequ | — |
+| [B_20261228_1603_heartbeat-discovery](bugfix/jiuwenswarm/agents/harness/ptc/B_20261228_1603_heartbeat-discovery.md) | B | PTC 心跳工具调用被发现检查拦截 | yangzequ | 无独立 D：依据现有 PTC 运行时契约修复工具暴露与发现检查的衔接。 |
 
 <a id="module-jiuwenswarm-agents-harness-team"></a>
 
@@ -1889,6 +1890,7 @@ generated: true
 | [B_20261203_2259_resolve-selection-live-config](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261203_2259_resolve-selection-live-config.md) | B | 个人版 resolve_selection 恢复按实时配置解析模型 | yuanyujie1993 | 无独立 D：恢复 `_resolve_stable_model` 已有的“编辑无需重启即生效”契约，企业版模板 catalog 行为不变，无独立设计。 |
 | [B_20261209_1046_background-output-phase](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261209_1046_background-output-phase.md) | B | 后台结果实时回复被阶段过滤丢弃 | dingchi | 无独立 D：恢复工单 06 原有的 Web 输出协议，不新增设计。 |
 | [B_20261207_2317_ptc-ci-runtime-boundaries](bugfix/jiuwenswarm/B_20261207_2317_ptc-ci-runtime-boundaries.md) | B | PTC CI 回归中的适配器兼容与 Front/Runtime 边界修复 | yangzequ | [D-20261202-1105-ptc-mode](designs/active/D-20261202-1105-ptc-mode/design.md) |
+| [B_20261228_1603_heartbeat-discovery](bugfix/jiuwenswarm/agents/harness/ptc/B_20261228_1603_heartbeat-discovery.md) | B | PTC 心跳工具调用被发现检查拦截 | yangzequ | 无独立 D：依据现有 PTC 运行时契约修复工具暴露与发现检查的衔接。 |
 | [B_20261208_0913_7871-team-stream-cleanup](bugfix/jiuwenswarm/server/B_20261208_0913_7871-team-stream-cleanup.md) | B | Issue 7871 团队暂停拒绝后输出流回收异常 | kdgmpw | 无独立 D：修复请求输出流资源的释放顺序，并用现有 E2A 错误信封传递轮次校验拒绝。 |
 | [B_20261208_2127_enterprise-team-model-selection](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261208_2127_enterprise-team-model-selection.md) | B | 企业版 Team 模型选择被本地目录 restore 成幽灵模型 | zmingh | 无独立 D：无独立 D；修复分两半：网关侧见 agent-gateway 仓 B_20261208_2134（企业模型目录，前端拿到正确模板 UUID）；本仓承担服务端选择透传主体修复。 |
 | [B_20261209_2119_response-language-auto-single-entry](bugfix/jiuwenswarm/enterprise/config/B_20261209_2119_response-language-auto-single-entry.md) | B | 回复语言单入口，信封 auto，思考语言放开 | whds5279 | 无独立 D：无独立 D。收敛既有 preferred_response_language 契约：决议入口改为 resolve_turn_language_state，模型信封使用 auto/zh/en，显式 zh/en 约束最终回复，思考语言不再要求与回复同语。 |

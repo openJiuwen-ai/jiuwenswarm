@@ -9,12 +9,62 @@ from types import SimpleNamespace
 import pytest
 from mcp.types import CallToolResult, TextContent
 from openjiuwen.core.foundation.tool import McpToolResult
+from openjiuwen.core.foundation.tool import ToolCard, ToolExposure
+from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
+from openjiuwen.harness.tools.base_tool import ToolOutput
 
 from jiuwenswarm.agents.harness.ptc.bridge import PTCSubCallBridge, _unwrap_tool_result
 from jiuwenswarm.agents.harness.ptc.runtime.base import PTCSubCallError
 
 
 MCP_TOOL = "mcp_ptc_bench_sim_grocery_api__get_store_inventory"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", ["heartbeat", "cron"])
+async def test_scheduling_tools_require_individual_search_before_dispatch(prefix):
+    cards = [ToolCard(id=f"{prefix}_{action}", name=f"{prefix}_{action}",
+                      description=f"{prefix} {action} job", input_params={"type": "object"},
+                      exposure=ToolExposure.DEFERRED) for action in ("create_job", "list_jobs")]
+    by_name = {card.name: card for card in cards}
+    executed = []
+    state = {}
+    session = SimpleNamespace(get_state=state.get, update_state=state.update)
+    guard = ProgressiveToolRail(config=None)
+
+    class Manager:
+        def list(self):
+            return cards
+
+        def get(self, name):
+            return by_name.get(name)
+
+        async def execute(self, ctx, tool_call, **kwargs):
+            ctx.inputs = SimpleNamespace(tool_name=tool_call.name, tool_call=tool_call)
+            await guard.before_tool_call(ctx)
+            assert "_skip_tool" not in ctx.extra
+            executed.append(tool_call.name)
+            return [(ToolOutput(success=True, data={"name": tool_call.name}), SimpleNamespace(content="ok"))]
+
+    agent = SimpleNamespace(ability_manager=Manager())
+    ctx = SimpleNamespace(agent=agent, session=session, extra={})
+    guard._tool_search_registry = agent.ability_manager
+
+    async def execute(name, args):
+        assert name == "tool_call"
+        return await guard._call_discovered_tool(args["name"], args["args"], session, ctx)
+
+    bridge = PTCSubCallBridge(run_id="test", description="test", parent_tool_call_id="test",
+                              allowed_tool_names=(*by_name, "tool_call"), executor=execute)
+    create, listing = (card.name for card in cards)
+    assert (await guard._search_tools(create, 1, session))[0]["name"] == create
+    assert await bridge.invoke_tool("tool_call", {"name": create, "args": {}}) == {"name": create}
+    with pytest.raises(PTCSubCallError, match="must be returned by tool_search"):
+        await bridge.invoke_tool("tool_call", {"name": listing, "args": {}})
+    assert executed == [create]
+    assert (await guard._search_tools(listing, 1, session))[0]["name"] == listing
+    assert await bridge.invoke_tool("tool_call", {"name": listing, "args": {}}) == {"name": listing}
+    assert executed == [create, listing]
 
 
 def test_mcp_result_envelope_projects_json_business_value() -> None:

@@ -92,6 +92,8 @@ files:
 - `PTCSubCallBridge` 限制单脚本最大并行子调用并发度为 `8`（`asyncio.Semaphore(8)`），且禁止 `tools.tool_call` 重入调用 `run_code` / `wait_code` / A 类直调例外。P0 阶段子调用触发 `ASK` / `ToolInterruptException` 时 fail-closed，返回 `APPROVAL_REQUIRED_UNSUPPORTED` 并保留 P2 `PermissionFutureHolder` 扩展点。桥接器对 MCP 工具只暴露业务结果：优先投影 `structuredContent`，否则从 `content` 文本块解码业务 JSON，并解开 AgentCore `ToolOutput.data` 与 MCP `result` 外包；`result`、`content`、`isError`、`_meta` 等传输字段不得泄漏给 PTC 脚本。非 MCP 工具保持原有业务字典形状。
 - `PTCRail.after_invoke` 必须在会话轮次结束/取消时强制终止活跃脚本、销毁 Isolate 并通过 shell cleanup hook 回收关联资源。
 
+- PTC 的 `tool_call` 对延迟目标须经过核心 `ToolCallTool`，由其校验当前会话的检索授权与 Schema 指纹，再经正常工具权限流程派发。`heartbeat_*` 与 `cron_*` 均遵循此规则。
+
 ## 4. 双通道历史与输出预算契约
 
 - 内部事件统一通过 `chat.ptc_activity` 推送与落盘，`result_summary` 单条截断上限 `2000` 字符。
