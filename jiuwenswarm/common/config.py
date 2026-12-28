@@ -5357,7 +5357,7 @@ def get_model_config(name: str, index: int | None = None) -> dict[str, Any] | No
 #     enabled: true
 #     excluded_commands: [...]
 #     files: { allow: [...], deny: [...] }
-#     idle_ttl_seconds: 600         # 可选, 默认 None = 不进行 idle 驱逐
+#     idle_ttl_seconds: 600         # 可选, 默认 None = 不启用空闲回收; 有值时同步给 Box reaper
 #     idle_check_interval: 60       # 可选, 默认 None = 让 jiuwenbox 端用自身默认值
 #     fallback_on_failure: false    # jiuwenbox exec 异常时回退本地 (见 agent-core jiuwenbox provider)
 #     token: "..."                  # 可选, jiuwenswarm↔jiuwenbox Bearer token (与 use_random_token 互斥)
