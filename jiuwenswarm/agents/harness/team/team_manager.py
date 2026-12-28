@@ -1667,6 +1667,58 @@ class TeamManager:
             return False
         return await self.release_round(session_id, current.request_id)
 
+    def capture_idle_release_candidate(self, session_id: str) -> str | None:
+        """Capture the active round id when it is armed for an idle release.
+
+        ``broadcast_event`` arms the active round on any non-terminal frame.
+        The idle branch broadcasts the member-execution convergence snapshot
+        before releasing the round, so the armed state must be captured before
+        those frames to keep an unarmed follow-up round from being released by
+        a stale idle marker (issue #9035). Bounded rounds (cron/heartbeat/design)
+        defer terminal release to their completion observer, so they are never
+        idle-release candidates either.
+        """
+        current = self._active_rounds.get(session_id)
+        if (
+            current is None
+            or not current.terminal_armed
+            or current.defer_terminal_release
+        ):
+            return None
+        return current.request_id
+
+    async def release_idle_round(
+        self,
+        session_id: str,
+        *,
+        expected_request_id: str | None = None,
+    ) -> bool:
+        """Release the active round on a team.idle close-up when it is armed.
+
+        A persistent leader stream can emit a late team.idle from the previous
+        round after the next round was admitted. Follow-up rounds start unarmed
+        and only become armed once the stream produces an event for them, so an
+        unarmed active round must not be released by an older idle marker.
+        ``expected_request_id`` pins the release to the round captured before
+        the convergence snapshot broadcasts; a different active round stays
+        untouched. Bounded rounds that defer terminal release are excluded just
+        like in ``finish_round`` so an idle close-up cannot cut their grace window.
+        """
+        current = self._active_rounds.get(session_id)
+        if (
+            current is None
+            or not current.terminal_armed
+            or current.defer_terminal_release
+        ):
+            return False
+        if expected_request_id is not None and current.request_id != expected_request_id:
+            return False
+        return await self.release_round(
+            session_id,
+            current.request_id,
+            expected_round=current,
+        )
+
     def is_round_active(self, session_id: str) -> bool:
         """Return whether a Team round, rather than its transport, is active."""
         return session_id in self._active_rounds
