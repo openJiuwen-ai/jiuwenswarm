@@ -622,6 +622,7 @@ generated: true
 | [S_03_skill-list-page](specs/jiuwenswarm/server/runtime/skill/S_03_skill-list-page.md) | S | 技能列表分页查询规约 | william9200000 | — |
 | [S_06_web-background-notification](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_web-background-notification.md) | S | Web 空闲后台结果接流规约 | dingchi | — |
 | [S_05_agent-group-connector-install](specs/jiuwenswarm/server/runtime/S_05_agent-group-connector-install.md) | S | 专家团导入与连接器安装校验规约 | weichenhao | — |
+| [B_20261228_0852_icon-button-accessible-names](bugfix/jiuwenswarm/channels/web/frontend/B_20261228_0852_icon-button-accessible-names.md) | B | 聊天区图标按钮缺少可访问名称 | xiaozouwyx | 无独立 D：仅补 aria-label 属性与回归用例，不改交互、布局或状态逻辑。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-applicationPlugins"></a>
 
