@@ -368,7 +368,7 @@
     "deleteCleanFiles": "Delete and clean files",
     "removeKeepSuccess": "Removed from App Market; local files kept",
     "deleteCleanSuccess": "App deleted and local files cleaned",
-    "deleteCleanConfirm": "Delete “{{name}}” and permanently remove all files in {{directory}}, including data/ and .git? This cannot be undone.",
+    "deleteCleanConfirm": "Delete “{{name}}” and permanently remove all files in {{directory}}, including data/ and .git? This cannot be undone. Data the app stores outside this directory is not removed.",
     "cleanupFailed": "The app was removed from App Market. Could not fully clean up {{directory}}: {{error}}",
     "cleanupFilesystemBusy": "The app was removed from App Market. {{directory}} is in use and could not be fully cleaned up. Please check the directory.",
     "cleanupKeptUnverified": "Local files were kept because the application directory could not be verified: {{directory}}",

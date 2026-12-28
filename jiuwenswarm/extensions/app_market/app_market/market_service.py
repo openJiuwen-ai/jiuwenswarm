@@ -246,8 +246,10 @@ class MarketService:
                 if "ai" not in manifest.permissions:
                     manifest.permissions.append("ai")
             self._storage.save_manifest(app_id, manifest)
-            if manifest.source != "hub":
-                self._skill_adapter.upgrade_static_scripts(manifest)
+            # Hub packages cannot ship launcher scripts, so replacing a known
+            # generated wrapper stays safe and migrates installations that still
+            # carry an older one.
+            self._skill_adapter.upgrade_static_scripts(manifest)
             instance_id = str(uuid.uuid4())
             port = self._port_manager.allocate(instance_id, manifest.default_port)
             if port == 0:
