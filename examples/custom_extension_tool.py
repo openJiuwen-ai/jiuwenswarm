@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""自定义 Tool 示例：通过环境变量非侵入式注册（AGENT_EXTRA_TOOLS，仅企业版）。
+"""自定义 Tool 示例：通过环境变量非侵入式注册（AGENT_EXTRA_TOOLS，通用）。
 
 使用方式：
     export AGENT_EXTRA_TOOLS=examples.custom_extension_tool
