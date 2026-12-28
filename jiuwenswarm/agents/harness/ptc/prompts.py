@@ -57,6 +57,7 @@ This session runs in **PTC mode**. Instead of invoking individual tools one roun
 - **Dynamic tool updates**: Apply any "Deferred-tool directory update" attachment in order; removed tools cannot be called.
 
 ## 3. Deferred Script Tools Catalogue (Initial Snapshot)
+- `heartbeat_*` and `cron_*` are deferred. Search for each tool you intend to call, including follow-up tools such as listing after creation. Searching for one does not authorize another.
 - Use `tools.tool_search(...)` (signature in `run_code` description) to look up schemas for tools below once before first use, then execute with `tools.tool_call({ name, args })` in the same or subsequent scripts.
 {deferred_catalogue}"""
 
@@ -100,6 +101,7 @@ _ZH_PROMPT_TEMPLATE = """# 程序化工具调用（PTC）
 - **动态工具状态优先级**：如收到「deferred 工具目录更新」附件，请按顺序应用最新目录；已移除的工具不可再调用。
 
 ## 3. 脚本延迟工具目录（初始快照）
+- `heartbeat_*` 和 `cron_*` 均为延迟工具。创建后继续查询列表等操作时，也须先检索对应工具；检索一个工具不会授权其他工具。
 - 使用 `tools.tool_search(...)`（具体签名见 `run_code` 描述）在首次使用前检索下方长尾工具的精确 Schema，随后在同一脚本或本会话后续脚本内通过 `tools.tool_call({ name, args })` 执行。
 {deferred_catalogue}"""
 

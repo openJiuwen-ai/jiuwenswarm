@@ -29,6 +29,7 @@ import time
 from typing import Any
 
 from jiuwenswarm.agents.harness.ptc.declarations import (
+    PTC_HIGH_FREQ_DIRECT_SET,
     PTC_OUTER_DIRECT_TOOLS,
     is_outer_direct_tool,
 )
@@ -391,7 +392,18 @@ class PTCSubCallBridge:
             status = "succeeded"
             result_summary: Any = ""
             try:
-                raw_result = await self._executor(actual_tool_name, actual_args)
+                if tool_name == "tool_call" and actual_tool_name not in PTC_HIGH_FREQ_DIRECT_SET:
+                    # The core wrapper checks the session's search authorization and
+                    # schema fingerprint before dispatching the deferred target.
+                    raw_result = await self._executor(
+                        "tool_call", {"name": actual_tool_name, "args": actual_args}
+                    )
+                    if getattr(raw_result, "success", None) is True:
+                        payload = getattr(raw_result, "data", None)
+                        if isinstance(payload, Mapping) and "result" in payload:
+                            raw_result = payload["result"]
+                else:
+                    raw_result = await self._executor(actual_tool_name, actual_args)
                 unwrapped = _unwrap_tool_result(raw_result, tool_name=actual_tool_name)
                 if isinstance(unwrapped, str) and unwrapped.lstrip().startswith("[ERROR]:"):
                     raise PTCSubCallError(
