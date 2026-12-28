@@ -173,21 +173,25 @@ permissions:
 | --- | --- |
 | `intent_max_turn_chars` | Maximum characters per trusted user turn. Defaults to 16,000 and cannot exceed it. |
 | `intent_max_total_chars` | Maximum characters across up to 20 trusted turns. Defaults to 48,000 and cannot exceed it. |
-| `reviewer_timeout_ms` | Timeout for a single review in milliseconds. Defaults to 200,000 (200 seconds). A timeout sends the request to manual review and never grants automatic approval. |
-| `reviewer_output_format` | `json_object` (default) requests JSON mode on the built-in OpenAI-compatible Chat transport; `prompt` disables this default. Explicit model formats and other protocols are preserved. |
-| `persistent_audit_enabled` | Writes approval decisions to a persistent audit log. |
-| `bounded_write_max_files` | Maximum number of files allowed on the bounded-write fast path. |
-| `bounded_write_excluded_paths` | Additional sensitive paths to exclude from the fast path. These are combined with the built-in protected paths. |
+| `reviewer_timeout_ms` | Timeout for a single review in milliseconds. Defaults to 200,000 (200 seconds). A timeout sends the request to manual review. Existing explicit values still apply. |
+| `reviewer_output_format` | `json_object` (default) requests JSON mode on the built-in OpenAI-compatible Chat transport. Use `prompt` to disable this default. Explicit model formats and other protocols are unaffected. |
+| `persistent_audit_enabled` | Defaults to `false`. Set to `true` to also write redacted approval records to `permission_audit/auto_permission.jsonl` under the data root. |
+| `bounded_write_max_files` | Maximum number of files eligible for automatic approval in one `send_file_to_user` request. Counts distinct normalized paths. Use a positive integer. Defaults to 3. |
+| `bounded_write_excluded_paths` | Additional paths excluded from automatic delivery. The default `[]` keeps all built-in protections. Use absolute paths or relative path segments. Glob patterns are not expanded. |
 
 Both character limits are optional. To tighten automatic review, specify positive integers within the limits above. Invalid values fall back to the corresponding default. The host counts Unicode code points and includes questions, options and answers in structured clarifications. Lower limits preserve stored turns and route over-budget review requests directly to a person.
 
 Required evidence has a separate 64 KiB budget. The JSON containing complete tool arguments, trusted turns and other required evidence such as team identity must fit in UTF-8 both before and after redaction. A long script can still trigger manual review even when the instructions fit.
 
-AutoReviewer uses the configured model service, so an eligible request may incur one additional model call and a small amount of latency. If the service is unavailable or times out, or if it returns an invalid response, the request is escalated or denied—never silently allowed.
+AutoReviewer may make one additional call to the configured model service. If the service is unavailable, times out or returns an invalid response, the system sends the request to manual review or denies it.
+
+If a request exceeds the file limit or includes any excluded path, the entire batch requires manual review or is denied, even if the model recommends approval. For example, `file_guard` can allow reads of `private/report.pdf` while `bounded_write_excluded_paths: ["private"]` prevents automatic delivery of that file. Neither `bounded_write_*` option restricts ordinary file writes. Use `permissions.file_guard` to control read, write and execute access.
 
 For Web file delivery, the Reviewer receives the requested recipient scope. An omitted target or Web-only target means the current session user. Explicit alternate targets remain subject to authorization checks. A delivery request does not establish that the file was sent.
 
-With persistent audit enabled, a private Linux audit file can keep the redacted model recommendation alongside the Host decision. Both records use the same invocation ID. Other platforms and existing shared files keep the standard audit fields. The additional recommendation stays in local audit.
+The persistent audit file is separate from the standard `permissions.log`. It is append-only and does not rotate automatically. Plan for archival and cleanup if you leave it enabled. Disabling persistent audit leaves standard permission logging unchanged.
+
+On Linux, an audit file that passes the privacy checks can keep the redacted model recommendation alongside the Host decision. Both records use the same invocation ID. Other platforms and existing shared files keep the standard audit fields. The additional recommendation stays in local audit.
 
 JSON mode constrains response syntax, not the correctness of the approval decision. An unsupported format or invalid response uses the existing manual-review fallback without retrying. The Reviewer must supply a valid outcome, reason code, and rationale. Host discards fields outside the Reviewer contract and still applies the allowed-outcome and approval checks.
 
