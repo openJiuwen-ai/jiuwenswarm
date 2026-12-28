@@ -807,6 +807,7 @@ class SessionArchiveService:
         await _run_lifecycle_io(
             lc.complete, "session", session_id, archived=True, result=payload
         )
+        await self._drop_webui_session(session_id)
 
     async def _complete_session_delete(self, session_id: str, project_id: str, operation: dict) -> None:
         """Resume evaluation, snapshot and mailbox cleanup after runtime deletion."""
@@ -831,6 +832,7 @@ class SessionArchiveService:
             session_id,
             project_id,
         )
+        await self._drop_webui_session(session_id)
         from jiuwenswarm.server.runtime.recommendation_host import (
             active_recommendation_host,
         )
@@ -995,6 +997,18 @@ class SessionArchiveService:
             logger.exception("Evaluation workspace cleanup failed: session_id=%s", session_id)
             raise lc.LifecycleError("DELETE_FAILED", "evaluation workspace cleanup failed") from exc
 
+    @staticmethod
+    async def _drop_webui_session(session_id: str, *, permanent: bool = True) -> None:
+        from jiuwenswarm.extensions_v2.assembly import drop_webui_session
+
+        await drop_webui_session(session_id, permanent=permanent)
+
+    @staticmethod
+    async def _reopen_webui_session(session_id: str) -> None:
+        from jiuwenswarm.extensions_v2.assembly import reopen_webui_session
+
+        await reopen_webui_session(session_id)
+
     async def _delete_evaluation(
         self, session_id: str, channel_id: str, project_id: str, target: tuple[str, bool],
     ) -> dict:
@@ -1003,6 +1017,7 @@ class SessionArchiveService:
             await self.stop(session_id, owner or channel_id)
             eval_sessions.release(session_id, confirmed=True)
         await self._cleanup_evaluation_workspace(session_id)
+        await self._drop_webui_session(session_id)
         return dict(
             session_id=session_id, project_id=project_id, ok=True, accepted=True,
             finalizing=False, stop_pending=False,
@@ -1135,6 +1150,7 @@ class SessionArchiveService:
                 session_id, action, project_id, previous
             )
         if not pending and action == "archive" and await asyncio.to_thread(archived.exists):
+            await self._drop_webui_session(session_id)
             return dict(
                 session_id=session_id,
                 ok=True,
@@ -1242,6 +1258,7 @@ class SessionArchiveService:
             # Already back in the active area: make sure a stale fence from an
             # earlier failure cannot keep it hidden from the workspace.
             await _run_lifecycle_io(lc.set_visibility, "session", session_id, blocked=False, deleted=False)
+            await self._reopen_webui_session(session_id)
             return dict(
                 session_id=session_id,
                 ok=True,
@@ -1293,6 +1310,7 @@ class SessionArchiveService:
                 project_id=project_id,
             )
             await _run_lifecycle_io(lc.complete, "session", session_id, result=payload)
+            await self._reopen_webui_session(session_id)
             return payload
         except BaseException as exc:
             retryable = getattr(exc, "code", "") not in {
