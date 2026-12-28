@@ -4089,6 +4089,17 @@ class AgentWebSocketServer:
                                             "session_id": str(
                                                 request.session_id or ""
                                             ),
+                                            "origin_request_id": str(
+                                                request.request_id or ""
+                                            ).strip(),
+                                            "origin_channel_id": str(
+                                                getattr(
+                                                    request,
+                                                    "channel_id",
+                                                    None,
+                                                )
+                                                or "desktop"
+                                            ).strip(),
                                             "payload": dict(chunk_payload),
                                         },
                                         ReverseRpcOrigin(
