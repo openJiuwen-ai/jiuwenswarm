@@ -1590,10 +1590,12 @@ permissions:
   high_risk_command:
     enabled: true
     patterns:
-      - '(?<![/\w-])(useradd|adduser|usermod|userdel|groupadd|groupmod|groupdel|chpasswd|newusers)\b'
-      - '(?<![/\w-])(visudo|gpasswd|chage|passwd)\b'
-      - '(?:^|[;&|(\s])(net\s+(user|localgroup)\s|New-LocalUser\b|Set-LocalUser\b|Add-LocalGroupMember\b)'
-      - '(>>?|\btee\b[^|;&<>\n]*?|\b(sed|chmod|chown)\b[^|;&<>\n]*?)\s*/etc/(sudoers|shadow|passwd|gshadow)\b'
+      - '\b(useradd|adduser|usermod|userdel|groupadd|groupmod|groupdel|chpasswd|newusers|visudo|gpasswd|chage)\b'
+      - '(?<![/\w-])passwd\b'
+      - '\bnet(?:\.exe)?\s+(?:user|localgroup)\b|New-LocalUser\b|Set-LocalUser\b|Add-LocalGroupMember\b'
+      - '>>?\s*["\x27]?\s*/etc/(sudoers|shadow|passwd|gshadow)\b'
+      - '\b(tee|cp|mv|dd|sed|chmod|chown)\b[^|;&<>\n]*?\s*["\x27]?\s*/etc/(sudoers|shadow|passwd|gshadow)\b'
+      - '\b(install|rsync|patch|sudoedit|ln|vim?)\b[^|;&<>\n]*?\s*["\x27]?\s*/etc/(sudoers|shadow|passwd|gshadow)\b'
   # Host-only. Inject agent-core package builtin_rules.yaml (command rules +
   # sensitive_paths + net_urls). Default true; User/Session cannot override.
   package_builtin_rules: true
