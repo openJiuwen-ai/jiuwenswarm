@@ -9,6 +9,7 @@ from typing import Any
 _A4P = "request_a4p_intent_authorization"
 _PROGRESS = "todo_write"
 _CONTROL = {"skill_tool", "skill_complete"}
+_UNALIASED = _CONTROL | {_PROGRESS}
 _PREFIX = "skill_step__"
 _MAX_TOOL_NAME = 64
 _UNSCOPED = "_swarm_unscoped_call"
@@ -39,7 +40,7 @@ def mark_step_tools(inputs, skill_name: str) -> dict[str, str]:
     names = {getattr(tool, "name", None) for tool in inputs.tools or ()}
     for tool in inputs.tools or ():
         name = getattr(tool, "name", None)
-        if not name or name == _PROGRESS or name in _CONTROL or not callable(getattr(tool, "model_copy", None)):
+        if not name or name in _UNALIASED or not callable(getattr(tool, "model_copy", None)):
             tools.append(tool)
             continue
         alias = step_alias(name)
