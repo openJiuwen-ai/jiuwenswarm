@@ -1388,12 +1388,22 @@ permissions:
   shell_guard:
     unknown_structure: false
     interpreter_sink: false
-  # manual keeps the existing approval flow; auto enables Smart Approval.
+  # 启用权限管理后，manual 使用人工审批，auto 启用智能审批。
   mode: manual
-  # Optional Smart Approval character limits. Lower values tighten review eligibility.
   auto:
+    # 单轮和累计可信指令的字符上限。可调低，超限转人工审批。
     intent_max_turn_chars: 16000
     intent_max_total_chars: 48000
+    # 单次审批的超时时间，单位为毫秒。默认 200 秒，超时转人工审批。
+    reviewer_timeout_ms: 200000
+    # 内置 OpenAI 兼容 Chat 默认请求 JSON 模式。设为 prompt 可关闭这一默认行为。
+    reviewer_output_format: json_object
+    # 是否额外写入 permission_audit/auto_permission.jsonl。该文件不自动轮转。
+    persistent_audit_enabled: false
+    # 单次 send_file_to_user 可自动批准的文件数上限。超限时整批不能自动放行。
+    bounded_write_max_files: 3
+    # 额外排除自动发送的路径，例如 ["private"]。空列表仍保留内置保护路径。
+    bounded_write_excluded_paths: []
 
   defaults:
     "*": "allow"

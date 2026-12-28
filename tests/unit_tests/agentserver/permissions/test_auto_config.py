@@ -54,7 +54,7 @@ def test_auto_mode_preserves_disabled_boundary_and_defaults_to_ask() -> None:
     normalized = normalize_permissions_for_runtime(raw)
     assert normalized["enabled"] is False
     assert normalized["defaults"]["*"] == "ask"
-    assert normalized["auto"]["reviewer_timeout_ms"] == 60000
+    assert normalized["auto"]["reviewer_timeout_ms"] == 200_000
     assert normalized["auto"]["intent_max_turn_chars"] == 16_000
     assert normalized["auto"]["intent_max_total_chars"] == 48_000
     assert "reviewer_min_confidence" not in normalized["auto"]
@@ -89,12 +89,13 @@ def test_permission_activation_uses_exact_enabled_auto_truth_table(
     assert is_auto_permission_enabled(config) is auto_enabled
 
 
-def test_shipped_intent_limits_match_runtime_defaults() -> None:
+def test_shipped_auto_options_match_runtime_defaults() -> None:
     template = files("jiuwenswarm").joinpath("resources", "config.yaml")
     options = yaml.safe_load(template.read_text(encoding="utf-8"))["permissions"]["auto"]
     defaults = normalize_permissions_for_runtime({"mode": "auto"})["auto"]
-    for key in ("intent_max_turn_chars", "intent_max_total_chars"):
-        assert options[key] == defaults[key]
+    # The template lists only extra exclusions. Normalization adds built-in paths.
+    assert options == {**defaults, "bounded_write_excluded_paths": []}
+    assert normalize_permissions_for_runtime({"mode": "auto", "auto": options})["auto"] == defaults
 
 
 @pytest.mark.parametrize("value", [0, -1, True, False, 7.5, "8000", None, 48_001])
