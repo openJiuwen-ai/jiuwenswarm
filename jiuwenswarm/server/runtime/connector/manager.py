@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -40,10 +41,14 @@ class ConnectorSourceManager:
     into marketplace SPI calls; DeepAdapter applies
     ``custom_config.connector_sources`` onto that same instance via
     :meth:`apply_connector_source_configs` in ``_load_enterprise_config``.
+    Plaza RPCs call :meth:`ensure_enterprise_connector_sources` so bound
+    sources are visible before the first chat.
     """
 
     def __init__(self) -> None:
         self._registry = ConnectorSourceRegistry()
+        self._enterprise_source_ensure_lock = asyncio.Lock()
+        self._enterprise_connector_source_fingerprint: str | None = None
 
     @property
     def registry(self) -> ConnectorSourceRegistry:
@@ -236,6 +241,8 @@ class ConnectorSourceManager:
         Distinguishes ``connector_sources`` absent (leave registry unchanged) from
         an explicit empty array (clear configured sources, keep defaults only).
         Non-enterprise editions ignore configured non-default sources.
+        A successful apply records the bound-source fingerprint so chat and
+        plaza callers skip rebuilding the same live Providers.
         """
         raw_sources: list[dict[str, Any]] = []
         connector_sources_present = False
@@ -264,6 +271,8 @@ class ConnectorSourceManager:
                 "applied": False,
                 "source_count": len(self._registry.list()),
             }
+
+        fingerprint = self._connector_sources_fingerprint(raw_sources)
 
         configs = [self._parse_source_config(item) for item in raw_sources]
         if not _is_enterprise():
@@ -294,4 +303,94 @@ class ConnectorSourceManager:
         previous = self._registry
         self._registry = candidate
         await previous.close()
+        self._enterprise_connector_source_fingerprint = fingerprint
         return {"applied": True, "source_count": len(candidate.list())}
+
+    @staticmethod
+    def _connector_source_entries_from_source_config(
+        source_config: list[dict[str, Any]] | None,
+    ) -> list[dict[str, Any]] | None:
+        """Return enabled ``kind=connector`` entries from enterprise source_config.
+
+        ``None`` means the connector kind is absent and the registry stays
+        unchanged. A list (including empty) means apply that kind from the slot.
+        """
+        if source_config is None:
+            return None
+        kind_rows: list[dict[str, Any]] = []
+        for row in source_config:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("kind") or "").strip().lower() == "connector":
+                kind_rows.append(row)
+        if not kind_rows:
+            return None
+        entries: list[dict[str, Any]] = []
+        for row in kind_rows:
+            if not bool(row.get("enabled", True)):
+                continue
+            entry = row.get("source_entry")
+            if isinstance(entry, dict):
+                entries.append(entry)
+        return entries
+
+    @staticmethod
+    def _connector_sources_fingerprint(raw_sources: list[dict[str, Any]]) -> str:
+        """Return a stable fingerprint for one bound ``connector_sources`` list."""
+        return json.dumps(raw_sources, sort_keys=True, default=str)
+
+    async def ensure_enterprise_connector_sources(self, request: Any) -> None:
+        """Apply bound enterprise connector sources before plaza list/search/install.
+
+        Session prewarm builds adapters without a request, so ``source_config``
+        is otherwise applied only on the first chat. Marketplace RPCs must not
+        depend on that chat. When the bound-source fingerprint is unchanged,
+        already-registered sources stay in place so a list call keeps live
+        Providers. Chat and plaza callers share that fingerprint through
+        ``apply_connector_source_configs``.
+        """
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise() or request is None:
+            return
+        async with self._enterprise_source_ensure_lock:
+            await self._ensure_enterprise_connector_sources_locked(request)
+
+    async def _ensure_enterprise_connector_sources_locked(self, request: Any) -> None:
+        try:
+            from jiuwenswarm.enterprise.config.effective import (
+                load_effective_enterprise_config,
+            )
+            from jiuwenswarm.enterprise.config.effective.schemas import (
+                SOURCE_CONFIG_SLOT,
+            )
+
+            loaded = await load_effective_enterprise_config(
+                request, frozenset({SOURCE_CONFIG_SLOT})
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[ConnectorSourceManager] enterprise connector source load failed",
+                exc_info=True,
+            )
+            return
+        if loaded is None:
+            return
+        entries = self._connector_source_entries_from_source_config(
+            getattr(loaded, "source_config", None)
+        )
+        if entries is None:
+            return
+        fingerprint = self._connector_sources_fingerprint(entries)
+        if fingerprint == self._enterprise_connector_source_fingerprint:
+            return
+        try:
+            await self.apply_connector_source_configs(
+                [{"custom_config": {"connector_sources": entries}}]
+            )
+        except Exception:  # noqa: BLE001
+            logger.error(
+                "[ConnectorSourceManager] enterprise connector source apply failed",
+                exc_info=True,
+            )
+            return
