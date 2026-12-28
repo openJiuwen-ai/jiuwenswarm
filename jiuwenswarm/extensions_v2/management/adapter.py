@@ -131,6 +131,8 @@ class _Request:
     order: str = "desc"
     installed: bool | None = None
     conflicts_only: bool = False
+    grouped: bool = False
+    uninstall_ids: tuple[str, ...] = ()
     issue_id: str = ""
     locale: str = "zh"
     conflict_action: str = "disable"
@@ -347,6 +349,8 @@ async def _dispatch(
                       ReqMethod.EXTENSIONS_V2_INSTALL.value):
             raise PackageNotFound(parsed.package_id)
     if parsed.conflicts_only:
+        if parsed.grouped:
+            return {"conflicts": await manager.grouped_conflicts(parsed.locale)}
         return {
             "conflicts": await manager.conflict_snapshot(parsed.locale),
             "cancelled_operations": manager.cancelled_conflict_operations(),
@@ -365,6 +369,8 @@ async def _dispatch(
         elif parsed.package_id in policy.reserved and method != ReqMethod.EXTENSIONS_V2_QUERY.value:
             raise PackageNotFound(parsed.package_id)
     if parsed.issue_id:
+        if parsed.grouped:
+            return await manager.resolve_cycle(parsed.issue_id, parsed.uninstall_ids, parsed.locale)
         return await manager.resolve_conflict(
             parsed.issue_id, parsed.package_id, parsed.locale, action=parsed.conflict_action,
         )
@@ -631,12 +637,7 @@ async def _dispatch(
                 parsed.package_id, version=parsed.version, active=False, enabled=False,
                 status="uninstalling",
             )
-            if record.version:
-                await containers.promote_same_version_standby(
-                    manager, store, parsed.package_id, record.version,
-                )
-            if store.active_instance(parsed.package_id) is None:
-                _disable_other_versions(store, parsed.package_id, record.version)
+            await containers.reconcile_standalone_removal(manager, store, parsed.package_id, record.version)
             return {"reports": [_success_report(parsed.package_id, "uninstall")]}
         report = await (
             manager.uninstall(parsed.package_id, parsed.version)
@@ -645,12 +646,9 @@ async def _dispatch(
         )
         if report.status == "SUCCESS":
             store.remove(parsed.package_id, parsed.version)
-            if record is not None and record.version:
-                await containers.promote_same_version_standby(
-                    manager, store, parsed.package_id, record.version,
-                )
-            if store.active_instance(parsed.package_id) is None:
-                _disable_other_versions(store, parsed.package_id, record.version if record else "")
+            await containers.reconcile_standalone_removal(
+                manager, store, parsed.package_id, record.version if record else "",
+            )
         elif record is not None and record.domain != DOMAIN_GATEWAY:
             report = _reconcile_failed_uninstall(
                 store, record, report, parsed.package_id, resolve_install_dir(),
@@ -1612,6 +1610,21 @@ def _parse_request(method: object, params: object) -> _Request:
         )
 
     if method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value:
+        if "cycle_id" in params:
+            if set(params) - {"cycle_id", "uninstall_ids", "enable", "locale"} or params.get("enable") is not False:
+                raise ValueError("cycle resolution requires enable=false and a cycle_id")
+            identifier = params["cycle_id"]
+            if not isinstance(identifier, str) or not identifier:
+                raise ValueError("cycle_id must be a nonempty string")
+            requested = params.get("uninstall_ids", [])
+            if not isinstance(requested, list):
+                raise ValueError("uninstall_ids must be an array of package ids")
+            uninstall = tuple(_package_id(item) for item in requested)
+            if len(set(uninstall)) != len(uninstall):
+                raise ValueError("duplicate uninstall ids")
+            return _Request(
+                grouped=True, issue_id=identifier, enable=False, uninstall_ids=uninstall, locale=_locale(params),
+            )
         if "package_ids" in params:
             if (set(params) - {"locale"}) != {"package_ids", "enable"}:
                 raise ValueError("batch set enabled requires package_ids and enable")
@@ -1664,6 +1677,10 @@ def _parse_request(method: object, params: object) -> _Request:
             locale=_locale(params),
         )
 
+    if method == ReqMethod.EXTENSIONS_V2_QUERY.value and params.get("conflict_groups") is True:
+        if set(params) - {"conflict_groups", "locale"}:
+            raise ValueError("grouped query accepts conflict_groups and locale only")
+        return _Request(conflicts_only=True, grouped=True, locale=_locale(params))
     if method == ReqMethod.EXTENSIONS_V2_QUERY.value and params.get("conflicts") is True:
         if set(params) - {"conflicts", "locale"}:
             raise ValueError("conflict query accepts conflicts and locale only")
@@ -1872,26 +1889,6 @@ def _encode(value: object) -> Any:
     if value is None or isinstance(value, (str, bool, int, float)):
         return value
     raise TypeError(f"unsupported management result type: {type(value).__name__}")
-
-
-def _disable_other_versions(
-    store: ExtensionInstallState, package_id: str, version: str,
-) -> None:
-    """Keep every remaining copy off when the active version leaves without a fallback.
-
-    The Gateway promotes an orphaned enabled standby on its next sync, so leaving
-    the other versions enabled would silently resurrect one after an uninstall.
-    """
-
-    for other in store.packages():
-        if other.package_id != package_id or other.version == version:
-            continue
-        if other.status in {"pending", "uninstalling", "failed"}:
-            # Keep a failed copy for the retry path, its error and disabled state.
-            continue
-        store.mark(
-            package_id, version=other.version, active=False, enabled=False, status="disabled",
-        )
 
 
 async def _reconcile_missing_copies(manager: ExtensionManager) -> None:

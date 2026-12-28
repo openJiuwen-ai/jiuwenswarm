@@ -346,11 +346,15 @@ def _open_source(source: Path) -> _Opened:
 
 
 def _bundle_switches(policy: PreparedPackages, spec: BundleSpec) -> BundleSpec:
-    """Resolve member choices from a staged operation or the existing installation."""
-    return replace(spec, members=tuple(
-        replace(member, enable=policy.enabled(member.root, load_manifest(member.root)))
-        for member in spec.members
-    ))
+    """Order only enabled dependencies using the same switches as the conflict scan."""
+    members = []
+    for member in spec.members:
+        manifest = load_manifest(member.root)
+        enabled = policy.enabled(member.root, manifest)
+        # Core read the archive before the host applied its staged or persisted switches.
+        requires = tuple((item.package_id, item.version) for item in manifest.requires_packages) if enabled else ()
+        members.append(replace(member, enable=enabled, requires=requires))
+    return replace(spec, members=tuple(members))
 
 
 async def _install_bundle(
@@ -2992,6 +2996,25 @@ def _active_identical_member(
             if member.active and member.status == "active":
                 return member
     return None
+
+
+async def reconcile_standalone_removal(
+    manager: Any, store: ExtensionInstallState, package_id: str, version: str,
+) -> None:
+    """Allow a same-version handover without silently switching to another version."""
+    if version:
+        await promote_same_version_standby(manager, store, package_id, version)
+    if store.active_instance(package_id) is not None:
+        return
+
+    # Without an owner the Gateway recovers a lone enabled standby on its next sync.
+    # Preserve in-flight operations and the failure details needed for a retry.
+    for other in store.packages():
+        if other.package_id != package_id or other.version == version:
+            continue
+        if other.status in {"pending", "uninstalling", "failed"}:
+            continue
+        store.mark(package_id, version=other.version, active=False, enabled=False, status="disabled")
 
 
 async def promote_same_version_standby(
