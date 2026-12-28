@@ -126,6 +126,10 @@ export function effectiveVideoDuration(nodeId: string, durationSec: unknown, cap
   const { min_sec: min, max_sec: max } = caps.video;
   const manual = typeof durationSec === 'number' && Number.isFinite(durationSec) ? Math.round(durationSec) : null;
   const seconds = manual ?? caps.video_durations?.[nodeId] ?? caps.video.default_sec;
+  const allowed = caps.video.supported_durations;
+  if (allowed?.length) {
+    return allowed.reduce((best, next) => Math.abs(next - seconds) < Math.abs(best - seconds) ? next : best);
+  }
   return Math.min(max, Math.max(min, seconds));
 }
 

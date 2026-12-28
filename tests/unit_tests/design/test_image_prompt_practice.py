@@ -26,7 +26,7 @@ def test_compose_scene_spec_positive() -> None:
         "role": "scene",
         "style_lock": {"look": "photoreal cinematic"},
         "scene_specs": {
-            "place": "a quiet office at dusk",
+            "place": "a quiet office at dusk", "enclosure": "interior",
             "lighting": "soft dusk through the window",
             "objects": ["desk", "chair"],
         },
@@ -57,7 +57,7 @@ def test_scene_spec_skips_ids_placeholders_and_planner_rules() -> None:
         "style_lock": {"look": "flat illustrated color"},
         "scene_specs": {
             "scene_name": "set_1",
-            "description": "A city rooftop with a low parapet.",
+            "description": "A city rooftop with a low parapet.", "enclosure": "exterior",
             "objects": [
                 "primary landmark / architecture massing",
                 "round table",

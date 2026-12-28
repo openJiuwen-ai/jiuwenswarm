@@ -36,7 +36,7 @@ def test_extract_finished_events_catches_declared_exit() -> None:
     assert "crowd_exit" not in kinds
 
 
-def test_pose_holds_and_crowd_state_stamped() -> None:
+def test_prior_pose_and_exit_do_not_stamp_the_current_shot() -> None:
     from jiuwenswarm.server.runtime.designer.pipeline.clip_story_state import (
         apply_story_state_to_next_cfg,
     )
@@ -70,9 +70,11 @@ def test_pose_holds_and_crowd_state_stamped() -> None:
         from_clip_index=1,
         characters=[{"id": "char_alex", "name": "Alex"}],
     )
-    assert out.get("pose_holds") or out.get("beat_done")
+    assert not out.get("pose_holds") and not out.get("beat_done")
+    assert out["on_screen"] == ["char_alex"]
+    assert "calendar" not in str(out)
     crowd = out.get("crowd_state") or {}
-    assert crowd.get("disposition") in {"exited", "empty"}
+    assert crowd.get("disposition") == "empty"
     hold = str(crowd.get("hold") or "").lower()
     assert "left" in hold or "clear" in hold or "empty" in hold
 

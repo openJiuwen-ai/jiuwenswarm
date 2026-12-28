@@ -10,7 +10,6 @@ arrangement and reused at compose to align the generated track to the real cuts.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -104,7 +103,8 @@ def storyboard_emotions(graph: dict[str, Any]) -> dict[int, str]:
 def bpm_range(bgm_lock: dict[str, Any] | None) -> tuple[int, int]:
     """Tempo window from ``bgm_lock.tempo_bpm`` ("120" or "110-130"), else a broad default."""
     raw = str((bgm_lock or {}).get("tempo_bpm") or "")
-    numbers = [int(n) for n in re.findall(r"\d{2,3}", raw) if _MIN_BPM <= int(n) <= _MAX_BPM]
+    digits = "".join(ch if ch.isdecimal() else " " for ch in raw)
+    numbers = [int(n) for n in digits.split() if len(n) <= 3 and _MIN_BPM <= int(n) <= _MAX_BPM]
     if len(numbers) >= 2:
         return min(numbers[:2]), max(numbers[:2])
     if numbers:

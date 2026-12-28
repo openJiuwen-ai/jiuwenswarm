@@ -4,7 +4,6 @@ from jiuwenswarm.server.runtime.designer.pipeline.director_contract import (
     count_narrative_beats,
     infer_shot_budget,
 )
-from jiuwenswarm.server.runtime.designer.script_analysis import heuristic_analysis
 
 CN_MULTI_BEAT = (
     "漆黑冰冷的北冥深海掀起万里海啸，乌云在天空中翻滚。"
@@ -34,8 +33,7 @@ def test_clip_count_is_an_explicit_contract():
 
 
 def test_short_prompt_stays_lean():
-    analysis = heuristic_analysis("A quiet portrait of a woman in an office.")
-    assert len(analysis["clips"]) == 1
+    assert infer_shot_budget("A quiet portrait of a woman in an office.", {}) == 1
 
 
 def test_placeholder_shot_count_is_a_floor_not_a_ceiling():

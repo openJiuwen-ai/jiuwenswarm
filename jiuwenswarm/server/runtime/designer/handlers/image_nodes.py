@@ -21,6 +21,7 @@ from jiuwenswarm.server.runtime.designer.handlers.common import (
 from jiuwenswarm.server.runtime.designer.user_references import (
     graph_user_references,
     identity_reference_images_for_node,
+    image_reference_records,
     prompt_slot_roster,
     wired_user_reference_images,
 )
@@ -34,11 +35,9 @@ logger = logging.getLogger(__name__)
 
 def _drop_story_context(source: str) -> str:
     """Solo sheets must not receive the scene paragraph or a 'Story context' dump."""
-    import re
-
     kept: list[str] = []
     for line in str(source or "").splitlines():
-        if re.search(r"(?i)\bstory context\s*:", line):
+        if ":" in line and line.partition(":")[0].casefold().rstrip().endswith("story context"):
             continue
         kept.append(line)
     return "\n".join(kept).strip()
@@ -256,7 +255,12 @@ def _note_unused_references(
     if used or ctx is None:
         return
     graph = ctx.graph if isinstance(ctx.graph, dict) else {}
-    if not graph_user_references(graph):
+    from jiuwenswarm.server.runtime.designer.pipeline.reference_led import ROLE_PRODUCT, classified_image_slots
+
+    slots = classified_image_slots((graph.get("metadata") or {}).get("script_analysis") or {})
+    if slots and all(slot.get("roles") == [ROLE_PRODUCT] for slot in slots):
+        return
+    if not image_reference_records(graph_user_references(graph)):
         return
     label = str(node.get("label") or ctx.node_id or "still").strip()
     text = (

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -88,7 +87,9 @@ def load_agent_skill(role_or_node: str) -> str:
     # n_character / n_clip_1 → character / clip
     if raw.startswith("n_"):
         raw = raw[2:]
-    raw = re.sub(r"_\d+$", "", raw)
+    role, sep, index = raw.rpartition("_")
+    if sep and index.isdecimal():
+        raw = role
     alias = _ROLE_ALIASES.get(raw, raw)
     return load_skill(f"agents/{alias}", alias)
 

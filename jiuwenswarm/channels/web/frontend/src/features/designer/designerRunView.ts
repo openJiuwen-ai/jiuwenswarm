@@ -11,10 +11,40 @@ export function isActiveDesignerRun(status: string | undefined): boolean {
 // Provider wordings: MiniMax "1026 content blocked by moderation", DashScope
 // "DataInspectionFailed", ModelArk "*SensitiveContentDetected".
 const MODERATION_ERROR_PATTERN =
-  /content blocked|moderation|data_?inspection_?failed|sensitive_?content_?detected|sensitive content/i;
+  /content blocked|moderation|data_?inspection_?failed|sensitive_?content_?detected|sensitive content|PrivacyInformation|may contain (?:a )?real person/i;
 
 export function isDesignerModerationError(message: string | null | undefined): boolean {
   return MODERATION_ERROR_PATTERN.test(String(message || ''));
+}
+
+/** Expose only a local reference label, never a provider request or its IDs. */
+export function designerModerationDetails(message: string | null | undefined) {
+  const error = String(message || '');
+  const privacy = /PrivacyInformation|may contain (?:a )?real person/i.test(error);
+  const slot = error.match(/\bReference image (\d+): ([^\r\n]{1,160})\.\s*$/);
+  return {
+    privacy,
+    index: slot?.[1] ?? error.match(/\bcontent\[(\d+)\]/)?.[1] ?? '',
+    label: slot?.[2] ?? '',
+  };
+}
+
+/** Keep provider diagnostics out of both the canvas message and its tooltip. */
+export function designerErrorMessage(message: string, language: string): string {
+  if (!isDesignerModerationError(message)) return message;
+  const { privacy, index, label } = designerModerationDetails(message);
+  const zh = language.toLowerCase().startsWith('zh');
+  if (!privacy) {
+    return zh
+      ? '模型的内容审核拦截了此次生成。请检查节点提示词与参考素材。'
+      : 'The provider blocked this generation during content review. Check the prompt and references.';
+  }
+  const reason = zh
+    ? '模型服务提示输入图片可能含有真人。请检查参考图并替换为符合要求的图片后重试。'
+    : 'The provider flagged a possible real person in an input image. Check the reference and replace it with an eligible image before retrying.';
+  if (!index) return reason;
+  const reference = zh ? '参考图 ' : 'Reference image ';
+  return reason + ' ' + reference + index + (label ? ' (' + label + ')' : '');
 }
 
 /** Prefer run-level error; fall back to the first failed node error. */

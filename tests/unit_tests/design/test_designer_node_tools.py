@@ -104,6 +104,32 @@ async def test_clip_tool_sends_its_argument_over_the_saved_draft(
     assert node["config"]["prompt"] == "Old task prompt"
 
 
+async def test_worker_losing_balance_after_generation_keeps_the_original_take(node_tools, run_env, monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.design.media_guarantee import MediaGuaranteeBackend
+
+    calls = []
+    video = tmp_path / "take.mp4"
+    video.write_bytes(b"mp4" * 500)
+
+    async def generate(prompt, **kwargs):
+        calls.append(prompt)
+        return {"video_path": str(video)}
+
+    class Worker:
+        async def run(self, *args, **kwargs):
+            reply = await node_tools.generate_node_output(_ticket("n_clip"), member="clip", prompt="slow orbit")
+            assert reply["success"]
+            raise RuntimeError("402 after generation")
+
+    monkeypatch.setattr("jiuwenswarm.server.runtime.designer.handlers.clip.generate_clip_video", generate)
+    backend = MediaGuaranteeBackend(Worker(), graph=run_env["graph"], run=run_env["run"], bridge=run_env["bridge"])
+    run_env["generations"] = backend.generations
+    result = await backend.run("start", {"label": "n_clip"}, {"type": "object"})
+    assert result.structured["output_ref"]["uri"] == video.as_uri()
+    assert run_env["run"]["node_states"]["n_clip"]["status"] == "completed"
+    assert len(calls) == 1
+
+
 async def test_clip_context_hides_session_bgm_lock(node_tools, run_env):
     meta = {"bgm_lock": {"mood": "warm", "instruments": "piano"}, "style_lock": {"look": "watercolor"}}
     run_env["graph"]["metadata"] = meta
@@ -201,6 +227,18 @@ async def test_member_duration_does_not_override_the_nodes_own(
     )
 
     assert {k: v for k, v in injected_by_call[0].items() if k != "prompt"} == expected
+
+
+async def test_leaf_cannot_replace_authored_five_second_timeline_with_four(node_tools, run_env, monkeypatch):
+    async def capture(env, node, injected, kind):
+        assert "duration_sec" not in injected
+        return _generated(), injected["prompt"]
+
+    next(n for n in run_env["graph"]["nodes"] if n["id"] == "n_clip")["config"]["timeline"] = "0-5s"
+    monkeypatch.setattr(node_tools, "_run_handler", capture)
+    result = await node_tools.generate_node_output(_ticket("n_clip"), member="clip", prompt="Raise the disk.",
+                                                   duration_seconds=4)
+    assert result["success"]
 
 
 async def test_rejected_submit_keeps_the_generation_error(node_tools, run_env, monkeypatch):
