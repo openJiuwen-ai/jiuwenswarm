@@ -77,6 +77,53 @@ async def test_enterprise_background_task_keeps_copied_snapshot(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_enterprise_prompt_fork_keeps_snapshot_after_request(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from openjiuwen.core.foundation.llm import AssistantMessage, UserMessage
+
+    from jiuwenswarm.agents.harness.common.recommendation import prompt_suggestion
+
+    monkeypatch.setattr("jiuwenswarm.common.edition.is_enterprise", lambda: True)
+    monkeypatch.setattr(prompt_suggestion, "get_agent_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.recommendation.topic_controls.get_agent_workspace_dir",
+        lambda: tmp_path,
+    )
+    seen: list[bool] = []
+
+    async def invoke(**_kwargs):
+        seen.append(switches.is_prompt_suggestion_enabled())
+        return AssistantMessage(content="继续说明")
+
+    async def skip_push(**_kwargs):
+        return None
+
+    monkeypatch.setattr(prompt_suggestion, "_push_checked_suggestions", skip_push)
+
+    call = prompt_suggestion._MainCall(
+        llm=SimpleNamespace(invoke=invoke),
+        model="dialogue-model",
+        messages=(UserMessage(content="hello"),),
+        tools=None,
+        answer=AssistantMessage(content="done"),
+        max_iterations=1,
+    )
+    forks = prompt_suggestion.PromptSuggestionForks()
+    forks.request_started("s1", person_turn=True)
+    forks.saw_main_call("s1", call)
+
+    with recommendation_config_source({
+        "recommendation": {"topic_enabled": True, "prompt_enabled": True},
+    }):
+        forks.turn_ended("s1", "req-1", status="success", waiting_for_user=False, completion=None)
+
+    assert switches.is_prompt_suggestion_enabled() is False
+    await asyncio.wait_for(asyncio.gather(*forks.in_flight()), timeout=2)
+    assert seen == [True]
+
+
+@pytest.mark.asyncio
 async def test_enterprise_host_binds_store_to_current_tenant_workspace(tmp_path, monkeypatch):
     monkeypatch.setattr("jiuwenswarm.common.edition.is_enterprise", lambda: True)
     first = tmp_path / "tenant-a"
