@@ -365,6 +365,11 @@ def _open_vault(*, force: bool = False) -> Any | None:
         return vault
 
 
+def open_vault(*, force: bool = False) -> Any | None:
+    """Public vault opener for explicit-directory config helpers and tests."""
+    return _open_vault(force=force)
+
+
 @contextmanager
 def _open_vault_at(vault_dir: str | Path) -> Iterator[Any]:
     """Open a private vault handle for one explicit directory.
@@ -443,6 +448,13 @@ def _open_vault_at(vault_dir: str | Path) -> Iterator[Any]:
             pass
 
 
+@contextmanager
+def open_vault_at(vault_dir: str | Path) -> Iterator[Any]:
+    """Public handle for one explicit vault directory, isolated from the cache."""
+    with _open_vault_at(vault_dir) as vault:
+        yield vault
+
+
 def reset_security_gateway_for_tests() -> None:
     """Close and forget the process-wide vault (unit tests only)."""
     global _VAULT, _VAULT_DIR, _PROVIDER, _SCHEMA
@@ -459,6 +471,17 @@ def reset_security_gateway_for_tests() -> None:
                 pass
     _PROVIDER = None
     _SCHEMA = None
+
+
+def vault_state_for_tests() -> dict[str, Any]:
+    """Snapshot process-wide vault cache state for concurrency assertions."""
+    with _VAULT_LOCK:
+        return {
+            "handle": _VAULT,
+            "dir": _VAULT_DIR,
+            "pins": dict(_VAULT_PINS),
+            "retired": set(_VAULT_RETIRED),
+        }
 
 
 def _record_meta(record: Any) -> dict[str, Any]:
@@ -485,6 +508,11 @@ def _secret_reference_meta(reference: str, *, vault: Any | None = None) -> dict[
     except Exception:  # noqa: BLE001 - callers already validated the reference
         return {}
     return _record_meta(record)
+
+
+def secret_reference_meta(reference: str, *, vault: Any | None = None) -> dict[str, Any]:
+    """Public metadata reader for a secret reference."""
+    return _secret_reference_meta(reference, vault=vault)
 
 
 def get_secret(
@@ -1276,7 +1304,8 @@ def _apply_one_operation(
     raise HelperError("INVALID_REQUEST", f"unknown operation type: {op_type!r}")
 
 
-def _load_config_data(config_path: Path) -> dict[str, Any]:
+def load_config_data(config_path: Path) -> dict[str, Any]:
+    """Load config data through the single reader used by vault writers."""
     from jiuwenswarm.common import config as config_module
 
     data = config_module.load_yaml_round_trip(config_path)
@@ -1332,7 +1361,7 @@ def _run_model_config_vault_transaction(
         _recover_multimodal_for_write(config_path)
         data: dict[str, Any] | None = None
         if prepare is not None:
-            data = _load_config_data(config_path)
+            data = load_config_data(config_path)
             ops = prepare(data) or []
         else:
             _read_config_for_cas(config_path, expected_sha256)

@@ -1337,7 +1337,7 @@ def test_set_model_api_key_rechecks_api_base_inside_config_lock(tmp_path, monkey
             ]
         },
     )
-    real_load = sg._load_config_data
+    real_load = sg.load_config_data
 
     def _race_load(path):
         # Simulate another writer changing api_base right before our lock-held
@@ -1348,7 +1348,7 @@ def test_set_model_api_key_rechecks_api_base_inside_config_lock(tmp_path, monkey
         config_module._YAML_PARSE_CACHE.clear()
         return real_load(path)
 
-    monkeypatch.setattr(sg, "_load_config_data", _race_load)
+    monkeypatch.setattr(sg, "load_config_data", _race_load)
 
     reference = sg.set_model_api_key("mdl-test", "sk-new")
 
@@ -1383,7 +1383,7 @@ def test_set_model_api_key_does_not_orphan_record_when_model_disappears(tmp_path
             ]
         },
     )
-    real_load = sg._load_config_data
+    real_load = sg.load_config_data
 
     def _race_load(path):
         # The model disappears before the lock-held reload; no orphan record
@@ -1395,7 +1395,7 @@ def test_set_model_api_key_does_not_orphan_record_when_model_disappears(tmp_path
         config_module._YAML_PARSE_CACHE.clear()
         return real_load(path)
 
-    monkeypatch.setattr(sg, "_load_config_data", _race_load)
+    monkeypatch.setattr(sg, "load_config_data", _race_load)
 
     with pytest.raises(ValueError, match="model_id not found"):
         sg.set_model_api_key("mdl-test", "sk-new")
