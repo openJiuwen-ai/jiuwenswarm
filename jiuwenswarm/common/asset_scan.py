@@ -483,10 +483,10 @@ class ScanLedger:
 
         return self._mutate(_apply)
 
-    def update_batch(self, mutator: Callable[[dict[str, Any]], Any]) -> Any:
+    def update_batch(self, mutator: Callable[[dict[str, Any]], Any], *, timeout: float = 30.0) -> Any:
         """Run one atomic read-modify-write transaction over the whole ledger."""
 
-        return self._mutate(mutator)
+        return self._mutate(mutator, timeout=timeout)
 
     def has_legacy_publish_records(self) -> bool:
         records = self._load_raw().get("records")
@@ -1283,6 +1283,7 @@ class AssetScanService:
         self._cleanup_retry_after = 0.0
         self._cleanup_exhausted = False
         self._cleanup_lock = asyncio.Lock()
+        self._manual_rescan_keys: set[str] = set()
 
     def config(self) -> ScanConfig:
         return self._config_resolver()
@@ -1642,7 +1643,10 @@ class AssetScanService:
         scan: bool,
         cfg: ScanConfig,
         inflight_keys: set[str],
+        force_keys: set[str] | None = None,
     ) -> dict[str, Any]:
+        force_keys = force_keys or set()
+        manual_keys: list[str] = []
         now = time.time()
         data = self.ledger.snapshot()
         records = data.get("records") if isinstance(data.get("records"), dict) else {}
@@ -1671,7 +1675,10 @@ class AssetScanService:
                 raw_existing = records.get(key)
                 existing = raw_existing if isinstance(raw_existing, dict) else None
                 retry_reset = existing is not None and _retry_reset_allowed(existing, cfg, cfg_key, self._boot_id)
-                if existing is not None and existing.get("hash_failed"):
+                forced = key in force_keys
+                if forced and scan:
+                    manual_keys.append(key)
+                if existing is not None and existing.get("hash_failed") and not forced:
                     if existing.get("retry_exhausted"):
                         try:
                             probe_after = float(existing.get("hash_probe_after_ts") or 0.0)
@@ -1722,7 +1729,11 @@ class AssetScanService:
                     and existing.get("content_hash") == active_hash
                     and not existing.get("hash_failed")
                 )
-                if same_hash:
+                if forced:
+                    if not scan:
+                        continue
+                    reason, retry_before = "manual_rescan", 0
+                elif same_hash:
                     status = str(existing.get("status") or "")
                     if status == "pending":
                         if key in inflight_keys:
@@ -1806,7 +1817,13 @@ class AssetScanService:
                     )
                 )
             roots_processed.append((root.root_id, True, initialized))
-        return {"items": items, "roots": roots_processed, "counts": counts, "trigger": trigger}
+        return {
+            "items": items,
+            "roots": roots_processed,
+            "counts": counts,
+            "trigger": trigger,
+            "manual_keys": manual_keys,
+        }
 
     def _apply_reconcile(self, prepared: Mapping[str, Any], cfg: ScanConfig) -> list[_PreparedItem]:
         items = prepared.get("items") or []
@@ -1877,6 +1894,7 @@ class AssetScanService:
                 elif item.action == "pending":
                     if (
                         existing is not None
+                        and item.scan_reason != "manual_rescan"
                         and existing.get("content_hash") == item.content_hash
                         and existing.get("status") in {"passed", "generic_observed", "finding_present", "untracked"}
                     ):
@@ -1942,7 +1960,15 @@ class AssetScanService:
                 "rejected": 0,
             }
         root_specs = roots if roots is not None else await asyncio.to_thread(self._roots_provider)
-        prepared = await asyncio.to_thread(self._prepare_reconcile, root_specs, trigger, scan, cfg, set(self._inflight))
+        prepared = await asyncio.to_thread(
+            self._prepare_reconcile,
+            root_specs,
+            trigger,
+            scan,
+            cfg,
+            set(self._inflight),
+            set(self._manual_rescan_keys),
+        )
         try:
             pending = await asyncio.to_thread(self._apply_reconcile, prepared, cfg)
         except BaseException:
@@ -1950,6 +1976,8 @@ class AssetScanService:
                 if item.snapshot is not None:
                     shutil.rmtree(item.snapshot, ignore_errors=True)
             raise
+        for key in prepared.get("manual_keys") or ():
+            self._manual_rescan_keys.discard(key)
         counts = {
             "requested": cfg.requested,
             "enabled": True,
@@ -1966,6 +1994,141 @@ class AssetScanService:
         if wait:
             await self._wait_for_background(include_scheduled=False)
         return counts
+
+    _RESCAN_LOCK_TIMEOUT_SECONDS = 2.0
+
+    def _find_rescan_target(
+        self,
+        asset_id: str,
+        root_ids: tuple[str, ...] | None,
+        target_path: Path | None = None,
+    ) -> DiscoveredAsset | None:
+        allowed = set(root_ids) if root_ids is not None else None
+        wanted_path = target_path.resolve(strict=False) if target_path is not None else None
+        try:
+            roots = self._roots_provider()
+        except Exception:  # noqa: BLE001
+            logger.warning("[asset-scan] manual rescan root discovery failed", exc_info=True)
+            return None
+        for root in roots:
+            if root.mode not in {"skill_dirs", "mcp_skill_dirs"}:
+                continue
+            if allowed is not None and root.root_id not in allowed:
+                continue
+            try:
+                assets = discover_assets(root)
+            except Exception:  # noqa: BLE001
+                logger.warning("[asset-scan] manual rescan enumerate failed for %s", root.root_id, exc_info=True)
+                continue
+            for asset in assets:
+                if asset.asset_kind not in {ASSET_KIND_SKILL, ASSET_KIND_SWARMSKILL}:
+                    continue
+                path_match = wanted_path is not None and asset.path.resolve(strict=False) == wanted_path
+                if asset.asset_id == asset_id or path_match:
+                    return asset
+        return None
+
+    async def rescan_asset(
+        self,
+        asset_id: str,
+        *,
+        root_ids: Iterable[str] | None = None,
+        target_path: Path | str | None = None,
+    ) -> dict[str, Any]:
+        """Force a manual rescan of one discovered skill/swarmskill asset.
+
+        The placeholder is written without taking the reconcile lock (short
+        ledger lock timeout) and the caller path only schedules background work.
+        """
+        cfg = self.config()
+        if not cfg.enabled:
+            return {
+                "success": False,
+                "code": "scan_disabled",
+                "error_code": "scan_disabled",
+                "scan_status": "untracked",
+                "scan_reason": "scan_monitor_disabled",
+                "detail": "scan monitor is disabled",
+            }
+        if not await self._scanner_available(cfg):
+            return {
+                "success": False,
+                "code": "scan_unavailable",
+                "error_code": "scan_unavailable",
+                "scan_status": "unavailable",
+                "scan_reason": "skillscan_not_configured",
+                "detail": "skillscan is unavailable",
+            }
+        root_filter = tuple(root_ids) if root_ids is not None else None
+        wanted_path = Path(target_path) if target_path is not None else None
+        target = await asyncio.to_thread(self._find_rescan_target, asset_id, root_filter, wanted_path)
+        if target is None:
+            return {
+                "success": False,
+                "code": "scan_target_not_found",
+                "error_code": "scan_target_not_found",
+                "detail": "rescan target not found",
+            }
+        key = self._asset_key(target)
+        cfg_key = _scanner_config_key(cfg)
+
+        def _mark_pending(data: dict[str, Any]) -> dict[str, Any]:
+            records = data.setdefault("records", {})
+            existing = records.get(key) if isinstance(records.get(key), dict) else {}
+            fields = {
+                "name": target.name,
+                "content_hash": "",
+                "status": "pending",
+                "scan_reason": "manual_rescan",
+                "risk_level": "unknown",
+                "coverage_level": "partial",
+                "scan_profile": target.scan_profile,
+                "scanner_source": "none",
+                "engine": "none",
+                "findings_summary": {"count": 0, "by_severity": {}, "risks": []},
+                "audit_ref": "",
+                "parent_asset_id": target.parent_asset_id,
+                "parent_asset_kind": target.parent_asset_kind,
+                "failure_kind": "",
+                "hash_failed": False,
+                "scanner_config_key": cfg_key,
+                "retry_boot_id": self._boot_id,
+                "retry_count": 0,
+                "retry_exhausted": False,
+                "next_retry_at": "",
+                "next_retry_at_ts": 0.0,
+                "trigger": "manual_rescan",
+                "source_path": str(target.path),
+            }
+            records[key] = self.ledger.merge_fields(
+                existing, fields, target.asset_kind, target.root_id, target.asset_id
+            )
+            return copy.deepcopy(records[key])
+
+        try:
+            record = await asyncio.to_thread(
+                self.ledger.update_batch,
+                _mark_pending,
+                timeout=self._RESCAN_LOCK_TIMEOUT_SECONDS,
+            )
+        except (TimeoutError, OSError):
+            return {
+                "success": False,
+                "code": "scan_busy",
+                "error_code": "scan_busy",
+                "detail": "scan ledger is busy",
+            }
+        self._manual_rescan_keys.add(key)
+        self.schedule_reconcile("manual_rescan")
+        summary = self._summary_from_record(cfg, record, include_risks=False)
+        return {
+            "success": True,
+            "accepted": True,
+            "name": target.name,
+            "asset_kind": target.asset_kind,
+            "root_id": target.root_id,
+            "scan": summary,
+        }
 
     async def reconcile(
         self,

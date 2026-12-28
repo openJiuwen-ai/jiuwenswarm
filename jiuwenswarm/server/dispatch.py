@@ -337,6 +337,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.SKILLS_FILES_GET: handle_skills_request,
     ReqMethod.SKILLS_VERSIONS_LIST: handle_skills_request,
     ReqMethod.SKILLS_TOGGLE: handle_skills_request,
+    ReqMethod.SKILLS_RESCAN: handle_skills_request,
     ReqMethod.SKILLS_INSTALL: handle_skills_request,
     ReqMethod.SKILLS_IMPORT_LOCAL: handle_skills_request,
     ReqMethod.SKILLS_IMPORT_UPLOAD: handle_skills_request,

@@ -2393,6 +2393,59 @@ class SkillManager:
         except InventoryLockTimeout:
             return _inventory_busy_result()
 
+    async def handle_skills_rescan(self, params: dict) -> dict:
+        """Manually force a scan for an installed local skill/swarmskill."""
+        raw_name = params.get("name")
+        if not raw_name or not str(raw_name).strip():
+            return {"success": False, "code": "invalid_params", "error_code": "invalid_params", "detail": "缺少参数: name"}
+        try:
+            name = _safe_path_name(str(raw_name).strip(), "skill")
+        except ValueError as exc:
+            _log_rejected_name("skills.rescan", "skill", raw_name, exc)
+            return {"success": False, "code": "invalid_params", "error_code": "invalid_params", "detail": str(exc)}
+        try:
+            from jiuwenswarm.common.asset_scan import (
+                flatten_scan_summary,
+                get_scan_service,
+                resolve_scan_config,
+                skill_scan_root_ids,
+            )
+        except Exception:  # noqa: BLE001
+            return {
+                "success": False,
+                "code": "scan_unavailable",
+                "error_code": "scan_unavailable",
+                "scan_status": "unavailable",
+                "scan_reason": "skillscan_not_configured",
+                "detail": "扫描模块不可用",
+            }
+        if not resolve_scan_config().enabled:
+            return {
+                "success": False,
+                "code": "scan_disabled",
+                "error_code": "scan_disabled",
+                "scan_status": "untracked",
+                "scan_reason": "scan_monitor_disabled",
+                "detail": "当前未开启安全扫描（仅 AgentOS 部署可开启）",
+            }
+        skill_dir = await asyncio.to_thread(self._resolve_local_skill_dir, name)
+        if skill_dir is None:
+            return {
+                "success": False,
+                "code": "skill_not_found",
+                "error_code": "skill_not_found",
+                "detail": f"未找到本地技能: {name}",
+            }
+        result = await get_scan_service().rescan_asset(
+            name, root_ids=skill_scan_root_ids(), target_path=skill_dir
+        )
+        if not result.get("success"):
+            return result
+        summary = result.pop("scan", None) or {}
+        payload = dict(result)
+        payload.update(flatten_scan_summary(summary))
+        return payload
+
     def _toggle_skills_locked(self, params: dict) -> dict:
         with inventory_mutex(self.skills_dir).acquire(
             timeout=_SKILL_TOGGLE_LOCK_TIMEOUT_SECONDS,
