@@ -4257,11 +4257,11 @@ _TEXT_BOMS: tuple[tuple[bytes, str], ...] = (
 def _has_control_bytes(data: bytes) -> bool:
     """Return whether raw bytes contain binary control markers."""
     sample = data[:8192]
-    controls = sum(
-        1
-        for byte in sample
-        if (byte < 0x20 and byte not in (8, 9, 10, 12, 13)) or byte == 0x7F
-    )
+    controls = 0
+    for byte in sample:
+        is_control = byte < 0x20 and byte not in (8, 9, 10, 12, 13)
+        if is_control or byte == 0x7F:
+            controls += 1
     return controls > max(0, len(sample) // 100)
 
 
@@ -4270,13 +4270,13 @@ def _text_looks_readable(text: str) -> bool:
     if "\x00" in text:
         return False
     sample = text[:8192]
-    controls = sum(
-        1
-        for char in sample
-        if (ord(char) < 0x20 and char not in "\b\t\n\f\r")
-        or ord(char) == 0x7F
-        or 0x80 <= ord(char) < 0xA0
-    )
+    controls = 0
+    for char in sample:
+        code = ord(char)
+        if code == 0x7F or 0x80 <= code < 0xA0:
+            controls += 1
+        elif code < 0x20 and char not in "\b\t\n\f\r":
+            controls += 1
     return controls <= max(0, len(sample) // 100)
 
 
