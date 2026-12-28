@@ -18437,11 +18437,27 @@ class JiuWenSwarmDeepAdapter:
         _run_span: Any = None
         collected_content: list[str] = []
         error_text: str | None = None
+        error_code: str | None = None
         interaction_stream = None
         interaction_stream_abort = True
         error_terminal_stop = False
         first_byte_marked = False
         perf_summary_status = "ok"
+
+        def _capture_error_frame(parsed: dict[str, Any]) -> None:
+            nonlocal error_text, error_code, perf_summary_status
+            err = parsed.get("error") or parsed.get("message") or ""
+            frame_code: str | None = None
+            for key in ("code", "error_code"):
+                value = parsed.get(key)
+                if isinstance(value, str) and value.strip():
+                    frame_code = value.strip()
+                    break
+            if err:
+                error_text = str(err)
+                perf_summary_status = "error"
+                error_code = frame_code
+
         try:
             self._runtime_cron_tool_context.remember_current_binding()
             token_cid = TOOL_PERMISSION_CHANNEL_ID.set((request.channel_id or "").strip())
@@ -18705,14 +18721,7 @@ class JiuWenSwarmDeepAdapter:
                                     "error",
                                     ERROR_EVENT_TYPE,
                                 ):
-                                    err = (
-                                        parsed.get("error")
-                                        or parsed.get("message")
-                                        or ""
-                                    )
-                                    if err:
-                                        error_text = str(err)
-                                        perf_summary_status = "error"
+                                    _capture_error_frame(parsed)
                                     if _is_request_terminal_error_frame(
                                         parsed,
                                         raw_payload=getattr(
@@ -18740,10 +18749,7 @@ class JiuWenSwarmDeepAdapter:
                         if parsed is not None:
                             event_type = str(parsed.get("event_type") or "").strip()
                             if event_type in ("chat.error", "error", ERROR_EVENT_TYPE):
-                                err = parsed.get("error") or parsed.get("message") or ""
-                                if err:
-                                    error_text = str(err)
-                                    perf_summary_status = "error"
+                                _capture_error_frame(parsed)
                                 if _is_request_terminal_error_frame(
                                     parsed,
                                     raw_payload=getattr(chunk, "payload", chunk),
@@ -18935,11 +18941,14 @@ class JiuWenSwarmDeepAdapter:
         content = "".join(collected_content) if collected_content else ""
 
         if not content and error_text:
+            error_payload: dict[str, Any] = {"error": error_text}
+            if error_code:
+                error_payload["code"] = error_code
             return AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
                 ok=False,
-                payload={"error": error_text},
+                payload=error_payload,
                 metadata=request.metadata,
             )
 

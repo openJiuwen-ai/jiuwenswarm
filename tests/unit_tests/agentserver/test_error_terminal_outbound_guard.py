@@ -427,6 +427,65 @@ async def test_non_stream_consumer_stops_after_answer_error_frame(monkeypatch):
     assert stream.close_calls == [{"abort_active_round": True}]
 
 
+@pytest.mark.anyio
+async def test_non_stream_error_payload_preserves_structured_code(monkeypatch):
+    """非流式 answer 错误帧的结构化 code 必须同步回 AgentResponse.payload。"""
+    adapter = _adapter_ready_for_stream(monkeypatch)
+    stream = _FakeInteractionStream([
+        SimpleNamespace(
+            type="answer",
+            payload={
+                "result_type": "error",
+                "output": "Error code: 429 - too many requests",
+                "code": "model_rate_limited",
+            },
+        ),
+    ])
+    adapter._instance.attach_output = AsyncMock(return_value=stream)  # pylint: disable=protected-access
+    adapter._instance.send_input = AsyncMock(return_value=None)  # pylint: disable=protected-access
+
+    response = await adapter.process_message_impl(
+        _chat_request("req-code-unary", "sess-code-unary", is_stream=False),
+        {"query": "测试任务"},
+    )
+
+    assert response.ok is False
+    assert response.payload.get("error") == "Error code: 429 - too many requests"
+    assert response.payload.get("code") == "model_rate_limited"
+
+
+@pytest.mark.anyio
+async def test_non_stream_error_code_resets_when_terminal_frame_has_no_code(monkeypatch):
+    """父轮无码终态帧覆盖子流镜像错误帧后，不得残留子流错误码。"""
+    adapter = _adapter_ready_for_stream(monkeypatch)
+    stream = _FakeInteractionStream([
+        SimpleNamespace(
+            type="answer",
+            payload={
+                "result_type": "error",
+                "output": "child failed",
+                "code": "model_rate_limited",
+                "stream_source_id": "child",
+            },
+        ),
+        SimpleNamespace(
+            type="error",
+            payload={"error": "Error code: 401 - invalid api key"},
+        ),
+    ])
+    adapter._instance.attach_output = AsyncMock(return_value=stream)  # pylint: disable=protected-access
+    adapter._instance.send_input = AsyncMock(return_value=None)  # pylint: disable=protected-access
+
+    response = await adapter.process_message_impl(
+        _chat_request("req-code-reset", "sess-code-reset", is_stream=False),
+        {"query": "测试任务"},
+    )
+
+    assert response.ok is False
+    assert response.payload.get("error") == "Error code: 401 - invalid api key"
+    assert "code" not in response.payload
+
+
 # ---------- ⑨ HITL 豁免口径（CR-12413-002：awaiting_hitl_answer） ----------
 
 

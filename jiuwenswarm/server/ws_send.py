@@ -9,7 +9,11 @@ import logging
 from enum import Enum
 from typing import Any
 
-from jiuwenswarm.common.e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
+from jiuwenswarm.common.e2a.constants import (
+    E2A_RESPONSE_KIND_E2A_ERROR,
+    E2A_RESPONSE_STATUS_FAILED,
+    E2A_WIRE_SERVER_PUSH_KEY,
+)
 from jiuwenswarm.common.e2a.wire_codec import (
     encode_agent_chunk_for_wire,
     encode_agent_response_for_wire,
@@ -113,11 +117,41 @@ def _build_oversized_fallback(
     return fallback
 
 
+_ERROR_EVENT_TYPES = frozenset({"chat.error", "execution.error"})
+
+
+def _is_error_wire(wire: dict[str, Any]) -> bool:
+    if wire.get("response_kind") == E2A_RESPONSE_KIND_E2A_ERROR:
+        return True
+    if wire.get("status") == E2A_RESPONSE_STATUS_FAILED:
+        return True
+    if wire.get("type") == "event" and wire.get("event") == "response.error":
+        return True
+    body = wire.get("body")
+    return isinstance(body, dict) and body.get("event_type") in _ERROR_EVENT_TYPES
+
+
+def _log_outbound_error(wire: dict[str, Any], payload: str) -> None:
+    """Print the complete error frame handed to the client for diagnosis."""
+    if not _is_error_wire(wire):
+        return
+    logger.error(
+        "AgentServer outbound error frame: request_id=%s session_id=%s channel=%s "
+        "response_kind=%s payload=%s",
+        wire.get("request_id"),
+        wire.get("session_id"),
+        wire.get("channel") or wire.get("channel_id"),
+        wire.get("response_kind"),
+        payload,
+    )
+
+
 def enforce_send_budget(wire: dict[str, Any]) -> tuple[str, SendBudgetStatus]:
     """把一帧wire序列化，并施加发送预算"""
     serialized = json.dumps(wire, ensure_ascii=False)
     actual_bytes = len(serialized.encode("utf-8"))
     if actual_bytes <= AGENT_WS_SEND_BUDGET_BYTES:
+        _log_outbound_error(wire, serialized)
         return serialized, SendBudgetStatus.ORIGINAL
 
     body = wire.get("body")
@@ -203,6 +237,7 @@ def enforce_send_budget(wire: dict[str, Any]) -> tuple[str, SendBudgetStatus]:
             f"actual_bytes={fallback_bytes} "
             f"max_bytes={AGENT_WS_SEND_BUDGET_BYTES}"
         )
+    _log_outbound_error(fallback, fallback_json)
     return fallback_json, SendBudgetStatus.TERMINAL_ERROR
 
 

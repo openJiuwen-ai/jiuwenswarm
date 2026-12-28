@@ -3477,11 +3477,19 @@ class JiuWenSwarm:
                         "[JiuWenSwarm] unary 任务异常: request_id=%s session_id=%s error=%s",
                         request.request_id, session_id, exc,
                     )
+                    error_event = build_chat_error_event(
+                        exc,
+                        str(exc),
+                        default_code=default_internal_error_code(str(exc)),
+                    )
+                    payload: dict[str, Any] = {"error": error_event.get("error", str(exc))}
+                    if error_event.get("code"):
+                        payload["code"] = error_event["code"]
                     return AgentResponse(
                         request_id=request.request_id,
                         channel_id=request.channel_id,
                         ok=False,
-                        payload={"error": str(exc)},
+                        payload=payload,
                         metadata=request.metadata,
                     )
                 finally:
