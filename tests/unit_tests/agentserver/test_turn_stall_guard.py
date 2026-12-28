@@ -18,6 +18,7 @@ renewed by tool-product heartbeats instead of the plain tool timeout.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any, AsyncIterator, List
 
@@ -54,6 +55,7 @@ def _guard(
     tool: float = 1800.0,
     delegation: float | None = 7200.0,
     long_tool: float | None = None,
+    cpu_clock: Any = None,
 ) -> TurnStallGuard:
     return TurnStallGuard(
         stall_timeout=stall,
@@ -61,6 +63,7 @@ def _guard(
         delegation_timeout=delegation,
         long_tool_timeout=long_tool,
         clock=clock,
+        cpu_clock=cpu_clock or (lambda: 0.0),
     )
 
 
@@ -452,6 +455,78 @@ def test_anonymous_tool_calls_pair_with_anonymous_results() -> None:
     assert guard.tool_in_flight is False
 
 
+def test_host_suspend_rebases_turn_clock() -> None:
+    """宿主休眠：墙钟走了 8 小时，进程 CPU 时间没动，不计入回合计时。"""
+    wall, cpu = _Clock(), _Clock()
+    guard = _guard(wall, cpu_clock=cpu)
+    guard.note_frame("chat.delta", {"event_type": "chat.delta"})
+    guard.note_idle_tick()
+
+    wall.now += 8 * 3600.0
+    assert guard.note_idle_tick() is True
+    assert guard.elapsed() == pytest.approx(0.0)
+
+    # 唤醒后进程在运行却一直没有帧：墙钟逐拍推进，照常累计，到点仍判 stall。
+    for _ in range(3005):
+        wall.now += 0.2
+        cpu.now += 0.1
+        assert guard.note_idle_tick() is False
+    assert guard.elapsed() == pytest.approx(601.0)
+
+
+def test_awake_silence_is_not_host_suspend() -> None:
+    """等网络等锁的静默不耗 CPU，但墙钟逐拍推进，不能被当成休眠。"""
+    wall, cpu = _Clock(), _Clock()
+    guard = _guard(wall, cpu_clock=cpu)
+    guard.note_idle_tick()
+    for _ in range(3000):
+        wall.now += 0.2
+        guard.note_idle_tick()
+    assert guard.elapsed() == pytest.approx(600.0)
+
+
+def test_cpu_busy_block_is_not_host_suspend() -> None:
+    """事件循环被 CPU 密集工作占住：墙钟与 CPU 时间同步增长，不重置计时。"""
+    wall, cpu = _Clock(), _Clock()
+    guard = _guard(wall, cpu_clock=cpu)
+    guard.note_idle_tick()
+
+    wall.now += 600.0
+    cpu.now += 599.9
+    assert guard.note_idle_tick() is False
+    assert guard.elapsed() == pytest.approx(600.0)
+
+
+def test_frame_resets_idle_tick_baseline() -> None:
+    """帧之后紧接着休眠仍能识别；唤醒后的帧把基线带到现在，不重复报同一段休眠。"""
+    wall, cpu = _Clock(), _Clock()
+    guard = _guard(wall, cpu_clock=cpu)
+    guard.note_frame("chat.delta", {"event_type": "chat.delta"})
+
+    wall.now += 3600.0
+    assert guard.note_idle_tick() is True
+    assert guard.elapsed() == pytest.approx(0.0)
+
+    guard.note_frame("chat.delta", {"event_type": "chat.delta"})
+    assert guard.note_idle_tick() is False
+
+
+def test_suspend_log_reports_sleep_not_time_since_last_frame(caplog) -> None:
+    """最后一帧之后先醒着静默 100s、再休眠 1158s：日志只报休眠时长。"""
+    wall, cpu = _Clock(), _Clock()
+    guard = _guard(wall, cpu_clock=cpu)
+    guard.note_idle_tick()
+
+    wall.now += 100.0
+    cpu.now += 10.0
+    guard.note_idle_tick()
+
+    wall.now += 1158.0
+    with caplog.at_level(logging.INFO, logger=guard_module.__name__):
+        assert guard.note_idle_tick() is True
+    assert "host suspended for ~1158s" in caplog.text
+
+
 class _ScriptedStream:
     def __init__(self, script: List[tuple[float, AgentResponseChunk]]) -> None:
         self._script = list(script)
@@ -730,3 +805,115 @@ async def test_deepresearch_heartbeat_renewal_prevents_turn_stall(
         isinstance(chunk.payload, dict) and chunk.payload.get("event_type") == "chat.final"
         for chunk in chunks
     )
+
+
+class _WallClock:
+    """真实单调时钟 + 可拨动的偏移，facade 端到端用：计时必须随真实时间流逝。"""
+
+    def __init__(self) -> None:
+        self.offset = 0.0
+
+    def __call__(self) -> float:
+        return time.monotonic() + self.offset
+
+
+def _patch_facade_with_clocks(
+    monkeypatch: pytest.MonkeyPatch,
+    facade: JiuWenSwarm,
+    adapter: _ScriptedAdapter,
+    *,
+    stall_timeout: float,
+    wall: _WallClock,
+) -> None:
+    _patch_facade(monkeypatch, facade, adapter, stall_timeout=stall_timeout)
+    monkeypatch.setattr(
+        interface_module,
+        "TurnStallGuard",
+        lambda **kwargs: TurnStallGuard(clock=wall, **kwargs),
+    )
+
+
+def _request() -> AgentRequest:
+    return AgentRequest(
+        request_id="req-stall",
+        channel_id="acp",
+        session_id="acp_stall_sess",
+        params={"query": "写一部长篇小说", "mode": "agent.plan"},
+    )
+
+
+async def _run_across_host_suspend(facade: JiuWenSwarm, wall: _WallClock) -> List[AgentResponseChunk]:
+    """读到首帧后把墙钟拨快 1 小时（进程 CPU 时间不动），模拟宿主休眠，再续读同一条流。"""
+    stream = facade.process_message_stream(_request())
+    chunks: List[AgentResponseChunk] = []
+    while True:
+        chunk = await anext(stream)
+        chunks.append(chunk)
+        payload = chunk.payload if isinstance(chunk.payload, dict) else {}
+        if payload.get("event_type") == "chat.delta":
+            break
+    wall.offset += 3600.0
+    chunks.extend([chunk async for chunk in stream])
+    return chunks
+
+
+@pytest.mark.asyncio
+async def test_host_wake_does_not_trip_turn_stall(monkeypatch: pytest.MonkeyPatch) -> None:
+    """休眠超过阈值再唤醒：在途回合不被取消，后续帧照常流出。"""
+    facade = JiuWenSwarm()
+    wall = _WallClock()
+    # 唤醒后 0.2s 来帧，落在重置后的 0.5s 阈值内；不重置则已静默 1 小时。
+    script = [
+        (0.0, _chunk("chat.delta", content="a")),
+        (0.2, _chunk("chat.final", content="done")),
+    ]
+    _patch_facade_with_clocks(
+        monkeypatch, facade, _ScriptedAdapter(script), stall_timeout=0.5, wall=wall
+    )
+
+    chunks = await _run_across_host_suspend(facade, wall)
+
+    assert _stalled_errors(chunks) == []
+    assert any(
+        isinstance(chunk.payload, dict) and chunk.payload.get("event_type") == "chat.final"
+        for chunk in chunks
+    )
+
+
+@pytest.mark.asyncio
+async def test_host_wake_then_real_stall_still_trips(monkeypatch: pytest.MonkeyPatch) -> None:
+    """唤醒只豁免休眠时长；唤醒后生产者真的无进展，到点仍收成 TurnStalled。"""
+    facade = JiuWenSwarm()
+    wall = _WallClock()
+    script = [
+        (0.0, _chunk("chat.delta", content="a")),
+        (1.2, _chunk("chat.final", content="done")),
+    ]
+    _patch_facade_with_clocks(
+        monkeypatch, facade, _ScriptedAdapter(script), stall_timeout=0.5, wall=wall
+    )
+
+    chunks = await _run_across_host_suspend(facade, wall)
+
+    assert len(_stalled_errors(chunks)) == 1
+
+
+@pytest.mark.parametrize("frame_on_wake", [True, False])
+def test_deepresearch_silence_after_suspend(frame_on_wake: bool) -> None:
+    clock = _Clock()
+    guard = _guard(clock, long_tool=30.0)
+    guard.note_frame("chat.tool_call", _tool_call("c-dr", "deepresearch_execute"))
+    clock.now = 5.0
+    tool_activity.note_tool_activity("c-dr", clock=clock)
+    clock.now += 3600.0
+    if frame_on_wake:
+        guard.note_frame("chat.delta", {})
+    else:
+        assert guard.note_idle_tick()
+    assert guard.stall_judgment_elapsed(activity_window=10.0) == 0.0
+    for _ in range(31):
+        clock.now += 1.0
+        guard.note_frame("chat.delta", {})
+    assert guard.stall_judgment_elapsed(activity_window=10.0) == 31.0
+    tool_activity.note_tool_activity("c-dr", clock=clock)
+    assert guard.stall_judgment_elapsed(activity_window=10.0) == 0.0

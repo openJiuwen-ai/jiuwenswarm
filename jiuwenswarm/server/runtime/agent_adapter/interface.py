@@ -4330,6 +4330,8 @@ class JiuWenSwarm:
                 # long_tool_timeout 时仍能触发 TurnStalled(评审 2026-12-28)。
                 # 判定语义见 turn_stall_guard.stall_judgment_elapsed:
                 # DeepResearch 在飞按产物心跳计(父流帧不参与),其余按帧时间。
+                # 唤醒后先重置静默计时，再判定回合或工具是否停滞。
+                guard.note_idle_tick()
                 effective_stall_timeout = guard.effective_timeout()
                 stall_armed = guard.stall_armed(enabled=stall_enabled)
                 stall_elapsed = guard.stall_judgment_elapsed(

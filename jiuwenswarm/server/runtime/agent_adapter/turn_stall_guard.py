@@ -31,6 +31,12 @@ DeepResearch 是第三类：整条 workflow（大纲 → 并行调研 → 报告
 是 @tool 直注册的低层兼容接口、无心跳下传点，保持普通工具总时长语义，
 不纳入本层级（评审 2026-12-26：无心跳的工具纳入静默层级后，运维配小的
 ``long_tool_timeout`` 反而会成为新的提前误杀面）。
+
+宿主休眠不计入回合计时：休眠期间进程冻结，``time.monotonic`` 却照走，唤醒
+后"距最后一帧的秒数"会凭空多出整个休眠时长。``note_idle_tick`` 用墙钟与
+进程 CPU 时间的差识别这段时间（进程没在跑就不耗 CPU），把计时起点挪到
+唤醒时刻；进程真在运行的静默（等网络、等锁）照常累计。
+
 """
 
 from __future__ import annotations
@@ -62,6 +68,11 @@ _HITL_EVENTS = frozenset({"chat.ask_user_question", "plan.approval_required"})
 _TOOL_ID_KEYS = ("tool_call_id", "tool_id", "toolCallId", "id")
 _TOOL_NAME_KEYS = ("tool_name", "name")
 
+#: 一拍里墙钟比进程 CPU 时间多出至少这么多秒，判定宿主休眠过。消费者循环
+#: 正常每 0.1s 一拍；事件循环被阻塞几十秒同样不是生产者无进展，重置计时
+#: 只是把看门狗推迟一个阈值周期。
+HOST_SUSPEND_GAP_SECONDS = 30.0
+
 
 def _tool_field(payload: Mapping[str, Any], keys: tuple[str, ...]) -> str:
     """Read a field from the frame or its nested ``tool_call`` / ``tool_result``."""
@@ -89,8 +100,12 @@ class TurnStallGuard:
         delegation_timeout: float | None = None,
         long_tool_timeout: float | None = None,
         clock: Callable[[], float] = time.monotonic,
+        cpu_clock: Callable[[], float] = time.process_time,
     ) -> None:
         self._clock = clock
+        self._cpu_clock = cpu_clock
+        self._idle_tick_wall: float | None = None
+        self._idle_tick_cpu = 0.0
         self._stall_timeout = stall_timeout
         self._tool_timeout = tool_timeout
         # 委派在飞时必须有界：结果帧丢失时不能把看门狗永久关掉。
@@ -103,6 +118,7 @@ class TurnStallGuard:
             long_tool_timeout if long_tool_timeout and long_tool_timeout > 0 else tool_timeout
         )
         self._last_progress_at = clock()
+        self._last_resume_at: float | None = None
         self.hitl_waiting = False
         self._open_tools: dict[str, str] = {}
         self._tool_opened_at: dict[str, float] = {}
@@ -112,6 +128,30 @@ class TurnStallGuard:
     def elapsed(self) -> float:
         """距最后一帧（任何父流帧，含镜像的子流帧）的秒数。"""
         return self._clock() - self._last_progress_at
+
+    def note_idle_tick(self) -> bool:
+        """记一拍消费循环；宿主休眠过的那一拍把计时起点挪到现在。
+
+        返回是否检测到宿主休眠。基线是上一拍或最后一帧的时刻：帧之后紧接着
+        休眠同样要能识别，而唤醒后的帧会把基线带到现在，不会把同一段休眠报两次。
+        """
+        wall = self._clock()
+        cpu = self._cpu_clock()
+        # 休眠时长取这一拍里墙钟比 CPU 时间多出的部分，不含休眠前醒着的静默。
+        suspend_gap = 0.0
+        if self._idle_tick_wall is not None:
+            suspend_gap = (wall - self._idle_tick_wall) - (cpu - self._idle_tick_cpu)
+        suspended = suspend_gap >= HOST_SUSPEND_GAP_SECONDS
+        if suspended:
+            self._last_resume_at = wall
+            self._last_progress_at = wall
+            logger.info(
+                "turn stall guard: host suspended for ~%.0fs, turn stall clock rebased",
+                suspend_gap,
+            )
+        self._idle_tick_wall = wall
+        self._idle_tick_cpu = cpu
+        return suspended
 
     @property
     def open_tool_count(self) -> int:
@@ -182,6 +222,9 @@ class TurnStallGuard:
         reference = last_product if last_product is not None else opened_at
         if reference is None:
             return self.elapsed()
+        # 唤醒后给在途研究一个静默周期，普通父流帧仍不能替代产物心跳。
+        if self._last_resume_at is not None:
+            reference = max(reference, self._last_resume_at)
         return max(0.0, now - reference)
 
     def note_frame(
@@ -197,6 +240,8 @@ class TurnStallGuard:
         的工具记账。HITL 是例外：子流弹出人工问询时父回合同样在等人，必须
         置位；其它镜像帧不得翻掉父回合已有的 HITL 等待状态。
         """
+        # 等待队列期间可能发生休眠，唤醒后先收到帧也要更新研究静默基线。
+        self.note_idle_tick()
         self._last_progress_at = self._clock()
         if not event_type:
             return

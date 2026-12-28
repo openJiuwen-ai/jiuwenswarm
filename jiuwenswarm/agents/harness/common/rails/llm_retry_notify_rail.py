@@ -8,6 +8,8 @@ import asyncio
 import inspect
 import random
 import re
+import sys
+import time
 from typing import Any
 
 from openjiuwen.core.common.logging import logger
@@ -85,6 +87,48 @@ _BACKOFF_FACTOR = 2.0
 # concurrent callers share one rail instance (SkillTurbo PPT page gather), so a
 # constructor-time sample would keep them synchronized and defeat the purpose.
 _BACKOFF_JITTER_RANGE = (0.5, 1.5)
+# 宿主休眠期间进程冻结，``Model.stream`` 的帧超时却按单调时钟累计，唤醒后
+# 在途调用立即超时；首包阶段的超时按规则不重试，会把整轮任务直接终态中止
+# （OA.08000030，2026-12-28）。一通模型调用期间宿主休眠至少这么多秒，判定
+# 超时由休眠造成，改走正常重试。与 ``turn_stall_guard.HOST_SUSPEND_GAP_SECONDS``
+# 同口径；harness 不反向依赖 server 模块，故各留一份。
+_HOST_SUSPEND_GAP_SECONDS = 30.0
+_SUSPEND_MARK_KEY = "_llm_host_suspend_mark"
+
+
+def _suspend_clocks() -> tuple[float, float] | None:
+    """返回 ``(含休眠的墙钟, 不含休眠的清醒时钟)``，单位秒；平台不支持时返回 ``None``。
+
+    宿主休眠期间两个时钟的走势不同：墙钟照走，清醒时钟停住。同一通调用前后各采样
+    一次，``墙钟差 - 清醒时钟差`` 就是这期间的休眠时长，无需周期采样，进程等网络时
+    也不会误判。各平台的时钟来源：
+
+    - Windows：``time.monotonic``（QPC，含休眠）与 ``QueryUnbiasedInterruptTime``
+      （100ns 刻度，不含休眠）。
+    - Linux：``CLOCK_BOOTTIME``（含休眠）与 ``CLOCK_MONOTONIC``（不含休眠）。
+      注意 Linux 的 ``time.monotonic`` 就是 ``CLOCK_MONOTONIC``，不含休眠，
+      不能当墙钟用。
+    """
+    if sys.platform == "win32":
+        import ctypes
+
+        ticks = ctypes.c_ulonglong()
+        queried = ctypes.windll.kernel32.QueryUnbiasedInterruptTime(ctypes.byref(ticks))
+        return (time.monotonic(), ticks.value / 1e7) if queried else None
+    boottime = getattr(time, "CLOCK_BOOTTIME", None)
+    if boottime is None:
+        return None
+    return time.clock_gettime(boottime), time.clock_gettime(time.CLOCK_MONOTONIC)
+
+
+def _host_suspended_seconds(mark: tuple[float, float] | None) -> float:
+    """自 ``mark``（墙钟, 清醒时钟）采样以来宿主休眠的秒数。"""
+    if mark is None:
+        return 0.0
+    now = _suspend_clocks()
+    if now is None:
+        return 0.0
+    return max((now[0] - mark[0]) - (now[1] - mark[1]), 0.0)
 
 
 def _exponential_backoff(attempt: int) -> float:
@@ -305,6 +349,17 @@ class NotifyingLLMRetryRail(LLMRetryRail):
         }
         await super().before_invoke(ctx)
 
+    async def before_model_call(self, ctx: AgentCallbackContext) -> None:
+        """记下模型调用开始时的两个时钟读数，供休眠识别使用。"""
+        ctx.extra[_SUSPEND_MARK_KEY] = _suspend_clocks()
+        await super().before_model_call(ctx)
+
+    @staticmethod
+    def _host_suspended_in_model_call(ctx: AgentCallbackContext) -> bool:
+        """这通模型调用期间宿主是否休眠过。"""
+        suspended = _host_suspended_seconds(ctx.extra.get(_SUSPEND_MARK_KEY))
+        return suspended >= _HOST_SUSPEND_GAP_SECONDS
+
     async def after_model_call(self, ctx: AgentCallbackContext) -> None:
         """A completed model call ends the failure streak for this ctx."""
         await super().after_model_call(ctx)
@@ -351,10 +406,20 @@ class NotifyingLLMRetryRail(LLMRetryRail):
         will_retry, attempt, max_attempts, delay = self._peek_retry(ctx, reason)
         details = _timeout_details(ctx.exception) if reason in ("stream_timeout", "transient_invoke") else {}
         if details:
-            will_retry = will_retry and not first_chunk_deadline_reached(details)
+            # 首包超时"已等满阈值就不重试"的前提是时间真花在等模型上；宿主休眠
+            # 占满了 elapsed，这通调用并没有等到模型，照常重试。
+            suspended = self._host_suspended_in_model_call(ctx)
+            if suspended:
+                logger.warning(
+                    "[NotifyingLLMRetryRail] host suspended during model call; "
+                    "retrying %s timeout despite reported elapsed: %r",
+                    reason,
+                    ctx.exception,
+                )
+            will_retry = will_retry and (suspended or not first_chunk_deadline_reached(details))
             details["retry_count"] = self._retry_counts(ctx)[reason]
             waited = ctx.extra.get("_llm_timeout_wait", 0)
-            elapsed = details.get("elapsed_seconds")
+            elapsed = 0 if suspended else details.get("elapsed_seconds")
             if isinstance(elapsed, (int, float)):
                 waited += elapsed
                 details["cumulative_wait_seconds"] = round(waited, 3)
