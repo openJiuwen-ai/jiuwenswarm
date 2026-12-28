@@ -41,11 +41,13 @@ import stat
 import threading
 import time
 import zipfile
-from collections.abc import Mapping
+from _thread import LockType
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from typing import Any, Literal, Optional
+from typing import IO, Any, Literal, Optional
 import logging
 from logging.handlers import BaseRotatingHandler, RotatingFileHandler
 import portalocker
@@ -2824,6 +2826,46 @@ def get_logs_dir() -> Path:
     return get_agent_root_dir() / ".logs"
 
 
+@contextmanager
+def _jsonl_write_lock(
+    path: Path,
+    *,
+    thread_lock: LockType = _JSONL_LOG_LOCK,
+    opener: Callable[[str, int], int] | None = None,
+    timeout: float | None = None,
+) -> Iterator[IO]:
+    """Keep a stable sidecar locked across size checks, rotation and append."""
+    start = time.monotonic()
+    if not thread_lock.acquire(timeout=-1 if timeout is None else timeout):
+        raise TimeoutError("jsonl_thread_lock")
+    try:
+        remaining = 1.0 if timeout is None else max(0.0, timeout - (time.monotonic() - start))
+        with portalocker.Lock(
+            str(path) + ".lock", mode="a", timeout=remaining, check_interval=0.025, opener=opener,
+        ) as lock_file:
+            yield lock_file
+    finally:
+        thread_lock.release()
+
+
+def _jsonl_needs_rotation(size: int, added_bytes: int, max_bytes: int, backup_count: int) -> bool:
+    return size > 0 and max_bytes > 0 and backup_count > 0 and size + added_bytes > max_bytes
+
+
+def _rotate_jsonl(path: Path, backup_count: int) -> None:
+    """Move numbered backups without opening the caller's next output file."""
+    # FileHandler normalizes ".." lexically, which can cross a directory symlink.
+    # Resolve only the parent and never dereference the log entry itself.
+    target = path.parent.resolve(strict=True) / path.name if os.pardir in path.parts else path
+    handler = RotatingFileHandler(target, backupCount=backup_count, delay=True, encoding="utf-8")
+    try:
+        if not Path(handler.baseFilename).parent.samefile(path.parent):
+            raise PermissionError("jsonl_rotation_directory_changed")
+        handler.doRollover()
+    finally:
+        handler.close()
+
+
 def append_jsonl_log(
     path: Path,
     record: dict[str, Any],
@@ -2838,19 +2880,18 @@ def append_jsonl_log(
     A single oversized record is kept intact and rotated on the next append.
     """
     line = json.dumps(record, ensure_ascii=False, default=str, separators=(",", ":")) + "\n"
+    path = path.absolute()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with _JSONL_LOG_LOCK, portalocker.Lock(str(path) + ".lock", mode="a", timeout=1):
-        handler = RotatingFileHandler(path, maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8")
-        try:
-            size = path.stat().st_size
-            added_bytes = len(line.encode("utf-8")) + len(os.linesep) - 1
-            rotation_enabled = max_bytes > 0 and backup_count > 0
-            if rotation_enabled and size and size + added_bytes > max_bytes:
-                handler.doRollover()
-            handler.stream.write(line)
-            handler.flush()
-        finally:
-            handler.close()
+    with _jsonl_write_lock(path):
+        added_bytes = len(line.encode("utf-8")) + len(os.linesep) - 1
+        with path.open("a", encoding="utf-8") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            if not _jsonl_needs_rotation(size, added_bytes, max_bytes, backup_count):
+                stream.write(line)
+                return
+        _rotate_jsonl(path, backup_count)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(line)
 
 
 def configure_openjiuwen_runtime_logging() -> None:
