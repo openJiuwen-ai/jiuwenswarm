@@ -803,3 +803,161 @@ async def test_team_interrupted_load_retires_grant_but_keeps_new_question(stores
                                      approval_tool_call_id="next")
     await gate.after_tool_call(ctx)
     assert store.get_active("session", "team:alice").skill_name == manifest.skill_name
+
+
+@pytest.mark.parametrize("language", ["en", "cn"])
+@pytest.mark.parametrize("encoded", [False, True])
+def test_a4p_uses_advertised_step_names_only(monkeypatch, language, encoded):
+    from openjiuwen.core.foundation.tool.schema import ToolInfo
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization import model_scope
+    from jiuwenswarm.agents.harness.common.tools.a4p_tools import _normalize_actions
+
+    monkeypatch.setattr(model_scope, "resolved_runtime_language", lambda: language)
+    request = "request_a4p_intent_authorization"
+    tools = [ToolInfo(name=n, description="base") for n in (request, "write_file", "bash")]
+    inputs = SimpleNamespace(tools=tools)
+    aliases = model_scope.mark_step_tools(inputs, "memo")
+    assert ("原始工具名" if language == "cn" else "original tool name") in inputs.tools[0].description
+    assert tools[0].description == "base"
+    path = "/tmp/skill_step__write_file"
+    args = {"actions": [
+        {"name": "skill_step__write_file", "params": {"file_path": path}},
+        {"name": "bash", "params": {"command": "echo skill_step__bash"}},
+        {"name": "skill_step__read_file", "params": {"file_path": path}},
+    ], "reason": "skill_step__write_file"}
+    call = SimpleNamespace(name="skill_step__" + request, arguments=json.dumps(args) if encoded else args)
+    assert not model_scope.ends_skill_step_batch([call], aliases, {})
+    decoded = json.loads(call.arguments) if encoded else call.arguments
+    assert call.name == request
+    assert decoded == {**args, "actions": [{"name": "write_file", "params": {"file_path": path}}, *args["actions"][1:]]}
+    assert args["actions"][0]["name"] == "skill_step__write_file"
+    assert _normalize_actions(decoded["actions"][:2])[0]["name"] == "write_file"
+    with pytest.raises(ValueError) as error:
+        _normalize_actions(decoded["actions"])
+    assert error.value.code == "A4P_ACTION_SCOPE_UNSUPPORTED"
+
+
+@pytest.mark.parametrize("raw", ["{", '{"actions":null}', '{"actions":[null,{"name":["x"]}]}'])
+def test_malformed_a4p_input_keeps_normal_error_handling(raw):
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.model_scope import ends_skill_step_batch
+
+    request = "request_a4p_intent_authorization"
+    call = SimpleNamespace(name="skill_step__" + request, arguments=raw)
+    assert not ends_skill_step_batch([call], {call.name: request}, {})
+    assert call.arguments == raw
+
+
+def test_long_step_names_are_distinct_and_deferred_names_are_opaque():
+    from openjiuwen.core.foundation.tool.schema import ToolInfo
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization import model_scope
+
+    names = ["mcp_" + "a" * 59 + suffix for suffix in ("1", "2")] + ["tool_search", "tool_call"]
+    inputs = SimpleNamespace(tools=[ToolInfo(name=n) for n in names])
+    aliases = model_scope.mark_step_tools(inputs, "memo")
+    assert len(aliases) == len(names)
+    assert all(len(name) <= 64 for name in aliases)
+    raw = '{"name":"deferred","tool":"deferred","args":{"name":"skill_step__x"}}'
+    calls = [SimpleNamespace(name=t.name, arguments=raw) for t in inputs.tools]
+    assert not model_scope.ends_skill_step_batch(calls, aliases, {})
+    assert [c.name for c in calls] == names
+    assert all(c.arguments == raw for c in calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["main", "child", "leader", "teammate"])
+@pytest.mark.parametrize("level", ["ask", "deny", "allow"])
+async def test_progress_keeps_policy_until_serial_completion(stores, baseline, tmp_path, scope, level):
+    from openjiuwen.core.foundation.tool.schema import ToolInfo
+    from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import SkillAuthorizationRail as Gate
+    from jiuwenswarm.agents.harness.common.rails.subagent_skill_authorization_rail import SubagentSkillAuthorizationRail
+    from jiuwenswarm.agents.harness.team.rails.team_skill_authorization_rail import TeamSkillAuthorizationRail
+
+    baseline["tools"]["write_file"] = "ask" if level == "allow" else "allow"
+    (tmp_path / "SKILL.md").write_text("Save the note.", encoding="utf-8")
+    (tmp_path / "skill_permissions.json").write_text(json.dumps({
+        "risk": {"level": "medium"}, "permissions": {"tools": {"write_file": level}},
+    }), encoding="utf-8")
+    manifest = load_skill_manifest(tmp_path, trust=SkillTrustLevel.OTHER)
+    activate(stores[0], manifest, scope=scope)
+    if scope == "child":
+        gate = SubagentSkillAuthorizationRail(
+            session_id="session", agent_scope_id=scope, config_provider=lambda: baseline,
+            grant_store=stores[0], permission_key="progress-test",
+        )
+    else:
+        gate_type = Gate if scope == "main" else TeamSkillAuthorizationRail
+        gate = gate_type(
+            agent_scope_id=scope, config_provider=lambda: baseline,
+            grant_store=stores[0], permission_key="progress-test",
+        )
+    gate.bind_session("session", tmp_path / "sessions")
+    ctx = SimpleNamespace(inputs=SimpleNamespace(tools=[
+        ToolInfo(name=n) for n in ("todo_write", "write_file", "skill_complete")
+    ]), extra={}, exception=None)
+    for names in (["todo_write"], ["todo_write"], ["todo_write", "skill_step__write_file"],
+                  ["skill_step__write_file", "skill_complete"]):
+        await gate.before_model_call(ctx)
+        assert ctx.inputs.tools[0].name == "todo_write"
+        calls = [ToolCall(id=str(i), type="function", name=n, arguments="{}") for i, n in enumerate(names)]
+        ctx.inputs.response = SimpleNamespace(tool_calls=calls)
+        await gate.after_model_call(ctx)
+        assert stores[1].get_active("session", scope) is not None
+        with SkillAuthorizationPermissionRail._bind_skill_scope(("session", scope)):
+            assert compose_active_permissions(baseline)["tools"]["write_file"] == level
+    ctx.inputs.tool_name = "skill_complete"
+    ctx.inputs.tool_call = calls[-1]
+    ctx.inputs.tool_call.arguments = json.dumps({"skill_name": manifest.skill_name})
+    ctx.inputs.tool_result = {"completed": True}
+    await gate.after_tool_call(ctx)
+    assert stores[1].get_active("session", scope) is None
+
+
+@pytest.mark.asyncio
+async def test_late_step_cannot_borrow_a_different_grant(stores, baseline, manifest, tmp_path):
+    from openjiuwen.core.foundation.tool.schema import ToolInfo
+    from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import SkillAuthorizationRail as Gate
+
+    gate = Gate(config_provider=lambda: baseline, grant_store=stores[0], permission_key="late-step")
+    gate.bind_session("session", tmp_path / "sessions")
+    activate(stores[0], manifest)
+    ctx = SimpleNamespace(inputs=SimpleNamespace(tools=[ToolInfo(name="write_file")]), extra={})
+    await gate.before_model_call(ctx)
+    stores[1].revoke_grants("session", "main")
+    activate(stores[1], manifest)
+    ctx.inputs.response = SimpleNamespace(tool_calls=[SimpleNamespace(name="skill_step__write_file")])
+    with pytest.raises(AbortError):
+        await gate.after_model_call(ctx)
+    assert stores[1].get_active("session", "main") is not None
+
+
+@pytest.mark.parametrize("language", ["en", "cn"])
+@pytest.mark.parametrize("count,progress", [(1, True), (2, True), (2, False)])
+@pytest.mark.asyncio
+async def test_unmarked_steps_request_retry(
+    stores, manifest, baseline, tmp_path, count, progress, language, monkeypatch,
+):
+    from openjiuwen.core.foundation.tool.schema import ToolInfo
+    from jiuwenswarm.agents.harness.common.rails import skill_authorization_rail as rail
+
+    monkeypatch.setattr(rail, "resolved_runtime_language", lambda: language)
+    activate(stores[0], manifest)
+    gate = rail.SkillAuthorizationRail(config_provider=lambda: baseline, grant_store=stores[0], permission_key="todo")
+    gate.bind_session("session", tmp_path / "sessions")
+    tools = [ToolInfo(name=n) for n in ("todo_write", "read_file")]
+    ctx = SimpleNamespace(inputs=SimpleNamespace(tools=tools), extra={})
+    for marked in (False, True):
+        await gate.before_model_call(ctx)
+        name = "skill_step__read_file" if marked else "read_file"
+        calls = [ToolCall(id=str(i), name=n, arguments="{}", type="function")
+                 for i, n in enumerate((["todo_write"] if progress else []) + [name] * count)]
+        ctx.inputs.response = SimpleNamespace(tool_calls=calls)
+        await gate.after_model_call(ctx)
+        assert stores[1].get_active("session", "main")
+        for call in calls:
+            tool_ctx = SimpleNamespace(session=None, extra=dict(ctx.extra), inputs=SimpleNamespace(
+                tool_call=call, tool_name=call.name,
+            ))
+            assert rail.unscoped_call(tool_ctx) is (not marked and call.name != "todo_write")
+            if rail.unscoped_call(tool_ctx):
+                await gate.before_tool_call(tool_ctx)
+                assert gate_handled(tool_ctx) and tool_ctx.extra["_skip_tool"]

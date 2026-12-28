@@ -106,11 +106,6 @@ class TeamSkillAuthorizationRail(SkillAuthorizationRail):
     """Reuse the skill gate without widening the member's skill visibility."""
 
     unattended = False
-    _unscoped_step_hint = (
-        "Tool was not executed. If this step is prescribed by the active skill, retry now with "
-        "skill_step__{tool} and the same arguments. Do not end the skill for this naming error. "
-        "For independent work, call skill_complete first."
-    )
 
     def init(self, agent: Any) -> None:
         self._owner = agent
