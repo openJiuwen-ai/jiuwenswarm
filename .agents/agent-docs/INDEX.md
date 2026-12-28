@@ -622,6 +622,7 @@ generated: true
 | [S_03_skill-list-page](specs/jiuwenswarm/server/runtime/skill/S_03_skill-list-page.md) | S | 技能列表分页查询规约 | william9200000 | — |
 | [S_06_web-background-notification](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_web-background-notification.md) | S | Web 空闲后台结果接流规约 | dingchi | — |
 | [S_05_agent-group-connector-install](specs/jiuwenswarm/server/runtime/S_05_agent-group-connector-install.md) | S | 专家团导入与连接器安装校验规约 | weichenhao | — |
+| [B_20261228_0905_permissions-profile-write-readback](bugfix/jiuwenswarm/common/B_20261228_0905_permissions-profile-write-readback.md) | B | 权限档位写盘无回读校验，残留旧全局 permissions.enabled | xiaozouwyx | 无独立 D：仅给 update_config 增写后回读校验，不改配置结构。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-applicationPlugins"></a>
 
