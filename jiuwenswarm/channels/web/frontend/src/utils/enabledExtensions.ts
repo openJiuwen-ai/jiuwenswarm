@@ -3,7 +3,13 @@ import { usePluginPackageStore } from '../stores/pluginPackageStore';
 import { useConnectorStore } from '../stores/connectorStore';
 import { useAgentCatalogStore } from '../stores/agentCatalogStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
-import { isPluginBlockedInWorkMode } from '../features/equipmentMarketplace';
+import { isEnterprise } from '../edition';
+import {
+  isPluginBlockedInWorkMode,
+  isPresetConnectorSource,
+} from '../features/equipmentMarketplace';
+
+const NEW_CONVERSATION_ID = 'new';
 
 /**
  * 会话内"扩展"面板（ChatPanel/ExtensionPickerPanel.tsx）的启用开关只在用户点击那一刻校验过
@@ -17,6 +23,9 @@ import { isPluginBlockedInWorkMode } from '../features/equipmentMarketplace';
  * 校验依据跟 ExtensionPickerPanel.tsx 面板本身"何时把开关渲染成可点"的判断完全一致：插件要
  * installed && connectionState==='connected'；MCP 要能在 connectorStore.connectors（builtin+
  * local 合并视图，见该 store 头注释）里查到且 connectionState==='connected'。
+ * 企业版在「我的连接器」完整未筛选列表返回后，额外按 mineConnectorsFull 清理已撤销的预置项；
+ * 单机版仍只走合并视图连接态，避免改变原有启用/发送行为。列表尚未返回时，仍保留未知名字。
+ * 广场分页/搜索只改写 myConnectors，不覆盖这份完整快照。
  *
  * Work mode uses built-in TTSE; the code plugin is pruned even before catalog metadata arrives.
  * Equipment restoration also uses this gate so stale server selections cannot re-enable TTSE.
@@ -52,8 +61,30 @@ export function pruneEnabledExtensions(sessionId: string): { plugins: string[]; 
     }
   }
 
+  const connectorStore = useConnectorStore.getState();
+  const mineByName = new Map(connectorStore.mineConnectorsFull.map((c) => [c.name, c]));
+  const enterprise = isEnterprise();
+  const retainMissingMcps = enterprise && shouldRetainSessionMcps(sessionId);
   const mcps: string[] = [];
   for (const name of runtime.enabledMcps) {
+    if (enterprise && connectorStore.mineListLoaded) {
+      const connector = mineByName.get(name);
+      if (!connector || connector.conflictWithPreset === true) {
+        if (retainMissingMcps) {
+          mcps.push(name);
+        } else {
+          sessionStore.removeEnabledMcp(sessionId, name);
+        }
+        continue;
+      }
+      const preset = isPresetConnectorSource(connector.source);
+      if (preset || connector.connectionState === 'connected') {
+        mcps.push(name);
+      } else {
+        sessionStore.removeEnabledMcp(sessionId, name);
+      }
+      continue;
+    }
     const connectionState = mcpConnectionByName.get(name);
     if (connectionState === undefined || connectionState === 'connected') {
       mcps.push(name);
@@ -63,6 +94,14 @@ export function pruneEnabledExtensions(sessionId: string): { plugins: string[]; 
   }
 
   return { plugins, mcps };
+}
+
+function shouldRetainSessionMcps(sessionId: string): boolean {
+  if (!sessionId || sessionId === NEW_CONVERSATION_ID) return false;
+  const sessionStore = useSessionStore.getState();
+  if (sessionStore.runtimes[sessionId]?.retainEnabledMcps) return true;
+  const session = sessionStore.sessions.find((item) => item.session_id === sessionId);
+  return (session?.message_count ?? 0) > 0;
 }
 
 /**
@@ -110,9 +149,11 @@ export function restoreSessionEquipment(
     mcp?: string[];
     preset_mcp_applied?: string[];
   },
+  options?: { retainMcps?: boolean },
 ): void {
   const sessionStore = useSessionStore.getState();
   sessionStore.restoreSessionEquipment(sessionId, equipment);
+  if (options?.retainMcps) sessionStore.setRetainEnabledMcps(sessionId, true);
   pruneEnabledExtensions(sessionId);
   const agentName = equipment.agent_template_name?.trim();
   if (agentName && sessionStore.getRuntime(sessionId)?.agentSelectionIntent.kind === 'keep') {
@@ -158,12 +199,31 @@ export function disableUnavailableEnterprisePresets(
   }
 }
 
+/**
+ * Enterprise new-session send waits for the unpaged mine list so a revoked
+ * preset is not carried just because the draft was sent before the preload
+ * returned. Personal edition skips this wait.
+ */
+export async function prepareEnterpriseNewSessionExtensions(sessionId: string): Promise<void> {
+  if (!isEnterprise() || sessionId !== NEW_CONVERSATION_ID) return;
+  await useConnectorStore.getState().ensureFullMineList();
+}
+
 export function buildExtensionSendPayload(
   sessionId: string,
 ): { plugin_names?: string[]; mcp?: string[]; preset_mcp_applied?: string[] } {
   const runtime = useSessionStore.getState().runtimes[sessionId];
   if (!runtime?.extensionsHydrated) return {};
   const { plugins, mcps } = pruneEnabledExtensions(sessionId);
+  // After a loaded list has been applied to this send, later template changes
+  // must not rewrite an already active session's MCP selection.
+  if (
+    isEnterprise()
+    && sessionId !== NEW_CONVERSATION_ID
+    && useConnectorStore.getState().mineListLoaded
+  ) {
+    useSessionStore.getState().setRetainEnabledMcps(sessionId, true);
+  }
   return {
     plugin_names: plugins,
     mcp: mcps,
