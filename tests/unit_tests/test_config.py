@@ -1113,6 +1113,37 @@ class TestConfigFunctions:
         assert raw["channels"]["web"]["enabled"] is True
 
     @staticmethod
+    def test_permissions_profile_write_reads_back_and_fails_on_stale_disk(
+        monkeypatch: pytest.MonkeyPatch,
+        temp_config_file: Path,
+    ) -> None:
+        monkeypatch.setattr("jiuwenswarm.common.config.CONFIG_YAML_PATH", temp_config_file)
+        initial = yaml.safe_load(temp_config_file.read_text(encoding="utf-8"))
+        initial.setdefault("permissions", {}).update({"enabled": False, "mode": "manual"})
+        temp_config_file.write_text(yaml.safe_dump(initial), encoding="utf-8")
+        # Simulate a dump that reports success while the file keeps the old profile.
+        monkeypatch.setattr(config_module, "dump_yaml_round_trip", lambda path, data: None)
+
+        with pytest.raises(OSError, match="permissions profile write not persisted"):
+            update_permissions_profile_in_config("default")
+
+        raw = yaml.safe_load(temp_config_file.read_text(encoding="utf-8"))
+        assert raw["permissions"]["enabled"] is False
+
+    @staticmethod
+    def test_permissions_profile_write_reads_back_and_passes_when_persisted(
+        monkeypatch: pytest.MonkeyPatch,
+        temp_config_file: Path,
+    ) -> None:
+        monkeypatch.setattr("jiuwenswarm.common.config.CONFIG_YAML_PATH", temp_config_file)
+
+        update_permissions_profile_in_config("automatic")
+
+        raw = yaml.safe_load(temp_config_file.read_text(encoding="utf-8"))
+        assert raw["permissions"] == {"enabled": True, "mode": "auto"}
+        assert raw["react"]["evolution"]["auto_save"] is False
+
+    @staticmethod
     def test_invalid_permission_profile_does_not_modify_config(
         monkeypatch: pytest.MonkeyPatch,
         temp_config_file: Path,
