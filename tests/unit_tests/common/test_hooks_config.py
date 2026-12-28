@@ -327,3 +327,38 @@ class TestPromptHookConfig:
         assert c.type == "prompt"
         assert c.timeout == 15
         assert c.model == ""
+
+
+class TestNullMatcherAndHooks:
+    """YAML `matcher:` / `hooks:` left empty (null) must not crash matching (#8854)."""
+
+    @staticmethod
+    def test_null_matcher_matches_like_wildcard():
+        cfg = load_hooks_config({
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": None, "hooks": [{"type": "command", "command": "echo ok"}]},
+                ],
+            },
+        })
+
+        assert cfg.match("PreToolUse", query="Write") == [{"type": "command", "command": "echo ok"}]
+
+    @staticmethod
+    def test_null_hooks_is_an_empty_list():
+        cfg = load_hooks_config({
+            "hooks": {"PreToolUse": [{"matcher": "Write", "hooks": None}]},
+        })
+
+        assert cfg.match("PreToolUse", query="Write") == []
+        summary = {entry["name"]: entry for entry in cfg.get_event_summary()}
+        assert summary["PreToolUse"]["total_hooks"] == 0
+
+    @staticmethod
+    def test_non_string_matcher_is_stringified():
+        cfg = load_hooks_config({
+            "hooks": {"PreToolUse": [{"matcher": 123, "hooks": [{"type": "command", "command": "x"}]}]},
+        })
+
+        assert cfg.match("PreToolUse", query="Write") == []
+        assert cfg.match("PreToolUse", query="123") == [{"type": "command", "command": "x"}]
