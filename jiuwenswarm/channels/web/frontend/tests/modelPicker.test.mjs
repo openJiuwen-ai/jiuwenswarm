@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { act, createElement, Fragment } from 'react';
 import { createRoot } from 'react-dom/client';
 import i18next from 'i18next';
@@ -21,6 +22,7 @@ for (const [name, value] of Object.entries({ window: moduleDom.window, document:
 const vite = await createServer({
   configFile: false,
   plugins: [svgr()],
+  resolve: { alias: { '@webui-resources': fileURLToPath(new URL('../../../../resources/extensions_v2/webui/', import.meta.url)) } },
   cacheDir: 'node_modules/.cache/model-picker/vite',
   server: { middlewareMode: true, hmr: false, watch: null },
   define: { 'import.meta.env.DEV': false },
@@ -1107,6 +1109,31 @@ for (const mode of [
       assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(sessionId), {
         model_selection: { type: 'model', id: 'mdl-a' },
       });
+    });
+  });
+}
+
+for (const mode of ['ptc', 'ptc.work.normal', 'ptc.work.plan', 'ptc.code.normal', 'ptc.code.plan']) {
+  test(`${mode} selects concrete models without offering model groups`, async (t) => {
+    const persisted = [];
+    t.mock.method(webClient, 'request', async (method, params) => {
+      assert.equal(method, 'session.selection.set');
+      persisted.push(params);
+      return { success: true };
+    });
+    await withFixture(async ({ mount, click, byId }) => {
+      setupStableCatalog();
+      useSessionStore.getState().setSelectedModelSelection(sessionId, { type: 'model_group', id: 'mgp-stable' });
+      useSessionStore.getState().setMode(sessionId, mode);
+      assert.equal('model_selection' in buildConversationModelPayload({
+        mode, selectedModelName: null, selectedModelSelection: { type: 'model_group', id: 'mgp-stable' },
+      }), false);
+      await mount(createElement(ChatModelSelector));
+      await click(byId('chat-panel-model-selector-trigger'));
+      assert.equal(byId('chat-panel-model-selector-group-option'), null);
+      assert.ok(byId('chat-panel-model-selector-option'));
+      assert.equal(useSessionStore.getState().getRuntime(sessionId).selectedModelSelection?.type, 'model');
+      assert.ok(persisted.some((request) => request.model_selection?.type === 'model'));
     });
   });
 }
