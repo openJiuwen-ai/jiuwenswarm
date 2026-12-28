@@ -7,6 +7,8 @@ The proxy is exercised against a fake shell operation; no sandbox is started.
 
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -158,7 +160,8 @@ class TestProxy:
         proxy = cli_env_patch._CliEnvShellOperation(inner)
         with patch.object(cli_env_patch, "_prefix", return_value="export HOME=/w"):
             await proxy.execute_cmd("gitcode version")
-        assert inner.commands == ["true; export HOME=/w; gitcode version"]
+        snippet = cli_env_patch._PROFILE_SOURCE_SNIPPET
+        assert inner.commands == [f"{snippet} 'export HOME=/w; gitcode version'"]
 
     async def test_background_and_stream_are_prefixed(self) -> None:
         inner = _FakeShell()
@@ -166,21 +169,23 @@ class TestProxy:
         with patch.object(cli_env_patch, "_prefix", return_value="export HOME=/w"):
             await proxy.execute_cmd_background("lark-cli auth login")
             _ = [item async for item in proxy.execute_cmd_stream("ls")]
+        snippet = cli_env_patch._PROFILE_SOURCE_SNIPPET
         assert inner.commands == [
-            "true; export HOME=/w; lark-cli auth login",
-            "true; export HOME=/w; ls",
+            f"{snippet} 'export HOME=/w; lark-cli auth login'",
+            f"{snippet} 'export HOME=/w; ls'",
         ]
 
-    async def test_empty_prefix_keeps_command_unchanged(self) -> None:
+    async def test_empty_prefix_still_sources_profiles(self) -> None:
+        """Even without connector CLIs, ~/.profile and ~/.bashrc must apply."""
         inner = _FakeShell()
         proxy = cli_env_patch._CliEnvShellOperation(inner)
         with patch.object(cli_env_patch, "_prefix", return_value=""):
             await proxy.execute_cmd("gitcode version")
-        assert inner.commands == ["gitcode version"]
+        snippet = cli_env_patch._PROFILE_SOURCE_SNIPPET
+        assert inner.commands == [f"{snippet} 'gitcode version'"]
 
     async def test_credentials_are_exported_inside_the_prefix(self) -> None:
-        """The prefix must carry the token: the provider's own `export` is
-        skipped when `cd <workdir>` fails (the cd short-circuit bug)."""
+        """Connector credentials must take precedence over profile defaults."""
         inner = _FakeShell()
         proxy = cli_env_patch._CliEnvShellOperation(inner)
         with (
@@ -194,7 +199,10 @@ class TestProxy:
             ),
         ):
             await proxy.execute_cmd("gitcode repo list")
-        assert inner.commands == ["true; export GITCODE_TOKEN=stored; gitcode repo list"]
+        snippet = cli_env_patch._PROFILE_SOURCE_SNIPPET
+        assert inner.commands == [
+            f"{snippet} 'export GITCODE_TOKEN=stored; gitcode repo list'"
+        ]
 
     async def test_non_identifier_credential_key_is_skipped(self) -> None:
         """Keys come from a package's token-schema.json (marketplace data);
@@ -218,7 +226,10 @@ class TestProxy:
         ):
             await proxy.execute_cmd("gitcode repo list")
 
-        assert inner.commands == ["true; export GITCODE_TOKEN=ok; gitcode repo list"]
+        snippet = cli_env_patch._PROFILE_SOURCE_SNIPPET
+        assert inner.commands == [
+            f"{snippet} 'export GITCODE_TOKEN=ok; gitcode repo list'"
+        ]
 
     async def test_caller_environment_is_passed_through(self) -> None:
         """The proxy only prefixes the command; it no longer rewrites env."""
@@ -230,13 +241,46 @@ class TestProxy:
                 environment={"OTHER": "1"},
             )
         assert inner.envs == [{"OTHER": "1"}]
-        assert inner.commands == ["gitcode repo list"]
+        snippet = cli_env_patch._PROFILE_SOURCE_SNIPPET
+        assert inner.commands == [f"{snippet} 'gitcode repo list'"]
 
     def test_other_attributes_are_forwarded(self) -> None:
         inner = _FakeShell()
         inner.list_tools = lambda: ["t"]  # type: ignore[attr-defined]
         proxy = cli_env_patch._CliEnvShellOperation(inner)
         assert proxy.list_tools() == ["t"]
+
+
+@pytest.mark.skipif(not Path("/bin/bash").is_file(), reason="AgentOS sandbox requires Bash")
+@pytest.mark.parametrize(
+    "profile", ["exit 0", "if then", "read line", "set -u; echo $MISSING", 'cd "$HOME"; set -e; echo noise'],
+)
+def test_broken_profile_does_not_change_tool_execution(tmp_path, profile: str) -> None:
+    (tmp_path / ".profile").write_text(profile)
+    (tmp_path / ".bashrc").write_text("export FROM_RC=ok")
+    with patch.object(cli_env_patch, "_prefix", return_value=""):
+        command = cli_env_patch._CliEnvShellOperation._wrap('false; echo "$FROM_RC"; pwd; cat; exit 7')
+    result = subprocess.run(
+        ["/bin/sh", "-c", command], cwd=tmp_path.parent, env={"HOME": str(tmp_path)},
+        input="first\nsecond\n", capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode == 7
+    assert result.stdout.splitlines() == ["ok", str(tmp_path.parent), "first", "second"]
+    assert not result.stderr
+
+
+@pytest.mark.skipif(not Path("/bin/bash").is_file(), reason="AgentOS sandbox requires Bash")
+def test_sandbox_profiles_load_before_connector_overrides(tmp_path) -> None:
+    (tmp_path / ".profile").write_text("export FIRST='one two\nnext'\nexport HOME=/other\n")
+    (tmp_path / ".bashrc").write_text('export SECOND="$FIRST=three"\nexport PATH=/user/bin\nexport SETTING=rc')
+    with patch.object(cli_env_patch, "_prefix", return_value='export HOME=/cli PATH="/cli/bin:$PATH" SETTING=cli'):
+        command = cli_env_patch._CliEnvShellOperation._wrap('echo "$SECOND $HOME $PATH $SETTING"')
+    result = subprocess.run(
+        ["/bin/sh", "-c", command], env={"HOME": str(tmp_path)},
+        capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode == 0
+    assert result.stdout == "one two\nnext=three /cli /cli/bin:/user/bin cli\n"
 
 
 class TestCredentialSource:
