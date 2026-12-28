@@ -3908,7 +3908,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 from jiuwenswarm.channels.web.webui_startup import webui_startup_for_html
 
                 startup = webui_startup_for_html(
-                    _get_user_workspace_dir(), deployment_path=deployment_path, builtin_conflicts=self.builtin_conflicts,
+                    _get_user_workspace_dir(),
+                    deployment_path=deployment_path,
+                    builtin_conflicts=self.builtin_conflicts,
                 )
                 return self._webui_descriptor_head(startup)
             return self._webui_current_head()
