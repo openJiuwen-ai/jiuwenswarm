@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from openjiuwen.core.events import (
-    EventHandler, EventType, ExtensionEventBus, HandlerId, HandlerLevel, MatchPattern, PackageMetadata,
+    Event, EventHandler, EventType, ExtensionEventBus, HandlerId, HandlerLevel, MatchPattern, PackageMetadata,
 )
 from openjiuwen.core.extension import ExtensionFailure, PackageResourceCleanup
 
@@ -23,6 +23,7 @@ from jiuwenswarm.extensions_v2.session_compaction.service import SessionCompacti
 from jiuwenswarm.extensions_v2.session_measure.service import SessionMeasurementService
 from jiuwenswarm.extensions_v2.session_tags.dispatch import SessionTagService
 from jiuwenswarm.extensions_v2.event_types.matching import match_pattern_subset
+from jiuwenswarm.extensions_v2.event_types.server_start import SERVER_START, ServerStartInput
 from jiuwenswarm.extensions_v2.event_types.session_create import SESSION_CREATE_EVENT, creation_handler
 from jiuwenswarm.extensions_v2.event_types.session_measure import SESSION_MEASURE_EVENT
 from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
@@ -293,6 +294,18 @@ def get_extension_manager() -> ExtensionManager | None:
 
 def get_extension_bus() -> _AgentServerEventBus | None:
     return _ASSEMBLY.bus if _ASSEMBLY is not None else None
+
+
+async def notify_server_start() -> None:
+    """Notify active packages without binding a session or delaying admission."""
+    bus = get_extension_bus()
+    if bus is None:
+        return
+    try:
+        async with asyncio.timeout(3):
+            await bus.trigger(Event(SERVER_START, ServerStartInput()))
+    except TimeoutError:
+        logger.warning("[ExtensionsV2] server.start notification timed out")
 
 
 def get_webui_runtime() -> WebUIRuntime | None:

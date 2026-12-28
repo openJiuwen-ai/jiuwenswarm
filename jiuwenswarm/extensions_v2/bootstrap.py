@@ -28,6 +28,7 @@ from jiuwenswarm.extensions_v2.event_types.session_compact import register_sessi
 from jiuwenswarm.extensions_v2.event_types.session_authorize import register_session_authorize_event
 from jiuwenswarm.extensions_v2.event_types.session_tags import register_session_tag_events
 from jiuwenswarm.extensions_v2.event_types.server_run_command import register_server_run_command_event
+from jiuwenswarm.extensions_v2.event_types.server_start import register_server_start_event
 from jiuwenswarm.extensions_v2.event_types.session_send import register_session_send_event
 from jiuwenswarm.extensions_v2.event_handlers.session_queries import register_session_query_handlers
 from jiuwenswarm.extensions_v2.event_handlers.session_authorize import register_authorization_lifecycle_handlers
@@ -72,6 +73,7 @@ def register_event_types(
     register_session_authorize_event(bus)
     register_session_tag_events(bus)
     register_server_run_command_event(bus)
+    register_server_start_event(bus)
     _register_team_event_types(bus)
 
 
