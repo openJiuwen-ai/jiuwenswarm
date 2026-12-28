@@ -8,7 +8,8 @@ existing memories are retained.
 ## Default Personal Edition connection
 
 When the installed JiuwenMemory supports the Portal, it uses the same built-in HTTP listener and store as the memory plugin, even when the legacy built-in mode is set to `sdk`.
-JiuwenMemory is pinned to commit `4455e918216da24173f9b88f05a33a5b13d17fc6`, which provides the Portal, Local credential repair and model synchronization. See [Coding Memory](CodingMemory.md#configuration) for automatic Local connection and capture consent.
+The pinned PyPI package `JiuwenMemory==0.2.2` supports the basic Portal but lacks both the Local service and the multimodal model settings API for managed HTTP. Desktop distributions can bundle a different Memory build, so check the capabilities of the installed build.
+Displaying the Hashing configuration and activating video and audio models on first save in this mode require a Memory release with the corresponding APIs. See [Coding Memory](CodingMemory.md#configuration) for automatic Local connection and capture consent.
 Earlier `0.2.1` builds only supported memory reads and writes through that listener.
 No separate memory service, Portal API key configuration, or iframe origin list is needed. The page, assets and API calls use
 the Swarm Web same-origin proxy. The browser only needs the Swarm Web address; do not expose or map the Memory loopback port.
@@ -50,6 +51,10 @@ When Memory reports that video resources are available, the memory repository sh
 Capability discovery, resource lists, details, covers and clip images use the same Swarm Web same-origin proxy; no separate Memory port needs to be exposed.
 Video uploads and media responses are streamed, including range reads. Available operations, upload limits and parsing requirements remain controlled by Memory.
 If the service has not enabled video resources, the entry remains hidden; Swarm does not bypass capability or permission checks by forcing it visible.
+
+Submitting a chat attachment in Local mode requires Local service discovery and Portal video uploads. If discovery support is missing, check the bundled Memory build. If the service is unavailable, check the local service and its data directory.
+
+With a compatible Memory release, open **Memory → Settings** to check the embedding model and configure video understanding and audio processing. If the service supports live updates, you can upload videos as soon as both models are configured and enabled. Disabling either pauses new video processing while existing memories remain accessible. After changing the embedding model, restart Memory when prompted. Existing indexes are not rebuilt automatically.
 
 ## Optional HTTP deployment
 
