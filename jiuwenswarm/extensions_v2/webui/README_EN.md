@@ -705,6 +705,29 @@ The records a plugin keeps live in the memory of the current page only, so its i
 
 Page plugins handle their own business error messages. The event bus logs uncaught handler errors to the browser console, except for cancellations. A failed component action leaves the current view in place without a generic alert. If `ui.ready` fails, the host removes any content drawn at that view’s mounted address and leaves no error placeholder.
 
+### Add dynamic parameters to native RPCs
+
+An ordinary page plugin can set business values in a mounted session view's `ui.ready`, interaction or session frame handler. No service declaration, stored credentials or separate send action is required. This example works with the [server report plugin](../../../examples/extensions_v2/chat_params/README_EN.md). Replace the `ui.ready` registration for the `conversation` view inside the earlier example's `register` function.
+
+```js
+const report = ['extension_params', 'example.report'];
+registrar.registerEventHandler('ui.ready', async (_, ops) => {
+  await ops.requestParams.set('chat.send', report, { max_items: 3, include_summary: false });
+}, { viewId: 'conversation' });
+```
+
+The next native message carries both fields in `params.extension_params['example.report']`. In a later interaction, use `set` on the same path to replace the object or `await ops.requestParams.delete('chat.send', report)` to clear it. The server may still supply defaults, change the values or deny the request.
+
+| Path | Request field |
+| --- | --- |
+| `'a'` | `params.a` |
+| `'a.b'` or `['a', 'b']` | `params.a.b` |
+| `['a.b']` | `params['a.b']` |
+
+For example, `await ops.requestParams.set('topic_starters.get', 'a.b', 1)` affects only that method. The Web Client reads the values at dispatch, including when it sends a queued message. WS preserves JSON types. HTTP uses the existing body or query mapping. GET encodes objects as JSON strings and omits `null`. Check each receiving method for support. Keep secrets out of these parameters because they may appear in URLs or be read by other plugins.
+
+A session view affects only its session. An application view applies across sessions for the specified method. Bindings expire on unmount of the writing view or instance, package deactivation, disconnection or client context change. Reapply them from a new active handler if needed. Native fields take precedence. Paths owned by another plugin and overlapping parent and child paths are rejected. See the [host contract](../../../.agents/agent-docs/specs/jiuwenswarm/channels/web/S_01_webui_plugin_host.md#原生-rpc-的动态参数) for path and size limits.
+
 ### One-shot HTTP service requests
 
 In the personal edition, an in-page plugin in the desktop window or a local browser can declare services under `frontend.services`. The plugin chooses the device host, credentials and timing. The host applies the package's current published declaration.

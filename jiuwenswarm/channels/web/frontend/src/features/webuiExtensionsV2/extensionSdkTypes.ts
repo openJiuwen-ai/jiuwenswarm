@@ -4,6 +4,8 @@ import type { WebUISlotScope } from '../webui/catalog/types';
 import type { WebUIAppearanceChange } from '../webui/appearance/appearance';
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+/** Relative to RPC params. Array entries are literal keys, including any dots. */
+export type RequestParamPath = string | readonly string[];
 export type LocalizedText = Readonly<{ zh: string; en: string }>;
 export type Locale = keyof LocalizedText;
 export type HandlerLevel = 'user' | 'builtin' | 'core';
@@ -114,6 +116,10 @@ export interface ServiceResponse {
 }
 
 export interface WebUIOps {
+  readonly requestParams: {
+    set(method: string, path: RequestParamPath, value: JsonValue): Promise<void>;
+    delete(method: string, path: RequestParamPath): Promise<void>;
+  };
   readonly services: {
     request(serviceId: string, request: ServiceRequest): Promise<ServiceResponse>;
   };

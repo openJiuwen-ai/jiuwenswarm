@@ -707,6 +707,29 @@ await ops.ui.render({ target: a, mode: 'clear' });        // 移除 A，释放�
 
 页内插件应自行展示业务错误。除取消操作外，未捕获的处理器异常由事件总线记录到浏览器控制台。组件操作失败时保留当前画面，宿主不追加通用错误提示。`ui.ready` 失败时，宿主移除该视图在当前挂载位置绘制的内容，不保留错误占位。
 
+### 为原生 RPC 提供动态参数
+
+普通页内插件可以在会话视图的 `ui.ready`、交互或会话帧处理函数中设置业务参数。无需声明服务、保存凭据或自行发送消息。以下示例与[服务端周报插件](../../../examples/extensions_v2/chat_params/README.md)配合使用。用这段代码替换上文 `register` 里 `conversation` 视图的 `ui.ready` 注册。
+
+```js
+const report = ['extension_params', 'example.report'];
+registrar.registerEventHandler('ui.ready', async (_, ops) => {
+  await ops.requestParams.set('chat.send', report, { max_items: 3, include_summary: false });
+}, { viewId: 'conversation' });
+```
+
+发出原生消息时，`params.extension_params['example.report']` 包含这两个字段。后续交互中可对同一路径再次调用 `set` 替换整个对象，或用 `await ops.requestParams.delete('chat.send', report)` 清除。服务端仍可补默认值、改写或拒绝请求。
+
+| 写入路径 | 对应的请求字段 |
+| --- | --- |
+| `'a'` | `params.a` |
+| `'a.b'` 或 `['a', 'b']` | `params.a.b` |
+| `['a.b']` | `params['a.b']` |
+
+例如 `await ops.requestParams.set('topic_starters.get', 'a.b', 1)` 只影响该方法。Web Client 在真正发送时读取有效值，包括排队后发送的消息。WS 保留 JSON 类型，HTTP 按原有路由放入请求体或查询串。GET 的对象编码为 JSON 字符串，空值 `null` 省略。接收端是否支持自定义字段需逐个接口核对。参数可能出现在 URL 或被其他插件读取，请勿写入密钥。
+
+会话视图仅影响本会话，应用视图对指定方法跨会话生效。写入的视图或实例卸载、包失活、断连和客户端上下文切换时清除。需要恢复时，由插件在新的有效处理函数中重新设置。不能覆盖原生字段。其他插件已占用的路径和父子重叠路径会被拒绝。路径和大小限制详见[宿主契约](../../../.agents/agent-docs/specs/jiuwenswarm/channels/web/S_01_webui_plugin_host.md#原生-rpc-的动态参数)。
+
 ### 单次 HTTP 服务请求
 
 个人版桌面窗口和本机浏览器中的页内插件可在 `frontend.services` 声明服务。插件决定设备地址、凭据和调用时机，宿主只按本包当前发布的声明发送请求。

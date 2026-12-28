@@ -19,6 +19,7 @@ import { createRequestIdGenerator } from './requestId';
 import { PauseBufferHook, PAUSABLE_STREAM_EVENTS } from './webClient';
 import { withExpertUiLanguage } from './expertUiLanguage';
 import { withSwarmChatSurface } from './swarmChatSurface';
+import { clearRequestParams, requestParamBinder } from '../features/webui/client/requestParams';
 import {
   isChatSseTerminal,
   isSteerReceiptSseTerminal,
@@ -897,6 +898,7 @@ export class WebHttpClient {
     params?: Record<string, unknown>,
     options: WebRequestOptions = {}
   ): Promise<T> {
+    const bindParams = requestParamBinder(method);
     await this.ensureReady();
     if (this.state !== 'ready') {
       throw this.createWebError(
@@ -916,7 +918,7 @@ export class WebHttpClient {
     const requestParams = withSwarmChatSurface(method, withExpertUiLanguage(method, params));
     let assembled;
     try {
-      assembled = assembleWebRest(method, requestParams, getGatewayHttpBase());
+      assembled = assembleWebRest(method, bindParams(requestParams), getGatewayHttpBase());
     } catch (error) {
       if (error instanceof RestAssemblyError) {
         throw this.createWebError(error.message, 'BAD_REQUEST', requestId, false);
@@ -1913,6 +1915,7 @@ export class WebHttpClient {
   }
 
   private updateState(state: WebConnectionState): void {
+    if (state === 'closed' || state === 'reconnecting') clearRequestParams();
     this.state = state;
     this.stateHandlers.forEach((handler) => {
       handler(state);
