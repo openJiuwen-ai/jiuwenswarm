@@ -51,6 +51,7 @@ import { DesignerActivityPeek } from '../DesignerActivityPeek';
 import { DesignerNodeActionBar } from '../controls/DesignerNodeActionBar';
 import { DesignerNodeToolbar } from '../controls/DesignerNodeToolbar';
 import { DesignerAudioPreview } from './DesignerAudioPreview';
+import { useUserPlaneResourceGate } from '../../../webui/client/GatewayResources';
 import { DesignerNodePortControl } from './DesignerNodePortControl';
 
 type DesignerNodeData = DesignerReactFlowNode['data'];
@@ -468,7 +469,11 @@ export function DesignerMediaNode({ id, data, selected }: NodeProps<DesignerFlow
     designerAssetPreviewUrl(previewUri) || previewUri,
     mediaVersion,
   );
-  const hasPreview = Boolean(previewSrc);
+  // Native preview links only carry the login cookie; hold them until the
+  // credentialed handshake has refreshed it.
+  const previewGate = useUserPlaneResourceGate(previewSrc || undefined);
+  const gatedPreviewSrc = previewGate.src || '';
+  const hasPreview = Boolean(previewSrc) && !previewGate.pending;
   const applyRatio = useFitMediaNodeSize(id, nodeType, nodeData.config || {}, hasPreview);
   const [resolutionLabel, setResolutionLabel] = useState<string | null>(null);
 
@@ -483,7 +488,7 @@ export function DesignerMediaNode({ id, data, selected }: NodeProps<DesignerFlow
     inner = (
       <img
         className="designer-node__media-preview"
-        src={previewSrc || ''}
+        src={gatedPreviewSrc}
         alt={nodeData.label}
         data-testid="designer-node-image-preview"
         onLoad={(event) => {
@@ -499,7 +504,7 @@ export function DesignerMediaNode({ id, data, selected }: NodeProps<DesignerFlow
     inner = (
       <video
         className="designer-node__media-preview"
-        src={previewSrc || ''}
+        src={gatedPreviewSrc}
         playsInline
         controls={true}
         autoPlay={false}
@@ -514,7 +519,7 @@ export function DesignerMediaNode({ id, data, selected }: NodeProps<DesignerFlow
       />
     );
   } else if (hasPreview && nodeType === DESIGNER_NODE_TYPE_AUDIO) {
-    inner = <DesignerAudioPreview src={previewSrc || ''} />;
+    inner = <DesignerAudioPreview src={gatedPreviewSrc} />;
   }
 
   const generatingShimmer =

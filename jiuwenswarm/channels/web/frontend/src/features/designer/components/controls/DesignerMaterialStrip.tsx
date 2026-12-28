@@ -2,6 +2,7 @@ import { Headphones, Image as ImageIcon, Sheet, Video, X } from 'lucide-react';
 import { useCallback, useMemo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { designerAssetPreviewUrl } from '../../designerAssetUrl';
+import { DesignerUserPlaneImage } from '../DesignerUserPlaneMedia';
 import {
   designerImagePreviewUrl,
   resolveDesignerNodePreviewRef,
@@ -167,7 +168,7 @@ export function DesignerMaterialStrip({ nodeId, nodeType }: DesignerMaterialStri
           <div className="designer-node-toolbar__material-tile">
             {item.previewUrl &&
             (item.kind === 'linked' || Boolean(item.mimeType?.startsWith('image/'))) ? (
-              <img
+              <DesignerUserPlaneImage
                 className="designer-node-toolbar__material-thumb"
                 src={item.previewUrl}
                 alt=""

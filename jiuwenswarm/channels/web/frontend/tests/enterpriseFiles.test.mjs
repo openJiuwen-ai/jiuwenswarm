@@ -46,7 +46,7 @@ function setup() {
     removeItem: (key) => sessionValues.delete(key),
   };
   globalThis.document = { cookie: '' };
-  globalThis.crypto = webcrypto;
+  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto });
   globalThis.window = {
     location: {
       search: '',
@@ -151,6 +151,24 @@ test('signed URL stays in import; persist/chat receive only AS paths', async () 
   assert.equal(calls[0][1].files[0].url, 'http://obs/signed');
   assert.ok(!JSON.stringify(calls[1]).includes('http://obs'));
   assert.equal(result.media_items[0].path, '/tenant/uploads/file.txt');
+});
+
+test('enterprise attachment upload and cleanup ride the credentialed user-plane channel', async () => {
+  setup();
+  loginMode();
+  const observed = [];
+  globalThis.fetch = async (url, init) => {
+    observed.push({ url: String(url), method: init.method, authorization: new Headers(init.headers).get('Authorization') });
+    return new Response(JSON.stringify({ ok: true, url: 'http://obs/signed', name: 'a.txt' }), { status: 200 });
+  };
+  const request = async (method, params) => (method === 'file.import_url'
+    ? { files: [{ path: '/tenant/uploads/a.txt', filename: 'a.txt' }] }
+    : { media_items: params.documents });
+  await persistEnterpriseAttachments(request, '', 's', [item], 'document');
+  assert.deepEqual(observed, [
+    { url: '/file-api/upload-obs', method: 'POST', authorization: 'Bearer token' },
+    { url: '/file-api/upload-obs', method: 'DELETE', authorization: 'Bearer token' },
+  ]);
 });
 
 for (const failure of ['import', 'persist', 'none']) {

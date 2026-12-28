@@ -1,6 +1,7 @@
 import type { MediaItem } from '../types';
 import { buildRuntimeIdentityHeaders, getRuntimeScope } from './runtimeScope';
 import { generateUuidV4 } from '../utils/uuid';
+import { gatewayFetch } from './gatewayFetch';
 
 // Match the enterprise Gateway's decoded file limit.
 export const ENTERPRISE_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024;
@@ -40,7 +41,7 @@ export async function persistEnterpriseAttachments(
   try {
     for (const file of prepared) {
       assertScope();
-      const response = await fetch('/file-api/upload-obs', {
+      const response = await gatewayFetch('/file-api/upload-obs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...buildRuntimeIdentityHeaders(generateUuidV4(), {}, scope) },
         body: JSON.stringify(file),
@@ -83,7 +84,7 @@ export async function persistEnterpriseAttachments(
     // Captured headers keep cleanup scoped even if the UI has since switched.
     const cleanup = await Promise.allSettled(
       uploadedUrls.map(async (url) => {
-        const response = await fetch('/file-api/upload-obs', {
+        const response = await gatewayFetch('/file-api/upload-obs', {
           method: 'DELETE',
           signal: AbortSignal.timeout(10_000),
           headers: {

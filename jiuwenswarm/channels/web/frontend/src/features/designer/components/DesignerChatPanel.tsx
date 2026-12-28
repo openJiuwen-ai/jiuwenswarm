@@ -22,6 +22,7 @@ import { SETTINGS_CONFIG_CHANGED_EVENT } from '../../settings/services/settingsC
 import { DESIGN_GENERATION_CHANGED_EVENT } from '../useDesignerModelConfiguration';
 import { requestSettingsModule } from '../../settings/settingsNavigation';
 import { toast } from '../../../components/ui';
+import { DesignerUserPlaneImage } from './DesignerUserPlaneMedia';
 import { useChatStore } from '../../../stores/chatStore';
 import { isModelCatalogPending, useSessionStore } from '../../../stores/sessionStore';
 import {
@@ -128,7 +129,7 @@ function ReferenceChips({
             {item.kind === 'image' && item.file ? (
               <AttachmentPreview file={item.file} />
             ) : preview ? (
-              <img src={preview} alt="" />
+              <DesignerUserPlaneImage src={preview} alt="" />
             ) : (
               <span className="designer-chat-panel__at-thumb" aria-hidden>
                 <MentionKindIcon type={item.kind} />
@@ -690,7 +691,7 @@ function SessionChatPanel({ sessionId }: { sessionId: string | null }) {
                       }}
                     >
                       <span className="designer-chat-panel__at-thumb" data-kind={item.type} aria-hidden>
-                        {preview ? <img src={preview} alt="" /> : <MentionKindIcon type={item.type} />}
+                        {preview ? <DesignerUserPlaneImage src={preview} alt="" /> : <MentionKindIcon type={item.type} />}
                       </span>
                       <span className="designer-chat-panel__at-label" title={item.label}>
                         {item.label}
