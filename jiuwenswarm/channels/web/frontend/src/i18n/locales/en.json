@@ -8339,6 +8339,7 @@
     "expandParams": "Expand parameters for {{name}}",
     "collapseParams": "Collapse parameters for {{name}}",
     "permissionScope": "Permission scope",
+    "recursiveScope": "Includes all subdirectories",
     "selectedCount": "{{selected}} / {{total}} selected",
     "readyRange": "Authorization will cover the selected permissions.",
     "emptySelection": "Select at least one permission, or reject this request.",
@@ -8349,6 +8350,8 @@
       "bash": "Run shell command",
       "mcpExecCommand": "Run command",
       "createTerminal": "Create terminal",
+      "listFiles": "List directory",
+      "readFile": "Read file",
       "writeFile": "Write file",
       "editFile": "Edit file",
       "acpChat": "Chat with agent"

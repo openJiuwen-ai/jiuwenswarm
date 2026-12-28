@@ -8338,6 +8338,7 @@
     "expandParams": "展开 {{name}} 的参数",
     "collapseParams": "收起 {{name}} 的参数",
     "permissionScope": "授权范围",
+    "recursiveScope": "含所有子目录",
     "selectedCount": "已选 {{selected}} / {{total}} 项",
     "readyRange": "将按所选权限授权",
     "emptySelection": "请至少选择一项权限，或拒绝本次授权",
@@ -8348,6 +8349,8 @@
       "bash": "执行 Shell 命令",
       "mcpExecCommand": "执行命令",
       "createTerminal": "创建终端",
+      "listFiles": "浏览目录",
+      "readFile": "读取文件",
       "writeFile": "写入文件",
       "editFile": "编辑文件",
       "acpChat": "与 Agent 对话"
