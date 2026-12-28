@@ -15,8 +15,10 @@ from openjiuwen.harness.rails.skills.skill_authorization_rail import (
     SkillAuthorizationRail as CoreSkillAuthorizationRail,
 )
 
+from jiuwenswarm.common.i18n import resolved_runtime_language
+
 from .permissions.skill_authorization.model_scope import (
-    bind_skill_history, ends_skill_step_batch, mark_step_tools, unscoped_call,
+    bind_skill_history, ends_skill_step_batch, mark_step_tools, step_alias, unscoped_call,
 )
 from .permissions.tool_permission_context import cron_approval_denial, is_unattended_cron_turn
 
@@ -45,10 +47,17 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
     """Skill gate with a public scope resolver for host integration."""
 
     inherit_to_subagents = False
-    _unscoped_step_hint = (
-        "Tool was not executed. For independent work, call skill_complete first. "
-        "Only for a prescribed step of this skill, use skill_step__{tool}."
-    )
+    _unscoped_step_hint = {
+        "en": (
+            "Tool was not executed. If this step is prescribed by the active skill, retry now with "
+            "{tool} and the same arguments. Do not end the skill for this naming error. "
+            "For independent work, call skill_complete first."
+        ),
+        "cn": (
+            "工具未执行。若这是当前技能要求的步骤，请保持参数不变，改用 {tool} 重试，"
+            "不要因名称错误结束技能。若是独立任务，请先调用 skill_complete。"
+        ),
+    }
 
     def init(self, agent) -> None:
         existing = agent.ability_manager.get("skill_complete")
@@ -240,8 +249,10 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
             return
         try:
             calls = getattr(ctx.inputs.response, "tool_calls", None)
-            if ends_skill_step_batch(calls, aliases, ctx.extra):
-                self._bind_session_files(ctx, sync_policy=False)
+            self._bind_session_files(ctx, sync_policy=False)
+            if calls and (self.resolve_scope(ctx) != scope or self.store.get_active(*scope) != active):
+                raise RuntimeError("Skill grant changed during model call")
+            if ends_skill_step_batch(calls, aliases, ctx.extra, tools=original_tools):
                 self.store.finish_active(*scope, active)
         except Exception as exc:
             raise AbortError("Unable to verify skill step scope") from exc
@@ -250,7 +261,9 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
         self._approval_stream_session = ctx.session
         self._bind_session_files(ctx)
         if unscoped_call(ctx):
-            message = self._unscoped_step_hint.format(tool=ctx.inputs.tool_name)
+            message = self._unscoped_step_hint[resolved_runtime_language()].format(
+                tool=step_alias(ctx.inputs.tool_name),
+            )
             self._apply_decision(ctx, ctx.inputs.tool_call, ctx.inputs.tool_name, self.reject(tool_result=message))
             return
         # The engine may still contain the last tool's overlay. Gate DENY checks
