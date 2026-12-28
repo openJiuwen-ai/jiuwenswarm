@@ -14,6 +14,7 @@ process.
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import logging
@@ -1652,6 +1653,7 @@ def _uninstall_webui(
             shutil.rmtree(staged)
         except OSError as exc:
             logger.warning("[ExtensionsV2] could not remove the uninstalled WebUI copy %s: %s", staged, exc)
+    remove_empty_package_dir(Path(manager.install_dir) / package_id)
 
 
 async def _store_standby_single(
@@ -3459,6 +3461,16 @@ def _assert_no_symlinks(root: Path) -> None:
                 StatusCode.EXTENSION_INSTALL_COPY_FAILED,
                 reason=f"symbolic links are not allowed in a package: {entry}",
             )
+
+
+def remove_empty_package_dir(package_dir: Path) -> None:
+    """Remove only an empty package directory after uninstall has committed."""
+    try:
+        package_dir.rmdir()
+    except OSError as exc:
+        # Another version or a staged copy may still own the directory.
+        if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+            logger.warning("[ExtensionsV2] could not remove package directory %s: %s", package_dir, exc)
 
 
 def _remove_tree(path: Path) -> None:

@@ -3150,7 +3150,7 @@ async def test_webui_standalone_uses_v2_lifecycle(tmp_path: Path, monkeypatch: p
     assert published_resource(tmp_path / "workspace", asset) == (b"export function register() {}", "text/javascript")
     detail = await handle(ReqMethod.EXTENSIONS_V2_SHOW, package_id="demo.browser")
     assert detail["package"]["active"]
-    catalog = await handle(ReqMethod.EXTENSIONS_V2_CATALOG, scope="mine")
+    catalog = await handle(ReqMethod.EXTENSIONS_V2_CATALOG, scope="mine", source="local")
     assert [package["id"] for package in catalog["packages"]] == ["demo.browser"]
     state = (await handle(ReqMethod.EXTENSIONS_V2_QUERY, package_id="demo.browser"))["state"]
     assert state["packages"][0]["active_version"] == "1.0.0"
@@ -3180,9 +3180,11 @@ async def test_webui_standalone_uses_v2_lifecycle(tmp_path: Path, monkeypatch: p
     await handle(ReqMethod.EXTENSIONS_V2_UNINSTALL, package_id="demo.browser", version="1.0.0")
     assert published_package(publisher.publication, "demo.browser", "2.0.0")
     assert not Path(original.install_path).exists()
+    assert (manager.install_dir / "demo.browser" / "2.0.0" / "manifest.json").is_file()
     push.assert_not_awaited()
     await handle(ReqMethod.EXTENSIONS_V2_UNINSTALL, package_id="demo.browser")
     push.assert_not_awaited()
+    assert not (manager.install_dir / "demo.browser").exists()
     assert store.get("demo.browser") is None
     assert not published_package(publisher.publication, "demo.browser", "2.0.0")
 
@@ -4077,6 +4079,7 @@ async def test_hidden_builtin_owns_the_runtime_when_an_old_user_copy_collides(tm
     archive = archive_package(source).replace(tmp_path / "user-upload.zip")
     user = tmp_path / "store" / package_id / "1.0.0"
     shutil.copytree(source, user)
+    other = _write_member(user.parent / "2.0.0", package_id, "agentserver", version="2.0.0")
     data = _prepare_workspace(tmp_path, monkeypatch)
     builtin = Path(data["builtins"][0]["install_path"])
     manager = await _manager(tmp_path, monkeypatch)
@@ -4091,8 +4094,13 @@ async def test_hidden_builtin_owns_the_runtime_when_an_old_user_copy_collides(tm
         assert not (await adapter.handle(_request(ReqMethod.EXTENSIONS_V2_SET_ENABLED, {
             "package_id": package_id, "enable": False,
         }))).ok
+        removed = await adapter.handle(_request(ReqMethod.EXTENSIONS_V2_UNINSTALL, {
+            "package_id": package_id, "version": "2.0.0",
+        }))
+        assert removed.ok and not other.exists()
+        assert (user / "manifest.json").is_file()
         assert (await adapter.handle(_request(ReqMethod.EXTENSIONS_V2_UNINSTALL, {"package_id": package_id}))).ok
-        assert not user.exists() and builtin.is_dir()
+        assert not user.parent.exists() and builtin.is_dir()
         assert [item.root for item in manager.active_packages()] == [builtin]
         assert not (await adapter.handle(_request(ReqMethod.EXTENSIONS_V2_UNINSTALL, {"package_id": package_id}))).ok
     finally:

@@ -831,8 +831,9 @@ def _uninstall_masked(policy: PreparedPackages, package_id: str, version: str) -
     )
     if not copies:
         raise PackageNotFound(package_id)
+    package_dir = policy.directory / package_id
     for selected, bundle in copies:
-        root = manager.require_managed_root(policy.directory / package_id / selected)
+        root = manager.require_managed_root(package_dir / selected)
         manifest = load_manifest(root)
         if (manifest.package_id, manifest.version, manifest.is_bundle) != (package_id, selected, bundle):
             raise PackageNotFound(package_id)
@@ -841,6 +842,7 @@ def _uninstall_masked(policy: PreparedPackages, package_id: str, version: str) -
             store.remove_bundle(package_id, selected)
         else:
             store.remove(package_id, selected)
+    containers.remove_empty_package_dir(package_dir)
 
 
 def _encode_query_state(
