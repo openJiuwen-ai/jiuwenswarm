@@ -1421,6 +1421,33 @@ class RuntimeSessionCoordinator:
         if record is not None and record.generation == generation:
             self._refresh_session_state(record)
 
+    @staticmethod
+    def _is_persistent_team_owner(handle: SessionExecutionHandle) -> bool:
+        return (
+            handle.team is not None
+            and handle.team.waiter_kind is TeamWaiterKind.PERSISTENT
+            and not handle.team.observation_only
+        )
+
+    def has_active_persistent_team_owner(self, session_id: str) -> bool:
+        """Return whether a non-observation persistent Team owner already exists.
+
+        Enterprise session-live forwards the round output without owning an
+        execution, so an interactive-waiter probe cannot tell whether the round
+        already has a persistent busy owner (issue #9035). Ownership is keyed on
+        the execution instead: the first real user chat becomes the persistent
+        owner, later chats attach as follow-ups.
+        """
+        record = self._sessions.get(session_id)
+        if record is None:
+            return False
+        handles = self._registry.select(
+            session_id=session_id,
+            generation=record.generation,
+            active_only=True,
+        )
+        return any(self._is_persistent_team_owner(handle) for handle in handles)
+
     def get_execution(self, execution_id: str) -> SessionExecutionSnapshot | None:
         handle = self._registry.get(execution_id)
         return None if handle is None else handle.snapshot()
