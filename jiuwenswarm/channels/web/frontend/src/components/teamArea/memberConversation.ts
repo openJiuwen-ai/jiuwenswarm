@@ -166,7 +166,10 @@ export function buildMemberToolExecutions(
           : reviewerIndicatesFailure(reviewer) ? 'error' : 'completed';
     executions.push({
       toolCallId: callId,
-      toolCall: { id: callId, name, arguments: args, description: toolDescription(args, content), reviewer },
+      toolCall: {
+        id: callId, name, arguments: args, description: toolDescription(args, content), reviewer,
+        source_skill: event.source_skill,
+      },
       status,
       startedAt: toIso(event.timestamp),
       updatedAt: toIso(result?.timestamp ?? event.timestamp),

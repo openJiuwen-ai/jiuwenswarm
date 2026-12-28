@@ -6246,6 +6246,8 @@
       }
     },
     "toolResult": {
+      "sourceSkill": "来源技能",
+      "skillBadge": "技能 · {{name}}",
       "answersInSummary": "请查看问题澄清卡片中的回答，敏感输入已隐藏。",
       "success": "完成",
       "failed": "失败",

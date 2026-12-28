@@ -38,6 +38,7 @@ from openjiuwen.harness.rails._multimodal import should_enable_read_image_multim
 from openjiuwen.harness.tools import TodoWriteTool
 from openjiuwen.harness.workspace.workspace import WorkspaceNode
 
+from jiuwenswarm.agents.harness.common.rails import tool_skill_source
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
     build_verified_permission_ask_user_question,
     convert_interactions_to_ask_user_question,
@@ -838,6 +839,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
         if not isinstance(ctx.inputs, InvokeInputs):
             return
+        tool_skill_source.begin_turn(ctx, self._member_name)
         # Subagents have no session on their before_invoke (ctx.session is None);
         # the main agent always has one.  Use this to distinguish without relying
         # on conv_id naming conventions.
@@ -1139,6 +1141,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 )
 
     async def after_model_call(self, ctx: AgentCallbackContext) -> None:
+        tool_skill_source.capture_batch(ctx, self._member_name)
         await self._emit_llm_call_signal(ctx, "llm_call_end")
         build_context = getattr(self._deep_agent, "_build_context", None)
         usage_role = self._role or getattr(build_context, "role", None)
@@ -1303,6 +1306,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     session,
                     tc,
                     call_goal=call_goal,
+                    source_skill=tool_skill_source.for_call(ctx, self._member_name),
                 )
                 in_progress_emitted = await self._emit_tool_update(
                     session,
@@ -1349,6 +1353,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             return
         if getattr(ctx, _TERMINAL_PROJECTION_STATE_ATTRIBUTE, None):
             return
+        tool_skill_source.observe_load(ctx, self._member_name)
         setattr(ctx, _TERMINAL_PROJECTION_STATE_ATTRIBUTE, "projecting")
         projected = False
         try:
@@ -1426,6 +1431,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         tool_call: Any,
         *,
         call_goal: str = "",
+        source_skill: str = "",
     ) -> bool:
         try:
             name = getattr(tool_call, "name", "")
@@ -1439,6 +1445,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             goal = (call_goal or "").strip()
             if goal:
                 tool_call_payload["call_goal"] = goal
+            if source_skill:
+                tool_call_payload["source_skill"] = source_skill
             await session.write_stream(
                 OutputSchema(
                     type="tool_call",

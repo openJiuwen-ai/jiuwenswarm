@@ -119,3 +119,15 @@ test('member runtime idle also stops its task footer and process details', () =>
     assert.equal(pausedCount(document), 1);
   }
 });
+
+test('member task list shows the skill on its own row and in expanded details', () => {
+  const items = ['memo-check', undefined].map((source_skill, id) => ({
+    type: 'execution', kind: 'tool_call', id: String(id), title: 'write_file',
+    execution: { tool_name: 'write_file', source_skill },
+  }));
+  const doc = render(ProcessListCard, { items, expandedIds: new Set(['0']), onToggle: noop });
+  const badges = doc.querySelectorAll('[data-testid="chat-panel-tool-source-skill"]');
+  assert.equal(badges.length, 1);
+  assert.equal(badges[0].title, 'memo-check');
+  assert.match(doc.querySelector('[data-testid="team-area-process-detail"]').textContent, /memo-check/);
+});

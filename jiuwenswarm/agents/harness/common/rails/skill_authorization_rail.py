@@ -18,6 +18,7 @@ from openjiuwen.harness.rails.skills.skill_authorization_rail import (
 from .permissions.skill_authorization.model_scope import (
     bind_skill_history, ends_skill_step_batch, mark_step_tools, step_alias, unscoped_call,
 )
+from .tool_skill_source import VERIFIED_STEP_SOURCE
 from .permissions.tool_permission_context import cron_approval_denial, is_unattended_cron_turn
 
 logger = logging.getLogger(__name__)
@@ -246,6 +247,9 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
                 raise RuntimeError("Skill grant changed during model call")
             if ends_skill_step_batch(calls, aliases, ctx.extra, tools=original_tools):
                 self.store.finish_active(*scope, active)
+                ctx.extra[VERIFIED_STEP_SOURCE] = ""
+            else:
+                ctx.extra[VERIFIED_STEP_SOURCE] = active.skill_name
         except Exception as exc:
             raise AbortError("Unable to verify skill step scope") from exc
 

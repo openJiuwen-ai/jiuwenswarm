@@ -1,6 +1,7 @@
 import { MessageDeliveryInfo } from './MessageDeliveryInfo';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ToolSkillBadge } from '../ChatPanel/ToolSkillBadge';
 import { ToolActionIcon } from '../ChatPanel/ToolActionIcon';
 import { AutoReviewerDetails } from '../ChatPanel/AutoReviewerStatus';
 import { formatToolArguments } from '../../utils';
@@ -46,6 +47,9 @@ function buildProcessDetailRows(item: ProcessItem, t: Translate): ProcessDetailR
       [t('team.process.fields.tool'), item.execution?.tool_name || '-'],
     ];
 
+    if (item.execution?.source_skill) {
+      rows.push([t('chatUi.toolResult.sourceSkill'), item.execution.source_skill]);
+    }
     const args = item.execution?.tool_arguments;
     const hasArgs = item.kind === 'tool_call' && args && typeof args === 'object' && Object.keys(args).length > 0;
     if (hasArgs) {
@@ -133,12 +137,13 @@ export function ProcessListCard({
                       <span className="shrink-0 text-muted-strong" data-testid="team-area-process-item-title">
                         {item.title}
                       </span>
+                      {item.execution?.source_skill && <ToolSkillBadge name={item.execution.source_skill} />}
                       {item.subtitle && (
                         <>
                           <span className="flex" data-testid="team-area-process-item-separator">
                             <span className="w-[1px] h-[10px] bg-border" />
                           </span>
-                          <span className="truncate text-muted" data-testid="team-area-process-item-subtitle">
+                          <span className="flex-1 truncate text-muted" data-testid="team-area-process-item-subtitle">
                             {item.subtitle}
                           </span>
                         </>

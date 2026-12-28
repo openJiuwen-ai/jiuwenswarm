@@ -267,6 +267,7 @@ export interface ToolCall {
   formatted_args?: string; // 格式化参数摘要
   /** 模型生成的自然语言目标，原样展示，不走 i18n */
   call_goal?: string;
+  source_skill?: string;
   /** @deprecated 仅用于兼容旧事件，不参与标题渲染 */
   display_name?: string;
   memberName?: string;

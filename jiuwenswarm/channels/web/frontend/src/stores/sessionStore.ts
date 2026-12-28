@@ -774,6 +774,7 @@ export interface TeamMemberExecutionEvent {
   tool_result?: ToolResult;
   tool_update_only?: boolean;
   tool_arguments?: unknown;
+  source_skill?: string;
   tool_success?: boolean;
   tool_output?: unknown;
   /** 来自重连/刷新后的重放帧（runtime_event.replayed），时间不可作为事实来源。 */

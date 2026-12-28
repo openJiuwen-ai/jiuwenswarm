@@ -397,3 +397,12 @@ test('normalizeToolCallPayload reads call_goal and callGoal without inventing fr
   assert.equal(legacyDisplay.call_goal, undefined);
   assert.equal(legacyDisplay.display_name, '读取 foo.py');
 });
+
+test('tool source is optional event metadata and never comes from arguments', () => {
+  const call = { name: 'bash', arguments: { source_skill: 'spoof' } };
+  assert.equal(normalizeToolCallPayload({ tool_call: { ...call, source_skill: ' clock ' } }).source_skill, 'clock');
+  assert.equal(normalizeToolCallPayload({ ...call, source_skill: 'clock' }).source_skill, 'clock');
+  for (const source_skill of [null, undefined, '  ', ['clock'], {}]) {
+    assert.equal(normalizeToolCallPayload({ tool_call: { ...call, source_skill } }).source_skill, undefined);
+  }
+});

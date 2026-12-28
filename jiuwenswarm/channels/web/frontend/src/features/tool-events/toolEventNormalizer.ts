@@ -252,6 +252,7 @@ export interface NormalizedToolCall {
   formatted_args?: string;
   /** 模型生成的自然语言目标，原样展示，不走 i18n。 */
   call_goal?: string;
+  source_skill?: string;
   /** @deprecated 仅用于兼容旧事件，不参与标题渲染 */
   display_name?: string;
   memberName?: string;
@@ -329,6 +330,9 @@ export function normalizeToolCallPayload(payload: UnknownPayload): NormalizedToo
     description,
     formatted_args,
     call_goal,
+    source_skill: typeof toolCallPayload.source_skill === 'string'
+      ? toolCallPayload.source_skill.trim() || undefined
+      : undefined,
     display_name,
     memberName,
     reviewer: normalizeReviewerMetadata(payload),

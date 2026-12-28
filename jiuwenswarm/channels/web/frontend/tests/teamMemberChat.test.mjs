@@ -259,3 +259,12 @@ test('view mode is remembered globally and defaults to list', () => {
   assert.doesNotThrow(() => writeMemberDetailViewMode('chat', broken));
   assert.equal(readMemberDetailViewMode(null), 'list');
 });
+
+test('a shared call id does not transfer the skill between members', () => {
+  const events = ['alice', 'bob'].map((member_id, index) => ({
+    member_id, kind: 'tool_call', tool_name: 'bash', tool_call_id: 'same', timestamp: 100,
+    ...memberToolCallFields({}, { arguments: {}, source_skill: index ? undefined : 'clock' }),
+  }));
+  assert.equal(buildMemberToolExecutions('alice', events)[0].toolCall.source_skill, 'clock');
+  assert.equal(buildMemberToolExecutions('bob', events)[0].toolCall.source_skill, undefined);
+});

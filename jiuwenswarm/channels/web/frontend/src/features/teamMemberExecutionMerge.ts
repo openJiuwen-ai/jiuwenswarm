@@ -841,6 +841,7 @@ export function memberToolCallFields(payload: Payload, call: ToolCall) {
   return {
     tool_request_id: memberToolRequestId(payload),
     tool_arguments: call.arguments,
+    source_skill: call.source_skill,
     tool_reviewer: call.reviewer,
     tool_update_only: false,
   };

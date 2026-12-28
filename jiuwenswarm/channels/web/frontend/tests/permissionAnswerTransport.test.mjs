@@ -949,3 +949,21 @@ test('#6361 enabling swarmflow on restore extinguishes an already-lit plan tag',
     cleanupPlanSession(teamLockSession);
   }
 });
+
+test('skill source accompanies its own tool and coexists with the approval details', async () => mounted(async ({ socket }) => {
+  const headers = document.querySelectorAll('[data-testid="chat-panel-tool-tree-header"]');
+  const badge = '[data-testid="chat-panel-tool-source-skill"]';
+  assert.equal(headers[0].querySelector(badge).title, 'memo-check');
+  assert.equal(headers[1].querySelector(badge), null);
+  await act(async () => headers[0].click());
+  const details = document.querySelector('[data-testid="chat-panel-tool-execution-details-source-skill"]');
+  assert.equal(details.querySelector('pre').textContent, 'memo-check');
+  assert.equal(document.querySelector('[data-testid="chat-panel-auto-reviewer-badge"]').dataset.variant, 'approved');
+  assert.equal(socket.requests.length, 0);
+}, createElement(ToolGroupDisplay, {
+  showAvatar: false,
+  executions: [
+    { toolCallId: 'write-1', toolCall: { ...toolCall, source_skill: 'memo-check' }, result: toolResult, status: 'completed' },
+    { toolCallId: 'write-2', toolCall: { ...toolCall, id: 'write-2' }, status: 'pending' },
+  ],
+})));

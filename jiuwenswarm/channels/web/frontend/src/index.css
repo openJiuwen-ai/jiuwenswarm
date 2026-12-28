@@ -1972,6 +1972,12 @@ body.workspace-resize-active iframe {
     overflow: hidden;
   }
 
+  .ui-tag.tool-tree__source-skill {
+    min-width: 0;
+    max-width: min(18rem, 52vw);
+    flex: 0 1 auto;
+  }
+
   .tool-tree__header-goal {
     flex: 1 1 0;
     min-width: 0;

@@ -13,6 +13,7 @@ import { AgentAvatar } from '../AgentAvatar';
 import { SkillTreePath } from './SkillTreePath';
 import { BeamSearchTree } from './BeamSearchTree';
 import { MarkdownRenderer } from '../MarkdownRenderer/MarkdownRenderer';
+import { ToolSkillBadge } from './ToolSkillBadge';
 import { ToolActionIcon } from './ToolActionIcon';
 import { classifyToolCall, describeToolCall, getToolIconKey, type ToolCategory, type ToolIconKey } from './toolCategory';
 import {
@@ -222,6 +223,12 @@ function ToolExecutionDetails({ execution }: { execution: ToolExecution }) {
           {toolNameLabel}
         </pre>
       </div>
+      {toolCall.source_skill && (
+        <div className="tool-tree-item__detail-block" data-testid="chat-panel-tool-execution-details-source-skill">
+          <div className="tool-tree-item__detail-label">{t('chatUi.toolResult.sourceSkill')}</div>
+          <pre className="tool-tree-item__detail-pre tool-tree-item__detail-pre--name">{toolCall.source_skill}</pre>
+        </div>
+      )}
       <AutoReviewerDetails reviewer={reviewer} />
       {hasArguments && (
         <div className="tool-tree-item__detail-block" data-testid="chat-panel-tool-execution-details-arguments">
@@ -557,6 +564,7 @@ export function ToolGroupDisplay({
           )}
           {headerLines.map((line) => {
             const open = Boolean(openKeys[line.key]);
+            const sourceSkill = line.executions[0]?.toolCall.source_skill;
             return (
               <div key={line.key} className="tool-tree__section" data-testid="chat-panel-tool-tree-section" data-variant={line.key}>
                 <button
@@ -580,6 +588,7 @@ export function ToolGroupDisplay({
                       >
                         {line.text}
                       </span>
+                      {sourceSkill && <ToolSkillBadge name={sourceSkill} />}
                       {line.goal ? (
                         <span
                           className="tool-tree__header-goal"

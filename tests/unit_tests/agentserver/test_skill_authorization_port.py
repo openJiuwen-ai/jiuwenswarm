@@ -292,12 +292,31 @@ def test_enterprise_sandboxes_keep_same_project_in_separate_tenant_workspaces(
     assert default_first != project_first
 
 
+async def _dispatch_after_model_call(ctx, gate, member):
+    from uuid import uuid4
+
+    from openjiuwen.core.single_agent.agent_callback_manager import AgentCallbackManager
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
+    from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
+
+    callbacks = AgentCallbackManager(uuid4().hex)
+    try:
+        # Register the reader first so the gate must win by callback priority.
+        await callbacks.register_rail(JiuSwarmStreamEventRail(member_name=member), ctx.agent)
+        await callbacks.register_rail(gate, ctx.agent)
+        await callbacks.execute(AgentCallbackEvent.AFTER_MODEL_CALL, ctx)
+    finally:
+        await callbacks.clear()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("step", ["skill", "ordinary", "retry", "unknown", "complete", "mixed", "final"])
 @pytest.mark.parametrize("team", [False, True])
 async def test_only_skill_steps_keep_an_active_grant(stores, manifest, baseline, tmp_path, step, team):
     from openjiuwen.core.foundation.tool.schema import ToolInfo
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ModelCallInputs
 
+    from jiuwenswarm.agents.harness.common.rails import tool_skill_source
     from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import (
         SkillAuthorizationRail as SwarmGate,
     )
@@ -311,7 +330,7 @@ async def test_only_skill_steps_keep_an_active_grant(stores, manifest, baseline,
     gate = gate_type(config_provider=lambda: baseline, grant_store=a, permission_key="skill-step-test")
     gate.bind_session("session", tmp_path / "sessions")
     tool = ToolInfo(name="read_file", parameters={"properties": {"file_path": {"type": "string"}}})
-    ctx = SimpleNamespace(inputs=SimpleNamespace(tools=[tool]), extra={})
+    ctx = AgentCallbackContext(agent=SimpleNamespace(), inputs=ModelCallInputs(tools=[tool]))
     await gate.before_model_call(ctx)
     assert tool.name == "read_file"
     assert ctx.inputs.tools[0].name == "skill_step__read_file"
@@ -338,8 +357,14 @@ async def test_only_skill_steps_keep_an_active_grant(stores, manifest, baseline,
         for i, name in enumerate(names)
     ]
     ctx.inputs.response = SimpleNamespace(tool_calls=calls)
-    await gate.after_model_call(ctx)
+    member = "alice" if team else ""
+    await _dispatch_after_model_call(ctx, gate, member)
     assert ctx.inputs.tools == [tool]
+    if calls:
+        assert tool_skill_source.VERIFIED_STEP_SOURCE not in ctx.extra
+    for call in calls:
+        candidate = SimpleNamespace(extra=ctx.extra, inputs=SimpleNamespace(tool_call=call, tool_name=call.name))
+        assert tool_skill_source.for_call(candidate, member) == (manifest.skill_name if step == "skill" else "")
     assert all(call.arguments == args for call in calls)
     assert [call.name for call in calls] == ["read_file" if n == "skill_step__read_file" else n for n in names]
     if step in ("ordinary", "retry"):
