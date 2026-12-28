@@ -16,6 +16,8 @@ import re
 from dataclasses import dataclass
 
 PROTOCOL_VERSION = 1
+INLINE_FRAME_MAX_BYTES = 16 * 1024
+_PERSISTENT_OPERATIONS = frozenset({"exec", "read_file", "write_file", "list_dir", "search_files"})
 
 PROXY_URL = "http://127.0.0.1:18080"
 PROXY_ENV: dict[str, str] = {
@@ -97,6 +99,33 @@ _BWRAP_KEYS = frozenset({"binary", "prefix", "suffix", "sandbox_python"})
 _LIMITS_KEYS = frozenset({"memory_max", "cpu_max", "pids_max"})
 _NETWORK_KEYS = frozenset({"mode", "endpoints", "rules_json"})
 _COMMAND_KEYS = frozenset({"argv", "cwd", "env"})
+_INSTANCE_PAYLOAD_KEYS = frozenset({
+    "version",
+    "generation_id",
+    "instance_id",
+    "startup",
+    "startup_deadline",
+    "cleanup",
+    "identity",
+    "service_identity",
+    "bwrap",
+    "limits",
+    "network",
+    "bpf",
+    "worker_bpf",
+    "proxy_worker_bpf",
+    "environment",
+})
+_PERSISTENT_REQUEST_KEYS = frozenset({
+    "version",
+    "generation_id",
+    "instance_id",
+    "run_id",
+    "operation",
+    "deadline",
+    "command",
+    "file_op",
+})
 
 
 def _is_strict_int(value: object) -> bool:
@@ -549,4 +578,245 @@ def decode_run_payload(data: object) -> RunPayload:
         bpf=bpf,
         command=command,
         environment=environment,
+    )
+
+
+def _check_bpf_hex(value: object, err: str) -> str:
+    if not isinstance(value, str) or len(value) > _MAX_BPF_HEX_CHARS or len(value) % 2 != 0:
+        raise ValueError(err)
+    try:
+        bytes.fromhex(value)
+    except ValueError as exc:
+        raise ValueError(err) from exc
+    return value
+
+
+def _check_optional_deadline(value: object, err: str) -> float | None:
+    if value is None:
+        return None
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise ValueError(err)
+    num = float(value)
+    if not math.isfinite(num):
+        raise ValueError(err)
+    return num
+
+
+def _check_token_id(value: object, err: str) -> str:
+    if not isinstance(value, str) or not _RUN_ID_RE.fullmatch(value):
+        raise ValueError(err)
+    return value
+
+
+@dataclass(frozen=True)
+class InstancePayload:
+    """Versioned bootstrap payload for one persistent physical sandbox instance."""
+
+    version: int
+    generation_id: str
+    instance_id: str
+    startup: float
+    startup_deadline: float
+    cleanup: float
+    identity: tuple[int, int]
+    service_identity: tuple[int, int]
+    bwrap: BwrapArgs
+    limits: CgroupLimits
+    network: NetworkPayload
+    bpf: str
+    worker_bpf: str
+    proxy_worker_bpf: str
+    environment: tuple[tuple[str, str], ...]
+
+
+def encode_instance_payload(payload: InstancePayload) -> dict[str, object]:
+    return {
+        "version": payload.version,
+        "generation_id": payload.generation_id,
+        "instance_id": payload.instance_id,
+        "startup": payload.startup,
+        "startup_deadline": payload.startup_deadline,
+        "cleanup": payload.cleanup,
+        "identity": list(payload.identity),
+        "service_identity": list(payload.service_identity),
+        "bwrap": payload.bwrap.to_dict(),
+        "limits": payload.limits.to_dict(),
+        "network": payload.network.to_dict(),
+        "bpf": payload.bpf,
+        "worker_bpf": payload.worker_bpf,
+        "proxy_worker_bpf": payload.proxy_worker_bpf,
+        "environment": dict(payload.environment),
+    }
+
+
+def decode_instance_payload(data: object) -> InstancePayload:
+    if not isinstance(data, dict) or set(data.keys()) != _INSTANCE_PAYLOAD_KEYS:
+        raise ValueError("invalid_instance_payload")
+    version = data["version"]
+    if not _is_strict_int(version) or version != PROTOCOL_VERSION:
+        raise ValueError("unsupported_protocol_version")
+    generation_id = _check_token_id(data["generation_id"], "invalid_generation_id")
+    instance_id = _check_token_id(data["instance_id"], "invalid_instance_id")
+    startup = _check_positive_finite(data["startup"], 300.0, "invalid_startup_window")
+    startup_deadline = _check_optional_deadline(data["startup_deadline"], "invalid_startup_deadline")
+    if startup_deadline is None:
+        raise ValueError("invalid_startup_deadline")
+    cleanup = _check_positive_finite(data["cleanup"], 60.0, "invalid_cleanup_window")
+    identity = _check_id_pair(data["identity"], "invalid_identity")
+    service_identity = _check_id_pair(data["service_identity"], "invalid_service_identity")
+    bwrap = BwrapArgs.from_dict(data["bwrap"])
+    limits = CgroupLimits.from_dict(data["limits"])
+    network = NetworkPayload.from_dict(data["network"])
+    prefix_flags = {flag for flag, _ in _parse_bwrap_options(bwrap.prefix[1:], _BWRAP_PREFIX_ARITY)}
+    if ("--unshare-net" in prefix_flags) != (network.mode != "host"):
+        raise ValueError("invalid_bwrap_args")
+    bpf = _check_bpf_hex(data["bpf"], "invalid_bpf")
+    worker_bpf = _check_bpf_hex(data["worker_bpf"], "invalid_worker_bpf")
+    if not worker_bpf:
+        raise ValueError("invalid_worker_bpf")
+    proxy_worker_bpf = _check_bpf_hex(data["proxy_worker_bpf"], "invalid_proxy_worker_bpf")
+    if network.mode == "isolated" and not proxy_worker_bpf:
+        raise ValueError("invalid_proxy_worker_bpf")
+    environment = _check_env_map(data["environment"], _MAX_ENV_ITEMS, "invalid_environment")
+    return InstancePayload(
+        version=version,
+        generation_id=generation_id,
+        instance_id=instance_id,
+        startup=startup,
+        startup_deadline=startup_deadline,
+        cleanup=cleanup,
+        identity=identity,
+        service_identity=service_identity,
+        bwrap=bwrap,
+        limits=limits,
+        network=network,
+        bpf=bpf,
+        worker_bpf=worker_bpf,
+        proxy_worker_bpf=proxy_worker_bpf,
+        environment=environment,
+    )
+
+
+@dataclass(frozen=True)
+class PersistentRequest:
+    """Versioned per-run request dispatched to a persistent physical sandbox."""
+
+    version: int
+    generation_id: str
+    instance_id: str
+    run_id: str
+    operation: str
+    deadline: float | None
+    command: CommandPayload | None = None
+    file_op: dict[str, object] | None = None
+
+
+def encode_persistent_request(req: PersistentRequest) -> dict[str, object]:
+    return {
+        "version": req.version,
+        "generation_id": req.generation_id,
+        "instance_id": req.instance_id,
+        "run_id": req.run_id,
+        "operation": req.operation,
+        "deadline": req.deadline,
+        "command": req.command.to_dict() if req.command is not None else None,
+        "file_op": dict(req.file_op) if req.file_op is not None else None,
+    }
+
+
+def _validate_file_op_dict(operation: str, obj: object) -> dict[str, object]:
+    if not isinstance(obj, dict) or obj.get("operation") != operation:
+        raise ValueError("invalid_file_op_payload")
+    _check_abs_path(obj.get("path"), "invalid_file_op_payload")
+    if operation == "read_file":
+        if set(obj.keys()) != {"operation", "path", "max_read_bytes"}:
+            raise ValueError("invalid_file_op_payload")
+        limit = obj["max_read_bytes"]
+        if not _is_strict_int(limit) or not 0 < limit <= 64 * 1024 * 1024:
+            raise ValueError("invalid_file_op_payload")
+    elif operation == "write_file":
+        if set(obj.keys()) != {
+            "operation", "path", "mkdir_parents", "mode", "content_length", "max_input_bytes",
+        }:
+            raise ValueError("invalid_file_op_payload")
+        if not isinstance(obj["mkdir_parents"], bool):
+            raise ValueError("invalid_file_op_payload")
+        mode = obj["mode"]
+        if mode is not None and (not _is_strict_int(mode) or not 0 <= mode <= 0o7777):
+            raise ValueError("invalid_file_op_payload")
+        max_in = obj["max_input_bytes"]
+        if not _is_strict_int(max_in) or not 0 <= max_in <= 256 * 1024 * 1024:
+            raise ValueError("invalid_file_op_payload")
+        content_len = obj["content_length"]
+        if not _is_strict_int(content_len) or not 0 <= content_len <= max_in:
+            raise ValueError("invalid_file_op_payload")
+    elif operation == "list_dir":
+        if set(obj.keys()) != {
+            "operation", "path", "recursive", "max_depth",
+            "include_files", "include_dirs", "max_output_bytes",
+        }:
+            raise ValueError("invalid_file_op_payload")
+        for key in ("recursive", "include_files", "include_dirs"):
+            if not isinstance(obj[key], bool):
+                raise ValueError("invalid_file_op_payload")
+        depth = obj["max_depth"]
+        if depth is not None and (not _is_strict_int(depth) or not 0 <= depth <= 4096):
+            raise ValueError("invalid_file_op_payload")
+        max_out = obj["max_output_bytes"]
+        if not _is_strict_int(max_out) or not 0 <= max_out <= 256 * 1024 * 1024:
+            raise ValueError("invalid_file_op_payload")
+    elif operation == "search_files":
+        if set(obj.keys()) != {"operation", "path", "patterns", "exclude_patterns", "max_output_bytes"}:
+            raise ValueError("invalid_file_op_payload")
+        for key in ("patterns", "exclude_patterns"):
+            items = _check_str_list(obj[key], 256, "invalid_file_op_payload")
+            if any(len(item) > 4096 for item in items):
+                raise ValueError("invalid_file_op_payload")
+        max_out = obj["max_output_bytes"]
+        if not _is_strict_int(max_out) or not 0 <= max_out <= 256 * 1024 * 1024:
+            raise ValueError("invalid_file_op_payload")
+    else:
+        raise ValueError("invalid_file_op_payload")
+    return dict(obj)
+
+
+def decode_persistent_request(data: object) -> PersistentRequest:
+    if not isinstance(data, dict) or set(data.keys()) != _PERSISTENT_REQUEST_KEYS:
+        raise ValueError("invalid_persistent_request")
+    version = data["version"]
+    if not _is_strict_int(version) or version != PROTOCOL_VERSION:
+        raise ValueError("unsupported_protocol_version")
+    generation_id = _check_token_id(data["generation_id"], "invalid_generation_id")
+    instance_id = _check_token_id(data["instance_id"], "invalid_instance_id")
+    run_id = _check_token_id(data["run_id"], "invalid_run_id")
+    operation = data["operation"]
+    if operation not in _PERSISTENT_OPERATIONS:
+        raise ValueError("invalid_operation")
+    deadline = _check_optional_deadline(data["deadline"], "invalid_deadline")
+    if operation == "exec":
+        if data["file_op"] is not None:
+            raise ValueError("invalid_persistent_request")
+        command = CommandPayload.from_dict(data["command"])
+        return PersistentRequest(
+            version=version,
+            generation_id=generation_id,
+            instance_id=instance_id,
+            run_id=run_id,
+            operation=operation,
+            deadline=deadline,
+            command=command,
+            file_op=None,
+        )
+    if data["command"] is not None:
+        raise ValueError("invalid_persistent_request")
+    file_op = _validate_file_op_dict(operation, data["file_op"])
+    return PersistentRequest(
+        version=version,
+        generation_id=generation_id,
+        instance_id=instance_id,
+        run_id=run_id,
+        operation=operation,
+        deadline=deadline,
+        command=None,
+        file_op=file_op,
     )
