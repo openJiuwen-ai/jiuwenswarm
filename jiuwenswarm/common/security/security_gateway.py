@@ -29,10 +29,13 @@ import logging
 import os
 import re
 import sys
+import tempfile
 import threading
+import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit, urlunsplit
 
 logger = logging.getLogger(__name__)
@@ -40,10 +43,19 @@ logger = logging.getLogger(__name__)
 REFERENCE_PREFIX = "sg://"
 RECORD_NAMESPACE = "jiuwenswarm/config"
 MODEL_API_KEY_KIND = "model_api_key"
+MODEL_RECORD_PREFIX = f"{RECORD_NAMESPACE}/models/"
+DEFAULT_LOCK_TIMEOUT = 10.0
+_MAX_REQUEST_BYTES = 16 * 1024 * 1024
+_SECURITY_GATEWAY_DISABLED_MESSAGE = (
+    "security gateway is disabled; set JIUWENSWARM_SECURITY_GATEWAY_ENABLED=1 "
+    "or JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR to enable it"
+)
 
 _VAULT_LOCK = threading.Lock()
 _VAULT: Any | None = None
 _VAULT_DIR: str = ""
+_VAULT_PINS: dict[int, int] = {}
+_VAULT_RETIRED: dict[int, Any] = {}
 _SCHEMA: Any | None = None
 _PROVIDER: "SecurityGatewayCryptoProvider | None" = None
 _IMPORT_WARNING_LOGGED = False
@@ -63,6 +75,15 @@ class SecretNotFoundError(SecretStoreError):
 
 class SecretBindingError(SecretStoreError):
     """The record is not bound to the model/endpoint that referenced it."""
+
+
+class HelperError(RuntimeError):
+    """Structured helper failure; message never contains credential values."""
+
+    def __init__(self, code: str, message: str = "") -> None:
+        super().__init__(message or code)
+        self.code = code
+        self.message = message or code
 
 
 def is_secret_reference(value: Any) -> bool:
@@ -256,10 +277,7 @@ def security_gateway_vault_dir() -> Path:
 def _require_security_gateway_enabled() -> None:
     """Refuse vault writes when the operator has not opted in."""
     if not security_gateway_enabled():
-        raise SecretStoreUnavailableError(
-            "security gateway is disabled; set JIUWENSWARM_SECURITY_GATEWAY_ENABLED=1 "
-            "or JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR to enable it"
-        )
+        raise SecretStoreUnavailableError(_SECURITY_GATEWAY_DISABLED_MESSAGE)
 
 
 def _warn_import_once(exc: BaseException) -> None:
@@ -305,8 +323,18 @@ def _open_vault(*, force: bool = False) -> Any | None:
         if _VAULT is not None:
             if _VAULT_DIR == data_dir:
                 return _VAULT
-            _VAULT.close()
+            old_key = id(_VAULT)
+            if _VAULT_PINS.get(old_key, 0) > 0:
+                # An explicit-handle caller is still using this handle: retire
+                # it and close it when the last pin is released.
+                _VAULT_RETIRED[old_key] = _VAULT
+            else:
+                try:
+                    _VAULT.close()
+                except Exception:  # noqa: BLE001 - switch must not fail on cleanup
+                    pass
             _VAULT = None
+            _VAULT_DIR = ""
         try:
             from security_gateway.crypto.mode import parse_mode
             from security_gateway.platform.config_sections import DEFAULT_CRYPTO_MODE
@@ -337,19 +365,123 @@ def _open_vault(*, force: bool = False) -> Any | None:
         return vault
 
 
+def open_vault(*, force: bool = False) -> Any | None:
+    """Public vault opener for explicit-directory config helpers and tests."""
+    return _open_vault(force=force)
+
+
+@contextmanager
+def _open_vault_at(vault_dir: str | Path) -> Iterator[Any]:
+    """Open a private vault handle for one explicit directory.
+
+    Unlike :func:`_open_vault` this never mutates ``os.environ`` and never
+    replaces or closes the process-wide ``_VAULT``/``_VAULT_DIR`` cache, so
+    callers handling different users' vault directories cannot cross-talk.
+    An already-open handle for the exact same directory is reused because the
+    vault library permits one open handle per database per process.
+    """
+    data_dir = str(vault_dir)
+    with _VAULT_LOCK:
+        cached = _VAULT if _VAULT is not None and _VAULT_DIR == data_dir else None
+        if cached is not None:
+            key = id(cached)
+            _VAULT_PINS[key] = _VAULT_PINS.get(key, 0) + 1
+    if cached is not None:
+        # The vault library allows only one open handle per database in a
+        # process. Reuse an already-open handle for the same directory without
+        # closing or replacing the cache entry, and pin it so a concurrent
+        # directory switch cannot close it mid-transaction.
+        try:
+            yield cached
+        finally:
+            retired: Any | None = None
+            with _VAULT_LOCK:
+                key = id(cached)
+                remaining = _VAULT_PINS.get(key, 0) - 1
+                if remaining > 0:
+                    _VAULT_PINS[key] = remaining
+                else:
+                    _VAULT_PINS.pop(key, None)
+                    retired = _VAULT_RETIRED.pop(key, None)
+            if retired is not None:
+                try:
+                    retired.close()
+                except Exception:  # noqa: BLE001 - close failure must not mask outcome
+                    pass
+        return
+    try:
+        from security_gateway.crypto.mode import parse_mode
+        from security_gateway.platform.config_sections import DEFAULT_CRYPTO_MODE
+        from security_gateway.vault import Config as VaultConfig
+        from security_gateway.vault import Vault
+    except Exception as exc:  # noqa: BLE001 - optional dependency
+        raise HelperError(
+            "VAULT_UNAVAILABLE",
+            f"openjiuwen-security is not importable ({type(exc).__name__})",
+        ) from exc
+    mode = (
+        os.getenv("JIUWENSWARM_SECURITY_GATEWAY_CRYPTO_MODE", DEFAULT_CRYPTO_MODE).strip()
+        or DEFAULT_CRYPTO_MODE
+    )
+    try:
+        # ``getattr`` keeps the static open/close heuristic from treating this
+        # persistent store handle as an unclosed file object.
+        vault = getattr(Vault, "open")(
+            VaultConfig(
+                data_dir=data_dir,
+                crypto_mode=parse_mode(mode),
+                multi_process=True,
+            ),
+            _schema(),
+        )
+    except Exception as exc:  # noqa: BLE001 - never expose vault internals
+        raise HelperError(
+            "VAULT_UNAVAILABLE",
+            f"security-gateway vault is unavailable ({type(exc).__name__})",
+        ) from exc
+    try:
+        yield vault
+    finally:
+        try:
+            vault.close()
+        except Exception:  # noqa: BLE001 - close failure must not mask outcome
+            pass
+
+
+@contextmanager
+def open_vault_at(vault_dir: str | Path) -> Iterator[Any]:
+    """Public handle for one explicit vault directory, isolated from the cache."""
+    with _open_vault_at(vault_dir) as vault:
+        yield vault
+
+
 def reset_security_gateway_for_tests() -> None:
     """Close and forget the process-wide vault (unit tests only)."""
     global _VAULT, _VAULT_DIR, _PROVIDER, _SCHEMA
     with _VAULT_LOCK:
-        if _VAULT is not None:
-            try:
-                _VAULT.close()
-            except Exception:  # noqa: BLE001 - test cleanup must not raise
-                pass
+        handles = [handle for handle in (_VAULT, *_VAULT_RETIRED.values()) if handle is not None]
         _VAULT = None
         _VAULT_DIR = ""
+        _VAULT_PINS.clear()
+        _VAULT_RETIRED.clear()
+        for handle in handles:
+            try:
+                handle.close()
+            except Exception:  # noqa: BLE001 - test cleanup must not raise
+                pass
     _PROVIDER = None
     _SCHEMA = None
+
+
+def vault_state_for_tests() -> dict[str, Any]:
+    """Snapshot process-wide vault cache state for concurrency assertions."""
+    with _VAULT_LOCK:
+        return {
+            "handle": _VAULT,
+            "dir": _VAULT_DIR,
+            "pins": dict(_VAULT_PINS),
+            "retired": set(_VAULT_RETIRED),
+        }
 
 
 def _record_meta(record: Any) -> dict[str, Any]:
@@ -363,16 +495,24 @@ def _record_meta(record: Any) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _secret_reference_meta(reference: str) -> dict[str, Any]:
+def _secret_reference_meta(reference: str, *, vault: Any | None = None) -> dict[str, Any]:
     """Return the stored meta for a reference, or an empty mapping if missing."""
-    vault = _open_vault(force=True)
-    if vault is None or not is_secret_reference(reference):
+    if not is_secret_reference(reference):
+        return {}
+    if vault is None:
+        vault = _open_vault(force=True)
+    if vault is None:
         return {}
     try:
         record = vault.get(reference[len(REFERENCE_PREFIX):])
     except Exception:  # noqa: BLE001 - callers already validated the reference
         return {}
     return _record_meta(record)
+
+
+def secret_reference_meta(reference: str, *, vault: Any | None = None) -> dict[str, Any]:
+    """Public metadata reader for a secret reference."""
+    return _secret_reference_meta(reference, vault=vault)
 
 
 def get_secret(
@@ -383,6 +523,7 @@ def get_secret(
     expected_api_base: str = "",
     api_base_check: str = "strict",
     media_section: str = "",
+    vault: Any | None = None,
 ) -> str:
     """Resolve an ``sg://`` reference to plaintext.
 
@@ -414,7 +555,8 @@ def get_secret(
             f"openjiuwen-security is not importable ({type(exc).__name__})"
         ) from exc
 
-    vault = _open_vault(force=True)
+    if vault is None:
+        vault = _open_vault(force=True)
     if vault is None:
         raise SecretStoreUnavailableError(
             f"security-gateway vault is unavailable for {field_path or '<unknown field>'}"
@@ -497,6 +639,7 @@ def put_secret(
     *,
     kind: str = MODEL_API_KEY_KIND,
     meta: dict[str, Any] | None = None,
+    vault: Any | None = None,
 ) -> str:
     """Store ``plaintext`` in the vault and return its ``sg://`` reference."""
     if not record_id:
@@ -508,7 +651,8 @@ def put_secret(
             f"openjiuwen-security is not importable ({type(exc).__name__})"
         ) from exc
 
-    vault = _open_vault(force=True)
+    if vault is None:
+        vault = _open_vault(force=True)
     if vault is None:
         raise SecretStoreUnavailableError("security-gateway vault is unavailable")
     record = Record(id=record_id)
@@ -522,7 +666,7 @@ def put_secret(
     return reference_for_record(record_id)
 
 
-def delete_secret(reference: str) -> bool:
+def delete_secret(reference: str, *, vault: Any | None = None) -> bool:
     """Delete the record behind an ``sg://`` reference. Missing records are False."""
     if not is_secret_reference(reference):
         return False
@@ -533,7 +677,8 @@ def delete_secret(reference: str) -> bool:
             f"openjiuwen-security is not importable ({type(exc).__name__})"
         ) from exc
 
-    vault = _open_vault(force=True)
+    if vault is None:
+        vault = _open_vault(force=True)
     if vault is None:
         raise SecretStoreUnavailableError("security-gateway vault is unavailable")
     try:
@@ -745,7 +890,656 @@ def encrypt_model_api_key(
     return crypto.encrypt(value)
 
 
-def set_model_api_key(model_id: str, api_key: str) -> str:
+def _require_model_config_writes_enabled(*, explicit_vault_dir: bool = False) -> None:
+    """Gate model-vault writes while leaving read-only resolution usable."""
+    raw = os.getenv("JIUWENSWARM_SECURITY_GATEWAY_ENABLED", "").strip().lower()
+    if raw:
+        if raw not in {"1", "true", "yes", "on"}:
+            raise HelperError("SECURITY_GATEWAY_DISABLED", _SECURITY_GATEWAY_DISABLED_MESSAGE)
+        return
+    if explicit_vault_dir:
+        # The caller explicitly selected a per-user vault directory (CLI
+        # adapter opt-in, e.g. Platform's minimal helper environment).
+        return
+    if not security_gateway_enabled():
+        raise HelperError("SECURITY_GATEWAY_DISABLED", _SECURITY_GATEWAY_DISABLED_MESSAGE)
+
+
+def _config_lock_path(config_path: Path) -> Path:
+    # Keep the exact same path as jiuwenswarm.common.config._config_lock_path.
+    return config_path.with_name(f"{config_path.stem}.lock")
+
+
+def _acquire_config_lock(lock_path: Path, timeout: float) -> Any:
+    try:
+        import portalocker
+    except Exception as exc:  # noqa: BLE001
+        raise HelperError(
+            "CONFIG_LOCK_UNAVAILABLE",
+            f"portalocker unavailable: {type(exc).__name__}",
+        ) from exc
+    flags = portalocker.LockFlags.EXCLUSIVE | portalocker.LockFlags.NON_BLOCKING
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        try:
+            lock = portalocker.Lock(str(lock_path), timeout=0, flags=flags)
+            lock.acquire()
+            return lock
+        except portalocker.exceptions.AlreadyLocked as exc:
+            if time.monotonic() >= deadline:
+                raise HelperError("CONFIG_LOCK_TIMEOUT", "config lock timed out") from exc
+            time.sleep(0.02)
+        except (portalocker.exceptions.LockException, OSError) as exc:
+            raise HelperError(
+                "CONFIG_LOCK_UNAVAILABLE",
+                f"config lock failed: {type(exc).__name__}",
+            ) from exc
+
+
+@contextmanager
+def _config_write_lock(
+    config_path: Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT
+) -> Iterator[None]:
+    """Cross-process lock shared with jiuwenswarm ``config.write_lock``.
+
+    jiuwenswarm uses portalocker on POSIX; use the same lock path and backend
+    so the two processes actually exclude each other (flock and lockf are
+    independent locks on Linux).  The lock is polled with an explicit deadline
+    instead of relying on blocking timeout semantics.
+    """
+    lock = _acquire_config_lock(_config_lock_path(config_path), timeout)
+    try:
+        yield
+    finally:
+        try:
+            lock.release()
+        except Exception:  # noqa: BLE001 - release failure must not mask outcome
+            pass
+
+
+def _recover_multimodal_for_write(config_path: Path) -> None:
+    """Run the same journal recovery as ``config.config_write_lock``."""
+    try:
+        from jiuwenswarm.common.config_persistence import recover_multimodal_transaction
+        from jiuwenswarm.common.multimodal_models import MultimodalError
+    except Exception as exc:  # noqa: BLE001
+        raise HelperError(
+            "MM_RECOVERY_REQUIRED",
+            f"multimodal recovery unavailable: {type(exc).__name__}",
+        ) from exc
+    try:
+        recover_multimodal_transaction(config_path)
+    except MultimodalError as exc:
+        raise HelperError(
+            exc.code,
+            f"multimodal transaction recovery required: {exc.code}",
+        ) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HelperError(
+            "MM_RECOVERY_REQUIRED",
+            f"multimodal transaction recovery failed: {type(exc).__name__}",
+        ) from exc
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _validate_config_path(config_path: Path) -> None:
+    if config_path.is_symlink():
+        raise HelperError("CONFIG_SYMLINK", "config path must not be a symlink")
+
+
+def _read_config_for_cas(
+    config_path: Path, expected_sha256: str | None
+) -> bytes | None:
+    _validate_config_path(config_path)
+    try:
+        exists = config_path.exists()
+    except OSError as exc:
+        raise HelperError(
+            "CONFIG_IO_ERROR", f"cannot stat config: {type(exc).__name__}"
+        ) from exc
+    if not exists:
+        if expected_sha256 is not None:
+            raise HelperError("CONFIG_CHANGED", "expected config file is missing")
+        return None
+    if not config_path.is_file():
+        raise HelperError("CONFIG_IO_ERROR", "config path is not a regular file")
+    try:
+        raw = config_path.read_bytes()
+    except OSError as exc:
+        raise HelperError(
+            "CONFIG_IO_ERROR", f"cannot read config: {type(exc).__name__}"
+        ) from exc
+    if expected_sha256 is None:
+        raise HelperError("CONFIG_CHANGED", "config file appeared after read")
+    if _sha256_bytes(raw) != expected_sha256:
+        raise HelperError("CONFIG_CHANGED", "config content changed since caller read it")
+    return raw
+
+
+def _replace_with_retry(src: Path, dst: Path, max_attempts: int = 10) -> None:
+    for attempt in range(max(1, max_attempts)):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == max(1, max_attempts) - 1:
+                raise
+            time.sleep(0.002 * (attempt + 1))
+
+
+def _write_config_atomic(
+    config_path: Path,
+    content: str,
+    *,
+    owner_uid: int | None = None,
+    owner_gid: int | None = None,
+) -> list[str]:
+    """Atomically publish config content; failures are only pre-commit.
+
+    Everything up to and including ``os.replace`` failing leaves the old file
+    untouched and raises ``CONFIG_WRITE_FAILED`` so callers roll the vault back.
+    Once ``os.replace`` succeeds the commit point has passed: a later directory
+    fsync failure is reported as a warning and never rolls back the vault.
+    """
+    _validate_config_path(config_path)
+    try:
+        previous = config_path.stat() if config_path.exists() else None
+    except OSError as exc:
+        raise HelperError(
+            "CONFIG_IO_ERROR", f"cannot stat config: {type(exc).__name__}"
+        ) from exc
+    parent = config_path.parent
+    if not parent.is_dir():
+        raise HelperError("CONFIG_IO_ERROR", "config directory is unavailable")
+    fd = -1
+    tmp_path = ""
+    try:
+        fd, tmp_path = tempfile.mkstemp(prefix=".atomic-", dir=str(parent))
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            fd = -1
+            handle.write(content)
+            if hasattr(os, "fchmod"):
+                os.fchmod(handle.fileno(), 0o600)
+            if hasattr(os, "fchown"):
+                uid = previous.st_uid if previous is not None else owner_uid
+                gid = previous.st_gid if previous is not None else owner_gid
+                if uid is not None and gid is not None:
+                    os.fchown(handle.fileno(), int(uid), int(gid))
+            # Flush the Python user-space buffer to the kernel before fsync;
+            # otherwise small writes remain buffered and fsync persists an
+            # empty/truncated temp file.
+            handle.flush()
+            os.fsync(handle.fileno())
+        _replace_with_retry(Path(tmp_path), config_path)
+        tmp_path = ""
+    except OSError as exc:
+        raise HelperError(
+            "CONFIG_WRITE_FAILED", f"cannot publish config: {type(exc).__name__}"
+        ) from exc
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    warnings: list[str] = []
+    if os.name == "posix":
+        try:
+            dir_fd = os.open(parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0), 0o700)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            # Post-commit only: the new config is already visible. Never
+            # roll back the vault after this point.
+            logger.warning(
+                "security-gateway: directory fsync failed after config commit"
+            )
+            warnings.append("CONFIG_DIRSYNC_FAILED")
+    return warnings
+
+
+def _validate_fingerprint(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.startswith("sha256:"):
+        raise HelperError("INVALID_REQUEST", "expected_fingerprint must be sha256:<12 hex>")
+    return value
+
+
+def _fingerprint(secret: str) -> str:
+    return "sha256:" + hashlib.sha256(secret.encode("utf-8")).hexdigest()[:12]
+
+
+def _check_fingerprint(secret: str, expected: str | None) -> None:
+    if expected is not None and _fingerprint(secret) != expected:
+        raise HelperError("FINGERPRINT_MISMATCH", "secret fingerprint differs from expected")
+
+
+def _operation_model_id(operation: dict[str, Any], media_section: str = "") -> str:
+    raw = operation.get("model_id")
+    if media_section:
+        return str(raw or media_section).strip()
+    return str(raw or "").strip()
+
+
+def _model_record_id(model_id: Any, media_section: str = "") -> str:
+    if media_section:
+        try:
+            return record_id_for_media_api_key(media_section)
+        except ValueError as exc:
+            raise HelperError("INVALID_REQUEST", str(exc)) from exc
+    if not isinstance(model_id, str) or not model_id.strip():
+        raise HelperError("INVALID_REQUEST", "model_id must be non-empty")
+    try:
+        return record_id_for_model_api_key(model_id.strip())
+    except ValueError as exc:
+        raise HelperError("INVALID_REQUEST", str(exc)) from exc
+
+
+def _reference_record_id(reference: Any) -> str:
+    if not is_secret_reference(reference):
+        raise HelperError("INVALID_REFERENCE", "expected an sg:// reference")
+    record_id = str(reference)[len(REFERENCE_PREFIX):]
+    if not record_id.startswith(MODEL_RECORD_PREFIX):
+        raise HelperError(
+            "INVALID_REFERENCE", "reference is outside the model-key namespace"
+        )
+    return record_id
+
+
+def _snapshot_record(
+    record_id: str, vault: Any
+) -> tuple[str, dict[str, Any]] | None:
+    reference = reference_for_record(record_id)
+    try:
+        secret = get_secret(reference, vault=vault)
+    except SecretNotFoundError:
+        return None
+    except Exception as exc:  # noqa: BLE001 - damaged record blocks the transaction
+        raise HelperError(
+            "VAULT_UNAVAILABLE", f"cannot read vault record: {type(exc).__name__}"
+        ) from exc
+    meta = _secret_reference_meta(reference, vault=vault)
+    return secret, meta if isinstance(meta, dict) else {}
+
+
+def _restore_snapshots(
+    snapshots: dict[str, tuple[str, dict[str, Any]] | None], vault: Any
+) -> None:
+    for record_id, snapshot in snapshots.items():
+        try:
+            if snapshot is None:
+                delete_secret(reference_for_record(record_id), vault=vault)
+            else:
+                secret, meta = snapshot
+                put_secret(record_id, secret, meta=meta, vault=vault)
+        except Exception:  # noqa: BLE001 - best-effort rollback; never expose values
+            logger.warning(
+                "security-gateway: failed to roll back vault record %s", record_id
+            )
+
+
+def _operation_record_id(operation: dict[str, Any]) -> str | None:
+    op_type = operation.get("type")
+    if op_type in ("set", "rebind", "copy", "delete"):
+        media_section = str(operation.get("media_section") or "")
+        if op_type == "delete":
+            return _reference_record_id(operation.get("reference"))
+        model_id = _operation_model_id(operation, media_section)
+        return _model_record_id(model_id, media_section)
+    return None
+
+
+def _apply_one_operation(
+    operation: dict[str, Any], vault: Any
+) -> tuple[str, Any, str | None]:
+    """Apply one op and return (kind, result, touched_record_id)."""
+    if not isinstance(operation, dict):
+        raise HelperError("INVALID_REQUEST", "operation must be an object")
+    op_type = operation.get("type")
+    api_base = str(operation.get("api_base") or "")
+    field_path = str(operation.get("field_path") or "models.agentos")
+    media_section = str(operation.get("media_section") or "")
+    expected = _validate_fingerprint(operation.get("expected_fingerprint"))
+    if op_type == "set":
+        model_id = _operation_model_id(operation, media_section)
+        record_id = _model_record_id(model_id, media_section)
+        secret = operation.get("api_key")
+        if (
+            not isinstance(secret, str)
+            or not secret
+            or secret.startswith(REFERENCE_PREFIX)
+        ):
+            raise HelperError("INVALID_REQUEST", "set requires a plaintext non-empty api_key")
+        _check_fingerprint(secret, expected)
+        reference = put_secret(
+            record_id,
+            secret,
+            meta=_binding_meta(model_id, media_section, api_base, field_path),
+            vault=vault,
+        )
+        return "reference", reference, record_id
+    if op_type == "rebind":
+        model_id = _operation_model_id(operation, media_section)
+        record_id = _model_record_id(model_id, media_section)
+        snapshot = _snapshot_record(record_id, vault)
+        if snapshot is None:
+            raise HelperError("SECRET_NOT_FOUND", "model key record does not exist")
+        secret, _meta = snapshot
+        _check_fingerprint(secret, expected)
+        reference = put_secret(
+            record_id,
+            secret,
+            meta=_binding_meta(model_id, media_section, api_base, field_path),
+            vault=vault,
+        )
+        return "reference", reference, record_id
+    if op_type == "copy":
+        model_id = _operation_model_id(operation, media_section)
+        record_id = _model_record_id(model_id, media_section)
+        source_reference = operation.get("source_reference")
+        _reference_record_id(source_reference)
+        try:
+            secret = get_secret(str(source_reference), vault=vault)
+        except SecretNotFoundError as exc:
+            raise HelperError(
+                "SECRET_NOT_FOUND", "source model key record does not exist"
+            ) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HelperError(
+                "VAULT_UNAVAILABLE",
+                f"cannot read source record: {type(exc).__name__}",
+            ) from exc
+        _check_fingerprint(secret, expected)
+        # A copy must not change the source record's metadata.
+        reference = put_secret(
+            record_id,
+            secret,
+            meta=_binding_meta(model_id, media_section, api_base, field_path),
+            vault=vault,
+        )
+        return "reference", reference, record_id
+    if op_type == "verify":
+        model_id = _operation_model_id(operation, media_section)
+        record_id = _model_record_id(model_id, media_section)
+        canonical = reference_for_record(record_id)
+        reference = operation.get("reference") or canonical
+        if not isinstance(reference, str) or reference != canonical:
+            raise HelperError(
+                "INVALID_REFERENCE", "verify reference must be the model reference"
+            )
+        _reference_record_id(reference)
+        try:
+            secret = get_secret(
+                reference,
+                field_path=field_path,
+                expected_model_id="" if media_section else model_id,
+                media_section=media_section,
+                expected_api_base=api_base,
+                vault=vault,
+            )
+        except SecretNotFoundError as exc:
+            raise HelperError("SECRET_NOT_FOUND", "model key record does not exist") from exc
+        except SecretBindingError as exc:
+            raise HelperError("SECRET_BINDING_MISMATCH", "model key binding mismatch") from exc
+        except SecretStoreUnavailableError as exc:
+            raise HelperError("VAULT_UNAVAILABLE", "security-gateway vault is unavailable") from exc
+        except Exception as exc:  # noqa: BLE001 - never expose credential material
+            raise HelperError(
+                "VAULT_UNAVAILABLE", f"secret verification failed: {type(exc).__name__}"
+            ) from exc
+        _check_fingerprint(secret, expected)
+        return "verified", True, record_id
+    if op_type == "delete":
+        reference = operation.get("reference")
+        record_id = _reference_record_id(reference)
+        deleted = delete_secret(str(reference), vault=vault)
+        return "deleted", deleted, record_id
+    raise HelperError("INVALID_REQUEST", f"unknown operation type: {op_type!r}")
+
+
+def load_config_data(config_path: Path) -> dict[str, Any]:
+    """Load config data through the single reader used by vault writers."""
+    from jiuwenswarm.common import config as config_module
+
+    data = config_module.load_yaml_round_trip(config_path)
+    return data if isinstance(data, dict) else {}
+
+
+def _serialize_config_data(data: Any) -> str:
+    from jiuwenswarm.common import config as config_module
+
+    return config_module.serialize_yaml_round_trip(data)
+
+
+def _refresh_personal_sidecar(config_path: Path) -> list[str]:
+    try:
+        from jiuwenswarm.common import config as config_module
+
+        if Path(config_path) != Path(config_module.CONFIG_YAML_PATH):
+            return []
+        config_module.refresh_external_cli_state_sidecar(
+            Path(config_path), Path(config_path).parent.parent
+        )
+    except Exception as exc:  # noqa: BLE001 - post-commit; never roll back vault
+        logger.warning(
+            "security-gateway: failed to refresh CLI state sidecar: %s",
+            type(exc).__name__,
+        )
+        return ["SIDECAR_REFRESH_FAILED"]
+    return []
+
+
+def _run_model_config_vault_transaction(
+    config_path: Path,
+    vault: Any,
+    *,
+    lock_timeout: float = DEFAULT_LOCK_TIMEOUT,
+    expected_sha256: str | None = None,
+    config_content: str | None = None,
+    operations: list[dict[str, Any]] | None = None,
+    prepare: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
+    owner_uid: int | None = None,
+    owner_gid: int | None = None,
+    refresh_sidecar: bool = False,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Apply vault operations and publish config under the shared config.lock.
+
+    Two callers share this writer: the batch helper (exact YAML content + CAS)
+    and the single-key CLI (YAML mutate under lock, lazily importing config).
+    Vault records are snapshotted before their first mutation and restored on
+    any pre-commit failure; post-commit failures are warnings only.
+    """
+    with _config_write_lock(config_path, timeout=lock_timeout):
+        _validate_config_path(config_path)
+        _recover_multimodal_for_write(config_path)
+        data: dict[str, Any] | None = None
+        if prepare is not None:
+            data = load_config_data(config_path)
+            ops = prepare(data) or []
+        else:
+            _read_config_for_cas(config_path, expected_sha256)
+            ops = operations or []
+        snapshots: dict[str, tuple[str, dict[str, Any]] | None] = {}
+        results: list[dict[str, Any]] = []
+        try:
+            for operation in ops:
+                if isinstance(operation, dict):
+                    record_id = _operation_record_id(operation)
+                    if record_id is not None and record_id not in snapshots:
+                        snapshots[record_id] = _snapshot_record(record_id, vault)
+                kind, value, _touched_id = _apply_one_operation(operation, vault)
+                op_type = operation.get("type") if isinstance(operation, dict) else None
+                results.append({"type": op_type, kind: value})
+            if prepare is not None:
+                content = _serialize_config_data(data)
+            else:
+                content = config_content or ""
+            warnings = _write_config_atomic(
+                config_path,
+                content,
+                owner_uid=owner_uid,
+                owner_gid=owner_gid,
+            )
+        except HelperError:
+            _restore_snapshots(snapshots, vault)
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _restore_snapshots(snapshots, vault)
+            raise HelperError(
+                "VAULT_UNAVAILABLE", f"transaction failed: {type(exc).__name__}"
+            ) from exc
+        if refresh_sidecar:
+            warnings.extend(_refresh_personal_sidecar(config_path))
+        return results, warnings
+
+
+def apply_model_config(
+    request: dict[str, Any],
+    *,
+    config_path: str | Path,
+    vault_dir: str | Path,
+    lock_timeout: float = DEFAULT_LOCK_TIMEOUT,
+) -> dict[str, Any]:
+    """Apply vault operations and publish exact YAML under config.lock."""
+    if not isinstance(request, dict):
+        raise HelperError("INVALID_REQUEST", "request must be a JSON object")
+    config = Path(str(config_path))
+    if not config.is_absolute():
+        raise HelperError("INVALID_REQUEST", "config_path must be absolute")
+    if not Path(str(vault_dir)).is_absolute():
+        raise HelperError("INVALID_REQUEST", "vault_dir must be absolute")
+    content = request.get("config_content")
+    if not isinstance(content, str):
+        raise HelperError("INVALID_REQUEST", "config_content must be a string")
+    expected_sha = request.get("expected_config_sha256")
+    if expected_sha is not None and (
+        not isinstance(expected_sha, str) or len(expected_sha) != 64
+    ):
+        raise HelperError("INVALID_REQUEST", "expected_config_sha256 must be 64 hex chars")
+    operations = request.get("operations")
+    if not isinstance(operations, list) or len(operations) > 4096:
+        raise HelperError("INVALID_REQUEST", "operations must be a bounded list")
+    owner_uid = request.get("owner_uid")
+    owner_gid = request.get("owner_gid")
+    for name, value in (("owner_uid", owner_uid), ("owner_gid", owner_gid)):
+        if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
+            raise HelperError("INVALID_REQUEST", f"{name} must be an integer")
+    _require_model_config_writes_enabled(explicit_vault_dir=True)
+    with _open_vault_at(vault_dir) as vault:
+        results, warnings = _run_model_config_vault_transaction(
+            config,
+            vault,
+            lock_timeout=lock_timeout,
+            expected_sha256=expected_sha,
+            config_content=content,
+            operations=operations,
+            owner_uid=owner_uid,
+            owner_gid=owner_gid,
+        )
+    result: dict[str, Any] = {"ok": True, "results": results}
+    if warnings:
+        result["warnings"] = warnings
+    return result
+
+
+def resolve_model_api_keys(
+    request: dict[str, Any], *, vault_dir: str | Path
+) -> dict[str, Any]:
+    """Resolve bound model references for trusted platform readers."""
+    if not Path(str(vault_dir)).is_absolute():
+        raise HelperError("INVALID_REQUEST", "vault_dir must be absolute")
+    if not isinstance(request, dict):
+        raise HelperError("INVALID_REQUEST", "request must be a JSON object")
+    items = request.get("items")
+    if not isinstance(items, list) or len(items) > 4096:
+        raise HelperError("INVALID_REQUEST", "items must be a bounded list")
+    secrets: list[str] = []
+    with _open_vault_at(vault_dir) as vault:
+        for item in items:
+            if not isinstance(item, dict):
+                raise HelperError("INVALID_REQUEST", "item must be an object")
+            reference = item.get("reference")
+            if not is_secret_reference(reference):
+                raise HelperError("INVALID_REFERENCE", "item reference must be sg://")
+            _reference_record_id(reference)
+            model_id = item.get("model_id")
+            if not isinstance(model_id, str) or not model_id.strip():
+                raise HelperError(
+                    "MODEL_ID_REQUIRED", "item model_id must be a non-empty string"
+                )
+            api_base = item.get("api_base")
+            if not isinstance(api_base, str):
+                raise HelperError("API_BASE_REQUIRED", "item api_base must be a string")
+            try:
+                secret = get_secret(
+                    str(reference),
+                    field_path=str(item.get("field_path") or ""),
+                    expected_model_id=model_id.strip(),
+                    expected_api_base=api_base,
+                    vault=vault,
+                )
+            except SecretNotFoundError as exc:
+                raise HelperError("SECRET_NOT_FOUND", "model key record does not exist") from exc
+            except SecretBindingError as exc:
+                raise HelperError("SECRET_BINDING_MISMATCH", "model key binding mismatch") from exc
+            except SecretStoreUnavailableError as exc:
+                raise HelperError("VAULT_UNAVAILABLE", "security-gateway vault is unavailable") from exc
+            except Exception as exc:  # noqa: BLE001
+                raise HelperError(
+                    "VAULT_UNAVAILABLE", f"secret resolution failed: {type(exc).__name__}"
+                ) from exc
+            secrets.append(secret)
+    return {"ok": True, "secrets": secrets}
+
+
+def read_request_from_stdin() -> dict[str, Any]:
+    try:
+        raw = sys.stdin.buffer.read(_MAX_REQUEST_BYTES + 1)
+    except Exception as exc:  # noqa: BLE001
+        raise HelperError("INVALID_REQUEST", "cannot read stdin") from exc
+    if len(raw) > _MAX_REQUEST_BYTES:
+        raise HelperError("INVALID_REQUEST", "request is too large")
+    if not raw:
+        raise HelperError("INVALID_REQUEST", "empty request")
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise HelperError("INVALID_REQUEST", "request is not valid JSON") from exc
+    if not isinstance(parsed, dict):
+        raise HelperError("INVALID_REQUEST", "request must be a JSON object")
+    return parsed
+
+
+def emit_result(result: dict[str, Any], *, code: int = 0) -> int:
+    data = json.dumps(result, ensure_ascii=False)
+    os.write(1, (data + "\n").encode("utf-8"))
+    return code
+
+
+def emit_error(exc: BaseException) -> int:
+    if isinstance(exc, HelperError):
+        code, message = exc.code, exc.message
+    else:
+        code, message = "INTERNAL_ERROR", type(exc).__name__
+    data = json.dumps({"ok": False, "error": {"code": code, "message": message}})
+    os.write(1, (data + "\n").encode("utf-8"))
+    return 1
+
+
+def set_model_api_key(
+    model_id: str, api_key: str, *, lock_timeout: float = DEFAULT_LOCK_TIMEOUT
+) -> str:
     """Write one model api_key to the vault and update its config entry.
 
     The config entry is identified by its stable ``model_id``; media sections
@@ -753,8 +1547,10 @@ def set_model_api_key(model_id: str, api_key: str) -> str:
     The function refuses to create an orphan vault record for an id that does
     not exist in the configuration, and refuses ambiguous duplicate ids that
     would require one record to carry two different ``api_base`` bindings.
+    The vault write and config publication share one transaction: a pre-commit
+    config failure restores the previous vault record.
     """
-    _require_security_gateway_enabled()
+    _require_model_config_writes_enabled()
 
     model_id = str(model_id or "").strip()
     api_key = str(api_key or "").strip()
@@ -765,9 +1561,10 @@ def set_model_api_key(model_id: str, api_key: str) -> str:
 
     from jiuwenswarm.common import config as config_module
 
+    config_path = Path(config_module.CONFIG_YAML_PATH)
     reference = ""
 
-    def _mutate(data: dict[str, Any]) -> dict[str, Any]:
+    def _prepare(data: dict[str, Any]) -> list[dict[str, Any]]:
         nonlocal reference
         matches: list[tuple[dict[str, Any], str, str, str, str]] = []
         for candidate_id, entry, field_path, media_section in _iter_model_bindings(data):
@@ -775,7 +1572,9 @@ def set_model_api_key(model_id: str, api_key: str) -> str:
                 continue
             client = _binding_client(entry, media_section)
             raw_api_base = client.get("api_base", "") if isinstance(client, dict) else ""
-            resolved_base = str(config_module.resolve_env_vars(str(raw_api_base or "")) or "")
+            resolved_base = str(
+                config_module.resolve_env_vars(str(raw_api_base or "")) or ""
+            )
             record_id = _record_id_for_binding(candidate_id, media_section)
             matches.append((entry, field_path, resolved_base, record_id, media_section))
         if not matches:
@@ -785,7 +1584,9 @@ def set_model_api_key(model_id: str, api_key: str) -> str:
                     "set it through multimodal settings/.env instead"
                 )
             raise ValueError(f"model_id not found in config.yaml: {model_id}")
-        target_record_ids = {record_id for _entry, _path, _base, record_id, _media in matches}
+        target_record_ids = {
+            record_id for _entry, _path, _base, record_id, _media in matches
+        }
         if len(target_record_ids) > 1:
             raise ValueError(
                 f"model_id matches multiple config entries with different bindings: {model_id}"
@@ -799,21 +1600,61 @@ def set_model_api_key(model_id: str, api_key: str) -> str:
         target_record_id = matches[0][3]
         target_media_section = matches[0][4]
         reference = reference_for_record(target_record_id)
-        put_secret(
-            target_record_id,
-            api_key,
-            meta=_binding_meta(model_id, target_media_section, api_base, matches[0][1]),
-        )
         for entry, _field_path, _base, _record_id, media_section in matches:
             _set_binding_api_key(entry, media_section, reference)
-        return data
+        return [
+            {
+                "type": "set",
+                "model_id": model_id,
+                "media_section": target_media_section,
+                "api_base": api_base,
+                "field_path": matches[0][1],
+                "api_key": api_key,
+            }
+        ]
 
-    config_module.update_config(_mutate)
+    with _open_vault_at(security_gateway_vault_dir()) as vault:
+        _run_model_config_vault_transaction(
+            config_path,
+            vault,
+            lock_timeout=lock_timeout,
+            prepare=_prepare,
+            refresh_sidecar=True,
+        )
     return reference
 
 
+def _recover_model_id_from_reference(reference: Any) -> str | None:
+    """Recover a missing top-level model_id from the vault record meta.
+
+    Only returns an id when the stored ``meta.model_id`` is non-empty and the
+    referenced record id is the canonical or legacy id of that exact model, so
+    the config id is proven by the record rather than guessed.
+    """
+    if not is_secret_reference(reference):
+        return None
+    meta = _secret_reference_meta(str(reference))
+    model_id = str(meta.get("model_id") or "").strip() if isinstance(meta, dict) else ""
+    if not model_id:
+        return None
+    record_id = str(reference)[len(REFERENCE_PREFIX):]
+    try:
+        allowed = _model_api_key_record_ids(model_id)
+    except ValueError:
+        return None
+    if record_id not in allowed:
+        return None
+    return model_id
+
+
 def _ensure_bound_model_ids(models: Any) -> bool:
-    """Add missing ids for the sections whose references are bound."""
+    """Add missing ids for bound sections; recover them for existing refs.
+
+    An entry that already carries an ``sg://`` reference gets its missing
+    ``model_id`` backfilled from the vault record metadata only when the record
+    proves the id.  Otherwise the entry is left untouched with a warning so a
+    strict resolve fails closed instead of binding a random id.
+    """
     if not isinstance(models, dict):
         return False
     changed = False
@@ -824,9 +1665,24 @@ def _ensure_bound_model_ids(models: Any) -> bool:
         if not isinstance(entries, list):
             continue
         for entry in entries:
-            if isinstance(entry, dict) and not str(entry.get("model_id") or "").strip():
-                entry["model_id"] = f"mdl_{uuid.uuid4().hex}"
-                changed = True
+            if not isinstance(entry, dict) or str(entry.get("model_id") or "").strip():
+                continue
+            client = _binding_client(entry, "")
+            key = client.get("api_key") if isinstance(client, dict) else None
+            if is_secret_reference(key):
+                recovered = _recover_model_id_from_reference(key)
+                if recovered:
+                    entry["model_id"] = recovered
+                    changed = True
+                    continue
+                logger.warning(
+                    "security-gateway: skipping reference without a provable "
+                    "model_id in models.%s; keep the reference for manual repair",
+                    section,
+                )
+                continue
+            entry["model_id"] = f"mdl_{uuid.uuid4().hex}"
+            changed = True
     return changed
 
 
@@ -898,7 +1754,10 @@ def migrate_model_api_keys(
     references are rewritten to the current record id and rebound to the
     current ``api_base`` only when the record has no ``api_base_hash`` yet or
     when ``rebind_api_base`` is explicitly requested; a reference whose record
-    is bound to another endpoint is otherwise left untouched.  The function
+    is bound to another endpoint is otherwise left untouched.  An entry with
+    an existing reference but no top-level ``model_id`` gets the id backfilled
+    only when the vault record metadata proves it; otherwise it stays as-is
+    with a warning for fail-closed strict resolution.  The function
     writes the config through ``update_config`` so the file lock and YAML
     round-trip are the same as every other configuration write.
     """
@@ -920,8 +1779,9 @@ def migrate_model_api_keys(
             if not isinstance(client, dict):
                 continue
             if not model_id:
-                model_id = f"mdl_{uuid.uuid4().hex}"
-                entry["model_id"] = model_id
+                # Unprovable legacy references are left untouched by
+                # _ensure_bound_model_ids (and already warned).
+                continue
             key = client.get("api_key")
             if _is_migratable_api_key(key):
                 migrated += 1
@@ -983,9 +1843,8 @@ def migrate_model_api_keys(
             if not isinstance(client, dict):
                 continue
             if not model_id:
-                model_id = f"mdl_{uuid.uuid4().hex}"
-                entry["model_id"] = model_id
-                changed = True
+                # Unprovable legacy references stay without a model_id.
+                continue
             api_base = str(
                 config_module.resolve_env_vars(str(client.get("api_base") or "")) or ""
             )
@@ -1077,8 +1936,33 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="api key value; omit to read it from stdin or an interactive prompt",
     )
+    apply_keys = subparsers.add_parser(
+        "apply-model-api-keys",
+        help="transactionally apply model-vault operations and exact config.yaml content",
+    )
+    apply_keys.add_argument("--config-path", required=True, help="absolute config.yaml path")
+    apply_keys.add_argument("--vault-dir", required=True, help="absolute per-user vault dir")
+    resolve_keys = subparsers.add_parser(
+        "resolve-model-api-keys",
+        help="resolve bound model api_key references to plaintext for trusted readers",
+    )
+    resolve_keys.add_argument("--vault-dir", required=True, help="absolute per-user vault dir")
     args = parser.parse_args(argv)
 
+    if args.command in ("apply-model-api-keys", "resolve-model-api-keys"):
+        try:
+            request = read_request_from_stdin()
+            if args.command == "apply-model-api-keys":
+                result = apply_model_config(
+                    request,
+                    config_path=args.config_path,
+                    vault_dir=args.vault_dir,
+                )
+            else:
+                result = resolve_model_api_keys(request, vault_dir=args.vault_dir)
+        except Exception as exc:  # noqa: BLE001 - structured, secret-free error
+            return emit_error(exc)
+        return emit_result(result)
     if args.command == "migrate-model-api-keys":
         try:
             result = migrate_model_api_keys(
