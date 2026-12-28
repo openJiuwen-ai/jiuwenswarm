@@ -5770,8 +5770,8 @@ class JiuWenSwarmDeepAdapter:
             if self._checkpointer is not None:
                 self._bind_checkpointer_to_rails()
                 return
+            checkpoint_type = get_configured_checkpoint_type()
             try:
-                checkpoint_type = get_configured_checkpoint_type()
                 user_ws = getattr(self, "_user_workspace_dir", None)
                 if user_ws is not None:
                     env_svc = getattr(self, "_env_service_id", None)
@@ -5837,6 +5837,8 @@ class JiuWenSwarmDeepAdapter:
                     "[JiuWenSwarmDeepAdapter] fail to setup checkpoint due to: %s",
                     exc,
                 )
+                if checkpoint_type == "agentarts":
+                    raise
                 # Fall back to process-default checkpointer so create_instance can proceed.
                 # Use the return value (not a from-imported global): the singleton is
                 # assigned inside checkpoint_db after import time.
