@@ -231,30 +231,155 @@ for (const failure of ['success', 'retry', 'nonzero', 'spawn', 'timeout']) {
 }
 
 for (const exited of ['agent', 'gateway']) {
-  test(`paired backend cleanup consumes rejected termination after ${exited} exit`, async () => {
+  test(`paired exit schedules a unified crash restart and consumes cleanup rejection after ${exited} exit`, async () => {
     const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');
-    const block = source.slice(source.indexOf('function watchBackendPair('), source.indexOf('const GATEWAY_LOCK_FILENAME'));
-    let poll;
+    const block = source.slice(source.indexOf('function nextCrashRestartBackoff('), source.indexOf('const GATEWAY_LOCK_FILENAME'));
+    const timers = [];
     const errors = [];
     const calls = [];
+    let waitForTcpCalls = 0;
+    let poll;
+    let watcherArmed = 0;
     const context = vm.createContext({
       shuttingDown: false, backendRestartInProgress: false,
-      setInterval: callback => { poll = callback; return 1; }, clearInterval() {},
-      console: { error: (...args) => errors.push(args) },
-      terminateService: async child => { calls.push(child); throw new Error('Front cleanup refused'); },
+      serviceProcesses: new Map(), intentionallyStoppedProcesses: new WeakSet(),
+      RUNTIME_SHUTDOWN_TIMEOUT_MS: 5, BACKEND_HOST: '127.0.0.1',
+      backendCrashRestartBackoffMs: 0, CRASH_RESTART_BACKOFF_MIN_MS: 1_000, CRASH_RESTART_BACKOFF_MAX_MS: 30_000,
+      console: { error: (...args) => { errors.push(args); }, log() {}, warn() {} },
+      setInterval: callback => { watcherArmed += 1; poll = callback; return 1; }, clearInterval() {},
+      setTimeout: (callback, delay) => { const timer = { callback, delay }; timers.push(timer); return timer; },
+      terminateService: async child => {
+        calls.push(child);
+        if (child === gateway && calls.length === 1) throw new Error('Front cleanup refused');
+        child.exitCode = 0;
+      },
+      serviceTreeRunning: child => child.exitCode === null,
+      shutdownResidentWorker: async () => {},
+      waitForTcp: async () => {
+        // “首次尝试失败、第二次成功”：还没有失败记录（errors 为空）时
+        // 属于首次尝试，两次探测抛超时；重试（已有失败记录）则成功。
+        waitForTcpCalls += 1;
+        if (errors.length === 0) throw new Error('waitForTcp timeout');
+      },
     });
+    // spawnService 写入 vm 的全局登记表：注入函数需经 context 引用，
+    // 不能闭包测试文件的作用域（vm 内不可见）。
+    context.spawnService = name => {
+      const child = { name, exitCode: null };
+      context.serviceProcesses.set(name, child);
+      return child;
+    };
     vm.runInContext(block, context);
     const agent = { exitCode: exited === 'agent' ? 1 : null };
     const gateway = { exitCode: exited === 'gateway' ? 1 : null };
-    context.serviceProcesses = new Map([['agent', agent], ['gateway', gateway]]);
-    context.watchBackendPair(agent, gateway);
+    context.serviceProcesses.set('agent', agent);
+    context.serviceProcesses.set('gateway', gateway);
+    const ports = { agentServer: 18091, gatewayApi: 18092 };
+    context.watchBackendPair(agent, gateway, ports);
     poll();
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(calls, [exited === 'agent' ? gateway : agent]);
-    assert.equal(errors.some(args => args[0] === '[electron] background service cleanup incomplete'
-      && args[1].message === 'Front cleanup refused'), true);
+    // watcher 只调度统一重启，不再直接清理对端。
+    assert.equal(calls.length, 0);
+    assert.equal(timers.length, 1, 'watcher must schedule the unified crash restart');
+    // 第一次尝试：存活的旧对端由重启流程统一终止/确认。
+    //   - agent 退出（存活对端=gateway）：首调清理被拒（拒绝被消费，
+    //     对端不标记退出），waitForTcp 未达即失败；
+    //   - gateway 退出（存活对端=agent）：清理顺利，waitForTcp 前两次（=首次
+    //     尝试的 AgentServer+Gateway 两次探测）抛超时——两者都构成
+    //     “首次尝试失败”，重试链按最小退避保留（CR-R4-001）。
+    timers.shift().callback();
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+    const rejectedAtCleanup = exited === 'agent';
+    if (rejectedAtCleanup) {
+      assert.equal(waitForTcpCalls, 0, '首次尝试在清理阶段被拒，尚未推进到 waitForTcp');
+      assert.equal(calls[0], gateway);
+      assert.equal(errors.some(args => args[0] === '[electron] backend restart after system plugin recovery failed'
+        && args[1].message === 'Front cleanup refused'), true);
+    } else {
+      // 清理顺利：一次尝试即成功重建（新对注册、watcher 重新武装、无失败重排）。
+      assert.equal(waitForTcpCalls, 2, '一次尝试即完成重建（两次探测成功）');
+    }
+    if (rejectedAtCleanup) {
+      // 失败按最小退避 1s 重排下一次尝试，而不是放弃（CR-R4-001）。
+      assert.equal(timers.length, 1);
+      assert.equal(timers[0].delay, 1_000);
+      // 第二次尝试成功：终止存活对端（统一重启流程接管全部清理）并重建，
+      // 新进程对注册登记且重新武装 watcher。
+      timers.shift().callback();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(context.serviceProcesses.get('agent').exitCode, null);
+    assert.equal(context.serviceProcesses.get('gateway').exitCode, null);
+    assert.equal(waitForTcpCalls, 2);
+    assert.equal(timers.length, 0, '成功后不再排队失败重试');
+    assert.equal(watcherArmed, 2, '重建后为新进程对重新武装 watcher');
   });
 }
+
+test('first waitForTcp timeout reschedules and the retry rebuilds the pair', async () => {
+  // P2 检视（2026-12-24）：仅统计源码调用次数会漏掉重试中断——这里用行为
+  // 断言验证“首次 waitForTcp 超时 → 按 1s 退避重排 → 第二次重建成功”。
+  const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');
+  const block = source.slice(source.indexOf('function nextCrashRestartBackoff('), source.indexOf('const GATEWAY_LOCK_FILENAME'));
+  const timers = [];
+  const errors = [];
+  const calls = [];
+  let waitForTcpCalls = 0;
+  let poll;
+  let watcherArmed = 0;
+  const context = vm.createContext({
+    shuttingDown: false, backendRestartInProgress: false,
+    serviceProcesses: new Map(), intentionallyStoppedProcesses: new WeakSet(),
+    RUNTIME_SHUTDOWN_TIMEOUT_MS: 5, BACKEND_HOST: '127.0.0.1',
+    backendCrashRestartBackoffMs: 0, CRASH_RESTART_BACKOFF_MIN_MS: 1_000, CRASH_RESTART_BACKOFF_MAX_MS: 30_000,
+    console: { error: (...args) => { errors.push(args); }, log() {}, warn() {} },
+    setInterval: callback => { watcherArmed += 1; poll = callback; return 1; }, clearInterval() {},
+    setTimeout: (callback, delay) => { const timer = { callback, delay }; timers.push(timer); return timer; },
+    terminateService: async child => { calls.push(child); child.exitCode = 0; },
+    serviceTreeRunning: child => child.exitCode === null,
+    shutdownResidentWorker: async () => {},
+    waitForTcp: async () => {
+      // “首次尝试失败、第二次成功”：尚无重启失败记录（restart 后失败才
+      // 会 console.error；pair down 日志不算）时属于首次尝试，抛超时。
+      waitForTcpCalls += 1;
+      const restartFailed = errors.some(args =>
+        String(args[0]).includes('restart after system plugin recovery failed'));
+      if (!restartFailed) throw new Error('waitForTcp timeout');
+    },
+  });
+  context.spawnService = name => {
+    const child = { name, exitCode: null };
+    context.serviceProcesses.set(name, child);
+    return child;
+  };
+  vm.runInContext(block, context);
+  const agent = { exitCode: null };
+  const gateway = { exitCode: 1 };
+  context.serviceProcesses.set('agent', agent);
+  context.serviceProcesses.set('gateway', gateway);
+  const ports = { agentServer: 18091, gatewayApi: 18092 };
+  context.watchBackendPair(agent, gateway, ports);
+  poll();
+  await new Promise(resolve => setImmediate(resolve));
+  // 首次尝试：清理顺利（terminate 不被拒），waitForTcp 两次探测抛超时。
+  timers.shift().callback();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(waitForTcpCalls, 2);
+  assert.equal(errors.some(args => String(args[1]?.message) === 'waitForTcp timeout'), true);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].delay, 1_000);
+  // 第二次尝试成功：重建新进程对并重新武装 watcher，无进一步重排。
+  timers.shift().callback();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(context.serviceProcesses.get('agent').exitCode, null);
+  assert.equal(context.serviceProcesses.get('gateway').exitCode, null);
+  assert.equal(waitForTcpCalls, 4);
+  assert.equal(timers.length, 0, '成功后不再排队失败重试');
+  assert.equal(watcherArmed, 2, '重建后为新进程对重新武装 watcher');
+});
 
 test('Front helper gets time to finish its own deadline after process startup latency', async () => {
   const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/main.cjs'), 'utf8');

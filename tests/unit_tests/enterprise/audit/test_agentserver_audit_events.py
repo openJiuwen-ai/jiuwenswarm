@@ -119,6 +119,13 @@ def _skill_rail() -> SkillAuthorizationRail:
 @pytest.mark.asyncio
 async def test_skill_check_and_decision_are_evt(monkeypatch: pytest.MonkeyPatch) -> None:
     events = []
+    # 用例只需要一个 generation 值，不依赖真实 store：CI 上同 worker 先跑的
+    # 测试可能已安装 FileSkillGrantStore，其 authorization_generation 需要
+    # 真实会话身份，会让这里的取值抛错——恢复为内存默认实现。
+    monkeypatch.setattr(
+        "openjiuwen.harness.security.skill_authorization.grant_store.peek_skill_grant_store",
+        lambda: None,
+    )
     monkeypatch.setattr(
         "jiuwenswarm.agents.harness.common.rails.skill_authorization_rail._audit_skill_authorize",
         lambda event, name: events.append((event, name)),
@@ -152,6 +159,10 @@ async def test_skill_check_and_decision_are_evt(monkeypatch: pytest.MonkeyPatch)
 @pytest.mark.asyncio
 async def test_skill_without_confirmation_is_not_logged(monkeypatch: pytest.MonkeyPatch) -> None:
     events = []
+    monkeypatch.setattr(
+        "openjiuwen.harness.security.skill_authorization.grant_store.peek_skill_grant_store",
+        lambda: None,
+    )
     monkeypatch.setattr(
         "jiuwenswarm.agents.harness.common.rails.skill_authorization_rail._audit_skill_authorize",
         lambda event, name: events.append((event, name)),
