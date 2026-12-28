@@ -586,3 +586,12 @@ async def test_private_gate_leaves_progressive_wrappers_to_the_inner_call(monkey
     await gc.PrivateTaskPolicy(None, "wrapper-test").before_tool_call(ctx)
 
     assert not ctx.extra
+
+
+def test_private_team_stale_timeout_is_configurable_from_environment(monkeypatch):
+    monkeypatch.setenv("SWARM_STALE_CLAIM_IDLE_TIMEOUT", "90")
+    monkeypatch.setenv("SWARM_STALE_PENDING_IDLE_TIMEOUT", "75")
+    assert gc._configured_timeout("SWARM_STALE_CLAIM_IDLE_TIMEOUT", 600) == 90
+    assert gc._configured_timeout("SWARM_STALE_PENDING_IDLE_TIMEOUT", 600) == 75
+    monkeypatch.setenv("SWARM_STALE_CLAIM_IDLE_TIMEOUT", "invalid")
+    assert gc._configured_timeout("SWARM_STALE_CLAIM_IDLE_TIMEOUT", 600) == 600
