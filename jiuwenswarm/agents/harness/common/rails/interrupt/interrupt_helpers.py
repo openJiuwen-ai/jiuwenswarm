@@ -217,6 +217,8 @@ def build_permission_rail(
     trusted_search_urls: Any = None,
     channel_id: str = "",
     session_artifact_paths: Any = None,
+    permission_key: str | None = None,
+    is_team_teammate: bool = False,
     base_rail_factory: Callable[..., Any] | None = None,
     policy_evaluator_factory: Callable[..., Any] | None = None,
     unattended_clouddoc: Callable[[], dict[str, Any] | None] | None = None,
@@ -229,6 +231,8 @@ def build_permission_rail(
         model_name: Model name for risk assessment
         session_id: Host identity for User/Session compose and persist
         installed_permissions: Composed initial snapshot for explicit auto mode
+        permission_key: Optional per-instance manager registration for a team member.
+        is_team_teammate: Keep the session-level preflight rail owned by the leader.
         unattended_clouddoc: Returns this turn's cloud-document authorization
             snapshot, or None when the turn is not an unattended one. The scene
             hook runs while a tool is executing, where the request contextvars
@@ -273,7 +277,8 @@ def build_permission_rail(
     from jiuwenswarm.agents.harness.common.a4p.preflight import unregister_preflight_rail
 
     bound_channel_id = str(channel_id or "").strip()
-    if session_id:
+    # A teammate must not replace the leader used for session-level A4P preflight.
+    if session_id and not is_team_teammate:
         unregister_preflight_rail(str(session_id).strip())
     inline_permissions = config.get("permissions", {})
     if not isinstance(inline_permissions, dict):
@@ -1063,7 +1068,7 @@ def build_permission_rail(
             llm=llm,
             model_name=model_name,
             host=host,
-            permission_key=session_permission_key(bound_session_id),
+            permission_key=permission_key or session_permission_key(bound_session_id),
             exact_persist_callback=(
                 _persist_exact_allow_rule if enable_auto_permission else None
             ),
@@ -1130,7 +1135,7 @@ def build_permission_rail(
             permission_rail.set_trusted_dirs(None)
 
         installed_permission_rail = permission_rail
-        if not enable_auto_permission and bound_session_id:
+        if not enable_auto_permission and bound_session_id and not is_team_teammate:
             from jiuwenswarm.agents.harness.common.a4p.preflight import register_preflight_rail
 
             register_preflight_rail(bound_session_id, permission_rail)
@@ -1140,7 +1145,7 @@ def build_permission_rail(
             tool_names,
         )
     except Exception as exc:
-        if not enable_auto_permission and full_permissions:
+        if not enable_auto_permission and full_permissions and not permission_key:
             logger.warning("[InterruptHelpers] PermissionInterruptRail create failed: %s", exc)
             return None
         logger.exception(

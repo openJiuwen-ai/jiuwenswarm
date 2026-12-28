@@ -249,6 +249,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261221_1938_extension-cli-install](extension-runtime/B_20261221_1938_extension-cli-install.md) | B | 终端无法安装独立 WebUI 插件和组合包 | lizhiyuan | 无独立 D：修复现有终端入口与宿主安装协议的差异，沿用包管理器和本机连接，无独立设计。 |
 | [B_20261222_1517_session-state-command-errors](extension-runtime/B_20261222_1517_session-state-command-errors.md) | B | /session_state 查询失败时返回错误码 | 刘瑜 | 无独立 D：沿用 S_08 会话查询和 S_22 状态查询契约，修正已有示例的错误处理。 |
+| [B_20261225_1727_system-plugin-dependency-cycles](jiuwenswarm/extensions_v2/B_20261225_1727_system-plugin-dependency-cycles.md) | B | 系统插件循环依赖重复提示与单独开启时遗漏关联插件 | lizhiyuan | 无独立 D：修复现有系统插件冲突弹窗，处理范围和兼容协议见包管理规约 S_02 及模块冲突检测设计。 |
 
 <a id="module-extension-webui"></a>
 
@@ -954,6 +955,7 @@ generated: true
 | [B_20261218_1115_litellm-agent-id-spend-attribution](jiuwenswarm/common/B_20261218_1115_litellm-agent-id-spend-attribution.md) | B | 一体机模型调用未携带 agent_id，LiteLLM 消费日志无法按产品线归因 | liangfuqi | 无独立 D：仅在一体机的 LiteLLM 请求体上补齐归因字段，不改模型选择、路由、计费与请求参数语义；无独立设计。 |
 | [B_20261218_1600_login-models-block-model-list](jiuwenswarm/common/B_20261218_1600_login-models-block-model-list.md) | B | 登录服务卡住时自定义模型列表超时 | zhangfuzhi | 无独立 D：局部修复，方案由用户确认后直接实施，没有独立设计；主要改动见 agent-gateway 仓同名记录。 |
 | [B_20261224_1419_mcp-prewarm-registration](jiuwenswarm/server/runtime/agent_adapter/B_20261224_1419_mcp-prewarm-registration.md) | B | Web 首轮重复启动已预热的 MCP，多服务串行等待 | zhongxiaotian | 无独立 D：直接修复已有启动预热复用契约，并让独立注册并发执行，未设独立设计。 |
+| [B_20261223_1439_workspace-secrets](jiuwenswarm/server/runtime/B_20261223_1439_workspace-secrets.md) | B | 修复市场发布密钥明文存储与 MCP 凭据弱密钥问题 | kdgmpw | 无独立 D：用户确认方案 A，参照 GitCode PR 13020、13021，未单独立项设计。 |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 
@@ -1480,6 +1482,15 @@ generated: true
 | [B_20261130_1519_app-publish-version-authority](jiuwenswarm/extensions/app_market/B_20261130_1519_app-publish-version-authority.md) | B | 应用发布版本与入口声明的归属 | kdgmpw | 无独立 D：沿用 S_03 的应用分发与安装契约，补充 #7389 的版本归属规则。 |
 | [B_20261201_1050_hub-install-state-lock](jiuwenswarm/server/runtime/marketplace/B_20261201_1050_hub-install-state-lock.md) | B | Hub 安装账本读-改-写缺乏跨进程锁导致安装记录丢失 | openjiuwen_ai | 无独立 D：复用同目录 extension_install_state 已有的事务与 portalocker 锁实现，属缺陷修复，无独立设计文档。 |
 | [B_20261216_1506_skill-detail-limit](jiuwenswarm/server/runtime/marketplace/B_20261216_1506_skill-detail-limit.md) | B | Skill 发布时缺少 SkillHub 具体上传错误的中英文提示 | waunlee | 无独立 D：发布记录新增可选的错误原因和参数，复用现有发布流程与网页语言包。 |
+| [B_20261223_1439_workspace-secrets](jiuwenswarm/server/runtime/B_20261223_1439_workspace-secrets.md) | B | 修复市场发布密钥明文存储与 MCP 凭据弱密钥问题 | kdgmpw | 无独立 D：用户确认方案 A，参照 GitCode PR 13020、13021，未单独立项设计。 |
+
+<a id="module-jiuwenswarm-server-runtime-mcp"></a>
+
+## jiuwenswarm/server/runtime/mcp
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261223_1439_workspace-secrets](jiuwenswarm/server/runtime/B_20261223_1439_workspace-secrets.md) | B | 修复市场发布密钥明文存储与 MCP 凭据弱密钥问题 | kdgmpw | 无独立 D：用户确认方案 A，参照 GitCode PR 13020、13021，未单独立项设计。 |
 
 <a id="module-jiuwenswarm-server-runtime-mcp"></a>
 
@@ -1719,6 +1730,7 @@ generated: true
 | [B_20261222_1803_knowledge-memory-theme-background](jiuwenswarm/channels/web/frontend/B_20261222_1803_knowledge-memory-theme-background.md) | B | 主题壁纸下知识页与记忆管理页不显示背景 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 的半透明派生，知识页改读已有的表面变量，记忆页把同一组变量传给内嵌的 Portal 文档，无独立 D。 |
 | [B_20261222_1818_capacity-notice-on-session-create](jiuwenswarm/channels/web/frontend/B_20261222_1818_capacity-notice-on-session-create.md) | B | 并发名额已满时新建对话只提示创建失败，不给容量原因 | wangmingqi | 无独立 D：只在 Web 界面给已有的容量类错误补一条可辨认的提示，不改前后端契约，无独立设计。 |
 | [B_20261224_2002_symphony-mermaid-labels](jiuwenswarm/channels/web/B_20261224_2002_symphony-mermaid-labels.md) | B | 编排流程图遇到带引号的节点标签时回退为源码 | lin-xiaoyu | 无独立 D：修复既有编排工具结果的前端展示，沿用 planned_graph 数据格式，无独立设计。 |
+| [B_20261225_1727_system-plugin-dependency-cycles](jiuwenswarm/extensions_v2/B_20261225_1727_system-plugin-dependency-cycles.md) | B | 系统插件循环依赖重复提示与单独开启时遗漏关联插件 | lizhiyuan | 无独立 D：修复现有系统插件冲突弹窗，处理范围和兼容协议见包管理规约 S_02 及模块冲突检测设计。 |
 
 <a id="module-unclassified"></a>
 

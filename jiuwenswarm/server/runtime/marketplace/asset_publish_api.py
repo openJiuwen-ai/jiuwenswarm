@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -21,7 +22,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from openjiuwen.core.extension.versions import parse_version
 
+from jiuwenswarm.common.config_persistence import atomic_write
 from jiuwenswarm.common.paths import get_app_market_dir
+from jiuwenswarm.common.workspace_secrets import WorkspaceSecret
 from jiuwenswarm.enterprise.edition import is_enterprise
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.extensions.app_market.app_market.models import AppManifest
@@ -283,6 +286,40 @@ def _defaults(kind: str, local_id: str, source) -> dict:
     )
 
 
+def _load_scope_key(path: Path) -> bytes:
+    """Keep the original HMAC key when migrating an existing publishing history."""
+    try:
+        secret = WorkspaceSecret(path, "marketplace_scope_key")
+        with secret.lock():
+            if path.is_symlink():
+                raise PublishAPIError("INVALID_STATE")
+            try:
+                raw = path.read_bytes()
+            except FileNotFoundError:
+                raw = None
+            reference = secret.reference.encode()
+            legacy = raw is not None and raw != reference
+            if legacy and (len(raw) != 32 or raw.startswith((b"sg://", b"dpapi://"))):
+                raise PublishAPIError("INVALID_STATE")
+            stored = secret.read()
+            if stored is not None:
+                key = base64.b64decode(stored, validate=True)
+                if len(key) != 32 or (legacy and not hmac.compare_digest(key, raw)):
+                    raise PublishAPIError("INVALID_STATE")
+            elif raw == reference:
+                raise PublishAPIError("INVALID_STATE")
+            else:
+                key = raw if legacy else os.urandom(32)
+                secret.write(base64.b64encode(key))
+            if raw != reference:
+                atomic_write(path, reference)
+            return key
+    except PublishAPIError:
+        raise
+    except Exception as exc:
+        raise PublishAPIError("INVALID_STATE") from exc
+
+
 class AssetPublishAPI:
     def __init__(
         self,
@@ -335,24 +372,7 @@ class AssetPublishAPI:
     def _init_local(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         self.root.chmod(0o700)
-        secret = self.root / "scope.key"
-        try:
-            fd = os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            try:
-                stream = os.fdopen(fd, "wb")
-            except BaseException:
-                os.close(fd)
-                raise
-            with stream:
-                stream.write(os.urandom(32))
-        if secret.is_symlink():
-            raise PublishAPIError("INVALID_STATE")
-        self._secret = secret.read_bytes()
-        if len(self._secret) != 32:
-            raise PublishAPIError("INVALID_STATE")
+        self._secret = _load_scope_key(self.root / "scope.key")
         self.store = PublishStore(self.root / "publish.sqlite")
         self.service = self._new_service(self.store, self.root / "packages")
         from .skillpack_publish_hub import SkillPackPublishHub

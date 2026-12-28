@@ -53,6 +53,7 @@ import {
   isAnsweredAskUserQuestion,
   isQuestionAnswered,
   markQuestionsAnswered as markQueuedQuestionsAnswered,
+  markTeamApprovalAnswered,
 } from './pendingQuestionQueue';
 
 const TOOL_TIMEOUT_MS = 12_000_000;
@@ -518,7 +519,7 @@ interface ChatState {
   removeFromTaskQueue: (sessionId: string, id: string) => void;
   reorderTaskQueue: (sessionId: string, fromIndex: number, toIndex: number) => void;
   enqueuePendingQuestion: (sessionId: string, question: AskUserQuestionPayload) => void;
-  consumePendingQuestion: (sessionId: string, question: AskUserQuestionPayload) => void;
+  consumePendingQuestion: (sessionId: string, question: AskUserQuestionPayload, settled?: boolean) => void;
   /** 登记已答的 ask_user request_id，并移除队列中对应的过期问题。 */
   markQuestionsAnswered: (sessionId: string, requestIds: Iterable<string>) => void;
   clearPendingQuestions: (sessionId: string) => void;
@@ -2311,11 +2312,14 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  consumePendingQuestion: (sessionId, question) => {
+  consumePendingQuestion: (sessionId, question, settled = false) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
       const pendingQuestions = consumeQueuedQuestion(runtime.pendingQuestions, question);
+      if (settled && pendingQuestions.length < runtime.pendingQuestions.length) {
+        markTeamApprovalAnswered(sessionId, question);
+      }
       return {
         runtimes: {
           ...state.runtimes,

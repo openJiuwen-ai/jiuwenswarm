@@ -349,7 +349,11 @@ def access_token_for_request(
             })
         if response.status_code != 200:
             if response.status_code == 400 and _get_json(response).get("error") == "invalid_grant":
-                store.delete_mcp(name)
+                try:
+                    store.delete_mcp(name)
+                except Exception as exc:
+                    # Cleanup is best effort here; never mask the refresh failure.
+                    logger.warning("[MCP OAuth] Credential cleanup failed (%s)", type(exc).__name__)
             raise McpOAuthError(f"OAuth refresh failed ({response.status_code}); reconnect if authorization expired")
         _save_grant(store, name, stored, _get_json(response), time_fn())
         return store.get_all(name)["OAUTH_ACCESS_TOKEN"]
@@ -378,7 +382,12 @@ def disconnect_oauth(name: str, workspace_dir=None, *, client_factory=None) -> N
         except Exception as exc:
             logger.warning("[MCP OAuth] Remote revocation unavailable (%s)", type(exc).__name__)
         finally:
-            store.delete_mcp(name)
+            try:
+                store.delete_mcp(name)
+            except Exception as exc:
+                # Disconnect must not fail on cleanup; Hub uninstall keeps the strict
+                # delete_mcp contract so a failed cleanup stays retryable there.
+                logger.warning("[MCP OAuth] Credential cleanup failed (%s)", type(exc).__name__)
 
 
 class HostOAuthAuth(httpx.Auth):

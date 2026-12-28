@@ -132,6 +132,7 @@ export function SkillApprovalCard({ onSubmit, card }: SkillApprovalCardProps) {
   const activeSessionId = useChatStore(s => s.activeSessionId);
   const pendingQuestion = useChatStore(s => s.runtimes[activeSessionId ?? '']?.pendingQuestions[0] ?? null);
   const approvalSkillName = card?.skill_name.trim() ?? '';
+  const member = card?.agent_scope_id.match(/^team:[a-f0-9]{64}:(leader|teammate):(.+)$/);
   const enterprise = isEnterprise();
   const [submitted, setSubmitted] = useState(false);
   const [sourceDisplayName, setSourceDisplayName] = useState(card?.source ?? '');
@@ -269,6 +270,11 @@ export function SkillApprovalCard({ onSubmit, card }: SkillApprovalCardProps) {
             {t('chatUi.skillApproval.title')}
             {card ? `：${card.skill_name}` : ''}
           </span>
+          {member && (
+            <span data-testid="skill-approval-member" className="text-xs break-all">
+              {t(member[1] === 'leader' ? 'chatUi.skillApproval.leader' : 'chatUi.skillApproval.teammate', { name: member[2] })}
+            </span>
+          )}
           {card && trustBadge && (
             <span
               data-testid="chat-panel-skill-approval-trust-badge"

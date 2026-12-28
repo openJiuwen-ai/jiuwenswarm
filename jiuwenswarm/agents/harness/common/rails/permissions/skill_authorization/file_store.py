@@ -471,6 +471,74 @@ class FileSkillGrantStore(SkillGrantStore):
             raise ValueError("Invalid Skill authorization revocation marker")
         return token
 
+    def remember_team_challenge(
+        self, session_id: str, scope: str, call_id: str, generation: int, token: str,
+    ) -> None:
+        """Pair the SDK checkpoint with an unanswered challenge, never a decision."""
+        def save(store, doc):
+            if generation != store.authorization_generation:
+                raise RuntimeError("Skill authorization changed before approval")
+            doc.setdefault("team_pending", {}).setdefault(scope, {})[call_id] = {"token": token}
+
+        self.operate(session_id, save, claim_owner=True)
+
+    def publish_team_card(self, session_id: str, scope: str, call_id: str, card: dict) -> None:
+        """A delayed broadcast must never recreate a consumed challenge."""
+        def publish(store, doc):
+            pending = doc.get("team_pending", {}).get(scope, {}).get(call_id)
+            if pending:
+                pending.setdefault("card", card)
+
+        self.operate(session_id, publish)
+
+    def pending_team_cards(self, session_id: str) -> list[dict]:
+        """Expose only the display payload, never the checkpoint token or an answer."""
+        def read(store, doc):
+            cards = []
+            for calls in doc.get("team_pending", {}).values():
+                for item in calls.values():
+                    if item.get("card"):
+                        cards.append(item["card"])
+            return cards
+
+        return self.operate(session_id, read, write=False)
+
+    def has_team_challenge(self, session_id: str, call_id: str) -> bool:
+        """Allow a cold team start only for a pending skill request in this session."""
+        def lookup(store, doc):
+            return any(call_id in calls for calls in doc.get("team_pending", {}).values())
+
+        return self.operate(session_id, lookup, write=False)
+
+    def consume_team_challenge(self, session_id: str, scope: str, call_id: str, token: str) -> int | None:
+        """Consume once under the session lock, even if two workers resume together."""
+        def consume(store, doc):
+            pending = doc.get("team_pending", {})
+            calls = pending.get(scope, {})
+            if not token or calls.get(call_id, {}).get("token") != token:
+                return None
+            del calls[call_id]
+            if not calls:
+                del pending[scope]
+            return store.authorization_generation
+
+        return self.operate(session_id, consume, claim_owner=True)
+
+    def disconnect_pending_team(self, session_id: str) -> bool:
+        """A draining worker must drop grants without answering outstanding team questions."""
+        if not (self.session_directory(session_id) / _PRIVATE_DIR / "state.json").is_file():
+            return False
+
+        def retire(store, doc):
+            if not doc.get("team_pending"):
+                return False
+            store.clear_all()
+            doc.pop("active_skill", None)
+            doc["nonce"] = secrets.randbits(63)
+            return True
+
+        return self.operate(session_id, retire)
+
     def take_over_pending(self, session_id: str) -> tuple[int, ...]:
         """Rotate dead-owner grants and report a transition only for an unchanged policy."""
         transition = []
@@ -516,6 +584,10 @@ class FileSkillGrantStore(SkillGrantStore):
             if revoked:
                 previous = (epoch << 64) | int(doc["nonce"])
                 unchanged = doc.get("revocation") == revocation and doc["schema"] == _SCHEMA
+                # Only a worker handoff may retain unanswered team challenges.
+                # Never carry grants or answers into the replacement process.
+                if not unchanged:
+                    doc.pop("team_pending", None)
                 doc["schema"] = _SCHEMA
                 doc["revocation"] = revocation
                 doc["nonce"] = secrets.randbits(63)
@@ -611,12 +683,12 @@ class FileSkillGrantStore(SkillGrantStore):
     def invalidate_scope(
         self, session_id: str, agent_scope_id: str, *, reason: str
     ) -> None:
-        self.operate(
-            session_id,
-            lambda store, doc: store.invalidate_scope(
-                session_id, agent_scope_id, reason=reason
-            ),
-        )
+        def invalidate(store, doc):
+            store.invalidate_scope(session_id, agent_scope_id, reason=reason)
+            # Revoke outstanding tokens in the same transaction as the scope.
+            doc.get("team_pending", {}).pop(agent_scope_id, None)
+
+        self.operate(session_id, invalidate)
 
     def revoke_grants(
         self,
@@ -648,6 +720,7 @@ class FileSkillGrantStore(SkillGrantStore):
     def clear_scope(self, session_id: str, agent_scope_id: str) -> None:
         def clear(store, doc):
             store.clear_scope(session_id, agent_scope_id)
+            doc.get("team_pending", {}).pop(agent_scope_id, None)
             if agent_scope_id == "main":
                 doc.pop("active_skill", None)
 
@@ -672,6 +745,7 @@ class FileSkillGrantStore(SkillGrantStore):
                 return
             if not enabled:
                 store.clear_all()
+                doc.pop("team_pending", None)
                 doc.pop("active_skill", None)
                 doc["nonce"] = secrets.randbits(63)
             doc["feature_enabled"] = enabled

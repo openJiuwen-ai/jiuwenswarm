@@ -22,6 +22,7 @@ factories to avoid pulling the code adapter at module load.
 from __future__ import annotations
 
 import logging
+from functools import partial
 from typing import Any
 
 from openjiuwen.agent_teams.harness.manifest import (
@@ -345,6 +346,7 @@ class _TeamPlanPermissionInterruptRail:
 def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -> Any:
     """Build the permission rail when the tool policy requires it."""
     always_on_only = False
+    team_policy = False
     try:
         from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
             apply_permission_trusted_dirs,
@@ -376,12 +378,32 @@ def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -
             member_a4p = member_config.get("a4p")
             if isinstance(member_a4p, dict):
                 rail_config["a4p"] = member_a4p
+        member_scope = None
+        team_policy = is_enterprise() and bool(getattr(ctx, "member_name", None))
+        if team_policy:
+            from jiuwenswarm.agents.harness.team.rails.team_skill_authorization_rail import (
+                member_skill_scope,
+            )
+
+            member_scope = member_skill_scope(ctx, inp.permissions_config)
+        role = getattr(ctx, "role", None)
+        teammate = team_policy and getattr(role, "value", role) == "teammate"
+        permission_key = member_scope.permission_key if member_scope else None
+        if teammate and not permission_key:
+            from uuid import uuid4
+
+            from jiuwenswarm.agents.harness.common.rails.permissions.permission_key import session_permission_key
+
+            # Teammates without a skill gate must not overwrite the leader's manager entry.
+            permission_key = f"{session_permission_key(ctx.session_id)}/member:{uuid4().hex}"
         rail = build_permission_rail(
             config=rail_config,
             llm=None,
             model_name=inp.model_name,
             session_id=getattr(ctx, "session_id", None) or None,
             channel_id=getattr(ctx, "channel_id", ""),
+            permission_key=permission_key,
+            is_team_teammate=teammate,
         )
         if rail is not None:
             apply_permission_trusted_dirs(
@@ -389,14 +411,24 @@ def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -
                 trusted_dirs=inp.trusted_dirs,
                 project_dir=inp.project_dir,
             )
-        if rail is not None and _is_team_plan_leader(ctx):
-            return _TeamPlanPermissionInterruptRail(rail)
-        return rail
     except Exception as exc:
-        if always_on_only:
+        # Never drop the member's baseline checks on an authorization store failure.
+        if always_on_only or team_policy:
             raise
         logger.warning("[swarm.permission_interrupt] create failed: %s", exc)
         return None
+    if rail is None:
+        return None
+    channel = getattr(ctx, "channel_id", "")
+    interactive_web = channel == "web" and not is_cron
+    if team_policy and interactive_web and getattr(ctx, "session_id", None):
+        from jiuwenswarm.server.runtime.team_recovery import consume_tool_card
+
+        rail.consume_team_tool_card = partial(consume_tool_card, ctx.session_id)
+    permission = _TeamPlanPermissionInterruptRail(rail) if _is_team_plan_leader(ctx) else rail
+    if member_scope is None or channel == "process_cli":
+        return permission
+    return [permission, member_scope.build_gate(rail, is_cron=is_cron)]
 
 
 class CodeCodingMemoryInput(ConstructionInput):

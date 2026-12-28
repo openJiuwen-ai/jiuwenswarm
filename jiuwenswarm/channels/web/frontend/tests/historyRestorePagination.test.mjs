@@ -3,7 +3,7 @@ import test, { after } from 'node:test';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
-import i18n from 'i18next';
+import i18next from 'i18next';
 
 const frontendRoot = fileURLToPath(new URL('..', import.meta.url));
 const outfile = join(frontendRoot, 'node_modules/.cache/history-restore-pagination/restore.mjs');
@@ -202,8 +202,20 @@ test('prefetching an unpublished page keeps an already visible Team reply', () =
 });
 
 test('a restored model output-limit error drives the sidebar until a newer turn starts', async () => {
+  await checkRestoredOutputLimit(
+    'model hit its output limit (finish_reason=max_tokens, output_tokens=8192) before completing the response',
+  );
+});
+
+test('a restored output-limit error with the model failure prefix also shows localized guidance', async () => {
+  await checkRestoredOutputLimit(
+    '[181001] model call failed, reason: model hit its output limit ' +
+      '(finish_reason=length, output_tokens=256) before completing the response',
+  );
+});
+
+async function checkRestoredOutputLimit(error) {
   const state = restore();
-  const error = '[181001] model call failed, reason: model hit its output limit (finish_reason=length, output_tokens=256) before completing the response';
   const errorRecord = {
     id: 'output-limit',
     role: 'assistant',
@@ -220,10 +232,10 @@ test('a restored model output-limit error drives the sidebar until a newer turn 
   const runtime = { messages: restored.messages };
   const getIndicator = (value, sessionProcessing = false) =>
     getSessionIndicator(value, false, sessionProcessing, Boolean(getSessionErrorMessage(value, sessionProcessing)));
-  const expected = i18n.t('chat.modelOutputLimit');
-  assert.notEqual(expected, 'chat.modelOutputLimit');
-  assert.equal(restored.messages.at(-1).content, expected);
-  assert.equal(getSessionErrorMessage(runtime), expected);
+  const guidance = i18next.t('chat.modelOutputLimit');
+  assert.notEqual(guidance, 'chat.modelOutputLimit');
+  assert.equal(restored.messages.at(-1).content, guidance);
+  assert.equal(getSessionErrorMessage(runtime), guidance);
   assert.equal(getIndicator(runtime), 'error');
   assert.equal(getIndicator({ ...runtime, isProcessing: true }), 'processing');
   assert.equal(getIndicator(runtime, true), 'processing');
@@ -236,7 +248,7 @@ test('a restored model output-limit error drives the sidebar until a newer turn 
   await flush();
   const [restoredRetry] = retried.calls.ready;
   assert.equal(getIndicator({ messages: restoredRetry.messages }), 'time');
-});
+}
 
 test('an unopened session restores the Worker failure marker from session metadata', () => {
   const session = {

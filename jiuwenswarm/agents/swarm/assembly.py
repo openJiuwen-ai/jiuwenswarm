@@ -910,7 +910,10 @@ def enrich_team_spec_for_swarm(
     project_skills_dirs = get_project_skills_dirs(project_dir)
     ext_skills_dirs = [str(item) for item in (extension_skill_dirs or ()) if str(item or "").strip()]
     base_skills_dirs = [global_skills_dir, *project_skills_dirs]
-    if ext_skills_dirs or project_skills_dirs:
+    # Bind the tenant library before a concurrent team can change the SDK process default.
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if ext_skills_dirs or project_skills_dirs or is_enterprise():
         member_skills_dirs = prepend_unique_skill_dirs(ext_skills_dirs, base_skills_dirs)
         for name, member_spec in list(spec.agents.items()):
             spec.agents[name] = _with_project_skill_dirs(member_spec, member_skills_dirs)

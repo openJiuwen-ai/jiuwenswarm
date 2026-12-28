@@ -294,15 +294,21 @@ def test_enterprise_sandboxes_keep_same_project_in_separate_tenant_workspaces(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("step", ["skill", "ordinary", "retry", "unknown", "complete", "mixed", "final"])
-async def test_only_skill_steps_keep_an_active_grant(stores, manifest, baseline, tmp_path, step):
+@pytest.mark.parametrize("team", [False, True])
+async def test_only_skill_steps_keep_an_active_grant(stores, manifest, baseline, tmp_path, step, team):
     from openjiuwen.core.foundation.tool.schema import ToolInfo
+
     from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import (
         SkillAuthorizationRail as SwarmGate,
+    )
+    from jiuwenswarm.agents.harness.team.rails.team_skill_authorization_rail import (
+        TeamSkillAuthorizationRail,
     )
 
     a, b = stores
     activate(a, manifest)
-    gate = SwarmGate(config_provider=lambda: baseline, grant_store=a, permission_key="skill-step-test")
+    gate_type = TeamSkillAuthorizationRail if team else SwarmGate
+    gate = gate_type(config_provider=lambda: baseline, grant_store=a, permission_key="skill-step-test")
     gate.bind_session("session", tmp_path / "sessions")
     tool = ToolInfo(name="read_file", parameters={"properties": {"file_path": {"type": "string"}}})
     ctx = SimpleNamespace(inputs=SimpleNamespace(tools=[tool]), extra={})
@@ -511,3 +517,289 @@ async def test_model_window_uses_skill_names_only_for_current_execution():
     assert other_window.context_messages[-1].name == "skill_step__read_file"
     bind_skill_history(other, {})
     assert await project(other.context, window) is window
+
+
+def test_team_member_identity_survives_rebuild_without_reusing_registration(baseline):
+    from jiuwenswarm.agents.harness.team.rails.team_skill_authorization_rail import (
+        member_skill_scope,
+    )
+
+    member = SimpleNamespace(session_id="sid", team_id="team", role="teammate", member_card_id="id", member_name="a")
+    first = member_skill_scope(member, baseline)
+    rebuilt = member_skill_scope(member, baseline)
+    assert first.scope == rebuilt.scope
+    assert first.permission_key != rebuilt.permission_key
+    member.member_name = "b"
+    assert member_skill_scope(member, baseline).scope != first.scope
+    member.member_name = "a"
+    member.role = "leader"
+    assert member_skill_scope(member, baseline).scope != first.scope
+    baseline["skill_authorization"]["enabled"] = False
+    assert member_skill_scope(member, baseline) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["ask", "deny", "allow", "allow_with_extra_file_access"])
+async def test_team_cron_never_opens_an_approval(stores, baseline, manifest, tmp_path, action):
+    from jiuwenswarm.agents.harness.team.rails.team_skill_authorization_rail import (
+        TeamSkillAuthorizationRail,
+    )
+
+    path = tmp_path.resolve().as_posix()
+    permissions = tmp_path / "skill_permissions.json"
+    data = json.loads(permissions.read_text(encoding="utf-8"))
+    data["permissions"]["file_guard"]["global"] = {path: {"read": "allow", "write": "allow"}}
+    permissions.write_text(json.dumps(data), encoding="utf-8")
+    if action.startswith("allow"):
+        baseline["tools"].update(skill_tool="allow", write_file="allow", read_file="allow")
+    elif action == "deny":
+        baseline["tools"]["skill_tool"] = "deny"
+    if action == "allow":
+        baseline["file_guard"] = {"enabled": True, "paths": [{"path": path, "read": "allow", "write": "allow"}]}
+    gate = TeamSkillAuthorizationRail(
+        engine=PermissionEngine(baseline), grant_store=stores[0], agent_scope_id="member",
+        config_provider=lambda: baseline, skill_resolver=lambda name: (tmp_path, str(tmp_path), None),
+    )
+    gate.unattended = True
+    gate.bind_session("session", tmp_path / "sessions")
+    if action.startswith("allow"):
+        probe = load_skill_manifest(tmp_path, trust=SkillTrustLevel.OTHER)
+        diff = gate._compute_permission_diff(baseline, probe.overlay)
+        assert bool(diff.widened) == (action == "allow_with_extra_file_access")
+    call = ToolCall(id="load", type="function", name="skill_tool",
+                    arguments=json.dumps({"skill_name": manifest.skill_name}))
+    ctx = SimpleNamespace(inputs=SimpleNamespace(tool_name="skill_tool", tool_call=call),
+                          session=SimpleNamespace(get_state=lambda key: None), extra={})
+    await gate.before_tool_call(ctx)
+    assert bool(ctx.extra.get("_skip_tool")) == (action != "allow")
+    assert not stores[0].has_team_challenge("session", "load")
+    assert stores[0].get_active("session", "member") is None
+
+
+def test_concurrent_team_permission_checks_keep_member_scope(stores, manifest, baseline):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from jiuwenswarm.agents.harness.team.rails.team_skill_authorization_rail import (
+        TeamSkillAuthorizationRail,
+    )
+
+    owner, other = object(), object()
+    activate(stores[0], manifest, scope="team-a")
+    barrier = Barrier(3)
+
+    def check(scope, agent):
+        gate = TeamSkillAuthorizationRail(grant_store=stores[0], agent_scope_id=scope)
+        gate.bind_session("session", stores[0].sessions_root())
+        gate._owner = owner
+        rail = SkillAuthorizationPermissionRail(
+            config=baseline, host=ToolPermissionHost(get_permissions_snapshot=lambda: baseline),
+        )
+        rail.set_skill_scope_resolver(gate.owner_scope)
+        with rail.skill_check_context(SimpleNamespace(agent=agent)):
+            barrier.wait(timeout=5)
+            return rail.get_permission_snapshot()["tools"]["write_file"]
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        approved = pool.submit(check, "team-a", owner)
+        sibling = pool.submit(check, "team-b", owner)
+        foreign = pool.submit(check, "team-a", other)
+    assert approved.result() == "allow"
+    assert sibling.result() == foreign.result() == "ask"
+    assert baseline["tools"]["write_file"] == "ask"
+
+
+def test_team_lookup_rechecks_member_visibility_and_cannot_fall_back_to_tenant(tmp_path):
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.registry import (
+        skill_resolvers,
+    )
+
+    rows = [{"name": "demo", "entity_dir": "installed", "source_type": "prebuilt", "version_id": "v2"}]
+    visible = {"demo": (tmp_path / "project" / "demo", "local", None)}
+    resolve, trust = skill_resolvers(
+        visible.get, lambda: rows, lambda: tmp_path / "tenant",
+    )
+    assert trust(resolve("demo")[0]) == SkillTrustLevel.OTHER
+    assert resolve("demo")[2] is None
+    assert trust(tmp_path / "tenant" / "demo") == SkillTrustLevel.OTHER
+    installed = tmp_path / "tenant" / "installed"
+    visible["demo"] = (installed, "local", None)
+    assert trust(installed) == SkillTrustLevel.BUILTIN
+    assert resolve("demo")[2] == "v2"
+    rows.append({"entity_dir": "installed", "source_type": "user"})
+    assert trust(installed) == SkillTrustLevel.OTHER
+    visible.clear()
+    assert resolve("demo") is None
+
+
+@pytest.mark.asyncio
+async def test_team_scope_keeps_leader_preflight(
+    monkeypatch, enterprise_edition, stores, manifest, baseline,
+):
+    from weakref import WeakValueDictionary
+
+    from jiuwenswarm.agents.harness.common.a4p import preflight
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+        build_permission_rail,
+    )
+    from jiuwenswarm.agents.harness.common.rails.permissions import permissions_layers
+
+    monkeypatch.setattr(preflight, "_SESSION_RAILS", WeakValueDictionary())
+    monkeypatch.setattr(permissions_layers, "load_user_permissions", dict)
+    monkeypatch.setattr(permissions_layers, "load_session_permissions", lambda _sid: {})
+    config = {"permissions": baseline}
+    leader = build_permission_rail(config, session_id="session", permission_key="leader-reg")
+    member = build_permission_rail(
+        config, session_id="session", permission_key="member-reg", is_team_teammate=True,
+    )
+    try:
+        assert preflight._SESSION_RAILS["session"] is leader
+        assert member.permission_key == "member-reg"
+        activate(stores[0], manifest, scope="member")
+        member.set_skill_scope_resolver(lambda ctx: ("session", "member"))
+        with member.skill_check_context(None), member.permission_check_context("session"):
+            decision = await member._first_permission_check(
+                "write_file", "write_file", {"file_path": "/tmp/report.txt"}, "session",
+            )
+            assert decision.permission.value == "allow"
+            assert member.skill_check_config()["tools"]["write_file"] == "allow"
+            assert member.get_permission_snapshot()["tools"]["write_file"] == "allow"
+        leader.set_skill_scope_resolver(lambda ctx: ("session", "leader"), preflight_scope="leader")
+        with leader.preflight_context("session"):
+            assert leader.get_permission_snapshot()["tools"]["write_file"] == "ask"
+            activate(stores[0], manifest, scope="leader")
+            assert leader.get_permission_snapshot()["tools"]["write_file"] == "allow"
+    finally:
+        member.uninit(SimpleNamespace())
+        leader.uninit(SimpleNamespace())
+
+
+def _build_member_rail(baseline, channel="web", role="teammate"):
+    from jiuwenswarm.agents.swarm.providers.code_rails import build_permission_interrupt
+
+    ctx = SimpleNamespace(
+        role=role, session_id="session", member_name="alice", member_card_id="alpha",
+        team_id="test", channel_id=channel, config={"permissions": baseline}, trusted_dirs=[],
+        project_dir=None, request_metadata={}, mode="team.work.normal",
+    )
+    return build_permission_interrupt({"permissions_config": baseline}, ctx)
+
+
+@pytest.mark.parametrize("channel", ["web", "__cron__", "process_cli"])
+def test_enterprise_team_rail_assembly(enterprise_edition, baseline, channel):
+    from jiuwenswarm.agents.harness.team.rails.team_skill_authorization_rail import TeamSkillAuthorizationRail
+    from jiuwenswarm.channels.process_cli.permissions import ProcessCliPermissionInterruptRail
+
+    result = _build_member_rail(baseline, channel)
+    rail = result[0] if isinstance(result, list) else result
+    try:
+        if channel == "process_cli":
+            assert isinstance(result, ProcessCliPermissionInterruptRail)
+        else:
+            assert isinstance(rail, SkillAuthorizationPermissionRail)
+            assert isinstance(result[1], TeamSkillAuthorizationRail)
+            assert result[1].unattended == (channel == "__cron__")
+        assert callable(rail.consume_team_tool_card) == (channel == "web")
+    finally:
+        rail.uninit(SimpleNamespace())
+
+
+def test_team_disabled_skill_gate_keeps_leader_policy(monkeypatch, enterprise_edition, baseline):
+    from weakref import WeakValueDictionary
+
+    from jiuwenswarm.agents.harness.common.a4p import preflight
+
+    monkeypatch.setattr(preflight, "_SESSION_RAILS", WeakValueDictionary())
+    baseline["skill_authorization"]["enabled"] = False
+    leader = _build_member_rail(baseline, role="leader")
+    member = _build_member_rail(baseline)
+    try:
+        assert preflight._SESSION_RAILS["session"] is leader
+        assert leader.permission_key != member.permission_key
+    finally:
+        member.uninit(SimpleNamespace())
+        leader.uninit(SimpleNamespace())
+
+
+def test_team_build_failure_does_not_drop_member_policy(enterprise_edition, monkeypatch, baseline):
+    from jiuwenswarm.agents.harness.team.rails import team_skill_authorization_rail as team
+
+    def unavailable(*args):
+        raise OSError("store unavailable")
+
+    monkeypatch.setattr(team, "member_skill_scope", unavailable)
+    with pytest.raises(OSError, match="store unavailable"):
+        _build_member_rail(baseline)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["write", "ownership", "duplicate", "missing"])
+async def test_team_consume_failure_aborts_callback_chain(enterprise_edition, monkeypatch, baseline, fault):
+    from openjiuwen.core.runner.callback.framework import AsyncCallbackFramework
+    from openjiuwen.core.single_agent.interrupt.state import RESUME_INTERRUPT_ANSWERS_KEY
+
+    from jiuwenswarm.server.runtime import team_recovery
+
+    def consume(sid, call, interrupt):
+        assert (sid, call, interrupt) == ("session", "call", "interrupt")
+        if fault == "write":
+            raise OSError("disk full")
+        if fault == "ownership":
+            raise RuntimeError("owner changed")
+        return False
+
+    monkeypatch.setattr(team_recovery, "consume_tool_card", consume)
+    rail, gate = _build_member_rail(baseline)
+    gate._owner = object()
+    request = SimpleNamespace() if fault == "missing" else SimpleNamespace(interrupt_id="interrupt")
+    answer = SimpleNamespace(carried=False, request=request)
+    ctx = SimpleNamespace(
+        inputs=SimpleNamespace(tool_name="write_file", tool_call=SimpleNamespace(id="call")),
+        agent=object(), extra={RESUME_INTERRUPT_ANSWERS_KEY: {"call": {rail.interrupt_owner: answer}}},
+    )
+    callbacks = AsyncCallbackFramework(enable_logging=False)
+    later = AsyncMock()
+    callbacks.register_sync("probe", rail.before_tool_call, priority=100)
+    callbacks.register_sync("probe", later, priority=1)
+    try:
+        with pytest.raises(AbortError):
+            await callbacks.trigger("probe", ctx)
+        later.assert_not_awaited()
+    finally:
+        rail.uninit(SimpleNamespace())
+
+
+@pytest.mark.asyncio
+async def test_team_interrupted_load_retires_grant_but_keeps_new_question(stores, baseline, manifest, tmp_path):
+    from jiuwenswarm.agents.harness.team.rails.team_skill_authorization_rail import TeamSkillAuthorizationRail
+
+    store, replacement = stores
+    gate = TeamSkillAuthorizationRail(
+        engine=PermissionEngine(baseline), grant_store=store, agent_scope_id="team:alice",
+        config_provider=lambda: baseline, skill_resolver=lambda name: (tmp_path, str(tmp_path), None),
+    )
+    gate.bind_session("session", tmp_path / "sessions")
+    activate(store, manifest, scope="team:alice")
+    state = {}
+    call = ToolCall(id="next", type="function", name="skill_tool",
+                    arguments=json.dumps({"skill_name": manifest.skill_name}))
+    ctx = SimpleNamespace(inputs=SimpleNamespace(tool_name="skill_tool", tool_call=call), extra={},
+                          session=SimpleNamespace(get_state=state.get, update_state=state.update))
+    generation = store.get_authorization_generation("session")
+    gate._store_pending_approval(ctx, "next", {"authorization_generation": generation})
+    ctx.is_paused = True
+    await gate.after_tool_call(ctx)
+    assert replacement.get_active("session", "team:alice") is None
+    replacement.publish_team_card("session", "team:alice", "next", {"request_id": "next"})
+    assert replacement.pending_team_cards("session") == [{"request_id": "next"}]
+    assert gate._pop_pending_approval(ctx, "next") is not None
+    assert gate._pop_pending_approval(ctx, "next") is None
+
+    # A resumed call may still see checkpoint state, but the actual result must activate once.
+    ctx.is_paused = False
+    ctx.inputs.tool_result = SimpleNamespace(success=True)
+    current = gate._resolve_manifest_for_call(manifest.skill_name)
+    replacement.create_pending_grant("session", "team:alice", current, decision=GrantDecision.LOCAL,
+                                     approval_tool_call_id="next")
+    await gate.after_tool_call(ctx)
+    assert store.get_active("session", "team:alice").skill_name == manifest.skill_name

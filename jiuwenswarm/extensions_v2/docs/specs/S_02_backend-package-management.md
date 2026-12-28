@@ -17,15 +17,16 @@
 
 | 方法 | params | 行为 |
 | --- | --- | --- |
-| `extensions.v2.query` | 可选 `package_id: str`；或 `conflicts: true, locale: "zh" \| "en"` | 查询全部、单包或待处理冲突快照 |
+| `extensions.v2.query` | 可选 `package_id: str`。冲突查询传 `conflicts: true` 或 `conflict_groups: true`，可带 `locale` | 查询全部、单包、待处理冲突快照或供弹窗使用的分组结果 |
 | `extensions.v2.catalog` | `scope: "catalog" \| "mine"`；接口 2.0 的过滤、搜索、排序与分页参数见 [S_21](S_21_system-plugin-list-api.md) | 列出预设包、Hub 包或已安装包 |
 | `extensions.v2.show` | `package_id: str`，可选 `version: str` | 返回一个包的详情投影；指定版本时优先返回该版本的 Hub 详情 |
 | `extensions.v2.install` | `paths: list[str]`，非空，每项为现有 ZIP 文件的绝对路径 | 安装 ZIP 扩展包，拒绝目录；同标识的新版本保留旧版本并切换生效，已存在的同版本（含组合包）以 FAILED Report 返回 `PACKAGE_EXISTS` |
 | `extensions.v2.install` | `package_ids: list[str]`，可选 `version: str` | 按包 ID 从本地预设或 Hub 安装；目标版本已生效时幂等，换版本时保留旧副本并切换生效；Gateway 域包等待宿主加载结果，加载失败以 FAILED Report 返回并保持原版本生效 |
 | `extensions.v2.import` | `path: str`，现有 ZIP 的绝对路径，可选 `inspect: bool` | 由 AgentServer 受理并按 `package.domain` 处理。设置 `inspect: true` 只检查并返回包 ID |
-| `extensions.v2.uninstall` | `package_id: str`，可选 `version: str` 和 `locale`。批量传 `package_ids: list[str]`，见 [S_21](S_21_system-plugin-list-api.md) | 不带 `version` 时卸载所有版本。带 `version` 时只删除该独立副本，其他版本与同名同版本的组合包成员不受影响 |
+| `extensions.v2.uninstall` | `package_id: str`，可选 `version: str` 和 `locale`。批量传 `package_ids: list[str]`，见 [S_21](S_21_system-plugin-list-api.md) | 不带 `version` 时卸载所有版本。带 `version` 时只删除指定的独立副本，保留其他版本和同名组合包成员的文件 |
 | `extensions.v2.reload` | `package_id: str`，可选 `version: str`（仅组合包） | 从安装副本热重载，不先卸载；指定版本时只处理该版本，未生效版本为空操作；独立插件携带 `version` 返回 `INVALID_PARAMS` |
 | `extensions.v2.set_enabled` | `package_id: str`、`enable: bool`，可选 `version: str` 和 `locale`。批量传 `package_ids`，见 [S_21](S_21_system-plugin-list-api.md)。处理冲突时增加 `issue_id`、`conflict_action: disable \| uninstall` 且 `enable=false` | 保留副本，启用或禁用插件。冲突选择经稳定 ID 复核后关闭或卸载所选版本并重新检测 |
+| `extensions.v2.set_enabled` 处理循环依赖 | `cycle_id: str`、`enable: false`、`uninstall_ids: list[str]`，可带 `locale` | 复核整组，卸载明确勾选的版本，关闭其余受影响的可操作插件。空列表只关闭，不卸载 |
 | `extensions.v2.file.list` | `package_id: str`，可选 `version: str` | 列出包内可预览文件树；已安装版本读本地副本，指定版本时读该版本副本 |
 | `extensions.v2.file.read` | `package_id: str`、`path: str`，可选 `version: str` | 读取一个可预览文件；已安装版本读本地副本，指定版本时读该版本副本 |
 
@@ -36,7 +37,15 @@ Plan 或修改安装目录的参数。
 此限制只在外部请求入口生效；启动通过 `load_installed()` 加载安装目录内的解压副本，不受影响。
 组合包由宿主容器层安装；成员的 `requires.host` 与独立包使用同一 Core 版本规则。合法且准备启用的成员若宿主版本不符，进入待处理冲突，暂不复制副本。
 
-启动时只接受启动快照中的安装根；运行中直接复制目录不触发加载，也不出现在查询或“我的扩展”中。合法安装先完成清单、身份、入口文件及宿主域校验，再由 Core 检测启用冲突。若发现冲突，整批候选暂存于安装目录外，请求返回 `pending_conflict` 与 `pending_package_ids`；候选此时不算已安装。处理成功后提交暂存副本并重新检测。关闭包只校验基本合法性，不检查宿主版本、依赖条件或依赖环，不导入代码；重新开启时完整检查。冲突快照提供稳定 `id`、涉及包、可关闭选项和本地化 `message`，原因不带内部错误码。前端连接和重连后主动查询，强制选择一个选项处理，弹窗不能忽略或取消。后续新增扩展能力若涉及冲突检测，应复用 Core 检测、诊断快照和当前处理协议。
+启动时只接受启动快照中的安装根。运行中直接复制目录不触发加载，也不出现在查询或“我的扩展”中。合法安装先完成清单、身份、入口文件及宿主域校验，再由 Core 检测启用冲突。若发现冲突，整批候选暂存于安装目录外，请求返回 `pending_conflict` 与 `pending_package_ids`。候选此时不算已安装。处理成功后提交暂存副本并重新检测。关闭包只校验基本合法性，不导入代码，重新开启时完整检查。冲突快照提供稳定 `id`、涉及包、可关闭选项和本地化 `message`，原因不带内部错误码。前端连接和重连后主动查询，弹窗不能忽略或取消。后续新增扩展能力若涉及冲突检测，应复用 Core 检测、诊断快照和当前处理协议。
+
+Gateway 仍汇总原始冲突。涉及多个插件时，前端再用 `conflict_groups=true` 向 AgentServer 查询。只针对已有问题，用选定版本的清单说明循环。已关闭的插件可用于解释相互依赖，单独存在时不触发检测。WebUI 与后端分开分析，AgentServer 和 Gateway 可以组成同一个循环。普通单向依赖、依赖自身和旧客户端的单项操作沿用原协议。
+
+一组循环只显示一次。`cycle.members` 列出环内插件，`packages` 还包括因此无法启用的直接、间接依赖方。`cycle.dependencies` 给出真实依赖方向，`versions`、`states` 和 `retained` 说明目标版本、当前状态和保留的运行版本。已关闭、正在运行和只读的副本不能出现在 `options` 中。只尝试开启一个时，只能取消本次开启或卸载该版本。切换版本失败后仍可使用旧版的插件不受影响。
+
+关闭或卸载已安装的 Gateway 独立副本后，保留其他正在运行的副本。若无运行副本，先尝试让唯一可用的同版本副本接管。仍无生效副本时，关闭同一插件的其他备用独立版本，保留待处理、待卸载和失败记录。同版本副本接管时必须保留原副本的 `uninstalling` 标记，直到 Gateway 完成卸载。
+
+AgentServer 持锁重新生成分组，按组 ID 拒绝过期选择，校验全部卸载对象后再执行。一次处理完毕后才复检和恢复。独立循环分开处理。卸载按组合包 ID、版本和是否为新安装去重。组合包恢复安装按实际开关计算依赖顺序，关闭成员不参与排序，未受影响的成员可以继续加载。
 
 待处理安装同时返回 `pending_packages: [{package_id, version, operation_id}]`，操作 ID 与本批暂存副本一一对应。用户卸载暂存候选后，快照的 `cancelled_operations` 保留最近 1024 个取消标识，让其他客户端结束等待。
 
