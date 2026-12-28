@@ -231,6 +231,7 @@ generated: true
 | [B_20261221_1938_extension-cli-install](extension-runtime/B_20261221_1938_extension-cli-install.md) | B | 终端无法安装独立 WebUI 插件和组合包 | lizhiyuan | 无独立 D：修复现有终端入口与宿主安装协议的差异，沿用包管理器和本机连接，无独立设计。 |
 | [B_20261222_1517_session-state-command-errors](extension-runtime/B_20261222_1517_session-state-command-errors.md) | B | /session_state 查询失败时返回错误码 | 刘瑜 | 无独立 D：沿用 S_08 会话查询和 S_22 状态查询契约，修正已有示例的错误处理。 |
 | [B_20261225_1727_system-plugin-dependency-cycles](jiuwenswarm/extensions_v2/B_20261225_1727_system-plugin-dependency-cycles.md) | B | 系统插件循环依赖重复提示与单独开启时遗漏关联插件 | lizhiyuan | 无独立 D：修复现有系统插件冲突弹窗，处理范围和兼容协议见包管理规约 S_02 及模块冲突检测设计。 |
+| [B_20261228_1226_bundle-member-choices](jiuwenswarm/extensions_v2/B_20261228_1226_bundle-member-choices.md) | B | 组合包切回已安装版本后成员没有恢复 | lizhiyuan | 无独立 D：沿用 S_02 对已安装版本和冲突选择的约定，修正版本切换和回执处理。 |
 
 <a id="module-extension-webui"></a>
 
