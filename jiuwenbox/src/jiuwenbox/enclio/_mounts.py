@@ -47,6 +47,8 @@ def _load_compiled_filesystem(filesystem_json: str) -> FilesystemPolicy:
     environment (which previously ran in Supervisor under ``BOOTSTRAP_ENV``).
     """
     raw = json.loads(filesystem_json)
+    if not isinstance(raw, dict):
+        raise ValueError("invalid_filesystem_json")
     return FilesystemPolicy.model_construct(
         directories=[
             item if isinstance(item, str) else DirectoryMount.model_construct(**item)

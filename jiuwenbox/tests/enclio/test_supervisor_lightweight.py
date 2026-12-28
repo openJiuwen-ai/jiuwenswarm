@@ -933,5 +933,143 @@ def test_resources_runtime_type_hints_resolve_without_name_error():
         assert isinstance(hints, dict)
 
 
+def test_supervisor_start_sandbox_prefers_command_deadline_over_startup_timeout():
+    import socket
+    from jiuwenbox.enclio._supervisor import Supervisor, _Stop
+
+    base = _sample_run_payload()
+    now = time.monotonic()
+    expired_cmd_payload = RunPayload(
+        version=base.version,
+        run_id=base.run_id,
+        startup=base.startup,
+        startup_deadline=now + 10.0,
+        cleanup=base.cleanup,
+        deadline=now - 0.1,
+        identity=base.identity,
+        service_identity=base.service_identity,
+        bwrap=base.bwrap,
+        limits=base.limits,
+        network=base.network,
+        bpf=base.bpf,
+        command=base.command,
+        environment=base.environment,
+    )
+    c1, c2 = socket.socketpair()
+    r1, r2 = socket.socketpair()
+    k1, k2 = socket.socketpair()
+    try:
+        sup = Supervisor(expired_cmd_payload, c1, r1, k1.fileno(), 1, 2)
+        try:
+            with pytest.raises(_Stop) as exc_info:
+                getattr(sup, "_start_sandbox")()
+            assert exc_info.value.status == "timed_out"
+            assert exc_info.value.stage is None
+        finally:
+            sup.watched.close()
+            sup.stack.close()
+    finally:
+        for sock in (c1, c2, r1, r2, k1, k2):
+            sock.close()
+
+
+def test_validate_environment_enforces_protocol_budget_with_home_headroom():
+    from jiuwenbox.enclio._policy import validate_environment
+    from jiuwenbox.enclio._protocol import _MAX_ENV_ITEMS
+
+    # 2047 items without HOME leaves 1 slot for Engine's HOME injection -> valid.
+    ok_env = {f"K_{i}": "v" for i in range(_MAX_ENV_ITEMS - 1)}
+    validate_environment(ok_env)
+
+    # 2048 items without HOME would overflow _MAX_ENV_ITEMS once HOME is injected -> rejected.
+    too_many_no_home = {f"K_{i}": "v" for i in range(_MAX_ENV_ITEMS)}
+    with pytest.raises(ValueError, match="invalid_environment"):
+        validate_environment(too_many_no_home)
+
+    # 2048 items already containing HOME fits within _MAX_ENV_ITEMS -> valid.
+    ok_with_home = {f"K_{i}": "v" for i in range(_MAX_ENV_ITEMS - 1)}
+    ok_with_home["HOME"] = "/tmp"
+    validate_environment(ok_with_home)
+
+
+@pytest.mark.asyncio
+async def test_mount_unexpected_exception_maps_to_setup_error_and_rejects_non_dict_fs_json(monkeypatch):
+    import jiuwenbox.enclio._engine as engine_mod
+    from jiuwenbox.enclio._mounts import _load_compiled_filesystem
+
+    with pytest.raises(ValueError, match="invalid_filesystem_json"):
+        _load_compiled_filesystem("[]")
+
+    dep = Deployment(runtime_mounts=(Mount("/usr", "/usr", mode="ro"),), python=sys.executable)
+    engine = LiteSandboxEngine(dep)
+    monkeypatch.setattr(engine_mod, "platform", SimpleNamespace(system=lambda: "Linux", machine=lambda: "test"))
+    monkeypatch.setattr(engine, "_compile", lambda *_: "")
+
+    def explode(config, plan):
+        raise RuntimeError("unexpected mount bug")
+
+    monkeypatch.setattr(engine_mod, "build_bwrap_args", explode)
+    result = await engine.run(SandboxPolicy(), CommandRequest(("/bin/true",)))
+    assert (result.status, result.error_stage, result.error_code, result.command_started) == (
+        "setup_error",
+        "mounts",
+        "source_unavailable",
+        False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_hung_mount_thread_returns_timed_out_promptly_and_blocks_overlap(monkeypatch):
+    import threading
+    import jiuwenbox.enclio._engine as engine_mod
+
+    dep = Deployment(
+        runtime_mounts=(Mount("/usr", "/usr", mode="ro"),),
+        python=sys.executable,
+        startup_seconds=5.0,
+    )
+    engine = LiteSandboxEngine(dep)
+    monkeypatch.setattr(engine_mod, "platform", SimpleNamespace(system=lambda: "Linux", machine=lambda: "test"))
+    monkeypatch.setattr(engine, "_compile", lambda *_: "")
+
+    release_hung = threading.Event()
+    calls = 0
+
+    def slow_or_ok(config, plan):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            release_hung.wait(timeout=2.0)
+        return _sample_run_payload().bwrap
+
+    async def fake_execute(payload, data, stop):
+        return RunResult(payload.run_id, "exited", exit_code=0)
+
+    monkeypatch.setattr(engine_mod, "build_bwrap_args", slow_or_ok)
+    monkeypatch.setattr(engine, "_execute", fake_execute)
+
+    try:
+        t0 = time.monotonic()
+        res1 = await engine.run(SandboxPolicy(), CommandRequest(("/bin/true",), timeout_seconds=0.1))
+        elapsed1 = time.monotonic() - t0
+        assert (res1.status, res1.command_started) == ("timed_out", False)
+        assert elapsed1 < 0.5, f"timed_out blocked on hung mount thread ({elapsed1:.2f}s)"
+
+        # While the first mount thread is still running, a second short-deadline run
+        # waits for the pending mount instead of overlapping backing_root.
+        res2 = await engine.run(SandboxPolicy(), CommandRequest(("/bin/true",), timeout_seconds=0.08))
+        assert (res2.status, res2.command_started) == ("timed_out", False)
+        assert calls == 1
+
+        # Once the hung thread finishes, subsequent runs proceed normally.
+        release_hung.set()
+        res3 = await engine.run(SandboxPolicy(), CommandRequest(("/bin/true",), timeout_seconds=2.0))
+        assert (res3.status, res3.exit_code) == ("exited", 0)
+        assert calls == 2
+    finally:
+        release_hung.set()
+
+
+
 
 

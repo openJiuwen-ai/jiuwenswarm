@@ -14,7 +14,6 @@ from dataclasses import replace
 from pathlib import Path
 
 from jiuwenbox.models.policy import SyscallPolicy
-from jiuwenbox.server.runtime.errors import PolicyValidationError
 from jiuwenbox.supervisor.environment import build_process_env
 from jiuwenbox.supervisor.seccomp import build_seccomp_filter
 
@@ -206,8 +205,17 @@ class LiteSandboxEngine:
         self._cleanup_failed = False
         # Single-entry bounded cache for the latest immutable CompiledPlan.
         self._prepared_cache: tuple[bytes, CompiledPlan] | None = None
+        # Abandoned mount-preparation threads that outlived a cancelled/timed-out
+        # run; drained before any subsequent run touches backing_root.
+        self._pending_mounts: set[asyncio.Task] = set()
         # The cache is local to one immutable deployment and compiler version.
         self._compile = create_bpf_compiler()
+
+    def _reap_pending_mount(self, task: asyncio.Task) -> None:
+        self._pending_mounts.discard(task)
+        if not task.cancelled():
+            # Retrieve exception so asyncio does not warn on abandoned mount tasks.
+            task.exception()
 
     def prepare_policy(self, policy: SandboxPolicy) -> CompiledPlan:
         """Compile and cache the latest immutable policy plan for this engine."""
@@ -299,10 +307,41 @@ class LiteSandboxEngine:
             except (OSError, ValueError):
                 return RunResult(run_id, "setup_error", error_stage="seccomp", error_code="compile_failed")
 
+            # If an earlier cancelled/timed-out run left a mount thread running,
+            # wait for it to finish before touching backing_root again.
+            if self._pending_mounts:
+                drain_end = min(startup_deadline, deadline) if deadline is not None else startup_deadline
+                pending_snapshot = tuple(self._pending_mounts)
+                drain_wait = asyncio.create_task(
+                    asyncio.wait(pending_snapshot, return_when=asyncio.ALL_COMPLETED),
+                )
+                drain_cancel = asyncio.create_task(stop.wait())
+                try:
+                    drain_timeout = max(0.0, drain_end - time.monotonic())
+                    await asyncio.wait(
+                        (drain_wait, drain_cancel),
+                        timeout=drain_timeout,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    drain_cancel.cancel()
+                    if not drain_wait.done():
+                        drain_wait.cancel()
+                if stop.is_set():
+                    return RunResult(run_id, "cancelled")
+                now = time.monotonic()
+                if deadline is not None and now >= deadline:
+                    return RunResult(run_id, "timed_out")
+                if self._cleanup_failed:
+                    return RunResult(run_id, "setup_error", error_stage="engine", error_code="cleanup_required")
+                if self._pending_mounts or now >= startup_deadline:
+                    return RunResult(run_id, "setup_error", error_stage="startup", error_code="startup_timeout")
+
             # Prepare dynamic mounts and render bwrap fragments off the event loop.
-            # Bound preparation by the shared startup_deadline (and command deadline),
-            # while keeping the slot held until the worker thread exits so no late
-            # thread writes to backing_root across generations.
+            # Bound preparation by the shared startup_deadline (and command deadline).
+            # If the thread hangs past timeout/cancel, abandon it into _pending_mounts
+            # so this run returns promptly while preventing later runs from overlapping
+            # writes to backing_root until the thread exits.
             mount_task = asyncio.create_task(asyncio.to_thread(build_bwrap_args, self._deployment, plan))
             mount_cancel = asyncio.create_task(stop.wait())
             try:
@@ -315,21 +354,21 @@ class LiteSandboxEngine:
                 )
             finally:
                 mount_cancel.cancel()
+            if not mount_task.done():
+                self._pending_mounts.add(mount_task)
+                mount_task.add_done_callback(self._reap_pending_mount)
+                if stop.is_set():
+                    return RunResult(run_id, "cancelled")
+                now = time.monotonic()
+                if deadline is not None and now >= deadline:
+                    return RunResult(run_id, "timed_out")
+                return RunResult(run_id, "setup_error", error_stage="startup", error_code="startup_timeout")
             mount_error: Exception | None = None
             bwrap_args: BwrapArgs | None = None
-            while not mount_task.done():
-                try:
-                    bwrap_args = await asyncio.shield(mount_task)
-                except asyncio.CancelledError:
-                    continue
-                except (OSError, ValueError, PolicyValidationError) as exc:
-                    mount_error = exc
-                    break
-            else:
-                try:
-                    bwrap_args = mount_task.result()
-                except (OSError, ValueError, PolicyValidationError) as exc:
-                    mount_error = exc
+            try:
+                bwrap_args = mount_task.result()
+            except Exception as exc:
+                mount_error = exc
             if stop.is_set():
                 return RunResult(run_id, "cancelled")
             now = time.monotonic()

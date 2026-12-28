@@ -174,7 +174,10 @@ class Supervisor:
     def _start_sandbox(self) -> None:
         bwrap = self.payload.bwrap
         network = self.payload.network
-        remaining_startup = self.start_deadline - time.monotonic()
+        now = time.monotonic()
+        if self.deadline is not None and now >= self.deadline:
+            raise _Stop("timed_out")
+        remaining_startup = self.start_deadline - now
         if remaining_startup <= 0:
             raise _setup_error("startup", "startup_timeout")
         child_startup = min(self.payload.startup, remaining_startup)

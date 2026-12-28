@@ -27,6 +27,9 @@ PROXY_ENV: dict[str, str] = {
 
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _ENV_KEY_RE = re.compile(r"^[a-zA-Z_][a-zA-Z_0-9]*$")
+# Strict allowlist of bwrap prefix options that Enclio's build_mounts() can emit.
+# Lite always drops all capabilities (--cap-drop ALL, cap_add=[]) and never emits
+# --cap-add or --share-net; omitting them here is an intentional fail-closed guard.
 _BWRAP_PREFIX_ARITY: dict[str, int] = {
     "--unshare-user": 0,
     "--unshare-pid": 0,

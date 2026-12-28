@@ -26,6 +26,7 @@ from ._protocol import (
     EgressRules,
     PROXY_ENV,
     PROXY_URL,
+    _MAX_ENV_ITEMS,
     _MAX_RULE_ENTRIES,
     _MAX_RULES_JSON_BYTES,
     _validate_egress_rules,
@@ -655,6 +656,11 @@ def compile_plan(policy: SandboxPolicy, deployment: dict) -> CompiledPlan:
 
 
 def validate_environment(env: Mapping[str, str]) -> None:
+    # Reserve 1 slot when HOME is absent because Engine may inject HOME from
+    # build_process_env() before encoding RunPayload (capped at _MAX_ENV_ITEMS).
+    max_items = _MAX_ENV_ITEMS if "HOME" in env else _MAX_ENV_ITEMS - 1
+    if len(env) > max_items:
+        raise ValueError("invalid_environment")
     for key, value in env.items():
         if not isinstance(key, str) or not _ENV_KEY.fullmatch(key):
             raise ValueError("invalid_environment")
