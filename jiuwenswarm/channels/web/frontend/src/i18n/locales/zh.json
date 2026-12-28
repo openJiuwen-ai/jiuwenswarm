@@ -6457,6 +6457,8 @@
     "connectionClosedWithCode": "连接已关闭 ({{code}})",
     "connectionClosed": "连接已关闭",
     "workerExecutionInterrupted": "运行进程已重启，原任务已中断。请检查执行结果后重新发起。",
+    "workerRecoveryChecking": "运行进程已重启，原前台连接中断，正在核对团队自动恢复状态…",
+    "workerRecoveryContinued": "运行进程已重启，原前台连接中断；团队已自动恢复，正在继续执行。",
     "connectionUnavailable": "连接不可用",
     "requestTimeout": "请求超时",
     "requestAborted": "请求已取消",

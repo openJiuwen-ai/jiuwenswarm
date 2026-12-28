@@ -298,3 +298,77 @@ def test_metadata_from_internal_channel_does_not_replay(isolated_sessions, monke
 
     # 窗口本身不受影响：web 的恢复查询仍能取到同一帧。
     assert admission._state_replay.replay("s1")
+
+
+def test_metadata_response_includes_team_recovery_snapshot(isolated_sessions, monkeypatch):
+    """session.get_metadata 应在 runtime 中透传持久化团队恢复态，普通会话则不附带。"""
+    from jiuwenswarm.server.runtime import team_recovery
+
+    forwarder = RecordingForwarder()
+    admission = ExecutionAdmission(readiness=object(), forwarder=forwarder)
+
+    async def stub_session(request):
+        return AgentResponse(
+            request_id=request.request_id, channel_id=request.channel_id,
+            ok=True, payload={"session_id": request.session_id},
+            metadata=request.metadata,
+        )
+
+    monkeypatch.setattr(front_router_module, "_HANDLE_SESSION", stub_session)
+    router = MethodRouter(readiness=object(), admission=admission, forwarder=forwarder)
+    lock = asyncio.Lock()
+
+    # 普通会话没有 team_recovery 记录，不增加冗余字段。
+    plain_req = AgentRequest(
+        request_id="req-plain", channel_id="web", session_id="plain-session",
+        req_method=ReqMethod.SESSION_GET_METADATA, params={"session_id": "plain-session"},
+    )
+    asyncio.run(router._dispatch_control(object(), plain_req, lock))
+    assert "team_recovery" not in forwarder.sent[-1]["body"]["result"]["runtime"]
+
+    # 团队会话存在持久化恢复记录时，runtime.team_recovery 原样透出。
+    monkeypatch.setattr(
+        team_recovery,
+        "snapshot",
+        lambda sid: {"state": "running", "attempts": 1} if sid == "team-session" else {},
+    )
+    team_req = AgentRequest(
+        request_id="req-team", channel_id="web", session_id="team-session",
+        req_method=ReqMethod.SESSION_GET_METADATA, params={"session_id": "team-session"},
+    )
+    asyncio.run(router._dispatch_control(object(), team_req, lock))
+    assert forwarder.sent[-1]["body"]["result"]["runtime"]["team_recovery"] == {
+        "state": "running",
+        "attempts": 1,
+    }
+
+
+def test_metadata_response_tolerates_team_recovery_read_failure(isolated_sessions, monkeypatch):
+    """读取团队恢复态失败时不得影响 session.get_metadata 正常返回。"""
+    from jiuwenswarm.server.runtime import team_recovery
+
+    forwarder = RecordingForwarder()
+    admission = ExecutionAdmission(readiness=object(), forwarder=forwarder)
+
+    async def stub_session(request):
+        return AgentResponse(
+            request_id=request.request_id, channel_id=request.channel_id,
+            ok=True, payload={"session_id": request.session_id},
+            metadata=request.metadata,
+        )
+
+    def broken_snapshot(_session_id):
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(front_router_module, "_HANDLE_SESSION", stub_session)
+    monkeypatch.setattr(team_recovery, "snapshot", broken_snapshot)
+    router = MethodRouter(readiness=object(), admission=admission, forwarder=forwarder)
+    lock = asyncio.Lock()
+
+    req = AgentRequest(
+        request_id="req-err", channel_id="web", session_id="team-err-session",
+        req_method=ReqMethod.SESSION_GET_METADATA, params={"session_id": "team-err-session"},
+    )
+    asyncio.run(router._dispatch_control(object(), req, lock))
+    assert forwarder.sent[-1]["status"] == "succeeded"
+    assert "team_recovery" not in forwarder.sent[-1]["body"]["result"]["runtime"]
