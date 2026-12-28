@@ -178,6 +178,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261215_2007_remote-image-reference](jiuwenswarm/agents/harness/common/prompt/B_20261215_2007_remote-image-reference.md) | B | 保留用户消息中的远程图片引用 | zhongxiaotian | 无独立 D：恢复既有图片引用的可见性，沿用 Work 和 Code 的消息投影契约。 |
 | [B_20261218_1454_native-context-checkpoint](jiuwenswarm/server/runtime/session/B_20261218_1454_native-context-checkpoint.md) | B | 移除与 Core 步骤检查点重复的 Swarm 上下文快照写入 | 刘瑜 | 无独立 D：沿用 Core 的 S_02_session-step-checkpoints 和 Swarm 的历史回放、审批恢复契约，无独立设计。 |
+| [B_20261226_1716_upload-content-and-deliverable-path](jiuwenswarm/B_20261226_1716_upload-content-and-deliverable-path.md) | B | 伪装成文档的压缩包可借软链接下载服务器文件 | yuzengjie01 | 无独立 D：修复既有上传校验与文件交付缺少路径校验的缺陷，不引入新方案。 |
 
 <a id="module-agent-runtime"></a>
 
@@ -200,6 +201,7 @@ generated: true
 | [B_20261217_1611_design-media-worker-timeouts](jiuwenswarm/server/runtime/designer/B_20261217_1611_design-media-worker-timeouts.md) | B | 修复 Design 长程任务 Agent 遗漏超时覆写 | Huang, Zeyu | 无独立 D：修复已有媒体生成流程的超时配置，沿用各模型的执行时限，无独立设计。 |
 | [B_20261218_1013_web-unanswered-clarification-admission](jiuwenswarm/server/runtime/B_20261218_1013_web-unanswered-clarification-admission.md) | B | Unanswered clarification blocks fresh Web chat input | Chu Phan Hien | 无独立 D：Restores existing fresh-input and explicit-answer semantics using the existing continuation recovery path. No independent design or wire contract change. |
 | [B_20261225_1155_worker-stall-dumps](jiuwenswarm/server/worker/B_20261225_1155_worker-stall-dumps.md) | B | 移除 Worker 卡顿时的定时全线程抓栈 | 刘瑜 | 无独立 D：沿用现有心跳和 Supervisor 恢复协议，仅调整卡顿取证方式。 |
+| [B_20261226_1716_upload-content-and-deliverable-path](jiuwenswarm/B_20261226_1716_upload-content-and-deliverable-path.md) | B | 伪装成文档的压缩包可借软链接下载服务器文件 | yuzengjie01 | 无独立 D：修复既有上传校验与文件交付缺少路径校验的缺陷，不引入新方案。 |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
 

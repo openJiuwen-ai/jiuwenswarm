@@ -1132,3 +1132,24 @@ def test_agentos_download_proxy_upstream_truncation_appends_no_second_response(
         upstream.server_close()
 
     assert head + incomplete.value.partial == part1
+
+
+def test_deliverable_rejects_symlink_and_credential_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A link or a credential file is never delivered; an ordinary file still is."""
+    link = tmp_path / "lntest.pdf"
+    target = tmp_path / "notice.pdf"
+    target.write_bytes(b"notice")
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symbolic links are not permitted on this host")
+    # Files inside the user directories stay deliverable even under a system directory.
+    user_dir = Path("/etc/jiuwenswarm").resolve()
+    monkeypatch.setattr(web_file_download, "_resolve_user_dirs", lambda: [user_dir])
+
+    for name in ("lntest.pdf", ".ssh/config", ".aws/credentials", ".git-credentials"):
+        assert web_file_download.rejection_reason_for_deliverable(str(tmp_path / name)) is not None
+    assert web_file_download.rejection_reason_for_deliverable("/etc/passwd") == "system directory"
+    assert web_file_download.rejection_reason_for_deliverable(str(target)) is None
+    in_user_dir = user_dir / "agent" / "sessions" / "s1" / "notice.pdf"
+    assert web_file_download.rejection_reason_for_deliverable(str(in_user_dir)) is None
