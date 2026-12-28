@@ -273,14 +273,39 @@ def _build_officeace_cloud_provider(
 
     Config shape (memory.external.officeace_cloud):
         base_url: str    # OfficeAce memory endpoint
-        api_key: str     # 凭据（config 或 AGENTARTS_MEMORY_API_KEY 环境变量）
+        api_key: str     # 凭据（config 或 HUAWEICLOUD_SDK_MEMORY_API_KEY 环境变量）
         space_id: str    # space/library id（云端消费，PC 端不用）
     """
     emit_timing("memory_build_start", session_id=session_id)
     oa_cfg = ext_cfg.get("officeace_cloud") or {}
-    base_url = oa_cfg.get("base_url") or os.environ.get("AGENTARTS_MEMORY_BASE_URL", "")
-    api_key = oa_cfg.get("api_key") or os.environ.get("AGENTARTS_MEMORY_API_KEY", "")
-    space_id = oa_cfg.get("space_id") or os.environ.get("AGENTARTS_MEMORY_SPACE_ID", "")
+
+    def _cfg_value(key: str) -> str:
+        # resolve_env_vars 不支持嵌套 ${A:-${B:-default}}，嵌套模板会留下残缺
+        # 字面量；Track B 又把 BUSINESS_MIRROR_KEYS 从 os.environ pop 进
+        # process_baseline，插值期查不到。字面量一律视为无效，落到部署级
+        # env 链（process_baseline ∪ os.environ，与 checkpoint_db 同一模式）。
+        text = str(oa_cfg.get(key) or "").strip()
+        return "" if "${" in text else text
+
+    from jiuwenswarm.common.local_env_config import get_process_baseline
+
+    _baseline = get_process_baseline()
+
+    def _deploy_env(name: str) -> str:
+        value = _baseline.get(name) or os.environ.get(name, "")
+        return str(value).strip()
+
+    base_url = (
+        _cfg_value("base_url")
+        or _deploy_env("AGENTARTS_MEMORY_DATA_ENDPOINT")
+        or _deploy_env("AGENTARTS_MEMORY_BASE_URL")
+    )
+    api_key = (
+        _cfg_value("api_key")
+        or _deploy_env("HUAWEICLOUD_SDK_MEMORY_API_KEY")
+        or _deploy_env("AGENTARTS_MEMORY_API_KEY")
+    )
+    space_id = _cfg_value("space_id") or _deploy_env("AGENTARTS_MEMORY_SPACE_ID")
     actor_id = ext_cfg.get("user_id") or ""
 
     if is_cloud_deployment():

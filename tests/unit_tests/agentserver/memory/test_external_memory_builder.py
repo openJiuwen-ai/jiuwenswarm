@@ -611,6 +611,57 @@ def test_officeace_env_fallback_when_yaml_empty(monkeypatch):
     assert kwargs["space_id"] == "env-space"
 
 
+def test_officeace_template_literal_falls_through_to_env(monkeypatch):
+    """Un-interpolated ${...} literals in config are dropped, env chain takes over.
+
+    resolve_env_vars 不支持嵌套 ${A:-${B:-default}}，嵌套模板会在 config 里留下
+    残缺字面量（如 ``${AGENTARTS_MEMORY_BASE_URL:-https://...}``）。builder 必须
+    把这类值视为无效并落到部署级 env 链，而不是把字面量塞给 provider。
+    """
+    monkeypatch.setenv("OFFICE_ACE_DEPLOYMENT", "cloud")
+    monkeypatch.setenv("AGENTARTS_MEMORY_DATA_ENDPOINT", "https://real.example.com")
+    monkeypatch.setenv("HUAWEICLOUD_SDK_MEMORY_API_KEY", "sdk-native-key")
+    monkeypatch.setenv("AGENTARTS_MEMORY_SPACE_ID", "env-space")
+    cfg = _officeace_cfg({
+        "base_url": "${AGENTARTS_MEMORY_BASE_URL:-https://memory.cn-southwest-2.huaweicloud-agentarts.com}",
+        "api_key": "${AGENTARTS_MEMORY_API_KEY:-}",
+    })
+    assert emb.build_external_memory_rail(cfg) is not None
+    kwargs = _FakeAgentArtsProvider.last_init_kwargs
+    assert kwargs["base_url"] == "https://real.example.com"
+    assert kwargs["api_key"] == "sdk-native-key"
+    assert kwargs["space_id"] == "env-space"
+
+
+def test_officeace_env_read_via_process_baseline(monkeypatch):
+    """Keys popped from os.environ (Track B ingest) still resolve via process baseline."""
+    import jiuwenswarm.common.local_env_config as lec
+
+    monkeypatch.setenv("OFFICE_ACE_DEPLOYMENT", "cloud")
+    for var in (
+        "AGENTARTS_MEMORY_DATA_ENDPOINT",
+        "HUAWEICLOUD_SDK_MEMORY_API_KEY",
+        "AGENTARTS_MEMORY_API_KEY",
+        "AGENTARTS_MEMORY_BASE_URL",
+        "AGENTARTS_MEMORY_SPACE_ID",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(
+        lec, "get_process_baseline",
+        lambda: {
+            "AGENTARTS_MEMORY_DATA_ENDPOINT": "https://baseline.example.com",
+            "HUAWEICLOUD_SDK_MEMORY_API_KEY": "baseline-key",
+            "AGENTARTS_MEMORY_SPACE_ID": "baseline-space",
+        },
+    )
+    cfg = _officeace_cfg({})
+    assert emb.build_external_memory_rail(cfg) is not None
+    kwargs = _FakeAgentArtsProvider.last_init_kwargs
+    assert kwargs["base_url"] == "https://baseline.example.com"
+    assert kwargs["api_key"] == "baseline-key"
+    assert kwargs["space_id"] == "baseline-space"
+
+
 def test_officeace_cloud_dispatch_when_deployment_cloud(monkeypatch):
     """OFFICE_ACE_DEPLOYMENT=cloud → OfficeAceMemoryCloudProvider branch."""
     monkeypatch.setenv("OFFICE_ACE_DEPLOYMENT", "cloud")
