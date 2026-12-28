@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { supportsMultiModelCollaboration } from '../../multi-session/state/conversationModelSelection';
+import { allowsConversationModelGroups, supportsMultiModelCollaboration } from '../../multi-session/state/conversationModelSelection';
 import { useTranslation } from 'react-i18next';
 import { requestSettingsModule } from '../../features/settings/settingsNavigation';
 import { selectionFromModel } from '../../features/settings/modules/models/modelGroupAdapters';
@@ -94,7 +94,7 @@ export default function ChatModelSelector({
       : state.sessions.find((session) => session.session_id === boundSessionId)?.cron_id,
   );
   const singleAgent = supportsMultiModelCollaboration(mode, cronId);
-  const groupsAllowed = allowModelGroups && modelGroupsOverride !== false && !cronId;
+  const groupsAllowed = allowModelGroups && modelGroupsOverride !== false && !cronId && allowsConversationModelGroups(mode);
   const includeModelGroups = groupsAllowed;
   const selectableGroups = groupsAllowed ? modelGroups : [];
 
