@@ -322,6 +322,14 @@ async def _get(host: Any, params: dict[str, Any], session_id: str) -> Recommenda
             wanted = is_topic_recommendation_enabled()
             if bool(host.topic_service.configuration_status()["enabled"]) != wanted:
                 await host.topic_service.set_enabled(wanted, persist=False)
+            if wanted:
+                from jiuwenswarm.agents.harness.common.recommendation.topic_controls import (
+                    repair_missing_consent_boundary,
+                )
+
+                # persist=False only syncs runtime state. Enterprise enable never
+                # goes through the personal settings write, so freeze here.
+                repair_missing_consent_boundary(store=host.store)
             # The read decodes whole pool payloads from SQLite; keep it off the
             # worker loop the RPC is served on.
             payload = await asyncio.to_thread(
