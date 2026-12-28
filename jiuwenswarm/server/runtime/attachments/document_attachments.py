@@ -63,7 +63,9 @@ _DISGUISED_CONTENT = re.compile(
     rb"|^BZh[1-9]\x31\x41\x59\x26"
 )
 _ARCHIVE_SUFFIXES = frozenset({".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".txz", ".7z", ".rar", ".zst"})
-_ZIP_SUFFIXES = _ARCHIVE_SUFFIXES | {".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm", ".epub"}
+_ZIP_SUFFIXES = _ARCHIVE_SUFFIXES | {
+    ".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm", ".epub", ".odt", ".ods", ".odp",
+}
 
 
 def _reject_disguised_content(data: bytes, filename: str) -> None:

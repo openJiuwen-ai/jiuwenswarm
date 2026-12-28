@@ -38,11 +38,13 @@ __all__ = [
     "validate_file_download_token",
 ]
 
-#: System directories and credential files that are never delivered to the user.
-_PROTECTED_DELIVERABLE = re.compile(
-    r"^/(?:etc|proc|sys|dev|boot|root|run)/"
-    r"|/(?:\.ssh/|\.aws/|\.kube/config|\.netrc|\.npmrc|\.env(?:\.[^/]*)?"
-    r"|id_rsa[^/]*|id_ed25519[^/]*|[^/]*\.(?:pem|pfx|key))$",
+#: System directories that a delivered file outside the user directories is never read from.
+_SYSTEM_DIRECTORY = re.compile(r"^/(?:etc|proc|sys|dev|boot|run)/")
+#: Credential directories and files that are never delivered, wherever they are stored.
+_CREDENTIAL_FILE = re.compile(
+    r"/\.(?:ssh|aws|gnupg)/"
+    r"|/(?:\.kube/config|\.docker/config\.json|\.git-credentials|\.netrc|\.npmrc|\.pypirc"
+    r"|\.env(?:\.[^/]*)?|id_rsa[^/]*|id_ed25519[^/]*|[^/]*\.(?:pem|pfx|key))$",
     re.IGNORECASE,
 )
 
@@ -98,16 +100,24 @@ def rejection_reason_for_deliverable(path_str: str) -> str | None:
 
     A symbolic link can lead anywhere, so it is never delivered. A path written
     inside the user directories must also resolve inside them; this stops a link
-    extracted into a session directory from exposing a system file. Files under
-    system directories and credential files are never delivered either.
+    extracted into a session directory from exposing another file. Credential
+    files are never delivered. Outside the user directories, files under system
+    directories are not delivered either.
     """
     if os.path.islink(path_str):
         return "symbolic link"
+    roots = _resolve_user_dirs()
     resolved = os.path.realpath(path_str)
     written = Path(os.path.abspath(path_str))
-    inside_user_dirs = any(root in written.parents for root in _resolve_user_dirs())
-    if inside_user_dirs and not is_path_within_user_dirs(resolved):
+    inside_user_dirs = any(root in Path(resolved).parents for root in roots)
+    if not inside_user_dirs and any(root in written.parents for root in roots):
         return "resolves outside the user directories"
-    if _PROTECTED_DELIVERABLE.search(resolved.replace("\\", "/")):
-        return "system directory or credential file"
+    normalized = resolved.replace("\\", "/")
+    # The given path is checked too: a container path does not resolve on the gateway host.
+    if not inside_user_dirs and (
+        _SYSTEM_DIRECTORY.match(normalized) or _SYSTEM_DIRECTORY.match(path_str.replace("\\", "/"))
+    ):
+        return "system directory"
+    if _CREDENTIAL_FILE.search(normalized):
+        return "credential file"
     return None

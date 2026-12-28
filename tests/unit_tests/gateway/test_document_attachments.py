@@ -378,3 +378,8 @@ def test_browser_upload_rejects_archive_disguised_as_document(tmp_path: Path, mo
 
     named = {"documents": [{"filename": "ln_test.tar.gz", "base64_data": archive}]}
     assert len(persist_and_parse_documents(named, session_id="sess-1")["media_items"]) == 1
+
+    # An ODF document is a zip container and stays uploadable under its own name.
+    odf = base64.b64encode(b"PK\x03\x04" + b"\x00" * 12).decode()
+    office = {"documents": [{"filename": "report.odt", "base64_data": odf}]}
+    assert len(persist_and_parse_documents(office, session_id="sess-1")["media_items"]) == 1
