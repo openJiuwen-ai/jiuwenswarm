@@ -1228,6 +1228,13 @@ clouddoc:
     max_insert_chars: 2000
     max_edits: 10
 
+# 思考内容脱敏（默认关闭）。开启后，发给界面的思考文本（实时思考帧和历史回放）
+# 中的密码、密钥、令牌等会替换为 ＊＊＊＊；历史文件、模型上下文和最终回答不变。
+# 开启方式二选一：把 enabled 改为 true，或设置环境变量
+# JIUWENSWARM_REASONING_SECRET_MASK_ENABLED=true（环境变量优先）。
+reasoning_secret_mask:
+  enabled: false
+
 # 执行护栏：工具循环检测与主动中断
 execution_guard:
   # cron 失控防御（issue #5018）：仅对调度 run（带调度器签发 run_token 的请求）

@@ -28,6 +28,7 @@ import json
 from typing import Any
 
 from agent_gateway.common.mode_matrix import is_team_mode
+from jiuwenswarm.common.reasoning_secret_mask import mask_reasoning_record
 
 # ---------------------------------------------------------------------------
 # Wire byte budgets
@@ -335,6 +336,8 @@ def _sanitize_history_record_for_wire(record: Any) -> dict[str, Any]:
     if not isinstance(sanitized, dict):
         return {"content": str(sanitized), "truncated": True}
     _restore_mcp_app_block(record, sanitized)
+    # Mask reasoning text on the way out, as the live frames were.
+    sanitized = mask_reasoning_record(sanitized)
     if _json_wire_size(sanitized) <= _HISTORY_WIRE_RECORD_MAX_BYTES:
         return sanitized
     return _collapse_oversized_history_record(sanitized)
@@ -381,6 +384,8 @@ def split_history_record_for_stream(
         for key, value in record.items()
         if key not in ("content", "_session_append")
     }
+    # Reasoning text travels with the metadata; mask it before it leaves.
+    metadata = mask_reasoning_record(metadata)
     full = {**metadata, "content": content}
 
     if _json_wire_size(full) <= _HISTORY_WIRE_RECORD_MAX_BYTES:
