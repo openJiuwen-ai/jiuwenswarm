@@ -65,6 +65,12 @@
       }
     ]
   },
+  "advanced-daily-report": [
+    {
+      "digest": "2ee549098bbfb7d311189c5bc73e4e58da92edd144e78e70f7140742e9586afd",
+      "revision": "c00546704a147e0364155407a446d2f5a50cdf01"
+    }
+  ],
   "agent-creator": [
     {
       "digest": "294d0855ecd2dbb2f608e26e1f229fb8928467eacf0297766f7e2a505dbd84e7",
