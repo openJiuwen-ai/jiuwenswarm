@@ -4592,7 +4592,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // Frontend no longer surfaces scheduled proactive recommendation cards.
         if (isProactiveRecommendationPayload(payload)) return;
 
-        if (currentMode !== 'team' && (!goalStreamFinal || Boolean(content))) {
+        const canUpdateLastFinal = !goalStreamFinal || Boolean(content);
+        if (currentMode !== 'team' && canUpdateLastFinal && payload.evolution_followup !== true) {
           useChatStore.getState().setLastFinalReply(sessionId, content, getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId);
         }
 
@@ -4809,6 +4810,32 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               }
             }
           }
+        }
+
+        // 显式 final_mode="append"（如保底演进自检建议）必须新建独立气泡，
+        // 绝不覆写仍在流式中的主回答气泡或历史段落。
+        if (finalAction.type === 'append' && content) {
+          if (streamId) {
+            useChatStore.getState().updateMessage(sessionId, streamId, {
+              isStreaming: false,
+              completedAt: completedAtIso,
+              ...agentIdentityPatch,
+            });
+            useChatStore.getState().stopStreaming(sessionId);
+          }
+          const appendMsgId = prefixedMessageId('msg-final-');
+          useChatStore.getState().addMessage(sessionId, {
+            id: appendMsgId,
+            role: 'assistant',
+            content,
+            timestamp: completedAtIso,
+            completedAt: completedAtIso,
+            ...agentIdentityPatch,
+          });
+          if (!content.includes('MEDIA:')) {
+            handleTtsPlayback(sessionId, appendMsgId, content);
+          }
+          return;
         }
 
         // 未分段：合并进当前流。勿用 payload.timestamp 覆盖消息时间（会与 goal 完成卡抢序）；
