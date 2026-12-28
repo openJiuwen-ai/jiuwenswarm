@@ -2831,6 +2831,8 @@ def test_code_capability_specs_rail_and_tool_names(mode: str) -> None:
         registry.CODE_EXTRA_TOOLS,
         registry.CRON_TOOLS,
         registry.SEND_FILE,
+        registry.DOCUMENT_TOOLS,
+        registry.AGENT_EXTRA_TOOLS,
         registry.SESSION_MESSAGING_TOOLS,
     }
 
@@ -4536,10 +4538,14 @@ def test_document_tools_provider_returns_shared_readers() -> None:
     assert all(tool.card.stateless is True for tool in built)
 
 
+@pytest.mark.parametrize("mode", ["team", "code.team", "team.plan.code"])
 @pytest.mark.parametrize("role", ["leader", "teammate"])
-def test_team_roles_declare_document_and_extra_tool_providers(role: str) -> None:
+def test_team_roles_declare_document_and_extra_tool_providers(
+    mode: str,
+    role: str,
+) -> None:
     """Both leader and teammate specs include the two new tool providers."""
-    _, tool_specs = build_member_capability_specs({}, "team", role)
+    _, tool_specs = build_member_capability_specs({}, mode, role)
 
     names = {spec.type for spec in tool_specs}
     assert registry.DOCUMENT_TOOLS in names
