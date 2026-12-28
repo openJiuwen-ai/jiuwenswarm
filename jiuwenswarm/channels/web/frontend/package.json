@@ -49,7 +49,7 @@
     "test:agent-uninstall-confirm": "node scripts/test-agent-uninstall-confirm.mjs",
     "test:session-error-lifecycle": "node scripts/test-session-error-lifecycle.mjs",
     "test:office-addins": "node --test tests/officeAddins.test.mjs",
-    "test:application-presentation": "esbuild tests/fixtures/applicationPresentation.ts --bundle --packages=external --platform=node --format=esm --define:import.meta.env={} --outfile=node_modules/.cache/application-presentation/protocol.mjs && node --test tests/applicationPresentation.test.mjs tests/presentationTransitions.test.mjs tests/presentationOverlay.test.mjs tests/presentationStart.test.mjs",
+    "test:application-presentation": "esbuild tests/fixtures/applicationPresentation.ts --bundle --packages=external --platform=node --format=esm --define:import.meta.env={} --loader:.svg=dataurl --outfile=node_modules/.cache/application-presentation/protocol.mjs && node --test tests/applicationPresentation.test.mjs tests/presentationTransitions.test.mjs tests/presentationOverlay.test.mjs tests/presentationStart.test.mjs",
     "test:update-panel": "esbuild src/components/UpdatePanel/index.tsx --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/update-panel/index.mjs && node --test tests/updatePanel.test.mjs",
     "test:model-refresh": "esbuild src/features/settings/modules/models/useModelRefreshStatus.ts --bundle --packages=external --platform=node --format=esm --outdir=node_modules/.cache/model-refresh && node --test tests/modelRefreshStatus.test.mjs tests/modelRefreshUi.test.mjs",
     "test:models-group-default": "node --test tests/modelGroupsSettings.test.mjs",

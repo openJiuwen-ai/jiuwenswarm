@@ -3,7 +3,6 @@ import type { WebUIAdapterProps } from '../../types.ts';
 import { useTranslation } from 'react-i18next';
 import { presentationDeclaration } from '../../../presentation/declaration.ts';
 import { usePresentationHost } from '../../../presentation/hostContext.ts';
-import './WebUIApplicationSurface.css';
 
 export function WebUIApplicationSurface({ node, context }: WebUIAdapterProps) {
   const host = usePresentationHost();
