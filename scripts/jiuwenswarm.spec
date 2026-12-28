@@ -424,7 +424,7 @@ hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_s
     "websockets",
     # The extension loader opens extension.py from disk in frozen builds.
     *collect_submodules("jiuwenswarm.extensions.app_market"),
-    "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",
+    "jiuwenswarm.extensions.rea_setup.handlers",
     "jiuwenswarm.gateway.channel_manager.web.speech_handlers",
     "jiuwenswarm.gateway.channel_manager.web.updater_handlers",
     "jiuwenswarm.common.service_errors",

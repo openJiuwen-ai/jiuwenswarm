@@ -49,6 +49,14 @@ async def test_bind_web_channel_registers_rea_methods() -> None:
 
     ReaSetupApplicationPlugin().bind_web_channel(channel, services=None)
 
-    assert "rea.status.get" in channel.methods
-    assert "rea.base.install" in channel.methods
-    assert "rea.enhanced.install" in channel.methods
+    assert set(channel.methods) == {
+        "rea.status.get",
+        "rea.base.install",
+        "rea.enhanced.install",
+        "rea.setup.install",
+        "rea.setup.progress",
+        "rea.setup.cancel",
+        "rea.component.configure",
+        "rea.component.open",
+    }
+    assert channel.methods["rea.setup.install"] is channel.methods["rea.base.install"]

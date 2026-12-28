@@ -1134,7 +1134,7 @@ def register_rea_setup_handlers(channel: Any, services: Any = None) -> None:
         # Check and claim without an await in between so that concurrent
         # requests reusing the same queued job never start a second runner.
         # Keep this block await-free and on the event loop; the concurrency
-        # tests in tests/unit_tests/gateway/test_rea_setup_handlers_job_dedupe.py
+        # tests in tests/unit_tests/extensions/test_rea_setup_handlers_job_dedupe.py
         # fail if either is broken.
         if payload["status"] == "queued" and job_id not in _JOB_RUNNER_IDS:
             _JOB_RUNNER_IDS.add(job_id)
