@@ -561,6 +561,33 @@ for (const [name, read, payload, expected] of [
   });
 }
 
+test('system plugin lists and details use the same scoped avatar URL', async () => {
+  await withPluginClient(async (socket) => {
+    window.jiuwenDesktop = { apiBase: 'https://desktop.test/' };
+    window.location.search = '?user_id=demo%2B1';
+    const signed = '/file-api/download?token=test&inline=1';
+    const routed = signed + '&user_id=demo%2B1';
+    const remote = 'https://example.test/icon.png';
+    const listing = systemPluginApi.catalog('mine');
+    await turn();
+    socket.receive({
+      type: 'res',
+      id: socket.sent[0].id,
+      ok: true,
+      payload: { packages: [{ avatar: signed }, { avatar: remote }, { avatar: null }] },
+    });
+    const cards = await listing;
+    assert.deepEqual(
+      cards.map((card) => card.avatar),
+      ['https://desktop.test' + routed, remote, null],
+    );
+    const detail = systemPluginApi.show('pkg.one');
+    await turn();
+    socket.receive({ type: 'res', id: socket.sent[1].id, ok: true, payload: { package: { avatar: routed } } });
+    assert.equal((await detail).avatar, cards[0].avatar);
+  });
+});
+
 test('plugin reads retry at most once and preserve ordinary errors', async () => {
   await withPluginClient(async (socket, host) => {
     const pending = systemPluginApi.show('pkg.one');

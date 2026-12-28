@@ -5,7 +5,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 类型 / 编号 | spec / S_02 |
-| 最近修订 | 2026-12-21 |
+| 最近修订 | 2026-12-28 |
 | 所属模块 | `extensions_v2/management/adapter.py` |
 | 特性依据 | [F_09](../features/F_09_backend-management-requests.md)、[F_10](../features/F_10_management-failure-recovery.md)、[F_35](../features/F_35_system-plugin-recovery.md) |
 
@@ -141,10 +141,14 @@ Core 解析并校验 `package.domain`；`expose`、`display`、`ui`、`client` �
 | `name` | 否 | `{zh, en}`，卡片与详情页标题；缺省回退包 ID |
 | `description` | 否 | `{zh, en}`，卡片简介 |
 | `tags` | 否 | 双语文本数组，渲染为卡片标签 |
-| `avatar` | 否 | 包内相对路径，不超过 1 MB |
+| `avatar` | 否 | 包内相对路径。PNG、JPEG、WebP 最大 1 MiB，SVG 最大 64 KiB |
 | `details` | 否 | `{zh, en}` Markdown，详情页“内容详情” |
 | `events` | 否 | `[{name, description}]`，详情页“依赖事件” |
 | `category` | 否 | 分类标签；列表分类过滤与 facet 使用，缺省为空并归入“其他” |
+
+本地插件的列表与详情通过签名下载地址加载 PNG、JPEG 和 WebP 头像，SVG 以内联数据地址返回。
+每页内联 SVG 地址合计不超过 512 KiB，按展示顺序计入，未分页时按整份列表计算。
+文件超限或当前头像超过本页剩余额度时，`avatar` 为 `null`，界面显示默认头像。插件安装和列表条目数不受影响。
 
 界面文案统一使用 `{zh, en}` 对象，单语字符串按双语同值处理；声明与消费不再有其它文案来源。
 
