@@ -4298,9 +4298,10 @@ def _decode_text_for_redaction(rel: str, data: bytes) -> str | None:
     for bom, encoding in _TEXT_BOMS:
         if data.startswith(bom):
             try:
-                return data.decode(encoding)
-            except UnicodeDecodeError as exc:
-                raise ValueError(f"invalid text encoding: {rel}") from exc
+                text = data.decode(encoding)
+            except UnicodeDecodeError:
+                return None
+            return text if _text_looks_readable(text) else None
     if b"\x00" in data:
         return _decode_utf16_without_bom(data)
     if _has_control_bytes(data):

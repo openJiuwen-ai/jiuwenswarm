@@ -1391,6 +1391,14 @@ async def test_remote_hub_expert_zip_preview_lists_nested_previewable_files(
                     "api_key = sk-utf16-secret\nname = 演示".encode("utf-16"),
                 )
                 archive.writestr(
+                    f"{artifact.package_name}/tools/bom-binary.conf",
+                    b"\xff\xfe" + b"\x01\x00\x02\x00\x03\x00",
+                )
+                archive.writestr(
+                    f"{artifact.package_name}/tools/bom-surrogate.conf",
+                    b"\xff\xfe\x00\xd8\x61\x00",
+                )
+                archive.writestr(
                     f"{artifact.package_name}/__pycache__/ignored.pyc",
                     b"\x00\x01",
                 )
@@ -1427,6 +1435,12 @@ async def test_remote_hub_expert_zip_preview_lists_nested_previewable_files(
     utf16_download = await catalog.read_agent_template_file_with_hub(
         asset_id, "tools/utf16.conf", hub_port=hub, downloader=downloader
     )
+    bom_binary_download = await catalog.read_agent_template_file_with_hub(
+        asset_id, "tools/bom-binary.conf", hub_port=hub, downloader=downloader
+    )
+    bom_surrogate_download = await catalog.read_agent_template_file_with_hub(
+        asset_id, "tools/bom-surrogate.conf", hub_port=hub, downloader=downloader
+    )
 
     assert any(entry["path"] == "manifest.json" for entry in tree)
     assert not any("__pycache__" in entry["path"] for entry in tree)
@@ -1461,6 +1475,21 @@ async def test_remote_hub_expert_zip_preview_lists_nested_previewable_files(
         ).decode("utf-8")
         assert secret not in legacy_decoded
         assert "name = 演示" in legacy_decoded
+    for payload, raw in (
+        (
+            bom_binary_download,
+            b"\xff\xfe" + b"\x01\x00\x02\x00\x03\x00",
+        ),
+        (
+            bom_surrogate_download,
+            b"\xff\xfe\x00\xd8\x61\x00",
+        ),
+    ):
+        assert payload["content"] is None
+        assert payload["download_url"].startswith(
+            "data:application/octet-stream;base64,"
+        )
+        assert base64.b64decode(payload["download_url"].split(",", 1)[1]) == raw
     assert downloader.calls == 1
     assert not (
         extension_workspace / "plugins" / "agent_templates" / "hub_preview"
