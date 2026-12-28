@@ -52,6 +52,14 @@ def isolated_agent_dirs(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: sessions
     )
+    # ``session_metadata`` binds the reader at import time, so patching the
+    # ``paths`` symbol above does not reach it; without this the code under
+    # test resolves the real ``~/.jiuwenswarm`` sessions directory and every
+    # chat.send stats it on the default thread pool.
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_agent_sessions_dir",
+        lambda: sessions,
+    )
 
 
 def _chunk(request: AgentRequest, event_type: str, **payload: object):
@@ -1052,8 +1060,16 @@ async def test_awaitable_stream_factory_and_waiting_terminal_semantics(harness) 
     "source",
     ["ask_user_interrupt", "confirm_interrupt", "permission_interrupt"],
 )
-async def test_chat_send_question_answer_streams_before_resumed_turn_finishes(harness, source):
+async def test_chat_send_question_answer_streams_before_resumed_turn_finishes(
+    harness, source, monkeypatch
+):
     """The WebSocket/mobile compatibility entry must not collect the whole turn."""
+    # This case asserts first-chunk latency inside a 0.5s deadline, but the
+    # turn first awaits the equipment snapshot through ``asyncio.to_thread``.
+    # Once the default pool's 32 slots are queued, that hop alone measures
+    # seconds, so the deadline can trip on pool contention rather than on
+    # streaming semantics. Equipment restore is not what this case covers.
+    monkeypatch.setattr(harness.runtime, "_restore_chat_send_equipment", AsyncMock())
     await _seed_waiting(harness)
     finish = asyncio.Event()
     closed = []
