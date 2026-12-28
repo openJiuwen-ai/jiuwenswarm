@@ -406,3 +406,97 @@ class TestExportAgentEnvironEmptyValues:
     def test_none_tip_values_not_exported(self):
         exported = self._export_after_apply({"VISION_API_BASE": None})
         assert "VISION_API_BASE" not in exported
+
+
+class TestTrackBBaselineFallback:
+    """issue 5828: ingest pops mirrored Track-B keys out of os.environ into
+    the baseline while enterprise processes skip default-tip hydration
+    (should_hydrate_default_tip); the read-time baseline gap fallback —
+    gated on ``not should_hydrate_default_tip()`` — keeps them resolvable
+    in enterprise while local tip-delete semantics stay intact
+    (tip > baseline-gap[enterprise only] > os.environ)."""
+
+    def setup_method(self):
+        reset_local_env_state_for_tests()
+
+    def teardown_method(self):
+        reset_local_env_state_for_tests()
+        for key in ("EMBED_API_KEY", "EMBED_API_BASE", "EMBED_MODEL"):
+            os.environ.pop(key, None)
+
+    def _ingest_embed_env(self, monkeypatch=None) -> None:
+        from jiuwenswarm.common.local_env_config import ingest_bare_business_into_tip
+
+        if monkeypatch is not None:
+            # 企业态：跳过 default-tip 水合，baseline 只能经读时兜底可达
+            monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+        for key in ("EMBED_API_KEY", "EMBED_API_BASE", "EMBED_MODEL"):
+            os.environ[key] = f"{key.lower()}-value"
+        ingest_bare_business_into_tip()
+
+    def test_ingest_pops_env_into_baseline(self):
+        from jiuwenswarm.common.local_env_config import get_process_baseline
+
+        self._ingest_embed_env()
+        assert "EMBED_API_KEY" not in os.environ
+        baseline = get_process_baseline()
+        assert baseline["EMBED_API_KEY"] == "embed_api_key-value"
+        assert baseline["EMBED_API_BASE"] == "embed_api_base-value"
+        assert baseline["EMBED_MODEL"] == "embed_model-value"
+
+    def test_popped_key_resolves_from_baseline_enterprise(self, monkeypatch):
+        self._ingest_embed_env(monkeypatch)
+        assert get_local_config("EMBED_API_KEY") == "embed_api_key-value"
+
+    def test_local_delete_not_resurrected(self):
+        """本地模式水合覆盖 baseline；显式删除键后不得从 baseline 回读
+        （评审意见 #8 删除语义，_baseline_gap_lookup 门控保证）。"""
+        from jiuwenswarm.common.local_env_config import set_os_environ as _set
+
+        self._ingest_embed_env()  # 本地态：ingest 末尾水合 → tip 持有键
+        assert get_local_config("EMBED_API_KEY") == "embed_api_key-value"
+        set_os_environ("EMBED_API_KEY", None)
+        assert get_local_config("EMBED_API_KEY") is None
+
+    def test_read_env_if_set_enterprise_baseline(self, monkeypatch):
+        """read_env_if_set 与 get_local_config 同步：企业态下可用性判断
+        与取值对同一键结论一致（评审意见 #9）。"""
+        from jiuwenswarm.common.local_env_config import read_env_if_set
+
+        self._ingest_embed_env(monkeypatch)
+        assert read_env_if_set("EMBED_API_KEY") == "embed_api_key-value"
+
+    def test_read_env_if_set_local_delete_not_resurrected(self):
+        from jiuwenswarm.common.local_env_config import read_env_if_set
+
+        self._ingest_embed_env()
+        assert read_env_if_set("EMBED_API_KEY") == "embed_api_key-value"
+        set_os_environ("EMBED_API_KEY", None)
+        assert read_env_if_set("EMBED_API_KEY") is None
+
+    def test_tip_takes_precedence_over_baseline(self):
+        self._ingest_embed_env()
+        set_os_environ("EMBED_API_KEY", "managed-value")
+        assert get_local_config("EMBED_API_KEY") == "managed-value"
+
+    def test_empty_ingest_value_stays_missing(self):
+        from jiuwenswarm.common.local_env_config import ingest_bare_business_into_tip
+
+        os.environ["EMBED_API_KEY"] = ""
+        ingest_bare_business_into_tip()
+        assert "EMBED_API_KEY" not in os.environ
+        assert get_local_config("EMBED_API_KEY") is None
+
+    def test_overlay_seal_not_broken_by_baseline(self, monkeypatch):
+        from jiuwenswarm.common.local_env_config import (
+            bind_task_env_overlay,
+            reset_task_env_overlay,
+        )
+
+        self._ingest_embed_env(monkeypatch)
+        token = bind_task_env_overlay({})
+        try:
+            # sealed overlay miss = unset，不向 tip/baseline fallthrough
+            assert get_local_config("EMBED_API_KEY") is None
+        finally:
+            reset_task_env_overlay(token)

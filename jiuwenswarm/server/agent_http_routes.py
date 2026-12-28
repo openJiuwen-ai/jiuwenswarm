@@ -746,6 +746,31 @@ def build_fastapi_app(server: AgentHTTPServer) -> Any:
     return app
 
 
+def _memory_embedding_status() -> str:
+    """健康明细（非致命）：MemoryRail 所需 embedding 配置当前是否可解析。
+
+    判据与 interface_deep._build_memory_rail 对齐（共享
+    resolve_embed_config 两级实现：get_embed_config 不全时回读 config
+    的 embed 节，兼容旧键 embed_api_base；truthy 口径与 rail 一致）。
+    残余差异：适配器二级源为 self._startup_config_base，本探针以
+    get_config() 近似。只作明细字段，不翻转 ok 位，避免缺配置把
+    liveness 探针打成不健康引发重启风暴（issue 5828）。
+    """
+    try:
+        from jiuwenswarm.agents.harness.common.memory.config import (
+            resolve_embed_config,
+        )
+
+        embed = resolve_embed_config()
+        if isinstance(embed, dict) and all(
+            [embed.get("api_key"), embed.get("base_url"), embed.get("model")]
+        ):
+            return "ok"
+    except Exception as e:
+        logger.debug("[AgentHTTPRoutes] memory_embedding probe failed: %s", e)
+    return "missing"
+
+
 def _register_special_routes(
     app: Any, server: AgentHTTPServer, *, response_type=EventSourceResponse,
 ) -> None:
@@ -755,7 +780,12 @@ def _register_special_routes(
     async def health(request: Request) -> JSONResponse:  # noqa: ANN202
         request_id = request.headers.get("x-request-id") or new_request_id()
         return JSONResponse(
-            {"request_id": request_id, "ok": True, "data": {"status": "ready"}, "metadata": {}},
+            {
+                "request_id": request_id,
+                "ok": True,
+                "data": {"status": "ready", "memory_embedding": _memory_embedding_status()},
+                "metadata": {},
+            },
             headers={"X-Request-Id": request_id},
         )
 

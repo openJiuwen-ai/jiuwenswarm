@@ -6,8 +6,12 @@ Storage contract (acceptance)::
 - **Track B** (business / sync ``agents[].env``): tip/overlay only — never
   resident as bare keys or ``sid__aid__*`` namespaced keys in ``os.environ``.
 - **Process baseline**: ``.env`` / bare Track B ingested into
-  ``_process_baseline`` (shared). Readers do **not** fall through to baseline;
-  values reach tips only via hydrate (local) or sync gaps.
+  ``_process_baseline`` (shared). Tip readers do not fall through to the
+  baseline by default; values reach tips via hydrate (local) or sync gaps.
+  Exception (enterprise gap fallback): where default-tip hydration is
+  skipped (``should_hydrate_default_tip()`` false — enterprise),
+  ``get_local_config`` / ``read_env_if_set`` fall back to the baseline so
+  ingested bare keys (e.g. ``${EMBED_*}``, issue #5828) stay resolvable.
 - **Legal child exits**: ``export_agent_environ`` and skill credential injection.
 - **Authority**: ``sync_agents_configs`` replaces per-agent tip then gaps
   baseline keys absent from the raw ``agents[].env`` object; ``shared_env``
@@ -1178,12 +1182,40 @@ def _read_from_mapping(name: str, mapping: dict[str, Any], default: Any = None) 
     return default
 
 
-def get_local_config(name: str, default=None):
-    """Track-B reader: bound overlay (seal) → formula B tip → process env.
+def _baseline_gap_lookup(name: str) -> Any:
+    """Enterprise gap fallback: read ``name`` from the process baseline.
 
-    Falls back to ``os.environ`` for names not present in the tip (e.g. cold
-    start or non-Track-B keys) so ``${VAR}`` config substitution keeps working
-    for arbitrary process env vars; Track A keys are still refused.
+    Only active when default-tip hydration is skipped
+    (``should_hydrate_default_tip()`` false — enterprise): there the tip
+    never received baseline values, so bare keys ingested from env/``.env``
+    (popped out of ``os.environ``) would otherwise be unreadable and
+    ``${VAR}`` substitution would resolve empty (issue #5828). In local
+    mode hydration covers the baseline and this returns ``None``
+    unconditionally, keeping tip-delete semantics
+    (``set_os_environ(name, None)``) intact.
+    """
+    if should_hydrate_default_tip():
+        return None
+    if not _mapping_has_product_key(_process_baseline, name):
+        return None
+    return _read_from_mapping(name, _process_baseline, None)
+
+
+def get_local_config(name: str, default=None):
+    """Track-B reader: bound overlay (seal) → formula B tip → baseline gap → process env.
+
+    Falls back to the process baseline (enterprise gap fallback, see
+    :func:`_baseline_gap_lookup`) and then ``os.environ`` for names not
+    present in the tip (e.g. cold start or non-Track-B keys) so ``${VAR}``
+    config substitution keeps working for arbitrary process env vars; Track A
+    keys are still refused.
+
+    The baseline fallback exists because ingest pops mirrored Track-B keys
+    out of ``os.environ`` while enterprise processes skip default-tip hydration
+    (``should_hydrate_default_tip``); without it those keys (e.g. ``${EMBED_*}``)
+    would resolve to nothing in enterprise deployments (issue 5828). The
+    baseline only ever holds values the process was explicitly given (env /
+    .env ingest, Web/CLI persist), and the live tip above keeps precedence.
 
     ``JIUWENCLAW_*`` / ``JIUWENSWARM_*`` product aliases resolve interchangeably.
     """
@@ -1203,6 +1235,10 @@ def get_local_config(name: str, default=None):
     tip = effective_tip()
     if _mapping_has_product_key(tip, name):
         return _read_from_mapping(name, tip, default)
+
+    baseline_hit = _baseline_gap_lookup(name)
+    if baseline_hit is not None:
+        return baseline_hit
 
     for lookup in product_env_lookup_names(name):
         value = os.environ.get(lookup)
@@ -1252,7 +1288,10 @@ def read_env_if_set(name: str) -> str | None:
     """Return env value when *name* is explicitly set.
 
     Bound overlay (incl. ``{}``): only overlay; miss → ``None`` (seal).
-    Unbound: formula B tip only.
+    Unbound: formula B tip, then the enterprise gap fallback
+    (:func:`_baseline_gap_lookup` — baseline only where hydration is
+    skipped), mirroring :func:`get_local_config` so availability gates and
+    value readers agree for the same key (issue #5828 review).
     ``JIUWENCLAW_*`` / ``JIUWENSWARM_*`` aliases resolve interchangeably.
     """
     overlay = _task_env_overlay.get()
@@ -1278,6 +1317,10 @@ def read_env_if_set(name: str) -> str | None:
         if isinstance(value, str):
             return decrypt(lookup, value)
         return _stringify_env_value(value)
+
+    baseline_hit = _baseline_gap_lookup(name)
+    if baseline_hit is not None:
+        return str(baseline_hit)
     return None
 
 

@@ -691,6 +691,7 @@ from jiuwenswarm.agents.harness.common.memory.config import (
     clear_embed_config_db_cache,
     clear_memory_config_db_cache,
     get_embed_config,
+    resolve_embed_config,
     get_memory_mode,
     is_memory_enabled,
     is_proactive_memory,
@@ -9500,25 +9501,18 @@ class JiuWenSwarmDeepAdapter:
                 if isinstance(self._startup_config_base, dict)
                 else get_config()
             )
-            embed_config = get_embed_config()
-            has_api_key = embed_config.get("api_key") if isinstance(embed_config, dict) else None
-            has_base_url = embed_config.get("base_url") if isinstance(embed_config, dict) else None
-            has_model = embed_config.get("model") if isinstance(embed_config, dict) else None
+            embed_config = resolve_embed_config(config)
+            has_api_key = embed_config.get("api_key")
+            has_base_url = embed_config.get("base_url")
+            has_model = embed_config.get("model")
             if not all([has_api_key, has_base_url, has_model]):
-                embed_cfg = config.get("embed") if isinstance(config, dict) else None
-                embed_cfg = embed_cfg if isinstance(embed_cfg, dict) else {}
-                embed_config = {
-                    "api_key": embed_cfg.get("embed_api_key"),
-                    "base_url": embed_cfg.get("embed_base_url") or embed_cfg.get("embed_api_base"),
-                    "model": embed_cfg.get("embed_model"),
-                }
-                has_api_key = embed_config.get("api_key")
-                has_base_url = embed_config.get("base_url")
-                has_model = embed_config.get("model")
-            if not all([has_api_key, has_base_url, has_model]):
-                logger.warning(
+                logger.error(
                     "[JiuWenSwarmDeepAdapter] MemoryRail create failed: No available embedding config"
                 )
+                # 缺配置不再带 None 配置造 rail（rail None = 不注册，调用方
+                # 门控处理），避免紧随其后的 "create success" 误导运维
+                # （issue 5828）。
+                return None
             self._is_proactive_memory = is_proactive_memory(mode, config)
             memory_rail = MemoryRail(
                 embedding_config=EmbeddingConfig(
@@ -9530,7 +9524,7 @@ class JiuWenSwarmDeepAdapter:
             )
             logger.info("[JiuWenSwarmDeepAdapter] MemoryRail create success")
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] MemoryRail create failed: %s", exc)
+            logger.error("[JiuWenSwarmDeepAdapter] MemoryRail create failed: %s", exc)
             memory_rail = None
         return memory_rail
 
