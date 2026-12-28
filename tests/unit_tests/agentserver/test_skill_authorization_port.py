@@ -688,6 +688,7 @@ def _build_member_rail(baseline, channel="web", role="teammate"):
     return build_permission_interrupt({"permissions_config": baseline}, ctx)
 
 
+@pytest.mark.usefixtures("stores")
 @pytest.mark.parametrize("channel", ["web", "__cron__", "process_cli"])
 def test_enterprise_team_rail_assembly(enterprise_edition, baseline, channel):
     from jiuwenswarm.agents.harness.team.rails.team_skill_authorization_rail import TeamSkillAuthorizationRail
@@ -736,6 +737,7 @@ def test_team_build_failure_does_not_drop_member_policy(enterprise_edition, monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("stores")
 @pytest.mark.parametrize("fault", ["write", "ownership", "duplicate", "missing"])
 async def test_team_consume_failure_aborts_callback_chain(enterprise_edition, monkeypatch, baseline, fault):
     from openjiuwen.core.runner.callback.framework import AsyncCallbackFramework
