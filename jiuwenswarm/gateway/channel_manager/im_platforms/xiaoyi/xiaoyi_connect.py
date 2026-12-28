@@ -3805,6 +3805,10 @@ class XiaoyiChannel(BaseChannel):
         pending = self._pending_approvals.get(logical_session)
         if not pending:
             return None
+        if pending.get("mirrored_from_desktop"):
+            # 桌面发起的镜像 AskUser 由桌面端续跑，网关不拦截、不消费手机端
+            # 普通文本 / PermissionReply；否则残留条目会把后续普通消息吃掉。
+            return None
         if time.time() - float(pending.get("created_at", 0)) > _APPROVAL_EXPIRE_S:
             self._pending_approvals.pop(logical_session, None)
             logger.info(f"XiaoYi: 待答复审批已过期，按普通消息处理 session={logical_session}")
@@ -4036,6 +4040,16 @@ class XiaoyiChannel(BaseChannel):
         按单答案 ``[answer]`` 兼容既有调用点。``responder_device_id`` 为抢答设备
         标识（多端抢答场景），随 params 透传供审计/UI 展示"由指定设备完成选择"。
         """
+        if pending.get("mirrored_from_desktop"):
+            # 桌面发起的镜像 AskUser 由桌面端 applyRemoteInvokeRsp 续跑，
+            # 网关仅消费应答帧，不再按手机 task 发起 resume。
+            logger.info(
+                "XiaoYi: 桌面发起的镜像 AskUser 由桌面端 applyRemoteInvokeRsp 续跑，"
+                "网关仅消费应答帧，不再按手机 task 发起 resume session=%s request_id=%s",
+                logical_session,
+                pending.get("request_id"),
+            )
+            return
         pending_task_id = str(pending.get("task_id") or "")
         # 主投寻址跟随应答帧带回的 task_id：云端在 InvokeRsp 后只对应答帧
         # 链路做下发（2026-11-05 实测——挂原任务链手机完全收不到续跑内容，
@@ -4280,11 +4294,17 @@ class XiaoyiChannel(BaseChannel):
             for q in ask_user_command["payload"].get("questions") or []
             if isinstance(q, dict)
         ]
+        origin_request_id = str(meta.get("origin_request_id") or "").strip()
         self._pending_approvals[logical_session] = {
             "request_id": request_id,
             "source": str(payload.get("source") or "").strip()
             or "permission_interrupt",
-            "task_id": root or logical_session,
+            # 桌面镜像：task_id 存原桌面 run，而不是手机旧 root task
+            "task_id": origin_request_id or root or logical_session,
+            "origin_request_id": origin_request_id,
+            "origin_channel_id": str(
+                meta.get("origin_channel_id") or "desktop"
+            ).strip(),
             "created_at": time.time(),
             "model_name": self._session_model_names.get(logical_session, ""),
             "ask_user_tabs": True,
@@ -4555,6 +4575,16 @@ class XiaoyiChannel(BaseChannel):
         self, logical_session: str, pending: dict[str, Any]
     ) -> None:
         """超时的待答审批：终止挂起运行并收口两端卡片。"""
+        if pending.get("mirrored_from_desktop"):
+            # 镜像待答项 task_id 为桌面 run，网关无对应活跃任务；跳过取消/收口，
+            # 避免以桌面 run id 向手机下发虚假终态帧，由桌面端负责超时收口。
+            logger.info(
+                "XiaoYi: 镜像 AskUser 超时跳过网关取消，由桌面端收口 "
+                "session=%s request_id=%s",
+                logical_session,
+                pending.get("request_id"),
+            )
+            return
         session_id = str(pending.get("session_id") or "").strip()
         task_id = str(pending.get("task_id") or "").strip()
         if not session_id or not task_id:

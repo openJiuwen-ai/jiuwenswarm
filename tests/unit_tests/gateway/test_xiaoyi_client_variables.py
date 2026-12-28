@@ -1155,12 +1155,18 @@ async def test_register_mirrored_ask_user_populates_pending(cfg_file):
             "xiaoyi_conversation_id": "conv_desktop_x",
             "xiaoyi_root_session_id": "root-1",
             "im_sender_user_id": "ag",
+            "origin_request_id": "desktop-run-b",
+            "origin_channel_id": "desktop",
         }
         ch.register_mirrored_ask_user(payload, meta, "desktop_x")
         pending = ch._pending_approvals.get("conv_desktop_x")
         assert pending is not None
         assert pending["request_id"] == "call_mirror_1"
         assert pending["source"] == "ask_user_interrupt"
+        # 桌面镜像待答表存原始桌面 run，而不是手机旧 root task
+        assert pending["task_id"] == "desktop-run-b"
+        assert pending["origin_request_id"] == "desktop-run-b"
+        assert pending["origin_channel_id"] == "desktop"
         assert pending["question_ids"] == {
             "call_mirror_1": "这趟自驾你更想住哪类地方？"
         }
@@ -1172,8 +1178,8 @@ async def test_register_mirrored_ask_user_populates_pending(cfg_file):
 
 
 @pytest.mark.asyncio
-async def test_ask_user_mirror_capability_then_reply_routes_resume(cfg_file):
-    """桌面发起、手机作答：反向 RPC capability 登记 pending → 手机回包命中并 resume。"""
+async def test_ask_user_mirror_capability_skips_gateway_resume(cfg_file):
+    """桌面发起、手机作答：网关只消费应答帧，不按手机 task 发起 resume。"""
     from types import SimpleNamespace
 
     from jiuwenswarm.gateway.gateway_push.ask_user_mirror_reverse_rpc import (
@@ -1197,6 +1203,8 @@ async def test_ask_user_mirror_capability_then_reply_routes_resume(cfg_file):
                 "root_session_id": "root-1",
                 "agent_id": "ag",
                 "session_id": "desktop_x",
+                "origin_request_id": "desktop-run-b",
+                "origin_channel_id": "desktop",
                 "payload": {
                     "event_type": "chat.ask_user_question",
                     "request_id": "call_mirror_1",
@@ -1214,7 +1222,12 @@ async def test_ask_user_mirror_capability_then_reply_routes_resume(cfg_file):
                 },
             },
         )
-        # 手机回包：结构化应答 → 命中 pending → 路由 resume
+        pending = ch._pending_approvals.get("conv-1")
+        assert pending is not None
+        assert pending["task_id"] == "desktop-run-b"
+        assert pending["origin_request_id"] == "desktop-run-b"
+        assert pending["origin_channel_id"] == "desktop"
+        # 手机回包（应答帧 task 仍为手机旧任务 task-9）：只消费待答表，网关不自行 resume
         await ch._handle_message_stream(_build_invoke_rsp_msg({
             "user_cancel": False,
             "answers": [{
@@ -1223,17 +1236,74 @@ async def test_ask_user_mirror_capability_then_reply_routes_resume(cfg_file):
                 "custom_text": None,
             }],
         }, task="task-9"))
-        assert captured, "应路由 resume"
-        resume = captured[-1]
-        assert resume.req_method == ReqMethod.CHAT_SEND
-        assert resume.params["request_id"] == "call_mirror_1"
-        assert resume.params["answers"] == [
+        assert captured == [], "桌面发起的镜像 AskUser 不应由网关发起 resume"
+        assert ch._pending_approvals.get("conv-1") is None
+    finally:
+        _cleanup_tasks(ch)
+
+
+@pytest.mark.asyncio
+async def test_mirrored_ask_user_does_not_swallow_phone_text(cfg_file):
+    """残留的镜像待答项不应拦截/消费手机端后续普通文本消息。"""
+    captured, sent = [], []
+    ch = _make_channel(captured, sent)
+    try:
+        ch.register_mirrored_ask_user(
             {
-                "question": "这趟自驾你更想住哪类地方？",
-                "selected_options": ["特色民宿"],
-                "custom_input": "",
-            }
-        ]
+                "event_type": "chat.ask_user_question",
+                "request_id": "call_mirror_2",
+                "source": "ask_user_interrupt",
+                "questions": [
+                    {
+                        "question": "继续吗？",
+                        "tool_call_id": "call_mirror_2",
+                        "options": [{"label": "是"}, {"label": "否"}],
+                    }
+                ],
+            },
+            {
+                "xiaoyi_conversation_id": "conv-1",
+                "xiaoyi_root_session_id": "root-1",
+                "im_sender_user_id": "ag",
+                "origin_request_id": "desktop-run-b",
+                "origin_channel_id": "desktop",
+            },
+            "desktop_x",
+        )
+        await ch._handle_message_stream(
+            _build_stream_msg("手机端的新普通消息", task="task-phone")
+        )
+        assert captured, "镜像待答项不应吞掉手机普通文本消息"
+        assert captured[-1].req_method == ReqMethod.CHAT_SEND
+        assert captured[-1].params.get("query", "").startswith("手机端的新普通消息")
+        assert "conv-1" in ch._pending_approvals
+    finally:
+        _cleanup_tasks(ch)
+
+
+@pytest.mark.asyncio
+async def test_mirrored_ask_user_timeout_skips_gateway_cancel(cfg_file):
+    """镜像待答项超时不由网关取消/收口，避免以桌面 run id 下发虚假终态帧。"""
+    captured, sent = [], []
+    ch = _make_channel(captured, sent)
+    try:
+        pending = {
+            "request_id": "call_mirror_3",
+            "source": "ask_user_interrupt",
+            "task_id": "desktop-run-b",
+            "origin_request_id": "desktop-run-b",
+            "origin_channel_id": "desktop",
+            "created_at": time.time() - 3 * 60,
+            "session_id": "top-1",
+            "agent_id": "ag",
+            "device_id": "dev",
+            "push_id": "push",
+            "ask_user_tabs": True,
+            "mirrored_from_desktop": True,
+        }
+        await ch._cancel_timed_out_ask_user("conv-1", pending)
+        assert captured == []
+        assert sent == []
     finally:
         _cleanup_tasks(ch)
 

@@ -64,6 +64,12 @@ class AskUserMirrorCapability:
                 data.get("root_session_id") or ""
             ).strip(),
             "im_sender_user_id": str(data.get("agent_id") or "").strip(),
+            "origin_request_id": str(
+                data.get("origin_request_id") or ""
+            ).strip(),
+            "origin_channel_id": str(
+                data.get("origin_channel_id") or ""
+            ).strip(),
         }
         session_id = str(data.get("session_id") or "").strip()
         registered = 0
