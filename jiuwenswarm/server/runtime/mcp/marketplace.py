@@ -54,7 +54,6 @@ from jiuwenswarm.server.runtime.marketplace.hub_asset_port import (
 from jiuwenswarm.server.runtime.marketplace.listing import (
     CATEGORY_ID_TO_LABEL,
     CatalogResult,
-    normalize_source,
     normalize_timestamp,
 )
 from jiuwenswarm.server.runtime.marketplace.hub_install_state import (
@@ -1121,6 +1120,15 @@ def import_local_mcp(path: str) -> dict[str, str]:
     return {"id": package_id, "package_name": package_id}
 
 
+def _notify_asset_scan_operation() -> None:
+    try:
+        from jiuwenswarm.common.asset_scan import schedule_asset_scan_reconcile
+
+        schedule_asset_scan_reconcile("operation")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def _resolve_hub_asset_id_by_package_name(
     port: HubAssetPort, package_name: str
 ) -> str:
@@ -1610,6 +1618,7 @@ async def install_hub_mcp(
         downloader=downloader,
         source_id=source_id,
     )
+    _notify_asset_scan_operation()
     return {
         "id": asset,
         "name": result.package_id,
