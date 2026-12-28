@@ -77,6 +77,7 @@ from jiuwenswarm.common.chat_final import (
     reasoning_only_empty_reply_fallback_text,
     turn_stalled_fallback_text,
 )
+from jiuwenswarm.common.tool_activity import prune_tool_activity
 from jiuwenswarm.server.runtime.agent_adapter.turn_stall_guard import TurnStallGuard
 from jiuwenswarm.server.utils.stream_utils import (
     MODEL_EMPTY_RESPONSE_CODE,
@@ -4247,6 +4248,8 @@ class JiuWenSwarm:
         # 合入顺序须 relay-claw 先行，否则累积的 <a2ui 前半 + probe 污染无法清洗。
         a2ui_probe_enabled = is_a2ui_probe_channel(cid)
         _yielded_from_queue = 0
+        # DeepResearch 旁路心跳修剪节流:poll 每 0.1s 一轮,约 60s 修剪一次。
+        _tool_activity_prune_ticks = 0
         logger.info(
             "[JiuWenSwarm] consumer loop starting: request_id=%s is_team=%s is_first=%s",
             rid, is_team_mode, is_team_first_request,
@@ -4277,17 +4280,34 @@ class JiuWenSwarm:
                 delegation_timeout = 7200.0
             if delegation_timeout < tool_stall_timeout:
                 delegation_timeout = tool_stall_timeout
+            try:
+                long_tool_timeout = float(
+                    _stall_policy.get("long_tool_timeout_seconds", 1800.0)
+                )
+            except (TypeError, ValueError):
+                long_tool_timeout = 1800.0
+            # 注意:long_tool 是"静默阈值"(由工具产物心跳续期),与 tool_timeout
+            # 无大小序约束——运维可把它配得比普通工具阈值更小,心跳保证不会误杀。
+            try:
+                tool_activity_window = float(
+                    _stall_policy.get("tool_activity_window_seconds", 300.0)
+                )
+            except (TypeError, ValueError):
+                tool_activity_window = 300.0
             if stall_timeout <= 0:
                 stall_enabled = False
         except Exception:
             stall_enabled, stall_timeout, tool_stall_timeout = True, 600.0, 1800.0
             delegation_timeout = 7200.0
+            long_tool_timeout = 1800.0
+            tool_activity_window = 300.0
         # 未闭合工具调用按集合记：并行批里快工具先返回，不能让仍在跑的长
         # 工具跟着退回回合阈值（见 turn_stall_guard）。
         guard = TurnStallGuard(
             stall_timeout=stall_timeout,
             tool_timeout=tool_stall_timeout,
             delegation_timeout=delegation_timeout,
+            long_tool_timeout=long_tool_timeout,
         )
 
         async def _recover_missing_final() -> AgentResponseChunk | None:
@@ -4305,58 +4325,72 @@ class JiuWenSwarm:
 
         try:
             while not stream_done.is_set() or not stream_queue.empty():
+                # DeepResearch 产物静默判定:每次迭代执行,不依赖队列是否静默——
+                # 父流有帧(processing_status/镜像/tool_update)但工具无产物超过
+                # long_tool_timeout 时仍能触发 TurnStalled(评审 2026-12-28)。
+                # 判定语义见 turn_stall_guard.stall_judgment_elapsed:
+                # DeepResearch 在飞按产物心跳计(父流帧不参与),其余按帧时间。
+                effective_stall_timeout = guard.effective_timeout()
+                stall_armed = guard.stall_armed(enabled=stall_enabled)
+                stall_elapsed = guard.stall_judgment_elapsed(
+                    activity_window=tool_activity_window
+                )
+                _tool_activity_prune_ticks += 1
+                if _tool_activity_prune_ticks >= 600:
+                    prune_tool_activity()
+                    _tool_activity_prune_ticks = 0
+                # HITL 等人工输入期间不计时；同步委派期间改用更长的
+                # delegation_timeout（子调用自身 completion_timeout 兜底）。
+                if (
+                    stall_armed
+                    and not stream_done.is_set()
+                    and stall_elapsed >= effective_stall_timeout
+                ):
+                    logger.error(
+                        "[JiuWenSwarm] turn stalled %.1fs without progress "
+                        "(hitl_waiting=%s tool_in_flight=%s stall_elapsed=%.1fs); "
+                        "cancelling producer: request_id=%s",
+                        effective_stall_timeout,
+                        guard.hitl_waiting,
+                        guard.tool_in_flight,
+                        stall_elapsed,
+                        rid,
+                    )
+                    stream_task.cancel()
+                    # error 终态后不会再有 chat.final 合并落库，先把已流出
+                    # 正文持久化，避免刷新/IM 恢复时半截正文消失。
+                    await _persist_pending_final_text()
+                    stall_error = turn_stalled_fallback_text(
+                        str(get_config().get("preferred_language", "zh"))
+                    )
+                    self._append_history_record(
+                        request=request,
+                        session_id=session_id,
+                        request_id=rid,
+                        channel_id=cid,
+                        role="assistant",
+                        event_type="chat.error",
+                        content=stall_error,
+                        timestamp=time.time(),
+                        mode=request.params.get("mode", "unknown"),
+                        extra={"error_type": "TurnStalled"},
+                    )
+                    stall_payload = build_chat_error_event(
+                        {"code": "turn_stalled"},
+                        stall_error,
+                    )
+                    stall_payload["error_type"] = "TurnStalled"
+                    yield AgentResponseChunk(
+                        request_id=rid,
+                        channel_id=cid,
+                        payload=stall_payload,
+                        is_complete=False,
+                    )
+                    break
+
                 try:
                     item = await asyncio.wait_for(stream_queue.get(), timeout=0.1)
                 except asyncio.TimeoutError:
-                    effective_stall_timeout = guard.effective_timeout()
-                    # HITL 等人工输入期间不计时；同步委派期间改用更长的
-                    # delegation_timeout（子调用自身 completion_timeout 兜底）。
-                    stall_armed = guard.stall_armed(enabled=stall_enabled)
-                    if (
-                        stall_armed
-                        and not stream_done.is_set()
-                        and guard.elapsed() >= effective_stall_timeout
-                    ):
-                        logger.error(
-                            "[JiuWenSwarm] turn stalled %.1fs without progress "
-                            "(hitl_waiting=%s tool_in_flight=%s); "
-                            "cancelling producer: request_id=%s",
-                            effective_stall_timeout,
-                            guard.hitl_waiting,
-                            guard.tool_in_flight,
-                            rid,
-                        )
-                        stream_task.cancel()
-                        # error 终态后不会再有 chat.final 合并落库，先把已流出
-                        # 正文持久化，避免刷新/IM 恢复时半截正文消失。
-                        await _persist_pending_final_text()
-                        stall_error = turn_stalled_fallback_text(
-                            str(get_config().get("preferred_language", "zh"))
-                        )
-                        self._append_history_record(
-                            request=request,
-                            session_id=session_id,
-                            request_id=rid,
-                            channel_id=cid,
-                            role="assistant",
-                            event_type="chat.error",
-                            content=stall_error,
-                            timestamp=time.time(),
-                            mode=request.params.get("mode", "unknown"),
-                            extra={"error_type": "TurnStalled"},
-                        )
-                        stall_payload = build_chat_error_event(
-                            {"code": "turn_stalled"},
-                            stall_error,
-                        )
-                        stall_payload["error_type"] = "TurnStalled"
-                        yield AgentResponseChunk(
-                            request_id=rid,
-                            channel_id=cid,
-                            payload=stall_payload,
-                            is_complete=False,
-                        )
-                        break
                     continue
 
                 event_type, data = item

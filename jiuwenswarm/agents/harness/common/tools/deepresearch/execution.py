@@ -89,6 +89,10 @@ class DeepResearchExecutionContext:
     mcp_servers: list[dict[str, Any]] | None = field(default=None, repr=False)
     mcp_context_provider: Callable[[], Any] | None = field(default=None, repr=False)
     load_state: Callable[[], dict[str, Any] | None] | None = None
+    # 本轮工具调用的帧原始 id（ctx.inputs.tool_call.id 在 rail 重写前的值）。
+    # bridge/alias 场景与 tool_call_id（去别名后的 workflow_id）不同：产物心跳
+    # 按双键写入（见 common.tool_activity），保证看门狗按帧键查询必命中。
+    frame_tool_call_id: str = ""
 
 
 _execution_context: ContextVar[DeepResearchExecutionContext | None] = ContextVar(
@@ -99,6 +103,7 @@ _execution_context: ContextVar[DeepResearchExecutionContext | None] = ContextVar
 def bind_deepresearch_execution_context(
     *,
     tool_call_id: str,
+    frame_tool_call_id: str = "",
     state: dict[str, Any] | None,
     user_input: Any,
     model: Any,
@@ -117,6 +122,7 @@ def bind_deepresearch_execution_context(
     return _execution_context.set(
         DeepResearchExecutionContext(
             tool_call_id=tool_call_id,
+            frame_tool_call_id=frame_tool_call_id.strip(),
             state=dict(state) if isinstance(state, dict) else None,
             user_input=user_input,
             model=model,
@@ -643,6 +649,12 @@ async def _call_sdk(
         kwargs["_mcp_servers"] = [server for server in current or [] if source_identity(server) in identities] or None
     if kwargs.get("_mcp_servers") is None:
         kwargs.pop("_mcp_servers", None)
+    # 私有通道下传 tool_call_id(与 _materials_reference 同款,不进 LLM 工具签名):
+    # 工具侧按它写 common.tool_activity 产物心跳,turn stall 看门狗据此续期
+    # DeepResearch 静默阈值。双键下传:workflow_id(执行态键)+帧原始 id
+    # (bridge/alias 场景两者不同,见 DeepResearchExecutionContext.frame_tool_call_id)。
+    kwargs["_tool_call_id"] = str(context.tool_call_id or "")
+    kwargs["_frame_tool_call_id"] = str(getattr(context, "frame_tool_call_id", "") or "")
     started = time.monotonic()
     outcome_status = "exception"
     try:

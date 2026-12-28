@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import logging
+import os
 from typing import Any
 from jiuwenswarm.server.runtime.agent_adapter.abort_marker_scrub import scrub_abort_markers
 from jiuwenswarm.server.runtime.agent_adapter.refusal_text_scrub import is_refusal_scrub_control
@@ -35,6 +36,38 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.pure_helpers import (
 )
 
 logger = logging.getLogger(__name__)
+
+# relay-claw 的 inflight 看门狗契约:工具帧 payload 上声明的 timeout_seconds
+# 优先于其按工具名的默认预算(relayclaw-stall-inflight.ts resolveTimeoutChainMs,
+# "声明了更长的 timeout 时仍以声明值为准")。DeepResearch 整条 workflow 跑在
+# 一次工具调用里(实测健康完整版 17~29 分钟,问题单 2026-12-25 第 3 次尝试
+# 29 分 17 秒产出报告),声明 90min 总时长硬顶;挂起检测由 jiuwenswarm 看门狗
+# 的静默阈值 + 产物心跳(common.tool_activity)负责,不走这里的总时长。
+_DEEPRESEARCH_FRAME_TOOL_NAMES = frozenset(
+    {"deepresearch_execute", "deepresearch_stream"}
+)
+_DEEPRESEARCH_FRAME_BUDGET_S = 5400
+
+
+def _declared_tool_budget_s(tool_info: Any) -> int | None:
+    """返回该工具帧应声明的预算秒数;非 DeepResearch 工具返回 ``None``。
+
+    env ``JIUWEN_DEEPRESEARCH_FRAME_BUDGET_S`` 可覆写;设为 <=0 时不下发声明
+    (回滚开关,relay 回落到其 30min 默认预算)。
+    """
+    tool_name = ""
+    if isinstance(tool_info, dict):
+        tool_name = str(tool_info.get("name") or tool_info.get("tool_name") or "")
+    if tool_name not in _DEEPRESEARCH_FRAME_TOOL_NAMES:
+        return None
+    raw = os.environ.get("JIUWEN_DEEPRESEARCH_FRAME_BUDGET_S", "").strip()
+    if not raw:
+        return _DEEPRESEARCH_FRAME_BUDGET_S
+    try:
+        value = int(raw)
+    except ValueError:
+        return _DEEPRESEARCH_FRAME_BUDGET_S
+    return value if value > 0 else None
 
 
 def _propagate_stream_source_id(
@@ -626,6 +659,13 @@ def _parse_stream_chunk(
                 )
                 # 只透传 stream_source_id：tool 帧带 task_id 会让前端
                 # 按它开一个假的 taskRuns 段，且 reasoning 帧与 tool 帧被拆开。
+                frame: dict[str, Any] = {
+                    "event_type": "chat.tool_call",
+                    "tool_call": tool_info,
+                }
+                declared_budget = _declared_tool_budget_s(tool_info)
+                if declared_budget is not None:
+                    frame["timeout_seconds"] = declared_budget
                 return _propagate_stream_source_id(
                     {
                         key: payload[key]
@@ -634,7 +674,7 @@ def _parse_stream_chunk(
                     }
                     if isinstance(payload, dict)
                     else {},
-                    {"event_type": "chat.tool_call", "tool_call": tool_info},
+                    frame,
                 )
 
             if chunk_type == "tool_update":
@@ -647,6 +687,10 @@ def _parse_stream_chunk(
                     )
                 else:
                     update_payload = {"content": str(payload)}
+                frame = {"event_type": "chat.tool_update", **update_payload}
+                declared_budget = _declared_tool_budget_s(update_payload)
+                if declared_budget is not None and "timeout_seconds" not in frame:
+                    frame["timeout_seconds"] = declared_budget
                 return _propagate_stream_source_id(
                     {
                         key: payload[key]
@@ -655,7 +699,7 @@ def _parse_stream_chunk(
                     }
                     if isinstance(payload, dict)
                     else {},
-                    {"event_type": "chat.tool_update", **update_payload},
+                    frame,
                 )
 
             if chunk_type == "tool_result":

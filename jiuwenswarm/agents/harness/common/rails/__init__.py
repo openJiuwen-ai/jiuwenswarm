@@ -24,6 +24,9 @@ from jiuwenswarm.agents.harness.team.rails.team_member_skill_toolkit_rail import
 )
 from jiuwenswarm.agents.harness.common.rails.ask_user_rail import StructuredAskUserRail
 from jiuwenswarm.agents.harness.common.rails.multimodal_image_rail import MultimodalImageRail
+from jiuwenswarm.agents.harness.common.rails.sensitive_text_recovery_rail import (
+    SensitiveTextRecoveryRail,
+)
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
 from jiuwenswarm.agents.harness.common.rails.task_execution_rail import TaskExecutionRail
 from jiuwenswarm.agents.harness.common.rails.context_overflow_recovery_rail import ContextOverflowRecoveryRail
@@ -39,6 +42,7 @@ __all__ = [
     "JiuSwarmStreamEventRail",
     "TaskExecutionRail",
     "MultimodalImageRail",
+    "SensitiveTextRecoveryRail",
     "PermissionInterruptRail",
     "AvatarPromptRail",
     "ProjectMemoryRail",
