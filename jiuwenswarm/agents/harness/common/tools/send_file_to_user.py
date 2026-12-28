@@ -264,6 +264,12 @@ class SendFileToolkit:
         """Localize a send_file catalog string with the cached UI language."""
         return t(message_id, language=self._language, **params)
 
+    def _blocked_path_notice(self, blocked_files: list[str]) -> list[str]:
+        """Describe the files that were refused because of where they point."""
+        if not blocked_files:
+            return []
+        return [self._t("tools.send_file.blocked_path"), *(f"  - {path}" for path in blocked_files)]
+
     def update_runtime_context(
         self,
         *,
@@ -550,6 +556,23 @@ class SendFileToolkit:
                         file_path,
                     )
 
+        from jiuwenswarm.agents.harness.common.tools.web_file_download import (
+            rejection_reason_for_deliverable,
+        )
+
+        blocked_files: list[str] = []
+        deliverable_files: list[str] = []
+        for file_path in valid_files:
+            # A link or a system file must not reach the user through a delivery,
+            # whichever branch above accepted the path.
+            reason = rejection_reason_for_deliverable(file_path)
+            if reason:
+                blocked_files.append(file_path)
+                logger.warning("[SendFileToolkit] 文件不予发送 path=%s reason=%s", file_path, reason)
+            else:
+                deliverable_files.append(file_path)
+        valid_files = deliverable_files
+
         source_files = list(valid_files)
         materialized_files: list[str] = []
         for fp in valid_files:
@@ -584,9 +607,12 @@ class SendFileToolkit:
                 authorized_delivered_paths.add(normalized_path)
 
         if not valid_files:
-            msg_parts = [self._t("tools.send_file.all_missing")]
+            # "All missing" would be misleading when files exist but were refused.
+            missing_header = "tools.send_file.missing" if blocked_files else "tools.send_file.all_missing"
+            msg_parts = [self._t(missing_header)] if missing_files else []
             for mf in missing_files:
                 msg_parts.append(f"  - {mf}")
+            msg_parts += self._blocked_path_notice(blocked_files)
             return "\n".join(msg_parts)
 
         valid_files, skipped_files = _partition_sent_files(
@@ -609,6 +635,7 @@ class SendFileToolkit:
                 msg_parts.append(self._t("tools.send_file.missing"))
                 for mf in missing_files:
                     msg_parts.append(f"  - {mf}")
+            msg_parts += self._blocked_path_notice(blocked_files)
             if not msg_parts:
                 msg_parts.append(self._t("tools.send_file.none"))
             return "\n".join(msg_parts)
@@ -762,6 +789,7 @@ class SendFileToolkit:
                 result_parts.append(self._t("tools.send_file.missing"))
                 for mf in missing_files:
                     result_parts.append(f"  - {mf}")
+            result_parts += self._blocked_path_notice(blocked_files)
             return "\n".join(result_parts)
         except Exception as exc:
             if enterprise_delivery:

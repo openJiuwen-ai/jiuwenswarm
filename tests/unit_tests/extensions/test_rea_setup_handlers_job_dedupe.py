@@ -16,7 +16,7 @@ if importlib.util.find_spec("jiuwenswarm.common.rea_setup") is None:
         allow_module_level=True,
     )
 
-from jiuwenswarm.gateway.channel_manager.web import rea_setup_handlers as mod
+from jiuwenswarm.extensions.rea_setup import handlers as mod
 
 
 class _FakeChannel:

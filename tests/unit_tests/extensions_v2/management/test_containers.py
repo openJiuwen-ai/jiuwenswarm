@@ -34,7 +34,7 @@ from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ExtensionInstallState,
 )
 
-from .support import METADATA_EXTENSION, archive_package, make_bus, wait_for_state, write_package
+from .support import EMPTY_EXTENSION, METADATA_EXTENSION, archive_package, make_bus, wait_for_state, write_package
 
 
 @pytest.fixture(autouse=True)
@@ -738,6 +738,194 @@ async def test_single_package_batch_stages_a_cross_domain_cycle(
     assert not (manager.install_dir / "demo.b").exists()
     issue = (await manager.conflict_snapshot())[0]
     assert set(issue["options"]) == {"demo.a", "demo.b"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remove", [False, True])
+async def test_resolve_cross_host_cycle_in_one_staged_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remove: bool,
+) -> None:
+    _prepare_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    try:
+        await manager.load_installed()
+        first = _write_member(
+            tmp_path / "a", "demo.a", "agentserver", requires=[("demo.b", ">=1.0.0")],
+        )
+        second = _write_member(
+            tmp_path / "b", "demo.b", "gateway", requires=[("demo.a", ">=1.0.0")],
+        )
+        outcomes = await containers.install_sources(manager, store, [first, second], origin="user")
+        group, = await manager.grouped_conflicts()
+        assert group["options"] == ["demo.a", "demo.b"]
+        await manager.resolve_cycle(group["id"], ["demo.b"] if remove else [])
+        assert not await manager.conflict_snapshot()
+        assert not manager.active_packages() and not store.get("demo.a").enabled
+        if remove:
+            assert not store.get("demo.b")
+            assert outcomes[1].conflict_operation_id in manager.cancelled_conflict_operations()
+        else:
+            assert not store.get("demo.b").enabled
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remove", [False, True])
+async def test_cycle_in_one_bundle_only_removes_the_container_on_explicit_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remove: bool,
+) -> None:
+    _prepare_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    source = _build_bundle_with_members(tmp_path / "bundle", "1.0.0", [
+        ("demo.a", [("demo.b", ">=1.0.0")]), ("demo.b", [("demo.a", ">=1.0.0")]), ("demo.ok", None),
+    ])
+    try:
+        await manager.load_installed()
+        outcomes = await containers.install_sources(manager, store, [source], origin="user")
+        group, = await manager.grouped_conflicts()
+        assert group["options"] == ["demo.a", "demo.b"]
+        assert group["bundles"]["demo.a"] == group["bundles"]["demo.b"]
+        await manager.resolve_cycle(group["id"], ["demo.b"] if remove else [])
+        assert not await manager.conflict_snapshot()
+        if remove:
+            assert not store.get_bundle("demo.bundle")
+            assert outcomes[0].conflict_operation_id in manager.cancelled_conflict_operations()
+        else:
+            assert {item.package_id for item in manager.active_packages()} == {"demo.ok"}
+            for key in group["options"]:
+                assert not store.get_bundle_member("demo.bundle", "1.0.0", key).enabled
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remove", [False, True])
+async def test_startup_cycle_across_hosts_keeps_unrelated_plugins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remove: bool,
+) -> None:
+    for key, domain, peer in (("a", "agentserver", "b"), ("b", "gateway", "a"), ("panel", "agentserver", "a")):
+        _write_member(
+            tmp_path / "store" / key / "1.0.0", key, domain, requires=[(peer, ">=1.0.0")],
+        )
+    _write_member(tmp_path / "store" / "ok" / "1.0.0", "ok", "agentserver")
+    _prepare_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    try:
+        await manager.load_installed()
+        group, = await manager.grouped_conflicts()
+        assert group["options"] == ["a", "b", "panel"]
+        await manager.resolve_cycle(group["id"], ["b"] if remove else [])
+        assert not manager.startup_pending and not await manager.conflict_snapshot()
+        assert {item.package_id for item in manager.active_packages()} == {"ok"}
+        assert store.get("b").status == ("uninstalling" if remove else "disabled")
+        assert not store.get("panel").enabled and not store.get("a").enabled
+    finally:
+        await manager.shutdown()
+
+
+def _prepare_gateway_cycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, keep_running: bool,
+) -> ExtensionInstallState:
+    """Only b@2 depends on a. The original b@1 can run independently."""
+    install = tmp_path / "store"
+    _write_member(install / "a" / "1.0.0", "a", "agentserver", requires=[("b", ">=2.0.0")])
+    older = _write_member(install / "b" / "1.0.0", "b", "gateway")
+    newer = _write_member(
+        install / "b" / "2.0.0", "b", "gateway", requires=[("a", ">=1.0.0")], version="2.0.0",
+    )
+    for root in (older, newer):
+        (root / "extension.py").write_text(EMPTY_EXTENSION, encoding="utf-8")
+    _prepare_workspace(tmp_path, monkeypatch)
+    store = ExtensionInstallState.for_install_dir(install)
+    store.switch_active_instance(ActiveInstance("b", "1.0.0", "standalone"))
+    if keep_running:
+        store.mark("a", version="1.0.0", active=False, enabled=False, status="disabled")
+        store.mark("b", version="2.0.0", active=False, enabled=False, status="disabled")
+    else:
+        store.switch_active_instance(ActiveInstance("b", "2.0.0", "standalone"))
+    _prepare_workspace(tmp_path, monkeypatch)
+    return store
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remove", [False, True], ids=["disable", "uninstall"])
+@pytest.mark.parametrize("keep_running", [False, True], ids=["startup", "switch"])
+async def test_gateway_cycle_only_keeps_the_older_version_if_already_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remove: bool, keep_running: bool,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from agent_gateway.extensions_v2.config import GatewayExtensionConfig
+    from agent_gateway.extensions_v2.runtime import GatewayRuntime
+
+    monkeypatch.setattr("agent_gateway.common.paths.get_user_workspace_dir", lambda: tmp_path)
+    store = _prepare_gateway_cycle(tmp_path, monkeypatch, keep_running=keep_running)
+    manager = await _manager(tmp_path, monkeypatch)
+    config = GatewayExtensionConfig(
+        install_dir=manager.install_dir, report_path=tmp_path / "report.yaml", recovery_data_dir=tmp_path,
+        data_dir=tmp_path / "gateway",
+    )
+    runtime = GatewayRuntime(channel=SimpleNamespace(broadcast_event=AsyncMock()), config=config)
+    try:
+        await manager.load_installed()
+        await runtime.start()
+        original = runtime.active_record("b")
+        if keep_running:
+            assert original is not None and original.version == "1.0.0"
+            assert await manager.preflight_enable("b", "2.0.0", "gateway")
+        else:
+            standby = store.get("b", "1.0.0")
+            assert standby is not None and standby.enabled and standby.status == "standby"
+            assert original is None
+        group, = await manager.grouped_conflicts()
+        assert group["options"] == (["b"] if keep_running else ["a", "b"])
+        await manager.resolve_cycle(group["id"], ["b"] if remove else [])
+        await runtime.packages.conflict_snapshot()
+        await manager.conflict_snapshot()
+        await runtime.sync_container_members(schedule=False)
+        assert not runtime.packages.startup_pending and not manager.startup_pending
+        assert runtime.active_record("b") == original
+        previous = store.get("b", "1.0.0")
+        assert previous is not None and previous.enabled is keep_running
+        assert previous.status == ("active" if keep_running else "disabled")
+        assert (manager.install_dir / "b" / "1.0.0").is_dir()
+        assert (manager.install_dir / "b" / "2.0.0").exists() is not remove
+    finally:
+        await runtime.shutdown()
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_gateway_handover_preserves_the_standalone_uninstall_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    try:
+        standalone = _write_member(tmp_path / "standalone", "demo.top", "gateway")
+        await containers.install_sources(manager, store, [standalone], origin="user")
+        _simulate_gateway(store, "demo.top")
+        bundle = _build_bundle_version(tmp_path / "bundle", "1.0.0")
+        await containers.install_sources(manager, store, [bundle], origin="user")
+        member = _member(store, "demo.bundle", "1.0.0", "demo.top")
+        assert member is not None and member.status == "standby"
+
+        response = await PackageManagementAdapter().handle(
+            _request(ReqMethod.EXTENSIONS_V2_UNINSTALL, {"package_id": "demo.top", "version": "1.0.0"})
+        )
+
+        assert response.ok
+        claim = store.active_instance("demo.top")
+        assert claim is not None and claim.kind == "bundle" and claim.version == "1.0.0"
+        removed = store.get("demo.top", "1.0.0")
+        assert removed is not None and removed.status == "uninstalling"
+    finally:
+        await manager.shutdown()
 
 
 @pytest.mark.asyncio

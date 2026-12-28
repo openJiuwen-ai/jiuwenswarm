@@ -178,6 +178,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261215_2007_remote-image-reference](jiuwenswarm/agents/harness/common/prompt/B_20261215_2007_remote-image-reference.md) | B | 保留用户消息中的远程图片引用 | zhongxiaotian | 无独立 D：恢复既有图片引用的可见性，沿用 Work 和 Code 的消息投影契约。 |
 | [B_20261218_1454_native-context-checkpoint](jiuwenswarm/server/runtime/session/B_20261218_1454_native-context-checkpoint.md) | B | 移除与 Core 步骤检查点重复的 Swarm 上下文快照写入 | 刘瑜 | 无独立 D：沿用 Core 的 S_02_session-step-checkpoints 和 Swarm 的历史回放、审批恢复契约，无独立设计。 |
+| [B_20261226_1716_upload-content-and-deliverable-path](jiuwenswarm/B_20261226_1716_upload-content-and-deliverable-path.md) | B | 伪装成文档的压缩包可借软链接下载服务器文件 | yuzengjie01 | 无独立 D：修复既有上传校验与文件交付缺少路径校验的缺陷，不引入新方案。 |
 
 <a id="module-agent-runtime"></a>
 
@@ -200,6 +201,7 @@ generated: true
 | [B_20261217_1611_design-media-worker-timeouts](jiuwenswarm/server/runtime/designer/B_20261217_1611_design-media-worker-timeouts.md) | B | 修复 Design 长程任务 Agent 遗漏超时覆写 | Huang, Zeyu | 无独立 D：修复已有媒体生成流程的超时配置，沿用各模型的执行时限，无独立设计。 |
 | [B_20261218_1013_web-unanswered-clarification-admission](jiuwenswarm/server/runtime/B_20261218_1013_web-unanswered-clarification-admission.md) | B | Unanswered clarification blocks fresh Web chat input | Chu Phan Hien | 无独立 D：Restores existing fresh-input and explicit-answer semantics using the existing continuation recovery path. No independent design or wire contract change. |
 | [B_20261225_1155_worker-stall-dumps](jiuwenswarm/server/worker/B_20261225_1155_worker-stall-dumps.md) | B | 移除 Worker 卡顿时的定时全线程抓栈 | 刘瑜 | 无独立 D：沿用现有心跳和 Supervisor 恢复协议，仅调整卡顿取证方式。 |
+| [B_20261226_1716_upload-content-and-deliverable-path](jiuwenswarm/B_20261226_1716_upload-content-and-deliverable-path.md) | B | 伪装成文档的压缩包可借软链接下载服务器文件 | yuzengjie01 | 无独立 D：修复既有上传校验与文件交付缺少路径校验的缺陷，不引入新方案。 |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
 
@@ -249,6 +251,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261221_1938_extension-cli-install](extension-runtime/B_20261221_1938_extension-cli-install.md) | B | 终端无法安装独立 WebUI 插件和组合包 | lizhiyuan | 无独立 D：修复现有终端入口与宿主安装协议的差异，沿用包管理器和本机连接，无独立设计。 |
 | [B_20261222_1517_session-state-command-errors](extension-runtime/B_20261222_1517_session-state-command-errors.md) | B | /session_state 查询失败时返回错误码 | 刘瑜 | 无独立 D：沿用 S_08 会话查询和 S_22 状态查询契约，修正已有示例的错误处理。 |
+| [B_20261225_1727_system-plugin-dependency-cycles](jiuwenswarm/extensions_v2/B_20261225_1727_system-plugin-dependency-cycles.md) | B | 系统插件循环依赖重复提示与单独开启时遗漏关联插件 | lizhiyuan | 无独立 D：修复现有系统插件冲突弹窗，处理范围和兼容协议见包管理规约 S_02 及模块冲突检测设计。 |
 
 <a id="module-extension-webui"></a>
 
@@ -665,6 +668,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261215_1242_prefer-system-ui-font](jiuwenswarm/channels/web/frontend/B_20261215_1242_prefer-system-ui-font.md) | B | 界面字体改为系统 UI 优先并移除全局负字距 | yuhaiquan | 无独立 D：按外部字体显示优化提案与 WorkBuddy 同机对比结论直接实施，无独立设计文档；取舍决策记录于正文。 |
 | [B_20261210_0905_spreadsheet-scatter-x-axis](jiuwenswarm/channels/web/frontend/B_20261210_0905_spreadsheet-scatter-x-axis.md) | B | 工作簿预览把散点图的 X 值画成等距分类 | xiaoxd16 | 无独立 D：沿用工作簿预览对已有散点图的支持，按文件记录的坐标和绘图样式还原数据。 |
+| [B_20261204_0252_group-chat-mention-caret](jiuwenswarm/channels/web/frontend/B_20261204_0252_group-chat-mention-caret.md) | B | 群聊在草稿中间 @ 成员时忽略光标 | taozhenyu | 无独立 D：群聊草稿的局部交互修正，沿用现有成员提及与发送契约。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components"></a>
 
@@ -1410,6 +1414,7 @@ generated: true
 | [B_20261224_1419_mcp-prewarm-registration](jiuwenswarm/server/runtime/agent_adapter/B_20261224_1419_mcp-prewarm-registration.md) | B | Web 首轮重复启动已预热的 MCP，多服务串行等待 | zhongxiaotian | 无独立 D：直接修复已有启动预热复用契约，并让独立注册并发执行，未设独立设计。 |
 | [B_20261225_1700_enterprise-preset-name-conflict](jiuwenswarm/server/runtime/mcp/B_20261225_1700_enterprise-preset-name-conflict.md) | B | 企业版预置连接器与广场/自定义同名后运行时身份冲突 | meizi6 | 无独立 D：依据企业连接器整体设计中运行时身份为 mcp.servers[].name 的约定，以及 GitCode issue 8876 的已确认处理规则；无独立 D 文档。 |
 | [B_20261227_1748_deep-delta-warning-log-level](jiuwenswarm/server/runtime/agent_adapter/B_20261227_1748_deep-delta-warning-log-level.md) | B | DeepAdapter 把 chat.delta 追加明细记为 WARNING 造成日志刷屏 | xiaozouwyx | 无独立 D：只调整逐 delta 追加日志的级别，不改流式输出与终态聚合逻辑，无独立设计。 |
+| [B_20261227_1753_dispatch-log-query-preview](jiuwenswarm/server/runtime/agent_adapter/B_20261227_1753_dispatch-log-query-preview.md) | B | 关闭 preview_user_content 后 dispatch 日志仍打出渲染信封的字符数 | xiaozouwyx | 无独立 D：只把 dispatch 日志的 query 预览来源改回用户原文，不改提示词渲染与投递内容，无独立设计。 |
 
 <a id="module-jiuwenswarm-server-runtime-assets"></a>
 
@@ -1730,6 +1735,8 @@ generated: true
 | [B_20261222_1803_knowledge-memory-theme-background](jiuwenswarm/channels/web/frontend/B_20261222_1803_knowledge-memory-theme-background.md) | B | 主题壁纸下知识页与记忆管理页不显示背景 | Song Haoran | 无独立 D：沿用 agent-gateway Extension V2 受控外观规约 S_08 的半透明派生，知识页改读已有的表面变量，记忆页把同一组变量传给内嵌的 Portal 文档，无独立 D。 |
 | [B_20261222_1818_capacity-notice-on-session-create](jiuwenswarm/channels/web/frontend/B_20261222_1818_capacity-notice-on-session-create.md) | B | 并发名额已满时新建对话只提示创建失败，不给容量原因 | wangmingqi | 无独立 D：只在 Web 界面给已有的容量类错误补一条可辨认的提示，不改前后端契约，无独立设计。 |
 | [B_20261224_2002_symphony-mermaid-labels](jiuwenswarm/channels/web/B_20261224_2002_symphony-mermaid-labels.md) | B | 编排流程图遇到带引号的节点标签时回退为源码 | lin-xiaoyu | 无独立 D：修复既有编排工具结果的前端展示，沿用 planned_graph 数据格式，无独立设计。 |
+| [B_20261225_1727_system-plugin-dependency-cycles](jiuwenswarm/extensions_v2/B_20261225_1727_system-plugin-dependency-cycles.md) | B | 系统插件循环依赖重复提示与单独开启时遗漏关联插件 | lizhiyuan | 无独立 D：修复现有系统插件冲突弹窗，处理范围和兼容协议见包管理规约 S_02 及模块冲突检测设计。 |
+| [B_20261212_1152_xlsx-single-cell-range](jiuwenswarm/channels/web/frontend/B_20261212_1152_xlsx-single-cell-range.md) | B | XLSX 产物预览因单个单元格的条件格式而加载失败 | taozhenyu | 无独立 D：修复既有 XLSX 预览对单格引用的解析，沿用现有工作簿模型和条件格式规则。 |
 
 <a id="module-unclassified"></a>
 

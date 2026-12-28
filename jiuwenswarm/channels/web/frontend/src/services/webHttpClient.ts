@@ -36,6 +36,7 @@ export {
 import { hasManagerSessionCredentials, getManagerAccessToken, managerAuthenticatedFetch } from '../auth/manager/authSession';
 import { isLoginAuthSimulateEnabled } from '../auth/config';
 import { classifyCronLiveEvent, waitForCronHistory } from '../features/cron/cronLiveEvent';
+import { isTeamAgentMode } from '../features/planMode/wireMode';
 import { setTeamSessionLive } from './sessionLive';
 import { useChatStore } from '../stores/chatStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -765,6 +766,9 @@ export class WebHttpClient {
     controller: AbortController;
     sessionId: string;
     permissionId?: string;
+    teamApprovalCallId?: string;
+    teamApprovalOwner?: string;
+    teamInterruptId?: string;
     /** 服务端已就本流开始回应；此后中止不会被当成发送失败。 */
     accepted?: boolean;
   }>();
@@ -1054,7 +1058,10 @@ export class WebHttpClient {
             assembled.kind,
             controller,
             chatSessionId,
-            permissionResume ? pickHeaderString(params?.interrupt_id) : undefined
+            permissionResume ? pickHeaderString(params?.interrupt_id) : undefined,
+            permissionResume && !awaitRuntimeAccepted && isTeamAgentMode(pickHeaderString(params?.mode))
+              ? pickHeaderString(params?.request_id) : undefined,
+            options.teamApprovalOwner,
           );
           if (runtimeAck) {
             return runtimeAck;
@@ -1085,6 +1092,24 @@ export class WebHttpClient {
       // 该 id 永久留在 sseSuperseded。
       this.sseInflight.delete(requestId);
       const canPublishSnapshot = !controller.signal.aborted && this.state === 'ready';
+      // A team can keep running while one or more members await approval. Replay
+      // only outstanding challenges from this session, never historical questions.
+      if (method === 'team.snapshot' && canPublishSnapshot && isEnterprise() && isRecord(payload)) {
+        const sessionId = pickHeaderString(params?.session_id);
+        const cards = [
+          ...(Array.isArray(payload.pending_skill_approvals) ? payload.pending_skill_approvals : []),
+          ...(Array.isArray(payload.pending_tool_approvals) ? payload.pending_tool_approvals : []),
+        ];
+        for (const item of cards) {
+          if (!sessionId || item?.source !== 'permission_interrupt' || !item.request_id || !item.interrupt_id) continue;
+          const skill = item.kind === 'skill_authorization' && item.skill_approval_card?.kind === 'skill_approval';
+          const tool = item.kind === 'permission' && !item.skill_approval_card && Array.isArray(item.questions)
+            && item.questions.length && item.questions.every((q: unknown) => isRecord(q) && !('card_id' in q));
+          if (skill || tool) {
+            this.dispatchEvent({ type: 'event', event: 'chat.ask_user_question', payload: { ...item, session_id: sessionId } });
+          }
+        }
+      }
       if (snapshotSessionId && !options.skipExecutionRecovery && canPublishSnapshot && isRecord(payload)) {
         if (isRecord(payload.runtime)) {
           this.dispatchEvent({
@@ -1236,7 +1261,9 @@ export class WebHttpClient {
     kind: 'sse' | 'history-stream',
     controller: AbortController,
     sessionId?: string,
-    resumedPermissionId?: string
+    resumedPermissionId?: string,
+    teamApprovalCallId?: string,
+    teamApprovalOwner?: string,
   ): Promise<void> {
     const reader = response.body?.getReader();
     if (!reader) {
@@ -1248,6 +1275,9 @@ export class WebHttpClient {
       this.sseInflight.set(requestId, {
         controller,
         sessionId: sessionId ?? this.sseInflight.get(requestId)?.sessionId ?? '',
+        teamApprovalCallId,
+        teamApprovalOwner,
+        teamInterruptId: resumedPermissionId,
       });
     }
     const decoder = new TextDecoder();
@@ -1620,6 +1650,7 @@ export class WebHttpClient {
               latestProcessing = event.payload.is_processing;
             }
             this.dispatchEvent(event);
+            this.releaseTeamApprovalReader(sessionId, event);
           }
         }
       } catch {
@@ -1826,15 +1857,34 @@ export class WebHttpClient {
     this.pendingInterrupts.clear();
   }
 
-  private abortSseInflight(opts: { exceptRequestId?: string; sessionId?: string; permissionId?: string } = {}): void {
-    const { exceptRequestId, sessionId, permissionId } = opts;
+  // Team results arrive on the live subscription, not necessarily on the approval POST.
+  // Release only the completed call's reader. Other members may still be waiting.
+  private releaseTeamApprovalReader(sessionId: string, event: WsEvent): void {
+    if (event.event !== 'chat.tool_result' || event.payload.session_id !== sessionId) return;
+    const teamApprovalCallId = pickHeaderString(event.payload.tool_call_id);
+    if (!teamApprovalCallId) return;
+    const interrupt = pickHeaderString(event.payload.interrupt_id);
+    const owner = pickHeaderString(event.payload.member_name) || pickHeaderString(event.payload.role);
+    // Different members may use the same tool call id. Never guess on an ambiguous result.
+    const matches = [...this.sseInflight].filter(([, entry]) =>
+      entry.sessionId === sessionId && entry.teamApprovalCallId === teamApprovalCallId
+      && (!interrupt || entry.teamInterruptId === interrupt)
+      && (!owner || !entry.teamApprovalOwner || entry.teamApprovalOwner === owner));
+    if (matches.length === 1) this.abortSseInflight({ sessionId, onlyRequestId: matches[0][0] });
+  }
+
+  private abortSseInflight(opts: {
+    exceptRequestId?: string; sessionId?: string; permissionId?: string; onlyRequestId?: string;
+  } = {}): void {
+    const { exceptRequestId, sessionId, permissionId, onlyRequestId } = opts;
     if (!sessionId) {
       return;
     }
     const toAbort: string[] = [];
     this.sseInflight.forEach((entry, id) => {
       if (id === exceptRequestId || entry.sessionId !== sessionId
-        || (permissionId && entry.permissionId !== permissionId)) {
+        || (permissionId && entry.permissionId !== permissionId)
+        || (onlyRequestId && id !== onlyRequestId)) {
         return;
       }
       toAbort.push(id);

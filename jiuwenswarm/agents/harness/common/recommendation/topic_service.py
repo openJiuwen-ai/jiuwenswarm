@@ -128,6 +128,32 @@ _QUIET_OUTCOMES = frozenset({"unchanged", "news_unchanged"})
 _WRITTEN_OUTCOMES = frozenset({"written", "already_written"})
 
 
+def _spawn_recommendation_task(coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
+    """Keep the enterprise manager snapshot alive after the request closes it."""
+
+    from jiuwenswarm.common.edition import is_enterprise
+
+    captured = None
+    if is_enterprise():
+        from jiuwenswarm.common.recommendation_config_source import (
+            copy_current_recommendation_config,
+        )
+
+        captured = copy_current_recommendation_config()
+
+    async def runner() -> Any:
+        if captured is None:
+            return await coro
+        from jiuwenswarm.common.recommendation_config_source import (
+            recommendation_config_source,
+        )
+
+        with recommendation_config_source(captured):
+            return await coro
+
+    return asyncio.create_task(runner())
+
+
 def _issued_slate_in_scope(
     payload: Any,
     *,
@@ -280,6 +306,7 @@ class TopicService:
             if persist:
                 save_recommendation_controls(
                     enabled=enabled, include_history=include_history, now=self._now(),
+                    store=self.store,
                 )
             if not enabled:
                 await self.shutdown()
@@ -1041,7 +1068,7 @@ class TopicService:
         context_scope: str,
         work_mode: str = DEFAULT_TOPIC_WORK_MODE,
     ) -> asyncio.Task[str]:
-        task = asyncio.create_task(run)
+        task = _spawn_recommendation_task(run)
         slot_key = self._slot_key(context_scope, work_mode)
 
         def report(done: asyncio.Task[str]) -> None:
@@ -1231,7 +1258,7 @@ class TopicService:
             return "unchanged"
         if manifest_id is None:
             return "unchanged"
-        refresh = asyncio.create_task(self._refresh_news(config, manifest_id, visit_id))
+        refresh = _spawn_recommendation_task(self._refresh_news(config, manifest_id, visit_id))
         self._news_refresh_task = refresh
         result = None
         cancellation_reason = None
@@ -1402,7 +1429,7 @@ class TopicService:
             ) for pid in project_ids)
             results = await asyncio.gather(*tasks)
             return results[0]
-        return self._track(asyncio.create_task(prepare_history()))
+        return self._track(_spawn_recommendation_task(prepare_history()))
 
     @staticmethod
     def _candidate_input_changed(

@@ -410,6 +410,31 @@ test('MCP raw lifecycle span is folded into its authoritative tool by resource i
   assert.equal(projectedTools[0].kind, 'tool');
 });
 
+for (const [sameTrace, sameResource, expected] of [
+  [false, true, ['tool', 'tool']],
+  [false, false, ['tool', 'tool']],
+  [true, false, ['tool', 'subtool']],
+]) {
+  test(`tool parent lookup: same trace=${sameTrace}, same resource=${sameResource}`, async () => {
+    const records = await fixtureRecords('core-contract-records.json');
+    const spans = spansOf(records);
+    const parent = spans.find(span => span.name === 'tool.search');
+    const lifecycle = spans.find(span => span.name === 'tool.search.callback');
+    assert.ok(parent && lifecycle);
+    setStringAttribute(parent, 'openjiuwen.tool.protocol', 'mcp');
+    setStringAttribute(parent, 'openjiuwen.tool.resource_id', 'resource-search');
+    setStringAttribute(lifecycle, 'gen_ai.tool.call.id', 'independent-call');
+    setStringAttribute(lifecycle, 'openjiuwen.tool.resource_id', sameResource ? 'resource-search' : 'other-resource');
+    if (!sameTrace) lifecycle.traceId = 'd'.repeat(32);
+    lifecycle.parentSpanId = parent.spanId;
+
+    const tools = cellsOf(projectOtelTrajectory(records)).filter(cell => (
+      cell.kind === 'tool' || cell.kind === 'subtool'
+    ));
+    assert.deepEqual(tools.map(cell => cell.kind), expected);
+  });
+}
+
 test('OTLP JSON numeric error status marks a failed tool cell', async () => {
   const records = await fixtureRecords('agent-loop-records.json');
   const tool = spansOf(records).find(span => span.attributes.some(attribute => (

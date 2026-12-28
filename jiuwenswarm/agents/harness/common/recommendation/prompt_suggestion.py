@@ -261,6 +261,32 @@ def usage_payload(message: Any) -> dict[str, Any] | None:
     }
 
 
+def _spawn_suggestion_task(coro: Any) -> asyncio.Task[Any]:
+    """Keep the enterprise manager snapshot after the chat request closes it."""
+
+    from jiuwenswarm.common.edition import is_enterprise
+
+    captured = None
+    if is_enterprise():
+        from jiuwenswarm.common.recommendation_config_source import (
+            copy_current_recommendation_config,
+        )
+
+        captured = copy_current_recommendation_config()
+
+    async def runner() -> Any:
+        if captured is None:
+            return await coro
+        from jiuwenswarm.common.recommendation_config_source import (
+            recommendation_config_source,
+        )
+
+        with recommendation_config_source(captured):
+            return await coro
+
+    return asyncio.create_task(runner())
+
+
 def _record(epoch: float, event_type: str, session_id: str, request_id: str, suggestion_id: str,
             **payload: Any) -> None:
     """Append to the ledger while ``epoch`` is in force; a failed write never
@@ -333,7 +359,9 @@ class PromptSuggestionForks:
         elif getattr(call.answer, "tool_calls", None):
             reason = "unanswered_tool_call"
         else:
-            task = asyncio.create_task(self._fork(epoch, session_id, request_id, call, completion))
+            task = _spawn_suggestion_task(
+                self._fork(epoch, session_id, request_id, call, completion)
+            )
             self._tasks[session_id] = task
             task.add_done_callback(lambda done: self._forget(session_id, done))
             return

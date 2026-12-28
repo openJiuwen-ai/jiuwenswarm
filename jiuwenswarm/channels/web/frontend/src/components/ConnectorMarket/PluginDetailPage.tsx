@@ -1,7 +1,7 @@
 import { openAssetPublish } from '../../features/assetPublishEvents';
 import { canShowAssetPublish } from '../../features/assetPublishState';
 import { formatUpdateTime } from '../../features/equipmentMarketplace';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Wrench, Link2, Plug, X, ExternalLink, Pencil } from 'lucide-react';
 import { usePluginPackageStore } from '../../stores/pluginPackageStore';
@@ -71,20 +71,53 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
   const [uninstalling, setUninstalling] = useState(false);
   const [detailLoading, setDetailLoading] = useState(!detail);
   const [detailLoadFailed, setDetailLoadFailed] = useState(false);
+  const detailRequestRef = useRef<{ seq: number; activeId: string | null }>({ seq: 0, activeId: null });
+  const hadDetailRef = useRef(Boolean(detail));
+  const deletedRef = useRef(false);
 
-  const requestDetail = () => {
+  const requestDetail = useCallback(() => {
+    const seq = ++detailRequestRef.current.seq;
+    detailRequestRef.current.activeId = id;
     setDetailLoading(true);
     setDetailLoadFailed(false);
     void loadDetail(id).then((loaded) => {
+      if (detailRequestRef.current.seq !== seq) return;
+      detailRequestRef.current.activeId = null;
+      const populated = loaded && Boolean(usePluginPackageStore.getState().detailCache[id]);
       setDetailLoading(false);
-      setDetailLoadFailed(!loaded);
+      setDetailLoadFailed(!populated);
     });
-  };
+  }, [id, loadDetail]);
 
   useEffect(() => {
+    deletedRef.current = false;
+    hadDetailRef.current = Boolean(usePluginPackageStore.getState().detailCache[id]);
     requestDetail();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, loadDetail]);
+    return () => {
+      detailRequestRef.current.seq += 1;
+      detailRequestRef.current.activeId = null;
+    };
+  }, [id, requestDetail]);
+
+  // Reload once when detail transitions from populated to missing because a store
+  // action (such as install or replacement confirmation) cleared detailCache.
+  useEffect(() => {
+    if (detail) {
+      hadDetailRef.current = true;
+      return;
+    }
+    if (
+      hadDetailRef.current &&
+      !detailLoading &&
+      !detailLoadFailed &&
+      !uninstalling &&
+      !deletedRef.current &&
+      detailRequestRef.current.activeId !== id
+    ) {
+      hadDetailRef.current = false;
+      requestDetail();
+    }
+  }, [detail, detailLoading, detailLoadFailed, uninstalling, id, requestDetail]);
 
   // §1.6.3 首次安装：install() 半途失败会把 pending_connectors 记进 store（见
   // pluginPackageStore.ts install 注释），这里侦测到就自动起串行连接续跑；全部连完在
@@ -118,18 +151,19 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
   });
 
   if (!detail) {
+    const showLoading = !detailLoadFailed;
     return (
-      <div className={`flex min-h-0 flex-1 flex-col${detailLoading ? ' detail-loading-shell' : ''}`} data-testid="connector-market-plugin-detail-state">
+      <div className={`flex min-h-0 flex-1 flex-col${showLoading ? ' detail-loading-shell' : ''}`} data-testid="connector-market-plugin-detail-state">
         <button type="button" onClick={onBack} className="detail-back">
           <BackIcon aria-hidden="true" />
           {t('connectorMarket.common.back')}
         </button>
         <div
-          className={detailLoading ? 'detail-loading-center text-text-muted' : 'flex min-h-40 flex-col items-center justify-center gap-3 text-text-muted'}
+          className={showLoading ? 'detail-loading-center text-text-muted' : 'flex min-h-40 flex-col items-center justify-center gap-3 text-text-muted'}
           data-testid="connector-market-plugin-detail-state-body"
         >
           <p role={detailLoadFailed ? 'alert' : undefined}>
-            {detailLoading ? t('common.loading') : t('connectorMarket.common.loadFailed')}
+            {showLoading ? t('common.loading') : t('connectorMarket.common.loadFailed')}
           </p>
           {detailLoadFailed && (
             <button
@@ -169,6 +203,7 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
     setUninstalling(true);
     if (fromMy) {
       const removed = await deletePackage(id);
+      if (removed) deletedRef.current = true;
       setUninstalling(false);
       if (!removed) return;
       setConfirmUninstall(false);

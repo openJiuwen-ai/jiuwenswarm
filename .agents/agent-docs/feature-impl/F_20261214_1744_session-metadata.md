@@ -47,7 +47,7 @@ migration_sha256: 6cc3c3dc476cf0b0179eba5c2383671797cd08ebc6475a387aaca3134700ec
 
 | 项 | 值 |
 | --- | --- |
-| 修订日期 | 2026-12-21 |
+| 修订日期 | 2026-12-26 |
 | 字段和默认值 | [S_27 会话属性查询](../specs/jiuwenswarm/extensions_v2/S_27_session-metadata.md) |
 | 事件公共行为 | [S_08 会话查询](../../../jiuwenswarm/extensions_v2/docs/specs/S_08_session-query-events.md) |
 | 可安装示例 | [session_metadata](../../../examples/extensions_v2/session_metadata) |
@@ -132,7 +132,7 @@ migration_sha256: 6cc3c3dc476cf0b0179eba5c2383671797cd08ebc6475a387aaca3134700ec
     │   → bus.trigger(Event("session.metadata", {}), context_A)
     │   → USER on_query → BUILTIN session_query_builtin → CORE session_query_core
     │   → read_session_query → 在线程中执行 read_session_metadata_view
-    │   → read_metadata_with_status → to_session_info → 选取 24 个公开字段
+    │   → read_metadata_with_status → to_session_info → 选取 24 个公开字段，有扩展字段时附带 extension_data
     │   ← CORE 包装 value → BUILTIN → USER → 校验会话 ID、解包和复制
     ├─ surfaces() → WorkerExecutionHost.session_surfaces → associations.for_session(A)
     └─ version() → 复制注册时取得的宿主版本信息

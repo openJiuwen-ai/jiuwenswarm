@@ -4,6 +4,7 @@
 import asyncio
 import importlib.metadata
 from types import SimpleNamespace
+from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -68,16 +69,54 @@ async def test_late_video_registration_keeps_text_tools(monkeypatch, caplog, fai
         assert "private-model-value" not in caplog.text
 
 
-def test_mismatched_embedding_keeps_host_index(caplog):
+@pytest.mark.parametrize("host", ["hashing", {"target": "hashing", "params": {"embedder_dim": 64}}])
+def test_mismatched_embedding_keeps_host_index(caplog, host):
     from jiuwenswarm.server.runtime.managed_memory_models import PortalModels
 
     models = object.__new__(PortalModels)
     models.saved = {"embedding": {"provider": "openai", "dimension": 1024, "api_key": "private-model-value"}}
-    host = {"target": "hashing", "params": {"embedder_dim": 64}}
     sdk = {"llm": {}, "globals": {"embedder_dim": 64}, "embedder": {"default": host}}
-    assert models.apply(sdk)["dimension"] == 64
+    defaults = models.apply(sdk)
+    assert defaults["dimension"] == 64
+    assert defaults["provider"] == defaults["model"] == "hashing"
+    assert defaults["no_auth"] is True
     assert sdk["embedder"]["default"] is host
     assert "dimension" in caplog.text and "private-model-value" not in caplog.text
+
+
+@pytest.mark.parametrize("deferred", [None, False, True], ids=["legacy", "declined", "enabled"])
+def test_portal_video_pair_only_required_for_deferred_route(tmp_path, monkeypatch, deferred):
+    """Check Swarm's attachment contract even when the pinned server lacks model settings."""
+    from jiuwen_memory_adapter.jiuwenswarm import pipeline_profiles
+    from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _agent_default_config
+    from jiuwen_memory_entry.http_server.__main__ import HttpServer
+
+    from jiuwenswarm.server.runtime.managed_memory_models import PortalModels
+
+    hook = "configure_deferred_video_pipeline"
+    configure = Mock(return_value=deferred)
+    if deferred is None:
+        monkeypatch.delattr(pipeline_profiles, hook, raising=False)
+    else:
+        monkeypatch.setattr(pipeline_profiles, hook, configure, raising=False)
+    models = object.__new__(PortalModels)
+    models.saved = {}
+    models.store = object()
+    server = SimpleNamespace(video_library=object(), configure_video_models=Mock())
+    monkeypatch.setattr(HttpServer, "build_personal", Mock(return_value=server))
+    sdk = _agent_default_config()
+    sdk["globals"].update(video_archive={"root": str(tmp_path)}, embedder_dim=64)
+    sdk["embedder"]["default"] = "hashing"
+    managed._build_configured_server({}, {}, tmp_path, "test-key", sdk, models)
+    if deferred is not None:
+        configure.assert_called_once_with(sdk, [])
+    server.configure_video_models.assert_called_once()
+    kwargs = server.configure_video_models.call_args.kwargs
+    assert kwargs["embedding_defaults"]["provider"] == "hashing"
+    if deferred:
+        assert kwargs["require_pair"] is True
+    else:
+        assert "require_pair" not in kwargs
 
 
 @pytest.mark.asyncio
@@ -115,6 +154,10 @@ async def test_video_setup_failure_keeps_text_portal(tmp_path, monkeypatch, capl
             session.raise_for_status()
             browser.headers["X-Memory-Portal-Session"] = session.json()["session_token"]
             (await browser.post("/v1/read_config", json={})).raise_for_status()
+            payload = {"content": "text after video failure", "scope": {}}
+            added = (await browser.post("/v1/add", json=payload)).raise_for_status().json()
+            listing = await browser.post("/v1/list", json={"extensions": {"personal": {}}})
+            assert added[0]["id"] in {item["id"] for item in listing.raise_for_status().json()["items"]}
         assert "without video" in caplog.text and "private-model-value" not in caplog.text
     finally:
         manager.stop()
@@ -126,6 +169,9 @@ async def test_personal_portal_models_persist_and_activate(tmp_path, monkeypatch
 
     if not hasattr(HttpServer, "configure_video_models"):
         pytest.skip("JiuwenMemory release lacks Portal video model settings")
+    from jiuwen_memory_adapter.jiuwenswarm import pipeline_profiles
+
+    hot = hasattr(pipeline_profiles, "configure_deferred_video_pipeline")
     monkeypatch.delenv("JIUWEN_MEMORY_VIDEO_ROOTS", raising=False)
     monkeypatch.setattr(managed, "_memory_root", lambda: tmp_path / "memory")
     manager = managed.ManagedMemoryHttp()
@@ -180,7 +226,13 @@ async def test_personal_portal_models_persist_and_activate(tmp_path, monkeypatch
                     assert not data["requires_restart"]
                     assert all(data["models"][key]["model"] == key for key in models)
                     assert all(item["key_configured"] for item in data["models"].values())
-                    assert (await browser.get("/healthz")).json()["video_ingest"]
+                    health = (await browser.get("/healthz")).json()
+                    assert health["status"] == "ok"
+                    if hot or "video_ingest" in health:
+                        assert health["video_ingest"]
+                    # Earlier Portal releases only report the pipeline via capabilities.
+                    caps = (await browser.get("/v1/portal-videos/capabilities")).json()
+                    assert caps["available"] and "native_video_pipeline" not in caps["missing"]
                     text_models = await browser.post("/v1/read_config", json={})
                     text_models.raise_for_status()
                     # Memory may describe unmanaged clients as read-only. The Portal hides that card.
@@ -195,14 +247,20 @@ async def test_personal_portal_models_persist_and_activate(tmp_path, monkeypatch
                     })
                     paused.raise_for_status()
                     assert not (await browser.get("/healthz")).json().get("video_ingest")
+                    caps = (await browser.get("/v1/portal-videos/capabilities")).json()
+                    assert not caps["parse_enabled"] and "asr_disabled" in caps["missing"]
                 else:
                     assert not (await browser.get("/healthz")).json().get("video_ingest")
+                    assert data["video_hot_update"] is hot
                     for key, item in models.items():
                         result = await browser.post(path, json={"version": data["version"], "models": {key: item}})
                         result.raise_for_status()
                         assert "test-portal-secret" not in result.text
                         data = result.json()
-                    assert data["embedding_requires_restart"] and data["video_requires_restart"]
+                        assert bool((await browser.get("/healthz")).json().get("video_ingest")) == (
+                            hot and key != "vision"
+                        )
+                    assert data["embedding_requires_restart"] and data["video_requires_restart"] is not hot
         finally:
             manager.stop()
 
@@ -263,10 +321,12 @@ async def test_work_http_video_tools_after_rail_init(tmp_path, monkeypatch):
     from jiuwen_memory.common.normalizer.normalizer_impl.video_normalizer import VideoNormalizer
     from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _HttpClient
     from jiuwenswarm.common import paths
+    from jiuwenswarm.server.runtime.attachments import video_attachments
 
     documents = tmp_path / "memory"
     sessions = tmp_path / "sessions"
     monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(video_attachments, "get_agent_sessions_dir", lambda: sessions)
     monkeypatch.setattr(managed, "_memory_root", lambda: documents)
     monkeypatch.setattr(builder, "get_embed_config", lambda: {})
     monkeypatch.delenv("JIUWEN_MEMORY_VIDEO_ROOTS", raising=False)
@@ -325,9 +385,13 @@ async def test_work_http_video_tools_after_rail_init(tmp_path, monkeypatch):
             return
         assert {"agent_memory_video_submit", "agent_memory_video_status"} <= tools.keys()
         assert "agent_memory_video_submit" in provider.system_prompt_block()
-        video = sessions / "video.mp4"
+        video = sessions / "web_one" / "uploads" / "video.mp4"
+        video.parent.mkdir(parents=True)
         video.write_bytes(b"video fixture")
-        uri = {"uri": video.as_uri()}
+        files = video_attachments.video_upload_prompt_files(
+            {"uploaded_documents": [{"path": str(video)}]}, "web_one",
+        )
+        uri = {"uri": files["video_memory_attachments"]["videos"][0]["uri"]}
         submitted = await tools["agent_memory_video_submit"].invoke(uri)
         assert "job_id" in submitted, submitted
         repeated = await tools["agent_memory_video_submit"].invoke(uri)

@@ -182,11 +182,15 @@ def load_recommendation_controls(store: Any = None) -> dict[str, Any]:
     from jiuwenswarm.agents.harness.common.recommendation.switches import (
         is_topic_recommendation_enabled,
     )
+    from jiuwenswarm.common.recommendation_config_source import (
+        get_recommendation_config,
+    )
 
-    config = get_config()
+    config = get_recommendation_config()
     value = config.get("recommendation", {})
     result = dict(value) if isinstance(value, dict) else {}
-    result["enabled"] = is_topic_recommendation_enabled(config)
+    # Do not pass the process yaml back in: that would skip the enterprise snapshot.
+    result["enabled"] = is_topic_recommendation_enabled()
     result.update(_consent_state(store))
     return result
 
@@ -215,21 +219,21 @@ def save_recommendation_controls(*, enabled: bool, include_history: bool = False
             "history_after": boundary, "deleted_at": epoch}
 
 
-def freeze_consent_boundary(now: float) -> None:
+def freeze_consent_boundary(now: float, store: Any = None) -> None:
     """Freeze the history boundary when topic recommendation is first turned on.
 
     Kept on the same path that flips the switch: a boundary recorded afterwards would leave a
     window in which the feature reads as on while every recorded turn is still hidden.
     """
 
-    current = _consent_state()
+    current = _consent_state(store)
     if current["history_after"] is None:
-        RecommendationConsentStore(_consent_db_path()).save(
+        RecommendationConsentStore(_consent_db_path(store)).save(
             history_after=now, deleted_at=current["deleted_at"], now=now,
         )
 
 
-def repair_missing_consent_boundary(now: float | None = None) -> bool:
+def repair_missing_consent_boundary(now: float | None = None, store: Any = None) -> bool:
     """Freeze a missing boundary when topics are already enabled.
 
     ``topic_enabled`` can land in YAML without the store-side freeze (settings write through
@@ -245,10 +249,10 @@ def repair_missing_consent_boundary(now: float | None = None) -> bool:
 
     if not is_topic_recommendation_enabled():
         return False
-    if _consent_state()["history_after"] is not None:
+    if _consent_state(store)["history_after"] is not None:
         return False
     moment = time.time() if now is None else now
-    freeze_consent_boundary(moment)
+    freeze_consent_boundary(moment, store=store)
     logger.info(
         "[Recommendation] repaired missing consent boundary at history_after=%s",
         moment,
@@ -349,16 +353,13 @@ def _unusable_reason(entry: dict[str, Any]) -> str | None:
 
 
 def _runtime_config() -> dict[str, Any]:
-    """企业本轮快照优先，否则进程 yaml。选题模型必须和开关读同一份。"""
+    """开关和选题模型读同一份配置：快照、企业 fail closed、或个人版 yaml。"""
 
     from jiuwenswarm.common.recommendation_config_source import (
-        get_current_recommendation_config,
+        get_recommendation_config,
     )
 
-    snapshot = get_current_recommendation_config()
-    if isinstance(snapshot, dict):
-        return snapshot
-    return get_config() or {}
+    return get_recommendation_config()
 
 
 def _chosen_entry(config: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str, Any] | None:

@@ -374,7 +374,11 @@ class AppMarketPlugin(ApplicationPluginExtension):
                     ws, req_id, ok=False, error="instance_id is required", code="BAD_REQUEST"
                 )
                 return
-            ok = await self._manager.stop_app(instance_id, owner(ws))
+            try:
+                ok = await self._manager.stop_app(instance_id, owner(ws))
+            except AppMarketError as exc:
+                await send_market_error(ws, req_id, exc)
+                return
             await channel.send_response(ws, req_id, ok=ok, payload={"stopped": ok})
 
         async def handle_delete(ws, req_id, params, session_id):  # noqa: ANN001
