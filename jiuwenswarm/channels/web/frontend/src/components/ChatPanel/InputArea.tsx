@@ -6259,6 +6259,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                           canSubmit ? 'chat-input-btn--send-active' : 'chat-input-btn--disabled',
                         )}
                         data-tooltip={landingSubmitting ? undefined : showStop ? t('chat.stop') : t('chat.send')}
+                        aria-label={showStop ? t('chat.stop') : t('chat.send')}
                         {...sendTooltipHandlers}
                         data-testid="chat-panel-input-send"
                         data-variant={landingSubmitting ? 'submitting' : showStop ? 'stop' : 'send'}
