@@ -442,3 +442,103 @@ test('maintenance shows only the summary until expanded and uses independent act
     dom.window.close();
   }
 });
+
+test('maintenance stops polling while inactive and resumes immediately when active again', async () => {
+  const output = new URL('../node_modules/.cache/pcs-maintenance-test/', import.meta.url);
+  await mkdir(output, { recursive: true });
+  const packaged = new URL('KnowledgeMaintenancePanel.inactive.mjs', output);
+  await build({
+    entryPoints: ['src/components/PersonalContext/KnowledgeMaintenancePanel.tsx'],
+    bundle: true,
+    packages: 'external',
+    platform: 'node',
+    format: 'esm',
+    jsx: 'automatic',
+    outfile: fileURLToPath(packaged),
+    plugins: [{
+      name: 'pcs-maintenance-inactive-boundary',
+      setup(builder) {
+        builder.onResolve({ filter: /services\/personalContextApi$/ }, () => ({ path: 'pcs-maintenance', namespace: 'fixture' }));
+        builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
+          contents: 'export const pcApi = globalThis.__knowledgeMaintenanceTestApi;',
+        }));
+      },
+    }],
+  });
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://example.test' });
+  const previous = {
+    window: globalThis.window,
+    document: globalThis.document,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  let nextTimerId = 1;
+  const activeTimers = new Map();
+  dom.window.setInterval = (callback, delay) => {
+    const id = nextTimerId++;
+    activeTimers.set(id, { callback, delay });
+    return id;
+  };
+  dom.window.clearInterval = (id) => {
+    activeTimers.delete(id);
+  };
+  let readCount = 0;
+  globalThis.__knowledgeMaintenanceTestApi = {
+    getKnowledgeMaintenance: async () => {
+      readCount += 1;
+      return { supported: true, enabled: true, automatic: false, history: [] };
+    },
+    startKnowledgeMaintenance: async () => ({ supported: true, enabled: true, automatic: false }),
+    stopKnowledgeMaintenance: async () => ({ supported: true, enabled: true, automatic: false }),
+  };
+  const root = createRoot(document.getElementById('root'));
+  try {
+    const { KnowledgeMaintenancePanel } = await import(packaged.href);
+    const i18n = createInstance();
+    const translation = JSON.parse(await readFile(new URL('../src/i18n/locales/zh.json', import.meta.url), 'utf8'));
+    await i18n.init({ lng: 'zh', interpolation: { escapeValue: false }, resources: { zh: { translation } } });
+    const renderPanel = (props) => act(async () => root.render(React.createElement(
+      I18nextProvider,
+      { i18n },
+      React.createElement(KnowledgeMaintenancePanel, {
+        isConnected: true,
+        onSetAutomatic: async () => {},
+        refreshKnowledge: async () => true,
+        ...props,
+      }),
+    )));
+
+    await renderPanel({ isActive: false });
+    assert.equal(readCount, 0);
+    assert.equal(activeTimers.size, 0);
+
+    await renderPanel({ isActive: true });
+    assert.equal(readCount, 1);
+    assert.equal(activeTimers.size, 1);
+    assert.equal(document.querySelector('[role="status"]'), null);
+
+    await renderPanel({ isActive: false });
+    assert.equal(readCount, 1);
+    assert.equal(activeTimers.size, 0);
+    // Going inactive must pause polling without marking the last readable status as failed.
+    assert.equal(document.querySelector('[role="status"]'), null);
+
+    // Disconnecting while inactive still marks the status unreadable until a live read after reconnect.
+    await renderPanel({ isConnected: false, isActive: false });
+    assert.match(document.querySelector('[role="status"]').textContent, /上次读取的维护状态/);
+
+    await renderPanel({ isConnected: true, isActive: true });
+    assert.equal(readCount, 2);
+    assert.equal(activeTimers.size, 1);
+    assert.equal(document.querySelector('[role="status"]'), null);
+  } finally {
+    await act(async () => root.unmount());
+    delete globalThis.__knowledgeMaintenanceTestApi;
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+    }
+    dom.window.close();
+  }
+});

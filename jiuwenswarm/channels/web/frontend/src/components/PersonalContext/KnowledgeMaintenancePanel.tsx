@@ -28,6 +28,7 @@ function stoppedRun(id: string): MatchesAction {
 
 interface KnowledgeMaintenancePanelProps {
   isConnected: boolean;
+  isActive?: boolean;
   refreshKnowledge: () => Promise<boolean>;
   onSetAutomatic: (enabled: boolean) => Promise<void>;
   automaticWriteBlocked?: boolean;
@@ -35,7 +36,7 @@ interface KnowledgeMaintenancePanelProps {
 }
 
 export function KnowledgeMaintenancePanel({
-  isConnected, refreshKnowledge, collectionSettled, onSetAutomatic, automaticWriteBlocked = false,
+  isConnected, isActive = true, refreshKnowledge, collectionSettled, onSetAutomatic, automaticWriteBlocked = false,
 }: KnowledgeMaintenancePanelProps) {
   const { t } = useTranslation();
   const [result, setResult] = useState<KnowledgeMaintenanceStatus | null>(null);
@@ -65,6 +66,7 @@ export function KnowledgeMaintenancePanel({
       setReadFailed(true);
       return;
     }
+    if (!isActive) return;
     let disposed = false;
     let reading = false;
     const read = async () => {
@@ -88,7 +90,7 @@ export function KnowledgeMaintenancePanel({
     void read();
     const poll = window.setInterval(() => void read(), POLL_MS);
     return () => { disposed = true; revision.current += 1; window.clearInterval(poll); };
-  }, [isConnected, refreshKnowledge, showView]);
+  }, [isConnected, isActive, refreshKnowledge, showView]);
 
   const writeThenRead = async (write: () => Promise<KnowledgeMaintenanceStatus | void>, matches: MatchesAction) => {
     if (writeInFlight.current) return;

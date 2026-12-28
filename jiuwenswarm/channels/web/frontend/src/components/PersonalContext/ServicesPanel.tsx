@@ -254,10 +254,10 @@ export function PersonalContextServicesPanel({
 
   // 飞书授权中时加快轮询，直到变 authorized/failed
   useEffect(() => {
-    if (!isConnected || feishuState !== 'authorizing') return;
+    if (!isConnected || !isActive || feishuState !== 'authorizing') return;
     const id = window.setInterval(() => void loadAuthStatus('feishu'), 5000);
     return () => window.clearInterval(id);
-  }, [isConnected, feishuState, loadAuthStatus]);
+  }, [isConnected, isActive, feishuState, loadAuthStatus]);
 
   const categoryServices = services.filter((s) => s.provider === selectedProvider);
 
@@ -384,7 +384,7 @@ export function PersonalContextServicesPanel({
 
           {/* 右侧：当前分类内容 */}
           <section className="pc-services__list">
-            {maintenanceSelected ? <KnowledgeMaintenancePanel isConnected={isConnected} refreshKnowledge={refreshAfterMaintenance}
+            {maintenanceSelected ? <KnowledgeMaintenancePanel isConnected={isConnected} isActive={isActive} refreshKnowledge={refreshAfterMaintenance}
               onSetAutomatic={(enabled) => setKnowledgeMaintenance({ maintenance_enabled: enabled })}
               automaticWriteBlocked={loadingConfig || configNeedsReconciliation || status?.state === 'STOPPING' ||
                 !!pendingWrites.collection_enabled || !!pendingWrites.maintenance_enabled}
