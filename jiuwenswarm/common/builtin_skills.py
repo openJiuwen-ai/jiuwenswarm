@@ -12,8 +12,10 @@ import tempfile
 
 logger = logging.getLogger(__name__)
 BUILTIN_CATALOG_NAME = "workswarm-builtin"
-_APP_BUILDER_SKILL = "references/capabilities/workswarm-app-builder/SKILL.md"
-_APP_BUILDER_GUIDES = ("ai-roles.md", "single-npc.md")
+_APP_BUILDER = "workswarm-app-builder"
+_CATALOG_NAVIGATION = ("SKILL.md", "references/catalog.md")
+_PLUGIN_DEV = "jiuwen-system-plugin-dev"
+_LEGACY_PLUGIN_CONVERTER = "deepseek-harness-plugin-converter"
 
 
 def _catalog_name_conflict(skills_dir: Path, name: str, *, include_catalog: bool) -> str | None:
@@ -34,7 +36,22 @@ def _catalog_name_conflict(skills_dir: Path, name: str, *, include_catalog: bool
             return None
     except (OSError, RuntimeError):
         return None
+    if include_catalog:
+        # 安装语境：内置能力已可用且不应被改名副本遮蔽，给出可执行的引导。
+        return builtin_capability_install_hint(name)
+    # 成员语境（总目录成员不可复制为独立技能）：保留原始限制文案。
     return f"技能 {name} 与内置子技能重名，请更换名称后安装"
+
+
+def builtin_capability_install_hint(name: str) -> str:
+    """Friendly, actionable hint for installing over a builtin capability.
+
+    The legacy conflict text ("请更换名称后安装") misleads users: builtin
+    capabilities are already usable through the catalog and must not be
+    shadowed by a renamed copy, so the right action is to use the capability
+    directly instead of installing anything.
+    """
+    return f"技能 {name} 是平台内置能力，无需安装，可直接在对话中使用"
 
 
 def builtin_catalog_name_conflict(skills_dir: Path, name: str) -> str | None:
@@ -49,6 +66,43 @@ def builtin_catalog_member_conflict(skills_dir: Path, name: str) -> str | None:
     materialized; catalog members must be used through that entry.
     """
     return _catalog_name_conflict(skills_dir, name, include_catalog=False)
+
+
+def list_installed_catalog_capabilities(catalog_dir: Path) -> list[str]:
+    """Return capability directory names shipped inside an installed catalog."""
+    names: list[str] = []
+    root = catalog_dir / "references" / "capabilities"
+    try:
+        if not root.is_dir():
+            return []
+        catalog_root = catalog_dir.resolve()
+        for child in root.iterdir():
+            if not child.is_dir() or child.is_symlink():
+                continue
+            if not (child / "SKILL.md").is_file():
+                continue
+            if not child.resolve().is_relative_to(catalog_root):
+                continue
+            names.append(child.name)
+    except (OSError, RuntimeError, ValueError):
+        return []
+    return sorted(names)
+
+
+def catalog_capability_available(skills_dir: Path, name: str) -> bool:
+    """The installed catalog already contains this capability directory."""
+    candidate = str(name or "").strip()
+    if not candidate or candidate in {".", ".."} or any(char in candidate for char in ("/", "\\", ":")):
+        return False
+    catalog = skills_dir / BUILTIN_CATALOG_NAME
+    try:
+        if not (catalog / "SKILL.md").is_file():
+            return False
+        if catalog.resolve().parent != skills_dir.resolve():
+            return False
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return candidate in list_installed_catalog_capabilities(catalog)
 
 
 def with_builtin_catalog(skills: list[str], skills_dir: Path) -> list[str]:
@@ -128,28 +182,24 @@ def _replace_catalog_file(target: Path, content: bytes) -> None:
             os.unlink(temporary)
 
 
-def _install_app_builder_guides(source: Path, target: Path, catalog: Path) -> bool:
-    """Place new guides before switching the trusted instructions that link to them."""
-    pending = []
-    for name in _APP_BUILDER_GUIDES:
-        guide = target.parent / "references" / name
-        content = (source.parent / "references" / name).read_bytes()
-        if guide.is_symlink() or not guide.resolve().is_relative_to(catalog.resolve()):
-            return False
-        if guide.exists():
-            if not guide.is_file() or guide.read_bytes().replace(b"\r\n", b"\n") != content.replace(b"\r\n", b"\n"):
-                return False
-        else:
-            pending.append((guide, content))
-    for guide, content in pending:
-        guide.parent.mkdir(parents=True, exist_ok=True)
-        _replace_catalog_file(guide, content)
-    return True
+def _known_version(versions: dict, name: str, digest: str) -> bool:
+    """Match only recorded hashes of shipped files or complete capability trees."""
+    return any(
+        isinstance(item, dict) and item.get("digest") == digest
+        for item in versions.get(name, [])
+    )
 
 
-def _refresh_catalog_files(builtin_dir: Path, catalog: Path, versions: dict) -> None:
+def _refresh_catalog_files(
+    builtin_dir: Path,
+    catalog: Path,
+    versions: dict,
+    preserve: frozenset[str],
+) -> None:
     """Refresh bundled files that exactly match a known shipped version."""
-    for name in ("SKILL.md", "skill_display.md", "references/catalog.md", _APP_BUILDER_SKILL):
+    for name in (*_CATALOG_NAVIGATION, "skill_display.md"):
+        if name in preserve:
+            continue
         target = catalog / name
         source = builtin_dir / BUILTIN_CATALOG_NAME / name
         if not target.resolve().is_relative_to(catalog.resolve()):
@@ -161,10 +211,7 @@ def _refresh_catalog_files(builtin_dir: Path, catalog: Path, versions: dict) -> 
         if previous.replace(b"\r\n", b"\n") == replacement.replace(b"\r\n", b"\n"):
             continue
         digest = hashlib.sha256(previous.replace(b"\r\n", b"\n")).hexdigest()
-        trusted = versions.get("_catalog_files", {}).get(name, [])
-        if not any(item.get("digest") == digest for item in trusted):
-            continue
-        if name == _APP_BUILDER_SKILL and not _install_app_builder_guides(source, target, catalog):
+        if not _known_version(versions.get("_catalog_files", {}), name, digest):
             continue
         backup = catalog / ".legacy" / "catalog-files" / f"{name}-{digest[:12]}"
         if not backup.resolve().is_relative_to(catalog.resolve()):
@@ -176,15 +223,34 @@ def _refresh_catalog_files(builtin_dir: Path, catalog: Path, versions: dict) -> 
         _replace_catalog_file(target, replacement)
 
 
-def _refresh_catalog_capabilities(builtin_dir: Path, catalog: Path, versions: dict) -> None:
-    """Refresh unmodified catalog leaves and preserve user-customized copies."""
+def _capability_backup(catalog: Path, name: str, digest: str) -> Path:
+    """Choose a fresh archive path for a replaced or merged catalog entry."""
+    root = catalog / ".legacy" / "catalog-capabilities"
+    if not root.resolve().is_relative_to(catalog.resolve()):
+        raise ValueError("Catalog capability archive escapes workspace")
+    root.mkdir(parents=True, exist_ok=True)
+    backup = root / f"{name}-{digest[:12]}"
+    suffix = 0
+    while backup.exists() or backup.is_symlink():
+        suffix += 1
+        backup = root / f"{name}-{digest[:12]}-{suffix}"
+    return backup
+
+
+def _refresh_catalog_capabilities(
+    builtin_dir: Path,
+    catalog: Path,
+    versions: dict,
+    preserve: frozenset[str],
+) -> None:
+    """Mirror the bundled App Builder and upgrade other capabilities only from known versions."""
     source_root = builtin_dir / BUILTIN_CATALOG_NAME / "references" / "capabilities"
     target_root = catalog / "references" / "capabilities"
     if not source_root.is_dir() or not target_root.is_dir():
         return
     for source in sorted(source_root.iterdir()):
         target = target_root / source.name
-        if not source.is_dir() or source.is_symlink():
+        if source.name in preserve or not source.is_dir() or source.is_symlink():
             continue
         if not target.is_dir() or target.is_symlink():
             continue
@@ -196,27 +262,21 @@ def _refresh_catalog_capabilities(builtin_dir: Path, catalog: Path, versions: di
             continue
         if source_digest == target_digest:
             continue
-        trusted = {
-            str(item.get("digest") or "")
-            for item in versions.get(source.name, [])
-            if isinstance(item, dict)
-        }
-        if target_digest not in trusted:
+        if source.name == _APP_BUILDER:
+            if not (source / "SKILL.md").is_file():
+                logger.warning("Skipping incomplete bundled App Builder: %s", source)
+                continue
+        elif not _known_version(versions, source.name, target_digest):
             continue
-
-        backup_root = catalog / ".legacy" / "catalog-capabilities"
-        backup_root.mkdir(parents=True, exist_ok=True)
-        backup = backup_root / f"{source.name}-{target_digest[:12]}"
-        suffix = 0
-        while backup.exists():
-            suffix += 1
-            backup = backup_root / f"{source.name}-{target_digest[:12]}-{suffix}"
-        if not backup.resolve().is_relative_to(catalog.resolve()):
-            raise ValueError("Catalog capability archive escapes workspace")
 
         with tempfile.TemporaryDirectory(prefix=".builtin-capability-refresh-", dir=target_root) as directory:
             staged = Path(directory) / source.name
             shutil.copytree(source, staged)
+            # App Builder needs the previous tree only for rollback during publication.
+            if source.name == _APP_BUILDER:
+                backup = Path(directory) / "previous"
+            else:
+                backup = _capability_backup(catalog, source.name, target_digest)
             target.rename(backup)
             try:
                 staged.rename(target)
@@ -224,6 +284,70 @@ def _refresh_catalog_capabilities(builtin_dir: Path, catalog: Path, versions: di
                 if not target.exists() and backup.exists():
                     backup.rename(target)
                 raise
+
+
+def _plugin_route_ready(seed: Path, catalog: Path, *, upgrades: dict | None = None) -> bool:
+    """Check the installed route, optionally accounting for pending trusted upgrades."""
+    versions = upgrades or {}
+    relative = Path("references/capabilities") / _PLUGIN_DEV
+    source, target = seed / relative, catalog / relative
+    if not target.is_dir() or target.resolve() != target.parent.resolve() / target.name:
+        return False
+    if source.is_symlink() or not (source / "SKILL.md").is_file() or not (source / "tasks/dsh-convert.md").is_file():
+        return False
+    digest = skill_tree_digest(target)
+    if digest != skill_tree_digest(source) and not _known_version(versions, _PLUGIN_DEV, digest):
+        return False
+    link = f"{_PLUGIN_DEV}/SKILL.md".encode()
+    for name in _CATALOG_NAVIGATION:
+        page = catalog / name
+        if page.is_symlink() or not page.is_file() or not page.resolve().is_relative_to(catalog.resolve()):
+            return False
+        content = page.read_bytes().replace(b"\r\n", b"\n")
+        digest = hashlib.sha256(content).hexdigest()
+        if _known_version(versions.get("_catalog_files", {}), name, digest):
+            content = (seed / name).read_bytes()
+        if _LEGACY_PLUGIN_CONVERTER.encode() in content or link not in content:
+            return False
+    return True
+
+
+def _legacy_converter_digest(converter: Path, versions: dict) -> str | None:
+    """Return the shipped digest only for a regular, unmodified legacy directory."""
+    if not converter.is_dir() or converter.resolve() != converter.parent.resolve() / converter.name:
+        return None
+    digest = skill_tree_digest(converter)
+    return digest if _known_version(versions, converter.name, digest) else None
+
+
+def _refresh_installed_catalog(builtin_dir: Path, catalog: Path, versions: dict) -> None:
+    """Keep the old developer guides and their callers together during the merge."""
+    seed = builtin_dir / BUILTIN_CATALOG_NAME
+    relative = Path("references/capabilities") / _LEGACY_PLUGIN_CONVERTER
+    converter = catalog / relative
+    preserve: frozenset[str] = frozenset()
+    archive_digest = None
+    if (converter.exists() or converter.is_symlink()) and not (seed / relative).exists():
+        # A customized converter still links to files removed from the new developer.
+        try:
+            digest = _legacy_converter_digest(converter, versions)
+            if digest and _plugin_route_ready(seed, catalog, upgrades=versions):
+                archive_digest = digest
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.warning("Preserving legacy plugin skills: %s", exc)
+        if not archive_digest:
+            preserve = frozenset((_PLUGIN_DEV, *_CATALOG_NAVIGATION, "skill_display.md"))
+
+    _refresh_catalog_capabilities(builtin_dir, catalog, versions, preserve)
+    _refresh_catalog_files(builtin_dir, catalog, versions, preserve)
+    if not archive_digest:
+        return
+    try:
+        # Recheck what was published, without allowing any pending upgrades.
+        if _plugin_route_ready(seed, catalog) and _legacy_converter_digest(converter, versions) == archive_digest:
+            converter.rename(_capability_backup(catalog, converter.name, archive_digest))
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.warning("Preserving legacy plugin converter: %s", exc)
 
 
 def migrate_builtin_catalog(builtin_dir: Path, skills_dir: Path) -> None:
@@ -247,8 +371,7 @@ def migrate_builtin_catalog(builtin_dir: Path, skills_dir: Path) -> None:
     versions_file = builtin_dir / BUILTIN_CATALOG_NAME / "legacy_versions.json"
     versions = json.loads(versions_file.read_text(encoding="utf-8")) if versions_file.is_file() else {}
     _install_missing_catalog_capabilities(builtin_dir, catalog)
-    _refresh_catalog_capabilities(builtin_dir, catalog, versions)
-    _refresh_catalog_files(builtin_dir, catalog, versions)
+    _refresh_installed_catalog(builtin_dir, catalog, versions)
     plugins = state.get("installed_plugins", [])
     configs = state.get("skill_configs", {})
     if not isinstance(plugins, list) or not isinstance(configs, dict):

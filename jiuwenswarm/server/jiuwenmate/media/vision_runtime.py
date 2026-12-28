@@ -21,15 +21,24 @@ from openjiuwen.harness.schema.config import VisionModelConfig, is_vision_model_
 from openjiuwen.harness.tools.multimodal.vision import create_vision_tools
 
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
-_TRUE = {"1", "true", "yes", "on"}
 
 
 def resolve_vision_config() -> VisionModelConfig | None:
-    """Resolve the unified saved vision slot; support env-only legacy workspaces."""
+    """Resolve the unified saved vision slot; fall back to interpolated config.
+
+    Enterprise media vision must follow the Agent template merge used by
+    ``interface_deep``. Shared workspace YAML and the personal multimodal
+    catalogue are not a credential source on this path.
+    """
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if is_enterprise():
+        return None
+
     from jiuwenswarm.common.config import config_write_lock
     from jiuwenswarm.common.multimodal_store import MultimodalStore
     from jiuwenswarm.common.multimodal_models import MultimodalError
-    from jiuwenswarm.common.utils import get_config_file
+    from jiuwenswarm.common.paths import get_config_file
 
     path = get_config_file()
     try:
@@ -49,11 +58,19 @@ def resolve_vision_config() -> VisionModelConfig | None:
         config = VisionModelConfig(api_key=connection.get('api_key', ''), base_url=connection.get('api_base', ''),
                                    model=connection.get('model_name', ''), max_retries=1)
         return config if is_vision_model_config_complete(config) else None
-    if os.getenv("VISION_ENABLED", "").strip().lower() not in _TRUE:
+    from jiuwenswarm.common.config import get_config
+    from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
+        multimodal_model_enabled,
+        resolve_multimodal_connection,
+    )
+
+    config_base = get_config() or {}
+    if not multimodal_model_enabled(config_base, "vision"):
         return None
-    api_key = os.getenv("VISION_API_KEY", "").strip()
-    base_url = (os.getenv("VISION_BASE_URL") or os.getenv("VISION_API_BASE") or "").strip()
-    model = (os.getenv("VISION_MODEL") or os.getenv("VISION_MODEL_NAME") or "").strip()
+    resolved = resolve_multimodal_connection(config_base, "vision")
+    api_key = resolved["api_key"]
+    base_url = resolved["api_base"]
+    model = resolved["model_name"]
     if not api_key or not base_url or not model:
         return None
     raw_retries = os.getenv("VISION_MAX_RETRIES", "").strip()

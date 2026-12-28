@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.jiuwenmate.models import PersistentAgentError
 from jiuwenswarm.server.runtime.group_service import read_group
 

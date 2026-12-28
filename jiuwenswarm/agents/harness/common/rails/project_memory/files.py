@@ -39,7 +39,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Iterable, Optional
 
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 # ---------------------------------------------------------------------------
 # Discovery configuration
@@ -820,8 +820,18 @@ def _parse_frontmatter_block(lines: list[str]):
 
 
 def _detect_git_worktree(cwd: Path) -> GitWorktreeInfo | None:
-    worktree_root = _git_path(cwd, "rev-parse", "--show-toplevel")
-    common_dir = _git_path(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    output = _git_output(cwd, "rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir")
+    if output is None:
+        return None
+    paths = output.removesuffix("\n").split("\n")
+    if len(paths) == 2:
+        root, common = paths
+    else:
+        # A POSIX path can itself contain newlines. Read each result separately.
+        root = _git_output(cwd, "rev-parse", "--show-toplevel")
+        common = _git_output(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    worktree_root = _resolve_git_path(root)
+    common_dir = _resolve_git_path(common)
     if worktree_root is None or common_dir is None:
         return None
 
@@ -845,7 +855,7 @@ def _git_executable() -> str | None:
         return candidate
 
 
-def _git_path(cwd: Path, *args: str) -> Path | None:
+def _git_output(cwd: Path, *args: str) -> str | None:
     git_exe = _git_executable()
     if git_exe is None:
         return None
@@ -862,7 +872,11 @@ def _git_path(cwd: Path, *args: str) -> Path | None:
         )
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
-    output = completed.stdout.strip()
+    return completed.stdout
+
+
+def _resolve_git_path(output: str | None) -> Path | None:
+    output = (output or "").strip()
     if not output:
         return None
     try:

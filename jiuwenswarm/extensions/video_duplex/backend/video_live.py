@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-import json
 import logging
 import os
 import re
@@ -12,7 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.common.utils import append_jsonl_log, get_user_workspace_dir
+from jiuwenswarm.common.paths import get_video_logs_dir
+from jiuwenswarm.common.utils import append_jsonl_log
 from jiuwenswarm.extensions.video_duplex.backend.error_details import duplex_failure
 from jiuwenswarm.common.multimodal_models import MultimodalError
 from jiuwenswarm.extensions.video_duplex.backend import (
@@ -120,7 +120,7 @@ def _append_realtime_log(source: str, event: dict[str, Any]) -> None:
         "component": source,
         "event": name,
     }
-    _append_jsonl(get_user_workspace_dir() / "logs" / "duplex-realtime.jsonl", record)
+    _append_jsonl(get_video_logs_dir() / "duplex-realtime.jsonl", record)
 
 
 def _append_realtime_telemetry(event: dict[str, Any]) -> None:
@@ -210,7 +210,7 @@ def register_video_live_handler(
                 code="VIDEO_CONFIG_ERROR",
             )
             return
-        tools = [] if hasattr(adapter, "issue_url") else qwen_omni_tools(queue_manager=True)
+        tools = qwen_omni_tools(queue_manager=True)
         await channel.send_response(
             ws,
             req_id,
@@ -243,12 +243,6 @@ def register_video_live_handler(
                 continue
             if isinstance(value, (str, int, float, bool)):
                 allowed[key] = value
-        if event_name == "realtime_tool_call_invalid":
-            arguments = params.get("arguments")
-            if isinstance(arguments, dict):
-                arguments = json.dumps(arguments, ensure_ascii=False)
-            if isinstance(arguments, str):
-                allowed["arguments"] = arguments[:2_000]
         allowed["event"] = event_name
         for key in ("question", "query", "text", "transcript"):
             if isinstance(allowed.get(key), str):

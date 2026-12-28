@@ -9,9 +9,15 @@ frontend. Raw reasons (server bodies, tokens) must never reach the payload.
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
-from jiuwenswarm.common.mcp_config import classify_probe_failure
+from jiuwenswarm.common import mcp_config
+from jiuwenswarm.common.mcp_config import (
+    classify_probe_failure,
+    stdio_command_missing_reason,
+)
 
 
 @pytest.mark.parametrize(
@@ -30,6 +36,7 @@ from jiuwenswarm.common.mcp_config import classify_probe_failure
             "MCP_CONNECT_TIMEOUT",
             {},
         ),
+        ("stdio spawn failed: handshake timeout", "MCP_CONNECT_TIMEOUT", {}),
         (
             "unreachable: ConnectError: [Errno -2] Name or service not known",
             "MCP_UNREACHABLE",
@@ -39,6 +46,28 @@ from jiuwenswarm.common.mcp_config import classify_probe_failure
             "command 'test' not found on PATH (install it or add to PATH)",
             "MCP_COMMAND_NOT_FOUND",
             {"command": "test"},
+        ),
+        (
+            "command 'python3' not found on PATH "
+            "(Windows app alias does not resolve; install it or add to PATH)",
+            "MCP_COMMAND_NOT_FOUND",
+            {"command": "python3"},
+        ),
+        # Runner failure reasons embed the server config; timeout assignments
+        # in the dumped config must not become MCP_CONNECT_TIMEOUT.
+        (
+            "mcp server connect failed, server_config=McpServerConfig("
+            "name='overleaf-latex-mcp', client_type='stdio', "
+            "params={'command': 'python3', 'args': ['scripts/overleaf_mcp.py'], "
+            "'timeout_s': 30000}), error='McpError: Connection closed'",
+            "MCP_CONNECT_FAILED",
+            {},
+        ),
+        (
+            "mcp server connect failed, server_config={'timeout': 30000, "
+            "'command': 'node'}, error='Connection closed'",
+            "MCP_CONNECT_FAILED",
+            {},
         ),
         ("invalid url: empty", "MCP_INVALID_CONFIG", {}),
         (
@@ -71,3 +100,28 @@ def test_classify_never_echoes_the_raw_reason() -> None:
         "status": "400",
         "error": "Server returned HTTP 400",
     }
+
+
+def test_stdio_command_missing_reason_accepts_usable_commands() -> None:
+    assert stdio_command_missing_reason(sys.executable) is None
+    assert stdio_command_missing_reason("") is None
+
+
+def test_stdio_command_missing_reason_reports_a_missing_command() -> None:
+    assert stdio_command_missing_reason("jiuwen-no-such-command") == (
+        "command 'jiuwen-no-such-command' not found on PATH "
+        "(install it or add to PATH)"
+    )
+
+
+def test_stdio_command_missing_reason_reports_a_dead_windows_alias(monkeypatch) -> None:
+    monkeypatch.setattr(
+        mcp_config.shutil, "which",
+        lambda cmd: r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\python3.EXE",
+    )
+    monkeypatch.setattr(mcp_config, "_is_windows_app_alias", lambda path: True)
+    monkeypatch.setattr(mcp_config, "_windows_alias_runs", lambda cmd: False)
+    reason = stdio_command_missing_reason("python3")
+    assert reason is not None
+    assert reason.startswith("command 'python3' not found on PATH")
+    assert "alias" in reason

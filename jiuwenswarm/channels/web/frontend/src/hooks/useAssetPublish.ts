@@ -43,6 +43,7 @@ export function useAssetPublish(
   mode: PublishAuthMode | null = 'gitcode',
   owner?: string,
   workspace?: string,
+  publishSessionId?: string,
 ) {
   const readScope = useCallback(() => authScope(mode, owner, workspace), [mode, owner, workspace]);
   const [metadata, setMetadata] = useState<PublishMetadata>(
@@ -51,6 +52,7 @@ export function useAssetPublish(
   const [targetAssetId, setTargetAssetId] = useState('');
   const [force, setForce] = useState(false);
   const [description, setDescription] = useState<PublishDescription | null>(null);
+  const [pack, setPack] = useState<{ text: string; digest: string } | null>(null);
   const [draft, setDraft] = useState<PublishDraft | null>(null);
   const [record, setRecord] = useState<PublishRecord | null>(null);
   useEffect(() => {
@@ -85,6 +87,12 @@ export function useAssetPublish(
   }, []);
   const generation = useRef(0);
   const busyRef = useRef(false);
+  const packJob = useRef('');
+  const cancelPack = () => {
+    const id = packJob.current;
+    packJob.current = '';
+    if (id) void webClient.request('app_market.install_cancel', { job_id: id }).catch(() => {});
+  };
   const edited = useRef(!!restored);
   const attempt = useRef<ReturnType<typeof createCommitAttempt<PublishRecord>> | null>(null);
   const mounted = useRef(true);
@@ -105,6 +113,7 @@ export function useAssetPublish(
     window.addEventListener('focus', sync);
     return () => {
       mounted.current = false;
+      cancelPack();
       generation.current++;
       window.clearInterval(timer);
       window.removeEventListener('storage', sync);
@@ -117,7 +126,7 @@ export function useAssetPublish(
     const version = generation.current;
     try {
       if (!description || !description.can_publish) {
-        const next = await assetPublishApi.describe(reference, mode);
+        const next = await assetPublishApi.describe(reference, mode, publishSessionId);
         if (!current(version)) return;
         setDescription(next);
         if (!edited.current) {
@@ -128,7 +137,7 @@ export function useAssetPublish(
         setError('');
         return;
       }
-      const result = await assetPublishApi.records(reference, mode);
+      const result = await assetPublishApi.records(reference, mode, publishSessionId);
       if (!current(version)) return;
       setRecords(result.records || []);
       const active = activeSubmission.current;
@@ -146,9 +155,11 @@ export function useAssetPublish(
     } catch (failure) {
       if (current(version)) setError(publishFailureKey(failure));
     }
-  }, [reference.kind, reference.local_id, current, description, mode, updateSubmission]);
+  }, [reference.kind, reference.local_id, current, description, mode, publishSessionId, updateSubmission]);
   useEffect(() => {
     generation.current++;
+    cancelPack();
+    setPack(null);
     setDraft(null);
     setRecord(null);
     setRecords([]);
@@ -165,7 +176,7 @@ export function useAssetPublish(
     const version = generation.current;
     if (!mode || readScope() !== scope) return;
     assetPublishApi
-      .describe(reference, mode)
+      .describe(reference, mode, publishSessionId)
       .then((result) => {
         if (!current(version)) return;
         setDescription(result);
@@ -179,7 +190,7 @@ export function useAssetPublish(
       .catch((failure) => {
         if (current(version)) setError(publishFailureKey(failure));
       });
-  }, [scope, reference.kind, reference.local_id, current, mode, readScope, updateSubmission]);
+  }, [scope, reference.kind, reference.local_id, current, mode, publishSessionId, readScope, updateSubmission]);
   useEffect(() => {
     if (description) return;
     return webClient.onStateChange((connection) => {
@@ -193,7 +204,7 @@ export function useAssetPublish(
     const version = generation.current;
     const poll = async () => {
       try {
-        const next = await assetPublishApi.status(record.operation_id, mode);
+        const next = await assetPublishApi.status(record.operation_id, mode, publishSessionId);
         if (!stopped && current(version)) {
           updateSubmission(next);
           setError('');
@@ -209,10 +220,11 @@ export function useAssetPublish(
       stopped = true;
       clearTimeout(timer);
     };
-  }, [record?.operation_id, record?.execution_status, record?.stage, retryUncertain, current, mode, updateSubmission]);
+  }, [record?.operation_id, record?.execution_status, record?.stage, retryUncertain, current, mode, publishSessionId, updateSubmission]);
   const invalidate = () => {
     if (activeSubmission.current || busyRef.current) return false;
     edited.current = true;
+    setPack(null);
     generation.current++;
     setDraft(null);
     setRecord(null);
@@ -225,7 +237,7 @@ export function useAssetPublish(
     if (!invalidate()) return;
     setMetadata((prev) => normalizePublishMetadata(reference, { ...prev, ...patch }));
   };
-  const prepare = async () => {
+  const prepare = async (confirmed = false) => {
     if (!mode || busyRef.current || activeSubmission.current) return;
     busyRef.current = true;
     setBusy(true);
@@ -236,10 +248,47 @@ export function useAssetPublish(
     attempt.current = null;
     const version = generation.current;
     try {
-      const result = await assetPublishApi.prepare(reference, metadata, targetAssetId, force, mode);
-      if (current(version)) setDraft(result);
+      let jobId: string | undefined;
+      if (confirmed && pack && reference.kind === 'app') {
+        const started = await webClient.request<{ job_id: string }>('app_market.pack', {
+          app_id: reference.local_id, digest: pack.digest,
+        });
+        jobId = started.job_id;
+        if (!current(version)) {
+          await webClient.request('app_market.install_cancel', { job_id: jobId });
+          return;
+        }
+        packJob.current = jobId;
+        while (current(version)) {
+          const job = await webClient.request<{ state: string; error?: { code?: string } }>(
+            'app_market.install_status',
+            { job_id: jobId },
+          );
+          if (job.state === 'done') break;
+          if (!['queued', 'running'].includes(job.state)) {
+            setError(job.error?.code?.startsWith('instruction_') ? job.error.code : 'packFailed');
+            packJob.current = '';
+            setPack(null);
+            return;
+          }
+          await new Promise(resolve => window.setTimeout(resolve, 750));
+        }
+        if (!current(version)) return;
+        packJob.current = '';
+      }
+      const result = await assetPublishApi.prepare(reference, metadata, targetAssetId, force, mode, jobId, publishSessionId);
+      if (!current(version)) return;
+      if ('pack_instructions' in result) setPack(result.pack_instructions);
+      else {
+        setPack(null);
+        setDraft(result);
+      }
     } catch (failure) {
-      if (current(version)) setError(publishFailureKey(failure));
+      if (current(version)) {
+        cancelPack();
+        setPack(null);
+        setError(confirmed ? 'packFailed' : publishFailureKey(failure));
+      }
     } finally {
       if (current(version)) {
         busyRef.current = false;
@@ -257,7 +306,7 @@ export function useAssetPublish(
     if (!attempt.current) {
       const draftId = draft.draft_id;
       attempt.current = createCommitAttempt(generateUuidV4(), (requestId) =>
-        assetPublishApi.commit(draftId, requestId, mode),
+        assetPublishApi.commit(draftId, requestId, mode, publishSessionId),
       );
     }
     busyRef.current = true;
@@ -352,6 +401,7 @@ export function useAssetPublish(
       setForce(value);
     },
     description,
+    pack,
     draft,
     record,
     records,

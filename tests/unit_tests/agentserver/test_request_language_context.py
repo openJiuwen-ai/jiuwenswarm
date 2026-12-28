@@ -11,8 +11,10 @@ from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.enterprise import edition
 from jiuwenswarm.enterprise.config.preferred_language import (
+    RequestLanguageContext,
     bind_preferred_language,
     bind_preferred_language_memo,
+    bind_turn_language,
 )
 from jiuwenswarm.server.runtime.agent_adapter import interface
 
@@ -81,7 +83,7 @@ def test_facade_lead_in_matches_turn_language(facade, monkeypatch):
 
 
 def test_facade_reads_current_tenant_preference_without_sharing_it(facade, monkeypatch):
-    """preferred_response_language 缺失时，回合语言回落到 memo 偏好。"""
+    """没有模型语言偏好时，回合语言回落到 memo 偏好。"""
     monkeypatch.setattr(edition, "is_enterprise", lambda: True)
     for user, language in [("user-a", "en"), ("user-b", "zh"), ("user-a", "en")]:
         with bind_preferred_language_memo(user_id=user, language=language):
@@ -124,11 +126,12 @@ async def test_cron_envelope_keeps_configured_preference(facade, monkeypatch):
     assert turn.system_language == "zh"
     rendered = turn.render()
     envelope = json.loads(rendered[rendered.index('{"'):])
-    assert envelope["preferred_response_language"] == "zh"
+    # 模型语言偏好未配置（auto）时，系统回合信封跟随内容语言，不再固定界面语言。
+    assert envelope["preferred_response_language"] == "en"
 
 
-def test_app_role_turn_carries_explicit_envelope(facade, monkeypatch):
-    """app_role 提前构造的 UserTurn：显式语言进信封，language 仍跟 session_language。"""
+def test_app_role_turn_carries_model_preference_envelope(facade, monkeypatch):
+    """app_role 非团队：旧 metadata 锁不再生效，模型语言偏好同时进入框架语和信封。"""
     monkeypatch.setattr(edition, "is_enterprise", lambda: False)
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
@@ -147,14 +150,19 @@ def test_app_role_turn_carries_explicit_envelope(facade, monkeypatch):
             "query": "Please answer in English.",
             "content": "Please answer in English.",
             "mode": "agent.work.normal",
-            "preferred_response_language": "zh",
         },
     )
-    _inputs, _memory, turn = facade._build_inputs(request, render_prompt=False)
-    # lead-in / catalog 跟会话锁；显式 zh 只进信封（R2 / resolve_turn_language_state）
-    assert turn.language == "en"
+    context = RequestLanguageContext(
+        turn_language="en",
+        session_lock=None,
+        preference_language="en",
+        model_response_language="zh",
+    )
+    with bind_turn_language(user_id=None, context=context):
+        _inputs, _memory, turn = facade._build_inputs(request, render_prompt=False)
+    assert turn.language == "zh"
     assert turn.envelope_response_language == "zh"
     rendered = turn.render()
     envelope = json.loads(rendered[rendered.index('{"'):])
     assert envelope["preferred_response_language"] == "zh"
-    assert rendered.startswith("You receive a new message")
+    assert rendered.startswith("你收到一条消息")

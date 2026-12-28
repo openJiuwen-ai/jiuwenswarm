@@ -169,7 +169,7 @@ def hello_matches_process(hello: dict, process) -> bool:
 
 
 def data_scope() -> str:
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
 
     path = os.path.normcase(str(get_user_workspace_dir().resolve()))
     profile = os.environ.get("JIUWENSWARM_RUNTIME_PROFILE", "desktop").strip() or "desktop"

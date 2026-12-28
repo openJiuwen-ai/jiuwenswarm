@@ -20,7 +20,7 @@ from jiuwenswarm.extensions.sdk.plugin_runtime import PluginRuntimeServices
 from jiuwenswarm.runtime.request import resolve_agent_request_mode
 
 logger = logging.getLogger(__name__)
-_SERVICES = {"trajectory", "main_model", "agent_data_workspace", "embedding_factory", "memory_context"}
+_SERVICES = {"trajectory", "main_model", "agent_data_workspace", "embedding_factory"}
 
 
 @dataclass(frozen=True, repr=False)
@@ -35,7 +35,7 @@ class PluginRuntimeHost:
     config: dict
     has_conflicting_turn: Callable[[str], bool]
     wants_attach_goal: Callable[[dict], bool]
-    memory_context: Any = None
+    project_dir: str | None = None
 
 
 @dataclass
@@ -309,7 +309,7 @@ class PluginRuntimeManager:
     def transition_lock(self) -> asyncio.Lock:
         return self._lock
 
-    def _candidate(self, name: str, path: Path, version: str, params: dict, session_id: str) -> PluginCandidate | None:
+    def _candidate(self, name: str, path: Path, params: dict, session_id: str) -> PluginCandidate | None:
         from openjiuwen.harness.resources.extension_loader import load_plugin_package
         from openjiuwen.harness.manifest.meta_elements import _load_class_from_file
 
@@ -317,6 +317,8 @@ class PluginRuntimeManager:
         if not manifest_path.is_file():
             return None
         manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+        raw_version = manifest.get("version")
+        version = raw_version.strip() if isinstance(raw_version, str) else ""
         metadata = manifest.get("metadata") or {}
         if not isinstance(metadata, dict):
             raise ValueError("Plugin metadata must be a mapping")
@@ -371,10 +373,6 @@ class PluginRuntimeManager:
         if not isinstance(overrides, dict):
             raise ValueError("Plugin configuration must be a mapping")
         services: dict[str, Any] = {}
-        if "memory_context" in requirements:
-            if host.memory_context is None:
-                raise ValueError("Plugin requires a host-bound memory context")
-            services["memory_context"] = host.memory_context
         if "main_model" in requirements:
             model, model_name = host.main_model
             if model is None or not model_name:
@@ -409,17 +407,6 @@ class PluginRuntimeManager:
                 runtime = runtime.with_options(options)
         # Include business configuration changes without logging credentials.
         fingerprint = {"manifest": manifest, "config": config, "package_config": package_config}
-        if "memory_context" in services:
-            from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID, mutable_config
-
-            memory_context = services["memory_context"]
-            fingerprint["memory_project_dir"] = memory_context.project_dir
-            if name == MEMORY_PLUGIN_ID:
-                # An unrelated host reload must not interrupt the current memory writer.
-                fingerprint.pop("config")
-                fingerprint.pop("package_config")
-                fingerprint["memory_options"] = mutable_config(runtime.options)
-                fingerprint["member_card_id"] = runtime.member_card_id
         digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
         return PluginCandidate(name, version, path, contract, runtime, digest)
 
@@ -490,8 +477,7 @@ class PluginRuntimeManager:
                         declared(True)
 
     @asynccontextmanager
-    async def transition(self, params: dict, session_id: str, *, keep_memory_binding: bool = False):
-        from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
+    async def transition(self, params: dict, session_id: str):
         from jiuwenswarm.server.runtime import extension_package_manager as equipment
         async with self._lock:
             if self._disposed:
@@ -501,15 +487,11 @@ class PluginRuntimeManager:
             if not isinstance(names, list) or not all(isinstance(name, str) and name for name in names):
                 raise ValueError("plugin_names must be a list of non-empty strings")
             for name in names:
-                if keep_memory_binding and name == MEMORY_PLUGIN_ID and name in self.bindings:
-                    candidate = self.bindings[name].candidate
-                else:
-                    path = equipment.resolve_plugin_runtime_dir(name)
-                    version = equipment.read_manifest_version(path)
-                    try:
-                        candidate = await asyncio.to_thread(self._candidate, name, path, version, params, session_id)
-                    except Exception as exc:
-                        raise ValueError(f"Invalid runtime plugin {name}: {exc}") from exc
+                path = equipment.resolve_plugin_runtime_dir(name)
+                try:
+                    candidate = await asyncio.to_thread(self._candidate, name, path, params, session_id)
+                except Exception as exc:
+                    raise ValueError(f"Invalid runtime plugin {name}: {exc}") from exc
                 if candidate is None:
                     continue
                 for capability in candidate.contract.get("capabilities", []):
@@ -534,6 +516,23 @@ class PluginRuntimeManager:
             host = self.host
             if changed and (host.has_conflicting_turn(session_id) or host.wants_attach_goal(params)):
                 raise RuntimeError("Plugin runtime change rejected at non-fresh turn")
+            # Legacy plugins still need their version/reload checks. Only skip
+            # adapter mount work when every requested plugin has an active,
+            # preflighted runtime binding and matches its adapter handle.
+            loaded = (
+                host.loaded_plugins
+                if not changed and len(targets) == len(names) else None
+            )
+            if loaded is not None and set(loaded) == set(targets) and all(
+                self.slots[name].binding.state == "active"
+                and loaded[name][1] == candidate.version
+                for name, candidate in targets.items()
+            ):
+                try:
+                    yield True
+                finally:
+                    await self.release_observer()
+                return
             try:
                 async with AsyncExitStack() as stack:
                     for name in dict.fromkeys([*self.slots, *targets]):

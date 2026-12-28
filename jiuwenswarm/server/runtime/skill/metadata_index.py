@@ -42,7 +42,7 @@ def _header(path: Path) -> str:
 
 
 def read_metadata(path: Path, parse: Callable[..., dict | None]) -> dict | None:
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
     from jiuwenswarm.runtime.kernel import KernelIdentity, ResourceKey, process_kernel
 
     absolute = os.path.normcase(os.path.abspath(path))

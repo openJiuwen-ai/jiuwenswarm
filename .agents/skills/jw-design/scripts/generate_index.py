@@ -177,6 +177,13 @@ def build_index(records: list[lib.DocRecord]) -> str:
             out.extend(_row(r) for r in rows)
             out.append("")
 
+    displayed = {record.rel_path for rows in grouped.values() for record in rows}
+    unclassified = [rec for rec in valid if rec.rel_path not in displayed]
+    if unclassified:
+        out.extend(["## 生命周期状态待核实", "", header, sep])
+        out.extend(_row(rec) for rec in unclassified)
+        out.append("")
+
     if skipped:
         out.append("## ⚠ 无法解析（已跳过，请运行 validate 修复）")
         out.append("")

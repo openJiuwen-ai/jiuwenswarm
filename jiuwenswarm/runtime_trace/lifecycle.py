@@ -83,7 +83,7 @@ def current_recorder() -> RuntimeRecorder | None:
 
 
 def _runtime_root() -> Path:
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
 
     return get_user_workspace_dir() / ".trace" / "runtime"
 

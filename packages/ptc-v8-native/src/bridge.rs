@@ -20,6 +20,15 @@ pub enum HostCommand {
         result_json: Option<String>,
         error: Option<ToolCallErrorPayload>,
     },
+    StoreResult {
+        call_id: String,
+        ok: bool,
+        found: bool,
+        value_json: Option<String>,
+        error_code: Option<String>,
+        error_name: Option<String>,
+        error_message: Option<String>,
+    },
     Cancel {
         reason: String,
     },
@@ -39,6 +48,16 @@ pub enum EngineEvent {
     YieldControl {
         seq: u64,
     },
+    StoreWrite {
+        call_id: String,
+        key: String,
+        value_json: String,
+        desc: Option<String>,
+    },
+    StoreLoad {
+        call_id: String,
+        key: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +70,7 @@ pub struct SessionOutcome {
     pub oom_terminated: bool,
     pub v8_init_ms: f64,
     pub v8_heap_peak_bytes: usize,
+    pub unawaited_store_ops: bool,
 }
 
 /// Pure-Rust Isolate slot state. Never touches Python GIL or Python objects.
@@ -61,6 +81,9 @@ pub struct BridgeState {
     pub outgoing: Vec<EngineEvent>,
     pub resolvers: HashMap<String, v8::Global<v8::PromiseResolver>>,
     pub tool_call_error_ctor: Option<v8::Global<v8::Function>>,
+    pub store_enabled: bool,
+    pub store_max_key_length: usize,
+    pub store_max_value_bytes: usize,
 }
 
 impl BridgeState {
@@ -72,6 +95,9 @@ impl BridgeState {
             outgoing: Vec::new(),
             resolvers: HashMap::new(),
             tool_call_error_ctor: None,
+            store_enabled: false,
+            store_max_key_length: 256,
+            store_max_value_bytes: 16 * 1024 * 1024,
         }
     }
 
@@ -85,6 +111,12 @@ impl BridgeState {
         let seq = self.next_yield_seq;
         self.next_yield_seq += 1;
         seq
+    }
+
+    pub fn alloc_store_call_id(&mut self) -> String {
+        let id = self.next_call_id;
+        self.next_call_id += 1;
+        format!("kv_{id:04}")
     }
 
     pub fn clear_v8_handles(&mut self) {

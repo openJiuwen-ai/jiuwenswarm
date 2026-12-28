@@ -1302,7 +1302,8 @@ def test_exact_grant_reads_host_selection_after_prewarm(mode_session, monkeypatc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("legacy_profile", ["automatic", "full_access"])
-async def test_permission_control_cas_busy_and_scope(mode_session, session_channel, monkeypatch, legacy_profile):
+@pytest.mark.parametrize("mode", ["agent.code.normal", "team.code.normal"])
+async def test_permission_control_cas_busy_and_scope(mode_session, session_channel, monkeypatch, legacy_profile, mode):
     from types import SimpleNamespace
 
     from jiuwenswarm import enterprise
@@ -1312,6 +1313,7 @@ async def test_permission_control_cas_busy_and_scope(mode_session, session_chann
     monkeypatch.setattr(enterprise, "is_enterprise", lambda: False)
     runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
     installed = {"profile": legacy_profile, "busy": False, "isolated": False}
+    session_metadata.patch_session_metadata("one-session", {"mode": mode})
     manager = SimpleNamespace(get_session_permission_status=lambda *_: installed)
     monkeypatch.setattr(runtime, "_get_request_manager", AsyncMock(return_value=manager))
     request = AgentRequest(
@@ -1333,6 +1335,11 @@ async def test_permission_control_cas_busy_and_scope(mode_session, session_chann
         await runtime.control_session_permission(request, commit=True)
     assert busy.value.code == "SESSION_BUSY"
     assert lifecycle.raw_metadata("one-session")["permission_selection"] == changed["permission_selection"]
+    if mode == "team.code.normal":
+        installed["busy"] = False
+        session_metadata.patch_session_metadata("one-session", {"message_count": 1})
+        with pytest.raises(SessionModeSwitchError, match="read-only"):
+            await runtime.control_session_permission(request, commit=True)
     request.user_id = "someone-else"
     with pytest.raises(SessionModeSwitchError) as foreign:
         await runtime.control_session_permission(request, commit=False)
@@ -1384,7 +1391,7 @@ async def test_unbound_team_permission_get_reports_assembly_pending(mode_session
     if session_channel != "web":
         pytest.skip("personal Web permission control")
     monkeypatch.setattr(enterprise, "is_enterprise", lambda: False)
-    session_metadata.patch_session_metadata("one-session", {"mode": "team.work.normal"})
+    session_metadata.patch_session_metadata("one-session", {"mode": "team.work.normal", "message_count": 1})
     metadata = session_metadata.get_session_metadata("one-session", cache_bust=True, enable_writeback=False)
     selected = session_metadata.commit_session_permission_selection("one-session", "automatic", None, metadata)
     runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())

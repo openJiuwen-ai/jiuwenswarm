@@ -43,6 +43,8 @@ pub struct NativeExecutionOutcome {
     pub v8_init_ms: f64,
     #[pyo3(get)]
     pub v8_heap_peak_bytes: usize,
+    #[pyo3(get)]
+    pub unawaited_store_ops: bool,
 }
 
 impl From<SessionOutcome> for NativeExecutionOutcome {
@@ -56,6 +58,7 @@ impl From<SessionOutcome> for NativeExecutionOutcome {
             oom_terminated: o.oom_terminated,
             v8_init_ms: o.v8_init_ms,
             v8_heap_peak_bytes: o.v8_heap_peak_bytes,
+            unawaited_store_ops: o.unawaited_store_ops,
         }
     }
 }
@@ -100,6 +103,11 @@ pub struct NativeV8Session {
     tool_dispatcher: Option<Py<PyAny>>,
     console_handler: Option<Py<PyAny>>,
     yield_handler: Option<Py<PyAny>>,
+    store_write_handler: Option<Py<PyAny>>,
+    store_load_handler: Option<Py<PyAny>>,
+    store_enabled: bool,
+    store_max_key_length: usize,
+    store_max_value_bytes: usize,
     started: bool,
     control: Arc<SessionControl>,
     cmd_tx: Mutex<Option<Sender<HostCommand>>>,
@@ -129,6 +137,11 @@ impl NativeV8Session {
             tool_dispatcher: None,
             console_handler: None,
             yield_handler: None,
+            store_write_handler: None,
+            store_load_handler: None,
+            store_enabled: false,
+            store_max_key_length: 256,
+            store_max_value_bytes: 16 * 1024 * 1024,
             started: false,
             control: Arc::new(SessionControl::new()),
             cmd_tx: Mutex::new(None),
@@ -196,6 +209,28 @@ impl NativeV8Session {
         Ok(())
     }
 
+    /// Register async host callbacks for the global `store` and `load` primitives.
+    #[pyo3(signature = (on_store_write, on_store_load, max_key_length=256, max_value_bytes=16_777_216))]
+    fn register_store_handlers(
+        &mut self,
+        on_store_write: Py<PyAny>,
+        on_store_load: Py<PyAny>,
+        max_key_length: usize,
+        max_value_bytes: usize,
+    ) -> PyResult<()> {
+        if self.started {
+            return Err(PyRuntimeError::new_err(
+                "Cannot register store handlers after NativeV8Session.start()",
+            ));
+        }
+        self.store_write_handler = Some(on_store_write);
+        self.store_load_handler = Some(on_store_load);
+        self.store_enabled = true;
+        self.store_max_key_length = max_key_length;
+        self.store_max_value_bytes = max_value_bytes;
+        Ok(())
+    }
+
     /// Spawn the per-run GIL-free V8 thread and return immediately without blocking asyncio.
     #[pyo3(signature = (loop_, code, all_tools_json="[]", on_done=None))]
     fn start(
@@ -245,6 +280,11 @@ impl NativeV8Session {
         let tool_dispatcher = slf.tool_dispatcher.as_ref().map(|h| h.clone_ref(py));
         let console_handler = slf.console_handler.as_ref().map(|h| h.clone_ref(py));
         let yield_handler = slf.yield_handler.as_ref().map(|h| h.clone_ref(py));
+        let store_write_handler = slf.store_write_handler.as_ref().map(|h| h.clone_ref(py));
+        let store_load_handler = slf.store_load_handler.as_ref().map(|h| h.clone_ref(py));
+        let store_enabled = slf.store_enabled;
+        let store_max_key_length = slf.store_max_key_length;
+        let store_max_value_bytes = slf.store_max_value_bytes;
 
         let join_handle = thread::Builder::new()
             .name("ptc-v8-isolate".to_string())
@@ -257,6 +297,9 @@ impl NativeV8Session {
                         memory_limit_bytes,
                         oom_headroom_bytes,
                         max_array_buffer_bytes,
+                        store_enabled,
+                        store_max_key_length,
+                        store_max_value_bytes,
                         control,
                         cmd_rx,
                     },
@@ -315,6 +358,27 @@ impl NativeV8Session {
                                             );
                                         }
                                     }
+                                    EngineEvent::StoreWrite {
+                                        call_id,
+                                        key,
+                                        value_json,
+                                        desc,
+                                    } => {
+                                        if let Some(cb) = store_write_handler.as_ref() {
+                                            let _ = loop_bound.call_method1(
+                                                "call_soon_threadsafe",
+                                                (cb.bind(py), call_id, key, value_json, desc),
+                                            );
+                                        }
+                                    }
+                                    EngineEvent::StoreLoad { call_id, key } => {
+                                        if let Some(cb) = store_load_handler.as_ref() {
+                                            let _ = loop_bound.call_method1(
+                                                "call_soon_threadsafe",
+                                                (cb.bind(py), call_id, key),
+                                            );
+                                        }
+                                    }
                                 }
                             }
                         });
@@ -334,6 +398,8 @@ impl NativeV8Session {
                     drop(tool_dispatcher);
                     drop(console_handler);
                     drop(yield_handler);
+                    drop(store_write_handler);
+                    drop(store_load_handler);
                     drop(direct_trampoline);
                     drop(on_done);
                     drop(self_obj);
@@ -400,6 +466,37 @@ impl NativeV8Session {
         Ok(())
     }
 
+    /// Non-blocking delivery of a host store/load result back to V8.
+    #[pyo3(signature = (call_id, ok, found=false, value_json=None, error_code=None, error_name=None, error_message=None))]
+    fn deliver_store_result(
+        &self,
+        py: Python<'_>,
+        call_id: String,
+        ok: bool,
+        found: bool,
+        value_json: Option<String>,
+        error_code: Option<String>,
+        error_name: Option<String>,
+        error_message: Option<String>,
+    ) -> PyResult<()> {
+        py.allow_threads(|| {
+            if let Ok(guard) = self.cmd_tx.lock() {
+                if let Some(tx) = guard.as_ref() {
+                    let _ = tx.send(HostCommand::StoreResult {
+                        call_id,
+                        ok,
+                        found,
+                        value_json,
+                        error_code,
+                        error_name,
+                        error_message,
+                    });
+                }
+            }
+        });
+        Ok(())
+    }
+
     /// Thread-safe immediate cancellation (interrupts infinite JS loops via IsolateHandle).
     #[pyo3(signature = (reason="cancelled"))]
     fn terminate(&self, py: Python<'_>, reason: &str) {
@@ -440,6 +537,8 @@ impl NativeV8Session {
         self.tool_dispatcher = None;
         self.console_handler = None;
         self.yield_handler = None;
+        self.store_write_handler = None;
+        self.store_load_handler = None;
     }
 
     /// Return current Isolate telemetry metrics.

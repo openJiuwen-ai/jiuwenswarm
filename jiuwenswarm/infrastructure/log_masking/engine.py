@@ -14,7 +14,10 @@ from typing import Any, ClassVar
 
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.infrastructure.config import settings
-from jiuwenswarm.infrastructure.utils import is_already_masked, masked_with_fp
+from jiuwenswarm.infrastructure.utils import (
+    is_already_masked,
+    masked_with_fp,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -183,7 +186,8 @@ _BUILTIN_RULES: list[CompiledMaskingRule] = [
     ),
     CompiledMaskingRule(
         "builtin_cn_id_card",
-        re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)"),
+        # 两侧排除字母数字，避免 hex UUID（如 operation_id）中间连续 18 位数字误伤。
+        re.compile(r"(?<![0-9A-Za-z])\d{17}[\dXx](?![0-9A-Za-z])"),
         DEFAULT_REPLACEMENT,
         name="ID Card",
         priority=40,

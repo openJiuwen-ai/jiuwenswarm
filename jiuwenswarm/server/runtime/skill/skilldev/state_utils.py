@@ -13,7 +13,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.utils import get_agent_skills_dir
+from jiuwenswarm.common.paths import get_agent_skills_dir
 
 logger = logging.getLogger(__name__)
 

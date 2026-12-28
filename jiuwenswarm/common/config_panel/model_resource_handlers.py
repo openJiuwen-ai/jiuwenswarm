@@ -162,6 +162,9 @@ async def session_selection_handler(
         params = params or {}
         target = str(params.get("session_id") or session_id or "")
         model_mode = params.get("model_mode")
+        moa_model_enabled = params.get("moa_model_enabled")
+        if moa_model_enabled is not None and not isinstance(moa_model_enabled, bool):
+            raise ValueError("moa_model_enabled must be a boolean")
         selection = ModelSelection.model_validate(params.get("model_selection"))
         validate_model_mode(model_mode, selection.type)
         if selection.type == "model_group":
@@ -174,11 +177,14 @@ async def session_selection_handler(
         else:
             await selection_validator(selection, agent_request=agent_request)
         payload = {"model_selection": selection.model_dump()}
-        if model_mode is None:
-            set_session_model_selection(target, selection)
-        else:
-            set_session_model_selection(target, selection, model_mode=model_mode)
+        selection_kwargs = {}
+        if model_mode is not None:
+            selection_kwargs["model_mode"] = model_mode
             payload["model_mode"] = model_mode
+        if moa_model_enabled is not None:
+            selection_kwargs["moa_model_enabled"] = moa_model_enabled
+            payload["moa_model_enabled"] = moa_model_enabled
+        set_session_model_selection(target, selection, **selection_kwargs)
         await channel.send_response(ws, req_id, ok=True, payload=payload)
     except Exception as exc:  # noqa: BLE001
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code=getattr(exc, "code", "BAD_REQUEST"))

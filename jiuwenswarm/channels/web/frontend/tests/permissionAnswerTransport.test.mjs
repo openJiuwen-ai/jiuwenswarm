@@ -314,6 +314,38 @@ const probeSkillApprovalCard = {
   actions: ['approve_once', 'approve_session', 'continue_without_overlay'],
 };
 
+for (const kind of ['skill', 'tool']) {
+  test(`expired enterprise manual ${kind} answer retires only the submitted pause`, async () => {
+    const originalEdition = window.__JIUWENSWARM_EDITION__;
+    window.__JIUWENSWARM_EDITION__ = 'enterprise';
+    try {
+      await mounted(async ({ socket, observed }) => {
+        const first = { ...payload(), interrupt_id: 'intr_old' };
+        if (kind === 'skill') first.skill_approval_card = probeSkillApprovalCard;
+        await deliver(socket, first);
+        await deliver(socket, { ...payload(), request_id: 'new-call', interrupt_id: 'intr_new' });
+        const selector = kind === 'skill'
+          ? '[data-testid="chat-panel-skill-approval-continue_without_overlay"]'
+          : '[data-variant="allow-once"]';
+        await act(async () => document.querySelector(selector).click());
+        const answer = socket.requests.findLast(item => item.method === 'chat.send');
+        assert.equal(answer.params.interrupt_id, 'intr_old');
+        assert.equal(answer.params.answers[0].card_id, undefined);
+        await act(async () => socket.receive({ type: 'event', event: 'chat.error', payload: {
+          session_id: sessionId, request_id: answer.id, code: 'permission_card_expired',
+          error: 'permission_card_expired', output_suppressed: true,
+        } }));
+        const pending = useChatStore.getState().getRuntime(sessionId).pendingQuestions;
+        assert.deepEqual(pending.map(item => item.interruptId), ['intr_new']);
+        assert.deepEqual(observed.errors, []);
+      });
+    } finally {
+      if (originalEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+      else window.__JIUWENSWARM_EDITION__ = originalEdition;
+    }
+  });
+}
+
 for (const action of ['approve_once', 'approve_session', 'continue_without_overlay']) {
   test(`Skill approval ${action}: live payload → card → existing answer transport`, async () => mounted(async ({ socket }) => {
     await deliver(socket, { ...payload(), skill_approval_card: probeSkillApprovalCard, interrupt_id: 'intr_skill' });
@@ -375,11 +407,18 @@ for (const count of [1, 2]) for (const action of ['allow-once', 'reject']) {
     assertPlanToggleAllowed(false);
     assert.ok(prompt(), 'legacy permission must be displayed');
     const header = document.querySelector('[data-testid="interaction-slot-auth-bar"]');
+    assert.equal(header.tagName, 'BUTTON');
+    assert.equal(header.type, 'button');
+    assert.equal(header.getAttribute('aria-expanded'), 'false');
+    const decision = document.querySelector(`[data-variant="${action}"]`);
+    assert.equal(decision.tagName, 'BUTTON');
+    assert.equal(decision.closest('[aria-expanded]'), null, 'a decision is independent of the disclosure');
     assert.equal(header.querySelector('[data-testid="chat-panel-auto-reviewer-badge"]'), null);
     await act(async () => header.click());
     assert.equal(prompt().querySelector('[data-testid="chat-panel-auto-reviewer-details"]'), null);
     assert.match(prompt().textContent, /\/protected\.txt/);
-    await act(async () => document.querySelector(`[data-variant="${action}"]`).click());
+    assert.equal(header.getAttribute('aria-expanded'), 'true');
+    await act(async () => decision.click());
     const request = socket.requests.at(-1);
     assert.equal(request.method, 'chat.send');
     assert.equal(request.params.request_id, 'sdk-request');

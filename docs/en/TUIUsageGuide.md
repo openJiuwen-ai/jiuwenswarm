@@ -72,7 +72,7 @@ TUI defaults to Code. `/mode agent` and `/mode team` preserve the current work/c
 | --- | --- |
 | `edit` | Edit the current user profile, project documents and diaries; teams also expose their team document. Missing allowed files can be created. Memory's watcher updates the index after saving. |
 | `status` | Show provider, session plugin selection, document root, project/team keys and file counts. |
-| `toggle memory_enabled` | Select or deselect `agent-memory-plugin` for this session, preserving other equipment. Applies to the next turn; disabling does not fall back to legacy memory. |
+| `toggle memory_enabled` | Toggle automatic memory for this session, preserving other equipment. Applies to the next turn; disabling does not fall back to legacy memory. |
 | `toggle memory_forbidden_enabled` | Keep the existing sensitive-content filter setting. |
 | `open` | Open the relevant directories, or show paths when no graphical file manager is available. |
 

@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard
 from jiuwenswarm.runtime.cron.cron_expr import normalize_cron_expr
+from jiuwenswarm.runtime.cron.cron_job_mutations import build_new_cron_job
 from jiuwenswarm.runtime.cron.store import CronJobStore
 from jiuwenswarm.runtime.cron.models import (
     CronJob,
@@ -23,7 +24,7 @@ from jiuwenswarm.runtime.cron.models import (
     normalize_target_channel_id,
 )
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
-from jiuwenswarm.common.utils import get_cron_jobs_path
+from jiuwenswarm.common.paths import get_cron_jobs_path
 from jiuwenswarm.common.host_services import send_runtime_push
 from jiuwenswarm.enterprise import is_enterprise
 
@@ -110,6 +111,11 @@ def install_gateway_jobs_snapshot(rows: list[Any], *, user_id: str = "") -> int:
 # 无 request_id（单用户 legacy）或回传超时/失败时，run_now 降级为不返回 run_id。
 _gateway_run_acks: dict[str, asyncio.Future[str]] = {}
 _gateway_command_acks: dict[str, asyncio.Future[dict[str, Any]]] = {}
+
+
+def _delete_receipt(job_id: str, status: str, message: str) -> dict[str, Any]:
+    """A delete receipt as ``openjiuwen.harness.tools.cron.delete_receipt`` reads it."""
+    return {"job_id": job_id, "status": status, "deleted": status == "deleted", "message": message}
 
 
 def resolve_gateway_cron_command_ack(command_id: str, result: dict[str, Any]) -> None:
@@ -666,7 +672,12 @@ class CronTools:
         # 保证 agent 创建的任务归属发起会话的用户，web 端按 user_id 隔离时可见。
         # group_id/bot_id：企业版必须带真实路由；空串不再收成 default，
         # Gateway 会用 chat routing 盖回，否则企业创建会因缺身份失败。
-        job = self._local_store.build_job(
+        # ``_local_store`` is the Gateway-owned store in AgentOS mode.  Its
+        # public API intentionally only exposes persisted mutations, and newer
+        # Gateway versions no longer carry the AgentServer-side ``build_job``
+        # convenience method.  Build the validated wire object locally without
+        # coupling this path to a particular Gateway store implementation.
+        job = build_new_cron_job(
             job_id=str(normalized.get("id") or "").strip() or None,
             name=str(normalized.get("name") or "").strip(),
             cron_expr=str(normalized.get("cron_expr") or "").strip(),
@@ -778,31 +789,51 @@ class CronTools:
         result["gateway_mutation_status"] = "submitted"
         return result
 
-    async def delete_job(self, job_id: str) -> Any:
+    async def delete_job(self, job_id: str) -> bool:
+        """Delete a job; ``True`` when Gateway deleted it or the request is on its way, as before.
+
+        Use ``delete_job_receipt`` to tell a confirmed delete from a submitted one.
+        """
+        return (await self.delete_job_receipt(job_id))["status"] != "not_deleted"
+
+    async def delete_job_receipt(self, job_id: str) -> dict[str, Any]:
+        """Delete a job and report what is known about it afterwards.
+
+        ``status`` is ``deleted`` only when Gateway's command acknowledgement says it
+        deleted the job; ``pending`` when the request went out on a transport without
+        acknowledgements, so Gateway persists it later and the job may still exist;
+        ``not_deleted`` when Gateway reported it did not delete the job, or the job is
+        unknown here.
+        """
         existing = await self._view_job(job_id)
         remote_gateway = self._uses_gateway_command_ack()
-        if existing is None:
-            if remote_gateway:
-                result = await self._send("delete", {"job_id": job_id})
-                deleted = bool((result.get("data") or {}).get("deleted"))
-                return deleted
-            # Gateway's AgentOS snapshot is best-effort.  A restarted
-            # AgentServer (or a failed pre-turn sync) must still be able to ask
-            # the Gateway-owned store to delete a real job; Gateway performs
-            # the authoritative existence and ownership checks.
-            if self._agentos_snapshot_unavailable():
-                await self._send("delete", {"job_id": job_id})
-                self._pending_deletes_for_route().add(job_id)
-                return True
+        # Gateway's AgentOS snapshot is best-effort.  A restarted AgentServer (or a
+        # failed pre-turn sync) must still be able to ask the Gateway-owned store to
+        # delete a real job; Gateway performs the authoritative existence and
+        # ownership checks.
+        if existing is None and not remote_gateway and not self._agentos_snapshot_unavailable():
             # 与迁移前 store.delete_job 契约一致：job 不存在时不提交 Gateway，
-            # 返回 False 让调用方可感知（避免 LLM 幻觉 job_id 得到假成功）。
-            return False
-        await self._send("delete", {"job_id": job_id})
-        self._pending_view_for_route().pop(job_id, None)
-        self._pending_deletes_for_route().add(job_id)
-        # 上游 CronToolBackend / wrapper 契约声明 delete 返回 bool；True 表示
-        # 删除请求已提交 Gateway 单源（异步落库），不得返回 dict 破坏单用户兼容。
-        return True
+            # 让调用方可感知（避免 LLM 幻觉 job_id 得到假成功）。
+            return _delete_receipt(job_id, "not_deleted", "job not found")
+        result = await self._send("delete", {"job_id": job_id})
+        data = result.get("data")
+        if result.get("status") == "submitted":
+            receipt = _delete_receipt(
+                job_id, "pending",
+                "delete request submitted to gateway, not confirmed yet; the job may still exist",
+            )
+        elif isinstance(data, dict) and "deleted" in data:
+            receipt = (
+                _delete_receipt(job_id, "deleted", "gateway confirmed the job was deleted")
+                if data.get("deleted")
+                else _delete_receipt(job_id, "not_deleted", "gateway reported the job was not deleted")
+            )
+        else:
+            receipt = _delete_receipt(job_id, "pending", "gateway did not report whether the job was deleted")
+        if receipt["status"] != "not_deleted" and (existing is not None or not remote_gateway):
+            self._pending_view_for_route().pop(job_id, None)
+            self._pending_deletes_for_route().add(job_id)
+        return receipt
 
     async def toggle_job(self, job_id: str, enabled: bool) -> Any:
         existing = await self._view_job(job_id)

@@ -6,6 +6,14 @@ import { makeEventDedupKey } from '../node_modules/.cache/ws-event-dedup/utils/w
 const session = 'web_sess_1';
 const requestId = 'req_msr7rhfm_290';
 
+test('different heartbeat runs in the same session each refresh the task card', () => {
+  const event = 'heartbeat.run.finished';
+  const finished = { session_id: session, request_id: 'heartbeat-run-1' };
+  const key = makeEventDedupKey(event, finished);
+  assert.notEqual(key, makeEventDedupKey(event, { ...finished, request_id: 'heartbeat-run-2' }));
+  assert.equal(key, makeEventDedupKey(event, { ...finished, timestamp: 'later delivery' }));
+});
+
 test('distinct Team idle frames on one request do not suppress each other', () => {
   const idle = {
     session_id: session,
@@ -404,4 +412,33 @@ test('chat.file different file sets in one request stay distinct', () => {
     ],
   });
   assert.notEqual(single, pair);
+});
+
+test('worker_recovery notices distinguish checking from recovered even when sharing a request_id', () => {
+  const checking = {
+    session_id: session,
+    notice_type: 'worker_recovery',
+    message_id: `worker-recovery-status-${session}`,
+    recovery_status: 'checking',
+    content: 'checking team recovery',
+  };
+  const recovered = {
+    session_id: session,
+    notice_type: 'worker_recovery',
+    message_id: `worker-recovery-status-${session}`,
+    recovery_status: 'recovered',
+    content: 'team recovered and continuing',
+  };
+  assert.notEqual(
+    makeEventDedupKey('chat.notice', checking),
+    makeEventDedupKey('chat.notice', recovered),
+  );
+  assert.notEqual(
+    makeEventDedupKey('chat.notice', { ...checking, request_id: requestId }),
+    makeEventDedupKey('chat.notice', { ...recovered, request_id: requestId }),
+  );
+  assert.equal(
+    makeEventDedupKey('chat.notice', recovered),
+    makeEventDedupKey('chat.notice', { ...recovered }),
+  );
 });

@@ -14,6 +14,12 @@ import { build } from 'esbuild';
 const frontend = fileURLToPath(new URL('../', import.meta.url));
 const output = new URL('../node_modules/.cache/personal-context-daterange/', import.meta.url);
 
+// fixture 的 fixed 日期是 RFC 3339 UTC 时间戳（2026-12-01T00:00:00Z），经
+// rfc3339ToLocalDate 转本地日期后才成为日历初始月；负 UTC 偏移时区会把它转成
+// 2026-11-30，回位断言的「12月」就不再成立。pin 住时区让用例在任何机器一致
+//（同文件其余用例只用手输本地日期，不受时区影响）。
+process.env.TZ = 'Asia/Shanghai';
+
 await build({
   entryPoints: ['src/components/PersonalContext/AddContentDrawer.tsx'],
   absWorkingDir: frontend,
@@ -156,4 +162,30 @@ test('isValidDateInput accepts real YYYY-MM-DD dates only', () => {
   for (const bad of ['abc', '', '2026-02-30', '2026-13-01', '2026-00-10', '2026-1-5', '2026-12-08 ', ' 2026-12-08', '2026/12/08', '2026-12']) {
     assert.equal(isValidDateInput(bad), false, bad);
   }
+});
+
+test('closing the calendar after paging months reopens back on the selected month (B-L9④)', async () => {
+  await withDrawer(async ({ document }) => {
+    await act(async () => document.querySelector('.pc-drawer__advanced-toggle').click());
+    // 编辑态 fixed 日期 = 2026-12：打开日历初始停在 2026年 12月
+    await act(async () => document.querySelector('[data-testid="personal-context-date-range"]').click());
+    const modal = () => document.querySelector('.pc-drawer__calendar-modal');
+    const monthTitleText = () => document.querySelector('.pc-cal__month-title').textContent;
+    const openedMonth = monthTitleText();
+    assert.ok(openedMonth.includes('12月'), `calendar opens on the fixed date month, got: ${openedMonth}`);
+
+    // 翻 2 个月（第一次点击 = 上一月 <）
+    await act(async () => document.querySelector('.pc-cal__nav-btn').click());
+    await act(async () => document.querySelector('.pc-cal__nav-btn').click());
+    assert.notEqual(monthTitleText(), openedMonth, 'month view actually paged');
+
+    // 关闭再打开：旧实现组件常驻（open=false 仅 return null），leftMonth 保留翻后月份；
+    // 修复 = 调用方条件渲染，挂载即 useState 初始化回位
+    // 注意 .pc-drawer__close 有两个（抽屉头部 + 日历弹窗头部），须限定日历内的那个。
+    await act(async () => document.querySelector('.pc-drawer__calendar-modal .pc-drawer__close').click());
+    assert.equal(modal(), null, 'modal unmounts on close');
+    await act(async () => document.querySelector('[data-testid="personal-context-date-range"]').click());
+    assert.ok(modal(), 'modal remounts on reopen');
+    assert.equal(monthTitleText(), openedMonth, 'reopening must reset the paged month back');
+  });
 });

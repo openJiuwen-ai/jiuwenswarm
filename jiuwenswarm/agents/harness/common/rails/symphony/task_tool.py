@@ -20,7 +20,7 @@ from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ToolCal
 from openjiuwen.harness.deep_agent import DeepAgent
 from openjiuwen.harness.factory import create_deep_agent
 from openjiuwen.harness.prompts import PromptSection
-from openjiuwen.harness.rails import SkillUseRail
+from openjiuwen.harness.rails import SkillUseRail, TaskPlanningRail
 from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.resources import (
     AgentTemplateCard,
@@ -33,6 +33,7 @@ from openjiuwen.harness.schema.config import SubAgentConfig
 from openjiuwen.harness.schema.extension_spec import AgentTemplateSpec
 from openjiuwen.harness.tools.base_tool import ToolOutput
 from openjiuwen.harness.tools.subagent.task_tool import TaskTool, resolve_subagent_task_timeout_s
+from openjiuwen.harness.tools.todo import TodoWriteTool
 
 from jiuwenswarm.agents.harness.agent_observability import attach_subagent_observability
 from jiuwenswarm.agents.harness.common.prompt.priority_registry import SystemPromptPriority
@@ -120,11 +121,32 @@ def _copy_skill_rail(rail: SkillUseRail) -> SkillUseRail:
     )
 
 
+async def _complete_active_todo(tool: TodoWriteTool, session: Session) -> list[dict[str, str]] | None:
+    """Retry one version conflict only if the same item is still active."""
+    snapshot = await tool.load_snapshot(session.get_session_id())
+    if not snapshot:
+        return None
+    target = None
+    for _ in range(2):
+        todos = snapshot["todos"]
+        active = [item for item in todos if item["status"] == "in_progress"]
+        if len(active) != 1 or (target is not None and active[0] != target):
+            return None
+        target = active[0]
+        updated = [{**item, "status": "completed"} if item is target else item for item in todos]
+        snapshot = await tool.invoke({"revision": snapshot["revision"], "todos": updated}, session=session)
+        if not snapshot.get("conflict"):
+            return snapshot["todos"]
+    _LOGGER.warning("Skipping Symphony todo completion after repeated revision conflicts")
+    return None
+
+
 class _NodeCompletionRail(DeepAgentRail):
     def __init__(self, task: ExpertTask) -> None:
         super().__init__()
         self._task = task
         self.answered = False
+        self.submitted_session: Session | None = None
         card = ToolCard(
             name=SUBMIT_OUTPUTS_TOOL,
             description="Submit every declared output of the current Symphony task and finish the task.",
@@ -156,6 +178,7 @@ class _NodeCompletionRail(DeepAgentRail):
             return
         result = inputs.tool_result
         if isinstance(result, ToolOutput) and result.success:
+            self.submitted_session = ctx.session
             ctx.request_force_finish({"output": result.data["content"], "result_type": "answer"})
 
     async def after_invoke(self, ctx: AgentCallbackContext) -> None:
@@ -178,6 +201,7 @@ class _ExpertNodeTask(TaskTool):
         self._template: tuple[Path, AgentTemplateSpec] | None = None
         self._template_load: asyncio.Task[LoadRecord] | None = None
         self.outputs: dict[str, Any] = {}
+        self.final_todo_snapshot: list[dict[str, str]] | None = None
 
     async def run(self, query: str, session: Session) -> dict[str, Any]:
         expert_id = self._task.expert_id
@@ -290,7 +314,23 @@ class _ExpertNodeTask(TaskTool):
         if not self._completion.answered:
             raise ValueError("Subagent ended without a final answer")
         self.outputs = self._task.read_outputs(result.get("output"))
+        if self._completion.submitted_session is not None:
+            await self._finalize_todos(subagent, self._completion.submitted_session)
         return result
+
+    async def _finalize_todos(self, child: DeepAgent, session: Session) -> None:
+        # Use the child rail's writer, including its sandbox backend and storage lock.
+        try:
+            for rail in child.configured_rails():
+                if not isinstance(rail, TaskPlanningRail) or not child.is_registered_rail(rail):
+                    continue
+                for tool in rail.tools or ():
+                    if isinstance(tool, TodoWriteTool):
+                        self.final_todo_snapshot = await _complete_active_todo(tool, session)
+                        return
+        except Exception as exc:
+            # A secondary storage failure must not invalidate accepted outputs.
+            _LOGGER.warning("Unable to finalize Symphony node todo: %s", type(exc).__name__)
 
     async def _release_child(self, child: DeepAgent) -> None:
         if self._template_load is not None:

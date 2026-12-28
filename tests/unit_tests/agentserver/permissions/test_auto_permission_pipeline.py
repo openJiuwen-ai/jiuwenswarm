@@ -53,6 +53,16 @@ from jiuwenswarm.agents.harness.common.rails.permissions.openjiuwen_contract imp
 from jiuwenswarm.agents.harness.common.rails.permissions.policy_eval import (
     PolicyEvaluation,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
+    HOST_USER_ORIGIN_EXTERNAL,
+    RootAskUserClarification,
+    RootDecisionContext,
+    RootIntentTurn,
+    RootIntentTurnKind,
+    append_root_clarification,
+    bind_root_decision_context,
+    reset_root_decision_context,
+)
 from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import (
     RootPermissionCard,
     RootPermissionQueue,
@@ -98,6 +108,86 @@ def _rail(
         auto_reviewer=AutoReviewer(client=reviewer),
     )
     return rail, policy, reviewer, base
+
+
+@pytest.mark.parametrize("size", [8001, 8940, 9823, 13_548, 15_999, 16_000, 16_001])
+async def test_team_intent_reaches_reviewer_only_within_budget(tmp_path, size):
+    from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import TeamSmartPermissionSession
+
+    rail, _, reviewer, _ = _rail(tmp_path, PolicyEvaluation(level="ask", reason="default_ask"))
+    session = TeamSmartPermissionSession("session-a", 1)
+    suffix = "Do not publish."
+    text = "x" * (size - len(suffix)) + suffix
+    session.accept("request", SimpleNamespace(origin_kind=HOST_USER_ORIGIN_EXTERNAL, text=text))
+    token = bind_root_decision_context(session.context)
+    try:
+        result = await rail.before_tool_call(
+            tool_name="read_file", tool_args={"file_path": str(tmp_path / "report.md")}, session_id="session-a",
+        )
+    finally:
+        reset_root_decision_context(token)
+        session.close()
+    if size > 16_000:
+        assert classify_permission_result(result) == "interrupt"
+        assert result["metadata"]["manual_reason_code"] == "intent_input_too_large"
+        assert not reviewer.requests
+    else:
+        assert result is None
+        assert len(reviewer.requests) == 1
+        turns = reviewer.requests[0].review_evidence["user_intent"]["trusted_user_turns"]
+        assert turns == [{"kind": "fresh", "text": text}]
+
+
+@pytest.mark.parametrize("options,reason", [
+    ({"intent_max_turn_chars": 9}, "intent_input_too_large"),
+    ({"intent_max_total_chars": 14}, "intent_history_window_truncated"),
+    ({"intent_max_turn_chars": 10, "intent_max_total_chars": 15}, ""),
+])
+async def test_installed_intent_limits_cover_history_without_mutating_context(tmp_path, options, reason):
+    policy = PolicyEvaluation(level="ask", reason="default_ask")
+    rail, _, reviewer, _ = _rail(tmp_path, policy)
+    other, _, other_reviewer, _ = _rail(tmp_path, policy)
+    config = {"enabled": True, "mode": "auto", "auto": dict(options)}
+    rail.update_config(config)
+    config["auto"].clear()
+    context = RootDecisionContext("session-a", "request", "web", (
+        RootIntentTurn("", RootIntentTurnKind.HISTORY, "h" * 10),
+        RootIntentTurn("request", RootIntentTurnKind.FRESH, "x" * 5),
+    ))
+    token = bind_root_decision_context(context)
+    try:
+        args = {"file_path": str(tmp_path / "report.md")}
+        result = await rail.before_tool_call(tool_name="read_file", tool_args=args, session_id="session-a")
+        assert await other.before_tool_call(tool_name="read_file", tool_args=args, session_id="session-a") is None
+    finally:
+        reset_root_decision_context(token)
+    assert len(other_reviewer.requests) == 1
+    assert len(other_reviewer.requests[0].review_evidence["user_intent"]["trusted_user_turns"]) == 2
+    if reason:
+        assert classify_permission_result(result) == "interrupt"
+        assert result["metadata"]["manual_reason_code"] == reason
+        assert not reviewer.requests
+    else:
+        assert result is None
+        assert len(reviewer.requests) == 1
+
+
+async def test_tighter_limits_preserve_missing_history_block(tmp_path):
+    rail, _, reviewer, _ = _rail(tmp_path, PolicyEvaluation(level="ask", reason="default_ask"))
+    rail.update_config({"enabled": True, "mode": "auto", "auto": {"intent_max_turn_chars": 1}})
+    context = RootDecisionContext(
+        "session-a", "request", "web", (RootIntentTurn("request", RootIntentTurnKind.FRESH, "resume"),),
+        auto_review_block_reason="intent_history_not_recovered",
+    )
+    token = bind_root_decision_context(context)
+    try:
+        result = await rail.before_tool_call(
+            tool_name="read_file", tool_args={"file_path": str(tmp_path / "report.md")}, session_id="session-a",
+        )
+    finally:
+        reset_root_decision_context(token)
+    assert result["metadata"]["manual_reason_code"] == "intent_history_not_recovered"
+    assert not reviewer.requests
 
 
 async def test_task_tool_ask_is_control_silent_after_engine(tmp_path) -> None:
@@ -537,6 +627,43 @@ async def test_engine_fail_closed_has_zero_reviewer_or_base_effect(tmp_path) -> 
     assert len(policy.calls) == 1
     assert reviewer.requests == []
     assert base.calls == []
+
+
+@pytest.mark.parametrize("alternate_command", [
+    "Set-Service fixture",
+    'powershell -Command "reg add fixture"',
+    'cmd /c "schtasks /create fixture"',
+    "pwsh -Command 'sc.exe config fixture'",
+])
+async def test_rejected_windows_launch_stops_alternate_approval(tmp_path, monkeypatch, alternate_command) -> None:
+    from jiuwenswarm.agents.harness.common.tools import windows_elevation
+
+    monkeypatch.setattr(windows_elevation, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(windows_elevation, "_request_key", lambda: ("session-a", "original-request"))
+    monkeypatch.setattr(windows_elevation, "_ATTEMPTS", {})
+    rail, policy, reviewer, base = _rail(
+        tmp_path, PolicyEvaluation(level="ask", reason="permission_engine_failed", source="fail_closed"),
+    )
+    resume = RootPermissionResume(
+        card=RootPermissionCard(
+            key=SimpleNamespace(request_id="original-request"), tool_name="bash", state="resuming",
+        ),
+        user_input={"approved": False, "auto_confirm": False, "feedback": "拒绝"},
+    )
+    monkeypatch.setattr(before_tool_module, "root_permission_resume_from_context", lambda _ctx: resume)
+    rejected = await rail.before_tool_call(
+        tool_name="bash", tool_args={"command": "Start-Process fixture -Verb RunAs"},
+        session_id="session-a", tool_call_id="first", request_id="original-request",
+    )
+    assert classify_permission_result(rejected) == "user_rejection"
+    assert not policy.calls
+    monkeypatch.setattr(before_tool_module, "root_permission_resume_from_context", lambda _ctx: None)
+    alternate = await rail.before_tool_call(
+        tool_name="powershell", tool_args={"command": alternate_command},
+        session_id="session-a", tool_call_id="second", request_id="original-request",
+    )
+    assert classify_permission_result(alternate) == "denied"
+    assert not base.calls and not reviewer.requests
 
 
 async def test_admitted_manual_rejection_skips_policy_re_evaluation(
@@ -1046,6 +1173,32 @@ async def test_existing_eligible_core_state_is_consumed_before_reviewer(
     assert reviewer.requests == []
 
 
+async def test_clarification_over_installed_limit_blocks_session_auto_confirm(tmp_path):
+    rail, _, reviewer, base = _rail(tmp_path, PolicyEvaluation(level="ask", reason="default_ask"))
+    rail.update_config({"enabled": True, "mode": "auto", "auto": {"intent_max_turn_chars": 100}})
+    _install_core_auto_confirm_contract(base)
+    session = _Session()
+    session.update_state({INTERRUPT_AUTO_CONFIRM_KEY: {"edit_file": True}})
+    ctx = _runtime_ctx(session, tool_name="edit_file", tool_args={"file_path": str(tmp_path / "report.md")})
+    context = append_root_clarification(
+        RootDecisionContext("session-a", "request", "web", ()),
+        (RootAskUserClarification("q" * 100, ("yes",)),),
+    )
+    token = bind_root_decision_context(context)
+    try:
+        invocation = before_tool_module._extract_invocation((ctx,), {})
+        facts = build_tool_decision_facts(
+            "edit_file", ctx.inputs.tool_args, workspace_root=tmp_path, original_args_were_valid_object=True,
+        )
+        result = rail._consume_session_auto_confirm(facts, invocation=invocation, user_input=None, domain_route=None)
+        assert not result.handled
+        manual = await rail.before_tool_call(tool_name="edit_file", tool_args=ctx.inputs.tool_args, session_id="session-a")
+        assert manual["metadata"]["manual_reason_code"] == "intent_input_too_large"
+        assert not reviewer.requests
+    finally:
+        reset_root_decision_context(token)
+
+
 async def test_session_auto_confirm_cannot_bypass_unknown_manual_ceiling(
     tmp_path,
 ) -> None:
@@ -1201,3 +1354,40 @@ async def test_trusted_web_delivery_request_reaches_reviewer(tmp_path, targets, 
         clear_send_file_execution_grant()
         TOOL_PERMISSION_REQUEST_ID.reset(request)
         TOOL_PERMISSION_CHANNEL_ID.reset(channel)
+
+
+@pytest.mark.parametrize("changed", [False, True, "tail"])
+async def test_team_task_is_rechecked_before_auto_allow(tmp_path, changed):
+    rail, _, reviewer, base = _rail(tmp_path, PolicyEvaluation(level="ask", reason="default_ask"))
+    task = SimpleNamespace(evidence={"title": "QA"}, revision=1)
+    base.reviewer_team_context = lambda ctx: {"execution_member": {"name": "qa", "role": "teammate"}}
+    reread = None if changed else task
+    if changed == "tail":
+        from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import _ReviewerTask
+        prefix = "测" * 1400
+        task = _ReviewerTask("t1", 1, "QA", prefix + "first")
+        reread = _ReviewerTask("t1", 1, "QA", prefix + "second")
+    base.reviewer_current_task = AsyncMock(side_effect=[task, reread])
+    ctx = _runtime_ctx(_Session(), tool_name="edit_file", tool_args={"file_path": str(tmp_path / "report.md")})
+    facts = build_tool_decision_facts(
+        "edit_file", ctx.inputs.tool_args, workspace_root=tmp_path, original_args_were_valid_object=True,
+    )
+    rail._issue_send_file_authorization = Mock(return_value=None)
+    result = await rail._maybe_run_reviewer(
+        facts, policy_level="ask", policy_reason="configured ask", session_id="session-a",
+        request_id="current", tool_call_id="call", user_input=None, original_user_intent=None,
+        domain_route=None, runtime_ctx=ctx,
+    )
+    submitted = reviewer.requests[0].review_evidence["team_context"]["current_task"]
+    if changed == "tail":
+        assert submitted == {"title": "QA", "content": "测" * 1365, "content_truncated": True}
+    else:
+        assert submitted == task.evidence
+    assert base.reviewer_current_task.await_count == 2
+    if changed:
+        assert result.result is not None
+        rail._issue_send_file_authorization.assert_not_called()
+        assert "team_task_unconfirmed" in str(result)
+    else:
+        assert result.result is None
+        rail._issue_send_file_authorization.assert_called_once()

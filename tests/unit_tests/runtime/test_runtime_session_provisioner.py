@@ -1,14 +1,23 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 from __future__ import annotations
 
 import asyncio
+import logging
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
 
 from jiuwenswarm.runtime import AgentRuntime
 from jiuwenswarm.runtime.session_lifecycle import RuntimeParticipantRegistry
+
+if TYPE_CHECKING:
+    from openjiuwen.core.foundation.store.kv.db_based_kv_store import DbBasedKVStore
+
+test_logger = logging.getLogger(__name__)
 
 
 class Manager:
@@ -95,7 +104,7 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     async def checkpointer():
         events.append("checkpointer")
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: root)
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.agent_adapter.interface_deep.ensure_persistent_checkpointer",
         checkpointer,
@@ -477,6 +486,79 @@ async def test_delete_team_releases_every_session_then_deletes_runner_once(
 
 
 @pytest.mark.asyncio
+async def test_team_delete_drains_writes_and_fences_before_removing_session(
+    env, monkeypatch
+):
+    from jiuwenswarm.server.runtime.session import lifecycle
+    from jiuwenswarm.server.runtime.session import session_history, session_metadata
+
+    sid = "team-race"
+    (env.root / sid).mkdir()
+    env.metadata.update(mode="team.work.normal", team_name="team-race")
+
+    def record_flush(name):
+        def _flush(timeout=10):
+            env.events.append(name)
+            return True
+
+        return _flush
+
+    monkeypatch.setattr(
+        session_history,
+        "flush_pending_writes",
+        record_flush("flush.history"),
+    )
+    monkeypatch.setattr(
+        session_metadata,
+        "flush_pending_writes",
+        record_flush("flush.metadata"),
+    )
+    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: env.root)
+
+    class BindingStore:
+        def get(self, _name):
+            return SimpleNamespace(session_ids=(sid,))
+
+        def unbind_session(self, **_kwargs):
+            pass
+
+        def delete(self, _name):
+            pass
+
+    class EntityStore:
+        def exists(self, _name):
+            return True
+
+        def delete_team_directory(self, _name):
+            pass
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.team_binding_store.get_team_binding_store",
+        lambda: BindingStore(),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.team_entity_store.get_team_entity_store",
+        lambda: EntityStore(),
+    )
+
+    result = await env.runtime.delete_team(team_name="team-race", channel_id="web")
+
+    assert result.ok and result.deleted and result.session_ids == (sid,)
+    assert env.events.index("flush.history") < env.events.index("flush.metadata")
+    assert env.events.index("flush.metadata") < env.events.index("team.committed")
+    assert not (env.root / sid).exists()
+    assert lifecycle.state("session", sid).get("write_blocked") is True
+    with pytest.raises(lifecycle.LifecycleError):
+        session_metadata.update_session_metadata(
+            session_id=sid,
+            title="late",
+            touch_last_message_at=False,
+            sync_write=True,
+        )
+    assert not (env.root / sid).exists()
+
+
+@pytest.mark.asyncio
 async def test_team_delete_cancellation_rolls_back_current_participant(
     env,
     monkeypatch,
@@ -509,3 +591,44 @@ async def test_team_delete_cancellation_rolls_back_current_participant(
     env.participant.delete_failed.assert_awaited_once()
     _, kwargs = env.participant.delete_failed.await_args
     assert kwargs == {"destructive_started": False}
+
+
+@pytest.mark.parametrize("pending", [False, True])
+@pytest.mark.asyncio
+async def test_chat_after_abandoned_delete_depends_on_the_durable_delete_record(
+    env: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pending: bool,
+    revert_kv_store_factory: Callable[[Path], DbBasedKVStore],
+) -> None:
+    """Check durable delete fencing while owning the real revert database."""
+    from openjiuwen.core.common.exception.errors import BaseError
+    from openjiuwen.harness.revert import RevertManager
+    from jiuwenswarm.server.runtime import tool_revert_runtime as revert
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    sid = "cancelled-before-dispose"
+    work = env.root / sid
+    work.mkdir()
+    manager = RevertManager(
+        kv_store=revert_kv_store_factory(tmp_path / "backups" / "revert.db"),
+        storage_dir=tmp_path / "backups",
+        storage_owner=sid,
+    )
+    entry = revert.SessionRevert(sid, work, manager=manager)
+    monkeypatch.setattr(revert, "_SESSIONS", {sid: entry})
+    monkeypatch.setattr(lifecycle, "session_delete_pending", lambda _: pending)
+    env.participant.release_resources = AsyncMock(side_effect=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await env.runtime.delete_session(channel_id="web", session_id=sid)
+
+    assert work.exists() and entry.deleting is pending
+    session = SimpleNamespace(get_session_id=lambda: "inner")
+    if pending:
+        with pytest.raises(BaseError, match="deleted"):
+            await manager.begin_round(session, None)
+    else:
+        await manager.begin_round(session, None)
+        assert await manager._revert_store().current_round("inner") == 1
+    test_logger.info("Verified durable delete fencing with pending=%s", pending)

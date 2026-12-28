@@ -18,7 +18,7 @@ import pytest
 import pytest_asyncio
 from openjiuwen.core.events import Event, HandlerLevel, SessionContext
 
-from jiuwenswarm.common import utils
+from jiuwenswarm.common import paths
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.extensions_v2 import assembly
 from jiuwenswarm.extensions_v2.event_types.server_run_command import CommandOrigin
@@ -55,7 +55,7 @@ def create_extension():
 
 
 def _metadata(session_id: str, *, channel_id="web", user_id="alice") -> Path:
-    directory = utils.get_agent_sessions_dir() / session_id
+    directory = paths.get_agent_sessions_dir() / session_id
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "metadata.json"
     path.write_text(json.dumps({
@@ -122,7 +122,7 @@ async def test_unloaded_missing_and_legacy_sessions_are_distinct(state_host):
                                     "generation": None, "state": None, "executions": []}
     assert fixture.runtime.get_session_snapshot("session-a") is None
     assert await _read(fixture, SessionContext("unknown")) is None
-    assert not (utils.get_agent_sessions_dir() / "unknown").exists()
+    assert not (paths.get_agent_sessions_dir() / "unknown").exists()
     fixture.path.unlink()
     assert await _read(fixture) == {"error": "STATE_ACCESS_DENIED"}
     assert (await _read(fixture, SessionContext("session-a")))["loaded"] is False
@@ -517,7 +517,7 @@ async def test_real_example_zip_and_command_use_host_context(state_host, tmp_pat
 
 @pytest.mark.parametrize("entry", ["process_message", "execute_message", "process_message_stream"])
 @pytest.mark.parametrize("user_id", ["alice", "bob"])
-async def test_native_request_command_builds_its_own_usable_context(state_host, tmp_path, caplog, entry, user_id):
+async def test_native_request_command_builds_its_own_usable_context(state_host, tmp_path, entry, user_id):
     from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
     from jiuwenswarm.server.runtime.session.history_context import bound_history_context
@@ -559,16 +559,14 @@ async def test_native_request_command_builds_its_own_usable_context(state_host, 
         payload = chunks[-1].payload
     else:
         payload = (await getattr(facade, entry)(request)).payload
+    assert payload.get("source") == "extension", payload
+    view = json.loads(payload["output"])
     if user_id == "alice":
-        assert payload.get("source") == "extension", payload
-        view = json.loads(payload["output"])
         assert view == {"session_id": "session-a", "loaded": True, "generation": 1,
                         "state": "ready", "executions": []}
-        native.assert_not_awaited()
     else:
-        assert payload.get("source") != "extension"
-        assert "STATE_ACCESS_DENIED" in caplog.text
-        native.assert_awaited_once()
+        assert view == {"error": "STATE_ACCESS_DENIED"}
+    native.assert_not_awaited()
     assert bound_history_context("session-a") is None
     (tmp_path / "command-receipt.json").write_text(json.dumps({
         "entry": entry, "request_user": user_id, "request_channel": "web", "payload": payload,

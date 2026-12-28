@@ -33,6 +33,7 @@ INTERFACE = (
 # skilldev 在流式入口有独立分支，不属于这组共用清单。
 STATELESS_HANDLERS = (
     "_handle_skills_request",
+    "_handle_mcp_request",
     "_handle_session_asset_request",
     "_handle_assets_package_request",
     "_handle_plugins_request",

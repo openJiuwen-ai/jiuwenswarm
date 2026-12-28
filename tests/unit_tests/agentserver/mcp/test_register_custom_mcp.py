@@ -589,9 +589,10 @@ def test_show_accepts_credential_safe_max_name(monkeypatch) -> None:
         assert registry.get_mcp(name) is None
 
 
-def test_shared_name_validation_allows_colon() -> None:
-    """Hub package ids may contain ':'; shared lookups must not reject them."""
-    assert registry.validate_mcp_name_path("hub:name") == "hub:name"
+def test_shared_name_validation_rejects_colon() -> None:
+    """Names used as filesystem path components must reject the colon character."""
+    with pytest.raises(ValueError, match="invalid path characters"):
+        registry.validate_mcp_name_path("hub:name")
     with patch("jiuwenswarm.server.runtime.mcp.registry._resolve_package", return_value=None), \
          patch(
              "jiuwenswarm.server.runtime.mcp.state_store.get_mcp_record",

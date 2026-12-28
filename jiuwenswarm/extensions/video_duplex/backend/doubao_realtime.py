@@ -4,7 +4,7 @@ import os
 import sys
 
 from .settings import FIELD_DEFAULTS
-from .realtime_gateway import serve_realtime_websocket
+from .realtime_gateway import check_realtime_connection, close_stateless_provider as close, serve_realtime_websocket
 
 DOUBAO_PROXY_PATH = "/ws/video/doubao"
 DOUBAO_UPSTREAM_URL = FIELD_DEFAULTS["doubao_realtime_url"]
@@ -56,6 +56,10 @@ def connection_settings():
         "model": model(), "voice": voice(), "initialize": session_create(),
         "ready_event": "session.created",
     }
+
+
+async def check_connection() -> None:
+    await check_realtime_connection(connection_settings())
 
 
 async def serve_websocket(websocket):

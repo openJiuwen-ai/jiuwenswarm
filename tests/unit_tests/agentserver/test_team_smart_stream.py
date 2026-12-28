@@ -6,7 +6,7 @@ import asyncio
 import json
 from contextlib import aclosing
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from e2a.wire_codec import encode_agent_chunk_for_wire
@@ -65,6 +65,9 @@ async def test_team_drain_checks_cards_before_exporting_terminal_event(monkeypat
     ))
     manager.get_smart_permission_session = lambda _: SimpleNamespace(generation=2, members={"member": member})
     monkeypatch.setattr(team_helpers, "get_team_manager", lambda _: manager)
+    monkeypatch.setattr(
+        team_helpers, "_load_unanswered_cold_start_user_queries", AsyncMock(return_value=[]),
+    )
     monkeypatch.setattr(team_helpers, "_start_team_stream_round", AsyncMock(return_value=queue))
     request = _runtime_followup_request(sid, rid)
     outcomes, dropped = [], []
@@ -109,8 +112,8 @@ async def test_team_attach_observes_events_without_changing_smart_state(monkeypa
     monkeypatch.setattr(team_helpers, "get_team_manager", lambda _: manager)
     reply = AsyncMock()
     monkeypatch.setattr(team_helpers, "_resume_team_smart_permission", reply)
-    attached = asyncio.Event()
-    monkeypatch.setattr(manager, "report_round_state", lambda *args, **kwargs: attached.set())
+    report_round_state = Mock()
+    monkeypatch.setattr(manager, "report_round_state", report_round_state)
     query = ""
     params = {"mode": "team", TEAM_ATTACH_ONLY_PARAM: True}
     if kind == "text":
@@ -134,12 +137,14 @@ async def test_team_attach_observes_events_without_changing_smart_state(monkeypa
     waiter = asyncio.create_task(consume())
     try:
         async with asyncio.timeout(4):
-            await attached.wait()
+            while not manager.is_attach_waiter(sid, request.request_id):
+                await asyncio.sleep(0.01)
             assert await manager.broadcast_event(sid, event, channel_id="web")
             assert await observed == "observed"
     finally:
         waiter.cancel()
         await asyncio.gather(waiter, return_exceptions=True)
+    report_round_state.assert_not_called()
     assert (state.revision, state.context, state.owner) == before
     assert not manager.has_waiters(sid)
     reply.assert_not_awaited()

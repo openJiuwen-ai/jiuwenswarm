@@ -1,8 +1,10 @@
 """Exercise real static app processes and failed-launch cleanup."""
 import asyncio
 import json
+import os
 import sys
 import threading
+import time
 import urllib.request
 import urllib.error
 from urllib.parse import urlsplit
@@ -10,6 +12,7 @@ from urllib.parse import urlsplit
 import psutil
 import pytest
 
+from jiuwenswarm.common import paths
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions.app_market.manager import AppMarketError, AppMarketManager
 from jiuwenswarm.extensions.app_market.app_market.models import AppManifest, platform_key
@@ -25,6 +28,45 @@ async def _publish_bound_app(manager, page, source_session):
     manifest.project_work_mode = "code"
     manager.storage.save_manifest(app["app_id"], manifest)
     return app
+
+
+@pytest.mark.asyncio
+async def test_app_crash_cancels_only_current_busy_npcs(tmp_path, monkeypatch):
+    page = tmp_path / "app.html"
+    page.write_text("<html></html>")
+    manager = AppMarketManager(str(tmp_path / "market"), lambda sid: sid != "idle")
+    app = await _publish_bound_app(manager, page, "session")
+    cancelled = []
+
+    async def request(method, params):
+        if method == ReqMethod.PROJECT_GET_SESSIONS:
+            assert params == {"project_id": "project"}
+            npc = {"npc_session": True, "project_id": "project", "created_at": created}
+            return True, {"sessions": [
+                dict(npc, session_id="editor", npc_session=False),
+                dict(npc, session_id="old", created_at=1),
+                dict(npc, session_id="idle"),
+                dict(npc, session_id="other", project_id="other"),
+                dict(npc, session_id="active"),
+            ]}
+        assert method == ReqMethod.CHAT_CANCEL
+        cancelled.append(params)
+        return True, {"success": True}
+
+    async def already_bound(manifest, project_request):
+        pass
+
+    monkeypatch.setattr(manager, "bind_app_project", already_bound)
+    try:
+        started = await manager.start_app(app["app_id"], project_request=request)
+        instance = manager.service.get_instance(started["instance_id"])
+        created = time.time()
+        await asyncio.sleep(0.05)
+        psutil.Process(instance.pid).kill()
+        await asyncio.wait_for(manager._npc_watchers[instance.instance_id], timeout=6)
+        assert cancelled == [{"session_id": "active", "intent": "cancel"}]
+    finally:
+        await manager.shutdown()
 
 
 def test_static_app_start_open_stop_and_restart(tmp_path):
@@ -126,6 +168,48 @@ def test_failed_spawn_releases_port_and_records_failure(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.asyncio
+async def test_application_output_appends_to_its_working_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    config_dir.joinpath("config.yaml").write_text(
+        "logging:\n  level: WARNING\n  unified_dir: app-logs\n",
+        encoding="utf-8",
+    )
+    paths.reset_path_caches()
+    work_dir = tmp_path / "app"
+    work_dir.mkdir()
+    log_file = work_dir / "app.log"
+    log_file.write_text("previous output\n", encoding="utf-8")
+    script = work_dir / "app.py"
+    script.write_text(
+        "import os\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "assert Path(os.environ['WORKSWARM_APP_LOG']).resolve() == Path.cwd() / 'app.log'\n"
+        "print('application stdout', flush=True)\n"
+        "print('application stderr', file=sys.stderr, flush=True)\n",
+        encoding="utf-8",
+    )
+    supervisor = ProcessSupervisor()
+    pid = None
+    try:
+        pid = await supervisor.start(str(script), sys.executable, [], os.environ.copy(), str(work_dir), 0)
+        process = supervisor._processes[pid]
+        assert await asyncio.to_thread(process.wait, 15) == 0
+        assert log_file.read_text(encoding="utf-8").splitlines() == [
+            "previous output",
+            "application stdout",
+            "application stderr",
+        ]
+        assert list(tmp_path.rglob("app.log")) == [log_file]
+    finally:
+        if pid in supervisor._processes:
+            await supervisor.stop(pid)
+        paths.reset_path_caches()
+
+
 def test_powershell_script_uses_shell_even_with_application_interpreter():
     command = ProcessSupervisor.script_command("scripts/start.ps1", "python", ["arg"])
     assert command == ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "scripts/start.ps1", "arg"]
@@ -146,15 +230,63 @@ def test_legacy_static_scripts_are_upgraded_without_overwriting_custom_scripts(t
     assert "WORKSWARM_STATIC_SERVER" in path.read_text()
     if pk == "windows":
         updated = path.read_text(encoding="utf-8")
-        assert "[System.Diagnostics.Process]::Start($info)" in updated
-        assert "$server.WaitForExit()" in updated
-        assert "exit $server.ExitCode" in updated
-        path.write_text(adapter._previous_windows_static_start(), encoding="utf-8-sig")
-        adapter.upgrade_static_scripts(manifest)
-        assert path.read_text(encoding="utf-8-sig") == updated
+        # The wrapper must keep the application's own stdout/stderr in app.log.
+        assert "& $env:WORKSWARM_PYTHON $appServer" in updated
+        assert "exit $LASTEXITCODE" in updated
+        for template in (
+            adapter._previous_windows_static_start(),
+            adapter._processinfo_windows_static_start(),
+        ):
+            path.write_text(template, encoding="utf-8-sig")
+            adapter.upgrade_static_scripts(manifest)
+            assert path.read_text(encoding="utf-8-sig") == updated
     path.write_text("custom-server")
     adapter.upgrade_static_scripts(manifest)
     assert path.read_text() == "custom-server"
+
+
+def test_hub_start_script_accepts_known_wrappers_only(tmp_path):
+    adapter = SkillAdapter()
+    pk = platform_key()
+    suffix = "ps1" if pk == "windows" else "sh"
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    path = scripts / f"start.{suffix}"
+    manifest = AppManifest(app_id="hub", name="hub", version="1", run_type="static", work_dir=str(tmp_path),
+        start_script={pk: f"scripts/start.{suffix}"})
+    current = adapter._generate_windows_start if pk == "windows" else adapter._generate_unix_start
+    path.write_text(current("static", "pull"), encoding="utf-8")
+    assert adapter.has_generated_static_start(manifest)
+    if pk == "windows":
+        # Installed wrappers stay startable until the next start migrates them.
+        for template in (
+            adapter._processinfo_windows_static_start(),
+            adapter._previous_windows_static_start(),
+        ):
+            path.write_text(template, encoding="utf-8")
+            assert adapter.has_generated_static_start(manifest)
+    path.write_text(current("static", "pull") + "Start-Process calc.exe\n", encoding="utf-8")
+    assert not adapter.has_generated_static_start(manifest)
+
+
+def test_invalid_hub_configuration_maps_to_a_market_error(monkeypatch):
+    monkeypatch.setenv("TEAM_SKILLS_HUB_BASE_URL", "http://hub.example.com")
+    monkeypatch.delenv("TEAM_SKILLS_HUB_ALLOW_INSECURE_HTTP", raising=False)
+    with pytest.raises(AppMarketError) as error:
+        AppMarketManager._hub_port()
+    assert error.value.code == "hub_unavailable"
+
+
+def test_unknown_instance_and_application_report_not_found(tmp_path):
+    async def scenario():
+        manager = AppMarketManager(str(tmp_path / "market"))
+        with pytest.raises(AppMarketError) as stop_error:
+            await manager.stop_app("00000000-0000-0000-0000-000000000000", "")
+        assert stop_error.value.code == "not_found"
+        with pytest.raises(AppMarketError) as delete_error:
+            await manager.delete_app("local-missing", "")
+        assert delete_error.value.code == "not_found"
+    asyncio.run(scenario())
 
 
 def test_unconfirmed_readiness_is_failure_and_releases_resources(tmp_path, monkeypatch):

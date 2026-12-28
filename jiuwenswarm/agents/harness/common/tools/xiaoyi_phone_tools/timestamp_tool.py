@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 from openjiuwen.core.foundation.tool import tool
 
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 from .utils import ToolInputError
 
 

@@ -27,12 +27,12 @@ source_sha256: 5f2bd2e55fa48e6a601f754628dd5e0d183483bd56b78c0204cefde5fb606148
 
 | 设计 | 当前维护位置 | 归属依据 |
 |---|---|---|
-| SDD-0009-jiuwen-tui-swarmflow-human-session-adaptation | [文档](../../designs/archive/SDD-0009-jiuwen-tui-swarmflow-human-session-adaptation/design.md) | JiuwenSwarm TUI 接入与交互 |
-| SDD-0010-jiuwen-tui-nested-workflow-and-budget-observability | [文档](../../designs/archive/SDD-0010-jiuwen-tui-nested-workflow-and-budget-observability/design.md) | TUI 嵌套工作流与预算展示 |
-| SDD-0028-swarmflow-verify-fork-observability | [文档](../../designs/archive/SDD-0028-swarmflow-verify-fork-observability/design.md) | core 事件与 JiuwenSwarm 前端联合设计，随应用呈现侧维护 |
-| SDD-0025-trajectory-session-store-and-serving | [文档](../../designs/proposals/SDD-0025-trajectory-session-store-and-serving/design.md) | JiuwenSwarm 轨迹存储与读取 API |
-| SDD-0026-trajectory-observability-web-ui | [文档](../../designs/proposals/SDD-0026-trajectory-observability-web-ui/design.md) | JiuwenSwarm Web 轨迹 UI |
-| SDD-0029-team-session-runtime-integration | [文档](../../designs/proposals/SDD-0029-team-session-runtime-integration/design.md) | JiuwenSwarm AgentRuntime / TeamManager 生命周期接入 |
+| SDD-0009-jiuwen-tui-swarmflow-human-session-adaptation | [文档](../../designs/archive/D_20260717_jiuwen-tui-swarmflow-human-session-adaptation/design.md) | JiuwenSwarm TUI 接入与交互 |
+| SDD-0010-jiuwen-tui-nested-workflow-and-budget-observability | [文档](../../designs/archive/D_20260730_jiuwen-tui-nested-workflow-and-budget-observability/design.md) | TUI 嵌套工作流与预算展示 |
+| SDD-0028-swarmflow-verify-fork-observability | [文档](../../designs/archive/D_20260922_swarmflow-verify-fork-observability/design.md) | core 事件与 JiuwenSwarm 前端联合设计，随应用呈现侧维护 |
+| SDD-0025-trajectory-session-store-and-serving | [文档](../../designs/proposals/D_20260915_trajectory-session-store-and-serving/design.md) | JiuwenSwarm 轨迹存储与读取 API |
+| SDD-0026-trajectory-observability-web-ui | [文档](../../designs/proposals/D_20260915_trajectory-observability-web-ui/design.md) | JiuwenSwarm Web 轨迹 UI |
+| SDD-0029-team-session-runtime-integration | [文档](../../designs/proposals/D_20260917_team-session-runtime-integration/design.md) | JiuwenSwarm AgentRuntime / TeamManager 生命周期接入 |
 | team_expert_group_manifest_design.md | [文档](../../designs/archive/team_expert_group_manifest_design.md) | JiuwenSwarm Team 模式配置、装配或应用接入设计 |
 | team_permission_design.md | [文档](../../designs/archive/team_permission_design.md) | JiuwenSwarm Team 模式配置、装配或应用接入设计 |
 | team_plan_design.md | [文档](../../designs/archive/team_plan_design.md) | JiuwenSwarm Team 模式配置、装配或应用接入设计 |

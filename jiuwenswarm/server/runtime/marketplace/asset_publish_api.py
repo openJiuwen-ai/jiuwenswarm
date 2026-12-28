@@ -3,34 +3,47 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
+import shutil
 from pathlib import Path
 import re
+import sqlite3
 from typing import Callable
 from urllib.parse import urlsplit
 
 import yaml
+from sqlalchemy.exc import SQLAlchemyError
 
 from openjiuwen.core.extension.versions import parse_version
 
+from jiuwenswarm.common.config_persistence import atomic_write
 from jiuwenswarm.common.paths import get_app_market_dir
+from jiuwenswarm.common.workspace_secrets import WorkspaceSecret
 from jiuwenswarm.enterprise.edition import is_enterprise
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.extensions.app_market.app_market.models import AppManifest
 from jiuwenswarm.extensions.app_market.app_market.storage import MarketStorage
+from jiuwenswarm.extensions.app_market.instructions import claim_pack, pack_binding, read_instructions
 
 from .asset_package_builder import PackageBuildError
 from .asset_publish_adapters import PublishValidationError
-from .asset_publish_context import KEYCLOAK_PUBLISH_KINDS, keycloak_hub_url, publish_token_expired
+from .asset_publish_context import (
+    PERSONAL_KEYCLOAK_PUBLISH_KINDS, SKILL_DB_ID_PATTERN, keycloak_hub_url, publish_token_expired,
+)
 from .asset_publish_models import PublishIdentity
-from .asset_publish_service import AssetPublishService
+from .asset_publish_service import AssetPublishService, resolve_store
 from .asset_publish_store import PublishStore, PublishStoreError
 from .hub_client import HubClient, HubProtocolError
 from .hub_publish_client import PublishAuth
 
+logger = logging.getLogger(__name__)
+_KIND_METHODS = frozenset({"describe", "prepare", "records", "local_status"})
 _PUBLISH_KINDS = {"skill", "skillpack", "agent_template", "agent_group", "plugin", "mcp", "system_plugin", "app"}
 
 
@@ -54,7 +67,10 @@ def _safe_id(value: object) -> str:
 
 def resolve_local_asset(kind: str, local_id: str):
     """Only installed roots of this AgentServer; no request path or workspace override."""
-    from jiuwenswarm.common.utils import get_agent_skills_dir, get_workspace_dir
+    from jiuwenswarm.common.paths import (
+        get_agent_skills_dir,
+        get_workspace_dir,
+    )
 
     local_id = _safe_id(local_id)
     if kind in {"skill", "skillpack"}:
@@ -93,7 +109,11 @@ def resolve_local_asset(kind: str, local_id: str):
         from .hub_install_state import HubInstallStateStore
         from .asset_mcp_publish_converter import CustomMcpSource
 
-        record = HubInstallStateStore(get_workspace_dir() / "mcp").get(local_id)
+        from jiuwenswarm.server.runtime.mcp.paths import resolve_mcp_workspace_dir
+
+        record = HubInstallStateStore(
+            resolve_mcp_workspace_dir(get_workspace_dir) / "mcp"
+        ).get(local_id)
         package_id = record.package_id if record and record.kind == "mcp" else local_id
         package = registry.resolve_package(package_id)
         if package is not None:
@@ -266,6 +286,40 @@ def _defaults(kind: str, local_id: str, source) -> dict:
     )
 
 
+def _load_scope_key(path: Path) -> bytes:
+    """Keep the original HMAC key when migrating an existing publishing history."""
+    try:
+        secret = WorkspaceSecret(path, "marketplace_scope_key")
+        with secret.lock():
+            if path.is_symlink():
+                raise PublishAPIError("INVALID_STATE")
+            try:
+                raw = path.read_bytes()
+            except FileNotFoundError:
+                raw = None
+            reference = secret.reference.encode()
+            legacy = raw is not None and raw != reference
+            if legacy and (len(raw) != 32 or raw.startswith((b"sg://", b"dpapi://"))):
+                raise PublishAPIError("INVALID_STATE")
+            stored = secret.read()
+            if stored is not None:
+                key = base64.b64decode(stored, validate=True)
+                if len(key) != 32 or (legacy and not hmac.compare_digest(key, raw)):
+                    raise PublishAPIError("INVALID_STATE")
+            elif raw == reference:
+                raise PublishAPIError("INVALID_STATE")
+            else:
+                key = raw if legacy else os.urandom(32)
+                secret.write(base64.b64encode(key))
+            if raw != reference:
+                atomic_write(path, reference)
+            return key
+    except PublishAPIError:
+        raise
+    except Exception as exc:
+        raise PublishAPIError("INVALID_STATE") from exc
+
+
 class AssetPublishAPI:
     def __init__(
         self,
@@ -279,59 +333,86 @@ class AssetPublishAPI:
     ):
         from .hub_client import HttpHubTransport
 
+        self._enterprise = is_enterprise()
+        if self._enterprise and auth_mode != "keycloak":
+            raise PublishAPIError("AUTH_MODE_UNSUPPORTED")
         self.auth_mode = auth_mode
         if auth_mode == "keycloak":
             hub_url = keycloak_hub_url(hub_url)
-            state_root = Path(state_root) / "keycloak"
-        self.root = Path(state_root)
-        self.root.mkdir(parents=True, exist_ok=True)
-        self.root.chmod(0o700)
-        secret = self.root / "scope.key"
-        try:
-            fd = os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            try:
-                stream = os.fdopen(fd, "wb")
-            except BaseException:
-                os.close(fd)
-                raise
-            with stream:
-                stream.write(os.urandom(32))
-        if secret.is_symlink():
-            raise PublishAPIError("INVALID_STATE")
-        self._secret = secret.read_bytes()
-        if len(self._secret) != 32:
-            raise PublishAPIError("INVALID_STATE")
         # Same configured destination as the publisher; the browser cannot override it.
         self.hub_url = HttpHubTransport(base_url=hub_url).base_url
         destination = urlsplit(self.hub_url)
         if any((destination.username, destination.password,
                 destination.query, destination.fragment)):
             raise PublishAPIError("INVALID_HUB_CONFIGURATION")
-        self.store = PublishStore(self.root / "publish.sqlite")
+        self._publisher = publisher
         self._resolver = resolver
+        self._skillpack_hub = skillpack_hub
+        self._shared_service = None
+        self.service = None
+        if not self._enterprise:
+            self.root = Path(state_root) / "keycloak" if auth_mode == "keycloak" else Path(state_root)
+            self._init_local()
+
+    def _new_service(self, store, root: Path | None) -> AssetPublishService:
         from .hub_catalog_cache import invalidate_hub_catalog
 
-        self.service = AssetPublishService(
-            self.store,
-            publisher or HubClient(base_url=self.hub_url),
-            lambda scope, kind, local_id: resolver(kind, local_id),
-            self.root / "packages",
+        return AssetPublishService(
+            store,
+            self._publisher or HubClient(base_url=self.hub_url),
+            lambda scope, kind, local_id: self._resolver(kind, local_id),
+            root,
             on_published=lambda request, result: (
                 invalidate_hub_catalog("skill" if request.identity.kind == "skillpack" else request.identity.kind),
                 invalidate_hub_catalog("agent_template")
                 if request.identity.kind == "agent_group" else None,
             ),
         )
+
+    def _init_local(self) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.root.chmod(0o700)
+        self._secret = _load_scope_key(self.root / "scope.key")
+        self.store = PublishStore(self.root / "publish.sqlite")
+        self.service = self._new_service(self.store, self.root / "packages")
         from .skillpack_publish_hub import SkillPackPublishHub
         from .skillpack_publish_service import SkillPackPublishService
 
-        self.skillpack_hub = skillpack_hub or SkillPackPublishHub(self.hub_url)
+        self.skillpack_hub = self._skillpack_hub or SkillPackPublishHub(self.hub_url)
         self.skillpacks = SkillPackPublishService(
-            self.root / "skillpacks", self.service, self.store, resolver, self.skillpack_hub,
+            self.root / "skillpacks", self.service, self.store, self._resolver, self.skillpack_hub,
         )
+
+    @staticmethod
+    def _validate_enterprise_request(method: str, params: dict) -> None:
+        """Reject unsupported types and old local IDs before opening any store."""
+        by_id = method in {"commit", "status"}
+        if not by_id and method not in _KIND_METHODS:
+            raise PublishAPIError("UNKNOWN_METHOD")
+        if params.get("kind", "skill" if by_id else None) != "skill":
+            raise PublishAPIError("INVALID_KIND")
+        if not by_id:
+            return
+        identifier = params.get("draft_id" if method == "commit" else "operation_id")
+        if not isinstance(identifier, str):
+            raise PublishAPIError("invalid_identifier")
+        if not SKILL_DB_ID_PATTERN.fullmatch(identifier):
+            raise PublishAPIError("not_found")
+
+    async def _skill_backend(self, owner: str):
+        from .asset_publish_mariadb_store import MariaDBPublishStore, SkillScope
+
+        try:
+            scope = SkillScope(TenantContext.current_tenant_key(), owner, self.hub_url)
+            if self._shared_service is None:
+                self._shared_service = self._new_service(MariaDBPublishStore(), None)
+            await self._shared_service.start()
+            return self._shared_service, scope
+        except PublishStoreError as exc:
+            raise PublishAPIError(exc.code) from None
+        except Exception as exc:
+            logger.error("Skill publish MariaDB initialization failed (%s)", type(exc).__name__)
+            raise PublishAPIError("PUBLISH_UNAVAILABLE") from None
 
     def scope(self, gateway_user: str, auth_data: dict) -> str:
         auth = self._auth(auth_data)
@@ -369,12 +450,22 @@ class AssetPublishAPI:
             raise PublishAPIError(error_code) from None
 
     async def start(self):
-        await self.service.start()
+        if self.service is not None:
+            try:
+                await self.service.start()
+            except PublishStoreError as exc:
+                raise PublishAPIError(exc.code) from None
+            except (sqlite3.Error, OSError) as exc:
+                logger.error("Local publish storage initialization failed (%s)", type(exc).__name__)
+                raise PublishAPIError("PUBLISH_UNAVAILABLE") from None
 
     async def close(self):
-        await self.skillpacks.close()
-        await self.service.close()
-        self.store.close()
+        if self._shared_service is not None:
+            await self._shared_service.close()
+        if self.service is not None:
+            await self.skillpacks.close()
+            await self.service.close()
+            self.store.close()
 
     def _resolve(self, kind: str, local_id: str, gateway_user: str):
         if kind == "app":
@@ -391,45 +482,51 @@ class AssetPublishAPI:
         self, method: str, params: dict, *, gateway_user: str, iam_owner: str | None = None,
     ) -> dict:
         forbidden_fields = (
-            "path", "scope", "workspace", "hub_url", "market_url", "publisher_id", "user_id"
+            "path", "scope", "workspace", "hub_url", "market_url", "publisher_id", "user_id",
+            "tenant_key", "iam_user_id", "workspace_id", "owner_hash", "auth_mode",
         )
         if not isinstance(params, dict) or any(k in params for k in forbidden_fields):
             raise PublishAPIError("INVALID_PARAMETERS")
         keycloak = self.auth_mode == "keycloak"
-        if keycloak:
-            if not iam_owner:
-                raise PublishAPIError("AUTH_REQUIRED")
-            if method in {"describe", "prepare", "records", "local_status"}:
+        if keycloak and not iam_owner:
+            raise PublishAPIError("AUTH_REQUIRED")
+        if self._enterprise:
+            self._validate_enterprise_request(method, params)
+            service, owner_scope = await self._skill_backend(iam_owner)
+        else:
+            if keycloak and method in _KIND_METHODS:
                 kind = params.get("kind")
-                if not isinstance(kind, str) or kind not in KEYCLOAK_PUBLISH_KINDS:
+                if not isinstance(kind, str) or kind not in PERSONAL_KEYCLOAK_PUBLISH_KINDS:
                     raise PublishAPIError("INVALID_KIND")
-            owner_scope = self._iam_scope(iam_owner)
-        else:
-            owner_scope = None
-        if method == "local_status":
-            kind, local_id = params.get("kind"), _safe_id(params.get("local_id"))
-            if not isinstance(kind, str) or kind not in _PUBLISH_KINDS:
-                raise PublishAPIError("INVALID_KIND")
-            # Workspace access remains enforced by the Web/Gateway route and local
-            # resolver. This read-only summary never grants Hub account access.
-            self._resolve(kind, local_id, gateway_user)
-            return {"state": self.store.local_status(kind, local_id, scope=owner_scope)}
-        # Local defaults use workspace access; account records still require Hub auth.
-        auth_data = params.get("auth")
-        local_describe = not keycloak and method == "describe" and (
-            auth_data is None
-            or (isinstance(auth_data, dict) and auth_data.get("access_token") in (None, ""))
-        )
-        if keycloak:
-            auth = self._auth(auth_data, auth_mode=self.auth_mode) if method == "commit" else None
-            scope = owner_scope
-        else:
-            auth = None if local_describe else self._auth(auth_data)
-            scope = None if local_describe else self.scope(str(gateway_user or ""), auth_data)
-        member_record_scope = scope
+            await self.start()
+            service = self.service
+            owner_scope = self._iam_scope(iam_owner) if keycloak else None
         try:
-            pack_request = params.get("kind") == "skillpack" or self.skillpacks.owns(
-                params.get("draft_id") or params.get("operation_id")
+            if method == "local_status":
+                kind, local_id = params.get("kind"), _safe_id(params.get("local_id"))
+                if not isinstance(kind, str) or kind not in _PUBLISH_KINDS:
+                    raise PublishAPIError("INVALID_KIND")
+                # Workspace access remains enforced by the Web/Gateway route and local
+                # resolver. This read-only summary never grants Hub account access.
+                self._resolve(kind, local_id, gateway_user)
+                return {"state": await resolve_store(service.local_status(kind, local_id, scope=owner_scope))}
+            # Local defaults use workspace access; account records still require Hub auth.
+            auth_data = params.get("auth")
+            local_describe = not keycloak and method == "describe" and (
+                auth_data is None
+                or (isinstance(auth_data, dict) and auth_data.get("access_token") in (None, ""))
+            )
+            if keycloak:
+                auth = self._auth(auth_data, auth_mode=self.auth_mode) if method == "commit" else None
+                scope = owner_scope
+            else:
+                auth = None if local_describe else self._auth(auth_data)
+                scope = None if local_describe else self.scope(str(gateway_user or ""), auth_data)
+            member_record_scope = scope
+            pack_request = not self._enterprise and (
+                params.get("kind") == "skillpack" or self.skillpacks.owns(
+                    params.get("draft_id") or params.get("operation_id")
+                )
             )
             if keycloak and pack_request:
                 raise PublishAPIError("INVALID_KIND")
@@ -474,7 +571,7 @@ class AssetPublishAPI:
                         "records": (
                             self.skillpacks.records(scope, local_id)
                             if pack_request
-                            else self.service.records(scope, kind, local_id)
+                            else await resolve_store(service.records(scope, kind, local_id))
                         ),
                         "identity_verified": keycloak,
                     }
@@ -498,7 +595,7 @@ class AssetPublishAPI:
                         records=[] if local_describe else (
                             self.skillpacks.records(scope, local_id)
                             if pack_request
-                            else self.service.records(scope, kind, local_id)
+                            else await resolve_store(service.records(scope, kind, local_id))
                         ),
                         identity_verified=keycloak,
                     )
@@ -517,7 +614,7 @@ class AssetPublishAPI:
                 }
                 if kind == "app":
                     # Accept the flag sent by older publishers. The package always requires a project.
-                    allowed_fields.add("requires_project")
+                    allowed_fields.update({"requires_project", "pack_job_id"})
                 if set(metadata) - allowed_fields:
                     raise PublishAPIError("INVALID_METADATA")
                 version = metadata.get("version", "")
@@ -547,18 +644,32 @@ class AssetPublishAPI:
                 }
                 package_metadata["force"] = force
                 if isinstance(source, AppManifest):
+                    instructions = read_instructions(Path(source.work_dir), "PACK.md")
+                    job_id = package_metadata.pop("pack_job_id", None)
+                    root = Path(source.work_dir)
+                    if job_id is not None:
+                        if not instructions:
+                            raise PublishAPIError("INVALID_PACKAGE")
+                        binding = pack_binding(local_id, source.owner_id, root, instructions["digest"])
+                        root = claim_pack(get_app_market_dir(), job_id, binding)
+                    elif instructions is not None:
+                        return {"pack_instructions": instructions}
                     package_metadata["app_entry"] = source.page_entry_path or "index.html"
                     package_metadata["app_permissions"] = source.permissions
-                    prepared = await self.service.prepare_snapshot(
-                        scope, local_id, identity, package_metadata, Path(source.work_dir),
-                    )
+                    try:
+                        prepared = await service.prepare_snapshot(
+                            scope, local_id, identity, package_metadata, root,
+                        )
+                    finally:
+                        if job_id is not None:
+                            await asyncio.to_thread(shutil.rmtree, root.parent, ignore_errors=True)
                 else:
-                    prepared = await self.service.prepare(scope, local_id, identity, package_metadata)
+                    prepared = await service.prepare(scope, local_id, identity, package_metadata)
                 version_conflict = not force and any(
                     record.get("package_name") == identity.package_name
                     and record.get("version") == identity.version
                     and record.get("execution_status") != "failed"
-                    for record in self.service.records(scope, kind, local_id)
+                    for record in await resolve_store(service.records(scope, kind, local_id))
                 )
                 return {
                     **prepared,
@@ -572,14 +683,17 @@ class AssetPublishAPI:
                     ),
                 }
             if method == "commit":
-                return await self.service.commit(
+                return await service.commit(
                     scope, params.get("draft_id"), params.get("request_id"), auth=auth
                 )
             if method == "status":
-                return self.service.status(scope, params.get("operation_id"))
+                return await resolve_store(service.status(scope, params.get("operation_id")))
             raise PublishAPIError("UNKNOWN_METHOD")
         except PublishAPIError:
             raise
+        except SQLAlchemyError as exc:
+            logger.error("Skill publish storage query failed (%s)", type(exc).__name__)
+            raise PublishAPIError("PUBLISH_UNAVAILABLE") from None
         except HubProtocolError as exc:
             if getattr(exc, "status_code", None) in {401, 403}:
                 raise PublishAPIError("AUTH_REQUIRED") from None

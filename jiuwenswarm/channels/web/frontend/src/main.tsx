@@ -1,4 +1,6 @@
 import './i18n';
+import { useLayoutEffect } from 'react';
+import { reportPainted } from './features/webuiExtensionsV2/desktopStartup';
 import ReactDOM from 'react-dom/client';
 import { A2UIProvider } from '@a2ui/react';
 import type { A2UIClientEventMessage } from '@a2ui/react';
@@ -7,12 +9,13 @@ import App from './App.tsx'
 import { isUserLoginRoute, userWebPaths } from './auth/manager/userWebPaths';
 import { UserLoginPage } from './auth/manager/UserLoginPage';
 import { EnterpriseEntry } from './EnterpriseEntry.tsx'
+import { BuiltinConflictModal } from './components/ConnectorMarket/SystemPluginConflictModal';
 import { SkillPackInstallPlanHost } from './components/SkillPanel/SkillPackInstallPlan';
 import { WebUIAppRoot } from './features/webui'
 import { ShareImageExportRunner } from './features/shareImageExport'
 import { openSourceSettingsPageDefinition } from './features/settings/registry/openSourceDefinition'
 import { enterpriseSettingsPageDefinition } from './features/settings/registry/enterpriseDefinition';
-import { isEnterprise } from './edition';
+import { isEnterprise, supportsWebUIExtensions } from './edition';
 import type { SettingsRequest } from './features/settings/services/settingsContract'
 import { dispatchA2UIAction } from './features/a2ui/actionBridge';
 import { installDesktopLocalFilesBridge } from './features/workspace/localFilePicker';
@@ -23,8 +26,12 @@ import './index.css'
 import './features/a2ui/a2ui.css'
 import { PresentationWindow } from './features/webui/presentation/PresentationWindow.tsx';
 import { WebUIExtensionRoot } from './features/webuiExtensionsV2/WebUIExtensionRoot';
+import { EntryRecovery } from './features/webuiExtensionsV2/EntryRecovery';
+import { beginPlaybackCheck } from './features/webuiExtensionsV2/playbackSelection';
+import { readEntryPublication } from './features/webuiExtensionsV2/entryPublication';
 import { readWebUIStartup, type WebUIStartup } from './features/webuiExtensionsV2/readInstalledExtensions';
 import { webClient } from './services/webClient';
+import { appRoutePath } from './multi-session/routing/route';
 
 // Durable desktop drop bridge — must exist before ChatPanel mounts / effect cleanup.
 installDesktopLocalFilesBridge();
@@ -72,8 +79,37 @@ function subscribeConnectionReady(listener: () => void): () => void {
   return unsubscribe;
 }
 
+const webUIEnabled = supportsWebUIExtensions();
+
+function Painted() {
+  useLayoutEffect(reportPainted, []);
+  return null;
+}
+
+function Workspace({ startup }: { startup: WebUIStartup | null }) {
+  const workspace = (
+    <EnterpriseEntry>
+      <App
+        settingsPageDefinition={isEnterprise() ? enterpriseSettingsPageDefinition : openSourceSettingsPageDefinition}
+        resolveSettingsRequest={resolveOpenSourceSettingsRequest}
+      />
+    </EnterpriseEntry>
+  );
+  if (!webUIEnabled) return workspace;
+  return (
+    <WebUIExtensionRoot
+      startup={startup}
+      initialCheck={initialCheck}
+      subscribePublicationChanged={subscribePublicationChanged}
+      subscribeConnectionReady={subscribeConnectionReady}
+    >
+      <WebUIAppRoot>{workspace}</WebUIAppRoot>
+    </WebUIExtensionRoot>
+  );
+}
+
 const runnerQuery = new URLSearchParams(window.location.search)
-const presentationWindow = runnerQuery.get('application-presentation') === '1' && !!window.jiuwenPresentation;
+const presentationWindow = webUIEnabled && runnerQuery.get('application-presentation') === '1' && !!window.jiuwenPresentation;
 if (presentationWindow) {
   document.documentElement.setAttribute('data-application-presentation', '');
   document.getElementById('workswarm-neutral')?.remove();
@@ -86,39 +122,60 @@ const runnerJobId = window.location.pathname === '/share-export-runner'
   ? runnerQuery.get('job_id')?.trim() || null
   : null
 const enterpriseLogin = isEnterprise() && isUserLoginRoute(userWebPaths().route)
+const initialCheck = webUIEnabled && !presentationWindow && !browserRunner && !runnerJobId && !runnerSessionId && !enterpriseLogin
+  ? beginPlaybackCheck()
+  : undefined;
 let extensionStartup: WebUIStartup | null = null;
 try {
+  // The embedded descriptor can report built-in conflicts even when WebUI extensions are disabled.
   extensionStartup = readWebUIStartup(document);
 } catch (error) {
   console.error('WebUI startup descriptor could not be read', error);
 }
-// Login and export runners have no startup gate to take over the first-paint layer.
-if (enterpriseLogin || browserRunner || runnerJobId || runnerSessionId) document.getElementById('workswarm-neutral')?.remove()
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <A2UIProvider onAction={handleA2UIAction}>
-    {presentationWindow ? <PresentationWindow /> : browserRunner || runnerJobId || runnerSessionId ? (
-      <ShareImageExportRunner
-        jobId={runnerJobId}
-        sessionId={runnerSessionId}
-        locale={runnerQuery.get('locale')}
-        client={browserRunner}
-      />
-    ) : enterpriseLogin ? (
-      <UserLoginPage />
-    ) : (
-      <WebUIExtensionRoot startup={extensionStartup} subscribePublicationChanged={subscribePublicationChanged}
-        subscribeConnectionReady={subscribeConnectionReady}>
-        <WebUIAppRoot>
-          <EnterpriseEntry>
-            <App
-              settingsPageDefinition={isEnterprise() ? enterpriseSettingsPageDefinition : openSourceSettingsPageDefinition}
-              resolveSettingsRequest={resolveOpenSourceSettingsRequest}
-            />
-          </EnterpriseEntry>
-        </WebUIAppRoot>
-      </WebUIExtensionRoot>
-    )}
-    <SkillPackInstallPlanHost />
-  </A2UIProvider>,
-)
+function mountApplication(extensionStartup: WebUIStartup | null) {
+  const builtinConflicts = extensionStartup?.builtin_conflicts ?? [];
+  // Block before login or plugin execution. The underlying application must not be mounted.
+  if (builtinConflicts.length || !webUIEnabled || browserRunner || runnerJobId || runnerSessionId) {
+    document.getElementById('workswarm-neutral')?.remove();
+  }
+
+  ReactDOM.createRoot(document.getElementById('root')!).render(
+    builtinConflicts.length ? <><BuiltinConflictModal issues={builtinConflicts} /><Painted /></> :
+    <A2UIProvider onAction={handleA2UIAction}>
+      {!webUIEnabled && <Painted />}
+      {presentationWindow ? <PresentationWindow /> : browserRunner || runnerJobId || runnerSessionId ? (
+        <ShareImageExportRunner
+          jobId={runnerJobId}
+          sessionId={runnerSessionId}
+          locale={runnerQuery.get('locale')}
+          client={browserRunner}
+        />
+      ) : enterpriseLogin ? (
+        <UserLoginPage />
+      ) : <Workspace startup={extensionStartup} />}
+      <SkillPackInstallPlanHost />
+    </A2UIProvider>,
+  )
+}
+
+// The first desktop navigation can precede publication. Never infer an absent entry from a pending descriptor.
+if (
+  webUIEnabled &&
+  !extensionStartup &&
+  !presentationWindow &&
+  !browserRunner &&
+  !runnerJobId &&
+  !runnerSessionId &&
+  location.protocol !== 'file:'
+) {
+  void readEntryPublication(appRoutePath('/').slice(0, -1), new AbortController().signal).then(
+    mountApplication,
+    (error) => {
+      console.error('WebUI startup is unavailable', error);
+      ReactDOM.createRoot(document.getElementById('root')!).render(<EntryRecovery issue="entryUnavailable" />);
+    },
+  );
+} else {
+  mountApplication(extensionStartup);
+}

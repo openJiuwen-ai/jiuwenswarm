@@ -60,7 +60,7 @@ logger = logging.getLogger(__name__)
 # 基于 get_agent_workspace_dir()（~/.jiuwenswarm/agent/workspace），
 # 跟随 JIUWENSWARM_DATA_DIR 做多实例隔离，与 config.yaml 保持同一基准。
 from agent_gateway.common.mode_matrix import NEW_CANONICAL_MODES  # pylint: disable=wrong-import-order
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 _STATE_FILE = get_agent_workspace_dir() / "cli_trusted_dirs_state.json"
 
@@ -721,8 +721,8 @@ async def _run_interactive_loop(
             except Exception:
                 logger.warning("Unexpected error while receiving", exc_info=True)
                 write_stderr(
-                    "Error receiving response. Check ~/.jiuwenswarm/logs/agent/full.log"
-                    " (gateway errors: gateway.log in the same dir"
+                    "Error receiving response. Check ~/.jiuwenswarm/logs/server/agent_server.log"
+                    " (gateway errors: ~/.jiuwenswarm/logs/gateway/gateway.log"
                     " or $AGENTOS_GATEWAY_LOG_DIR)\n"
                 )
                 return 5
@@ -801,7 +801,7 @@ async def _run_interactive_loop(
                         and isinstance(questions[0], dict)
                         else payload
                     )
-                    options = primary.get("options", [])
+                    options = primary.get("options") or []
                     all_options: list[dict[str, Any]] = [opt for opt in options if isinstance(opt, dict)]
 
                     if options:

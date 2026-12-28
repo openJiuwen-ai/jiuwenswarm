@@ -8,6 +8,7 @@ import i18next from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
 const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' });
+dom.window.HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
 Object.assign(globalThis, {
   window: dom.window,
   document: dom.window.document,
@@ -36,7 +37,7 @@ await i18next
 const { AppMarketPanel } = await import('../node_modules/.cache/app-market-panel/components/AppMarketPanel/index.mjs');
 const { AppMarketPage } = await import('../node_modules/.cache/app-market-panel/components/AppMarketPanel/AppMarketPage.mjs');
 const { webClient } = await import('../node_modules/.cache/app-market-panel/services/webClient.mjs');
-const { WebHttpClient } = await import('../node_modules/.cache/app-market-panel/services/webHttpClient.mjs');
+const { WebHttpClient, assembleWebRest } = await import('../node_modules/.cache/app-market-panel/services/webHttpClient.mjs');
 const { AppMarketSessionPreview, AppMarketPreviewReload } = await import('../node_modules/.cache/app-market-panel/components/AppMarketPanel/AppMarketSessionPreview.mjs');
 const { useSessionStore } = await import('../node_modules/.cache/app-market-panel/stores/sessionStore.mjs');
 const { webAppViews } = await import('../node_modules/.cache/app-market-panel/components/AppMarketPanel/webAppViews.mjs');
@@ -209,6 +210,167 @@ for (const desktop of [false, true]) {
   });
 }
 
+test('app role MCP selection saves local and shared services without selecting itself', async () => {
+  const ctx = await mount((method, params) => {
+    if (method === 'app_market.list') {
+      return {
+        mcp_names: ['local-test'],
+        apps: [app, { ...app, app_id: 'news', name: 'News', has_mcp: true, allow_mcp_access: true }],
+      };
+    }
+    if (method === 'app_market.set_access') return { selected_mcp: params.selected_mcp };
+    return response(method);
+  });
+  try {
+    await click(card('gomoku'));
+    const options = [...document.querySelectorAll('fieldset')].at(-1).querySelectorAll('input');
+    assert.equal(options.length, 2);
+    await click(options[0]);
+    await click(options[1]);
+    assert.deepEqual(ctx.calls.filter(call => call.method === 'app_market.set_access').at(-1).params.selected_mcp,
+      ['local-test', 'app:news']);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('app access switches save independently on the installed detail page', async () => {
+  const saved = { allow_app_list: false, allow_mcp_access: false };
+  let saves = 0;
+  const ctx = await mount((method, params) => {
+    if (method === 'app_market.list') {
+      if (saves) throw new Error('list unavailable');
+      return { apps: [{ ...app, has_mcp: true, ...saved }] };
+    }
+    if (method === 'app_market.set_access') {
+      assert.equal(params.app_id, app.app_id);
+      if (++saves === 4) throw new Error('save failed');
+      saved[params.key] = params.enabled;
+      return { ...saved };
+    }
+    return response(method);
+  });
+  try {
+    await click(card('gomoku'));
+    const list = find('app-market-allow-app-list');
+    const share = find('app-market-allow-mcp-access');
+    const checked = element => element.getAttribute('aria-checked') === 'true';
+    assert.ok(!checked(list) && !checked(share));
+    await click(list);
+    assert.ok(checked(list) && !checked(share));
+    await click(share);
+    await click(list);
+    assert.ok(!checked(list) && checked(share));
+    assert.equal(actionNotice(), null);
+    await click(share);
+    assert.ok(!checked(list) && checked(share));
+    assert.ok(actionNotice().textContent.includes(i18next.t('appMarket.accessFailed')));
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('market HTTP requests preserve job identity and instruction digests', () => {
+  for (const action of [
+    'list', 'instances', 'set_access', 'discover', 'mcp_call', 'mcp_tools', 'market_list', 'market_detail', 'install_dir_default',
+    'pack', 'install', 'install_status', 'check_env', 'install_cancel',
+  ]) {
+    const params = { job_id: 'job', digest: 'revision' };
+    const route = assembleWebRest(`app_market.${action}`, params, '/api/v1');
+    assert.equal(route.verb, 'POST');
+    assert.equal(route.url, `/api/v1/app-market/${action.replaceAll('_', '-')}`);
+    assert.deepEqual(route.jsonBody, params);
+  }
+});
+
+for (const [language, code, key] of [
+  ['zh', 'install_instructions_invalid', 'installInstructionsInvalid'],
+  ['en', 'install_instructions_invalid', 'installInstructionsInvalid'],
+]) {
+  test(`installation failure ${code} uses the ${language} interface language`, async () => {
+    await i18next.changeLanguage(language);
+    const ctx = await mount(method => {
+      if (method === 'app_market.market_list') {
+        return { total: 1, items: [{ asset_id: 'app', display_name: 'App', public_latest_version: '1', tags: [] }] };
+      }
+      if (method === 'app_market.market_detail') return { asset_id: 'app', version: '1' };
+      if (method === 'app_market.install_dir_default') return { path: '/workspace/apps' };
+      if (method === 'app_market.install') return { job_id: 'job' };
+      if (method === 'app_market.install_status') {
+        return { state: 'failed', phase: 'extracting', error: { code, message: 'internal diagnostic' } };
+      }
+      return response(method);
+    });
+    try {
+      await click(document.querySelector('button[data-variant="market"]'));
+      await click(find('app-market-install'));
+      await click(find('app-market-install-dir').querySelector('button:last-child'));
+      assert.ok(document.body.textContent.includes(i18next.t(`appMarket.${key}`)));
+      assert.ok(!document.body.textContent.includes('internal diagnostic'));
+    } finally {
+      await ctx.close();
+      await i18next.changeLanguage('en');
+    }
+  });
+}
+
+test('install status reconnects without resubmitting', async () => {
+  let reads = 0;
+  const ctx = await mount(method => {
+    if (method === 'app_market.market_list') {
+      return { total: 1, items: [{ asset_id: 'app', display_name: 'App', public_latest_version: '1', tags: [] }] };
+    }
+    if (method === 'app_market.market_detail') return { asset_id: 'app', version: '1' };
+    if (method === 'app_market.install_dir_default') return { path: '/workspace/apps' };
+    if (method === 'app_market.install') return { job_id: 'job' };
+    if (method === 'app_market.install_status') {
+      reads++;
+      if (reads === 2) {
+        return { state: 'running', phase: 'downloading' };
+      }
+      if (reads === 4) return { state: 'done', phase: 'done' };
+      throw Object.assign(new Error('offline'), { code: 'WS_DISCONNECTED', retriable: true });
+    }
+    return response(method);
+  });
+  try {
+    await click(document.querySelector('button[data-variant="market"]'));
+    await click(find('app-market-install'));
+    await click(find('app-market-install-dir').querySelector('button:last-child'));
+    assert.match(find('app-market-install-progress').textContent, /Retrying/);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
+    assert.equal(find('app-market-install-confirm'), null);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
+    assert.match(find('app-market-install-progress').textContent, /Retrying/);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
+    assert.equal(find('app-market-install-progress'), null);
+    const requests = method => ctx.calls.filter(call => call.method === 'app_market.' + method);
+    assert.equal(requests('install').length, 1);
+    assert.equal(requests('install_confirm').length, 0);
+    assert.equal(requests('install_cancel').length, 0);
+    assert.deepEqual(requests('install_status').map(call => call.params.job_id), ['job', 'job', 'job', 'job']);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('pending applications open a check session without starting the app', async () => {
+  const checks = [];
+  const ctx = await mount(method => method === 'app_market.list'
+    ? { apps: [{ ...app, source: 'hub', needs_env_check: true }] }
+    : response(method), { onCheckEnv: async (id, name) => { checks.push([id, name]); } });
+  try {
+    const toggle = find('app-market-toggle');
+    assert.equal(toggle.title, i18next.t('appMarket.checkEnv'));
+    assert.ok(document.body.textContent.includes(i18next.t('appMarket.envCheckHint')));
+    await click(toggle);
+    assert.deepEqual(checks, [[app.app_id, app.name]]);
+    assert.equal(ctx.calls.some(call => call.method === 'app_market.start'), false);
+  } finally {
+    await ctx.close();
+  }
+});
+
 test('market reinstalls when the registered directory is missing', async () => {
   const ctx = await mount((method, params) => {
     if (method === 'app_market.market_list') {
@@ -237,7 +399,8 @@ test('market reinstalls when the registered directory is missing', async () => {
     await click(document.querySelector('button[data-variant="market"]'));
     assert.equal(find('app-market-install').textContent.trim(), i18next.t('appMarket.reinstall'));
     await click(find('app-market-install'));
-    await click(find('app-market-install-dir').querySelector('button:last-child'));
+    assert.equal(ctx.calls.some(call => call.method === 'app_market.delete'), false);
+    await click(find('app-market-install-approve'));
     const methods = ctx.calls.map(call => call.method);
     const deleted = methods.indexOf('app_market.delete');
     const installed = methods.indexOf('app_market.install');
@@ -534,7 +697,6 @@ test('install directory prompt remains usable after opening a market detail', as
 });
 
 test('install confirm prompt separates the version from a human-readable package size', async () => {
-  const prompts = [];
   let sourceSize = 4096;
   const ctx = await mount((method, params) => {
     if (method === 'app_market.market_list') {
@@ -549,24 +711,23 @@ test('install confirm prompt separates the version from a human-readable package
     if (method === 'app_market.market_detail') {
       return { asset_id: params.asset_id, display_name: 'Tiny App', version: '1.2.3', source_size: sourceSize };
     }
+    if (method === 'app_market.install_dir_default') return { path: '/workspace/apps' };
     return response(method);
   });
   try {
-    window.confirm = (message) => {
-      prompts.push(message);
-      return false;
-    };
     await click(document.querySelector('button[data-variant="market"]'));
     await click(find('app-market-install'));
-    assert.match(prompts[prompts.length - 1], /^Install Tiny App v1\.2\.3 4\.0 KB\?/);
+    assert.match(document.getElementById('app-install-title').textContent, /^Install Tiny App v1\.2\.3 4\.0 KB\?/);
     // Some Hub assets report no source size: the prompt must not keep a dangling separator.
+    await click(find('app-market-install-dir').querySelector('button'));
     sourceSize = 0;
     await click(find('app-market-install'));
-    assert.match(prompts[prompts.length - 1], /^Install Tiny App v1\.2\.3\?/);
+    assert.match(document.getElementById('app-install-title').textContent, /^Install Tiny App v1\.2\.3\?/);
     // A size just below 1 MiB renders as 1.0 MB, never as the boundary "1024.0 KB".
+    await click(find('app-market-install-dir').querySelector('button'));
     sourceSize = 1048575;
     await click(find('app-market-install'));
-    assert.match(prompts[prompts.length - 1], /^Install Tiny App v1\.2\.3 1\.0 MB\?/);
+    assert.match(document.getElementById('app-install-title').textContent, /^Install Tiny App v1\.2\.3 1\.0 MB\?/);
   } finally {
     await ctx.close();
   }
@@ -595,6 +756,7 @@ test('shows an app installed by another page after project binding finishes', as
     assert.equal(typeof poll, 'function');
     installing = false;
     await act(async () => poll());
+    assert.equal(ctx.calls.filter(call => call.method === 'app_market.list').at(-1).params.include_mcp, false);
     assert.ok(card(secondApp.app_id));
   } finally {
     window.setTimeout = originalTimeout;
@@ -683,11 +845,10 @@ for (const cleanupCode of ['filesystem_error', 'filesystem_busy']) {
   test(`uninstall removes the card and reports ${cleanupCode}`, async () => {
     const directory = '/workspace/apps/gomoku';
     const error = 'Could not remove application directory';
-    const archive = cleanupCode === 'filesystem_busy' ? '/workspace/apps/.app-archive/gomoku-abc123' : '';
     const ctx = await mount(method => {
       if (method === 'app_market.list') return { apps: [{ ...app, source: 'hub' }] };
       if (method === 'app_market.uninstall') {
-        return { cleanup_code: cleanupCode, cleanup_warning: error, work_dir: directory, preserved_dir: archive };
+        return { cleanup_code: cleanupCode, cleanup_warning: error, work_dir: directory };
       }
       return response(method);
     });
@@ -701,10 +862,8 @@ for (const cleanupCode of ['filesystem_error', 'filesystem_busy']) {
       assert.deepEqual(ctx.calls.find(call => call.method === 'app_market.uninstall')?.params, {
         app_id: 'gomoku', remove_files: true,
       });
-      const expectedNotice = archive
-        ? i18next.t('appMarket.cleanupWithArchive', {
-            message: i18next.t('appMarket.cleanupFilesystemBusy', { directory }), directory: archive,
-          })
+      const expectedNotice = cleanupCode === 'filesystem_busy'
+        ? i18next.t('appMarket.cleanupFilesystemBusy', { directory })
         : i18next.t('appMarket.cleanupFailed', { directory, error });
       assert.equal(actionNotice().textContent, expectedNotice);
       assert.equal(actionNotice().dataset.variant, 'error');
@@ -715,20 +874,26 @@ for (const cleanupCode of ['filesystem_error', 'filesystem_busy']) {
   });
 }
 
-test('cleaning local files names the directory and reports the archive', async () => {
-  const archived = '/workspace/apps/.app-archive/gomoku-abc123';
+test('cleaning local files confirms the directory and reports success', async () => {
   const ctx = await mount((method) => {
-    if (method === 'app_market.delete') return { deleted: true, preserved_dir: archived };
+    if (method === 'app_market.delete') return { deleted: true };
     return response(method);
   });
   try {
+    let prompt;
+    window.confirm = message => {
+      prompt = message;
+      return true;
+    };
     await menuClick('app-market-delete');
+    assert.ok(prompt.includes('/workspace/apps/gomoku'));
+    assert.ok(prompt.includes('data/') && prompt.includes('.git'));
     assert.deepEqual(ctx.calls.find(call => call.method === 'app_market.delete')?.params, {
       app_id: 'gomoku', remove_files: true, confirm_work_dir: '/workspace/apps/gomoku',
     });
     assert.equal(
       actionNotice().textContent,
-      i18next.t('appMarket.deleteCleanArchived', { directory: archived }),
+      i18next.t('appMarket.deleteCleanSuccess'),
     );
     assert.equal(actionNotice().dataset.variant, 'success');
   } finally {
@@ -798,13 +963,19 @@ test('updating from installed app details shows progress and allows cancelling',
       statusPolled.resolve();
       return terminal.promise;
     }
-    if (method === 'app_market.install_cancel') terminal.resolve({ state: 'cancelled', phase: 'downloading' });
+    if (method === 'app_market.install_cancel') {
+      terminal.resolve({ state: 'cancelled', phase: 'cancelled' });
+      return { accepted: true };
+    }
     return response(method);
   });
   try {
     await click(card('gomoku'));
     await click(find('app-market-more'));
     await click(find('app-market-update'));
+    assert.equal(find('app-market-install-dir-input'), null);
+    assert.equal(ctx.calls.some(call => call.method === 'app_market.update'), false);
+    await click(find('app-market-install-approve'));
     assert.ok(find('app-market-detail-page'));
     assert.equal(find('app-market-tabs'), null);
     assert.match(find('app-market-install-progress').textContent, /Downloading/);
@@ -1978,6 +2149,82 @@ import { transform } from 'esbuild';
 // compile it standalone — the identifiers it closes over are exactly the deps below.
 // Normalize CRLF first so the slice anchors work on Windows checkouts too.
 const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const checkEnvStart = appSource.indexOf('async (appId: string, name: string, isCurrent: () => boolean) => {');
+const checkEnvEnd = appSource.indexOf('\n    },\n    [', checkEnvStart);
+// checkEnvEnd sits right before the arrow's closing "}", so stop there and append the brace back.
+const compiledCheckEnv = (await transform(`export default ${appSource.slice(checkEnvStart, checkEnvEnd)}}`, { loader: 'tsx', format: 'cjs' })).code;
+function checkEnvHandler(dependencies) {
+  return new Function(...Object.keys(dependencies),
+    `const module = { exports: {} }; ${compiledCheckEnv}; return module.exports.default;`)(...Object.values(dependencies));
+}
+
+test('environment check restores the project chat and sends its first message once', async () => {
+  const session = { session_id: 'check', mode: 'agent.code.normal', project_id: 'app', work_mode: 'code' };
+  const sessionIdRef = { current: 'previous' };
+  const calls = [];
+  const workspaceCalls = [];
+  const reveals = [];
+  const workspace = {
+    workMode: 'code', projects: [], expandedProjectIds: {},
+    setWorkMode: mode => workspaceCalls.push(['mode', mode]),
+    loadProjects: () => workspaceCalls.push(['loadProjects']),
+    toggleProjectExpanded: id => { workspaceCalls.push(['expand', id]); workspace.expandedProjectIds[id] = true; },
+    loadProjectSessions: id => workspaceCalls.push(['sessions', id]),
+  };
+  const handler = checkEnvHandler({
+    sessionIdRef, t: key => key, closeSidebarPeek: () => {},
+    useSessionStore: { getState: () => ({ getModelSelectionPayload: () => ({}) }) },
+    useWorkspaceStore: { getState: () => workspace },
+    isEnterprise: () => false,
+    setAppEditSessionToReveal: id => reveals.push(id),
+    request: async (method, params) => {
+      assert.equal(method, 'app_market.check_env');
+      assert.equal(params.app_id, 'demo');
+      return { session, initial_message: 'Check dependencies' };
+    },
+    handleRestoreSession: async (id, mode, metadata) => {
+      assert.equal(metadata, session);
+      sessionIdRef.current = id;
+      calls.push(['restore', id]);
+    },
+    sendMessage: async (text, id) => { calls.push(['send', text, id]); return true; },
+  });
+  await handler('demo', 'Demo', () => false);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(workspaceCalls, []);
+  await handler('demo', 'Demo', () => true);
+  assert.deepEqual(calls, [['restore', 'check'], ['send', 'Check dependencies', 'check']]);
+  // The sidebar only loads sessions of expanded projects, so the app project has to be
+  // expanded and the new session revealed, otherwise the check never shows up there.
+  assert.deepEqual(workspaceCalls, [['loadProjects'], ['expand', 'app']]);
+  assert.deepEqual(reveals, ['check']);
+});
+
+test('environment check reloads sessions of an already expanded project', async () => {
+  const session = { session_id: 'check', mode: 'agent.code.normal', project_id: 'app', work_mode: 'code' };
+  const sessionIdRef = { current: 'previous' };
+  const workspaceCalls = [];
+  const workspace = {
+    workMode: 'code', projects: [{ project_id: 'app' }], expandedProjectIds: { app: true },
+    setWorkMode: mode => workspaceCalls.push(['mode', mode]),
+    loadProjects: () => workspaceCalls.push(['loadProjects']),
+    toggleProjectExpanded: id => workspaceCalls.push(['expand', id]),
+    loadProjectSessions: id => workspaceCalls.push(['sessions', id]),
+  };
+  const handler = checkEnvHandler({
+    sessionIdRef, t: key => key, closeSidebarPeek: () => {},
+    useSessionStore: { getState: () => ({ getModelSelectionPayload: () => ({}) }) },
+    useWorkspaceStore: { getState: () => workspace },
+    isEnterprise: () => false,
+    setAppEditSessionToReveal: () => {},
+    request: async () => ({ session, initial_message: 'Check dependencies' }),
+    handleRestoreSession: async id => { sessionIdRef.current = id; },
+    sendMessage: async () => true,
+  });
+  await handler('demo', 'Demo', () => true);
+  assert.deepEqual(workspaceCalls, [['sessions', 'app']]);
+});
+
 const editStart = appSource.indexOf('async (target: AppMarketEditTarget, isCurrent: () => boolean) => {');
 const editEnd = appSource.indexOf('\n    },\n    [', editStart);
 // editEnd sits right before the arrow's closing "}" (which precedes the ",\n    [" of

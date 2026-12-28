@@ -7,17 +7,21 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from agent_shield.tool_permission import get_permission_manager
 from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.harness import create_deep_agent
 from openjiuwen.core.runner.callback.errors import AbortError
-from openjiuwen.harness.security.core import PermissionEngine
 from openjiuwen.harness.security.skill_authorization import (
     GrantDecision, SubagentApprovalKind, SkillTrustLevel, get_skill_grant_store,
     set_skill_grant_store,
 )
 from openjiuwen.harness.security.skill_authorization.subagent_approval_registry import SubagentApprovalRegistry
 
+from jiuwenswarm.agents.harness.common.a4p.execution_context import (
+    AUTHORIZATION_EXECUTION_CONTEXTS, AuthorizationExecutionContext,
+)
+from jiuwenswarm.agents.harness.common.rails.permissions.permission_key import session_permission_key
 from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.file_store import (
     FileSkillGrantStore, bind_session_file_context, clear_session_file_context,
 )
@@ -47,6 +51,8 @@ def setup(tmp_path, monkeypatch):
     }), encoding="utf-8")
     policy = {"enabled": True, "package_builtin_rules": False, "defaults": {"*": "ask"},
               "skill_authorization": {"enabled": True}, "file_guard": {"enabled": False}}
+    parent_key = session_permission_key("parent")
+    get_permission_manager().update_config(policy, key=parent_key)
     original = get_skill_grant_store()
     store = FileSkillGrantStore(sessions_root=lambda: root, data_root=lambda: tmp_path)
     set_skill_grant_store(store)
@@ -57,6 +63,7 @@ def setup(tmp_path, monkeypatch):
     registry.clear_all()
     clear_session_file_context()
     set_skill_grant_store(original)
+    get_permission_manager().remove_config(parent_key)
 
 
 def context(name, args=None, call_id="call"):
@@ -83,7 +90,7 @@ def test_delegated_control_classification_is_enterprise_only(monkeypatch, editio
 
 def child_gate(s, **kwargs):
     gate = SubagentSkillAuthorizationRail(
-        session_id="parent", agent_scope_id="child", engine=PermissionEngine(s.policy),
+        session_id="parent", agent_scope_id="child", permission_key=session_permission_key("parent"),
         grant_store=s.store, config_provider=lambda: s.policy,
         skill_resolver=lambda name: (s.skill, str(s.skill), None),
         trust_resolver=lambda path: SkillTrustLevel.OTHER, **kwargs,
@@ -96,7 +103,7 @@ def child_gate(s, **kwargs):
 async def test_public_factory_excludes_main_gate_and_binds_child_to_parent_files(setup, tmp_path):
     s = setup
     permission = SkillAuthorizationPermissionRail(config=s.policy)
-    gate = SkillAuthorizationRail(engine=permission._engine, config_provider=lambda: s.policy,
+    gate = SkillAuthorizationRail(permission_key=permission.permission_key, config_provider=lambda: s.policy,
                                   grant_store=s.store)
     gate.bind_session("parent", s.root)
     parent = create_deep_agent(
@@ -121,6 +128,76 @@ async def test_public_factory_excludes_main_gate_and_binds_child_to_parent_files
     assert gates[0].resolve_scope(ctx) == ("parent", "parent_sub_child")
     assert (s.root / "parent/.skill_authorization/state.json").is_file()
     assert not (s.root / "parent_sub_child").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["main", "child", "child_tool"])
+async def test_cron_never_requests_skill_approval(setup, target):
+    s = setup
+    sender = AsyncMock()
+    ctx = context("skill_tool", {"skill_name": "probe"})
+    if target == "main":
+        rail = SkillAuthorizationRail(
+            permission_key=session_permission_key("parent"), grant_store=s.store,
+            config_provider=lambda: s.policy, skill_resolver=lambda name: (s.skill, str(s.skill), None),
+            trust_resolver=lambda path: SkillTrustLevel.OTHER,
+        )
+        rail.bind_session("parent", s.root)
+        state = {}
+        ctx.session = SimpleNamespace(get_session_id=lambda: "parent", get_state=state.get, update_state=state.update)
+    elif target == "child":
+        rail = child_gate(s, approval_sender=sender)
+    else:
+        s.store.enter_skill_execution("parent", "child", "probe")
+        ctx = context("bash", {"command": "date"})
+        rail = SubagentPermissionRail(
+            session_id="parent", agent_scope_id="child", grant_store=s.store,
+            config_provider=lambda: s.policy, approval_sender=sender,
+        )
+        rail.set_sessions_root(s.root)
+
+    turn = AuthorizationExecutionContext(
+        request_id="run", session_id="parent", agent_id="agent-1",
+        channel_id="web", metadata={"cron": {"job_id": "job"}},
+    )
+    AUTHORIZATION_EXECUTION_CONTEXTS.activate(turn)
+    try:
+        await asyncio.wait_for(rail.before_tool_call(ctx), 2)
+        if target == "child_tool":
+            finished = []
+            ctx.request_force_finish = finished.append
+            await rail.after_tool_call(ctx)
+            assert not finished
+            retry = context("bash", {"command": "date"}, "retry")
+            retry.request_force_finish = finished.append
+            await rail.before_tool_call(retry)
+            assert retry.extra["_skip_tool"] and not finished
+            await rail.after_tool_call(retry)
+            assert finished == [{"output": retry.inputs.tool_result, "result_type": "answer"}]
+    finally:
+        AUTHORIZATION_EXECUTION_CONTEXTS.release(turn.session_id, turn.request_id)
+    assert ctx.extra["_skip_tool"]
+    if target == "child_tool":
+        assert "[CRON_INTERACTION_UNAVAILABLE]" in ctx.inputs.tool_result
+    else:
+        assert not ctx.inputs.tool_result.success
+        assert "probe" in ctx.inputs.tool_result.error
+        finished = []
+        ctx.request_force_finish = finished.append
+        await rail.after_tool_call(ctx)
+        assert finished == [{"output": ctx.inputs.tool_result.error, "result_type": "answer"}]
+        assert not s.store.get_active_skill_execution("parent", target)
+    assert s.registry.pending_count == 0
+    sender.assert_not_awaited()
+    assert s.store.get_active("parent", "main") is None
+    assert s.store.get_active("parent", "child") is None
+    if target == "main":
+        assert not state
+        followup = context("skill_tool", {"skill_name": "probe"}, "followup")
+        followup.session = ctx.session
+        with pytest.raises(AbortError) as stopped:
+            await rail.before_tool_call(followup)
+        assert stopped.value.cause.request.payload_schema["x-skill-approval-card"]
 
 
 @pytest.mark.asyncio

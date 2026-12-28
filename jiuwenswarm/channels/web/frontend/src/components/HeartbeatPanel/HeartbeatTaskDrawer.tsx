@@ -108,7 +108,7 @@ export default function HeartbeatTaskDrawer({ mode, initial, meta, submitting, e
       <div data-testid="heartbeat-panel-name-field">
         <label className="mb-1 block text-sm text-text-muted" data-testid="heartbeat-panel-name-label">
           {t('heartbeat.drawer.fieldName')}
-          <span className="text-red-500">*</span>
+          <span className="text-danger">*</span>
         </label>
         <input
           type="text"
@@ -122,7 +122,7 @@ export default function HeartbeatTaskDrawer({ mode, initial, meta, submitting, e
       <div data-testid="heartbeat-panel-prompt-field">
         <label className="mb-1 block text-sm text-text-muted" title={t('heartbeat.drawer.fieldPromptHint') ?? undefined} data-testid="heartbeat-panel-prompt-label">
           {t('heartbeat.drawer.fieldPrompt')}
-          <span className="text-red-500">*</span>
+          <span className="text-danger">*</span>
         </label>
         <textarea
           value={form.prompt}
@@ -136,7 +136,7 @@ export default function HeartbeatTaskDrawer({ mode, initial, meta, submitting, e
       <div data-testid="heartbeat-panel-schedule-field">
         <label className="mb-1 block text-sm text-text-muted" title={t('heartbeat.drawer.fieldScheduleHint') ?? undefined} data-testid="heartbeat-panel-schedule-label">
           {t('heartbeat.drawer.fieldSchedule')}
-          <span className="text-red-500">*</span>
+          <span className="text-danger">*</span>
         </label>
         <HeartbeatScheduleEditor
           value={form.schedule}
@@ -191,12 +191,12 @@ export default function HeartbeatTaskDrawer({ mode, initial, meta, submitting, e
         </div>
       )}
 
-      {error && !scheduleNonexistent && <p className="text-sm text-red-500" data-testid="heartbeat-panel-drawer-error">{error}</p>}
+      {error && !scheduleNonexistent && <p className="text-sm text-danger" data-testid="heartbeat-panel-drawer-error">{error}</p>}
       {!error && scheduleExpired && (
-        <p className="text-xs text-red-500" data-testid="heartbeat-panel-drawer-schedule-expired">{t('heartbeat.drawer.scheduleExpired')}</p>
+        <p className="text-xs text-danger" data-testid="heartbeat-panel-drawer-schedule-expired">{t('heartbeat.drawer.scheduleExpired')}</p>
       )}
       {scheduleNonexistent && (
-        <p className="text-xs text-red-500" data-testid="heartbeat-panel-drawer-schedule-nonexistent">
+        <p className="text-xs text-danger" data-testid="heartbeat-panel-drawer-schedule-nonexistent">
           {t('heartbeat.drawer.scheduleNonexistent')}
         </p>
       )}

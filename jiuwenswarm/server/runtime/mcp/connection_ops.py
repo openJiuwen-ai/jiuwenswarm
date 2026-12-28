@@ -18,6 +18,11 @@ from jiuwenswarm.server.runtime.mcp.sanitize import _mask_sensitive_fields
 logger = logging.getLogger(__name__)
 
 
+def _key_error_text(exc: KeyError) -> str:
+    """Unwrap a KeyError message: ``str(KeyError)`` adds another quote layer."""
+    return str(exc.args[0]) if exc.args else str(exc)
+
+
 async def run_mcp_connect_flow(
     services: Any, name: str, *, rollback_on_probe_failure: bool = True
 ) -> dict[str, Any]:
@@ -217,7 +222,7 @@ async def execute_connect(
     except KeyError as exc:
         return False, {
             "type": "connect_failed",
-            "error": str(exc),
+            "error": _key_error_text(exc),
             "code": "MCP_NOT_FOUND",
         }
     except CliConnectError as exc:
@@ -406,7 +411,7 @@ async def execute_disconnect(
     except KeyError as exc:
         return False, {
             "type": "disconnect_failed",
-            "error": str(exc),
+            "error": _key_error_text(exc),
             "code": "MCP_NOT_FOUND",
         }
     except ValueError as exc:
@@ -425,19 +430,26 @@ async def execute_disconnect(
 
 
 async def execute_register_custom(
-    services: Any, params: dict[str, Any] | None
+    services: Any,
+    params: dict[str, Any] | None,
+    *,
+    request: Any | None = None,
 ) -> tuple[bool, dict[str, Any]]:
     """Persist a user-defined MCP config. Returns ``(ok, payload)``."""
     from jiuwenswarm.server.runtime.mcp.registry import McpRegistryError
 
     name = ""
     try:
+        from jiuwenswarm.server.runtime.mcp.marketplace import (
+            reject_enterprise_preset_name_conflict,
+        )
         from jiuwenswarm.server.runtime.mcp.registry import register_custom_mcp
 
         params = params or {}
         name = str(params.get("name", "")).strip()
         if not name:
             raise ValueError("mcp name is required")
+        await reject_enterprise_preset_name_conflict(name, request)
         config = {k: v for k, v in params.items() if k != "name"}
         entry = await asyncio.to_thread(register_custom_mcp, name, config)
         was_connected = bool(entry.pop("was_connected", False))
@@ -543,7 +555,7 @@ async def execute_delete_custom(
     except KeyError as exc:
         return False, {
             "type": "delete_failed",
-            "error": str(exc),
+            "error": _key_error_text(exc),
             "code": "MCP_NOT_FOUND",
         }
     except ValueError as exc:

@@ -9,7 +9,7 @@ from typing import Any
 
 from openjiuwen.symphony import OrchestrationConfig, SymphonyConfig
 from pydantic import ValidationError
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 DEFAULT_SYMPHONY_ENABLED = False
 DEFAULT_EVOLUTION_ENABLED = OrchestrationConfig().experience.enabled

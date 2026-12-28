@@ -206,3 +206,36 @@ async def test_core_exception_code_survives_state_reconciliation(monkeypatch: py
     assert response.payload["error"] == error.message
     assert response.payload["outcome"] == "unknown"
     manager.query.assert_awaited_once_with("test.pkg")
+
+
+async def test_agents_are_reloaded_only_after_a_committed_package_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = ExtensionManager(tmp_path / "store", report_path=tmp_path / "report.yaml")
+    await manager.init(make_bus())
+    monkeypatch.setattr(adapter_module, "get_extension_manager", lambda: manager)
+    reload_agents = AsyncMock()
+    adapter = PackageManagementAdapter(on_packages_changed=reload_agents)
+    good = write_package(tmp_path / "good", module_source=METADATA_EXTENSION)
+    broken = write_package(tmp_path / "broken", module_source=TWO_HANDLERS_EXTENSION, package_id="test.broken")
+
+    def request(method: ReqMethod, params: dict) -> AgentRequest:
+        return AgentRequest(request_id="pkg-change", channel_id="web", req_method=method, params=params)
+
+    failed = await adapter.handle(
+        request(ReqMethod.EXTENSIONS_V2_INSTALL, {"paths": [str(archive_package(broken))]})
+    )
+    assert failed.payload["reports"][0]["status"] == "FAILED"
+    await adapter.handle(request(ReqMethod.EXTENSIONS_V2_QUERY, {}))
+    reload_agents.assert_not_awaited()
+
+    installed = await adapter.handle(
+        request(ReqMethod.EXTENSIONS_V2_INSTALL, {"paths": [str(archive_package(good))]})
+    )
+    assert installed.payload["reports"][0]["status"] == "SUCCESS"
+    reload_agents.assert_awaited_once()
+
+    reload_agents.side_effect = RuntimeError("reload failed")
+    removed = await adapter.handle(request(ReqMethod.EXTENSIONS_V2_UNINSTALL, {"package_id": "test.pkg"}))
+    assert removed.ok
+    assert reload_agents.await_count == 2

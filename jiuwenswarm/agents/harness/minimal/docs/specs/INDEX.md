@@ -23,7 +23,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
-| [S_01_minimal-mode](S_01_minimal-mode.md) | S | minimal 运行契约 | MengHan18 | — |
+| [S_01_minimal-mode](S_01_minimal-mode.md) | S | normal 服务端评测运行契约 | MengHan18 | — |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 
@@ -31,4 +31,4 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
-| [S_01_minimal-mode](S_01_minimal-mode.md) | S | minimal 运行契约 | MengHan18 | — |
+| [S_01_minimal-mode](S_01_minimal-mode.md) | S | normal 服务端评测运行契约 | MengHan18 | — |

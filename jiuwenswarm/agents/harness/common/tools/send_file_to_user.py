@@ -19,6 +19,7 @@ import os
 import shutil
 import time
 import zipfile
+import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,6 +43,24 @@ if TYPE_CHECKING:
     )
 
 logger = logging.getLogger(__name__)
+
+
+def _audit_send_file(envelope: Any, *, success: bool, message: str) -> None:
+    """UA/EVT for the enterprise object-store delivery back to the user."""
+    try:
+        from jiuwenswarm.telemetry.audit import audit_claw_log
+
+        audit_claw_log(
+            submdl="file",
+            proc="send_file_to_user",
+            success=success,
+            uid=getattr(envelope, "user_id", None) or None,
+            session_id=getattr(envelope, "session_id", None) or None,
+            request_id=getattr(envelope, "routing_request_id", None) or None,
+            message=message or "send_file_to_user",
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("send_file_to_user audit skipped", exc_info=True)
 
 
 def looks_like_skill_package(path: str | Path) -> bool:
@@ -244,6 +263,12 @@ class SendFileToolkit:
     def _t(self, message_id: str, **params: Any) -> str:
         """Localize a send_file catalog string with the cached UI language."""
         return t(message_id, language=self._language, **params)
+
+    def _blocked_path_notice(self, blocked_files: list[str]) -> list[str]:
+        """Describe the files that were refused because of where they point."""
+        if not blocked_files:
+            return []
+        return [self._t("tools.send_file.blocked_path"), *(f"  - {path}" for path in blocked_files)]
 
     def update_runtime_context(
         self,
@@ -531,6 +556,23 @@ class SendFileToolkit:
                         file_path,
                     )
 
+        from jiuwenswarm.agents.harness.common.tools.web_file_download import (
+            rejection_reason_for_deliverable,
+        )
+
+        blocked_files: list[str] = []
+        deliverable_files: list[str] = []
+        for file_path in valid_files:
+            # A link or a system file must not reach the user through a delivery,
+            # whichever branch above accepted the path.
+            reason = rejection_reason_for_deliverable(file_path)
+            if reason:
+                blocked_files.append(file_path)
+                logger.warning("[SendFileToolkit] 文件不予发送 path=%s reason=%s", file_path, reason)
+            else:
+                deliverable_files.append(file_path)
+        valid_files = deliverable_files
+
         source_files = list(valid_files)
         materialized_files: list[str] = []
         for fp in valid_files:
@@ -565,9 +607,12 @@ class SendFileToolkit:
                 authorized_delivered_paths.add(normalized_path)
 
         if not valid_files:
-            msg_parts = [self._t("tools.send_file.all_missing")]
+            # "All missing" would be misleading when files exist but were refused.
+            missing_header = "tools.send_file.missing" if blocked_files else "tools.send_file.all_missing"
+            msg_parts = [self._t(missing_header)] if missing_files else []
             for mf in missing_files:
                 msg_parts.append(f"  - {mf}")
+            msg_parts += self._blocked_path_notice(blocked_files)
             return "\n".join(msg_parts)
 
         valid_files, skipped_files = _partition_sent_files(
@@ -590,6 +635,7 @@ class SendFileToolkit:
                 msg_parts.append(self._t("tools.send_file.missing"))
                 for mf in missing_files:
                     msg_parts.append(f"  - {mf}")
+            msg_parts += self._blocked_path_notice(blocked_files)
             if not msg_parts:
                 msg_parts.append(self._t("tools.send_file.none"))
             return "\n".join(msg_parts)
@@ -605,6 +651,7 @@ class SendFileToolkit:
         owned_assets: list[VerifiedDownloadAsset] = []
         assets_by_path: dict[str, VerifiedDownloadAsset] = {}
         exposure_started = False
+        enterprise_delivery = False
         try:
             from jiuwenswarm.server.runtime.session.session_history import (
                 append_history_record,
@@ -612,7 +659,8 @@ class SendFileToolkit:
 
             from jiuwenswarm.enterprise import is_enterprise
 
-            if envelope.require_execution_authorization and not is_enterprise():
+            enterprise_delivery = is_enterprise()
+            if envelope.require_execution_authorization and not enterprise_delivery:
                 if envelope.asset_owner is None:
                     raise RuntimeError("send_file_asset_owner_missing")
                 for file_path in valid_files:
@@ -652,7 +700,7 @@ class SendFileToolkit:
             # and fall back to the host push unchanged.
             delivered = False
             push_needed = True
-            if is_enterprise():
+            if enterprise_delivery:
                 from jiuwenswarm.enterprise.team.session_live import (
                     publish_team_session_file,
                 )
@@ -691,6 +739,10 @@ class SendFileToolkit:
                 exposure_started = False
                 raise RuntimeError(
                     "send_file_to_user requires an active Runtime push host"
+                )
+            if enterprise_delivery:
+                _audit_send_file(
+                    envelope, success=True, message="send_file_to_user",
                 )
             if envelope.asset_owner is not None:
                 for asset in owned_assets:
@@ -737,7 +789,12 @@ class SendFileToolkit:
                 result_parts.append(self._t("tools.send_file.missing"))
                 for mf in missing_files:
                     result_parts.append(f"  - {mf}")
+            result_parts += self._blocked_path_notice(blocked_files)
             return "\n".join(result_parts)
+        except Exception as exc:
+            if enterprise_delivery:
+                _audit_send_file(envelope, success=False, message=str(exc))
+            raise
         finally:
             if (
                 owned_assets
@@ -770,8 +827,30 @@ class SendFileToolkit:
             target_channels=target_channels,
         )
 
-    @staticmethod
+    def _validated_skill_packages(self, paths: list[str]) -> set[str]:
+        """Check the entire batch before uploading files or issuing download links."""
+        packages = [path for path in paths if looks_like_skill_package(path)]
+        if not packages:
+            return set()
+
+        from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager, SkillRpcError
+
+        for path in packages:
+            try:
+                SkillManager.validate_skill_archive_metadata(Path(path))
+            except SkillRpcError as exc:
+                key = (
+                    "tools.send_file.invalid_skill_header"
+                    if exc.detail_key.startswith("skills.errors.frontmatter")
+                    else "tools.send_file.invalid_skill_metadata"
+                )
+                raise ValueError(self._t(key, file=Path(path).name)) from None
+            except (EOFError, OSError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error):
+                raise ValueError(self._t("tools.send_file.invalid_skill_package", file=Path(path).name)) from None
+        return set(packages)
+
     def _build_files_payload(
+        self,
         envelope: _SendFileRuntimeEnvelope,
         *,
         valid_files: list[str],
@@ -780,6 +859,7 @@ class SendFileToolkit:
         files_payload: list[dict[str, Any]] = []
         from jiuwenswarm.enterprise import is_enterprise
 
+        skill_packages = self._validated_skill_packages(valid_files)
         if is_enterprise():
             from jiuwenswarm.agents.harness.common.tools.obs_file_delivery import (
                 build_object_file_download_info,
@@ -790,7 +870,7 @@ class SendFileToolkit:
                  **build_object_file_download_info(
                      Path(file_path), envelope.session_id, envelope.user_id, metadata=envelope.metadata
                  ),
-                 "is_skill_package": looks_like_skill_package(file_path)}
+                 "is_skill_package": file_path in skill_packages}
                 for file_path in valid_files
             ]
 
@@ -807,11 +887,6 @@ class SendFileToolkit:
                     envelope.session_id,
                     envelope.user_id,
                 )
-                probe_path = (
-                    file_path
-                    if Path(file_path).is_file()
-                    else str(asset.sealed_path)
-                )
                 files_payload.append(
                     {
                         "path": asset.sealed_path.as_posix(),
@@ -820,7 +895,7 @@ class SendFileToolkit:
                         "mime_type": download_info["mime_type"],
                         "download_url": download_info["download_url"],
                         "download_token": download_info["download_token"],
-                        "is_skill_package": looks_like_skill_package(probe_path),
+                        "is_skill_package": file_path in skill_packages,
                     }
                 )
             return files_payload
@@ -846,7 +921,7 @@ class SendFileToolkit:
                         "mime_type": download_info["mime_type"],
                         "download_url": download_info["download_url"],
                         "download_token": download_info["download_token"],
-                        "is_skill_package": looks_like_skill_package(file_path),
+                        "is_skill_package": file_path in skill_packages,
                     }
                 )
         except Exception as download_err:
@@ -858,7 +933,7 @@ class SendFileToolkit:
                 {
                     "path": file_path,
                     "name": os.path.basename(file_path),
-                    "is_skill_package": looks_like_skill_package(file_path),
+                    "is_skill_package": file_path in skill_packages,
                 }
                 for file_path in valid_files
             ]

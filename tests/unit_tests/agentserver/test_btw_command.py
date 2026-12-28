@@ -823,7 +823,7 @@ class TestGenerateBtwAnswer:
         """A lazy root without a model must use the session-owned model."""
         root = _make_adapter(_model=None)
         root._is_session_scoped_adapter = False
-        root._evict_idle_session_adapters = AsyncMock()
+        root._schedule_idle_session_eviction = MagicMock()
 
         session_adapter = _make_adapter(_last_system_prompt="sys")
         session_adapter._get_recent_messages = MagicMock(
@@ -838,7 +838,7 @@ class TestGenerateBtwAnswer:
         assert root._model is None
         root._get_or_create_session_adapter.assert_awaited_once_with("code-session")
         session_adapter._call_model_for_recap.assert_awaited_once()
-        root._evict_idle_session_adapters.assert_awaited_once_with()
+        root._schedule_idle_session_eviction.assert_called_once_with()
 
     @pytest.mark.asyncio
     async def test_no_context_when_no_messages_and_no_system_prompt(self):
@@ -1379,7 +1379,7 @@ class TestGenerateRecapModePropagation:
     async def test_root_creates_session_adapter_and_forwards_current_mode(self):
         root = _make_adapter()
         root._is_session_scoped_adapter = False
-        root._evict_idle_session_adapters = AsyncMock()
+        root._schedule_idle_session_eviction = MagicMock()
 
         session_adapter = MagicMock()
         session_adapter.generate_recap = AsyncMock(

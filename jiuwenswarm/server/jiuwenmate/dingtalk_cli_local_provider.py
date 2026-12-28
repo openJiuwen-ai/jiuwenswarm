@@ -2955,7 +2955,7 @@ class LocalDingTalkCliRuntime:
 
 def create_provider() -> LocalDingTalkCliRuntime:
     """Keep employee OAuth private while program caches survive workspace initialization."""
-    from jiuwenswarm.common.utils import get_user_home
+    from jiuwenswarm.common.paths import get_user_home
     from jiuwenswarm.common.paths import get_jiuwenmate_dir
 
     configured_dws = os.environ.get("JIUWENMATE_DWS_BIN", "").strip()

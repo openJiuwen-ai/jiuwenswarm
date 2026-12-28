@@ -15,7 +15,7 @@ from typing import Any
 
 # 尝试从 jiuwenswarm.utils 导入，如果失败则使用环境变量或硬编码路径
 try:
-    from jiuwenswarm.common.utils import get_agent_sessions_dir
+    from jiuwenswarm.common.paths import get_agent_sessions_dir
     _has_jiuwenswarm = True
 except ImportError:
     _has_jiuwenswarm = False

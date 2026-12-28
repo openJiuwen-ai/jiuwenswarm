@@ -1,4 +1,5 @@
-import { useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { ConfigProvider } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { WebUIContentActivity } from '../renderer/ContentActivity.tsx';
 import type { WebUIRendererRegistry } from '../renderer/types.ts';
@@ -58,7 +59,7 @@ export function WebUIEntryHost({
   const context = useOptionalWebUIAppContext();
   const runtime = runtimeOverride ?? context?.runtime;
   const registry = registryOverride ?? context?.registry;
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [dialog, setDialog] = useState<HTMLDialogElement | null>(null);
   const firstVisit = useMemo(() => isFirstVisit(), []);
   const mountOptions = useMemo(() => ({
     notifyReady: firstVisit,
@@ -127,17 +128,16 @@ export function WebUIEntryHost({
   const gateOpen = useSplashGateOpen();
   const entryOpen = Boolean(entryMounted && gateOpen && (hasActiveTree || hasFailedInstance));
   useLayoutEffect(() => {
-    const element = dialog.current;
-    if (!element) return;
-    if (entryOpen && !element.open) element.showModal();
-    else if (!entryOpen && element.open) element.close();
-  }, [entryOpen]);
+    if (!dialog) return;
+    if (entryOpen && !dialog.open) dialog.showModal();
+    else if (!entryOpen && dialog.open) dialog.close();
+  }, [dialog, entryOpen]);
 
   return (
     <>
       {entryMounted && (
         <dialog
-          ref={dialog}
+          ref={setDialog}
           aria-modal={entryOpen ? 'true' : undefined}
           aria-label={t('webui.entryLabel', 'Welcome')}
           className="webui-entry-host"
@@ -146,15 +146,19 @@ export function WebUIEntryHost({
           onKeyDown={(event) => event.stopPropagation()}
         >
           {entryOpen && notice}
-          <WebUIHost
-            slotId={ENTRY_SLOT_ID}
-            sessionId={ENTRY_SESSION_ID}
-            mountOptions={mountOptions}
-            runtime={runtime}
-            registry={registry}
-            className="webui-entry-host__body"
-            instanceClassName="webui-entry-host__instance"
-          />
+          {dialog && (
+            <ConfigProvider getPopupContainer={() => dialog}>
+              <WebUIHost
+                slotId={ENTRY_SLOT_ID}
+                sessionId={ENTRY_SESSION_ID}
+                mountOptions={mountOptions}
+                runtime={runtime}
+                registry={registry}
+                className="webui-entry-host__body"
+                instanceClassName="webui-entry-host__instance"
+              />
+            </ConfigProvider>
+          )}
         </dialog>
       )}
       {children === undefined ? null : (

@@ -120,6 +120,40 @@ def get_provider(name):
         raise ValueError(f"Realtime provider is not installed: {name}") from exc
 
 
+async def check_realtime_connection(connection: dict) -> None:
+    """Probe a JSON Realtime handshake using provider-owned settings."""
+    async with websockets.connect(
+        connection["url"], additional_headers=connection["headers"],
+        open_timeout=10, close_timeout=1,
+    ) as socket:
+        await socket.send(json.dumps(connection["initialize"]))
+        while True:
+            event = json.loads(await socket.recv())
+            error = realtime_upstream_error(event, connection["key"])
+            if error:
+                raise ValueError(f"The provider rejected the session: {error[1]}")
+            if event.get("type") == connection["ready_event"]:
+                return
+
+
+async def close_stateless_provider(_manager) -> None:
+    """Relays release their sockets in each request and own no manager resources."""
+
+
+async def close_provider_resources(manager) -> None:
+    """Finish every installed provider's cleanup, including when one fails."""
+    providers = available_providers()
+    results = await asyncio.gather(
+        *(provider.close(manager) for provider in providers.values()), return_exceptions=True,
+    )
+    failures = [result for result in results if isinstance(result, BaseException)]
+    for name, result in zip(providers, results):
+        if isinstance(result, BaseException):
+            logger.error("Realtime provider cleanup failed: %s (%s)", name, type(result).__name__)
+    if failures:
+        raise failures[0]
+
+
 async def serve_realtime_websocket(websocket: WebSocket, adapter) -> None:
     await websocket.accept()
     provider, label = adapter.ERROR_PREFIX, adapter.LABEL

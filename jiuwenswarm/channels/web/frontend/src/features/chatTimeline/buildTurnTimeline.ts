@@ -91,6 +91,7 @@ export type RenderItem =
       workEndMs: number;
       isStarting: boolean;
       isLastTurn: boolean;
+      replyOutcome?: 'cancelled' | 'error' | 'question';
       hasWork: boolean;
       /** 时间行插在本轮内容顶部，接管了本轮顶部头像时为 true */
       showAvatar: boolean;
@@ -464,6 +465,7 @@ function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): Render
   let endMs = Number.NEGATIVE_INFINITY;
   let workStartMs = Number.POSITIVE_INFINITY;
   let workEndMs = Number.NEGATIVE_INFINITY;
+  let replyOutcome: Extract<RenderItem, { type: 'turnSummary' }>['replyOutcome'];
   let hasActivity = false;
   let hasWork = false;
   let turnId = 0;
@@ -512,6 +514,7 @@ function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): Render
         workEndMs: Number.isFinite(workEndMs) ? workEndMs : endMs,
         isStarting,
         isLastTurn,
+        ...(replyOutcome ? { replyOutcome } : {}),
         hasWork,
         showAvatar: false,
       };
@@ -543,12 +546,15 @@ function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): Render
     hasWork = false;
     summaryAnchorKey = null;
     runningTurnAnchorKey = null;
+    replyOutcome = undefined;
   };
 
   for (const item of items) {
     if (item.type === 'message' && item.message.role === 'user') {
       flush(false);
       turnId += 1;
+      if (item.message.inputOutcome === 'stopped') replyOutcome = 'cancelled';
+      if (item.message.inputOutcome === 'failed') replyOutcome = 'error';
       if (!item.message.supplementalInput) executionTurnId = turnId;
       if (!item.message.supplementalInput) isStarting = item.message.isTimestampPending === true;
       // 空窗起点仅并入「设目标」消息开启的轮次：goal 插队时上一提问与设目标同属一次
@@ -589,6 +595,10 @@ function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): Render
       }
     } else if (item.type === 'message') {
       hasActivity = true;
+      if (replyOutcome !== 'cancelled') {
+        if (item.message.turnError) replyOutcome = 'error';
+        else if (item.message.unansweredQuestion && !replyOutcome) replyOutcome = 'question';
+      }
       // timestamp：首包/落盘时间（排序用）；completedAt：chat.final 收尾（live 流式合并时才有）
       acc(toTimestampMs(item.message.timestamp), true);
       acc(toTimestampMs(item.message.completedAt), true);

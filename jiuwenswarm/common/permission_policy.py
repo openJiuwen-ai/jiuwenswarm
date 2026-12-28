@@ -56,7 +56,7 @@ def _axes(value: Any, field: str) -> dict[str, str]:
 
 
 def _builtin_enabled(permissions: dict[str, Any]) -> bool:
-    from openjiuwen.harness.security.permission_engine.toolguard.builtin_rules import (
+    from openjiuwen.harness.security.builtin_rules import (
         package_builtin_rules_enabled,
     )
 
@@ -64,7 +64,7 @@ def _builtin_enabled(permissions: dict[str, Any]) -> bool:
 
 
 def _builtin_rule_ids() -> set[str]:
-    from openjiuwen.harness.security.permission_engine.toolguard.builtin_rules import (
+    from openjiuwen.harness.security.builtin_rules import (
         load_package_command_rules,
     )
 
@@ -76,7 +76,7 @@ def _builtin_rule_ids() -> set[str]:
 
 
 def _builtin_rules() -> list[dict[str, Any]]:
-    from openjiuwen.harness.security.permission_engine.toolguard.builtin_rules import (
+    from openjiuwen.harness.security.builtin_rules import (
         inline_package_command_rules,
     )
 
@@ -100,7 +100,7 @@ def _url_identity(pattern: str) -> str:
 
 
 def _builtin_path_keys() -> set[str]:
-    from openjiuwen.harness.security.permission_engine.fileguard.sensitive_paths import (
+    from openjiuwen.harness.security.builtin_rules import (
         load_package_sensitive_paths,
     )
 
@@ -113,7 +113,7 @@ def _builtin_path_keys() -> set[str]:
 
 
 def _builtin_paths() -> list[dict[str, Any]]:
-    from openjiuwen.harness.security.permission_engine.fileguard.sensitive_paths import (
+    from openjiuwen.harness.security.builtin_rules import (
         load_package_sensitive_paths,
     )
 
@@ -121,7 +121,7 @@ def _builtin_paths() -> list[dict[str, Any]]:
 
 
 def _builtin_url_keys() -> set[str]:
-    from openjiuwen.harness.security.permission_engine.netguard.net_urls import (
+    from openjiuwen.harness.security.builtin_rules import (
         load_package_net_urls,
     )
 
@@ -129,7 +129,7 @@ def _builtin_url_keys() -> set[str]:
 
 
 def _builtin_urls() -> dict[str, str]:
-    from openjiuwen.harness.security.permission_engine.netguard.net_urls import (
+    from openjiuwen.harness.security.builtin_rules import (
         load_package_net_urls,
     )
 

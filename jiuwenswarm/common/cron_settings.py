@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.utils import get_cron_jobs_path
+from jiuwenswarm.common.paths import get_cron_jobs_path
 
 _DEFAULT_PREFIX = "/jiuwenswarm/cron/jobs/"
 

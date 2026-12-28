@@ -2880,13 +2880,8 @@ async def test_attach_only_waiter_does_not_flip_first_request():
 
 
 @pytest.mark.anyio
-async def test_attach_only_stream_aligns_execution_to_idle_round(monkeypatch):
-    """Attaching while the Team stream is idle must park the execution.
-
-    Without the alignment the attach execution stays RUNNING forever (no
-    round transition will park it), keeping the Session busy — delete and
-    archive would then report SESSION_BUSY until the connection drops.
-    """
+async def test_attach_only_stream_does_not_settle_a_starting_round(monkeypatch):
+    """An observer arriving before stream creation cannot declare the session idle."""
     from jiuwenswarm.agents.harness.team import TeamManager
     from jiuwenswarm.runtime.session.model import TEAM_ATTACH_ONLY_PARAM
 
@@ -2918,19 +2913,48 @@ async def test_attach_only_stream_aligns_execution_to_idle_round(monkeypatch):
 
     consumer = asyncio.create_task(_consume())
     try:
-        async def _wait_reported() -> None:
-            while not reported:
+        async def _wait_attached() -> None:
+            while not manager.is_attach_waiter("sess-attach-idle", "attach-idle-1"):
                 await asyncio.sleep(0.01)
 
-        await asyncio.wait_for(_wait_reported(), timeout=2.0)
+        await asyncio.wait_for(_wait_attached(), timeout=2.0)
     finally:
         consumer.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await consumer
 
-    # No stream task exists, so the attach path must align the round state
-    # to idle right after registering its waiter.
-    assert reported == [("sess-attach-idle", None, False)]
+    assert reported == []
+
+
+@pytest.mark.anyio
+async def test_team_round_restart_commits_running_before_mutation():
+    from jiuwenswarm.agents.harness.team import TeamManager
+    from jiuwenswarm.runtime.session.coordinator import RuntimeSessionCoordinator
+    from jiuwenswarm.runtime.session.model import (
+        SessionExecutionHandle, SessionExecutionState, SessionWorkKind, TeamExecutionDetails, TeamWaiterKind,
+    )
+    from jiuwenswarm.runtime.team_session_lifecycle import TeamSessionLifecycleAdapter
+
+    coordinator = RuntimeSessionCoordinator()
+    manager = TeamManager()
+    TeamSessionLifecycleAdapter(coordinator, manager)
+    handle = SessionExecutionHandle(
+        execution_id="owner", session_id="team-resume", request_id="first",
+        generation=1, work_kind=SessionWorkKind.TEAM_REQUEST,
+        team=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+    )
+    registry = coordinator._registry
+    registry.register(handle)
+    registry.mark_running(handle)
+    manager.begin_round("team-resume", "first", generation=1)
+    await manager.release_current_round("team-resume")
+    assert handle.state is SessionExecutionState.WAITING_FOR_INPUT
+    commits = []
+    registry.set_before_change(lambda snapshot: commits.append((handle.state, snapshot.state)))
+    manager.begin_round("team-resume", "second", generation=1)
+    assert commits == [(SessionExecutionState.WAITING_FOR_INPUT, SessionExecutionState.RUNNING)]
+    assert handle.state is SessionExecutionState.RUNNING
+    await manager.release_current_round("team-resume")
 
 
 @pytest.mark.anyio
@@ -3562,6 +3586,165 @@ async def test_interactive_team_followup_uses_round_only_for_lifecycle(
 
 
 @pytest.mark.anyio
+async def test_interactive_team_round_created_without_heartbeat_admission_or_mcp_turn(
+    monkeypatch,
+):
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    class _FakeManager(TeamManager):
+        def has_stream_task(self, session_id, *, generation: int | None = None) -> bool:
+            return True
+
+        async def get_swarm_enriched_team_spec(self, **kwargs):
+            return SimpleNamespace(team_name="unit-team")
+
+        async def interact(self, session_id: str, query: str, *, run_context=None):
+            return True, None
+
+    session_id = "sess-no-heartbeat-round"
+    manager = _FakeManager()
+    browser_queue = asyncio.Queue()
+    manager.add_waiter(session_id, "req-browser", browser_queue)
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: manager)
+    monkeypatch.setattr(team_helpers, "_persist_team_file_monitor_roots", lambda *args: None)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.team_mcp_auth.team_mcp_turn_from_config",
+        lambda *args, **kwargs: None,
+    )
+    request = AgentRequest(
+        session_id=session_id,
+        request_id="req-no-heartbeat",
+        channel_id="web",
+        metadata={},
+        params={"mode": "team"},
+        user_id="owner",
+    )
+    token = team_helpers.bind_team_heartbeat_service(None)
+    try:
+        chunks = [
+            chunk
+            async for chunk in team_helpers.process_team_message_stream(
+                request,
+                {"query": "continue"},
+                object(),
+            )
+        ]
+    finally:
+        team_helpers.reset_team_heartbeat_service(token)
+
+    assert chunks[0].payload["event_type"] == "chat.processing_status_deferred"
+    assert manager.is_round_active(session_id) is True
+    assert manager.active_round_request_id(session_id) == "req-no-heartbeat"
+    await manager.release_round(session_id, "req-no-heartbeat")
+    assert manager.is_round_active(session_id) is False
+
+
+@pytest.mark.anyio
+async def test_interactive_team_round_released_when_interact_rejected_without_admission(
+    monkeypatch,
+):
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    class _FakeManager(TeamManager):
+        def has_stream_task(self, session_id, *, generation: int | None = None) -> bool:
+            return True
+
+        async def get_swarm_enriched_team_spec(self, **kwargs):
+            return SimpleNamespace(team_name="unit-team")
+
+        async def interact(self, session_id: str, query: str, *, run_context=None):
+            return False, "rejected"
+
+    session_id = "sess-rejected-no-heartbeat"
+    manager = _FakeManager()
+    manager.add_waiter(session_id, "req-browser", asyncio.Queue())
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: manager)
+    monkeypatch.setattr(team_helpers, "_persist_team_file_monitor_roots", lambda *args: None)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.team_mcp_auth.team_mcp_turn_from_config",
+        lambda *args, **kwargs: None,
+    )
+    request = AgentRequest(
+        session_id=session_id,
+        request_id="req-rejected-no-heartbeat",
+        channel_id="web",
+        metadata={},
+        params={"mode": "team"},
+        user_id="owner",
+    )
+    token = team_helpers.bind_team_heartbeat_service(None)
+    try:
+        chunks = [
+            chunk
+            async for chunk in team_helpers.process_team_message_stream(
+                request,
+                {"query": "continue"},
+                object(),
+            )
+        ]
+    finally:
+        team_helpers.reset_team_heartbeat_service(token)
+
+    assert chunks[0].payload["event_type"] == "chat.error"
+    assert chunks[-1].is_complete is True
+    assert manager.is_round_active(session_id) is False
+
+
+@pytest.mark.anyio
+async def test_interactive_team_followup_reopens_round_without_heartbeat_admission(
+    monkeypatch,
+):
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    class _FakeManager(TeamManager):
+        def has_stream_task(self, session_id, *, generation: int | None = None) -> bool:
+            return True
+
+        async def get_swarm_enriched_team_spec(self, **kwargs):
+            return SimpleNamespace(team_name="unit-team")
+
+        async def interact(self, session_id: str, query: str, *, run_context=None):
+            self.record_accepted_activity_epoch(session_id, "stream-1", 1)
+            await self.release_round(session_id, "req-reopen")
+            return True, None
+
+    session_id = "sess-reopen-no-heartbeat"
+    manager = _FakeManager()
+    manager.add_waiter(session_id, "req-browser", asyncio.Queue())
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: manager)
+    monkeypatch.setattr(team_helpers, "_persist_team_file_monitor_roots", lambda *args: None)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.team_mcp_auth.team_mcp_turn_from_config",
+        lambda *args, **kwargs: None,
+    )
+    request = AgentRequest(
+        session_id=session_id,
+        request_id="req-reopen",
+        channel_id="web",
+        metadata={},
+        params={"mode": "team"},
+        user_id="owner",
+    )
+    token = team_helpers.bind_team_heartbeat_service(None)
+    try:
+        chunks = [
+            chunk
+            async for chunk in team_helpers.process_team_message_stream(
+                request,
+                {"query": "continue"},
+                object(),
+            )
+        ]
+    finally:
+        team_helpers.reset_team_heartbeat_service(token)
+
+    assert chunks[0].payload["event_type"] == "chat.processing_status_deferred"
+    assert manager.is_round_active(session_id) is True
+    assert manager.is_round_owner(session_id, "req-reopen") is True
+    await manager.release_round(session_id, "req-reopen")
+
+
+@pytest.mark.anyio
 async def test_enterprise_followup_submits_without_taking_the_session_waiter(monkeypatch):
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
     from jiuwenswarm.enterprise.team.session_live import (
@@ -3738,15 +3921,26 @@ async def test_concurrent_team_cold_start_delivers_output_once(monkeypatch, firs
 
     monkeypatch.setattr(team_helpers, "increment_session_round_count", _increment_round)
     monkeypatch.setattr(team_helpers, "_handle_team_slash_command", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        team_helpers, "_load_unanswered_cold_start_user_queries", AsyncMock(return_value=[]),
+    )
+
+    # This test exercises startup ownership, not session storage or cold config I/O.
+    # Keep every outcome isolated; the success/error paths also read and write metadata.
+    team_helpers.get_config()
+    monkeypatch.setattr("jiuwenswarm.agents.harness.team.team_manager.sync_team_observability", lambda: None)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    monkeypatch.setattr(team_helpers, "get_session_metadata", lambda *_a, **_kw: {})
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata._read_metadata", lambda *_a, **_kw: {},
+    )
+    monkeypatch.setattr(team_helpers, "update_session_metadata", Mock())
+    monkeypatch.setattr(team_helpers, "append_history_record", Mock())
 
     if mixed:
         config = {**team_helpers.get_config(), "permissions": {"enabled": True, "mode": "auto"}}
         monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: config)
-        monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
         monkeypatch.setattr("jiuwenswarm.common.team_runtime_registry.get_existing_team_manager", lambda: manager)
-        monkeypatch.setattr(team_helpers, "get_session_metadata", lambda *_a, **_kw: {})
-        monkeypatch.setattr(team_helpers, "update_session_metadata", Mock())
-        monkeypatch.setattr(team_helpers, "append_history_record", Mock())
 
         def persist_notice(*_args, event, **_kwargs):
             assert published.is_set() and manager.has_stream_task(session_id)
@@ -3849,6 +4043,7 @@ async def test_concurrent_team_fallback_starts_one_replacement_stream(monkeypatc
     both_prepared = asyncio.Event()
     deliver_inputs = asyncio.Event()
     both_attempted = asyncio.Event()
+    activation_started = asyncio.Event()
     allow_activation = asyncio.Event()
     interacted = asyncio.Event()
     finish = asyncio.Event()
@@ -3873,6 +4068,7 @@ async def test_concurrent_team_fallback_starts_one_replacement_stream(monkeypatc
 
         async def prepare_runtime_activation(self, session_id, team_name):
             self.activation_calls += 1
+            activation_started.set()
             await allow_activation.wait()
             await super().prepare_runtime_activation(session_id, team_name)
 
@@ -3905,6 +4101,10 @@ async def test_concurrent_team_fallback_starts_one_replacement_stream(monkeypatc
     monkeypatch.setattr(team_helpers, "_persist_team_file_monitor_roots", lambda *args: None)
     monkeypatch.setattr(team_helpers, "increment_session_round_count", lambda _: 1)
     monkeypatch.setattr(team_helpers, "_handle_team_slash_command", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        team_helpers, "_load_unanswered_cold_start_user_queries", AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr("jiuwenswarm.agents.harness.team.team_manager.sync_team_observability", lambda: None)
 
     async def _submit(request_id, query):
         request = AgentRequest(
@@ -3926,6 +4126,7 @@ async def test_concurrent_team_fallback_starts_one_replacement_stream(monkeypatc
         manager.old_stream_active = False
         deliver_inputs.set()
         await asyncio.wait_for(both_attempted.wait(), timeout=1)
+        await asyncio.wait_for(activation_started.wait(), timeout=1)
         assert manager.activation_calls == 1
         allow_activation.set()
         await asyncio.wait_for(interacted.wait(), timeout=1)
@@ -3934,6 +4135,7 @@ async def test_concurrent_team_fallback_starts_one_replacement_stream(monkeypatc
         assert len(manager.get_waiters(session_id)) == 1
         finish.set()
         results = await asyncio.wait_for(asyncio.gather(*tasks), timeout=1)
+        assert manager.activation_calls == 1
         assert sum(
             chunk.payload is not None and chunk.payload.get("event_type") == "chat.delta"
             for result in results for chunk in result
@@ -4002,7 +4204,9 @@ async def test_concurrent_team_steers_reach_interact_without_round_wait(monkeypa
                 _submit("req-steer-a", "Hangzhou weather"),
                 _submit("req-steer-b", "Shanghai weather"),
             ),
-            timeout=1.0,
+            # Pure fake collaborators finish in milliseconds; the window is
+            # only an anti-deadlock net, so leave CI scheduling headroom.
+            timeout=10.0,
         )
     finally:
         team_helpers.reset_team_heartbeat_service(token)
@@ -4088,7 +4292,8 @@ async def test_cron_team_followup_retains_bounded_round_ownership(monkeypatch, r
 
     task = asyncio.create_task(_consume())
     try:
-        await asyncio.wait_for(interacted.wait(), timeout=1.0)
+        # Allow for cold imports and CI scheduling before checking round ownership.
+        await asyncio.wait_for(interacted.wait(), timeout=10.0)
         assert manager.is_round_owner("sess-cron-bounded", request_id) is True
         assert admission.is_user_active("sess-cron-bounded") is True
         assert (
@@ -4118,10 +4323,11 @@ async def test_cron_team_followup_retains_bounded_round_ownership(monkeypatch, r
 @pytest.mark.anyio
 async def test_design_bounded_waiter_requires_native_terminal_even_after_final(monkeypatch):
     queue = asyncio.Queue()
-    monkeypatch.setattr(team_helpers, "cron_team_round_should_end", lambda _: True)
+    completion = team_helpers.TeamRoundCompletion(leader_final_seen=True, leader_text="Result text")
+    assert completion.can_complete()
     monkeypatch.setattr(team_helpers, "get_team_manager", lambda _: SimpleNamespace(has_stream_task=lambda _: True))
     stream = team_helpers._wait_for_bounded_team_round_events(
-        request_queue=queue, round_state={}, request_id="voice-design", channel_id="video_tool",
+        request_queue=queue, round_state=completion, request_id="voice-design", channel_id="video_tool",
         session_id="design", require_terminal=True,
     )
     await queue.put({"event_type": "chat.final", "content": "Result text"})
@@ -6410,6 +6616,13 @@ async def test_consume_stream_with_query_cold_interrupt_resume_submits_after_rec
         async def get_agent_team_monitor(team_name: str, session_id: str, hide_dm: bool = False):
             return None
 
+    remaining = []
+
+    async def wait_for_member(team, session, answer, deadline):
+        remaining.append(deadline - team_helpers.time.monotonic())
+        return remaining[-1] > 6
+
+    monkeypatch.setattr(team_helpers, "_wait_for_approval_owner", wait_for_member)
     fake_mgr = _resume_fake_manager(ready_calls)
     _patch_resume_env(monkeypatch, _FakeRunner, fake_mgr, broadcasted)
 
@@ -6422,6 +6635,8 @@ async def test_consume_stream_with_query_cold_interrupt_resume_submits_after_rec
     )
 
     # The no-input runtime start entry is used, never the normal run entry.
+    assert len(remaining) == 1
+    assert 6 < remaining[0] <= team_helpers._TEAM_RESUME_TOTAL_TIMEOUT_SECONDS
     assert len(start_calls) == 1
     assert "inputs" not in start_calls[0]
     assert run_calls == []
@@ -6918,6 +7133,513 @@ async def test_consume_stream_with_query_reports_team_idle_as_round_end(
     ) == 1
     # An idle marker must not finalize a non-organization Team.
     assert finalize_calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("enterprise", [True, False])
+@pytest.mark.parametrize("armed", [True, False])
+async def test_consume_stream_with_query_team_idle_releases_round_for_enterprise(
+    monkeypatch, enterprise, armed,
+):
+    """#9035: team.idle must release the finished round so the persistent owner parks.
+
+    The leader stream deliberately stays open after idle, so the stream-end
+    release alone never runs while the session sits idle and the page stays
+    stuck on "executing". Enterprise therefore releases an armed round right at
+    the idle close-up; an unarmed follow-up round must not be released by a
+    late idle marker. The personal edition keeps its legacy behavior and only
+    releases the round at stream end.
+    """
+    from jiuwenswarm.server.runtime import team_recovery
+
+    broadcasted: list[dict] = []
+    released_rounds: list[tuple[str, bool]] = []
+
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: enterprise)
+    monkeypatch.setattr(team_recovery, "observe", lambda *a, **k: False)
+    monkeypatch.setattr(team_recovery, "snapshot", lambda sid: {"state": "running"})
+
+    async def _fake_stream(**kwargs):
+        yield SimpleNamespace(
+            type="message",
+            payload={
+                "event_type": "team.idle",
+                "member_count": 1,
+                "members": {"leader": "ready"},
+            },
+            role=TeamRole.LEADER,
+        )
+
+    class _FakeRunner:
+        run_agent_team_streaming = staticmethod(_fake_stream)
+
+        @staticmethod
+        async def get_agent_team_monitor(team_name, session_id, hide_dm=False):
+            return None
+
+    class _FakeManager(_InactiveTeamRuntimeManagerMixin):
+        def __init__(self):
+            super().__init__()
+            self._test_armed: dict[str, bool] = {}
+
+        @staticmethod
+        def clear_pending_runtime(session_id):
+            pass
+
+        @staticmethod
+        def pop_stream_task(session_id, *, generation=None):
+            pass
+
+        @staticmethod
+        def get_monitor(session_id):
+            return None
+
+        @staticmethod
+        def resolve_team_agent(session_id):
+            return None
+
+        @staticmethod
+        def get_workflow_handler(session_id):
+            return None
+
+        @staticmethod
+        def register_workflow_handler(session_id, handler):
+            pass
+
+        def begin_round(self, session_id, request_id, *, terminal_armed=False, **kwargs):
+            self._test_armed[session_id] = terminal_armed
+            super().begin_round(session_id, request_id, **kwargs)
+
+        def capture_idle_release_candidate(self, session_id):
+            if not self._test_armed.get(session_id, False):
+                return None
+            return self._test_rounds.get(session_id)
+
+        async def release_idle_round(self, session_id, *, expected_request_id=None):
+            if not self._test_armed.get(session_id, False):
+                return False
+            rid = self._test_rounds.get(session_id)
+            if rid is None or (
+                expected_request_id is not None and rid != expected_request_id
+            ):
+                return False
+            was_active = self.is_round_active(session_id)
+            released_rounds.append((session_id, was_active))
+            return await self.release_round(session_id, rid)
+
+        async def release_current_round(self, session_id):
+            was_active = self.is_round_active(session_id)
+            released_rounds.append((session_id, was_active))
+            rid = self._test_rounds.get(session_id)
+            if rid is None:
+                return False
+            return await self.release_round(session_id, rid)
+
+    async def _fake_finalize(*, session_id, team_name):
+        pass
+
+    fake_mgr = _FakeManager()
+    monkeypatch.setattr(team_helpers, "Runner", _FakeRunner)
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: fake_mgr)
+    monkeypatch.setattr(team_helpers, "_broadcast_event", _broadcast_recorder(broadcasted, fake_mgr))
+    monkeypatch.setattr(team_helpers, "ensure_team_evolution_watcher", lambda *a, **k: None)
+    monkeypatch.setattr(team_helpers, "get_session_metadata", lambda session_id: {})
+    monkeypatch.setattr(team_helpers, "update_session_metadata", lambda **k: None)
+    monkeypatch.setattr(team_helpers, "_finalize_org_bound_team_after_idle", _fake_finalize)
+
+    # Guarantee an admitted round is active when the idle close-up arrives.
+    fake_mgr.begin_round(
+        "sess-idle-converge", "req-1", generation=1, terminal_armed=armed
+    )
+
+    await team_helpers._consume_stream_with_query(
+        "web",
+        "sess-idle-converge",
+        SimpleNamespace(team_name="demo-team"),
+        "hello",
+        round_id=1,
+        recovery_token="test-generation",
+    )
+
+    if enterprise and armed:
+        # Idle close-up releases the armed active round; the later stream-end
+        # release then finds it already gone.
+        assert released_rounds == [
+            ("sess-idle-converge", True),
+            ("sess-idle-converge", False),
+        ]
+    else:
+        # Unarmed follow-up or personal edition: no idle release; only the
+        # stream-end release runs.
+        assert released_rounds == [("sess-idle-converge", True)]
+    assert not fake_mgr.is_round_active("sess-idle-converge")
+
+
+@pytest.mark.anyio
+async def test_consume_stream_with_query_idle_release_failure_keeps_stream_alive(monkeypatch):
+    """A failing idle release must not tear down the persistent leader stream."""
+    broadcasted: list[dict] = []
+    release_attempts: list[str] = []
+
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+
+    async def _fake_stream(**kwargs):
+        yield SimpleNamespace(
+            type="message",
+            payload={
+                "event_type": "team.idle",
+                "member_count": 1,
+                "members": {"leader": "ready"},
+            },
+            role=TeamRole.LEADER,
+        )
+        yield SimpleNamespace(
+            type="answer",
+            payload={"output": {"output": "after idle"}, "result_type": "answer"},
+            role=TeamRole.LEADER,
+        )
+
+    class _FakeRunner:
+        run_agent_team_streaming = staticmethod(_fake_stream)
+
+        @staticmethod
+        async def get_agent_team_monitor(team_name, session_id, hide_dm=False):
+            return None
+
+    class _FakeManager(_InactiveTeamRuntimeManagerMixin):
+        @staticmethod
+        def clear_pending_runtime(session_id):
+            pass
+
+        @staticmethod
+        def pop_stream_task(session_id, *, generation=None):
+            pass
+
+        @staticmethod
+        def get_monitor(session_id):
+            return None
+
+        @staticmethod
+        def resolve_team_agent(session_id):
+            return None
+
+        @staticmethod
+        def get_workflow_handler(session_id):
+            return None
+
+        @staticmethod
+        def register_workflow_handler(session_id, handler):
+            pass
+
+        def capture_idle_release_candidate(self, session_id):
+            return self._test_rounds.get(session_id)
+
+        async def release_idle_round(self, session_id, *, expected_request_id=None):
+            release_attempts.append(session_id)
+            raise RuntimeError("idle release exploded")
+
+        async def release_current_round(self, session_id):
+            rid = self._test_rounds.get(session_id)
+            if rid is None:
+                return False
+            return await self.release_round(session_id, rid)
+
+    async def _fake_finalize(*, session_id, team_name):
+        pass
+
+    fake_mgr = _FakeManager()
+    monkeypatch.setattr(team_helpers, "Runner", _FakeRunner)
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: fake_mgr)
+    monkeypatch.setattr(team_helpers, "_broadcast_event", _broadcast_recorder(broadcasted, fake_mgr))
+    monkeypatch.setattr(team_helpers, "ensure_team_evolution_watcher", lambda *a, **k: None)
+    monkeypatch.setattr(team_helpers, "get_session_metadata", lambda session_id: {})
+    monkeypatch.setattr(team_helpers, "update_session_metadata", lambda **k: None)
+    monkeypatch.setattr(team_helpers, "_finalize_org_bound_team_after_idle", _fake_finalize)
+
+    fake_mgr.begin_round(
+        "sess-idle-release-error", "req-1", generation=1, terminal_armed=True
+    )
+
+    await team_helpers._consume_stream_with_query(
+        "web",
+        "sess-idle-release-error",
+        SimpleNamespace(team_name="demo-team"),
+        "hello",
+        round_id=1,
+    )
+
+    assert release_attempts == ["sess-idle-release-error"]
+    assert not any(event.get("event_type") == "chat.error" for event in broadcasted)
+    assert any(
+        event.get("event_type") == "chat.final" and event.get("content") == "after idle"
+        for event in broadcasted
+    )
+    assert not fake_mgr.is_round_active("sess-idle-release-error")
+
+
+@pytest.mark.anyio
+async def test_team_manager_release_idle_round_requires_armed_round():
+    """A late team.idle must not release an unarmed follow-up round."""
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    manager = TeamManager()
+    session_id = "sess-idle-armed"
+    manager.begin_round(session_id, "req-unarmed", generation=1, terminal_armed=False)
+    assert await manager.release_idle_round(session_id) is False
+    assert manager.is_round_active(session_id)
+    assert await manager.release_round(session_id, "req-unarmed", generation=1)
+
+    manager.begin_round(session_id, "req-armed", generation=1, terminal_armed=True)
+    assert manager.capture_idle_release_candidate(session_id) == "req-armed"
+    assert await manager.release_idle_round(
+        session_id, expected_request_id="req-other"
+    ) is False
+    assert manager.is_round_active(session_id)
+    assert await manager.release_idle_round(
+        session_id, expected_request_id="req-armed"
+    ) is True
+    assert not manager.is_round_active(session_id)
+
+
+@pytest.mark.anyio
+async def test_team_manager_release_idle_round_skips_deferred_bounded_round():
+    """An idle close-up must not release a bounded round that defers release.
+
+    Cron/heartbeat/design rounds begin armed but defer terminal release to their
+    completion observer/grace window; finish_round excludes them, so the idle
+    release path must too (issue #9035 review).
+    """
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    manager = TeamManager()
+    session_id = "sess-idle-bounded"
+    manager.begin_round(
+        session_id,
+        "req-bounded",
+        generation=1,
+        terminal_armed=True,
+        defer_terminal_release=True,
+    )
+    assert manager.capture_idle_release_candidate(session_id) is None
+    assert await manager.release_idle_round(session_id) is False
+    assert (
+        await manager.release_idle_round(
+            session_id, expected_request_id="req-bounded"
+        )
+        is False
+    )
+    assert manager.is_round_active(session_id)
+    # finish_round likewise leaves a deferred round to its own completion path.
+    await manager.finish_round(session_id)
+    assert manager.is_round_active(session_id)
+    # The bounded round still releases through its explicit admission path.
+    assert await manager.release_round(session_id, "req-bounded", generation=1)
+    assert not manager.is_round_active(session_id)
+
+
+
+@pytest.mark.anyio
+async def test_consume_stream_stale_idle_snapshot_does_not_release_unarmed_follow_up(
+    monkeypatch,
+):
+    """A stale idle close-up must not release an unarmed follow-up round (#9035).
+
+    The convergence snapshot broadcasts non-terminal team.member frames through
+    the real TeamManager.broadcast_event, which arms the active round. The
+    release candidate must be captured before that broadcast.
+    """
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+    from jiuwenswarm.server.runtime import team_recovery
+
+    session_id = "sess-stale-idle-follow-up"
+
+    class _RealIdleManager(TeamManager):
+        def __init__(self):
+            super().__init__()
+            self.broadcast_events: list[dict] = []
+            self.idle_release_calls: list[tuple[str | None, bool]] = []
+
+        async def broadcast_event(self, session_id, event, *, channel_id=None):
+            self.broadcast_events.append(dict(event))
+            return await super().broadcast_event(
+                session_id, event, channel_id=channel_id
+            )
+
+        async def release_idle_round(self, session_id, *, expected_request_id=None):
+            released = await super().release_idle_round(
+                session_id, expected_request_id=expected_request_id
+            )
+            self.idle_release_calls.append((expected_request_id, released))
+            return released
+
+        async def release_current_round(self, session_id):
+            # The persistent leader stream stays open after idle; only the
+            # idle-release path would release the active follow-up round here.
+            return False
+
+    manager = _RealIdleManager()
+
+    async def _fake_stream(**kwargs):
+        # The follow-up round is admitted while the persistent stream is still
+        # draining the previous round's late team.idle marker.
+        manager.begin_round(
+            session_id, "req-follow-up", generation=1, terminal_armed=False
+        )
+        yield SimpleNamespace(
+            type="message",
+            payload={"event_type": "team.idle", "member_count": 1},
+            role=TeamRole.LEADER,
+        )
+
+    class _FakeRunner:
+        run_agent_team_streaming = staticmethod(_fake_stream)
+
+        @staticmethod
+        async def get_agent_team_monitor(team_name, session_id, hide_dm=False):
+            return None
+
+    async def _fake_members(team_name):
+        return [
+            {
+                "member_id": "team-leader",
+                "execution_status": next(iter(team_helpers._EXECUTION_BACKSTOP_STATUSES)),
+            }
+        ]
+
+    async def _fake_finalize(*, session_id, team_name):
+        pass
+
+    manager.begin_round(session_id, "req-old", generation=1, terminal_armed=True)
+    assert await manager.release_round(session_id, "req-old", generation=1)
+
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    monkeypatch.setattr(team_recovery, "observe", lambda *a, **k: False)
+    monkeypatch.setattr(team_recovery, "snapshot", lambda sid: {"state": "running"})
+    monkeypatch.setattr(team_helpers, "Runner", _FakeRunner)
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: manager)
+    monkeypatch.setattr(
+        team_helpers.TeamMonitorHandler,
+        "get_member_list_from_db",
+        staticmethod(_fake_members),
+    )
+    monkeypatch.setattr(
+        team_helpers, "_persist_team_history_event", lambda *a, **k: None
+    )
+    monkeypatch.setattr(team_helpers, "ensure_team_evolution_watcher", lambda *a, **k: None)
+    monkeypatch.setattr(team_helpers, "get_session_metadata", lambda *a, **k: {})
+    monkeypatch.setattr(team_helpers, "update_session_metadata", lambda **k: None)
+    monkeypatch.setattr(team_helpers, "_finalize_org_bound_team_after_idle", _fake_finalize)
+
+    await team_helpers._consume_stream_with_query(
+        "web",
+        session_id,
+        SimpleNamespace(team_name="demo-team"),
+        "hello",
+        round_id=1,
+        recovery_token="test-generation",
+    )
+
+    assert any(
+        event.get("event_type") == "team.member"
+        and event.get("event", {}).get("type") == "team.member.execution_changed"
+        for event in manager.broadcast_events
+    )
+    assert manager.idle_release_calls == []
+    assert manager.is_round_active(session_id)
+    assert manager.active_round_request_id(session_id) == "req-follow-up"
+
+
+@pytest.mark.anyio
+async def test_consume_stream_with_query_skips_idle_release_for_stale_epoch(monkeypatch):
+    """An epoch accepted while the close-up broadcasts must fence the idle release."""
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    session_id = "sess-stale-idle-release"
+    tm = TeamManager()
+    broadcasted: list[dict] = []
+    release_calls: list[str] = []
+    original_release_idle_round = tm.release_idle_round
+
+    async def _spy_release_idle_round(
+        target_session_id: str, *, expected_request_id=None
+    ) -> bool:
+        release_calls.append(target_session_id)
+        return await original_release_idle_round(
+            target_session_id, expected_request_id=expected_request_id
+        )
+
+    async def _fake_broadcast(
+        target_session_id: str,
+        event: dict,
+        *,
+        channel_id: str | None = None,
+    ) -> bool:
+        broadcasted.append(dict(event))
+        if (
+            event.get("event_type") == "chat.processing_status"
+            and event.get("is_processing") is False
+        ):
+            tm.record_accepted_activity_epoch(target_session_id, "stream-x", 2)
+        return True
+
+    async def _fake_snapshot(channel_id: str, target_session_id: str, team_name: str) -> None:
+        pass
+
+    async def _fake_stream(**kwargs):
+        yield SimpleNamespace(
+            type="message",
+            payload={
+                "event_type": "team.idle",
+                "member_count": 1,
+                "members": {"team-leader": "ready"},
+                "stream_id": "stream-x",
+                "activity_epoch": 1,
+            },
+            role=TeamRole.LEADER,
+        )
+
+    class _FakeRunner:
+        run_agent_team_streaming = staticmethod(_fake_stream)
+
+        @staticmethod
+        async def get_agent_team_monitor(team_name: str, target_session_id: str, hide_dm: bool = False):
+            return None
+
+    async def _fake_finalize(*, session_id: str, team_name: str) -> None:
+        pass
+
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    monkeypatch.setattr(tm, "broadcast_event", _fake_broadcast)
+    monkeypatch.setattr(tm, "release_idle_round", _spy_release_idle_round)
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: tm)
+    monkeypatch.setattr(team_helpers, "Runner", _FakeRunner)
+    monkeypatch.setattr(team_helpers, "_broadcast_member_execution_snapshot", _fake_snapshot)
+    monkeypatch.setattr(team_helpers, "ensure_team_evolution_watcher", lambda *a, **k: None)
+    monkeypatch.setattr(team_helpers, "get_session_metadata", lambda target_session_id, **k: {})
+    monkeypatch.setattr(team_helpers, "update_session_metadata", lambda **k: None)
+    monkeypatch.setattr(team_helpers, "_finalize_org_bound_team_after_idle", _fake_finalize)
+
+    tm.begin_round(session_id, "req-1", generation=1, terminal_armed=True)
+    tm.record_accepted_activity_epoch(session_id, "stream-x", 1)
+
+    await team_helpers._consume_stream_with_query(
+        "web",
+        session_id,
+        SimpleNamespace(
+            team_name="team-stale",
+            language="cn",
+            leader=SimpleNamespace(member_name="team-leader"),
+        ),
+        "hello",
+        round_id=1,
+    )
+
+    assert release_calls == []
+    assert any(
+        event.get("event_type") == "chat.processing_status"
+        and event.get("is_processing") is False
+        for event in broadcasted
+    )
 
 
 @pytest.mark.anyio
@@ -10252,7 +10974,7 @@ def test_persist_session_swarmflow_config_survives_agent_group_sync_write(
     sessions_root = tmp_path / "sessions"
     for target in (
         "jiuwenswarm.server.runtime.session.session_metadata.get_agent_sessions_dir",
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
     ):
         monkeypatch.setattr(target, lambda: sessions_root)
     # Freeze the async worker: the queued write must not race the test.
@@ -10287,7 +11009,7 @@ def test_persist_workflow_runs_survives_turn_metadata_sync_write(
     sessions_root = tmp_path / "sessions"
     for target in (
         "jiuwenswarm.server.runtime.session.session_metadata.get_agent_sessions_dir",
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
     ):
         monkeypatch.setattr(target, lambda: sessions_root)
     monkeypatch.setattr(session_metadata, "_ensure_worker_started", lambda: None)
@@ -11392,17 +12114,23 @@ def test_resolve_request_language_english_query_over_zh_metadata():
     assert team_helpers._resolve_request_language(request) == "en"
 
 
-def test_resolve_request_language_explicit_response_language_wins():
+def test_resolve_request_language_model_preference_wins():
     from types import SimpleNamespace
 
-    request = SimpleNamespace(
-        params={
-            "content": "hello",
-            "preferred_response_language": "zh",
-        },
-        metadata={},
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        RequestLanguageContext,
+        bind_turn_language,
     )
-    assert team_helpers._resolve_request_language(request) == "zh"
+
+    request = SimpleNamespace(params={"content": "hello"}, metadata={})
+    context = RequestLanguageContext(
+        turn_language="en",
+        session_lock=None,
+        preference_language="en",
+        model_response_language="zh",
+    )
+    with bind_turn_language(user_id=None, context=context):
+        assert team_helpers._resolve_request_language(request) == "zh"
 
 
 def test_resolve_request_language_undetectable_falls_back_to_preference_chain(
@@ -11416,6 +12144,34 @@ def test_resolve_request_language_undetectable_falls_back_to_preference_chain(
         lambda: "en",
     )
     assert team_helpers._resolve_request_language(request) == "en"
+
+
+def test_resolve_request_language_answer_turn_matches_build_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Interrupt-resume answers are not detected; the lead-in equals ``_resolved_turn``."""
+    from types import SimpleNamespace
+
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+
+    monkeypatch.setattr(
+        interface,
+        "is_interrupt_resume_payload",
+        lambda *_args, **_kwargs: True,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
+        lambda: "en",
+    )
+    request = SimpleNamespace(
+        params={"mode": "team.work.normal", "content": "请确认"},
+        metadata={},
+    )
+
+    resolved = interface._resolved_turn(request, "en")
+
+    assert resolved.language == "en"
+    assert team_helpers._resolve_request_language(request) == resolved.language
 
 
 @pytest.mark.parametrize(
@@ -11586,3 +12342,86 @@ async def test_login_namesake_without_credentials_clears_nothing(saved_team_sess
 
     assert saved_team_session.metadata()["model_selection"]["id"] == "mdl-paid"
     assert saved_team_session.store.get_team_selection("research") == saved_team_session.selection
+
+
+@pytest.mark.asyncio
+async def test_consume_stream_drops_stale_team_idle_before_and_after_snapshot(monkeypatch):
+    """_consume_stream_with_query drops team.idle frames whose activity_epoch < last_accepted_epoch."""
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    tm = TeamManager()
+    broadcasted: list[dict] = []
+
+    async def _fake_broadcast(session_id: str, event: dict, *, channel_id: str | None = None) -> bool:
+        broadcasted.append(dict(event))
+        return True
+
+    monkeypatch.setattr(tm, "broadcast_event", _fake_broadcast)
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: tm)
+
+    # First idle has epoch=0 while accepted_epoch is already 1 -> dropped before snapshot.
+    # Second idle has epoch=1; during _broadcast_member_execution_snapshot accepted_epoch
+    # advances to 2 -> dropped after snapshot!
+    # Third idle has epoch=2 -> delivered and settles last_idle_epoch=2.
+    tm.record_accepted_activity_epoch("sess-stale", "stream-x", 1)
+
+    snapshot_calls = 0
+
+    async def _fake_snapshot(channel_id: str, session_id: str, team_name: str) -> None:
+        nonlocal snapshot_calls
+        snapshot_calls += 1
+        if snapshot_calls == 1:
+            # Simulates a follow-up interact accepted during the 43ms snapshot await.
+            tm.record_accepted_activity_epoch(session_id, "stream-x", 2)
+
+    async def _fake_stream(**kwargs):
+        for epoch in (0, 1, 2):
+            yield SimpleNamespace(
+                type="message",
+                payload={
+                    "event_type": "team.idle",
+                    "member_count": 1,
+                    "members": {"team-leader": "ready"},
+                    "stream_id": "stream-x",
+                    "activity_epoch": epoch,
+                },
+                role=TeamRole.LEADER,
+            )
+
+    class _FakeRunner:
+        run_agent_team_streaming = staticmethod(_fake_stream)
+
+        @staticmethod
+        async def get_agent_team_monitor(team_name: str, session_id: str, hide_dm: bool = False):
+            return None
+
+    monkeypatch.setattr(team_helpers, "Runner", _FakeRunner)
+    monkeypatch.setattr(team_helpers, "_broadcast_member_execution_snapshot", _fake_snapshot)
+    monkeypatch.setattr(team_helpers, "ensure_team_evolution_watcher", lambda *args, **kwargs: None)
+    monkeypatch.setattr(team_helpers, "get_session_metadata", lambda session_id, **kwargs: {})
+    monkeypatch.setattr(team_helpers, "update_session_metadata", lambda **kwargs: None)
+    monkeypatch.setattr(team_helpers, "_persist_team_notice", lambda *a, **kw: None)
+
+    team_spec = SimpleNamespace(
+        team_name="team-stale",
+        language="cn",
+        leader=SimpleNamespace(member_name="team-leader"),
+    )
+
+    await team_helpers._consume_stream_with_query(
+        "web",
+        "sess-stale",
+        team_spec,
+        "hello",
+        round_id=1,
+    )
+
+    # Snapshot ran for epoch=1 and epoch=2 (NOT epoch=0).
+    assert snapshot_calls == 2
+    # Only epoch=2 emitted the idle close-up processing_status(false).
+    idle_terminals = [
+        ev for ev in broadcasted
+        if ev.get("event_type") == "chat.processing_status" and ev.get("is_processing") is False
+    ]
+    assert len(idle_terminals) == 1
+    assert tm.has_unsettled_accepted_activity("sess-stale") is False

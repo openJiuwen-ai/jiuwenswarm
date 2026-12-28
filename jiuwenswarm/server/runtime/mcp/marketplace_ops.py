@@ -156,6 +156,7 @@ async def execute_show(
             raise ValueError("mcp id or name is required")
         show_kwargs: dict[str, Any] = {
             "source_id": str(params.get("source_id") or "").strip() or None,
+            "source": str(params.get("source") or "").strip() or None,
             "metadata": metadata,
             "request": request,
         }
@@ -193,12 +194,13 @@ async def execute_install(
     *,
     metadata: dict[str, Any] | None = None,
     manager: Any | None = None,
+    request: Any | None = None,
 ) -> tuple[bool, dict[str, Any]]:
     """Download, install, and connect a Hub MCP. Returns ``(ok, payload)``."""
     try:
         from jiuwenswarm.server.runtime.mcp.connection_ops import run_mcp_connect_flow
         from jiuwenswarm.server.runtime.mcp.marketplace import install_hub_mcp
-        from jiuwenswarm.server.runtime.mcp.registry import CliConnectError
+        from jiuwenswarm.server.runtime.mcp.registry import CliConnectError, McpRegistryError
 
         params = params or {}
         asset_id = str(params.get("id") or "").strip()
@@ -207,6 +209,7 @@ async def execute_install(
             "version_id": str(params.get("version_id") or "").strip() or None,
             "package_name": str(params.get("package_name") or "").strip() or None,
             "metadata": metadata,
+            "request": request,
         }
         if manager is not None:
             install_kwargs["manager"] = manager
@@ -238,6 +241,12 @@ async def execute_install(
                 "name": name,
             }
         return True, {"type": "installed", "item": item, "connect": connect}
+    except McpRegistryError as exc:
+        return False, {
+            "type": "install_failed",
+            "error": str(exc),
+            "code": exc.code,
+        }
     except (KeyError, ValueError) as exc:
         return False, {
             "type": "install_failed",
@@ -339,7 +348,11 @@ async def _uninstall_one(
     name = str(identifier or "").strip()
     if not name:
         return {"id": name, "ok": False, "code": "MCP_BAD_REQUEST", "error": "empty id"}
-    if preset_names and name in preset_names:
+    package = registry.resolve_package(name)
+    local_record = get_mcp_record(name)
+    is_enterprise_preset = bool(preset_names) and name in preset_names
+    has_no_local_copy = package is None and local_record is None
+    if is_enterprise_preset and has_no_local_copy:
         return {
             "id": name,
             "package_name": name,
@@ -348,9 +361,9 @@ async def _uninstall_one(
             "code": "MCP_BUILTIN_NOT_REMOVABLE",
             "error": "enterprise connector cannot be removed",
         }
-    package = registry.resolve_package(name)
     source = ""
     package_name = name
+    dir_pending = False
     if package is not None:
         source = registry.package_root_source(package)
         if source == "builtin":
@@ -376,6 +389,7 @@ async def _uninstall_one(
                     "error": f"mcp '{name}' not found",
                 }
             package_name = str(item.get("name") or name)
+            dir_pending = bool(item.get("dir_pending"))
         else:
             await asyncio.to_thread(registry.delete_local_mcp_package, name)
     else:
@@ -385,6 +399,7 @@ async def _uninstall_one(
         if item.get("removed"):
             source = "hub"
             package_name = str(item.get("name") or name)
+            dir_pending = bool(item.get("dir_pending"))
         elif source_id:
             return {
                 "id": name,
@@ -419,6 +434,24 @@ async def _uninstall_one(
                 raise
             source = "local"
     applied, error_message = await _apply_remove_after_uninstall(services, package_name)
+    if dir_pending:
+        from jiuwenswarm.common.mcp_config import discard_probed_mcp
+        from jiuwenswarm.server.runtime.mcp.marketplace import (
+            cleanup_hub_mcp_package_dir,
+        )
+
+        try:
+            await discard_probed_mcp(package_name)
+        except Exception as discard_exc:  # noqa: BLE001
+            logger.warning(
+                "[mcp] drop probed MCP after Hub uninstall failed: %s",
+                discard_exc,
+            )
+        if not await asyncio.to_thread(cleanup_hub_mcp_package_dir, package_name):
+            applied = False
+            error_message = error_message or (
+                "MCP package directory is still in use; it will be removed after restart"
+            )
     result: dict[str, Any] = {
         "id": name,
         "package_name": package_name,

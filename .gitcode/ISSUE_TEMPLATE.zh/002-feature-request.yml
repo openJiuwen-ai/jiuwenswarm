@@ -12,7 +12,6 @@ body:
       options:
         - 由社区负责处理
         - issue作者自己处理
-      default: 0
     validations:
       required: true
   - type: dropdown

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 from jiuwenswarm.clouddoc.providers.base import (
+    DEFAULT_CONVENTIONS_MARKER,
     DocProvider,
     ProviderError,
     summons,
@@ -15,6 +16,7 @@ from jiuwenswarm.clouddoc.tools.common import (
     _fail,
     _named_docs,
 )
+from jiuwenswarm.clouddoc.wording import normalize
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +42,15 @@ def _ask_channel_available() -> bool:
 
 
 def _awaits_reply(comment: Any, me: str) -> bool:
-    """An open comment that summons ``me`` and that the bot has not answered yet."""
-    if comment.resolved or not summons(comment, me):
+    """An open comment that summons ``me`` and that the bot has not answered yet.
+
+    Skips what the watcher never dispatches -- a comment an agent wrote, or the
+    conventions comment -- or a chat write would wait for a turn that never comes.
+    """
+    by_agent = getattr(comment, "author_is_self", False) or getattr(comment, "author_is_service_account", False)
+    if by_agent or comment.resolved or not summons(comment, me):
+        return False
+    if normalize(getattr(comment, "content", "") or "").startswith(normalize(DEFAULT_CONVENTIONS_MARKER)):
         return False
     return not any(getattr(r, "author_is_self", False) for r in (comment.replies or ()))
 

@@ -301,7 +301,7 @@ async def test_team_scheduled_finisher_survives_consumer_cleanup(monkeypatch):
             completion = manager.get_cron_completion("session")
             assert completion["finish_scheduled"]
             async for _ in team_helpers._wait_for_bounded_team_round_events(
-                request_queue=queue, round_state=team_helpers.new_cron_team_round_state(),
+                request_queue=queue, round_state=team_helpers.TeamRoundCompletion(),
                 request_id="cron-first", channel_id="web", session_id="session",
             ):
                 pass

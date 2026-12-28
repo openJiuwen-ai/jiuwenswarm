@@ -18,7 +18,7 @@ from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.moa.builtin_skills import get_builtin_skill_dir
 from openjiuwen.harness.rails.base import DeepAgentRail
 
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 
 if TYPE_CHECKING:
     from openjiuwen.core.session.agent import Session

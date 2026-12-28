@@ -210,9 +210,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             async with asyncio.timeout(5), db.connect() as connection:
                 for view in catalog.tables():
-                    # Probe view reachability without expanding its column list;
-                    # an older Manager view may not have newer optional columns.
-                    await connection.execute(select(1).select_from(view).limit(0))
+                    # Require the deployed view to expose the columns used by the catalog.
+                    await connection.execute(select(view).limit(0))
             response = await app.state.identity.get(f"{cfg.identity}/v1/auth/public_key")
             response.raise_for_status()
         except (SQLAlchemyError, httpx.HTTPError, TimeoutError):
@@ -229,7 +228,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             response = await app.state.identity.get(
                 f"{cfg.identity}/v1/auth/user-session",
-                headers={"Authorization": authority, "X-Jiuwen-Web-Surface": "user"},
+                headers={"Authorization": authority},
             )
         except httpx.RequestError:
             raise HTTPException(503, "identity service unavailable") from None
@@ -310,11 +309,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.delete_cookie(_CLUSTER_COOKIE, httponly=True, samesite="lax")
         return {"code": 200, "message": "success", "data": {"cleared": True}}
 
-    async def proxy(request: Request, origin: str, path: str, *, surface=False, to_gateway=False):
+    async def proxy(request: Request, origin: str, path: str, *, to_gateway=False):
         """Forward one HTTP request to ``origin`` with its headers and body as sent."""
-        headers = _headers(request.headers, {"host", "x-jiuwen-web-surface"})
-        if surface:
-            headers.append(("x-jiuwen-web-surface", "user"))
+        # Identity selects a registered OIDC callback by public host and port.
+        headers = _headers(request.headers, set() if origin == cfg.identity else {"host"})
         content = None
         if (
             request.headers.get("content-length") or request.headers.get("transfer-encoding")
@@ -362,7 +360,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         path = "/" + path
         if not _allowed_identity_path(path):
             raise HTTPException(404)
-        return await proxy(request, cfg.identity, path, surface=True)
+        return await proxy(request, cfg.identity, path)
 
     @console.api_route("/{path:path}", methods=_METHODS)
     async def manager_workflow(request: Request, path: str):

@@ -22,7 +22,7 @@ files:
 | 类型 | spec |
 | 关联模块 | `jiuwenswarm/server/runtime/agent_adapter`、`jiuwenswarm/agents/harness/common/prompt`、`jiuwenswarm/agents/harness/common/rails`、`jiuwenswarm/agents/harness/code`、`jiuwenswarm/agents/harness/common/tools` |
 | 最近一次修订日期 | 2026-12-10 |
-| 关联 feature | [F_20261210_1702_request-time-runtime-attachment](../../../../../features/F_20261210_1702_request-time-runtime-attachment.md) |
+| 关联 feature | [F_20261210_1702_request-time-runtime-attachment](../../../../../feature-impl/F_20261210_1702_request-time-runtime-attachment.md) |
 | 修复依据 | [B_20261026_1602_code-multimodal-loading](../../../../../bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261026_1602_code-multimodal-loading.md) |
 
 ## 范围与配置来源
@@ -50,6 +50,8 @@ files:
 - **I-4：** 所有装配路径保留已有工具 ownership 和 Agent 权限边界。视觉／音频实例使用 owner 作用域；共享工具仍使用共享注册，禁用单个会话的能力不得删除其他会话依赖的共享资源。
 
 ## 模型请求中的用户消息
+
+对提供 HTTP(S) 地址的 `files.uploaded_images` 条目，Work 和 Code 优先使用可渲染的本地图片路径。没有可用的本地图片记录时，在 `images/image` 中保留 `url` 和可选的 `filename`。同一地址只列一次。远程引用不计入原生图片注入数量，渲染请求时不下载图片。
 
 内置 Work、Code 主 Agent 在最终模型上下文窗口中将普通用户消息的 `type` 和 `origin_kind` 放到问题后的 `runtime.user_origin` 附件 section。首次出现发送当前值，其后仅在 section 新增、内容变化或移除时由 Core 生成增量。模型窗口中存在可核对的来源附件时，纯文本请求直接发送原文。缺少该附件时，在 `<request_context>` 保留这两个字段。模型侧普通查询省略 `source`、时间戳和默认回复语言值 `auto` 或 `match`。显式指定的回复语言在请求元信息中保留。回复语言字段缺省或为 `auto` 时跟随本轮用户指令；材料不决定回复语言。定时任务和跨会话消息继续使用各自的信封。请求时间由 `runtime.setting` 附件携带。上传文件、图片引用和用户指定的 Skill 在请求元信息中分别保留为 `files_updated_by_user`、`images` 和 `skills_to_use`。会话历史继续保存原 JSON 信封供权限和记忆逻辑读取。
 

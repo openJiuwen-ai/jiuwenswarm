@@ -356,7 +356,12 @@ def test_missing_flow_file_is_an_expected_first_start(tmp_path, caplog):
     assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
 
-def test_provider_lookup_has_no_instance_dependency():
+@pytest.mark.parametrize("installed", [False, True])
+def test_provider_lookup_has_no_instance_dependency(monkeypatch, installed):
+    from jiuwenswarm.server.runtime.mcp import registry
+
+    legacy = Mock(raw={}, credentials_type="token", integration_type="remote-mcp")
+    monkeypatch.setattr(registry, "_resolve_package", lambda name: legacy if installed and name == "canva" else None)
     assert OAuthFlowManager._provider("canva")["mcp_url"] == "https://mcp.canva.cn/mcp"
     with pytest.raises(McpOAuthError, match="does not support host OAuth"):
         OAuthFlowManager._provider("unknown-provider")

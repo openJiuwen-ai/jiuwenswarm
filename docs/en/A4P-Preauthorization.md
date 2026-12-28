@@ -13,6 +13,8 @@ JiuwenSwarm provides this capability on top of the A4P SDK from the openJiuwen A
 
 The switch applies to the application and can be changed from Settings on a blank new conversation page. Approval cards load pending requests for the active conversation after it is created.
 
+In the personal edition, Code and Deep sessions use the saved setting from the next turn onward. No service restart is required.
+
 Enable it under **Settings → Experimental features → A4P Preauthorization**. It is off by default and only takes effect in the "default permission" mode. Smart Approval and Full Access do not inject A4P authorization guidance, expose the preauthorization tool, or use A4P tokens to approve calls. **In the enterprise edition**, the permission guardrail and A4P are independent: cron jobs enforce permission rules whenever the guardrail is enabled, and A4P only affects whether `ask` can pass via a cron intent token. **In the personal edition**, cron jobs still skip that permission rail by default and only mount it when A4P is enabled. You can also configure it in `config.yaml`:
 
 ```yaml
@@ -131,7 +133,7 @@ sequenceDiagram
     participant Server as A4P Server
     participant Front as Web Frontend
     participant User as User
-    participant Store as cron_intent_tokens.sqlite3
+    participant Store as A4P cron token store
 
     Agent->>Cron: create disabled cron job(enabled=false)
     Cron-->>Agent: job.id
@@ -169,7 +171,7 @@ The current request’s `metadata.cron` identifies unattended execution, regardl
 sequenceDiagram
     participant Cron as Cron Scheduler
     participant Rail as PermissionInterruptRail
-    participant Store as cron_intent_tokens.sqlite3
+    participant Store as A4P cron token store
     participant Runtime as A4P Runtime
     participant Server as A4P Server
     participant Agent as LLM Agent
@@ -216,7 +218,7 @@ File scopes can be a specific file or a file-name pattern under a fixed director
 | Authorization type | Default validity | Storage |
 |---|---|---|
 | Session authorization | 1 hour | Kept in the current service process; not retained after service restart or disabling A4P |
-| Cron job authorization | 30 days | Bound to the specific job and persisted |
+| Cron job authorization | 30 days | Bound to the specific job and persisted. Personal edition writes local `cron_intent_tokens.sqlite3`; enterprise edition writes Gateway table `a4p_cron_intent_token` so any AgentServer can read it |
 
 A validity period can be specified when requesting; cron jobs should cover the planned execution duration. The user confirmation wait time is 3 minutes.
 

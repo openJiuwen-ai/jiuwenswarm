@@ -154,8 +154,7 @@ async def test_permission_approval_policy_reaches_sdk_callbacks_without_request_
     tmp_path, wrapped, supports_approval,
 ):
     from openjiuwen.core.foundation.llm import ToolCall
-    from openjiuwen.harness.security.permission_engine.host import ToolPermissionHost
-    from openjiuwen.harness.security.permission_engine.models import PermissionConfirmResponse
+    from openjiuwen.harness.security import PermissionConfirmResponse, ToolPermissionHost
     from jiuwenswarm.channels.process_cli.permissions import ProcessCliPermissionInterruptRail
 
     asked = []

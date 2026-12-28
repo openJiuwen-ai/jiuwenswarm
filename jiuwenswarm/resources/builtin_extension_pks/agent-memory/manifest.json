@@ -1,0 +1,13 @@
+{
+  "package_type": "extension",
+  "schemaVersion": 1,
+  "package": {"id": "agent-memory", "domain": "agentserver", "version": "2.0.0"},
+  "display": {
+    "name": {"zh": "记忆插件", "en": "Agent Memory"},
+    "description": {
+      "zh": "为 Work 和 Code 自动预取、注入及保存每轮记忆，并提供记忆工具。",
+      "en": "Recall, inject and capture turn memories for Work and Code, with memory tools."
+    }
+  },
+  "extensions": [{"id": "main", "runtime": "backend", "module": "extension.py"}]
+}

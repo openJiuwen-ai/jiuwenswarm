@@ -231,14 +231,33 @@ async def test_hub_mcp_list_show_install_and_uninstall(tmp_path: Path, monkeypat
     detail = await marketplace.show_mcp_with_hub("mcp-asset-uuid", hub_port=hub)
     assert detail["installedVersion"] == "1.2.0"
 
+    from jiuwenswarm.common.workspace_secrets import WorkspaceSecret
+    from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
+
+    monkeypatch.setenv("JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", str(tmp_path / "vault"))
     credentials = tmp_path / "mcp" / "credentials" / "hub-mcp.json"
-    credentials.parent.mkdir(parents=True)
-    credentials.write_text('{"token":"secret"}', encoding="utf-8")
+    CredentialStore(workspace_dir=tmp_path).save_token("hub-mcp", "token", "synthetic-value")
+    record = WorkspaceSecret(credentials, "mcp_credentials")
+    assert record.read() is not None
+    with monkeypatch.context() as failure:
+        def fail_delete(self):
+            raise OSError("storage unavailable")
+
+        failure.setattr(WorkspaceSecret, "delete", fail_delete)
+        failure.setattr(marketplace.registry, "disconnect_mcp", lambda name: pytest.fail("early disconnect"))
+        with pytest.raises(OSError):
+            marketplace.uninstall_hub_mcp("mcp-asset-uuid")
+        # The reference is dropped first, so a failed record delete leaves an
+        # unreachable record instead of a reference that would block later saves.
+        assert not credentials.exists()
+        assert record.read() is not None
+        assert (tmp_path / "mcp" / "mcp_hub" / "hub-mcp").is_dir()
     monkeypatch.setattr(marketplace.registry, "disconnect_mcp", lambda name: {"removed": True})
     removed = marketplace.uninstall_hub_mcp("mcp-asset-uuid")
     assert removed == {"id": "mcp-asset-uuid", "name": "hub-mcp", "removed": True}
     assert not (tmp_path / "mcp" / "mcp_hub" / "hub-mcp").exists()
     assert not credentials.exists()
+    assert record.read() is None
 
 
 @pytest.mark.anyio
@@ -273,6 +292,32 @@ def test_uninstall_hub_mcp_cleans_orphan_package_dir(tmp_path: Path, monkeypatch
 
     assert result == {"id": "amap", "name": "amap", "removed": True}
     assert not orphan.exists()
+
+
+def test_uninstall_hub_mcp_flags_leftover_dir(tmp_path: Path, monkeypatch) -> None:
+    """A dir still held by a live child reports dir_pending instead of success."""
+    monkeypatch.setattr(marketplace, "get_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(marketplace.registry, "get_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(marketplace.registry, "disconnect_mcp", lambda name: {"removed": True})
+    leftover = tmp_path / "mcp" / "mcp_hub" / "amap"
+    leftover.mkdir(parents=True)
+    monkeypatch.setattr(marketplace.shutil, "rmtree", lambda *args, **kwargs: None)
+
+    result = marketplace.uninstall_hub_mcp("amap")
+
+    assert result["removed"] is True
+    assert result["dir_pending"] is True
+
+
+def test_cleanup_hub_mcp_package_dir_removes_leftover(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(marketplace, "get_workspace_dir", lambda: tmp_path)
+    leftover = tmp_path / "mcp" / "mcp_hub" / "amap"
+    leftover.mkdir(parents=True)
+    (leftover / "manifest.json").write_text("{}", encoding="utf-8")
+
+    assert marketplace.cleanup_hub_mcp_package_dir("amap") is True
+    assert not leftover.exists()
+    assert marketplace.cleanup_hub_mcp_package_dir("amap") is True
 
 
 @pytest.mark.anyio

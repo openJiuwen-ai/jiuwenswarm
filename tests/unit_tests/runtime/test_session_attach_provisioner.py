@@ -14,6 +14,7 @@ from jiuwenswarm.runtime.session_provisioner import (
     RuntimeSessionProvisioner, SessionProvisionCommitContext, SessionProvisionCommitTiming, SessionProvisionState, SessionSwitchInput,
 )
 from jiuwenswarm.server.runtime.session.attach_notifications import ExtensionSessionAttachParticipant
+from jiuwenswarm.common import paths
 
 _ATTACH_MANIFEST = """{
   "schemaVersion": 1,
@@ -108,14 +109,13 @@ def _write_package(root: Path, name: str, manifest: str, module: str) -> Path:
 
 @pytest.mark.asyncio
 async def test_switch_commit_observes_view_once_and_abort_never_notifies(tmp_path, monkeypatch):
-    from jiuwenswarm.common import utils
     from jiuwenswarm.server.runtime.session import session_history, session_metadata
 
     sessions = tmp_path / "sessions"
     target = sessions / "native-view-session"
     target.mkdir(parents=True)
     (target/"metadata.json").write_text(json.dumps({"mode":"agent.work.normal","channel_id":"web","project_dir":str(tmp_path)}),encoding="utf-8")
-    monkeypatch.setattr(utils,"get_agent_sessions_dir",lambda:sessions)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir",lambda:sessions)
     monkeypatch.setattr(session_metadata,"get_agent_sessions_dir",lambda:sessions)
     monkeypatch.setattr(session_history,"get_agent_sessions_dir",lambda:sessions)
     monkeypatch.setattr(assembly,"_ASSEMBLY",None)
@@ -149,7 +149,6 @@ async def test_switch_commit_observes_view_once_and_abort_never_notifies(tmp_pat
 
 @pytest.mark.asyncio
 async def test_replacement_notifies_old_view_only_after_commit(tmp_path, monkeypatch):
-    from jiuwenswarm.common import utils
     from jiuwenswarm.server.runtime.session import session_history, session_metadata
 
     sessions = tmp_path / "sessions"
@@ -157,7 +156,7 @@ async def test_replacement_notifies_old_view_only_after_commit(tmp_path, monkeyp
         path = sessions / sid
         path.mkdir(parents=True)
         (path / "metadata.json").write_text(json.dumps({"mode":"agent.work.normal", "channel_id":"web", "project_dir":str(tmp_path)}), encoding="utf-8")
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda:sessions)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda:sessions)
     monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda:sessions)
     monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda:sessions)
     monkeypatch.setattr(assembly, "_ASSEMBLY", None)

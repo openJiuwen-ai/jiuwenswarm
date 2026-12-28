@@ -47,6 +47,7 @@ from jiuwenswarm.server.runtime.assets.contract import (
     parse_export_params,
     parse_import_params,
     parse_stage_local_params,
+    parse_stage_url_params,
     sanitize_export_stem,
     validate_asset_id,
 )
@@ -58,6 +59,7 @@ from jiuwenswarm.server.runtime.assets.registry import (
 from jiuwenswarm.server.runtime.assets.staging import (
     assets_export_root,
     assets_upload_root,
+    discard_staged_package,
     prune_stale_entries,
     store_staged_package,
 )
@@ -235,6 +237,9 @@ def export_asset(
     }
 
 
+_ENTERPRISE_IMPORT_KINDS = frozenset({AssetKind.AGENT_TEMPLATE, AssetKind.AGENT_GROUP})
+
+
 def import_asset(params: Any) -> dict[str, Any]:
     """执行 assets.import，返回 ``{kind, id, pending_connectors?}``。"""
     parsed = parse_import_params(params)
@@ -250,7 +255,7 @@ def import_asset(params: Any) -> dict[str, Any]:
                 "资产包必须为单层根目录结构（<id>/…）",
             )
         package_dir = work_dir / "unpacked" / extracted.root_name
-        kind = kind_hint if kind_hint is not None else _sniff_kind(package_dir)
+        kind = _resolve_import_kind(kind_hint, package_dir)
         adapter = get_asset_adapter(kind)
         if adapter is None:
             # kind 显式给定但未注册（如预留的 plugin）：包本身合法，
@@ -270,6 +275,45 @@ def import_asset(params: Any) -> dict[str, Any]:
         return payload
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
+        # 导入终态（成功或失败）后暂存包不再被本链路使用：服务端自清理，与
+        # skills.import_upload 的服务端终态回收同构。前端 discard 仍保留，
+        # 覆盖"上传后未发起导入"窗口；前端超时/断连（不确定终态）不释放、
+        # discard 请求本身失败时由本清理兜底，不再残留到 TTL（#8399）。
+        # assets 无"同名覆盖确认后复用同一路径二次导入"流程（前端提示删除
+        # 后重试会重新上传），故无保留分支；discard_staged_package 幂等且
+        # 自带防误删校验，失败不掩盖导入结果。
+        try:
+            discard_staged_package(str(staged_path))
+        except OSError:
+            logger.warning("[assets_import] staged package discard failed: %s", staged_path)
+
+
+def stage_url_asset(params: Any, request: Any, *, limits: ArchiveLimits = ArchiveLimits()) -> dict[str, Any]:
+    """执行 assets.stage_url：从本租户 OBS 预签名 URL 拉取资产包并写入暂存根。"""
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not is_enterprise():
+        raise AssetError(
+            AssetErrorCode.KIND_NOT_ALLOWED,
+            "assets.stage_url is only available in enterprise edition",
+        )
+    parsed = parse_stage_url_params(params)
+    from jiuwenswarm.common.obs_files import AttachmentStore, object_prefix
+    from jiuwenswarm.enterprise.tenant.tenant_identity import extract_triple
+
+    try:
+        prefix = object_prefix(*extract_triple(request))
+        data = AttachmentStore.from_env().read(parsed["url"], prefix)
+    except ValueError as exc:
+        raise AssetError(AssetErrorCode.UNSAFE_PATH, str(exc) or "attachment URL rejected") from exc
+
+    def _write(dest: Path) -> None:
+        dest.write_bytes(data)
+
+    dest = store_staged_package(
+        filename=parsed["name"], size_bytes=len(data), write=_write, limits=limits
+    )
+    return {"path": dest.as_posix()}
 
 
 def stage_local_asset(params: Any, *, limits: ArchiveLimits = ArchiveLimits()) -> dict[str, Any]:
@@ -342,6 +386,39 @@ def _resolve_upload_path(raw_path: Path) -> Path:
             "上传文件不存在或已过期，请重新上传",
         )
     return resolved
+
+
+def _resolve_import_kind(
+    kind_hint: AssetKind | None,
+    package_dir: Path,
+) -> AssetKind:
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not is_enterprise():
+        return kind_hint if kind_hint is not None else _sniff_kind(package_dir)
+    if kind_hint is None:
+        raise AssetError(AssetErrorCode.KIND_REQUIRED, "enterprise assets.import requires kind")
+    if kind_hint not in _ENTERPRISE_IMPORT_KINDS:
+        raise AssetError(
+            AssetErrorCode.KIND_NOT_ALLOWED,
+            f"enterprise assets.import does not allow kind {kind_hint.value}",
+            details={"kind": kind_hint.value},
+        )
+    try:
+        sniffed = _sniff_kind(package_dir)
+    except AssetError as exc:
+        raise AssetError(
+            AssetErrorCode.KIND_NOT_ALLOWED,
+            "package content does not match the declared kind",
+            details={"kind": kind_hint.value},
+        ) from exc
+    if sniffed != kind_hint:
+        raise AssetError(
+            AssetErrorCode.KIND_NOT_ALLOWED,
+            "package content does not match the declared kind",
+            details={"kind": kind_hint.value, "sniffed": sniffed.value},
+        )
+    return kind_hint
 
 
 def _sniff_kind(package_dir: Path) -> AssetKind:

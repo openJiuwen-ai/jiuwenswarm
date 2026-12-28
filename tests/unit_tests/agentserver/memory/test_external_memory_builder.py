@@ -162,9 +162,9 @@ def _install_jiuwenswarm_stubs():
     # Patch only the two attrs we need; the module-scoped autouse fixture
     # in this package's conftest.py restores them after this module's tests
     # finish.
-    import jiuwenswarm.common.utils as utils_stub
-    utils_stub.get_config_file = _get_config_file
-    utils_stub.get_agent_workspace_dir = _get_agent_workspace_dir
+    import jiuwenswarm.common.paths as paths_stub
+    paths_stub.get_config_file = _get_config_file
+    paths_stub.get_agent_workspace_dir = _get_agent_workspace_dir
 
 
 # ---------------------------------------------------------------------------
@@ -199,9 +199,9 @@ _saved_sys_modules: dict = {
 }
 
 # Save real jiuwenswarm.common.utils callables before patching
-import jiuwenswarm.common.utils as _utils_mod
-_saved_utils_get_config_file = _utils_mod.get_config_file
-_saved_utils_get_agent_workspace_dir = _utils_mod.get_agent_workspace_dir
+import jiuwenswarm.common.paths as _paths_mod
+_saved_utils_get_config_file = _paths_mod.get_config_file
+_saved_utils_get_agent_workspace_dir = _paths_mod.get_agent_workspace_dir
 
 _install_jiuwenswarm_stubs()
 _install_agent_core_stubs()
@@ -221,8 +221,8 @@ def _restore_agent_core_modules():
             # Only pop bare ModuleType stubs we created (no __path__ means
             # not a real package).  Leave real modules alone.
             sys.modules.pop(name, None)
-    _utils_mod.get_config_file = _saved_utils_get_config_file
-    _utils_mod.get_agent_workspace_dir = _saved_utils_get_agent_workspace_dir
+    _paths_mod.get_config_file = _saved_utils_get_config_file
+    _paths_mod.get_agent_workspace_dir = _saved_utils_get_agent_workspace_dir
 
 _restore_agent_core_modules()
 
@@ -238,8 +238,8 @@ def _isolate_agent_core_stubs():
         if mod is not None:
             saved_attrs[(mod_name, attr_name)] = getattr(mod, attr_name, _SENTINEL)
 
-    saved_utils_cfg = _utils_mod.get_config_file
-    saved_utils_wd = _utils_mod.get_agent_workspace_dir
+    saved_utils_cfg = _paths_mod.get_config_file
+    saved_utils_wd = _paths_mod.get_agent_workspace_dir
 
     _install_agent_core_stubs()
     _install_jiuwenswarm_stubs()
@@ -255,8 +255,8 @@ def _isolate_agent_core_stubs():
                     logger.debug("Attribute %s not found on module %s, skipping deletion", attr_name, mod_name)
             else:
                 setattr(mod, attr_name, val)
-    _utils_mod.get_config_file = saved_utils_cfg
-    _utils_mod.get_agent_workspace_dir = saved_utils_wd
+    _paths_mod.get_config_file = saved_utils_cfg
+    _paths_mod.get_agent_workspace_dir = saved_utils_wd
     _restore_agent_core_modules()
 
 

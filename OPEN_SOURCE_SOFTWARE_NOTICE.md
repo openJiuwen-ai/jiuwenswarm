@@ -8,6 +8,14 @@ THE OPEN SOURCE SOFTWARE IN THIS PRODUCT IS DISTRIBUTED IN THE HOPE THAT IT WILL
 
 ## Copyright Notice and License Texts
 
+### Bundled Silero VAD model
+
+`jiuwenswarm/resources/voice/silero_vad_v5.onnx` is the Silero v5 model distributed
+with `@ricky0123/vad-web` 0.0.30. Copyright (c) 2020-present Silero Team, MIT license.
+The complete license is included in `jiuwenswarm/resources/voice/LICENSE.silero`.
+Upstream: https://github.com/snakers4/silero-vad.
+Model SHA256: `2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f`.
+
 ### Bundled Playwright MCP runtime
 
 The browser-free runtime archive contains the following production packages resolved by the tracked npm lockfile. It does not contain Chromium, Firefox, WebKit, or downloaded browser executables.
@@ -110,7 +118,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 ### License: Apache License V2.0
 
-**Software:** @playwright/mcp, playwright, playwright-core, pdfjs-dist, tenacity, pypdfium2, requests, pytest-asyncio, coverage, aiofiles, aiohttp, aiosignal, chromadb, fastmcp, frozenlist, grpcio, huggingface-hub, openai, opentelemetry-api, opentelemetry-sdk, pymilvus, py-key-value-aio, py-key-value-shared, python-multipart, tzdata, websocket-client, yarl, cryptography (Apache-2.0 OR BSD-3-Clause), cyclopts, dashscope, diskcache, distro, elasticsearch, elastic-transport, flatbuffers, googleapis-common-protos, hf-xet, importlib-metadata, importlib-resources, jsonschema-path, kubernetes, openapi-spec-validator, opentelemetry-proto, pathable, prometheus-client, propcache, safetensors, sortedcontainers, tokenizers, transformers
+**Software:** @playwright/mcp, playwright, playwright-core, pdfjs-dist, tenacity, pypdfium2, requests, pytest-asyncio, coverage, aiofiles, aiohttp, aiosignal, chromadb, fastmcp, fastmcp-slim, frozenlist, grpcio, huggingface-hub, openai, opentelemetry-api, opentelemetry-sdk, pymilvus, py-key-value-aio, py-key-value-shared, python-multipart, tzdata, websocket-client, yarl, cryptography (Apache-2.0 OR BSD-3-Clause), cyclopts, dashscope, diskcache, distro, elasticsearch, elastic-transport, flatbuffers, googleapis-common-protos, hf-xet, importlib-metadata, importlib-resources, jsonschema-path, kubernetes, openapi-spec-validator, opentelemetry-proto, pathable, prometheus-client, propcache, safetensors, sortedcontainers, tokenizers, transformers
 
 **Apache License**
 **Version 2.0, January 2004**

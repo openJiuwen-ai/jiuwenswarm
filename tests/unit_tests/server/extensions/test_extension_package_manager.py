@@ -36,6 +36,7 @@ from tests.unit_tests.server.extensions.conftest import (
     point_resources_shelf,
     seed_package,
 )
+from jiuwenswarm.common import paths
 
 _KINDS = (AGENT_TEMPLATES, PLUGIN_PACKAGES)
 
@@ -702,6 +703,81 @@ class TestAgentGroupResolution:
             catalog.list_agent_groups()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual_install", [False, True])
+async def test_builtin_shelf_defers_pending_connectors_and_respects_uninstall(
+    monkeypatch: pytest.MonkeyPatch,
+    extension_workspace: Path,
+    tmp_path: Path,
+    manual_install: bool,
+) -> None:
+    workspace = tmp_path / "resource-home" / "agent" / "workspace"
+    group = _seed_valid_agent_group(workspace, "review", under="resources")
+    _seed_valid_agent_group(workspace, "designer", under="resources")
+    monkeypatch.setattr(catalog, "get_equipment_resources_agent_groups_dir", lambda: group.parent)
+    manifest = group / "agents" / "reviewer" / "manifest.json"
+    member = json.loads(manifest.read_text(encoding="utf-8"))
+    member["mcps"] = [{"connector": "demo-crm"}]
+    manifest.write_text(json.dumps(member), encoding="utf-8")
+    records = {"demo-crm": {"state": "disconnected"}}
+    monkeypatch.setattr(catalog, "get_mcp_record", records.get)
+
+    assert catalog.ensure_builtin_agent_groups_installed() == ["designer"]
+    assert not catalog.is_agent_group_installed("review")
+    assert not catalog.builtin_package_seeded(AGENT_GROUPS, "review")
+
+    records["demo-crm"]["state"] = "connected"
+    if manual_install:
+        await catalog.install_agent_group_with_hub({"id": "review"})
+    else:
+        assert catalog.ensure_builtin_agent_groups_installed() == ["review"]
+    assert catalog.is_agent_group_installed("review")
+    assert catalog.builtin_package_seeded(AGENT_GROUPS, "review")
+    catalog.uninstall_agent_group({"id": "review"})
+    assert catalog.ensure_builtin_agent_groups_installed() == []
+    assert not catalog.is_agent_group_installed("review")
+
+
+@pytest.mark.asyncio
+async def test_created_group_can_retry_install_after_member_reconnects(
+    monkeypatch: pytest.MonkeyPatch,
+    extension_workspace: Path,
+) -> None:
+    records = {"demo-crm": {"state": "connected"}}
+    monkeypatch.setattr(catalog, "get_mcp_record", records.get)
+    for name in ("lead", "worker"):
+        catalog.create_agent_template({
+            "id": name,
+            "name": name,
+            "description": "Review expert",
+            "persona": "Review the proposal.",
+            "skills": [],
+            "mcps": ["demo-crm"] if name == "worker" else [],
+        })
+        assert catalog.install_equipment_gated(AGENT_TEMPLATES, {"id": name})[0]
+
+    records["demo-crm"]["state"] = "disconnected"
+    group = catalog.create_agent_group({
+        "id": "review-team",
+        "name": "Review team",
+        "description": "Proposal review",
+        "persona": "Review the proposal together.",
+        "leaderId": "lead",
+        "memberIds": ["worker"],
+        "skills": [],
+    })
+    with pytest.raises(catalog.AgentGroupConnectorsPending) as error:
+        await catalog.install_agent_group_with_hub(group)
+    assert error.value.pending_connectors == ["demo-crm"]
+    local = catalog.list_agent_groups({"filter": "local"})
+    assert [(item["id"], item["installed"]) for item in local] == [(group["id"], False)]
+
+    records["demo-crm"]["state"] = "connected"
+    await catalog.install_agent_group_with_hub(group)
+    assert catalog.is_agent_group_installed(group["id"])
+    assert not catalog.builtin_package_seeded(AGENT_GROUPS, group["id"])
+
+
 class TestAgentGroupLifecycle:
     def _create_expert(self, package_id: str) -> None:
         catalog.create_agent_template(
@@ -904,7 +980,7 @@ class TestAgentGroupLifecycle:
 
         catalog.uninstall_agent_group({"id": "delivery-review-team"})
 
-        sessions = utils.get_agent_sessions_dir()
+        sessions = paths.get_agent_sessions_dir()
         def read(sid):
             return json.loads((sessions / sid / "metadata.json").read_text())
         assert read("legacy-bound") == {**original, "team_group_identity": identity}
@@ -1155,6 +1231,44 @@ class TestAgentGroupLifecycle:
         assert catalog.is_agent_group_installed("imported-review") is True
         assert catalog.resolve_agent_group_dir("imported-review") == imported.resolve()
 
+    def test_import_builtin_shelf_group_id_reports_read_only_not_display_name(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        extension_workspace: Path,
+        tmp_path: Path,
+    ) -> None:
+        # An export of a built-in group keeps its id and display name. Re-importing
+        # it must hit the id check against the shelf (built-in read-only), not the
+        # display-name check, which would otherwise shadow it as ALREADY_EXISTS.
+        shelf_source = _seed_valid_agent_group(
+            tmp_path / "shelf" / "agent" / "workspace",
+            "designer",
+            under="resources",
+        )
+        monkeypatch.setattr(
+            catalog,
+            "get_equipment_resources_agent_groups_dir",
+            lambda: shelf_source.parent,
+        )
+        source = _seed_valid_agent_group(
+            tmp_path / "source-home" / "agent" / "workspace",
+            "designer",
+            under="local",
+        )
+
+        with pytest.raises(catalog.AgentGroupPackageError) as exc_info:
+            catalog.import_agent_group({"path": str(source)})
+
+        assert "already exists in resources" in str(exc_info.value)
+        assert "display name already exists" not in str(exc_info.value)
+        assert not (
+            extension_workspace.parent.parent
+            / ".agent_teams"
+            / AGENT_GROUPS
+            / "local"
+            / "designer"
+        ).exists()
+
     def test_import_rejects_duplicate_display_name(
         self, extension_workspace: Path, tmp_path: Path
     ) -> None:
@@ -1294,15 +1408,16 @@ class TestAgentGroupLifecycle:
         group = "review"
         source = _seed_valid_agent_group(tmp_path / "shelf/agent/workspace", group, under="resources")
         monkeypatch.setattr(catalog, "get_equipment_resources_agent_groups_dir", lambda: source.parent)
-        config = {"memory": {"builtin": {"provider": "jiuwen"}}}
+        config = {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": {"mode": "http"}}}}
         options = {"sdk": {"embedder": {"default": "hashing"}, "globals": {"embedder_dim": 64},
                            "llm": {"default": "echo"}, "extractor": {"default": "keyword"}}}
         fact = "Code review requires one approval before merge."
 
         def chat(_model, messages, **_kwargs):
             if len(messages) == 2 and "source_segments" in messages[1].content:
-                return json.dumps([{"source_id": "tool", "evidence": fact, "content": fact,
-                                    "kind": "experience", "destination": "team"}])
+                return json.dumps([{"source_id": segment["id"], "evidence": fact, "content": fact,
+                                    "kind": "experience", "destination": "team"}
+                                   for segment in json.loads(messages[1].content)["source_segments"]])
             return messages[-1].content
 
         monkeypatch.setattr(EchoLLM, "chat", chat)
@@ -1343,7 +1458,7 @@ class TestAgentGroupLifecycle:
             ctx = new_session()
             assert await team_memory_members.prepare_team_memory(ctx)
             written = await leader_tool("team_memory_write", {"content": fact})
-            assert written == {"success": True}, written
+            assert written["success"] and written.get("written", 1) > 0, written
             # A contributor from the old runtime is absent from the reinstalled package.
             await ctx.extras["team.on_explicit_member_change"]("old", {"group": group, "name": "old"}, True)
             assert "review:old" in active_agents()
@@ -1988,86 +2103,10 @@ def test_install_imported_expert_lists_only_supported_providers(
     assert marketplace_entries(AGENT_TEMPLATES)[0]["installed"] is False
 
 
-class TestBuiltinMemoryPluginSeeding:
-    """Bundled memory plugin: seeded once per home, uninstall respected (JW-91)."""
+def test_retired_memory_package_cannot_be_mounted():
+    with pytest.raises(ValueError, match="Retired plugin"):
+        catalog.resolve_plugin_runtime_dir("agent-memory-plugin")
 
-    def _shelf_with_memory_plugin(self, monkeypatch, tmp_path):
-        root = point_resources_shelf(monkeypatch, tmp_path, plugins=["agent-memory-plugin"])
-        shelf = root / PLUGIN_PACKAGES / "agent-memory-plugin"
-        (shelf / "manifest.json").write_text(
-            json.dumps({"package_type": "plugin", "id": "agent-memory-plugin"}),
-            encoding="utf-8",
-        )
-        return shelf
-
-    def test_shelf_install_seeds_once_and_keeps_user_edits(
-        self, monkeypatch, extension_workspace, tmp_path
-    ) -> None:
-        from jiuwenswarm.agents.harness.common.memory import plugin as memory_plugin
-
-        self._shelf_with_memory_plugin(monkeypatch, tmp_path)
-        memory_plugin.ensure_memory_plugin_installed()
-        built_in = (
-            extension_workspace / "plugins" / PLUGIN_PACKAGES / "built_in" / "agent-memory-plugin"
-        )
-        assert built_in.is_dir()
-        assert catalog.is_plugin_allowed("agent-memory-plugin") is True
-
-        # Second start: already seeded — user edits under built_in are preserved.
-        marker = built_in / "USER_EDIT.md"
-        marker.write_text("keep", encoding="utf-8")
-        memory_plugin.ensure_memory_plugin_installed()
-        assert marker.read_text(encoding="utf-8") == "keep"
-        assert catalog.is_plugin_allowed("agent-memory-plugin") is True
-
-    def test_uninstall_is_respected_on_next_start(
-        self, monkeypatch, extension_workspace, tmp_path
-    ) -> None:
-        from jiuwenswarm.agents.harness.common.memory import plugin as memory_plugin
-
-        self._shelf_with_memory_plugin(monkeypatch, tmp_path)
-        memory_plugin.ensure_memory_plugin_installed()
-        catalog.uninstall_plugin_package({"id": "agent-memory-plugin"})
-
-        # Restart runs the same startup seeding path; the plugin stays away.
-        memory_plugin.ensure_memory_plugin_installed()
-        assert catalog.plugin_package_exists("agent-memory-plugin") is False
-        assert catalog.is_plugin_allowed("agent-memory-plugin") is False
-        assert not (
-            extension_workspace / "plugins" / PLUGIN_PACKAGES / "built_in" / "agent-memory-plugin"
-        ).exists()
-
-    def test_uninstall_records_seed_without_startup(
-        self, monkeypatch, extension_workspace, tmp_path
-    ) -> None:
-        from jiuwenswarm.agents.harness.common.memory import plugin as memory_plugin
-
-        self._shelf_with_memory_plugin(monkeypatch, tmp_path)
-        # Install without the startup seeding path, so the marker is absent.
-        catalog.install_plugin_package({"id": "agent-memory-plugin"})
-        assert memory_plugin.memory_plugin_builtin_seeded() is False
-
-        catalog.uninstall_plugin_package({"id": "agent-memory-plugin"})
-        assert memory_plugin.memory_plugin_builtin_seeded() is True
-
-        memory_plugin.ensure_memory_plugin_installed()
-        assert catalog.plugin_package_exists("agent-memory-plugin") is False
-
-    def test_manual_reinstall_after_uninstall_survives_restart(
-        self, monkeypatch, extension_workspace, tmp_path
-    ) -> None:
-        from jiuwenswarm.agents.harness.common.memory import plugin as memory_plugin
-
-        self._shelf_with_memory_plugin(monkeypatch, tmp_path)
-        memory_plugin.ensure_memory_plugin_installed()
-        catalog.uninstall_plugin_package({"id": "agent-memory-plugin"})
-        memory_plugin.ensure_memory_plugin_installed()
-
-        # The user reinstalls from the marketplace, then restarts the service.
-        catalog.install_plugin_package({"id": "agent-memory-plugin"})
-        memory_plugin.ensure_memory_plugin_installed()
-        assert catalog.plugin_package_exists("agent-memory-plugin") is True
-        assert catalog.is_plugin_allowed("agent-memory-plugin") is True
 
 
 class TestImportLocal:

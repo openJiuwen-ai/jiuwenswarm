@@ -103,6 +103,97 @@ try {
   await page.getByTestId('webui-fixture-underlying').click();
   assert.equal(await page.evaluate(() => window.webuiFixture.underlyingClicks()), 1);
 
+  // An entry dialog isolates the workspace. Its popups must remain inside that same top layer.
+  await page.evaluate(() => {
+    window.workspaceEscapes = 0;
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') window.workspaceEscapes++;
+    });
+  });
+  const entryContent = page.getByTestId('webui-entry-content');
+  const choices = [
+    ['Select', { options: [{ value: 'a', label: 'First' }] }, '.ant-select', '.ant-select-item-option'],
+    ['TreeSelect', { treeData: [{ value: 'a', title: 'First' }] }, '.ant-select', '.ant-select-tree-title'],
+    [
+      'Dropdown',
+      { items: [{ key: 'a', label: 'First' }] },
+      '[data-testid="webui-dropdown-trigger"]',
+      '[data-testid="webui-dropdown-item"]',
+    ],
+  ];
+  let revision = 5;
+  for (const [component, props, trigger, item] of choices) {
+    await render(
+      {
+        component,
+        props,
+        ...(component === 'Dropdown' ? { children: [{ component: 'Text', props: { value: 'Menu' } }] } : {}),
+        events: { 'ui.select': { id: 'test-' + component } },
+      },
+      ++revision,
+    );
+    await dialog.locator(trigger).first().click();
+    await dialog.locator(item).first().click();
+    await waitForMessage((message) => message.params?.payload?.action_id === 'test-' + component);
+  }
+  const entryModal = (props = {}) => ({
+    component: 'Modal',
+    props: {
+      open: true,
+      title: '连接设置',
+      okText: '继续连接',
+      cancelText: '返回登录',
+      centered: true,
+      width: 420,
+      ...props,
+    },
+    events: { 'ui.cancel': { id: 'back' }, 'ui.ok': { id: 'continue' } },
+    children: [{ component: 'Text', props: { value: '确认连接所选工作区吗？' } }],
+  });
+  const entryTree = (open) => ({
+    component: 'Box',
+    props: { direction: 'column', align: 'center', justify: 'center', minHeight: '100%' },
+    children: [
+      {
+        component: 'Box',
+        props: { direction: 'column', width: 350 },
+        children: [
+          { component: 'Text', props: { value: '登录工作台', strong: true, size: 'large' } },
+          { component: 'Input', props: { placeholder: '账号' } },
+          { component: 'Input', props: { placeholder: '密码', type: 'password' } },
+          button('sign-in', '登录', { type: 'primary' }),
+        ],
+      },
+      entryModal({ open }),
+    ],
+  });
+  await render(entryTree(false), ++revision);
+  await dialog.getByPlaceholder('账号').fill('demo');
+  await dialog.getByRole('button', { name: /登\s*录/ }).click();
+  await waitForMessage((message) => message.params?.payload?.action_id === 'sign-in');
+  await render(entryTree(true), ++revision);
+  const inner = dialog.getByRole('dialog', { name: '连接设置' });
+  await inner.waitFor();
+  const backEvents = () => outgoing.filter((m) => m.params?.payload?.action_id === 'back');
+  await page.waitForFunction(() => document.querySelector('dialog [role="dialog"]')?.contains(document.activeElement));
+  await inner.locator('.ant-modal-close').click();
+  await waitForMessage((message) => message.params?.payload?.action_id === 'back');
+  await inner.getByRole('button', { name: '继续连接' }).click();
+  await waitForMessage((message) => message.params?.payload?.action_id === 'continue');
+  assert.equal(backEvents().length, 1);
+  assert.equal(await dialog.evaluate((el) => el.matches(':modal')), true);
+  assert.equal(await entryContent.getAttribute('inert'), '');
+  await render(entryTree(false), ++revision);
+  await inner.waitFor({ state: 'hidden' });
+  await dialog.getByPlaceholder('账号').press('Escape');
+  assert.equal(await page.evaluate(() => window.workspaceEscapes), 0);
+  assert.equal(await dialog.isVisible(), true);
+  await send('webui.render.clear', { target, revision: ++revision, activation_generation: 'fixture-generation' });
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await entryContent.getAttribute('inert'), null);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(() => window.workspaceEscapes), 1);
+
   await operation({ credential: 'fixture-token' });
   await page.waitForFunction(() => !window.webuiFixture.host.isChanging()
     && Object.keys(localStorage).some((key) => key.startsWith('workswarm.client.local_storage:')));
@@ -274,6 +365,8 @@ try {
   await lifecyclePage.close();
   assert.deepEqual(errors.filter((error) => !error.includes('Fixture render failure')), []);
   console.log(JSON.stringify({ browser: browser.version(), verified: [
+    'entry popup selection and Modal clicks',
+    'workspace keyboard isolation',
     'local blur/click validation', 'ui.click field data', 'native modal focus', 'clear and reopen',
     'localStorage operation', 'actual HTTP headers', 'plugin-defined WebSocket request context', 'inactive package frame rejected',
     'empty-session sidebar footer', 'Dropdown click and keyboard action', 'cross-tab storage event', 'native reload clears in-memory state',

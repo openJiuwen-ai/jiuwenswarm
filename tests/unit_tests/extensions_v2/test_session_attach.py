@@ -23,6 +23,7 @@ from jiuwenswarm.runtime.session_lifecycle import (
 )
 
 from .management.support import write_package
+from jiuwenswarm.common import paths
 
 
 USER_CODE = '''import asyncio
@@ -79,7 +80,6 @@ def create_extension():
 
 @pytest_asyncio.fixture
 async def attach_host(tmp_path, monkeypatch):
-    from jiuwenswarm.common import utils
     from jiuwenswarm.server.runtime.session import session_history, session_metadata, model_selection_store
 
     sessions = tmp_path / "data/agent/sessions"
@@ -89,7 +89,7 @@ async def attach_host(tmp_path, monkeypatch):
         path.mkdir()
         (path / "metadata.json").write_text(json.dumps({"mode":"agent.work.normal","channel_id":"web",
                                                       "project_dir":str(tmp_path),"model":"demo-model"}),encoding="utf-8")
-    monkeypatch.setattr(utils,"get_agent_sessions_dir",lambda:sessions)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir",lambda:sessions)
     monkeypatch.setattr(session_metadata,"get_agent_sessions_dir",lambda:sessions)
     monkeypatch.setattr(session_history,"get_agent_sessions_dir",lambda:sessions)
     monkeypatch.setattr(model_selection_store,"get_agent_sessions_dir",lambda:sessions)
@@ -286,3 +286,21 @@ def test_fixed_foreground_observers_do_not_change_other_activity_hooks():
     assert registry.snapshot_foreground() == (host,dynamic) and registry.snapshot_activity() == (dynamic,)
     registry.replace_session_participants(activity=(),delete=())
     assert registry.snapshot_foreground() == (host,)
+
+
+@pytest.mark.asyncio
+async def test_attach_replay_skips_probes_but_core_and_completion_revalidate(attach_host, monkeypatch):
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    calls = []
+    original = session_metadata.get_attach_metadata
+
+    def checked(sid):
+        calls.append(sid)
+        return original(sid)
+
+    monkeypatch.setattr(session_metadata, "get_attach_metadata", checked)
+    await attach_host.participant.foreground_changed(attach_host.event)
+    assert calls == ["attach-a"] * 3
+    await attach_host.participant.foreground_changed(attach_host.event)
+    assert len(calls) == 3

@@ -22,9 +22,13 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
+from jiuwenswarm.enterprise.team.session_cleanup import (
+    purge_team_control_plane_after_delete,
+    resolve_team_delete_via_control_plane,
+)
 from jiuwenswarm.runtime.events import RuntimeEvent
 from jiuwenswarm.server.runtime.session.session_history import append_history_record
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 from jiuwenswarm.server.utils.utils import is_team_params
@@ -549,9 +553,22 @@ class TeamsManagement:
                 metadata=request.metadata,
             )
         else:
+            # 网关（租户 query keys）与直连调用方都可能带 user_id；归属
+            # 校验把兜底改写与清行限定在行主自己的残留行上。
+            owner_user_id = str(params.get("user_id") or "").strip()
             try:
                 result = await host._execution_runtime().delete_team(
                     team_name=team_name, channel_id=request.channel_id
+                )
+                # 控制面兜底与删除后清行抽到 session_cleanup 共享实现，
+                # 与 dispatch 表 handlers 版（HTTP 路径）保持同一语义：
+                # runtime 只看本地资源，控制面行才是存在性权威；行在
+                # 即视为可删，成功删除立即清行，不依赖后台任务延迟清理。
+                result = await resolve_team_delete_via_control_plane(
+                    result, team_name=team_name, owner_user_id=owner_user_id
+                )
+                await purge_team_control_plane_after_delete(
+                    result, team_name=team_name, owner_user_id=owner_user_id
                 )
                 payload = {
                     "team_name": result.team_name,
@@ -929,6 +946,24 @@ class TeamsManagement:
             "runtime_available": runtime_available,
             "recovery_required": recovery_required,
         }
+        if channel_id == "web" and session_id and not params.get("message_ids"):
+            from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.adapter import (
+                pending_team_skill_cards,
+            )
+            from jiuwenswarm.server.runtime.team_recovery import pending_tool_cards
+
+            try:
+                tools = await asyncio.to_thread(pending_tool_cards, session_id)
+                if tools:
+                    payload["pending_tool_approvals"] = tools
+            except Exception:
+                logger.warning("Team tool approval snapshot unavailable", exc_info=True)
+            try:
+                cards = await asyncio.to_thread(pending_team_skill_cards, session_id)
+                if cards:
+                    payload["pending_skill_approvals"] = cards
+            except Exception:
+                logger.warning("Team skill approval snapshot unavailable", exc_info=True)
         if session_id:
             from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
             from jiuwenswarm.server.runtime.team_recovery import snapshot as recovery_snapshot
@@ -1277,6 +1312,11 @@ class TeamsManagement:
             session_id or "-",
             len(teams),
         )
+        owner_stopped = False
+        if session_id:
+            owner_stopped = (get_session_metadata(session_id) or {}).get(
+                "organization_owner_stopped", False,
+            )
         resp = AgentResponse(
             request_id=request.request_id,
             channel_id=channel_id,
@@ -1285,9 +1325,7 @@ class TeamsManagement:
                 "session_id": session_id, "teams": teams, "default_team_id": default_team_id,
                 "expert_requests": host._expert_request_snapshot(session_id),
                 "organization_requests": host._organization_request_snapshot(session_id),
-                "organization_owner_stopped": (get_session_metadata(session_id) or {}).get(
-                    "organization_owner_stopped", False,
-                ),
+                "organization_owner_stopped": owner_stopped,
             },
         )
         wire = host.services.encode_response(resp, response_id=request.request_id)

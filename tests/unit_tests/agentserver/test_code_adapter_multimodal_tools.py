@@ -16,9 +16,26 @@ from openjiuwen.harness import (
 from jiuwenswarm.agents.harness.code.spec import CodeBuildContext
 from jiuwenswarm.agents.harness.code import spec as code_spec
 from jiuwenswarm.agents.harness.common.tools import video_tools
+from jiuwenswarm.agents.harness.common.tools.image_tools import ImageGenRuntimeConfig
+from jiuwenswarm.agents.harness.common.tools.video_tools import (
+    VideoUnderstandingRuntimeConfig,
+    VideoUnderstandingTool,
+)
 from jiuwenswarm.server.runtime.agent_adapter import interface_code, interface_deep
 from jiuwenswarm.server.runtime.agent_adapter.interface_code import (
     JiuwenSwarmCodeAdapter,
+)
+
+_VIDEO_RUNTIME = VideoUnderstandingRuntimeConfig(
+    api_key="test-key",
+    api_base="https://video.example/v1",
+    model="glm-4.6v",
+)
+_IMAGE_GEN_RUNTIME = ImageGenRuntimeConfig(
+    api_key="test-key",
+    api_base="https://image.example/v1",
+    model="wanx-v1",
+    provider="DashScope",
 )
 
 
@@ -48,8 +65,8 @@ def _enable_multimodal_models(adapter):
     adapter._audio_model_config = AudioModelConfig(
         api_key="test-key", base_url="https://audio.example/v1",
     )
-    adapter._video_model_config = True
-    adapter._image_gen_model_config = True
+    adapter._video_model_config = _VIDEO_RUNTIME
+    adapter._image_gen_model_config = _IMAGE_GEN_RUNTIME
     adapter._video_gen_model_config = True
     adapter._visual_gen_model_config = True
 
@@ -166,16 +183,7 @@ def test_multimodal_reload_build_failure_preserves_live_tools(monkeypatch, adapt
         agent.ability_manager.teardown_tools()
 
 
-def test_code_adapter_builds_configured_multimodal_tools(monkeypatch):
-    video_tool = SimpleNamespace(
-        card=SimpleNamespace(
-            name="video_understanding",
-            id="video_understanding",
-            stateless=False,
-        )
-    )
-    monkeypatch.setattr(interface_deep, "video_understanding", video_tool)
-
+def test_code_adapter_builds_configured_multimodal_tools():
     adapter = JiuwenSwarmCodeAdapter()
     adapter._vision_model_config = VisionModelConfig(
         api_key="test-key",
@@ -186,7 +194,7 @@ def test_code_adapter_builds_configured_multimodal_tools(monkeypatch):
         api_key="test-key",
         base_url="https://audio.example/v1",
     )
-    adapter._video_model_config = True
+    adapter._video_model_config = _VIDEO_RUNTIME
 
     tools = [
         adapter._get_tool_build_func(name, "code-agent")
@@ -204,7 +212,11 @@ def test_code_adapter_builds_configured_multimodal_tools(monkeypatch):
         "video_understanding",
         "audio_transcription",
     ]
-    assert video_tool.card.stateless is True
+    video_tool = tools[2]
+    assert isinstance(video_tool, VideoUnderstandingTool)
+    assert video_tool.card.stateless is False
+    assert video_tool.card.id == "video_understanding_code-agent"
+    assert video_tool.video_model_config == _VIDEO_RUNTIME
 
 
 def test_code_adapter_skips_multimodal_tools_without_model_config():
@@ -321,11 +333,9 @@ async def test_code_spec_audio_and_video_tools_invoke_shared_implementations(mon
     build_client.assert_called_once_with(adapter._audio_model_config)
     assert transcription.call_args.kwargs["model"] == "whisper-1"
 
-    monkeypatch.setattr(video_tools, "get_config", lambda: {})
-    monkeypatch.setattr(video_tools, "apply_video_model_config_from_yaml", lambda _config: None)
-    monkeypatch.setenv("VIDEO_API_KEY", "test-key")
-    monkeypatch.setenv("VIDEO_API_BASE", "https://video.example/v1")
-    monkeypatch.setenv("VIDEO_MODEL_NAME", "glm-4.6v")
+    monkeypatch.setenv("VIDEO_API_KEY", "wrong-tenant-key")
+    monkeypatch.setenv("VIDEO_API_BASE", "https://wrong.example/v1")
+    monkeypatch.setenv("VIDEO_MODEL_NAME", "wrong-model")
     response = SimpleNamespace(
         ok=True, json=lambda: {"choices": [{"message": {"content": "test video answer"}}]},
     )
@@ -333,12 +343,14 @@ async def test_code_spec_audio_and_video_tools_invoke_shared_implementations(mon
     monkeypatch.setattr(video_tools, "_http_post", post)
 
     result = await tools["video_understanding"].invoke({
-        "inputs": {"query": "Describe this video", "video_path": "https://media.example/video.mp4"},
+        "query": "Describe this video",
+        "video_path": "https://media.example/video.mp4",
     })
 
     assert result == "test video answer"
     assert post.call_args.args == ("https://video.example/v1/chat/completions",)
     assert post.call_args.kwargs["json"]["model"] == "glm-4.6v"
+    assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer test-key"
 
 
 def test_code_vision_reload_rolls_back_partial_registration(monkeypatch):
@@ -385,15 +397,6 @@ def test_code_vision_reload_rolls_back_partial_registration(monkeypatch):
 
 
 def test_code_multimodal_reload_updates_ability_and_spec_context(monkeypatch):
-    video_tool = SimpleNamespace(
-        card=SimpleNamespace(
-            name="video_understanding",
-            id="video_understanding",
-            stateless=False,
-        )
-    )
-    monkeypatch.setattr(interface_deep, "video_understanding", video_tool)
-
     adapter = JiuwenSwarmCodeAdapter()
     adapter._config_base_cache = {
         "modes": {
@@ -416,7 +419,7 @@ def test_code_multimodal_reload_updates_ability_and_spec_context(monkeypatch):
         api_key="test-key",
         base_url="https://audio.example/v1",
     )
-    adapter._video_model_config = True
+    adapter._video_model_config = _VIDEO_RUNTIME
     adapter._tool_cards = []
     ability_manager = _AbilityManager()
     spec_card = SimpleNamespace(name="web_fetch_webpage")
@@ -465,7 +468,7 @@ def test_code_multimodal_reload_updates_ability_and_spec_context(monkeypatch):
     adapter._video_model_config = False
     adapter._sync_multimodal_tools_for_runtime()
 
-    assert registered == ["video_understanding"]  # Shared registry entry stays available.
+    assert registered == []
     assert adapter._tool_cards == []
     assert ability_manager.cards == {}
     assert adapter._code_build_context.artifacts.tools == []

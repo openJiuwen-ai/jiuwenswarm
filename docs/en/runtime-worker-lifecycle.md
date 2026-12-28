@@ -30,7 +30,7 @@ Front prepares control-plane configuration reads first. The Web application dism
 
 After connection, users can open Add model and fill a draft while the existing model list and vendor catalog load. Saving still waits for both to preserve validation, identity, and conflict checks. Background results retain entered fields; initialization failures allow retrying or canceling the draft.
 
-Worker IPC uses v3. The Supervisor validates the HELLO protocol, process birth identity, build identity, and data directory before granting startup permission; old-protocol Workers are not reused directly. Protocol v2 and newer require a verifiable creation timestamp or process start counter. Safe SDK imports can start earlier, while configuration migration, Runtime resource construction, and execution remain gated by startup permission.
+Worker IPC uses v3. The Supervisor validates the HELLO protocol, process birth identity, build identity, and data directory before granting startup permission; old-protocol Workers are not reused directly. Protocol v2 and newer require a verifiable creation timestamp or process start counter. The Worker can preload the SDK after validating its parent launch identity. Configuration migration, Runtime resource construction, and execution still require startup permission.
 
 Bounded `runtime_prewarm` is enabled by default for one configured profile. It creates no Session and sends no model request. Defaults are a 1-second idle delay, two attempts, and budgets of 10 seconds wall time, 5 seconds process CPU, and 256 MB RSS growth. Foreground activity prevents subsequent background steps. Synchronous imports cannot be forcibly preempted; CPU/RSS budgets are observations that stop subsequent work. Set `runtime_prewarm.enabled: false` to disable prewarm. Measure true cold starts with prewarm disabled and report them separately from product-default results.
 
@@ -84,12 +84,15 @@ A service manager controlling `jiuwenswarm-agentserver` directly must still dist
 python -m jiuwenswarm.server.supervisor.shutdown --shutdown-worker --timeout 30
 ```
 
-On Windows, Ctrl+C can also reach a Worker sharing the console. The Worker converts the signal into
-one task cancellation and waits for Runtime, background tasks, and in-flight IPC I/O cleanup before
-exiting. Repeated Ctrl+C does not interrupt cleanup already in progress. The launcher may return 130
-for user interruption; complete Worker shutdown still requires no cleanup errors and observed process
-exit. Ordinary Front disconnection continues to preserve a resident Worker, and OS termination cannot
-guarantee cleanup.
+On Windows, the Front starts its resident Worker in a separate process group. On Ctrl+C, the
+application stops the Front first and then asks the Worker over IPC to clean up the Runtime and its
+background tasks. A Worker that receives an interrupt directly converts it into a single task
+cancellation. The launcher returns 130 when a user interruption completes cleanup. A successful
+shutdown still requires the Worker's acknowledgement and observed process exit.
+
+On Windows, `jiuwenswarm-start all/app/dev` allows up to 135 seconds for the Worker to shut down
+while already-admitted local memory requests finish. The launcher still checks for a successful
+acknowledgement, actual process exit, and release of the IPC lifetime lock.
 
 If first-time Runtime preparation exceeds the default 30-second shutdown budget, the Worker reports incomplete shutdown and exits nonzero. An absent process alone does not establish successful graceful cleanup.
 
@@ -147,9 +150,9 @@ A recovery stream that ends before emitting an admission event fails explicitly 
 
 ## Worker output logs and incident evidence
 
-For both resident and `front_loopback` Workers, stdout inherits the launching process's output, while stderr is appended directly to a separate `runtime-worker-<UUID>[-<owner>].stderr.log` for each launch. Set `JIUWEN_WORKER_LOG_DIR` before starting the application or Supervisor to select its directory. If unset or empty, logs use `worker-logs` under the parent of the current Worker's socket path. A custom socket path therefore changes the default log directory; `front_loopback` also uses the supplied socket path to select this default. This setting does not change the IPC endpoint.
+For both resident and `front_loopback` Workers, stdout inherits the launching process's output. Each launch appends stderr directly to a separate `runtime-worker-<UUID>[-<owner>].stderr.log`. Stderr, the latest error log, and Supervisor snapshots default to `<data directory>/logs/worker/` and follow `logging.unified_dir` and `logging.worker.dir`. Historical output can still be read from `worker-logs/` beside the previous IPC path.
 
-Use an absolute path for `JIUWEN_WORKER_LOG_DIR` where possible. Relative paths are resolved against the Supervisor's current working directory.
+A nonempty `JIUWEN_WORKER_LOG_DIR` takes precedence for these diagnostic files. Relative paths in that variable resolve against the Supervisor's current working directory. The IPC endpoint is configured independently.
 
 The Supervisor does not read and relabel individual Worker output lines or create a separate stdout log file. Stderr can contain ordinary INFO records. Diagnose failures using the original log levels, exception tracebacks, and process exit code.
 
@@ -159,9 +162,9 @@ Workers using the same log directory share this fixed diagnostic file: starting 
 
 The Worker records top-level exceptions, HELLO failures, and ERROR logs, including unhandled asyncio task exceptions. HELLO failure diagnostics are persisted before closing IPC so that the parent can read them when cleanup starts; ordinary ERROR logs retain background writing. Diagnostic write failures do not replace the original exception. When Worker startup fails, the Supervisor reports the diagnostic path and at most the final 16 KiB while reaping the child. Missing or unreadable diagnostics report their unavailability. Ordinary stderr remains in its original file.
 
-Worker stderr reuses the application logging limits: rotate at 20 MiB and retain at most 20 archives. A Worker-owned background thread checks every five seconds, copies the output into archives, and truncates the original file without replacing its descriptor. A resident Worker continues rotation after its Front exits. Archives are named `runtime-worker-<UUID>[-<owner>].stderr_<UTC-date>_<UTC-time>_<nanoseconds>.log`, with a strictly increasing per-Worker suffix and each at most 20 MiB. Chunk boundaries preserve complete UTF-8 characters. Bursts spanning multiple chunks produce multiple archives. Older output is dropped beyond the full archive budget, retaining at most the most recent 400 MiB. The active file can temporarily exceed the threshold between checks.
+Stderr uses the `max_bytes` and `backup_count` of the service that owns its output directory. Use `logging.worker` for the Worker log directory or a dedicated stderr path. The global defaults are 20 MiB and 20 archives. See [log directory ownership](Logs.md#53-changing-where-logs-are-stored). The stderr threshold has a four-byte minimum to preserve complete UTF-8 characters. `backup_count: 0` disables the rotation and retention thread. The Worker's background thread checks every five seconds, copies the output into archives, and truncates the original file without replacing its descriptor. A resident Worker continues rotation after its Front exits. Archive names use the machine's local time at rotation in `runtime-worker-<UUID>[-<owner>].stderr_<local-date>_<local-time>_<nanoseconds>.log`. Each Worker's archives are ordered by their strictly increasing nanosecond suffix. Larger bursts produce multiple archives. The retention budget is the threshold multiplied by the archive count, up to 400 MiB with the defaults. The active file can temporarily exceed the threshold between checks.
 
-The Worker maintenance thread cleans up historical files on its first run and every 60 seconds. Front startup does not wait for a directory scan:
+The Worker maintenance thread cleans up historical files on its first run and every 60 seconds. With the factory rotation settings, the retention budgets are as follows.
 
 - Worker outputs confirmed closed and their completed archives share a limit of the newest 20 eligible files and 400 MiB.
 - `supervisor-<PID>-<timestamp>.txt` snapshots separately retain the newest 20 files and at most 400 MiB.
@@ -169,10 +172,14 @@ The Worker maintenance thread cleans up historical files on its first run and ev
 - New Linux/macOS base filenames include an ownership token. Linux derives it from the kernel boot UUID, PID/user namespaces, namespace init start time, and effective UID; macOS uses the kernel boot-session UUID and effective UID. POSIX cleanup requires a matching local token and a complete local handle scan before deleting a base log or temporary archive. It retains foreign tokens, legacy files without tokens, and files whose ownership cannot be established, including logs from previous boots or namespaces; these files remain outside the cleanup budget. A local scan or an old modification time cannot prove that a remote Pod has closed its file. Completed archives remain eligible regardless of their token.
 - Files modified within the last 60 seconds are temporarily protected. Windows probes file delete sharing to protect inherited stderr handles without enumerating system processes. POSIX matches numeric real, effective, and saved UIDs before inspecting open files, so unresolved usernames and inaccessible files in other users' processes do not block cleanup. If process ownership or handles remain inaccessible, or the scan exceeds two seconds, base logs are retained with a warning; a partial scan is never treated as proof of closure. Completed archives can still be pruned. Archives that cannot be deleted while open in a viewer are retried later without blocking active-file rotation.
 
-Copy/truncate follows the application logger's existing policy; writes concurrent with the interval between the copied snapshot and truncation can be lost. Maintenance runs outside the business event loop, failures produce warnings, and shutdown waits at most 0.2 seconds for the maintenance thread. When a configured stderr file cannot be validated at startup, rotation stays disabled and emits a warning; missing parent configuration remains an expected silent skip. Limits reuse `_LOG_FILE_MAX_BYTES` and `_LOG_FILE_BACKUP_COUNT` in `common/utils.py`; no `config.yaml` option is added.
+Stderr writes go directly to the inherited descriptor. Output written between copying the archive and truncating the active file can be lost. Maintenance runs outside the business event loop, failures produce warnings, and shutdown waits at most 0.2 seconds for the maintenance thread. When a configured stderr file cannot be validated at startup, rotation stays disabled and emits a warning.
 
-Real Workers also write fatal and stalled-loop Python stacks to `get_agent_logs_dir()/runtime_diagnostics/worker-<pid>-<time>.fault.log`, separate from stderr. Eight files are retained; healthy heartbeats truncate the current stall log above 5 MiB, with a fatal stack potentially appending more data. These are not native OS minidumps and cannot replace native access-violation stack analysis.
+At startup, a real Worker creates `get_worker_logs_dir()/worker-<pid>-<time>.fault.log`. On fatal errors and some handled native exceptions on Windows, `faulthandler` records only the Python stack of the faulting thread. If the Worker cannot open the fault log, it uses stderr and still records only that thread. Startup cleanup keeps the eight most recent fault logs and removes each expired log with its backup.
 
-The Worker process owns the fault file. Repeated enabling does not reopen it. Normal exit disables diagnostic timers and handlers before closing the file; failed enabling also releases any opened file.
+A dedicated thread checks the current file every five seconds by default. Only when the file exceeds 5 MiB does the thread save the last 5 MiB to `worker-<pid>-<time>.fault.log.1`, replacing the previous backup. It then truncates the current file in place. If archiving fails or the thread detects a write during the copy, it keeps the current file intact and retries on the next check. The file can exceed the threshold between checks or during retries.
+
+Heartbeat processing performs no fault log I/O. Maintenance never requests a stack dump. Analyzing native access violations still requires evidence such as an OS minidump. For business-loop stalls, check `worker_stall_context` in the Supervisor diagnostic snapshot for the stack reported by the Worker heartbeat.
+
+The Worker process owns the fault file. Repeated enabling does not reopen it. On normal exit the Worker disables the fault handler, signals the maintenance thread to stop, and closes the file. Failed startup also releases any opened file.
 
 Supervisor incidents include observation time, Worker instance, available exit code, RSS, thread count and available system memory. No command lines, model inputs or queued business payloads are collected. Evidence failures do not block recovery; these improvements do not prove the underlying heartbeat or crash cause is fixed.

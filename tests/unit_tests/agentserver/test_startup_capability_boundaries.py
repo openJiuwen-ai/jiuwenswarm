@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from jiuwenswarm.common import config as config_module
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.server.worker import execution_requests as server_module
@@ -16,19 +17,24 @@ from jiuwenswarm.runtime.execution_telemetry import sdk_entry_sink
 
 
 @pytest.mark.parametrize("platform,mode,kind,enabled,wait", [
-    ("win32", "internal", "jiuwenbox", True, False),
+    ("win32", "internal", "jiuwenbox", True, True),
+    ("win32", "internal", "jiuwenbox", False, False),
+    ("darwin", "internal", "jiuwenbox", True, False),
     ("linux", None, "jiuwenbox", False, False),
     ("linux", "external", "jiuwenbox", True, False),
     ("linux", "internal", "adx-environment", True, False),
-    ("linux", "internal", "jiuwenbox", False, True),
+    ("linux", "internal", "jiuwenbox", False, False),
     ("linux", "internal", "jiuwenbox", True, True),
+    ("linux", "internal", "jiuwenbox", None, True),
 ])
 def test_chat_waits_only_for_trusted_internal_bootstrap(monkeypatch, platform, mode, kind, enabled, wait):
     monkeypatch.setattr(server_module.sys, "platform", platform)
-    monkeypatch.setattr(server_module, "get_sandbox_startup_mode_explicit", lambda: mode)
-    monkeypatch.setattr(server_module, "get_sandbox_endpoint", lambda: {"type": kind})
+    sandbox = {"startup_mode": mode, "type": kind}
+    if enabled is not None:
+        sandbox["enabled"] = enabled
+    monkeypatch.setattr(config_module, "get_config", lambda: {"sandbox": sandbox})
     # Caller parameters never bypass a trusted configured Sandbox.
-    request = SimpleNamespace(req_method=ReqMethod.CHAT_SEND, params={"sandbox": enabled})
+    request = SimpleNamespace(req_method=ReqMethod.CHAT_SEND, params={"sandbox": not enabled})
     assert AgentWebSocketServer._request_requires_sandbox_bootstrap(request) is wait
 
 
@@ -38,7 +44,7 @@ def test_unknown_sandbox_configuration_preserves_barrier(monkeypatch):
     def failed():
         raise OSError("unreadable config")
 
-    monkeypatch.setattr(server_module, "get_sandbox_startup_mode_explicit", failed)
+    monkeypatch.setattr(config_module, "get_config", failed)
     assert AgentWebSocketServer._request_requires_sandbox_bootstrap(SimpleNamespace(req_method=ReqMethod.CHAT_SEND))
     assert not AgentWebSocketServer._request_requires_sandbox_bootstrap(SimpleNamespace(req_method=ReqMethod.SESSION_LIST))
 

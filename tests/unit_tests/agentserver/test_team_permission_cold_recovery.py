@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -78,7 +79,7 @@ async def partial_checkpoint(request, monkeypatch, sqlite_checkpoint):
     child.update_state({
         INTERRUPTION_KEY: ToolInterruptionState(ai_message=assistant, iteration=1, interrupted_tools=entries),
     })
-    await context_snapshot.save_context_snapshot(
+    await context_snapshot.commit_context(
         context_engine=engine, session=child, consumed_request_ids={"original"},
     )
     if case == "steps":
@@ -127,8 +128,8 @@ async def partial_checkpoint(request, monkeypatch, sqlite_checkpoint):
 async def _assert_cleaned(harness):
     values = await harness.read()
     assert values.get(INTERRUPTION_KEY) is None
-    saved = context_snapshot.load_checkpoint_snapshot(harness.session_id, values[recovery.SNAPSHOT_KEY])
-    before = context_snapshot.load_checkpoint_snapshot(harness.session_id, harness.original[recovery.SNAPSHOT_KEY])
+    saved = context_snapshot.load_checkpoint_snapshot(harness.session_id, values[recovery.SNAPSHOT_KEY], values["context"])
+    before = context_snapshot.load_checkpoint_snapshot(harness.session_id, harness.original[recovery.SNAPSHOT_KEY], harness.original["context"])
     assert before is not None and saved is not None
     assert saved.cursor == before.cursor
     assert saved.covered_requests == before.covered_requests
@@ -175,14 +176,15 @@ async def test_cold_start_preserves_delivered_answer(partial_checkpoint):
 @pytest.mark.asyncio
 async def test_cold_start_checks_ownership_at_commit(partial_checkpoint, monkeypatch):
     harness = partial_checkpoint
-    prepare_snapshot = context_snapshot.prepare_context_snapshot
+    prepare_snapshot = context_snapshot.prepare_history_boundary
 
-    async def lose_owner(**kwargs):
-        states = await prepare_snapshot(**kwargs)
-        harness.manager.bind_generation(harness.session_id, 2)
-        return states
+    @asynccontextmanager
+    async def lose_owner(*args, **kwargs):
+        async with prepare_snapshot(*args, **kwargs):
+            harness.manager.bind_generation(harness.session_id, 2)
+            yield
 
-    monkeypatch.setattr(context_snapshot, "prepare_context_snapshot", lose_owner)
+    monkeypatch.setattr(context_snapshot, "prepare_history_boundary", lose_owner)
     with pytest.raises(ValueError, match="session_changed"):
         await harness.prepare()
     assert await harness.read() == harness.original

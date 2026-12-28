@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -32,8 +33,9 @@ from openjiuwen.core.session.agent import create_agent_session
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 from openjiuwen.harness import create_deep_agent
-from openjiuwen.harness.rails import AskUserRail, SkillUseRail
+from openjiuwen.harness.rails import AskUserRail, SkillUseRail, TaskPlanningRail
 from openjiuwen.harness.schema.config import SubAgentConfig
+from openjiuwen.harness.tools.todo import TodoWriteTool
 from openjiuwen.symphony import OrchestrationConfig, OrchestrationService, SymphonyGraphEngine
 
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
@@ -597,6 +599,106 @@ async def test_node_failure_blocks_its_branch_only(tmp_path, monkeypatch, proble
     assert not any(receipt.exists() for receipt in receipts.values())
     if problem == "timeout":
         assert stopped.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write_error", [False, True])
+async def test_submit_finishes_only_its_own_todo_before_completed_and_in_history(tmp_path, monkeypatch, write_error):
+    if write_error:
+        invoke = TodoWriteTool.invoke
+
+        async def fail_completion(tool, inputs, **kwargs):
+            if inputs.get("revision"):
+                raise OSError("storage unavailable")
+            return await invoke(tool, inputs, **kwargs)
+
+        monkeypatch.setattr(TodoWriteTool, "invoke", fail_completion)
+
+    graph = _plan({name: _node(name, "report") for name in ("submit", "answer")})
+    todos = [{"id": str(i), "content": f"Step {i}", "status": "completed"} for i in range(4)]
+    todos.append({"id": "write_report", "content": "Write the report", "status": "in_progress"})
+    completed = [*todos[:-1], {**todos[-1], "status": "completed"}]
+
+    async def reply(messages, _tools):
+        queries = [msg.content for msg in messages if isinstance(msg, UserMessage)]
+        query = next(text for text in queries if text.startswith(("Complete the assigned task", "Write both reports")))
+        results = _tool_results(messages)
+        if query.startswith("Complete the assigned task"):
+            task = json.loads(query.split("\n\n", 1)[1])["task"]
+            if "list" not in results:
+                return _reply("", ("list", "todo_write", {"todos": todos}))
+            if task == "answer":
+                return _reply('{"outputs":{"report":"text"}}')
+            assert "submit" not in results
+            return _reply("", ("submit", task_tool_module.SUBMIT_OUTPUTS_TOOL, {"outputs": {"report": "file"}}))
+        if "compose" not in results:
+            return _reply("", ("compose", "symphony_compose_graph", {"query": query, "type": "expert"}))
+        if "dispatch-submit" not in results:
+            return _reply("", _task_call("submit"), _task_call("answer"))
+        assert json.loads(results["dispatch-submit"])["outputs"] == {"report": "file"}
+        assert json.loads(results["dispatch-answer"])["outputs"] == {"report": "text"}
+        return _reply("Delivered")
+
+    agent = _chat_agent(tmp_path, monkeypatch, graph, reply, extra_rails=[TaskPlanningRail()])
+    chat = _chat_input("Write both reports")
+    events = [
+        JiuWenSwarmDeepAdapter.parse_stream_chunk(event)
+        async for event in agent.stream(chat) if event.type in {"subagent_updated", "subagent_activity"}
+    ]
+    flush_history_writes()
+    terminals = [event for event in events if event.get("turn_outcome") == "completed"]
+    assert sorted(event["task_description"] for event in terminals) == ["answer", "submit"]
+    for terminal in terminals:
+        child = terminal["subagent_id"]
+        submitted = terminal["task_description"] == "submit"
+        expected = [todos, completed] if submitted and not write_error else [todos]
+        activities = [event for event in events if event["subagent_id"] == child]
+        assert activities[-1] == terminal
+        assert [item["todo_snapshot"] for item in activities if "todo_snapshot" in item] == expected
+        records = load_history_records(chat["conversation_id"], subagent_id=child)
+        replay = [record["subagent_activity"] for record in records if "subagent_activity" in record]
+        assert [item["todo_snapshot"] for item in replay if "todo_snapshot" in item] == expected
+        [path] = tmp_path.rglob(f"{child}/todo.json")
+        assert json.loads(path.read_text(encoding="utf-8"))[-1]["status"] == expected[-1][-1]["status"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["missing", "completed", "pending", "cancelled", "multiple"])
+async def test_completion_requires_one_active_item(state):
+    tool = AsyncMock(spec=TodoWriteTool)
+    items = [{"id": "last", "status": state}]
+    if state == "multiple":
+        items = [{"id": name, "status": "in_progress"} for name in ("first", "last")]
+    tool.load_snapshot.return_value = None if state == "missing" else {"todos": items}
+    session = SimpleNamespace(get_session_id=lambda: "child")
+    assert await task_tool_module._complete_active_todo(tool, session) is None
+    tool.invoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflict", ["other_item", "cancelled", "replaced", "repeated"])
+async def test_todo_conflict_retries_only_the_original_active_item(conflict):
+    session = SimpleNamespace(get_session_id=lambda: "child")
+    active = {"id": "report", "content": "Report", "status": "in_progress"}
+    current = dict(active)
+    if conflict == "cancelled":
+        current["status"] = "cancelled"
+    if conflict == "replaced":
+        current["content"] = "New work"
+    pending = {"id": "next", "content": "Next", "status": "pending"}
+    cancelled = {"id": "skip", "content": "Skip", "status": "cancelled"}
+    latest = {"conflict": True, "revision": "v2", "todos": [current, pending, cancelled]}
+    expected = [{**active, "status": "completed"}, pending, cancelled]
+    tool = AsyncMock(spec=TodoWriteTool)
+    tool.load_snapshot.return_value = {"revision": "v1", "todos": [active]}
+    tool.invoke.side_effect = [latest, latest if conflict == "repeated" else {"todos": expected}]
+    result = await task_tool_module._complete_active_todo(tool, session)
+    if conflict in {"cancelled", "replaced"}:
+        tool.invoke.assert_awaited_once()
+    else:
+        assert tool.invoke.await_count == 2
+        tool.invoke.assert_awaited_with({"revision": "v2", "todos": expected}, session=session)
+    assert result == (expected if conflict == "other_item" else None)
 
 
 @pytest.mark.asyncio

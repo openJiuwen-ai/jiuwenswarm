@@ -179,9 +179,7 @@ class RsiManagement:
             RsiHarnessActivationStore,
             resolve_native_harness_baseline,
         )
-        from jiuwenswarm.common.utils import (
-            get_user_workspace_dir as current_workspace_dir,
-        )
+        from jiuwenswarm.common.paths import get_user_workspace_dir as current_workspace_dir
         requested_id = str(
             (params or {}).get("package_id") or ""
         ).strip()

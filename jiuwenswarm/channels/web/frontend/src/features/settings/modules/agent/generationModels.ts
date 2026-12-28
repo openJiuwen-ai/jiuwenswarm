@@ -38,6 +38,7 @@ export const MINIMAX_PROTOCOL = 'minimax';
 export const MODELARK_PROTOCOL = 'modelark';
 export const DASHSCOPE_PROTOCOL = 'dashscope';
 export const VLLM_OMNI_PROTOCOL = 'vllm-omni';
+export const OPENAI_PROTOCOL = 'openai';
 
 const DASHSCOPE_API_BASE = 'https://dashscope.aliyuncs.com/api/v1';
 
@@ -107,6 +108,16 @@ const VLLM_OMNI_MODELS: Record<GenerationSlot, readonly string[]> = {
   visual_gen: ['Qwen/Qwen-Image-2512', 'black-forest-labs/FLUX.2-dev'],
   music_gen: ['MiniMaxAI/MiniMax-Music3', 'm-a-p/YuE2-3B'],
 };
+
+// 仅收录 gpt-image-2 及更新版本（gpt-image-1 / 1.5 与 dall-e-* 已下线或即将下线，不纳入联想）。
+// 仅在自定义地址（all=true）的 visual_gen 候选里提供，避免混入 OpenRouter 预设（OpenRouter 使用 openai/* 前缀）。
+const OPENAI_IMAGE_MODELS: readonly GenerationModel[] = [
+  'gpt-image-2',
+  'gpt-image-2.6-sunburst',
+  'gpt-image-2.6-flare',
+  'gpt-image-2.5-sunburst',
+  'gpt-image-2.5-flare',
+].map((model) => ({ model, protocol: OPENAI_PROTOCOL }));
 
 function openRouterModelProtocol(modelId: string): string {
   const slash = modelId.indexOf('/');
@@ -240,7 +251,9 @@ export function generationVendor(vendorKey: string | undefined, apiBase: string)
 /** vendor 为 undefined 且 all=true（自定义地址）时，给出全部厂商的模型作为候选。 */
 export function catalogModels(slot: GenerationSlot, vendor: GenerationVendor | undefined, all = false): GenerationModel[] {
   if (vendor) return [...CATALOG[vendor][slot]];
-  return all ? Object.values(CATALOG).flatMap((byslot) => byslot[slot]) : [];
+  if (!all) return [];
+  const customOpenAI = slot === 'visual_gen' ? OPENAI_IMAGE_MODELS : [];
+  return [...customOpenAI, ...Object.values(CATALOG).flatMap((byslot) => byslot[slot])];
 }
 
 export function catalogProtocols(slot: GenerationSlot, vendor: GenerationVendor | undefined, all: boolean): string[] {

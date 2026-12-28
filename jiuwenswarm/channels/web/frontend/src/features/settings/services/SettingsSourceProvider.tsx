@@ -10,6 +10,10 @@ import { useSettingsConfig } from './useSettingsConfig';
 import { applyBrowserDisplaySettings, browserDisplayRevision } from '../../desktopBrowserDisplay';
 import { usePersonalContextStore } from '../../../stores/personalContextStore';
 import { parseContextCapacity } from '../modules/personalContext/capacitySetting';
+import {
+  maintenanceSettingValues,
+  parseMaintenanceUpdate,
+} from '../modules/personalContext/maintenanceSettings';
 import { PersonalContextVisionSettings, personalContextVisionModelOptions } from './personalContextVisionSettings';
 import { useSessionStore } from '../../../stores/sessionStore';
 
@@ -332,16 +336,29 @@ function PersonalContextSourceProvider({ children }: { children: ReactNode }) {
   const config = usePersonalContextStore((state) => state.config);
   const pending = usePersonalContextStore((state) => state.pendingWrites);
   const setMaxContextSize = usePersonalContextStore((state) => state.setMaxContextSize);
+  const setKnowledgeMaintenance = usePersonalContextStore((state) => state.setKnowledgeMaintenance);
+  const setAgentUseEnabled = usePersonalContextStore((state) => state.setAgentUseEnabled);
   const save = useCallback(async (updates: Record<string, SettingValue>) => {
+    if (Object.hasOwn(updates, 'agent_use_enabled')) {
+      await setAgentUseEnabled(updates.agent_use_enabled === true);
+      return;
+    }
+    const maintenance = parseMaintenanceUpdate(updates);
+    if (maintenance === null) throw new Error(t('personalContext.maintenance.invalidSettings'));
+    if (maintenance !== undefined) return setKnowledgeMaintenance(maintenance);
     if (!Object.hasOwn(updates, 'max_context_size_mb')) return store.save(updates);
     const size = parseContextCapacity(updates.max_context_size_mb);
     if (Object.keys(updates).length !== 1 || size === null) {
       throw new Error(t('settingsPanel.fields.max_context_size_mb.invalid'));
     }
     await setMaxContextSize(size);
-  }, [setMaxContextSize, store, t]);
+  }, [setAgentUseEnabled, setMaxContextSize, setKnowledgeMaintenance, store, t]);
   const controller = useMemo<SettingsSourceController>(() => ({
-    values: { ...state.values, ...state.pending, max_context_size_mb: config.max_context_size_mb ?? 50 },
+    values: {
+      ...state.values, ...state.pending, ...maintenanceSettingValues(config),
+      max_context_size_mb: config.max_context_size_mb ?? 50,
+      agent_use_enabled: config.agent_use_enabled,
+    },
     savingKeys: new Set([
       ...Object.keys(pending).filter((key) => pending[key]),
       ...(state.loading ? ['vision_model_ref'] : Object.keys(state.pending)),
@@ -364,8 +381,69 @@ function PersonalContextSourceProvider({ children }: { children: ReactNode }) {
         + (state.feedback.unconfirmed ? ` ${t('personalContext.vision.unconfirmed')}` : ''),
       error: state.feedback.state === 'error',
     } : undefined,
-  }), [config.max_context_size_mb, models, pending, save, state, t]);
+  }), [config, models, pending, save, state, t]);
   return <SettingsSourceContext.Provider value={controller}>{children}</SettingsSourceContext.Provider>;
+}
+
+function ModelResponseLanguageSourceProvider({ children }: { children: ReactNode }) {
+  const { request, saveQueue, isConnected } = useSettingsServices();
+  const [language, setLanguage] = useState('auto');
+  const [visible, setVisible] = useState(false);
+  const [savingKeys, setSavingKeys] = useState<ReadonlySet<string>>(() => new Set());
+
+  useEffect(() => {
+    if (!isConnected) {
+      setVisible(false);
+      return;
+    }
+    let cancelled = false;
+    void request<Record<string, unknown>>('locale.get_conf', {}).then((payload) => {
+      if (cancelled) return;
+      const value = payload?.model_response_language;
+      if (value !== 'auto' && value !== 'zh' && value !== 'en') {
+        setVisible(false);
+        return;
+      }
+      setLanguage(value);
+      setVisible(true);
+    }).catch(() => {
+      if (!cancelled) setVisible(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isConnected, request]);
+
+  const save = useCallback(async (updates: Record<string, SettingValue>, operation: string) => {
+    if (Object.keys(updates).length !== 1 || typeof updates.model_response_language !== 'string') {
+      throw new Error('Model response language source only accepts model_response_language');
+    }
+    const next = updates.model_response_language;
+    if (next !== 'auto' && next !== 'zh' && next !== 'en') {
+      throw new Error(`Unsupported model response language: ${next}`);
+    }
+    const previous = language;
+    setLanguage(next);
+    setSavingKeys(new Set(['model_response_language']));
+    try {
+      return await saveQueue.enqueue(operation, () => request('locale.set_conf', { model_response_language: next }));
+    } catch (saveError) {
+      setLanguage(previous);
+      throw saveError;
+    } finally {
+      setSavingKeys(new Set());
+    }
+  }, [language, request, saveQueue]);
+  const patchLocal = useCallback((updates: Record<string, unknown>) => {
+    const next = updates.model_response_language;
+    if (next === 'auto' || next === 'zh' || next === 'en') setLanguage(next);
+  }, []);
+  const value = useMemo<SettingsSourceController>(
+    () => ({ values: { model_response_language: language }, savingKeys, save, patchLocal }),
+    [language, patchLocal, save, savingKeys],
+  );
+  if (!visible) return null;
+  return <SettingsSourceContext.Provider value={value}>{children}</SettingsSourceContext.Provider>;
 }
 
 export function SettingsSourceProvider({ source, children }: { source?: SettingsSource; children: ReactNode }) {
@@ -374,5 +452,6 @@ export function SettingsSourceProvider({ source, children }: { source?: Settings
   if (source === 'locale') return <LocaleSourceProvider>{children}</LocaleSourceProvider>;
   if (source === 'multimodal') return <MultimodalSourceProvider>{children}</MultimodalSourceProvider>;
   if (source === 'personalContext') return <PersonalContextSourceProvider>{children}</PersonalContextSourceProvider>;
+  if (source === 'modelResponseLanguage') return <ModelResponseLanguageSourceProvider>{children}</ModelResponseLanguageSourceProvider>;
   return children;
 }

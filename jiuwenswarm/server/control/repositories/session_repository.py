@@ -24,6 +24,7 @@ from jiuwenswarm.server.control.responses import (
 from jiuwenswarm.server.runtime.session.session_history import load_history_records
 from jiuwenswarm.server.runtime.session.session_info import to_session_info
 from jiuwenswarm.server.runtime.session.session_metadata import (
+    SessionPinReadError,
     SessionPinRejection,
     patch_session_metadata,
     get_all_sessions_metadata,
@@ -52,6 +53,9 @@ def _is_previewable(item: object) -> bool:
     content = item.get("content")
     has_content = isinstance(content, str) and bool(content.strip())
     if role == "user":
+        # 设计模式内部记录（design.*）不是用户可见对话，与网关适配器预览语义保持一致。
+        if str(item.get("event_type") or "").startswith("design."):
+            return False
         return has_content
     return item.get("event_type") in _PREVIEW_CHAT_EVENT_TYPES and has_content
 
@@ -127,7 +131,7 @@ def _load_list(request: AgentRequest) -> AgentResponse:
             )
         return build_error_response(request, str(exc), code="INTERNAL_ERROR")
     channel_id = str(request.channel_id or "").strip().lower()
-    session_infos = sessions if channel_id == "tui" else [to_session_info(item) for item in sessions]
+    session_infos = [to_session_info(item, for_tui=channel_id == "tui") for item in sessions]
     return _ok(
         request,
         {"sessions": session_infos, "total": total, "limit": limit, "offset": offset},
@@ -204,6 +208,10 @@ async def handle_pin(request: AgentRequest) -> AgentResponse:
         return build_error_response(request, "pinned must be boolean", code="BAD_REQUEST")
     try:
         result = await asyncio.to_thread(set_session_pinned, sid, raw_pinned)
+    except SessionPinReadError as exc:
+        return build_error_response(
+            request, str(exc), code="PIN_METADATA_UNREADABLE", extra={"detail_key": exc.detail_key},
+        )
     except SessionPinRejection as exc:
         # Pinning a cron session without job identity would make it vanish
         # from every sidebar list; surface the refusal as a client error.

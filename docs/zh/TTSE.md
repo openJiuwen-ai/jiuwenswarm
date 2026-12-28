@@ -1,6 +1,6 @@
 # TTSE 双轨自演进
 
-TTSE（Two-Track Self-Evolution）从对话轨迹归纳环境事实（FACT）与能力选择提示（TIP），注入系统 prompt。它与 [Skill 正文演进](Skill自演进.md) 相互独立：**不改 SKILL.md，也没有审批弹窗**。
+TTSE（Two-Track Self-Evolution）从对话轨迹归纳环境事实（FACT）与能力选择提示（TIP），注入系统 prompt。它与 [Skill 正文演进](Skill自演进.md) 相互独立：**不改 SKILL.md**。在线触发由 `react.ttse.review_interval` 控制，默认每 5 轮普通任务插入一次自检；模型判断有可复用的 FACT 或 TIP 时，当轮直接写入经验库，不询问用户。
 
 内置 TTSE 由 `react.ttse.enabled` 控制，仅在 agent/work 模式生效。随包模板 **默认关闭**：设 `enabled: true` 后挂载 `TTSERail`（依赖 agent-core 提供该 rail；缺失时 Host 侧降级跳过）。主 code 模式只通过会话中选择 TTSE 插件启用，不再由旧开关注入内置 Rail。
 
@@ -10,7 +10,8 @@ TTSE（Two-Track Self-Evolution）从对话轨迹归纳环境事实（FACT）与
 react:
   ttse:
     enabled: false          # 默认关闭；只控制 agent/work 的内置 TTSE
-    evolve_enabled: true    # 是否从轨迹归纳 FACT/TIP
+    evolve_enabled: true    # 是否归纳 FACT/TIP；命中后直接写库，不询问用户
+    review_interval: 5      # 每多少次普通任务插入一次自检
     inject_enabled: true    # 是否注入系统 prompt
     # Auto-dream（静默整理经验库，不劫持用户回合）
     dream_enabled: true     # 是否启用 Auto-dream

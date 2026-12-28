@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 import uuid
 
 import psutil
@@ -34,6 +34,29 @@ def exe_entry():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_uninstall_worker_cli_passes_pid_and_timeout(exe_entry, monkeypatch):
+    from jiuwenswarm.server.supervisor import shutdown
+
+    stop = AsyncMock(return_value={"ok": True})
+    monkeypatch.setattr(shutdown, "shutdown_resident_worker", stop)
+    monkeypatch.setattr(sys, "argv", [
+        "workswarm.exe", "--desktop-run-worker-lifecycle", "--shutdown-worker",
+        "--legacy-worker-pid", "1234", "--timeout", "30",
+    ])
+
+    assert exe_entry._dispatch() is None
+    stop.assert_awaited_once_with(legacy_worker_pid=1234, timeout=30.0)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows kernel API")
+def test_inaccessible_mutex_preserves_shared_settings(exe_entry, monkeypatch):
+    kernel = Mock()
+    kernel.OpenMutexW.return_value = None
+    monkeypatch.setattr(exe_entry.ctypes, "WinDLL", Mock(return_value=kernel))
+    monkeypatch.setattr(exe_entry.ctypes, "get_last_error", lambda: 5)
+    assert exe_entry._windows_app_running()
 
 
 def test_mixed_restore_arguments_cannot_dispatch_init(exe_entry, monkeypatch):
@@ -160,26 +183,34 @@ def test_main_keeps_mutex_until_process_exit_after_failure(exe_entry, monkeypatc
     assert events == ["acquire", "dispatch"]
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows uninstall helper")
+def test_uninstall_skips_shared_settings_while_another_instance_runs(exe_entry, monkeypatch):
+    reset = Mock()
+    remove = Mock(return_value=True)
+    monkeypatch.setitem(sys.modules, "jiuwenswarm.common.config", SimpleNamespace(reset_external_cli_agents_in_config=reset))
+    monkeypatch.setitem(sys.modules, "jiuwenswarm.channels.desktop.office_addins", SimpleNamespace(remove_all=remove))
+    monkeypatch.setitem(sys.modules, "jiuwenswarm.common.paths", SimpleNamespace(get_user_workspace_dir=lambda: "workspace"))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(exe_entry, "_ensure_stdio", Mock())
+    holder = Mock(return_value=True)
+    monkeypatch.setattr(exe_entry, "_windows_app_running", holder)
+
+    def run_cleanup():
+        for flag in ("--desktop-reset-external-cli-config", "--desktop-remove-office-addins"):
+            monkeypatch.setattr(sys, "argv", ["workswarm.exe", flag])
+            assert exe_entry._dispatch() == 0
+
+    run_cleanup()
+    reset.assert_not_called()
+    remove.assert_not_called()
+    holder.return_value = False
+    run_cleanup()
+    reset.assert_called_once_with()
+    remove.assert_called_once_with("workspace")
+
+
 @pytest.mark.skipif(os.name != "nt", reason="requires the Windows kernel API")
-def test_windows_mutex_lifetime_follows_last_holder_process(tmp_path):
-    from ctypes import wintypes
-    import ctypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    open_mutex = kernel32.OpenMutexW
-    open_mutex.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
-    open_mutex.restype = wintypes.HANDLE
-    close_handle = kernel32.CloseHandle
-    close_handle.argtypes = [wintypes.HANDLE]
-    close_handle.restype = wintypes.BOOL
-
-    def mutex_exists(name: str) -> bool:
-        handle = open_mutex(0x00100000, False, name)  # SYNCHRONIZE
-        if not handle:
-            return False
-        close_handle(handle)
-        return True
-
+def test_windows_mutex_lifetime_follows_last_holder_process(tmp_path, exe_entry, monkeypatch):
     def start_holder(ready_path: Path, names: tuple[str, str]):
         child_code = """
 import importlib.util
@@ -231,17 +262,18 @@ sys.stdin.read(1)
 
     suffix = uuid.uuid4().hex
     mutex_names = (f"JiuwenSwarm.Test.{suffix}", f"Global\\JiuwenSwarm.Test.{suffix}")
+    monkeypatch.setattr(exe_entry, "_WINDOWS_APP_MUTEX_NAMES", mutex_names)
     first = start_holder(tmp_path / "first.ready", mutex_names)
     second = start_holder(tmp_path / "second.ready", mutex_names)
 
     try:
-        assert all(mutex_exists(name) for name in mutex_names)
+        assert exe_entry._windows_app_running()
 
         stop_holder(first)
-        assert all(mutex_exists(name) for name in mutex_names)
+        assert exe_entry._windows_app_running()
 
         stop_holder(second)
-        assert not any(mutex_exists(name) for name in mutex_names)
+        assert not exe_entry._windows_app_running()
     finally:
         for process in (first, second):
             if process.poll() is None:

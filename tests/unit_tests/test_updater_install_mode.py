@@ -940,3 +940,106 @@ def test_linux_desktop_keeps_version_comparison(monkeypatch):
 
     assert status["state"] == "up_to_date"
     assert status["has_update"] is False
+
+
+def test_updater_reads_and_writes_gateway_config_file_when_present(monkeypatch, tmp_path):
+    import yaml
+
+    from jiuwenswarm.common import config as common_config
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    as_config = config_dir / "config.yaml"
+    gw_config = config_dir / "config-gateway.yaml"
+    as_config.write_text(
+        yaml.safe_dump({"updater": {"repo_owner": "stale-as", "repo_name": "stale-repo"}}),
+        encoding="utf-8",
+    )
+    gw_config.write_text(
+        yaml.safe_dump({
+            "updater": {
+                "enabled": True,
+                "desktop_release_api_type": "gitcode",
+                "repo_owner": "yushi-Icy",
+                "repo_name": "release-test",
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setenv("JIUWENSWARM_DESKTOP", "1")
+    monkeypatch.setattr(common_config, "CONFIG_YAML_PATH", as_config)
+    monkeypatch.setattr(common_config, "get_gateway_config_file", lambda: gw_config)
+
+    loaded = updater.UpdaterService._load_config()
+    assert loaded["repo_owner"] == "yushi-Icy"
+    assert loaded["repo_name"] == "release-test"
+    assert loaded["release_api_url"] == "https://api.gitcode.com/api/v5/repos/yushi-Icy/release-test/releases/latest"
+
+    common_config.update_updater_in_config({"repo_owner": "openJiuwen", "repo_name": "jiuwenswarm"})
+    saved_gw = yaml.safe_load(gw_config.read_text(encoding="utf-8"))
+    assert saved_gw["updater"]["repo_owner"] == "openJiuwen"
+    assert saved_gw["updater"]["repo_name"] == "jiuwenswarm"
+
+
+def test_update_updater_in_config_ignores_sibling_multimodal_transaction(monkeypatch, tmp_path):
+    import json
+    import yaml
+
+    from jiuwenswarm.common import config as common_config
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    as_config = config_dir / "config.yaml"
+    gw_config = config_dir / "config-gateway.yaml"
+    as_config.write_text(yaml.safe_dump({"models": {"defaults": []}}), encoding="utf-8")
+    gw_config.write_text(
+        yaml.safe_dump({"updater": {"repo_owner": "yushi-Icy", "repo_name": "release-test"}}),
+        encoding="utf-8",
+    )
+    # Place an in-flight AgentServer multimodal transaction file in the same config directory.
+    (config_dir / ".multimodal-transaction.json").write_text(
+        json.dumps({"old_yaml_hash": "deadbeef", "new_yaml_hash": "cafebabe"}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(common_config, "CONFIG_YAML_PATH", as_config)
+    monkeypatch.setattr(common_config, "get_gateway_config_file", lambda: gw_config)
+
+    common_config.update_updater_in_config({"repo_owner": "openJiuwen", "repo_name": "jiuwenswarm"})
+    saved_gw = yaml.safe_load(gw_config.read_text(encoding="utf-8"))
+    assert saved_gw["updater"]["repo_owner"] == "openJiuwen"
+    assert saved_gw["updater"]["repo_name"] == "jiuwenswarm"
+
+
+def test_updater_falls_back_to_legacy_config_when_gateway_config_lacks_updater(monkeypatch, tmp_path):
+    import yaml
+
+    from jiuwenswarm.common import config as common_config
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    as_config = config_dir / "config.yaml"
+    gw_config = config_dir / "config-gateway.yaml"
+    as_config.write_text(
+        yaml.safe_dump({
+            "updater": {
+                "enabled": True,
+                "desktop_release_api_type": "gitcode",
+                "repo_owner": "legacy-owner",
+                "repo_name": "legacy-repo",
+            },
+        }),
+        encoding="utf-8",
+    )
+    gw_config.write_text(yaml.safe_dump({"gateway": {}}), encoding="utf-8")
+
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setenv("JIUWENSWARM_DESKTOP", "1")
+    monkeypatch.setattr(common_config, "CONFIG_YAML_PATH", as_config)
+    monkeypatch.setattr(common_config, "get_gateway_config_file", lambda: gw_config)
+
+    loaded = updater.UpdaterService._load_config()
+    assert loaded["repo_owner"] == "legacy-owner"
+    assert loaded["repo_name"] == "legacy-repo"

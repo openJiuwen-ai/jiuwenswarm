@@ -4649,10 +4649,6 @@ def _identity_consistency_patch(graph: DesignerExecutionGraph) -> list[str]:
                 cfg["is_scene_master"] = False
                 cfg["scene_master_node_id"] = handoff_from
                 cfg.pop("prior_clip_node_id", None)
-                inputs = list(cfg.get("inputs") or [])
-                if handoff_from and handoff_from not in inputs:
-                    inputs.append(handoff_from)
-                cfg["inputs"] = inputs
                 notes.append(
                     f"{node.get('id')}: same-setting compose + prompt handoff from "
                     f"{handoff_from} ({setting_id})"

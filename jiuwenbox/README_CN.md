@@ -98,6 +98,11 @@ sudo env \
   ./.venv/bin/python -m uvicorn jiuwenbox.server.app:app --host 0.0.0.0 --port 9000 --log-level debug
 ```
 
+服务优先使用显式设置的 `JIUWENBOX_HOME`；未设置时继续使用当前用户可写的
+`~/.jiuwenbox`。隐式默认目录不可用时（例如容器使用动态非 root UID），
+回退到系统临时目录下当前 UID 专属的 `jiuwenbox-state-<UID>` 目录。显式配置
+不可用时仍报错。多 Worker 部署在 `workers/<index>` 下使用独立状态目录。
+
 ### Docker 启动
 
 构建镜像：
@@ -384,10 +389,11 @@ ls /tmp/jiuwenbox-logs
 
 #### 内置 Lite 策略
 
-`lite-policy.yaml` 是 OCP Lite 验证通道的内置策略：`enterprise-policy.yaml`
-的完整副本，仅 `name` 为 `server-lite`、顶层 `runtime: lite`、`network.mode: host`
-三处不同。host 模式下沙箱共享 Pod 网络，Lite 引擎不安装 egress/ingress
-防火墙规则（见[网络策略](#网络策略)），隔离依赖容器边界；`cgroup` 保持为空。
+`lite-policy.yaml` 是 OCP Lite 验证通道的内置策略，基于 `enterprise-policy.yaml`，
+设置了 `name: server-lite`、`runtime: lite` 和 `network.mode: isolated`。
+在 `egress.default: allow` 且拒绝列表为空时，Lite 代理允许连接通过公网地址校验的
+TCP 目标。需要直接访问 Pod 网络的部署可以设置 `network.mode: host`。
+`cgroup` 保持为空。
 部署包通过 `SANDBOX_TYPE=jiuwenbox-lite` 选中该文件；user namespace、非 root
 UID 权限与 bwrap 仍待现场验证。
 
@@ -674,11 +680,14 @@ network:
 
 - 一次性执行：每次 `exec` 都新建一个隔离进程，没有预热池，也没有需要
   维持存活的 daemon。
+- 同一沙箱内的命令和文件操作可以并发执行。并发上传同一文件时，最后一次成功替换的版本生效。
+  如需按顺序更新，请等待上一次写入完成。
 - 文件持久：沙箱工作目录在宿主机上创建并跨命令复用，因此一条命令写入的
   文件对下一条命令可见；policy 未授权的路径在沙箱内不可见。
-- 网络：`network.mode` 原样透传。`isolated` 使用 policy 的出网允许列表；
-  `host` 与宿主机共享网络命名空间，此时不再在沙箱内安装出入站规则（与默认
-  运行时一致）。需要出网限制时应使用 `isolated`。
+- 网络：`network.mode` 原样透传。`isolated` 使用与 Process 一致的出站规则
+  （default allow/deny + allow/block IP/CIDR/域名/端口列表），由沙箱内的
+  HTTP/SOCKS5 代理执行；`host` 与宿主机共享网络命名空间，此时不再在沙箱内
+  安装出入站规则（与默认运行时一致）。需要出网限制时应使用 `isolated`。
 - capability 与 LSM：`lite` 运行时不申请额外 Linux capability。在容器部署
   中可能需要放宽 seccomp、AppArmor 和系统路径限制，嵌套隔离才能启动；
   容器侧配置见 [Lite 容器镜像](#lite-容器镜像)。

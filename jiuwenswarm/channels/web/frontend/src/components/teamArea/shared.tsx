@@ -118,7 +118,7 @@ export type TeamAreaProps = BaseTeamAreaProps &
 export type TabType = 'planning' | 'team' | 'organization' | 'artifacts' | 'review' | 'browser';
 export type TeamDetailTab = 'members' | 'group';
 export type TaskStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled' | 'error';
-export type TaskColumnKey = 'waiting' | 'running' | 'completed' | 'cancelled';
+export type TaskColumnKey = 'waiting' | 'running' | 'completed' | 'failed' | 'cancelled';
 
 const GENERIC_TASK_TITLES = new Set(['task', '任务', '任务 task']);
 
@@ -143,14 +143,20 @@ export const BOARD_COLUMNS: Array<{
     {
       key: 'completed',
       labelKey: 'team.planning.columns.completed',
-      pillClassName: 'bg-[var(--color-team-status-completed-surface)] text-[var(--color-team-status-completed)]',
+      pillClassName: 'bg-[var(--color-status-success-surface)] text-[var(--color-team-status-completed)]',
       dotClassName: 'bg-[var(--color-team-status-completed)]',
+    },
+    {
+      key: 'failed',
+      labelKey: 'team.planning.columns.failed',
+      pillClassName: 'bg-danger-subtle text-danger',
+      dotClassName: 'bg-danger',
     },
     {
       key: 'cancelled',
       labelKey: 'team.planning.columns.cancelled',
-      pillClassName: 'bg-[var(--color-team-status-cancelled-surface)] text-[var(--color-team-status-cancelled)]',
-      dotClassName: 'bg-[var(--color-team-status-cancelled)]',
+      pillClassName: 'bg-[var(--color-source-selected-surface)] text-text-muted',
+      dotClassName: 'bg-text-muted',
     },
   ];
 
@@ -362,13 +368,13 @@ export const getMemberStatusKey = (member: TeamMember): string => {
 
 export const getMemberStatusDotClass = (member: TeamMember): string => {
   const key = getMemberStatusKey(member);
-  if (key === 'running') return 'bg-blue-500';
-  if (key === 'idle') return 'bg-emerald-500';
-  if (key === 'error') return 'bg-red-500';
-  if (key === 'restarting') return 'bg-amber-500';
-  if (key === 'shutdown') return 'bg-gray-400';
-  if (key === 'dormant') return 'bg-indigo-300';
-  return 'bg-slate-300';
+  if (key === 'running') return 'bg-accent';
+  if (key === 'idle') return 'bg-ok';
+  if (key === 'error') return 'bg-danger';
+  if (key === 'restarting') return 'bg-warn';
+  if (key === 'shutdown') return 'bg-text-disabled';
+  if (key === 'dormant') return 'bg-team-dormant';
+  return 'bg-border-strong';
 };
 
 export const getTaskStatusLabel = (status: TaskStatus): string => {

@@ -15,7 +15,7 @@ from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
     ensure_multimodal_image_window_mutator,
     strip_image_content_from_model_context,
 )
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 
 class MultimodalImageRail(DeepAgentRail):

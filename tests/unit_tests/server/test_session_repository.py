@@ -32,22 +32,69 @@ def isolated_lifecycle(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_session_list_projects_web_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_session_list_isolates_invalid_numeric_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    sessions = [
+        {"session_id": "bad-count", "message_count": None, "pin_order": 2},
+        {"session_id": "bad-order", "message_count": 7, "pin_order": "unknown"},
+        {"session_id": "legacy", "message_count": "12", "pin_order": "3"},
+    ]
     monkeypatch.setattr(
         "jiuwenswarm.server.control.repositories.session_repository.get_all_sessions_metadata",
-        lambda limit=20, offset=0, channel_id=None: (
-            [{"session_id": "sess-1", "mode": "agent", "title": "one"}],
-            1,
-        ),
+        lambda limit, offset, channel_id: (sessions, len(sessions)),
     )
-    monkeypatch.setattr(
-        "jiuwenswarm.server.control.repositories.session_repository.to_session_info",
-        lambda session: {"session_id": session["session_id"], "mode": session["mode"]},
-    )
-    response = await handle_session_request(_request(ReqMethod.SESSION_LIST, {"limit": 5}))
+
+    response = await handle_session_request(_request(ReqMethod.SESSION_LIST))
+
     assert response.ok is True
-    assert response.payload["total"] == 1
-    assert response.payload["sessions"][0]["session_id"] == "sess-1"
+    assert response.payload["total"] == 3
+    items = response.payload["sessions"]
+    assert [(item["session_id"], item["message_count"], item["pin_order"]) for item in items] == [
+        ("bad-count", 0, 2),
+        ("bad-order", 7, 0),
+        ("legacy", 12, 3),
+    ]
+    assert sessions[0]["message_count"] is None
+    assert sessions[1]["pin_order"] == "unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel_id", ["web", "tui"])
+@pytest.mark.parametrize(
+    "bad_tags",
+    [
+        pytest.param("review", id="not-a-list"),
+        pytest.param(["Review", None], id="non-string"),
+        pytest.param(["Review", "\ud800"], id="invalid-unicode"),
+        pytest.param(["Review", "Review"], id="duplicate"),
+        pytest.param(["a" * 65], id="too-long"),
+        pytest.param([str(i) for i in range(33)], id="too-many"),
+    ],
+)
+async def test_session_list_returns_stored_tags(
+    monkeypatch: pytest.MonkeyPatch, channel_id: str, bad_tags: object,
+) -> None:
+    sessions = [
+        {"session_id": "sess-1", "tags": ["待处理", "Review"], "channel_metadata": {"git_branch": "main"}},
+        {"session_id": "legacy"},
+        {"session_id": "bad-tags", "tags": bad_tags},
+    ]
+    monkeypatch.setattr(
+        "jiuwenswarm.server.control.repositories.session_repository.get_all_sessions_metadata",
+        lambda limit, offset, channel_id: (sessions, len(sessions)),
+    )
+    response = await handle_session_request(
+        _request(ReqMethod.SESSION_LIST, {"limit": 5}, channel_id=channel_id)
+    )
+    assert response.ok is True
+    assert response.payload["total"] == 3
+    items = response.payload["sessions"]
+    assert items[0]["session_id"] == "sess-1"
+    assert [item["tags"] for item in items] == [["待处理", "Review"], [], []]
+    assert ("channel_metadata" in items[0]) == (channel_id == "tui")
+    items[0]["tags"].clear()
+    assert sessions[0]["tags"] == ["待处理", "Review"]
+    assert "tags" not in sessions[1]
+    assert sessions[2]["tags"] == bad_tags
 
 
 @pytest.mark.asyncio

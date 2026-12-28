@@ -21,7 +21,7 @@ from typing import Any
 
 from json_repair import loads as json_repair_loads
 
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 
 SCHEMA_VERSION = 1

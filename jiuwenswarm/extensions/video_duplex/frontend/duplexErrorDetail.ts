@@ -3,6 +3,17 @@ function errorRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' ? value as Record<string, unknown> : {};
 }
 
+export function readableError(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value && typeof value === 'object') {
+    const error = errorRecord(value), nested = errorRecord(error.error);
+    const message = [error.message, error.detail, error.error, nested.message, nested.detail, error.code, nested.code]
+      .find(item => (typeof item === 'string' && item.trim()) || typeof item === 'number');
+    return String(message ?? '服务未提供具体原因');
+  }
+  return String(value || '服务未提供具体原因');
+}
+
 /** Cause facts exclude diagnostic identifiers, including context in preformatted messages. */
 export function duplexErrorFacts(error: unknown) {
   const data = errorRecord(error), payload = errorRecord(data.payload);

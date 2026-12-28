@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from agent_gateway.enterprise.team.quota_policy import TeamQuotaPolicyStore
+from agent_gateway.enterprise.team_quota_selection import INT32_MAX
 from jiuwenswarm.enterprise.team.control_store import (
     OwnerIdentity,
     SqliteTeamControlStore,
@@ -692,7 +693,7 @@ def _use_personal_volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
     # session_cleanup 的 volume 读取绑定在 utils 命名空间，会话目录派生走
     # paths（profile 布局）——两个命名空间都要重定向
     monkeypatch.setattr("jiuwenswarm.common.paths.get_user_workspace_dir", lambda: volume)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_user_workspace_dir", lambda: volume)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_user_workspace_dir", lambda: volume)
     monkeypatch.setattr(
         "jiuwenswarm.enterprise.tenant.tenant_paths.is_enterprise", lambda: False,
     )
@@ -794,7 +795,7 @@ def test_reconcile_skips_when_data_volume_missing(
     )
     # session_cleanup 的 volume 读取绑定在 utils 命名空间，一并重定向
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_user_workspace_dir",
+        "jiuwenswarm.common.paths.get_user_workspace_dir",
         lambda: tmp_path / "missing-volume",
     )
     control, svc = _bind_reconcile_stores(tmp_path)
@@ -844,7 +845,7 @@ def test_reconcile_purges_when_tenant_sessions_dir_missing(
         assert reconcile_teams_with_sessions() == 1
         assert control.get_entity(entity.team_id) is None
         assert svc.snapshot_user(ident)["teams"]["used"] == 0
-        from jiuwenswarm.common.utils import get_agent_root_dir
+        from jiuwenswarm.common.paths import get_agent_root_dir
         from jiuwenswarm.enterprise.tenant.tenant_paths import build_tenant_key
 
         expected = get_agent_root_dir(build_tenant_key(
@@ -1125,6 +1126,12 @@ def test_org_cap_blocks_third_team_and_other_org_is_independent(tmp_path: Path) 
 
 
 def test_zero_org_limit_and_empty_group_do_not_cap(tmp_path: Path) -> None:
+    """Z=0（旧「不限制」写法）归一后仍不 cap。
+
+    B_20261225_1743_team-quota-int32max：upsert 的 Z=0 写时归一为 INT32_MAX，
+    snapshot 的 org 键因此出现（limit=INT32_MAX 不限制哨兵），但拦截语义
+    不变——used 永远达不到 INT32_MAX。空 group 不做组织统计，org 键缺席。
+    """
     svc = _svc(tmp_path)
     svc.upsert_policy({
         "policy_id": "z0",
@@ -1138,10 +1145,39 @@ def test_zero_org_limit_and_empty_group_do_not_cap(tmp_path: Path) -> None:
     with pytest.raises(TeamQuotaExceeded) as exc:
         svc.reserve_team_create(_ident("u1", "g1"), "s2")
     assert exc.value.kind == KIND_TEAM_CREATE
-    assert "org" not in svc.snapshot_user(_ident("u1", "g1"))
+    snap = svc.snapshot_user(_ident("u1", "g1"))
+    assert snap["org"]["group_id"] == "g1"
+    assert snap["org"]["used"] == 1
+    assert snap["org"]["limit"] == INT32_MAX
     no_org = svc.reserve_team_create(_ident("u2", ""), "s-empty")
     assert no_org.status == STATUS_RESERVED
     assert "org" not in svc.snapshot_user(_ident("u2", ""))
+
+
+def test_upsert_rejects_zero_user_and_teammate_limits(tmp_path: Path) -> None:
+    """X/Y=0 不再是「不限制」别名：upsert 直接 ValueError 拒绝。
+
+    B_20261225_1743_team-quota-int32max：X/Y 取值 [1, INT32_MAX]；
+    Z 保留旧 0 别名（上一用例覆盖）。
+    """
+    svc = _svc(tmp_path)
+    with pytest.raises(ValueError, match="max_teams_per_user"):
+        svc.upsert_policy({
+            "policy_id": "x0",
+            "match_expr": [],
+            "max_teams_per_user": 0,
+            "max_teammates_per_team": 5,
+            "max_teams_per_org": 0,
+        })
+    with pytest.raises(ValueError, match="max_teammates_per_team"):
+        svc.upsert_policy({
+            "policy_id": "y0",
+            "match_expr": [],
+            "max_teams_per_user": 5,
+            "max_teammates_per_team": 0,
+            "max_teams_per_org": 0,
+        })
+    assert svc.list_policies() == []
 
 
 def test_release_team_frees_org_slot(tmp_path: Path) -> None:
@@ -1216,7 +1252,8 @@ async def test_manager_usage_data_exposes_items(tmp_path: Path, monkeypatch: pyt
     assert "result" not in data
     assert isinstance(data["items"], list) and data["items"]
     assert data["items"][0]["used"] == 1
-    assert data["orgs"] == [{"group_id": "g1", "used": 1, "limit": 0}]
+    # 无 org 策略：归一后上报不限制哨兵（旧 0 写法已归一）。
+    assert data["orgs"] == [{"group_id": "g1", "used": 1, "limit": INT32_MAX}]
 
 
 def _use_enterprise_volume(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1235,7 +1272,8 @@ def _write_enterprise_session(
 ) -> None:
     import json
 
-    from jiuwenswarm.common.utils import build_tenant_key, get_agent_root_dir
+    from jiuwenswarm.common.paths import get_agent_root_dir
+    from jiuwenswarm.common.utils import build_tenant_key
 
     session_dir = (
         get_agent_root_dir(build_tenant_key(ident.group_id, ident.bot_id, ident.user_id))
@@ -1391,7 +1429,9 @@ def test_mysql_reserve_counts_extra_teams_before_the_actor_transaction(monkeypat
             if threading.current_thread() is thread:
                 raise AssertionError("reentrant actor.call during reserve")
             fut = asyncio.run_coroutine_threadsafe(coro_fn(), loop)
-            return fut.result(timeout=2)
+            # Fake work on a dedicated loop is instant; the timeout is only an
+            # anti-deadlock net, so leave CI scheduling headroom.
+            return fut.result(timeout=10)
 
     actor = _Actor()
     calls = {"n": 0}
@@ -1416,7 +1456,7 @@ def test_mysql_reserve_counts_extra_teams_before_the_actor_transaction(monkeypat
         lease = svc.reserve_team_create(_ident(), "sess-mysql")
     finally:
         loop.call_soon_threadsafe(loop.stop)
-        thread.join(timeout=2)
+        thread.join(timeout=10)
 
     assert lease.status == STATUS_RESERVED
     assert lease.lease_id

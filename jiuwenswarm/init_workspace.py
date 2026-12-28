@@ -25,7 +25,11 @@ import os
 import sys
 from typing import Optional
 
-from jiuwenswarm.common.utils import get_user_home, init_user_workspace, get_user_workspace_dir
+from jiuwenswarm.common.paths import (
+    get_user_home,
+    get_user_workspace_dir,
+)
+from jiuwenswarm.common.utils import init_user_workspace
 from jiuwenswarm.instance_manager import (
     InstancesYamlError,
     create_bootstrap_env,

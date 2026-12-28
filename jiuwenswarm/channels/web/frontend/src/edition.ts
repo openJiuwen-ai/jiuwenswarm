@@ -18,6 +18,11 @@ export function isEnterprise(): boolean {
   return readEdition() === 'enterprise';
 }
 
+/** Only the personal Web host publishes and serves WebUI extensions. */
+export function supportsWebUIExtensions(): boolean {
+  return !isEnterprise();
+}
+
 /** Enterprise deployment administration belongs to Manager, not User Web. */
 export const ENTERPRISE_HIDDEN_NAV_ITEMS = [
   // connectorMarket is shown on enterprise user web (mcp.* over websocket).

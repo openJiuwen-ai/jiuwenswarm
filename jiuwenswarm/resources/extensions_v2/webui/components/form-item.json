@@ -1,0 +1,137 @@
+{
+  "name": "Form.Item",
+  "allowChildren": true,
+  "props": {
+    "name": { "kind": "string", "maxBytes": 200 },
+    "label": {
+      "kind": "union",
+      "choices": [
+        { "kind": "string" },
+        {
+          "kind": "object",
+          "fields": { "zh": { "kind": "string" }, "en": { "kind": "string" } },
+          "required": ["zh", "en"]
+        }
+      ]
+    },
+    "tooltip": {
+      "kind": "union",
+      "choices": [
+        { "kind": "string" },
+        {
+          "kind": "object",
+          "fields": { "zh": { "kind": "string" }, "en": { "kind": "string" } },
+          "required": ["zh", "en"]
+        }
+      ]
+    },
+    "extra": {
+      "kind": "union",
+      "choices": [
+        { "kind": "string" },
+        {
+          "kind": "object",
+          "fields": { "zh": { "kind": "string" }, "en": { "kind": "string" } },
+          "required": ["zh", "en"]
+        }
+      ]
+    },
+    "help": {
+      "kind": "union",
+      "choices": [
+        { "kind": "string" },
+        {
+          "kind": "object",
+          "fields": { "zh": { "kind": "string" }, "en": { "kind": "string" } },
+          "required": ["zh", "en"]
+        }
+      ]
+    },
+    "layout": { "kind": "token", "values": ["horizontal", "vertical"] },
+    "colon": { "kind": "boolean" },
+    "labelAlign": { "kind": "token", "values": ["start", "end"] },
+    "labelCol": {
+      "kind": "object",
+      "fields": {
+        "span": { "kind": "number", "integer": true, "min": 0, "max": 24 },
+        "offset": { "kind": "number", "integer": true, "min": 0, "max": 24 }
+      },
+      "required": []
+    },
+    "wrapperCol": {
+      "kind": "object",
+      "fields": {
+        "span": { "kind": "number", "integer": true, "min": 0, "max": 24 },
+        "offset": { "kind": "number", "integer": true, "min": 0, "max": 24 }
+      },
+      "required": []
+    },
+    "validateTrigger": {
+      "kind": "union",
+      "choices": [
+        { "kind": "token", "values": ["onBlur", "onChange"] },
+        { "kind": "array", "item": { "kind": "token", "values": ["onBlur", "onChange"] } },
+        { "kind": "boolean" }
+      ]
+    },
+    "className": { "kind": "string" },
+    "style": {
+      "kind": "record",
+      "value": { "kind": "union", "choices": [{ "kind": "string" }, { "kind": "number" }] }
+    },
+    "hidden": { "kind": "boolean" },
+    "noStyle": { "kind": "boolean" },
+    "initialValue": {
+      "kind": "union",
+      "choices": [
+        { "kind": "string" },
+        { "kind": "number" },
+        { "kind": "boolean" },
+        { "kind": "null" },
+        { "kind": "array", "item": { "kind": "union", "choices": [{ "kind": "string" }, { "kind": "number" }] } }
+      ]
+    },
+    "rules": {
+      "kind": "array",
+      "item": {
+        "kind": "object",
+        "fields": {
+          "type": {
+            "kind": "token",
+            "values": ["string", "number", "integer", "float", "boolean", "array", "email", "url", "hex", "enum"]
+          },
+          "required": { "kind": "boolean" },
+          "len": { "kind": "number" },
+          "min": { "kind": "number" },
+          "max": { "kind": "number" },
+          "pattern": { "kind": "string" },
+          "enum": {
+            "kind": "array",
+            "item": { "kind": "union", "choices": [{ "kind": "string" }, { "kind": "number" }, { "kind": "boolean" }] }
+          },
+          "whitespace": { "kind": "boolean" },
+          "warningOnly": { "kind": "boolean" },
+          "message": {
+            "kind": "union",
+            "choices": [
+              { "kind": "string" },
+              {
+                "kind": "object",
+                "fields": { "zh": { "kind": "string" }, "en": { "kind": "string" } },
+                "required": ["zh", "en"]
+              }
+            ]
+          }
+        },
+        "required": []
+      }
+    },
+    "required": { "kind": "boolean" },
+    "validateFirst": {
+      "kind": "union",
+      "choices": [{ "kind": "boolean" }, { "kind": "token", "values": ["parallel"] }]
+    },
+    "validateStatus": { "kind": "token", "values": ["success", "warning", "error", "validating", ""] },
+    "hasFeedback": { "kind": "boolean" }
+  }
+}

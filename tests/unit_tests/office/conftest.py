@@ -25,7 +25,7 @@ from openjiuwen.core.session.interaction.interactive_input import InteractiveInp
 from openjiuwen.harness import create_deep_agent
 from openjiuwen.harness.schema.interaction import SendInputRequest
 
-from jiuwenswarm.common import utils
+from jiuwenswarm.common import paths
 from jiuwenswarm.common.file_download_token import WebFileDownloadManager
 from jiuwenswarm.office import review, runtime
 from jiuwenswarm.office.rails import OfficeToolsRail
@@ -44,7 +44,7 @@ EXCEL_PACKAGE = registry.client_apps()["office-excel"].package_dir
 def sessions(tmp_path, monkeypatch):
     root = tmp_path / "sessions"
     root.mkdir()
-    for module in (utils, runtime, attach, media_attachments):
+    for module in (paths, runtime, attach, media_attachments):
         monkeypatch.setattr(module, "get_agent_sessions_dir", lambda: root)
     # Download links are signed with this secret rather than one written to the user's home.
     monkeypatch.setenv("JIUWENSWARM_FILE_DOWNLOAD_SECRET", "s" * 40)

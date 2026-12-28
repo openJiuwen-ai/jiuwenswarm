@@ -47,7 +47,7 @@ Submit on [GitHub Issues](https://github.com/openJiuwen-ai/jiuwenswarm/issues) w
 2. OS and Python version
 3. Reproduction steps
 4. Expected behavior vs actual behavior
-5. Relevant logs (`~/.jiuwenswarm/logs/` and `~/.jiuwenswarm/agent/.logs`)
+5. Relevant logs (by service under `~/.jiuwenswarm/logs/` by default)
 
 ### Submitting Pull Requests
 

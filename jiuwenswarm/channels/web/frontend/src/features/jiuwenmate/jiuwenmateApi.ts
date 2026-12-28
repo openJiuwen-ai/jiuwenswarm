@@ -156,10 +156,17 @@ export interface JiuwenMateWireSettings {
   capabilities: JiuwenMateWireCapabilities;
 }
 
+export interface JiuwenMatePlaceholderModel {
+  alias: string;
+  index: number;
+  reasonKey: 'placeholder' | 'incomplete' | 'invalid';
+}
+
 export interface JiuwenMateModelCatalog {
   models: JiuwenMateModelOption[];
   defaultModelId: string;
   defaultModelLabel: string;
+  placeholderModels?: JiuwenMatePlaceholderModel[];
 }
 
 export interface JiuwenMatePublishedVersion {
@@ -606,8 +613,16 @@ export function toModelCatalog(value: unknown): JiuwenMateModelCatalog {
       ...(text(model.vendor_key) ? { vendorKey: text(model.vendor_key) } : {}),
     }];
   });
+  const placeholderModels = (Array.isArray(wire.placeholder_models) ? wire.placeholder_models : []).flatMap((item) => {
+    const row = record(item);
+    const alias = text(row.alias);
+    const reasonKey = text(row.reason_key);
+    if (!alias || !['placeholder', 'incomplete', 'invalid'].includes(reasonKey)) return [];
+    return [{ alias, index: Number(row.index) || 0, reasonKey } as JiuwenMatePlaceholderModel];
+  });
   return {
     models,
+    placeholderModels,
     defaultModelId: text(wire.current_selection),
     defaultModelLabel: text(wire.current_display_name),
   };

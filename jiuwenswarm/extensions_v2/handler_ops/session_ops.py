@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Bound-session catalog: read-only event proxies plus existing append/file Ops.
+"""Bound-session catalog: event proxies and direct session operations.
 
 The older direct reader functions remain storage-level compatibility helpers;
 they are not the methods registered in the public Handler Ops catalog.
@@ -9,7 +9,7 @@ they are not the methods registered in the public Handler Ops catalog.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path, PureWindowsPath
 from typing import Any, Protocol
@@ -26,6 +26,7 @@ from openjiuwen.core.events import (
 )
 
 from agent_gateway.common.protocol_ids import is_valid_session_id
+from jiuwenswarm.common.version import VERSION, get_runtime_build_date, get_runtime_version
 from jiuwenswarm.extensions_v2.event_types.session_queries import SESSION_QUERY_EVENTS
 from jiuwenswarm.extensions_v2.handler_ops.session_queries import session_query_method
 from jiuwenswarm.server.runtime.session.model_selection_store import (
@@ -227,10 +228,43 @@ def register_session_ops(
     bus: ExtensionEventBus,
     *,
     file_service: SessionFileService | None = None,
+    surface_reader: Callable[[str], list[str]] | None = None,
+    invocation_guard: Callable[[EventHandlerOps], bool] | None = None,
     compact_service=None,
     authorization_service=None,
+    tag_service=None,
+    measurement_service=None,
 ) -> None:
     """Register session capabilities before Registry initializes Ops once."""
+
+    host_version = {"version": get_runtime_version(), "base": VERSION}
+    build_date = get_runtime_build_date()
+    if build_date:
+        host_version["builtAt"] = build_date
+
+    async def session_id(ops: EventHandlerOps) -> str:
+        return _require_session(ops, "session.id").session_id
+
+    async def update_metadata(ops: EventHandlerOps, fields: Mapping[str, Any]) -> None:
+        from jiuwenswarm.extensions_v2.event_types.request_method import copy_json
+        from jiuwenswarm.server.runtime.session.create_events import stage_metadata
+        from jiuwenswarm.server.runtime.session.session_metadata import patch_extension_data
+
+        context = _require_session(ops, "session.update_metadata")
+        if invocation_guard is None or not invocation_guard(ops):
+            raise RuntimeError("session.update_metadata requires an active handler")
+        updates = copy_json(fields)
+        if not isinstance(updates, dict):
+            raise TypeError("session.update_metadata requires a JSON object")
+        if updates and not stage_metadata(context.session_id, updates):
+            await asyncio.to_thread(patch_extension_data, context.session_id, updates)
+
+    async def surfaces(ops: EventHandlerOps) -> list[str]:
+        context = _require_session(ops, "session.surfaces")
+        return surface_reader(context.session_id) if surface_reader else []
+
+    async def version(ops: EventHandlerOps) -> dict[str, str]:
+        return host_version.copy()
 
     async def files(ops: EventHandlerOps, *, expanded_paths: list[str] | None = None) -> dict[str, Any]:
         context = _require_session(ops, "session.files")
@@ -259,10 +293,18 @@ def register_session_ops(
         next_handler: EventNext,
     ) -> EventHandlerOpsBuilder:
         builder = await session_ops_build(event, ops, next_handler, bus=bus)
+        builder.add_method("session", "id", session_id)
+        builder.add_method("session", "update_metadata", update_metadata)
+        builder.add_method("session", "surfaces", surfaces)
+        builder.add_method("session", "version", version)
         builder.add_method("session", "files", files)
         builder.add_method("session", "read_file", read_file)
         from jiuwenswarm.extensions_v2.handler_ops.session_authorize import add_session_authorize_method
         add_session_authorize_method(builder, authorization_service)
+        from jiuwenswarm.extensions_v2.handler_ops.session_tags import add_session_tag_methods
+        add_session_tag_methods(builder, tag_service)
+        if measurement_service is not None:
+            builder.add_method("session", "measure", measurement_service.measure)
 
         async def compact(ops, *, instructions=None):
             if compact_service is None:

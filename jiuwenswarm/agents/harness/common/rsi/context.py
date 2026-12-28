@@ -323,7 +323,7 @@ def build_rsi_service_context(
 def get_rsi_workspace_root() -> Path:
     """Return the RSI workspace root (``<root>/profile/rsi``)."""
 
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
 
     from jiuwenswarm.common.paths import get_rsi_dir
 

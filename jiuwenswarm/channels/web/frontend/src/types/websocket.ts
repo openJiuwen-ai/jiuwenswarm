@@ -38,6 +38,8 @@ export interface WsEvent {
 export type WebMessage = WsRequest | WsResponse | WsEvent;
 
 export interface WebRequestOptions {
+  /** HTTP routing only. Do not add this to the publish payload. */
+  publishSessionId?: string;
   /** Zero disables the request deadline; abort and connection errors still reject. */
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -45,6 +47,8 @@ export interface WebRequestOptions {
   isStream?: boolean;
   /** Keep the existing request pending until the runtime confirms acceptance. */
   awaitRuntimeAccepted?: boolean;
+  /** Local correlation only; never added to the chat request body. */
+  teamApprovalOwner?: string;
   /** Ignore the admission ACK for chat.user_answer and wait for its resolved result. */
   awaitUserAnswerResult?: boolean;
   /** Read metadata without subscribing to execution recovery. */
@@ -129,6 +133,9 @@ export interface InterruptResultPayload {
   merged_input?: string;
   paused_task?: string;
   has_active_task?: boolean; // 是否有活跃任务，false 表示任务已完成
+  /** Cancel accepted but the execution is still active (#12412): keep the
+   *  authoritative processing projection instead of forcing idle. */
+  cancellation_pending?: boolean;
   /** Team pause: safe to clear processing / freeze board / markInterruptSettled. */
   work_stopped?: boolean;
   /** Team pause: enter resumable paused UI (setPaused). */
@@ -187,6 +194,7 @@ export interface Question {
  * 用户问题请求 Payload（服务端 -> 客户端）
  */
 export interface AskUserQuestionPayload {
+  teamApprovalOwner?: string;
   skill_approval_card?: SkillApprovalCardPayload;
   duplexJobId?: string;
   interruptId?: string;

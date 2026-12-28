@@ -7,7 +7,7 @@ from collections import defaultdict
 
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.model_catalog import ModelCatalog
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 
 
 def _name_map(catalog: ModelCatalog | None = None) -> dict[str, str]:

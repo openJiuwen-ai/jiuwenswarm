@@ -33,6 +33,7 @@ async def test_history_get_stream_restores_available_todo_on_page_one(tmp_path, 
                     "id": "t1",
                     "content": "restore me",
                     "activeForm": "restoring",
+                    "description": "saved task details",
                     "status": "in_progress",
                 }
             ]
@@ -109,6 +110,7 @@ async def test_history_get_stream_restores_available_todo_on_page_one(tmp_path, 
             "id": "t1",
             "content": "restore me",
             "activeForm": "restoring",
+            "description": "saved task details",
             "status": "in_progress",
         }
     ]
@@ -195,6 +197,7 @@ async def test_history_get_stream_reads_code_project_todo(tmp_path, monkeypatch)
                     "id": "t1",
                     "content": "from project",
                     "activeForm": "restoring",
+                    "description": "saved task details",
                     "status": "in_progress",
                 }
             ]
@@ -259,6 +262,7 @@ async def test_history_get_stream_reads_code_project_todo(tmp_path, monkeypatch)
             "id": "t1",
             "content": "from project",
             "activeForm": "restoring",
+            "description": "saved task details",
             "status": "in_progress",
         }
     ]

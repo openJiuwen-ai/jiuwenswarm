@@ -28,6 +28,7 @@ import {
   type ModelProtocol,
 } from './modelAdapters';
 import { validateModelDraft } from './modelValidation';
+import { useCustomModelDiscovery } from './useCustomModelDiscovery';
 import { buildReasoningOptions, resolveModelReasoning } from './modelReasoning';
 import { ContextWindowField } from './ContextWindowField';
 import { OutputTokenField } from './OutputTokenField';
@@ -135,6 +136,16 @@ export function ModelDialog({
   const account = values.vendor_selection === OPENAI_ACCOUNT_SELECTION;
   const preset = findVendorPreset(catalog, values.vendor_selection);
   const custom = values.vendor_selection === CUSTOM_VENDOR_SELECTION;
+  // A cleared key field still saves with the stored key while the connection is unchanged,
+  // so the model list is asked for with that key as well.
+  const customDiscovery = useCustomModelDiscovery({
+    active: custom,
+    apiBase: values.api_base,
+    apiKey: hasUnchangedApiKey && !values.api_key.trim() ? initialValues.api_key : values.api_key,
+    protocol: values.protocol,
+    modelId: editingSelf?.model_id,
+    request,
+  });
   const reasoning = values.vendor_selection && !custom
     ? resolveModelReasoning(catalog, preset, values.model_name, values.protocol)
     : null;
@@ -447,6 +458,7 @@ export function ModelDialog({
           connectionChanged.current = true;
           invalidateConnectionState();
         },
+        onBlur: customDiscovery.onConnectionFieldBlur,
       });
     }
     if (custom && values.protocol === 'openai') {
@@ -477,6 +489,7 @@ export function ModelDialog({
         const nextOptions = updateModelOptions([]);
         setFetchStatus(describePresetStatus(nextPreset, nextValues.api_key, nextOptions));
       },
+      onBlur: customDiscovery.onConnectionFieldBlur,
     });
   }
   formItems.push({
@@ -504,13 +517,13 @@ export function ModelDialog({
         value={String(value ?? '')}
         mode={values.model_input_mode}
         allowCustomValue={Boolean(preset)}
-        options={account ? openAIAccount.modelOptions : modelOptions}
+        options={account ? openAIAccount.modelOptions : custom ? customDiscovery.options : modelOptions}
         disabled={disabled || (account ? !openAIAccount.authenticated : !model && !values.vendor_selection)}
         invalid={Boolean(error)}
-        fetchStatus={account ? openAIAccount.modelStatus : fetchStatus}
-        fetchStatusTone={account ? openAIAccount.modelStatusTone : 'neutral'}
-        fetching={account ? openAIAccount.loadingModels : fetching}
-        showRefresh={account || Boolean(preset)}
+        fetchStatus={account ? openAIAccount.modelStatus : custom ? customDiscovery.status : fetchStatus}
+        fetchStatusTone={account ? openAIAccount.modelStatusTone : custom ? customDiscovery.statusTone : 'neutral'}
+        fetching={account ? openAIAccount.loadingModels : custom ? customDiscovery.fetching : fetching}
+        showRefresh={account || Boolean(preset) || customDiscovery.supported}
         fetchDisabled={
           account
             ? !isConnected ||
@@ -519,13 +532,15 @@ export function ModelDialog({
               openAIAccount.loadingModels ||
               submitting ||
               saving
-            : !isConnected ||
-              !preset?.models_endpoint ||
-              (Boolean(preset?.models_needs_key) && !values.api_key.trim()) ||
-              testing ||
-              fetching ||
-              submitting ||
-              saving
+            : custom
+              ? !isConnected || customDiscovery.fetching || testing || submitting || saving
+              : !isConnected ||
+                !preset?.models_endpoint ||
+                (Boolean(preset?.models_needs_key) && !values.api_key.trim()) ||
+                testing ||
+                fetching ||
+                submitting ||
+                saving
         }
         emptyText={
           account
@@ -534,12 +549,14 @@ export function ModelDialog({
                   ? 'config.openaiAccount.noModelsAvailable'
                   : 'config.openaiAccount.needLoginForModel',
               )
-            : preset
-              ? t(getPresetStatusKey(preset, values.api_key, modelOptions) ?? 'settingsPanel.models.noModelResults')
-              : t('settingsPanel.models.noModelResults')
+            : custom
+              ? t('settingsPanel.models.customModelsUnavailable')
+              : preset
+                ? t(getPresetStatusKey(preset, values.api_key, modelOptions) ?? 'settingsPanel.models.noModelResults')
+                : t('settingsPanel.models.noModelResults')
         }
-        onOpen={account ? () => undefined : openModelList}
-        onFetch={() => void (account ? openAIAccount.refreshModels() : fetchModels())}
+        onOpen={account ? () => undefined : custom ? customDiscovery.ensureLoaded : openModelList}
+        onFetch={() => void (account ? openAIAccount.refreshModels() : custom ? customDiscovery.refresh() : fetchModels())}
         onChange={onChange}
         onBlur={onBlur}
       />

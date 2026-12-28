@@ -11,10 +11,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from openjiuwen.harness.security.permission_engine.fileguard.file_guard import (
+from agent_shield.tool_permission.fileguard.file_guard import (
     build_file_guard_checker,
 )
-from openjiuwen.harness.security.permission_engine.fileguard.file_tool_specs import (
+from agent_shield.tool_permission.fileguard.file_tool_specs import (
     FileToolSpec,
     lookup_file_tool_specs,
     register_file_tool,
@@ -144,22 +144,28 @@ class SendFilePathGuardEvaluator:
                     "send_file_path_guard_native_schema_unavailable",
                     canonical_paths,
                 )
-            tool_name = SEND_FILE_TOOL_NAME
-            argument_name = SEND_FILE_PATH_ARGUMENT
-        elif mode == "legacy":
-            tool_name = "read_file"
-            argument_name = "file_path"
-        else:
-            return _unevaluable(
-                "send_file_path_guard_mode_unknown",
+            # shield 的 native 抽取对 send_file_to_user 直接读原始
+            # ``abs_file_path_list``（develop 无此分支），会遮蔽按路径逐条探针的
+            # 注册 schema 通道。宿主评估器改走 ``evaluate_accesses``——同一套
+            # 路径规则、无抽取语义，天然不回抽原始 send 参数。
+            return _evaluate_paths(
+                checker,
                 canonical_paths,
+                evaluate=lambda path: checker.evaluate_accesses(
+                    [(Path(path), "read")],
+                ),
             )
-
-        return _evaluate_paths(
-            checker,
+        if mode == "legacy":
+            return _evaluate_paths(
+                checker,
+                canonical_paths,
+                evaluate=lambda path: checker.evaluate(
+                    "read_file", {"file_path": path},
+                ),
+            )
+        return _unevaluable(
+            "send_file_path_guard_mode_unknown",
             canonical_paths,
-            tool_name=tool_name,
-            argument_name=argument_name,
         )
 
 
@@ -237,8 +243,7 @@ def _evaluate_paths(
     checker: Any,
     canonical_paths: tuple[str, ...],
     *,
-    tool_name: str,
-    argument_name: str,
+    evaluate: Any,
 ) -> SendFilePathGuardResult:
     strictest_level = "allow"
     strictest_reason = "send_file_path_guard_allowed"
@@ -249,7 +254,7 @@ def _evaluate_paths(
 
     for path in canonical_paths:
         try:
-            result = checker.evaluate(tool_name, {argument_name: path})
+            result = evaluate(path)
         except Exception:
             logger.exception("[SendFilePathGuard] path evaluation failed")
             return _unevaluable(

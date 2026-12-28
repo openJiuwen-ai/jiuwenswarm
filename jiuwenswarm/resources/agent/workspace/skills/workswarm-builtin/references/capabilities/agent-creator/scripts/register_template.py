@@ -73,7 +73,7 @@ def resolve_pkg(arg: str) -> Path:
     if local.is_dir():
         return local.resolve()
     raise FileNotFoundError(
-        f"找不到包目录: {arg}（也不在 {get_agent_templates_local_dir()} 下）"
+        f"Package directory not found: {arg} (also checked {get_agent_templates_local_dir()})"
     )
 
 
@@ -115,7 +115,7 @@ def _entry_from_manifest(manifest: dict[str, Any], package_id: str) -> dict[str,
     manifest_name = str(manifest.get("name") or "").strip()
     if manifest_name != package_id:
         raise ValueError(
-            f"manifest.json: name ({manifest_name!r}) 必须等于包目录名 ({package_id!r})"
+            f"manifest.json: name ({manifest_name!r}) must match the package directory ({package_id!r})"
         )
     return {
         "id": package_id,
@@ -139,14 +139,14 @@ def _read_marketplace_plugins(path: Path) -> list[dict[str, Any]]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"marketplace.json 解析失败: {exc}") from exc
+        raise ValueError(f"Cannot parse marketplace.json: {exc}") from exc
     if not isinstance(data, dict):
-        raise ValueError("marketplace.json 顶层必须是 JSON 对象")
+        raise ValueError("marketplace.json must contain a JSON object at the top level")
     plugins = data.get("plugins")
     if plugins is None:
         return []
     if not isinstance(plugins, list):
-        raise ValueError("marketplace.json: plugins 必须是数组")
+        raise ValueError("marketplace.json: plugins must be an array")
     return [entry for entry in plugins if isinstance(entry, dict)]
 
 
@@ -168,21 +168,21 @@ def _upsert_plugin_entry(
 def register_package(pkg_dir: Path, *, bump: bool = False) -> dict[str, Any]:
     package_id = pkg_dir.name
     if len(package_id) < 2 or not NAME_RE.match(package_id):
-        raise ValueError(f"包目录名 {package_id!r} 必须是 kebab-case")
+        raise ValueError(f"Package directory name {package_id!r} must use kebab-case")
 
     manifest_path = pkg_dir / "manifest.json"
     if not manifest_path.is_file():
-        raise ValueError(f"缺少 manifest.json: {manifest_path}")
+        raise ValueError(f"Missing manifest.json: {manifest_path}")
 
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"manifest.json 解析失败: {exc}") from exc
+        raise ValueError(f"Cannot parse manifest.json: {exc}") from exc
     if not isinstance(manifest, dict):
-        raise ValueError("manifest.json 顶层必须是 JSON 对象")
+        raise ValueError("manifest.json must contain a JSON object at the top level")
     if manifest.get("package_type") != "agent_template":
         raise ValueError(
-            f"package_type 必须是 agent_template，当前是 {manifest.get('package_type')!r}"
+            f"package_type must be 'agent_template', got {manifest.get('package_type')!r}"
         )
 
     marketplace_path = get_marketplace_path(pkg_dir)
@@ -204,7 +204,7 @@ def register_package(pkg_dir: Path, *, bump: bool = False) -> dict[str, Any]:
     effective_version = _maybe_bump_version(pkg_dir, manifest, bump=should_bump)
     if "[TODO" in json.dumps(manifest, ensure_ascii=False):
         raise ValueError(
-            "manifest 展示字段仍含 [TODO]；请先完成填充并通过 validate_template.py"
+            "Replace the remaining [TODO] placeholders in the manifest and run validate_template.py"
         )
     entry = _entry_from_manifest(manifest, package_id)
     _upsert_plugin_entry(plugins, entry)
@@ -228,14 +228,14 @@ def main() -> int:
     )
     parser.add_argument(
         "target",
-        help="包目录绝对路径，或 local/ 下的 agent-name",
+        help="Absolute package path or agent name under local/",
     )
     parser.add_argument(
         "--bump",
         action="store_true",
-        help="update 模式：若 marketplace 中 installed=true，递增 manifest "
-        "version patch 段后写回，再注册；未安装则只 upsert，不改 version。"
-        "create 模式不加此开关。",
+        help="For updates only. Increment the manifest patch version before registration "
+        "if the marketplace entry has installed=true. Otherwise register without "
+        "changing the version. Omit this flag for new packages.",
     )
     args = parser.parse_args()
 
@@ -255,8 +255,8 @@ def main() -> int:
         f"  installed:   {entry['installed']}  source: {entry['source']}\n"
     )
     if entry.pop("_bump_skipped", False):
-        write_stdout("  bump:        skipped (installed=false，version 未变更)\n")
-    write_stdout("\nNEXT:   已登记为可使用；新开对话并装备该专家即可\n")
+        write_stdout("  bump:        skipped (not installed, version unchanged)\n")
+    write_stdout("\nNEXT:   Registration complete. Start a new chat and equip the expert.\n")
     return 0
 
 

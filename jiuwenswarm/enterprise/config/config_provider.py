@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Protocol, runtime_checkable
@@ -134,14 +135,17 @@ def apply_enterprise_models_and_mcp(
         set_embed_config_db_cache,
     )
     from jiuwenswarm.enterprise.config.effective.apply_models import (
-        apply_enterprise_models_to_config,
+        apply_enterprise_embedding_to_config,
+        apply_enterprise_llm_models_to_config,
     )
 
     if loaded is None:
         clear_embed_config_db_cache()
         merged, mcp_applied = apply_enterprise_mcp(base, loaded)
         return merged, False, mcp_applied
-    merged, models_applied = apply_enterprise_models_to_config(base, loaded)
+    merged, llm_applied = apply_enterprise_llm_models_to_config(base, loaded)
+    merged, embedding_applied = apply_enterprise_embedding_to_config(merged, loaded)
+    models_applied = llm_applied or embedding_applied
     set_embed_config_db_cache(getattr(loaded, "embedding", None))
     merged, mcp_applied = apply_enterprise_mcp(merged, loaded)
     return merged, models_applied, mcp_applied
@@ -171,11 +175,10 @@ def _merge_swarmflow_policy(config_base: dict, policy: dict) -> dict:
     return merged
 
 
-def _apply_enterprise_policy(base: dict, loaded: Any, *, bind_request_credentials: bool = True) -> dict:
+def _apply_enterprise_policy(base: dict, loaded: Any) -> dict:
     from jiuwenswarm.agents.harness.common.memory.config import (
         merge_memory_config_into_config,
     )
-    from jiuwenswarm.common.mcp_dynamic_token_patch import apply_dispatched_credentials
     from jiuwenswarm.enterprise.config.effective.apply_a2ui_config import (
         apply_enterprise_a2ui_config_to_config,
     )
@@ -207,8 +210,6 @@ def _apply_enterprise_policy(base: dict, loaded: Any, *, bind_request_credential
     merged, _ = apply_enterprise_a2ui_config_to_config(merged, loaded)
     # recommendation 模板 → config.recommendation；无启用模板 fail closed
     merged, _ = apply_enterprise_recommendation_config_to_config(merged, loaded)
-    if bind_request_credentials:
-        apply_dispatched_credentials(loaded)
     # expert_package_template.swarmflow → config.modes.team.jiuwen_team.swarmflow.*
     swarmflow_policy = getattr(loaded, "swarmflow", None)
     if isinstance(swarmflow_policy, dict) and swarmflow_policy:
@@ -222,6 +223,13 @@ def _apply_enterprise_policy(base: dict, loaded: Any, *, bind_request_credential
         )
         merged = _merge_swarmflow_policy(merged, {"allowed": False})
     return merged
+
+
+# The memory overlays are process-wide caches. A process reads them from the
+# Gateway DB on its first agent-config load and on refresh(); a worker that
+# misses the Runtime refresh still converges within this interval.
+_MEMORY_CONFIG_RELOAD_SECONDS = 30.0
+_memory_config_reloaded_at: float | None = None
 
 
 class DefaultConfigProvider:
@@ -249,7 +257,7 @@ class DefaultConfigProvider:
         # worker (or one without Runtime refresh notifications) does not depend
         # on Gateway startup or a shared Python process to populate them.
         try:
-            await self._refresh_memory_configs()
+            await self._refresh_memory_configs_if_due()
         except Exception:
             logger.warning(
                 "memory configuration refresh failed; keeping last applied values",
@@ -263,7 +271,7 @@ class DefaultConfigProvider:
             else ctx.cached_policy
         )
         return AgentConfigResult(
-            config=_apply_enterprise_policy(base, loaded, bind_request_credentials=ctx.request is not None),
+            config=_apply_enterprise_policy(base, loaded),
             policy=loaded,
         )
 
@@ -275,6 +283,17 @@ class DefaultConfigProvider:
             )
             invalidate_enterprise_config_caches()
             await self._refresh_memory_configs()
+
+    async def _refresh_memory_configs_if_due(self) -> None:
+        global _memory_config_reloaded_at
+        now = time.monotonic()
+        if (
+            _memory_config_reloaded_at is not None
+            and now - _memory_config_reloaded_at < _MEMORY_CONFIG_RELOAD_SECONDS
+        ):
+            return
+        await self._refresh_memory_configs()
+        _memory_config_reloaded_at = time.monotonic()
 
     @staticmethod
     async def _refresh_memory_configs() -> None:
@@ -300,11 +319,6 @@ async def resolve_agent_config(
     routing: dict | None = None,
     cached_policy: Any = None,
 ) -> AgentConfigResult:
-    if request is not None:
-        from jiuwenswarm.common.mcp_dynamic_token_patch import apply_dispatched_credentials
-
-        # A failed or skipped lookup must not inherit the caller's previous registration.
-        apply_dispatched_credentials(None)
     if routing is None and request is not None:
         from jiuwenswarm.common.request_identity import web_routing_identity
 

@@ -13,12 +13,25 @@ export interface SlotInstanceFilter {
   instanceKey?: string;
   /** 只保留这个包；省略表示不过滤。 */
   packageId?: string;
+  /** Host-local display cap. It does not change the slot registration budget. */
+  maxVisible?: number;
 }
 
 export interface SlotSelection {
   /** 这个消费者可能显示的全部实例，按实例表顺序：服务端帧在前，页内实例按首次登记顺序。 */
   matching: WebUIInstanceSnapshot[];
   /** 名额规则之后真正显示的实例。 */
+  shown: WebUIInstanceSnapshot[];
+}
+
+export interface SlotClassification {
+  /** Instances visible under client preferences (including error-only records) and within slot capacity, in table order. */
+  visible: WebUIInstanceSnapshot[];
+  /** Instances hidden by client preferences, in table order. */
+  hidden: WebUIInstanceSnapshot[];
+  /** Instances whose preference visibility lookup threw an error, in table order. */
+  invalid: WebUIInstanceSnapshot[];
+  /** Visible and visibility-error instances together in table order, bounded by slot display/capacity rules. */
   shown: WebUIInstanceSnapshot[];
 }
 
@@ -38,6 +51,72 @@ export function selectSlotInstances(
 ): SlotSelection {
   return selectShownInstances(runtime.getCatalog(), runtime.getScopeSnapshot(sessionId, slotId).instanceKeys,
     (key) => runtime.getInstance(key), slotId, filter);
+}
+
+/**
+ * Classify instances of a mounted slot into visible, preference-hidden, and visibility-error buckets.
+ * Unlike `selectSlotInstances`, preference lookup errors are separated into `invalid` so declarative
+ * hosts can skip broken entries without breaking the entire container.
+ */
+export function classifySlotInstances(
+  runtime: WebUIRuntime,
+  sessionId: string,
+  slotId: string,
+  filter: SlotInstanceFilter = {},
+): SlotClassification {
+  return classifyShownInstances(
+    runtime.getCatalog(),
+    runtime.getScopeSnapshot(sessionId, slotId).instanceKeys,
+    (key) => runtime.getInstance(key),
+    slotId,
+    filter,
+  );
+}
+
+/**
+ * The same classification for instances of a scope given by their keys in table order.
+ */
+export function classifyShownInstances(
+  catalog: WebUICatalog,
+  instanceKeys: readonly string[],
+  getInstance: (key: string) => WebUIInstanceSnapshot | undefined,
+  slotId: string,
+  filter: SlotInstanceFilter = {},
+): SlotClassification {
+  const rule = catalog.getSlot(slotId);
+  if (!rule) {
+    return { visible: [], hidden: [], invalid: [], shown: [] };
+  }
+  const visibleCandidates: WebUIInstanceSnapshot[] = [];
+  const shownCandidates: WebUIInstanceSnapshot[] = [];
+  const hidden: WebUIInstanceSnapshot[] = [];
+  const invalid: WebUIInstanceSnapshot[] = [];
+  for (const key of instanceKeys) {
+    const instance = getInstance(key);
+    if (!instance || !selected(instance.target, filter)) continue;
+    if (!instance.frame) {
+      visibleCandidates.push(instance);
+      shownCandidates.push(instance);
+      continue;
+    }
+    try {
+      if (readInstanceVisibility(instance.frame)) {
+        visibleCandidates.push(instance);
+        shownCandidates.push(instance);
+      } else {
+        hidden.push(instance);
+      }
+    } catch {
+      invalid.push(instance);
+      shownCandidates.push(instance);
+    }
+  }
+  return {
+    visible: withinCapacity(visibleCandidates, rule, filter.maxVisible),
+    hidden,
+    invalid,
+    shown: withinCapacity(shownCandidates, rule, filter.maxVisible),
+  };
 }
 
 /**
@@ -70,7 +149,7 @@ export function selectShownInstances(
     }
     if (selected(instance.target, filter)) matching.push(instance);
   }
-  return { matching, shown: withinCapacity(matching, rule) };
+  return { matching, shown: withinCapacity(matching, rule, filter.maxVisible) };
 }
 
 function selected(target: WebUINormalizedTarget, filter: SlotInstanceFilter): boolean {
@@ -81,6 +160,7 @@ function selected(target: WebUINormalizedTarget, filter: SlotInstanceFilter): bo
 function withinCapacity(
   matching: readonly WebUIInstanceSnapshot[],
   rule: WebUISlotRule,
+  maxVisibleOverride?: number,
 ): WebUIInstanceSnapshot[] {
   if (rule.display === 'single') {
     // Service frames come first and the latest of them wins. Without a service frame, the page
@@ -90,11 +170,12 @@ function withinCapacity(
       ? [...service].sort((left, right) => right.localFrameId - left.localFrameId).slice(0, 1)
       : matching.slice(0, 1);
   }
-  if (rule.maxVisible !== undefined && matching.length > rule.maxVisible) {
+  const maxVisible = maxVisibleOverride ?? rule.maxVisible;
+  if (maxVisible !== undefined && matching.length > maxVisible) {
     // Error-only records do not consume capacity reserved for delivered frames.
     const active = matching.filter((instance) => instance.frame);
     const errors = matching.filter((instance) => !instance.frame);
-    return [...active, ...errors].slice(0, rule.maxVisible);
+    return [...active, ...errors].slice(0, maxVisible);
   }
   return [...matching];
 }

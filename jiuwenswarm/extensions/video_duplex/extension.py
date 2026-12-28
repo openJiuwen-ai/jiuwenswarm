@@ -52,12 +52,14 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
         del config
 
     async def shutdown(self) -> None:
+        from .backend.realtime_gateway import close_provider_resources
+
         manager = getattr(self, "_task_manager", None)
         if manager is not None:
-            registry = getattr(manager, "duplex_bridges", None)
-            if registry is not None:
-                await registry.close()
-            await manager.close()
+            try:
+                await close_provider_resources(manager)
+            finally:
+                await manager.close()
 
     def bind_web_channel(
         self,

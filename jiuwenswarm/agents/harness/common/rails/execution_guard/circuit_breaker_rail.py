@@ -24,7 +24,7 @@ from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptExcept
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, InvokeInputs
 from openjiuwen.harness.rails.base import DeepAgentRail
 
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 
 @dataclass

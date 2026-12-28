@@ -16,7 +16,7 @@ from jiuwenswarm.common.model_selection_store import (
     get_session_model_selection,
     set_session_model_selection,
 )
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 
 SESSION_MODEL_INFO_KEY = "session_model_info"
 

@@ -38,6 +38,107 @@ def test_build_metadata_uses_reproducible_release_date(monkeypatch, tmp_path: Pa
     }
 
 
+def test_builtin_webui_assets_change_the_backend_build_inputs(tmp_path):
+    from jiuwenswarm.common.worker_build_identity import source_digest
+
+    assets = tmp_path / "jiuwenswarm/resources/builtin_extension_pks/login/dist"
+    assets.mkdir(parents=True)
+    script = assets / "index.js"
+    script.write_text("export const theme = 1", encoding="utf-8")
+    first = source_digest(tmp_path)
+    for name in (".env", ".env.local", ".env.test.json"):
+        (assets / name).write_text("development", encoding="utf-8")
+    assert source_digest(tmp_path) == first
+    script.write_text("export const theme = 2", encoding="utf-8")
+    assert source_digest(tmp_path) != first
+
+
+def test_source_plugins_are_staged_with_digests_and_deleted_on_rebuild(tmp_path):
+    from jiuwenswarm.extensions_v2.builtin_sources import directory_digest
+
+    source = tmp_path / "checkout"
+    assets = source / "login" / "assets"
+    assets.mkdir(parents=True)
+    (source / "login" / "manifest.json").write_text('{"package": {"id": "demo.login"}}', encoding="utf-8")
+    script = assets / "view.js"
+    script.write_text("export const value = 1", encoding="utf-8")
+    cache = source / "login" / "__pycache__"
+    cache.mkdir()
+    (cache / "extension.pyc").touch()
+    (source / "login" / ".env").write_text("local", encoding="utf-8")
+    (assets / ".env.local").write_text("development", encoding="utf-8")
+    (source / "legacy.zip").write_bytes(b"legacy")
+    output = tmp_path / "wheel" / "resources"
+    path = output / "build-metadata.json"
+    staged = output / "builtin_extension_pks"
+    write_build_metadata(path, "1.0.0", builtin_dir=source)
+    first = json.loads(path.read_text(encoding="utf-8"))
+    assert first["builtin_extensions"] == {"login": directory_digest(source / "login")}
+    assert first["builtin_extensions"]["login"] == directory_digest(staged / "login")
+    assert (staged / "login/assets/view.js").read_bytes() == script.read_bytes()
+    assert (staged / "legacy.zip").read_bytes() == b"legacy"
+    assert not (staged / "login/__pycache__").exists() and not (staged / "login/.env").exists()
+    assert not (staged / "login/assets/.env.local").exists()
+    assert not (source / "build-metadata.json").exists()
+    script.write_text("export const value = 2", encoding="utf-8")
+    (source / "legacy.zip").unlink()
+    write_build_metadata(path, "1.0.0", builtin_dir=source)
+    second = json.loads(path.read_text(encoding="utf-8"))
+    assert first["builtin_extensions"] != second["builtin_extensions"]
+    assert not (staged / "legacy.zip").exists()
+
+
+def test_sdist_excludes_nested_plugin_development_files() -> None:
+    from setuptools.command.egg_info import FileList
+
+    plugin = Path("jiuwenswarm/resources/builtin_extension_pks/demo")
+    assets = plugin / "client"
+    keep = [plugin / "manifest.json", assets / "index.js"]
+    ignored = [
+        plugin / ".env", assets / ".env.local", assets / ".env.production",
+        plugin / "node_modules/lib/index.js", assets / "node_modules/lib/index.js",
+        assets / ".venv/bin/python", assets / ".git/config", assets / "__pycache__/module.pyc",
+    ]
+    files = FileList()
+    files.files = [str(path) for path in keep + ignored]
+    manifest = PROJECT_ROOT / "MANIFEST.in"
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        if line.startswith(("prune ", "recursive-exclude ")) and "builtin_extension_pks" in line:
+            files.process_template_line(line)
+    assert set(files.files) == {str(path) for path in keep}
+
+
+def test_build_cannot_replace_the_source_plugin_tree(tmp_path):
+    source = tmp_path / "builtin_extension_pks"
+    source.mkdir()
+    original = source / "README.md"
+    original.write_text("keep", encoding="utf-8")
+    with pytest.raises(ValueError, match="overlap"):
+        write_build_metadata(tmp_path / "build-metadata.json", "1.0.0", builtin_dir=source)
+    assert original.read_text(encoding="utf-8") == "keep"
+
+
+def test_harmony_staging_refreshes_plugins_without_changing_other_resources(tmp_path):
+    _create_project_fixture(tmp_path)
+    plugin = tmp_path / "jiuwenswarm/resources/builtin_extension_pks/demo"
+    plugin.mkdir(parents=True)
+    (plugin / "manifest.json").write_text('{"package": {"id": "demo"}}', encoding="utf-8")
+    target = tmp_path / "hnp/lib/python3.12/site-packages/jiuwenswarm"
+    staged = target / "resources/builtin_extension_pks"
+    (staged / "removed").mkdir(parents=True)
+    config = target / "resources/config.yaml"
+    config.write_text("keep", encoding="utf-8")
+    subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "scripts/build_config.py"), "--root", str(tmp_path),
+         "--stage-harmony-resources", str(target)],
+        check=True,
+    )
+    assert (staged / "demo/manifest.json").read_bytes() == (plugin / "manifest.json").read_bytes()
+    assert not (staged / "removed").exists() and config.read_text(encoding="utf-8") == "keep"
+    metadata = json.loads((target / "resources/build-metadata.json").read_text(encoding="utf-8"))
+    assert set(metadata["builtin_extensions"]) == {"demo"}
+
+
 def test_build_metadata_rejects_invalid_reproducible_timestamp(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("SOURCE_DATE_EPOCH", "invalid")
     with pytest.raises(ValueError):
@@ -203,38 +304,6 @@ def test_official_build_wrappers_auto_sync_before_uv(
 
     assert config_line < dependency_line
     assert "scripts/sync_version.py" not in script
-
-
-@pytest.mark.parametrize(
-    "relative_path",
-    [
-        "scripts/build.sh",
-        "scripts/build.ps1",
-        "scripts/build-macos.sh",
-        "scripts/build-exe.ps1",
-        "scripts/build-exe.bat",
-        "scripts/build-electron-exe.sh",
-        "scripts/build-electron-exe.ps1",
-    ],
-)
-def test_official_build_wrappers_refresh_jiuwenmemory_before_sync(relative_path: str) -> None:
-    lines = (PROJECT_ROOT / relative_path).read_text(encoding="utf-8").splitlines()
-    refresh_line = next(
-        index
-        for index, line in enumerate(lines)
-        if "uv lock --upgrade-package jiuwenmemory" in line
-    )
-    sync_line = next(
-        index
-        for index, line in enumerate(lines)
-        if line.strip().removeprefix("call ").startswith("uv sync")
-    )
-
-    assert refresh_line < sync_line
-    assert (
-        "https://repo.huaweicloud.com/repository/pypi/simple"
-        in "\n".join(lines[refresh_line:sync_line])
-    )
 
 
 @pytest.mark.parametrize(

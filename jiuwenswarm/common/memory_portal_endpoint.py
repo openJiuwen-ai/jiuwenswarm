@@ -2,6 +2,7 @@
 """Private, per-instance discovery for the Memory Portal listener."""
 
 import json
+import logging
 import os
 import sys
 import time
@@ -13,12 +14,14 @@ from uuid import uuid4
 import psutil
 from filelock import FileLock
 
-from jiuwenswarm.common import utils
+from jiuwenswarm.common import paths
+
+logger = logging.getLogger(__name__)
 
 
 def _endpoint_path() -> Path:
     # This is machine-local IPC state, not user memory or shared profile data.
-    return utils.get_user_workspace_dir() / "run" / "memory-portal.json"
+    return paths.get_user_workspace_dir() / "run" / "memory-portal.json"
 
 
 def _read_record(path: Path) -> dict:
@@ -102,6 +105,16 @@ def read_portal_port() -> int | None:
         owner = psutil.Process(pid)
         if _process_started(owner) == record.get("started") and owner.status() != psutil.STATUS_ZOMBIE:
             return port
-    except (psutil.Error, OSError, IndexError):
-        pass
+    except (psutil.Error, OSError, IndexError) as exc:
+        # A record exists but its owner cannot be verified. Without this log
+        # the portal may be running while every proxy request reports "not
+        # running" with no trace of why (observed as a long-lived web process
+        # whose psutil probes kept failing until restart).
+        errno_detail = (
+            f" (errno={exc.errno})" if isinstance(exc, OSError) and exc.errno is not None else ""
+        )
+        logger.warning(
+            "Memory Portal endpoint owner check failed (pid=%s, port=%s): %s%s",
+            pid, port, type(exc).__name__, errno_detail,
+        )
     return None

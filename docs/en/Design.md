@@ -42,6 +42,8 @@ This version only supports **AI video creation based on characters and scenes**:
 
 ## 2. Before you start: what to configure
 
+> **Permissions** — Design always uses full access. Work and Code approval settings do not restrict file access or command execution by the Design team. Use only trusted assets and instructions.
+
 Design uses several kinds of models. Open the model control beside the Design composer to view them under **Model configuration**.
 
 | Model | Used for | Required? | Where to configure |
@@ -317,7 +319,7 @@ The current design workflow does not generate separate narration; sound in the v
 
 **The run has been going for a long time with no response**
 
-Video generation is asynchronous, and one shot usually takes several minutes. The system waits up to 30 minutes (2 hours for self-hosted vLLM-Omni) before marking a node as failed. You can switch to other pages meanwhile; the state syncs when you come back.
+Video generation is asynchronous, and one shot usually takes several minutes. Video and composition nodes can run for up to 30 minutes per round, or 2 hours with a vLLM-Omni video model. Character and scene image nodes can run for up to 10 minutes per round. The timer starts when the node begins its round and includes prompt preparation and the wait for the model. You can switch to other pages while you wait. The status syncs when you return.
 
 **I deleted a node by accident**
 

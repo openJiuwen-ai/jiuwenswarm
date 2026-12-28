@@ -77,7 +77,7 @@ def restore_legacy_upgrade_config() -> None:
     changes or any unexpected uninstall behavior leave recovery material intact.
     """
     import portalocker
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
 
     runtime = get_user_workspace_dir() / "runtime"
     pending = runtime / "upgrade-config" / "pending.json"

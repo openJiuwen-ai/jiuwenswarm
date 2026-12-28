@@ -36,6 +36,14 @@ class RuntimeEvent:
             return ""
         return str(self.payload.get("event_type") or "")
 
+    @property
+    def waits_for_user_input(self) -> bool:
+        """Only explicit plan approvals opt in to idle user waits."""
+        return (
+            self.event_type == "chat.ask_user_question"
+            and (self.payload or {}).get("plan_approval_kind") == "plan_approval"
+        )
+
     def to_dict(self) -> dict[str, Any]:
         value = asdict(self)
         # Execution-only state must not change existing JSON/wire renderers.

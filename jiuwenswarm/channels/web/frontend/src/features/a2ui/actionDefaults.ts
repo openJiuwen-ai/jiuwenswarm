@@ -48,7 +48,7 @@ function actionName(action: UnknownRecord): string | null {
       : null;
 }
 
-function actionKey(surfaceId: string, sourceComponentId: string, name: string): string {
+export function actionKey(surfaceId: string, sourceComponentId: string, name: string): string {
   return `${surfaceId}\u0000${sourceComponentId}\u0000${name}`;
 }
 

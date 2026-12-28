@@ -28,7 +28,7 @@ def _ready_bus() -> ExtensionEventBus:
     bus = ExtensionEventBus()
     webui = _NullWebUI()
     bootstrap.register_event_types(bus, webui)  # type: ignore[arg-type]
-    bootstrap.register_handlers(bus, webui)  # type: ignore[arg-type]
+    bootstrap.register_handlers(bus, webui, request_invocation_guard=lambda ops: False)  # type: ignore[arg-type]
     return bus
 
 

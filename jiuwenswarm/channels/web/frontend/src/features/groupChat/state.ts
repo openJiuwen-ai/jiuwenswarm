@@ -1,7 +1,7 @@
 import { generateUuidV4 } from '../../utils/uuid';
 import { resolveAgentGroupSelectionId } from '../agentManagement/port';
 import type { AgentCatalogItem, AgentGroupCatalogItem } from '../agentManagement/types';
-import type { GroupAutoReply, GroupRoute, GroupExecution, GroupMember, GroupMessage } from './client';
+import type { GroupAutoReply, GroupRoute, GroupExecution, GroupMember, GroupMessage, GroupTaskControlAction } from './client';
 
 // Keep pending-reply eligibility across workspace remounts, scoped to this page lifetime.
 const sessionSentIdsByGroup = new Map<string, Set<string>>();
@@ -17,6 +17,31 @@ export function groupSessionSentIds(groupId: string): Set<string> {
 
 export function isBackgroundRefreshTimeout(error: unknown, hasSnapshot: boolean): boolean {
   return hasSnapshot && (error as { code?: string } | null)?.code === 'REQUEST_TIMEOUT';
+}
+
+export function isGroupNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === 'NOT_FOUND') return true;
+  const message = error instanceof Error ? error.message : String((error as { message?: unknown }).message ?? '');
+  return /\bgroup not found\b/i.test(message);
+}
+
+/**
+ * Whether switching to `activeGroupId` should trigger one directory reload.
+ *
+ * Returns true only when `activeGroupId` is missing from `groups` and has not
+ * already triggered a reload, preventing an infinite `group.list` loop when the
+ * group was deleted or lies beyond the loaded page.
+ */
+export function shouldReloadDirectoryForActiveGroup(
+  activeGroupId: string | undefined,
+  groups: ReadonlyArray<{ group_id: string }>,
+  lastReloadedGroupId: string | undefined,
+): boolean {
+  if (!activeGroupId) return false;
+  if (groups.some((item) => item.group_id === activeGroupId)) return false;
+  return lastReloadedGroupId !== activeGroupId;
 }
 
 export function groupMessageContent(message: GroupMessage): string {
@@ -276,7 +301,7 @@ export function pendingMentionReplies(
         (item.member_name === memberName || item.owner_member === memberName
           || (item.execution_kind === 'organization' && organizationTrigger(item) === message.message_id))
         && item.created_at * 1000 >= message.timestamp).pop();
-      if (execution && FINISHED_EXECUTIONS.has(execution.status)) return [];
+      if (execution && (FINISHED_EXECUTIONS.has(execution.status) || execution.status === 'paused')) return [];
       if (!execution && !activeMemberNames.has(memberName)) return [];
       if (!execution && messages.some((item) => item.timestamp > message.timestamp && item.sender === memberName)) {
         return [];
@@ -360,11 +385,27 @@ export function taskCounts(tasks: Record<string, string> = {}) {
   for (const status of Object.values(tasks)) {
     counts.total += 1;
     if (status === 'completed') counts.completed += 1;
-    else if (['cancelled', 'stopped', 'interrupted'].includes(status)) counts.stopped += 1;
+    else if (['cancelled', 'stopped', 'interrupted', 'paused', 'pausing'].includes(status)) counts.stopped += 1;
     else if (['failed', 'timed_out'].includes(status)) counts.failed += 1;
     else if (['running', 'in_progress', 'planning', 'in_review'].includes(status)) counts.running += 1;
   }
   return counts;
+}
+
+const STOPPABLE_TASK_STATUSES = new Set(['pending', 'queued', 'running', 'planning', 'in_progress', 'in_review']);
+const RESUMABLE_TASK_STATUSES = new Set(['paused', 'stopped']);
+const RETRYABLE_TASK_STATUSES = new Set(['failed', 'timed_out', 'interrupted']);
+
+/**
+ * Determine the single allowed card-level action for one SwarmChat execution card:
+ * running/pending -> stop (pause with progress), paused/stopped -> resume, failed/timed_out/interrupted -> retry.
+ */
+export function executionTaskAction(status: string, controllable = true): GroupTaskControlAction | null {
+  if (!controllable) return null;
+  if (STOPPABLE_TASK_STATUSES.has(status)) return 'stop';
+  if (RESUMABLE_TASK_STATUSES.has(status)) return 'resume';
+  if (RETRYABLE_TASK_STATUSES.has(status)) return 'retry';
+  return null;
 }
 
 /** Compact size label for file rows, e.g. 512B, 226.12K, 3.4M. */

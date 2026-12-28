@@ -1,4 +1,5 @@
 const SAFE_FAILURE_KEYS = {
+  INVALID_PARAMETERS: 'invalidParameters',
   INVALID_PLUGIN_STRUCTURE: 'invalidPluginStructure',
   PLUGIN_NOT_FOUND: 'pluginNotFound',
   SESSION_EXCHANGE_FAILED: 'sessionExchangeFailed',
@@ -12,6 +13,7 @@ const SAFE_FAILURE_KEYS = {
   AUDIENCE_MISMATCH: 'publishAudienceMismatch',
   RESOURCE_NOT_FOUND: 'resourceNotFound',
   VERSION_CONFLICT: 'versionConflict',
+  VERSION_EXISTS: 'versionConflict',
   HUB_REQUEST_FAILED: 'hubRequestFailed',
   UNDEFINED_PLACEHOLDER: 'undefinedPlaceholder',
   INVALID_AGENT_MCP: 'invalidAgentMcp',

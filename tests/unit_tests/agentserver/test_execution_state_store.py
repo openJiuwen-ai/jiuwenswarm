@@ -51,6 +51,31 @@ def test_old_owner_and_terminal_rewrite_are_rejected(isolated_sessions) -> None:
     assert store.get("s").revision == 1
 
 
+def test_control_wait_kind_is_durable_and_other_work_still_counts(isolated_sessions) -> None:
+    store = SessionExecutionStateStore()
+
+    def wait(kind: str | None):
+        return store.apply(
+            session_id="s", execution_id="e", request_id="r", owner_instance="worker",
+            state="waiting_for_control", wait_kind=kind,
+        )
+
+    assert wait(None).is_processing
+    parked = wait("user_input")
+    assert parked.revision == 2 and not parked.is_processing and parked.has_unfinished
+    assert wait("user_input") == parked
+    assert SessionExecutionStateStore().get("s") == parked
+    assert wait("client_tool").is_processing
+    assert not wait("user_input").is_processing
+    assert store.apply(
+        session_id="s", execution_id="other", request_id="r2", owner_instance="worker-2",
+        state="running",
+    ).is_processing
+    store.reconcile_exited_owner("worker-2")
+    assert not store.get("s").is_processing
+    assert store.get("s").has_unfinished
+
+
 def test_two_store_instances_assign_unique_revisions(isolated_sessions) -> None:
     stores = [SessionExecutionStateStore(), SessionExecutionStateStore()]
 

@@ -112,8 +112,11 @@ async def test_trusted_completion_prevents_retry_when_diagnostics_fail(events, m
 
     model = _model(invoke)
     model.supports_reference_streaming = lambda: True
+    # The provider's error must come straight back, so the deadline only has to stay
+    # out of the way. A loaded CI worker spent 2 s in this test: a 0.5 s deadline
+    # expired first and the call raised TimeoutError in place of the error.
     with pytest.raises(ConnectionError) as caught:
-        await ReferenceProgressModel(model, reference_timeout=0.5).invoke([])
+        await ReferenceProgressModel(model, reference_timeout=30).invoke([])
     assert caught.value is original and calls == 1
 
 
@@ -319,14 +322,16 @@ async def test_reference_other_statuses_never_retry(events, status):
 async def test_reference_deadline_is_not_reset_between_attempts(events):
     calls = 0
 
+    # Same margin as the JEV deadline test: 15 ms was not enough for a loaded CI worker
+    # to finish the first attempt before the shared deadline.
     async def invoke(messages, *, tools, max_tokens, tracer_record_data):
         nonlocal calls
         calls += 1
-        await asyncio.sleep(0.025)
+        await asyncio.sleep(0.2)
         raise _http_error(429)
 
     with pytest.raises(TimeoutError):
-        await ReferenceProgressModel(_model(invoke), reference_timeout=0.04).invoke([])
+        await ReferenceProgressModel(_model(invoke), reference_timeout=0.3).invoke([])
     assert calls == 2
     terminal = [event for event in events if event["event"] == "terminal"]
     assert len(terminal) == 1 and terminal[0]["outcome"] == "deadline_exceeded"

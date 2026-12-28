@@ -223,7 +223,7 @@ class ModelCatalog:
                 if any(isinstance(route, dict) and route.get("model_id") == selection.id for route in routes):
                     refs.append(SelectionReference("model_group", str(group.get("model_group_id") or "")))
         try:
-            from jiuwenswarm.common.utils import get_agent_sessions_dir
+            from jiuwenswarm.common.paths import get_agent_sessions_dir
             root = get_agent_sessions_dir()
             if root.exists():
                 for directory in root.iterdir():
@@ -241,7 +241,7 @@ class ModelCatalog:
                 "Cannot check model references: session metadata is unreadable or invalid; repair it and retry",
             ) from exc
         try:
-            from jiuwenswarm.common.utils import get_cron_jobs_path
+            from jiuwenswarm.common.paths import get_cron_jobs_path
             path = get_cron_jobs_path()
             use_file = include_cron and not (is_enterprise() or is_agentos_runtime())
             data = json.loads(path.read_text(encoding="utf-8")) if use_file and path.is_file() else []

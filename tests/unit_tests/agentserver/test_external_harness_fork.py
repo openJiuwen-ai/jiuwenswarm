@@ -16,6 +16,7 @@ import pytest
 
 from jiuwenswarm.runtime.session_provisioner import SessionForkInput
 from jiuwenswarm.server.runtime.agent_adapter import external_harness_helpers
+from jiuwenswarm.common import paths
 
 
 def _checkpoint(provider: str, template: str, session_id: str, data: dict[str, Any]) -> dict[str, Any]:
@@ -346,9 +347,8 @@ async def test_codex_fork_runs_with_the_environment_of_a_normal_start(
 async def test_failed_cli_fork_removes_the_copy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from jiuwenswarm.agents.harness.common import session_ops_service
     from jiuwenswarm.runtime.session_provisioner import RuntimeSessionProvisioner, SessionProvisionError
-    import jiuwenswarm.common.utils as common_utils
 
-    monkeypatch.setattr(common_utils, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: tmp_path)
 
     def fork_session(**kwargs: Any) -> dict[str, str]:
         (tmp_path / kwargs["target_session_id"]).mkdir()
@@ -564,10 +564,9 @@ async def test_a_copy_at_a_message_is_refused_before_anything_is_copied(
 def test_a_cleanup_that_fails_is_logged(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    import jiuwenswarm.common.utils as common_utils
     from jiuwenswarm.runtime import session_provisioner
 
-    monkeypatch.setattr(common_utils, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: tmp_path)
     (tmp_path / "t").mkdir()
 
     def refuse(path: Path) -> None:

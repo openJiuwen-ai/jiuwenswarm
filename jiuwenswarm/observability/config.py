@@ -5,13 +5,17 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.common.config import get_config
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_QUEUE_SIZE = 4096
 DEFAULT_BATCH_SIZE = 64
@@ -114,6 +118,37 @@ def database_files(database_path: Path) -> tuple[Path, Path, Path]:
     return path, path.with_name(f"{path.name}-wal"), path.with_name(f"{path.name}-shm")
 
 
+def database_archives(database_path: Path) -> tuple[Path, ...]:
+    """Return the schema-archive directories that belong to one session database.
+
+    Archives are written as sibling directories of the database they were
+    rebuilt from and share its lifecycle: deleting the session database
+    deletes its archives.
+    """
+    path = Path(database_path)
+    return tuple(sorted(path.parent.glob(f"{path.name}.schema-*.archive")))
+
+
+def remove_database_archives(database_path: Path) -> None:
+    """Remove the schema-archive directories that belong to one database.
+
+    Best effort: unlike the database files themselves, an archive directory
+    that cannot be removed is logged and left behind for the next sweep to
+    retry instead of failing the deletion.
+    """
+    for archive_dir in database_archives(database_path):
+        try:
+            shutil.rmtree(archive_dir)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            logger.warning(
+                "Trajectory schema archive %s could not be removed: %s",
+                archive_dir,
+                exc,
+            )
+
+
 def load_trajectory_store_settings(
     config: Mapping[str, Any] | None = None,
     *,
@@ -188,8 +223,10 @@ __all__ = [
     "DEFAULT_DISCARD_FINAL_SPAN_FRAMES",
     "DEFAULT_SESSION_DATABASE_DIRECTORY",
     "TrajectoryStoreSettings",
+    "database_archives",
     "database_files",
     "is_trajectory_diagnosis_enabled",
     "load_trajectory_store_settings",
+    "remove_database_archives",
     "session_database_path",
 ]

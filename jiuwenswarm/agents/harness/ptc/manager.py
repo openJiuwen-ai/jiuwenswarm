@@ -26,12 +26,15 @@ from uuid import uuid4
 from jiuwenswarm.agents.harness.ptc.bridge import PTCSubCallBridge, SubCallExecutor
 from jiuwenswarm.agents.harness.ptc.config import PTCConfig, load_ptc_config
 from jiuwenswarm.agents.harness.ptc.runtime.base import (
+    PTCProgramStore,
     PTCExecutionSession,
     PTCScriptRuntime,
     ScriptExecutionOutcome,
     ScriptExecutionRequest,
     SessionMetrics,
+    StoreRunTelemetry,
 )
+from jiuwenswarm.agents.harness.ptc.store.manager import get_ptc_store_manager
 from jiuwenswarm.agents.harness.ptc.runtime.inprocess_v8_runtime import (
     InProcessV8Runtime,
     PTCNativeRuntimeUnavailableError,
@@ -146,6 +149,8 @@ class PTCExecutionContext:
     session: Any = None
     config: PTCConfig | None = None
     permission_future_holder: Any = None  # P2 seam
+    store_manager: Any = None
+    store_enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +248,20 @@ class ScriptRunHandler:
         self._error_text: str | None = None
         self._cleaned_up = False
         self._console_emit_tasks: set[asyncio.Task[Any]] = set()
+        self._program_store: PTCProgramStore | None = None
+        self._tx_lock = asyncio.Lock()
+        self._tx_resolved = False
+        self._store_telemetry: StoreRunTelemetry | None = None
+        if config.store_enabled and ctx.store_enabled:
+            store_manager = ctx.store_manager or get_ptc_store_manager()
+            self._program_store = store_manager.create_program_store(
+                session_id=session_id,
+                run_id=run_id,
+                max_key_length=config.store_max_key_length,
+                max_value_bytes=config.store_max_value_bytes,
+                max_desc_chars=config.store_max_desc_chars,
+                max_session_bytes=config.store_max_session_bytes,
+            )
 
     @property
     def bridge(self) -> PTCSubCallBridge:
@@ -276,9 +295,22 @@ class ScriptRunHandler:
             memory_limit_mb=self._config.v8_hard_memory_limit_mb,
             oom_headroom_mb=self._config.v8_oom_headroom_mb,
             max_tool_result_bytes=self._config.max_tool_result_bytes,
+            store_enabled=self._program_store is not None,
+            store_max_key_length=self._config.store_max_key_length,
+            store_max_value_bytes=self._config.store_max_value_bytes,
         )
         shell_sid_token = None
         reset_shell_sid = None
+        if self._program_store is not None:
+            try:
+                await self._program_store.prepare()
+            except Exception as exc:  # noqa: BLE001 - fail the run before JS starts
+                self.status = ScriptRunStatus.FAILED
+                self._error_text = f"Store prepare failed: {type(exc).__name__}: {exc}"
+                self._store_telemetry = self._program_store.discard()
+                await self._finalize_resources()
+                self._terminal_event.set()
+                return
         try:
             from openjiuwen.core.sys_operation.shell_process_registry import (
                 reset_shell_session_id,
@@ -296,6 +328,7 @@ class ScriptRunHandler:
                 self._bridge,
                 console_sink=self._on_console,
                 yield_cb=self._on_yield,
+                store=self._program_store,
             )
             self._outcome = outcome
             if not self.status.is_terminal:
@@ -316,8 +349,41 @@ class ScriptRunHandler:
         finally:
             if shell_sid_token is not None and reset_shell_sid is not None:
                 reset_shell_sid(shell_sid_token)
+            should_commit = (
+                self.status == ScriptRunStatus.COMPLETED
+                or (
+                    self.status == ScriptRunStatus.FAILED
+                    and self._outcome is not None
+                    and not self._outcome.oom_terminated
+                    and not self._outcome.unawaited_store_ops
+                )
+            )
+            await self._resolve_store_transaction(should_commit=should_commit)
             await self._finalize_resources()
             self._terminal_event.set()
+
+    async def _resolve_store_transaction(self, *, should_commit: bool) -> None:
+        if self._program_store is None:
+            return
+        async with self._tx_lock:
+            if self._tx_resolved:
+                return
+            self._tx_resolved = True
+            if should_commit:
+                commit_task = asyncio.create_task(self._program_store.commit())
+                try:
+                    self._store_telemetry = await asyncio.shield(commit_task)
+                except asyncio.CancelledError:
+                    try:
+                        self._store_telemetry = await asyncio.shield(commit_task)
+                    except Exception as exc:  # noqa: BLE001
+                        self.status = ScriptRunStatus.FAILED
+                        self._error_text = f"Store commit failed: {type(exc).__name__}: {exc}"
+                except Exception as exc:  # noqa: BLE001
+                    self.status = ScriptRunStatus.FAILED
+                    self._error_text = f"Store commit failed: {type(exc).__name__}: {exc}"
+            else:
+                self._store_telemetry = self._program_store.discard()
 
     async def _total_timeout_watchdog(self) -> None:
         try:
@@ -445,6 +511,8 @@ class ScriptRunHandler:
                 self._driver_task.cancel()
                 await asyncio.gather(self._driver_task, return_exceptions=True)
 
+        await self._resolve_store_transaction(should_commit=False)
+
         await self._finalize_resources()
         self._terminal_event.set()
         return self._build_outer_result()
@@ -461,6 +529,42 @@ class ScriptRunHandler:
         if self._console_emit_tasks:
             await asyncio.gather(*list(self._console_emit_tasks), return_exceptions=True)
         await self._session.close()
+        store_stats = None
+        telemetry = self._store_telemetry
+        has_store_activity = telemetry is not None and any(
+            (telemetry.writes, telemetry.loads, telemetry.rejected, telemetry.staged_hits)
+        )
+        if has_store_activity:
+            store_stats = {
+                "writes": telemetry.writes,
+                "write_keys": list(telemetry.write_keys),
+                "write_bytes": telemetry.write_bytes,
+                "loads": telemetry.loads,
+                "staged_hits": telemetry.staged_hits,
+                "rejected": telemetry.rejected,
+                "session_store_bytes": telemetry.session_store_bytes,
+            }
+            logger.info(
+                "[PTC] store stats session=%s run=%s stats=%s",
+                self.session_id,
+                self.run_id,
+                store_stats,
+            )
+            try:
+                from opentelemetry.trace import get_current_span
+
+                span = get_current_span()
+                for key, value in {
+                    "ptc.store.writes": telemetry.writes,
+                    "ptc.store.write_bytes": telemetry.write_bytes,
+                    "ptc.store.loads": telemetry.loads,
+                    "ptc.store.staged_hits": telemetry.staged_hits,
+                    "ptc.store.rejected": telemetry.rejected,
+                    "ptc.store.session_bytes": telemetry.session_store_bytes,
+                }.items():
+                    span.set_attribute(key, value)
+            except Exception:  # noqa: BLE001 - tracing is optional
+                pass
         await self._transformer.emit_activity(
             run_id=self.run_id,
             parent_tool_call_id=self.parent_tool_call_id,
@@ -468,6 +572,7 @@ class ScriptRunHandler:
             description=self.description,
             status=self.status.value,
             duration_ms=int(self.timer.elapsed() * 1000),
+            store_stats=store_stats,
         )
 
     def _build_outer_result(self) -> PTCOuterResult:
@@ -566,7 +671,9 @@ class PTCScriptRunManager:
                     status=existing.status,
                     rendered_text=(
                         f"[PTC Error: {ACTIVE_RUN_EXISTS}] Session already has an active script "
-                        f"(run_id={existing.run_id}). Call wait_code(run_id) to continue or terminate it."
+                        f"(run_id={existing.run_id}). Emit only ONE run_code call per turn "
+                        "(combine independent work inside one script with Promise.all), or call "
+                        "wait_code(run_id) to continue or terminate the active script."
                     ),
                     error_code=ACTIVE_RUN_EXISTS,
                 )

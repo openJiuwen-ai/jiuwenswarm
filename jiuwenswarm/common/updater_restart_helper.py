@@ -9,7 +9,10 @@ import sys
 import time
 from pathlib import Path
 
-from jiuwenswarm.common.utils import wait_for_pid_exit, wait_for_tcp_port
+from jiuwenswarm.common.utils import (
+    wait_for_pid_exit,
+    wait_for_tcp_port,
+)
 
 
 logger = logging.getLogger(__name__)

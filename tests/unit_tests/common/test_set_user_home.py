@@ -33,10 +33,10 @@ def test_a_second_home_moves_a_workspace_root_already_cached(
     first, second = tmp_path / "first", tmp_path / "second"
 
     utils.set_user_home(first)
-    assert utils.get_user_workspace_dir() == first / ".jiuwenswarm"  # fills the cache
+    assert paths.get_user_workspace_dir() == first / ".jiuwenswarm"  # fills the cache
 
     utils.set_user_home(second)
-    assert utils.get_user_workspace_dir() == second / ".jiuwenswarm", (
+    assert paths.get_user_workspace_dir() == second / ".jiuwenswarm", (
         "换了 home 之后工作区根必须跟着换"
     )
 
@@ -47,6 +47,6 @@ def test_initialized_keeps_the_caches_as_documented(
     first, second = tmp_path / "first", tmp_path / "second"
 
     utils.set_user_home(first)
-    cached = utils.get_user_workspace_dir()
+    cached = paths.get_user_workspace_dir()
     utils.set_user_home(second, initialized=True)
-    assert utils.get_user_workspace_dir() == cached
+    assert paths.get_user_workspace_dir() == cached

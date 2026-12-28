@@ -185,7 +185,7 @@ async def test_runtime_preserves_session_mode_type_before_prepare(
     from jiuwenswarm.runtime.service import AgentRuntime
     from jiuwenswarm.server.runtime.session import session_metadata
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: sessions_dir)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: sessions_dir)
     work_mode = "code" if manager_mode == "code" else "work"
     if stored_mode is not None:
         session_metadata.init_session_metadata(
@@ -283,6 +283,50 @@ def test_regular_chat_send_refreshes_activity_timestamps(sessions_dir) -> None:
     assert after["last_user_message_at"] > before["last_user_message_at"]
 
 
+def _readonly_request(request_id: str, session_id: str, params: dict | None = None) -> AgentRequest:
+    """无会话的只读 RPC：网关用临时 key（``sess_*``/``webhttp_*``）路由它。"""
+    return AgentRequest(
+        request_id=request_id,
+        channel_id="web",
+        session_id=session_id,
+        req_method=ReqMethod.UPDATER_CHECK,
+        params=params or {},
+        is_stream=False,
+    )
+
+
+def test_readonly_rpc_does_not_create_a_session(sessions_dir) -> None:
+    """#8868：只读 RPC 的临时 key 不得被兜底新建成侧边栏里的"未命名对话"。"""
+    request = _readonly_request("r-updater", "sess_deadbeef_123456")
+
+    assert sync_chat_request_metadata(request, None, "agent.work.normal") is None
+
+    _drain_writes()
+    assert not (sessions_dir / "sess_deadbeef_123456").exists()
+
+
+def test_readonly_rpc_still_synchronizes_an_existing_session(sessions_dir) -> None:
+    _init_session("s-readonly")
+    _drain_writes()
+
+    request = _readonly_request("r-readonly", "s-readonly", {"project_id": "proj-1"})
+    assert sync_chat_request_metadata(request, "/proj/lock", "agent.work.normal") == "/proj/lock"
+
+    _drain_writes()
+    after = _read_metadata("s-readonly")
+    assert after["project_dir"] == "/proj/lock"
+    assert after["project_id"] == "proj-1"
+
+
+def test_chat_turn_still_creates_a_session(sessions_dir) -> None:
+    """外部渠道与 HTTP 接入仍靠聊天轮次隐式建会话。"""
+    request = _chat_request("r-create", "fresh-session", {"mode": "agent.work.normal"})
+    sync_chat_request_metadata(request, None, "agent.work.normal")
+
+    _drain_writes()
+    assert _read_metadata("fresh-session")["channel_id"] == "web"
+
+
 def _voice_request(session_id: str, mode: str = "agent.code.normal") -> AgentRequest:
     return AgentRequest(
         request_id="task-1",
@@ -347,7 +391,7 @@ async def test_tui_role_selection_survives_normalization_and_persistence(
     from jiuwenswarm.runtime.service import AgentRuntime
     from jiuwenswarm.server.runtime.session import session_metadata
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: sessions_dir)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: sessions_dir)
     session_metadata.init_session_metadata(
         session_id="tui-role", channel_id="tui", mode=f"{role}.{environment}.normal",
         work_mode=environment,

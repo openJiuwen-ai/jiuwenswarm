@@ -35,7 +35,7 @@ def document_config(root):
 
 @pytest.fixture
 def config(tmp_path, monkeypatch):
-    monkeypatch.setattr('jiuwenswarm.common.utils.get_user_workspace_dir', lambda: tmp_path)
+    monkeypatch.setattr('jiuwenswarm.common.paths.get_user_workspace_dir', lambda: tmp_path)
     config = {
         'react': {'agent_name': 'portal-work'},
         'memory': {'mode': 'local', 'engine': 'builtin', 'builtin': {

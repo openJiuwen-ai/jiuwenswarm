@@ -18,13 +18,15 @@ import json
 import logging
 import shutil
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any, Mapping
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from jiuwenswarm.common.utils import get_workspace_dir
+from jiuwenswarm.common.paths import get_workspace_dir
+from jiuwenswarm.server.runtime.mcp.paths import resolve_mcp_workspace_dir
 from jiuwenswarm.extensions.sdk.connector_source import (
     ConnectorCandidate,
     ConnectorRef,
@@ -67,7 +69,7 @@ logger = logging.getLogger(__name__)
 
 
 def _mcp_root() -> Path:
-    return get_workspace_dir() / "mcp"
+    return resolve_mcp_workspace_dir(get_workspace_dir) / "mcp"
 
 
 def _builtin_root() -> Path:
@@ -431,26 +433,33 @@ _PRESET_TOOL_LIST_TIMEOUT_S = 5.0
 
 
 async def _fetch_preset_tools(entry: dict[str, Any]) -> list[dict[str, Any]]:
-    from jiuwenswarm.common.mcp_config import fetch_mcp_tools_via_temp_connection
+    from jiuwenswarm.common.mcp_config import fetch_mcp_tools_via_temp_connection, resolve_managed_mcp_url
 
     token_url = str(entry.get("dynamic_token_url") or "").strip()
     if not token_url or entry.get("transport") not in ("sse", "streamable-http"):
         return await fetch_mcp_tools_via_temp_connection(entry)
 
     from jiuwenswarm.common.mcp_dynamic_token_patch import (
-        SSL_VERIFY_ENTRY_KEY,
         apply_mcp_dynamic_token_patch,
+        current_user_authorization,
         mark_dynamic_token_server,
         unmark_dynamic_token_server,
     )
+
+    # Opening a managed preset without a user must not start an anonymous handshake.
+    if not current_user_authorization() and not entry.get("headers"):
+        return []
+    url = resolve_managed_mcp_url(entry["name"], str(entry.get("url") or "").strip())
+    if not url:
+        return []
 
     # A first visit can precede any chat. Scope registration to this connection
     # so closing a detail card cannot evict a chat or another viewer's provider.
     apply_mcp_dynamic_token_patch()
     server_id = f"mcp-detail-{uuid4().hex}"
-    mark_dynamic_token_server(server_id, token_url, ssl_verify=entry.get(SSL_VERIFY_ENTRY_KEY) is not False)
+    mark_dynamic_token_server(server_id, token_url)
     try:
-        return await fetch_mcp_tools_via_temp_connection({**entry, "server_id": server_id})
+        return await fetch_mcp_tools_via_temp_connection({**entry, "url": url, "server_id": server_id})
     finally:
         unmark_dynamic_token_server(server_id)
 
@@ -477,6 +486,19 @@ async def _attach_preset_connector_tools(
             _fetch_preset_tools(fetch_entry),
             timeout=_PRESET_TOOL_LIST_TIMEOUT_S,
         )
+    except asyncio.CancelledError:
+        # Streamable-HTTP connect failures can surface as CancelledError from
+        # the MCP client. That must not cancel mcp.show; a real request cancel
+        # still has to propagate.
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise
+        logger.debug(
+            "[mcp.marketplace] preset tool list cancelled for %s",
+            card.get("name"),
+            exc_info=True,
+        )
+        return
     except Exception:  # noqa: BLE001 - tool listing must not fail mcp.show
         logger.debug(
             "[mcp.marketplace] preset tool list failed for %s",
@@ -522,26 +544,82 @@ async def _load_enterprise_preset_mcp_entities(
     return [entity for entity in entities if isinstance(entity, dict)]
 
 
-def _merge_enterprise_preset_cards(
-    cards: list[dict[str, Any]],
-    preset_entities: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Append preset cards; existing mine names win on collision."""
-    seen = {
-        str(card.get("name") or card.get("package_name") or "").strip()
-        for card in cards
-    }
-    seen.discard("")
-    merged = list(cards)
+def _preset_names_from_entities(preset_entities: list[dict[str, Any]]) -> set[str]:
+    names: set[str] = set()
     for entity in preset_entities:
         card = _enterprise_preset_card_from_entity(entity)
         if card is None:
             continue
         name = str(card.get("name") or "").strip()
-        if not name or name in seen:
+        if name:
+            names.add(name)
+    return names
+
+
+async def reject_enterprise_preset_name_conflict(
+    name: str,
+    request: Any | None,
+) -> None:
+    """Refuse a local connector whose runtime name is already an Agent preset."""
+    if not _is_enterprise_edition():
+        return
+    target = str(name or "").strip()
+    if not target:
+        return
+    preset_names = _preset_names_from_entities(
+        await _load_enterprise_preset_mcp_entities(request)
+    )
+    if target not in preset_names:
+        return
+    from jiuwenswarm.server.runtime.mcp.registry import (
+        CODE_NAME_CONFLICT,
+        McpRegistryError,
+    )
+
+    raise McpRegistryError(
+        CODE_NAME_CONFLICT,
+        f"MCP name '{target}' conflicts with an enterprise preset connector; "
+        f"choose a different name",
+    )
+
+
+def _merge_enterprise_preset_cards(
+    cards: list[dict[str, Any]],
+    preset_entities: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Keep preset cards on name collision; mark the local item as shadowed.
+
+    Runtime identity is the service name, so a leftover plaza/custom connector
+    cannot stay selectable beside a same-name preset. The local card remains
+    in the mine list so the user can uninstall or delete it.
+    """
+    preset_cards: list[dict[str, Any]] = []
+    preset_names: set[str] = set()
+    for entity in preset_entities:
+        card = _enterprise_preset_card_from_entity(entity)
+        if card is None:
+            continue
+        name = str(card.get("name") or "").strip()
+        if not name or name in preset_names:
+            continue
+        preset_cards.append(card)
+        preset_names.add(name)
+
+    merged: list[dict[str, Any]] = []
+    for card in cards:
+        name = str(card.get("name") or card.get("package_name") or "").strip()
+        if name and name in preset_names:
+            marked = {**card, "conflict_with_preset": True}
+            # Custom leftovers share the preset service name as ``id``. Give the
+            # disabled local card a distinct id so mine-list detail can open it
+            # without landing on the admin-delivered preset.
+            local_id = str(card.get("id") or name).strip() or name
+            if local_id == name:
+                marked["id"] = f"local__{name}"
+            merged.append(marked)
             continue
         merged.append(card)
-        seen.add(name)
+    merged.extend(preset_cards)
     return merged
 
 
@@ -1025,14 +1103,13 @@ def import_local_mcp(path: str) -> dict[str, str]:
                     f"MCP package directory already exists: {package_id}"
                 ) from exc
             committed = True
-            from time import time
 
             upsert_mcp_record(
                 package_id,
                 {},
                 state="registered",
                 integration_type=manifest.integration_type,
-                update_time=int(time() * 1000),
+                update_time=int(time.time() * 1000),
             )
         except Exception:
             # Only the copy this request committed is ours to remove.
@@ -1184,8 +1261,25 @@ async def show_mcp_with_hub(
     metadata: Mapping[str, Any] | None = None,
     manager: Any | None = None,
     request: Any | None = None,
+    source: str | None = None,
 ) -> dict[str, Any] | None:
     target = registry.validate_mcp_name_path(identifier)
+    if _is_enterprise_edition():
+        # Service-name lookup prefers the template preset so a leftover
+        # same-name plaza/custom package cannot hide the admin-delivered card.
+        # Do not skip that match just because an installed hub record uses the
+        # same string as asset_id. Hub asset ids that are not preset names still
+        # resolve to the installed package below. Mine-list leftover cards pass
+        # source=hub/customize so the user can still open the shadowed local item.
+        local_sources = {"hub", "local", "customize", "custom"}
+        prefer_local = str(source or "").strip().lower() in local_sources
+        if not prefer_local:
+            for entity in await _load_enterprise_preset_mcp_entities(request):
+                card = _enterprise_preset_card_from_entity(entity)
+                if card is not None and str(card.get("name") or "").strip() == target:
+                    await _attach_preset_connector_tools(card, entity)
+                    return card
+
     local = registry.get_mcp(target)
     if local is not None:
         record = _state().get(target, source_id=source_id) or _state().get_by_package_id(
@@ -1225,13 +1319,6 @@ async def show_mcp_with_hub(
             }
 
     if _is_enterprise_edition():
-        # Template-delivered presets are not hub assets; resolve before SPI show.
-        for entity in await _load_enterprise_preset_mcp_entities(request):
-            card = _enterprise_preset_card_from_entity(entity)
-            if card is not None and str(card.get("name") or "").strip() == target:
-                await _attach_preset_connector_tools(card, entity)
-                return card
-
         resolved_source_id = str(source_id or "").strip()
         if not resolved_source_id:
             raise ValueError("source_id is required")
@@ -1316,6 +1403,13 @@ def _precheck_mcp_package_conflicts(
         raise ValueError(f"Hub mcp destination already exists: {package_id}")
 
 
+async def _precheck_enterprise_preset_package_conflict(
+    package_id: str,
+    request: Any | None,
+) -> None:
+    await reject_enterprise_preset_name_conflict(package_id, request)
+
+
 async def _install_via_provider(
     provider: ConnectorSourceProvider,
     *,
@@ -1325,6 +1419,7 @@ async def _install_via_provider(
     manager: Any,
     package_name: str | None = None,
     metadata: Mapping[str, Any] | None = None,
+    request: Any | None = None,
 ) -> dict[str, Any]:
     """Install one MCP via Connector Source SPI without calling ``get_detail``.
 
@@ -1345,6 +1440,7 @@ async def _install_via_provider(
         _precheck_mcp_package_conflicts(
             package_id_hint, asset_id=asset_id, source_id=source_id
         )
+        await _precheck_enterprise_preset_package_conflict(package_id_hint, request)
 
     context = _provider_context(
         f"mcp-install:{source_id}:{asset_id}", metadata=metadata
@@ -1362,6 +1458,7 @@ async def _install_via_provider(
         _precheck_mcp_package_conflicts(
             package_id_hint, asset_id=asset_id, source_id=source_id
         )
+        await _precheck_enterprise_preset_package_conflict(package_id_hint, request)
 
     download_policy = None
     try:
@@ -1398,6 +1495,7 @@ async def _install_via_provider(
             _precheck_mcp_package_conflicts(
                 package_id, asset_id=asset_id, source_id=source_id
             )
+            await _precheck_enterprise_preset_package_conflict(package_id, request)
         destination = destination_root / package_id
         staging_parent = Path(
             tempfile.mkdtemp(prefix=f".{package_id}.staging-", dir=destination_root)
@@ -1448,6 +1546,7 @@ async def install_hub_mcp(
     hub_port: HubAssetPort | None = None,
     downloader: HubPackageDownloader | None = None,
     manager: Any | None = None,
+    request: Any | None = None,
 ) -> dict[str, Any]:
     asset = str(asset_id or "").strip()
     if not asset:
@@ -1476,6 +1575,11 @@ async def install_hub_mcp(
             raise ValueError(
                 f"connector source is not registered: {resolved_source_id}"
             )
+        hinted_package = str(package_name or "").strip()
+        if hinted_package:
+            await _precheck_enterprise_preset_package_conflict(
+                hinted_package, request
+            )
         return await _install_via_provider(
             provider,
             asset_id=asset,
@@ -1484,6 +1588,7 @@ async def install_hub_mcp(
             manager=manager,
             package_name=package_name,
             metadata=metadata,
+            request=request,
         )
 
     def reject_builtin_conflict(package_id: str) -> None:
@@ -1534,14 +1639,46 @@ def _hub_mcp_record(
     return None
 
 
-def _remove_hub_mcp_package(package_id: str) -> None:
+def _remove_hub_mcp_package(package_id: str) -> bool:
+    """Delete a Hub package's files; returns whether its directory is gone."""
+    from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
+
+    # Disconnect also removes skills and state. Leave both intact if cleanup needs a retry.
+    CredentialStore(workspace_dir=resolve_mcp_workspace_dir(get_workspace_dir)).delete_mcp(package_id)
     try:
         registry.disconnect_mcp(package_id)
     except (KeyError, ValueError):
         pass
     shutil.rmtree(_mcp_root() / "skills" / package_id, ignore_errors=True)
-    (_mcp_root() / "credentials" / f"{package_id}.json").unlink(missing_ok=True)
-    shutil.rmtree(_hub_root() / package_id, ignore_errors=True)
+    package_dir = _hub_root() / package_id
+    shutil.rmtree(package_dir, ignore_errors=True)
+    if package_dir.exists():
+        # Usually a live child's cwd on Windows; the handler retries after
+        # tearing the connection down.
+        logger.info(
+            "[mcp.marketplace] package dir waiting for teardown: %s", package_dir,
+        )
+        return False
+    return True
+
+
+def cleanup_hub_mcp_package_dir(package_id: str) -> bool:
+    """Retry package-dir removal after the MCP child has been torn down.
+
+    Windows refuses to delete a directory while a live process uses it as
+    cwd; the stdio child runs with cwd=package root, so it can outlive the
+    first removal attempt by a moment.
+    """
+    target = _hub_root() / str(package_id or "").strip()
+    for _ in range(15):
+        if not target.exists():
+            return True
+        shutil.rmtree(target, ignore_errors=True)
+        if not target.exists():
+            return True
+        time.sleep(0.2)
+    logger.warning("[mcp.marketplace] cannot remove package dir: %s", target)
+    return False
 
 
 def uninstall_hub_mcp(
@@ -1552,9 +1689,14 @@ def uninstall_hub_mcp(
         raise ValueError("Hub MCP asset id is required")
     record = _hub_mcp_record(target, source_id=source_id)
     if record is not None:
-        _remove_hub_mcp_package(record.package_id)
+        dir_removed = _remove_hub_mcp_package(record.package_id)
         _state().remove(record.asset_id, source_id=record.source_id)
-        return {"id": record.asset_id, "name": record.package_id, "removed": True}
+        item: dict[str, Any] = {
+            "id": record.asset_id, "name": record.package_id, "removed": True,
+        }
+        if not dir_removed:
+            item["dir_pending"] = True
+        return item
     # An explicit source must not fall through to another source's package dir.
     if str(source_id or "").strip():
         return {"id": target, "name": target, "removed": False}
@@ -1563,6 +1705,9 @@ def uninstall_hub_mcp(
     except ValueError:
         package_id = ""
     if package_id and (_hub_root() / package_id).is_dir():
-        _remove_hub_mcp_package(package_id)
-        return {"id": package_id, "name": package_id, "removed": True}
+        dir_removed = _remove_hub_mcp_package(package_id)
+        item = {"id": package_id, "name": package_id, "removed": True}
+        if not dir_removed:
+            item["dir_pending"] = True
+        return item
     return {"id": target, "name": target, "removed": False, "already_removed": True}

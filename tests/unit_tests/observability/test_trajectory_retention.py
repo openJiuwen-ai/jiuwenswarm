@@ -390,6 +390,39 @@ def test_retention_keeps_referenced_content_and_reclaims_the_rest(tmp_path: Path
 
 
 @pytest.mark.asyncio
+async def test_retention_replays_retired_window_references_and_preserves_the_remaining_spans(tmp_path: Path) -> None:
+    database_path = tmp_path / "trajectory.sqlite3"
+    records = single_agent_records()
+    _write(database_path, records)
+    with sqlite3.connect(database_path) as connection:
+        addressed = {
+            (trace_id, span_id)
+            for trace_id, span_id, raw_json in connection.execute(
+                "SELECT trace_id, span_id, raw_json FROM otlp_span_records",
+            )
+            if zlib.decompress(raw_json).startswith(b"trajectory-window-v1\x00")
+        }
+    assert addressed
+    assert _retire(database_path, retention_now(2)) > 0
+
+    reader = AsyncTrajectoryReader(database_path)
+    checkpoint = await reader.get_retention_checkpoints(SINGLE_SESSION_ID)
+    assert checkpoint is not None
+    assert checkpoint["sequences"]
+    surviving = set()
+    for record in records:
+        identity = (record.trace_id, record.span_id)
+        if identity not in addressed:
+            continue
+        raw = await reader.get_raw_record(SINGLE_SESSION_ID, *identity)
+        if raw is not None:
+            assert raw == record.raw_json
+            surviving.add(identity)
+    assert surviving
+    assert addressed - surviving
+
+
+@pytest.mark.asyncio
 async def test_retention_leaves_cumulative_usage_unchanged(tmp_path: Path) -> None:
     database_path = tmp_path / "trajectory.sqlite3"
     _single_agent_store(database_path)
@@ -539,7 +572,7 @@ def test_committed_retention_fixtures_are_current() -> None:
         fixtures = build_fixtures(Path(directory))
     assert fixtures
     for file_name, content in fixtures.items():
-        committed = (FIXTURE_DIRECTORY / file_name).read_bytes()
+        committed = (FIXTURE_DIRECTORY / file_name).read_bytes().replace(b"\r\n", b"\n")
         assert committed == content, (
             f"{file_name} is stale; regenerate it with "
             "python tests/unit_tests/observability/retention_fixture_builder.py"

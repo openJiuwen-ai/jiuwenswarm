@@ -12,6 +12,7 @@ import pytest
 from openjiuwen.agent_teams.runtime.gate import InteractGate
 from openjiuwen.agent_teams.spawn.inprocess_handle import InProcessSpawnHandle
 
+from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import build_permission_rail
 from jiuwenswarm.agents.harness.team.team_manager import TeamManager
 from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import TeamSmartPermissionSession
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context import HOST_USER_ORIGIN_EXTERNAL
@@ -392,3 +393,189 @@ async def test_pause_holds_smart_admitted_while_ordinary_recovery_is_stopping(mo
         stream_release.set()
         await asyncio.gather(*(task for task in (pause, producer, followup) if task is not None),
                              return_exceptions=True)
+
+
+class _LockMember:
+    """Run native SDK calls through the Team policy and final execution guard."""
+
+    def __init__(self, state, manager, member):
+        from openjiuwen.agent_teams.team_workspace.tools import WorkspaceMetaTool
+        from openjiuwen.agent_teams.tools.locales import make_translator
+        from openjiuwen.core.session.agent import create_agent_session
+        from openjiuwen.core.single_agent.ability_manager import AbilityManager
+
+        from jiuwenswarm.agents.harness.team.rails import team_smart_permission_rail as rail
+
+        self.tool = WorkspaceMetaTool(manager, make_translator("cn"))
+        self.abilities = AbilityManager(owner_id=f"{state.team_name}-{member}")
+        self.abilities.add_ability(self.tool.card, self.tool)
+        self.session = create_agent_session(session_id=member, source_metadata={"source_member_name": member})
+        backend = SimpleNamespace(team_name=state.team_name, member_name=member, _workspace_manager=manager)
+        self.scope = rail._MemberScope(state, member, member, "teammate", backend,
+                                       SimpleNamespace(mode="test"), {}, None, None)
+        self.scope.agent = SimpleNamespace(react_agent=SimpleNamespace(ability_manager=self.abilities))
+        state.members[member] = self.scope
+
+    async def run(self, args, *, rule=None, execute=True, before_execute=None):
+        import json
+        from openjiuwen.core.foundation.llm import ToolCall
+        from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+
+        from jiuwenswarm.agents.harness.common.rails.permissions.auto_decision import terminal_internal_route
+        from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_rail import (
+            TOOL_INVOCATION_CONTEXT_ATTRIBUTE,
+        )
+        from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import build_tool_decision_facts
+        from jiuwenswarm.agents.harness.common.rails.permissions.tool_invocation_key import ToolInvocationKeyV1
+        from jiuwenswarm.agents.harness.team.rails import team_smart_permission_rail as rail
+
+        name = "workspace_meta"
+        scope = self.scope
+        call = ToolCall(type="function", id="call", name=name, arguments=json.dumps(args))
+        inputs = ToolCallInputs(tool_call=call, tool_name=name, tool_args=call.arguments)
+        ctx = SimpleNamespace(agent=scope.agent.react_agent, extra={}, inputs=inputs)
+        binding = {"target": scope.tool_binding(name), "revision": scope.session.revision, "action": None}
+        setattr(ctx, rail._BINDING, binding)
+        key = ToolInvocationKeyV1("invocation", "root", "current", "agent", scope.member_id, "call")
+        setattr(ctx, TOOL_INVOCATION_CONTEXT_ATTRIBUTE, key)
+        if args["action"] in ("lock", "unlock"):
+            rail._bind_lock_owner(scope, binding)
+        config = {"enabled": True, "schema": "tiered_policy", "defaults": {"*": "ask"},
+                  "tools": {name: rule} if rule else {}}
+        base_rail = build_permission_rail({"permissions": config}, session_id=f"lock-test-{id(ctx)}")
+        evaluator = rail._TeamPolicyEvaluator(base_rail, None, scope=scope)
+        token = rail._CURRENT_CALL.set((scope, ctx))
+        try:
+            decision = await evaluator.evaluate(SimpleNamespace(ctx=ctx, tool_call=call, tool_name=name, tool_args=args))
+            facts = build_tool_decision_facts(name, args, workspace_root=None, original_args_were_valid_object=True)
+            route = terminal_internal_route(facts, bound_internal_action=decision.bound_internal_action)
+            if not execute:
+                return decision, route
+            assert route is not None and route.reason == "canonical_internal_action_allow", decision
+            if before_execute:
+                before_execute()
+            guard = rail._TeamPermissionFinalRail(scope)
+            guard.sys_operation = scope.operation
+            await guard.before_tool_call(ctx)
+            result, _ = await self.abilities._execute_single_tool_call(call, session=self.session)
+            return result
+        finally:
+            rail._CURRENT_CALL.reset(token)
+            base_rail.uninit(ctx.agent)
+
+
+def _members(tmp_path):
+    from openjiuwen.agent_teams.team_workspace.manager import TeamWorkspaceManager
+    from openjiuwen.agent_teams.team_workspace.models import TeamWorkspaceConfig
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_context import RootDecisionContext
+
+    state = TeamSmartPermissionSession("root", 1, context=RootDecisionContext("root", "current", "web", ()),
+                                       team_name="lock-team")
+    ws = TeamWorkspaceManager(config=TeamWorkspaceConfig(enabled=True), workspace_path=str(tmp_path),
+                              team_name=state.team_name)
+    return ws, _LockMember(state, ws, "alice"), _LockMember(state, ws, "bob")
+
+
+@pytest.mark.asyncio
+async def test_workspace_lock_owner_and_reentry(tmp_path):
+    ws, alice, bob = _members(tmp_path)
+    lock = {"action": "lock", "path": "research/item.md"}
+    unlock = dict(lock, action="unlock")
+    try:
+        assert (await alice.run(lock)).success
+        bound = alice.tool.invoke
+        assert ws.get_lock(lock["path"]).holder_id == "alice"
+        assert (await alice.run(lock)).success and alice.tool.invoke is bound
+        assert not (await bob.run(lock)).success
+        assert (await bob.run(unlock)).data == {"released": False}
+        assert ws.get_lock(lock["path"]).holder_id == "alice"
+        assert (await alice.run(unlock)).data == {"released": True}
+        assert ws.get_lock(lock["path"]) is None
+        assert (await alice.run(unlock)).data == {"released": False}
+        results = await asyncio.gather(alice.run(lock), bob.run(lock))
+        assert sum(item.success for item in results) == 1
+    finally:
+        alice.abilities.teardown_tools()
+        bob.abilities.teardown_tools()
+
+
+@pytest.mark.asyncio
+async def test_workspace_lock_policy_and_binding(tmp_path):
+    from openjiuwen.core.runner.callback import AbortError
+
+    ws, alice, bob = _members(tmp_path)
+    lock = {"action": "lock", "path": "item.md"}
+    try:
+        for path in ("", "../a", "./a", "/a", "a//b", "a/", "a\\b", "C:/a", "x\n", None):
+            assert (await alice.run(dict(lock, path=path), execute=False))[1] is None
+        assert (await alice.run(dict(lock, member_name="bob"), execute=False))[1] is None
+        for level in ("ask", "deny"):
+            decision, route = await alice.run(lock, rule=level, execute=False)
+            assert decision.level == level and route is None
+            alice.scope.cap["workspace_meta"] = level
+            assert (await alice.run(lock, execute=False))[1] is None
+            alice.scope.cap.clear()
+        with pytest.raises(AbortError):
+            await alice.run(lock, before_execute=lambda: setattr(alice.scope.backend, "_workspace_manager", None))
+        assert ws.get_lock(lock["path"]) is None
+    finally:
+        alice.abilities.teardown_tools()
+        bob.abilities.teardown_tools()
+
+
+@pytest.mark.asyncio
+async def test_workspace_lock_exact_absolute_key_and_root_drift(tmp_path):
+    from openjiuwen.core.runner.callback import AbortError
+
+    ws, alice, bob = _members(tmp_path)
+    root = tmp_path.as_posix()
+    ws.workspace_path = root
+    path = f"{root}/artifacts/acceptance-report.md"
+    lock = {"action": "lock", "path": path}
+    unlock = dict(lock, action="unlock")
+    try:
+        for invalid in (root, root + "/", root + "-other/a", root + "/../a", root + "/./a",
+                        root + "//a", root + "/ a", root + "/C:/a", "/another-team/file"):
+            assert (await alice.run(dict(lock, path=invalid), execute=False))[1] is None
+        for bad_root in ("", None, "/", root + "/", root + "/..", "relative"):
+            ws.workspace_path = bad_root
+            assert (await alice.run(lock, execute=False))[1] is None
+        ws.workspace_path = root
+        assert (await alice.run(lock)).data == {"locked": path}
+        assert ws.get_lock(path).holder_id == "alice"
+        assert ws.get_lock("artifacts/acceptance-report.md") is None
+        assert (await bob.run(unlock)).data == {"released": False}
+        assert (await alice.run(unlock)).data == {"released": True}
+        with pytest.raises(AbortError):
+            await alice.run(lock, before_execute=lambda: setattr(ws, "workspace_path", root + "-other"))
+        assert ws.get_lock(path) is None
+    finally:
+        alice.abilities.teardown_tools()
+        bob.abilities.teardown_tools()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", ["tool", "manager"])
+async def test_workspace_lock_requires_native_implementation(tmp_path, monkeypatch, replacement):
+    from openjiuwen.agent_teams.team_workspace import manager, tools
+
+    class OtherTool(tools.WorkspaceMetaTool):
+        pass
+
+    class OtherManager(manager.TeamWorkspaceManager):
+        pass
+
+    if replacement == "tool":
+        monkeypatch.setattr(tools, "WorkspaceMetaTool", OtherTool)
+    else:
+        monkeypatch.setattr(manager, "TeamWorkspaceManager", OtherManager)
+    ws, alice, bob = _members(tmp_path)
+    try:
+        lock = {"action": "lock", "path": "item.md"}
+        decision, route = await alice.run(lock, execute=False)
+        assert not decision.bound_internal_action
+        assert route is None
+        assert ws.get_lock(lock["path"]) is None
+    finally:
+        alice.abilities.teardown_tools()
+        bob.abilities.teardown_tools()

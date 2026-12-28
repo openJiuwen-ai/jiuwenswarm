@@ -213,6 +213,10 @@ def test_restart_marks_queued_failed_and_uploading_unknown(store, prepared):
         {"code": "upload_timeout", "access_token": "TOP-SECRET"},
         {"code": "TOP-SECRET"},
         {"code": "upload_timeout", "http_status": "TOP-SECRET"},
+        {"code": "invalid_plugin_config", "detail_key": "TOP-SECRET"},
+        {"code": "invalid_plugin_config", "detail_key": "detailBytes", "detail_params": {"limit": "TOP-SECRET"}},
+        {"code": "invalid_skill_md", "detail_key": "rolesList", "detail_params": {"token": "TOP-SECRET"}},
+        {"code": "invalid_plugin_config", "detail_key": "configRequired", "detail_params": {"field": "TOP-SECRET"}},
     ],
 )
 def test_unsafe_error_payload_never_persists(tmp_path, store, prepared, payload):

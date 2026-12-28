@@ -1,3 +1,4 @@
+import type { Session, WsEvent } from '../../types';
 import type { WebUIComponentEvent, WebUIWireNode, WebUIPreferenceBinding } from '../webui/contracts/wire.js';
 import type { WebUISlotScope } from '../webui/catalog/types';
 import type { WebUIAppearanceChange } from '../webui/appearance/appearance';
@@ -78,19 +79,57 @@ export interface EntryFrame {
   readonly visibleWhen?: WebUIPreferenceBinding;
 }
 
+export interface ConversationListItemContext {
+  readonly sessionId: string;
+  readonly projectId: string;
+  readonly type: NonNullable<Session['type']>;
+  readonly mode: Session['mode'];
+  readonly workMode?: Session['work_mode'];
+  readonly pinned: boolean;
+  readonly scheduled: boolean;
+  readonly processing: boolean;
+}
+
 export interface WebUIActionInput {
   readonly actionId: string;
   readonly args: Readonly<Record<string, unknown>>;
   readonly data: Readonly<Record<string, unknown>>;
 }
 
+export interface ServiceRequest {
+  readonly host: string;
+  readonly method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  /** Path with an optional query, inside a declared route. */
+  readonly path: string;
+  /** The keys the bindings of this request name; the web server writes them on the request. */
+  readonly auth: Readonly<Record<string, string>>;
+  readonly body?: JsonValue;
+  readonly signal?: AbortSignal;
+}
 
-
-
-
+export interface ServiceResponse {
+  readonly status: number;
+  /** The parsed JSON body, the text when it is not JSON, or null when it is empty. */
+  readonly body: JsonValue;
+}
 
 export interface WebUIOps {
+  readonly services: {
+    request(serviceId: string, request: ServiceRequest): Promise<ServiceResponse>;
+  };
+  readonly splash: {
+    select(settings: {
+      intent: 'restore' | 'select';
+      id: string | null;
+      sound: boolean;
+      enabled: boolean;
+      volume?: number;
+      policy?: 'daily' | 'version' | 'session';
+    }): Promise<boolean>;
+  };
+  readonly workspace: { enter(): Promise<void> };
   readonly page: {
+    reload(options?: { path: string }): void;
     readonly locale: Locale;
     readonly workMode?: ExtensionContext['workMode'];
     readonly sessionId?: string;
@@ -111,7 +150,7 @@ export interface WebUIOps {
     delete(key: string): Promise<void>;
   };
   readonly assets: { url(packagePath: string): string };
-  readonly composer: { setDraft(text: string): Promise<void> };
+  readonly conversationInput: { setDraft(text: string): Promise<void> };
   readonly messages: {
     send(name: string, payload: JsonValue): Promise<JsonValue>;
     /** Dispatch within the current Handler task using yield*. */
@@ -126,20 +165,21 @@ export interface ExtensionContext {
   /** Raw local WorkSwarm session ID. Use conversation.ref to identify any service session. */
   readonly sessionId?: string;
   readonly ops: WebUIOps;
-  readonly composer: WebUIOps['composer'];
+  readonly conversationInput: WebUIOps['conversationInput'];
   send(name: string, payload: JsonValue): Promise<JsonValue>;
   assetUrl(packagePath: string): string;
 }
 
 
-/**
- * A declared view takes no options. It receives `ui.ready` when its slot is ready, and draws its frame
- * then. An instance added under another key of the view leaves with the slot like every instance, so the
- * package keeps the instances it adds and submits them again from that notification.
- */
-export type ExtensionView = Readonly<Record<string, never>>;
+export interface ExtensionView {
+  /** CSS text shared by the instances and portals of this registered view. */
+  readonly styleSheet?: string;
+}
 
-
+/** A WebSocket event frame as the Web Client parsed it, read-only, for the session event handler of a view. */
+export type WebUIWsFrame = Readonly<Omit<WsEvent, 'payload'>> & {
+  readonly payload: Readonly<WsEvent['payload']>;
+};
 
 export interface WebUIRegistrar {
   registerEventHandler(
@@ -147,8 +187,17 @@ export interface WebUIRegistrar {
       readonly revision?: number; readonly presentation_id?: number }>,
       ops: WebUIOps) => MaybePromise<void>, matchPattern: { readonly viewId: string },
   ): number;
+  registerWsEventHandler(
+    eventName: string,
+    handler: (frame: WebUIWsFrame, ops: WebUIOps) => MaybePromise<void>,
+    matchPattern: { readonly viewId: string },
+  ): number;
   registerEventHandler(
-    type: 'ui.ready', handler: (event: WebUIEvent<'ui.ready', { readonly viewId: string }>, ops: WebUIOps) => MaybePromise<void>,
+    type: 'ui.ready',
+    handler: (
+      event: WebUIEvent<'ui.ready', { readonly viewId: string; readonly session?: ConversationListItemContext }>,
+      ops: WebUIOps,
+    ) => MaybePromise<void>,
     matchPattern: { readonly viewId: string },
   ): number;
   registerEventHandler<K extends WebUIComponentEvent>(

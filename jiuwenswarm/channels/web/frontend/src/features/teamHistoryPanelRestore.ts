@@ -768,6 +768,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
         continue;
       }
       const memberEventType = pickString(event, ['type']);
+      const isExecutionChanged = memberEventType === 'team.member.execution_changed';
       const registered = memberEventType === 'team.member.registered' ||
         memberEventType === 'team.member.spawned' || memberEventType === 'team.member.restarted';
       if (
@@ -789,10 +790,13 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
       members.set(memberId, {
         id: `hist-member-${memberId}`,
         member_id: memberId,
-        status: pickString(event, ['status', 'new_status']) || 'idle',
+        // execution_changed 的 new_status 是执行态，不能覆盖成员生命周期状态；
+        // 否则取消/中途退出后回放会把成员永久恢复成 running。
+        status: pickString(event, isExecutionChanged ? ['status'] : ['status', 'new_status'])
+          || knownMember?.status || 'idle',
         timestamp: eventTimestamp,
         name: pickString(event, ['name']) || knownMember?.name || undefined,
-        execution_status: pickString(event, memberEventType === 'team.member.execution_changed'
+        execution_status: pickString(event, isExecutionChanged
           ? ['execution_status', 'new_status'] : ['execution_status']) || knownMember?.execution_status || undefined,
         mode: pickString(event, ['mode']) || knownMember?.mode || undefined,
         role: pickString(event, ['role']) || knownMember?.role || undefined,
@@ -857,9 +861,20 @@ export function parseTeamHistoryPanelRecords(records: unknown[], sessionId: stri
 
 function historyRecordTeamId(record: Record<string, unknown>): string {
   const payload = isRecord(record.event_payload) ? record.event_payload : {};
+  const teamId = String(payload.team_id || record.team_id || payload.team_name || record.team_name || '').trim();
+  if (teamId) return teamId;
+
   const event = extractTeamEvent(record);
-  return String(payload.team_id || record.team_id || payload.team_name || record.team_name ||
-    event?.team_id || event?.team_name || '').trim();
+  if (!event) return '';
+  // team_helpers mirrors phases and workers as <run_id>:<local_id> with the
+  // workflow name as team_id. Replay must not depend on when team.list arrives.
+  const runId = pickString(event, ['workflow_run_id']);
+  if (runId) {
+    const type = pickString(event, ['type']);
+    if (type.startsWith('team.task.') && pickString(event, ['task_id']).startsWith(`${runId}:`)) return '';
+    if (type.startsWith('team.member.') && pickString(event, ['member_id']).startsWith(`${runId}:`)) return '';
+  }
+  return pickString(event, ['team_id', 'team_name']);
 }
 
 /** Restore each Team's complete panel state into its own conversation projection. */
@@ -976,7 +991,8 @@ async function reconcilePanelFromSnapshot(
     const response = await webClient.request<TeamSnapshotResponse>(
       'team.snapshot',
       { session_id: sessionId, ...(ownerId ? { team_name: ownerId } : {}) },
-      { signal, timeoutMs: 5000 }
+      // Enterprise snapshots also restore unanswered approvals. Use the history request budget.
+      { signal, timeoutMs: isEnterprise() ? 30_000 : 5000 }
     );
     const snapshotTasks = Array.isArray(response?.tasks) ? response.tasks : [];
     const snapshotState: TeamHistoryPanelState = { ...state, runtimeAvailable: response?.runtime_available };

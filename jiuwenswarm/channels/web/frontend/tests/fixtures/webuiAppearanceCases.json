@@ -153,11 +153,11 @@
     "valid": false
   },
   {
-    "name": "Box rejects inline styles",
+    "name": "Box rejects positioning outside its style allowlist",
     "component": "Box",
     "props": {
       "style": {
-        "backgroundColor": "#ffffff"
+        "position": "fixed"
       }
     },
     "valid": false

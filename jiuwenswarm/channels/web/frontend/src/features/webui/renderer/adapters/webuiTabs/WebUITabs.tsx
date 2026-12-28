@@ -1,12 +1,27 @@
+import { withPopupScope } from '../../presentation.ts';
+import type { TabsSemanticType } from 'antd/es/tabs';
+import { clsx } from 'clsx';
 import { useEffect, useState } from 'react';
 import { Flex, Tabs, type TabsProps } from 'antd';
 import type { WebUIAdapterProps } from '../../types.ts';
 import { WebUIContentActivity } from '../../ContentActivity.tsx';
 
-export function WebUITabs({ node, context, emit, contentGroups, appearance }: WebUIAdapterProps) {
-  const p = node.props as Pick<TabsProps, 'activeKey' | 'defaultActiveKey' | 'type' | 'tabPlacement'
-    | 'size' | 'centered' | 'destroyOnHidden'> & {
-      items: { key: string; label: string; disabled?: boolean }[]; ariaLabel?: string;
+export function WebUITabs({ node, context, emit, contentGroups, hostStyle }: WebUIAdapterProps) {
+  const p = node.props as Pick<
+    TabsProps,
+    | 'activeKey'
+    | 'defaultActiveKey'
+    | 'type'
+    | 'tabPlacement'
+    | 'size'
+    | 'centered'
+    | 'destroyOnHidden'
+    | 'className'
+    | 'style'
+  > &
+    TabsSemanticType & {
+      items: { key: string; label: string; disabled?: boolean }[];
+      ariaLabel?: string;
     };
   const firstEnabledKey = p.items.find((item) => !item.disabled)?.key ?? '';
   const [localActiveKey, setLocalActiveKey] = useState(p.activeKey ?? p.defaultActiveKey ?? firstEnabledKey);
@@ -18,7 +33,10 @@ export function WebUITabs({ node, context, emit, contentGroups, appearance }: We
   }, [activeKey, localActiveKey]);
   const disabled = !context.connected;
   return <Tabs data-testid="webui-tabs" aria-label={p.ariaLabel} activeKey={activeKey} type={p.type}
-    className={appearance?.className} style={appearance?.style}
+    className={clsx(p.className, hostStyle?.className)}
+    style={{ ...p.style, ...hostStyle?.style }}
+    classNames={withPopupScope(p.classNames, context.styleScope)}
+    styles={p.styles}
     tabPlacement={p.tabPlacement} size={p.size} centered={p.centered} destroyOnHidden={p.destroyOnHidden}
     items={p.items.map((item, index) => ({
       key: item.key, disabled: item.disabled || disabled,

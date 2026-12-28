@@ -869,7 +869,7 @@ async def test_team_manager_keeps_single_session_per_channel(monkeypatch: pytest
             workspace = _FakeWorkspace()
 
             @staticmethod
-            def build() -> _FakeTeamAgent:
+            async def build_async() -> _FakeTeamAgent:
                 created_sessions.append(session_id)
                 return _FakeTeamAgent(session_id)
 
@@ -909,7 +909,7 @@ async def test_create_team_does_not_run_global_runtime_cleanup(monkeypatch: pyte
             workspace = _FakeWorkspace()
 
             @staticmethod
-            def build():
+            async def build_async():
                 return SimpleNamespace()
 
         return _Spec()
@@ -953,7 +953,7 @@ async def test_create_team_appends_session_id_to_team_name(
             self.team_name = "demo_team"
             self.workspace = _FakeWorkspace()
 
-        def build(self):
+        async def build_async(self):
             created_team_names.append(self.team_name)
             return SimpleNamespace()
 

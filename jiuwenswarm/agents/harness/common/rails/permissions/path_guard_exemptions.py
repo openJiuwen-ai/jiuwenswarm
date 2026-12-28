@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from openjiuwen.harness.security.permission_engine.models import PermissionLevel
+from openjiuwen.harness.security import PermissionLevel
 
 SkillRootsProvider = Callable[[], Iterable[Any]]
 

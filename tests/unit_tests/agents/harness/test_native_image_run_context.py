@@ -125,6 +125,50 @@ async def test_user_message_projection_does_not_change_another_context_on_the_sa
     assert first_window.context_messages[-1].content == original
 
 
+def test_image_reference_falls_back_to_url_when_local_format_is_filtered():
+    url = "https://example.org/a.bmp"
+    files = {"uploaded_images": [{"path": "/uploads/a.bmp", "url": url, "filename": "a.bmp"}]}
+    turn = UserTurn(
+        text="describe", channel="web", language="en", files=files, origin_kind="external_user_authored",
+    )
+    window = SimpleNamespace(context_messages=[UserMessage(content=turn.render())])
+    projected, injected = prompts.prepare_multimodal_image_context_window(window, [], render_user_xml=True)
+    text = projected.context_messages[0].content
+    root = ElementTree.fromstring(text.removesuffix("\n\ndescribe"))
+    assert root.find("images/image").attrib == {"url": url, "filename": "a.bmp"}
+    assert injected == 0
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_model_window_preserves_remote_image_reference(mixed):
+    url = "https://httpbin.org/image/png?x=1&y=2"
+    remote = {"url": url, "filename": 'a & "b".png'}
+    items = [remote, remote, {"url": "file:///private.png"}, {"url": "https://[invalid"}]
+    if mixed:
+        items.append({"path": "/uploads/local.png", "url": "https://example.org/ignored.png"})
+        items.append({"url": "https://example.org/last.png"})
+    turn = UserTurn(
+        text="识别这张图", channel="web", language="zh",
+        files={"uploaded_images": items}, origin_kind="external_user_authored",
+    )
+    original = turn.render()
+    user = UserMessage(content=original)
+    window = SimpleNamespace(context_messages=[user])
+
+    projected, injected = prompts.prepare_multimodal_image_context_window(window, [], render_user_xml=True)
+
+    text = projected.context_messages[0].content
+    root = ElementTree.fromstring(text.removesuffix("\n\n识别这张图"))
+    images = [node.attrib for node in root.findall("images/image")]
+    assert images[0] == remote
+    if mixed:
+        assert images[1] == {"filename": "local.png", "path": "/uploads/local.png", "mime_type": "image/png"}
+        assert images[2] == {"url": "https://example.org/last.png"}
+    assert len(images) == (3 if mixed else 1)
+    assert injected == 0
+    assert user.content == original
+
+
 @pytest.mark.parametrize(("response_language", "language_attribute"), [
     (None, ""),
     ("match", ""),

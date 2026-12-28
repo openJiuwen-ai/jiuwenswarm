@@ -4,7 +4,6 @@ import pytest
 import yaml
 
 from jiuwenswarm.agents.harness.common.memory import document_rpc as rpc
-from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
 from jiuwenswarm.server.runtime import extension_package_manager as packages
 from jiuwenswarm.server.runtime import managed_memory_http as managed
 
@@ -15,8 +14,7 @@ def environment(monkeypatch, tmp_path, request):
     config = {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": {"agent_id": "main_agent"}}}}
     saved = {"plugin_names": ["other"], "mcp": ["connector"], "agent_template_name": "custom"}
     monkeypatch.setattr(rpc, "get_session_metadata", lambda *args, **kwargs: metadata.copy())
-    monkeypatch.setattr(rpc, "get_session_equipment", lambda *args, **kwargs: saved.copy())
-    monkeypatch.setattr(rpc, "save_session_equipment", lambda session_id, **kwargs: saved.update(kwargs))
+    monkeypatch.setattr(rpc, "update_session_metadata", lambda **kwargs: metadata.update(kwargs))
     monkeypatch.setattr(rpc, "get_config", lambda: config)
     monkeypatch.setattr(managed, "_memory_root", lambda: tmp_path / "managed")
     monkeypatch.setattr(managed, "bundled_memory_http_config", lambda: (config, {}))
@@ -26,6 +24,7 @@ def environment(monkeypatch, tmp_path, request):
     use_local = request.param == "local"
     monkeypatch.setattr(managed, "bundled_memory_uses_local", lambda config: use_local)
     if use_local:
+        pytest.skip("Local transport retained but disabled during HTTP 0.2.2 rollback")
         from jiuwen_memory_entry.local import client, discovery
 
         home = tmp_path / "local-home"
@@ -79,7 +78,7 @@ async def test_document_scope_and_five_management_operations(environment, mode, 
     assert str(project.parent) in {item["path"] for item in opened["directories"]}
     for enabled in (True, False, True):
         await rpc.handle_document_memory("memory.toggle", str(tmp_path), {**params, "key": "memory_enabled", "value": enabled})
-        assert (MEMORY_PLUGIN_ID in saved["plugin_names"]) is enabled
+        assert environment[0]["agent_memory_enabled"] is enabled
         assert "other" in saved["plugin_names"] and saved["mcp"] == ["connector"]
         assert saved["agent_template_name"] == "custom"
 
@@ -119,9 +118,9 @@ async def test_missing_session_and_unavailable_plugin_fail(environment, monkeypa
             )
     with pytest.raises(ValueError, match="session"):
         await rpc.handle_document_memory("memory.list", "", {})
-    monkeypatch.setattr(packages, "is_plugin_allowed", lambda name: False)
-    with pytest.raises(ValueError, match="disabled"):
-        await rpc.handle_document_memory("memory.toggle", "", {"session_id": "tui", "key": "memory_enabled", "value": True})
+    assert (await rpc.handle_document_memory(
+        "memory.toggle", "", {"session_id": "tui", "key": "memory_enabled", "value": True},
+    ))["new_value"]
 
 
 async def test_unavailable_documents_do_not_block_plugin_selection(environment, monkeypatch):
@@ -160,7 +159,7 @@ def test_local_identity_and_scope_follow_the_configured_install(environment, mon
     })
     scope = rpc.resolve_document_scope({"session_id": "tui", "project": "untrusted", "team": "untrusted"})
     assert scope.root == tmp_path / "local-documents"
-    assert any("/agents/fixed-agent/" in str(path) for path, _ in scope.documents)
+    assert any("/agents/fixed-agent/" in path.as_posix() for path, _ in scope.documents)
     assert scope.project != "untrusted" and scope.team != "untrusted"
     home = tmp_path / "local-home"
     (home / "installs/swarm-test/token").unlink()
@@ -224,3 +223,62 @@ def test_bad_local_configuration_does_not_echo_secrets(environment, tmp_path):
     with pytest.raises(ValueError, match="check service.yaml") as error:
         local_documents.local_document_binding({})
     assert "test-secret" not in str(error.value)
+
+
+@pytest.mark.parametrize("mode", ["team.work.normal", "team.work.plan", "team.code.normal", "team.code.plan"])
+async def test_team_document_management_uses_022_layout(environment, mode, tmp_path):
+    metadata, _ = environment
+    metadata.update(mode=mode, project_dir=str(tmp_path / "project") if ".code." in mode else "")
+    params = {"session_id": "tui-team"}
+    scope = rpc.resolve_document_scope(params)
+    path = scope.root / "memory/team_memory/teams" / scope.team / "MEMORY.md"
+    path.parent.mkdir(parents=True)
+    content = "本团队评审前须完成回归验证。"
+    path.write_text(content, encoding="utf-8")
+    flat = scope.root / "memory/team_memory/projects" / scope.project / "teams" / scope.team / "MEMORY.md"
+
+    listed = await rpc.handle_document_memory("memory.list", "", params)
+    team_files = [item for item in listed["files"] if item["kind"] == "document_team"]
+    assert len(team_files) == 1
+    assert team_files[0]["path"] == str(path) and team_files[0]["exists"]
+    status = await rpc.handle_document_memory("memory.status", "", params)
+    assert status["project_memory"]["files_count"] == 1
+    assert status["project_memory"]["total_chars"] == len(content)
+    edited = await rpc.handle_document_memory("memory.edit", "", {**params, "path": str(path)})
+    assert edited["editable"] and edited["content_preview"] == content
+    opened = await rpc.handle_document_memory("memory.open", "", params)
+    directories = {item["path"] for item in opened["directories"]}
+    assert str(path.parent) in directories and str(flat.parent) not in directories
+    rejected = await rpc.handle_document_memory("memory.edit", "", {**params, "path": str(flat)})
+    assert not rejected["editable"]
+
+
+@pytest.mark.parametrize("change", ["project", "team"])
+async def test_team_document_scope_changes_with_session_binding(environment, change, tmp_path):
+    metadata, _ = environment
+    metadata["mode"] = "team.code.normal"
+    params = {"session_id": "tui-team"}
+    before = rpc.resolve_document_scope(params)
+    old = before.root / "memory/team_memory/teams" / before.team / "MEMORY.md"
+    old.parent.mkdir(parents=True)
+    old.write_text("Original team rule", encoding="utf-8")
+    if change == "project":
+        metadata["project_dir"] = str(tmp_path / "another-project")
+    else:
+        metadata["agent_group_name"] = "another-team"
+    after = rpc.resolve_document_scope(params)
+    current = after.root / "memory/team_memory/teams" / after.team / "MEMORY.md"
+    current.parent.mkdir(parents=True, exist_ok=True)
+    current.write_text("Current team rule", encoding="utf-8")
+    listed = await rpc.handle_document_memory("memory.list", "", params)
+    paths = {item["path"] for item in listed["files"]}
+    assert str(current) in paths
+    if change == "project":
+        # JiuwenMemory 0.2.2 stores a team document independently of project.
+        assert current == old
+        return
+    assert str(old) not in paths
+    rejected = await rpc.handle_document_memory("memory.edit", "", {**params, "path": str(old)})
+    assert not rejected["editable"] and not rejected["content_preview"]
+    selected = await rpc.handle_document_memory("memory.edit", "", {**params, "path": str(current)})
+    assert selected["editable"] and selected["content_preview"] == "Current team rule"

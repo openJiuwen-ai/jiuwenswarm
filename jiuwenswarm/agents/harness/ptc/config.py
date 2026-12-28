@@ -16,9 +16,11 @@ except (ImportError, AttributeError):
 from jiuwenswarm.common.ptc_config import (
     PTC_DEFAULT_ENABLED,
     PTC_ENABLED_ENV_VAR,
+    PTC_STORE_ENABLED_ENV_VAR,
     PTC_REQUIRES_FULL_ACCESS_ENFORCED,
     is_ptc_enabled,
     is_ptc_permission_satisfied,
+    is_ptc_store_enabled,
 )
 
 PTC_MODE_DISABLED = "PTC_MODE_DISABLED"
@@ -67,6 +69,13 @@ class PTCConfig:
     max_subcall_concurrency: int = 8
     approval_max_wait_seconds: int = 1800
     max_output_bytes: int = 24_576
+    store_enabled: bool = True
+    store_max_value_bytes: int = 16_777_216
+    store_max_session_bytes: int = 134_217_728
+    store_max_key_length: int = 256
+    store_max_desc_chars: int = 1_024
+    store_reminder_desc_chars: int = 100
+    store_reminder_max_entries: int = 64
 
 
 def _parse_bool(value: Any, *, default: bool) -> bool:
@@ -182,6 +191,43 @@ def load_ptc_config(config: Mapping[str, Any] | None = None) -> PTCConfig:
             minimum=4_096,
             maximum=131_072,
         ),
+        store_enabled=is_ptc_store_enabled(root),
+        store_max_value_bytes=_clamp_int(
+            section.get("store_max_value_bytes"),
+            default=16_777_216,
+            minimum=256 * 1024,
+            maximum=32 * 1024 * 1024,
+        ),
+        store_max_session_bytes=_clamp_int(
+            section.get("store_max_session_bytes"),
+            default=134_217_728,
+            minimum=4 * 1024 * 1024,
+            maximum=512 * 1024 * 1024,
+        ),
+        store_max_key_length=_clamp_int(
+            section.get("store_max_key_length"),
+            default=256,
+            minimum=32,
+            maximum=512,
+        ),
+        store_max_desc_chars=_clamp_int(
+            section.get("store_max_desc_chars"),
+            default=1_024,
+            minimum=64,
+            maximum=4_096,
+        ),
+        store_reminder_desc_chars=_clamp_int(
+            section.get("store_reminder_desc_chars"),
+            default=100,
+            minimum=32,
+            maximum=256,
+        ),
+        store_reminder_max_entries=_clamp_int(
+            section.get("store_reminder_max_entries"),
+            default=64,
+            minimum=8,
+            maximum=256,
+        ),
     )
 
 
@@ -219,6 +265,7 @@ __all__ = [
     "PTCConfig",
     "PTCRequestGateError",
     "PTC_ENABLED_ENV_VAR",
+    "PTC_STORE_ENABLED_ENV_VAR",
     "PTC_DEFAULT_ENABLED",
     "PTC_GATEWAY_SUPPORTED",
     "PTC_GATEWAY_UNAVAILABLE",
@@ -227,6 +274,7 @@ __all__ = [
     "PTC_REQUIRES_FULL_ACCESS",
     "PTC_REQUIRES_FULL_ACCESS_ENFORCED",
     "is_ptc_enabled",
+    "is_ptc_store_enabled",
     "is_ptc_permission_satisfied",
     "load_ptc_config",
     "validate_ptc_request_gate",

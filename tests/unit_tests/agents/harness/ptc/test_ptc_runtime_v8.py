@@ -386,6 +386,35 @@ async def test_ptc_v06_single_active_run_and_promise_all_concurrency_cap():
 
 
 @pytest.mark.asyncio
+async def test_ptc_helpers_map_concurrent_reports_soft_error_as_failed_item():
+    """Soft ``[ERROR]:`` tool results must reject before helpers/store see them as successes."""
+    mgr = PTCScriptRunManager(runtime=InProcessV8Runtime())
+
+    async def fetch(name: str, args: dict[str, Any]) -> Any:
+        return "[ERROR]: budget_exhausted"
+
+    res = await mgr.start_run(
+        "sess-soft-error",
+        code="""
+        const batch = await helpers.mapConcurrent(
+          ["https://example.test/page"],
+          url => tools.fetch_webpage({ url }),
+          8
+        );
+        return batch;
+        """,
+        description="classify soft fetch errors",
+        ctx=_make_ctx("sess-soft-error", tool_names=("fetch_webpage",), executor=fetch),
+    )
+
+    assert res.ok is True
+    assert '"ok": []' in res.rendered_text
+    assert '"failed":' in res.rendered_text
+    assert "budget_exhausted" in res.rendered_text
+    assert '"value"' not in res.rendered_text
+
+
+@pytest.mark.asyncio
 async def test_ptc_v07_fail_closed_ask_and_excluded_tools():
     """PTC-V-07: unexpected ASK fails closed without ToolInterruptException; Subagent/Multimodal blocked."""
     mgr = PTCScriptRunManager(runtime=InProcessV8Runtime())
@@ -539,7 +568,10 @@ async def test_ptc_v10_user_stop_cascade_kills_shell_process_tree_and_grandchild
     parent_script = (
         "import pathlib, subprocess, sys, time\n"
         f"gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-        f"pathlib.Path({str(pid_file)!r}).write_text(str(gc.pid), encoding='utf-8')\n"
+        f"pid_file = pathlib.Path({str(pid_file)!r})\n"
+        "pending = pid_file.with_suffix('.tmp')\n"
+        "pending.write_text(str(gc.pid), encoding='utf-8')\n"
+        "pending.replace(pid_file)\n"
         "time.sleep(60)\n"
     )
 

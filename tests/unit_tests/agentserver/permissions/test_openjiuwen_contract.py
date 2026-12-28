@@ -33,7 +33,9 @@ def test_openjiuwen_permission_contract_imports() -> None:
     assert contract.supports_update_config is True
     assert contract.supports_manual_approval_response is True
     assert contract.permission_confirm_response_class.__module__ == (
-        "openjiuwen.harness.security.permission_engine.models"
+        # P2 起 core 权限契约符号由 openjiuwen.harness.security.models 提供
+        # （permission_engine/ 为 P4 待删的过渡 shim）。
+        "openjiuwen.harness.security.models"
     )
     assert contract.supports_permission_engine_factory is True
 

@@ -249,11 +249,11 @@ def test_exact_persist_updates_only_approved_file_axis(
 """,
         encoding="utf-8",
     )
-    from jiuwenswarm.common import utils as utils_module
+    from jiuwenswarm.common import paths
     from jiuwenswarm.common.config import _load_yaml_round_trip
     from jiuwenswarm.agents.harness.common.rails.permissions import permissions_layers
 
-    monkeypatch.setattr(utils_module, "get_workspace_dir", lambda: workspace)
+    monkeypatch.setattr(paths, "get_workspace_dir", lambda: workspace)
     args = {"path": approved.as_posix(), "content": "ok"}
     global_before = config_yaml.read_bytes()
 

@@ -16,12 +16,12 @@ import uuid
 import psutil
 import pytest
 
-from jiuwenswarm.common import paths, utils
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
 from jiuwenswarm.server.lifecycle import Readiness
 from jiuwenswarm.server.supervisor.runtime_supervisor import RuntimeSupervisor
+from jiuwenswarm.common import paths
 
 
 @pytest.mark.asyncio
@@ -117,7 +117,7 @@ async def test_original_team_automatically_continues_after_worker_replacement(
     monkeypatch.setattr(paths, "_initialized", False)
     for name in ("_config_dir", "_workspace_dir", "_root_dir"):
         monkeypatch.setattr(paths, name, None)
-    effects = utils.get_agent_root_dir() / "effects.jsonl"
+    effects = paths.get_agent_root_dir() / "effects.jsonl"
     monkeypatch.setenv("JIUWENSWARM_BUILD_ID", "automatic-team-process-test")
     monkeypatch.setenv("JIUWENSWARM_IDENTITY_CACHE_DIR", str(tmp_path / "identity"))
     monkeypatch.setenv("JIUWEN_WORKER_LOG_DIR", str(tmp_path / "worker-logs"))
@@ -127,7 +127,7 @@ async def test_original_team_automatically_continues_after_worker_replacement(
     # retirement has to force-kill it instead of letting a graceful shutdown
     # clear the recovery intent.
     monkeypatch.setenv("TEAM_TEST_STALL_STEP", "2" if failure == "heartbeat-stall" else "")
-    stall_marker = utils.get_agent_root_dir() / "stall-step-2"
+    stall_marker = paths.get_agent_root_dir() / "stall-step-2"
     endpoint = str(tmp_path / "worker.pipe") if os.name == "nt" else f"/tmp/jw-team-{uuid.uuid4().hex[:8]}.sock"
     readiness = Readiness()
     supervisor = RuntimeSupervisor(readiness, forwarder=EventForwarder(), socket_path=endpoint)

@@ -31,7 +31,14 @@ Select skills and connectors only when needed, and ensure the runtime can access
 
 ### 1.2 Create expert groups manually in Web
 
-After creating and installing the experts, choose **Create Expert Group**, fill in its name, capability description, and group introduction, select a Leader and at least one teammate, and add domain tags. The Leader cannot also be a teammate. Successful creation generates and installs the package; no package-generation script or handwritten installation registry is required. In the investment-screening example, the ordinary Owner handles investment and finance; the financial template below is optional.
+After creating and installing the experts, choose **Create Expert Group**, fill in its name, capability description,
+and group introduction, select a Leader and at least one teammate, and add domain tags.
+The Leader cannot also be a teammate. In the investment-screening example, the ordinary Owner handles investment
+and finance. The financial template below is optional.
+
+Web saves the group and tries to install it automatically. If any connectors are unavailable, the saved group
+remains under **My Experts → Expert Teams**. Connect the listed connectors in **Extensions**, then open the
+group details to install it. You do not need to recreate the group or edit the installation registry.
 
 | Group | Leader | Teammates |
 |-------|--------|-----------|

@@ -2,13 +2,24 @@
  * 媒体容器：按 kind 显示图片、视频或沙箱页面，失败、超时或减少动态时回退到封面。
  * 静音、就绪超时与角色来自宿主策略；素材地址是平台路由，直接使用以保留分段读取和页面内相对引用。
  * 失败的内容在浏览器连接恢复后重新加载一次；有画面（图片加载、视频首帧、页面就绪或封面加载）时才向宿主报告在场。
+ * 首屏只观察当前挂载的媒体和封面，换源、重试或卸载时停止接收上一个结果。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import type { WebUIAdapterProps } from '../../types.ts';
 import {
   prefersReducedMotion, REDUCED_MOTION_QUERY, useMediaSurfacePolicy, type MediaSurfaceEvent,
+  type MediaSurfacePicture,
 } from './hostPolicy.ts';
 import {
   createSurfaceToken,
@@ -50,7 +61,7 @@ const serverTrue = (): boolean => true;
 
 type Emit = (event: MediaSurfaceEvent) => void;
 /** Whether the surface shows a picture: a loaded image, a video frame, a ready page or a loaded poster. */
-type ReportShown = (shown: boolean) => void;
+type ReportShown = (shown: boolean | 'loading') => void;
 
 interface PosterProps {
   src?: string;
@@ -66,8 +77,13 @@ function Poster({ src, style, onShown, fallback = false, onFailed }: PosterProps
   // Remember which address failed: a mounted background may receive a new poster later (S_07).
   const [failed, setFailed] = useState<string | null>(null);
   const missing = !src || failed === src;
+  useLayoutEffect(() => {
+    if (src) onShown('loading');
+  }, [src, onShown]);
   useEffect(() => {
-    if (missing && fallback) onShown(false);
+    if (missing && fallback) {
+      onShown(false);
+    }
   }, [missing, fallback, onShown]);
   if (missing) return null;
   return <img className="webui-media-surface__media" data-testid="webui-media-surface-poster" src={src} alt=""
@@ -104,7 +120,18 @@ interface SurfaceVideoProps {
   onFailed: () => void;
 }
 
-function SurfaceVideo({ src, poster, style, loop, muted, autoPlay, visible, emit, onShown, onFailed }: SurfaceVideoProps) {
+function SurfaceVideo({
+  src,
+  poster,
+  style,
+  loop,
+  muted,
+  autoPlay,
+  visible,
+  emit,
+  onShown,
+  onFailed,
+}: SurfaceVideoProps) {
   const video = useRef<HTMLVideoElement>(null);
   const [failed, setFailed] = useState(false);
   const started = useRef(false);
@@ -156,7 +183,16 @@ interface SurfaceFrameProps {
 }
 
 function SurfaceFrame({
-  src, title, poster, posterStyle, context, readyTimeoutMs, allowAudio, emit, onShown, onFailed,
+  src,
+  title,
+  poster,
+  posterStyle,
+  context,
+  readyTimeoutMs,
+  allowAudio,
+  emit,
+  onShown,
+  onFailed,
 }: SurfaceFrameProps) {
   const frame = useRef<HTMLIFrameElement>(null);
   // One iframe per instance: a new address or a retry mounts a new instance, and with it a new token (S_07 invariant 5).
@@ -221,6 +257,36 @@ function SurfaceFrame({
   );
 }
 
+const ignoreEvent = () => {};
+export function WaitingSurface({
+  src,
+  poster,
+  locale,
+  title,
+  onFailed,
+}: {
+  src: string;
+  poster?: string;
+  locale: string;
+  title: string;
+  onFailed: () => void;
+}) {
+  return (
+    <SurfaceFrame
+      src={src}
+      title={title}
+      poster={poster}
+      posterStyle={{ objectFit: 'cover' }}
+      allowAudio={false}
+      context={{ role: 'background', visible: true, reducedMotion: false, locale }}
+      readyTimeoutMs={5000}
+      emit={ignoreEvent}
+      onShown={ignoreEvent}
+      onFailed={onFailed}
+    />
+  );
+}
+
 export function WebUIMediaSurface({ node, context: adapterContext }: WebUIAdapterProps) {
   const p = node.props as unknown as MediaSurfaceProps;
   const policy = useMediaSurfacePolicy();
@@ -232,14 +298,6 @@ export function WebUIMediaSurface({ node, context: adapterContext }: WebUIAdapte
   const eventCallback = useRef(policy.onSurfaceEvent);
   eventCallback.current = policy.onSurfaceEvent;
   const emit = useMemo<Emit>(() => (event) => eventCallback.current?.(event), []);
-
-  // Present while a picture shows; content still loading after a switch keeps the previous state (S_07).
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!shown || !onPresence) return undefined;
-    onPresence(true);
-    return () => onPresence(false);
-  }, [shown, onPresence]);
 
   const mediaStyle: CSSProperties = { objectFit: p.fit, objectPosition: p.position };
 
@@ -257,21 +315,66 @@ export function WebUIMediaSurface({ node, context: adapterContext }: WebUIAdapte
     failedIdentity.current = null;
     setRetries((count) => count + 1);
   }, [connected]);
-  const key = `${identity}#${retries}`;
+  const key = JSON.stringify([posterOnly ? 'poster' : p.kind, identity, retries]);
+  const { instanceKey } = adapterContext;
+  const { onPicture } = policy;
+  // Do not key on styling or revision: restyling a healthy surface must not restart it.
+  const media = useMemo(() => ({ instanceKey, key }), [instanceKey, key]);
+  const current = useRef<{ media: typeof media; report?: (state: MediaSurfacePicture | null) => void }>();
+  useLayoutEffect(() => {
+    const report = onPicture?.(media.instanceKey);
+    current.current = { media, report };
+    return () => {
+      current.current = undefined;
+      report?.(null);
+    };
+  }, [onPicture, media]);
+  const [picture, setPicture] = useState<{ media: typeof media; shown: boolean }>();
+  const show = useCallback<ReportShown>(
+    (value) => {
+      const selected = current.current;
+      if (selected?.media !== media) return;
+      if (value === 'loading') {
+        selected.report?.('loading');
+        return;
+      }
+      setPicture({ media, shown: value });
+    },
+    [media],
+  );
+  // Keep the previous presence during a source change, but never use its result for the new media.
+  useLayoutEffect(() => {
+    if (!picture?.shown || !onPresence) return undefined;
+    onPresence(true);
+    return () => onPresence(false);
+  }, [picture?.shown, onPresence]);
+  // Notify the gate only after React has committed the picture and its presence to the document.
+  useLayoutEffect(() => {
+    if (picture?.media === media) current.current?.report?.(picture.shown ? 'shown' : 'empty');
+  }, [picture, media]);
 
   let content;
   if (p.kind === 'image') {
-    content = <SurfaceImage key={key} src={p.src} poster={p.poster} style={mediaStyle} emit={emit} onShown={setShown}
-      onFailed={onFailed} />;
+    content = (
+      <SurfaceImage
+        key={key}
+        src={p.src}
+        poster={p.poster}
+        style={mediaStyle}
+        emit={emit}
+        onShown={show}
+        onFailed={onFailed}
+      />
+    );
   } else if (posterOnly) {
-    content = <Poster key={key} src={p.poster} style={mediaStyle} onShown={setShown} fallback onFailed={onFailed} />;
+    content = <Poster key={key} src={p.poster} style={mediaStyle} onShown={show} fallback onFailed={onFailed} />;
   } else if (p.kind === 'video') {
     content = <SurfaceVideo key={key} src={p.src} poster={p.poster} style={mediaStyle} loop={policy.allowLoop && p.loop}
       muted={policy.forceMuted || p.muted} autoPlay={!(policy.honorReducedMotion && reducedMotion)} visible={visible}
-      emit={emit} onShown={setShown} onFailed={onFailed} />;
+      emit={emit} onShown={show} onFailed={onFailed} />;
   } else {
     content = <SurfaceFrame key={key} src={p.src} title={p.title} poster={p.poster} posterStyle={mediaStyle}
-      readyTimeoutMs={policy.readyTimeoutMs} allowAudio={!policy.forceMuted} emit={emit} onShown={setShown}
+      readyTimeoutMs={policy.readyTimeoutMs} allowAudio={!policy.forceMuted} emit={emit} onShown={show}
       onFailed={onFailed} context={{ role: policy.role, visible, reducedMotion, locale: i18n.language }} />;
   }
 

@@ -172,4 +172,4 @@ Runner 实验使用脚本模型传输和真实工具：仅开启 Agent 演进时
 - 扩展到整个 `tests/unit_tests/observability/` 的既有验证曾得到 152 项通过及 2 项 Windows 失败（retention fixture 换行和 sweep 路径），同一失败在基线可复现；上述定向通过不表示该整目录已全部通过。
 - 前后端已重新构建，5173 页面、18092 Front RPC 与 19000 Gateway 握手正常。真实远端模型调用已进入 LLM 阶段，但 90 秒内未返回最终答复，不能视为真实模型会话通过。未验证远端 OTLP/Langfuse 后端；Runner 的 Team 实验不代表完整团队编排验证。
 
-配置模板和中英文 Configuration、DebugTrace 文档同步说明统一开关、采集与导出的关系、UI 生效条件及配置应用时机。本文统一维护 issue #4327 的解决方案；[早期配置统一记录](../../features/F_20261111_1528_unified-observability-config.md)保留两级开关阶段的历史决策及验证，不作为当前配置契约。
+配置模板和中英文 Configuration、DebugTrace 文档同步说明统一开关、采集与导出的关系、UI 生效条件及配置应用时机。本文统一维护 issue #4327 的解决方案；[早期配置统一记录](../../feature-impl/F_20261111_1528_unified-observability-config.md)保留两级开关阶段的历史决策及验证，不作为当前配置契约。

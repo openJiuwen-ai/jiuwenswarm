@@ -21,7 +21,7 @@ from jiuwenswarm.agents.harness.common.rails.workspace_instruction_memory import
     filter_instruction_matches,
     filter_instruction_snapshot,
 )
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 
 from .coordinator import SessionCoordinator
 from .evidence import jsonable, read_json

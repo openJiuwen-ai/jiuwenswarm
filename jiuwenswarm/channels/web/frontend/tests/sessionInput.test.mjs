@@ -223,6 +223,56 @@ function addOriginalUser(c, content = 'original question') {
   }));
 }
 
+test('background output uses its own phase without taking over a newer user turn', async (context) => {
+  const c = await mount(context);
+  try {
+    addOriginalUser(c);
+    c.receive('chat.output_phase', { request_id: 'original', output_phase_id: 'user-phase' });
+    c.receive('chat.final', { request_id: 'original', output_phase_id: 'user-phase', content: 'original answer' });
+    c.receive('chat.processing_status', {
+      event_type: 'chat.processing_status', request_id: 'original', is_processing: false, is_complete: true,
+    });
+
+    const background = {
+      request_id: 'bg-turn-1', turn_request_id: 'bg-turn-1',
+      source: 'system', message_origin: 'background_tool_notification', output_phase_id: 'background-phase',
+    };
+    c.receive('chat.processing_status', { ...background, event_type: 'chat.processing_status', is_processing: true });
+    c.receive('chat.output_phase', { ...background, applied_input_ids: [] });
+    c.receive('chat.delta', { ...background, content: 'background result' });
+    c.receive('chat.final', { ...background, content: 'background result' });
+    c.receive('chat.processing_status', {
+      ...background, event_type: 'chat.processing_status', is_processing: false, is_complete: true,
+    });
+    await c.flush();
+    assert.deepEqual(c.runtime().messages.map(message => [message.role, message.content]), [
+      ['assistant', 'original answer'],
+      ['user', 'original question'],
+      ['assistant', 'background result'],
+    ]);
+    assert.equal(c.runtime().outputPhaseId, 'background-phase');
+    assert.equal(c.runtime().isProcessing, false);
+
+    const newer = { request_id: 'new-user', output_phase_id: 'new-user-phase' };
+    c.receive('chat.processing_status', { ...newer, event_type: 'chat.processing_status', is_processing: true });
+    // The new foreground request owns the lifecycle even before its phase arrives.
+    c.receive('chat.final', { ...background, content: 'late background result' });
+    assert.equal(c.runtime().isProcessing, true);
+    c.receive('chat.output_phase', newer);
+    const late = { ...background, request_id: 'bg-turn-late', turn_request_id: 'bg-turn-late', output_phase_id: 'late-phase' };
+    c.receive('chat.processing_status', { ...late, event_type: 'chat.processing_status', is_processing: true });
+    c.receive('chat.output_phase', late);
+    c.receive('chat.processing_status', { ...late, event_type: 'chat.processing_status', is_processing: false, is_complete: true });
+    assert.equal(c.runtime().outputPhaseId, 'new-user-phase');
+    assert.equal(c.runtime().isProcessing, true);
+    c.receive('chat.final', { ...newer, content: 'new user result' });
+    assert.ok(c.runtime().messages.some(message => message.content === 'new user result'));
+    assert.ok(!c.runtime().messages.some(message => message.content === 'late background result'));
+  } finally {
+    await c.dispose();
+  }
+});
+
 test('committed status revision rejects stale live frames', async (context) => {
   const c = await mount(context);
   try {
@@ -356,6 +406,54 @@ test('a restored unanswered question renders only when no live prompt owns it', 
     await c.dispose();
   }
 });
+
+for (const newer of [false, true]) {
+  test(`unversioned cron idle checks the session and respects newer work (newer=${newer})`, async (context) => {
+    const c = await mount(context);
+    try {
+      window.__JIUWENSWARM_EDITION__ = 'enterprise';
+      const check = Promise.withResolvers();
+      const lookup = context.mock.method(webClient, 'request', () => check.promise);
+      c.receive('chat.processing_status', { is_processing: false, legacy_frame: true, cron_session_stream: true });
+      assert.equal(c.runtime().isProcessing, true);
+      assert.equal(lookup.mock.calls[0].arguments[0], 'session.get_metadata');
+      assert.equal(lookup.mock.calls[0].arguments[1].session_id, c.sid);
+      if (newer) {
+        c.receive('chat.processing_status', { is_processing: true, request_id: 'newer', runtime_state_revision: 3 });
+      }
+      await act(async () => check.resolve({ runtime: { is_processing: false, revision: 2 } }));
+      assert.equal(c.runtime().isProcessing, newer);
+      if (!newer) assert.equal(c.runtime().currentStreamId, null);
+    } finally {
+      await c.dispose();
+    }
+  });
+}
+
+for (const timing of ['before', 'inflight', 'new-turn']) {
+  test(`cron idle waits for history restore and rechecks the same turn (${timing})`, async (context) => {
+    const c = await mount(context);
+    try {
+      window.__JIUWENSWARM_EDITION__ = 'enterprise';
+      const first = Promise.withResolvers();
+      const lookup = context.mock.method(webClient, 'request', () => first.promise);
+      const loading = (value) => act(() => useChatStore.getState().setLoadingHistory(c.sid, value));
+      if (timing !== 'inflight') loading(true);
+      c.receive('chat.processing_status', { is_processing: false, legacy_frame: true, cron_session_stream: true });
+      assert.equal(lookup.mock.calls.length, timing === 'inflight' ? 1 : 0);
+      if (timing === 'inflight') loading(true);
+      await act(async () => first.resolve({ runtime: { is_processing: false, revision: 2 } }));
+      assert.equal(c.runtime().isProcessing, true);
+      assert.ok(c.runtime().currentStreamId);
+      if (timing === 'new-turn') act(() => useChatStore.getState().setProcessing(c.sid, true, { newTurn: true }));
+      await act(async () => useChatStore.getState().setLoadingHistory(c.sid, false));
+      assert.equal(c.runtime().isProcessing, timing === 'new-turn');
+      assert.equal(lookup.mock.calls.length, { before: 1, inflight: 2, 'new-turn': 0 }[timing]);
+    } finally {
+      await c.dispose();
+    }
+  });
+}
 
 test('terminal forwarding error keeps execution state until a committed terminal arrives', async (context) => {
   const c = await mount(context);
@@ -1425,6 +1523,53 @@ test('the original final completes one task without duplicating text around the 
     await c.dispose();
   }
 });
+
+for (const language of ['zh', 'en']) {
+  for (const delivery of ['ordinary', 'queued', 'request-rejection']) {
+    test(`chat parameter rejection retains its ${language} reason (${delivery})`, async (context) => {
+      const c = await mount(context);
+      const previousLanguage = i18n.language;
+      try {
+        await act(async () => i18n.changeLanguage(language));
+        const payload = {
+          code: 'CHAT_PARAMS_DENIED', error: 'EXAMPLE_REPORT_INVALID_COUNT',
+          detail_key: 'chatParams.denied', detail_params: { reason: 'EXAMPLE_REPORT_INVALID_COUNT' },
+        };
+        const expected = language === 'zh'
+          ? '扩展拒绝了本次聊天请求：EXAMPLE_REPORT_INVALID_COUNT'
+          : 'An extension rejected this chat request: EXAMPLE_REPORT_INVALID_COUNT';
+        if (delivery === 'ordinary') {
+          c.receive('chat.error', { request_id: 'original', ...payload });
+          await c.flush();
+          assert.equal(c.runtime().executionError, expected);
+          assert.ok(document.body.textContent.includes(expected));
+        } else {
+          const id = c.queue('Generate a report');
+          await c.click(id, 'send');
+          const requestId = c.requests()[0].id;
+          if (delivery === 'request-rejection') {
+            act(() => c.socket.response(requestId, false, { error: payload.error, code: payload.code, payload }));
+          } else {
+            c.receive('chat.error', { request_id: requestId, ...payload });
+          }
+          await c.flush();
+          assert.equal(c.receipt(id).error, expected);
+          assert.ok(c.find(id, 'feedback').textContent.includes(expected));
+        }
+        for (const record of [payload, { event_payload: payload }]) {
+          const restored = parseHistoryJsonFileToPreviewMessages([{
+            id: 'chat-params-error', role: 'assistant', event_type: 'chat.error',
+            content: payload.error, timestamp: 1, ...record,
+          }], c.sid);
+          assert.equal(restored[0].content, expected);
+        }
+      } finally {
+        await act(async () => i18n.changeLanguage(previousLanguage));
+        await c.dispose();
+      }
+    });
+  }
+}
 
 for (const language of ['zh', 'en']) {
   for (const withImage of [false, true]) {

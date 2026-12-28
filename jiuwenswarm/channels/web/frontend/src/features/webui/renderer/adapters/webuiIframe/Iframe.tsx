@@ -28,6 +28,7 @@ export interface IframeProps {
   title: string;
   minWidth?: number;
   permissions?: readonly string[];
+  hideRoute?: boolean;
   active?: boolean;
   packageId?: string;
   sessionId?: string;
@@ -36,9 +37,9 @@ export interface IframeProps {
   style?: CSSProperties;
 }
 
-type FrameDocumentProps = Pick<IframeProps, 'src' | 'srcDoc' | 'title' | 'minWidth' | 'packageId' | 'sessionId' | 'messageBridge'> & { allow?: string };
+type FrameDocumentProps = Pick<IframeProps, 'src' | 'srcDoc' | 'title' | 'minWidth' | 'packageId' | 'sessionId' | 'messageBridge' | 'hideRoute'> & { allow?: string };
 
-function FrameDocument({ src, srcDoc, title, minWidth, allow, packageId, sessionId, messageBridge }: FrameDocumentProps) {
+function FrameDocument({ src, srcDoc, title, minWidth, allow, packageId, sessionId, messageBridge, hideRoute }: FrameDocumentProps) {
   const { t } = useTranslation();
   const frameId = useId();
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
@@ -85,9 +86,11 @@ function FrameDocument({ src, srcDoc, title, minWidth, allow, packageId, session
   return (
     <>
       <div className="webui-iframe__controls" data-testid="webui-iframe-controls">
-        <span className="webui-iframe__source" title={source} data-testid="webui-iframe-source">
-          {src ? documentUrl(src) : source}
-        </span>
+        {!hideRoute ? (
+          <span className="webui-iframe__source" title={source} data-testid="webui-iframe-source">
+            {src ? documentUrl(src) : source}
+          </span>
+        ) : null}
         <div className="webui-iframe__actions" data-testid="webui-iframe-actions">
           <button
             type="button"
@@ -99,7 +102,7 @@ function FrameDocument({ src, srcDoc, title, minWidth, allow, packageId, session
           >
             <RotateCw size={16} aria-hidden="true" />
           </button>
-          {src ? (
+          {src && !hideRoute ? (
             <a
               href={src}
               target="_blank"
@@ -154,7 +157,7 @@ function FrameDocument({ src, srcDoc, title, minWidth, allow, packageId, session
 }
 
 /** Own the browsing context only while this content is active. */
-export function Iframe({ src, srcDoc, title, minWidth = 0, permissions, active = true, packageId, sessionId, messageBridge = false, className, style }: IframeProps) {
+export function Iframe({ src, srcDoc, title, minWidth = 0, permissions, hideRoute = true, active = true, packageId, sessionId, messageBridge = false, className, style }: IframeProps) {
   const { t } = useTranslation();
   const allow = src && permissions?.length ? Array.from(new Set(permissions)).join('; ') : undefined;
   // Fragment-only source changes stay in the same document and keep the browsing context.
@@ -167,7 +170,7 @@ export function Iframe({ src, srcDoc, title, minWidth = 0, permissions, active =
       data-testid="webui-iframe"
     >
       {active ? (
-        <FrameDocument key={documentKey} src={src} srcDoc={srcDoc} title={title} minWidth={minWidth} allow={allow} packageId={packageId} sessionId={sessionId} messageBridge={messageBridge} />
+        <FrameDocument key={documentKey} src={src} srcDoc={srcDoc} title={title} minWidth={minWidth} allow={allow} packageId={packageId} sessionId={sessionId} messageBridge={messageBridge} hideRoute={hideRoute} />
       ) : (
         <div className="webui-iframe__notice" role="status" data-testid="webui-iframe-state" data-variant="inactive">
           {t('webuiIframe.inactive')}

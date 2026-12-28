@@ -144,6 +144,15 @@ def _create_project(
     params: dict[str, Any], channel_id: str
 ) -> tuple[dict[str, Any] | None, str | None, str | None]:
     """Create/restore a project using this AgentServer's injected directory."""
+    # Manual entry checks the target AgentServer's filesystem without creating
+    # a default directory, registering a project or probing Git.
+    if "validate_only" in params and not isinstance(params["validate_only"], bool):
+        return None, "validate_only must be a boolean", "BAD_REQUEST"
+    if params.get("validate_only"):
+        path = params.get("project_dir")
+        if not isinstance(path, str) or not os.path.isabs(path.strip()):
+            return None, "project_dir must be an absolute path", "BAD_REQUEST"
+        return {"available": os.path.isdir(path.strip())}, None, None
     name = str(params.get("name") or "").strip()
     if not name:
         return None, "name is required", "BAD_REQUEST"
@@ -152,11 +161,6 @@ def _create_project(
         return None, "project_dir must be an absolute path", "BAD_REQUEST"
     if project_dir and not os.path.isdir(project_dir):
         return None, "project directory does not exist", "PROJECT_DIR_MISSING"
-    if project_dir:
-        try:
-            project_dir = str(project_store.resolve_project_dir(project_dir))
-        except ValueError as exc:
-            return None, str(exc), "BAD_REQUEST"
 
     work_mode, mode_error = resolve_request_work_mode(params, channel_id)
     if mode_error is not None:

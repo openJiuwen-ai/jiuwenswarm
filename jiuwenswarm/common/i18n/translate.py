@@ -8,6 +8,10 @@ language from enterprise memo / yaml.
 ``resolved_runtime_language()`` returns harness ``cn`` / ``en`` for model-visible
 copy when a provider has been registered (enterprise registers the session-lock
 then preference chain). With no provider it falls back to ``en``.
+
+``resolved_ui_language()`` returns interface ``zh`` / ``en`` for user-facing
+copy. Enterprise registers ``configured_preferred_language``. With no provider
+it falls back to yaml ``preferred_language``, then ``en``.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ _CATALOG_DIR = Path(__file__).resolve().parent / "catalog"
 _LOCK = threading.Lock()
 _CATALOGS: dict[str, dict[str, str]] | None = None
 _runtime_language_provider: Callable[[], str] | None = None
+_ui_language_provider: Callable[[], str] | None = None
 
 
 def try_normalize_preferred_language(raw: object) -> str | None:
@@ -69,6 +74,38 @@ def resolved_runtime_language() -> str:
         return "en"
     mapped = to_runtime_language(provider())
     return mapped or "en"
+
+
+def register_ui_language_provider(provider: Callable[[], str]) -> None:
+    """Let enterprise (or tests) supply the current interface language ``zh`` / ``en``."""
+
+    global _ui_language_provider
+    _ui_language_provider = provider
+
+
+def resolved_ui_language() -> str:
+    """Interface language ``zh`` / ``en`` for user-facing copy.
+
+    Uses the registered UI provider when present. Falls back to yaml
+    ``preferred_language``, then ``en``. This helper does not import enterprise.
+    """
+    provider = _ui_language_provider
+    if provider is not None:
+        try:
+            mapped = try_normalize_preferred_language(provider())
+            if mapped:
+                return mapped
+        except Exception:  # noqa: BLE001
+            logger.debug("resolve UI language from provider failed", exc_info=True)
+    try:
+        from jiuwenswarm.common.config import get_config
+
+        mapped = try_normalize_preferred_language((get_config() or {}).get("preferred_language"))
+        if mapped:
+            return mapped
+    except Exception:  # noqa: BLE001
+        logger.debug("read yaml preferred_language failed", exc_info=True)
+    return "en"
 
 
 def to_runtime_language(raw: object) -> str | None:

@@ -4,11 +4,12 @@ import { useChatStore } from '../../stores/chatStore';
 import { ownerTeamSnapshotId, useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { parseConversationKey } from '../../stores/chatStore';
 import { webRequest } from '../../services/webClient';
-import type { ParsedTeamEvent } from '../ChatPanel/teamEventUtils';
+import { type ParsedTeamEvent } from '../ChatPanel/teamEventUtils';
 
 export interface DeliveryState {
   message_id: string;
   is_read?: boolean;
+  observation?: 'missing' | 'error';
   meta: {
     private_delivery_mode?: string;
     receiver_routed?: boolean;
@@ -21,7 +22,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function normalizeDeliveryMeta(raw: unknown): DeliveryState['meta'] {
-  if (!isRecord(raw)) return {};
+  if (!isRecord(raw) || raw.template || raw.delivery_source === 'system') return {};
   const feedback: NonNullable<DeliveryState['meta']['delivery_feedback']> = Object.create(null);
   const entries = isRecord(raw.delivery_feedback) ? raw.delivery_feedback : {};
   for (const member of Object.keys(entries).sort()) {
@@ -42,6 +43,9 @@ function normalizeDeliveryMeta(raw: unknown): DeliveryState['meta'] {
 // Visible cards share one bounded request per conversation, not one request per message.
 type Watch = { ids: Map<string, number>; listeners: Set<() => void>; data: Map<string, DeliveryState>; cursor: number; timer?: ReturnType<typeof setTimeout> };
 const watches = new Map<string, Watch>();
+export function getDeliverySnapshot(sessionId: string, teamName: string | undefined, id: string) {
+  return watches.get(JSON.stringify([sessionId, teamName]))?.data.get(id);
+}
 export function subscribeDelivery(sessionId: string, teamName: string | undefined, id: string, listener: () => void) {
   if (!sessionId || !id) return () => {};
   const key = JSON.stringify([sessionId, teamName]);
@@ -55,19 +59,22 @@ export function subscribeDelivery(sessionId: string, teamName: string | undefine
   current.listeners.add(listener);
   async function refresh() {
     if (watches.get(key) !== current) return;
+    let batch: string[] = [];
     try {
       if (document.visibilityState !== 'hidden') {
         const ids = [...current.ids.keys()];
         // Rotate through history, with at most one batch per refresh even in long chats.
         const offset = current.cursor % ids.length;
-        const batch = ids.slice(offset, offset + 100);
+        batch = ids.slice(offset, offset + 100);
         current.cursor = offset + batch.length;
         const response = await webRequest<{ message_deliveries?: DeliveryState[] }>('team.snapshot', {
           session_id: sessionId, ...(teamName ? { team_name: teamName } : {}), message_ids: batch,
         }, { timeoutMs: 5000 });
         if (watches.get(key) !== current) return;
         let changed = false;
+        const returned = new Set<string>();
         for (const row of response.message_deliveries ?? []) {
+          returned.add(row.message_id);
           if (!current.ids.has(row.message_id)) continue;
           const state = {
             message_id: row.message_id,
@@ -79,10 +86,26 @@ export function subscribeDelivery(sessionId: string, teamName: string | undefine
             changed = true;
           }
         }
+        for (const id of batch) {
+          if (!current.ids.has(id) || returned.has(id)) continue;
+          // Older cores and unavailable readers can omit rows even for known messages.
+          const previous = current.data.get(id);
+          if (previous?.observation === 'missing') continue;
+          current.data.set(id, { ...(previous ?? { message_id: id, meta: {} }), observation: 'missing' });
+          changed = true;
+        }
         if (changed) current.listeners.forEach(notify => notify());
       }
     } catch {
-      // Keep the last confirmed observation; a failed query is not proof of delivery.
+      if (watches.get(key) !== current) return;
+      let changed = false;
+      for (const id of batch) {
+        if (!current.ids.has(id) || current.data.get(id)?.observation === 'error') continue;
+        // Retain confirmed values, but mark them as stale until a successful refresh.
+        current.data.set(id, { ...(current.data.get(id) ?? { message_id: id, meta: {} }), observation: 'error' });
+        changed = true;
+      }
+      if (changed) current.listeners.forEach(notify => notify());
     } finally {
       if (watches.get(key) === current) current.timer = setTimeout(refresh, 3000);
     }
@@ -103,14 +126,22 @@ export function subscribeDelivery(sessionId: string, teamName: string | undefine
   };
 }
 
+function isAgentExchange(event: ParsedTeamEvent) {
+  if (!event.fromMember || event.fromMember === 'user' || event.recipientIsHuman || event.isLeaderToUser
+    || event.handoff || event.isDisplayProjection) return false;
+  return event.type === 'team.message.broadcast'
+    || (event.type === 'team.message.p2p' && !!event.toMember && event.toMember !== 'user'
+      && event.fromMember !== event.toMember);
+}
+
 export function MessageDeliveryInfo({ event }: { event: ParsedTeamEvent }) {
   const activeId = useChatStore(s => s.activeSessionId);
   const conversation = useOrganizationConversationKey(activeId);
   const { sessionId, teamId } = parseConversationKey(conversation || '');
   const teamName = event.teamName || teamId || (sessionId ? ownerTeamSnapshotId(sessionId) : undefined);
-  const id = event.handoff || event.isDisplayProjection ? '' : event.messageId;
+  const id = isAgentExchange(event) ? event.messageId : '';
   const listen = useCallback((notify: () => void) => subscribeDelivery(sessionId, teamName, id, notify), [sessionId, teamName, id]);
-  const snapshot = useCallback(() => watches.get(JSON.stringify([sessionId, teamName]))?.data.get(id), [sessionId, teamName, id]);
+  const snapshot = useCallback(() => getDeliverySnapshot(sessionId, teamName, id), [sessionId, teamName, id]);
   const state = useSyncExternalStore(listen, snapshot, () => undefined);
   if (!id) return null;
   return <MessageDeliveryDetails event={event} state={state} />;
@@ -119,21 +150,28 @@ export function MessageDeliveryInfo({ event }: { event: ParsedTeamEvent }) {
 export function MessageDeliveryDetails({ event, state }: { event: ParsedTeamEvent; state?: DeliveryState }) {
   const { t } = useTranslation();
   const meta = normalizeDeliveryMeta(state?.meta);
+  if (!isAgentExchange(event)) return null;
   const mode = meta.private_delivery_mode;
-  const feedback = Object.entries(meta.delivery_feedback ?? {});
+  const feedback = Object.entries(meta.delivery_feedback ?? {}).filter(([, entry]) =>
+    ['steer', 'follow_up', 'drop', 'legacy'].includes(entry.mode ?? ''));
+  if (event.isBroadcast ? !meta.receiver_routed || !feedback.length : !['steer', 'follow_up', 'abort'].includes(mode ?? '')) {
+    return null;
+  }
+  const observationKey = state?.observation === 'error' ? 'refreshFailed' : 'missingRecord';
   return (
     <span className="my-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-text-muted" data-testid="team-message-delivery" title={t('team.delivery.evidenceTip')}>
       {!event.isBroadcast ? <>
-        <span>{t('team.delivery.requested')}: {mode || t('team.delivery.unrecorded')}</span>
-        <span>{t('team.delivery.receipt')}: {state ? t(state.is_read ? 'team.delivery.handled' : 'team.delivery.pending') : t('team.delivery.unavailable')}</span>
+        <span>{t('team.delivery.requested')}: {mode}</span>
+        <span>{t('team.delivery.receipt')}: {state?.is_read === true ? t('team.delivery.handled') : state?.is_read === false ? t('team.delivery.pending') : t('team.delivery.unavailable')}</span>
       </> : <>
         <span>{t('team.delivery.receiverDecision')}:</span>
-        {feedback.length ? feedback.map(([member, entry]) => (
-          <span key={member} title={entry.mode ? t(`team.delivery.modes.${entry.mode}`, { defaultValue: entry.mode }) : t('team.delivery.unrecorded')}>
-            {member}: {entry.mode || t('team.delivery.unrecorded')} · {t(entry.handled ? 'team.delivery.handled' : 'team.delivery.pending')}
+        {feedback.map(([member, entry]) => (
+          <span key={member} title={t(`team.delivery.modes.${entry.mode}`, { defaultValue: entry.mode ?? '' })}>
+            {member}: {entry.mode === 'legacy' ? t('team.delivery.modes.legacy') : entry.mode} · {t(entry.handled === true ? 'team.delivery.handled' : entry.handled === false ? 'team.delivery.pending' : 'team.delivery.unavailable')}
           </span>
-        )) : <span>{t(state ? 'team.delivery.unrecorded' : 'team.delivery.unavailable')}</span>}
+        ))}
       </>}
+      {state?.observation && <span role="status">{t(`team.delivery.${observationKey}`)}</span>}
     </span>
   );
 }

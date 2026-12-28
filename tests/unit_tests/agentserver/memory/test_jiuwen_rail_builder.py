@@ -2,7 +2,7 @@
 
 """Unit tests for jiuwen_rail_builder (builtin jiuwen memory variant).
 
-Covers both mount modes (http / sdk) by stubbing the site-packages rail /
+Covers all three modes (local / http / sdk) by stubbing the site-packages rail /
 provider classes at call time. The adapter is imported ONCE at module level
 (skip the whole module when absent) and only its class attribute is swapped
 per test — the builder's lazy dotted from-import is flaky when the module
@@ -29,6 +29,7 @@ adapter_mod = pytest.importorskip(
 )
 
 from jiuwenswarm.agents.harness.common.memory import jiuwen_rail_builder as jrb  # noqa: E402
+from jiuwenswarm.common import paths
 
 
 class _FakeJiuwenRail:
@@ -137,8 +138,8 @@ def _cfg(jiuwen: dict) -> dict:
 # mode resolution
 # ---------------------------------------------------------------------------
 
-def test_default_mode_is_sdk():
-    assert jrb.get_jiuwen_builtin_mode(_cfg({})) == "sdk"
+def test_default_mode_is_local():
+    assert jrb.get_jiuwen_builtin_mode(_cfg({})) == "local"
 
 
 def test_sdk_mode_selected_from_config():
@@ -150,8 +151,35 @@ def test_sdk_mode_env_override(monkeypatch):
     assert jrb.get_jiuwen_builtin_mode(_cfg({})) == "sdk"
 
 
-def test_unknown_mode_falls_back_to_sdk():
-    assert jrb.get_jiuwen_builtin_mode(_cfg({"mode": "socks"})) == "sdk"
+def test_unknown_mode_falls_back_to_local():
+    assert jrb.get_jiuwen_builtin_mode(_cfg({"mode": "socks"})) == "local"
+
+
+@pytest.mark.asyncio
+async def test_local_video_tool_uses_host_session(monkeypatch):
+    from jiuwenswarm.server.runtime.attachments import memory_video
+
+    provider = jrb._instantiate_memory_provider(
+        _cfg({}), options={"connection": "local"}, markdown_root=None,
+        scene="agent", provider_options={}, agent_id="main_agent",
+    )
+    client, scope = object(), object()
+    monkeypatch.setattr(provider, "_video_tools_enabled", lambda: True)
+    monkeypatch.setattr(provider, "_ensure_client", lambda: client)
+    monkeypatch.setattr(provider, "bound_scope", lambda: scope, raising=False)
+    submit = AsyncMock(return_value='{"job_id":"job"}')
+    monkeypatch.setattr(memory_video, "submit_chat_video", submit)
+    args = {"uri": "file:///video.mp4", "session_id": "untrusted"}
+    with provider.bind_system_memory_turn("web_one", "turn"):
+        result = await provider.handle_tool_call("agent_memory_video_submit", args)
+    submit.assert_awaited_once_with(
+        client, scope, "web_one", {**args, "project": "default"}, local_home=None,
+    )
+    assert json.loads(result) == {"job_id": "job"}
+    monkeypatch.setattr(jrb, "memory_tool_allowed", lambda name: False)
+    denied = await provider.handle_tool_call("agent_memory_video_submit", args)
+    assert json.loads(denied)["success"] is False
+    assert submit.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -470,12 +498,11 @@ def test_video_upload_root_preserves_effective_import_roots(tmp_path, monkeypatc
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    from jiuwenswarm.common import utils
 
     sessions = tmp_path / "sessions"
     uploads = sessions / "web_session" / "uploads"
     uploads.mkdir(parents=True)
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: sessions)
     scope = {"org": "org", "space": "space", "user": "user", "agent": "memory-agent", "session": "memory-session"}
     roots = [{"scope": scope, "root": str(workspace)}]
     jiuwen = {"mode": "sdk", "scope_id": "org", "space": "space", "user_id": "user", "session_id": "memory-session", "agent_id": "memory-agent"}
@@ -496,6 +523,41 @@ def test_video_upload_root_preserves_effective_import_roots(tmp_path, monkeypatc
     assert imports.preflight_video(uploaded.as_uri(), Scope(**scope)) == uploaded.as_uri()
     with pytest.raises(PermissionDeniedError):
         imports.preflight_video(unrelated.as_uri(), Scope(**scope))
+
+
+def test_resolved_incomplete_models_keep_session_media_roots(tmp_path, monkeypatch):
+    sessions = tmp_path / "sessions"
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setenv("VIDEO_MODEL_NAME", "env-only-video")
+    monkeypatch.setenv("ASR_MODEL_NAME", "env-only-asr")
+    roots = [{"scope": {"org": "__default__"}, "root": str(tmp_path)}]
+    monkeypatch.setenv("JIUWEN_MEMORY_VIDEO_ROOTS", json.dumps(roots))
+    config = _cfg({"mode": "sdk"})
+    runtime = {
+        "models": {
+            "video": {"model_client_config": {"model_name": "deploy-video"}},
+            "audio": {"model_client_config": {"model_name": "deploy-audio"}},
+        },
+    }
+
+    media = jrb.get_jiuwen_sdk_media_globals(
+        config, runtime, workspace=None, agent_name=None, allow_session_uploads=True,
+    )
+    assert media["local_media_roots"] == [*roots, {"scope": jrb.get_jiuwen_memory_scope(config), "root": str(sessions)}]
+    assert "video_model" not in media
+    assert "asr_model" not in media
+
+    runtime["models"]["video"]["enabled"] = False
+    runtime["models"]["audio"]["enabled"] = False
+    assert jrb.get_jiuwen_sdk_media_globals(
+        config, runtime, workspace=None, agent_name=None, allow_session_uploads=True,
+    ) == {}
+
+    monkeypatch.delenv("VIDEO_MODEL_NAME")
+    monkeypatch.delenv("ASR_MODEL_NAME")
+    assert jrb.get_jiuwen_sdk_media_globals(
+        config, {"models": {}}, workspace=None, agent_name=None, allow_session_uploads=True,
+    ) == {}
 
 
 @pytest.mark.parametrize(("disabled_kind", "prefix"), [("audio", "asr"), ("video", "video")])
@@ -526,10 +588,9 @@ def test_web_model_settings_can_use_deployment_fallback(tmp_path, disabled_kind,
 @pytest.mark.asyncio
 async def test_memory_rail_rebuilds_for_web_media_settings_and_permission_changes(tmp_path, monkeypatch):
     from jiuwenswarm.server.runtime.agent_adapter import interface_deep as deep
-    from jiuwenswarm.common import utils
 
     sessions = tmp_path / "sessions"
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: sessions)
     config = _cfg({"mode": "sdk", "sdk": {"globals": {"llm_model": "text-model"}}})
     monkeypatch.setattr(deep, "get_config", lambda: config)
     monkeypatch.setattr(deep, "get_memory_mode", lambda _: "local")
@@ -730,12 +791,15 @@ async def test_jiuwen_provider_uses_default_project_across_operations(monkeypatc
 
     for tool_name in (
         "agent_memory_conclude", "agent_memory_search", "agent_memory_video_submit",
-        "agent_memory_read_md_file", "agent_memory_edit_md_file",
+        "agent_memory_read_md_file", "agent_memory_edit_md_file", "agent_memory_delete_md_file",
     ):
         assert await provider.handle_tool_call(tool_name, {}) == tool.return_value
         tool.assert_awaited_with(tool_name, {"project": "default"})
     await provider.handle_tool_call("agent_memory_read_md_file", {"project": ""})
     tool.assert_awaited_with("agent_memory_read_md_file", {"project": ""})
+    # Preserve an empty project for legacy document tools instead of injecting the default.
+    await provider.handle_tool_call("agent_memory_delete_md_file", {"project": ""})
+    tool.assert_awaited_with("agent_memory_delete_md_file", {"project": ""})
     await provider.handle_tool_call("agent_memory_conclude", {"project": "testMemory"})
     tool.assert_awaited_with("agent_memory_conclude", {"project": "testMemory"})
     pending = json.dumps({"status": "pending", "error": "Previous attempt failed"})
@@ -810,7 +874,6 @@ async def test_sdk_memory_failure_reaches_tool_result_event(monkeypatch, legacy)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("template_source", ["swarm", "core", "edited", "custom-root"])
 async def test_sdk_initialize_archives_only_stock_workspace_memory(monkeypatch, tmp_path, template_source):
-    from jiuwenswarm.common import utils
     from openjiuwen.harness.workspace.workspace import Workspace
 
     workspace = tmp_path / "agent" / "workspace"
@@ -818,7 +881,7 @@ async def test_sdk_initialize_archives_only_stock_workspace_memory(monkeypatch, 
     target = root / "memory" / "MEMORY.md"
     target.parent.mkdir(parents=True)
     content = (
-        utils._find_package_root() / "resources" / "agent" / "workspace" / "memory" / "MEMORY_EN.md"
+        paths.find_package_root() / "resources" / "agent" / "workspace" / "memory" / "MEMORY_EN.md"
     ).read_text(encoding="utf-8")
     if template_source == "core":
         templates = next(node["children"] for node in Workspace.get_default_directory("cn") if node["name"] == "memory")
@@ -826,8 +889,8 @@ async def test_sdk_initialize_archives_only_stock_workspace_memory(monkeypatch, 
     elif template_source == "edited":
         content += "\nI prefer Python.\n"
     target.write_text(content, encoding="utf-8")
-    monkeypatch.setattr(utils, "get_agent_workspace_dir", lambda: workspace)
-    monkeypatch.setattr(utils, "get_user_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "get_agent_workspace_dir", lambda: workspace)
+    monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path)
 
     archive_stock = template_source in ("swarm", "core")
 
@@ -979,10 +1042,9 @@ def test_shared_video_root_admits_future_sessions_from_first_assembly(tmp_path, 
     from jiuwen_memory.api import Scope
     from jiuwen_memory.common.errors import PermissionDeniedError
     from jiuwen_memory.common.security.protection.local_media import LocalMediaImports
-    from jiuwenswarm.common import utils
 
     sessions = tmp_path / "tenant" / "agent" / "sessions"
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: sessions)
     monkeypatch.setitem(jrb.SCENE_FACTORIES, scene, lambda *_: jrb.MemoryRailSpec(_FakeJiuwenRail))
     config = {**_web_tool_config(), **_cfg({"mode": "sdk"})}
     assert not sessions.exists()
@@ -1010,10 +1072,9 @@ def test_shared_video_root_admits_future_sessions_from_first_assembly(tmp_path, 
 
 @pytest.mark.parametrize("permissions", [None, {"enabled": True}, {"enabled": False, "mode": "auto"}])
 def test_shared_video_root_preserves_permission_gate(tmp_path, monkeypatch, permissions):
-    from jiuwenswarm.common import utils
 
     sessions = tmp_path / "sessions"
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: sessions)
     config = {**_web_tool_config(), **_cfg({"mode": "sdk"}), "permissions": permissions}
     assert jrb.build_jiuwen_memory_rail(config)
     globals_config = _FakeAgentMemoryProvider.last_init_kwargs["config_dict"]["globals"]
@@ -1023,10 +1084,9 @@ def test_shared_video_root_preserves_permission_gate(tmp_path, monkeypatch, perm
 
 @pytest.mark.parametrize("variant", ["http", "sandbox", "no-models", "invalid-roots"])
 def test_shared_video_root_does_not_override_explicit_gates(tmp_path, monkeypatch, variant):
-    from jiuwenswarm.common import utils
 
     sessions = tmp_path / "sessions"
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: sessions)
     config = {**_web_tool_config(), **_cfg({"mode": "sdk"})}
     kwargs = {}
     if variant == "http":

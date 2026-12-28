@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Agent Template Validator — 分层校验 agent 模板包。
+"""Validate an agent template package in three stages.
 
-L0 规范与质量：占位符残留、展示字段不全。
-L1 静态校验：加载阻塞项，纯 stdlib（json / ast / 文件系统）。
-L2 热加载：子进程跑 validate_hot_load_worker.py，主脚本只解析结果。
+L0: Check for unresolved placeholders and incomplete display fields.
+L1: Check for load blockers using only the standard library (JSON, AST and file system).
+L2: Run validate_hot_load_worker.py in a subprocess and parse its result.
 
-L0 / L1 都通过才执行 L2 校验。
+Run L2 only after L0 and L1 both pass.
 
 Usage:
     validate_template.py <path | agent-name>
     validate_template.py <path> --no-hot-load
 
-Exit code: 0 通过，1 失败。热加载被跳过时结论见 stdout 的 RESULT 行。
+Exit code: 0 for PASS, 1 for FAIL or PARTIAL. See the RESULT line if hot loading was skipped.
 """
 
 from __future__ import annotations
@@ -35,9 +35,9 @@ def write_stdout(text: str) -> None:
 HOT_LOAD_WORKER = Path(__file__).resolve().parent / "validate_hot_load_worker.py"
 HOT_LOAD_TIMEOUT_SEC = 120
 
-LAYER_QUALITY = "L0 规范与质量（不影响加载，影响成品）"
-LAYER_STATIC = "L1 静态校验（加载阻塞项）"
-LAYER_HOT_LOAD = "L2 热加载（真实 harness 加载链）"
+LAYER_QUALITY = "L0 Package quality"
+LAYER_STATIC = "L1 Static checks for load blockers"
+LAYER_HOT_LOAD = "L2 Hot loading in the harness"
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*[a-z0-9]$")
 TODO_MARKER = "[TODO"
@@ -86,7 +86,7 @@ PATH_ARGUMENT_WRITE_METHODS = {
 
 
 class Layer:
-    """一层校验的结果。errors 阻塞，warnings 提示，notes 只是事实。"""
+    """Collect blocking errors, advisory warnings and informational notes for one layer."""
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -141,7 +141,7 @@ class Layer:
 
 
 # ---------------------------------------------------------------------------
-# 通用工具
+# Shared helpers
 # ---------------------------------------------------------------------------
 
 
@@ -160,7 +160,7 @@ def resolve_pkg(arg: str) -> Path:
     if local.is_dir():
         return local.resolve()
     raise FileNotFoundError(
-        f"找不到包目录: {arg}（也不在 {get_agent_templates_local_dir()} 下）"
+        f"Package directory not found: {arg} (also checked {get_agent_templates_local_dir()})"
     )
 
 
@@ -168,10 +168,10 @@ def _read_json(path: Path, layer: Layer, *, label: str) -> dict[str, Any] | None
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        layer.error(f"{label}: JSON 解析失败: {exc}")
+        layer.error(f"{label}: cannot parse JSON: {exc}")
         return None
     if not isinstance(payload, dict):
-        layer.error(f"{label}: 顶层必须是 JSON 对象")
+        layer.error(f"{label}: expected a JSON object at the top level")
         return None
     return payload
 
@@ -179,33 +179,33 @@ def _read_json(path: Path, layer: Layer, *, label: str) -> dict[str, Any] | None
 def _resolve_declared_path(
     pkg: Path, raw: str, *, field: str, must_be_dir: bool, layer: Layer
 ) -> Path | None:
-    """按加载器 ``_resolve_new_manifest_path`` 的规则解析 manifest 声明的路径。"""
+    """Resolve paths using the loader's _resolve_new_manifest_path rules."""
     if not raw:
-        layer.error(f"manifest.json: {field} 为空")
+        layer.error(f"manifest.json: {field} is empty")
         return None
     if Path(raw).expanduser().is_absolute():
         layer.error(
-            f"manifest.json: {field} 必须是包内相对路径，当前是绝对路径 {raw!r}",
-            "改成 './xxx' 形式的相对路径",
+            f"manifest.json: {field} must be relative to the package, got absolute path {raw!r}",
+            "Use a relative path such as './xxx'",
         )
         return None
     resolved = (pkg / raw).resolve()
     if not resolved.is_relative_to(pkg):
-        layer.error(f"manifest.json: {field} {raw!r} 越出了包根目录")
+        layer.error(f"manifest.json: {field} {raw!r} points outside the package")
         return None
     if not resolved.exists():
-        layer.error(f"manifest.json: {field} 指向的路径不存在: {raw}")
+        layer.error(f"manifest.json: {field} points to a missing path: {raw}")
         return None
     kind_ok = resolved.is_dir() if must_be_dir else resolved.is_file()
     if not kind_ok:
-        expected = "目录" if must_be_dir else "文件"
-        layer.error(f"manifest.json: {field} 必须是{expected}: {raw}")
+        expected = "directory" if must_be_dir else "file"
+        layer.error(f"manifest.json: expected a {expected} for {field}: {raw}")
         return None
     return resolved
 
 
 # ---------------------------------------------------------------------------
-# L0 规范与质量
+# L0 package quality
 # ---------------------------------------------------------------------------
 
 
@@ -223,18 +223,18 @@ def _check_todo_residue(pkg: Path, layer: Layer) -> None:
         if not hits:
             continue
         shown = ", ".join(str(n) for n in hits[:5])
-        more = f" 等 {len(hits)} 处" if len(hits) > 5 else ""
+        more = f" ({len(hits)} occurrences in total)" if len(hits) > 5 else ""
         rel = path.relative_to(pkg).as_posix()
-        layer.error(f"{rel}: 残留 [TODO] 占位符（行 {shown}{more}）")
+        layer.error(f"{rel}: unresolved [TODO] placeholders on lines {shown}{more}")
 
 
 def _check_i18n(value: Any, field: str, layer: Layer) -> None:
     if not isinstance(value, dict):
-        layer.error(f"manifest.json: {field} 必须是含 'en' 和 'zh' 的对象")
+        layer.error(f"manifest.json: {field} must be an object with 'en' and 'zh' keys")
         return
     for lang in ("en", "zh"):
         if not str(value.get(lang) or "").strip():
-            layer.error(f"manifest.json: {field}.{lang} 不能为空")
+            layer.error(f"manifest.json: {field}.{lang} must not be empty")
 
 
 def _check_default_init_consistency(manifest: dict[str, Any], layer: Layer) -> None:
@@ -247,8 +247,8 @@ def _check_default_init_consistency(manifest: dict[str, Any], layer: Layer) -> N
         return
     if any(default_input.get(lang) != first.get(lang) for lang in ("en", "zh")):
         layer.error(
-            "manifest.json: default_init_input 必须与 quick_inputs[0] 完全一致",
-            "把 quick_inputs 第一条原样复制到 default_init_input",
+            "manifest.json: default_init_input must match quick_inputs[0] exactly",
+            "Copy the first quick_inputs entry into default_init_input",
         )
 
 
@@ -261,8 +261,8 @@ def _check_legacy_camel_keys(obj: Any, layer: Layer, prefix: str = "") -> None:
             continue
         field = f"{prefix}.{old}" if prefix else old
         layer.error(
-            f"manifest.json: 字段名应为 '{new}'，当前是旧名 '{old}'",
-            f"把 {field} 重命名为 {new}",
+            f"manifest.json: use '{new}' instead of the legacy field '{old}'",
+            f"Rename {field} to {new}",
         )
     for key in ("tools", "rails", "mcps"):
         items = obj.get(key)
@@ -280,11 +280,11 @@ def _check_display_fields(manifest: dict[str, Any], layer: Layer) -> None:
     for field, expected in FIXED_LIST_FIELDS:
         value = manifest.get(field)
         if not isinstance(value, list):
-            layer.error(f"manifest.json: 缺少 {field!r}，应为含 {expected} 项的数组")
+            layer.error(f"manifest.json: expected {field!r} to be an array of {expected} items")
             continue
         if len(value) != expected:
             layer.error(
-                f"manifest.json: {field} 必须正好 {expected} 个，实际 {len(value)} 个"
+                f"manifest.json: {field} must contain exactly {expected} items, got {len(value)}"
             )
         for idx, item in enumerate(value):
             _check_i18n(item, f"{field}[{idx}]", layer)
@@ -295,28 +295,28 @@ def _check_display_fields(manifest: dict[str, Any], layer: Layer) -> None:
     zh_desc = display.get("zh") if isinstance(display, dict) else None
     if isinstance(zh_desc, str) and zh_desc and not 40 <= len(zh_desc) <= 50:
         layer.warn(
-            f"manifest.json: display_description.zh 共 {len(zh_desc)} 字（建议 40-50）"
+            f"manifest.json: display_description.zh has {len(zh_desc)} characters (recommended: 40-50)"
         )
 
     if not str(manifest.get("description") or "").strip():
-        layer.error("manifest.json: description 不能为空")
+        layer.error("manifest.json: description must not be empty")
 
     category = manifest.get("category")
     if not isinstance(category, str) or not category.strip():
         layer.error(
-            "manifest.json: category 必填且为非空字符串",
-            "填写 Design / Engineering / Life / IndustryConsultant 等分类标识",
+            "manifest.json: category must be a nonempty string",
+            "Choose a category such as Design, Engineering, Life or IndustryConsultant",
         )
 
     if "avatar" not in manifest:
         layer.error(
-            "manifest.json: 缺少 avatar 字段",
-            '本 skill 生成的包固定写 "avatar": ""',
+            "manifest.json: missing avatar field",
+            'Set "avatar": "" for packages generated by this skill',
         )
     elif manifest.get("avatar") != "":
         layer.error(
-            "manifest.json: avatar 必须为空字符串",
-            '改成 "avatar": ""；不声明头像路径、不创建 avatars/ 目录',
+            "manifest.json: avatar must be an empty string",
+            'Set "avatar": "" and omit the avatar path and avatars/ directory',
         )
 
 
@@ -371,13 +371,13 @@ def _check_quality(pkg: Path, manifest: dict[str, Any], layer: Layer) -> None:
     _check_todo_residue(pkg, layer)
     _check_display_fields(manifest, layer)
     if not (pkg / "README.md").is_file():
-        layer.error("README.md 不存在")
+        layer.error("README.md is missing")
     has_zh, has_en, has_flat = _persona_named_md(pkg)
     if has_zh or has_en:
         if not (has_zh and has_en):
             layer.warn(
-                "persona 仅有单语分槽（缺 zh/en 成对）；新包应提供 "
-                f"persona/{{zh,en}}/{pkg.name}.md 或 {pkg.name}.[zh|en].md"
+                "Only one persona language is present. Provide both zh and en in "
+                f"persona/{{zh,en}}/{pkg.name}.md or persona/{pkg.name}.[zh|en].md"
             )
         else:
             zh_text = _persona_slot_text(pkg, lang="zh")
@@ -387,22 +387,22 @@ def _check_quality(pkg: Path, manifest: dict[str, Any], layer: Layer) -> None:
             en_norm = en_text.strip() if isinstance(en_text, str) else ""
             if zh_norm and zh_norm == en_norm:
                 layer.warn(
-                    "persona zh/en 正文相同（假双语）；英文槽须提供真实英文，"
-                    "禁止用同一中文正文冒充双语"
+                    "The zh and en personas have identical text. "
+                    "Write a separate English persona instead of copying the Chinese text"
                 )
         return
     if has_flat:
         layer.warn(
-            f"persona/{pkg.name}.md 为平铺单语；新包应迁到 persona/{{zh,en}}/{pkg.name}.md"
+            f"Single-language persona/{pkg.name}.md found. Use persona/{{zh,en}}/{pkg.name}.md for new packages"
         )
         return
     layer.warn(
-        f"persona 未找到 {pkg.name}.md（约定 persona/{{zh,en}}/{pkg.name}.md 或平铺同名）"
+        f"Missing persona file {pkg.name}.md. Expected persona/{{zh,en}}/{pkg.name}.md or a flat file of that name"
     )
 
 
 # ---------------------------------------------------------------------------
-# L1 静态校验 —— AST 辅助
+# L1 helpers for inspecting Python syntax trees
 # ---------------------------------------------------------------------------
 
 
@@ -441,7 +441,7 @@ def _has_async_method(cls: ast.ClassDef, name: str) -> bool:
 
 
 def _required_init_params(init: ast.FunctionDef) -> int:
-    """__init__ 里除 self 外、没有默认值的参数个数。"""
+    """Count required constructor arguments other than self."""
     args = init.args
     positional = [a.arg for a in (*args.posonlyargs, *args.args)]
     if positional and positional[0] in ("self", "cls"):
@@ -510,7 +510,7 @@ def _is_package_path_write(node: ast.Call, package_path_vars: set[str]) -> bool:
 def _check_runtime_path_policy(
     tree: ast.Module, rel: str, component: str, layer: Layer
 ) -> None:
-    """拦截明确的运行时路径坏味道，不做复杂静态分析。"""
+    """Detect explicit path policy violations without attempting full data flow analysis."""
     package_path_vars: set[str] = set()
 
     assignments = sorted(
@@ -527,8 +527,8 @@ def _check_runtime_path_policy(
             for name in _target_names(target):
                 if name in FORBIDDEN_ROOT_NAMES:
                     layer.error(
-                        f"{rel}: 禁止自定义根目录变量 {name!r}",
-                        "根目录由 JiuwenSwarm/OpenJiuwen 运行态决定",
+                        f"{rel}: custom root variable {name!r} is not allowed",
+                        "Use the root provided by the JiuwenSwarm or OpenJiuwen runtime",
                     )
 
         value = node.value
@@ -541,22 +541,22 @@ def _check_runtime_path_policy(
     ):
         if _is_runtime_cwd_bypass(node):
             fix = (
-                "Tool 的文件写入路径必须由入参显式传入"
+                "Pass the tool's output path explicitly as an input"
                 if component == "Tool"
-                else "内部状态路径统一使用 get_workspace()"
+                else "Use get_workspace() for internal state"
             )
             layer.error(
-                f"{rel}: 禁止使用 Path.cwd() / os.getcwd()（第 {node.lineno} 行）",
+                f"{rel}: Path.cwd() and os.getcwd() are not allowed (line {node.lineno})",
                 fix,
             )
         if _is_package_path_write(node, package_path_vars):
             fix = (
-                "包内路径只读；Tool 的文件写入路径必须由入参显式传入"
+                "Package paths are read-only. Pass the tool's output path explicitly"
                 if component == "Tool"
-                else "包内路径只读；内部状态使用 get_workspace()"
+                else "Package paths are read-only. Use get_workspace() for internal state"
             )
             layer.error(
-                f"{rel}: {component} 禁止用包内路径写运行时文件（第 {node.lineno} 行）",
+                f"{rel}: {component} must not write runtime files inside the package (line {node.lineno})",
                 fix,
             )
 
@@ -574,12 +574,12 @@ def _check_no_arg_init(
     )
     if init is None:
         if required:
-            layer.error(f"{rel}: {cls.name} 必须定义可无参构造的 __init__", fix)
+            layer.error(f"{rel}: {cls.name} must define an __init__ callable without arguments", fix)
         return
     missing = _required_init_params(init)
     if missing:
         layer.error(
-            f"{rel}: {cls.name}.__init__ 必须能无参构造，当前有 {missing} 个必填参数",
+            f"{rel}: {cls.name}.__init__ must accept no arguments, got {missing} required arguments",
             fix,
         )
 
@@ -595,24 +595,24 @@ def _check_tool_card(cls: ast.ClassDef, rel: str, layer: Layer) -> None:
     )
     if call is None:
         layer.warn(
-            f"{rel}: {cls.name} 内未找到字面量 ToolCard(...) 调用，"
-            "无法静态检查 id / name / input_params"
+            f"{rel}: no literal ToolCard(...) call in {cls.name}. "
+            "Cannot verify id, name or input_params statically"
         )
         return
     kwargs = {kw.arg: kw.value for kw in call.keywords if kw.arg}
     for key in ("id", "name"):
         if key not in kwargs:
-            layer.error(f"{rel}: ToolCard 必须显式设置 {key!r}")
+            layer.error(f"{rel}: ToolCard must explicitly set {key!r}")
     params = kwargs.get("input_params")
     if params is None:
         layer.error(
-            f"{rel}: ToolCard 必须设置 input_params",
-            '无参数时也要写 input_params={"type": "object", "properties": {}}',
+            f"{rel}: ToolCard must set input_params",
+            'Even without arguments, use input_params={"type": "object", "properties": {}}',
         )
         return
     if not isinstance(params, ast.Dict):
         layer.warn(
-            f'{rel}: input_params 不是字面量 dict，无法静态确认是否含 "type": "object"'
+            f'{rel}: input_params is not a literal dict. Cannot verify "type": "object" statically'
         )
         return
     has_object_type = any(
@@ -624,8 +624,8 @@ def _check_tool_card(cls: ast.ClassDef, rel: str, layer: Layer) -> None:
     )
     if not has_object_type:
         layer.error(
-            f'{rel}: input_params 必须含 "type": "object"',
-            '即使无参数也要写 {"type": "object", "properties": {}}',
+            f'{rel}: input_params must include "type": "object"',
+            'Even without arguments, use {"type": "object", "properties": {}}',
         )
     properties = _dict_value(params, "properties")
     if isinstance(properties, ast.Dict):
@@ -633,8 +633,8 @@ def _check_tool_card(cls: ast.ClassDef, rel: str, layer: Layer) -> None:
             key = _string_literal(raw_key)
             if key in FORBIDDEN_OUTPUT_PARAMS:
                 layer.error(
-                    f"{rel}: input_params.properties 禁止暴露 {key!r}",
-                    "文件写入目录使用必填的 output_dir；不要暴露其他产物根参数",
+                    f"{rel}: input_params.properties must not expose {key!r}",
+                    "Require output_dir for file output. Do not expose other output root parameters",
                 )
 
 
@@ -642,7 +642,7 @@ def _load_declared_class(
     pkg: Path, item: Any, *, field: str, layer: Layer
 ) -> tuple[ast.ClassDef | None, str, ast.Module | None]:
     if not isinstance(item, dict) or "file" not in item:
-        layer.error(f"manifest.json: {field} 必须同时含 'file' 和 'class'")
+        layer.error(f"manifest.json: {field} must contain both 'file' and 'class'")
         return None, field, None
     raw = str(item["file"])
     path = _resolve_declared_path(
@@ -654,77 +654,77 @@ def _load_declared_class(
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except SyntaxError as exc:
-        layer.error(f"{rel}: Python 语法错误（第 {exc.lineno} 行）: {exc.msg}")
+        layer.error(f"{rel}: Python syntax error on line {exc.lineno}: {exc.msg}")
         return None, rel, None
     except (OSError, UnicodeDecodeError) as exc:
-        layer.error(f"{rel}: 读取失败: {exc}")
+        layer.error(f"{rel}: read failed: {exc}")
         return None, rel, None
 
     class_name = str(item.get("class") or item.get("class_name") or "")
     if not class_name:
-        layer.error(f"manifest.json: {field} 缺少 'class'")
+        layer.error(f"manifest.json: {field} is missing 'class'")
         return None, rel, tree
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef) and node.name == class_name:
             return node, rel, tree
     defined = [n.name for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
     layer.error(
-        f"{rel}: 找不到 class {class_name!r}（文件内定义了: {', '.join(defined) or '无'}）"
+        f"{rel}: class {class_name!r} not found (defined classes: {', '.join(defined) or 'none'})"
     )
     return None, rel, tree
 
 
 # ---------------------------------------------------------------------------
-# L1 静态校验 —— 各分项
+# L1 component checks
 # ---------------------------------------------------------------------------
 
 
 def _check_manifest_basics(pkg: Path, manifest: dict[str, Any], layer: Layer) -> None:
     if not NAME_RE.match(pkg.name):
-        layer.error(f"包目录名 {pkg.name!r} 必须是 kebab-case")
+        layer.error(f"Package directory name {pkg.name!r} must use kebab-case")
     package_type = manifest.get("package_type")
     if package_type != "agent_template":
         layer.error(
-            f"manifest.json: package_type 必须是 'agent_template'，当前是 {package_type!r}"
+            f"manifest.json: package_type must be 'agent_template', got {package_type!r}"
         )
     source = manifest.get("source")
     if source != "local":
         layer.error(
-            f"manifest.json: source 必须是 'local'，当前是 {source!r}",
-            '本 skill 生成的包固定写 "source": "local"',
+            f"manifest.json: source must be 'local', got {source!r}",
+            'Set "source": "local" for packages generated by this skill',
         )
     version = manifest.get("version")
     if not isinstance(version, str) or not version.strip():
         layer.error(
-            "manifest.json: version 必填且为非空字符串",
-            "init 起就写 1.0.0；update 由 register_template.py --bump 在 installed=true 时递增",
+            "manifest.json: version must be a nonempty string",
+            "Start at 1.0.0. For installed experts, register_template.py --bump increments the patch version",
         )
     package_name = manifest.get("name")
     if package_name != pkg.name:
         layer.error(
-            f"manifest.json: name ({package_name!r}) 必须等于包目录名 ({pkg.name!r})"
+            f"manifest.json: name ({package_name!r}) must match the package directory ({pkg.name!r})"
         )
     for removed_field in ("agent_card", "agentCard"):
         if removed_field in manifest:
-            layer.error(f"manifest.json: 不再支持 {removed_field!r}，请删除该字段")
+            layer.error(f"manifest.json: remove unsupported field {removed_field!r}")
     for field in OPTIONAL_ARRAY_FIELDS:
         if manifest.get(field) == []:
             layer.error(
-                f"manifest.json: {field} 是空数组",
-                f"没有内容时整段省略 {field}，不要留 []",
+                f"manifest.json: {field} is an empty array",
+                f"Omit {field} entirely when empty instead of writing []",
             )
 
 
 def _check_unsupported_sections(manifest: dict[str, Any], layer: Layer) -> None:
     forbidden = {
-        "subagents": "移除 subagents 字段和 subagents/ 目录",
-        "mcps": "移除 mcps 字段和 mcps/ 目录",
-        "model": "移除 model 字段和 model.json；本 skill 不生成独立模型配置",
+        "subagents": "Remove the subagents field and subagents/ directory",
+        "mcps": "Remove the mcps field and mcps/ directory",
+        "model": "Remove the model field and model.json. This skill does not create a separate model configuration",
     }
     for key, fix in forbidden.items():
         if manifest.get(key):
             layer.error(
-                f"manifest.json: 本 skill 不生成 {key!r}，不应声明该字段",
+                f"manifest.json: this skill does not support {key!r}",
                 fix,
             )
 
@@ -732,7 +732,7 @@ def _check_unsupported_sections(manifest: dict[str, Any], layer: Layer) -> None:
 def _check_persona(pkg: Path, manifest: dict[str, Any], layer: Layer) -> None:
     persona = manifest.get("persona")
     if not isinstance(persona, dict) or "dir" not in persona:
-        layer.error('manifest.json: persona 必填，形如 {"dir": "./persona"}')
+        layer.error('manifest.json: persona is required, e.g. {"dir": "./persona"}')
         return
     persona_dir = _resolve_declared_path(
         pkg, str(persona["dir"]), field="persona.dir", must_be_dir=True, layer=layer
@@ -740,34 +740,34 @@ def _check_persona(pkg: Path, manifest: dict[str, Any], layer: Layer) -> None:
     if persona_dir is None:
         return
     if not any(p.is_file() for p in persona_dir.rglob("*.md")):
-        layer.error(f"{persona['dir']}: persona 目录下没有任何 .md 文件")
+        layer.error(f"{persona['dir']}: no Markdown files in the persona directory")
 
 
 def _check_skill_dir(pkg: Path, skill_dir: Path, layer: Layer) -> None:
     rel = skill_dir.relative_to(pkg).as_posix()
     skill_md = skill_dir / "SKILL.md"
     if not skill_md.is_file():
-        layer.error(f"{rel}: 缺少 SKILL.md")
+        layer.error(f"{rel}: missing SKILL.md")
         return
     try:
         text = skill_md.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        layer.error(f"{rel}/SKILL.md: 读取失败: {exc}")
+        layer.error(f"{rel}/SKILL.md: read failed: {exc}")
         return
     match = re.match(r"^---\s*\n(.*?)\n---", text, re.DOTALL)
     if not match:
-        layer.error(f"{rel}/SKILL.md: 缺少 YAML frontmatter")
+        layer.error(f"{rel}/SKILL.md: missing YAML frontmatter")
         return
     front = match.group(1)
     name = re.search(r"^name\s*:\s*['\"]?([^'\"\s]+)['\"]?\s*$", front, re.MULTILINE)
     if not name:
-        layer.error(f"{rel}/SKILL.md: frontmatter 缺少 'name'")
+        layer.error(f"{rel}/SKILL.md: missing 'name' in frontmatter")
     elif name.group(1) != skill_dir.name:
         layer.error(
-            f"{rel}/SKILL.md: frontmatter name {name.group(1)!r} 必须等于目录名 {skill_dir.name!r}"
+            f"{rel}/SKILL.md: frontmatter name {name.group(1)!r} must match directory name {skill_dir.name!r}"
         )
     if not re.search(r"^description\s*:\s*\S", front, re.MULTILINE):
-        layer.error(f"{rel}/SKILL.md: frontmatter 缺少 'description'")
+        layer.error(f"{rel}/SKILL.md: missing 'description' in frontmatter")
 
 
 def _check_skills(pkg: Path, manifest: dict[str, Any], layer: Layer) -> None:
@@ -775,7 +775,7 @@ def _check_skills(pkg: Path, manifest: dict[str, Any], layer: Layer) -> None:
         field = f"skills[{idx}]"
         item = {"dir": raw_item} if isinstance(raw_item, str) else raw_item
         if not isinstance(item, dict) or "dir" not in item:
-            layer.error(f"manifest.json: {field} 必须含 'dir'")
+            layer.error(f"manifest.json: {field} must contain 'dir'")
             continue
         skill_dir = _resolve_declared_path(
             pkg, str(item["dir"]), field=f"{field}.dir", must_be_dir=True, layer=layer
@@ -785,7 +785,7 @@ def _check_skills(pkg: Path, manifest: dict[str, Any], layer: Layer) -> None:
         mode = item.get("mode", "all")
         if mode not in SKILL_MODES:
             layer.error(
-                f"manifest.json: {field}.mode 只能是 {' / '.join(SKILL_MODES)}，当前是 {mode!r}"
+                f"manifest.json: {field}.mode must be one of {' / '.join(SKILL_MODES)}, got {mode!r}"
             )
         _check_skill_dir(pkg, skill_dir, layer)
 
@@ -809,7 +809,7 @@ def _check_tools(pkg: Path, manifest: dict[str, Any], layer: Layer) -> None:
             continue
         if not _has_base(cls, "Tool"):
             layer.error(
-                f"{rel}: {cls.name} 必须继承 Tool",
+                f"{rel}: {cls.name} must inherit from Tool",
                 "from openjiuwen.core.foundation.tool import Tool, ToolCard",
             )
         _check_no_arg_init(
@@ -817,10 +817,10 @@ def _check_tools(pkg: Path, manifest: dict[str, Any], layer: Layer) -> None:
             rel,
             layer,
             required=True,
-            fix="改成 def __init__(self) -> None，并在内部创建 ToolCard",
+            fix="Define def __init__(self) -> None and construct the ToolCard inside it",
         )
         if not _has_async_method(cls, "invoke"):
-            layer.error(f"{rel}: {cls.name} 缺少 async def invoke(...)")
+            layer.error(f"{rel}: {cls.name} is missing async def invoke(...)")
         _check_tool_card(cls, rel, layer)
 
 
@@ -834,13 +834,13 @@ def _check_rails(pkg: Path, manifest: dict[str, Any], layer: Layer) -> None:
         if cls is None:
             continue
         if not _has_base(cls, "Rail"):
-            layer.error(f"{rel}: {cls.name} 必须继承 Rail 基类（如 DeepAgentRail）")
+            layer.error(f"{rel}: {cls.name} must inherit from a Rail base class such as DeepAgentRail")
         _check_no_arg_init(
             cls,
             rel,
             layer,
             required=False,
-            fix="Rail 由加载器无参构造，把依赖挪到生命周期钩子里获取",
+            fix="The loader constructs rails without arguments. Obtain dependencies in lifecycle hooks",
         )
 
 
@@ -854,18 +854,18 @@ def _check_structure(pkg: Path, manifest: dict[str, Any], layer: Layer) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 入口：静态校验
+# Static validation entry point
 # ---------------------------------------------------------------------------
 
 
 def validate_static(pkg: Path) -> list[Layer]:
-    """L0 + L1：纯 stdlib，一趟跑完，全量报错。"""
+    """Collect all L0 and L1 errors in a single pass using the standard library."""
     quality = Layer(LAYER_QUALITY)
     static = Layer(LAYER_STATIC)
 
     manifest_path = pkg / "manifest.json"
     if not manifest_path.is_file():
-        static.error("manifest.json 不存在", "先运行 init_template.py 初始化包目录")
+        static.error("Missing manifest.json", "Run init_template.py to initialize the package first")
         return [quality, static]
 
     manifest = _read_json(manifest_path, static, label="manifest.json")
@@ -878,7 +878,7 @@ def validate_static(pkg: Path) -> list[Layer]:
 
 
 # ---------------------------------------------------------------------------
-# 入口：热加载校验（子进程 worker，主脚本不 import openjiuwen）
+# Hot-load validation runs in a subprocess to isolate openjiuwen imports.
 # ---------------------------------------------------------------------------
 
 
@@ -886,7 +886,7 @@ def _apply_worker_result(layer: Layer, payload: dict[str, Any]) -> None:
     status = str(payload.get("status") or "")
     if status == "skip":
         layer.skip(
-            str(payload.get("skip_reason") or "热加载被跳过"),
+            str(payload.get("skip_reason") or "Hot loading was skipped"),
             str(payload.get("skip_fix") or ""),
         )
         return
@@ -901,8 +901,8 @@ def _apply_worker_result(layer: Layer, payload: dict[str, Any]) -> None:
         layer.note(str(note))
     if status not in ("pass", "fail"):
         layer.skip(
-            f"worker 返回未知 status: {status!r}",
-            "检查 validate_hot_load_worker.py 输出协议",
+            f"Unknown worker status: {status!r}",
+            "Check the output protocol of validate_hot_load_worker.py",
         )
 
 
@@ -921,12 +921,12 @@ def _parse_worker_stdout(stdout: str) -> dict[str, Any] | None:
 
 
 def validate_hot_load(pkg: Path) -> Layer:
-    """L2：子进程跑 worker，解析最后一行 JSON，灌回 Layer。"""
+    """Run the L2 worker and populate the layer from its last JSON line."""
     layer = Layer(LAYER_HOT_LOAD)
     if not HOT_LOAD_WORKER.is_file():
         layer.skip(
-            f"找不到热加载 worker: {HOT_LOAD_WORKER}",
-            "确认 scripts/validate_hot_load_worker.py 与本脚本同目录",
+            f"Hot-load worker not found: {HOT_LOAD_WORKER}",
+            "Place validate_hot_load_worker.py in the same scripts directory as this file",
         )
         return layer
 
@@ -943,14 +943,14 @@ def validate_hot_load(pkg: Path) -> Layer:
         )
     except subprocess.TimeoutExpired:
         layer.skip(
-            f"热加载 worker 超时（>{HOT_LOAD_TIMEOUT_SEC}s）",
-            "检查包内 tool/rail 是否在 import/绑定阶段卡住",
+            f"Hot-load worker timed out after {HOT_LOAD_TIMEOUT_SEC}s",
+            "Check for tools or rails blocking during import or binding",
         )
         return layer
     except OSError as exc:
         layer.skip(
-            f"无法启动热加载 worker: {exc}",
-            "检查当前 python 与 scripts/validate_hot_load_worker.py",
+            f"Cannot start the hot-load worker: {exc}",
+            "Check the Python interpreter and scripts/validate_hot_load_worker.py",
         )
         return layer
 
@@ -959,10 +959,10 @@ def validate_hot_load(pkg: Path) -> Layer:
         detail = (completed.stderr or completed.stdout or "").strip()
         if len(detail) > 300:
             detail = detail[-300:]
-        hint = f"；stderr/stdout 尾部: {detail}" if detail else ""
+        hint = f". End of stderr/stdout: {detail}" if detail else ""
         layer.skip(
-            f"热加载 worker 未返回可解析 JSON（exit={completed.returncode}）{hint}",
-            "这不是包的问题，请检查 openjiuwen 运行环境或 worker 崩溃日志",
+            f"Hot-load worker returned no valid JSON (exit={completed.returncode}){hint}",
+            "Check the openjiuwen runtime environment and worker crash logs",
         )
         return layer
 
@@ -971,41 +971,41 @@ def validate_hot_load(pkg: Path) -> Layer:
 
 
 # ---------------------------------------------------------------------------
-# 汇总输出
+# Summary
 # ---------------------------------------------------------------------------
 
 
 def _print_summary(quality: Layer, static: Layer, hot: Layer) -> None:
     parts = []
     for layer in (quality, static, hot):
-        state = "跳过" if layer.status == "SKIP" else f"{len(layer.errors)}错误"
+        state = "SKIP" if layer.status == "SKIP" else f"{len(layer.errors)} error(s)"
         parts.append(f"{layer.tag}={state}")
     summary = "  ".join(parts)
 
     if static.errors:
-        tail = f"，再修 L0 的 {len(quality.errors)} 项" if quality.errors else ""
+        tail = f", then the {len(quality.errors)} L0 error(s)" if quality.errors else ""
         write_stdout(f"RESULT: FAIL   {summary}\n")
         write_stdout(
-            f"NEXT:   先修 L1 的 {len(static.errors)} 项（否则包无法加载）{tail}，然后重跑本脚本\n"
+            f"NEXT:   Fix the {len(static.errors)} L1 load blocker(s){tail} and rerun validation\n"
         )
         return
     if quality.errors:
         write_stdout(f"RESULT: FAIL   {summary}\n")
-        write_stdout(f"NEXT:   修完 L0 的 {len(quality.errors)} 项后重跑本脚本\n")
+        write_stdout(f"NEXT:   Fix the {len(quality.errors)} L0 error(s) and rerun validation\n")
         return
     if hot.errors:
         write_stdout(f"RESULT: FAIL   {summary}\n")
-        write_stdout("NEXT:   按 L2 的报错修复包内容后重跑本脚本\n")
+        write_stdout("NEXT:   Fix the L2 package errors and rerun validation\n")
         return
     if hot.status == "SKIP":
         write_stdout(f"RESULT: PARTIAL   {summary}\n")
         write_stdout(
-            "NEXT:   L0 / L1 已通过，但热加载未执行（SKIP 不等于通过），处理方式见上方 L2\n"
+            "NEXT:   L0 and L1 passed, but L2 was skipped. Resolve the issue above before registering.\n"
         )
         return
     write_stdout(f"RESULT: PASS   {summary}\n")
     write_stdout(
-        "NEXT:   运行 register_template.py 注册 marketplace，再按 SKILL.md「输出规范」回复用户\n"
+        "NEXT:   Run register_template.py for the selected mode, then report the result as described in SKILL.md\n"
     )
 
 
@@ -1014,11 +1014,11 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     parser = argparse.ArgumentParser(
-        description="校验 agent 模板包（L0 规范 / L1 静态 / L2 热加载）"
+        description="Validate an agent template (L0 quality, L1 static checks, L2 hot loading)"
     )
-    parser.add_argument("target", help="包目录绝对路径，或 local/ 下的 agent-name")
+    parser.add_argument("target", help="Absolute package path or agent name under local/")
     parser.add_argument(
-        "--no-hot-load", action="store_true", help="只跑 L0 + L1，跳过热加载"
+        "--no-hot-load", action="store_true", help="Run only L0 and L1, skipping hot loading"
     )
     args = parser.parse_args()
 
@@ -1034,10 +1034,10 @@ def main() -> int:
     quality, static = validate_static(pkg)
     if args.no_hot_load:
         hot = Layer(LAYER_HOT_LOAD)
-        hot.skip("已通过 --no-hot-load 显式跳过", "去掉该参数即可执行热加载")
+        hot.skip("Skipped with --no-hot-load", "Remove this flag to run hot loading")
     elif quality.errors or static.errors:
         hot = Layer(LAYER_HOT_LOAD)
-        hot.skip("静态校验未通过，跳过热加载", "先修完 L0 / L1 的错误再重跑")
+        hot.skip("Skipped because static validation failed", "Fix the L0 and L1 errors and rerun validation")
     else:
         hot = validate_hot_load(pkg)
 

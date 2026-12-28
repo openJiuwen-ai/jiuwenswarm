@@ -1755,11 +1755,11 @@ test('Settings high-fidelity visual contract remains wired to exact assets and s
   assert.match(settingsSection, /separatedRows \? '' : ' settings-section__items--grouped'/);
   assert.match(
     settingsSectionCss,
-    /\.settings-section__items--grouped\s*\{[^}]*gap:\s*0[^}]*border:\s*1px solid var\(--color-settings-border\)[^}]*border-radius:\s*var\(--radius-xl\)[^}]*background:\s*var\(--color-surface-card\)/s,
+    /\.settings-section__items--grouped\s*\{[^}]*gap:\s*0[^}]*border:\s*1px solid var\(--color-border-subtle\)[^}]*border-radius:\s*var\(--radius-xl\)[^}]*background:\s*var\(--color-surface-card\)/s,
   );
   assert.match(
     settingsSectionCss,
-    /\.settings-section__items--grouped > \.settings-page__item \+ \.settings-page__item,[\s\S]*border-top:\s*1px solid var\(--color-settings-border\)/,
+    /\.settings-section__items--grouped > \.settings-page__item \+ \.settings-page__item,[\s\S]*border-top:\s*1px solid var\(--color-border-subtle\)/,
   );
   assert.doesNotMatch(generalDefinition, /groupedRows|separatedRows/);
   assert.match(modelsDefinition, /id: 'model-manager',[\s\S]{0,80}separatedRows: true/);
@@ -1885,7 +1885,7 @@ test('Settings high-fidelity visual contract remains wired to exact assets and s
   assert.match(channelsCss, /width:\s*min\(560px,\s*calc\(100vw - 32px\)\)/);
   assert.match(
     channelsCss,
-    /\.settings-channels-panel__channel-list,[\s\S]*gap:\s*0[^}]*border:\s*1px solid var\(--color-settings-border\)[^}]*border-radius:\s*var\(--radius-xl\)/,
+    /\.settings-channels-panel__channel-list,[\s\S]*gap:\s*0[^}]*border:\s*1px solid var\(--color-border-subtle\)[^}]*border-radius:\s*var\(--radius-xl\)/,
   );
   assert.match(
     channelsCss,
@@ -1906,7 +1906,7 @@ test('Settings high-fidelity visual contract remains wired to exact assets and s
   assert.match(channelsCss, /\.settings-channels-panel__accounts\s*\{[^}]*margin-top:\s*22px[^}]*gap:\s*16px/s);
   assert.match(
     channelsCss,
-    /\.settings-channels-panel__account-card\s*\{[^}]*min-height:\s*72px[^}]*padding:\s*12px 16px[^}]*background:\s*var\(--color-settings-card-subtle\)/s,
+    /\.settings-channels-panel__account-card\s*\{[^}]*min-height:\s*72px[^}]*padding:\s*12px 16px[^}]*background:\s*var\(--color-surface-card-subtle\)/s,
   );
   assert.match(channelsCss, /\.settings-channels-panel__account-logo,[^}]*width:\s*42px[^}]*height:\s*42px/s);
   assert.doesNotMatch(channelsCss, /\.settings-channels-panel__account-copy span/);

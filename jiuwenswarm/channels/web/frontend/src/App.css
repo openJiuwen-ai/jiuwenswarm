@@ -363,9 +363,4 @@ input[type="password"]::-ms-reveal {
   .chat-workspace {
     min-width: 0;
   }
-
-  .chat-input-toolbar,
-  .chat-input-toolbar-left {
-    flex-wrap: wrap;
-  }
 }

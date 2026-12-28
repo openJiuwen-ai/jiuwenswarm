@@ -21,6 +21,14 @@ async def test_enterprise_prewarm_hydrates_missing_catalog_without_hiding_denial
     adapter._is_session_scoped_adapter = True
     adapter._config_base_cache = {}
     adapter._permission_state = SimpleNamespace(permission_update_in_progress=False)
+    adapter._instance = SimpleNamespace()
+    adapter._video_model_config = False
+    adapter._image_gen_model_config = False
+    adapter._vision_tools = []
+    adapter._audio_tools = []
+    adapter._video_tools = []
+    adapter._image_gen_tools = []
+    adapter._sync_multimodal_tools_for_runtime = MagicMock(return_value=True)
     adapter._requested_model_name = lambda request: "model:tenant-model"
 
     def unavailable(name):
@@ -35,6 +43,8 @@ async def test_enterprise_prewarm_hydrates_missing_catalog_without_hiding_denial
     adapter._ensure_permission_rail_live_registered = AsyncMock()
     adapter._ensure_skill_authorization_registered = AsyncMock()
     adapter._create_model = MagicMock()
+    adapter._model_config_source = "enterprise_policy"
+    adapter._enterprise_session_models_applied = False
     request = SimpleNamespace()
     if code == MODEL_SELECTION_FORBIDDEN:
         with pytest.raises(ModelSelectionError) as error:
@@ -50,6 +60,43 @@ async def test_enterprise_prewarm_hydrates_missing_catalog_without_hiding_denial
         adapter._update_permission_rail.assert_called_once_with(configured)
         adapter._ensure_permission_rail_live_registered.assert_awaited_once_with()
         adapter._ensure_skill_authorization_registered.assert_awaited_once_with()
+        assert adapter._enterprise_session_models_applied is True
+
+        adapter._has_valid_model_config = lambda name: True
+        adapter._refresh_multimodal_configs = MagicMock()
+        await adapter._ensure_enterprise_models(request)
+        adapter._load_enterprise_config.assert_awaited_once()
+        adapter._create_model.assert_called_once()
+        adapter._refresh_multimodal_configs.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_enterprise_models_applied_only_after_multimodal_sync_succeeds(monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    adapter = object.__new__(module.JiuWenSwarmDeepAdapter)
+    adapter._is_session_scoped_adapter = True
+    adapter._config_base_cache = {"models": {"defaults": [{"model_id": "tenant-model"}]}}
+    adapter._instance = SimpleNamespace()
+    adapter._requested_model_name = lambda request: "model:tenant-model"
+    adapter._has_valid_model_config = lambda name: True
+    adapter._model_config_source = "enterprise_policy"
+    adapter._enterprise_session_models_applied = False
+    adapter._refresh_multimodal_configs = MagicMock()
+    adapter._sync_multimodal_tools_for_runtime = MagicMock(return_value=False)
+    request = SimpleNamespace()
+
+    await adapter._ensure_enterprise_models(request)
+    assert adapter._enterprise_session_models_applied is False
+    adapter._refresh_multimodal_configs.assert_called_once_with(adapter._config_base_cache)
+    adapter._sync_multimodal_tools_for_runtime.assert_called_once_with()
+
+    adapter._sync_multimodal_tools_for_runtime = MagicMock(return_value=True)
+    await adapter._ensure_enterprise_models(request)
+    assert adapter._enterprise_session_models_applied is True
+    assert adapter._refresh_multimodal_configs.call_count == 2
+
+    await adapter._ensure_enterprise_models(request)
+    assert adapter._refresh_multimodal_configs.call_count == 2
 
 
 @pytest.mark.asyncio
@@ -74,6 +121,10 @@ async def test_dynamic_mcp_token_registration_survives_until_unregister(monkeypa
     adapter._safe_remove_mcp_server = AsyncMock()
     cfg = SimpleNamespace(server_id="dynamic-tenant", server_name="dynamic",
                           client_type="sse", server_path="http://mcp.invalid")
+    adapter._enterprise_config = SimpleNamespace(mcp=[{"mcp_entry": {
+        "name": cfg.server_name, "transport": cfg.client_type, "url": cfg.server_path,
+        "dynamic_token_url": "http://token.invalid",
+    }}])
     preflight = AsyncMock(return_value=(reachable, "probe"))
     monkeypatch.setattr(module, "preflight_mcp_server_reachable", preflight)
     registry = SimpleNamespace(add_mcp_server=AsyncMock(return_value=True))

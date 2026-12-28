@@ -49,13 +49,13 @@ _ENGINE_ONLY_KEYS = frozenset({"net_guard", "shell_guard", "defaults", "tools", 
 
 
 def user_permissions_path() -> Path:
-    from jiuwenswarm.common.utils import get_config_dir
+    from jiuwenswarm.common.paths import get_config_dir
 
     return get_config_dir() / "user_permissions.yaml"
 
 
 def session_permissions_path(session_id: str) -> Path:
-    from jiuwenswarm.common.utils import get_agent_sessions_dir
+    from jiuwenswarm.common.paths import get_agent_sessions_dir
 
     sid = str(session_id or "").strip()
     if not sid:
@@ -453,7 +453,7 @@ def persist_session_overlay_from_effective(session_id: str, effective: dict[str,
 
 def list_saved_session_ids() -> list[str]:
     """Session ids that already have a ``session_permissions.yaml`` file."""
-    from jiuwenswarm.common.utils import get_agent_sessions_dir
+    from jiuwenswarm.common.paths import get_agent_sessions_dir
 
     root = get_agent_sessions_dir()
     if not root.is_dir():

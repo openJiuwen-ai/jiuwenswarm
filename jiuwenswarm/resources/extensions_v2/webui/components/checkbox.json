@@ -1,0 +1,26 @@
+{
+  "name": "Checkbox",
+  "allowChildren": false,
+  "props": {
+    "label": {
+      "kind": "union",
+      "choices": [
+        { "kind": "string" },
+        {
+          "kind": "object",
+          "fields": { "zh": { "kind": "string" }, "en": { "kind": "string" } },
+          "required": ["zh", "en"]
+        }
+      ]
+    },
+    "checked": { "kind": "boolean" },
+    "disabled": { "kind": "boolean" }
+  },
+  "events": {
+    "ui.change": {
+      "kind": "object",
+      "fields": { "checked": { "kind": "boolean" } },
+      "required": ["checked"]
+    }
+  }
+}

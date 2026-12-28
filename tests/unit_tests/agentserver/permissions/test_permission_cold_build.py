@@ -41,6 +41,12 @@ class _ColdBuild:
         self.adapter, self.root = adapter, root
         self.revision = 1
         self.raw = {
+            # These suites exercise the direct-call permission path. With
+            # progressive disclosure on, probe tools register as deferred and
+            # the answered permission replay is rejected by ProgressiveToolRail
+            # before execution, so pin the pre-flip default here
+            # (test_code_smart_f01.py pins the same key).
+            "progressive_tool_enabled": False,
             "react": {"workspace_dir": str(root), "enable_task_loop": False},
             "models": {"default": {"model_client_config": {"model_name": "cold-build-model"}}},
             "permissions": {

@@ -73,6 +73,7 @@ def _update_state(
     update: Callable[[_SkillSessionState], None],
     *,
     revive_main: bool = False,
+    new_task: bool = False,
 ) -> None:
     store = _shared_store(session_id)
     if store is None:
@@ -92,7 +93,7 @@ def _update_state(
         if not store.session_directory(session_id).is_dir():
             logger.debug("[SkillActiveStateRail] session unavailable: %s", session_id)
             return
-        store.update_active_skill_state(session_id, mutate, revive_main=revive_main)
+        store.update_active_skill_state(session_id, mutate, revive_main=revive_main, new_task=new_task)
     except (
         OSError, ValueError, TypeError, RuntimeError,
         portalocker.exceptions.LockException,
@@ -253,15 +254,9 @@ def _get_arg(tool_call: Any, name: str, default: str = "") -> str:
 class SkillActiveStateRail(DeepAgentRail):
     """Track which skill is active after skill_tool loads SKILL.md.
 
-    Active skill is per-session lifecycle state — it is NOT cleared per
-    invoke: it survives new user tasks and HITL interrupt continuations
-    (permission / confirm / ask_user / …). It is cleared only when the skill
-    completes (``skill_complete``), when another skill is activated (switch),
-    when the session is permanently deleted, or when it expires: after
-    ``stale_invoke_limit`` consecutive invokes without any ``skill_tool``
-    call for it (skill_complete compliance is unreliable, so the expiry is
-    the safety net that keeps a forgotten skill from holding credentials
-    for a whole session).
+    Interrupt continuations retain the active skill. A new task ends any
+    temporary permission grant. Credential-only state still observes the
+    configured idle limit, explicit completion and skill switches.
     Adapter eviction and process restart leave the session files intact.
     """
 
@@ -355,13 +350,11 @@ class SkillActiveStateRail(DeepAgentRail):
         连续审批/ask_user 交互是同一任务的继续而非技能闲置，若计入会
         在密集 HITL 场景误清空 active_skill。
         """
-        if self._stale_invoke_limit is None or self._stale_invoke_limit <= 0:
-            return
         if is_resume_invoke:
             return
 
         def expire(state: _SkillSessionState) -> None:
-            if not state.active_skill:
+            if not state.active_skill or self._stale_invoke_limit <= 0:
                 return
             if state.invokes_since_skill_tool >= self._stale_invoke_limit:
                 logger.info(
@@ -374,16 +367,12 @@ class SkillActiveStateRail(DeepAgentRail):
                 return
             state.invokes_since_skill_tool += 1
 
-        _update_state(session_id, expire)
+        # Credential expiry may be disabled. Temporary tool grants still end
+        # at the next user task, keeping only reusable session approval.
+        _update_state(session_id, expire, new_task=True)
 
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
         session_id = self._resolve_session_id(ctx)
-        # 生命周期修正：before_invoke 不清空 active_skill（新用户任务不清）。
-        # 清空只发生在 skill_complete、切换到另一个 skill（after_tool_call
-        # 覆盖替换）、会话结束（adapter 淘汰 / teardown 调
-        # clear_session_skill_state）、或连续 N 轮无 skill_tool 调用的过期
-        # 兜底（HITL 恢复轮不计入，CR-3a）。
-        # 授权和活跃技能仅存于真实会话文件，不收养 default 孤儿状态。
         self._bind_session_id(ctx, session_id)
         self._expire_stale_active_skill(
             session_id,

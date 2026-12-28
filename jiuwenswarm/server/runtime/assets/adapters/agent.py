@@ -16,7 +16,7 @@
   随包补一份从 manifest 摘抄的 README.md（只进 zip，不回写安装目录），
   保证导出包可经上传创建入口往返导入；导入侧对历史导出包与第三方
   手工包仍补同款内容；
-- 专家团保持既有「导入即安装」语义；
+- 专家团与专家均先保存为未安装，由调用方接续安装；
 - 专家团要求包目录名与 manifest name 一致，不一致时先重命名为规范
   名（与包管理 zip 导入对根目录名的矫正一致）；
 - 同名冲突一律拒绝覆盖：与内置/货架冲突收敛 BUILTIN_READ_ONLY，本地
@@ -215,12 +215,9 @@ def _manifest_connector_names(manifest: dict) -> list[str]:
     return list(dict.fromkeys(names))
 
 
-def _pending_connectors(manifests: list[dict]) -> tuple[str, ...]:
-    """汇总多份 manifest 的连接器名并过滤未就绪项；失败不影响导入。"""
-    names: list[str] = []
-    for manifest in manifests:
-        names.extend(_manifest_connector_names(manifest))
-    names = list(dict.fromkeys(names))
+def _pending_connectors(manifest: dict) -> tuple[str, ...]:
+    """Preview template dependencies without blocking import."""
+    names = _manifest_connector_names(manifest)
     if not names:
         return ()
     try:
@@ -277,27 +274,6 @@ def _safe_group_package_id(raw_name: str) -> str:
         ) from exc
 
 
-def _group_manifests(package_dir: Path) -> list[dict]:
-    """专家团根 manifest + 各成员包 manifest（``agents/*/manifest.json``）。
-
-    成员 manifest 仅用于连接器汇总，不参与类型嗅探。
-    """
-    manifests: list[dict] = []
-    root = package_manager.read_package_manifest(package_dir)
-    if isinstance(root, dict):
-        manifests.append(root)
-    agents_dir = package_dir / "agents"
-    if not agents_dir.is_dir():
-        return manifests
-    for member_dir in sorted(agents_dir.iterdir()):
-        if not member_dir.is_dir():
-            continue
-        member = package_manager.read_package_manifest(member_dir)
-        if isinstance(member, dict):
-            manifests.append(member)
-    return manifests
-
-
 class AgentTemplateAdapter:
     """专家适配器：已安装包目录导出 / 包管理导入链路落库（导入不安装）。"""
 
@@ -340,12 +316,12 @@ class AgentTemplateAdapter:
         package_id = str(result.get("id") or package_dir.name)
         return ImportOutcome(
             asset_id=package_id,
-            pending_connectors=_pending_connectors([manifest]),
+            pending_connectors=_pending_connectors(manifest),
         )
 
 
 class AgentGroupAdapter:
-    """专家团适配器：发布目录导出 / 导入即安装（与既有导入链路一致）。"""
+    """专家团适配器：发布目录导出 / 导入后等待显式安装。"""
 
     kind = AssetKind.AGENT_GROUP
 
@@ -378,14 +354,17 @@ class AgentGroupAdapter:
             package_dir.rename(canonical_dir)
             package_dir = canonical_dir
         try:
-            result = package_manager.import_agent_group({"path": str(package_dir)})
+            result = package_manager.import_agent_group_definition({"path": str(package_dir)})
         except Exception as exc:  # noqa: BLE001 统一收敛为契约错误码
             _reraise_import_failure(exc)
         imported_id = str(result.get("id") or package_id)
-        return ImportOutcome(
-            asset_id=imported_id,
-            pending_connectors=_pending_connectors(_group_manifests(package_dir)),
-        )
+        # Import is durable. The install gate rechecks even if this preview fails.
+        try:
+            pending = package_manager.pending_agent_group_connectors(package_dir)
+        except Exception:  # noqa: BLE001
+            logger.warning("[assets] group connector preview failed", exc_info=True)
+            pending = []
+        return ImportOutcome(asset_id=imported_id, pending_connectors=tuple(pending))
 
 
 _REGISTER_LOCK = threading.Lock()

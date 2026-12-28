@@ -810,7 +810,7 @@ async def test_native_capsule_proof_cold_retry_preserves_exact_batch_and_unrelat
         values = await team_permission_recovery._read_member_state(h.sid, h.checkpoint_agents["member-" + name])
         assert values.get(INTERRUPTION_KEY) is None
         proof = values[team_permission_recovery.PROOF_KEY]
-        snapshot = load_checkpoint_snapshot(h.sid, proof["snapshot"])
+        snapshot = load_checkpoint_snapshot(h.sid, proof["snapshot"], values["context"])
         assert snapshot is not None
         messages = [message for state in snapshot.contexts.values() for message in state.get("messages", ())]
         counts = Counter(getattr(message, "tool_call_id", None) for message in messages

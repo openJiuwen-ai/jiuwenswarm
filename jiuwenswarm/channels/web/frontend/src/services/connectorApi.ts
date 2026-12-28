@@ -65,6 +65,7 @@ interface RawConnectorSummary {
   // （见 types/connector.ts 头注释）。后端接口对齐前可能仍会下发这个字段，这里保留声明但
   // 不读取，和 `connected` 死字段是同一处理方式。
   enabled?: boolean;
+  conflict_with_preset?: boolean;
 }
 
 function fromRawSummary(raw: RawConnectorSummary): ConnectorSummary {
@@ -114,6 +115,7 @@ function fromRawSummary(raw: RawConnectorSummary): ConnectorSummary {
     tags: raw.tags ?? [],
     updateTime: typeof raw.update_time === 'number' ? raw.update_time : undefined,
     editable: raw.editable === true,
+    conflictWithPreset: raw.conflict_with_preset === true,
     publisherName: raw.publisher_name || undefined,
     installCount: typeof raw.install_count === 'number' ? raw.install_count : undefined,
     viewCount: typeof raw.view_count === 'number' ? raw.view_count : undefined,
@@ -138,6 +140,8 @@ export const DEFAULT_CONNECTOR_SOURCE_ID = 'openjiuwen-hub';
 type CatalogSourceOptions = {
   sourceId?: string;
   refresh?: boolean;
+  /** Mine-list leftover cards pass hub/customize so show returns the local item. */
+  source?: string;
 };
 
 type ConnectorInstallOptions = CatalogSourceOptions & {
@@ -328,9 +332,12 @@ export const connectorApi = {
     return Array.isArray(payload.providers) ? payload.providers : [];
   },
   show: async (id: string, options?: CatalogSourceOptions): Promise<ConnectorDetail> => {
+    const params = withSourceId({ id } as Record<string, unknown>, options?.sourceId);
+    const source = typeof options?.source === 'string' ? options.source.trim() : '';
+    if (source) params.source = source;
     const payload = await webRequest<{ item: RawConnectorDetail }>(
       'mcp.show',
-      withSourceId({ id }, options?.sourceId),
+      params,
       { timeoutMs: 90000 },
     );
     return fromRawDetail(payload.item);
@@ -387,7 +394,16 @@ export const connectorApi = {
     return fromRawConnect(payload);
   },
   startOAuth: async (name: string): Promise<ConnectorConnectResponse> => {
-    const callbackUrl = window.location.origin;
+    // The loopback OAuth callback route lives on the WebChannel HTTP server,
+    // not on the frontend origin: under the Vite dev server the origin is
+    // localhost:5173 (hostname fails the RFC 8252 loopback check and the dev
+    // server would swallow the redirect into its SPA fallback), and a deployed
+    // domain is not loopback at all. Pin the callback base to the build-time
+    // channel port; only fall back to the origin for bundles that were not
+    // built through vite.config.ts (same-origin production serving).
+    const callbackUrl = typeof __WEB_CHANNEL_PORT__ !== 'undefined'
+      ? `http://127.0.0.1:${__WEB_CHANNEL_PORT__}`
+      : window.location.origin;
     const payload = await webRequest<RawConnectResponse>(
       'mcp.oauth.start',
       { name, callback_url: callbackUrl },

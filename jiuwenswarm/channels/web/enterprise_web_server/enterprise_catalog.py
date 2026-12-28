@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import (
-    JSON, Boolean, Column, DateTime, Integer, MetaData, String, Table, and_, inspect, or_, select,
+    JSON, Boolean, Column, DateTime, Integer, MetaData, String, Table, and_, or_, select,
 )
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -71,22 +71,6 @@ def _scope_id(resource_id: str) -> str:
     return f"service-{safe}"[:128]
 
 
-def _agent_id(runtime_template_id: str, config_template_id: str) -> str | None:
-    """Encode the authorized template pair using Manager's fixed-width Agent ID."""
-    try:
-        runtime = uuid.UUID(runtime_template_id).bytes if runtime_template_id else bytes(16)
-        config = uuid.UUID(config_template_id).bytes
-    except ValueError:
-        return None
-    alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-    number = int.from_bytes(runtime + config, "big")
-    digits = []
-    for _ in range(43):
-        number, index = divmod(number, len(alphabet))
-        digits.append(alphabet[index])
-    return "".join(reversed(digits))
-
-
 @dataclass(frozen=True)
 class User:
     user_id: str
@@ -122,6 +106,7 @@ class Catalog:
             Column("upload_local_skill", Boolean),
             Column("allow_custom_connector", Boolean),
             Column("allow_skill_publish", Boolean),
+            Column("upload_local_expert", Boolean),
         )
         self.service_resources = Table(
             "user_access_instance_service_resource", metadata,
@@ -130,33 +115,6 @@ class Catalog:
             Column("match_expr", JSON), Column("enabled", Boolean),
             Column("expires_at", DateTime),
         )
-        self._has_publish_column: bool | None = None
-
-    def _agent_base_columns(self) -> list[Any]:
-        """Columns available in both the old and new user-access view."""
-        return [
-            column
-            for name, column in self.agents.c.items()
-            if name != "allow_skill_publish"
-        ]
-
-    async def _agent_has_publish_column(self, db: AsyncConnection) -> bool:
-        """Detect the newer flag so an old Manager view keeps working.
-
-        Missing column is a normal legacy-schema result, not an exception.
-        Introspection/connection errors are allowed to surface to the caller.
-        """
-        if self._has_publish_column is not None:
-            return self._has_publish_column
-        columns = await db.run_sync(
-            lambda sync_conn: inspect(sync_conn).get_columns(
-                self.agents.name, schema=self.agents.schema,
-            ),
-        )
-        self._has_publish_column = any(
-            column.get("name") == "allow_skill_publish" for column in columns
-        )
-        return self._has_publish_column
 
     async def _admitted(
         self, db: AsyncConnection, user: User, jid: str | None = None,
@@ -197,10 +155,7 @@ class Catalog:
             return [], 0
         instances = self.instances.c
         agents = self.agents.c
-        agent_columns = list(self._agent_base_columns())
-        if await self._agent_has_publish_column(db):
-            agent_columns.append(agents.allow_skill_publish)
-        query = select(*agent_columns, instances.cluster_name).join(
+        query = select(self.agents, instances.cluster_name).join(
             self.instances, agents.cluster_id == instances.cluster_id,
         ).where(agents.cluster_id.in_(admitted), agents.enabled.is_(True))
         scopes = await self._runtime_scopes(db, admitted)
@@ -223,17 +178,13 @@ class Catalog:
                     "agent_template_id": agent_template_id,
                     "agent_name": agent_name,
                     "allow_local_skill_upload": bool(row.upload_local_skill),
-                    "allow_skill_publish": bool(
-                        getattr(row, "allow_skill_publish", False)
-                    ),
+                    "allow_skill_publish": bool(row.allow_skill_publish),
                     "allow_custom_connector": bool(
                         getattr(row, "allow_custom_connector", False)
                     ),
+                    "allow_local_expert_upload": bool(row.upload_local_expert),
                     "group_name": name, "cluster_name": row.cluster_name or row.cluster_id,
                 }
-                agent_id = _agent_id(runtime_template_id, agent_template_id)
-                if agent_id is not None:
-                    context["agent_id"] = agent_id
                 result.append(context)
         return sorted(result, key=lambda item: (
             item["agent_name"], item["group_name"], item["cluster_name"],
@@ -295,7 +246,7 @@ class Catalog:
         if bot:
             if not group:
                 return None
-            agent = (await db.execute(select(*self._agent_base_columns()).where(
+            agent = (await db.execute(select(self.agents).where(
                 self.agents.c.cluster_id == jid, self.agents.c.resource_id == bot,
             ))).one_or_none()
             if agent is None or not self._matches(agent, user, group):

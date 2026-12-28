@@ -1,6 +1,7 @@
 """Private Web reasoning observes native chunks without changing core or group streams."""
 
 import asyncio
+import logging
 import threading
 from types import SimpleNamespace
 
@@ -327,8 +328,9 @@ async def test_slow_snapshot_does_not_delay_pushes_and_close_flushes_the_latest_
 
 @pytest.mark.asyncio
 async def test_failed_background_snapshot_does_not_prevent_the_final_save(tmp_path, monkeypatch, caplog):
-    from jiuwenswarm.server.jiuwenmate.private_reasoning import PrivateReasoningCapture
+    from jiuwenswarm.server.jiuwenmate import private_reasoning
 
+    caplog.set_level(logging.WARNING, logger=private_reasoning.logger.name)
     repository = ExecutionRepository(tmp_path / "agents.sqlite3")
     save = repository.save_private_reasoning
     loop = asyncio.get_running_loop()
@@ -343,7 +345,7 @@ async def test_failed_background_snapshot_does_not_prevent_the_final_save(tmp_pa
     monkeypatch.setattr(repository, "save_private_reasoning", fail_open_snapshot)
     execution = SimpleNamespace(namespace_id="local", agent_id="employee", request_id="request", execution_id="execution")
     pushed = []
-    capture = PrivateReasoningCapture(repository, execution, pushed.append)
+    capture = private_reasoning.PrivateReasoningCapture(repository, execution, pushed.append)
     try:
         await capture.observe("llm_reasoning", {"content": "检查规则"})
         await asyncio.wait_for(attempted.wait(), timeout=2)

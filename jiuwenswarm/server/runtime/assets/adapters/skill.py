@@ -29,13 +29,13 @@ _BUILTIN_CATALOG_DIR = "workswarm-builtin"
 
 def _skills_dir() -> Path:
     # 延迟导入：单测以 monkeypatch 替换 utils 的目录函数隔离临时目录。
-    from jiuwenswarm.common.utils import get_agent_skills_dir
+    from jiuwenswarm.common.paths import get_agent_skills_dir
 
     return get_agent_skills_dir()
 
 
 def _builtin_skills_dir() -> Path:
-    from jiuwenswarm.common.utils import get_builtin_skills_dir
+    from jiuwenswarm.common.paths import get_builtin_skills_dir
 
     return get_builtin_skills_dir()
 

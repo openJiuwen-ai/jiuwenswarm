@@ -25,7 +25,7 @@ from jiuwenswarm.agents.harness.common.memory.portal_registry import (
     provider_registry,
 )
 
-from jiuwenswarm.common.memory_config import is_memory_portal_enabled
+from jiuwenswarm.common.memory_config import external_memory_enabled, is_memory_portal_enabled
 from jiuwenswarm.common.memory_portal_endpoint import PortalEndpoint, publish_portal_endpoint
 from jiuwenswarm.enterprise import is_enterprise
 
@@ -97,8 +97,12 @@ class MemoryPortalService:
             self._configuration = configuration
 
     def _uses_managed_http(self, config: dict[str, Any]) -> bool:
+        if self._managed_open is None:
+            return False
+        if external_memory_enabled():
+            return True
         mode = get_jiuwen_builtin_mode(config)
-        return self._managed_open is not None and mode != "local" and not (
+        return mode != "local" and not (
             mode == "http" and get_jiuwen_builtin_config(config).get("base_url")
         )
 
@@ -114,7 +118,7 @@ class MemoryPortalService:
         self._binding = self._registry.select(self._configuration, default_agent)
         if self._binding is not None:
             return self._binding
-        provider = self._factory(config, default_agent)
+        provider = await asyncio.to_thread(self._factory, config, default_agent)
         self._owned = provider
         try:
             await provider.initialize(**memory_provider_identity(config, default_agent))
@@ -137,18 +141,23 @@ class MemoryPortalService:
                         return {**result, "status": "disabled", "code": "not_enabled"}
                     local_operator = (
                         get_jiuwen_builtin_mode(config) == "local" and not is_enterprise()
+                        and not external_memory_enabled()
                     )
                     if local_operator:
-                        from jiuwen_memory_entry.local.home import resolve_home
                         from jiuwen_memory_entry.local.portal_agents import operator_url
+                        from .memory_local_service import local_memory_service, resolve_local_memory_home
 
                         agent_id = memory_provider_identity(config)["agent_id"]
-                        install_id = local_memory_install_id(get_jiuwen_builtin_config(config))
+                        settings = get_jiuwen_builtin_config(config)
+                        if self._managed_open is not None and settings.get("managed") is True:
+                            settings = await local_memory_service.prepare(config, settings)
+                        install_id = local_memory_install_id(settings)
                         if not install_id:
                             return {**result, "status": "unavailable", "code": "portal_unavailable"}
+                        home = resolve_local_memory_home(settings)
                         result["agent"] = agent_id
                         url = await asyncio.to_thread(
-                            operator_url, resolve_home(),
+                            operator_url, home,
                             target_install_id=install_id,
                             agent=agent_id,
                         )
@@ -199,8 +208,9 @@ class MemoryPortalService:
                     elif managed_open is not None:
                         if parsed.path != "/portal/" or parsed.query:
                             raise ValueError("invalid managed Portal path")
-                        # The Web process resolves the current loopback listener privately.
-                        url = parsed._replace(scheme="", netloc="").geturl()
+                        # Only the loopback listener is proxied by the Web process.
+                        if not external_memory_enabled():
+                            url = parsed._replace(scheme="", netloc="").geturl()
                     return {**result, "status": "ready", "url": url}
         except (ImportError, AttributeError):
             return {**result, "status": "unavailable", "code": "dependency_unavailable"}
@@ -216,7 +226,7 @@ _services: dict[str, MemoryPortalService] = {}
 
 
 def get_memory_portal_service() -> MemoryPortalService:
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
     from jiuwenswarm.server.runtime.managed_memory_http import open_bundled_memory_portal
 
     home = str(get_user_workspace_dir())

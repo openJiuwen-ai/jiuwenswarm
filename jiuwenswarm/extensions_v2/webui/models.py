@@ -116,7 +116,7 @@ class UiRenderOutput:
 
 @dataclass(frozen=True, slots=True)
 class UiActionInput:
-    """Upstream event input (ui.ready / ui.click / ui.change / ui.press_enter / ui.select / ui.search / ui.clear)."""
+    """Input shared by the registered upstream WebUI events."""
 
     event_type: str
     target: RenderTarget

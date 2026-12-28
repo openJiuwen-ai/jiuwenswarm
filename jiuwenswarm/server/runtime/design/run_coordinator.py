@@ -270,6 +270,10 @@ class RunCoordinator:
         # A new trigger invalidates the previous trigger's run-level error;
         # leaving it would keep showing a stale refusal on every later run.
         run.pop("error", None)
+        # Same for a previous trigger's non-fatal fallback warning (BGM
+        # backend failed -> silent track): the new trigger must earn its own.
+        run.pop("warning", None)
+        run.pop("warnings", None)
         self._store.save_run(run)
         if on_update is not None:
             on_update(dict(run))
@@ -465,7 +469,9 @@ class RunCoordinator:
         # trigger, while the completed ones are already durable in the
         # Store (per-node writeback) and compile-time frozen.
         outputs = result if isinstance(result, dict) else {}
-        failed_nodes = [nid for nid, text in outputs.items() if text is None]
+        failed_nodes = [
+            nid for nid, output in outputs.items() if bridge.workflow_output_failed(nid, output)
+        ]
         if failed_nodes:
             run["status"] = "failed"
             failed_set = set(failed_nodes)
@@ -512,14 +518,11 @@ class RunCoordinator:
         # lands (the old backend's per-node event carried this; the
         # TeamWorkerBackend path surfaces it only here, at trigger end).
         states = run.setdefault("node_states", {})
-        for node_id, text in outputs.items():
-            if not isinstance(text, str) or not text.strip():
-                continue
+        for node_id, output in outputs.items():
             state = states.get(node_id) or {}
-            already = bool(state.get("text") or state.get("output_ref"))
-            if already:
+            if state.get("text") or state.get("output_ref"):
                 continue
-            bridge.on_node_result(node_id, {"text": text})
+            bridge.on_workflow_output(node_id, output)
 
         # Successful nodes were persisted per node as they completed (the
         # persist callback); stamp the canvas-facing output refs for every

@@ -685,7 +685,9 @@ def _build_model_anomaly_detection(
     if rail_cfg.get("enabled", False) is not True:
         return None
     try:
-        return ModelAnomalyDetectionRail(
+        from jiuwenswarm.common.model_retry import resolve_ui_runtime_language
+
+        rail = ModelAnomalyDetectionRail(
             max_retries=rail_cfg.get("max_retries", 2),
             repeat_min_pattern_chars=rail_cfg.get("repeat_min_pattern_chars", 2),
             repeat_max_pattern_chars=rail_cfg.get("repeat_max_pattern_chars", 64),
@@ -696,6 +698,10 @@ def _build_model_anomaly_detection(
             tool_loop_compact=rail_cfg.get("tool_loop_compact"),
             transient_max_retries=rail_cfg.get("transient_max_retries", 3),
         )
+        set_ui_language = getattr(rail, "set_ui_language", None)
+        if callable(set_ui_language):
+            set_ui_language(resolve_ui_runtime_language())
+        return rail
     except Exception as exc:
         logger.warning("[SwarmRails] ModelAnomalyDetectionRail create failed: %s", exc)
         return None
@@ -823,7 +829,7 @@ class TeamPermissionInput(ConstructionInput):
     permissions_config: dict[str, Any] = param_field(
         default_factory=dict,
         description="Full permission config dict (as consumed by "
-        "openjiuwen.harness.security.permission_engine.PermissionEngine).",
+        "the openjiuwen tool permission manager).",
     )
 
 
@@ -839,7 +845,7 @@ def _build_team_permission_rail(params: dict[str, Any], context: Any) -> Any | N
     Thin swarm provider: reads ``permissions_config`` from ``RailSpec.params``
     (baked by config_specs) and runtime handles from ``BuildContext.extras``
     (injected by AgentConfigurator). The actual permission logic —
-    openjiuwen.harness.security.permission_engine.PermissionEngine,
+    the openjiuwen tool permission manager,
     openjiuwen.agent_teams.rails.team_permission_rail.TeamPermissionRail,
     openjiuwen.agent_teams.rails.team_permission_rail.TeamApprovalOrchestrator —
     lives in openjiuwen.
@@ -870,7 +876,13 @@ def _build_team_permission_rail(params: dict[str, Any], context: Any) -> Any | N
             context, session.installed_permissions, backend, get_permissions_override(context) or {},
         )
 
-    if backend is None or messager is None or not inp.permissions_config.get("enabled"):
+    # Normal team permission rail: gated by the agent_shield permission compose rules.
+    if backend is None or messager is None:
+        return None
+
+    from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import permission_rail_required
+
+    if not permission_rail_required(inp.permissions_config):
         return None
 
     from openjiuwen.agent_teams.rails.team_permission_rail import (

@@ -1129,3 +1129,26 @@ test('private terminal history marks unfinished tool results unknown without inv
   assert.equal(request.tools[0].status, 'unknown');
   assert.equal(request.tools[0].resultSummary, '');
 });
+
+test('toModelCatalog parses placeholder_models with a strict reason_key whitelist', () => {
+  const catalog = toModelCatalog({
+    models: [],
+    placeholder_models: [
+      { alias: 'DeepSeek-V4-Flash', index: 0, reason_key: 'placeholder' },
+      { alias: 'broken', index: 1, reason_key: 'incomplete' },
+      { alias: 'bad-config', index: 2, reason_key: 'invalid' },
+      { alias: 'dropped-unknown', index: 3, reason_key: 'unknown-reason' },
+      { index: 4, reason_key: 'placeholder' },
+      { alias: 'dropped-nonnumeric', index: 'not-a-number', reason_key: 'placeholder' },
+    ],
+    current_selection: '',
+    current_display_name: '',
+  });
+  assert.deepEqual(catalog.placeholderModels, [
+    { alias: 'DeepSeek-V4-Flash', index: 0, reasonKey: 'placeholder' },
+    { alias: 'broken', index: 1, reasonKey: 'incomplete' },
+    { alias: 'bad-config', index: 2, reasonKey: 'invalid' },
+    { alias: 'dropped-nonnumeric', index: 0, reasonKey: 'placeholder' },
+  ], '合法三值映射保留；未知 reason_key 与 alias 缺失条目丢弃；index 数字归一');
+});
+

@@ -63,8 +63,9 @@ export function AppMarketEditorAction({ sessionId, onOpen }: {
         if (!active.current) return;
         if (instance.state !== 'running' || !await openAppMarketView(instance, app.name, true)) throw new Error('Preview unavailable');
         if (active.current) onOpen({ appId: app.app_id, name: app.name, instanceId: instance.instance_id });
-      })().catch(() => {
-        if (active.current) toast.open({ content: t('appMarket.openFailed'), variant: 'error' });
+      })().catch(error => {
+        const key = error?.code === 'app_env_check_required' ? 'appMarket.envCheckRequired' : 'appMarket.openFailed';
+        if (active.current) toast.open({ content: t(key), variant: 'error' });
       }).finally(() => { if (active.current) setLoading(false); });
     }}>{t('appMarket.openPreview')}</Button>
   </div>;

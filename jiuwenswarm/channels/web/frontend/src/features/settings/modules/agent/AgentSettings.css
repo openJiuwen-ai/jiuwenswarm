@@ -24,7 +24,7 @@
   gap: 16px;
   padding: 14px 16px;
   border-radius: 10px;
-  background: var(--color-settings-card-subtle);
+  background: var(--color-surface-card-subtle);
 }
 
 .settings-agent-media__model-name {

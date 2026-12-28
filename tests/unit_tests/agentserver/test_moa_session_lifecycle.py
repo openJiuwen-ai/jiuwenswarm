@@ -49,8 +49,10 @@ def router(monkeypatch):
         if "model" in kwargs:
             metadata[session_id]["model"] = kwargs["model"]
     monkeypatch.setattr(session_metadata, "update_session_metadata", update)
-    def select(sid, selection):
+    def select(sid, selection, **kwargs):
         metadata.setdefault(sid, {})["model_selection"] = deepcopy(selection)
+        if "moa_model_enabled" in kwargs:
+            metadata[sid]["moa_model_enabled"] = kwargs["moa_model_enabled"]
     monkeypatch.setattr(session_metadata, "update_session_model_selection", select)
     def patch(sid, fields):
         if sid not in metadata:
@@ -111,6 +113,76 @@ async def test_first_turn_group_precedes_build_and_restores_history(router):
     assert metadata["chat-a"]["moa_enabled"] is True
     assert metadata["chat-a"]["model_selection"]["id"] == GROUP["id"]
     warmup.assert_awaited_once_with(deep_agent=child._instance, session_id="chat-a", history_before_request_id="current")
+
+
+@pytest.mark.asyncio
+async def test_failover_group_keeps_frozen_snapshot_and_access(router, monkeypatch):
+    parent, config, metadata, built, warmup = router
+    failover = SimpleNamespace(
+        model=object(), fingerprint="failover-fp", model_group_id=GROUP["id"],
+    )
+    calls = []
+    access = Mock(return_value=True)
+
+    def resolve_failover(snapshot, selection, **kwargs):
+        calls.append((snapshot, selection, kwargs))
+        return failover
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.model_group_failover.resolve_model_group_failover",
+        resolve_failover,
+    )
+    child = await parent._get_or_create_session_adapter(
+        "chat-failover", model_selection=GROUP, moa_model_enabled=False,
+        moa_can_access=access,
+    )
+
+    assert child is built[0]
+    assert child.build_overrides["moa_enabled"] is False
+    assert child.build_overrides["moa_model_enabled"] is False
+    assert child.build_overrides["moa_model_selection"]["id"] == GROUP["id"]
+    assert child.build_overrides["moa_config_snapshot"] == config
+    assert child.build_overrides["moa_can_access"] is access
+    assert metadata["chat-failover"]["moa_enabled"] is False
+    assert metadata["chat-failover"]["moa_model_enabled"] is False
+    assert calls and calls[0][0] == config
+    assert calls[0][1].id == GROUP["id"]
+    assert calls[0][2]["can_access"] is access
+    warmup.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_busy_failover_session_rejects_toggle_but_accepts_same_selection(router, monkeypatch):
+    parent, config, metadata, built, _ = router
+    failover = SimpleNamespace(
+        model=object(), fingerprint="failover-fp", model_group_id=GROUP["id"],
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.model_group_failover.resolve_model_group_failover",
+        lambda *_args, **_kwargs: failover,
+    )
+    child = await parent._get_or_create_session_adapter(
+        "chat-busy-failover", model_selection=GROUP, moa_model_enabled=False,
+    )
+    child._model_group_failover = failover
+    child.busy = True
+
+    assert await parent._get_or_create_session_adapter(
+        "chat-busy-failover", model_selection=GROUP, moa_model_enabled=False,
+    ) is child
+    with pytest.raises(RuntimeError, match="cannot change while the session is executing"):
+        await parent._get_or_create_session_adapter(
+            "chat-busy-failover", model_selection=GROUP, moa_model_enabled=True,
+        )
+    with pytest.raises(RuntimeError, match="cannot change while the session is executing"):
+        await parent._get_or_create_session_adapter(
+            "chat-busy-failover", model_selection={**GROUP, "id": "group-b"},
+            moa_model_enabled=False,
+        )
+    assert len(built) == 1
+    assert child.build_overrides["moa_enabled"] is False
+    assert child.build_overrides["moa_config_snapshot"] == config
+    assert metadata["chat-busy-failover"]["moa_model_enabled"] is False
 
 
 @pytest.mark.asyncio
@@ -940,7 +1012,10 @@ async def test_login_model_switch_preserves_stable_routing_and_persists(
     saved = json.loads(path.read_text(encoding="utf-8"))
     if model_name == "free-glm":
         assert parent._resolve_model_for_request(request).model_config.model_name == "free-glm"
-        assert saved == {**saved_metadata, "model_selection": None, "model": "free-glm", "moa_enabled": False}
+        assert saved == {
+            **saved_metadata, "model_selection": None, "model": "free-glm",
+            "moa_enabled": False, "moa_model_enabled": True,
+        }
     else:
         assert saved == saved_metadata
         configured = object()

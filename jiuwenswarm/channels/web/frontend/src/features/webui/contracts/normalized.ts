@@ -7,7 +7,7 @@ import type { WebUIPreferenceBinding } from './wire.ts';
 import type { WebUISlotScope } from '../catalog/types.ts';
 
 export interface WebUINormalizedTarget {
-  /** Runtime address: the chat id, the draft key, or empty for an application instance. */
+  /** The conversation ID, or empty for the current draft and application slots. */
   sessionId: string;
   slotId: string;
   packageId: string;
@@ -31,6 +31,8 @@ export interface WebUINormalizedNode {
   /** 实例内唯一的路径 key，例如根节点 "0"、第一个子节点 "0.0"。 */
   key: string;
   component: string;
+  /** Resolved path of the associated Form for a Button, local to this tree. */
+  formKey?: string;
   props: Readonly<Record<string, unknown>>;
   children: readonly WebUINormalizedNode[];
   events: Readonly<Record<string, WebUINormalizedAction>>;

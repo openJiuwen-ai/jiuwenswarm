@@ -36,7 +36,7 @@ from jiuwenswarm.agents.harness.code.rails.sdd.design_rail import config_loader
 from jiuwenswarm.agents.harness.code.rails.sdd.common.rail_state_machine import (
     RailStateMachineBase,
 )
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 __all__ = ["DesignRail"]
 

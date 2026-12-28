@@ -2,9 +2,9 @@
 """One-shot Linux sandbox engine."""
 
 from ._engine import LiteSandboxEngine
-from ._policy import CommandRequest, Deployment, Endpoint, Mount, Network, RunResult, SandboxPolicy
+from ._policy import CommandRequest, Deployment, EgressRules, Endpoint, Mount, Network, RunResult, SandboxPolicy
 
 __all__ = [
-    "CommandRequest", "Deployment", "Endpoint", "LiteSandboxEngine", "Mount",
+    "CommandRequest", "Deployment", "EgressRules", "Endpoint", "LiteSandboxEngine", "Mount",
     "Network", "RunResult", "SandboxPolicy",
 ]

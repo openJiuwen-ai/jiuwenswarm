@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from jiuwenswarm.server.runtime.session import session_metadata
+from jiuwenswarm.common import paths
 
 
 @pytest.fixture
@@ -19,7 +20,7 @@ def sessions(tmp_path, monkeypatch):
 
     root = tmp_path / "sessions"
     root.mkdir()
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: root)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: root)
     monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: root)
     session_metadata._METADATA_CACHE.clear()
     yield root

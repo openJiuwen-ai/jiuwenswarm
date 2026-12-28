@@ -1,0 +1,1 @@
+"""WorkSwarm updater Gateway extension."""

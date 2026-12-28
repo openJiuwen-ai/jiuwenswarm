@@ -29,8 +29,13 @@ const INSTALL_TRANSPORT_ERROR_CODES: ReadonlySet<string> = new Set([
   'REQUEST_ABORTED',
 ]);
 
+/** 按 wire 错误码判定：结果是否未知（请求已发出但死在后端应答前）。 */
+export function isUncertainTransportCode(code: unknown): boolean {
+  if (code === null || code === undefined) return false;
+  return INSTALL_TRANSPORT_ERROR_CODES.has(String(code).trim());
+}
+
 export function isUncertainInstallError(error: unknown): boolean {
   if (!error || typeof error !== 'object' || !('code' in error)) return false;
-  const code = String((error as { code?: unknown }).code || '').trim();
-  return INSTALL_TRANSPORT_ERROR_CODES.has(code);
+  return isUncertainTransportCode((error as { code?: unknown }).code);
 }

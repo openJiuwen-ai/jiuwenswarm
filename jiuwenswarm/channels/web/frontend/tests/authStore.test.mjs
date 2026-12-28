@@ -211,3 +211,31 @@ test('concurrent refresh() calls share one status request', async () => {
     assert.equal(statusCalls(), 2);
   });
 });
+
+test('quota requests share work within an account and discard an old account result', async () => {
+  const replies = [];
+  const quota = { exhausted: true, reset_at: '2030-01-01T00:00:00Z' };
+  await withBackend((url) => {
+    if (url.endsWith('/quota')) return new Promise((resolve) => replies.push(resolve));
+    throw new Error(`unexpected ${url}`);
+  }, async () => {
+    useAuthStore.setState({ islogin: true, userId: 'old' });
+    const refreshQuota = useAuthStore.getState().refreshQuota;
+    const old = refreshQuota();
+    assert.equal(refreshQuota(), old);
+    await waitFor(() => replies.length === 1);
+
+    useAuthStore.setState({ userId: 'new' });
+    const current = refreshQuota();
+    await waitFor(() => replies.length === 2);
+    replies[0](json(200, { available: true, quota: { exhausted: false } }));
+    assert.equal(await old, null);
+    assert.equal(useAuthStore.getState().quota, null);
+    assert.equal(useAuthStore.getState().quotaLoading, true);
+
+    replies[1](json(200, { available: true, quota }));
+    assert.deepEqual(await current, quota);
+    assert.deepEqual(useAuthStore.getState().quota, quota);
+    assert.equal(useAuthStore.getState().quotaLoading, false);
+  });
+});

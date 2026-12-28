@@ -12,8 +12,6 @@ export type EnterpriseAgentContext = {
   cluster_name: string;
   /** 平台展示名：Manager 返回的 Agent 名称，仅用于标签展示 */
   agent_name: string;
-  /** 由 runtime_template_id + agent_template_id 编码的 43 位 base62；模板 id 非 UUID 时缺省 */
-  agent_id?: string;
   /** 运行时模板 id；无匹配运行时模板时缺省 */
   runtime_template_id?: string;
   /** Agent 模板 id；旧 Manager 缺省 */
@@ -24,6 +22,8 @@ export type EnterpriseAgentContext = {
   allow_skill_publish?: boolean;
   /** 当前 Agent 配置模板是否允许自定义连接器；旧 Manager 缺省按 false */
   allow_custom_connector?: boolean;
+  /** 当前 Agent 配置模板是否允许上传本地专家包；旧 Manager 缺省按 false */
+  allow_local_expert_upload?: boolean;
   group_name: string;
 };
 

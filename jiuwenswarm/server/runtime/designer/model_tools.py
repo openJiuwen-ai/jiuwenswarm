@@ -276,7 +276,7 @@ def llm_available() -> bool:
 def _load_runtime_env() -> None:
     """Ensure ~/.jiuwenswarm/config/.env is loaded (API_KEY / API_BASE)."""
     try:
-        from jiuwenswarm.common.utils import get_env_file
+        from jiuwenswarm.common.paths import get_env_file
         from jiuwenswarm.dotenv_early import load_dotenv_runtime
 
         load_dotenv_runtime(dotenv_path=get_env_file(), override=False)

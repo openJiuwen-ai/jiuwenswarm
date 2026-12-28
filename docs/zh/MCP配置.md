@@ -74,6 +74,30 @@ mcp:
 | **sse** | 远程 HTTP 服务 | Server-Sent Events 协议。适合已有 HTTP 服务端 |
 | **streamable-http** | 远程 HTTP 服务（推荐） | 基于 HTTP 的流式协议，性能优于 SSE。推荐远程服务使用 |
 
+### Windows 排查：能列出工具，首次调用却超时
+
+如果本地 Python `stdio` 服务能响应 `tools/list`，但首次调用计算工具时卡住，请检查工具函数是否在调用时才导入 `scipy.linalg` 等模块。在部分 Windows 环境中，后台线程正在读取标准输入管道时，首次加载数值库可能发生阻塞。详见 [MCP Python SDK 上游分析](https://github.com/modelcontextprotocol/python-sdk/issues/2832#issuecomment-4680570691)。
+
+如果你维护该服务，请在**服务端**启动 `stdio` 之前导入工具实际使用的子模块。下面的示例使用 MCP Python SDK 和 SciPy。
+
+```python
+from mcp.server.fastmcp import FastMCP
+from scipy.linalg import norm
+
+mcp = FastMCP("vector")
+
+
+@mcp.tool()
+def length() -> float:
+    return float(norm([3.0, 4.0]))
+
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")
+```
+
+通过 `stdio` 启动一个新服务进程，列出工具后立即调用 `length`，预期返回 `5.0`。要对照复现，可将 `from scipy.linalg import norm` 移到 `length` 函数内，再启动新进程重复测试。仅设置 `OPENBLAS_NUM_THREADS=1` 仍可能超时。
+
 ---
 
 ## Agent 侧管理命令

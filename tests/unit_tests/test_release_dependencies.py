@@ -638,6 +638,10 @@ def test_repository_editable_metadata_uses_actual_configuration(tmp_path):
     optional = [item for item in sdk_requirements if item.marker is not None]
     assert optional and all(item.url is None for item in optional)
     assert any(item.name == "agent-gateway" and item.url for item in requirements)
+    top_level = metadata[0].with_name("top_level.txt").read_text(encoding="utf-8").splitlines()
+    assert "jiuwenbox" not in top_level
+    entry_points = metadata[0].with_name("entry_points.txt").read_text(encoding="utf-8")
+    assert not any(line.startswith("jiuwenbox") for line in entry_points.splitlines())
 
 
 @pytest.mark.parametrize("hook", ["build_wheel", "build_sdist", "build_editable"])

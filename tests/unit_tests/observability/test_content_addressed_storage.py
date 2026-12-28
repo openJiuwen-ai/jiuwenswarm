@@ -4,10 +4,16 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import sqlite3
+import zlib
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -16,7 +22,7 @@ from jiuwenswarm.observability.models import (
     SequenceNodeData,
     TraceRecordData,
 )
-from jiuwenswarm.observability.store import TrajectoryStore
+from jiuwenswarm.observability.store import _WINDOW_RECORD_V1, AsyncTrajectoryReader, TrajectoryStore
 
 test_logger = logging.getLogger("tests.content_addressed_storage")
 
@@ -50,7 +56,12 @@ def _sequence(key: str, elements: list[str]) -> AddressedSequenceData:
     )
 
 
-def _record(span_id: str, sequence: AddressedSequenceData, *, created_at: int = 1_700_000) -> TraceRecordData:
+def _record(
+    span_id: str,
+    sequence: AddressedSequenceData | None = None,
+    *,
+    created_at: int = 1_700_000,
+) -> TraceRecordData:
     return TraceRecordData(
         raw_json=b'{"resourceSpans":[]}',
         raw_sha256="0" * 64,
@@ -72,8 +83,138 @@ def _record(span_id: str, sequence: AddressedSequenceData, *, created_at: int = 
         observed_time_unix_nano=1,
         update_kind="attributes",
         logical_size_bytes=4096,
-        sequences=(sequence,),
+        sequences=() if sequence is None else (sequence,),
     )
+
+
+def _window_commit(span_id: str, payload: dict[str, Any]) -> TraceRecordData:
+    attributes = [
+        {"key": "openjiuwen.trajectory.event_kind", "value": {"stringValue": "context.window.commit"}},
+        {"key": "openjiuwen.trajectory.payload", "value": {"stringValue": json.dumps(payload, ensure_ascii=False)}},
+    ]
+    span = {"name": "context.window.commit", "traceId": _TRACE_ID, "spanId": span_id, "attributes": attributes}
+    otlp = {"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]}
+    raw_json = json.dumps(otlp, ensure_ascii=False, separators=(",", ":")).encode()
+    return replace(
+        _record(span_id),
+        raw_json=raw_json,
+        raw_sha256=hashlib.sha256(raw_json).hexdigest(),
+        lifecycle="final",
+        logical_size_bytes=len(raw_json),
+    )
+
+
+@pytest.mark.asyncio
+async def test_window_records_share_messages_across_reopen_and_restore_original_bytes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_path = tmp_path / "trajectory.sqlite3"
+    message = {"role": "user", "message_id": "m1", "content": "你好" * 80, "metadata": {"z": 1, "a": 2}}
+    reordered = {**dict(reversed(list(message.items()))), "metadata": {"a": 2, "z": 1}}
+    changed = {**message, "metadata": {"z": 3, "a": 2}}
+    legacy = _window_commit("1" * 16, {"messages": [message], "delta": []})
+    delta = _window_commit("2" * 16, {"delta": [{"op": "insert", "index": 0, "message_id": "m1", "message": message}]})
+    baseline = _window_commit("3" * 16, {"messages": [reordered, message, changed], "delta": []})
+    conflict = _window_commit(baseline.span_id, {"messages": [{**message, "content": "conflict"}]})
+    store = TrajectoryStore(database_path)
+    store.initialize()
+    try:
+        with monkeypatch.context() as legacy_writer:
+            legacy_writer.setattr("jiuwenswarm.observability.store._address_window_record", lambda raw: (raw, ()))
+            store.write_records([legacy])
+        assert _counts(database_path) == (0, 0)
+        store.write_records([delta])
+        assert _counts(database_path) == (1, 1)
+    finally:
+        store.close()
+
+    store = TrajectoryStore(database_path)
+    store.initialize()
+    try:
+        store.write_records([baseline])
+        assert store.write_records([baseline, conflict]).conflicts == 1
+        assert _counts(database_path) == (2, 3)
+        assert store.fetch_raw_sha256(_TRACE_ID, baseline.span_id) == baseline.raw_sha256
+        for record in (legacy, delta, baseline):
+            assert store.fetch_raw(_TRACE_ID, record.span_id) == record.raw_json
+    finally:
+        store.close()
+
+    with sqlite3.connect(database_path) as connection:
+        rows = connection.execute("SELECT raw_json FROM otlp_span_records ORDER BY span_id").fetchall()
+    assert zlib.decompress(rows[0][0]) == legacy.raw_json
+    assert b"message_ref" in zlib.decompress(rows[1][0])
+    assert b"messages_ref" in zlib.decompress(rows[2][0])
+    assert message["content"].encode() not in zlib.decompress(rows[2][0])
+
+    reader = AsyncTrajectoryReader(database_path)
+    detail = await reader.get_subject_records("session-1", "main", since_revision=0, limit=10)
+    archive = [line async for line in reader.iter_session_archive_lines("session-1") if line["type"] == "record"]
+    assert detail is not None
+    assert [record["otlp"] for record in detail["records"]] == [
+        json.loads(record.raw_json) for record in (legacy, delta, baseline)
+    ]
+    assert {line["span_id"]: line["raw_json"].encode() for line in archive} == {
+        record.span_id: record.raw_json for record in (legacy, delta, baseline)
+    }
+    for record in (legacy, delta, baseline):
+        assert await reader.get_raw_record("session-1", _TRACE_ID, record.span_id) == record.raw_json
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("damage", "error"),
+    [
+        ("missing_blob", "Missing or damaged trajectory window message sequence"),
+        ("invalid_blob", "Missing or damaged trajectory window message sequence"),
+        ("invalid_layout", "Invalid stored trajectory window JSON layout"),
+    ],
+)
+async def test_damaged_window_is_isolated_from_other_records(tmp_path: Path, damage: str, error: str) -> None:
+    database_path = tmp_path / "trajectory.sqlite3"
+    damaged = _window_commit("1" * 16, {"messages": [{"message_id": "m1"}]})
+    healthy = _window_commit("2" * 16, {"messages": [{"message_id": "m2"}]})
+    store = TrajectoryStore(database_path)
+    store.initialize()
+    try:
+        store.write_records([damaged])
+        with closing(sqlite3.connect(database_path)) as connection:
+            (blob_hash,) = connection.execute("SELECT blob_hash FROM trajectory_blobs").fetchone()
+        store.write_records([healthy])
+    finally:
+        store.close()
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        if damage == "missing_blob":
+            connection.execute("DELETE FROM trajectory_blobs WHERE blob_hash = ?", (blob_hash,))
+        elif damage == "invalid_blob":
+            connection.execute(
+                "UPDATE trajectory_blobs SET content = ? WHERE blob_hash = ?",
+                (b"invalid compression", blob_hash),
+            )
+        else:
+            connection.execute(
+                "UPDATE otlp_span_records SET raw_json = ? WHERE trace_id = ? AND span_id = ?",
+                (zlib.compress(_WINDOW_RECORD_V1), _TRACE_ID, damaged.span_id),
+            )
+
+    reader = AsyncTrajectoryReader(database_path)
+    detail = await reader.get_subject_records("session-1", "main", since_revision=0, limit=10)
+    assert detail is not None
+    assert [(record["span_id"], record["raw_valid"], record["otlp"]) for record in detail["records"]] == [
+        (damaged.span_id, False, None),
+        (healthy.span_id, True, json.loads(healthy.raw_json)),
+    ]
+    assert detail["next_since_revision"] == detail["records"][-1]["ingest_seq"]
+
+    archive = [line async for line in reader.iter_session_archive_lines("session-1")]
+    assert [(line["span_id"], line["raw_json"].encode()) for line in archive if line["type"] == "record"] == [
+        (healthy.span_id, healthy.raw_json),
+    ]
+    assert archive[-1] == {"type": "end", "records": 1, "lines": len(archive) - 1}
+    assert await reader.get_raw_record("session-1", _TRACE_ID, healthy.span_id) == healthy.raw_json
+    with pytest.raises(ValueError, match=error):
+        await reader.get_raw_record("session-1", _TRACE_ID, damaged.span_id)
 
 
 def _counts(database_path: Path) -> tuple[int, int]:

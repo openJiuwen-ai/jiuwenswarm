@@ -2,7 +2,7 @@
 
 """Durable, process-independent recovery history for system plugin packages.
 
-The ledger only reads and writes managed ``manifest.json`` files.  It never
+Recovery uses the shared switches after migration and never
 imports a package module, so a separate recovery process can still operate
 when an enabled package blocks an AgentServer or Gateway event loop.
 """
@@ -34,6 +34,31 @@ _INSTALL_DIR_ENV = "EXTENSION_INSTALL_DIR"
 _DATA_DIR_ENV = "EXTENSION_DATA_DIR"
 _RESTART_SIGNAL_PATH_ENV = "JIUWENSWARM_RECOVERY_RESTART_SIGNAL_PATH"
 RECOVERY_MAX_BODY_BYTES = 16 * 1024
+
+
+def index_install_records(rows: object, id_field: str) -> dict[tuple[str, str], dict[str, Any]]:
+    """Index valid ledger rows by ID and version, keeping references for recovery writes."""
+    result = {}
+    if not isinstance(rows, list):
+        return result
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        identity, version = row.get(id_field), row.get("version")
+        if isinstance(identity, str) and isinstance(version, str):
+            result[identity, version] = row
+    return result
+
+
+def index_bundle_members(bundle: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """Match members within a single bundle version by package ID."""
+    rows = bundle.get("member_records")
+    if not isinstance(rows, list):
+        return {}
+    return {
+        row["package_id"]: row for row in rows
+        if isinstance(row, dict) and isinstance(row.get("package_id"), str)
+    }
 
 
 def is_local_recovery_request(headers: Message, server_port: int) -> bool:
@@ -201,6 +226,22 @@ class SystemPluginRecovery:
             self.restart_path.unlink(missing_ok=True)
             return True
 
+    def restored_in_session(self, session_id: str) -> bool:
+        """Check the current launch only, even when its history came from another workspace."""
+        if not _valid_session_id(session_id):
+            return False
+        # History is replaced atomically. A new launch may still be writing its
+        # first snapshot, so never use an earlier session's last restore.
+        document = self._read_history()
+        if document.get("session_id") != session_id:
+            return False
+        for record in reversed(_records(document)):
+            if record.get("action") == "startup":
+                return False
+            if record.get("action") == "restore":
+                return True
+        return False
+
     def records(self) -> list[dict[str, Any]]:
         """Return newest-first records suitable for a management page."""
         with self._locked():
@@ -353,7 +394,8 @@ class SystemPluginRecovery:
         entries: list[dict[str, Any]] = []
         if not self.install_dir.is_dir():
             return entries
-        state = self._install_state_indexes()
+        state = self._install_state_indexes(self._read_install_state())
+        reserved = state["reserved"]
         for package_dir in sorted(self.install_dir.iterdir(), key=lambda path: path.name):
             if package_dir.is_symlink() or not package_dir.is_dir() or package_dir.name.startswith("."):
                 continue
@@ -369,7 +411,15 @@ class SystemPluginRecovery:
                 entry = _standalone_entry(self.install_dir, package_dir.name, version_dir, document, state)
                 if entry is not None:
                     entries.append(entry)
-        return entries
+        # A reserved member hides its whole bundle, including siblings encountered earlier.
+        blocked_bundles = set(reserved)
+        for entry in entries:
+            if entry.get("bundle_id") and entry["package_id"] in reserved:
+                blocked_bundles.add(entry["bundle_id"])
+        return [
+            entry for entry in entries
+            if entry["package_id"] not in reserved and entry.get("bundle_id") not in blocked_bundles
+        ]
 
     def _bundle_entries(
         self,
@@ -424,8 +474,12 @@ class SystemPluginRecovery:
         return entries
 
     def _apply_snapshot(self, expected: Mapping[tuple[str, ...], Mapping[str, Any]]) -> list[str]:
-        """Write manifests and the shared ledger, rolling back on a write failure."""
+        """Restore migrated switches atomically. Legacy workspaces also need manifest rollback."""
+        from agent_gateway.common.extension_packages import STATE_VERSION
+
         entries = self._scan_entries()
+        if self._read_install_state().get("schema_version") == STATE_VERSION:
+            return sorted(self._sync_install_state(entries, expected))
         pending: list[tuple[str, Path, dict[str, Any], dict[str, Any]]] = []
         changed: set[str] = set()
         for entry in entries:
@@ -465,34 +519,34 @@ class SystemPluginRecovery:
             raise
         return sorted(changed)
 
-    def _install_state_indexes(self) -> dict[str, Any]:
-        """Return the shared ledger indexed by standalone, bundle and member keys."""
-        document = self._read_install_state()
-        packages: dict[tuple[str, str], dict[str, Any]] = {}
-        bundles: dict[tuple[str, str], dict[str, Any]] = {}
-        members: dict[tuple[str, str, str], dict[str, Any]] = {}
-        for record in document.get("packages") or ():
-            if isinstance(record, Mapping) and isinstance(record.get("package_id"), str):
-                packages[(record["package_id"], str(record.get("version") or ""))] = dict(record)
-        for bundle in document.get("bundles") or ():
-            if not isinstance(bundle, Mapping) or not isinstance(bundle.get("bundle_id"), str):
-                continue
-            key = (bundle["bundle_id"], str(bundle.get("version") or ""))
-            bundles[key] = dict(bundle)
-            for member in bundle.get("member_records") or ():
-                if isinstance(member, Mapping) and isinstance(member.get("package_id"), str):
-                    members[(key[0], key[1], member["package_id"])] = dict(member)
-        return {"packages": packages, "bundles": bundles, "members": members}
+    @staticmethod
+    def _install_state_indexes(document: Mapping[str, Any]) -> dict[str, Any]:
+        """Use the same valid records when capturing and restoring a snapshot."""
+        from agent_gateway.common.extension_packages import builtin_ids
+
+        packages = index_install_records(document.get("packages"), "package_id")
+        bundles = index_install_records(document.get("bundles"), "bundle_id")
+        members = {}
+        for (bundle_id, version), bundle in bundles.items():
+            for package_id, member in index_bundle_members(bundle).items():
+                members[bundle_id, version, package_id] = member
+        return {"packages": packages, "bundles": bundles, "members": members, "reserved": builtin_ids(document)}
+
+    def _install_state_path(self) -> Path:
+        from agent_gateway.common.extension_packages import STATE_VERSION, state_path
+        from openjiuwen.core.extension.install_state import InstallState
+
+        legacy = self.data_dir / _INSTALL_STATE_FILE
+        shared = state_path(self.install_dir)
+        if shared != legacy and shared.is_file() and InstallState(shared).read().get("schema_version") == STATE_VERSION:
+            return shared
+        return legacy
 
     def _read_install_state(self) -> dict[str, Any]:
-        """Read the shared install ledger without importing the extension runtime."""
-        try:
-            document = json.loads(
-                (self.data_dir / _INSTALL_STATE_FILE).read_text(encoding="utf-8"),
-            )
-        except (OSError, UnicodeError, json.JSONDecodeError):
-            return {}
-        return document if isinstance(document, dict) else {}
+        from openjiuwen.core.extension.install_state import InstallState
+
+        path = self._install_state_path()
+        return InstallState(path).read() if path.is_file() else {}
 
     def _sync_install_state(
         self,
@@ -500,36 +554,20 @@ class SystemPluginRecovery:
         expected: Mapping[tuple[str, ...], Mapping[str, Any]],
     ) -> set[str]:
         """Apply the same enabled/active/status truth to the shared install ledger."""
-        path = self.data_dir / _INSTALL_STATE_FILE
+        from openjiuwen.core.extension.install_state import InstallState
+        from agent_gateway.common.extension_packages import STATE_VERSION
+
+        path = self._install_state_path()
+        changed_ids: set[str] = set()
         if not path.is_file():
-            return set()
-        with portalocker.Lock(
-            str(path) + ".lock", mode="a+b", timeout=5, check_interval=0.05,
-        ):
-            document = self._read_install_state()
-            packages = document.get("packages")
-            packages = packages if isinstance(packages, list) else []
-            bundles = document.get("bundles")
-            bundles = bundles if isinstance(bundles, list) else []
-            package_index = {
-                (record.get("package_id"), record.get("version")): record
-                for record in packages if isinstance(record, dict)
-            }
-            bundle_index = {
-                (record.get("bundle_id"), record.get("version")): record
-                for record in bundles if isinstance(record, dict)
-            }
-            member_index: dict[tuple[Any, Any, Any], dict[str, Any]] = {}
-            for bundle in bundles:
-                if not isinstance(bundle, dict):
-                    continue
-                for member in bundle.get("member_records") or ():
-                    if isinstance(member, dict) and isinstance(member.get("package_id"), str):
-                        member_index[
-                            (bundle.get("bundle_id"), bundle.get("version"), member["package_id"])
-                        ] = member
+            return changed_ids
+
+        def apply(document: dict[str, Any]) -> bool:
+            indexes = self._install_state_indexes(document)
+            package_index = indexes["packages"]
+            bundle_index = indexes["bundles"]
+            member_index = indexes["members"]
             changed = False
-            changed_ids: set[str] = set()
             touched: set[tuple[str, str]] = set()
             for entry in entries:
                 target = _target_state(entry, expected)
@@ -558,9 +596,15 @@ class SystemPluginRecovery:
                 bundle = bundle_index.get(key)
                 if bundle is not None and bundle.get("status") != "uninstalling":
                     changed = _derive_bundle_record(bundle) or changed
-            if changed:
-                _write_json(path, document)
-            return changed_ids
+            if changed and document.get("schema_version") == STATE_VERSION:
+                last = document.setdefault("last_active_version", {})
+                for (package_id, version), record in package_index.items():
+                    if package_id in changed_ids and record.get("active") and record.get("enabled"):
+                        last[package_id] = version
+            return changed
+
+        InstallState(path).update(apply)
+        return changed_ids
 
 
 def begin_system_plugin_recovery_session(

@@ -174,9 +174,6 @@ def test_apply_enterprise_policy_includes_react(monkeypatch) -> None:
     def _passthrough_permissions(merged, loaded):
         return merged, False
 
-    def _noop_credentials(loaded):
-        return None
-
     monkeypatch.setattr(
         "jiuwenswarm.enterprise.config.config_provider.apply_enterprise_models_and_mcp",
         _passthrough_models_mcp,
@@ -188,10 +185,6 @@ def test_apply_enterprise_policy_includes_react(monkeypatch) -> None:
     monkeypatch.setattr(
         "jiuwenswarm.enterprise.config.effective.apply_permissions.apply_enterprise_permissions_to_config",
         _passthrough_permissions,
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.common.mcp_dynamic_token_patch.apply_dispatched_credentials",
-        _noop_credentials,
     )
 
     base = {"react": {"model_client_config": {"model_name": "yaml-model"}, "agent_name": "my_agent"}}
