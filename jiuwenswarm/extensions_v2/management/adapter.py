@@ -564,6 +564,10 @@ async def _dispatch(
                     manager, store, parsed, install_dir, require_all_members=require_all_members,
                 )
             )
+        for outcome in outcomes:
+            failure = containers.disabled_install_report(outcome, parsed.locale)
+            if failure is not None:
+                outcome.reports.append(failure)
         reports = [report for outcome in outcomes for report in outcome.reports]
         installed = _installed_packages(manager, reports)
         for outcome in outcomes:
@@ -680,10 +684,13 @@ async def _dispatch(
         store = ExtensionInstallState.for_install_dir(resolve_install_dir())
         bundle = _selected_bundle(store, parsed)
         if bundle is not None:
-            return await containers.apply_container_action(
+            result = await containers.apply_container_action(
                 manager, store, bundle, "set_enabled", enable=parsed.enable is True,
                 require_all_members=require_all_members,
             )
+            if parsed.enable and not result["reports"] and result.get("bundle", {}).get("overallStatus") == "disabled":
+                result["reports"] = [containers.disabled_bundle_report(bundle.bundle_id, "enable", parsed.locale)]
+            return result
         if parsed.version and store.get_bundle(parsed.package_id) is not None:
             raise PackageNotFound(parsed.package_id)
         if parsed.version:
@@ -1248,7 +1255,7 @@ async def _batch_set_enabled(
             payload = await _dispatch(
                 manager,
                 ReqMethod.EXTENSIONS_V2_SET_ENABLED.value,
-                _Request(package_id=package_id, enable=enable),
+                _Request(package_id=package_id, enable=enable, locale=parsed.locale),
                 require_all_members=require_all_members,
             )
             item_reports = list(payload.get("reports") or ())
