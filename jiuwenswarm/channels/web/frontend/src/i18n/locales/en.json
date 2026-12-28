@@ -1619,6 +1619,11 @@
       },
       "openaiAccount": "OpenAI account",
       "agentOsReadonly": "AgentOS read-only",
+      "unusableReason": {
+        "placeholder": "Placeholder API key",
+        "incomplete": "Incomplete configuration",
+        "invalid": "Invalid connection config"
+      },
       "keepOneModel": "At least one editable model must remain",
       "missingCustomName": "Unnamed configuration",
       "reloadAfterFailure": "Reload and verify",

@@ -53,6 +53,36 @@ async def test_legacy_models_list_keeps_editable_key_but_hides_login_key(monkeyp
     assert "test-login-key" not in str(response)
 
 
+@pytest.mark.asyncio
+async def test_models_list_flags_placeholder_models(monkeypatch):
+    from jiuwenswarm.common.config_panel import models_handlers
+
+    models = [{
+        "model_id": "mdl_placeholder",
+        "model_client_config": {
+            "model_name": "your-model-name",
+            "api_base": "https://example.com/compatible-mode/v1",
+            "api_key": "sk-xxxxxxxxx",
+            "client_provider": "OpenAI",
+        },
+    }, {
+        "model_id": "mdl_ok",
+        "model_client_config": {
+            "model_name": "local", "api_base": "https://api.openai.com/v1",
+            "api_key": "test-local-key", "client_provider": "OpenAI",
+        },
+    }]
+    monkeypatch.setattr(models_handlers, "get_config", lambda: {"models": {"defaults": [], "groups": []}})
+    monkeypatch.setattr(models_handlers, "get_default_models", lambda config: models)
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await models_handlers.models_list_handler(channel, SimpleNamespace(), "r", {}, "s")
+    response = channel.send_response.call_args.kwargs
+    assert response["ok"]
+    placeholder, usable = response["payload"]["models"]
+    assert placeholder["unusable_reason"] == "placeholder"
+    assert "unusable_reason" not in usable
+
+
 @pytest.fixture
 def catalog_state(monkeypatch):
     state = {"models": {
