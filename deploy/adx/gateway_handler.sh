@@ -195,6 +195,62 @@ gateway_service_name() {
     fi
 }
 
+# 解析目标主机上的 ingress master 预检脚本路径，结果写入 $2 指定的变量。
+# AgentOS 按槽传入 SWARM_SERVICE_PREFLIGHT 时必须直接使用当前槽的脚本，
+# 校验失败直接停止，禁止写入或回退到宿主机默认路径；未传入时保持原行为。
+gateway_resolve_check_script() {
+    local host="$1"
+    local result_var="$2"
+    local preflight="${SWARM_SERVICE_PREFLIGHT:-}"
+    local check_script=""
+
+    if [ -n "${preflight}" ]; then
+        case "${preflight}" in
+            /*) ;;
+            *) error "SWARM_SERVICE_PREFLIGHT must be an absolute path: ${preflight}" ;;
+        esac
+        # 路径会原样写入 systemd unit 的 ExecStartPre，拒绝空白、控制字符及
+        # systemd/远程 shell 会特殊解析的字符，避免生成错误或不可预期的 unit。
+        case "${preflight}" in
+            *[[:space:]]*|*[[:cntrl:]]*|*[\'\"\\%\$\`]*)
+                error "SWARM_SERVICE_PREFLIGHT contains unsupported characters: ${preflight}"
+                ;;
+        esac
+        local preflight_status=0
+        exec_on_host "${host}" "test -f '${preflight}'" 2>/dev/null || preflight_status=$?
+        if [ "${preflight_status}" -eq 1 ]; then
+            error "SWARM_SERVICE_PREFLIGHT is missing on ${host}: ${preflight}"
+        elif [ "${preflight_status}" -ne 0 ]; then
+            error "Failed to check SWARM_SERVICE_PREFLIGHT on ${host} (exit ${preflight_status}): ${preflight}"
+        fi
+        preflight_status=0
+        exec_on_host "${host}" "test -x '${preflight}'" 2>/dev/null || preflight_status=$?
+        if [ "${preflight_status}" -eq 1 ]; then
+            error "SWARM_SERVICE_PREFLIGHT is not executable on ${host}: ${preflight}"
+        elif [ "${preflight_status}" -ne 0 ]; then
+            error "Failed to check SWARM_SERVICE_PREFLIGHT on ${host} (exit ${preflight_status}): ${preflight}"
+        fi
+        check_script="${preflight}"
+    else
+        # 原有默认路径与复制流程，未传入时保持默认部署和独立部署的行为。
+        check_script="/usr/local/bin/agentos-check-ingress-master"
+        if ! exec_on_host "${host}" "test -f '${check_script}'" 2>/dev/null; then
+            local check_src="${SCRIPT_DIR}/../check-ingress-master.sh"
+            if [ -f "${check_src}" ]; then
+                info "Copying check-ingress-master to ${host}:${check_script}..."
+                copy_to_host "${host}" "${check_src}" "${check_script}"
+                exec_on_host "${host}" "chmod +x '${check_script}'"
+                success "Installed ingress master check script on ${host}: ${check_script}"
+            else
+                warning "check-ingress-master.sh not found at ${check_src}, ExecStartPre will be skipped"
+                check_script=""
+            fi
+        fi
+    fi
+
+    printf -v "${result_var}" '%s' "${check_script}"
+}
+
 # systemd 模式启动：生成 unit + drop-in（覆盖 User + 环境变量），daemon-reload，restart，健康检查
 gateway_start_systemd() {
     local master_host="$1"
@@ -229,23 +285,9 @@ gateway_start_systemd() {
     remote_path=$(exec_on_host "${master_host}" "echo \$PATH" 2>/dev/null | tr -d '\r') || remote_path=""
     remote_ld_lib=$(exec_on_host "${master_host}" "echo \${LD_LIBRARY_PATH:-}" 2>/dev/null | tr -d '\r') || remote_ld_lib=""
 
-    # 确保 ingress master 检查脚本在目标主机上存在
-    # 优先检查远程主机是否已有（可能由 agent-gateway install 已复制）；
-    # 不存在则从本地 ${SCRIPT_DIR}/../check-ingress-master.sh 复制到远程主机，
-    # 使 gateway 部署不依赖注册中心先安装的顺序。
-    local check_script="/usr/local/bin/agentos-check-ingress-master"
-    if ! exec_on_host "${master_host}" "test -f '${check_script}'" 2>/dev/null; then
-        local check_src="${SCRIPT_DIR}/../check-ingress-master.sh"
-        if [ -f "${check_src}" ]; then
-            info "Copying check-ingress-master to ${master_host}:${check_script}..."
-            copy_to_host "${master_host}" "${check_src}" "${check_script}"
-            exec_on_host "${master_host}" "chmod +x '${check_script}'"
-            success "Installed ingress master check script on ${master_host}: ${check_script}"
-        else
-            warning "check-ingress-master.sh not found at ${check_src}, ExecStartPre will be skipped"
-            check_script=""
-        fi
-    fi
+    # 解析 ingress master 预检脚本路径。
+    local check_script=""
+    gateway_resolve_check_script "${master_host}" check_script
 
     # 生成 unit 文件内容
     local exec_start_pre=""
