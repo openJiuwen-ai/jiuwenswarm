@@ -1996,3 +1996,248 @@ def test_cleanup_exhausted_allows_periodic_bounded_retry_via_reconcile(tmp_path:
     asyncio.run(svc.reconcile("periodic", wait=True))
     assert calls["n"] == 5
     assert svc._cleanup_done is True and svc._cleanup_exhausted is False
+
+
+# ── Manual rescan (skills.rescan) ──────────────────────────────────────────
+
+
+def test_manual_rescan_forces_same_hash_scan_and_leaves_other_assets(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    other_dir = asset.path.parent / "other-skill"
+    other_dir.mkdir()
+    (other_dir / "SKILL.md").write_text("---\nname: other\ndescription: test\n---\n# other\n", encoding="utf-8")
+    root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
+    calls: list[str] = []
+
+    async def scanner(discovered, archive_bytes, cfg):
+        calls.append(discovered.asset_id)
+        return _clean_payload(f"manual-{len(calls)}")
+
+    svc = _service(tmp_path, [root], scanner)
+
+    async def scenario():
+        await svc.reconcile("startup", wait=True)
+        assert calls == []
+        assert svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "other-skill")["status"] == "untracked"
+
+        result = await svc.rescan_asset("demo-skill", root_ids=("agent_skills",))
+        assert result["success"] is True and result["accepted"] is True
+        assert result["scan"]["scan_status"] == "pending"
+        assert result["scan"]["scan_reason"] == "manual_rescan"
+        pending = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "demo-skill")
+        assert pending["status"] == "pending" and pending["content_hash"] == ""
+        assert pending["scan_reason"] == "manual_rescan"
+
+        await svc.wait_idle(timeout=5)
+        assert calls == ["demo-skill"]
+        done = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "demo-skill")
+        assert done["status"] in {"passed", "generic_observed", "finding_present"}
+        assert svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "other-skill")["status"] == "untracked"
+
+        # Same content hash: a normal reconcile stays unchanged, manual rescan forces another scan.
+        unchanged = await svc.reconcile("operation", wait=True)
+        assert unchanged["scheduled"] == 0 and calls == ["demo-skill"]
+        second = await svc.rescan_asset("demo-skill", root_ids=("agent_skills",))
+        assert second["success"] is True and second["scan"]["scan_reason"] == "manual_rescan"
+        await svc.wait_idle(timeout=5)
+        assert calls == ["demo-skill", "demo-skill"]
+
+    asyncio.run(scenario())
+
+
+def test_manual_rescan_placeholder_is_not_overwritten_by_stale_inflight_result(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
+    calls: list[str] = []
+
+    async def scanner(discovered, archive_bytes, cfg):
+        calls.append(discovered.asset_id)
+        return _clean_payload("fresh")
+
+    svc = _service(tmp_path, [root], scanner)
+
+    async def scenario():
+        await svc.reconcile("startup", wait=True)
+        baseline = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "demo-skill")
+        stale_hash = baseline["content_hash"]
+        result = await svc.rescan_asset("demo-skill", root_ids=("agent_skills",))
+        assert result["success"] is True
+
+        # A completion from the previous pending/inflight scan carries the old hash and must be dropped.
+        svc._apply_updates_batch([
+            (
+                ASSET_KIND_SKILL,
+                "agent_skills",
+                "demo-skill",
+                stale_hash,
+                {"status": "passed", "risk_level": "none", "findings_summary": {"count": 0}},
+            )
+        ])
+        record = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "demo-skill")
+        assert record["status"] == "pending" and record["scan_reason"] == "manual_rescan"
+        await svc.wait_idle(timeout=5)
+        assert calls == ["demo-skill"]
+        assert svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "demo-skill")["status"] != "pending"
+
+    asyncio.run(scenario())
+
+
+def test_manual_rescan_matches_target_by_resolved_path(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
+    svc = _service(tmp_path, [root], lambda *_: _clean_payload())
+    # Frontmatter/display-name alias resolving to the same directory still finds the asset by path.
+    result = asyncio.run(svc.rescan_asset("alias-name", root_ids=("agent_skills",), target_path=asset.path))
+    assert result["success"] is True and result["scan"]["scan_reason"] == "manual_rescan"
+    assert svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "demo-skill")["status"] == "pending"
+
+
+def test_manual_rescan_disabled_unavailable_and_missing_target(tmp_path: Path):
+    asset = _skill_asset(tmp_path)
+    root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
+    disabled = _service(
+        tmp_path,
+        [root],
+        lambda *_: _clean_payload(),
+        cfg=_cfg(requested=True, enabled=False, effective="off"),
+    )
+    result = asyncio.run(disabled.rescan_asset("demo-skill", root_ids=("agent_skills",)))
+    assert result["success"] is False and result["error_code"] == "scan_disabled"
+    assert result["code"] == "scan_disabled" and result["scan_reason"] == "scan_monitor_disabled"
+    assert disabled.ledger.snapshot()["records"] == {}
+
+    unavailable = AssetScanService(
+        ledger=ScanLedger(tmp_path / "unavailable"),
+        roots_provider=lambda: [root],
+        config_resolver=lambda: _cfg(skillscan_url=""),
+        scanner=None,
+    )
+    result = asyncio.run(unavailable.rescan_asset("demo-skill", root_ids=("agent_skills",)))
+    assert result["success"] is False and result["error_code"] == "scan_unavailable"
+    assert result["scan_status"] == "unavailable" and result["scan_reason"] == "skillscan_not_configured"
+    assert unavailable.ledger.snapshot()["records"] == {}
+
+    svc = _service(tmp_path, [root], lambda *_: _clean_payload())
+    missing = asyncio.run(svc.rescan_asset("missing-skill", root_ids=("agent_skills",)))
+    assert missing["success"] is False and missing["error_code"] == "scan_target_not_found"
+    assert svc.ledger.snapshot()["records"] == {}
+
+
+def test_manual_rescan_ledger_lock_timeout_returns_busy_without_placeholder(tmp_path: Path, monkeypatch):
+    import fcntl
+
+    asset = _skill_asset(tmp_path)
+    root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
+    svc = _service(tmp_path, [root], lambda *_: _clean_payload())
+    monkeypatch.setattr(svc, "_RESCAN_LOCK_TIMEOUT_SECONDS", 0.05)
+    svc.ledger.lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(svc.ledger.lock_path, "a+")
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        result = asyncio.run(svc.rescan_asset("demo-skill", root_ids=("agent_skills",)))
+        assert result["success"] is False and result["error_code"] == "scan_busy"
+        assert not svc._manual_rescan_keys
+        assert svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "demo-skill") is None
+    finally:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
+def test_manual_rescan_state_machine_survives_superseded_placeholder_overwrite(tmp_path: Path):
+    """A concurrent reconcile may overwrite the placeholder; the force marker still rescans next round."""
+
+    async def scenario():
+        asset = _skill_asset(tmp_path)
+        root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
+        calls: list[str] = []
+
+        async def scanner(discovered, archive_bytes, cfg):
+            calls.append(discovered.asset_id)
+            return _clean_payload()
+        svc = _service(tmp_path, [root], scanner)
+        await svc.reconcile("startup", wait=True)
+        original = svc.ledger.get_record(ASSET_KIND_SKILL, "agent_skills", "demo-skill")
+        # Simulate placeholder being clobbered back to an unchanged passed record before reconcile.
+        result = await svc.rescan_asset("demo-skill", root_ids=("agent_skills",))
+        assert result["success"] is True
+        svc.ledger.upsert_record(
+            ASSET_KIND_SKILL,
+            "agent_skills",
+            "demo-skill",
+            {
+                "status": "passed",
+                "scan_reason": "scanner_explicit_passed",
+                "risk_level": "none",
+                "coverage_level": "full_for_profile",
+                "content_hash": original["content_hash"],
+                "findings_summary": {"count": 0, "by_severity": {}, "risks": []},
+            },
+        )
+        await svc.reconcile("manual_rescan", wait=True)
+        assert calls == ["demo-skill"]
+
+    asyncio.run(scenario())
+
+
+def test_skills_rescan_routes_and_handler(tmp_path: Path, monkeypatch):
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.server.runtime.agent_adapter import management_routes
+    from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
+
+    assert ReqMethod.SKILLS_RESCAN.value == "skills.rescan"
+    assert management_routes._SKILL_ROUTES[ReqMethod.SKILLS_RESCAN] == "handle_skills_rescan"
+    import importlib.util
+
+    route_file = (
+        Path(__file__).resolve().parents[3]
+        / "jiuwenswarm"
+        / "extensions"
+        / "runtime_management_extension"
+        / "pod_rest_map.py"
+    )
+    spec = importlib.util.spec_from_file_location("pod_rest_map_under_test", route_file)
+    assert spec and spec.loader
+    pod_rest_map = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = pod_rest_map
+    try:
+        spec.loader.exec_module(pod_rest_map)
+    finally:
+        sys.modules.pop(spec.name, None)
+    assert pod_rest_map.REST_ROUTES["skills.rescan"] == ("POST", "/skills/{name}/actions/rescan")
+
+    from jiuwenswarm.server import dispatch
+
+    assert ReqMethod.SKILLS_RESCAN in dispatch.HANDLERS
+
+    asset = _skill_asset(tmp_path)
+    root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
+    calls: list[str] = []
+
+    async def scanner(discovered, archive_bytes, cfg):
+        calls.append(discovered.asset_id)
+        return _clean_payload()
+    svc = _service(tmp_path, [root], scanner)
+    fake = SimpleNamespace(
+        _resolve_local_skill_dir=lambda name: asset.path if name == "demo-skill" else None,
+    )
+    monkeypatch.setattr(mod, "resolve_scan_config", lambda: _cfg())
+    monkeypatch.setattr(mod, "skill_scan_root_ids", lambda: ("agent_skills",))
+    monkeypatch.setattr(mod, "get_scan_service", lambda: svc)
+
+    async def scenario():
+        invalid = await SkillManager.handle_skills_rescan(fake, {"name": "  "})
+        assert invalid["success"] is False and invalid["error_code"] == "invalid_params"
+        not_found = await SkillManager.handle_skills_rescan(fake, {"name": "unknown-skill"})
+        assert not_found["success"] is False and not_found["error_code"] == "skill_not_found"
+        accepted = await SkillManager.handle_skills_rescan(fake, {"name": "demo-skill"})
+        assert accepted["success"] is True and accepted["accepted"] is True
+        assert accepted["scan_status"] == "pending" and accepted["scan_reason"] == "manual_rescan"
+        assert accepted["scan"]["scan_status"] == "pending"
+        await svc.wait_idle(timeout=5)
+        assert calls == ["demo-skill"]
+
+        monkeypatch.setattr(mod, "resolve_scan_config", lambda: _cfg(requested=True, enabled=False, effective="off"))
+        disabled = await SkillManager.handle_skills_rescan(fake, {"name": "demo-skill"})
+        assert disabled["success"] is False and disabled["error_code"] == "scan_disabled"
+
+    asyncio.run(scenario())
