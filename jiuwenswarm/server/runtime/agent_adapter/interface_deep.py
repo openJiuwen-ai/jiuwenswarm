@@ -1158,6 +1158,15 @@ def _permission_user_text_for_request(request: AgentRequest) -> str:
     return query.strip() if isinstance(query, str) else ""
 
 
+def _user_query_preview(request: AgentRequest, inputs: dict[str, Any]) -> str:
+    """Preview the user's own query text instead of the rendered prompt envelope."""
+    params = request.params if isinstance(request.params, dict) else {}
+    query = params.get("query")
+    if isinstance(query, str) and query.strip():
+        return preview_text(query.strip())
+    return preview_text(inputs.get("query", ""))
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -23576,7 +23585,7 @@ class JiuWenSwarmDeepAdapter:
                     rid,
                     cid,
                     mode,
-                    preview_text(inputs.get("query", "")),
+                    _user_query_preview(request, inputs),
                 )
                 if permission_dispatched:
                     yield AgentResponseChunk(
@@ -23625,7 +23634,7 @@ class JiuWenSwarmDeepAdapter:
                     cid,
                     mode,
                     (time.monotonic() - stream_impl_started_at) * 1000,
-                    preview_text(inputs.get("query", "")),
+                    _user_query_preview(request, inputs),
                 )
                 if permission_dispatched:
                     yield AgentResponseChunk(
