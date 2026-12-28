@@ -280,6 +280,30 @@ def test_oauth_id_is_stable_after_enrollment(workspace, monkeypatch):
     assert "bootstrap" not in after.params["host_oauth_binding"]
 
 
+def test_team_snapshot_oauth_id_is_stable_after_enrollment(workspace, monkeypatch):
+    write_preset(workspace)
+    monkeypatch.setattr(mcp_config, "_credential_store", lambda: credential.CredentialStore(workspace_dir=workspace))
+
+    def build():
+        entry = state_store.record_to_mcp_entry(NAME, state_store.get_mcp_record(NAME))
+        configs = mcp_config.build_enabled_mcp_server_configs(
+            {"mcp": {"servers": [entry]}},
+            server_id_scope="team:test",
+            resolve_credentials=True,
+            use_config_snapshot=True,
+            team_session_id="team-session",
+        )
+        assert len(configs) == 1
+        return configs[0]
+
+    before = build()
+    oauth.bootstrap_access_token_for_request(NAME, workspace, RESOURCE, client_factory=client_factory(grant_handler))
+    after = build()
+    assert before.server_id == after.server_id
+    assert before.params["host_oauth_binding"]["bootstrap"] is True
+    assert "bootstrap" not in after.params["host_oauth_binding"]
+
+
 def test_failed_cleanup_is_retried_without_redeeming_again(workspace, monkeypatch, caplog):
     path = write_preset(workspace)
     exchange = client_factory(grant_handler)

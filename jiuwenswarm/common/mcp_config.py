@@ -1291,17 +1291,34 @@ async def prewarm_connected_mcps(
         return False if report_status else None
 
 
+def _strip_oauth_bootstrap_identity(params: Any) -> Any:
+    """Keep only credential-lifecycle-independent identity in OAuth binding."""
+    if not isinstance(params, dict) or not isinstance(params.get("host_oauth_binding"), dict):
+        return params
+    binding = params["host_oauth_binding"]
+    identity = {
+        key: binding[key]
+        for key in ("name", "workspace", "resource")
+        if key in binding
+    }
+    return {**params, "host_oauth_binding": identity}
+
+
 def _stable_mcp_server_id(scope: str, name: str, payload: dict[str, Any]) -> str:
     stable_payload = {
         key: value
         for key, value in payload.items()
         if key != "server_id"
     }
-    params = stable_payload.get("params")
-    if isinstance(params, dict) and isinstance(params.get("host_oauth_binding"), dict):
-        binding = params["host_oauth_binding"]
-        identity = {key: binding[key] for key in ("name", "workspace", "resource") if key in binding}
-        stable_payload["params"] = {**params, "host_oauth_binding": identity}
+    # Single-agent configs carry the binding at params.host_oauth_binding;
+    # team-snapshot configs wrap it under config.params.host_oauth_binding.
+    stable_payload["params"] = _strip_oauth_bootstrap_identity(stable_payload.get("params"))
+    config = stable_payload.get("config")
+    if isinstance(config, dict):
+        stable_payload["config"] = {
+            **config,
+            "params": _strip_oauth_bootstrap_identity(config.get("params")),
+        }
     raw = json.dumps(
         {"scope": scope, "payload": stable_payload},
         sort_keys=True,
