@@ -622,6 +622,7 @@ generated: true
 | [S_03_skill-list-page](specs/jiuwenswarm/server/runtime/skill/S_03_skill-list-page.md) | S | 技能列表分页查询规约 | william9200000 | — |
 | [S_06_web-background-notification](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_web-background-notification.md) | S | Web 空闲后台结果接流规约 | dingchi | — |
 | [S_05_agent-group-connector-install](specs/jiuwenswarm/server/runtime/S_05_agent-group-connector-install.md) | S | 专家团导入与连接器安装校验规约 | weichenhao | — |
+| [B_20261228_0903_model-settings-placeholder-badge](bugfix/jiuwenswarm/channels/web/frontend/B_20261228_0903_model-settings-placeholder-badge.md) | B | 设置→模型 占位或不可用连接缺少行内警示 | xiaozouwyx | 无独立 D：复用 jiuwenmate 的不可用分类并在 models.list 透出，无独立设计。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-applicationPlugins"></a>
 
