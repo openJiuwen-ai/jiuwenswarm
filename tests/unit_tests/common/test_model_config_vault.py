@@ -5,15 +5,16 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
+import threading
 
 import pytest
 import yaml
 
 pytest.importorskip("security_gateway")
 
-from jiuwenswarm.common.security import model_config_vault as mv
 from jiuwenswarm.common.security import security_gateway as sg
 
 
@@ -51,7 +52,7 @@ def _apply(tmp_path, path, old_text, new_text, operations, **overrides):
         "operations": operations,
     }
     request.update(overrides)
-    return mv.apply_model_config(
+    return sg.apply_model_config(
         request,
         config_path=path,
         vault_dir=tmp_path / "vault",
@@ -94,7 +95,7 @@ def test_apply_writes_0600_config_and_bound_reference(tmp_path) -> None:
 def test_config_digest_mismatch_writes_nothing(tmp_path) -> None:
     path, old = _config(tmp_path)
     new = "models:\n  agentos: []\n# changed\n"
-    with pytest.raises(mv.HelperError) as exc:
+    with pytest.raises(sg.HelperError) as exc:
         _apply(
             tmp_path,
             path,
@@ -127,10 +128,10 @@ def test_config_write_failure_rolls_back_set_overwrite_and_delete(
     )
 
     def fail_write(*args, **kwargs):
-        raise mv.HelperError("CONFIG_WRITE_FAILED", "simulated")
+        raise sg.HelperError("CONFIG_WRITE_FAILED", "simulated")
 
-    monkeypatch.setattr(mv, "_write_config_atomic", fail_write)
-    with pytest.raises(mv.HelperError) as exc:
+    monkeypatch.setattr(sg, "_write_config_atomic", fail_write)
+    with pytest.raises(sg.HelperError) as exc:
         _apply(
             tmp_path,
             path,
@@ -182,7 +183,7 @@ def test_rebind_and_copy_binding_rules(tmp_path) -> None:
     current = path.read_text()
     fp = "sha256:" + hashlib.sha256(b"sk-a").hexdigest()[:12]
     # Wrong fingerprint on rebind is rejected without changing the binding.
-    with pytest.raises(mv.HelperError) as exc:
+    with pytest.raises(sg.HelperError) as exc:
         _apply(
             tmp_path,
             path,
@@ -239,7 +240,7 @@ def test_rebind_and_copy_binding_rules(tmp_path) -> None:
     )
     # Copy with a different fingerprint fails closed.
     current = path.read_text()
-    with pytest.raises(mv.HelperError) as exc:
+    with pytest.raises(sg.HelperError) as exc:
         _apply(
             tmp_path,
             path,
@@ -295,7 +296,7 @@ def test_verify_checks_fingerprint_and_binding_without_mutation(tmp_path) -> Non
     )
     assert result["results"] == [{"type": "verify", "verified": True}]
     current = path.read_text(encoding="utf-8")
-    with pytest.raises(mv.HelperError) as exc:
+    with pytest.raises(sg.HelperError) as exc:
         _apply(
             tmp_path,
             path,
@@ -311,7 +312,7 @@ def test_verify_checks_fingerprint_and_binding_without_mutation(tmp_path) -> Non
             ],
         )
     assert exc.value.code == "FINGERPRINT_MISMATCH"
-    with pytest.raises(mv.HelperError) as exc:
+    with pytest.raises(sg.HelperError) as exc:
         _apply(
             tmp_path,
             path,
@@ -346,7 +347,7 @@ def test_resolve_checks_binding_and_returns_secrets(tmp_path) -> None:
             }
         ],
     )
-    result = mv.resolve_model_api_keys(
+    result = sg.resolve_model_api_keys(
         {
             "items": [
                 {
@@ -359,8 +360,8 @@ def test_resolve_checks_binding_and_returns_secrets(tmp_path) -> None:
         vault_dir=tmp_path / "vault",
     )
     assert result == {"ok": True, "secrets": ["sk-a"]}
-    with pytest.raises(mv.HelperError) as exc:
-        mv.resolve_model_api_keys(
+    with pytest.raises(sg.HelperError) as exc:
+        sg.resolve_model_api_keys(
             {
                 "items": [
                     {
@@ -409,3 +410,425 @@ def test_cli_error_is_structured_and_secret_free(tmp_path, monkeypatch, capfd) -
     assert json.loads(captured.out)["error"]["code"] == "CONFIG_CHANGED"
     assert path.read_text(encoding="utf-8") == old
     assert os.path.exists(path)
+
+
+def _ops_set(model_id: str, api_key: str, api_base: str = "http://base/v1"):
+    return {
+        "type": "set",
+        "model_id": model_id,
+        "api_base": api_base,
+        "api_key": api_key,
+    }
+
+
+def test_transaction_mid_operation_failure_rolls_back_prior_ops(tmp_path) -> None:
+    path, old = _config(tmp_path)
+    new = "models:\n  agentos: []\n# mid-fail\n"
+    sg.put_secret(
+        sg.record_id_for_model_api_key("mdl_old"),
+        "sk-old",
+        meta={"model_id": "mdl_old", "api_base_hash": sg.api_base_hash("http://old/v1")},
+    )
+    with pytest.raises(sg.HelperError) as exc:
+        _apply(
+            tmp_path,
+            path,
+            old,
+            new,
+            [
+                _ops_set("mdl_new", "sk-new", "http://new/v1"),
+                _ops_set("mdl_old", "sk-replaced", "http://new/v1"),
+                {
+                    "type": "verify",
+                    "model_id": "mdl_missing",
+                    "api_base": "http://base/v1",
+                },
+            ],
+        )
+    assert exc.value.code == "SECRET_NOT_FOUND"
+    assert path.read_text(encoding="utf-8") == old
+    with pytest.raises(sg.SecretNotFoundError):
+        sg.get_secret(_ref("mdl_new"))
+    assert (
+        sg.get_secret(_ref("mdl_old"), expected_model_id="mdl_old", expected_api_base="http://old/v1")
+        == "sk-old"
+    )
+
+
+def _fsync_fail_for(predicate):
+    real_fsync = os.fsync
+
+    def _fake(fd):
+        try:
+            target = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            target = ""
+        if predicate(target, fd):
+            raise OSError("simulated fsync failure")
+        return real_fsync(fd)
+
+    return _fake
+
+
+def test_pre_commit_fsync_failure_rolls_back_vault(tmp_path, monkeypatch) -> None:
+    path, old = _config(tmp_path)
+    new = "models:\n  agentos: []\n# pre-commit\n"
+    monkeypatch.setattr(
+        sg.os,
+        "fsync",
+        _fsync_fail_for(lambda target, _fd: ".atomic-" in target),
+    )
+    with pytest.raises(sg.HelperError) as exc:
+        _apply(tmp_path, path, old, new, [_ops_set("mdl_a", "sk-a")])
+    assert exc.value.code == "CONFIG_WRITE_FAILED"
+    assert path.read_text(encoding="utf-8") == old
+    with pytest.raises(sg.SecretNotFoundError):
+        sg.get_secret(_ref("mdl_a"))
+
+
+def test_post_commit_dir_fsync_warning_does_not_rollback_vault(tmp_path, monkeypatch) -> None:
+    path, old = _config(tmp_path)
+    new = "models:\n  agentos: []\n# post-commit\n"
+    config_dir = str(path.parent.resolve())
+    monkeypatch.setattr(
+        sg.os,
+        "fsync",
+        _fsync_fail_for(lambda target, _fd: target == config_dir),
+    )
+    result = _apply(tmp_path, path, old, new, [_ops_set("mdl_a", "sk-a")])
+    assert result["ok"] is True
+    assert result["warnings"] == ["CONFIG_DIRSYNC_FAILED"]
+    assert path.read_text(encoding="utf-8") == new
+    assert (
+        sg.get_secret(_ref("mdl_a"), expected_model_id="mdl_a", expected_api_base="http://base/v1")
+        == "sk-a"
+    )
+
+
+def test_explicit_vault_dir_does_not_touch_env_or_global_cache(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("JIUWENSWARM_SECURITY_GATEWAY_ENABLED", raising=False)
+    monkeypatch.delenv("JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", raising=False)
+    path, old = _config(tmp_path)
+    new = "models:\n  agentos: []\n# explicit\n"
+    result = _apply(tmp_path, path, old, new, [_ops_set("mdl_a", "sk-a")])
+    assert result["ok"] is True
+    assert "JIUWENSWARM_SECURITY_GATEWAY_ENABLED" not in os.environ
+    assert "JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR" not in os.environ
+    assert sg._VAULT is None
+    assert sg._VAULT_DIR == ""
+    with sg._open_vault_at(tmp_path / "vault") as vault:
+        assert (
+            sg.get_secret(
+                _ref("mdl_a"),
+                expected_model_id="mdl_a",
+                expected_api_base="http://base/v1",
+                vault=vault,
+            )
+            == "sk-a"
+        )
+
+
+def test_concurrent_different_vault_dirs_stay_isolated(tmp_path) -> None:
+    configs = {}
+    for name in ("a", "b"):
+        path, old = _config(
+            tmp_path / name,
+            text="models:\n  agentos: []\n",
+        )
+        configs[name] = (path, old)
+    barrier = threading.Barrier(2)
+    errors: list[BaseException] = []
+    results: dict[str, dict] = {}
+
+    def run(name: str) -> None:
+        path, old = configs[name]
+        try:
+            barrier.wait(timeout=5)
+            results[name] = sg.apply_model_config(
+                {
+                    "expected_config_sha256": _digest(old),
+                    "config_content": old + f"# {name}\n",
+                    "operations": [_ops_set(f"mdl_{name}", f"sk-{name}")],
+                },
+                config_path=path,
+                vault_dir=tmp_path / f"vault_{name}",
+            )
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(name,)) for name in ("a", "b")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15)
+    assert not errors
+    assert results["a"]["ok"] is True and results["b"]["ok"] is True
+    assert sg._VAULT is None and sg._VAULT_DIR == ""
+    with sg._open_vault_at(tmp_path / "vault_a") as vault_a:
+        assert sg.get_secret(_ref("mdl_a"), vault=vault_a) == "sk-a"
+        with pytest.raises(sg.SecretNotFoundError):
+            sg.get_secret(_ref("mdl_b"), vault=vault_a)
+    with sg._open_vault_at(tmp_path / "vault_b") as vault_b:
+        assert sg.get_secret(_ref("mdl_b"), vault=vault_b) == "sk-b"
+
+
+def test_enabled_explicit_false_rejects_writes_but_resolve_still_reads(tmp_path, monkeypatch) -> None:
+    path, old = _config(tmp_path)
+    new = "models:\n  agentos: []\n# enabled\n"
+    _apply(tmp_path, path, old, new, [_ops_set("mdl_a", "sk-a")])
+    monkeypatch.setenv("JIUWENSWARM_SECURITY_GATEWAY_ENABLED", "0")
+    before = path.read_text(encoding="utf-8")
+    with pytest.raises(sg.HelperError) as exc:
+        _apply(tmp_path, path, before, before + "# 2\n", [_ops_set("mdl_b", "sk-b")])
+    assert exc.value.code == "SECURITY_GATEWAY_DISABLED"
+    assert path.read_text(encoding="utf-8") == before
+    with pytest.raises(sg.SecretNotFoundError):
+        sg.get_secret(_ref("mdl_b"), expected_model_id="mdl_b", expected_api_base="http://base/v1")
+    resolved = sg.resolve_model_api_keys(
+        {
+            "items": [
+                {
+                    "reference": _ref("mdl_a"),
+                    "model_id": "mdl_a",
+                    "api_base": "http://base/v1",
+                }
+            ]
+        },
+        vault_dir=tmp_path / "vault",
+    )
+    assert resolved == {"ok": True, "secrets": ["sk-a"]}
+
+
+def test_cli_enabled_false_returns_structured_error(tmp_path, monkeypatch, capfd) -> None:
+    path, old = _config(tmp_path)
+    monkeypatch.setenv("JIUWENSWARM_SECURITY_GATEWAY_ENABLED", "0")
+    request = {
+        "expected_config_sha256": _digest(old),
+        "config_content": old + "# 2\n",
+        "operations": [_ops_set("mdl_a", "sk-super-secret")],
+    }
+    monkeypatch.setattr(
+        "sys.stdin",
+        type("In", (), {"buffer": io.BytesIO(json.dumps(request).encode())})(),
+    )
+    rc = sg.main(
+        [
+            "apply-model-api-keys",
+            "--config-path",
+            str(path),
+            "--vault-dir",
+            str(tmp_path / "vault"),
+        ]
+    )
+    captured = capfd.readouterr()
+    assert rc == 1
+    assert json.loads(captured.out)["error"]["code"] == "SECURITY_GATEWAY_DISABLED"
+    assert "sk-super-secret" not in captured.out + captured.err
+    assert path.read_text(encoding="utf-8") == old
+    assert not (tmp_path / "vault").exists()
+
+
+def test_write_without_fchmod_or_fchown_succeeds(tmp_path, monkeypatch) -> None:
+    path, old = _config(tmp_path)
+    new = "models:\n  agentos: []\n# no-fchmod\n"
+    monkeypatch.delattr(sg.os, "fchmod", raising=False)
+    monkeypatch.delattr(sg.os, "fchown", raising=False)
+    result = _apply(tmp_path, path, old, new, [_ops_set("mdl_a", "sk-a")])
+    assert result["ok"] is True
+    assert path.read_text(encoding="utf-8") == new
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_resolve_rejects_missing_fields_and_strict_binding_mismatch(tmp_path) -> None:
+    path, old = _config(tmp_path)
+    _apply(tmp_path, path, old, old + "# 1\n", [_ops_set("mdl_a", "sk-a")])
+    vault_dir = tmp_path / "vault"
+    with pytest.raises(sg.HelperError) as exc:
+        sg.resolve_model_api_keys(
+            {"items": [{"reference": _ref("mdl_a"), "api_base": "http://base/v1"}]},
+            vault_dir=vault_dir,
+        )
+    assert exc.value.code == "MODEL_ID_REQUIRED"
+    with pytest.raises(sg.HelperError) as exc:
+        sg.resolve_model_api_keys(
+            {"items": [{"reference": _ref("mdl_a"), "model_id": "mdl_a"}]},
+            vault_dir=vault_dir,
+        )
+    assert exc.value.code == "API_BASE_REQUIRED"
+    with pytest.raises(sg.HelperError) as exc:
+        sg.resolve_model_api_keys(
+            {
+                "items": [
+                    {
+                        "reference": _ref("mdl_a"),
+                        "model_id": "mdl_a",
+                        "api_base": "http://wrong/v1",
+                    }
+                ]
+            },
+            vault_dir=vault_dir,
+        )
+    assert exc.value.code == "SECRET_BINDING_MISMATCH"
+    with pytest.raises(sg.HelperError) as exc:
+        sg.resolve_model_api_keys(
+            {
+                "items": [
+                    {
+                        "reference": _ref("mdl_a"),
+                        "model_id": "mdl_other",
+                        "api_base": "http://base/v1",
+                    }
+                ]
+            },
+            vault_dir=vault_dir,
+        )
+    assert exc.value.code == "SECRET_BINDING_MISMATCH"
+
+
+def test_config_lock_timeout_and_unavailable_classification(tmp_path, monkeypatch) -> None:
+    import portalocker
+
+    path, old = _config(tmp_path)
+    lock_path = path.with_name("config.lock")
+    flags = portalocker.LockFlags.EXCLUSIVE | portalocker.LockFlags.NON_BLOCKING
+    held = portalocker.Lock(str(lock_path), timeout=0, flags=flags)
+    held.acquire()
+    try:
+        with pytest.raises(sg.HelperError) as exc:
+            sg.apply_model_config(
+                {
+                    "expected_config_sha256": _digest(old),
+                    "config_content": old + "# held\n",
+                    "operations": [_ops_set("mdl_a", "sk-a")],
+                },
+                config_path=path,
+                vault_dir=tmp_path / "vault",
+                lock_timeout=0.05,
+            )
+        assert exc.value.code == "CONFIG_LOCK_TIMEOUT"
+    finally:
+        held.release()
+    assert path.read_text(encoding="utf-8") == old
+
+    class _BoomLock:
+        def __init__(self, *args, **kwargs):
+            raise portalocker.exceptions.LockException("timeout-like message")
+
+    monkeypatch.setattr(portalocker, "Lock", _BoomLock)
+    with pytest.raises(sg.HelperError) as exc:
+        sg.apply_model_config(
+            {
+                "expected_config_sha256": _digest(old),
+                "config_content": old + "# boom\n",
+                "operations": [_ops_set("mdl_a", "sk-a")],
+            },
+            config_path=path,
+            vault_dir=tmp_path / "vault",
+            lock_timeout=0.05,
+        )
+    assert exc.value.code == "CONFIG_LOCK_UNAVAILABLE"
+
+
+def test_multimodal_recovery_failure_refuses_write(tmp_path) -> None:
+    path, old = _config(tmp_path)
+    journal = path.with_name(".multimodal-transaction.json")
+    journal.write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(sg.HelperError) as exc:
+        _apply(tmp_path, path, old, old + "# 2\n", [_ops_set("mdl_a", "sk-a")])
+    assert exc.value.code == "MM_RECOVERY_REQUIRED"
+    assert path.read_text(encoding="utf-8") == old
+    assert journal.exists()
+    with pytest.raises(sg.SecretNotFoundError):
+        sg.get_secret(_ref("mdl_a"))
+
+
+def test_symlink_config_is_rejected_before_vault_mutation(tmp_path) -> None:
+    target, old = _config(tmp_path)
+    link = target.with_name("linked.yaml")
+    link.symlink_to(target)
+    with pytest.raises(sg.HelperError) as exc:
+        sg.apply_model_config(
+            {
+                "expected_config_sha256": _digest(old),
+                "config_content": old + "# via-link\n",
+                "operations": [_ops_set("mdl_a", "sk-a")],
+            },
+            config_path=link,
+            vault_dir=tmp_path / "vault",
+        )
+    assert exc.value.code == "CONFIG_SYMLINK"
+    assert target.read_text(encoding="utf-8") == old
+    with pytest.raises(sg.SecretNotFoundError):
+        sg.get_secret(_ref("mdl_a"))
+
+
+def test_explicit_vault_keeps_other_directory_global_handle_open(tmp_path) -> None:
+    # Fixture env points the process-wide handle at tmp_path/vault.
+    global_ref = sg.put_secret(
+        sg.record_id_for_model_api_key("mdl_global"),
+        "sk-global",
+        meta={"model_id": "mdl_global", "api_base_hash": sg.api_base_hash("http://g/v1")},
+    )
+    global_handle = sg._VAULT
+    assert global_handle is not None
+    other_config = tmp_path / "other" / "config" / "config.yaml"
+    other_config.parent.mkdir(parents=True)
+    other_text = "models:\n  agentos: []\n"
+    other_config.write_text(other_text, encoding="utf-8")
+    result = sg.apply_model_config(
+        {
+            "expected_config_sha256": _digest(other_text),
+            "config_content": other_text + "# other\n",
+            "operations": [_ops_set("mdl_other", "sk-other")],
+        },
+        config_path=other_config,
+        vault_dir=tmp_path / "other" / "vault",
+    )
+    assert result["ok"] is True
+    assert sg._VAULT is global_handle
+    assert (
+        sg.get_secret(
+            global_ref,
+            expected_model_id="mdl_global",
+            expected_api_base="http://g/v1",
+        )
+        == "sk-global"
+    )
+    with pytest.raises(sg.SecretNotFoundError):
+        sg.get_secret(
+            _ref("mdl_other"),
+            expected_model_id="mdl_other",
+            expected_api_base="http://base/v1",
+        )
+
+
+def test_pinned_cached_handle_survives_global_directory_switch(
+    tmp_path, monkeypatch
+) -> None:
+    reference = sg.put_secret(
+        sg.record_id_for_model_api_key("mdl_pin"),
+        "sk-pin",
+        meta={
+            "model_id": "mdl_pin",
+            "api_base_hash": sg.api_base_hash("http://pin/v1"),
+        },
+    )
+    old_handle = sg._VAULT
+    assert old_handle is not None
+    with sg._open_vault_at(tmp_path / "vault") as pinned:
+        assert pinned is old_handle
+        assert sg._VAULT_PINS[id(pinned)] == 1
+        monkeypatch.setenv(
+            "JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", str(tmp_path / "vault2")
+        )
+        new_handle = sg._open_vault(force=True)
+        assert new_handle is not None and new_handle is not pinned
+        assert sg._VAULT is new_handle
+        assert id(pinned) in sg._VAULT_RETIRED
+        assert sg.get_secret(reference, vault=pinned) == "sk-pin"
+        assert (
+            sg._secret_reference_meta(reference, vault=pinned).get("model_id")
+            == "mdl_pin"
+        )
+    assert id(pinned) not in sg._VAULT_RETIRED
+    assert sg._VAULT_PINS == {}
