@@ -3266,6 +3266,32 @@ class TestListShowAndFileRead:
         assert binary["content"] is None
         assert binary["download_url"].startswith("/file-api/download?")
 
+    def test_file_read_redacts_legacy_encoded_text_and_rejects_undecodable_text(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, extension_workspace: Path
+    ) -> None:
+        point_resources_shelf(monkeypatch, tmp_path, experts=["preset"])
+        pkg = seed_package(extension_workspace, AGENT_TEMPLATES, "alpha")
+        text = "api_key = sk-legacy-secret\nname = 演示"
+        (pkg / "gbk.conf").write_bytes(text.encode("gbk"))
+        (pkg / "utf16.conf").write_bytes(text.encode("utf-16"))
+        (pkg / "utf16le.conf").write_bytes(text.encode("utf-16-le"))
+        (pkg / "unknown.conf").write_bytes(b"api_key = sk-secret\n\xff")
+
+        for rel in ("gbk.conf", "utf16.conf", "utf16le.conf"):
+            result = catalog.read_agent_template_file("alpha", rel)
+            assert result["content"] is None
+            assert result["download_url"].startswith(
+                "data:text/plain;charset=utf-8;base64,"
+            )
+            decoded = base64.b64decode(
+                result["download_url"].split(",", 1)[1]
+            ).decode("utf-8")
+            assert "sk-legacy-secret" not in decoded
+            assert "name = 演示" in decoded
+
+        with pytest.raises(ValueError, match="unsupported text encoding"):
+            catalog.read_agent_template_file("alpha", "unknown.conf")
+
 
 class TestUpdateAndDeleteAgentTemplate:
     """Update / delete semantics for user-created (local) expert packages.
