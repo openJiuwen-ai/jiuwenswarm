@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -167,13 +168,11 @@ def _write_config_atomic(
         os.replace(tmp_path, config_path)
         tmp_path = ""
         if os.name == "posix":
-            dir_fd = os.open(parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            dir_fd = os.open(parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0), 0o700)
             try:
                 os.fsync(dir_fd)
             finally:
                 os.close(dir_fd)
-    except HelperError:
-        raise
     except OSError as exc:
         raise HelperError(
             "CONFIG_WRITE_FAILED", f"cannot publish config: {type(exc).__name__}"
@@ -227,7 +226,7 @@ def _reference_record_id(reference: Any) -> str:
 
 
 def _binding_meta(model_id: str, api_base: str, field_path: str) -> dict[str, Any]:
-    return sg._binding_meta(model_id, "", str(api_base or ""), str(field_path or ""))
+    return sg.binding_meta(model_id, "", str(api_base or ""), str(field_path or ""))
 
 
 def _snapshot_record(record_id: str) -> tuple[str, dict[str, Any]] | None:
@@ -240,7 +239,7 @@ def _snapshot_record(record_id: str) -> tuple[str, dict[str, Any]] | None:
         raise HelperError(
             "VAULT_UNAVAILABLE", f"cannot read vault record: {type(exc).__name__}"
         ) from exc
-    meta = sg._secret_reference_meta(reference)
+    meta = sg.secret_reference_meta(reference)
     return secret, meta if isinstance(meta, dict) else {}
 
 
@@ -391,7 +390,7 @@ def apply_model_config(
 
     with _vault_environment(str(vault_dir)):
         # Force a fresh handle for this explicit directory within the helper.
-        vault = sg._open_vault(force=True)
+        vault = sg.open_vault(force=True)
         if vault is None:
             raise HelperError("VAULT_UNAVAILABLE", "security-gateway vault is unavailable")
         with _config_write_lock(config, timeout=lock_timeout):
@@ -445,7 +444,7 @@ def resolve_model_api_keys(
         raise HelperError("INVALID_REQUEST", "items must be a bounded list")
     secrets: list[str] = []
     with _vault_environment(str(vault_dir)):
-        if sg._open_vault(force=True) is None:
+        if sg.open_vault(force=True) is None:
             raise HelperError("VAULT_UNAVAILABLE", "security-gateway vault is unavailable")
         for item in items:
             if not isinstance(item, dict):
@@ -477,7 +476,7 @@ def resolve_model_api_keys(
 
 def read_request_from_stdin() -> dict[str, Any]:
     try:
-        raw = __import__("sys").stdin.buffer.read(_MAX_REQUEST_BYTES + 1)
+        raw = sys.stdin.buffer.read(_MAX_REQUEST_BYTES + 1)
     except Exception as exc:  # noqa: BLE001
         raise HelperError("INVALID_REQUEST", "cannot read stdin") from exc
     if len(raw) > _MAX_REQUEST_BYTES:

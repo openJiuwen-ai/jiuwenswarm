@@ -168,6 +168,11 @@ def _binding_meta(model_id: str, media_section: str, api_base: str, field_path: 
     return meta
 
 
+def binding_meta(model_id: str, media_section: str, api_base: str, field_path: str) -> dict[str, Any]:
+    """Public binding metadata helper for external config writers."""
+    return _binding_meta(model_id, media_section, api_base, field_path)
+
+
 def _decrypt_legacy_for_migration(value: str) -> str:
     """Decrypt a legacy ciphertext with the old provider before vault storage.
 
@@ -337,6 +342,11 @@ def _open_vault(*, force: bool = False) -> Any | None:
         return vault
 
 
+def open_vault(*, force: bool = False) -> Any | None:
+    """Public vault opener for explicit-directory config helpers."""
+    return _open_vault(force=force)
+
+
 def reset_security_gateway_for_tests() -> None:
     """Close and forget the process-wide vault (unit tests only)."""
     global _VAULT, _VAULT_DIR, _PROVIDER, _SCHEMA
@@ -373,6 +383,11 @@ def _secret_reference_meta(reference: str) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - callers already validated the reference
         return {}
     return _record_meta(record)
+
+
+def secret_reference_meta(reference: str) -> dict[str, Any]:
+    """Public metadata reader for a secret reference."""
+    return _secret_reference_meta(reference)
 
 
 def get_secret(
