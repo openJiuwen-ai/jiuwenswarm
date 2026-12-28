@@ -147,6 +147,11 @@ _COMMON_TOOL_NAMES: tuple[str, ...] = (
     registry.XIAOYI_PHONE,
     registry.CRON_TOOLS,
     registry.SEND_FILE,
+    # Shared office document readers, archive tools and diff_files, plus the
+    # enterprise AGENT_EXTRA_TOOLS extensions: leader and teammate both get them
+    # (parity with single-agent work mode).
+    registry.DOCUMENT_TOOLS,
+    registry.AGENT_EXTRA_TOOLS,
 )
 
 # Parameterless code-profile rails (the code variant of the common rails plus
@@ -205,6 +210,10 @@ _CODE_TOOL_NAMES: tuple[str, ...] = (
     registry.CODE_EXTRA_TOOLS,
     registry.CRON_TOOLS,
     registry.SEND_FILE,
+    # Shared office document readers, archive tools and diff_files, plus the
+    # enterprise AGENT_EXTRA_TOOLS extensions (same as _COMMON_TOOL_NAMES).
+    registry.DOCUMENT_TOOLS,
+    registry.AGENT_EXTRA_TOOLS,
 )
 
 # Rails a scheduled-dispatch reviewer keeps from the teammate's set, per profile.
