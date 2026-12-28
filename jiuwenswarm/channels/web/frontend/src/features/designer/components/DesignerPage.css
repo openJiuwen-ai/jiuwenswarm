@@ -1220,6 +1220,11 @@
   background: var(--color-action-secondary);
 }
 
+/* A theme may give the menu the highlight colour, so the keyboard choice also has an inner ring. */
+.designer-chat-panel__at-menu button.is-active {
+  box-shadow: inset 0 0 0 1px var(--color-border-focus);
+}
+
 .designer-chat-panel__at-thumb {
   display: inline-flex;
   flex: none;

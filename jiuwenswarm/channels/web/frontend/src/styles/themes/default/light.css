@@ -61,6 +61,7 @@
   --color-text-disabled: #c2c2c2;
   --color-text-disabled-rgb: 194, 194, 194;
   --color-text-suggestion-label: #282828;
+  --color-text-popover: var(--color-text-primary);
   --color-text-inverse: #ffffff;
   --color-text-inverse-rgb: 255, 255, 255;
   --color-text-link: #0067d1;

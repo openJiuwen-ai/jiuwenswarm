@@ -18,7 +18,8 @@ export type WebUIWelcomeMode = (typeof WELCOME_MODES)[number];
 
 /**
  * Variables a package may set directly (Gateway S_08 §2.2): decorative highlights, the sidebar surfaces, hover
- * surfaces of the navigation, and the conversation's bubbles and text. Other text and surfaces stay host-owned.
+ * surfaces of the navigation, the popups' surface (color only, popups are always opaque), and the conversation's
+ * bubbles and text. Other text and surfaces stay host-owned.
  */
 export const APPEARANCE_TOKEN_NAMES: readonly string[] = [
   '--color-scrollbar-thumb',
@@ -32,6 +33,7 @@ export const APPEARANCE_TOKEN_NAMES: readonly string[] = [
   '--color-sidebar-surface',
   '--color-settings-nav-surface',
   '--color-surface-floating',
+  '--color-surface-popover',
   '--color-sidebar-action-hover',
   '--color-conversation-active-hover-surface',
   '--color-icon-btn-hover-surface',
