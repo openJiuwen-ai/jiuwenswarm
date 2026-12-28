@@ -321,6 +321,118 @@ async def test_read_pdf_relative_path_fails_without_runtime_workspace() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "mangled_url"),
+    [
+        (
+            "https://example.invalid/papers/2601.01234",
+            "https:/example.invalid/papers/2601.01234",
+        ),
+        (
+            "ftp://example.invalid/papers/2601.01234",
+            "ftp:/example.invalid/papers/2601.01234",
+        ),
+    ],
+)
+async def test_read_pdf_rejects_url_before_path_resolution(
+    url: str,
+    mangled_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(
+        "openjiuwen.core.sys_operation.cwd.get_workspace",
+        lambda: str(workspace),
+    )
+
+    result = await read_pdf.invoke({"pdf_path": url})
+
+    assert result.startswith("[ERROR]")
+    assert "URL" in result
+    assert "only reads local files that already exist" in result
+    assert "does not download" in result
+    assert "local copy" in result
+    assert "Do not guess a filename" in result
+    # The URL must never be anchored to the workspace and reported as a path.
+    assert str(workspace) not in result
+    assert mangled_url not in result
+    assert str((workspace / url).resolve()) not in result
+
+
+@pytest.mark.asyncio
+async def test_read_pdf_missing_relative_path_names_workspace_and_local_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(
+        "openjiuwen.core.sys_operation.cwd.get_workspace",
+        lambda: str(workspace),
+    )
+
+    result = await read_pdf.invoke({"pdf_path": "docs/missing.pdf"})
+
+    assert result.startswith("[ERROR]")
+    assert str(workspace) in result
+    assert "only reads local files that already exist" in result
+    assert "cannot find a file by its name" in result
+    assert "download" in result.lower()
+    assert "attachment" in result.lower()
+    assert "directory listing" in result.lower()
+    assert "list the directory" in result.lower()
+    assert "Guessing other filenames will not help" in result
+
+
+@pytest.mark.asyncio
+async def test_read_pdf_missing_absolute_path_does_not_claim_workspace_resolution(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    missing = tmp_path / "elsewhere" / "missing.pdf"
+    monkeypatch.setattr(
+        "openjiuwen.core.sys_operation.cwd.get_workspace",
+        lambda: str(workspace),
+    )
+
+    result = await read_pdf.invoke({"pdf_path": str(missing)})
+
+    assert result.startswith("[ERROR]")
+    assert str(missing) in result
+    assert str(workspace) not in result
+    assert "workspace" not in result.lower()
+    assert "only reads local files that already exist" in result
+    assert "Guessing other filenames will not help" in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relative_path", ["example.com/a.pdf", "notes:2026.pdf"])
+async def test_read_pdf_non_url_relative_paths_still_anchor_to_workspace(
+    relative_path: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(
+        "openjiuwen.core.sys_operation.cwd.get_workspace",
+        lambda: str(workspace),
+    )
+
+    result = await read_pdf.invoke({"pdf_path": relative_path})
+
+    assert result.startswith("[ERROR]")
+    assert "URL" not in result
+    assert str(workspace) in result
+    assert "only reads local files that already exist" in result
+    assert str((Path(workspace) / relative_path).resolve()) in result
+
+
+@pytest.mark.asyncio
 async def test_read_pdf_error_paths(tmp_path: Path):
     result = await read_pdf.invoke({"pdf_path": str(tmp_path / "missing.pdf")})
     assert result.startswith("[ERROR]")
