@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import { systemPluginApi, type SystemPluginConflict } from '../../services/extensionsV2Api';
 import { useSystemPluginStore } from '../../stores/systemPluginStore';
+import { CycleResolution } from './CycleResolution';
 import './SystemPluginConflictModal.css';
 
 const requiredDialogProps: DialogHTMLAttributes<HTMLDialogElement> = {
@@ -57,6 +58,7 @@ export function SystemPluginConflictModal({ isConnected }: Props) {
   const busy = activeAction !== null;
   const [error, setError] = useState('');
   const optionRef = useRef<HTMLInputElement>(null);
+  const cycleConfirmRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const mountedRef = useRef(false);
   const busyRef = useRef(false);
@@ -131,6 +133,8 @@ export function SystemPluginConflictModal({ isConnected }: Props) {
     setError('');
     if (!issue) return;
     optionRef.current?.focus();
+    // Never put the keyboard on an irreversible uninstall when a new group appears.
+    cycleConfirmRef.current?.focus({ preventScroll: true });
   }, [issue?.id, optionKey]);
 
   if (!issue) return null;
@@ -139,8 +143,9 @@ export function SystemPluginConflictModal({ isConnected }: Props) {
   const nameOf = (id: string) => (issue.package_names && Object.hasOwn(issue.package_names, id)
     ? issue.package_names[id] : '') || id;
 
-  const resolve = async (action: 'disable' | 'uninstall') => {
-    if (!issue.options.includes(selected) || busyRef.current || !isConnected) return;
+  const resolve = async (action: 'disable' | 'uninstall', uninstall?: string[]) => {
+    if (busyRef.current || !isConnected) return;
+    if (!issue.cycle && !issue.options.includes(selected)) return;
     busyRef.current = true;
     const generation = generationRef.current;
     const request = ++requestRef.current;
@@ -149,7 +154,7 @@ export function SystemPluginConflictModal({ isConnected }: Props) {
     setActiveAction(action);
     setError('');
     try {
-      await systemPluginApi.resolveConflict(issue.id, selected, locale, action);
+      await systemPluginApi.resolveConflict(issue.id, uninstall ?? selected, locale, action);
       const snapshot = await systemPluginApi.conflicts(locale);
       if (isCurrent()) setIssues(snapshot);
     } catch {
@@ -166,20 +171,16 @@ export function SystemPluginConflictModal({ isConnected }: Props) {
     }
   };
 
-  return createPortal(
-    <dialog ref={dialogRef} className="system-conflict-overlay"
-      data-testid="connector-market-conflict-overlay" aria-modal="true"
-      aria-labelledby="system-conflict-title" aria-describedby="system-conflict-reason"
-      {...requiredDialogProps}>
-      <section className="system-conflict-dialog" data-testid="connector-market-conflict-dialog">
-        <div className="system-conflict-heading">
-          <span className="system-conflict-mark" aria-hidden="true">!</span>
-          <div>
-            <div className="system-conflict-kicker" data-testid="connector-market-conflict-status">{t('connectorMarket.systemPlugin.conflictStatus')}</div>
-            <h2 id="system-conflict-title" data-testid="connector-market-conflict-title">{t('connectorMarket.systemPlugin.conflictTitle')}</h2>
-          </div>
-        </div>
-        <p id="system-conflict-reason" className="system-conflict-reason" data-testid="connector-market-conflict-reason">{issue.message}</p>
+  const renderResolution = () => {
+    if (issue.cycle) {
+      return (
+        <CycleResolution key={`${issue.id}\0${optionKey}`} issue={issue} cycle={issue.cycle} error={error}
+          connected={isConnected} busy={busy} confirmRef={cycleConfirmRef}
+          onResolve={(ids) => void resolve(ids.length ? 'uninstall' : 'disable', ids)} />
+      );
+    }
+    return (
+      <>
         <div className="system-conflict-section-label" data-testid="connector-market-conflict-involved-label">
           {t('connectorMarket.systemPlugin.conflictInvolved')}
         </div>
@@ -245,6 +246,33 @@ export function SystemPluginConflictModal({ isConnected }: Props) {
               : t('connectorMarket.systemPlugin.conflictConfirm')}
           </button>
         </div>
+      </>
+    );
+  };
+
+  return createPortal(
+    <dialog ref={dialogRef} className="system-conflict-overlay"
+      data-testid="connector-market-conflict-overlay" aria-modal="true"
+      aria-labelledby="system-conflict-title" aria-describedby="system-conflict-reason"
+      {...requiredDialogProps}>
+      <section className={issue.cycle ? 'system-conflict-dialog system-cycle-dialog' : 'system-conflict-dialog'}
+        data-testid="connector-market-conflict-dialog">
+        <div className="system-conflict-heading">
+          <span className="system-conflict-mark" aria-hidden="true">!</span>
+          <div>
+            <div className="system-conflict-kicker" data-testid="connector-market-conflict-status">
+              {t('connectorMarket.systemPlugin.conflictStatus')}
+            </div>
+            <h2 id="system-conflict-title" data-testid="connector-market-conflict-title">
+              {issue.cycle ? t('connectorMarket.systemPlugin.cycleTitle')
+                : t('connectorMarket.systemPlugin.conflictTitle')}
+            </h2>
+          </div>
+        </div>
+        <p id="system-conflict-reason" className="system-conflict-reason" data-testid="connector-market-conflict-reason">
+          {issue.message}
+        </p>
+        {renderResolution()}
       </section>
     </dialog>,
     document.body,

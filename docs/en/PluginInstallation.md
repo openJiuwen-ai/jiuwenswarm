@@ -15,9 +15,18 @@ Pass the plugin ZIP for a standalone backend or WebUI plugin. For a bundle, pass
 
 A `verification_status` of `SUCCESS` confirms that the host activated the requested version. Check the page separately to verify the UI. If installation reports a conflict, resolve it on the System Plugins page before trying again.
 
-## Uploading a disabled system plugin
+## Resolving a system plugin dependency cycle
 
-A system plugin with `enable=false` in its manifest stays off after upload. You will only see “Enable multiple system plugins” when you turn it on and another system plugin is already enabled. The same rule applies to bundles with all members turned off. Uploading a plugin that starts enabled still prompts for confirmation if another system plugin is already enabled.
+New system plugins start enabled by default. The workspace stores each switch in the installation record. Changing the legacy `enable` field in a ZIP file does not change an installed plugin's switch.
+
+If a chart needs a statistics plugin that also needs the chart, changing the order cannot help. Use versions that fix the dependency cycle.
+
+- When both plugins try to start, the dialog shows the cycle and lists other affected plugins separately. The disable button shows how many plugins will be turned off together. Their files stay installed.
+- If both are off and you try to enable the chart, the dialog shows both plugins. You can keep the chart off or uninstall it. The statistics plugin stays off.
+- To remove selected versions, choose **Select to uninstall**, check the items and confirm. Other affected plugins are disabled. Selecting a bundle member removes the entire bundle version shown. For a pending upload, this cancels installation of that version.
+- If you disable or uninstall a conflicting Gateway plugin version, an older version that is already running keeps running. An older version on standby stays off.
+
+The dialog returns when you reopen the page until the conflict is resolved.
 
 ## Creating, editing or porting a system plugin
 
