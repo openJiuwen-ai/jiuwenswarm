@@ -209,6 +209,33 @@ def test_custom_agent_wildcard_honors_disallowed_tools():
     assert sorted(tool.name for tool in spec.tools) == ["glob", "ls", "read_file"]
 
 
+def test_custom_agent_disallowed_tools_survive_user_hook_propagation():
+    from types import SimpleNamespace
+
+    from jiuwenswarm.common.hooks_config import HooksConfig, HookMatcher
+    from jiuwenswarm.server.hooks.user_hook_rail import UserHookRail
+
+    spec = _agent_def_to_subagent_config(
+        _agent_definition("reviewer", tools=["*"], disallowed_tools=["Bash", "Grep"]),
+        MagicMock(),
+        "/tmp/workspace",
+    )
+    parent = SimpleNamespace(deep_config=SimpleNamespace(subagents=[spec]))
+    hook_rail = UserHookRail(
+        HooksConfig(events={"PreToolUse": [HookMatcher(matcher="bash", hooks=[{"command": "true"}])]}),
+    )
+
+    # Configuring user hooks clones each spec to attach an inherited fork;
+    # the definition's exclusions must follow the cloned spec.
+    hook_rail._propagate_hooks(parent)
+    propagated = parent.deep_config.subagents[0]
+    assert propagated is not spec
+
+    resolve_custom_subagent_tools(_parent_with_cards(_tool_cards()), propagated)
+
+    assert sorted(tool.name for tool in propagated.tools) == ["glob", "ls", "read_file"]
+
+
 def test_resolution_is_idempotent_for_already_resolved_tools():
     spec = _spec_with_tools(["Read"])
     parent = _parent_with_cards(_tool_cards())

@@ -18,6 +18,7 @@ its library meaning (no explicit tools), so built-in subagents are untouched.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,22 @@ def set_custom_subagent_disallowed_tools(spec: Any, disallowed_tools: list[str] 
     if not disallowed_tools:
         return
     setattr(spec, _DISALLOWED_TOOLS_ATTR, list(disallowed_tools))
+
+
+def clone_subagent_spec(spec: Any, **changes: Any) -> Any:
+    """Clone a SubAgentConfig while keeping custom-subagent tool exclusions.
+
+    ``dataclasses.replace`` copies declared fields only, so host code that
+    re-creates a spec (for example to attach inherited user hooks) must clone
+    through this helper; otherwise the exclusions attached by
+    ``set_custom_subagent_disallowed_tools`` are dropped and wildcard tools
+    resolve without them.
+    """
+    cloned = replace(spec, **changes)
+    disallowed = getattr(spec, _DISALLOWED_TOOLS_ATTR, None)
+    if disallowed:
+        setattr(cloned, _DISALLOWED_TOOLS_ATTR, list(disallowed))
+    return cloned
 
 
 def resolve_custom_subagent_tools(parent_agent: Any, spec: Any) -> None:
@@ -116,6 +133,7 @@ def install_custom_subagent_tools_hook() -> None:
 
 
 __all__ = [
+    "clone_subagent_spec",
     "install_custom_subagent_tools_hook",
     "resolve_custom_subagent_tools",
     "set_custom_subagent_disallowed_tools",
