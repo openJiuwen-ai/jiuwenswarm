@@ -133,7 +133,7 @@ export function DesignerMaterialViewer({
                 : 'designer-material-viewer__body'
             }
           >
-            {kind === 'image' && previewSrc ? (
+            {previewGate.pending ? null : kind === 'image' && previewSrc ? (
               <img src={previewSrc} alt={current.label} />
             ) : kind === 'video' && previewSrc ? (
               <video key={current.uri} src={previewSrc} controls playsInline autoPlay />

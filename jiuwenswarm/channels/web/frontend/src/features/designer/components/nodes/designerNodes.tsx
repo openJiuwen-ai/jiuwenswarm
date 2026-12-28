@@ -470,10 +470,13 @@ export function DesignerMediaNode({ id, data, selected }: NodeProps<DesignerFlow
     mediaVersion,
   );
   // Native preview links only carry the login cookie; hold them until the
-  // credentialed handshake has refreshed it.
+  // credentialed handshake has refreshed it. ``hasPreview`` keeps its original
+  // meaning (a preview URL exists) so an existing output never falls back to
+  // the placeholder nor rewrites its layout while the handshake is pending.
   const previewGate = useUserPlaneResourceGate(previewSrc || undefined);
   const gatedPreviewSrc = previewGate.src || '';
-  const hasPreview = Boolean(previewSrc) && !previewGate.pending;
+  const hasPreview = Boolean(previewSrc);
+  const waitingPreview = hasPreview && !gatedPreviewSrc;
   const applyRatio = useFitMediaNodeSize(id, nodeType, nodeData.config || {}, hasPreview);
   const [resolutionLabel, setResolutionLabel] = useState<string | null>(null);
 
@@ -484,7 +487,9 @@ export function DesignerMediaNode({ id, data, selected }: NodeProps<DesignerFlow
   }, [hasPreview, nodeType, previewSrc]);
 
   let inner: ReactNode = <PlaceholderBody nodeType={nodeType} />;
-  if (hasPreview && nodeType === DESIGNER_NODE_TYPE_IMAGE) {
+  if (waitingPreview) {
+    inner = <div className="designer-node__media-preview" aria-busy={previewGate.pending || undefined} />;
+  } else if (hasPreview && nodeType === DESIGNER_NODE_TYPE_IMAGE) {
     inner = (
       <img
         className="designer-node__media-preview"
