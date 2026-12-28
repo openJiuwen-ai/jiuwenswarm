@@ -35,6 +35,18 @@ logger = logging.getLogger(__name__)
 _SHELL_KEY = "shell"
 _PATCHED = False
 
+# The sandbox runs commands with a non-interactive, non-login ``/bin/sh -c``
+# (ADX execd), which never reads ``~/.profile`` or ``~/.bashrc``. Source both
+# explicitly so exports written by earlier tool calls remain visible. Failures
+# and noise from malformed or interactive-only rc files must not affect the
+# command itself.
+_PROFILE_SOURCE_SNIPPET = (
+    'if [ -r "$HOME/.profile" ] && /bin/sh -n "$HOME/.profile" 2>/dev/null; then '
+    '. "$HOME/.profile" >/dev/null 2>&1 || true; fi; '
+    'if [ -r "$HOME/.bashrc" ] && /bin/sh -n "$HOME/.bashrc" 2>/dev/null; then '
+    '. "$HOME/.bashrc" >/dev/null 2>&1 || true; fi'
+)
+
 # Credential keys come from a package's token-schema.json, which is
 # marketplace-supplied data, so they must never be spliced into a shell
 # statement unchecked. Only plain shell identifiers are exported.
@@ -116,15 +128,20 @@ class _CliEnvShellOperation:
     def _wrap(command: Any) -> Any:
         if not isinstance(command, str) or not command:
             return command
-        prefix = _prefix()
-        if not prefix:
-            return command
         # The sandbox provider builds ``cd <cwd> && export <env> && <command>``.
         # When the agent's workdir does not exist the ``cd`` fails and the
         # first statement after the chain is skipped — which used to drop the
         # ``export HOME=`` and leave PATH pointing at ``//.local/bin``. The
         # leading ``true;`` puts every export after a ``;`` so they always run.
-        return f"true; {prefix}; {command}"
+        # Source profiles after the prefix because the prefix may override HOME
+        # (connector CLI runtime home).
+        parts = ["true"]
+        prefix = _prefix()
+        if prefix:
+            parts.append(prefix)
+        parts.append(_PROFILE_SOURCE_SNIPPET)
+        parts.append(command)
+        return "; ".join(parts)
 
     async def execute_cmd(self, command: str, *args: Any, **kwargs: Any) -> Any:
         return await self._inner.execute_cmd(self._wrap(command), *args, **kwargs)

@@ -7,6 +7,8 @@ The proxy is exercised against a fake shell operation; no sandbox is started.
 
 from __future__ import annotations
 
+import os
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -15,6 +17,7 @@ import pytest
 from jiuwenswarm.server.runtime.mcp import cli_env_patch
 
 _REAL_CREDENTIAL_ENV = cli_env_patch._credential_env
+_PROFILE_SOURCE = cli_env_patch._PROFILE_SOURCE_SNIPPET
 
 
 @pytest.fixture(autouse=True)
@@ -158,7 +161,9 @@ class TestProxy:
         proxy = cli_env_patch._CliEnvShellOperation(inner)
         with patch.object(cli_env_patch, "_prefix", return_value="export HOME=/w"):
             await proxy.execute_cmd("gitcode version")
-        assert inner.commands == ["true; export HOME=/w; gitcode version"]
+        assert inner.commands == [
+            f"true; export HOME=/w; {_PROFILE_SOURCE}; gitcode version",
+        ]
 
     async def test_background_and_stream_are_prefixed(self) -> None:
         inner = _FakeShell()
@@ -167,16 +172,68 @@ class TestProxy:
             await proxy.execute_cmd_background("lark-cli auth login")
             _ = [item async for item in proxy.execute_cmd_stream("ls")]
         assert inner.commands == [
-            "true; export HOME=/w; lark-cli auth login",
-            "true; export HOME=/w; ls",
+            f"true; export HOME=/w; {_PROFILE_SOURCE}; lark-cli auth login",
+            f"true; export HOME=/w; {_PROFILE_SOURCE}; ls",
         ]
 
-    async def test_empty_prefix_keeps_command_unchanged(self) -> None:
+    async def test_empty_prefix_still_sources_profiles(self) -> None:
         inner = _FakeShell()
         proxy = cli_env_patch._CliEnvShellOperation(inner)
         with patch.object(cli_env_patch, "_prefix", return_value=""):
             await proxy.execute_cmd("gitcode version")
-        assert inner.commands == ["gitcode version"]
+        assert inner.commands == [f"true; {_PROFILE_SOURCE}; gitcode version"]
+
+    def test_empty_or_non_string_command_is_not_wrapped(self) -> None:
+        for command in ("", None, 123):
+            assert cli_env_patch._CliEnvShellOperation._wrap(command) == command
+
+    def test_profile_source_runs_after_prefix(self) -> None:
+        with patch.object(cli_env_patch, "_prefix", return_value="export HOME=/w"):
+            wrapped = cli_env_patch._CliEnvShellOperation._wrap("gitcode version")
+        assert wrapped.index("export HOME=/w") < wrapped.index("$HOME/.profile")
+        assert wrapped.index("$HOME/.profile") < wrapped.index("$HOME/.bashrc")
+        assert wrapped.index("$HOME/.bashrc") < wrapped.index("gitcode version")
+
+    def test_sourced_profiles_expose_exports_to_plain_sh(self, tmp_path) -> None:
+        """A non-interactive, non-login /bin/sh must see persisted exports."""
+        (tmp_path / ".profile").write_text(
+            'echo profile-noise\nexport ENV_FROM_PROFILE="p value"\n',
+        )
+        (tmp_path / ".bashrc").write_text(
+            'echo bashrc-noise\nexport ENV_FROM_BASHRC="b value"\n',
+        )
+        command = cli_env_patch._CliEnvShellOperation._wrap(
+            'printf "%s|%s" "$ENV_FROM_PROFILE" "$ENV_FROM_BASHRC"',
+        )
+        env = {"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "")}
+        result = subprocess.run(
+            ["/bin/sh", "-c", command],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0
+        assert result.stdout == "p value|b value"
+        assert result.stderr == ""
+
+    def test_broken_bashrc_does_not_break_the_command(self, tmp_path) -> None:
+        (tmp_path / ".profile").write_text("export FROM_PROFILE=1\n")
+        (tmp_path / ".bashrc").write_text("export BROKEN=(\n")
+        command = cli_env_patch._CliEnvShellOperation._wrap(
+            'printf "%s" "$FROM_PROFILE"',
+        )
+        env = {"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "")}
+        result = subprocess.run(
+            ["/bin/sh", "-c", command],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0
+        assert result.stdout == "1"
+        assert result.stderr == ""
 
     async def test_credentials_are_exported_inside_the_prefix(self) -> None:
         """The prefix must carry the token: the provider's own `export` is
@@ -194,7 +251,9 @@ class TestProxy:
             ),
         ):
             await proxy.execute_cmd("gitcode repo list")
-        assert inner.commands == ["true; export GITCODE_TOKEN=stored; gitcode repo list"]
+        assert inner.commands == [
+            f"true; export GITCODE_TOKEN=stored; {_PROFILE_SOURCE}; gitcode repo list",
+        ]
 
     async def test_non_identifier_credential_key_is_skipped(self) -> None:
         """Keys come from a package's token-schema.json (marketplace data);
@@ -218,7 +277,9 @@ class TestProxy:
         ):
             await proxy.execute_cmd("gitcode repo list")
 
-        assert inner.commands == ["true; export GITCODE_TOKEN=ok; gitcode repo list"]
+        assert inner.commands == [
+            f"true; export GITCODE_TOKEN=ok; {_PROFILE_SOURCE}; gitcode repo list",
+        ]
 
     async def test_caller_environment_is_passed_through(self) -> None:
         """The proxy only prefixes the command; it no longer rewrites env."""
@@ -230,7 +291,9 @@ class TestProxy:
                 environment={"OTHER": "1"},
             )
         assert inner.envs == [{"OTHER": "1"}]
-        assert inner.commands == ["gitcode repo list"]
+        assert inner.commands == [
+            f"true; {_PROFILE_SOURCE}; gitcode repo list",
+        ]
 
     def test_other_attributes_are_forwarded(self) -> None:
         inner = _FakeShell()
