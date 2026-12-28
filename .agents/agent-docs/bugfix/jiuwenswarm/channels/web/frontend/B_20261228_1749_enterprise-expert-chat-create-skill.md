@@ -39,12 +39,12 @@ design_note: 前端入口预选技能与会话模式的局部修复，无独立�
 
 ## 回归证据与适用范围
 
-基线为 `release/v0.1.0_enterprise`。环境为 Windows、Node 18.20.8。Node 18 无法直接运行这两组测试，因此在 `npm run test:agent-management` 和 `npm run test:agent-group-management` 生成构建产物后，临时把产物目录标为 ES 模块，并预加载 `navigator` 与 `crypto` 后重跑。
+本记录对应 `develop` 分支，由企业版提交 `ffc7403733` cherry-pick 而来。基线为 `origin/develop`（`fddb298045`）。环境为 Windows、Node 18.20.8。Node 18 无法直接运行这两组测试，因此在 `npm run test:agent-management` 和 `npm run test:agent-group-management` 生成构建产物后，临时把产物目录标为 ES 模块，并预加载 `navigator` 与 `crypto` 后重跑。
 
-- `tests/agentManagement.test.mjs` 与 `tests/agentManagementLayout.test.mjs`：120 条，119 通过，1 失败。
-- `tests/agentGroupManagement.test.mjs`：14 条，13 通过，1 失败。
+- `tests/agentManagement.test.mjs` 与 `tests/agentManagementLayout.test.mjs`：123 条，全部通过。
+- `tests/agentGroupManagement.test.mjs`：17 条，全部通过。
 
-新增和修改的用例全部通过。两条失败用例分别检查 `InputArea.tsx` 的专家团选择禁用条件和 `AgentManagementPanel/index.tsx` 中的 `window.confirm`，这两个文件本次未修改。
+新增和修改的用例全部通过。
 
 未验证：前端完整构建和浏览器中的实际操作。
 
