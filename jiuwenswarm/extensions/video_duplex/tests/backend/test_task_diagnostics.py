@@ -17,8 +17,10 @@ def test_jsonl_rotation_bounds_backups_and_preserves_unicode(tmp_path):
         append_jsonl_log(path, {"index": index, "text": "测试" * 10}, max_bytes=100, backup_count=2)
 
     files = [path.with_name(path.name + suffix) for suffix in (".2", ".1", "")]
-    assert sorted(item.name for item in tmp_path.glob("*.jsonl.*") if item.suffix != ".lock") == [
-        "diagnostics.jsonl.1", "diagnostics.jsonl.2",
+    assert sorted(item.name for item in tmp_path.glob("*.jsonl.*")) == [
+        "diagnostics.jsonl.1",
+        "diagnostics.jsonl.2",
+        "diagnostics.jsonl.lock",
     ]
     records = [json.loads(line) for file in files for line in file.read_text(encoding="utf-8").splitlines()]
     assert [record["index"] for record in records] == [3, 4, 5]

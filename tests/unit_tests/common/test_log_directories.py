@@ -8,14 +8,13 @@ import pytest
 
 from jiuwenswarm.common import paths, utils
 
-# The functions that give the seven directories under logs\.
+# The functions that resolve each service directory under logs\.
 _DIRECTORIES = {
     "launcher": paths.get_launcher_logs_dir,
     "gateway": paths.get_gateway_logs_dir,
     "server": paths.get_server_logs_dir,
     "worker": paths.get_worker_logs_dir,
     "channel": paths.get_channel_logs_dir,
-    "runtime": paths.get_runtime_logs_dir,
     "video": paths.get_video_logs_dir,
 }
 
@@ -49,6 +48,8 @@ def test_without_settings_the_directories_are_under_the_data_directory(data_dir,
     for name, function in _DIRECTORIES.items():
         assert function() == data_dir / "logs" / name, name
     assert paths.get_async_dump_dir() == data_dir / "logs" / "async_dump"
+    assert paths.get_runtime_log_file("server") == data_dir / "logs" / "server" / "runtime.log"
+    assert paths.get_runtime_log_file("worker") == data_dir / "logs" / "worker" / "runtime.log"
 
 
 def test_empty_settings_as_in_the_templates_are_not_parsed_as_yaml(data_dir, monkeypatch) -> None:
@@ -114,7 +115,7 @@ def test_the_dir_of_one_directory_moves_only_that_directory(data_dir) -> None:
     )
 
     assert paths.get_logs_dir() == data_dir / "logs"
-    assert paths.get_worker_logs_dir() == elsewhere
+    assert paths.get_worker_logs_dir() == elsewhere / "worker"
     for name, function in _DIRECTORIES.items():
         if name != "worker":
             assert function() == data_dir / "logs" / name, name
@@ -131,8 +132,29 @@ def test_the_dir_of_one_directory_wins_over_unified_dir(data_dir) -> None:
     )
 
     assert paths.get_logs_dir() == data_dir / "all-logs"
-    assert paths.get_worker_logs_dir() == data_dir / "worker-logs"
+    assert paths.get_worker_logs_dir() == data_dir / "worker-logs" / "worker"
     assert paths.get_server_logs_dir() == data_dir / "all-logs" / "server"
+
+
+@pytest.mark.parametrize("worker_dir", ["shared", "./shared", "shared/worker"])
+def test_common_log_root_gives_each_service_its_own_directory(data_dir, worker_dir) -> None:
+    _write_logging(f"logging:\n  server:\n    dir: shared\n  worker:\n    dir: {worker_dir}\n", data_dir)
+
+    for service, get_directory in (("server", paths.get_server_logs_dir), ("worker", paths.get_worker_logs_dir)):
+        directory = data_dir / "shared" / service
+        assert get_directory() == directory
+        assert paths.log_service_for_path(directory / "llm.log") == service
+        assert paths.get_runtime_log_file(service) == directory / "runtime.log"
+
+
+def test_runtime_falls_back_when_its_worker_subdirectory_is_blocked(data_dir) -> None:
+    custom = data_dir / "worker-elsewhere"
+    custom.mkdir()
+    (custom / "worker").write_text("blocked", encoding="utf-8")
+    _write_logging("logging:\n  worker:\n    dir: worker-elsewhere\n", data_dir)
+
+    assert paths.get_worker_logs_dir() == data_dir / "logs" / "worker"
+    assert paths.get_runtime_log_file("worker") == data_dir / "logs" / "worker" / "runtime.log"
 
 
 def test_a_directory_that_cannot_be_used_falls_back_to_the_default(data_dir, capsys) -> None:
@@ -200,6 +222,14 @@ def test_the_environment_variable_still_decides_where_gateway_log_goes(data_dir,
     assert paths.get_gateway_log_dir() == data_dir / "all-logs" / "gateway"
 
 
+def test_the_gateway_file_override_retains_its_service_policy(data_dir, monkeypatch) -> None:
+    worker_dir = paths.get_worker_logs_dir()
+    monkeypatch.setenv("AGENTOS_GATEWAY_LOG_DIR", str(worker_dir))
+
+    assert paths.log_service_for_path(worker_dir / "gateway.log") == "gateway"
+    assert paths.log_service_for_path(worker_dir / "llm.log") == "worker"
+
+
 def test_a_value_that_is_not_a_path_is_not_used(data_dir, capsys) -> None:
     _write_logging("logging:\n  level: INFO\n  unified_dir: 3\n  worker:\n    dir: true\n", data_dir)
 
@@ -243,7 +273,7 @@ def test_the_level_of_gateway_and_channel_is_read_from_inside_their_sections(dat
 
     assert levels.gateway == logging.WARNING, "the level written inside the section"
     assert levels.channel == logging.INFO, "no level inside the section: the default level"
-    assert paths.get_gateway_logs_dir() == data_dir / "gateway-elsewhere"
+    assert paths.get_gateway_logs_dir() == data_dir / "gateway-elsewhere" / "gateway"
     assert paths.get_channel_logs_dir() == data_dir / "logs" / "channel"
 
 

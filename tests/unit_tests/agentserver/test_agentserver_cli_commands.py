@@ -2197,6 +2197,76 @@ async def test_enterprise_web_compact_operations_are_isolated_by_tenant(
 
 
 @pytest.mark.asyncio
+async def test_enterprise_web_compact_operations_evict_oldest_terminal(
+    compact_operations_clean, monkeypatch,
+):
+    from jiuwenswarm.server.handlers import commands as command_handlers
+
+    monkeypatch.setattr(command_handlers, "_COMPACT_OPERATIONS_MAX_ENTRIES", 3)
+    for index, status in enumerate(["succeeded", "running", "failed"]):
+        command_handlers._store_compact_operation(
+            ("tenant", f"s{index}"),
+            command_handlers._CompactOperation(
+                operation_id=f"cmp_{index}", session_id=f"s{index}", status=status,
+            ),
+        )
+    new_operation = command_handlers._CompactOperation(
+        operation_id="cmp_new", session_id="s-new",
+    )
+    command_handlers._store_compact_operation(("tenant", "s-new"), new_operation)
+
+    assert len(compact_operations_clean) == 3
+    assert ("tenant", "s0") not in compact_operations_clean  # 最早终态被淘汰
+    assert ("tenant", "s1") in compact_operations_clean  # 进行中任务不淘汰
+    assert ("tenant", "s2") in compact_operations_clean
+    assert compact_operations_clean[("tenant", "s-new")] is new_operation
+
+
+@pytest.mark.asyncio
+async def test_enterprise_web_compact_cancel_writes_failed_terminal(
+    server, fake_ws, monkeypatch, compact_operations_clean,
+):
+    from jiuwenswarm.server.handlers import commands as command_handlers
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    session_id = "compact-async-cancelled"
+    entered = asyncio.Event()
+
+    async def hang_compress(**kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    compress = AsyncMock(side_effect=hang_compress)
+    agent = SimpleNamespace(ensure_instance=AsyncMock(), compress_context=compress)
+    monkeypatch.setattr(server.get_agent_manager_for_test(), "get_agent_for_session_nowait", lambda **_: agent)
+    monkeypatch.setattr(server, "send_push", AsyncMock())
+    request = AgentRequest(
+        request_id="req-compact-cancel", channel_id="web", session_id=session_id,
+        req_method=ReqMethod.COMMAND_COMPACT, params={"mode": "agent"},
+    )
+    tasks_before = set(command_handlers._COMPACT_TASKS)
+
+    await server.handle_command_compact_for_test(fake_ws, request, asyncio.Lock())
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    new_tasks = [task for task in command_handlers._COMPACT_TASKS - tasks_before if not task.done()]
+    assert len(new_tasks) == 1
+    new_tasks[0].cancel()
+
+    operation = await _wait_compact_operation(session_id)
+    assert operation.status == "failed"
+    assert operation.error == "compaction cancelled"
+    await asyncio.gather(*new_tasks, return_exceptions=True)
+    await asyncio.sleep(0)
+    assert not (command_handlers._COMPACT_TASKS & set(new_tasks))
+
+    task_records = _compact_task_records(session_id)
+    assert [record["status"] for record in task_records] == ["running", "failed"]
+    assert task_records[-1]["error"] == {
+        "code": "INTERNAL_ERROR", "message": "compaction cancelled",
+    }
+
+
+@pytest.mark.asyncio
 async def test_enterprise_web_compact_failure_reports_internal_error(
     server, fake_ws, monkeypatch, compact_operations_clean,
 ):

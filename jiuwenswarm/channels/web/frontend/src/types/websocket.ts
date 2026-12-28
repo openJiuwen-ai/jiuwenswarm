@@ -38,6 +38,8 @@ export interface WsEvent {
 export type WebMessage = WsRequest | WsResponse | WsEvent;
 
 export interface WebRequestOptions {
+  /** HTTP routing only. Do not add this to the publish payload. */
+  publishSessionId?: string;
   /** Zero disables the request deadline; abort and connection errors still reject. */
   timeoutMs?: number;
   signal?: AbortSignal;

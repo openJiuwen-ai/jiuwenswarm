@@ -1094,7 +1094,7 @@ test('GroupChatWorkspace skips attachTeamSession, metadata fetch and polling whe
         plugin.onResolve({ filter: /stores\/workspaceStore$/ }, () => ({ path: 'workspaceStore', namespace: 'ws-mock' }));
         plugin.onResolve({ filter: /features\/webui$/ }, () => ({ path: 'webui', namespace: 'ws-mock' }));
         plugin.onResolve({ filter: /features\/webui\/react\/webuiPanelIcon$/ }, () => ({ path: 'webuiIcon', namespace: 'ws-mock' }));
-        plugin.onResolve({ filter: /features\/agentManagement\/groupClient$/ }, () => ({ path: 'groupClient', namespace: 'ws-mock' }));
+        // Keep agentManagement/groupClient unmocked so listGroups() exercises the real RPC mapping into mocked webRequest.
         plugin.onResolve({ filter: /components\/ChatPanel\/ChatModelSelector$/ }, () => ({ path: 'stub', namespace: 'ws-mock' }));
         plugin.onResolve({ filter: /components\/ChatPanel\/MessageItem$/ }, () => ({ path: 'msgItem', namespace: 'ws-mock' }));
         plugin.onResolve({ filter: /components\/TeamMemberAvatar$/ }, () => ({ path: 'teamAvatar', namespace: 'ws-mock' }));
@@ -1165,9 +1165,6 @@ test('GroupChatWorkspace skips attachTeamSession, metadata fetch and polling whe
         plugin.onLoad({ filter: /^webuiIcon$/, namespace: 'ws-mock' }, () => ({
           contents: 'export const webUIPluginPanelIcon = () => null;',
         }));
-        plugin.onLoad({ filter: /^groupClient$/, namespace: 'ws-mock' }, () => ({
-          contents: 'export const createAgentGroupManagementClient = () => ({ listGroups: async () => [] });',
-        }));
         plugin.onLoad({ filter: /^stub$/, namespace: 'ws-mock' }, () => ({ contents: 'export default () => null;' }));
         plugin.onLoad({ filter: /^msgItem$/, namespace: 'ws-mock' }, () => ({ contents: 'export const FileDownloadList = () => null;' }));
         plugin.onLoad({ filter: /^teamAvatar$/, namespace: 'ws-mock' }, () => ({ contents: 'export const TeamMemberAvatar = () => null;' }));
@@ -1194,9 +1191,12 @@ test('GroupChatWorkspace skips attachTeamSession, metadata fetch and polling whe
                 if (groupId === 'g-deleted' || globalThis.__wsMissingIds?.has(groupId)) {
                   throw Object.assign(new Error('group not found'), { code: 'NOT_FOUND' });
                 }
+                const members = groupId === 'g-with-team'
+                  ? [{ kind: 'agent_group', id: 'team-1', member_name: 'member-1', display_name: 'Team One' }]
+                  : [];
                 return {
                   group_id: groupId, session_id: groupId, team_name: 't', name: 'Valid', description: '',
-                  avatar: '', members: [], configs: {}, created_at: 1, updated_at: 1, status: 'ready',
+                  avatar: '', members, configs: {}, created_at: 1, updated_at: 1, status: 'ready',
                 };
               },
               history: async (groupId) => {
@@ -1355,4 +1355,121 @@ test('GroupChatWorkspace skips attachTeamSession, metadata fetch and polling whe
     await Promise.resolve();
   });
   assert.equal(globalThis.__wsHistoryCalls.length, 1);
+
+  // 5. Group containing an agent_group member only loads local/installed groups, never remote Hub.
+  globalThis.__wsRequests.length = 0;
+  await act(async () => {
+    root.render(createElement(GroupChatWorkspace, { key: 'g-with-team', groupId: 'g-with-team', directory }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  const groupListRequests = globalThis.__wsRequests.filter((r) => r.method === 'agent_groups.list');
+  assert.deepEqual(groupListRequests, [{ method: 'agent_groups.list', params: { filter: 'local' } }]);
+});
+
+test('MemberPicker loads only local agent groups and never fetches remote Hub catalog', async (t) => {
+  const { build } = await import('esbuild');
+  const { JSDOM } = await import('jsdom');
+  const React = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { act } = React;
+  const { resolve } = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+
+  const outfile = 'node_modules/.cache/group-chat/MemberPicker.mjs';
+  await build({
+    entryPoints: ['src/features/groupChat/MemberPicker.tsx'],
+    outfile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    packages: 'external',
+    jsx: 'automatic',
+    external: ['react', 'react/jsx-runtime', 'lucide-react'],
+    plugins: [{
+      name: 'member-picker-mock',
+      setup(plugin) {
+        plugin.onResolve({ filter: /^react-i18next$/ }, () => ({ path: 'i18n', namespace: 'mp-mock' }));
+        plugin.onResolve({ filter: /\/i18n$/ }, () => ({ path: 'i18nMod', namespace: 'mp-mock' }));
+        plugin.onResolve({ filter: /services\/webClient$/ }, () => ({ path: 'webClient', namespace: 'mp-mock' }));
+        plugin.onResolve({ filter: /agentManagement\/client$/ }, () => ({ path: 'agentClient', namespace: 'mp-mock' }));
+        plugin.onResolve({ filter: /jiuwenmate\/colleaguePortraits$/ }, () => ({ path: 'portraits', namespace: 'mp-mock' }));
+        plugin.onResolve({ filter: /jiuwenmate\/jiuwenmateApi$/ }, () => ({ path: 'jmApi', namespace: 'mp-mock' }));
+        plugin.onResolve({ filter: /components\/ui\/Dialog\/Dialog$/ }, () => ({ path: 'dialog', namespace: 'mp-mock' }));
+        plugin.onResolve({ filter: /\.\/client$/ }, () => ({ path: 'groupChatClient', namespace: 'mp-mock' }));
+        plugin.onLoad({ filter: /^i18n$/, namespace: 'mp-mock' }, () => ({
+          contents: 'export const useTranslation = () => ({ t: (k) => k }); export const initReactI18next = { type: "3rdParty", init() {} };',
+        }));
+        plugin.onLoad({ filter: /^i18nMod$/, namespace: 'mp-mock' }, () => ({
+          contents: 'export default { language: "zh", t: (k) => k };',
+        }));
+        plugin.onLoad({ filter: /^webClient$/, namespace: 'mp-mock' }, () => ({
+          contents: `
+            export const webRequest = async (method, params) => {
+              globalThis.__mpRequests.push({ method, params });
+              return { agentGroups: [] };
+            };
+          `,
+        }));
+        plugin.onLoad({ filter: /^agentClient$/, namespace: 'mp-mock' }, () => ({
+          contents: `
+            export const createAgentManagementClient = () => ({
+              listCatalog: async (options) => {
+                globalThis.__mpAgentCalls.push(options);
+                return [];
+              },
+            });
+          `,
+        }));
+        plugin.onLoad({ filter: /^portraits$/, namespace: 'mp-mock' }, () => ({
+          contents: 'export const colleaguePortrait = () => null;',
+        }));
+        plugin.onLoad({ filter: /^jmApi$/, namespace: 'mp-mock' }, () => ({
+          contents: 'export const createJiuwenMateApi = () => ({ loadColleagues: async () => [] });',
+        }));
+        plugin.onLoad({ filter: /^dialog$/, namespace: 'mp-mock' }, () => ({
+          contents: `
+            import React from 'react';
+            export const Dialog = ({ open, children }) => (open ? React.createElement('div', null, children) : null);
+          `,
+        }));
+        plugin.onLoad({ filter: /^groupChatClient$/, namespace: 'mp-mock' }, () => ({
+          contents: 'export const groupChatClient = {};',
+        }));
+      },
+    }],
+  });
+
+  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' });
+  const previous = new Map();
+  for (const [key, value] of Object.entries({
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+    __mpRequests: [],
+    __mpAgentCalls: [],
+  })) {
+    previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  }
+  const { MemberPicker } = await import(pathToFileURL(resolve(outfile)).href);
+  const root = createRoot(dom.window.document.getElementById('root'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    dom.window.close();
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  });
+
+  await act(async () => {
+    root.render(React.createElement(MemberPicker, { onClose: () => {}, onSaved: () => {} }));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  assert.deepEqual(globalThis.__mpAgentCalls, [{ filter: 'mine', includeTeamCompatibility: true }]);
+  assert.deepEqual(globalThis.__mpRequests, [{ method: 'agent_groups.list', params: { filter: 'local' } }]);
 });

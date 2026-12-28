@@ -62,7 +62,7 @@ import { OverwriteGoalConfirmModal } from '../GoalBar/OverwriteGoalConfirmModal'
 import { AgentMode, MediaItem, Permission, type ProjectInfo } from '../../types';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import { attachmentDraftsBySession, clearAttachmentDrafts, useAttachmentDraftClearNonce } from '../../features/sessionAssets/attachmentDraftRegistry';
-import { ProjectDirectoryList, ProjectNameField } from '../../multi-session/sidebar/ProjectDirectoryList';
+import { ProjectDirectoryList, ProjectNameField, useProjectDirectories } from '../../multi-session/sidebar/ProjectDirectoryList';
 import { projectCreateErrorKey } from '../../multi-session/sidebar/projectCreateErrors';
 import {
   AGENT_MODE_OPTIONS,
@@ -81,7 +81,7 @@ import { PermissionWarningDialog } from './PermissionWarningDialog';
 import ChatModelSelector from './ChatModelSelector';
 import DesignerModelSelector from '../../features/designer/components/DesignerModelSelector';
 import { getTeamSessionLive, subscribeTeamSessionLive, teamFollowUpLiveReady } from '../../services/sessionLive';
-import { getTeamQuota } from '../../services/teamApi';
+import { getTeamQuota, TEAM_QUOTA_INT32_MAX } from '../../services/teamApi';
 import { ENTERPRISE_ATTACHMENT_MAX_BYTES } from '../../services/obsUpload';
 import { designLandingModelProblem } from '../../features/designer/designLandingDraft';
 import { FileIcon } from '../FileIcon';
@@ -117,7 +117,9 @@ import {
   materializeComposerSkills,
   readComposerSkillPositions,
   readComposerText,
+  readComposerTextBefore,
   replaceComposerDraftText,
+  setComposerRangeStartByTextOffset,
   splitComposerSlashChip,
 } from './composerDraftHydrate';
 import {
@@ -134,6 +136,12 @@ import {
   filterSkillSuggestions,
   type SkillSuggestion,
 } from './slashCommands/skillArgumentCompletion';
+import {
+  filterSlashArgumentSuggestions,
+  getSlashArgumentReplacement,
+  getSlashCommandArgSuggestion,
+  type SlashArgSuggestion,
+} from './slashCommands/slashArgumentCompletion';
 import { withUploadDocumentBlock } from '../../utils/documentMessage';
 import { normalizePreferenceLanguage } from '../../utils/queryLanguage';
 import { planUnsentImageDiscard, type UnsentImageDraft } from './unsentImageDiscard';
@@ -332,22 +340,23 @@ type InputAreaTeamMember = {
 const EMPTY_SKILLS: string[] = [];
 const EMPTY_TEAM_MEMBERS: InputAreaTeamMember[] = [];
 
-type ComposerSuggestionKind = 'member' | 'role' | 'slash' | 'skill';
+type ComposerSuggestionKind = 'member' | 'role' | 'slash' | 'skill' | 'slashArg';
 type WorkIconName = 'add' | 'arrow' | 'check' | 'close' | 'collapse' | 'expand' | 'folder' | 'search';
 
 type ComposerSuggestionState =
   | {
-      kind: Exclude<ComposerSuggestionKind, 'skill'>;
+      kind: Exclude<ComposerSuggestionKind, 'skill' | 'slashArg'>;
       query: string;
     }
-  | SkillSuggestion;
+  | SkillSuggestion
+  | SlashArgSuggestion;
 
 type ComposerSuggestionItem = {
   id: string;
   label: string;
   status?: string;
   description?: string;
-  itemKind?: 'command' | 'skill' | 'asset';
+  itemKind?: 'command' | 'skill' | 'asset' | 'arg';
   takesArgs?: boolean;
   disabled?: boolean;
   disabledReason?: string;
@@ -365,8 +374,17 @@ function getComposerSuggestionItems(
   slashCommands: SlashCommandMeta[],
   slashSkills: InputAreaSkillItem[],
   isTeamMode: boolean,
+  describeSlashArg?: (commandName: string, arg: string) => string,
 ): ComposerSuggestionItem[] {
   if (!suggestion) return [];
+  if (suggestion.kind === 'slashArg') {
+    return filterSlashArgumentSuggestions(suggestion.commandName, slashCommands, suggestion.query).map((arg) => ({
+      id: arg,
+      label: arg,
+      description: describeSlashArg?.(suggestion.commandName, arg) ?? '',
+      itemKind: 'arg' as const,
+    }));
+  }
   if (suggestion.kind === 'slash' || suggestion.kind === 'skill') {
     const query = suggestion.query.trim().toLowerCase();
     const commands = (suggestion.kind === 'skill' ? [] : slashCommands)
@@ -945,8 +963,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const [workMenuOpen, setWorkMenuOpen] = useState<'project' | null>(null);
   const [workDialogOpen, setWorkDialogOpen] = useState(false);
   const [projectNameDraft, setProjectNameDraft] = useState('');
-  const [additionalDirs, setAdditionalDirs] = useState<string[]>([]);
-  const [projectDirDraft, setProjectDirDraft] = useState('');
+  const projectFolders = useProjectDirectories();
   const [projectDirError, setProjectDirError] = useState<string | null>(null);
   const [projectSearch, setProjectSearch] = useState('');
   const [menuDirection, setMenuDirection] = useState<'up' | 'down'>('up');
@@ -1304,9 +1321,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     !activeSession.team_name && !activeSession.cron_id && !activeSession.agent_group_name &&
     !organizationTeam && !isProcessing && !boundTeamPermission
   );
-  // 首条消息建队后，空闲时可以为会话团队选择下一轮模型。
+  // 空闲的集群会话（含定时任务的执行会话）可以为下一轮选择模型。
   const teamModelSwitchable = Boolean(
-    isTeamMode && hasHistory && !activeSession?.cron_id && (!organizationTeam || organizationTeam.is_owner),
+    isTeamMode && hasHistory && (!organizationTeam || organizationTeam.is_owner),
   );
   // 集群模式下 leader 或任一成员在执行时不能切换模型。只看 isProcessing 不够：
   // leader 重试耗尽后它就是 false，而成员可能还在执行。
@@ -1316,6 +1333,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     const teamRuntime = s.runtimes[activeSessionId ?? ''];
     return teamRuntime?.mode === 'team' && isTeamExecuting(teamRuntime.teamLeader, teamRuntime.teamMembers);
   });
+  const supportsChatModelSelection = isAgentMode || canConfigureTeam || teamModelSwitchable;
+  const chatModelSelectorDisabled =
+    !supportsChatModelSelection || isProcessing || composerDisabled || teamAgentsExecuting;
   const showTeamPermissionStatus = isTeamMode && (workMode === 'work' || workMode === 'code') && !organizationTeam;
   const isPtcMode = mode === 'ptc';
   const modeOptions = useMemo(() => getAgentModeOptions(ptcEnabled), [ptcEnabled]);
@@ -1368,11 +1388,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           setTeamCreateBlocked(true);
           return;
         }
-        const parts = [t('teams.quota', { used: userUsed, limit: userLimit, default: quota.teams.default })];
-        if (quota.org && orgLimit > 0) {
-          parts.push(t('teams.orgQuota', { used: orgUsed, limit: orgLimit }));
-        }
-        setTeamQuotaHint(parts.join(' · '));
+        // 用户面仅展示用户配额用量；组织配额只保留拦截行为，不做常驻展示（D-20261225-1743）。
+        setTeamQuotaHint(
+          t('teams.quota', {
+            used: userUsed,
+            // INT32_MAX = 不限制：用户面显示文案而非数字（D-20261225-1743）。
+            limit: userLimit === TEAM_QUOTA_INT32_MAX ? t('teams.unlimited') : userLimit,
+          }),
+        );
         setTeamCreateBlocked(false);
       })
       .catch(() => {
@@ -1749,6 +1772,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         })),
       slashSkills,
       isTeamMode,
+      (commandName, arg) => t(`chat.slashArgs.${commandName}.${arg}`, { defaultValue: '' }),
     );
     return items.map((item) =>
       item.itemKind === 'skill' && composerSuggestion?.kind !== 'skill' && teamGroupSelectionActive
@@ -1801,7 +1825,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   useEffect(() => {
     if (
       !composerSuggestion ||
-      (composerSuggestion.kind !== 'slash' && composerSuggestion.kind !== 'skill') ||
+      (composerSuggestion.kind !== 'slash' &&
+        composerSuggestion.kind !== 'skill' &&
+        composerSuggestion.kind !== 'slashArg') ||
       slashCatalogLoaded || slashCatalogInFlightRef.current
     ) {
       return;
@@ -3209,6 +3235,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
             mode: slashMode,
             inputLine: trimmedBase,
             addMessage: useChatStore.getState().addMessage,
+            updateMessage: useChatStore.getState().updateMessage,
             submitMessage: onSubmit,
             forkConversation: onForkSession,
             runGoalAction: runGoalSlashAction,
@@ -3238,6 +3265,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     // `trimmed`, which the team onSubmit / plain-text onInterrupt channels
     // silently drop, and the post-send clear below swallows the selection.
     const submitContent = materializeComposerSkills(trimmed, selectedSkills);
+    const editor = inputRef.current;
+    const skillDraft = selectedSkills.length > 0 && editor
+      ? { text: readComposerText(editor), selectedSkills: [...selectedSkills], positions: readComposerSkillPositions(editor) }
+      : undefined;
     const hasReadyMedia = readyMediaItems.length > 0;
     // Block only when there is neither text, a ready attachment, nor a
     // selected skill to send.
@@ -3313,7 +3344,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         pushAttachmentAlert(t('chat.sessionModeSwitch.busy'));
         return;
       }
-      useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
+      useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems, skillDraft);
       sentViaTaskQueue = true;
     } else if (goalArmed && trimmedBase && sid && onSetGoal && sid !== NEW_CONVERSATION_ID) {
       // command.goal carries a text objective only; silently dropping attachments
@@ -3344,13 +3375,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         if (!(await submitCurrent())) return;
       } else {
         // 保持队列，新消息加入队列
-        useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
+        useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems, skillDraft);
         sentViaTaskQueue = true;
       }
     } else if (isInterruptible) {
       if (isAgentMode) {
         if (sid) {
-          useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
+          useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems, skillDraft);
           sentViaTaskQueue = true;
           // 目标 active 但当前没有任务在处理时，常规的自动排空触发点不会命中，主动兜底一次
           onDrainTaskQueueIfIdle?.(sid);
@@ -3466,12 +3497,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     const range = selection.getRangeAt(0);
     if (!range.collapsed || !el.contains(range.commonAncestorContainer)) return null;
 
-    const beforeRange = range.cloneRange();
-    beforeRange.selectNodeContents(el);
-    beforeRange.setEnd(range.endContainer, range.endOffset);
-    const beforeText = beforeRange.toString().replace(/\u200B/g, '');
+    const beforeText = readComposerTextBefore(el, range).replace(/\u00A0/g, ' ');
     const skillSuggestion = getSkillArgumentSuggestion(beforeText);
     if (skillSuggestion) return skillSuggestion;
+    const slashArgSuggestion = getSlashCommandArgSuggestion(
+      beforeText,
+      getWebSlashCommandsForMode(slashCommands, mode, enterprise),
+    );
+    if (slashArgSuggestion) return slashArgSuggestion;
     const slashMatch = beforeText.match(/(?:^|\s)(\/)([a-zA-Z][\w-]*)?$/);
     if (slashMatch) {
       return { kind: 'slash', query: slashMatch[2] ?? '' };
@@ -3483,7 +3516,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       kind: match[1] === '@' ? 'member' : 'role',
       query: match[2] || '',
     };
-  }, []);
+  }, [enterprise, mode, slashCommands]);
 
   const updateComposerSuggestion = useCallback(() => {
     const trigger = getCurrentComposerTrigger();
@@ -3492,7 +3525,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       return;
     }
     // slash 指令不依赖团队成员，即便没有可 @ 的成员也照常弹出
-    if (trigger.kind !== 'slash' && trigger.kind !== 'skill' && mentionCandidates.length === 0) {
+    if (
+      trigger.kind !== 'slash' &&
+      trigger.kind !== 'skill' &&
+      trigger.kind !== 'slashArg' &&
+      mentionCandidates.length === 0
+    ) {
       setComposerSuggestion(null);
       return;
     }
@@ -3500,21 +3538,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   }, [getCurrentComposerTrigger, mentionCandidates.length]);
 
   const setRangeStartByTextOffset = useCallback((range: Range, root: HTMLElement, offset: number) => {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let consumed = 0;
-    let node = walker.nextNode();
-    while (node) {
-      const text = (node.textContent || '').replace(/\u200B/g, '');
-      const next = consumed + text.length;
-      if (offset <= next) {
-        range.setStart(node, Math.max(0, offset - consumed));
-        return;
-      }
-      consumed = next;
-      node = walker.nextNode();
-    }
-    range.selectNodeContents(root);
-    range.collapse(false);
+    setComposerRangeStartByTextOffset(range, root, offset);
   }, []);
 
   const insertComposerToken = useCallback(
@@ -3522,7 +3546,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       kind: ComposerSuggestionKind,
       value: string,
       label: string,
-      slashItemKind?: 'command' | 'skill' | 'asset',
+      slashItemKind?: 'command' | 'skill' | 'asset' | 'arg',
       slashTakesArgs?: boolean,
     ) => {
       const el = inputRef.current;
@@ -3531,13 +3555,33 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       const range = selection.getRangeAt(0);
       if (!el.contains(range.commonAncestorContainer)) return;
 
+      if (kind === 'slashArg') {
+        const trigger = getCurrentComposerTrigger();
+        if (trigger?.kind !== 'slashArg') return;
+        const caret = readComposerTextBefore(el, range).length;
+        const edit = getSlashArgumentReplacement(extractPlainText(), caret, trigger, value);
+        const endRange = range.cloneRange();
+        setRangeStartByTextOffset(endRange, el, edit.end);
+        range.setEnd(endRange.startContainer, endRange.startOffset);
+        setRangeStartByTextOffset(range, el, edit.start);
+        range.deleteContents();
+        const textNode = document.createTextNode(edit.text);
+        range.insertNode(textNode);
+        range.setStartAfter(textNode);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const sid = useChatStore.getState().activeSessionId;
+        if (sid) useChatStore.getState().setInputValue(sid, extractPlainText());
+        setComposerSuggestion(null);
+        el.focus();
+        return;
+      }
+
       if (kind === 'skill') {
         const trigger = getCurrentComposerTrigger();
         if (trigger?.kind !== 'skill') return;
-        const beforeRange = range.cloneRange();
-        beforeRange.selectNodeContents(el);
-        beforeRange.setEnd(range.endContainer, range.endOffset);
-        const caret = beforeRange.toString().replace(/\u200B/g, '').length;
+        const caret = readComposerTextBefore(el, range).length;
         const edit = getSkillArgumentReplacement(extractPlainText(), caret, trigger, value);
         const endRange = range.cloneRange();
         setRangeStartByTextOffset(endRange, el, edit.end);
@@ -3576,10 +3620,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           }
           const trigger = getCurrentComposerTrigger();
           if (trigger) {
-            const beforeRange = range.cloneRange();
-            beforeRange.selectNodeContents(el);
-            beforeRange.setEnd(range.endContainer, range.endOffset);
-            const beforeTextLength = beforeRange.toString().replace(/​/g, '').length;
+            const beforeTextLength = readComposerTextBefore(el, range).length;
             const triggerLength = trigger.query.length + 1;
             setRangeStartByTextOffset(range, el, Math.max(0, beforeTextLength - triggerLength));
             range.deleteContents();
@@ -3611,10 +3652,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         if (slashCmd && (slashTakesArgs === false || slashCmd.name === 'goal')) {
           const trigger = getCurrentComposerTrigger();
           if (trigger) {
-            const beforeRange = range.cloneRange();
-            beforeRange.selectNodeContents(el);
-            beforeRange.setEnd(range.endContainer, range.endOffset);
-            const beforeTextLength = beforeRange.toString().replace(/​/g, '').length;
+            const beforeTextLength = readComposerTextBefore(el, range).length;
             const triggerLength = trigger.query.length + 1; // '/' + query
             setRangeStartByTextOffset(range, el, Math.max(0, beforeTextLength - triggerLength));
             range.deleteContents();
@@ -3631,6 +3669,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
               mode: slashMode,
               inputLine: `/${value}`,
               addMessage: useChatStore.getState().addMessage,
+              updateMessage: useChatStore.getState().updateMessage,
               submitMessage: onSubmit,
               forkConversation: onForkSession,
               runGoalAction: runGoalSlashAction,
@@ -3644,10 +3683,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         // "/<name>"，因此视觉表现和技能一致，同时保留既有命令解析/提交语义。
         const trigger = getCurrentComposerTrigger();
         if (trigger) {
-          const beforeRange = range.cloneRange();
-          beforeRange.selectNodeContents(el);
-          beforeRange.setEnd(range.endContainer, range.endOffset);
-          const beforeTextLength = beforeRange.toString().replace(/​/g, '').length;
+          const beforeTextLength = readComposerTextBefore(el, range).length;
           const triggerLength = trigger.query.length + 1; // '/' + query
           setRangeStartByTextOffset(range, el, Math.max(0, beforeTextLength - triggerLength));
           range.deleteContents();
@@ -3697,15 +3733,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         if (sid) useChatStore.getState().setInputValue(sid, extractPlainText());
         setComposerSuggestion(null);
         el.focus();
+        // Keep the argument picker flowing after selecting a command chip.
+        updateComposerSuggestion();
         return;
       }
 
       const trigger = getCurrentComposerTrigger();
       if (trigger) {
-        const beforeRange = range.cloneRange();
-        beforeRange.selectNodeContents(el);
-        beforeRange.setEnd(range.endContainer, range.endOffset);
-        const beforeTextLength = beforeRange.toString().replace(/\u200B/g, '').length;
+        const beforeTextLength = readComposerTextBefore(el, range).length;
         const triggerLength = trigger.query.length + 1;
         setRangeStartByTextOffset(range, el, Math.max(0, beforeTextLength - triggerLength));
         range.deleteContents();
@@ -3778,6 +3813,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       pushAttachmentAlert,
       setRangeStartByTextOffset,
       t,
+      updateComposerSuggestion,
     ],
   );
 
@@ -3819,7 +3855,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
           if (isImeCompositionKey(e.nativeEvent, isComposingRef.current)) return;
           const item = composerSuggestionItems[composerSuggestionIndex];
-          if (composerSuggestion.kind === 'skill' && !item) {
+          if (
+            (composerSuggestion.kind === 'skill' || composerSuggestion.kind === 'slashArg') &&
+            !item
+          ) {
             setComposerSuggestion(null);
             if (e.key === 'Enter') {
               e.preventDefault();
@@ -4420,19 +4459,20 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     }
   }, [isModeMenuOpen]);
 
-  const openProjectCreateDialog = useCallback(() => {
+  const openProjectCreateDialog = () => {
     setProjectDirError(null);
-    setAdditionalDirs([]);
+    projectFolders.reset();
     setWorkMenuOpen(null);
     setProjectNameDraft('');
-    setProjectDirDraft('');
     setWorkDialogOpen(true);
-  }, []);
+  };
 
-  const handleAddProjectDir = useCallback(async () => {
+  const handleAddProjectDir = async () => {
     const name = projectNameDraft.trim();
-    const projectDir = projectDirDraft.trim();
-    if (!name) return;
+    if (!name || projectFolders.busy) return;
+    const next = await projectFolders.resolve();
+    if (!next) return;
+    const { primary: projectDir, directories: additionalDirs } = next;
     setProjectDirError(null);
     if ([projectDir, ...additionalDirs].some((path) => path.trim() && !isLikelyAbsolutePath(path))) {
       setProjectDirError(t('multiSession.project.absolutePathError'));
@@ -4441,13 +4481,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     try {
       await createProject(name, projectDir, additionalDirs.filter((path) => path.trim()));
       setProjectNameDraft('');
-      setProjectDirDraft('');
       setWorkDialogOpen(false);
     } catch (error) {
       const errorKey = projectCreateErrorKey(error);
       setProjectDirError(errorKey ? t(errorKey) : error instanceof Error ? error.message : String(error));
     }
-  }, [createProject, additionalDirs, projectNameDraft, projectDirDraft, t]);
+  };
 
   const currentMode =
     modeOptions.find((item) => item.value === mode) ??
@@ -4455,7 +4494,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const evolutionLabel = getEvolutionPillLabel(mode, evolutionStatus, t);
   const attachmentAlertPortalTarget = inputRef.current?.closest<HTMLElement>('.chat-panel-shell');
   const showSlashSuggestionBelow =
-    showWorkContextRow && (composerSuggestion?.kind === 'slash' || composerSuggestion?.kind === 'skill');
+    showWorkContextRow &&
+    (composerSuggestion?.kind === 'slash' ||
+      composerSuggestion?.kind === 'skill' ||
+      composerSuggestion?.kind === 'slashArg');
 
   return (
     <>
@@ -6154,11 +6196,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   <DesignerModelSelector sessionId={activeSessionId ?? undefined}
                     disabled={isProcessing || composerDisabled} readOnly={!isDesignLanding} />
                 ) : <ChatModelSelector
-                  disabled={
-                    isProcessing || composerDisabled
-                    || (!isAgentMode && !teamModelSwitchable && !canConfigureTeam)
-                    || teamAgentsExecuting
-                  }
+                  disabled={chatModelSelectorDisabled}
                   includeModelGroups={!isDesignLanding && !switchingSingleTeamModel}
                 />}
 
@@ -6453,7 +6491,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   data-testid="chat-panel-work-dialog-close"
                   aria-label={t('common.close')}
                   onClick={() => {
-                    setProjectDirDraft('');
                     setProjectNameDraft('');
                     setProjectDirError(null);
                     setWorkDialogOpen(false);
@@ -6467,14 +6504,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 <ProjectNameField id="chat-panel-work-dialog-name-input"
                   className="chat-work-dialog__input"
                   data-testid="chat-panel-work-dialog-name-input"
+                  readOnly={projectFolders.checking}
                   value={projectNameDraft}
                   onChange={(event) => setProjectNameDraft(event.target.value)}
                   placeholder={t('multiSession.project.namePlaceholder')}
                   autoFocus
                 />
-                <ProjectDirectoryList primary={projectDirDraft} onPrimaryChange={setProjectDirDraft}
-                  primaryTestId="chat-panel-work-dialog-path-input"
-                  directories={additionalDirs} onChange={setAdditionalDirs} />
+                <ProjectDirectoryList draft={projectFolders} primaryTestId="chat-panel-work-dialog-path-input" />
                 {projectDirError ? (
                   <div className="chat-work-dialog__error" data-testid="chat-panel-work-dialog-error">
                     {projectDirError}
@@ -6485,7 +6521,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     type="button"
                     data-testid="chat-panel-work-dialog-cancel"
                     onClick={() => {
-                      setProjectDirDraft('');
                       setProjectNameDraft('');
                       setProjectDirError(null);
                       setWorkDialogOpen(false);
@@ -6496,7 +6531,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   <button
                     type="submit"
                     data-testid="chat-panel-work-dialog-confirm"
-                    disabled={!projectNameDraft.trim()}
+                    disabled={!projectNameDraft.trim() || projectFolders.busy}
                   >
                     {t('multiSession.project.createBlank')}
                   </button>
@@ -6798,18 +6833,20 @@ function ComposerSuggestionMenu({
     kind: ComposerSuggestionKind,
     value: string,
     label: string,
-    slashItemKind?: 'command' | 'skill' | 'asset',
+    slashItemKind?: 'command' | 'skill' | 'asset' | 'arg',
     slashTakesArgs?: boolean,
   ) => void;
   loading: boolean;
   slashSkillsOnly: boolean;
   placement?: 'above' | 'below';
 }) {
-  const isSlash = suggestion.kind === 'slash' || suggestion.kind === 'skill';
+  const isSlashArg = suggestion.kind === 'slashArg';
+  const isSlash = suggestion.kind === 'slash' || suggestion.kind === 'skill' || isSlashArg;
   const tokenPrefix = suggestion.kind === 'role' ? '$' : '@';
   const { t } = useTranslation();
   const commandCount = items.filter((item) => item.itemKind === 'command').length;
   const skillCount = items.filter((item) => item.itemKind === 'skill').length;
+  const argCount = items.filter((item) => item.itemKind === 'arg').length;
   const listRef = useRef<HTMLDivElement>(null);
   const activeItemRef = useRef<HTMLButtonElement>(null);
   const [slashListMaxHeight, setSlashListMaxHeight] = useState<number>();
@@ -6891,13 +6928,21 @@ function ComposerSuggestionMenu({
         ) : (
           items.map((item, index) => {
             const showSectionTitle = isSlash && (index === 0 || items[index - 1]?.itemKind !== item.itemKind);
-            const sectionCount = item.itemKind === 'command' ? commandCount : skillCount;
+            const sectionCount =
+              item.itemKind === 'command' ? commandCount : item.itemKind === 'arg' ? argCount : skillCount;
             return (
               <Fragment key={`${suggestion.kind}:${item.itemKind}:${item.id}`}>
                 {showSectionTitle && (
                   <div className="chat-composer-suggestion__section-title">
                     <span data-testid="chat-panel-composer-suggestion-section-label" data-variant={item.itemKind}>
-                      {item.itemKind === 'command' ? t('chat.slashPicker.commands') : t('chat.slashPicker.skills')}
+                      {item.itemKind === 'arg'
+                        ? t('chat.slashArgs.section', {
+                            command:
+                              suggestion.kind === 'slashArg' ? `/${suggestion.commandName}` : '',
+                          })
+                        : item.itemKind === 'command'
+                          ? t('chat.slashPicker.commands')
+                          : t('chat.slashPicker.skills')}
                     </span>
                     <span>({sectionCount})</span>
                   </div>
@@ -6933,6 +6978,7 @@ function ComposerSuggestionMenu({
                         className={clsx(
                           'chat-composer-suggestion__slash-icon',
                           item.itemKind === 'skill' && 'chat-composer-suggestion__slash-icon--skill',
+                          item.itemKind === 'arg' && 'chat-composer-suggestion__slash-icon--arg',
                         )}
                         aria-hidden="true"
                       >

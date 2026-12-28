@@ -563,3 +563,49 @@
     grid-template-columns: 1fr;
   }
 }
+
+.asset-publish-pack h3 {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.asset-publish-pack h3 svg {
+  color: var(--color-tag-info-text);
+}
+
+.asset-publish-drawer .asset-publish-pack p,
+.asset-publish-app-review .asset-publish-package-summary {
+  background: var(--color-tag-info-surface);
+  color: var(--color-tag-info-text);
+  border-radius: 8px;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+}
+
+.asset-publish-drawer .asset-publish-pack pre {
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: 8px;
+  max-height: 36vh;
+  overflow: auto;
+  background: var(--color-tag-neutral-surface);
+  font-size: 13px;
+  line-height: 1.75;
+}
+
+.asset-publish-drawer .asset-publish-app-review details {
+  margin: 0;
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.asset-publish-app-review summary {
+  padding: 10px 0;
+  font-weight: 500;
+}
+
+.asset-publish-app-review pre {
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--color-tag-neutral-surface);
+}

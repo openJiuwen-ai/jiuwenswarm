@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 from jiuwenswarm.server.ipc.protocol import KIND_REQUEST
-from jiuwenswarm.server.worker import diagnostics, service
+from jiuwenswarm.server.worker import service
 from jiuwenswarm.server.worker.main import main
 
 _ipc_thread_probe = None
@@ -338,16 +338,12 @@ def configure(mode: str) -> None:
     if mode == "crash":
 
         async def crashing_session(conn, dispatcher):
-            diagnostics.arm_stall_dump()
-            try:
-                while True:
-                    message = await conn.recv()
-                    if message.get("kind") == KIND_REQUEST:
-                        raise service.WorkerForceExit("injected diagnostic exit")
-                    if not await dispatcher.handle(message, conn):
-                        return False
-            finally:
-                diagnostics.cancel_stall_dump()
+            while True:
+                message = await conn.recv()
+                if message.get("kind") == KIND_REQUEST:
+                    raise service.WorkerForceExit("injected diagnostic exit")
+                if not await dispatcher.handle(message, conn):
+                    return False
 
         service._read_session = crashing_session
 

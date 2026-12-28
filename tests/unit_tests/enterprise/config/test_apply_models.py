@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 from jiuwenswarm.enterprise.config.effective.apply_models import (
+    apply_enterprise_embedding_to_config,
+    apply_enterprise_llm_models_to_config,
     apply_enterprise_models_to_config,
 )
 from jiuwenswarm.enterprise.config.effective.schemas import (
@@ -139,3 +141,98 @@ def test_default_model_slot_expands_all_entries_for_switching() -> None:
     assert defaults[1]["alias"] == "secondary"
     assert merged["models"]["default"]["model_client_config"]["model_name"] == "model-a"
     assert merged["react"]["model_name"] == "model-a"
+
+
+def test_enterprise_multimodal_slots_follow_template_and_drop_workspace_leftovers() -> None:
+    """没配的多模态槽位不能沿用工作区 yaml；配了的槽位写入并启用。"""
+    video_entity = {
+        "template_name": "video",
+        "template_id": "tpl-video",
+        "api_base": "https://video.example.com",
+        "api_key": "sk-video",
+        "model_id": "video-model",
+        "model_provider": "OpenAI",
+        "parameters": {},
+    }
+    enterprise = EffectiveEnterpriseConfig(
+        routing=_routing(),
+        resource_id="b1",
+        ref_template_id="tpl-1",
+        models={TemplateRefSlot.VIDEO_MODEL.value: [video_entity]},
+    )
+    base = {
+        "models": {
+            "video": {
+                "enabled": False,
+                "model_client_config": {
+                    "api_base": "https://stale.example.com",
+                    "api_key": "stale",
+                    "model_name": "stale-video",
+                    "client_provider": "OpenAI",
+                },
+            },
+            "vision": {
+                "enabled": True,
+                "model_client_config": {
+                    "api_base": "https://stale.example.com",
+                    "api_key": "stale",
+                    "model_name": "stale-vision",
+                    "client_provider": "OpenAI",
+                },
+            },
+        }
+    }
+    merged, applied = apply_enterprise_models_to_config(base, enterprise)
+    assert applied is True
+    assert "vision" not in merged["models"]
+    assert merged["models"]["video"]["enabled"] is True
+    assert merged["models"]["video"]["model_client_config"]["model_name"] == "video-model"
+    assert "vision" in base["models"]
+
+
+def test_llm_and_embedding_apply_are_independent() -> None:
+    """大模型和向量模型分别写入各自槽位。"""
+    enterprise = EffectiveEnterpriseConfig(
+        routing=_routing(),
+        resource_id="b1",
+        ref_template_id="tpl-1",
+        models={
+            TemplateRefSlot.DEFAULT_MODEL.value: [
+                {
+                    "template_name": "default",
+                    "template_id": "tpl-m1",
+                    "api_base": "https://example.com",
+                    "api_key": "sk-test",
+                    "model_id": "gpt-test",
+                    "model_provider": "OpenAI",
+                    "parameters": {},
+                }
+            ]
+        },
+        embedding=[
+            {
+                "api_key": "sk-embed",
+                "api_base": "https://embed.example.com",
+                "model_id": "embed-model",
+            }
+        ],
+    )
+    llm_merged, llm_applied = apply_enterprise_llm_models_to_config(
+        {"models": {}, "embed": {"embed_model": "stale"}},
+        enterprise,
+    )
+    assert llm_applied is True
+    assert llm_merged["models"]["default"]["model_client_config"]["model_name"] == "gpt-test"
+    assert llm_merged["embed"]["embed_model"] == "stale"
+
+    embed_merged, embed_applied = apply_enterprise_embedding_to_config(
+        {"models": {"default": {"model_client_config": {"model_name": "stale"}}}},
+        enterprise,
+    )
+    assert embed_applied is True
+    assert embed_merged["embed"] == {
+        "embed_api_key": "sk-embed",
+        "embed_base_url": "https://embed.example.com",
+        "embed_model": "embed-model",
+    }
+    assert embed_merged["models"]["default"]["model_client_config"]["model_name"] == "stale"

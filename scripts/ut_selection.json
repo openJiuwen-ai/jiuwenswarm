@@ -125,8 +125,8 @@
       "sources": ["jiuwenswarm/resources/agent/workspace/plugins/agent_groups/designer/agents/brief/tools/generate_brief.py"],
       "tests": ["tests/unit_tests/design/test_designer_node_tools.py"]
     },
-    "bundled-memory-rail": {
-      "sources": ["jiuwenswarm/resources/agent/workspace/plugins/plugin_packages/agent-memory-plugin/rails/memory_rail.py"],
+    "system-memory": {
+      "sources": ["jiuwenswarm/resources/builtin_extension_pks/agent-memory/", "jiuwenswarm/agents/harness/common/memory/system_plugin.py", "jiuwenswarm/agents/swarm/providers/team_memory.py"],
       "tests": ["tests/unit_tests/agentserver/memory/test_bundled_memory_plugin.py"]
     },
     "system-plugin-dev": {

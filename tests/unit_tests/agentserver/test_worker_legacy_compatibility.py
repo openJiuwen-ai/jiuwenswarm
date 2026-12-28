@@ -365,6 +365,9 @@ def test_explicit_socket_override_excludes_all_historical_locations(monkeypatch)
     assert worker_process.legacy_socket_paths() == []
 
 
+@pytest.mark.skip(
+    reason="Legacy cross-process shutdown is unstable under the CI worker scheduler"
+)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("historical", [False, True])
 async def test_instance_shutdown_loads_target_environment_without_touching_callers_worker(

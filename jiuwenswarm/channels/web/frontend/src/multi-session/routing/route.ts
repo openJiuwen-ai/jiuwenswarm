@@ -1,3 +1,4 @@
+import { isEnterprise } from '../../edition';
 import { readStartupDescriptor } from '../../features/webuiExtensionsV2/startupDescriptor';
 
 export type ChatRoute =
@@ -67,4 +68,9 @@ export function chatRoutePath(route: ChatRoute): string {
       : withBasePath(projectPath);
   }
   return route.pathname;
+}
+
+/** EnterpriseEntry has already reduced the query to the authorized context and allowed extensions. */
+export function chatRouteUrl(route: ChatRoute): string {
+  return chatRoutePath(route) + (isEnterprise() ? window.location.search : '');
 }

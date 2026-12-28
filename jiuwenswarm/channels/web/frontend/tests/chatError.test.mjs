@@ -10,9 +10,10 @@ const vite = await createServer({
   server: { middlewareMode: true, hmr: false, watch: null },
 });
 let describeChatError;
+let describeFreeModelQuotaError;
 let isFinishedTurnWorkerLifecycleError;
 try {
-  ({ describeChatError, isFinishedTurnWorkerLifecycleError } = await vite.ssrLoadModule(
+  ({ describeChatError, describeFreeModelQuotaError, isFinishedTurnWorkerLifecycleError } = await vite.ssrLoadModule(
     '/src/features/free-models/chatError.ts',
   ));
 } finally {
@@ -105,12 +106,16 @@ test('invalid detail_params do not become translation options', () => {
 test('only model output truncation gets the output limit guidance', () => {
   for (const reason of ['length', 'max_tokens']) {
     const raw = `[181001] model call failed, reason: model hit its output limit (finish_reason=${reason}, output_tokens=256) before completing the response`;
+    const localized = `[181001] 模型调用失败，原因: model hit its output limit (finish_reason=${reason}, output_tokens=256) before completing the response`;
     assert.equal(describeChatError({}, raw, t), '<chat.modelOutputLimit>');
+    assert.equal(describeChatError({}, localized, t), '<chat.modelOutputLimit>');
   }
   for (const raw of [
     '[181001] model call failed, reason: connection timed out',
     '[181001] model call failed, reason: invalid max_tokens parameter',
     '[181001] model call failed, reason: model hit its output limit (finish_reason=error, output_tokens=256)',
+    '[181001] 模型调用失败，原因: connection timed out',
+    '[181001] 模型调用失败，原因: model hit its output limit (finish_reason=error, output_tokens=256)',
   ]) {
     assert.equal(describeChatError({}, raw, t), raw);
   }
@@ -132,6 +137,7 @@ test('quota exhaustion only overrides the generic free-model failure', () => {
   for (const raw of [
     "Error code: 402 - {'error_code': 'APIG.0305', 'message': 'insufficient_quota'}",
     'Error code: 402 - amount due',
+    'HTTP 402, HTML error page',
     'status code 402',
     '免费积分已用完，请改用已配置的模型',
     '当前额度已耗尽',
@@ -150,6 +156,50 @@ test('quota exhaustion only overrides the generic free-model failure', () => {
   // Self-configured OpenAI/DeepSeek keys report their own billing failures without a code.
   const selfConfigured = "Error code: 429 - {'error': {'type': 'insufficient_quota'}}";
   assert.equal(describeChatError({}, selfConfigured, t), selfConfigured);
+});
+
+test('confirmed exhaustion includes the upcoming reset or the known refresh cadence', () => {
+  const translate = (key, params) => [key, ...Object.values(params ?? {})].join(' ');
+  const expired = new Date(Date.now() - 60_000).toISOString();
+  const future = new Date(Date.now() + 60_000).toISOString();
+  assert.equal(describeFreeModelQuotaError(translate), 'auth.huawei.quota.exhaustedHint');
+  assert.equal(
+    describeFreeModelQuotaError(translate, { exhausted: true, reset_at: expired }),
+    'auth.huawei.quota.exhaustedHint',
+  );
+  assert.match(
+    describeFreeModelQuotaError(translate, { exhausted: true, reset_at: future }),
+    /^auth\.huawei\.quota\.exhaustedUntil .+$/,
+  );
+  assert.equal(
+    describeFreeModelQuotaError(translate, { exhausted: true, reset_period: '7d' }),
+    'auth.huawei.quota.exhaustedHint auth.huawei.quota.resetWeeklyPlain',
+  );
+});
+
+test('daily exhaustion uses natural Chinese and English when only the period is known', async () => {
+  for (const [locale, cadence] of [['zh', '每天刷新一次积分'], ['en', 'Credits refresh daily.']]) {
+    const translation = i18next.createInstance();
+    const messages = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${locale}.json`, import.meta.url), 'utf8'));
+    await translation.init({ lng: locale, resources: { [locale]: { translation: messages } } });
+    const hint = translation.t('auth.huawei.quota.exhaustedHint');
+    const expired = new Date(Date.now() - 60_000).toISOString();
+    for (const reset_at of [undefined, expired]) {
+      const quota = { exhausted: true, reset_period: '1d', reset_at };
+      assert.equal(describeFreeModelQuotaError(translation.t.bind(translation), quota, locale), `${hint} ${cadence}`);
+    }
+  }
+});
+
+test('model endpoint errors point to the right configuration or support path', () => {
+  const raw = '[181001] model call failed, reason: HTTP 405, HTML error page "Example Domain"';
+  assert.equal(
+    describeChatError({ code: 'free_model_endpoint_error' }, raw, t),
+    '<auth.huawei.modelError.endpointError>',
+  );
+  assert.equal(describeChatError({}, raw, t), '<chat.modelEndpointMethodNotAllowed>');
+  assert.equal(describeChatError({}, 'HTTP 405, HTML error page in a tool download', t),
+    'HTTP 405, HTML error page in a tool download');
 });
 
 test('free-credit hint requires the upstream marker of a login/free-model session', () => {

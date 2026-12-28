@@ -89,10 +89,11 @@ def apply_ptc_bundle_marker(
     """
     marker_path = Path(executable).resolve().parent / ".ptc-enabled"
     try:
-        enabled = marker_path.read_text(encoding="utf-8").strip().lower() in _TRUE_STRINGS
+        marker = marker_path.read_text(encoding="utf-8").strip().lower()
     except (OSError, UnicodeError):
         return False
-    if not enabled:
+    # Keep accepted markers, including legacy Windows text, in sync with electron/ptc_runtime.cjs.
+    if marker not in _TRUE_STRINGS and marker != "ptc native runtime enabled":
         return False
 
     target = os.environ if environ is None else environ
@@ -114,10 +115,10 @@ def is_ptc_permission_satisfied(config: Mapping[str, Any] | None = None) -> bool
 __all__ = [
     "PTC_DEFAULT_ENABLED",
     "PTC_ENABLED_ENV_VAR",
-    "PTC_STORE_ENABLED_ENV_VAR",
     "PTC_REQUIRES_FULL_ACCESS_ENFORCED",
+    "PTC_STORE_ENABLED_ENV_VAR",
     "apply_ptc_bundle_marker",
     "is_ptc_enabled",
-    "is_ptc_store_enabled",
     "is_ptc_permission_satisfied",
+    "is_ptc_store_enabled",
 ]

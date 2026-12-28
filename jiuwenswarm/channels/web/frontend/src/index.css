@@ -1196,9 +1196,19 @@ body.workspace-resize-active iframe {
   }
 
   .chat-markdown :where(:not(pre) > code) {
+    font-weight: normal;
+    background-color: var(--color-surface-muted);
+    padding: 0.1em 0.3em;
+    border-radius: 4px;
     overflow-wrap: anywhere;
     white-space: break-spaces;
     font-size: 1em;
+  }
+
+  /* Hide Typography's decorative backticks without changing the code text. */
+  .chat-markdown :where(:not(pre) > code)::before,
+  .chat-markdown :where(:not(pre) > code)::after {
+    content: none;
   }
 
   /* Typography's own `code { font-size: .857em }` rule comes after its

@@ -47,6 +47,7 @@ def test_verifier_resolves_lazy_exports_before_backend_import(monkeypatch, missi
         assert "agent_gateway.channel_manager.im_platforms.welink.welink_runtime" in imports
         assert "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers" in imports
         assert "jiuwenswarm.gateway.channel_manager.web.updater_handlers" in imports
+        assert "jiuwenswarm.common.voice.input_stream" in imports
         assert imports[-1] == "extensions"
 
 
@@ -61,6 +62,7 @@ def test_spec_collects_lazy_gateway_modules():
     assert '"jiuwenswarm.gateway.channel_manager.web.updater_handlers",' in compact
     assert '"jiuwenswarm.common.service_errors",' in compact
     assert '"jiuwenswarm.common.speech",' in compact
+    assert '"jiuwenswarm.common.voice.input_stream",' in compact
     assert '"jiuwenswarm.runtime.tool_calls",' in compact
     assert '"jiuwenswarm.server.runtime.video_task.files",' in compact
 

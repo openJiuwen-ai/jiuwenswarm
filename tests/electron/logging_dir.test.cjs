@@ -95,7 +95,7 @@ test('the logs of the desktop shell follow channel.dir, then unified_dir, then t
       config,
       `logging:\n  level: INFO\n  unified_dir: logs-elsewhere\n  channel:\n    dir: "${path.join(home, 'desktop-logs')}"\n`,
     );
-    assert.equal(desktopLogsDir(config, dataDir), path.join(home, 'desktop-logs', 'desktop'));
+    assert.equal(desktopLogsDir(config, dataDir), path.join(home, 'desktop-logs', 'channel', 'desktop'));
 
     const userHome = path.join(home, 'user-home');
     t.mock.method(os, 'homedir', () => userHome);
@@ -103,7 +103,7 @@ test('the logs of the desktop shell follow channel.dir, then unified_dir, then t
     assert.equal(desktopLogsDir(config, dataDir), path.join(userHome, 'service-logs', 'channel', 'desktop'));
 
     fs.writeFileSync(config, 'logging:\n  unified_dir: service-logs\n  channel:\n    dir: ~/desktop-logs\n');
-    assert.equal(desktopLogsDir(config, dataDir), path.join(userHome, 'desktop-logs', 'desktop'));
+    assert.equal(desktopLogsDir(config, dataDir), path.join(userHome, 'desktop-logs', 'channel', 'desktop'));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -124,6 +124,8 @@ test('a location that cannot be used sends the logs of the desktop shell to the 
     console.error = line => printed.push(String(line));
     try {
       assert.equal(desktopLogsDir(config, dataDir), path.join(dataDir, 'logs', 'channel', 'desktop'));
+      fs.writeFileSync(config, 'logging:\n  unified_dir: all\n  channel:\n    dir: a-file/channel\n');
+      assert.equal(desktopLogsDir(config, dataDir), path.join(dataDir, 'all', 'channel', 'desktop'));
     } finally {
       console.error = previousError;
     }

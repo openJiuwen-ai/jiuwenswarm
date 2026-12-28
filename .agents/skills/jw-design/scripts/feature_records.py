@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Validate F paths and fixed migration sources; relationship rules stay unchanged."""
+"""Validate F paths, fixed migration sources and local design relationships."""
 from __future__ import annotations
 
 import hashlib
@@ -17,11 +17,77 @@ def _repository_root(root):
 
 
 
+def design_catalog(docs):
+    """Resolve current and preserved D identities, including old-format D files."""
+    result = {}
+    for doc in docs:
+        if doc.section != "designs" or doc.metadata.get("type", "D") != "D" or doc.path.name != "design.md":
+            continue
+        for key in ("id", "legacy_id", "legacy_directory_id"):
+            value = doc.metadata.get(key)
+            if isinstance(value, str) and value.strip():
+                if value in result and result[value].path != doc.path:
+                    raise ValueError(f"Ambiguous design identity: {value}")
+                result[value] = doc
+    return result
+
+
+def owners(record, designs, repository, *, history=False):
+    """Read explicit local ownership; background links never establish an owner."""
+    result = {}
+    for value in record.metadata.get("designs") or []:
+        if history and value.startswith("jiuwenclaw/"):
+            continue
+        if history and re.match(r"^[a-z0-9-]+:(?:D-|SDD-)", value):
+            qualifier, identity = value.split(":", 1)
+            if qualifier != repository:
+                continue
+            value = qualifier + "/" + identity
+        owner, identifier = lib.reference_parts(value)
+        if owner not in (None, repository):
+            if history:
+                continue
+            raise ValueError("F ownership must reference a local D; cross-repository cooperation belongs to D.related")
+        if identifier not in designs:
+            if history:
+                continue  # A byte-verified original declaration stays unresolved, never inferred.
+            raise ValueError(f"no current owning D: {value}")
+        design = designs[identifier]
+        result[design.path] = design
+    return list(result.values())
+
+
+# Native feature-impl records which already existed when the ownership rule landed.
+# Require the exact repository path and immutable Git blob, never just an ID or date.
+_PRE_RULE_REVISION = "ea763e3300f2e20d90fc483e4128d4f0468e6f5e"
+_PRE_RULE_BLOBS = {
+    "F_20261223_1045_custom-model-discovery.md": "ad3657e7d8c02717f2037eda0fed75266e926e07",
+    "F_20261223_1231_extension-skill-register.md": "d12a87e524b8e1688ad19935f4482493b94255b5",
+    "F_20261223_2119_extension-rail-register.md": "414f0d7dd9a791e47f0ede1d0d436627245f025d",
+}
+
+
+def pre_rule_source(root, record, objects):
+    """Recognize a pre-rule declaration only while its source fields are preserved."""
+    blob = _PRE_RULE_BLOBS.get(record.path.name)
+    if not blob or record.path.parent != root / "feature-impl":
+        return False
+    source = record.path.relative_to(_repository_root(root)).as_posix()
+    original = objects.get(_PRE_RULE_REVISION + ":" + source)
+    if not original or original[0] != blob:
+        return False
+    fields, _, error = lib.parse_frontmatter(original[1].decode("utf-8"))
+    keys = ("id", "type", "designs", "design_note", "author", "author_email", "modules", "files")
+    return not error and all(record.metadata.get(key) == fields.get(key) for key in keys)
+
+
 def source_objects(root, docs):
     """Read fixed originals in one Git operation, scoped to this validation view."""
     repository = _repository_root(root)
     requests = set()
     for doc in docs:
+        if doc.section == "feature-impl" and doc.path.name in _PRE_RULE_BLOBS:
+            requests.add(_PRE_RULE_REVISION + ":" + doc.path.relative_to(repository).as_posix())
         data = doc.metadata
         revision, source = data.get("migration_revision"), data.get("migration_source")
         if (doc.section == "feature-impl" and isinstance(revision, str)
@@ -165,8 +231,8 @@ def migration_endpoints(root, required_sources):
 
 
 
-def expected_name(data):
-    """Use explicit topics and the verified original time precision."""
+def expected_name(data, design=None):
+    """Use the original precision for history and owning D theme for new records."""
     identifier = data.get("id")
     if not isinstance(identifier, str):
         raise ValueError("F requires an explicit stable id")
@@ -180,17 +246,31 @@ def expected_name(data):
     topic = data.get("path_topic") or lib.identifier_topic(identifier, "F")
     if not isinstance(topic, str) or re.fullmatch(r"[a-z0-9]+(?:[-_][a-z0-9]+)*", topic) is None:
         raise ValueError("F requires a concrete implementation topic")
+    if design is not None:
+        theme = design.metadata.get("path_topic") or design.metadata.get("slug")
+        if not isinstance(theme, str) or lib.SLUG_RE.fullmatch(theme) is None:
+            raise ValueError("owning D requires a concrete display theme")
+        topic = theme if topic == theme else theme + "_" + topic
     return "F" + suffix + "_" + topic + ".md"
 
 
-
-def findings(root, docs):
-    """Check flat paths and direct source mappings without inferring D ownership."""
+def findings(root, docs, outgoing=None, current_document=None, *, creating_paths=()):
+    """Check naming, explicit ownership and both body links before any write."""
     root = root.resolve()
+    current_document = current_document.resolve() if current_document is not None else None
     records = [doc for doc in docs if doc.section == "feature-impl"]
     if not records:
         return []
+    registry = root / "architecture/MODULES.yaml"
+    modules = None
+    if registry.is_file():
+        import module_registry
+        modules = module_registry.module_registry(registry)
+        repository = modules.repository
+    else:
+        repository = _repository_root(root).name
     try:
+        designs = design_catalog(docs)
         mappings = migration_endpoints(root, {doc.metadata.get("migration_source") for doc in records
                                              if isinstance(doc.metadata.get("migration_source"), str)})
         originals = source_objects(root, docs)
@@ -212,21 +292,48 @@ def findings(root, docs):
             identifier = data.get("id")
             if isinstance(identifier, str) and len(identities.get(identifier, ())) > 1:
                 raise ValueError(f"duplicate F identity at multiple live paths: {identifier}")
+            declared = data.get("designs")
+            if declared is not None and (not isinstance(declared, list) or any(not isinstance(i, str) for i in declared)):
+                raise ValueError("designs must be a list of stable local D identities or null")
             history = historical_source(root, record, originals)
             if history:
-                repository = _repository_root(root)
+                checkout = _repository_root(root)
                 target = mappings.get(data["migration_source"])
-                if target is None or (repository / target).resolve() != record.path.resolve():
+                if target is None or (checkout / target).resolve() != record.path.resolve():
                     raise ValueError("F requires its original source key mapped directly to the current file")
-                if (repository / data["migration_source"]).is_file():
+                if (checkout / data["migration_source"]).is_file():
                     raise ValueError("F migration source still exists as a current record")
-            elif "path_date" in data or "path_time" in data:
-                raise ValueError("new F cannot use historical path_date/path_time without a verified source")
+            pending = record.path in creating_paths or data.get("author_pending") is True
+            pre_rule = not history and pre_rule_source(root, record, originals)
+            legacy = not pending and (pre_rule or (history and record.path != current_document))
+            if pre_rule and ("path_date" in data or "path_time" in data):
+                raise ValueError("native F cannot override the original minute")
+            resolved = owners(record, designs, repository, history=legacy)
+            if not legacy:
+                if "path_date" in data or "path_time" in data:
+                    raise ValueError("new F cannot override its original minute with historical path_date/path_time")
+                if not isinstance(declared, list) or len(declared) != 1 or len(resolved) != 1:
+                    raise ValueError("a new F requires exactly one owning local D")
+                declared_modules = data.get("modules")
+                if not isinstance(declared_modules, list) or not declared_modules or any(
+                        not isinstance(i, str) or not i.strip() for i in declared_modules):
+                    raise ValueError("a new F requires declared business modules")
+                if modules is not None:
+                    for reference in declared_modules:
+                        modules.resolve(reference)
             if record.path.parent != root / "feature-impl":
                 raise ValueError("F records must be flat in feature-impl")
-            expected = expected_name(data)
+            expected = expected_name(data, None if legacy else resolved[0])
             if record.path.name != expected:
                 raise ValueError(f"F filename must be {expected}")
+            if declared == [] and not str(data.get("design_note") or "").strip():
+                raise ValueError("historical empty ownership requires design_note")
+            if outgoing is not None:
+                for design in resolved:
+                    for source, target in ((record, design), (design, record)):
+                        if target.path not in outgoing.get(source.path, ()):
+                            relative = target.path.relative_to(root).as_posix()
+                            issues.append(f"{source.path}:1: missing D/F body link to {relative}")
         except (ValueError, TypeError) as exc:
             issues.append(f"{record.path}:1: {exc}")
     return issues

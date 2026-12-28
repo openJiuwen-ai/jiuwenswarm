@@ -144,7 +144,7 @@ def _run_worker() -> int:
     # 日志引导：须先于任何可能创建 openjiwen logger 的导入执行。
     # 置于 main() 而非模块级：front/supervisor 进程也会 import 本模块，
     # 模块级调用会在导入期加载 openjiuwen，破坏 front 侧导入隔离契约。
-    configure_openjiuwen_runtime_logging()
+    configure_openjiuwen_runtime_logging(service="worker")
     configure_openjiuwen_core_logging()
     from jiuwenswarm.server.worker.output_logs import start_worker_log_rotation
 

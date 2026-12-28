@@ -1183,55 +1183,45 @@ def test_standalone_design_index_tolerates_only_unrelated_baseline_errors(sync_m
     assert metadata(index)["author_email"] == "writer@example.invalid"
 
 
-def test_real_repository_documents_support_scoped_and_index_only_operations(sync_module, tmp_path, monkeypatch):
-    """Exercise the shipped corpus with its actual pending metadata and old links."""
-    import os
-    import shutil
-
-    actual = Path(__file__).resolve().parents[4] / ".agents/agent-docs"
+def test_scoped_and_index_only_operations_preserve_unselected_sources(sync_module, tmp_path, monkeypatch):
+    """Exercise real sync operations without making unrelated repository content a UT prerequisite."""
     root = tmp_path / "repo/.agents/agent-docs"
-    if os.name == "nt":
-        actual = Path("\\\\?\\" + str(actual.resolve()))
-        root = Path("\\\\?\\" + str(root.resolve()))
-    def copy_bytes(source, destination):
-        Path(destination).write_bytes(Path(source).read_bytes())
-        return destination
-
-    shutil.copytree(actual, root, copy_function=copy_bytes)
-    # Migrated records verify fixed blobs; copied files need a real object store.
-    import subprocess
-
-    git = shutil.which("git")
-    assert git
-    objects = subprocess.check_output(
-        [git, "-C", str(actual.parents[1]), "rev-parse", "--path-format=absolute", "--git-path", "objects"],
-        text=True,
-    ).strip()
-    subprocess.run([git, "init", "-q", "--template=", str(root.parents[1])], check=True)
-    alternates = root.parents[1] / ".git/objects/info/alternates"
-    alternates.write_text(Path(objects).as_posix() + "\n", encoding="utf-8", newline="\n")
-    corpus = [sync_module.read_document(path, root) for path in sync_module.source_document_paths(root)]
-    assert sync_module.feature_records.findings(root, corpus) == []
+    write_doc(
+        root, "designs/proposals/SDD-0001-checkpoint/design.md",
+        "---\nid: SDD-0001\ntitle: Checkpoint\nslug: checkpoint\nstatus: draft\nstage: proposals\n"
+        "modules: [runtime]\n---\n\n# Checkpoint\n\n[Record](../../../feature-impl/F_20261221_1200_checkpoint.md)\n",
+    )
+    write_doc(
+        root, "feature-impl/F_20261221_1200_checkpoint.md",
+        "---\nid: F_20261221_1200_checkpoint\ntype: F\nauthor: Original\nmodules: [runtime]\n"
+        "designs: [SDD-0001]\n---\n\n# Record\n\n[Design](../designs/proposals/SDD-0001-checkpoint/design.md)\n",
+    )
+    write_doc(root, "bugfix/B_01_previous.md", "---\nauthor: Previous\nmodules: [runtime]\n---\n\n# Previous\n")
     pending = write_doc(root, "specs/S_01_pending-regression.md", "# Pending regression\n[Old](missing-regression.md)\n")
-    current = write_doc(root, "specs/S_01_scope-regression.md", "---\nauthor: null\nmodules: [regression-fixture]\n---\n\n# Scoped regression\n")
-    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
-    monkeypatch.setattr(sync_module, "git_identity", lambda path: document_identity(sync_module, "Regression fixture"))
+    current = write_doc(
+        root, "specs/S_01_scope-regression.md",
+        "---\nauthor: null\nmodules: [regression-fixture]\n---\n\n# Scoped regression\n",
+    )
+    identity = document_identity(sync_module, "Regression fixture")
+    monkeypatch.setattr(sync_module, "git_identity", lambda _: identity)
+    before = {p: p.read_bytes() for p in root.rglob("*.md")}
     assert sync_module.main(["--root", str(root), "--document", str(current)]) == 0
-    allowed = {current, root / "INDEX.md", root / "specs/INDEX.md"}
-    assert all(p.read_bytes() == value for p, value in before.items() if p not in allowed)
-    assert metadata(current)["author"] == "Regression fixture"
-    assert metadata(current)["author_email"] == "writer@example.invalid"
-    sources = {p: p.read_bytes() for p in root.rglob("*") if p.is_file() and p.name != "INDEX.md"}
+    assert metadata(current)["author"] == identity.name
+    assert metadata(current)["author_email"] == identity.email
+    assert all(p.read_bytes() == content for p, content in before.items() if p != current)
+    assert current.name in (root / "specs/INDEX.md").read_text(encoding="utf-8")
+    assert not (root / "designs/INDEX.md").exists()
+
+    sources = {p: p.read_bytes() for p in before}
     assert sync_module.main(["--root", str(root)]) == 0
-    assert all(p.read_bytes() == value for p, value in sources.items())
+    assert all(p.read_bytes() == content for p, content in sources.items())
+    assert (root / "feature-impl/INDEX.md").is_file()
     generator = importlib.import_module("generate_index")
     assert generator.main(["--root", str(root / "designs")]) == 0
-    assert all(p.read_bytes() == value for p, value in sources.items())
-    findings = sync_module.check_documents(root, document_identity(sync_module, "Regression fixture"))[3]
+    assert all(p.read_bytes() == content for p, content in sources.items())
+    findings = sync_module.check_documents(root, identity)[3]
     assert any("Needs synchronization" in item and pending.name in item for item in findings)
     assert any("missing target" in item and "missing-regression.md" in item for item in findings)
-
-
 
 
 def test_unlocated_preflight_errors_cannot_be_ignored_as_unrelated_history(sync_module, tmp_path, monkeypatch):

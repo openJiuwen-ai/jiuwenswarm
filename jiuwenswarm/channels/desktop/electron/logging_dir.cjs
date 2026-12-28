@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const DIRECTORY_NAMES = ['launcher', 'gateway', 'server', 'worker', 'channel', 'runtime', 'video'];
+const DIRECTORY_NAMES = ['launcher', 'gateway', 'server', 'worker', 'channel', 'video'];
 const LOGGING_LINE = /^(?:["']logging["']|logging)\s*:/;
 const SETTING = /^(["']?)([\w-]+)\1\s*:\s*(.*)$/;
 
@@ -132,7 +132,7 @@ function usable(directory) {
 }
 
 // logs/channel/desktop of the data directory, or wherever the logging section of config.yaml puts it.
-// A location that cannot be used sends the logs back to the default location.
+// Try the configured channel directory and then the unified log root.
 function desktopLogsDir(configPath, dataDir) {
   const fallback = path.join(dataDir, 'logs', 'channel', 'desktop');
   let settings;
@@ -141,16 +141,21 @@ function desktopLogsDir(configPath, dataDir) {
   } catch {
     return fallback;
   }
-  let configured = null;
+  const candidates = [];
   if (settings.dirs.channel !== undefined) {
-    configured = path.join(resolveDir(settings.dirs.channel, dataDir), 'desktop');
-  } else if (settings.unifiedDir !== undefined) {
-    configured = path.join(resolveDir(settings.unifiedDir, dataDir), 'channel', 'desktop');
-  } else {
-    return fallback;
+    const configured = resolveDir(settings.dirs.channel, dataDir);
+    const name = path.basename(configured);
+    const channelDir = (process.platform === 'win32' ? name.toLowerCase() : name) === 'channel'
+      ? configured : path.join(configured, 'channel');
+    candidates.push(path.join(channelDir, 'desktop'));
   }
-  if (usable(configured)) return configured;
-  console.error(`[electron] log directory ${configured} cannot be used; logs go to ${fallback} instead`);
+  if (settings.unifiedDir !== undefined) {
+    candidates.push(path.join(resolveDir(settings.unifiedDir, dataDir), 'channel', 'desktop'));
+  }
+  for (const configured of new Set(candidates)) {
+    if (usable(configured)) return configured;
+    console.error(`[electron] log directory ${configured} cannot be used`);
+  }
   return fallback;
 }
 

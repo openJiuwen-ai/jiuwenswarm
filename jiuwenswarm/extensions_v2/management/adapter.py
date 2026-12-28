@@ -35,6 +35,7 @@ from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions_v2.assembly import get_extension_manager
 from jiuwenswarm.extensions_v2.builtin_packages import stage_package
+from jiuwenswarm.extensions_v2.management.readiness import wait_for_ready
 from jiuwenswarm.extensions_v2.config import resolve_examples_dir, resolve_install_dir
 from jiuwenswarm.extensions_v2.management import containers
 from jiuwenswarm.extensions_v2.management.catalog import (
@@ -159,6 +160,23 @@ def _changed_packages(payload: Any) -> bool:
     )
 
 
+#: Upper bound for a request that arrives while the assembly is activating.
+_MANAGER_READY_TIMEOUT_SECONDS = 10.0
+
+
+def _activated_manager() -> ExtensionManager | None:
+    """The manager only once its package activation finished."""
+    manager = get_extension_manager()
+    return manager if manager is not None and manager.initialized else None
+
+
+def _manager_wait_seconds() -> float:
+    """Wait only while an assembly is actually starting (#8411)."""
+    from jiuwenswarm.extensions_v2.assembly import assembly_starting
+
+    return _MANAGER_READY_TIMEOUT_SECONDS if assembly_starting() else 0.0
+
+
 class PackageManagementAdapter(GatewayAdapter):
     """Validate management requests without reimplementing the Core lifecycle."""
 
@@ -189,8 +207,8 @@ class PackageManagementAdapter(GatewayAdapter):
         except ValueError as exc:
             return _error_response(request, str(exc), code="INVALID_PARAMS")
 
-        manager = get_extension_manager()
-        if manager is None or not manager.initialized:
+        manager = await wait_for_ready(_activated_manager, timeout=_manager_wait_seconds())
+        if manager is None:
             if parsed.conflicts_only or parsed.issue_id:
                 message = conflict_failure_message(parsed.locale, query=parsed.conflicts_only)
                 return _error_response(request, message, code=None)

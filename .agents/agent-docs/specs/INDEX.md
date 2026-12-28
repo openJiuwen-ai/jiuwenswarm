@@ -16,8 +16,10 @@ generated: true
 |---|
 | [E:/project/workswarm/agent-security/agent_shield/tool_permission/runtime](#module-E-project-workswarm-agent-security-agent_shield-tool_permission-runtime) |
 | [agent-gateway/agent_gateway/channel_manager/web](#module-agent-gateway-agent_gateway-channel_manager-web) |
+| [agent-harness](#module-agent-harness) |
 | [agent-runtime](#module-agent-runtime) |
 | [agent-server](#module-agent-server) |
+| [enterprise](#module-enterprise) |
 | [extension-runtime](#module-extension-runtime) |
 | [extension-webui](#module-extension-webui) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
@@ -79,6 +81,7 @@ generated: true
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [scripts](#module-scripts) |
 | [team-agent](#module-team-agent) |
+| [skill-management](#module-skill-management) |
 | [symphony-integration](#module-symphony-integration) |
 | [web-channel](#module-web-channel) |
 | [web-ui](#module-web-ui) |
@@ -100,6 +103,14 @@ generated: true
 |---|---|---|---|---|
 | [S_03_memory-portal](jiuwenswarm/server/runtime/S_03_memory-portal.md) | S | 记忆 Portal 页面开关契约 | Wang Tao | — |
 
+<a id="module-agent-harness"></a>
+
+## agent-harness
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_01_trusted-intent-limits](jiuwenswarm/agents/harness/common/rails/permissions/S_01_trusted-intent-limits.md) | S | 智能审批可信指令上限 | nypdmax | — |
+
 <a id="module-agent-runtime"></a>
 
 ## agent-runtime
@@ -116,6 +127,15 @@ generated: true
 |---|---|---|---|---|
 | [S_02_clip-order-video-references](jiuwenswarm/server/runtime/designer/S_02_clip-order-video-references.md) | S | 镜头顺序与视频参考的边界 | Huang, Zeyu | — |
 | [S_03_media-worker-timeouts](jiuwenswarm/server/runtime/designer/S_03_media-worker-timeouts.md) | S | Design 媒体节点的单轮执行时限 | Huang, Zeyu | — |
+| [S_07_skill-publish-mariadb](jiuwenswarm/server/runtime/S_07_skill-publish-mariadb.md) | S | 企业版普通 Skill 发布存储契约 | waunlee | — |
+
+<a id="module-enterprise"></a>
+
+## enterprise
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_07_skill-publish-mariadb](jiuwenswarm/server/runtime/S_07_skill-publish-mariadb.md) | S | 企业版普通 Skill 发布存储契约 | waunlee | — |
 
 <a id="module-extension-runtime"></a>
 
@@ -685,6 +705,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_02_clip-order-video-references](jiuwenswarm/server/runtime/designer/S_02_clip-order-video-references.md) | S | 镜头顺序与视频参考的边界 | Huang, Zeyu | — |
+<a id="module-skill-management"></a>
+
+## skill-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_05_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_05_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
+
 <a id="module-symphony-integration"></a>
 
 ## symphony-integration
@@ -710,6 +738,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_webui_plugin_host](jiuwenswarm/channels/web/S_01_webui_plugin_host.md) | S | WebUI 插件宿主契约 | xiaoyao42 | — |
+| [S_05_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_05_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
 
 <a id="module-unclassified"></a>
 

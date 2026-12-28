@@ -15,19 +15,18 @@ import {
   useSessionStore,
 } from '../node_modules/.cache/new-conversation-draft-preserve/newConversationDraftPreserveExports.mjs';
 
-test('submitted Skill markers are stable at the start of the query', () => {
-  assert.equal(
-    materializeComposerSkills('分析这个二进制{{skill:reverse-engineer-anything}}', ['reverse-engineer-anything']),
-    '{{skill:reverse-engineer-anything}}分析这个二进制',
-  );
-  assert.equal(
-    materializeComposerSkills('分析这个二进制', ['reverse-engineer-anything', 'reverse-engineer-anything']),
-    '{{skill:reverse-engineer-anything}}分析这个二进制',
-  );
-  assert.equal(
-    materializeComposerSkills('{{skill:second}}{{skill:first}}做分析', ['first', 'second']),
-    '{{skill:first}}{{skill:second}}做分析',
-  );
+test('submitted skill chips keep their positions and editor order', () => {
+  const content = '请使用 {{skill:issue-writer}} 创建问题，再用 {{skill:review}} 检查';
+  assert.equal(materializeComposerSkills(content, ['review', 'issue-writer']), content);
+  const trailing = '分析这个二进制{{skill:reverse-engineer-anything}}';
+  assert.equal(materializeComposerSkills(trailing, ['reverse-engineer-anything']), trailing);
+  assert.equal(materializeComposerSkills('普通消息', []), '普通消息');
+});
+
+test('only missing selections are prepended, including a skill-only send during composition', () => {
+  const content = '请使用 {{skill:review}} 检查';
+  assert.equal(materializeComposerSkills(content, ['review', 'extra', 'extra']), '{{skill:extra}}' + content);
+  assert.equal(materializeComposerSkills('', [' review ', 'review', '']), '{{skill:review}}');
 });
 
 // Register the production App effect so the test also checks event forwarding.

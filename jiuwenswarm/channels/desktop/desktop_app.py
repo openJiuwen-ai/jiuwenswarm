@@ -29,8 +29,6 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable, Iterator
 from urllib.parse import quote, urlsplit
 
-from logging.handlers import RotatingFileHandler
-
 import webview
 
 from jiuwenswarm.common._build_config import (
@@ -51,7 +49,6 @@ from jiuwenswarm.common.startup_diagnostics import (
     select_startup_failure,
 )
 from jiuwenswarm.common.paths import (
-    configured_log_levels,
     get_channel_logs_dir,
     get_config_dir,
     get_gateway_config_dir,
@@ -59,6 +56,7 @@ from jiuwenswarm.common.paths import (
     get_user_workspace_dir,
 )
 from jiuwenswarm.common.utils import (
+    create_service_log_handler,
     ensure_gateway_config,
     prepare_local_gateway_config,
     prepare_runtime_workspace,
@@ -416,7 +414,6 @@ def _setup_logger() -> logging.Logger:
     logs_dir.mkdir(parents=True, exist_ok=True)
 
     desktop_logger = logging.getLogger("jiuwenswarm.channels.desktop")
-    desktop_logger.setLevel(logging.INFO)
     desktop_logger.propagate = False
 
     for handler in desktop_logger.handlers[:]:
@@ -429,18 +426,14 @@ def _setup_logger() -> logging.Logger:
     )
 
     stream_handler = logging.StreamHandler()
+    stream_handler.setLevel(logging.INFO)
     stream_handler.setFormatter(formatter)
 
-    file_handler = RotatingFileHandler(
-        filename=logs_dir / "desktop.log",
-        maxBytes=10 * 1024 * 1024,
-        backupCount=10,
-        encoding="utf-8",
+    file_handler = create_service_log_handler(
+        logs_dir / "desktop.log", "channel", formatter=formatter,
     )
-    # desktop.log takes the level configured for it in config.yaml; the console keeps INFO.
-    file_handler.setLevel(configured_log_levels().of("channel", "desktop"))
-    file_handler.setFormatter(formatter)
 
+    desktop_logger.setLevel(min(logging.INFO, file_handler.level))
     desktop_logger.addHandler(stream_handler)
     desktop_logger.addHandler(file_handler)
     return desktop_logger

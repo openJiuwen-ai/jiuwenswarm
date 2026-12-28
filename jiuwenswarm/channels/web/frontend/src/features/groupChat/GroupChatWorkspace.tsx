@@ -61,7 +61,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
     let active = true;
     setExpertTeams([]);
     if (expertTeamIds === '[]') return;
-    void createAgentGroupManagementClient().listGroups({ filter: 'all' }).then((teams) => {
+    void createAgentGroupManagementClient().listGroups({ filter: 'local' }).then((teams) => {
       if (active) setExpertTeams(teams);
     }).catch(() => {
       // Keep the original member description if the optional catalog cannot be loaded.

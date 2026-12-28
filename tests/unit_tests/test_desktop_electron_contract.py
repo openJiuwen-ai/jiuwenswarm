@@ -387,10 +387,17 @@ def test_base_ports_match() -> None:
         )
 
 
-def test_startup_timeout_matches() -> None:
+def test_startup_timeout_default_covers_python_budget() -> None:
+    """Electron defaults to 300s (overridable via env) and stays above desktop_app's 120s."""
     python_seconds = _py_literal(_desktop_app_assignments()["STARTUP_TIMEOUT_SECONDS"])
-    electron_ms = _js_number_const(_read(MAIN_CJS), "STARTUP_TIMEOUT_MS")
-    assert electron_ms == python_seconds * 1000
+    expression = _js_const(_read(MAIN_CJS), "STARTUP_TIMEOUT_MS")
+    match = re.fullmatch(
+        r"envPositiveIntMs\('WORKSWARM_STARTUP_TIMEOUT_MS', ([0-9_]+)\)", expression
+    )
+    assert match, f"unexpected STARTUP_TIMEOUT_MS expression: {expression!r}"
+    electron_default_ms = _js_number(match.group(1))
+    assert electron_default_ms == 300_000
+    assert electron_default_ms >= python_seconds * 1000
 
 
 def test_port_scan_range_matches() -> None:
@@ -707,7 +714,10 @@ def test_windows_electron_signs_payload_installer_and_uninstaller() -> None:
     payload_sign_index = source.index("Invoke-CodeSigning", rcedit_end_index)
     iscc_index = source.index("& $Iscc @IsccArguments")
     verify_index = source.index("Assert-ValidEmbeddedSignature", iscc_index)
-    assert icon_index < payload_sign_index < iscc_index < verify_index
+    stage = source.index("--stage $WheelStage")
+    repack = source.index("--repack $WheelStage")
+    probe = source.index("verify_ptc_bundle.py")
+    assert icon_index < stage < payload_sign_index < repack < probe < iscc_index < verify_index
     assert "$BatchSize = 20" in source
     assert "Invoke-SignToolBatchVerification" in source
     assert "-ForceResignPaths @($ShellExePath)" in source
@@ -925,7 +935,7 @@ def test_macos_electron_build_has_distribution_signing_pipeline() -> None:
         'codesign --force --sign "$SIGN_IDENTITY" "$DMG_PATH"'
     )
     assert assemble_index < app_sign_index < dmg_create_index < dmg_sign_index
-    assert source.count("xcrun notarytool submit") == 2, (
+    assert source.count("submit_for_notarization ") == 2, (
         "Electron release must notarize both the assembled app and final DMG"
     )
     assert 'xcrun stapler validate "$APP_BUNDLE"' in source
@@ -937,8 +947,8 @@ def test_macos_electron_build_has_distribution_signing_pipeline() -> None:
 def test_macos_electron_build_locks_python_dependencies_and_requires_icon() -> None:
     """DMG builds preserve uv.lock and fail instead of shipping Electron branding."""
     source = _read(BUILD_ELECTRON_SH)
-    dependency_sync = source.index("uv sync", source.index("[1/6]"))
-    assert "uv sync --locked --extra dev" in source
+    dependency_sync = source.index("uv sync --locked --extra dev", source.index("[1/6]"))
+    assert "uv run --no-sync python scripts/build_tui.py --target current" in source[dependency_sync:]
     assert 'if [ ! -f "$ICON_PATH" ]; then' in source
     assert "ERROR: required macOS icon is missing" in source
 

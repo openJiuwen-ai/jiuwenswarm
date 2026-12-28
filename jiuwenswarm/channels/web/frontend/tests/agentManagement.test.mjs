@@ -13,13 +13,15 @@ import {
   normalizeAgentGroupListItem,
 } from '../node_modules/.cache/agent-management/adapter.js';
 
-test('keeps signed avatar URLs for group and member images', () => {
+test('keeps same-origin signed avatar URLs for expert lists, details, groups and members', () => {
   const avatar = '/file-api/download?token=signed&inline=1';
   const item = normalizeAgentGroupListItem({
     id: 'group', avatar, members: [{ id: 'leader', avatar }],
   }, 'en');
   assert.equal(item.avatarUrl, avatar);
   assert.equal(item.members[0].avatarUrl, avatar);
+  assert.equal(normalizeAgentTemplateListItem({ id: 'expert', avatar }, 'en').avatarUrl, avatar);
+  assert.equal(normalizeAgentTemplateDetail({ id: 'expert', avatar }, 'en').avatarUrl, avatar);
 });
 
 test('routes signed avatar requests through the desktop API with the current user', () => {
@@ -34,9 +36,20 @@ test('routes signed avatar requests through the desktop API with the current use
     }, 'en');
     assert.equal(item.avatarUrl,
       'http://127.0.0.1:5173/file-api/download?token=signed&inline=1&user_id=user%2B1');
+    const raw = { id: 'expert', avatar: '/file-api/download?token=signed&inline=1' };
+    assert.equal(normalizeAgentTemplateListItem(raw, 'en').avatarUrl, item.avatarUrl);
+    assert.equal(normalizeAgentTemplateDetail(raw, 'en').avatarUrl, item.avatarUrl);
   } finally {
     if (originalWindow === undefined) delete globalThis.window;
     else globalThis.window = originalWindow;
+  }
+});
+
+test('keeps existing remote and inline SVG expert avatars in lists and details', () => {
+  for (const avatar of ['https://example.test/avatar.png', 'data:image/svg+xml;base64,PHN2Zy8+']) {
+    const raw = { id: 'expert', avatar };
+    assert.equal(normalizeAgentTemplateListItem(raw, 'en').avatarUrl, avatar);
+    assert.equal(normalizeAgentTemplateDetail(raw, 'en').avatarUrl, avatar);
   }
 });
 

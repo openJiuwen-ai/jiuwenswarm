@@ -463,7 +463,7 @@ async def test_checkpoint_ack_can_finish_while_session_is_closing(routed_task, m
 async def test_checkpoint_roundtrip_over_websocket_without_shared_task_database(routed_task, monkeypatch):
     """Use the production client/dispatcher; only server startup and model work are omitted."""
     from websockets.legacy.server import serve
-    from agent_gateway.routing.agent_client import WebSocketAgentServerClient
+    from agent_gateway.southbound.data.websocket import WebSocketConnection
     from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
     from jiuwenswarm.server.runtime.gateway_adapter.base import AdapterRegistry
 
@@ -482,7 +482,7 @@ async def test_checkpoint_roundtrip_over_websocket_without_shared_task_database(
         async for raw in ws:
             await server._handle_message(ws, raw, send_lock)  # pylint: disable=protected-access
 
-    client = WebSocketAgentServerClient()
+    client = WebSocketConnection()
     r.handler.agent_client = client
 
     async def on_push(wire):

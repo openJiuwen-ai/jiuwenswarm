@@ -2755,7 +2755,14 @@ class TeamManager:
         if npc_team:
             from jiuwenswarm.agents.swarm.assembly import build_app_role_team_spec
 
-            return build_app_role_team_spec(spec, metadata)
+            role_spec = build_app_role_team_spec(spec, metadata)
+            if metadata.get("role_selection"):
+                from jiuwenswarm.server.runtime.agent_adapter.app_role_team_tools import attach_role_team_tools
+
+                await attach_role_team_tools(
+                    role_spec, metadata, config_base, session_id, lambda: self.active_round_request_id(session_id),
+                )
+            return role_spec
         if dispatch_mode is not None:
             spec.dispatch_mode = dispatch_mode
             if dispatch_mode != "scheduled":
@@ -2785,6 +2792,15 @@ class TeamManager:
             from jiuwenswarm.common.team_leader_harness import apply_leader_harness
 
             apply_leader_harness(spec, leader_harness)
+        from jiuwenswarm.agents.swarm.assembly import resolve_team_extension_skill_dirs
+        from jiuwenswarm.common.i18n import resolved_runtime_language
+
+        extension_skill_dirs = await resolve_team_extension_skill_dirs(
+            mode=mode,
+            session_id=session_id,
+            project_dir=project_dir,
+            language=resolved_runtime_language(),
+        )
         enrich_team_spec_for_swarm(
             spec,
             session_id=session_id,
@@ -2798,6 +2814,7 @@ class TeamManager:
             agent_group_name=agent_group_name,
             config_base=request_config,
             smart_permission_session=permission_state,
+            extension_skill_dirs=extension_skill_dirs,
         )
         if swarmflow_config is not None:
             spec.enable_swarmflow = coerce_config_bool(
@@ -3299,13 +3316,22 @@ class TeamManager:
         # teammate's auxiliary leader) carries provider declarations plus the
         # serializable build_context_seed.
         from jiuwenswarm.agents.swarm import enrich_team_spec_for_swarm
+        from jiuwenswarm.agents.swarm.assembly import resolve_team_extension_skill_dirs
+        from jiuwenswarm.common.i18n import resolved_runtime_language
 
         self.apply_team_plan_mode(spec, request_metadata=request_metadata)
+        create_project_dir = (request_metadata or {}).get("project_dir")
+        extension_skill_dirs = await resolve_team_extension_skill_dirs(
+            mode=resolved_mode,
+            session_id=session_id,
+            project_dir=create_project_dir,
+            language=resolved_runtime_language(),
+        )
         enrich_team_spec_for_swarm(
             spec,
             session_id=session_id,
             mode=resolved_mode,
-            project_dir=(request_metadata or {}).get("project_dir"),
+            project_dir=create_project_dir,
             request_id=request_id,
             channel_id=channel_id,
             request_metadata=request_metadata,
@@ -3314,6 +3340,7 @@ class TeamManager:
             ).strip()
             or None,
             config_base=request_config,
+            extension_skill_dirs=extension_skill_dirs,
         )
 
         logger.info("[TeamManager] TeamAgentSpec ready: team_name=%s", spec.team_name)

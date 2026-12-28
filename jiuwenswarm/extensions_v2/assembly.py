@@ -135,8 +135,10 @@ def _package_cleanup_callbacks(
             await assembly.webui.notify_packages_changed([package_id])
 
     async def cleanup_package_authorization(package_id: str, generation: int, reason: str) -> None:
-        del reason
         assembly.authorization.revoke_package(package_id, generation)
+        from jiuwenswarm.agents.harness.common.memory.system_plugin import cleanup_memory_package
+
+        await cleanup_memory_package(package_id, generation)
 
     return cleanup_package_views, cleanup_package_authorization
 
@@ -260,6 +262,12 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
             logger.exception("[ExtensionsV2] local CLI unavailable")
         logger.info("[ExtensionsV2] assembly ready")
         return assembly
+
+
+def assembly_starting() -> bool:
+    """True while a bootstrap holds the assembly lock."""
+    return _LOCK.locked()
+
 
 
 def get_extension_manager() -> ExtensionManager | None:

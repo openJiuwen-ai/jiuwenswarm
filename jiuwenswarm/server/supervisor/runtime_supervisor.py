@@ -212,8 +212,7 @@ class RuntimeSupervisor:
         if self._ipc_mode == FRONT_LOOPBACK and socket_path is None:
             from jiuwenswarm.common.paths import get_run_dir
 
-            # A log location only; attached mode never resolves a resident
-            # socket endpoint, creates socket files or takes its locks.
+            # The loopback listener supplies the actual IPC endpoint.
             socket_path = str(get_run_dir() / "runtime-attached")
         self._socket_path = socket_path or default_socket_path()
         self._launch_generation: int | None = None
@@ -1861,9 +1860,9 @@ class RuntimeSupervisor:
             if stderr_path is not None:
                 directory = stderr_path.parent
             else:
-                from jiuwenswarm.common.paths import get_run_dir
+                from jiuwenswarm.common.paths import get_worker_output_logs_dir
 
-                directory = get_run_dir() / "worker-logs"
+                directory = get_worker_output_logs_dir()
             self._last_dump_path = dump_runtime_state(directory, snapshot)
             self._observed_loop_lag = 0.0
             logger.warning(

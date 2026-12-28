@@ -94,6 +94,7 @@ _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES = frozenset(
         "context.compact_summary",
         "context.compact_task",
         "context.rewind_summary",
+        "chat.command.mcp",
     }
 )
 
@@ -143,6 +144,10 @@ _HISTORY_COLLAPSE_KEEP_KEYS = {
     "evidence",
     "payload_refs",
     "agent_template_name",
+    "command_name",
+    "command_input",
+    "mcp_error_code",
+    "mcp_payload",
 }
 
 _WORKFLOW_LIST_SUMMARY_KEEP_KEYS = (

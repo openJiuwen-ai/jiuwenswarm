@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.util
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +15,10 @@ if importlib.util.find_spec("jiuwenswarm.common.rea_setup") is None:
     )
 
 from jiuwenswarm.gateway.channel_manager.web import rea_setup_handlers
+
+# Module default captured at import time, before any handler has run: the
+# boot-fresh sentinel this module pins its first-probe test to.
+_PRISTINE_LAST_PROBE_AT = rea_setup_handlers._last_stale_probe_at
 
 
 def test_base_steps_do_not_include_enhanced_components() -> None:
@@ -170,6 +176,102 @@ def test_parallel_component_progress_never_moves_backwards() -> None:
     assert rea_setup_handlers._JOBS["job-1"]["percent"] == 45
     assert rea_setup_handlers._JOBS["job-1"]["component_results"]["adb"]["verified"] is True
     rea_setup_handlers._JOBS.pop("job-1", None)
+
+
+def test_parallel_transition_keeps_other_components_running() -> None:
+    """并行增强安装中，一个组件切换阶段不得把其它组件正在 running 的步骤标成 succeeded。"""
+    plan = [
+        {
+            "id": "java",
+            "label": "Java",
+            "install_mode": "managed",
+            "auto_install": True,
+        },
+        {
+            "id": "adb",
+            "label": "ADB",
+            "install_mode": "managed",
+            "auto_install": True,
+        },
+    ]
+    job = {
+        "kind": "enhanced",
+        "steps": rea_setup_handlers._enhanced_steps(plan),
+        "current_step_id": None,
+    }
+    rea_setup_handlers._transition_steps(job, "enhanced_plan", "planning", None)
+    rea_setup_handlers._transition_steps(job, "component_java_download", "downloading", None)
+    rea_setup_handlers._transition_steps(job, "component_adb_download", "downloading", None)
+
+    # Java finishes its download and moves to verify; ADB must stay downloading.
+    rea_setup_handlers._transition_steps(job, "component_java_verify", "verifying", None)
+
+    steps = {step["id"]: step for step in job["steps"]}
+    assert steps["component_java_download"]["status"] == "succeeded"
+    assert steps["component_java_verify"]["status"] == "running"
+    assert steps["component_adb_download"]["status"] == "running"
+
+
+def test_unregistered_stage_does_not_finalize_running_step() -> None:
+    """未注册 stage（node_runtime_download/base_snapshot）是所属步骤的延伸，不得提前收尾它。"""
+    job = {
+        "kind": "base",
+        "steps": rea_setup_handlers._base_steps(),
+        "current_step_id": None,
+    }
+    rea_setup_handlers._transition_steps(job, "resolving_node", "resolving", None)
+    rea_setup_handlers._transition_steps(job, "node_runtime_download", "downloading", None)
+
+    steps = {step["id"]: step for step in job["steps"]}
+    assert steps["node_npx"]["status"] == "running"
+
+
+def test_failed_component_finalizes_only_its_own_steps() -> None:
+    """组件失败时收尾自己的前序步骤（跑过的 succeeded、没跑的 skipped），别的组件不受影响。"""
+    plan = [
+        {
+            "id": "java",
+            "label": "Java",
+            "install_mode": "managed",
+            "auto_install": True,
+        },
+        {
+            "id": "adb",
+            "label": "ADB",
+            "install_mode": "managed",
+            "auto_install": True,
+        },
+    ]
+    job = {
+        "kind": "enhanced",
+        "steps": rea_setup_handlers._enhanced_steps(plan),
+        "current_step_id": None,
+    }
+    rea_setup_handlers._transition_steps(job, "enhanced_plan", "planning", None)
+    rea_setup_handlers._transition_steps(job, "component_java_download", "downloading", None)
+    rea_setup_handlers._transition_steps(job, "component_adb_download", "downloading", None)
+    rea_setup_handlers._transition_steps(job, "component_java_failed", "download failed", None)
+
+    steps = {step["id"]: step for step in job["steps"]}
+    assert steps["component_java_download"]["status"] == "succeeded"
+    assert steps["component_java_install"]["status"] == "skipped"
+    assert steps["component_java_verified"]["status"] == "failed"
+    assert steps["component_adb_download"]["status"] == "running"
+
+
+def test_sequential_flow_still_finalizes_previous_stage() -> None:
+    """守卫：顺序作业流在注册阶段切换时仍收尾上一阶段（既有行为不变）。"""
+    job = {
+        "kind": "base",
+        "steps": rea_setup_handlers._base_steps(),
+        "current_step_id": None,
+    }
+    rea_setup_handlers._transition_steps(job, "resolving_node", "resolving", None)
+    rea_setup_handlers._transition_steps(job, "preparing_rea", "preparing", None)
+
+    steps = {step["id"]: step for step in job["steps"]}
+    assert steps["node_npx"]["status"] == "succeeded"
+    assert steps["rea_package"]["status"] == "running"
 
 
 async def test_cancel_handler_requests_cooperative_cancellation() -> None:
@@ -499,6 +601,515 @@ async def test_base_status_rescans_after_mcp_verification_fails(monkeypatch) -> 
     assert len(scans) == 2
     assert channel.response["ok"] is True
     assert channel.response["payload"]["ready"] is False
+
+
+async def test_status_probe_failure_does_not_downgrade_connected_state(monkeypatch) -> None:
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.methods = {}
+            self.response = None
+
+        def register_method(self, name, handler) -> None:
+            self.methods[name] = handler
+
+        async def send_response(self, _ws, _req_id, **kwargs) -> None:
+            self.response = kwargs
+
+    record = {"command": "node", "args": ["npx", "rea", "mcp"]}
+    marks = []
+    scans = []
+
+    def fake_scan(**kwargs):
+        scans.append(kwargs)
+        return {
+            "ready": len(scans) == 1,
+            "base": [],
+            "enhanced": [],
+            "enhanced_plan": [],
+            "capability_cards": [],
+        }
+
+    def fail_probe(_record, **_kwargs):
+        raise RuntimeError("probe failed")
+
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "rea_mcp_record",
+        lambda _workspace: record,
+    )
+    monkeypatch.setattr(rea_setup_handlers, "scan_rea_setup", fake_scan)
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "probe_rea_mcp_inventory",
+        fail_probe,
+    )
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "mark_rea_mcp_state",
+        lambda *args, **kwargs: marks.append((args, kwargs)),
+    )
+
+    channel = FakeChannel()
+    rea_setup_handlers.register_rea_setup_handlers(channel)
+    await channel.methods["rea.status.get"](
+        object(),
+        "req-transient",
+        {"scope": "base"},
+        "sess",
+    )
+
+    # A transient probe failure during a status query must not persist a
+    # state downgrade; the next query must still probe a healthy install.
+    assert marks == []
+    assert channel.response["ok"] is True
+    diagnostics = channel.response["payload"]["rea_inventory_diagnostics"]
+    assert diagnostics["mcp_verified"] is False
+    assert diagnostics["error"] == "probe failed"
+
+
+async def test_status_probes_stale_registered_mcp_and_recovers(monkeypatch) -> None:
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.methods = {}
+            self.response = None
+
+        def register_method(self, name, handler) -> None:
+            self.methods[name] = handler
+
+        async def send_response(self, _ws, _req_id, **kwargs) -> None:
+            self.response = kwargs
+
+    scans = []
+    verify_calls = []
+
+    def fake_scan(**kwargs):
+        scans.append(kwargs)
+        if len(scans) == 1:
+            return {
+                "ready": False,
+                "base": [
+                    {"id": "node_npx", "ok": True},
+                    {"id": "rea_dependencies", "ok": True},
+                    {"id": "rea_mcp", "ok": False, "state": "config_drift"},
+                ],
+                "enhanced": [],
+                "enhanced_plan": [],
+            }
+        return {
+            "ready": True,
+            "base": [],
+            "enhanced": [],
+            "enhanced_plan": [],
+            "capability_cards": [],
+        }
+
+    async def fake_verify(**kwargs):
+        verify_calls.append(kwargs)
+        return {"ok": True, "tool_count": 207, "error": None}
+
+    monkeypatch.setattr(rea_setup_handlers, "scan_rea_setup", fake_scan)
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "rea_mcp_record",
+        lambda workspace=None: {"state": "registered"},
+    )
+    monkeypatch.setattr(rea_setup_handlers, "_last_stale_probe_at", None)
+    monkeypatch.setattr(rea_setup_handlers, "_verify_rea_mcp", fake_verify)
+
+    channel = FakeChannel()
+    rea_setup_handlers.register_rea_setup_handlers(channel)
+    await channel.methods["rea.status.get"](
+        object(),
+        "req-heal",
+        {"scope": "all"},
+        "sess",
+    )
+
+    # A registered record downgraded by an earlier transient failure gets one
+    # recovery probe per status query; a healthy probe flips it back to
+    # connected without a reinstall.
+    assert len(verify_calls) == 1
+    assert verify_calls[0]["persist_downgrade"] is False
+    assert len(scans) == 2
+    assert channel.response["ok"] is True
+    assert channel.response["payload"]["ready"] is True
+
+
+async def test_status_does_not_probe_when_mcp_record_is_missing(monkeypatch) -> None:
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.methods = {}
+            self.response = None
+
+        def register_method(self, name, handler) -> None:
+            self.methods[name] = handler
+
+        async def send_response(self, _ws, _req_id, **kwargs) -> None:
+            self.response = kwargs
+
+    async def fail_verify(*_args, **_kwargs):
+        raise AssertionError("a missing REA MCP record must not trigger a probe")
+
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "rea_mcp_record",
+        lambda workspace=None: None,
+    )
+    monkeypatch.setattr(rea_setup_handlers, "_last_stale_probe_at", None)
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "scan_rea_setup",
+        lambda **_kwargs: {
+            "ready": False,
+            "base": [
+                {"id": "node_npx", "ok": True},
+                {"id": "rea_dependencies", "ok": True},
+                {"id": "rea_mcp", "ok": False, "state": "missing"},
+            ],
+            "enhanced": [],
+            "enhanced_plan": [],
+        },
+    )
+    monkeypatch.setattr(rea_setup_handlers, "_verify_rea_mcp", fail_verify)
+
+    channel = FakeChannel()
+    rea_setup_handlers.register_rea_setup_handlers(channel)
+    await channel.methods["rea.status.get"](
+        object(),
+        "req-missing",
+        {"scope": "all"},
+        "sess",
+    )
+
+    assert channel.response["ok"] is True
+    assert channel.response["payload"]["ready"] is False
+    assert channel.response["payload"]["capability_cards"] == []
+    assert channel.response["payload"]["rea_inventory_diagnostics"] == {
+        "error": "REA base environment is not ready"
+    }
+
+
+async def test_status_does_not_probe_connected_record_with_drifted_config(
+    monkeypatch,
+) -> None:
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.methods = {}
+            self.response = None
+
+        def register_method(self, name, handler) -> None:
+            self.methods[name] = handler
+
+        async def send_response(self, _ws, _req_id, **kwargs) -> None:
+            self.response = kwargs
+
+    async def fail_verify(*_args, **_kwargs):
+        raise AssertionError(
+            "a connected record with version/command drift is not a transient "
+            "downgrade and must not trigger a recovery probe"
+        )
+
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "rea_mcp_record",
+        lambda workspace=None: {"state": "connected"},
+    )
+    monkeypatch.setattr(rea_setup_handlers, "_last_stale_probe_at", None)
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "scan_rea_setup",
+        lambda **_kwargs: {
+            "ready": False,
+            "base": [
+                {"id": "node_npx", "ok": True},
+                {"id": "rea_dependencies", "ok": True},
+                {"id": "rea_mcp", "ok": False, "state": "config_drift"},
+            ],
+            "enhanced": [],
+            "enhanced_plan": [],
+        },
+    )
+    monkeypatch.setattr(rea_setup_handlers, "_verify_rea_mcp", fail_verify)
+
+    channel = FakeChannel()
+    rea_setup_handlers.register_rea_setup_handlers(channel)
+    await channel.methods["rea.status.get"](
+        object(),
+        "req-drift",
+        {"scope": "all"},
+        "sess",
+    )
+
+    assert channel.response["ok"] is True
+    assert channel.response["payload"]["ready"] is False
+    assert channel.response["payload"]["rea_inventory_diagnostics"] == {
+        "error": "REA base environment is not ready"
+    }
+
+
+async def test_status_stale_probe_respects_cooldown(monkeypatch) -> None:
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.methods = {}
+            self.responses = []
+
+        def register_method(self, name, handler) -> None:
+            self.methods[name] = handler
+
+        async def send_response(self, _ws, _req_id, **kwargs) -> None:
+            self.responses.append(kwargs)
+
+    verify_calls = []
+
+    async def fake_verify(**kwargs):
+        verify_calls.append(kwargs)
+        # The probe keeps failing, so the record stays "registered" and every
+        # query would be a fresh recovery candidate without a cooldown.
+        return {"ok": False, "tool_count": 0, "error": "probe failed"}
+
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "rea_mcp_record",
+        lambda workspace=None: {"state": "registered"},
+    )
+    monkeypatch.setattr(rea_setup_handlers, "_last_stale_probe_at", None)
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "scan_rea_setup",
+        lambda **_kwargs: {
+            "ready": False,
+            "base": [
+                {"id": "node_npx", "ok": True},
+                {"id": "rea_dependencies", "ok": True},
+                {"id": "rea_mcp", "ok": False, "state": "config_drift"},
+            ],
+            "enhanced": [],
+            "enhanced_plan": [],
+        },
+    )
+    monkeypatch.setattr(rea_setup_handlers, "_verify_rea_mcp", fake_verify)
+
+    channel = FakeChannel()
+    rea_setup_handlers.register_rea_setup_handlers(channel)
+    for req_id in ("req-cool-1", "req-cool-2"):
+        await channel.methods["rea.status.get"](
+            object(),
+            req_id,
+            {"scope": "all"},
+            "sess",
+        )
+
+    assert len(verify_calls) == 1
+    assert verify_calls[0]["persist_downgrade"] is False
+    assert [r["payload"]["ready"] for r in channel.responses] == [False, False]
+
+
+async def test_status_stale_probe_is_not_duplicated_while_in_flight(
+    monkeypatch,
+) -> None:
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.methods = {}
+            self.responses = []
+
+        def register_method(self, name, handler) -> None:
+            self.methods[name] = handler
+
+        async def send_response(self, _ws, _req_id, **kwargs) -> None:
+            self.responses.append(kwargs)
+
+    verify_calls = []
+    release = asyncio.Event()
+
+    async def slow_verify(**kwargs):
+        verify_calls.append(kwargs)
+        # Holds the probe open so a second query lands while it is in flight.
+        await release.wait()
+        return {"ok": False, "tool_count": 0, "error": "probe failed"}
+
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "rea_mcp_record",
+        lambda workspace=None: {"state": "registered"},
+    )
+    # 0.0 with the advancing clock means the first probe is due immediately.
+    monkeypatch.setattr(rea_setup_handlers, "_last_stale_probe_at", None)
+    monkeypatch.setattr(
+        rea_setup_handlers, "_stale_probe_in_flight", False, raising=False
+    )
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "scan_rea_setup",
+        lambda **_kwargs: {
+            "ready": False,
+            "base": [
+                {"id": "node_npx", "ok": True},
+                {"id": "rea_dependencies", "ok": True},
+                {"id": "rea_mcp", "ok": False, "state": "config_drift"},
+            ],
+            "enhanced": [],
+            "enhanced_plan": [],
+        },
+    )
+    monkeypatch.setattr(rea_setup_handlers, "_verify_rea_mcp", slow_verify)
+
+    # A real probe outlives the cooldown window (its handshakes time out well
+    # past 60s), so the clock advances past one window per module call: once
+    # the first probe has written its timestamp, the next query already sits
+    # outside the cooldown again.
+    clock = {"t": 1000.0}
+
+    class _AdvanceClock:
+        def monotonic(self) -> float:
+            clock["t"] += 61.0
+            return clock["t"]
+
+    monkeypatch.setattr(rea_setup_handlers, "time", _AdvanceClock())
+
+    channel = FakeChannel()
+    rea_setup_handlers.register_rea_setup_handlers(channel)
+
+    first = asyncio.create_task(
+        channel.methods["rea.status.get"](
+            object(), "req-flight-1", {"scope": "all"}, "sess"
+        )
+    )
+    while not verify_calls:
+        await asyncio.sleep(0)
+    second = asyncio.create_task(
+        channel.methods["rea.status.get"](
+            object(), "req-flight-2", {"scope": "all"}, "sess"
+        )
+    )
+    await asyncio.sleep(0.1)
+    release.set()
+    await asyncio.gather(first, second)
+
+    # The in-flight probe must absorb the second query instead of the cooldown
+    # clock: a second concurrent probe would spawn duplicate subprocesses.
+    assert len(verify_calls) == 1
+    assert verify_calls[0]["persist_downgrade"] is False
+
+
+async def test_status_cooldown_skips_stale_probe_record_read(monkeypatch) -> None:
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.methods = {}
+            self.response = None
+
+        def register_method(self, name, handler) -> None:
+            self.methods[name] = handler
+
+        async def send_response(self, _ws, _req_id, **kwargs) -> None:
+            self.response = kwargs
+
+    record_reads = []
+
+    def fake_record(workspace=None):
+        record_reads.append(workspace)
+        return {"state": "registered"}
+
+    async def fail_verify(*_args, **_kwargs):
+        raise AssertionError("a query inside the cooldown window must not probe")
+
+    monkeypatch.setattr(rea_setup_handlers, "rea_mcp_record", fake_record)
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "_last_stale_probe_at",
+        time.monotonic(),
+    )
+    monkeypatch.setattr(
+        rea_setup_handlers, "_stale_probe_in_flight", False, raising=False
+    )
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "scan_rea_setup",
+        lambda **_kwargs: {
+            "ready": False,
+            "base": [
+                {"id": "node_npx", "ok": True},
+                {"id": "rea_dependencies", "ok": True},
+                {"id": "rea_mcp", "ok": False, "state": "config_drift"},
+            ],
+            "enhanced": [],
+            "enhanced_plan": [],
+        },
+    )
+    monkeypatch.setattr(rea_setup_handlers, "_verify_rea_mcp", fail_verify)
+
+    channel = FakeChannel()
+    rea_setup_handlers.register_rea_setup_handlers(channel)
+    await channel.methods["rea.status.get"](
+        object(), "req-cool-read", {"scope": "all"}, "sess"
+    )
+
+    # The record lives on disk; reading it on every cooldown-window query
+    # blocks the event loop thread for nothing.
+    assert record_reads == []
+    assert channel.response["payload"]["ready"] is False
+
+
+async def test_status_stale_probe_fires_on_fresh_boot(monkeypatch) -> None:
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.methods = {}
+            self.response = None
+
+        def register_method(self, name, handler) -> None:
+            self.methods[name] = handler
+
+        async def send_response(self, _ws, _req_id, **kwargs) -> None:
+            self.response = kwargs
+
+    verify_calls = []
+
+    async def fake_verify(**kwargs):
+        verify_calls.append(kwargs)
+        return {"ok": False, "tool_count": 0, "error": "probe failed"}
+
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "rea_mcp_record",
+        lambda workspace=None: {"state": "registered"},
+    )
+    monkeypatch.setattr(
+        rea_setup_handlers, "_last_stale_probe_at", _PRISTINE_LAST_PROBE_AT
+    )
+    monkeypatch.setattr(
+        rea_setup_handlers, "_stale_probe_in_flight", False, raising=False
+    )
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "scan_rea_setup",
+        lambda **_kwargs: {
+            "ready": False,
+            "base": [
+                {"id": "node_npx", "ok": True},
+                {"id": "rea_dependencies", "ok": True},
+                {"id": "rea_mcp", "ok": False, "state": "config_drift"},
+            ],
+            "enhanced": [],
+            "enhanced_plan": [],
+        },
+    )
+    monkeypatch.setattr(rea_setup_handlers, "_verify_rea_mcp", fake_verify)
+
+    # A probe-less process less than one cooldown window old: the sentinel
+    # must mean "never probed", not "probed at monotonic zero".
+    class _FreshBootClock:
+        def monotonic(self) -> float:
+            return 30.0
+
+    monkeypatch.setattr(rea_setup_handlers, "time", _FreshBootClock())
+
+    channel = FakeChannel()
+    rea_setup_handlers.register_rea_setup_handlers(channel)
+    await channel.methods["rea.status.get"](
+        object(), "req-boot", {"scope": "all"}, "sess"
+    )
+
+    assert len(verify_calls) == 1
+    assert verify_calls[0]["persist_downgrade"] is False
 
 
 async def test_base_install_runs_hopper_detection_after_reload(monkeypatch) -> None:

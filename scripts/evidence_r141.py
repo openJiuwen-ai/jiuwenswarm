@@ -14,7 +14,6 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
 
 import asyncio
-import glob
 import json
 import os
 import re
@@ -26,18 +25,9 @@ import uuid
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 
 from recheck_issues import Client, WS_URL, note, collect_state  # noqa: E402
+from runtime_logs import latest_worker_pid  # noqa: E402
 
-
-def latest_worker_pid():
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    logs = sorted(glob.glob(os.path.join(root, "logs", "swarm-*.log")))
-    pids = []
-    log_text = Path(logs[-1]).read_text(encoding="utf-8", errors="replace")
-    for line in log_text.splitlines():
-        m = re.search(r"agent_ready pid=(\d+)", line)
-        if m:
-            pids.append(int(m.group(1)))
-    return pids[-1] if pids else None
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def session_files(sid):
@@ -65,7 +55,7 @@ async def main():
         while time.monotonic() < deadline and not collect_state(client.events, sid)[0]:
             await asyncio.sleep(0.3)
         note(f"busy observed: {collect_state(client.events, sid)[0]}")
-        pid = latest_worker_pid()
+        pid = latest_worker_pid(_ROOT)
         note(f"killing worker pid={pid}")
         subprocess.run(["C:/Windows/System32/taskkill.exe", "/F", "/PID", str(pid)], capture_output=True)
         await asyncio.sleep(15)

@@ -2845,6 +2845,125 @@ def test_recommendation_language_normalizes_preferred_language(monkeypatch):
         assert topic_controls.recommendation_language() == expected
 
 
+@pytest.mark.asyncio
+async def test_enterprise_recommendation_language_follows_bound_ui_preference(monkeypatch):
+    from jiuwenswarm.agents.harness.common.recommendation import topic_controls
+    from jiuwenswarm.enterprise.config import preferred_language as pref
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.edition.is_enterprise",
+        lambda: True,
+    )
+    monkeypatch.setattr(pref, "_yaml_or_en", lambda: "zh")
+
+    async def fake_db_get(user_id: str):
+        if user_id == "alice":
+            return "en"
+        return None
+
+    monkeypatch.setattr(pref, "_db_get_language", fake_db_get)
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.tenant.tenant_identity.extract_triple",
+        lambda _req: ("g", "b", "alice"),
+    )
+
+    # Unbound enterprise reads still fall back to yaml.
+    assert topic_controls.recommendation_language() == "zh"
+
+    async with pref.bind_preferred_language(object()):
+        assert topic_controls.recommendation_language() == "en"
+        # A Chinese turn must not rewrite welcome-page cards into the query language.
+        with pref.bind_preferred_language_memo(
+            user_id="alice", language="zh", preference_language="en",
+        ):
+            assert topic_controls.recommendation_language() == "en"
+
+
+@pytest.mark.asyncio
+async def test_enterprise_welcome_get_rebuilds_pools_after_ui_language_change(
+    tmp_path, monkeypatch,
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
+    from jiuwenswarm.server.runtime import recommendation_host, recommendation_rpc
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.edition.is_enterprise",
+        lambda: True,
+    )
+    languages = iter(["zh", "en", "en"])
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.recommendation.topic_controls.recommendation_language",
+        lambda: next(languages),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.tenant.tenant_context.TenantContext.current_tenant_key",
+        lambda: "g::b::alice",
+    )
+
+    host = recommendation_host.RecommendationHost()
+    scheduled: list[dict[str, object]] = []
+    host.topic_service = SimpleNamespace(
+        schedule_successor=lambda **kwargs: scheduled.append(kwargs),
+    )
+    host.ensure_services = lambda: None  # type: ignore[method-assign]
+    rebuilds: list[str] = []
+
+    async def capture_language_change(language: str) -> None:
+        rebuilds.append(language)
+
+    host.on_language_changed = capture_language_change  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        recommendation_rpc,
+        "dispatch_recommendation",
+        AsyncMock(return_value=recommendation_rpc.RecommendationResult(
+            ok=True,
+            payload={
+                "available": False,
+                "reason": "v6_pool_miss",
+                "preparation_state": "ready",
+                "context_scope": GLOBAL_NEW_CHAT_SCOPE,
+                "project_id": None,
+                "work_mode": "work",
+            },
+        )),
+    )
+
+    first = await host.handle(
+        action="get",
+        params={
+            "session_id": "welcome",
+            "context_scope": GLOBAL_NEW_CHAT_SCOPE,
+            "project_id": None,
+            "work_mode": "work",
+        },
+        session_id="welcome",
+        request_id="get-zh",
+    )
+    assert first.ok is True
+    assert rebuilds == []
+    assert scheduled[-1]["context_scope"] == GLOBAL_NEW_CHAT_SCOPE
+
+    scheduled.clear()
+    await host.handle(
+        action="get",
+        params={
+            "session_id": "welcome",
+            "context_scope": GLOBAL_NEW_CHAT_SCOPE,
+            "project_id": None,
+            "work_mode": "work",
+        },
+        session_id="welcome",
+        request_id="get-en",
+    )
+    assert rebuilds == ["en"]
+    assert scheduled[-1]["visit_id"] == "get-en"
+
+
 def test_deprojected_profile_uses_english_taxonomy():
     from jiuwenswarm.agents.harness.common.recommendation.topic_pipeline import (
         _deprojected_long_profile,

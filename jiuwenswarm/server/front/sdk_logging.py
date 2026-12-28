@@ -61,6 +61,7 @@ def _configure_openjiuwen_logging() -> None:
     try:
         configure_openjiuwen_logging(
             get_server_logs_dir(),
+            service="server",
             log_file="agent_server.log",
             output=("file",),
             harness_level=harness_level,

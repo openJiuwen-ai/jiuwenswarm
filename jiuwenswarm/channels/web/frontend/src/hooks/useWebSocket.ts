@@ -102,8 +102,14 @@ import {
   shouldClearPermissionQuestionsForLifecycleEvent,
   swarmflowHumanQuestions,
 } from '../stores/pendingQuestionQueue';
-import { requestLogin } from '../stores/authStore';
-import { describeChatError, isFinishedTurnWorkerLifecycleError, modelErrorText } from '../features/free-models/chatError';
+import { requestLogin, useAuthStore } from '../stores/authStore';
+import {
+  describeChatError,
+  describeFreeModelQuotaError,
+  isFinishedTurnWorkerLifecycleError,
+  isFreeModelQuotaError,
+  modelErrorText,
+} from '../features/free-models/chatError';
 import { webClient, requestGoalAction, sendGoalStreamCommand } from '../services/webClient';
 import { WebHttpClient } from '../services/webHttpClient';
 import { getWebTransport } from '../utils/env';
@@ -791,6 +797,7 @@ function applyTeamTaskToolCall(_sessionId: string, _toolCall: ToolCall) {
 interface UseWebSocketOptions {
   activeSessionId?: string;
   isActiveSessionVisible?: boolean;
+  liveTab?: boolean;
   provider?: string;
   apiKey?: string;
   apiBase?: string;
@@ -1113,6 +1120,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const {
     activeSessionId,
     isActiveSessionVisible = true,
+    liveTab = true,
     provider,
     apiKey,
     apiBase,
@@ -1128,6 +1136,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const activeSessionMode = useSessionStore(
     (state) => state.runtimes[activeSessionId ?? '']?.mode,
   );
+  // Waiting single-agent tasks have no live output. Restore the subscription after the answer is accepted.
+  const waitingForPermission = useChatStore((state) => {
+    if (!isEnterprise() || !activeSessionId || isTeamAgentMode(activeSessionMode)) return false;
+    const pending = state.runtimes[activeSessionId]?.pendingQuestions[0];
+    return pending?.source === 'permission_interrupt' && !!pending.interruptId
+      && permissionQuestionKind(pending.questions) === 'legacy';
+  });
   const activeTeamMembers = useSessionStore(
     (state) => state.runtimes[activeSessionId ?? '']?.teamMembers,
   );
@@ -1384,15 +1399,27 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     const sessionId = activeSessionId ?? '';
     // 团队过程靠这条直播。普通对话没有常驻 WebSocket，回答结束后的
     // prompt_suggestion.ready 也只能从这里送到页面。
-    if (!isEnterprise() || !sessionId || sessionId === NEW_CONVERSATION_ID) {
+    if (!liveTab || waitingForPermission || !isEnterprise() || !sessionId || sessionId === NEW_CONVERSATION_ID) {
       httpClient.closeSessionLive();
       return;
     }
     httpClient.ensureSessionLive(sessionId);
+    const channel = !isTeamAgentMode(activeSessionMode) && typeof window.BroadcastChannel === 'function'
+      ? new window.BroadcastChannel(WebHttpClient.slotChannel) : null;
+    let reconnect: number | undefined;
+    if (channel) channel.onmessage = ({ data }) => {
+      const runtime = useChatStore.getState().getRuntime(sessionId);
+      if (data !== 'yield' || runtime?.isProcessing || runtime?.pendingQuestions.length) return;
+      httpClient.closeSessionLive();
+      window.clearTimeout(reconnect);
+      reconnect = window.setTimeout(() => httpClient.ensureSessionLive(sessionId), 2000);
+    };
     return () => {
+      channel?.close();
+      window.clearTimeout(reconnect);
       httpClient.closeSessionLive();
     };
-  }, [activeSessionId, isConnected]);
+  }, [activeSessionId, activeSessionMode, isConnected, liveTab, waitingForPermission]);
 
   const flushPendingStreamDelta = useCallback((sessionId: string) => {
     const streamId = useChatStore.getState().getRuntime(sessionId)?.currentStreamId;
@@ -2780,6 +2807,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }
       teamCancelLiveSuppressRef.current.delete(sessionId);
       useChatStore.getState().setProcessing(sessionId, true, { newTurn: true });
+      const submittedTurn = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
       useChatStore.getState().setThinking(sessionId, true);
       useChatStore.getState().clearInterruptSettled(sessionId);
 
@@ -2832,8 +2860,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useSessionStore.getState().clearAgentSelectionIntent(sessionId, agentSelectionIntent);
       } catch (error) {
         const webError = error as WebError;
-        useChatStore.getState().setProcessing(sessionId, false);
-        useChatStore.getState().setThinking(sessionId, false);
+        if (useChatStore.getState().getRuntime(sessionId)?.turnRevision === submittedTurn) {
+          useChatStore.getState().setProcessing(sessionId, false);
+          useChatStore.getState().setThinking(sessionId, false);
+        }
         if (agentGroupSelectionPayload.agent_group_name) {
           clearFailedAgentGroupBinding(sessionId, agentGroupSelectionPayload.agent_group_name);
         }
@@ -3081,6 +3111,27 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     [interrupt, t]
   );
 
+  const reconcileExpiredPermission = useCallback(async (sessionId: string, turn: number) => {
+    const stillWaiting = () => {
+      const runtime = useChatStore.getState().getRuntime(sessionId);
+      return runtime?.turnRevision === turn && runtime.foregroundIsProcessing && !runtime.pendingQuestions.length;
+    };
+    // Only query state. A timeout must never resubmit the answer or cancel a newer turn.
+    for (let attempt = 0; attempt < 2 && stillWaiting(); attempt += 1) {
+      try {
+        const { runtime } = await request<{ runtime?: Record<string, unknown> }>(
+          'session.get_metadata', { session_id: sessionId }, { timeoutMs: 10_000, skipExecutionRecovery: true },
+        );
+        if (stillWaiting() && runtime?.is_processing === false && runtime.recovery_pending !== true) {
+          useChatStore.getState().setProcessing(sessionId, false);
+        }
+        return;
+      } catch (error) {
+        if ((error as WebError)?.code !== 'REQUEST_TIMEOUT') return;
+      }
+    }
+  }, [request]);
+
   // 发送用户回答
   const sendUserAnswer = useCallback(
     async (
@@ -3092,13 +3143,15 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       // 「执行」分支会在请求发出前先乐观地关掉 Plan 开关并登记补发标记，失败时要撤回。
       let planExecuteOptimistic = false;
       let pendingAgentGroupId: string | undefined;
+      let effectiveSource = source;
       let submittedPermission: AskUserQuestionPayload | undefined;
       let submittedInTeam = false;
+      const submittedTurn = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
       const skillPackageRequest = requestId.startsWith('symphony_experience_');
       try {
         const pendingQuestion = useChatStore.getState().getRuntime(sessionId)?.pendingQuestions[0];
         const pendingMatches = pendingQuestion?.request_id === requestId;
-        const effectiveSource = source ?? (pendingMatches ? pendingQuestion?.source : undefined);
+        if (pendingMatches) effectiveSource ??= pendingQuestion?.source;
         const approvalSchema =
           pendingMatches
             ? pendingQuestion?.approvalSchema
@@ -3210,7 +3263,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           // 当成普通模式请求，进而把会话踢出 Plan。
           const resumeMode = resolveInterruptResumeMode(sessionId);
           const resolvedResumeMode = resolveOutgoingMode(sessionId, resumeMode);
-          if (effectiveSource === 'permission_interrupt' && permissionAnswers[0]?.card_id === requestId) {
+          const manualWebPermission = isEnterprise() && pendingMatches && !!pendingQuestion?.interruptId
+            && !isTeamAgentMode(resolvedResumeMode) && permissionQuestionKind(pendingQuestion.questions) === 'legacy';
+          if (effectiveSource === 'permission_interrupt' && (
+            permissionAnswers[0]?.card_id === requestId || manualWebPermission
+          )) {
             submittedPermission = pendingQuestion;
             submittedInTeam = isTeamAgentMode(resolvedResumeMode);
           }
@@ -3365,8 +3422,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           );
           if (current && current.interruptId === submittedPermission.interruptId) {
             store.consumePendingQuestion(sessionId, current);
+            if (!submittedInTeam && submittedTurn !== undefined) {
+              void reconcileExpiredPermission(sessionId, submittedTurn);
+            }
           }
           return false;
+        }
+        if (isEnterprise() && effectiveSource === 'permission_interrupt' && webError.code === 'REQUEST_TIMEOUT') {
+          toast.open({ content: t('network.approvalTimeout'), variant: 'error' });
         }
         if (skillPackageRequest) {
           toast.open({
@@ -3381,7 +3444,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         return false;
       }
     },
-    [clearFailedAgentGroupBinding, markPendingAgentGroupBinding, reconcileAgentGroupBinding, request, t]
+    [
+      clearFailedAgentGroupBinding, markPendingAgentGroupBinding, reconcileAgentGroupBinding,
+      reconcileExpiredPermission, request, t,
+    ]
   );
 
   useEffect(() => registerApplicationQuestionController(sendUserAnswer), [sendUserAnswer]);
@@ -3500,6 +3566,37 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     useWorkspaceStore.getState().patchSession(sessionId, { is_processing: isProcessing });
     return true;
   }, [flushPendingStreamDelta, updateSession]);
+
+  const deferredCronIdle = useRef(new Map<string, number>());
+  const confirmCronIdle = useCallback(async (sessionId: string, turn: number) => {
+    // The only idle hint can arrive during restore, or restore may start during the lookup.
+    const canConfirm = () => {
+      const current = useChatStore.getState().getRuntime(sessionId);
+      if (!current?.isProcessing || current.turnRevision !== turn || current.pendingQuestions.length) return false;
+      if (current.isLoadingHistory) deferredCronIdle.current.set(sessionId, turn);
+      return !current.isLoadingHistory;
+    };
+    if (!canConfirm()) return;
+    try {
+      const { runtime } = await request<{ runtime?: Record<string, unknown> }>(
+        'session.get_metadata', { session_id: sessionId }, { timeoutMs: 10_000, skipExecutionRecovery: true },
+      );
+      if (canConfirm() && runtime?.is_processing === false &&
+          runtime.recovery_pending !== true && typeof runtime.revision === 'number') {
+        applyCommittedProcessingState(sessionId, runtime.revision, false);
+      }
+    } catch {
+      // Leave the current turn untouched until the next authoritative state.
+    }
+  }, [applyCommittedProcessingState, request]);
+
+  useEffect(() => useChatStore.subscribe((state) => {
+    for (const [sessionId, turn] of deferredCronIdle.current) {
+      if (state.runtimes[sessionId]?.isLoadingHistory) continue;
+      deferredCronIdle.current.delete(sessionId);
+      void confirmCronIdle(sessionId, turn);
+    }
+  }), [confirmCronIdle]);
 
   const showHeartbeatStart = useCallback((
     sessionId: string, automation: HeartbeatAutomationMetadata, prompt: string, restore = false,
@@ -3640,7 +3737,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         kind: 'final',
         timestamp: memberEventTimestampMs(payload),
         title: t('team.process.execution.final'),
-        content: foldEnterpriseStreamText(existingContent, content),
+        content: foldEnterpriseStreamText(existingContent, content, payload.content_mode === 'snapshot'),
         ...(isReplayedFrame(payload) ? { replayed: true } : {}),
       });
     },
@@ -4093,7 +4190,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             ?.messages.find((message) => message.id === assistantMsgId);
           if (existing) {
             chatStore.updateMessage(sessionId, assistantMsgId, {
-              content: (existing.content || '') + content,
+              content: foldEnterpriseStreamText(existing.content || '', content, payload.content_mode === 'snapshot'),
             });
           } else {
             chatStore.addMessage(sessionId, {
@@ -4144,7 +4241,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             if (recovering && !afterHistory && existingContent.startsWith(content)) return;
             const newContent = recovering && content.length > existingContent.length && content.startsWith(existingContent)
               ? content
-              : foldEnterpriseStreamText(existingContent, content);
+              : foldEnterpriseStreamText(existingContent, content, payload.content_mode === 'snapshot');
             const updatePayload: Partial<Message> = { content: newContent };
             if (event) {
               updatePayload.teamOutput = { frame: event.frame ?? existingMsg.teamOutput?.frame };
@@ -4184,7 +4281,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           const existing = chatStore.getRuntime(sessionId)?.messages.find((m) => m.id === assistantMsgId);
           if (existing) {
             chatStore.updateMessage(sessionId, assistantMsgId, {
-              content: foldEnterpriseStreamText(existing.content || '', content),
+              content: foldEnterpriseStreamText(existing.content || '', content, payload.content_mode === 'snapshot'),
             });
           } else {
             chatStore.addMessage(sessionId, {
@@ -4230,13 +4327,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             useChatStore.getState().updateMessage(sessionId, streamId, { agentTemplateName });
           }
         }
-        streamDeltaBatcherRef.current?.enqueue(streamDeltaBatchKey(sessionId, streamId), content, batchedContent => {
+        streamDeltaBatcherRef.current?.enqueue(streamDeltaBatchKey(sessionId, streamId), content, (batchedContent, snapshot) => {
           const chatStore = useChatStore.getState();
           if (chatStore.getRuntime(sessionId)?.currentStreamId !== streamId) {
             return;
           }
-          chatStore.appendStreamContent(sessionId, batchedContent);
-        });
+          chatStore.appendStreamContent(sessionId, batchedContent, 'default', snapshot);
+        }, payload.content_mode === 'snapshot');
       }),
       webClient.on('chat.reasoning', ({ payload }) => {
         if (shouldIgnoreTurnOutput(payload)) return;
@@ -4592,7 +4689,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // Frontend no longer surfaces scheduled proactive recommendation cards.
         if (isProactiveRecommendationPayload(payload)) return;
 
-        if (currentMode !== 'team' && (!goalStreamFinal || Boolean(content))) {
+        const canUpdateLastFinal = !goalStreamFinal || Boolean(content);
+        if (currentMode !== 'team' && canUpdateLastFinal && payload.evolution_followup !== true) {
           useChatStore.getState().setLastFinalReply(sessionId, content, getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId);
         }
 
@@ -4809,6 +4907,32 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               }
             }
           }
+        }
+
+        // 显式 final_mode="append"（如保底演进自检建议）必须新建独立气泡，
+        // 绝不覆写仍在流式中的主回答气泡或历史段落。
+        if (finalAction.type === 'append' && content) {
+          if (streamId) {
+            useChatStore.getState().updateMessage(sessionId, streamId, {
+              isStreaming: false,
+              completedAt: completedAtIso,
+              ...agentIdentityPatch,
+            });
+            useChatStore.getState().stopStreaming(sessionId);
+          }
+          const appendMsgId = prefixedMessageId('msg-final-');
+          useChatStore.getState().addMessage(sessionId, {
+            id: appendMsgId,
+            role: 'assistant',
+            content,
+            timestamp: completedAtIso,
+            completedAt: completedAtIso,
+            ...agentIdentityPatch,
+          });
+          if (!content.includes('MEDIA:')) {
+            handleTtsPlayback(sessionId, appendMsgId, content);
+          }
+          return;
         }
 
         // 未分段：合并进当前流。勿用 payload.timestamp 覆盖消息时间（会与 goal 完成卡抢序）；
@@ -5729,6 +5853,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // finish). Goal stream terminals carry is_complete=true, so
         // completedLiveRound already covers them — no goal branch here.
         const statusRuntimeEarly = useChatStore.getState().getRuntime(sessionId);
+        if (!committedState && payload.cron_session_stream === true && payload.is_processing === false &&
+            statusRuntimeEarly?.isProcessing && isEnterprise()) {
+          void confirmCronIdle(sessionId, statusRuntimeEarly.turnRevision);
+        }
         // Goal 面板簿记仍需识别终帧（settleGoalStreamTerminal）；它不参与加载守卫。
         const isGoalStreamTerminal = payload.goal_stream_terminal === true && payload.is_processing === false;
         const replayed = isReplayedFrame(payload);
@@ -6205,14 +6333,33 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useChatStore.getState().setSessionError(sessionId, errorMsg);
         // 本轮已失败：processing_status(false) 收尾时不得抹掉这条失败标记。
         roundFailureRef.current.add(sessionId);
+        const errorMessageId = isSessionBudgetExhausted ? sessionBudgetErrorId :
+          typeof payload.message_id === 'string' ? payload.message_id : prefixedMessageId('error-');
         useChatStore.getState().addMessage(sessionId, {
-          id: isSessionBudgetExhausted ? sessionBudgetErrorId :
-            typeof payload.message_id === 'string' ? payload.message_id : prefixedMessageId('error-'),
+          id: errorMessageId,
           role: 'system',
           content: t('network.errorPrefix', { message: errorMsg }),
           timestamp: new Date().toISOString(),
           turnError: errorMsg,
         });
+        const genericFreeModelFailure = payload.code === 'free_model_unavailable'
+          && payload.upstream === true && !payload.detail_key;
+        if (!isReplayedFrame(payload) && (genericFreeModelFailure || isFreeModelQuotaError(payload, rawErrorMsg))) {
+          void useAuthStore.getState().refreshQuota().then((quota) => {
+            if (!quota?.exhausted) return;
+            const chatStore = useChatStore.getState();
+            const message = chatStore.getRuntime(sessionId)?.messages.find((item) => item.id === errorMessageId);
+            if (message?.turnError !== errorMsg) return;
+
+            const updated = describeFreeModelQuotaError(t, quota, i18n.resolvedLanguage ?? i18n.language);
+            if (updated !== errorMsg) {
+              chatStore.updateMessage(sessionId, errorMessageId, {
+                content: t('network.errorPrefix', { message: updated }),
+                turnError: updated,
+              });
+            }
+          });
+        }
       }),
       webClient.on('chat.message_updated', ({ payload }) => {
         // before_chat_request 钩子改写 query/model_name 后的实时回推（issue #2792）。
@@ -7225,6 +7372,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     resolveEventSessionId,
     restoreForegroundProcessing,
     restoreForegroundFromSnapshot,
+    confirmCronIdle,
     showHeartbeatStart,
     backfillOptimisticBubbleTimestamp,
     shouldDropDuplicatedEvent,

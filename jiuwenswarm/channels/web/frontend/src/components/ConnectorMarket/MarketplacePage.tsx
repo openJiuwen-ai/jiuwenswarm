@@ -97,6 +97,11 @@ interface MarketplacePageProps {
   connectorSources?: ConnectorSourceProvider[];
   selectedConnectorSourceId?: string;
   onConnectorSourceChange?: (sourceId: string) => void;
+  /** Enterprise only: sources-providers is still in flight. Personal edition leaves false. */
+  connectorSourcesLoading?: boolean;
+  /** Enterprise only: sources-providers failed. Personal edition leaves false. */
+  connectorSourcesError?: boolean;
+  onRetryConnectorSources?: () => void;
 }
 
 /** 服务端分页每页数量。 */
@@ -145,6 +150,9 @@ export function MarketplacePage({
   connectorSources = [],
   selectedConnectorSourceId = '',
   onConnectorSourceChange,
+  connectorSourcesLoading = false,
+  connectorSourcesError = false,
+  onRetryConnectorSources,
 }: MarketplacePageProps) {
   const { t, i18n } = useTranslation();
   const enterpriseEdition = isEnterprise();
@@ -232,6 +240,8 @@ export function MarketplacePage({
   const installConnector = useConnectorStore((s) => s.installPackage);
   const busyMap = useConnectorStore((s) => s.busyMap);
   const connectorIsLoading = useConnectorStore((s) => s.isLoading);
+  const catalogListFailed = useConnectorStore((s) => s.catalogListFailed);
+  const catalogSourceId = useConnectorStore((s) => s.catalogSourceId);
   const connectorListMeta = useConnectorStore((s) => s.listMeta) ?? {
     catalog: EMPTY_LIST_META,
     mine: EMPTY_LIST_META,
@@ -321,6 +331,11 @@ export function MarketplacePage({
     if (refreshing) return;
     setRefreshing(true);
     try {
+      // Source discovery failed: refresh must retry sources, not the blocked catalogue load.
+      if (enterpriseEdition && topTab === 'mcp' && connectorSourcesError) {
+        onRetryConnectorSources?.();
+        return;
+      }
       await onRefresh();
     } finally {
       setRefreshing(false);
@@ -636,12 +651,51 @@ export function MarketplacePage({
 
   const refreshNonceRef = useRef(refreshNonce);
   const systemRefreshNonceRef = useRef(refreshNonce);
+  const enterpriseMcpPlaza = enterpriseEdition && topTab === 'mcp';
   const enterpriseCatalogBlocked =
     enterpriseEdition
     && isMcpList
     && topTab !== 'my'
-    && connectorSources.length > 0
-    && !selectedConnectorSourceId;
+    && (
+      connectorSourcesLoading
+      || connectorSourcesError
+      || (connectorSources.length > 0 && !selectedConnectorSourceId)
+    );
+  // catalogSourceId is written only after a successful catalogue fetch for that
+  // source. Until then the plaza must keep the loading empty state: sources can
+  // already be ready while the list effect has not started, and isLoading is
+  // still false in that gap.
+  const enterpriseCatalogPending =
+    enterpriseMcpPlaza
+    && !connectorSourcesLoading
+    && !connectorSourcesError
+    && Boolean(selectedConnectorSourceId)
+    && (catalogSourceId ?? null) !== selectedConnectorSourceId
+    && !catalogListFailed;
+  const enterprisePlazaWaiting =
+    enterpriseMcpPlaza
+    && (
+      !canLoad
+      || connectorSourcesLoading
+      || connectorIsLoading
+      || enterpriseCatalogPending
+      || (!connectorSourcesError && connectorSources.length > 0 && !selectedConnectorSourceId)
+    );
+  const enterprisePlazaFailed =
+    enterpriseMcpPlaza
+    && !enterprisePlazaWaiting
+    && (connectorSourcesError || Boolean(catalogListFailed));
+  const retryEnterprisePlaza = () => {
+    if (connectorSourcesError) {
+      onRetryConnectorSources?.();
+      return;
+    }
+    void loadConnectorList?.(mcpListFilter, {
+      params: listParams,
+      sourceId: selectedConnectorSourceId || undefined,
+      refresh: true,
+    });
+  };
 
   useEffect(() => {
     // A request sent while the socket is down or the declaration is pending can
@@ -865,7 +919,14 @@ export function MarketplacePage({
             connector.connectionState === 'connected' || connector.connectionState === 'connecting')
           .map((connector) => connector.runtimePackageName);
         if (connected.length) await disconnectConnectors?.(connected);
-        await uninstallConnectors?.(selectedMcpConnectors.map((connector) => connector.id), { sourceId });
+        await uninstallConnectors?.(
+          selectedMcpConnectors.map((connector) =>
+            enterpriseEdition && connector.source !== 'hub'
+              ? connector.runtimePackageName
+              : connector.id,
+          ),
+          { sourceId },
+        );
       } else if (action === 'enable') {
         await connectConnectors?.(selectedMcpConnectors.map((connector) => connector.runtimePackageName));
       } else {
@@ -1126,6 +1187,26 @@ export function MarketplacePage({
         </div>
       </div>
 
+      {/* 来源失败但旧卡片仍在时，空态重试不会出现，这里单独给出重试。 */}
+      {enterpriseMcpPlaza && connectorSourcesError && !connectorSourcesLoading && !isEmpty && (
+        <div className="page-shell">
+          <div
+            className="flex items-center gap-3 flex-wrap text-sm text-text-muted"
+            data-testid="connector-market-sources-error"
+          >
+            <span>{t('connectorMarket.empty.sourceUnavailable')}</span>
+            <button
+              type="button"
+              onClick={() => onRetryConnectorSources?.()}
+              data-testid="connector-market-sources-retry"
+              className="h-8 rounded-[16px] border border-border px-3 text-xs text-text hover:bg-secondary/40"
+            >
+              {t('common.retry')}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 企业版连接器广场：与技能广场一致，展示当前目录源页签（单源也显示）。 */}
       {topTab === 'mcp' && connectorSources.length > 0 && (
         <div className="page-shell">
@@ -1256,12 +1337,23 @@ export function MarketplacePage({
                 const { installed: mcpInstalled } = deriveMcpAvailability(connector.installed, cs);
                 // Preset card chrome is enterprise-only (personal never receives mcp_template cards).
                 const isPreset = enterpriseEdition && isPresetConnectorSource(connector.source);
+                const conflicted = enterpriseEdition && connector.conflictWithPreset === true;
                 return (
                   <MyMarketCard
                     key={connector.id}
                     title={connector.displayName}
-                    tags={isPreset ? [t('connectorMarket.filters.preset')] : undefined}
-                    description={connector.description ?? ''}
+                    tags={
+                      isPreset
+                        ? [t('connectorMarket.filters.preset')]
+                        : conflicted
+                          ? [t('connectorMarket.presetConflict.tag')]
+                          : undefined
+                    }
+                    description={
+                      conflicted
+                        ? t('connectorMarket.presetConflict.notice')
+                        : (connector.description ?? '')
+                    }
                     iconUrl={connector.icon ?? undefined}
                     state={isPreset ? 'connected' : cs}
                     busyKind={busyMap[connector.id] ?? busyMap[connector.runtimePackageName]}
@@ -1271,17 +1363,25 @@ export function MarketplacePage({
                     canOpenDetail={selectionMode || mcpInstalled || isPreset}
                     selection={selectionMode ? {
                       selected: selectedIds.has(connector.id),
-                      disabled: !selectableIds.has(connector.id),
+                      disabled: conflicted || !selectableIds.has(connector.id),
                       onToggle: () => toggleSelected(connector.id),
                     } : undefined}
-                    onUse={onUse ? () => onUse?.({ kind: 'mcp', id: connector.runtimePackageName }) : undefined}
+                    onUse={
+                      conflicted
+                        ? undefined
+                        : onUse
+                          ? () => onUse?.({ kind: 'mcp', id: connector.runtimePackageName })
+                          : undefined
+                    }
                     onQuickInstall={
-                      isPreset || cs === 'connected'
+                      // Conflicted leftovers stay uninstallable from detail, but
+                      // must not fall through to MarketCard's idle/error connect button.
+                      isPreset || conflicted || cs === 'connected'
                         ? undefined
                         : () => handleConnectorQuickAdd(connector.id)
                     }
                     quickAction={mcpInstalled ? 'connect' : 'install'}
-                    hideConnectedAction={isPreset ? !onUse : undefined}
+                    hideConnectedAction={isPreset || conflicted ? !onUse : undefined}
                     onCancelConnect={
                       isPreset
                         ? undefined
@@ -1452,20 +1552,37 @@ export function MarketplacePage({
             id="connector-market-empty"
             className="col-span-full"
             text={
-                activeIsLoading
-                  ? t(
-                      topTab === 'my'
-                        ? myKind === 'mcp'
-                          ? 'connectorMarket.empty.loadingMyMcp'
-                          : 'connectorMarket.empty.loadingMyPlugin'
-                        : topTab === 'mcp'
-                          ? 'connectorMarket.empty.loadingMcp'
-                          : 'connectorMarket.empty.loadingPlugin',
-                    )
-                  : topTab === 'my'
-                    ? t(myKind === 'mcp' ? 'connectorMarket.empty.myMcp' : 'connectorMarket.empty.myPlugin')
-                    : t('connectorMarket.empty.searchNoResult')}
-          />
+                enterpriseMcpPlaza
+                  ? enterprisePlazaWaiting
+                    ? t('connectorMarket.empty.loadingMcp')
+                    : enterprisePlazaFailed
+                      ? t('connectorMarket.empty.sourceUnavailable')
+                      : t('connectorMarket.empty.searchNoResult')
+                  : activeIsLoading
+                    ? t(
+                        topTab === 'my'
+                          ? myKind === 'mcp'
+                            ? 'connectorMarket.empty.loadingMyMcp'
+                            : 'connectorMarket.empty.loadingMyPlugin'
+                          : topTab === 'mcp'
+                            ? 'connectorMarket.empty.loadingMcp'
+                            : 'connectorMarket.empty.loadingPlugin',
+                      )
+                    : topTab === 'my'
+                      ? t(myKind === 'mcp' ? 'connectorMarket.empty.myMcp' : 'connectorMarket.empty.myPlugin')
+                      : t('connectorMarket.empty.searchNoResult')}
+          >
+            {enterprisePlazaFailed ? (
+              <button
+                type="button"
+                onClick={retryEnterprisePlaza}
+                data-testid="connector-market-empty-retry"
+                className="h-8 rounded-[16px] border border-border px-3 text-xs text-text hover:bg-secondary/40"
+              >
+                {t('common.retry')}
+              </button>
+            ) : null}
+          </EmptyState>
         )}
         {hasMoreMarketItems ? (
           <div

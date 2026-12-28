@@ -1,13 +1,19 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Disk-backed lifecycle scenarios; runtime calls are isolated from LLMs."""
 
+from __future__ import annotations
+
 import asyncio
+from collections.abc import Callable
 import os
 import re
 import sys
 import threading
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -19,6 +25,9 @@ from jiuwenswarm.server.runtime.session import (
     session_metadata as sm,
 )
 from jiuwenswarm.server.runtime.session.session_archive import SessionArchiveService
+
+if TYPE_CHECKING:
+    from openjiuwen.core.foundation.store.kv.db_based_kv_store import DbBasedKVStore
 
 
 def test_gateway_recovery_owners_survive_empty_cron_store(tmp_path):
@@ -220,7 +229,7 @@ def archive(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_idle_archive_restore_preserves_data_and_event_time(archive):
     service, create, root, runtime = archive
-    create()
+    create(tags=["Review", "待处理"])
     first = await service.session("sess_a", "archive", "web")
     runtime.stop_session_for_archive.assert_not_awaited()
     assert not (root / "sessions/sess_a").exists()
@@ -228,12 +237,16 @@ async def test_idle_archive_restore_preserves_data_and_event_time(archive):
     assert (await service.session("sess_a", "archive", "web"))["archived_at"] == first[
         "archived_at"
     ]
-    assert service.list_sessions({})["total"] == 1
+    page = service.list_sessions({})
+    assert page["total"] == 1
+    assert page["sessions"][0]["tags"] == ["Review", "待处理"]
+    assert service.list_sessions({"keyword": "Review"})["total"] == 0
     with pytest.raises(lc.LifecycleError, match="archived|blocks"):
         lc.guard("sess_a")
     await service.session("sess_a", "unarchive", "web")
     lc.guard("sess_a")
     assert "archived_at" not in lc.raw_metadata("sess_a")
+    assert lc.raw_metadata("sess_a")["tags"] == ["Review", "待处理"]
     runtime.stop_session_for_archive.assert_not_awaited()
 
 
@@ -2211,6 +2224,7 @@ async def test_archive_finalizing_is_hidden_from_active_and_listed_in_archive(ar
     assert item["archived"] is True
     assert item["finalizing"] is True
     assert item["stop_pending"] is True
+    assert item["tags"] == []
 
 
 @pytest.mark.asyncio
@@ -2735,7 +2749,14 @@ async def test_stuck_mailbox_consumers_release_finalizer_slots(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("offline", [False, True], ids=["worker", "offline-gateway"])
-async def test_permanent_delete_retries_revert_cleanup_even_without_live_manager(archive, tmp_path, monkeypatch, offline):
+async def test_permanent_delete_retries_revert_cleanup_even_without_live_manager(
+    archive: tuple,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    offline: bool,
+    revert_kv_store_factory: Callable[[Path], DbBasedKVStore],
+) -> None:
+    """Retry durable revert cleanup with an explicitly owned SQLite engine."""
     import hashlib
     import shutil
 
@@ -2749,7 +2770,7 @@ async def test_permanent_delete_retries_revert_cleanup_even_without_live_manager
     (work / "order.txt").write_text("keep")
     data = tmp_path / "tool-revert"
     monkeypatch.setattr(revert, "storage_dir", lambda: data)
-    monkeypatch.setattr(revert, "_KV_STORE", None)
+    monkeypatch.setattr(revert, "_KV_STORE", revert_kv_store_factory(data / "revert.db"))
     monkeypatch.setattr(revert, "_SESSIONS", {})
     manager = revert._persisted_manager(session_id)
     manager.bind_workspace(work, sandboxed=False)

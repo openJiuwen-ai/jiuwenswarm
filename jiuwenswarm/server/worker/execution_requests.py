@@ -44,7 +44,11 @@ from jiuwenswarm.common.eval_mode import is_single_use_evaluation
 from jiuwenswarm.common.request_ext import reset_ext
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch
 from jiuwenswarm.runtime.interaction import USER_INTERACTION_EVENTS, expired_permission_card_payload
-from jiuwenswarm.runtime.session.model import AnswerInFlightError, NoControlTargetError
+from jiuwenswarm.runtime.session.model import (
+    AnswerInFlightError,
+    NoControlTargetError,
+    PermissionCardExpiredError,
+)
 from jiuwenswarm.server.client_attachments import CLIENT_ATTACH_REQ_METHODS
 from jiuwenswarm.server.client_attachments import handle_client_attach_request
 from jiuwenswarm.server.middleware.chat import should_trigger_before_chat_request
@@ -604,9 +608,11 @@ class ExecutionRequests:
                 )
                 if guarded_method == "team.list":
                     guard_session_id = self._team_list_guard_session_id(request)
-                elif guarded_method in self._TEAM_CONTROL_PLANE_GUARD_METHODS:
-                    # 控制面只认显式业务 session_id；网关附带的信封
-                    # 亲和号不得把请求拦成已删除会话。
+                elif guarded_method in self._TEAM_CONTROL_PLANE_ENVELOPE_GUARD_METHODS:
+                    guard_session_id = self._team_control_plane_guard_session_id(
+                        request
+                    )
+                elif guarded_method in self._TEAM_CONTROL_PLANE_PARAMS_ONLY_METHODS:
                     guard_session_id = str(
                         guarded_params.get("session_id") or ""
                     ).strip()
@@ -3286,6 +3292,8 @@ class ExecutionRequests:
             return False
         if not isinstance(answers, list) or len(answers) != 1 or not isinstance(answers[0], dict):
             return False
+        if isinstance(error, PermissionCardExpiredError):
+            return True
         card_id = answers[0].get("card_id")
         return (
             isinstance(card_id, str) and 0 < len(card_id.strip()) <= 512
@@ -3513,6 +3521,7 @@ class ExecutionRequests:
 
             runtime = self._execution_runtime()
             await runtime.start()
+            is_app_role = params.get("execution_profile") == "app_role"
             prepared = await runtime.prepare_session_create(
                 SessionCreateInput(
                     channel_id=channel_id,
@@ -3554,6 +3563,8 @@ class ExecutionRequests:
                     role_instructions=params.get("role_instructions", ""),
                     npc_team=params.get("npc_team"),
                     role_tools=params.get("tools"),
+                    role_mcp=params.get("mcp") if is_app_role else None,
+                    role_app_instance=params.get("app_instance") if is_app_role else None,
                     npc_session=params.get("npc_session", False),
                 )
             )
@@ -3628,6 +3639,8 @@ class ExecutionRequests:
             if response_delivered:
                 return
             payload = {"error": str(error)}
+            if error.detail_key:
+                payload["detail_key"] = error.detail_key
             if error.code is not None:
                 payload["code"] = error.code
             response = AgentResponse(
@@ -3867,23 +3880,12 @@ class ExecutionRequests:
 
     @staticmethod
     def _annotate_model_error(payload: dict, session_id: Optional[str]) -> None:
-        if payload.get("code"):
-            return
         try:
-            from jiuwenswarm.common.auth.apig import classify_model_error
-            from jiuwenswarm.common.auth.login_credentials import (
-                session_uses_login_model,
-            )
+            from jiuwenswarm.common.auth.chat_model_errors import annotate_chat_model_error
 
-            code = classify_model_error(
-                str(payload.get("error") or ""),
-                login_model=session_uses_login_model(session_id),
-            )
+            annotate_chat_model_error(payload, session_id)
         except Exception:  # noqa: BLE001 — 分类失败不该影响错误本身的上报
             return
-        if code:
-            payload["code"] = code
-            payload["upstream"] = True
 
     async def _handle_lifecycle_request(self, ws, request, send_lock) -> bool:
         from jiuwenswarm.server.runtime.session import lifecycle as lc
@@ -4304,23 +4306,61 @@ class ExecutionRequests:
             return str(request.session_id or "").strip()
         return ""
 
-    # 企业团队目录/绑定/控制面：目标由 params.team_id / team_name 决定，
-    # 网关信封亲和号不参与语义；guard 只认 params 显式业务 session_id
-    # （带显式会话号的绑定操作仍按目标会话存活校验，属正确行为）。
-    # team.delete 走专属处理器（拥有本地运行时清理职责），同一口径放行。
-    _TEAM_CONTROL_PLANE_GUARD_METHODS = frozenset({
+    @classmethod
+    def _team_control_plane_guard_session_id(cls, request: AgentRequest) -> str:
+        """Pick the session ID control-plane liveness guard must validate.
+
+        Explicit params.session_id is always a real business session. The
+        gateway may attach a shared-route affinity session (shared_user_* /
+        webhttp_*) to the envelope; ignore only that synthetic ID. Any other
+        non-empty envelope session is a real business session and must stay
+        guarded because downstream handlers fall back to request.session_id.
+        """
+        params = request.params if isinstance(request.params, dict) else {}
+        explicit = str(params.get("session_id") or "").strip()
+        if explicit:
+            return explicit
+        envelope = str(request.session_id or "").strip()
+        if not envelope or cls._is_gateway_affinity_session(envelope):
+            return ""
+        return envelope
+
+    # 企业团队控制面守卫按 handler 的数据依赖分两组；组员 = 下游 handler
+    # 实际读取的会话号来源，handler 改动时必须同步调整分组（防漂移）：
+    # 1) 信封兜底组：handler 以 params.session_id or request.session_id 解析
+    #    目标会话——enterprise/team/handlers.py 的 handle_team_create /
+    #    handle_team_get / handle_team_stop / handle_team_member_join /
+    #    handle_team_member_leave / handle_team_members_list，以及
+    #    handlers/team.py::handle_team_session_bind 与
+    #    management/teams.py::_handle_team_session_bind 两条 bind 路径，
+    #    加上 handle_team_snapshot / handle_team_members_get（看板快照与
+    #    /join 席位查询，WS 与 dispatch 两路径同款读法）。
+    #    死信封会话会被当作操作目标（如往已删除会话写绑定），必须按存活
+    #    校验：显式业务号必校验，非亲和信封真实会话号也校验，仅忽略空
+    #    信封或 shared_user_* / webhttp_* 亲和号（与 team.list 同口径）。
+    #    team.mq.publish 例外：信封就是外部事件的投递目标，属默认分支，
+    #    不入本组。
+    _TEAM_CONTROL_PLANE_ENVELOPE_GUARD_METHODS = frozenset({
         "team.create",
         "team.get",
         "team.stop",
         "team.member.join",
         "team.member.leave",
         "team.members.list",
+        "team.snapshot",
+        "team.members.get",
+        "team.session.bind",
+    })
+    # 2) 目录/恢复组：handler 只用 params.team_id / team_name 定位目标，不
+    #    读信封会话号（management/teams.py 的 templates/bindings 目录四件
+    #    套）；team.delete 是残留清理的恢复路径，死信封不得在专属处理器
+    #    之前拦死删除。仅显式 params.session_id 参与存活校验。
+    _TEAM_CONTROL_PLANE_PARAMS_ONLY_METHODS = frozenset({
         "team.delete",
         "team.templates.list",
         "team.bindings.list",
         "team.binding.create",
         "team.binding.generate",
-        "team.session.bind",
     })
 
     _SESSION_LIFECYCLE_GUARD_SKIP_PREFIXES = (

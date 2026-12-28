@@ -1124,6 +1124,13 @@
   line-height: 22px;
 }
 
+.settings-vector-model__limit {
+  margin: 8px 0 0;
+  color: var(--color-settings-text-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
 /* Toast styles shared by the models settings validation toast and the
    external CLI agents section success toast. */
 .settings-models__toast,

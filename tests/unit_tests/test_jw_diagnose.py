@@ -211,6 +211,49 @@ def test_resident_worker_and_pid_reuse_are_separate(monkeypatch: pytest.MonkeyPa
     assert {item["code"] for item in findings} == {"rss_growth", "worker_change"}
 
 
+@pytest.mark.parametrize("location", ["default", "configured", "environment"])
+def test_worker_logs_are_collected_from_current_and_legacy_locations(
+    data: Path, monkeypatch: pytest.MonkeyPatch, location: str,
+):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from jwdiag.evidence import LogReader
+    from jwdiag.host import log_files, paths
+
+    monkeypatch.setattr(paths, "_workspace_base_dir", data)
+    monkeypatch.delenv("JIUWEN_WORKER_LOG_DIR", raising=False)
+    monkeypatch.delenv("JW_DIAGNOSE_CORE_DIR", raising=False)
+    core_dir = data / "logs" / "worker"
+    current = core_dir
+    if location == "configured":
+        (data / "config/config.yaml").write_text("logging:\n  worker:\n    dir: custom\n", encoding="utf-8")
+        core_dir = current = data / "custom" / "worker"
+    if location == "environment":
+        current = data / "raw-output"
+        monkeypatch.setenv("JIUWEN_WORKER_LOG_DIR", str(current))
+
+    legacy = data / "run" / "worker-logs"
+    started = time.time()
+    for directory in (core_dir, current, legacy):
+        directory.mkdir(parents=True, exist_ok=True)
+    (core_dir / "jiuwen.log").write_text("core log\n", encoding="utf-8")
+    stderr = f"runtime-worker-{'a' * 32}.stderr.log"
+    (current / stderr).write_text("[Worker] request_received request_id=current\n", encoding="utf-8")
+    (legacy / stderr).write_text("Fatal Python error: historical crash\n", encoding="utf-8")
+
+    paths.reset_path_caches()
+    try:
+        files = [(bucket, path) for bucket, path, _ in log_files()]
+        assert [(bucket, path) for bucket, path in files if path.name == stderr] == [
+            ("worker", current / stderr), ("legacy_worker_run", legacy / stderr),
+        ]
+        assert ("core", core_dir / "jiuwen.log") in files
+        assert {event["source"] for event in LogReader().poll()} == {"worker", "legacy_worker_run"}
+        worker_events = LogReader().poll(worker_since=started - 1)
+        assert [event["request_id"] for event in worker_events] == ["current"]
+    finally:
+        paths.reset_path_caches()
+
+
 def test_incremental_logs_rotate_and_retry_partial_records(data: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.syspath_prepend(str(SCRIPTS))
     evidence = importlib.import_module("jwdiag.evidence")

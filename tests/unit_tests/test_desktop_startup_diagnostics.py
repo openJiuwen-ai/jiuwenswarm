@@ -496,15 +496,20 @@ def test_start_services_terminates_peer_waiter_after_first_readiness_failure(
 ) -> None:
     """A failed readiness probe must not leave the other probe timing out."""
     from jiuwenswarm.common import system_plugin_recovery
+    from jiuwenswarm.extensions_v2 import installation
 
     monkeypatch.setattr(system_plugin_recovery, "begin_system_plugin_recovery_session", lambda: None)
+    monkeypatch.setattr(installation, "prepare_for_launch", lambda: None)
     runtime = _runtime(desktop_app, tmp_path, monkeypatch)
     agent_process = types.SimpleNamespace(poll=lambda: None)
     gateway_process = types.SimpleNamespace(poll=lambda: None)
     web_process = types.SimpleNamespace(poll=lambda: None)
     recovery_process = types.SimpleNamespace(poll=lambda: None)
-    peer_terminated = threading.Event()
+    gateway_terminated = threading.Event()
+    web_terminated = threading.Event()
+    peer_results = {}
     terminated = []
+    released_waiters = []
 
     monkeypatch.setattr(runtime, "_preflight_gateway_singleton", lambda: None)
     monkeypatch.setattr(desktop_app, "_warmup_page_cache_background", lambda: None)
@@ -525,26 +530,28 @@ def test_start_services_terminates_peer_waiter_after_first_readiness_failure(
     def wait_for_tcp(_host, port, *_args, **_kwargs):
         if port == runtime.ports["agent_server"]:
             raise RuntimeError("agent failed")
-        assert peer_terminated.wait(timeout=1.0)
+        peer_results["gateway"] = gateway_terminated.wait(timeout=10)
         raise RuntimeError("gateway terminated")
 
     def wait_for_termination(*_args, **_kwargs):
-        assert peer_terminated.wait(timeout=1.0)
+        peer_results["web"] = web_terminated.wait(timeout=10)
         raise RuntimeError("web terminated")
 
     def terminate(process):
         terminated.append(process)
-        peer_terminated.set()
+        if process is gateway_process:
+            gateway_terminated.set()
+        elif process is web_process:
+            web_terminated.set()
 
     monkeypatch.setattr(desktop_app, "_wait_for_tcp", wait_for_tcp)
     monkeypatch.setattr(desktop_app, "_wait_for_http", wait_for_termination)
     monkeypatch.setattr(desktop_app, "_terminate_process_tree", terminate)
 
-    started_at = time.monotonic()
     with pytest.raises(RuntimeError, match="agent failed"):
         runtime.start_services()
 
-    assert time.monotonic() - started_at < 1.0
+    assert peer_results == {"gateway": True, "web": True}
     assert {id(process) for process in terminated} == {
         id(agent_process),
         id(gateway_process),

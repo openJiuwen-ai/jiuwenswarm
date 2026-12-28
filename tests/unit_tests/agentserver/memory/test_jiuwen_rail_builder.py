@@ -498,6 +498,41 @@ def test_video_upload_root_preserves_effective_import_roots(tmp_path, monkeypatc
         imports.preflight_video(unrelated.as_uri(), Scope(**scope))
 
 
+def test_resolved_incomplete_models_keep_session_media_roots(tmp_path, monkeypatch):
+    sessions = tmp_path / "sessions"
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setenv("VIDEO_MODEL_NAME", "env-only-video")
+    monkeypatch.setenv("ASR_MODEL_NAME", "env-only-asr")
+    roots = [{"scope": {"org": "__default__"}, "root": str(tmp_path)}]
+    monkeypatch.setenv("JIUWEN_MEMORY_VIDEO_ROOTS", json.dumps(roots))
+    config = _cfg({"mode": "sdk"})
+    runtime = {
+        "models": {
+            "video": {"model_client_config": {"model_name": "deploy-video"}},
+            "audio": {"model_client_config": {"model_name": "deploy-audio"}},
+        },
+    }
+
+    media = jrb.get_jiuwen_sdk_media_globals(
+        config, runtime, workspace=None, agent_name=None, allow_session_uploads=True,
+    )
+    assert media["local_media_roots"] == [*roots, {"scope": jrb.get_jiuwen_memory_scope(config), "root": str(sessions)}]
+    assert "video_model" not in media
+    assert "asr_model" not in media
+
+    runtime["models"]["video"]["enabled"] = False
+    runtime["models"]["audio"]["enabled"] = False
+    assert jrb.get_jiuwen_sdk_media_globals(
+        config, runtime, workspace=None, agent_name=None, allow_session_uploads=True,
+    ) == {}
+
+    monkeypatch.delenv("VIDEO_MODEL_NAME")
+    monkeypatch.delenv("ASR_MODEL_NAME")
+    assert jrb.get_jiuwen_sdk_media_globals(
+        config, {"models": {}}, workspace=None, agent_name=None, allow_session_uploads=True,
+    ) == {}
+
+
 @pytest.mark.parametrize(("disabled_kind", "prefix"), [("audio", "asr"), ("video", "video")])
 def test_web_model_settings_can_use_deployment_fallback(tmp_path, disabled_kind, prefix):
     pytest.importorskip("jiuwen_memory.common.security.protection.local_media")

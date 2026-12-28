@@ -94,6 +94,9 @@ export function shouldExecuteRegisteredSlashCommand(
   const normalizedName = name.toLowerCase();
   if (!supportsWebSlashCommands(mode, options.enterprise ?? false)) return false;
   if (options.allowedArgs === null) return false;
-  if (!isSlashCommandArgsAllowed(args, options.allowedArgs ?? undefined)) return false;
+  // /mcp 裸输入默认执行 list，参数管控同样按 list 判定：
+  // 只勾选 show 时裸 /mcp 不执行，按普通文本发送。
+  const effectiveArgs = normalizedName === 'mcp' && args.trim().length === 0 ? 'list' : args;
+  if (!isSlashCommandArgsAllowed(effectiveArgs, options.allowedArgs ?? undefined)) return false;
   return !['fork', 'plan'].includes(normalizedName) || args.trim().length === 0;
 }

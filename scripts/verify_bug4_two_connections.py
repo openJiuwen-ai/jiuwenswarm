@@ -81,7 +81,7 @@ async def main():
         "create_token": str(uuid.uuid4()), "mode": "agent", "is_swarm": False,
         "title": "verify-bug4", "persist_session": True,
     }, timeout=60)).get("session_id")
-    logger.info(f"[verify] session={sid}", flush=True)
+    logger.info(f"[verify] session={sid}")
 
     send_future = asyncio.create_task(c1.ok_request("chat.send", {
         "session_id": sid, "content": "写一首关于冬天的四行诗。", "mode": "agent",
@@ -98,7 +98,7 @@ async def main():
     meta = await c2.ok_request("session.get_metadata", {"session_id": sid}, timeout=30)
     runtime = meta.get("runtime") or {}
     logger.info(f"[verify] c2 metadata: is_processing={meta.get('is_processing')} "
-          f"recovery_pending={runtime.get('recovery_pending')} rev={runtime.get('revision')}", flush=True)
+          f"recovery_pending={runtime.get('recovery_pending')} rev={runtime.get('revision')}")
 
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
@@ -112,8 +112,8 @@ async def main():
 
     c1_frames = versioned_status(c1.events, sid)
     c2_frames = versioned_status(c2.events, sid)
-    logger.info(f"[verify] c1 versioned status frames: {c1_frames}", flush=True)
-    logger.info(f"[verify] c2 versioned status frames: {c2_frames}", flush=True)
+    logger.info(f"[verify] c1 versioned status frames: {c1_frames}")
+    logger.info(f"[verify] c2 versioned status frames: {c2_frames}")
     res = None
     try:
         res = await asyncio.wait_for(send_future, timeout=10)
@@ -139,7 +139,7 @@ async def main():
     }
     with open(RESULTS_PATH, "w", encoding="utf-8") as fh:
         json.dump(result, fh, ensure_ascii=False, indent=2)
-    logger.info(f"[verify] verdict={verdict}", flush=True)
+    logger.info(f"[verify] verdict={verdict}")
     await c1_ws.close()
     await c2_ws.close()
 

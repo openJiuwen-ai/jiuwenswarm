@@ -56,7 +56,7 @@ class SDKImportTicket:
             from jiuwenswarm.common.paths import get_worker_logs_dir
             from jiuwenswarm.common.utils import configure_openjiuwen_logging
 
-            configure_openjiuwen_logging(get_worker_logs_dir(), output=("console",))
+            configure_openjiuwen_logging(get_worker_logs_dir(), service="worker", output=("console",))
             from jiuwenswarm.server.worker.runtime_backend import _preload_sdk_execution_modules
 
             _preload_sdk_execution_modules()

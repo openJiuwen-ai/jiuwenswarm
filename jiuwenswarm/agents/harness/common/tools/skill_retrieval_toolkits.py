@@ -343,8 +343,8 @@ class SkillRetrievalToolkit:
         return toolkit
 
     def schedule_auto_build(self, generation: int | None = None) -> None:
-        """Queue a freshness check on the host loop for a large catalog."""
-        if self._index_enabled and self._candidate_scale == "large":
+        """Check the shared catalog independently of the session prompt budget."""
+        if self._index_enabled and not self._closed:
             self._start_background_index_build(generation)
 
     @property
@@ -454,18 +454,20 @@ class SkillRetrievalToolkit:
         except RuntimeError:
             logger.warning("Unable to schedule Skill taxonomy without a host event loop")
             return
-        model = None
-        try:
-            model = get_swarm_symphony_service().runtime().model
-        except (RuntimeError, ValueError) as exc:
-            if not self._config.retrieval.index_build.task.allow_fallback_tree:
-                self._auto_build_result = {"success": False, "result": str(exc),
-                                           "data": {"state": "failed"}}
-                logger.warning("Unable to resolve the host model for Skill taxonomy: %s", exc)
-                return
+
+        def load_model(shared: bool):
+            if self._closed and not shared:
+                raise asyncio.CancelledError
+            try:
+                return get_swarm_symphony_service().runtime().model
+            except (RuntimeError, ValueError):
+                if not self._config.retrieval.index_build.task.allow_fallback_tree:
+                    raise
+                return None
+
         roots = configured_skill_roots(self._config)
         runtime = SkillTaxonomyRuntime(
-            config=self._config, model=model,
+            config=self._config, model_provider=load_model,
             disabled_capability_ids=lambda: disabled_skills_from_directories(roots),
             source_by_id=lambda: skill_sources_from_directories(roots),
         )

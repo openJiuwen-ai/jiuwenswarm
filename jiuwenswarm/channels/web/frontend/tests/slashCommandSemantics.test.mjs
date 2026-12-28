@@ -197,3 +197,33 @@ test('enterprise team exposes checked commands while personal team stays closed'
   assert.equal(supportsWebSlashCommands('agent'), true);
   assert.equal(shouldExecuteRegisteredSlashCommand('compact', '', 'agent', { enterprise: true, allowedArgs: [] }), true);
 });
+
+// ── /mcp 裸输入默认 list 的管控（批次二） ─────────────────────
+
+test('bare /mcp is gated as list under enterprise allowed_args', () => {
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', '', 'agent', { enterprise: true, allowedArgs: ['list'] }), true);
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', '   ', 'agent', { enterprise: true, allowedArgs: ['list', 'show'] }), true);
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', '', 'agent', { enterprise: true, allowedArgs: ['show'] }), false);
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', '', 'agent', { enterprise: true, allowedArgs: [] }), false);
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', '', 'agent', { enterprise: true, allowedArgs: null }), false);
+});
+
+test('/mcp arguments are gated by their first token', () => {
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', 'show', 'agent', { enterprise: true, allowedArgs: ['show'] }), true);
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', 'show jira', 'agent', { enterprise: true, allowedArgs: ['show'] }), true);
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', 'show jira', 'agent', { enterprise: true, allowedArgs: ['list'] }), false);
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', 'list', 'agent', { enterprise: true, allowedArgs: ['show'] }), false);
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', 'add x', 'agent', { enterprise: true, allowedArgs: ['list', 'show'] }), false);
+});
+
+test('personal edition /mcp stays unrestricted', () => {
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', '', 'agent'), true);
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', 'show jira', 'agent'), true);
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', 'anything', 'agent', { enterprise: false }), true);
+});
+
+test('enterprise team keeps checked /mcp arguments available', () => {
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', '', 'team', { enterprise: true, allowedArgs: ['list'] }), true);
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', 'show jira', 'team', { enterprise: true, allowedArgs: ['show'] }), true);
+  assert.equal(shouldExecuteRegisteredSlashCommand('mcp', '', 'team'), false);
+});

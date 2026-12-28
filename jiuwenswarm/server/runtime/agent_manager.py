@@ -1352,6 +1352,7 @@ class AgentManager:
         execution_profile: str = "default",
         role_instructions: str = "",
         npc_team: dict | None = None,
+        role_selection: dict[str, list[str]] | None = None,
         npc_session: bool = False,
         mode: str | None = None,
     ):
@@ -1374,6 +1375,8 @@ class AgentManager:
             create_signature += ("npc_session",)
         if execution_profile != "default":
             create_signature += (execution_profile, role_instructions)
+            if role_selection:
+                create_signature += (tuple((key, tuple(names)) for key, names in sorted(role_selection.items())),)
             # The roster definition is part of the same
             # idempotent identity; bindings are host-internal and excluded.
             create_signature += (
@@ -1960,6 +1963,23 @@ class AgentManager:
                     effective_config = get_config()
                 except Exception:
                     effective_config = None
+            # The KVC participant is process-owned rather than agent-owned, so
+            # rebuilding agent adapters does not update its publication state.
+            # Synchronize it explicitly on every config reload. This must run
+            # before fingerprint deduplication: a persisted affinity switch can
+            # change while the cached agent topology remains identical.
+            from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_owner import (
+                get_kv_cache_application_owner,
+            )
+            from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider import (
+                is_kv_cache_affinity_enabled,
+            )
+
+            await get_kv_cache_application_owner().set_enabled(
+                is_kv_cache_affinity_enabled(
+                    effective_config if isinstance(effective_config, dict) else None
+                )
+            )
             if not scope_set or "model" in scope_set:
                 from jiuwenswarm.server.runtime.managed_memory_http import (
                     managed_memory_http,

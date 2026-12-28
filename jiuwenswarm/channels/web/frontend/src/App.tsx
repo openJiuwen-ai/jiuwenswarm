@@ -276,6 +276,8 @@ import {
   buildA2UIClientEventContent,
   setA2UIActionHandler,
 } from './features/a2ui/actionBridge';
+import { actionKey } from './features/a2ui/actionDefaults';
+import { submitForTurn, syncSubmissionTurns } from './features/a2ui/submission';
 import { setMcpAppMessageHandler } from './features/mcpApps/mcpAppContext';
 import { executeDesktopSave } from './utils/desktopSave';
 import { restoreSessionEquipment, shouldApplyEquipmentSnapshot } from './utils/enabledExtensions';
@@ -674,6 +676,8 @@ const CLIENT_CONTEXT_AUTH_RETRY_MS = 300;
  */
 const HISTORY_AUTO_RETRY_DELAY_MS = 800;
 const HISTORY_AUTO_RETRY_LIMIT = 2;
+/** 企业版 session.switch 可能要等 Pod 冷启动完成，15s 默认超时不够；与会话创建的超时对齐。 */
+const SESSION_SWITCH_TIMEOUT_MS = 60_000;
 
 /**
  * 首屏或刚重连时插件会拒绝还没有注入请求凭证的请求（AUTH_REQUIRED），
@@ -1032,6 +1036,12 @@ function AppContent({
   const newConversationPreviousSessionRef = useRef<PendingPreviousSession | null>(null);
   /** 为 true 表示刚从「会话列表」恢复；history 为空时在 useEffect 的 onEmpty 中提示一次 */
   const historyRestoreFromPanelHintRef = useRef(false);
+  /**
+   * 明确要求不弹「没有可恢复的消息」的会话。historyRestoreFromPanelHintRef 是全局的，
+   * 且只在 runtime 尚未建立时改写，runtime 已存在时它可能仍是上一次恢复留下的 true，
+   * 所以抑制要按会话单独登记，在 history 回调里消费。
+   */
+  const suppressedEmptyHintSessionIdsRef = useRef(new Set<string>());
   const { loadProjects, setSelectedProject } = useWorkspaceStore();
   const workspaceWorkMode = useWorkspaceStore((state) => state.workMode);
   const designCanvasOpen = workspaceWorkMode === 'design' && route.kind === 'design-project';
@@ -1169,13 +1179,8 @@ function AppContent({
     useSubagentStore.getState().hydrateRuntime(sessionId);
   }, [sessionId]);
 
-  // 企业版 cron 结果不走长连接，改订 /sessions/{id}/live。
-  // 任务还在跑时要盯（含切走后的后台会话 / 带 cron_id 的统一会话），
-  // 否则转圈停不掉、蓝点也标不上。
-  // 整趟结束后关掉，人还在这个页面上也关。接着聊天不走这条连接。
-  // 不要在 isProcessing 从灭到亮时拆掉重订：中间段 chat.final 也会闪灯，
-  // 重订会把还在说的后半段当成回放丢掉。下一趟定时任务是新会话号，
-  // sessionId / lastRunSessionId 变化就会订新的 /live。
+  // Enterprise foreground runs share the session listener. Keep watching
+  // background jobs until they settle, independently of intermediate finals.
   const activeCronId = useSessionStore((state) =>
     state.currentSession?.session_id === sessionId
       ? state.currentSession.cron_id
@@ -2046,6 +2051,16 @@ function AppContent({
     }
   }, [restoreSubagentHistory]);
 
+  // Restoring team metadata changes the panel setter. Restarting history.get
+  // mid-stream would let the first response's done frame truncate the next.
+  const historyPanelTabRef = useRef(setSingleAgentPanelActiveTab);
+  useLayoutEffect(() => {
+    historyPanelTabRef.current = setSingleAgentPanelActiveTab;
+  }, [setSingleAgentPanelActiveTab]);
+  const openRecoveredSubagents = useCallback((sid: string) => {
+    historyPanelTabRef.current('subagents', sid);
+  }, []);
+
   const applyRecoveredSubagentToolHistory = useCallback((sid: string, items: HistoryToolReplayItem[]) => {
     const subagentStore = useSubagentStore.getState();
     const mergedToolReplay = mergeHistoryToolReplayItems(
@@ -2086,10 +2101,10 @@ function AppContent({
       }
     }
     if (recoveredItems.length > 0 && !getWebUIPluginPanelTabsStore('conversation.panel.right', sid).getPreference().panelId) {
-      setSingleAgentPanelActiveTab('subagents', sid);
+      openRecoveredSubagents(sid);
     }
     restoreSubagentHistory(sid);
-  }, [restoreSubagentHistory, setSingleAgentPanelActiveTab]);
+  }, [restoreSubagentHistory, openRecoveredSubagents]);
 
   const applyHistoryBatchResult = useCallback((
     sid: string,
@@ -3691,6 +3706,7 @@ function AppContent({
         const seed = pendingCronUserSeedsRef.current.get(sessionId);
         pendingCronUserSeedsRef.current.delete(sessionId);
         historyRestoreFromPanelHintRef.current = false;
+        suppressedEmptyHintSessionIdsRef.current.delete(sessionId);
         // "目标完成"回显消息纯前端合成，从未写进后端 session 历史，history.get 拉回来的
         // messages 里不会有它——按时间戳把本地持久化的记录补回去，见
         // hooks/useWebSocket.ts 的 applyIncomingGoal/mergePersistedGoalCompletionMessages。
@@ -3758,7 +3774,9 @@ function AppContent({
         const alreadyRestored = (useChatStore.getState().getRuntime(sessionId)?.messages?.length ?? 0) > 0;
         // 空批次不一定代表会话真的没有历史：登录回跳/重连窗口内网关可能丢弃回复后
         // 补一个空结果。先有限次自动重拉，避免 settle 成“有分页栏但正文空白”的状态。
+        // 本次恢复显式要求不提示（环境检测等）的是新建空会话，空历史是正常结果，不重拉。
         if (!alreadyRestored && !recoveryRefresh && !historyRestoreFromPanelHintRef.current
+          && !suppressedEmptyHintSessionIdsRef.current.has(sessionId)
           && scheduleHistoryAutoRetry()) {
           if (historyRestoreHandlesRef.current.get(sessionId) === restoreHandle) {
             historyRestoreHandlesRef.current.delete(sessionId);
@@ -3768,6 +3786,8 @@ function AppContent({
         }
         pendingCronUserSeedsRef.current.delete(sessionId);
         historyAutoRetryRef.current.delete(sessionId);
+        // 条目在 settle 时必定消费，避免抑制登记长期滞留、误伤后续同会话的正常提示。
+        const suppressEmptyHint = suppressedEmptyHintSessionIdsRef.current.delete(sessionId);
         if (!alreadyRestored) {
           const currentMessages = useChatStore.getState().getRuntime(sessionId)?.messages ?? [];
           replaceHistoryMessages(
@@ -3797,12 +3817,15 @@ function AppContent({
         });
         if (historyRestoreFromPanelHintRef.current) {
           historyRestoreFromPanelHintRef.current = false;
-          addMessage(sessionId, {
-            id: `history-restore-empty-${Date.now()}`,
-            role: 'system',
-            content: tRef.current('sessions.restoreEmpty'),
-            timestamp: new Date().toISOString(),
-          });
+          // 本次恢复显式要求不提示时（环境检测等），空历史不再插入系统消息。
+          if (!suppressEmptyHint) {
+            addMessage(sessionId, {
+              id: `history-restore-empty-${Date.now()}`,
+              role: 'system',
+              content: tRef.current('sessions.restoreEmpty'),
+              timestamp: new Date().toISOString(),
+            });
+          }
         }
         setLoadingHistory(sessionId, false);
         startBackgroundHistoryPrefetch(sessionId);
@@ -3949,6 +3972,7 @@ function AppContent({
       onFailure: (failure) => {
         if (cancelled || contextEpoch !== browserClientCapabilities.getEpoch()) return;
         historyRestoreFromPanelHintRef.current = false;
+        suppressedEmptyHintSessionIdsRef.current.delete(sessionId);
         if (historyRestoreHandlesRef.current.get(sessionId) === restoreHandle) {
           historyRestoreHandlesRef.current.delete(sessionId);
         }
@@ -5032,14 +5056,24 @@ function AppContent({
   }, [persistDocuments, t]);
 
   useEffect(() => {
+    syncSubmissionTurns(useChatStore.getState());
+    return useChatStore.subscribe(syncSubmissionTurns);
+  }, []);
+
+  useEffect(() => {
     return setA2UIActionHandler((message) => {
-      const currentSessionId = sessionIdRef.current;
-      if (!currentSessionId || currentSessionId === NEW_CONVERSATION_ID) return;
-      return sendStructuredChatContent(
-        buildA2UIClientEventContent(message),
-        currentSessionId,
+      const sid = sessionIdRef.current;
+      if (!sid || sid === NEW_CONVERSATION_ID) return;
+      const send = () => sendStructuredChatContent(buildA2UIClientEventContent(message), sid);
+      const action = message.userAction;
+      if (!action?.surfaceId || !action.sourceComponentId || !action.name) return send();
+      return submitForTurn(
+        sid,
+        actionKey(action.surfaceId, action.sourceComponentId, action.name),
+        send,
+        () => useChatStore.getState().getRuntime(sid),
       );
-    });
+    }, () => sessionIdRef.current);
   }, [sendStructuredChatContent]);
 
   useEffect(() => setMcpAppMessageHandler(async (targetSessionId, content) => {
@@ -5178,7 +5212,7 @@ function AppContent({
       targetMode?: string,
       targetSession?: Session,
       seedUserMessage?: string,
-      options?: { canActivate?: () => boolean; cronDeliveryChannel?: string },
+      options?: { canActivate?: () => boolean; cronDeliveryChannel?: string; suppressEmptyHint?: boolean },
     ) => {
       if (options?.canActivate && !options.canActivate()) return;
       for (const sid of pendingSessionEventReleasesRef.current.keys()) {
@@ -5221,18 +5255,41 @@ function AppContent({
       }
       if (previousSessionId && previousSessionId !== targetSessionId) {
         try {
-          await requestWithClientContextRetry(request, 'session.switch', {
-            session_id: targetSessionId,
-            previous_session_id: previousSessionId,
-            previous_mode: previousMode,
-            mode: resolvedMode,
-            view_id: sessionViewIdRef.current,
-          });
+          await requestWithClientContextRetry(
+            (method, params) => request(method, params, { timeoutMs: SESSION_SWITCH_TIMEOUT_MS }),
+            'session.switch',
+            {
+              session_id: targetSessionId,
+              previous_session_id: previousSessionId,
+              previous_mode: previousMode,
+              mode: resolvedMode,
+              view_id: sessionViewIdRef.current,
+            },
+          );
         } catch (error) {
           if (isTeamAgentMode(resolvedMode)) {
             releasePendingSessionEvents(targetSessionId);
             console.error('Failed to switch team session:', error);
-            window.alert(t('sessions.errors.switchSession'));
+            // window.alert 会停住整页脚本，连接紧张时每次重试都再弹一次，页面就此卡死。
+            // 改成带重试的 toast；重试仍走恢复队列，和其它切换保持串行。
+            toast.open({
+              id: 'app-session-switch-failed',
+              content: t('sessions.errors.switchSession'),
+              variant: 'error',
+              duration: 10,
+              testId: 'app-session-switch-failed-toast',
+              actions: [{
+                label: t('common.retry'),
+                onClick: () => {
+                  const queued = sessionRestoreQueueRef.current
+                    .catch(() => undefined)
+                    .then(() => performSessionRestore(
+                      targetSessionId, targetMode, targetSession, seedUserMessage, options,
+                    ));
+                  sessionRestoreQueueRef.current = queued.catch(() => undefined);
+                },
+              }],
+            });
             return;
           }
           console.warn('Session switch lifecycle hook failed; continuing restore:', error);
@@ -5252,6 +5309,12 @@ function AppContent({
         return;
       }
       setHistoryLoadingMore(false);
+      // 抑制按会话登记，不能只靠下面 runtime 首次建立时改写的全局 flag：
+      // runtime 已存在时那次改写不会发生，flag 可能仍是上一次恢复留下的 true。
+      // 只登记不清理：同一会话可能紧接着再来一次未带抑制的恢复，条目留给 history 回调消费。
+      if (options?.suppressEmptyHint) {
+        suppressedEmptyHintSessionIdsRef.current.add(targetSessionId);
+      }
       const existingRuntime = useChatStore.getState().getRuntime(targetSessionId);
       if (!existingRuntime) {
         useChatStore.getState().ensureRuntime(targetSessionId);
@@ -5262,6 +5325,7 @@ function AppContent({
         clearMessages(targetSessionId);
         clearTodos(targetSessionId);
         resetHarnessStore(targetSessionId);
+        // 该 flag 还兼作「新建会话的空历史是正常结果，不自动重拉」的闸门，抑制提示不能改写它。
         historyRestoreFromPanelHintRef.current = !targetSession?.cron_id;
       }
       // 确保 session runtime 存在；否则 useSessionStore.setMode 会因找不到 runtime 而直接跳过，
@@ -5334,7 +5398,7 @@ function AppContent({
       targetMode?: string,
       targetSession?: Session,
       seedUserMessage?: string,
-      options?: { canActivate?: () => boolean; cronDeliveryChannel?: string; coalesce?: boolean },
+      options?: { canActivate?: () => boolean; cronDeliveryChannel?: string; coalesce?: boolean; suppressEmptyHint?: boolean },
     ): Promise<void> => {
       // Skip superseded clicks only before starting a switch. In-flight switches
       // must finish so the next request sees the correct previous session.
@@ -5602,6 +5666,48 @@ function AppContent({
     ) ? nav : null;
     handleNavigate(nav, peekTarget);
   };
+
+  const handleCheckAppEnv = useCallback(
+    async (appId: string, name: string, isCurrent: () => boolean) => {
+      const { session, initial_message } = await request<{ session: Session; initial_message: string }>(
+        'app_market.check_env', {
+          app_id: appId,
+          title: t('appMarket.envCheckTitle', { name }),
+          ...useSessionStore.getState().getModelSelectionPayload(sessionIdRef.current),
+        },
+      );
+      if (!isCurrent()) return;
+      closeSidebarPeek();
+      const sid = session.session_id;
+      await handleRestoreSession(sid, session.mode, session, undefined, { canActivate: isCurrent, suppressEmptyHint: true });
+      if (sessionIdRef.current !== sid) return;
+      // 环境检查会话同样落在应用项目里，而侧栏只拉已展开项目的会话；
+      // 与 handleEditApp 一致地展开项目并定位会话，否则新会话不出现在侧栏。
+      const projectId = session.project_id;
+      if (projectId) {
+        const workspace = useWorkspaceStore.getState();
+        const workMode = session.work_mode;
+        const switchMode = !isEnterprise() && workMode && workMode !== workspace.workMode;
+        if (switchMode) {
+          void workspace.setWorkMode(workMode);
+        } else if (!workspace.projects.some((project) => project.project_id === projectId)) {
+          void workspace.loadProjects();
+        }
+        // Switching modes clears expansion state synchronously before fetching projects.
+        if (!useWorkspaceStore.getState().expandedProjectIds[projectId]) {
+          workspace.toggleProjectExpanded(projectId);
+        } else {
+          void workspace.loadProjectSessions(projectId);
+        }
+        setAppEditSessionToReveal(sid);
+      }
+      if (!await sendMessage(initial_message, sid).catch(() => false)) {
+        useChatStore.getState().setInputValue(sid, initial_message);
+        toast.open({ content: t('appMarket.envCheckSendFailed'), variant: 'error' });
+      }
+    },
+    [request, t, closeSidebarPeek, handleRestoreSession, sendMessage],
+  );
 
   // 应用市场卡片"编辑"——创建新的编辑会话并跳转过去，随后在会话右栏打开应用预览
   // （app_market.preview 面板 tab）。原先内联在扩展页 ConnectorMarketPanel 的 onEditApp 里，
@@ -6240,11 +6346,6 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
             <div className="card mb-4" data-testid="app-config-error">
               <div className="text-sm text-text-muted">
                 {configError}. {t('app.configErrorHint')}
-                <span className="mono"> python -m tests.web_gateway_jiuwenclaw_integration </span>
-                {t('app.configErrorDefault')}
-                <span className="mono"> jiuwenswarm/channels/web/frontend/.env.local </span>
-                {t('app.configErrorEnv')} <span className="mono">VITE_API_BASE</span> {t('common.and')}{' '}
-                <span className="mono">VITE_WS_BASE</span>.
               </div>
               <Button
                 type="button"
@@ -6785,7 +6886,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
         {activeNav === 'appMarket' && (
           <div className="app-page-body">
             <div className="page-content">
-              <AppMarketPage onEditApp={handleEditApp} />
+              <AppMarketPage onEditApp={handleEditApp} onCheckEnv={handleCheckAppEnv} />
             </div>
           </div>
         )}

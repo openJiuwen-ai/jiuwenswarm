@@ -51,6 +51,7 @@ def _configure_openjiuwen_logging() -> None:
     # 企业版已写下合法 harness 时根级别就是该值，不再压低。
     _user_managed = configure_openjiuwen_logging(
         get_worker_logs_dir(),
+        service="worker",
         harness_level=core_level,
         suppress_level=logging.CRITICAL if core_level is None else None,
     )

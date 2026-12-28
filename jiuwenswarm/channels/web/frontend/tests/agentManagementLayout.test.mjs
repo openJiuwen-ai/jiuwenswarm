@@ -55,6 +55,10 @@ const groupDetailSource = readFileSync(
   new URL('../src/components/AgentManagementPanel/AgentGroupDetailPage.tsx', import.meta.url),
   'utf8',
 );
+const groupClientSource = readFileSync(
+  new URL('../src/features/agentManagement/groupClient.ts', import.meta.url),
+  'utf8',
+);
 const pluginDetailSource = readFileSync(
   new URL('../src/components/ConnectorMarket/PluginDetailPage.tsx', import.meta.url),
   'utf8',
@@ -768,9 +772,22 @@ test('group install success surfaces a top-right global toast (#7803)', () => {
   }
 });
 
-test('group card actions keep uninstall in the detail page and install created groups before listing', () => {
-  assert.doesNotMatch(groupCardSource, /onUninstall|data-variant=\{item\.installed \? 'uninstall'/);
-  assert.doesNotMatch(groupCatalogSource, /onUninstall/);
+test('group card menu carries edit/uninstall on the mine scope and created groups install before listing', () => {
+  // 「⋯」菜单仅在我的页出现；编辑只开放本地创建的团（与后端 NOT_EDITABLE 一致），
+  // 卸载沿用安装态 + 能力位。详情页的卸载按钮保留。
+  assert.match(groupCardSource, /data-testid="agent-group-card-more"/);
+  assert.match(
+    groupCardSource,
+    /const canEdit = scope === 'mine' && item\.source === 'local' && Boolean\(onEdit\);/,
+  );
+  assert.match(
+    groupCardSource,
+    /const canUninstall = scope === 'mine' && item\.installed && item\.capabilities\.canUninstall && Boolean\(onUninstall\);/,
+  );
+  assert.match(groupCardSource, /testId="agent-group-card-edit"/);
+  assert.match(groupCardSource, /testId="agent-group-card-uninstall"/);
+  assert.match(groupCatalogSource, /onEdit=\{onEdit\}/);
+  assert.match(groupCatalogSource, /onUninstall=\{onUninstall\}/);
   assert.match(groupDetailSource, /data-variant="uninstall"/);
   assert.match(
     panelSource,
@@ -985,7 +1002,7 @@ test('primary management tabs retain tab semantics and chat picker enforces mode
   assert.match(inputAreaSource, /const agentSelectionDisabled = isTeamMode;/);
   assert.match(
     inputAreaSource,
-    /const teamSkillSelectionActive = isTeamMode && selectedSkills\.length > 0;[\s\S]*const agentGroupSelectionDisabled = isAgentMode \|\| agentGroupPickerLocked \|\| teamSkillSelectionActive;/,
+    /const teamSkillSelectionActive = isTeamMode && selectedSkills\.length > 0;[\s\S]*const agentGroupSelectionDisabled = isAgentMode \|\| \(!organizationUiEnabled && agentGroupPickerLocked\) \|\| teamSkillSelectionActive;/,
   );
   assert.match(inputAreaSource, /aria-disabled=\{agentSelectionDisabled\}[\s\S]*disabled=\{agentSelectionDisabled\}/);
   assert.match(
@@ -1226,27 +1243,30 @@ test('Expert Team cards and details reuse the Expert visual primitives', () => {
   assert.match(groupDetailSource, /openAssetPublish\(\{\s*kind: 'agent_group',\s*local_id: detail\.id/);
 });
 
-test('installed Expert Team cards offer use while uninstall stays in detail', async () => {
+test('installed Expert Team cards offer use; mine scope adds the ⋯ menu, catalog scope does not', async () => {
   const { GroupCard } = await import('../node_modules/.cache/agent-management-layout/GroupCard.mjs');
   const { JSDOM } = await import('jsdom');
+  const baseProps = {
+    busy: false,
+    onOpen: () => {},
+    onUse: () => {},
+    onInstall: () => {},
+    onEdit: () => {},
+    onUninstall: () => {},
+  };
   const item = {
     id: 'group-1',
     displayName: '测试专家团',
     description: '测试',
     category: '',
+    source: 'local',
     tags: [],
     avatarUrl: null,
     installed: true,
     capabilities: { canUse: true, canInstall: false, canUninstall: true },
   };
   const markup = renderToStaticMarkup(
-    React.createElement(GroupCard, {
-      item,
-      busy: false,
-      onOpen: () => {},
-      onUse: () => {},
-      onInstall: () => {},
-    }),
+    React.createElement(GroupCard, { ...baseProps, item }),
   );
   const card = new JSDOM(markup).window.document;
   const avatar = card.querySelector('[data-testid="agent-management-group-card-avatar"]');
@@ -1256,7 +1276,77 @@ test('installed Expert Team cards offer use while uninstall stays in detail', as
   assert.equal(card.querySelectorAll('[data-testid="agent-group-card-action"]').length, 1);
   assert.equal(card.querySelector('[data-testid="agent-group-card-action"]').getAttribute('data-variant'), 'use');
   assert.equal(card.querySelector('[data-variant="uninstall"]'), null);
+  // 默认（无 scope）与广场 scope 不渲染管理菜单
+  assert.equal(card.querySelector('[data-testid="agent-group-card-more"]'), null);
+  const catalogMarkup = renderToStaticMarkup(
+    React.createElement(GroupCard, { ...baseProps, item, scope: 'catalog' }),
+  );
+  assert.equal(
+    new JSDOM(catalogMarkup).window.document.querySelector('[data-testid="agent-group-card-more"]'),
+    null,
+  );
+  // 我的 scope：本地已安装团出现「⋯」菜单触发器，主按钮不受影响
+  const mineMarkup = renderToStaticMarkup(
+    React.createElement(GroupCard, { ...baseProps, item, scope: 'mine' }),
+  );
+  const mineCard = new JSDOM(mineMarkup).window.document;
+  assert.ok(mineCard.querySelector('[data-testid="agent-group-card-more"]'));
+  assert.equal(mineCard.querySelectorAll('[data-testid="agent-group-card-action"]').length, 1);
+  // Hub 来源不可编辑但可卸载：菜单仍在（菜单项门控由源码断言覆盖）
+  const hubMarkup = renderToStaticMarkup(
+    React.createElement(GroupCard, { ...baseProps, item: { ...item, source: 'hub' }, scope: 'mine' }),
+  );
+  assert.ok(new JSDOM(hubMarkup).window.document.querySelector('[data-testid="agent-group-card-more"]'));
   assert.match(groupDetailSource, /data-variant="uninstall"/);
+});
+
+test('Expert Team editing reuses the create form and confirms member drift before saving', () => {
+  // 编辑复用创建表单：mode 切换标题、隐藏创建页签；详情页编辑按钮只认本地来源，
+  // 不要求已安装（编辑改的是包内容，与安装状态无关）。
+  assert.match(groupEditorSource, /mode = 'create'/);
+  assert.match(
+    groupEditorSource,
+    /mode === 'edit' \? \(\s*<span>\{t\('agentManagement\.group\.form\.editTitle'\)\}<\/span>/,
+  );
+  assert.match(groupDetailSource, /detail\.source === 'local' && onEdit \? \(/);
+  assert.match(groupDetailSource, /data-variant="edit"/);
+  // 过期响应守卫：编辑拉详情带 revision，晚到的响应不能把已切走的界面拖回
+  // 编辑态；「新建团」bump revision 使 in-flight 编辑请求作废（对齐 openGroupDetail）。
+  assert.match(panelSource, /const handleGroupEdit = async \(id: string\) => \{\s*const revision = \+\+groupDetailRevisionRef\.current;/);
+  assert.match(panelSource, /const detail = await groupClient\.getGroup\(id\);\s*if \(revision !== groupDetailRevisionRef\.current\) return;\s*setGroupDraft\(groupDetailToDraft\(detail\)\)/);
+  assert.match(panelSource, /const openGroupCreate = \(\) => \{[\s\S]*?groupDetailRevisionRef\.current \+= 1;/);
+  assert.match(panelSource, /groupDetailToDraft\(detail\)/);
+  assert.match(panelSource, /mode=\{groupEditingId \? 'edit' : 'create'\}/);
+  // 保存走 updateGroup 双出参：needsMemberSync 弹确认框，确认后 forceMemberSync 重试；
+  // 成功后回到详情页（origin 强制 mine，不受当前视图影响）。
+  assert.match(panelSource, /groupClient\.updateGroup\(/);
+  assert.match(panelSource, /'needsMemberSync' in outcome/);
+  assert.match(panelSource, /setPendingMemberSync\(outcome\.needsMemberSync\)/);
+  assert.match(panelSource, /handleGroupSave\(\{ forceMemberSync: true \}\)/);
+  assert.match(panelSource, /agent-management-member-sync-confirm/);
+  assert.match(panelSource, /openGroupDetail\(editedId, 'mine'\)/);
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.ok(messages.agentManagement.group.form.editTitle);
+    assert.ok(messages.agentManagement.group.states.updateSuccess);
+    assert.ok(messages.agentManagement.group.memberSync.title);
+    assert.ok(messages.agentManagement.group.memberSync.hint);
+    assert.match(messages.agentManagement.group.memberSync.leaderItem, /\{\{name\}\}/);
+  }
+});
+
+test('Expert Team persona save targets the language face it came from', () => {
+  // CR-004：详情卡回填的 persona 文本来自双语 instruction 的 zh/cn/en 某一面；
+  // 保存必须写回来源语言面（cn 归一为 zh），界面语言只是新建/无来源时的兜底，
+  // 否则英文界面保存会把回填的中文覆盖进 en 面。
+  assert.match(
+    groupClientSource,
+    /draft\.personaLanguage === 'zh' \|\| draft\.personaLanguage === 'cn'\s*\?\s*'zh'/,
+  );
+  assert.match(
+    groupClientSource,
+    /language: options\.language \?\? personaLanguage \?\? getAgentManagementLocale\(\)/,
+  );
 });
 
 test('Expert Team leader badge does not add a redundant status icon', () => {
@@ -1723,4 +1813,12 @@ test('expert upload installs route queued settles back to the dialog (#8103)', (
   assert.match(settleSlice, /const uncertain = isUncertainTransportCode\(errorCode\);/);
   assert.match(settleSlice, /await failQueuedUploadInstall\(job, friendly, uncertain\);/);
   assert.match(settleSlice, /setUploadDialogOpen\(false\);\s*\n\s*setGroupUploadDialogOpen\(false\);\s*\n\s*await loadCatalog\(\);/);
+});
+
+test('agent editor hides third-party harness option in enterprise edition', () => {
+  assert.match(agentEditorSource, /import \{ isEnterprise \} from '\.\.\/\.\.\/edition';/);
+  assert.match(
+    agentEditorSource,
+    /\{!isEnterprise\(\) \? \([\s\S]*?data-testid="agent-editor-external-harness"[\s\S]*?\) : null\}/,
+  );
 });

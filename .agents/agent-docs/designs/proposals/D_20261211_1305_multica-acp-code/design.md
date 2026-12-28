@@ -56,4 +56,4 @@ Multica 在启动 ACP 前统一把简报写入工作目录的 `AGENTS.md`。受�
 - 通过真实 Multica daemon 完成聊天首轮、未变续轮、原位更新、再次续轮，以及任务分配和 `@` 评论跟进。核对数据库中的会话 ID、工作目录、模式、上下文回执，并验证实际新生成的智能体评论。
 - 在两个 ACP 进程间加载同一会话，核对 Code 与 Work 的持久模式和工作目录。覆盖未声明能力、旧会话加载以及 Gateway 别名路由。
 - 用会话轨迹 SQLite 展开实际模型调用输入，配合 `history.jsonl` 核对完整简报份数、变更追加次数、系统提示和工具读取。Claude Code 读取本地 session JSONL 的 API 请求记录，Codex 读取本地 rollout。比较缓存收益时需另取可比的模型和请求级用量。
-- 具体验收结果、已知问题及待验场景见 [Multica ACP 实施记录](../../../features/F_20261120_1707_multica_acp.md#单-agent-code-与简报更新)。
+- 具体验收结果、已知问题及待验场景见 [Multica ACP 实施记录](../../../feature-impl/F_20261120_1707_multica-acp-code_multica-acp.md#单-agent-code-与简报更新)。

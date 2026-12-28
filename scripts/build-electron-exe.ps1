@@ -750,18 +750,6 @@ if ($FrontendOnly) {
         Write-Warning "gitcode-cli has no bundled Windows binary; the GitCode connector will use its existing pip fallback"
     }
 
-    if ($PtcBuildEnabled) {
-        $PtcVerifier = Join-Path $ProjectRoot "scripts\verify_ptc_bundle.py"
-        $PtcVerifyProcess = Start-Process `
-            -FilePath $FrozenExe `
-            -ArgumentList @("`"$PtcVerifier`"") `
-            -Wait `
-            -PassThru `
-            -NoNewWindow
-        if ($PtcVerifyProcess.ExitCode -ne 0) {
-            throw "Frozen PTC native bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
-        }
-    }
 }
 
 # Also check reused backends so an older bundle with missing Memory modules
@@ -1005,14 +993,50 @@ foreach ($RequiredFile in $RequiredFiles) {
 # deliberately re-signed with the WorkSwarm release certificate.
 if ($DoSign) {
     Write-Host "  Signing assembled Electron PE payloads..." -ForegroundColor Yellow
-    Invoke-CodeSigning `
-        -Root $ElectronAppDir `
-        -ResolvedSignTool $ResolvedSignToolPath `
-        -CertificateThumbprint $SigningCertificateThumbprint `
-        -TimestampServer $TimestampUrl `
-        -ForceResignPaths @($ShellExePath)
+    $WheelStage = $null
+    try {
+        if (-not $FrontendOnly) {
+            $Resources = Join-Path $BackendDir "_internal\jiuwenswarm\resources"
+            $WheelHelper = Join-Path $ProjectRoot "scripts\sign_transcription.py"
+            # Include wheel binaries in the existing PE signing and verification pass.
+            $WheelStage = (New-Item -ItemType Directory -Path $ElectronAppDir -Name ([IO.Path]::GetRandomFileName()) -ErrorAction Stop).FullName
+            uv run --no-sync python $WheelHelper $Resources --stage $WheelStage
+            if ($LASTEXITCODE -ne 0) { throw "Cannot stage transcription wheel for signing" }
+        }
+        Invoke-CodeSigning `
+            -Root $ElectronAppDir `
+            -ResolvedSignTool $ResolvedSignToolPath `
+            -CertificateThumbprint $SigningCertificateThumbprint `
+            -TimestampServer $TimestampUrl `
+            -ForceResignPaths @($ShellExePath)
+        if ($WheelStage) {
+            foreach ($Binary in Get-ChildItem -LiteralPath $WheelStage -File) {
+                if (-not (Test-EmbeddedAuthenticodeSignature -Path $Binary.FullName)) {
+                    throw "Unsigned transcription binary: $($Binary.Name)"
+                }
+            }
+            uv run --no-sync python $WheelHelper $Resources --repack $WheelStage
+            if ($LASTEXITCODE -ne 0) { throw "Cannot rebuild signed transcription wheel" }
+        }
+    } finally {
+        if ($WheelStage) {
+            Remove-Item -LiteralPath $WheelStage -Recurse -Force
+        }
+    }
 } else {
     Write-Host "  Skipping PE signing (unsigned local build)." -ForegroundColor Yellow
+}
+if ($PtcRuntimeEnabled) {
+    $PtcVerifier = Join-Path $ProjectRoot "scripts\verify_ptc_bundle.py"
+    $PtcVerifyProcess = Start-Process `
+        -FilePath (Join-Path $BackendDir $BuildExecutableNameWindows) `
+        -ArgumentList @("`"$PtcVerifier`"") `
+        -Wait `
+        -PassThru `
+        -NoNewWindow
+    if ($PtcVerifyProcess.ExitCode -ne 0) {
+        throw "Frozen PTC native bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
+    }
 }
 if ((-not $FrontendOnly) -and (Test-Truthy $BundleNode)) {
     Write-NodeRuntimeManifest -DistDir $BackendDir

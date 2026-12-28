@@ -1340,7 +1340,7 @@ def _write_metadata_unfenced(
                 to_write["mode"] = current["mode"]
             # The npc roster, its tool whitelist, and the member bindings are
             # fixed at creation exactly like the profile itself.
-            for pinned in ("npc_team", "npc_member", "npc_member_sessions"):
+            for pinned in ("npc_team", "npc_member", "npc_member_sessions", "role_selection"):
                 if pinned in current:
                     to_write[pinned] = current[pinned]
                 else:
@@ -1912,6 +1912,7 @@ def init_session_metadata(
     execution_profile: str = "default",
     role_instructions: str = "",
     npc_team: dict[str, Any] | None = None,
+    role_selection: dict[str, list[str]] | None = None,
     npc_member: dict[str, Any] | None = None,
     npc_member_sessions: dict[str, str] | None = None,
     npc_session: bool = False,
@@ -1983,6 +1984,8 @@ def init_session_metadata(
         metadata["role_instructions"] = role_instructions
     if execution_profile != "default":
         metadata["execution_profile"] = execution_profile
+        if role_selection:
+            metadata["role_selection"] = role_selection
         normalized_team = normalize_npc_team(npc_team)
         if normalized_team is not None:
             metadata["npc_team"] = normalized_team
@@ -2082,6 +2085,7 @@ def update_session_metadata(
     sync: bool = False,
     sync_write: bool = False,
     work_mode: str | None = None,
+    agent_memory_enabled: bool | None = None,
     session_equipment: dict[str, Any] | None = None,
     session_runtime_binding: dict[str, Any] | None = None,
     session_harness_checkpoint: dict[str, Any] | None = None,
@@ -2308,6 +2312,8 @@ def update_session_metadata(
         if touch_last_message_at:
             metadata["last_message_at"] = _current_timestamp()
 
+    if agent_memory_enabled is not None:
+        metadata["agent_memory_enabled"] = agent_memory_enabled
     if conversation_type == "chat" and session_type_from_metadata(metadata) == "group_chat":
         raise ValueError("a group session cannot be changed to ordinary chat")
     if conversation_type is not None:

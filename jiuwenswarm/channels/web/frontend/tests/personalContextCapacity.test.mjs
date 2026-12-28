@@ -122,6 +122,17 @@ test('chat, graph and declarative knowledge switches share pending state, persis
       await act(async () => usePersonalContextStore.setState({ pendingWrites: { agent_use_enabled: true } }));
       assertState(true, true);
       await act(async () => usePersonalContextStore.setState({ pendingWrites: {} }));
+      for (const unavailable of [{ configNeedsReconciliation: true }, { status: { state: 'STOPPING' } }]) {
+        await act(async () => usePersonalContextStore.setState(unavailable));
+        const count = writes.length;
+        for (const control of switches().slice(0, 2)) {
+          assert.equal(control.disabled, true);
+          await act(async () => control.click());
+        }
+        assert.equal(writes.length, count, 'alternate entrances must not bypass a blocked Agent-use setting');
+        await act(async () => usePersonalContextStore.setState({ configNeedsReconciliation: false, status: { state: 'STOPPED' } }));
+        assertState(true, false);
+      }
       await render(false);
       assertState(true, true);
     }

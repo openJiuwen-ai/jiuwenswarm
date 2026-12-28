@@ -320,41 +320,40 @@ def test_unavailable_diagnostic_stream_does_not_stop_fanout(monkeypatch, missing
     assert writer.sink_failures["emit"] == writer.diagnostic_failures == 1
 
 
-def test_level_reload_updates_queued_sinks(monkeypatch):
+@pytest.mark.parametrize("files_initialized", [False, True])
+def test_level_reload_updates_queued_sinks(files_initialized):
     """A level change in the log panel reaches the file sinks behind the Worker's queue."""
     from jiuwenswarm.common import utils
 
+    from jiuwenswarm.common.paths import get_channel_logs_dir, get_gateway_logs_dir
+
     root = utils.setup_logger("INFO")
-    gateway_logger = logging.getLogger("jiuwenswarm.app")
-    gateway_logger.info("initialize gateway log sink")
-    file_handlers = dict(utils._jiuwen_file_handlers)
+    gateway = logging.getLogger("jiuwenswarm.app")
+    channel = logging.getLogger("jiuwenswarm.channels.web")
+    if files_initialized:
+        gateway.info("Initialize the log files")
     console = next(
         handler for handler in root.handlers
         if getattr(handler.formatter, "_fmt", None) == utils._CONSOLE_LOG_FORMAT
     )
-    gateway_file = file_handlers["gateway"].baseFilename
-    channel_file = file_handlers["channel"].baseFilename
     writer = BackgroundLogWriter()
+    writer.wrap(root)
     try:
-        with monkeypatch.context() as patch:
-            patch.setattr(root, "handlers", root.handlers[:])
-            writer.wrap(root)
-            # Only the gateway log is lowered to DEBUG; the other files keep INFO.
-            utils.update_log_levels(console_level="ERROR", gateway="DEBUG")
-            (proxy,) = root.handlers
-            # The queue lets a record through by the lowest level of the sinks it wraps.
-            assert proxy.level == min(sink.level for sink in proxy.handlers)
-            assert console in proxy.handlers
-            assert console.level == logging.ERROR
-            assert file_handlers["gateway"].level == logging.DEBUG
-            assert file_handlers["channel"].level == logging.INFO
-            gateway_logger.debug("queued gateway debug line")
-            logging.getLogger("jiuwenswarm.channels.web").debug("queued channel debug line")
+        # Only the gateway log is lowered to DEBUG; the other files keep INFO.
+        utils.update_log_levels(console_level="ERROR", gateway="DEBUG")
+        (proxy,) = root.handlers
+        # The queue lets a record through by the lowest level of the sinks it wraps.
+        assert proxy.level == min(sink.level for sink in proxy.handlers)
+        assert console in proxy.handlers
+        assert console.level == logging.ERROR
+        gateway.debug("queued gateway debug line")
+        channel.debug("queued channel debug line")
+        channel.info("queued channel info line")
     finally:
-        stopped = writer.stop()
-        utils.update_log_levels()
-    assert stopped
-    with open(gateway_file, "r", encoding="utf-8") as stream:
-        assert "queued gateway debug line" in stream.read()
-    with open(channel_file, "r", encoding="utf-8") as stream:
-        assert "queued channel debug line" not in stream.read()
+        assert writer.stop()
+        utils.setup_logger()
+    gateway_text = (get_gateway_logs_dir() / "gateway.log").read_text(encoding="utf-8")
+    channel_text = (get_channel_logs_dir() / "channel.log").read_text(encoding="utf-8")
+    assert "queued gateway debug line" in gateway_text
+    assert "queued channel info line" in channel_text
+    assert "queued channel debug line" not in channel_text

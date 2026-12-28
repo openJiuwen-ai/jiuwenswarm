@@ -234,6 +234,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         self._runtime.set_admission_controller(self._heartbeat_runtime.admission)
         self._runtime.set_session_delete_lifecycle(self._heartbeat_runtime)
         self._agent_manager.set_heartbeat_service(self._heartbeat_runtime)
+        self._runtime.tenant_strategy.set_heartbeat_service(self._heartbeat_runtime)
         self._install_session_message_service()
         from jiuwenswarm.server.worker.management_adapters import LazyAdapterRegistry
     
@@ -1283,6 +1284,9 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
 
                 try:
+                    from jiuwenswarm.agents.harness.common.memory.system_plugin import drain_system_memory_writes
+
+                    await drain_system_memory_writes()
                     await asyncio.to_thread(managed_memory_http.stop)
                 except Exception:  # noqa: BLE001
                     logger.warning("[AgentWebSocketServer] managed memory HTTP shutdown failed")

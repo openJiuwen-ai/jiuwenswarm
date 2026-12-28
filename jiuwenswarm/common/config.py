@@ -31,6 +31,7 @@ from jiuwenswarm.common.kv_cache_affinity_config import (
     APPLICATION_KV_CACHE_CONFIG_KEY,
     KV_CACHE_AFFINITY_ENABLED_KEY,
     get_kv_cache_affinity_application_config,
+    has_kv_cache_affinity_capability,
     prepare_model_affinity_update,
     set_affinity_enabled,
     set_default_model_provider_in_entries,
@@ -545,8 +546,8 @@ def _has_credential_env_refs(names: Iterable[str]) -> bool:
     )
 
 
-def _resolved_config(path: Path | None = None) -> dict[str, Any]:
-    """Cache normalization, while every caller retains its own mutable snapshot."""
+def _resolved_config(path: Path | None = None, *, read_only: bool = False) -> dict[str, Any]:
+    """Return a private copy unless a scalar reader borrows the snapshot without mutating or exposing it."""
     path = path or Path(get_config_file())
     key, stamp = str(path), _yaml_file_stamp(path)
     provider = get_crypto_provider()
@@ -564,7 +565,7 @@ def _resolved_config(path: Path | None = None) -> dict[str, Any]:
             dependencies = _CONFIG_ENV_READS.get()
             if dependencies is not None:
                 dependencies.update(zip(cached.names, cached.values))
-            return deepcopy(cached.config)
+            return cached.config if read_only else deepcopy(cached.config)
     base = reader(path)
     names = tuple(sorted(_config_env_names(base)))
     values = tuple(os.getenv(name) for name in names)
@@ -2565,6 +2566,11 @@ def _decrypt_model_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]
     return result
 
 
+def _is_configured_agentos_entry(entry: Any) -> bool:
+    client = entry.get("model_client_config") if isinstance(entry, dict) else None
+    return isinstance(client, dict) and bool(client.get("model_name"))
+
+
 def get_agentos_models(config: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """读取 models.agentos 备份模型列表，返回带标记的条目。
 
@@ -2590,10 +2596,7 @@ def get_agentos_models(config: dict[str, Any] | None = None) -> list[dict[str, A
     agentos_list = agentos_raw if isinstance(agentos_raw, list) else []
     entries: list[dict[str, Any]] = []
     for agentos_block in agentos_list:
-        if not isinstance(agentos_block, dict):
-            continue
-        mcc = agentos_block.get("model_client_config")
-        if not (isinstance(mcc, dict) and mcc.get("model_name")):
+        if not _is_configured_agentos_entry(agentos_block):
             # model_name 为空 = 该条未配置，跳过不入缓存
             continue
         agentos_entry = deepcopy(agentos_block)
@@ -2672,6 +2675,29 @@ def migrate_model_business_ids() -> bool:
 
     update_config(_mutate)
     return changed
+
+
+def configured_model_supports_affinity(model_id: str, config: dict[str, Any] | None = None) -> bool:
+    """Read one capability without copying the catalog or decrypting model API keys."""
+    from jiuwenswarm.common.model_errors import MODEL_SELECTION_NOT_FOUND, ModelSelectionError
+
+    if config is None:
+        # A scoped connection replaces both model lists. Apply it before reading the disk catalog.
+        config = apply_runtime_model_config({}) or _resolved_config(read_only=True)
+    models = _require_dict(config.get("models") or {}, "models")
+    # Match load_models_config's last-write-wins index, including AgentOS overrides.
+    for source in ("agentos", "defaults"):
+        entries = models.get(source)
+        if not isinstance(entries, list):
+            continue
+        for entry in reversed(entries):
+            if not isinstance(entry, dict) or str(entry.get("model_id") or "").strip() != model_id:
+                continue
+            if source == "agentos" and not _is_configured_agentos_entry(entry):
+                continue
+            client = entry.get("model_client_config")
+            return isinstance(client, dict) and has_kv_cache_affinity_capability(client)
+    raise ModelSelectionError(MODEL_SELECTION_NOT_FOUND, f"unknown model_id {model_id!r}")
 
 
 def load_models_config(config: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -4464,6 +4490,15 @@ def get_mcp_server_config(name: str) -> dict[str, Any] | None:
     for item in get_mcp_servers():
         if str(item.get("name", "")).strip() == target:
             return item
+    if target.startswith("jwapp_"):
+        from jiuwenswarm.common.external_providers import ExternalProviderUnregistered, provider
+
+        try:
+            resolve = getattr(provider("mcp_registry"), "app_server_entry", None)
+        except ExternalProviderUnregistered:
+            return None
+        if resolve:
+            return resolve(target)
     return None
 
 

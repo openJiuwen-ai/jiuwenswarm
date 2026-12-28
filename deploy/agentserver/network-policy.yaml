@@ -1,0 +1,87 @@
+# Apply in the AgentServer namespace after matching the workload labels.
+# 在 AgentServer 所在命名空间应用，先核对实际 Pod 标签。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentserver-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app: jiuwenswarm-agentserver
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: jiuwenswarm-gateway
+      ports:
+        - protocol: TCP
+          port: 8766
+        - protocol: TCP
+          port: 18092
+    # Runtime health polling. Node-local kubelet probes use node traffic.
+    - from:
+        - podSelector:
+            matchLabels:
+              app: jiuwenswarm-agent-runtime
+      ports:
+        - protocol: TCP
+          port: 8766
+    - from:
+        - podSelector:
+            matchLabels:
+              workswarm.io/agentserver-client: "8775"
+      ports:
+        - protocol: TCP
+          port: 8775
+    - from:
+        - podSelector:
+            matchLabels:
+              workswarm.io/agentserver-client: "8321"
+      ports:
+        - protocol: TCP
+          port: 8321
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: runtime-agentserver-ingress
+spec:
+  podSelector:
+    matchLabels:
+      jiuwenswarm-component: agentserver
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: jiuwenswarm-gateway
+      ports:
+        - protocol: TCP
+          port: 8766
+        - protocol: TCP
+          port: 18092
+    # Runtime health polling. Node-local kubelet probes use node traffic.
+    - from:
+        - podSelector:
+            matchLabels:
+              app: jiuwenswarm-agent-runtime
+      ports:
+        - protocol: TCP
+          port: 8766
+    - from:
+        - podSelector:
+            matchLabels:
+              workswarm.io/agentserver-client: "8775"
+      ports:
+        - protocol: TCP
+          port: 8775
+    - from:
+        - podSelector:
+            matchLabels:
+              workswarm.io/agentserver-client: "8321"
+      ports:
+        - protocol: TCP
+          port: 8321

@@ -78,6 +78,7 @@ TOOL_REGISTRATION_MODE = "event"
 #一期默认通过 agent.register 的 SubAgentConfig 载荷注册。其它类型仍可
 #继续由 provider 产出并走 legacy，直到宿主策略为其单独打开事件路径。
 SUBAGENT_REGISTRATION_MODE = "event"
+RAIL_REGISTRATION_MODE = "event"
 EVENT_SUBAGENT_TYPES = (
     "statusline-setup",
     "general-purpose",
@@ -258,6 +259,50 @@ def supports_subagent_registration_event() -> bool:
             and callable(getattr(DeepAgent, "_queue_subagent_registration", None))
             and callable(getattr(DeepAgent, "_flush_subagent_registrations", None))
             and callable(getattr(DeepAgent, "load_subagent_config", None))
+            and "trigger_context" in trigger_params
+        )
+    except (AttributeError, ImportError, TypeError, ValueError):
+        return False
+
+
+def supports_rail_registration_event() -> bool:
+    """Return whether the installed agent-core supports ``rail.register``.
+
+    Checks the full bridge (event contract types, trigger context, validator,
+    DeepAgent hooks, DeepAgentSpec fields, and EventBus signature) so
+    JiuwenSwarm can safely run against an older agent-core during a rolling
+    two-repository upgrade.
+    """
+    try:
+        import inspect
+
+        from openjiuwen.agent_teams.schema.deep_agent_spec import DeepAgentSpec
+        from openjiuwen.core.events import ExtensionEventBus
+        from openjiuwen.core.events.builtins.event_types.rail_register import (
+            RAIL_REGISTER,
+            RailEntry,
+            RailRegisterInput,
+            RailRegisterOutput,
+            RailRegisterTriggerContext,
+            validate_rail_entries,
+        )
+        from openjiuwen.harness.deep_agent import DeepAgent
+        from openjiuwen.harness.schema.config import DeepAgentConfig
+
+        spec_fields = getattr(DeepAgentSpec, "model_fields", {})
+        cfg_fields = getattr(DeepAgentConfig, "__dataclass_fields__", {})
+        trigger_params = inspect.signature(ExtensionEventBus.trigger).parameters
+        return (
+            {"rail_registration_mode", "rail_registration_meta"}.issubset(spec_fields)
+            and {"rail_registration_mode", "rail_registration_meta"}.issubset(cfg_fields)
+            and RAIL_REGISTER == "rail.register"
+            and RailEntry is not None
+            and RailRegisterInput is not None
+            and RailRegisterOutput is not None
+            and RailRegisterTriggerContext is not None
+            and callable(validate_rail_entries)
+            and callable(getattr(DeepAgent, "_apply_rail_registration_event", None))
+            and callable(getattr(DeepAgent, "apply_pending_rails_for_reload", None))
             and "trigger_context" in trigger_params
         )
     except (AttributeError, ImportError, TypeError, ValueError):
@@ -463,4 +508,6 @@ __all__ = [
     "SWARM_CUA_AGENT",
     "BROWSER_AGENT",
     "TOOL_REGISTRATION_MODE",
+    "RAIL_REGISTRATION_MODE",
+    "supports_rail_registration_event",
 ]

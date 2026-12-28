@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard
 from jiuwenswarm.runtime.cron.cron_expr import normalize_cron_expr
+from jiuwenswarm.runtime.cron.cron_job_mutations import build_new_cron_job
 from jiuwenswarm.runtime.cron.store import CronJobStore
 from jiuwenswarm.runtime.cron.models import (
     CronJob,
@@ -671,7 +672,12 @@ class CronTools:
         # 保证 agent 创建的任务归属发起会话的用户，web 端按 user_id 隔离时可见。
         # group_id/bot_id：企业版必须带真实路由；空串不再收成 default，
         # Gateway 会用 chat routing 盖回，否则企业创建会因缺身份失败。
-        job = self._local_store.build_job(
+        # ``_local_store`` is the Gateway-owned store in AgentOS mode.  Its
+        # public API intentionally only exposes persisted mutations, and newer
+        # Gateway versions no longer carry the AgentServer-side ``build_job``
+        # convenience method.  Build the validated wire object locally without
+        # coupling this path to a particular Gateway store implementation.
+        job = build_new_cron_job(
             job_id=str(normalized.get("id") or "").strip() or None,
             name=str(normalized.get("name") or "").strip(),
             cron_expr=str(normalized.get("cron_expr") or "").strip(),

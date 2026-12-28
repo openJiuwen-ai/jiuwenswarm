@@ -1,7 +1,7 @@
 # Gateway 服务端推送租户限定路由契约（跨仓交付物）
 
 > 交付对象：agent_gateway 仓。本文由 jiuwenswarm session-state 重构（codex/session-state-design）产出，
-> 依据：`.agents/agent-docs/features/F_20261207_1601_session_state_demolition.md` 与
+> 依据：`.agents/agent-docs/feature-impl/F_20261207_1601_session-execution-state-boundaries_session-state-demolition.md` 与
 > `.agents/agent-docs/specs/jiuwenswarm/server/runtime/session/S_01_session-execution-state-contract.md`。
 
 ## 背景

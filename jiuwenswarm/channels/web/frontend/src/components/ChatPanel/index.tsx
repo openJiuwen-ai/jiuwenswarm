@@ -62,6 +62,7 @@ import {
   type SessionViewportToken,
 } from '../../features/chatTimeline/sessionViewportCache';
 import { ContextCompressionLines } from './MessageItem';
+import { resolveTailCommandOutputScroll } from './commandOutputScroll';
 import { activeMoaPhase, MoaProgress } from './MoaProgress';
 import { InputArea, type InputAreaHandle } from './InputArea';
 import { WebUIHost, type WebUIStyleOverrides } from '../../features/webui';
@@ -459,17 +460,22 @@ export function AgentActivityCard({
     if (sid) {
       const task = useChatStore.getState().getRuntime(sid)?.taskQueue.find((item) => item.id === taskId);
       if (!task || task.status === 'sending') return;
-      // Editing restores only the text into the input; attachments cannot follow
-      // and will be removed together with the task — confirm first.
+      // Attachments cannot follow the draft and will be removed with the task.
       if (mediaItemCount > 0 && !window.confirm(t('chat.editTaskDropAttachments', { count: mediaItemCount }))) {
         return;
       }
       // Queue rows store agent-facing 【上传文档】 blocks; restore only the query
       // text (do not invent a filename placeholder into the composer).
-      const editText = stripUploadDocumentBlocks(content);
-      setInputValue(sid, editText);
+      const draft = task.skillDraft;
+      const editText = draft?.text ?? stripUploadDocumentBlocks(content);
+      const session = useSessionStore.getState();
+      session.clearSelectedSkills(sid);
+      setInputValue(sid, editText, draft?.positions ?? []);
+      draft?.selectedSkills.forEach((name) => session.addSelectedSkill(sid, name));
       removeFromTaskQueue(sid, taskId);
-      window.dispatchEvent(new CustomEvent('chat-input-sync', { detail: { sessionId: sid, value: editText } }));
+      window.dispatchEvent(new CustomEvent('chat-input-sync', {
+        detail: { sessionId: sid, value: editText, skillPositions: draft?.positions ?? [] },
+      }));
     }
   };
 
@@ -1163,7 +1169,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   diagnosisActive = false,
   onToggleDiagnosis,
 }: ChatPanelProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const workspaceQuotaEnabled = useWorkspaceQuotaEnabled();
   const workMode = useWorkspaceStore((state) => state.workMode);
   const activeSessionId = useChatStore((s) => s.activeSessionId);
@@ -1580,6 +1586,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   const userScrolledUpRef = useRef(false);
   // Track the previous session only after the viewport has been initialized.
   const lastSessionIdRef = useRef<string | null>(null);
+  const lastTailCommandOutputIdRef = useRef<string | null>(null);
   const sessionViewportTokenRef = useRef<SessionViewportToken | null>(null);
   // 记录 tab 从隐藏恢复为可见的时间，用于抑制恢复后的自动滚底
   const visibilityRestoredAtRef = useRef<number>(0);
@@ -1775,6 +1782,9 @@ export const ChatPanel = React.memo(function ChatPanel({
     const el = scrollContainerRef.current;
     if (!el) return;
 
+    const commandScroll = resolveTailCommandOutputScroll(lastTailCommandOutputIdRef.current, messages);
+    lastTailCommandOutputIdRef.current = commandScroll.nextTailCommandId;
+
     // 切换 session 时恢复记忆位置；第一次访问则默认滚到底部
     if (lastSessionIdRef.current !== currentSessionId) {
       // 位置已经在 handleScroll / render 阶段记录，这里只恢复目标 session 的位置
@@ -1788,6 +1798,15 @@ export const ChatPanel = React.memo(function ChatPanel({
       }
 
       lastSessionIdRef.current = currentSessionId;
+      return;
+    }
+
+    // 用户主动执行斜杠命令或点击命令卡片后，新追加的命令结果与普通发送一致地强制滚底。
+    if (commandScroll.forceScroll) {
+      userScrolledUpRef.current = false;
+      stickToBottomUntilStableRef.current = true;
+      scrollToBottom(el);
+      updateHistoryLayoutSnapshot(currentSessionId, el);
       return;
     }
 
@@ -1994,6 +2013,7 @@ export const ChatPanel = React.memo(function ChatPanel({
     recommendationRefresh,
     workMode,
     topicStartersEnabled,
+    i18n.language,
   ]);
 
 

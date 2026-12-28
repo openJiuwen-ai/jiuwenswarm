@@ -14,6 +14,7 @@ The default data directory is `~/.jiuwenswarm`. If `JIUWENSWARM_DATA_DIR` is set
    │  └─ service_exits.jsonl                Service process exit records
    ├─ gateway/                              Gateway
    │  ├─ gateway.log                        Gateway application log
+   │  ├─ runtime.log                        Runtime SDK and E2A logs from Gateway
    │  ├─ context_usage.jsonl                Context usage records
    │  ├─ faulthandler-gateway.log           Thread stacks captured on a gateway crash
    │  └─ agent_gateway/                     Gateway component logs
@@ -24,25 +25,42 @@ The default data directory is `~/.jiuwenswarm`. If `JIUWENSWARM_DATA_DIR` is set
    │     └─ full.log
    ├─ server/                               AgentServer
    │  ├─ agent_server.log
+   │  ├─ runtime.log                        Runtime SDK and E2A logs from Front
    │  ├─ permissions.log                    Permission check results
    │  └─ faulthandler-agentserver.log       Thread stacks captured on an AgentServer crash
    ├─ worker/                               Agent execution processes
+   │  ├─ runtime.log                        Runtime SDK and E2A logs from Worker
    │  ├─ jiuwen.log
+   │  ├─ agent.log
+   │  ├─ multi_agent.log
+   │  ├─ workflow.log
    │  ├─ llm.log
    │  ├─ session.log
+   │  ├─ controller.log
    │  ├─ runner.log
    │  ├─ server.log
    │  ├─ team.log
    │  ├─ sys_operation.log
    │  ├─ tool.log
+   │  ├─ prompt.log
+   │  ├─ store.log
    │  ├─ memory.log
+   │  ├─ retrieval.log
    │  ├─ context_engine.log
+   │  ├─ graph.log
+   │  ├─ operator.log
+   │  ├─ mcp.log
    │  ├─ harness_providers.log
    │  ├─ jiuwen_memory.log
    │  ├─ security.log
    │  ├─ moa_jev.log
    │  ├─ moa_reference.log
-   │  └─ worker-<PID>-<time>.fault.log      Thread stacks captured on a Worker crash or stall
+   │  ├─ browser_agent.log
+   │  ├─ runtime-worker-<ID>[-<owner>].stderr.log
+   │  ├─ latest-worker-error.log
+   │  ├─ supervisor-<PID>-<time>.txt
+   │  ├─ worker-<PID>-<time>.fault.log      Python stack of the thread that encountered the native fault
+   │  └─ worker-<PID>-<time>.fault.log.1    One backup of the last 5 MiB when the fault log exceeds 5 MiB
    ├─ channel/                              Web, command-line, and desktop clients
    │  ├─ channel.log
    │  ├─ web/
@@ -70,8 +88,6 @@ The default data directory is `~/.jiuwenswarm`. If `JIUWENSWARM_DATA_DIR` is set
    │     ├─ electron-workspace-prepare.log
    │     ├─ electron-recovery.log
    │     └─ electron-web.log
-   ├─ runtime/                              Shared Runtime
-   │  └─ openjiuwen_runtime.log
    ├─ video/                                Full-duplex video and speech
    │  ├─ duplex-task-trace.jsonl
    │  ├─ duplex-realtime.jsonl
@@ -140,9 +156,9 @@ Audit logs are not stored under `logs/` in the data directory. There are two kin
 - **Sandbox operation audit**: The sandbox service (jiuwenbox) records the operations executed in each sandbox, including command execution (`exec_command`) and file transfer (`file_transfer`), and the creation, start, stop and deletion of a sandbox. By default nothing is written to a file. When the sandbox service is started with `--save-logs DIR` (or with the environment variable `JIUWENBOX_SAVE_LOGS_DIR` set), the records go to `DIR/{sandbox_id}-{timestamp}.audit.log`, one JSON object per line. Section 7.1 describes the format.
 - **Automatic approval audit**: When automatic approval is enabled together with its audit switch, the outcome of each automatic approval is written as one line to `permission_audit/auto_permission.jsonl` in the data directory, one JSON object per line, without the raw arguments of the tool.
 
-### 1.5 Worker Output and Diagnostics (run/worker-logs/)
+### 1.5 Worker Output and Diagnostics
 
-Worker stderr is written directly to `runtime-worker-<UUID>[-<owner>].stderr.log`; stdout inherits the launching process's output. New Linux/macOS logs include a kernel-derived ownership token to protect other hosts and containers sharing the directory. Every five seconds, stderr rotation checks the application's 20 MiB threshold and retains at most 20 bounded archives. The Worker maintenance thread prunes confirmed closed historical outputs and Supervisor snapshots on its first run and every 60 seconds, protecting files in use or recently modified without delaying Front startup. POSIX mutable files with foreign or unknown ownership are retained outside the cleanup budget. See [Worker output logs](runtime-worker-lifecycle.md#worker-output-logs-and-incident-evidence) for archive names, directory budgets, and copy/truncate limitations.
+Worker stderr, `latest-worker-error.log`, and Supervisor snapshots default to `logs/worker/` and follow `logging.worker.dir`. Set `JIUWEN_WORKER_LOG_DIR` to override their directory. Each Worker appends stderr directly to its own file. See [Worker output logs](runtime-worker-lifecycle.md#worker-output-logs-and-incident-evidence) for rotation and retention.
 
 ## 2. Viewing Logs
 
@@ -191,9 +207,21 @@ jq '.' /var/log/jiuwenbox/9284a4bf-870-20260515T112345.audit.log
 
 ## 3. Log Rotation Strategy
 
-The main application and framework logs use a fixed rotation policy. When a file reaches 20 MiB, it is archived automatically. The most recent archive has the suffix `.1`, as in `gateway.log.1`. Each file retains up to 20 archives and removes the oldest when it reaches the retention limit.
+The defaults for `logging.max_bytes` and `logging.backup_count` in `config/config.yaml` are 20 MiB and 20 archives. A service can override either value. The table uses default paths. Each managed application or framework log has its own size threshold and archive count.
 
-`openjiuwen_runtime.log` and `desktop.log` follow service-specific rotation rules. The frontend development server creates a fresh `ws-dev.log` at startup.
+| Configuration | Files governed by these settings |
+| --- | --- |
+| `logging.launcher` | Managed Core files explicitly configured to write under `launcher/`. The default `service_exits.jsonl` follows the launcher's own rules |
+| `logging.gateway` | `gateway/gateway.log`, `gateway/runtime.log`, and the `gateway.log`, `channel.log`, `agent_server.log`, `permissions.log`, and `full.log` files under `gateway/agent_gateway/` |
+| `logging.server` | `server/agent_server.log`, `server/permissions.log`, `server/runtime.log`, and Core category logs written to `server/` |
+| `logging.worker` | `worker/runtime.log`, Core category logs under `worker/`, `browser_agent.log`, in-process `jiuwen_memory.log`, and raw Worker stderr |
+| `logging.channel` | `channel.log`, `web/ws-dev.log`, Core logs such as `web/jiuwen.log`, and `desktop/desktop.log` |
+
+`max_bytes` takes a positive integer in bytes. `backup_count` takes a nonnegative integer. Set it to `0` to disable rotation and keep existing archives. Core uses the local rotation time in archive names, as in `gateway_20261222_090000.log`. Core files placed outside managed directories use the rotation settings in `config/logging.yaml`.
+
+Raw Worker stderr uses the same two settings with a 4-byte minimum threshold and its own rotation procedure. Worker maintenance also uses these settings for its retention budgets for closed output files and Supervisor snapshots. Setting `backup_count: 0` disables this cleanup. Exit records, audio and video diagnostics, crash dumps, and desktop child process output follow their own writers' settings. See [Worker output logs and incident evidence](runtime-worker-lifecycle.md#worker-output-logs-and-incident-evidence).
+
+The frontend development server appends to `channel/web/ws-dev.log` across restarts and rotates it using the channel settings.
 
 ## 4. Log System Architecture
 
@@ -218,7 +246,7 @@ When a handler fails to write or close, the background thread counts failures an
 
 A log message or exception text longer than 65,536 characters is replaced entirely with `[log payload omitted: ...]` before masking. JSON records use a valid JSON summary containing `log_payload_omitted`. This bounds large-payload work on the business thread. The log limit does not apply to session history. INFO timing records for `llm_stream_output` callbacks keep the first record per source each minute and summarize repeats. DEBUG and WARNING records retain their normal behavior.
 
-Windows named pipes use a dedicated reader thread. Unix domain sockets and loopback TCP establish, authenticate, continuously read, write and close connections on a process-local I/O thread. Heartbeats are answered there even when a stalled business loop receives additional session requests or delivery acknowledgements. Business messages remain ordered in a buffer capped at 256 messages and 64 MiB; exceeding either bound reports an IPC backlog error. Pongs report business-loop age, so a live transport does not hide a sustained stall. A stalled loop still produces a native thread stack dump in Worker stderr after about 25 seconds; off-loop heartbeats do not postpone it. The Supervisor uses a 30-second transport timeout and restarts a Worker after 180 seconds of sustained stalling.
+Windows named pipes use a dedicated reader thread. Unix domain sockets and loopback TCP establish, authenticate, continuously read, write and close connections on a process-local I/O thread. Heartbeats are answered there even when a stalled business loop receives additional session requests or delivery acknowledgements. Business messages remain ordered in a buffer capped at 256 messages and 64 MiB; exceeding either bound reports an IPC backlog error. Pongs report business-loop age, so a live transport does not hide a sustained stall. Once the loop has stalled for five seconds, heartbeat replies include the active business stack when available. The Supervisor uses a 30-second transport timeout and restarts a Worker after 180 seconds of sustained stalling.
 
 The 30-second business-stall warning and 180-second restart log include `business`: the running task, method, request/session/channel/dispatch identifiers, and at most 16 file/line/function locations. Background child tasks inherit diagnostic request identity. Supervisor diagnostic snapshots retain the same data in `worker_stall_context` for correlation with Worker stderr. Parameters, prompts, tool results, local variables and source text are excluded. Unattributed tasks and event-loop callbacks are identified explicitly; other concurrent requests are not named as the cause. Thread isolation cannot guarantee responses while an extension holds the GIL indefinitely or the process cannot be scheduled.
 
@@ -230,63 +258,106 @@ When retiring a blocked Worker, the Supervisor reserves time within the existing
 
 ### 5.1 Configuration File
 
-Set `logging` in `config/config.yaml` within the data directory. `level` sets the default threshold for configurable log files and defaults to `INFO`. `console_level` sets the threshold for application logs on the console and inherits `level` when omitted.
+Set `logging` in `config/config.yaml` within the data directory. The two active settings below are present in the default template. To use an optional setting, uncomment it and its parent keys.
 
 ```yaml
-# Log levels and locations. Restart the affected services after editing.
-# Uncomment the settings you need. Paths can be absolute or relative to the data directory.
 logging:
-  level: INFO          # Default file log level
-  console_level: INFO  # Console level, inherits level when omitted. LOG_LEVEL takes precedence.
-  # unified_dir: ""    # Log root, defaults to logs/ in the data directory
-  # preview_user_content: false  # Disable user content previews, enabled by default
-  # full: INFO         # Gateway component aggregate log, agent_gateway/full.log
+  level: INFO                  # Default minimum level for managed files
+  console_level: INFO          # Swarm and Gateway application console level, inherits level when omitted
+
+  # unified_dir: ""            # Defaults to <data dir>/logs
+  # max_bytes: 20971520        # Defaults to 20 MiB in bytes
+  # backup_count: 20           # Archives per managed file, 0 disables rotation
+  # preview_user_content: false  # Enabled by default. Set false to log character counts instead of previews.
+
   # launcher:
-  #   dir: ""          # Launcher directory, defaults to <log-root>/launcher/
+  #   dir: ""                  # Defaults to <log root>/launcher, which holds the exit records
+  #   level: INFO              # Default level for managed Core files in this directory
+  #   max_bytes: 20971520      # Rotation threshold for managed .log files in this directory
+  #   backup_count: 20
+  #   files: {}                # Thresholds by name for managed Core files in this directory
+
   # gateway:
-  #   dir: ""          # Gateway directory, defaults to <log-root>/gateway/
-  #   gateway: INFO    # Gateway activity
+  #   dir: ""                  # Defaults to <log root>/gateway
+  #   level: INFO              # Inherits global level when omitted
+  #   max_bytes: 20971520      # Inherits global max_bytes when omitted
+  #   backup_count: 20         # Inherits global backup_count when omitted
+  #   files:
+  #     gateway.log: INFO      # Swarm gateway application log and Gateway component's main log
+  #     channel.log: INFO      # Gateway's agent_gateway/channel.log
+  #     agent_server.log: INFO # Gateway's agent_gateway/agent_server.log
+  #     permissions.log: INFO  # Inherits the Gateway agent_server.log level when omitted
+  #     full.log: INFO         # Gateway's agent_gateway/full.log
+  #     runtime.log: INFO      # Runtime SDK and E2A logs from Gateway
+
   # server:
-  #   dir: ""          # AgentServer directory, defaults to <log-root>/server/
-  #   agent_server: INFO  # AgentServer activity
-  #   permissions: INFO   # Permission checks, inherits agent_server when omitted
+  #   dir: ""                  # Defaults to <log root>/server
+  #   level: INFO
+  #   max_bytes: 20971520
+  #   backup_count: 20
+  #   files:
+  #     agent_server.log: INFO # Front application and Core common logs, plus Worker application logs
+  #     permissions.log: INFO  # Inherits this section's agent_server.log level when omitted
+  #     runtime.log: INFO      # Runtime SDK and E2A logs from Front
+
   # worker:
-  #   dir: ""          # Worker directory, defaults to <log-root>/worker/
-  #   jiuwen: INFO     # General OpenJiuwen logs
-  #   llm: INFO        # Model calls
-  #   session: INFO    # Session management
-  #   runner: INFO     # Task execution
-  #   server: INFO     # OpenJiuwen services
-  #   team: INFO       # Team collaboration
-  #   sys_operation: INFO       # System operations
-  #   tool: INFO                # Tool calls
-  #   memory: INFO              # Framework memory
-  #   context_engine: INFO      # Context engine
-  #   harness_providers: INFO   # External agent harnesses
-  #   jiuwen_memory: INFO       # JiuwenMemory component
-  #   security: INFO            # Security module
-  #   moa_jev: INFO             # Multi-model collaboration events
-  #   moa_reference: INFO       # Multi-model collaboration references
+  #   dir: ""                  # Defaults to <log root>/worker, including Worker raw output and diagnostics
+  #   level: INFO
+  #   max_bytes: 20971520      # Also applies to Worker stderr, with a 4-byte minimum
+  #   backup_count: 20
+  #   files:
+  #     runtime.log: INFO
+  #     jiuwen.log: INFO
+  #     agent.log: INFO
+  #     multi_agent.log: INFO
+  #     workflow.log: INFO
+  #     session.log: INFO
+  #     controller.log: INFO
+  #     runner.log: INFO
+  #     sys_operation.log: INFO
+  #     llm.log: INFO
+  #     tool.log: INFO
+  #     prompt.log: INFO
+  #     store.log: INFO
+  #     memory.log: INFO
+  #     retrieval.log: INFO
+  #     context_engine.log: INFO
+  #     graph.log: INFO
+  #     operator.log: INFO
+  #     mcp.log: INFO
+  #     team.log: INFO
+  #     security.log: INFO
+  #     server.log: INFO
+  #     harness_providers.log: INFO
+  #     moa_jev.log: INFO
+  #     moa_reference.log: INFO
+  #     browser_agent.log: INFO
+  #     jiuwen_memory.log: INFO
+
   # channel:
-  #   dir: ""          # Channel directory, defaults to <log-root>/channel/
-  #   channel: INFO    # Channel activity
-  #   jiuwen: INFO     # General framework logs for the web service
-  #   ws-dev: INFO     # WebSocket diagnostics for the development server
-  #   desktop: INFO    # Desktop application activity
-  # runtime:
-  #   dir: ""          # Runtime directory, defaults to <log-root>/runtime/
-  #   openjiuwen_runtime: INFO  # Runtime component activity
+  #   dir: ""                  # Defaults to <log root>/channel, with subdirectories for Web and desktop
+  #   level: INFO
+  #   max_bytes: 20971520
+  #   backup_count: 20
+  #   files:
+  #     channel.log: INFO
+  #     ws-dev.log: INFO       # web/ws-dev.log
+  #     jiuwen.log: INFO       # web/jiuwen.log
+  #     desktop.log: INFO      # desktop/desktop.log for the Python desktop application
+
   # video:
-  #   dir: ""          # Video and speech directory, defaults to <log-root>/video/
+  #   dir: ""                  # Defaults to <log root>/video for audio and video diagnostic JSONL
 ```
 
-To set a file's level, uncomment its directory and file keys and enter a level. For example, set `llm` to `WARNING` under `worker` to keep warnings and higher levels in `llm.log`. `server.permissions` inherits `server.agent_server` when omitted.
+- The service's `dir` determines its log directory. If omitted or empty, the service uses its own subdirectory under `unified_dir`. See [section 5.3](#53-changing-where-logs-are-stored) for path resolution and fallback behavior.
+- A file uses its setting in `files`, then the service `level`, then the global `level`. File keys take a basename and can omit `.log`. Front writes the OpenJiuwen common category to `server/agent_server.log`. To configure other categories emitted by Front or Web, put the filename under `server.files` or `channel.files`. When `permissions.log` has no specific level, it inherits the `agent_server.log` level for its service. Raw Worker stderr uses the directory and rotation settings.
+- The rotation threshold and archive count each fall back to the corresponding global setting. Values under `files` set log levels. See [section 3](#3-log-rotation-strategy) for the files that use these rotation rules. The launcher exit record and the diagnostic JSONL files under `video/` use the respective `dir` settings.
 
 Set `preview_user_content` to `false` to replace user text previews in message processing logs with character counts. The environment variable `JIUWENSWARM_LOG_PREVIEW_USER_CONTENT=0` overrides this setting.
 
-`gateway` and `channel` can be directory keys. To set both a location and a file level, put `dir` and the file key of the same name under that directory. `logging.gateway`, `logging.channel`, and `logging.agent_server` also accept a level directly.
+Gateway's component logs and `gateway/runtime.log` read the `logging` section in `config-gateway.yaml` first. Missing settings come from the shared `config.yaml`. Gateway, Front and Worker each write `runtime.log` in their own service directory. Swarm's gateway application log reads the shared `config.yaml`.
 
-Gateway component logs also read `config-gateway.yaml`. If both files set the same option, Gateway components use the value in `config-gateway.yaml`.
+In SDK mode, JiuwenMemory selects its file and level when logging is first configured in the process. An explicit `memory.external.jiuwen.sdk.log_level` takes precedence. Restart the affected process to change the path, level, or rotation settings.
 
 Use `config/logging.yaml` to set OpenJiuwen framework log formats and destinations. In the Enterprise edition, the administrator's Harness level takes precedence for framework logs. See the [framework logging configuration guide (Chinese)](../../jiuwenswarm/resources/references/logging-configuration.md) for the available fields and examples.
 
@@ -304,19 +375,20 @@ Restart the affected services after saving a configuration change. Set environme
 
 ### 5.3 Changing Where Logs Are Stored
 
-`unified_dir` sets the log root. `launcher`, `gateway`, `server`, `worker`, `channel`, `runtime`, and `video` each support a `dir` setting. `async_dump/` and `link_inventory.txt` are stored under the log root.
+`unified_dir` sets the log root. `launcher`, `gateway`, `server`, `worker`, `channel`, and `video` each support a `dir` setting. `async_dump/` and `link_inventory.txt` are stored under the log root.
 
 ```yaml
 logging:
   unified_dir: service-logs  # service-logs/ under the data directory
   gateway:
-    dir: gateway-logs       # gateway-logs/ under the data directory
-    gateway: WARNING        # File level for gateway.log
+    dir: gateway-logs       # gateway-logs/gateway/ under the data directory
+    files:
+      gateway.log: WARNING
 ```
 
-In this example, the gateway uses `gateway-logs/` within the data directory. Other services use their respective subdirectories under `service-logs/`. Paths can be absolute, for example `/var/log/jiuwenswarm` on Linux or `'D:\jiuwenswarm\logs'` on Windows. Paths beginning with `~/` resolve from the user's home directory. Other relative paths resolve from the data directory.
+In this example, the gateway uses `gateway-logs/gateway/` within the data directory. The service name is appended when the configured directory does not end in that name. Other services use their respective subdirectories under `service-logs/`. Paths can be absolute, for example `/var/log/jiuwenswarm` on Linux or `'D:\jiuwenswarm\logs'` on Windows. Paths beginning with `~/` resolve from the user's home directory. Other relative paths resolve from the data directory.
 
-A usable service `dir` takes precedence over the default subdirectory within the log root. If a service directory is unavailable, the service reports it on the console and uses its default subdirectory. If `unified_dir` is unavailable, the log root is `logs/` in the data directory. The Electron desktop app uses `logs/channel/desktop/` in the data directory if its configured path is unavailable. Existing logs stay at their original paths.
+A usable service `dir` takes precedence over the default subdirectory within the log root. If a service directory is unavailable, the service reports it on the console and uses its default subdirectory. If `unified_dir` is unavailable, the log root is `logs/` in the data directory. Electron tries the channel directory, the unified log root, and the default path in that order. Existing logs stay at their original paths.
 
 ## 6. Log Levels
 

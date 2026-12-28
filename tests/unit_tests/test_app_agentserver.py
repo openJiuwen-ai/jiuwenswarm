@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from jiuwenswarm.common import utils
+from jiuwenswarm.common import paths, utils
 from jiuwenswarm.server import app_agentserver
 from jiuwenswarm.server.lifecycle import Readiness
 
@@ -54,12 +54,12 @@ class _FakeFront:
 )
 async def test_run_does_not_delete_agent_teams_directory(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     edition: str,
     mtls_mode: str,
     websocket_enabled: bool,
     should_listen: bool,
 ) -> None:
-    removed_paths: list[Path] = []
     fake_front = _FakeFront("127.0.0.1", 18092)
     http_enabled = edition == "enterprise" and mtls_mode == "enforce"
     start_http = AsyncMock(return_value=http_enabled)
@@ -70,13 +70,14 @@ async def test_run_does_not_delete_agent_teams_directory(
     monkeypatch.setattr(app_agentserver.logger, "info", info)
     monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
     monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", mtls_mode)
+    monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
+    team_dir = paths.get_agent_teams_dir()
+    team_dir.mkdir(parents=True, exist_ok=True)
+    saved_team = team_dir / "saved-team.txt"
+    saved_team.write_text("existing team", encoding="utf-8")
     monkeypatch.setattr(app_agentserver, "_start_team_store_before_traffic", lambda: None)
     monkeypatch.setattr("jiuwenswarm.server.startup_switches.resolve_websocket_enabled",
                         lambda **_kwargs: websocket_enabled)
-
-    def _fake_rmtree(path, *args, **kwargs) -> None:
-        _ = args, kwargs
-        removed_paths.append(Path(path))
 
     class _NoopSupervisor:
         def __init__(self, *args, **kwargs):
@@ -93,7 +94,6 @@ async def test_run_does_not_delete_agent_teams_directory(
             events.append("aborted")
 
     monkeypatch.setattr("jiuwenswarm.server.supervisor.runtime_supervisor.RuntimeSupervisor", _NoopSupervisor)
-    monkeypatch.setattr("shutil.rmtree", _fake_rmtree)
     monkeypatch.setattr(
         "jiuwenswarm.server.front.server.AgentServerFront",
         lambda host, port, **kwargs: fake_front,
@@ -115,7 +115,7 @@ async def test_run_does_not_delete_agent_teams_directory(
                 for call in info.call_args_list]
     assert any("port listening:" in message for message in messages) is should_listen
     assert any("startup stage=agent_ws_listening" in message for message in messages) is should_listen
-    assert removed_paths == []
+    assert saved_team.read_text(encoding="utf-8") == "existing team"
 
 
 @pytest.mark.asyncio

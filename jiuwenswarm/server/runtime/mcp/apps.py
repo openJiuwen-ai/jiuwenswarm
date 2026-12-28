@@ -19,6 +19,7 @@ depend on. The live connection is shared with the agent via the process-wide
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -26,6 +27,7 @@ from contextvars import ContextVar
 from typing import Any, Awaitable, Callable, TypeVar
 
 from mcp import types
+from openjiuwen.core.foundation.tool import McpServerConfig
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -33,6 +35,9 @@ T = TypeVar("T")
 __all__ = [
     "MCP_APP_MIME_TYPE",
     "list_app_tools",
+    "role_client",
+    "list_role_tools",
+    "call_role_tool",
     "read_app_resource",
     "call_app_tool",
     "call_diagnostic_tool",
@@ -45,14 +50,32 @@ MCP_APP_EXTENSION = "io.modelcontextprotocol/ui"
 _MAX_RESOURCE_LIST_PAGES = 10
 
 
-def _live_client(name: str) -> Any | None:
-    """Return the connected openjiuwen MCP client for ``name``, or ``None``."""
+async def _check_app_endpoint(client: Any) -> None:
+    """Recheck sharing and instance identity even for pooled MCP clients."""
+    name = getattr(client, "_name", "")
+    server_id = getattr(client, "_server_id", "")
+    if not isinstance(name, str) or not name.startswith("jwapp_") or not str(server_id).startswith(name + "-"):
+        return
+    from jiuwenswarm.extensions.app_market.app_mcp import chat_entry
+
+    current = await asyncio.to_thread(chat_entry, name)
+    if not current or current["url"] != client.server_path or not server_id.startswith(current["server_id"]):
+        raise PermissionError("Application MCP is unavailable")
+
+
+def _tool_manager() -> Any | None:
+    """Use the same tool registry for both name and exact server ID lookups."""
     from openjiuwen.core.runner import Runner
 
-    resource_registry = getattr(Runner.resource_mgr, "_resource_registry", None)
-    if resource_registry is None:
+    registry = getattr(Runner.resource_mgr, "_resource_registry", None)
+    return registry.tool() if registry is not None else None
+
+
+def _live_client(name: str) -> Any | None:
+    """Return the connected openjiuwen MCP client for name, or None."""
+    tool_mgr = _tool_manager()
+    if tool_mgr is None:
         return None
-    tool_mgr = resource_registry.tool()
     server_ids = list(tool_mgr.get_mcp_server_ids(name))
     if not server_ids:
         # Same fallback as registry.get_mcp_tools: match by server_name.
@@ -82,6 +105,7 @@ async def _client_for(name: str) -> Any:
         client = _live_client(n) if ok else None
         if client is None:
             raise KeyError(f"mcp '{n}' is not connected: {reason or 'no live session'}")
+    await _check_app_endpoint(client)
     return client
 
 
@@ -136,6 +160,51 @@ def _tool_visibility(tool: dict[str, Any]) -> list[str]:
     ui = (tool.get("_meta") or {}).get("ui") or {}
     visibility = ui.get("visibility")
     return list(visibility) if isinstance(visibility, list) else ["model", "app"]
+
+
+def is_app_tool(tool: dict[str, Any]) -> bool:
+    """Check MCP Apps visibility before exposing a tool to an app."""
+    return "app" in _tool_visibility(tool)
+
+
+def is_role_tool(tool: dict[str, Any]) -> bool:
+    """An application role may expose only tools visible to both app and model."""
+    visibility = _tool_visibility(tool)
+    return "model" in visibility and "app" in visibility
+
+
+async def role_client(config: McpServerConfig) -> Any:
+    """Resolve the exact configured instance, even when multiple clients share a name."""
+    from openjiuwen.core.runner import Runner
+
+    manager = Runner.resource_mgr
+    server_id = config.server_id
+    if manager.get_mcp_server_config(server_id) is None:
+        if config.params.get("host_oauth_binding"):
+            from jiuwenswarm.common.mcp_dynamic_token_patch import apply_mcp_dynamic_token_patch
+            apply_mcp_dynamic_token_patch()
+        await manager.add_mcp_server(config, tag="agent.mcp", timeout=30)
+    if manager.get_mcp_server_config(server_id) != config:
+        raise PermissionError("MCP connection configuration changed")
+    tool_mgr = _tool_manager()
+    client = tool_mgr.get_mcp_client(server_id) if tool_mgr is not None else None
+    if client is None or _session_of(client) is None:
+        raise ValueError("MCP service unavailable")
+    return client
+
+
+async def list_role_tools(client: Any) -> list[dict[str, Any]]:
+    """Discover tools on the selected connection. Only discovery may be retried."""
+    result = await _with_session(client, lambda session: session.list_tools())
+    return [item for item in map(_dump, result.tools) if is_role_tool(item)]
+
+
+async def call_role_tool(client: Any, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Recheck visibility and dispatch once. A lost reply can follow a successful write."""
+    if not any(item["name"] == name for item in await list_role_tools(client)):
+        raise PermissionError("MCP tool is no longer visible to the role")
+    result = _dump(await _session_of(client).call_tool(name, arguments=arguments))
+    return {key: result[key] for key in ("content", "structuredContent", "isError") if key in result}
 
 
 async def list_app_tools(name: str) -> list[dict[str, Any]]:
@@ -204,7 +273,7 @@ async def call_app_tool(name: str, tool: str, arguments: dict[str, Any] | None) 
     spec = tools.get(t)
     if spec is None:
         raise KeyError(f"tool '{t}' not found on mcp '{name}'")
-    if "app" not in _tool_visibility(spec):
+    if not is_app_tool(spec):
         raise PermissionError(f"tool '{t}' is not visible to apps")
     client = await _client_for(name)
     logger.info("[mcp.apps] app-initiated tools/call server=%s tool=%s", name, t)
@@ -384,6 +453,7 @@ def apply_mcp_apps_patch() -> None:
     if not getattr(original_invoke, "_jws_mcp_apps_invoke", False):
 
         async def invoke_with_app(self: Any, inputs: Any, **kwargs: Any) -> Any:
+            await _check_app_endpoint(_mcp_client_of(self))
             sink: list[Any] = []
             token = _raw_result_sink.set(sink)
             try:

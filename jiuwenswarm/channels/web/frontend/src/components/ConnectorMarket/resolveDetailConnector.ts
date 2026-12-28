@@ -43,3 +43,25 @@ export function resolveDetailConnector(
   }
   return undefined;
 }
+
+/**
+ * mcp.show source for an enterprise detail page.
+ *
+ * Installed Hub cards are looked up by package name. Without source=hub the
+ * backend prefers a same-name preset, so a plaza leftover would open as the
+ * admin-delivered card. Uninstalled Hub cards already query by asset id.
+ * Personal edition keeps the previous unscoped show.
+ */
+export function detailShowSource(connector: {
+  source?: string;
+  installed?: boolean;
+  conflictWithPreset?: boolean;
+} | undefined, enterprise: boolean): string | undefined {
+  if (!enterprise || connector == null) return undefined;
+  if (connector.conflictWithPreset === true) {
+    const source = String(connector.source || '').trim();
+    return source || undefined;
+  }
+  if (connector.source === 'hub' && connector.installed === true) return 'hub';
+  return undefined;
+}

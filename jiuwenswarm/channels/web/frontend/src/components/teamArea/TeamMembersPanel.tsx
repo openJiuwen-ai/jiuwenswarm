@@ -2,12 +2,14 @@ import { MessageDeliveryInfo } from './MessageDeliveryInfo';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { webRequest } from '../../services/webClient';
+import { TEAM_QUOTA_INT32_MAX } from '../../services/teamApi';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useChatStore, useSessionStore, useTodoStore } from '../../stores';
 import type { Message, TeamMemberContextCompressionState } from '../../types';
 import type { TeamMemberExecutionEvent, TeamTask as SessionTeamTask } from '../../stores/sessionStore';
 import {
+  isTeamMemberPresentedRunning,
   shouldPresentTeamMemberIdle,
   type TeamConnectionPresentation,
 } from '../../features/teamConnectionPresentation';
@@ -118,16 +120,13 @@ function useTeamQuotaLabel(): string {
         if (cancelled || !quota?.teams) return;
         const teams = t('team.quotaUsage', {
           used: quota.teams.used ?? 0,
-          limit: quota.teams.limit ?? 0,
+          // INT32_MAX = 不限制：用户面显示文案而非数字（D-20261225-1743）。
+          limit:
+            quota.teams.limit === TEAM_QUOTA_INT32_MAX
+              ? t('team.unlimited')
+              : quota.teams.limit ?? 0,
         });
-        const org =
-          quota.org && (quota.org.limit ?? 0) > 0
-            ? ` · ${t('team.orgQuotaUsage', {
-                used: quota.org.used ?? 0,
-                limit: quota.org.limit ?? 0,
-              })}`
-            : '';
-        setLabel(`${teams}${org}`);
+        setLabel(teams);
       })
       .catch(() => undefined);
     return () => {
@@ -387,6 +386,7 @@ export function TeamMembersPanel({
         <MemberTaskDetail
           member={visibleSelectedMember}
           tasks={tasks}
+          connectionPresentation={connectionPresentation}
           historyMessages={historyMessages}
           onBack={() => onSelectMember?.('')}
           onSendMessage={onSendMemberMessage}
@@ -801,12 +801,14 @@ const TeamMemberOverviewCard = memo(function TeamMemberOverviewCard({
 function MemberTaskDetail({
   member,
   tasks = [],
+  connectionPresentation = null,
   historyMessages = [],
   onBack,
   onSendMessage,
 }: {
   member: TeamMember;
   tasks?: SessionTeamTask[];
+  connectionPresentation?: TeamConnectionPresentation | null;
   historyMessages?: Message[];
   onBack?: () => void;
   onSendMessage?: (memberId: string, text: string) => Promise<boolean>;
@@ -944,6 +946,7 @@ function MemberTaskDetail({
       {viewMode === 'chat' ? (
         <MemberConversation
           member={member}
+          connectionPresentation={connectionPresentation}
           sessionKey={activeSessionId ?? ''}
           messages={processMessages}
           executionEvents={teamMemberExecutionEvents}
@@ -971,6 +974,7 @@ function MemberTaskDetail({
  */
 function MemberConversation({
   member,
+  connectionPresentation = null,
   sessionKey,
   messages,
   executionEvents,
@@ -978,6 +982,7 @@ function MemberConversation({
   footer,
 }: {
   member: TeamMember;
+  connectionPresentation?: TeamConnectionPresentation | null;
   sessionKey: string;
   messages: Message[];
   executionEvents: TeamMemberExecutionEvent[];
@@ -989,7 +994,13 @@ function MemberConversation({
   const memberId = member.member_id;
   const [pendingByMember, setPendingByMember] = useState<Record<string, PendingMemberChatMessage[]>>({});
   const pending = pendingByMember[memberId] ?? EMPTY_PENDING;
-  const memberRunning = getMemberStatusKey(member) === 'running';
+  // 断连或运行时不可用时，成员卡片已按空闲展示，对话里的无结果工具调用也不能继续显示执行中。
+  const memberRunning = isTeamMemberPresentedRunning(
+    getMemberStatusKey(member) === 'running',
+    member.member_id,
+    member.status,
+    connectionPresentation,
+  );
   const items = useMemo(
     () => buildMemberConversationItems({ memberId, messages, executionEvents, pending, memberRunning, t }),
     [executionEvents, memberId, memberRunning, messages, pending, t],

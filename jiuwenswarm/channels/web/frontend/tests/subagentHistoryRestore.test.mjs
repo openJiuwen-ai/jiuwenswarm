@@ -5,6 +5,7 @@ import test from 'node:test';
 import {
   beginHistoryRestore,
   fetchHistoryCursorBatch,
+  i18n,
   webClient,
   mergeHistoryToolReplayItems,
   parseHistoryCompactTaskReplay,
@@ -1401,4 +1402,153 @@ test('4470 history preserves token-related choices while masking custom input', 
   const parsed = JSON.parse(summary.content.slice('qa.summary:'.length));
   assert.deepEqual(parsed.items[0].answers,['让你代登录','••••••']);
   assert.ok(!summary.content.includes('FAKE-4470'));
+});
+
+test('history restores persisted /mcp interactions in timeline order with structured payloads', () => {
+  const base = 1789975000000;
+  const listPayload = {
+    type: 'list',
+    items: [
+      {
+        name: 'jira', transport: 'sse', enabled: true, url: 'https://example.com/mcp',
+        description: '项目协作连接器', tool_count: 2, tool_count_status: 'ok',
+      },
+      { name: 'gitlab', transport: 'stdio', enabled: false },
+    ],
+  };
+  const detailPayload = {
+    type: 'detail',
+    item: {
+      name: 'jira', transport: 'sse', enabled: true, url: 'https://example.com/mcp',
+      description: '项目协作连接器', tool_count: 2, tool_count_status: 'ok',
+    },
+    tools: [{ name: 'search_issues', description: '搜索 issue' }, { name: 'create_issue' }],
+  };
+  const preview = parseHistoryJsonFileToTimelinePreview([
+    { id: 'u1', role: 'user', content: '查看 MCP', timestamp: base },
+    {
+      id: 'req-list:assistant', role: 'assistant', event_type: 'chat.command.mcp',
+      content: '/mcp list', command_name: 'mcp', command_input: '/mcp list',
+      mcp_payload: listPayload, timestamp: base + 1000,
+    },
+    { id: 'a1:assistant', role: 'assistant', event_type: 'chat.final', content: '已检查', timestamp: base + 2000 },
+    {
+      id: 'req-detail:assistant', role: 'assistant', event_type: 'chat.command.mcp',
+      content: '/mcp show jira', command_name: 'mcp', command_input: '/mcp show jira',
+      mcp_payload: detailPayload, timestamp: base + 3000,
+    },
+    {
+      id: 'req-error:assistant', role: 'assistant', event_type: 'chat.command.mcp',
+      content: '/mcp show ghost', command_name: 'mcp', command_input: '/mcp show ghost',
+      mcp_error_code: 'MCP_NOT_FOUND', timestamp: base + 4000,
+    },
+  ], sessionId);
+
+  assert.deepEqual(
+    preview.messages.map((message) => [message.id, message.role, message.commandName ?? null]),
+    [
+      ['u1', 'user', null],
+      ['req-list:assistant', 'system', 'mcp'],
+      ['a1:assistant', 'assistant', null],
+      ['req-detail:assistant', 'system', 'mcp'],
+      ['req-error:assistant', 'system', 'mcp'],
+    ],
+  );
+
+  const listMessage = preview.messages[1];
+  assert.equal(listMessage.isCommandOutput, true);
+  assert.equal(listMessage.commandInput, '/mcp list');
+  assert.equal(listMessage.commandOutput, 'MCP (2)\n- jira — sse — 已启用 — 项目协作连接器\n- gitlab — stdio — 未启用');
+  assert.equal(listMessage.content, `/mcp list\n${listMessage.commandOutput}`);
+  assert.deepEqual(listMessage.mcpCommandResult, listPayload);
+
+  const detailMessage = preview.messages[3];
+  assert.equal(detailMessage.commandInput, '/mcp show jira');
+  assert.equal(
+    detailMessage.commandOutput,
+    'jira\n服务描述: 项目协作连接器\ntransport: sse\nenabled: true\nurl: https://example.com/mcp\ntools: 2',
+  );
+  assert.deepEqual(detailMessage.mcpCommandResult, detailPayload);
+
+  const errorMessage = preview.messages[4];
+  assert.equal(errorMessage.commandInput, '/mcp show ghost');
+  assert.equal(errorMessage.commandOutput, '没有找到这个可用的 MCP，请检查是否已启用或安装');
+  assert.equal(errorMessage.mcpCommandResult, undefined);
+  assert.equal(errorMessage.content, `/mcp show ghost\n${errorMessage.commandOutput}`);
+});
+
+test('history rebuilds persisted /mcp copy in the current language', async () => {
+  const base = 1789975000000;
+  const records = [
+    {
+      id: 'req-list:assistant', role: 'assistant', event_type: 'chat.command.mcp',
+      content: '/mcp list', command_name: 'mcp', command_input: '/mcp list',
+      mcp_payload: { type: 'list', items: [{ name: 'jira', transport: 'sse', enabled: true }] },
+      timestamp: base,
+    },
+    {
+      id: 'req-error:assistant', role: 'assistant', event_type: 'chat.command.mcp',
+      content: '/mcp show ghost', command_name: 'mcp', command_input: '/mcp show ghost',
+      mcp_error_code: 'MCP_NOT_FOUND', timestamp: base + 1000,
+    },
+  ];
+  await i18n.changeLanguage('en');
+  try {
+    const messages = parseHistoryJsonFileToPreviewMessages(records, sessionId);
+    assert.equal(messages[0].commandOutput, 'MCP (1)\n- jira — sse — enabled');
+    assert.equal(messages[0].commandInput, '/mcp list');
+    assert.equal(messages[1].commandOutput, 'No available MCP server found. Check whether it is enabled or installed.');
+  } finally {
+    await i18n.changeLanguage('zh');
+  }
+});
+
+test('history degrades malformed or missing /mcp payloads to plain text without a card', () => {
+  const base = 1789975000000;
+  const messages = parseHistoryJsonFileToPreviewMessages([
+    {
+      id: 'missing-payload:assistant', role: 'assistant', event_type: 'chat.command.mcp',
+      content: '/mcp list', timestamp: base,
+    },
+    {
+      id: 'malformed-list:assistant', role: 'assistant', event_type: 'chat.command.mcp',
+      content: '/mcp show jira', command_input: '/mcp show jira',
+      mcp_payload: { type: 'list', items: 'not-an-array' }, timestamp: base + 1000,
+    },
+    {
+      id: 'malformed-detail:assistant', role: 'assistant', event_type: 'chat.command.mcp',
+      content: '/mcp show jira', command_input: '/mcp show jira',
+      mcp_payload: { type: 'detail', item: { name: ' ' } }, timestamp: base + 2000,
+    },
+    {
+      id: 'nested-payload:assistant', role: 'assistant', event_type: 'chat.command.mcp',
+      content: '/mcp show jira', command_input: '/mcp show jira',
+      event_payload: {
+        command_input: '/mcp show jira',
+        mcp_payload: {
+          type: 'detail',
+          item: { name: 'jira', transport: 'stdio', enabled: true, tool_count: 0, tool_count_status: 'ok' },
+          tools: [],
+        },
+      },
+      timestamp: base + 3000,
+    },
+  ], sessionId);
+
+  assert.equal(messages.length, 4);
+  assert.equal(messages[0].commandInput, '/mcp list');
+  assert.equal(messages[0].commandOutput, '操作失败，请稍后重试');
+  assert.equal(messages[0].mcpCommandResult, undefined);
+  assert.equal(messages[1].commandInput, '/mcp show jira');
+  assert.equal(messages[1].commandOutput, '操作失败，请稍后重试');
+  assert.equal(messages[1].mcpCommandResult, undefined);
+  assert.equal(messages[2].commandInput, '/mcp show jira');
+  assert.equal(messages[2].commandOutput, '操作失败，请稍后重试');
+  assert.equal(messages[2].mcpCommandResult, undefined);
+  assert.equal(messages[3].commandInput, '/mcp show jira');
+  assert.deepEqual(messages[3].mcpCommandResult, {
+    type: 'detail',
+    item: { name: 'jira', transport: 'stdio', enabled: true, tool_count: 0, tool_count_status: 'ok' },
+    tools: [],
+  });
 });

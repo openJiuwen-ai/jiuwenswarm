@@ -916,19 +916,25 @@ def test_turn_mutation_lock_does_not_block_other_sessions():
     """串行化锁按 session 隔离:session A 的慢操作不阻塞 session B。"""
     from jiuwenswarm.agents.harness.common.session_ops_service import turn_mutation_lock
 
+    entered = threading.Event()
+    release = threading.Event()
     order: list[str] = []
 
     def _slow():
         with turn_mutation_lock("sess-lock-A"):
-            time.sleep(0.3)
+            entered.set()
+            assert release.wait(5.0)
             order.append("A")
 
     thread = threading.Thread(target=_slow)
     thread.start()
-    time.sleep(0.05)
-    with turn_mutation_lock("sess-lock-B"):
-        order.append("B")
-    thread.join()
+    try:
+        assert entered.wait(5.0)
+        with turn_mutation_lock("sess-lock-B"):
+            order.append("B")
+    finally:
+        release.set()
+        thread.join(timeout=5.0)
 
     assert order == ["B", "A"]
 

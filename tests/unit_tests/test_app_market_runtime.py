@@ -1,6 +1,7 @@
 """Exercise real static app processes and failed-launch cleanup."""
 import asyncio
 import json
+import os
 import sys
 import threading
 import time
@@ -11,6 +12,7 @@ from urllib.parse import urlsplit
 import psutil
 import pytest
 
+from jiuwenswarm.common import paths
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions.app_market.manager import AppMarketError, AppMarketManager
 from jiuwenswarm.extensions.app_market.app_market.models import AppManifest, platform_key
@@ -164,6 +166,48 @@ def test_failed_spawn_releases_port_and_records_failure(tmp_path):
         assert instance.state == "stopped"
         assert instance.detail
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+async def test_application_output_appends_to_its_working_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    config_dir.joinpath("config.yaml").write_text(
+        "logging:\n  level: WARNING\n  unified_dir: app-logs\n",
+        encoding="utf-8",
+    )
+    paths.reset_path_caches()
+    work_dir = tmp_path / "app"
+    work_dir.mkdir()
+    log_file = work_dir / "app.log"
+    log_file.write_text("previous output\n", encoding="utf-8")
+    script = work_dir / "app.py"
+    script.write_text(
+        "import os\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "assert Path(os.environ['WORKSWARM_APP_LOG']).resolve() == Path.cwd() / 'app.log'\n"
+        "print('application stdout', flush=True)\n"
+        "print('application stderr', file=sys.stderr, flush=True)\n",
+        encoding="utf-8",
+    )
+    supervisor = ProcessSupervisor()
+    pid = None
+    try:
+        pid = await supervisor.start(str(script), sys.executable, [], os.environ.copy(), str(work_dir), 0)
+        process = supervisor._processes[pid]
+        assert await asyncio.to_thread(process.wait, 15) == 0
+        assert log_file.read_text(encoding="utf-8").splitlines() == [
+            "previous output",
+            "application stdout",
+            "application stderr",
+        ]
+        assert list(tmp_path.rglob("app.log")) == [log_file]
+    finally:
+        if pid in supervisor._processes:
+            await supervisor.stop(pid)
+        paths.reset_path_caches()
 
 
 def test_powershell_script_uses_shell_even_with_application_interpreter():

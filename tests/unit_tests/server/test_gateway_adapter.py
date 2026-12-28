@@ -1432,6 +1432,33 @@ async def test_config_adapter_executes_panel_get_in_agentserver_context() -> Non
 
 
 @pytest.mark.asyncio
+async def test_config_adapter_config_get_overlays_gate_with_request(monkeypatch) -> None:
+    """config.get 叠加 swarmflow 门禁时透传原始请求（issue #8769）。
+
+    条件策略按请求身份命中要求 overlay 拿到真实 request——身份承载在
+    envelope user_id（gateway 代理契约），透传断链会退回空身份 fail-closed。
+
+    范围说明：web 控制面 CONFIG_GET 由 front 路由（MethodRouter）派
+    config_service 处理，不经执行面 ConfigAdapter——本用例只验证执行面
+    （worker overlay 代理路径）的透传契约，不作为 web 首屏修复的验证；
+    web 路径回归见 test_config_panel_reads.py 的控制面 CONFIG_GET 用例。
+    """
+    from jiuwenswarm.server.runtime.gateway_adapter import config_adapter as adapter_module
+
+    seen: list = []
+
+    async def _spy(channel, request):
+        seen.append(request)
+
+    monkeypatch.setattr(adapter_module, "overlay_swarmflow_gate", _spy)
+    request = _request(ReqMethod.CONFIG_GET, user_id="test")
+    response = await ConfigAdapter().handle(request)
+
+    assert response.ok is True
+    assert seen == [request]
+
+
+@pytest.mark.asyncio
 async def test_config_adapter_command_model_forces_local_execution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

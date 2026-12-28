@@ -1,36 +1,34 @@
-# Python 代码质量
+# Python code quality
 
-适用于 `tools/`、`rails/`、`skills/<name>/scripts/` 下的 Python 源文件。
+Apply these rules to Python files in `tools/`, `rails/` and `skills/<name>/scripts/`.
 
-## 语言与风格
+## Language and style
 
-- Python 3.11+
-- 使用项目现有命名和缩进风格
-- 新增公共函数必须有类型注解和 docstring
-- 不添加不必要的注释
+- Use Python 3.11 or later and follow the project's naming and indentation conventions.
+- Add type annotations and docstrings to new public functions.
+- Avoid unnecessary comments.
 
-## import 纪律
+## Imports
 
-- 每个 import 语句必须在代码中有明确的调用位置
-- 禁止保留未使用的 import（ruff F401 会报错）
-- 禁止为了「可能的未来使用」而提前导入
-- 自查：确认代码中每个导入的模块/类都被实际调用
+Use every module or class you import. Remove unused imports (Ruff F401). Do not import dependencies for hypothetical future features.
 
-## 文件编码（Windows 必守）
+## File encoding
 
-- 写入文件：`Path.write_text(content, encoding="utf-8")`
-- 读取文件：`Path.read_text(encoding="utf-8")`
-- 打开文件：`open(path, encoding="utf-8")`
-- 禁止省略 `encoding` 参数；Windows 默认 GBK 会导致中文乱码
+Specify UTF-8 explicitly for text files, including on Windows. A platform default such as GBK can cause Chinese text to be decoded incorrectly.
 
-## 生成后自检
+```python
+path.write_text(content, encoding="utf-8")
+content = path.read_text(encoding="utf-8")
+with open(path, encoding="utf-8") as source:
+    content = source.read()
+```
 
-对每个新生成或修改的 `.py`：
+## Check generated files
+
+Run these checks on each new or modified Python file. Resolve syntax, lint and formatting errors before delivery.
 
 ```bash
 python -c "import ast; ast.parse(open(r'<file>', encoding='utf-8').read())"
 ruff check <file>
 ruff format --check <file>
 ```
-
-生成的代码必须能通过 `ruff check` 和 `ruff format --check`。

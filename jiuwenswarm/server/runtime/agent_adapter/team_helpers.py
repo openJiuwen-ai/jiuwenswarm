@@ -4812,6 +4812,13 @@ async def recover_interrupted_team(
         )
         if spec.team_name != recipe["team_name"]:
             raise team_recovery.RecoveryAdmissionError("Recovery resolved a different Team")
+        # Cold recovery never re-runs build_team, so edited package personas
+        # reach the restored leader only through its member_prompt lane.
+        from jiuwenswarm.agents.harness.team.persona_lane_sync import (
+            sync_leader_prompt_lane,
+        )
+
+        await asyncio.to_thread(sync_leader_prompt_lane, spec)
         if generation is not None:
             manager.begin_round(session_id, f"recovery-{record['token']}", generation=generation, terminal_armed=True)
         await _start_team_stream_round(
@@ -5638,11 +5645,6 @@ async def _process_team_message_stream(
             query = f"Player input:\n{query}"
             turn = turn.with_text(query)
         group_input = None if (private_group_heartbeat or npc_team) else _group_chat_input(request, query)
-        if not private_group_heartbeat and not npc_team and isinstance(request_params, dict):
-            from jiuwenswarm.agents.harness.common.memory.plugin import persist_team_memory_selection
-
-            mode = (request.metadata or {}).get("mode") or request_params.get("mode") or "team"
-            persist_team_memory_selection(session_id, {**request_params, "mode": mode})
     except ValueError as exc:
         yield AgentResponseChunk(
             request_id=rid, channel_id=channel_id,
@@ -5802,12 +5804,12 @@ async def _process_team_message_stream(
                 await begin_team_user(session_id)
                 user_admitted = True
             # Interactive Team input keeps its original direct delivery path.
-            # Heartbeat admission tracks only the active-iteration fact; it
-            # must not use TeamManager round ownership as a steer admission gate.
+            # TeamManager round ownership is independent of Heartbeat admission
+            # or Team MCP auth: register it for every interactive request so
+            # round release always parks the persistent response owner.
             # Register before delivery: a fast resume (e.g. plan skip) may
             # emit its final before interact() acknowledges the submission.
-            if admission is not None or mcp_turn is not None:
-                _ensure_interactive_round(terminal_armed=is_first_request)
+            _ensure_interactive_round(terminal_armed=is_first_request)
             return
         if is_bounded_user_request and admission is not None:
             await admission.begin_bounded_team_user(session_id)
@@ -5856,10 +5858,6 @@ async def _process_team_message_stream(
                     rid,
                     generation=generation,
                 )
-            return
-        if admission is None:
-            if not accepted and mcp_turn is not None:
-                await _release_team_round(team_manager, session_id, rid, generation=generation)
             return
         if not accepted:
             await _complete_user_submission(accepted=False)
@@ -6215,6 +6213,15 @@ async def _process_team_message_stream(
             leader_harness=team_leader_harness,
         )
         smart_fallback = (getattr(team_spec, "metadata", None) or {}).pop("team_smart_permission_fallback", False)
+        # Spec assembly also runs on follow-up turns, so gate the lane sync on
+        # residency: live teams keep their in-memory config, cold starts get
+        # edited package personas, and a fresh launch no-ops (no lane yet).
+        if not await _team_session_has_runtime(team_manager, session_id):
+            from jiuwenswarm.agents.harness.team.persona_lane_sync import (
+                sync_leader_prompt_lane,
+            )
+
+            await asyncio.to_thread(sync_leader_prompt_lane, team_spec)
         if (
             str(getattr(team_spec, "bootstrap_mode", "")) == "framework"
             and _framework_bootstrap_will_build(session_id)
@@ -6893,17 +6900,10 @@ async def _process_team_message_stream(
                         "has_unsettled_accepted_activity",
                         None,
                     )
-                    has_round_owner_scope = (
-                        admission is not None or mcp_turn is not None
-                    )
                     wakes_group_or_team = (
                         group_input is None or bool(group_input["mentions"])
                     )
-                    if (
-                        not is_bounded_round
-                        and has_round_owner_scope
-                        and wakes_group_or_team
-                    ):
+                    if not is_bounded_round and wakes_group_or_team:
                         unsettled = callable(has_unsettled) and has_unsettled(
                             session_id
                         )
