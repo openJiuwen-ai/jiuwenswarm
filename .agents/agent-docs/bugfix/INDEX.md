@@ -666,6 +666,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261215_1242_prefer-system-ui-font](jiuwenswarm/channels/web/frontend/B_20261215_1242_prefer-system-ui-font.md) | B | 界面字体改为系统 UI 优先并移除全局负字距 | yuhaiquan | 无独立 D：按外部字体显示优化提案与 WorkBuddy 同机对比结论直接实施，无独立设计文档；取舍决策记录于正文。 |
 | [B_20261210_0905_spreadsheet-scatter-x-axis](jiuwenswarm/channels/web/frontend/B_20261210_0905_spreadsheet-scatter-x-axis.md) | B | 工作簿预览把散点图的 X 值画成等距分类 | xiaoxd16 | 无独立 D：沿用工作簿预览对已有散点图的支持，按文件记录的坐标和绘图样式还原数据。 |
+| [B_20261204_0252_group-chat-mention-caret](jiuwenswarm/channels/web/frontend/B_20261204_0252_group-chat-mention-caret.md) | B | 群聊在草稿中间 @ 成员时忽略光标 | taozhenyu | 无独立 D：群聊草稿的局部交互修正，沿用现有成员提及与发送契约。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components"></a>
 
