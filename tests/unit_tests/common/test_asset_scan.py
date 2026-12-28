@@ -1106,21 +1106,25 @@ def test_poison_asset_failure_does_not_block_root_and_recovers_with_retry(tmp_pa
 
 
 def test_project_roots_include_registered_project_dirs(tmp_path: Path, monkeypatch):
-    from jiuwenswarm.server.runtime.session import project_store
-
     project_dir = tmp_path / "registered-proj"
     extra_dir = tmp_path / "registered-extra"
-    monkeypatch.setattr(
-        project_store,
-        "list_projects",
-        lambda *args, **kwargs: [
-            SimpleNamespace(
-                project_id="p-test",
-                project_dir=str(project_dir),
-                additional_dirs=[str(extra_dir)],
-            )
-        ],
+    agent_root = tmp_path / "agent-root"
+    agent_root.mkdir()
+    (agent_root / "projects.json").write_text(
+        json.dumps(
+            {
+                "projects": [
+                    {
+                        "project_id": "p-test",
+                        "project_dir": str(project_dir),
+                        "additional_dirs": [str(extra_dir)],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
     )
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_root_dir", lambda *args, **kwargs: agent_root)
     monkeypatch.delenv("JIUWENSWARM_ASSET_SCAN_PROJECT_DIRS", raising=False)
     roots = mod._project_roots()
     paths = {root.path for root in roots}
@@ -1283,18 +1287,16 @@ def test_ledger_summary_reads_skip_writer_lock_via_cache(tmp_path: Path):
 
 
 def test_registered_project_skill_record_reaches_skill_api_root_lookup(tmp_path: Path, monkeypatch):
-    from jiuwenswarm.server.runtime.session import project_store
-
     project_dir = tmp_path / "proj-api"
     (project_dir / ".agents" / "skills" / "project-skill").mkdir(parents=True)
     (project_dir / ".agents" / "skills" / "project-skill" / "SKILL.md").write_text("# p\n", encoding="utf-8")
-    monkeypatch.setattr(
-        project_store,
-        "list_projects",
-        lambda *args, **kwargs: [
-            SimpleNamespace(project_id="p-api", project_dir=str(project_dir), additional_dirs=[])
-        ],
+    agent_root = tmp_path / "agent-root"
+    agent_root.mkdir()
+    (agent_root / "projects.json").write_text(
+        json.dumps({"projects": [{"project_id": "p-api", "project_dir": str(project_dir), "additional_dirs": []}]}),
+        encoding="utf-8",
     )
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_root_dir", lambda *args, **kwargs: agent_root)
     monkeypatch.delenv("JIUWENSWARM_ASSET_SCAN_PROJECT_DIRS", raising=False)
     roots = mod._project_roots()
     project_root = next(root for root in roots if root.path == project_dir / ".agents" / "skills")

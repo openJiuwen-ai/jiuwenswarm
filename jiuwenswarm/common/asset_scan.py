@@ -686,13 +686,39 @@ class DiscoveredAsset:
     parent_asset_kind: str = ""
 
 
-def _skill_kind(skill_dir: Path) -> str:
-    try:
-        from jiuwenswarm.server.runtime.skill.skill_type import SKILL_TYPE_SWARM, detect_skill_type
+def _frontmatter_kind(skill_dir: Path) -> str:
+    for name in ("SKILL.md", "skill.md"):
+        candidate = skill_dir / name
+        if not candidate.is_file():
+            continue
+        try:
+            text = candidate.read_text(encoding="utf-8")
+        except OSError:
+            return ""
+        match = re.match(r"^---\s*\n(.*?)\n---\s*\n?", text, re.DOTALL)
+        if not match:
+            return ""
+        frontmatter = match.group(1)
+        try:
+            import yaml
 
-        return ASSET_KIND_SWARMSKILL if detect_skill_type(skill_dir) == SKILL_TYPE_SWARM else ASSET_KIND_SKILL
-    except Exception:  # noqa: BLE001
-        return ASSET_KIND_SKILL
+            loaded = yaml.safe_load(frontmatter)
+        except Exception:  # noqa: BLE001
+            loaded = None
+        if isinstance(loaded, dict):
+            return str(loaded.get("kind") or "").strip()
+        for line in frontmatter.splitlines():
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#") and ":" in stripped:
+                key, _, value = stripped.partition(":")
+                if key.strip() == "kind":
+                    return value.strip().strip("\"'")
+        return ""
+    return ""
+
+
+def _skill_kind(skill_dir: Path) -> str:
+    return ASSET_KIND_SWARMSKILL if _frontmatter_kind(skill_dir) in {"swarm-skill", "team-skill"} else ASSET_KIND_SKILL
 
 
 def _has_skill_doc(directory: Path) -> bool:
@@ -722,6 +748,19 @@ def _skill_asset(
     )
 
 
+def _registered_projects() -> list[dict[str, Any]]:
+    try:
+        from jiuwenswarm.common.paths import get_agent_root_dir
+
+        raw = json.loads((get_agent_root_dir() / "projects.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return []
+    projects = raw.get("projects") if isinstance(raw, dict) else None
+    if not isinstance(projects, list):
+        return []
+    return [p for p in projects if isinstance(p, dict) and not p.get("hidden")]
+
+
 def _project_roots() -> list[RootSpec]:
     try:
         from jiuwenswarm.common.paths import PROJECT_SKILL_DIR_NAMES, get_default_project_workspace_dir
@@ -739,17 +778,13 @@ def _project_roots() -> list[RootSpec]:
             candidates.append((f"env{index}", Path(raw).expanduser()))
     # Registered projects may live outside the default projects root; include
     # their .agents/skills and .claude/skills roots loaded by interface_deep.py.
-    try:
-        from jiuwenswarm.server.runtime.session.project_store import list_projects
-
-        for project in list_projects():
-            project_id = str(getattr(project, "project_id", "") or "project")
-            dirs = [getattr(project, "project_dir", ""), *(getattr(project, "additional_dirs", []) or [])]
-            for dir_index, raw_dir in enumerate(dirs):
-                if str(raw_dir or "").strip():
-                    candidates.append((f"project:{project_id}:{dir_index}", Path(str(raw_dir).strip())))
-    except Exception:  # noqa: BLE001 - optional project index
-        logger.debug("[asset-scan] project registry not available", exc_info=True)
+    for project in _registered_projects():
+        project_id = str(project.get("project_id") or "project")
+        additional = project.get("additional_dirs")
+        dirs = [project.get("project_dir"), *(additional if isinstance(additional, list) else [])]
+        for dir_index, raw_dir in enumerate(dirs):
+            if str(raw_dir or "").strip():
+                candidates.append((f"project:{project_id}:{dir_index}", Path(str(raw_dir).strip())))
     roots: list[RootSpec] = []
     seen: set[tuple[str, str]] = set()
     for label, project_dir in candidates:
