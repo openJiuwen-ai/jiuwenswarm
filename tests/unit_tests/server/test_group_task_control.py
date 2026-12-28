@@ -11,7 +11,7 @@ from openjiuwen.agent_teams.context import get_session_id
 from openjiuwen.agent_teams.schema.team import MemberOpResult
 from jiuwenswarm.agents.swarm import group_chat as gc
 from jiuwenswarm.agents.swarm import group_task_control as gtc
-from jiuwenswarm.agents.swarm.group_execution import GroupTaskPolicyRail, GroupTaskTool
+from jiuwenswarm.agents.swarm.group_execution import GroupMessageTool, GroupTaskPolicyRail, GroupTaskTool
 from jiuwenswarm.server.runtime import group_execution as ge
 from jiuwenswarm.server.runtime import group_service as gs
 from tests.unit_tests.server.test_group_service import create, service
@@ -69,14 +69,9 @@ async def test_single_expert_stop_resume_and_retry_via_group_update(service, mon
         observed_sessions.append(get_session_id())
         return MemberOpResult.success()
 
-    async def _send_message(*, content: str, to_member_name: str):
-        observed_sessions.append(get_session_id())
-        return "msg-1"
-
     backend = SimpleNamespace(
         pause_member=AsyncMock(side_effect=_pause_member),
         resume_member=AsyncMock(side_effect=_resume_member),
-        message_manager=SimpleNamespace(send_message=AsyncMock(side_effect=_send_message)),
     )
     monkeypatch.setattr(gtc, "resolve_group_backend", AsyncMock(return_value=backend))
 
@@ -129,7 +124,9 @@ async def test_single_expert_stop_resume_and_retry_via_group_update(service, mon
         channel_id="web",
     )
     assert retried["execution"]["status"] == "running"
-    backend.message_manager.send_message.assert_awaited_once()
+    assert backend.resume_member.await_count == 2
+    retry_query = backend.resume_member.await_args.kwargs["query"]
+    assert record["execution_id"] in retry_query and "Draft summary" in retry_query
     assert observed_sessions == [group["group_id"], group["group_id"], group["group_id"]]
 
     # Completed execution rejects all actions.
@@ -329,6 +326,65 @@ async def test_old_single_expert_turn_cannot_deliver_after_resume(single_expert)
     await run.rail.before_tool_call(run.ctx)
     assert run.ctx.extra["_skip_tool"]
     assert "another round" in run.ctx.inputs.tool_result["error"]
+    assert run.read()["status"] == "running"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["resume", "retry"])
+async def test_inner_tool_delivers_current_round_only(single_expert, action):
+    run = single_expert
+    eid = run.read()["execution_id"]
+    if action == "resume":
+        await run.control("stop")
+    else:
+        await run.store.update(eid, status="interrupted", phase="owner_lost", owner={"pid": -1})
+    await run.control(action)
+    await run.store.reconcile()
+    assert run.read()["owner"] == ge.lifecycle.current_runtime_owner()
+    outer = SimpleNamespace(agent=run.ctx.agent, extra={})
+    await run.rail.before_invoke(outer)
+    # DeepAgent and its inner ReActAgent use distinct callback contexts.
+    args = {"execution_id": eid, "content": "Done", "attachments": [{"name": "report.md"}]}
+    inputs = SimpleNamespace(tool_name="group_send_message", tool_call=SimpleNamespace(id="result", arguments=args))
+    model = SimpleNamespace(agent=run.ctx.agent, extra={})
+    await run.rail.before_model_call(model)
+    inner = SimpleNamespace(inputs=inputs, extra=model.extra.copy())
+    await run.rail.before_tool_call(inner)
+    assert not inner.extra.get("_skip_tool")
+    posted = SimpleNamespace(message=SimpleNamespace(message_id="done"))
+    run.backend.append_group_message = AsyncMock(return_value=posted)
+    tool = GroupMessageTool(run.backend, run.rail.context, "Post")
+    result = await tool.invoke(args)
+    assert result.success
+    await run.rail.after_tool_call(inner)
+    await run.rail.after_invoke(outer)
+    assert run.read()["status"] == "completed"
+    assert run.read()["attachments"] == args["attachments"]
+    run.backend.append_group_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_inner_tool_rechecks_round_when_resumed_again_before_publish(single_expert):
+    run = single_expert
+    await run.control("stop")
+    await run.control("resume")
+    outer = SimpleNamespace(agent=run.ctx.agent, extra={})
+    await run.rail.before_invoke(outer)
+    args = {"execution_id": run.read()["execution_id"], "content": "Stale"}
+    inputs = SimpleNamespace(tool_name="group_send_message", tool_call=SimpleNamespace(id="late", arguments=args))
+    model = SimpleNamespace(agent=run.ctx.agent, extra={})
+    await run.rail.before_model_call(model)
+    inner = SimpleNamespace(inputs=inputs, extra=model.extra.copy())
+    await run.rail.before_tool_call(inner)
+    assert not inner.extra.get("_skip_tool")
+    await run.control("stop")
+    await run.control("resume")
+    run.backend.append_group_message = AsyncMock()
+    result = await GroupMessageTool(run.backend, run.rail.context, "Post").invoke(args)
+    assert not result.success
+    run.backend.append_group_message.assert_not_awaited()
+    await run.rail.after_tool_call(inner)
+    await run.rail.after_invoke(outer)
     assert run.read()["status"] == "running"
 
 
