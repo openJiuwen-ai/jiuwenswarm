@@ -207,6 +207,29 @@ gateway_resolve_check_script() {
     printf -v "${result_var}" '%s' "${check_script}"
 }
 
+gateway_render_unit() {
+    local gw_bin="$1" exec_start_pre=""
+    if [[ -n "${2:-}" ]]; then
+        exec_start_pre="ExecStartPre=$2"$'\n'
+    fi
+    cat <<EOF
+[Unit]
+Description=Jiuwenswarm Gateway
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+${exec_start_pre}ExecStart=${gw_bin}
+Environment=HOME=/root
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
 # systemd 模式启动：生成 unit + drop-in（覆盖 User + 环境变量），daemon-reload，restart，健康检查
 gateway_start_systemd() {
     local master_host="$1"
@@ -219,9 +242,6 @@ gateway_start_systemd() {
 
     local svc_name
     svc_name=$(gateway_service_name)
-    local unit_file="/etc/systemd/system/${svc_name}.service"
-    local dropin_dir="/etc/systemd/system/${svc_name}.service.d"
-    local dropin_file="${dropin_dir}/env.conf"
 
     # gateway 日志独立目录（gateway.log 及轮转归档）；源码默认与其它日志同目录，
     # 由部署脚本显式指定 /var/log/agentos（Linux），可通过 .env.custom 覆盖。
@@ -242,31 +262,13 @@ gateway_start_systemd() {
     remote_ld_lib=$(exec_on_host "${master_host}" "echo \${LD_LIBRARY_PATH:-}" 2>/dev/null | tr -d '\r') || remote_ld_lib=""
 
     # 解析 ingress master 预检脚本路径。
-    local check_script=""
-    gateway_resolve_check_script "${master_host}" check_script
+    local preflight_path=""
+    gateway_resolve_check_script "${master_host}" preflight_path
 
-    # 生成 unit 文件内容
-    local exec_start_pre=""
-    if [ -n "${check_script}" ]; then
-        # 注意这里是换行
-        exec_start_pre="ExecStartPre=${check_script}
-"
+    local unit_content=""
+    if ! swarm_uses_slot_units; then
+        unit_content=$(gateway_render_unit "$gw_bin" "$preflight_path") || return 1
     fi
-    local unit_content
-    unit_content="[Unit]
-Description=Jiuwenswarm Gateway
-After=network.target
-StartLimitIntervalSec=60
-StartLimitBurst=5
-
-[Service]
-${exec_start_pre}ExecStart=${gw_bin}
-Environment=HOME=/root
-Restart=on-failure
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target"
 
     # 生成 drop-in 内容（覆盖 User + 注入环境变量）
     local dropin_content
@@ -290,21 +292,7 @@ Environment=JIUWENSWARM_DATA_DIR=$(gateway_workspace_dir)"
     # 确保 gateway 日志目录存在且运行用户可写（服务以 root 运行，通常天然可写）
     exec_on_host "${master_host}" "mkdir -p '${gateway_log_dir}'" || true
 
-    # 写本地临时文件后 copy_to_host 到目标主机（与 config 文件下发方式一致）
-    info "Creating systemd unit ${svc_name} on ${master_host}..."
-    local tmp_unit="/tmp/${svc_name}.service.$$"
-    printf '%s\n' "${unit_content}" > "${tmp_unit}"
-    copy_to_host "${master_host}" "${tmp_unit}" "${unit_file}"
-    rm -f "${tmp_unit}"
-
-    local tmp_dropin="/tmp/${svc_name}-env.conf.$$"
-    printf '%s\n' "${dropin_content}" > "${tmp_dropin}"
-    exec_on_host "${master_host}" "mkdir -p '${dropin_dir}'"
-    copy_to_host "${master_host}" "${tmp_dropin}" "${dropin_file}"
-    rm -f "${tmp_dropin}"
-
-    exec_on_host "${master_host}" "systemctl daemon-reload"
-    exec_on_host "${master_host}" "systemctl enable ${svc_name}" 2>/dev/null || true
+    swarm_install_systemd_unit "$master_host" "$svc_name" "$unit_content" "$dropin_content" || return 1
     exec_on_host "${master_host}" "systemctl restart ${svc_name}" || error "Failed to start ${svc_name} on ${master_host}"
 
     # 健康检查：systemd active 且 GATEWAY_PORT/WEB_PORT 端口均处于 LISTEN，
@@ -597,7 +585,7 @@ gateway_stop_systemd() {
     local svc_name
     svc_name=$(gateway_service_name)
     info "Stopping gateway service on ${master_host}..."
-    exec_on_host "${master_host}" "systemctl stop ${svc_name} 2>/dev/null || true"
+    swarm_stop_systemd_unit "$master_host" "$svc_name" || return 1
     success "Gateway service stopped on ${master_host}"
 }
 
@@ -615,7 +603,7 @@ gateway_stop_nohup() {
 
 gateway_undeploy_process() {
     # 与 up 对称：gateway 部署跟随 master_nodes，仅对本机属于 master_nodes 停止 gateway。
-    if ! gateway_is_master_node; then
+    if ! swarm_uses_slot_units && ! gateway_is_master_node; then
         warning "Local host is not in config.yaml cluster.master_nodes, skip stopping jiuwenswarm-gateway."
         return 0
     fi
@@ -625,7 +613,7 @@ gateway_undeploy_process() {
     info "Stopping gateway on ${master_host}..."
 
     if gateway_has_systemd "${master_host}"; then
-        gateway_stop_systemd "${master_host}"
+        gateway_stop_systemd "${master_host}" || return 1
     else
         gateway_stop_nohup "${master_host}"
     fi
