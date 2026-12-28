@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import codecs
 import io
 import json
 import logging
@@ -4244,13 +4245,87 @@ def _build_file_tree_from_zip(body: bytes, package_root: str) -> list[dict]:
     return _nest_preview_tree(entries)
 
 
-def _redacted_text_download_url(rel: str, data: bytes) -> str | None:
-    """Return a redacted text data URL, or None when the bytes are not UTF-8 text."""
-    if b"\x00" in data:
+_TEXT_BOMS: tuple[tuple[bytes, str], ...] = (
+    (codecs.BOM_UTF32_LE, "utf-32"),
+    (codecs.BOM_UTF32_BE, "utf-32"),
+    (codecs.BOM_UTF8, "utf-8-sig"),
+    (codecs.BOM_UTF16_LE, "utf-16"),
+    (codecs.BOM_UTF16_BE, "utf-16"),
+)
+
+
+def _has_control_bytes(data: bytes) -> bool:
+    """Return whether raw bytes contain binary control markers."""
+    sample = data[:8192]
+    controls = sum(
+        1
+        for byte in sample
+        if (byte < 0x20 and byte not in (8, 9, 10, 12, 13)) or byte == 0x7F
+    )
+    return controls > max(0, len(sample) // 100)
+
+
+def _text_looks_readable(text: str) -> bool:
+    """Return whether decoded text does not look like binary noise."""
+    if "\x00" in text:
+        return False
+    sample = text[:8192]
+    controls = sum(
+        1
+        for char in sample
+        if (ord(char) < 0x20 and char not in "\b\t\n\f\r")
+        or ord(char) == 0x7F
+        or 0x80 <= ord(char) < 0xA0
+    )
+    return controls <= max(0, len(sample) // 100)
+
+
+def _decode_utf16_without_bom(data: bytes) -> str | None:
+    """Best-effort UTF-16 decoding for NUL-heavy legacy text without a BOM."""
+    if len(data) < 4 or len(data) % 2:
+        return None
+    even_nuls = data[0::2].count(0)
+    odd_nuls = data[1::2].count(0)
+    if odd_nuls >= 2 and odd_nuls > even_nuls * 2:
+        encoding = "utf-16-le"
+    elif even_nuls >= 2 and even_nuls > odd_nuls * 2:
+        encoding = "utf-16-be"
+    else:
         return None
     try:
-        text = data.decode("utf-8")
+        text = data.decode(encoding)
     except UnicodeDecodeError:
+        return None
+    return text if _text_looks_readable(text) else None
+
+
+def _decode_text_for_redaction(rel: str, data: bytes) -> str | None:
+    """Decode text bytes for redaction; return None only for binary content."""
+    for bom, encoding in _TEXT_BOMS:
+        if data.startswith(bom):
+            try:
+                return data.decode(encoding)
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"invalid text encoding: {rel}") from exc
+    if b"\x00" in data:
+        return _decode_utf16_without_bom(data)
+    if _has_control_bytes(data):
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    try:
+        text = data.decode("gb18030")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"unsupported text encoding: {rel}") from exc
+    return text if _text_looks_readable(text) else None
+
+
+def _redacted_text_download_url(rel: str, data: bytes) -> str | None:
+    """Return a redacted text data URL, or None when the bytes are binary."""
+    text = _decode_text_for_redaction(rel, data)
+    if text is None:
         return None
     redacted = _redact_preview_content(text, Path(rel).suffix)
     encoded = base64.b64encode(redacted.encode("utf-8")).decode("ascii")
@@ -4261,13 +4336,11 @@ def _sample_is_binary(full_path: Path) -> bool:
     """Return whether the first chunk of a large file looks binary."""
     with full_path.open("rb") as handle:
         sample = handle.read(8192)
+    if any(sample.startswith(bom) for bom, _ in _TEXT_BOMS):
+        return False
     if b"\x00" in sample:
-        return True
-    try:
-        sample.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        return exc.start < max(0, len(sample) - 3)
-    return False
+        return _decode_utf16_without_bom(sample) is None
+    return _has_control_bytes(sample)
 
 
 def _read_previewable_file_from_zip(

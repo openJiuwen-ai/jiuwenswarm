@@ -1382,6 +1382,14 @@ async def test_remote_hub_expert_zip_preview_lists_nested_previewable_files(
                     "api_key = sk-hidden-secret\nname = demo",
                 )
                 archive.writestr(
+                    f"{artifact.package_name}/tools/gbk.conf",
+                    "api_key = sk-gbk-secret\nname = 演示".encode("gbk"),
+                )
+                archive.writestr(
+                    f"{artifact.package_name}/tools/utf16.conf",
+                    "api_key = sk-utf16-secret\nname = 演示".encode("utf-16"),
+                )
+                archive.writestr(
                     f"{artifact.package_name}/__pycache__/ignored.pyc",
                     b"\x00\x01",
                 )
@@ -1412,6 +1420,12 @@ async def test_remote_hub_expert_zip_preview_lists_nested_previewable_files(
     text_download = await catalog.read_agent_template_file_with_hub(
         asset_id, "tools/settings.conf", hub_port=hub, downloader=downloader
     )
+    gbk_download = await catalog.read_agent_template_file_with_hub(
+        asset_id, "tools/gbk.conf", hub_port=hub, downloader=downloader
+    )
+    utf16_download = await catalog.read_agent_template_file_with_hub(
+        asset_id, "tools/utf16.conf", hub_port=hub, downloader=downloader
+    )
 
     assert any(entry["path"] == "manifest.json" for entry in tree)
     assert not any("__pycache__" in entry["path"] for entry in tree)
@@ -1433,6 +1447,19 @@ async def test_remote_hub_expert_zip_preview_lists_nested_previewable_files(
     )
     assert "sk-hidden-secret" not in decoded
     assert "name = demo" in decoded
+    for payload, secret in (
+        (gbk_download, "sk-gbk-secret"),
+        (utf16_download, "sk-utf16-secret"),
+    ):
+        assert payload["content"] is None
+        assert payload["download_url"].startswith(
+            "data:text/plain;charset=utf-8;base64,"
+        )
+        legacy_decoded = base64.b64decode(
+            payload["download_url"].split(",", 1)[1]
+        ).decode("utf-8")
+        assert secret not in legacy_decoded
+        assert "name = 演示" in legacy_decoded
     assert downloader.calls == 1
     assert not (
         extension_workspace / "plugins" / "agent_templates" / "hub_preview"
