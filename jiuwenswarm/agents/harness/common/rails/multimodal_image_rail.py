@@ -109,6 +109,24 @@ def _is_image_unsafe_error(exc: Any) -> bool:
     return any(pattern.search(msg) for pattern in _IMAGE_UNSAFE_PATTERNS)
 
 
+# 历史图片的临时图床 URL 不可达：模型网关把历史图片转存为带安全令牌的临时 URL 后
+# 跨请求复用，令牌过期或对象失效时拉取失败，整轮 400。按网关固定短语识别，不绑定
+# 域名 / URL 形态。
+_IMAGE_URL_UNREACHABLE_PATTERN = re.compile(
+    r"failed to get image content from url", re.IGNORECASE
+)
+# 单次降级护栏：置位表示本 invoke 已因图片 URL 不可达摘图重试过一次。
+_IMAGE_URL_UNREACHABLE_STRIPPED_EXTRA_KEY = (
+    "_multimodal_image_url_unreachable_stripped"
+)
+
+
+def _is_image_url_unreachable_error(exc: Any) -> bool:
+    if exc is None:
+        return False
+    return bool(_IMAGE_URL_UNREACHABLE_PATTERN.search(str(exc)))
+
+
 class MultimodalImageRail(DeepAgentRail):
     """Prepare image attachments for native multimodal model input.
 
@@ -795,13 +813,17 @@ class MultimodalImageRail(DeepAgentRail):
         重新放行；若模型再次 read_file 同一张图，上游会二次 400，而护栏已置位 → 本轮
         仍以 0 chunk 失败，与原 bug 症状相同。黑名单让 read_file / 引用行注入在同一次
         invoke 内拒绝该路径（[[S_22]] N11），模型只能沿纯文本继续。
+
+        与内容安全无关的降级共用本入口：请求体超限（413，N13）与历史图片临时 URL
+        不可达（网关拉取失败，N14）；两者只摘图重试一次，不写 unsafe 黑名单。
         """
 
         exc = getattr(ctx, "exception", None)
         if exc is None:
             return
         too_large = is_request_too_large_error(exc)
-        if not too_large and not _is_image_unsafe_error(exc):
+        url_unreachable = not too_large and _is_image_url_unreachable_error(exc)
+        if not too_large and not url_unreachable and not _is_image_unsafe_error(exc):
             return
         # 不改写生产者异常的 .code：agent-core BaseError 的 code 是数值 StatusCode，
         # 覆盖会破坏 str/to_dict 契约，也可能盖掉上游结构化码（如 ModelArts.81011）
@@ -819,6 +841,14 @@ class MultimodalImageRail(DeepAgentRail):
             if not self._window_has_images(ctx):
                 return
             extra[_REQUEST_TOO_LARGE_STRIPPED_EXTRA_KEY] = True
+        elif url_unreachable:
+            # 临时图床 URL 不可达与图片内容无关：同样只摘图重试一次，不写 unsafe
+            # 黑名单（重试后模型仍可重新 read_file 同一张本地图）。
+            if extra is None or extra.get(_IMAGE_URL_UNREACHABLE_STRIPPED_EXTRA_KEY):
+                return
+            if not self._window_has_images(ctx):
+                return
+            extra[_IMAGE_URL_UNREACHABLE_STRIPPED_EXTRA_KEY] = True
         else:
             if extra is None or extra.get(_IMAGE_UNSAFE_STRIPPED_EXTRA_KEY):
                 return
@@ -833,10 +863,10 @@ class MultimodalImageRail(DeepAgentRail):
                 messages = list(get_messages())
             except Exception:  # pragma: no cover - 读历史失败仍尝试重试一次
                 logger.warning(
-                    "[MultimodalImageRail] read messages after unsafe rejection failed",
+                    "[MultimodalImageRail] read messages after image rejection failed",
                     exc_info=True,
                 )
-        if messages and not too_large:
+        if messages and not too_large and not url_unreachable:
             try:
                 unsafe_paths = collect_image_content_paths(messages)
             except Exception:  # pragma: no cover - 收集失败不阻断摘图 / 重试
@@ -853,21 +883,38 @@ class MultimodalImageRail(DeepAgentRail):
                     unsafe_paths,
                 )
         if messages:
+            strip_reason = (
+                "request too large"
+                if too_large
+                else "image url unreachable"
+                if url_unreachable
+                else "unsafe"
+            )
             try:
                 removed = strip_image_content_from_messages(
                     messages,
-                    reason="request too large" if too_large else "unsafe",
+                    reason=strip_reason,
                 )
             except Exception:  # pragma: no cover - 摘图失败不阻断，仍尝试重试一次
                 logger.warning(
                     "[MultimodalImageRail] strip image content after "
                     "%s rejection failed",
-                    "too-large" if too_large else "unsafe",
+                    "too-large"
+                    if too_large
+                    else "url-unreachable"
+                    if url_unreachable
+                    else "unsafe",
                     exc_info=True,
                 )
         if too_large:
             logger.info(
                 "[MultimodalImageRail] request rejected as too large; stripped %d image "
+                "block(s), retrying text-only",
+                removed,
+            )
+        elif url_unreachable:
+            logger.info(
+                "[MultimodalImageRail] image url unreachable; stripped %d image "
                 "block(s), retrying text-only",
                 removed,
             )

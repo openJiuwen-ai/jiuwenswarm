@@ -8,14 +8,15 @@
 | 编号 / slug | S_22 / native-multimodal-image-input |
 | 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/tools/model_capabilities.py`（能力解析纯函数）；`.../common/multimodal/`（`image_reference.py` 引用行 / 上传清单通道，`image_history.py` 像素物化 / 视图过滤 / 预算与状态行，`image_processing.py` 缩放编码，`image_budget.py` 请求体字节预算缺省值）；`.../common/rails/multimodal_image_rail.py`（发送侧唯一决策点）；`.../common/rails/stream_event_rail.py`（工具侧读图 / 视觉工具护栏）；`.../common/rails/read_file_validation.py`（拦截文案与扩展名判定）；`.../common/rails/concurrent_safe_rails.py`（ReadFileTool resolver 装配）；`.../common/rails/progressive_tool_rail.py`（工具渐进式披露）；`.../flash/tools/flash_read_tool.py`（flash profile 的 read_file：单图上限与单次调用图片名额）；team 通道 `jiuwenswarm/agents/swarm/config_specs.py`（成员能力位 / 成员 rail 声明）与 `jiuwenswarm/agents/swarm/providers/multimodal.py`（`swarm.multimodal_image` provider）；装配点 `jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_resolve_enable_read_image_multimodal` / `_build_multimodal_image_rail` / `_build_image_tool_fallback_notice` / `_multimodal_image_files` 参数归一）与 `.../agent_adapter/team_helpers.py`（team 轮次清单写入 build context）；`interface_code.py`、`interface_flash.py`；配置 `jiuwenswarm/resources/config.yaml`（`react.multimodal_image_*` 三预算） |
 | 关联模块（agent-core 仓，跨仓契约） | `openjiuwen.harness.tools.filesystem.ReadFileTool`（`enable_image_multimodal` + `image_multimodal_resolver`，调用时求值；`READ_IMAGE_MAX_BYTES` / `READ_IMAGE_MAX_DIMENSION` 为可覆盖的类属性）、`openjiuwen.harness.rails.DeepAgentRail`（`before_model_call` / `priority`）、`openjiuwen.harness.image_modality_probe`（`get_declared_image_support` 读 `ModelClientConfig.supports_vision`）、ContextWindow `model_copy` / window mutator 机制；team 侧 `openjiuwen.agent_teams.agent.agent_configurator`（成员 `enable_read_image_multimodal` None→False 兜底）、`openjiuwen.agent_teams.harness.TeamHarness`（每轮按 build context 重建 NativeHarness） |
-| 最近一次修订日期 | 2026-12-21 |
-| 关联 feature | B_05_team-native-multimodal-image-input.md（bugfix）、B_09_multimodal-image-unsafe-retry.md（bugfix）、B_16_multimodal-request-body-too-large.md（bugfix）、B_19_multimodal-image-sensitive-403-degrade.md（bugfix） |
+| 最近一次修订日期 | 2026-12-25 |
+| 关联 feature | B_05_team-native-multimodal-image-input.md（bugfix）、B_09_multimodal-image-unsafe-retry.md（bugfix）、B_16_multimodal-request-body-too-large.md（bugfix）、B_19_multimodal-image-sensitive-403-degrade.md（bugfix）、B_39_multimodal-image-url-unreachable-retry.md（bugfix） |
 
 ## 范围 / 边界
 
 `MultimodalImageRail.on_model_exception` 不改写生产者异常的 `.code`：框架整数状态码、
 上游字符串码、异常字符串及序列化语义应保持原样。终态错误由 server 统一构造器根据
-异常链 HTTP 413 与既有图片审核词法分型；不额外扩大 MaaS 403 的匹配范围。
+异常链 HTTP 413 与既有图片审核词法分型；不额外扩大 MaaS 403 的匹配范围。N14 的 URL
+不可达词法只用于降级重试判定，不改变终态错误分型。
 wire 契约见 [server S_03](../../../../server/docs/specs/S_03_runtime-agent-management.md#chaterror-结构化错误)，
 修复取舍见 [B_33](../bugfix/B_33_chat-error-producer-codes.md)。
 
@@ -48,6 +49,7 @@ wire 契约见 [server S_03](../../../../server/docs/specs/S_03_runtime-agent-ma
 
 - **N12（请求体预算）**：单次请求的图片总字节有非 0 的出厂上限。`react.multimodal_image_budget` 显式为 `0` 仍表示不限（N5 的 0 语义不变），但**配置缺项 / 负数 / 非整数**一律回落到 `image_budget.DEFAULT_MULTIMODAL_IMAGE_TOTAL_BYTES`（6 MiB），由 `resolve_multimodal_image_total_bytes` 统一处理；张数预算同理经 `resolve_multimodal_image_max_count` 回落到 `DEFAULT_MULTIMODAL_IMAGE_MAX_COUNT`（8）。三处装配点（`config_specs._multimodal_image_rail_params`、`model_factory._build_multimodal_image_rail`，后者同时服务 deep / code / flash）都不得再以 `.get(key, 0)` 或 `None` 当"不限"传给 rail。出厂 `resources/config.yaml` 的两个取值必须与这两个常量相等。单图上限在两条进入路径上必须同值（1 MB）：对话上传图经 `image_processing._MAX_VISION_INLINE_IMAGE_BYTES`，flash profile 的 `read_file` 图经 `FlashReadFileTool.READ_IMAGE_MAX_BYTES`（类属性覆盖 agent-core 的 3.6 MB）。两者只差一处时，未收紧的那条路径仍可让大图原样进入请求。超限的图片经 agent-core 缩小链路压缩：超限的 PNG 走 agent-core 缩小链路转 JPEG，避免调色板 PNG 缩小后重新编码成真彩 PNG 反而膨胀；`READ_IMAGE_MAX_IMAGES_PER_CALL`（8，与窗口张数上限一致）限制单次 `file_paths` 调用可附带的图片数，超出的图只返回文字说明（`multimodal=[]`、`image_deferred=True`）并在结果里提示分批读取，`data.images_deferred` / `data.max_images_per_call` 给出计数（提示文案按会话语言出中 / 英两版，`_IMAGE_DEFERRED_NOTE`）。**覆盖面边界**：单图上限是代码级常量，对存量工作区同样生效；字节预算依赖 `react.multimodal_image_budget` 的取值，而"缺项回落"只覆盖**键缺失**的配置副本——历史出厂模板写的是显式 `0`，补缺型合并会保留它，这类存量工作区的字节闸门不生效，需运维显式改值（见 [[B_16]]）。
 - **N13（请求体超限的降级重试）**：模型调用因请求体超限失败时，`MultimodalImageRail.on_model_exception` 识别该错误（`is_request_too_large_error`：**只**沿 `__cause__` / `cause` 链查找 `status_code == 413`，不看错误文本——agent-core 把上游异常包成 `BaseError` 后外层不带 `status_code`，但包装时保留了原始异常，状态码仍在链上），就地摘除本轮窗口的全部图片块（read_file 注入的图换成 `[image omitted: request too large]`，路径说明行保留），然后 `request_retry(0)` 用纯文本窗口重发一次；同一 ctx 只降级一次（`_multimodal_image_too_large_stripped` 护栏）。与 N11 的区别：**不写** unsafe 黑名单——图片内容没有问题，重试后模型仍可分批 `read_file` 同一批图。窗口里没有图片块时 413 与图片无关（如超大文本工具结果），不摘图、不重试，异常交上层。
+- **N14（历史图片临时 URL 不可达的降级重试）**：jiuwenswarm 上下文里的历史图片始终是 base64 data URL；模型网关会把它转存为带安全令牌的临时 URL 并跨请求复用，该 URL 由网关生成、jiuwenswarm 不持有，令牌过期 / 对象失效时网关返回 400（错误文本含 `Failed to get image content from URL`，大小写不敏感）。`MultimodalImageRail.on_model_exception` 识别该错误时就地摘除本轮窗口的全部图片块（`attached` 状态改写为 `[image #n omitted: image url unreachable]`，read_file 注入的图换成 `[image omitted: image url unreachable]` 并保留路径说明行），然后 `request_retry(0)` 用纯文本窗口重发一次；同一 ctx 只降级一次（`_multimodal_image_url_unreachable_stripped` 护栏）。与 N11 的区别：**不写** unsafe 黑名单——图片内容没有问题，重试后模型仍可重新 `read_file` 同一张本地图；识别只看网关固定短语，其它 400 不命中。窗口里没有图片块时不摘图、不重试，异常交上层。摘图改写的 `omitted: image url unreachable` 与其它 `omitted` 一样是终态（N5），后续注入不再重新物化同一路径。
 
 ## 接口契约
 
@@ -73,7 +75,7 @@ wire 契约见 [server S_03](../../../../server/docs/specs/S_03_runtime-agent-ma
 | `set_current_multimodal_image_files` / `current_multimodal_image_files` / `reset_current_multimodal_image_files` | ContextVar 版"本次请求图片列表"，仅同调用栈使用；跨任务判定走 N7 快照 |
 | `store_team_request_image_files(metadata, files)` / `team_request_image_files(metadata)` | N10 team 通道：覆盖写 / 读 `BuildContext.request_metadata` 的清单；空列表是"本轮无上传"的权威事实，未写入返回 None（调用方回退 agent 属性 / ContextVar）；读侧返回副本 |
 | `strip_image_content_blocks(content)` | 纯函数：剥掉 content 里的 image 块并保留文本，返回 `(new_content, removed)`；供视图过滤复用 |
-| `strip_image_content_from_messages(messages, *, reason="unsafe")` | 就地摘除历史里全部 image 块并把 `attached` 改写为 `omitted: reason`（终态）；read_file 注入、无状态行的像素块换成 `[image omitted: reason]` 文本并保留路径说明行；返回摘除块数。供图片被上游内容安全拦截后的降级重试（N11，`MultimodalImageRail.on_model_exception`）调用 |
+| `strip_image_content_from_messages(messages, *, reason="unsafe")` | 就地摘除历史里全部 image 块并把 `attached` 改写为 `omitted: reason`（终态）；read_file 注入、无状态行的像素块换成 `[image omitted: reason]` 文本并保留路径说明行；返回摘除块数。供 `MultimodalImageRail.on_model_exception` 的降级重试（N11 `unsafe` / N13 `request too large` / N14 `image url unreachable`）调用 |
 | `collect_image_content_paths(messages)` | N11 黑名单建库：收集历史里**当前确实携带像素块**的图片路径（`attached` 状态行按消息作用域配对引用行 + read_file 路径说明行），按归一化路径去重；read_file 说明行同时认 `Image loaded from read_file: <path>` 与工具实际输出的 `Image file read: <path>` 两种文案；`omitted` 状态的图本轮没发出，不收录 |
 
 ### swarm 装配（team 成员）
@@ -96,7 +98,7 @@ wire 契约见 [server S_03](../../../../server/docs/specs/S_03_runtime-agent-ma
 | `__init__(enable_image_multimodal=None, *, max_total_bytes=0, max_visual_tokens=0, max_count=0, image_files=None, dispatch_hint=False)` | 显式值优先；None 时在 `before_model_call` 读 `deep_config.enable_read_image_multimodal`（N1）；`image_files` 非 None 时装配期绑定本轮清单（team 成员，N10），空列表不回退 agent 属性；`dispatch_hint=True`（leader）在原生策略段追加"用 send_message 转述引用行"的提示 |
 | `_resolve_request_image_files()` | 顺序：装配期绑定清单 → agent 实例镜像（单 agent 旧行为）→ `None`（inject 回退 ContextVar） |
 | `before_model_call(ctx)` | N3：enabled → 物化 mutator；disabled → 过滤 mutator；`ctx.context is None` 直接返回；同时刷新系统提示 `multimodal_image_policy` 段（N8） |
-| `on_model_exception(ctx)` | N11：异常命中图片审核措辞（AgentArts 400 `image_url` + `unsafe`，或 MaaS 403 `Input image may contain sensitive information`）时先把本轮已发出像素的路径写入请求级黑名单，再摘除历史图片（`strip_image_content_from_messages`）并 `request_retry(0)` 用纯文本窗口重发一次；同一 ctx 只降级一次（`_multimodal_image_unsafe_stripped` 护栏），重试仍失败则异常上抛。`before_model_call` 在 guard 未置位时清空黑名单（新请求），guard 置位时保留（同一次降级重试） |
+| `on_model_exception(ctx)` | N11 / N13 / N14 三条互斥降级分支：N11 异常命中图片审核措辞（AgentArts 400 `image_url` + `unsafe`，或 MaaS 403 `Input image may contain sensitive information`）时先把本轮已发出像素的路径写入请求级黑名单，再摘除历史图片（`strip_image_content_from_messages`）并 `request_retry(0)` 用纯文本窗口重发一次；同一 ctx 只降级一次（`_multimodal_image_unsafe_stripped` 护栏），重试仍失败则异常上抛。`before_model_call` 在 guard 未置位时清空黑名单（新请求），guard 置位时保留（同一次降级重试）。N13（异常链 413）与 N14（网关文本 `Failed to get image content from URL`）只摘图重试一次、不写黑名单，护栏键分别为 `_multimodal_image_too_large_stripped` / `_multimodal_image_url_unreachable_stripped`；窗口无图时不重试，异常上抛 |
 
 ### stream_event_rail / read_file_validation（工具侧）
 
@@ -121,11 +123,12 @@ wire 契约见 [server S_03](../../../../server/docs/specs/S_03_runtime-agent-ma
 ## 数据结构
 
 - 引用行：`[image #n] path=<绝对路径> filename=<名> mime=<MIME> size=<bytes>`（`n` 从 1 起，按请求内顺序）
-- 状态行：`[image #n attached]` / `[image #n omitted: <reason>]`（reason 含预算 / 读取失败 / 尺寸非法等）
+- 状态行：`[image #n attached]` / `[image #n omitted: <reason>]`（reason 含预算 / 读取失败 / 尺寸非法 / unsafe / request too large / image url unreachable 等）
 - 图片项：`{"path": str, "filename": str, "mime_type": str, "size": int}`；`extract_multimodal_image_files(params)` 从请求参数归一
 - `ctx.extra` 键：`"_jiuwenswarm_provided_image_paths"`（invoke 级快照，list[str]，路径已归一）
 - `ctx.extra` 键：`"_multimodal_image_unsafe_stripped"`（image unsafe 单次降级重试护栏，bool；置位后本 ctx 不再降级重试）
 - `ctx.extra` 键：`"_multimodal_image_too_large_stripped"`（请求体超限单次降级重试护栏，bool；置位后本 ctx 不再因 413 摘图重试。与 unsafe 护栏相互独立，各自只约束自己的降级路径）
+- `ctx.extra` 键：`"_multimodal_image_url_unreachable_stripped"`（历史图片临时 URL 不可达单次降级重试护栏，bool；置位后本 ctx 不再因该错误摘图重试。与 unsafe / too-large 护栏相互独立）
 - `ctx.extra` 键：`"_jiuwenswarm_unsafe_image_paths"`（N11 请求级黑名单，list[str]，摘图前写入、新 invoke 首次 `before_model_call` 清空、同一次降级重试保留；同时镜像到 agent 属性供无 ctx 的工具执行读取）
 - ContextVar：`_CURRENT_MULTIMODAL_IMAGE_FILES`（tuple[dict]，同调用栈生效，用完 reset）
 - `BuildContext.request_metadata` 键：`"multimodal_image_files"`（team 轮次上传清单，list[dict]；team_helpers 覆盖写、成员侧 provider 读；随 `build_context_seed` 跨序列化边界）——覆盖写分两处：fresh spec 的 metadata（首轮 / 冷恢复）与 live team agent 的 `harness.build_context`（仅确实会开新一轮的请求，slash 早退后、投递前）
@@ -147,6 +150,8 @@ wire 契约见 [server S_03](../../../../server/docs/specs/S_03_runtime-agent-ma
 - **P10 图片上游不安全降级重试（N11）**：模型调用抛图片内容安全审核错误（`image_url ... unsafe` 或 `input image ... sensitive information`，允许跨行）→ `MultimodalImageRail.on_model_exception`（priority 82）识别 → `collect_image_content_paths` 收集本轮已发出像素的路径并 `mark_unsafe_image_paths` 写请求级黑名单（ctx.extra + agent 属性）→ `strip_image_content_from_messages` 摘图 + 状态行改写 → `request_retry(0)` → agent-core 重试循环重跑 `before_model_call`（guard 已置位，保留黑名单；注入因 `omitted` 状态行与黑名单跳过）与窗口构建（从已摘图历史重建纯文本）。重试后模型再 `read_file` 黑名单路径 → stream rail `before_tool_call` 命中 `_unsafe_image_paths` → `reject_read_file(build_unsafe_image_read_error)`，同一张图不会重新进入窗口。同一 ctx 第二次命中直接上抛。
 
 - **P11 请求体超限降级重试（N13）**：模型调用抛 413 → `MultimodalImageRail.on_model_exception` 的 `is_request_too_large_error` 命中（异常链上的 `status_code == 413`）→ 护栏 `_multimodal_image_too_large_stripped` 未置位且窗口里有图片块 → 置位护栏 → `strip_image_content_from_messages(messages, reason="request too large")` 就地摘图（不写黑名单）→ `request_retry(0)`。重试时 `before_model_call` 重跑，注入因 `omitted` 状态行跳过同一路径，窗口从已摘图历史重建为纯文本；模型可按需分批 `read_file`（受 N12 的单次名额约束）。`read_file` 入口侧：flash profile 的 `FlashReadFileTool._invoke_multi` 按文件顺序为图片分配名额，超出的图走 `_image_deferred_result`。
+
+- **P12 历史图片临时 URL 不可达降级重试（N14）**：模型调用抛含 `Failed to get image content from URL` 的 400 → `MultimodalImageRail.on_model_exception`（priority 82）的 `_is_image_url_unreachable_error` 命中 → 护栏 `_multimodal_image_url_unreachable_stripped` 未置位且窗口里有图片块 → 置位护栏 → `strip_image_content_from_messages(messages, reason="image url unreachable")` 就地摘图（不写黑名单）→ `request_retry(0)`。重试时 `before_model_call` 重跑，注入因 `omitted` 状态行跳过同一路径，窗口从已摘图历史重建为纯文本；模型可重新 `read_file` 本地原图。同一 ctx 第二次命中直接上抛。
 
 ## 异常分支与退出路径
 
@@ -172,6 +177,7 @@ wire 契约见 [server S_03](../../../../server/docs/specs/S_03_runtime-agent-ma
 | 成员只有路径（清单提及未命中，如跨轮清单已清空） | 策略段引导用 read_file 原生读图 | 不引导则惯性 VQA/OCR；read_file 返回图像块后 `native_images_sent>0` 仍会拦 VQA | `test_team_member_path_guidance_points_to_native_read_file` |
 | 上游 400 `image_url.url field is unsafe` | 图片内容安全被拦 | `on_model_exception` 先写请求级黑名单再摘图 + 纯文本重试一次（N11）；重试后 read_file 命中黑名单被拒；重试仍失败则异常上抛 | `test_on_model_exception_strips_images_and_retries_once`、`test_on_model_exception_retries_only_once`、`test_on_model_exception_ignores_non_image_unsafe`、`test_on_model_exception_blacklists_every_sent_image_path`、`test_before_tool_call_rejects_blacklisted_unsafe_image` |
 | 上游 413（请求体超限） | 多张大图 base64 后超过模型网关请求体上限 | `on_model_exception` 摘图 + 纯文本重试一次，**不写**黑名单（N13）；窗口无图片块时不重试、异常上抛；重试仍失败则上抛 | `test_is_request_too_large_error_matches_wrapped_413`、`test_is_request_too_large_error_matches_status_code_on_cause`、`test_on_model_exception_strips_images_and_retries_once_on_413`、`test_on_model_exception_413_does_not_blacklist_images`、`test_on_model_exception_413_retries_only_once`、`test_on_model_exception_ignores_413_without_images` |
+| 网关拉取历史图片临时 URL 失败（400 `Failed to get image content from URL`） | 网关转存的临时 URL 跨请求复用后令牌 / 对象失效 | `on_model_exception` 摘图 + 纯文本重试一次，**不写**黑名单（N14）；窗口无图片块时不重试，其它 400 不命中；重试仍失败则上抛 | `test_on_model_exception_url_unreachable_strips_images_and_retries_once`、`test_on_model_exception_url_unreachable_retries_only_once`、`test_on_model_exception_url_unreachable_no_images_no_retry`、`test_on_model_exception_url_unreachable_ignores_other_400`、`test_on_model_exception_url_unreachable_does_not_blacklist_unsafe`、`test_real_core_retry_strips_history_images` |
 | 单次 `read_file` 附带的图片数超过名额 | flash profile 一次读入多于 8 张图 | 超出的图只返回文字说明与分批提示，像素不进入上下文（N12） | `test_multi_read_caps_attached_images_per_call`、`test_multi_read_keeps_all_images_when_within_cap`、`test_multi_read_text_files_do_not_consume_image_slots` |
 | 单图超过 `READ_IMAGE_MAX_BYTES` | 超大 PNG / 高分辨率页面图 | 经 agent-core 缩小链路转 JPEG 并压到上限内，不退回原始字节（N12）；上限取值经工具类属性下发，运行时调用点必须读 `self.READ_IMAGE_MAX_BYTES`（读模块默认值等于修复失效） | `test_per_image_cap_is_tighter_than_agent_core_default`、`test_large_png_is_transcoded_under_per_image_cap`、`test_per_image_cap_is_what_triggers_transcode`、`test_read_image_uses_tool_cap_at_runtime` |
 | 字节预算配置缺项 / 非法 | 用户 `config.yaml` 没有 `react.multimodal_image_budget`，或写成负数 / 非整数 | 回落到出厂 6 MiB，而不是当成不限（N12） | `test_rail_params_fall_back_to_bounded_byte_budget_when_unconfigured`、`test_default_multimodal_image_budget_is_bounded` |
@@ -217,6 +223,7 @@ wire 契约见 [server S_03](../../../../server/docs/specs/S_03_runtime-agent-ma
 | 同一张图经团队 steer / 成员确定性分发重新补引用行 | 注入按黑名单跳过并写 `omitted: unsafe` 终态（N11） | 摘图后引用行注入重新物化同一张 unsafe 图 | `test_injection_skips_blacklisted_reference_path` |
 | 新请求复用同一 rail 实例 | 首次 `before_model_call`（guard 未置位）清空黑名单 | 上一请求的 unsafe 路径误伤下一请求 | `test_before_model_call_clears_blacklist_for_new_request`、`test_before_model_call_keeps_blacklist_on_degrade_retry` |
 | read_file 图被摘除 / 预算卸载后 | `Image loaded from read_file: <path>` / `Image file read: <path>` 与 `[image omitted: ...]` 按相邻配对视为已处理（中间的 `format:` / `size_bytes:` / `Image bytes ...` 元信息行不打断配对），清单门不再补引用行（N5） | 说明行被当成未处理清单图重新补行物化：二次审核拒绝 / 预算淘汰失效 | `test_stripped_read_file_image_is_not_referenced_again`、`test_budget_evicted_read_file_image_is_not_referenced_again`、`test_stripped_read_file_image_with_metadata_is_not_referenced_again` |
+| 历史图片临时 URL 不可达 | 网关 400 `Failed to get image content from URL` | 摘图后纯文本重试一次、不写 unsafe 黑名单（N14）；`omitted: image url unreachable` 终态 | 网关 URL 拉取失败重试后仍失败 / 模型重读图仍不可用 | `test_on_model_exception_url_unreachable_strips_images_and_retries_once`、`test_on_model_exception_url_unreachable_retries_only_once`、`test_on_model_exception_url_unreachable_does_not_blacklist_unsafe` |
 
 ## 修改检查单
 
@@ -227,6 +234,7 @@ wire 契约见 [server S_03](../../../../server/docs/specs/S_03_runtime-agent-ma
 - 改字节 / 张数预算的默认值或装配点 → 出厂 `resources/config.yaml`、`image_budget.DEFAULT_MULTIMODAL_IMAGE_TOTAL_BYTES` / `DEFAULT_MULTIMODAL_IMAGE_MAX_COUNT`、三处装配点的缺项回落必须同步（N12）；新增装配点一律经 `resolve_multimodal_image_total_bytes` / `resolve_multimodal_image_max_count`，禁止 `.get(key, 0)` 把缺项当不限
 - 改 flash `read_file` 的图片名额或单图上限 → `READ_FILE_MAX_IMAGES_PER_CALL` 必须等于 `DEFAULT_MULTIMODAL_IMAGE_MAX_COUNT`（`test_read_image_cap_equals_default_window_count` 守住）；`READ_IMAGE_MAX_BYTES` 的变更需用超尺寸调色板 PNG 复测转 JPEG 分支；工具说明里的"最多 N 个文件"与名额不一致时模型会多读被裁的图，同步更新 `FLASH_READ_DESCRIPTION`
 - 改请求体超限降级重试（N13）→ `is_request_too_large_error` 只认异常链上的 `status_code`，**不得**加回错误文本匹配：错误文本是各上游自己的措辞，按文本匹配会误伤别的错误，也等于在 jiuwenswarm 里理解某一家服务的文案（`test_is_request_too_large_error_ignores_error_text` 守住）；若某上游用 400 表示请求体过大，按该上游单独处理，不放宽本判定。不得复用 unsafe 黑名单（会封死重试后的分批重读）；护栏键 `_multimodal_image_too_large_stripped` 与 `_multimodal_image_unsafe_stripped` 相互独立，改其一不得影响另一条的"只降级一次"语义；窗口无图时的早退不得移除，否则超大文本工具结果也会空跑一次重试
+- 改历史图片临时 URL 不可达降级重试（N14）→ 只匹配网关固定短语 `Failed to get image content from URL`（大小写不敏感），不得硬编码网关域名 / URL 形态；不写 unsafe 黑名单（重试后模型仍可重读本地图）；护栏键 `_multimodal_image_url_unreachable_stripped` 与 unsafe / too-large 护栏相互独立；窗口无图早退不得移除；不得改写生产者异常 `.code`
 - 改已提供图片判定 → 只读 `ctx.extra` 快照（N7）；快照写入点在 `before_invoke`，新增读取方不得依赖 ContextVar
 - 改工具护栏 → 同步 [[S_10]] N13/N14 与 `build_provided_image_read_error` / `build_native_image_tool_error` / `build_unsafe_image_read_error`；批量 `file_paths` 必须与单路径同判定
 - 改图片上游降级重试（N11）→ 三处必须同时改：`on_model_exception` 摘图前写黑名单（`collect_image_content_paths` + `mark_unsafe_image_paths`）、read_file 护栏按 `_unsafe_image_paths` 拒绝（`build_unsafe_image_read_error`）、引用行注入把黑名单传给 `inject_image_content_from_references(blocked_paths=...)`；黑名单生命周期跟 `_multimodal_image_unsafe_stripped` 绑定（新 invoke 清、降级重试保留），改护栏键 / 改动 `before_model_call` 的清理条件会让同一张图重新进入窗口后二次 400
@@ -248,6 +256,6 @@ wire 契约见 [server S_03](../../../../server/docs/specs/S_03_runtime-agent-ma
 - [[S_10]]（输入侧守卫）：本 spec 是其 N13/N14 的语义来源；S_10 保留"何时拦截、注入什么文案"的宿主切片，不复制能力解析与预算细节
 - [[S_20]]（事件流主通道）：宿主 `JiuSwarmStreamEventRail` 的发射 / sid / cwd 契约归彼处；本 spec 只占用其 `before_tool_call` 的读图分支与 `before_invoke` 的快照缓存点
 - [[S_09]]（并发安全）：`ConcurrentSafeSysOperationRail.init` 的 ReadFileTool resolver 装配属本 spec N1/N4 的落地，注册安全仍归 S_09
-- [[S_07]]（LLM 调用层失败恢复）：像素预算造成的裁剪不触发溢出恢复；本 spec 的降级发生在发送前，不应与 413 恢复链混用。S_07 的 `on_model_exception` 三原因分流（repeat / stream_timeout / transient_invoke）不含图片审核类错误——该类错误由本 spec N11 的 `MultimodalImageRail.on_model_exception` 承接降级重试，两者优先级互斥、不重叠
+- [[S_07]]（LLM 调用层失败恢复）：像素预算造成的裁剪不触发溢出恢复；本 spec 的降级发生在发送前，不应与 413 恢复链混用。S_07 的 `on_model_exception` 三原因分流（repeat / stream_timeout / transient_invoke）不含图片审核类错误——该类错误由本 spec N11 / N13 / N14 的 `MultimodalImageRail.on_model_exception` 承接降级重试，两者优先级互斥、不重叠
 - `jiuwenswarm/server/runtime/agent_adapter/AGENTS.md`：适配器层"模型缓存 / fallback notice / rail 构建"的散件说明在彼处；本 spec 登记其解析契约（N1/N2/N8），不复制适配器其它铁律
 - `jiuwenswarm/common/AGENTS.md`（其 S_11 文件传输 / S_13 请求上下文）：上传件来源与 `_multimodal_image_files` 参数透传归彼处；本 spec 从"引用行已生成"开始

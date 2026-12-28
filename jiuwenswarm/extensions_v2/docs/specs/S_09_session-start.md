@@ -3,7 +3,7 @@
 | 项 | 值 |
 | --- | --- |
 | 编号 | S_09 / session-start |
-| 最近修订日期 | 2026-11-03 |
+| 最近修订日期 | 2026-12-26 |
 | 特性与验收 | [F_21](../features/F_21_session-start.md) |
 
 ## 1. 范围与公共契约
@@ -67,3 +67,7 @@ USER 普通异常沿 Core 隔离；框架错误和原输入取消传播，不自
 ## 4. 验证与关联
 
 运行验证、环境和证据范围在 [关联特性第 6 节](../features/F_21_session-start.md#6-验收与未决问题) 维护。定向入口为 tests/unit_tests/extensions_v2/test_session_start.py 和 test_session_lifecycle_contracts.py；Server/Runtime 原生接线与真实进程按 feature 的实际记录核对。
+
+## dev-stable 宿主边界
+
+在普通主会话请求的实际模型应用之后调用 Gate。按包激活实例去重，不承诺第二个会话重复初始化。仅解析默认配置不代表已绑定模型。Auto-Harness 与 Team 不借用该入口提前派发。

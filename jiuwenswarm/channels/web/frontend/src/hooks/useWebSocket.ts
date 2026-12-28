@@ -998,7 +998,15 @@ function stringifyPayloadForDedup(payload: Record<string, unknown>): string {
   }
 }
 
-function makeEventDedupKey(eventName: string, payload: Record<string, unknown>): string {
+function makeEventDedupKey(
+  eventName: string,
+  payload: Record<string, unknown>,
+  requestId?: string
+): string {
+  if (eventName === 'chat.final') {
+    // 同一请求可有多条终稿。保留完整 payload（含 response_id），兼容没有请求标识的旧帧。
+    return JSON.stringify([eventName, requestId || getPayloadRequestId(payload), payload]);
+  }
   const payloadSessionId =
     typeof payload.session_id === 'string' ? payload.session_id : '';
   const payloadEventType =
@@ -2561,17 +2569,17 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   }, []);
 
   const shouldDropDuplicatedEvent = useCallback(
-    (eventName: string, payload: Record<string, unknown>): boolean => {
+    (eventName: string, payload: Record<string, unknown>, requestId?: string): boolean => {
       const now = Date.now();
-      const dedupKey = makeEventDedupKey(eventName, payload);
+      const dedupKey = makeEventDedupKey(eventName, payload, requestId);
       const recent = recentEventRef.current;
       const lastSeen = recent.get(dedupKey);
       recent.set(dedupKey, now);
 
-      // 控制 map 大小，避免长期运行后无限增长
-      if (recent.size > 400) {
+      // 完整终稿可能较大，在下一次终稿到达时清除窗口外的记录。
+      if (eventName === 'chat.final' || recent.size > 400) {
         for (const [key, ts] of recent) {
-          if (now - ts > EVENT_DEDUP_WINDOW_MS * 6) {
+          if (now - ts > EVENT_DEDUP_WINDOW_MS) {
             recent.delete(key);
           }
         }
@@ -2909,8 +2917,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           atMs: eventTimestampMs(payload),
         });
       }),
-      webClient.on('chat.final', ({ payload }) => {
-        if (shouldDropDuplicatedEvent('chat.final', payload)) return;
+      webClient.on('chat.final', ({ payload, request_id }) => {
+        if (shouldDropDuplicatedEvent('chat.final', payload, request_id)) return;
 
         // 流结束：丢弃该会话的有状态 delta 剥离器（扣住的未完整标记残尾
         // 由 final 的 normalizeFinalContent 整体兜底清洗）。
