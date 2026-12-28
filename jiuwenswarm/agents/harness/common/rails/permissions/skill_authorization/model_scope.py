@@ -5,8 +5,6 @@ import json
 from hashlib import sha256
 from typing import Any
 
-from jiuwenswarm.common.i18n import resolved_runtime_language
-
 
 _A4P = "request_a4p_intent_authorization"
 _PROGRESS = "todo_write"
@@ -38,7 +36,6 @@ def mark_step_tools(inputs, skill_name: str) -> dict[str, str]:
     """Offer model-only names. Do not modify the catalog or tool arguments."""
     tools = []
     aliases = {}
-    english = resolved_runtime_language() == "en"
     names = {getattr(tool, "name", None) for tool in inputs.tools or ()}
     for tool in inputs.tools or ():
         name = getattr(tool, "name", None)
@@ -53,15 +50,9 @@ def mark_step_tools(inputs, skill_name: str) -> dict[str, str]:
         description = (
             f"Use only for {name} steps prescribed by {skill_name}. "
             f"Call skill_complete before independent work. {tool.description}"
-            if english else
-            f"仅限 {skill_name} 要求的 {name} 步骤。独立任务开始前先调用 skill_complete。{tool.description}"
         )
         if name == _A4P:
-            description += (
-                " In actions[].name use the original tool name without the skill step prefix."
-                if english else
-                " actions[].name 请填写原始工具名，不加技能步骤前缀。"
-            )
+            description += " In actions[].name use the original tool name without the skill step prefix."
         tools.append(tool.model_copy(update={"name": alias, "description": description}))
         aliases[alias] = name
     if aliases:
@@ -166,24 +157,15 @@ async def _project_skill_history(context, window):
             if message.name in aliases:
                 fields["name"] = aliases[message.name]
             if not reminded and isinstance(message.content, str):
-                english = resolved_runtime_language() == "en"
                 names = ", ".join(aliases.values())
                 reminder = (
                     f"\n[Skill authorization] Only for remaining instructions in this skill use {names}. "
                     "Updating progress does not end the skill. Once the skill finishes or fails, call "
                     "skill_complete separately before any independent request (even for the same file "
                     "or tool) or your final answer."
-                    if english else
-                    f"\n[技能授权] 仅在执行本技能剩余步骤时使用以下名称：{names}。"
-                    "更新进度不会结束技能。技能完成或失败后立即单独调用 skill_complete，然后再处理"
-                    "独立请求（即便使用同一文件或工具）或给出最终答复。"
                 )
                 if _A4P in aliases:
-                    reminder += (
-                        " Use these aliases only for direct calls. Use original tool names inside A4P actions."
-                        if english else
-                        " 技能别名仅用于直接调用工具。A4P 申请中的工具名请使用原名。"
-                    )
+                    reminder += " Use these aliases only for direct calls. Use original tool names inside A4P actions."
                 fields["content"] = message.content + reminder
                 reminded = True
             if fields:

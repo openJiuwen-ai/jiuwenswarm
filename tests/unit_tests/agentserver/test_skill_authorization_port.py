@@ -808,19 +808,17 @@ async def test_team_interrupted_load_retires_grant_but_keeps_new_question(stores
     assert store.get_active("session", "team:alice").skill_name == manifest.skill_name
 
 
-@pytest.mark.parametrize("language", ["en", "cn"])
 @pytest.mark.parametrize("encoded", [False, True])
-def test_a4p_uses_advertised_step_names_only(monkeypatch, language, encoded):
+def test_a4p_uses_advertised_step_names_only(encoded):
     from openjiuwen.core.foundation.tool.schema import ToolInfo
     from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization import model_scope
     from jiuwenswarm.agents.harness.common.tools.a4p_tools import _normalize_actions
 
-    monkeypatch.setattr(model_scope, "resolved_runtime_language", lambda: language)
     request = "request_a4p_intent_authorization"
     tools = [ToolInfo(name=n, description="base") for n in (request, "write_file", "bash")]
     inputs = SimpleNamespace(tools=tools)
     aliases = model_scope.mark_step_tools(inputs, "memo")
-    assert ("原始工具名" if language == "cn" else "original tool name") in inputs.tools[0].description
+    assert "original tool name" in inputs.tools[0].description
     assert tools[0].description == "base"
     path = "/tmp/skill_step__write_file"
     args = {"actions": [
@@ -933,16 +931,12 @@ async def test_late_step_cannot_borrow_a_different_grant(stores, baseline, manif
     assert stores[1].get_active("session", "main") is not None
 
 
-@pytest.mark.parametrize("language", ["en", "cn"])
 @pytest.mark.parametrize("count,progress", [(1, True), (2, True), (2, False)])
 @pytest.mark.asyncio
-async def test_unmarked_steps_request_retry(
-    stores, manifest, baseline, tmp_path, count, progress, language, monkeypatch,
-):
+async def test_unmarked_steps_request_retry(stores, manifest, baseline, tmp_path, count, progress):
     from openjiuwen.core.foundation.tool.schema import ToolInfo
     from jiuwenswarm.agents.harness.common.rails import skill_authorization_rail as rail
 
-    monkeypatch.setattr(rail, "resolved_runtime_language", lambda: language)
     activate(stores[0], manifest)
     gate = rail.SkillAuthorizationRail(config_provider=lambda: baseline, grant_store=stores[0], permission_key="todo")
     gate.bind_session("session", tmp_path / "sessions")
@@ -964,3 +958,4 @@ async def test_unmarked_steps_request_retry(
             if rail.unscoped_call(tool_ctx):
                 await gate.before_tool_call(tool_ctx)
                 assert gate_handled(tool_ctx) and tool_ctx.extra["_skip_tool"]
+                assert "retry now with skill_step__read_file" in tool_ctx.inputs.tool_result
