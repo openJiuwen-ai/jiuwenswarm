@@ -60,6 +60,8 @@ export type RenderItem =
       message: Message;
       hideMeta: boolean;
       turnId: number;
+      /** A failed turn without a shown reply hosts its action slot under the error message. */
+      turnFeedback?: boolean;
     }
   | {
       type: 'toolGroup';
@@ -477,6 +479,9 @@ function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): Render
   let runningTurnAnchorKey: string | null = null;
   // 时间行插入点：本轮首条 assistant 内容之前（视觉上位于头像下第一行）。
   let turnContentStart = 0;
+  // Request ids of the replies shown in the current turn; the error message is
+  // its last item, so this set is complete once the error is reached.
+  let turnReplyRequestIds = new Set<string>();
   // 空窗轮（只有 user 消息、无任何活动）透传给下一轮的起点。
   // 先挂起，仅并入下一轮「设目标」消息开启的轮次（见 user 消息分支），其余轮次丢弃。
   let carriedStartMs = Number.POSITIVE_INFINITY;
@@ -569,6 +574,7 @@ function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): Render
       summaryAnchorKey = item.key;
       runningTurnAnchorKey = item.key;
       turnContentStart = out.length;
+      turnReplyRequestIds = new Set<string>();
       continue;
     }
     // slash 命令结果不属于上一轮 assistant 工作，也不应产生自己的「任务用时」。
@@ -595,6 +601,16 @@ function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): Render
       }
     } else if (item.type === 'message') {
       hasActivity = true;
+      if (item.message.role === 'assistant' && item.message.outputOrder?.requestId) {
+        turnReplyRequestIds.add(item.message.outputOrder.requestId);
+      } else if (
+        item.message.turnError &&
+        item.message.turnErrorRequestId &&
+        !turnReplyRequestIds.has(item.message.turnErrorRequestId)
+      ) {
+        // The reply row of this request is not shown, so its slot is mounted here instead.
+        item.turnFeedback = true;
+      }
       if (replyOutcome !== 'cancelled') {
         if (item.message.turnError) replyOutcome = 'error';
         else if (item.message.unansweredQuestion && !replyOutcome) replyOutcome = 'question';

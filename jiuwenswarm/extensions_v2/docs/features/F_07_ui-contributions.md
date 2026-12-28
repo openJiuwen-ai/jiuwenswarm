@@ -94,7 +94,7 @@ flowchart LR
 | `conversation.header.title.after` | `list` | 会话标题之后，横向排列；最多 2 个实例 |
 | `conversation.header.actions` | `list` | 会话头部操作区，横向排列；最多 3 个实例 |
 | `conversation.session.content.after` | `list` | 单轮回复内容之后、footer 之前，按 `instance_key=requestId` 归属；本轮收到首批带 `requestId` 的输出（思考、工具或正文）即挂载，思考/工具阶段显示在本轮末行下方，正文出现后显示在最后一条助手消息之后、footer 之前 |
-| `conversation.turn.footer.actions` | `list` | 单轮回复 meta 行，横向排列 |
+| `conversation.turn.footer.actions` | `list` | 单轮回复 meta 行，横向排列；出错且没有显示助手回复的一轮，改在该轮报错消息下方挂载，`instance_key` 仍是该轮的 `requestId` |
 | `message.assistant.meta` | `list` | 助手消息 meta 行，按 `instance_key=requestId` 对应单轮实例 |
 | `application.entry` | `single` | 应用范围的首次访问入口 |
 | `application.sidebar.footer` | `list` | 左侧图标栏底部的应用范围入口区；最多 3 个实例，每个实例最大宽度与侧栏一致、最大高度为 48px |

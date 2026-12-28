@@ -1106,6 +1106,8 @@ interface MessageItemProps {
   hideMeta?: boolean;
   contentAfterRequestId?: string;
   contentAfterOwnedExternally?: boolean;
+  /** Host the turn action slot under an error message whose turn shows no reply. */
+  errorTurnFooter?: boolean;
   disableCollapse?: boolean;
   enableAssistantAvatar?: boolean;
   /** Explicit session-frozen identity override for Team leader rendering. */
@@ -1123,6 +1125,7 @@ export const MessageItem = memo(function MessageItem({
   hideMeta = false,
   contentAfterRequestId,
   contentAfterOwnedExternally = false,
+  errorTurnFooter = false,
   disableCollapse = false,
   enableAssistantAvatar = false,
   teamLeaderIdentityOverride,
@@ -1663,14 +1666,20 @@ export const MessageItem = memo(function MessageItem({
 	     }
 
     return (
-      <>
-        <div className="flex justify-center my-4 animate-fade-in" data-testid="chat-panel-system-message-bubble">
-          <div className="px-4 py-2 rounded-full bg-secondary border border-border text-text-muted text-sm">
-            {content}
-          </div>
+      <div className="flex flex-col items-center my-4 animate-fade-in">
+        <div className="px-4 py-2 rounded-full bg-secondary border border-border text-text-muted text-sm" data-testid="chat-panel-system-message-bubble">
+          {content}
         </div>
         {contentAfterSlot}
-      </>
+        {errorTurnFooter && message.turnErrorRequestId ? (
+          <WebUIHost
+            slotId="conversation.turn.footer.actions"
+            sessionId={activeSessionId}
+            instanceKey={message.turnErrorRequestId}
+            layout="row"
+          />
+        ) : null}
+      </div>
     );
   }
 

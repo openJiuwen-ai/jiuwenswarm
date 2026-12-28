@@ -692,7 +692,7 @@ await ops.ui.render({ target: a, mode: 'clear' });        // 移除 A，释放�
 
 - `viewId` 必须是本包声明的视图，宿主据此确定槽位和作用域；`instanceKey` 由插件选定。同一包的两个视图可以使用相同的 `instanceKey`，它们是彼此独立的实例。在右侧面板位置，这样的两个实例是两个独立的页签，从右侧的加号列表按各自的标题打开。
 - 调用者的范围决定可以添加到哪里：所有视图都可向同包的应用槽位添加实例。草稿视图还可向当前草稿添加，会话视图还可向本会话添加。插件不能操作其他包或其他会话的实例。
-- 回复位置（`message.assistant.meta`、`conversation.turn.footer.actions`、`conversation.session.content.after`）的 `instanceKey` 必须是当前会话对应轮次的 `requestId`（其中 `conversation.session.content.after` 在本轮出现首批带 `requestId` 的思考、工具或助手输出时即可挂载）。设置位置（`application.settings`）的 `instanceKey` 必须是本包声明的设置项键。回复的编号不需要查询：回复位置的视图收到 `ui.ready` 时，`ops.page.instanceKey` 就是这个视图所在轮次的编号。
+- 回复位置（`message.assistant.meta`、`conversation.turn.footer.actions`、`conversation.session.content.after`）的 `instanceKey` 必须是当前会话对应轮次的 `requestId`（其中 `conversation.session.content.after` 在本轮出现首批带 `requestId` 的思考、工具或助手输出时即可挂载）。例外是 `conversation.turn.footer.actions`：一轮出错且没有显示助手回复时，网页端在这一轮的报错消息下方也挂载这个位置，`instanceKey` 同样是该轮的 `requestId`。设置位置（`application.settings`）的 `instanceKey` 必须是本包声明的设置项键。回复的编号不需要查询：回复位置的视图收到 `ui.ready` 时，`ops.page.instanceKey` 就是这个视图所在轮次的编号。
 - 不带 `target` 的请求作用于收到这次调用的实例。`target` 只表示画到哪个实例，不决定实例保留多久。`ops.page.viewId` 和 `ops.page.instanceKey` 给出这个实例的声明视图和键。
 - `visibleWhen: { key, default }` 让实例跟随客户端偏好，与 `Switch` 的 `preference` 使用同一份偏好。偏好关闭时实例收起并让出显示名额，实例和最新帧保留；重新打开后直接显示最新帧。
 - `clear` 只接受 `mode` 和可选的 `target`。带 `root`、`visibleWhen`、额外字段的 `target`，或使用字符串 `target` 的请求都会被拒绝，已有画面保持不变。
