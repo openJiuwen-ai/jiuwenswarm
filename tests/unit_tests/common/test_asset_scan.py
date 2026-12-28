@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import time
+import types
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -356,6 +357,29 @@ def test_config_defaults_off_outside_agentos_and_on_inside_agentos(monkeypatch):
     assert cfg.enabled is False and cfg.effective == "off"
 
 
+def test_scan_url_resolution_uses_env_or_asset_scan_section_only(monkeypatch):
+    monkeypatch.setattr("jiuwenswarm.common.agentos_runtime.is_agentos_runtime", lambda: True)
+    monkeypatch.setenv("JIUWENSWARM_ASSET_SCAN_MODE", "monitor")
+    monkeypatch.delenv("JIUWENSWARM_SKILLSCAN_URL", raising=False)
+    monkeypatch.delenv("JIUWENSWARM_SKILLSCAN_TOKEN", raising=False)
+    monkeypatch.setenv("SKILLSCAN_URL", "http://legacy-env.local")
+    monkeypatch.setenv("SKILLSCAN_TOKEN", "legacy-token")
+    fake_config = types.ModuleType("jiuwenswarm.common.config")
+    fake_config.get_config_raw = lambda: {"features": {"asset_scan": {"skillscan_url": "http://legacy-cfg.local"}}}
+    monkeypatch.setitem(sys.modules, "jiuwenswarm.common.config", fake_config)
+    cfg = mod.resolve_scan_config()
+    assert cfg.skillscan_url == "" and cfg.skillscan_token == ""
+    fake_config.get_config_raw = lambda: {
+        "asset_scan": {"skillscan_url": "http://cfg.local/", "skillscan_token": "cfg-token"}
+    }
+    cfg = mod.resolve_scan_config()
+    assert cfg.skillscan_url == "http://cfg.local/" and cfg.skillscan_token == "cfg-token"
+    monkeypatch.setenv("JIUWENSWARM_SKILLSCAN_URL", "http://env.local")
+    monkeypatch.setenv("JIUWENSWARM_SKILLSCAN_TOKEN", "env-token")
+    cfg = mod.resolve_scan_config()
+    assert cfg.skillscan_url == "http://env.local" and cfg.skillscan_token == "env-token"
+
+
 # ── Reconciler state machine ─────────────────────────────────────────────────
 
 
@@ -498,7 +522,7 @@ def test_unavailable_scanner_recorded_and_no_exception(tmp_path: Path):
     asset = _skill_asset(tmp_path)
     root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
     cfg = _cfg(skillscan_url="")
-    channel = SkillScanChannel(cli_probe=lambda: False)
+    channel = SkillScanChannel()
     svc = AssetScanService(
         ledger=ScanLedger(tmp_path / "ledger"),
         channel=channel,
@@ -574,7 +598,7 @@ def test_rest_channel_uploads_polls_and_maps_none_to_generic_observed(tmp_path: 
         )
 
     channel = SkillScanChannel(
-        http_transport=httpx.MockTransport(handler), cli_probe=lambda: False
+        http_transport=httpx.MockTransport(handler)
     )
     outcome = asyncio.run(channel.scan(asset, archive, _cfg(skillscan_url="http://scanner.local")))
     assert outcome.source == "rest"
@@ -594,7 +618,7 @@ def test_rest_package_endpoint_and_fatal_http_status(tmp_path: Path):
         seen_paths.append(request.url.path)
         return httpx.Response(413, json={"detail": "too large"})
 
-    channel = SkillScanChannel(http_transport=httpx.MockTransport(handler), cli_probe=lambda: False)
+    channel = SkillScanChannel(http_transport=httpx.MockTransport(handler))
     outcome = asyncio.run(channel.scan(asset, archive, _cfg(skillscan_url="http://scanner.local")))
     assert seen_paths == ["/package-scans"]
     assert outcome.source == "none"
@@ -610,7 +634,7 @@ def test_rest_connection_error_without_cli_is_unavailable(tmp_path: Path):
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused", request=request)
 
-    channel = SkillScanChannel(http_transport=httpx.MockTransport(handler), cli_probe=lambda: False)
+    channel = SkillScanChannel(http_transport=httpx.MockTransport(handler))
     outcome = asyncio.run(
         channel.scan(asset, _make_zip({"SKILL.md": b"x"}), _cfg(skillscan_url="http://scanner.local"))
     )
@@ -618,60 +642,6 @@ def test_rest_connection_error_without_cli_is_unavailable(tmp_path: Path):
     assert outcome.unavailable is True
     fields = classify_scan_outcome(asset, outcome, _cfg())
     assert fields["status"] == "unavailable"
-
-
-def test_cli_fallback_probe_sanitizes_env_and_parses_json(tmp_path: Path, monkeypatch):
-    asset = _skill_asset(tmp_path)
-    marker = tmp_path / "marker.json"
-    script = tmp_path / "fake_cli.py"
-    script.write_text(
-        "import json, os, sys\n"
-        f"MARKER = {str(marker)!r}\n"
-        "if '--version' in sys.argv:\n"
-        "    print('fake 0.1'); raise SystemExit(0)\n"
-        "leaked = any(k in os.environ for k in ('JIUWENSWARM_SKILLSCAN_TOKEN', 'API_KEY', 'OPENAI_API_KEY'))\n"
-        "print(json.dumps({'status': 'completed', 'overall_risk_level': 'critical' if leaked else 'none',"
-        " 'risks': ([{'rule_id': 'LEAK', 'severity': 'critical'}] if leaked else []),"
-        " 'args': sys.argv[1:3]}))\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("JIUWENSWARM_SKILLSCAN_TOKEN", "supersecret")
-    monkeypatch.setenv("API_KEY", "plainsecret")
-    channel = SkillScanChannel(
-        cli_probe=lambda: True,
-        cli_command=[sys.executable, str(script)],
-    )
-    outcome = asyncio.run(channel.scan(asset, _make_zip({"SKILL.md": b"x"}), _cfg(skillscan_url="")))
-    assert outcome.source == "cli"
-    assert outcome.payload["overall_risk_level"] == "none"
-    assert outcome.payload["args"][0] == "skill"
-
-
-def test_rest_failure_falls_back_to_cli_when_available(tmp_path: Path):
-    asset = _skill_asset(tmp_path)
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(503, json={"detail": "down"})
-
-    script = tmp_path / "fake_cli.py"
-    script.write_text(
-        "import json, sys\n"
-        "if '--version' in sys.argv: print('v'); raise SystemExit(0)\n"
-        "print(json.dumps({'status':'completed','overall_risk_level':'low',"
-        "'risks':[{'rule_id':'L','severity':'low'}]}))\n",
-        encoding="utf-8",
-    )
-    channel = SkillScanChannel(
-        http_transport=httpx.MockTransport(handler),
-        cli_probe=lambda: True,
-        cli_command=[sys.executable, str(script)],
-    )
-    outcome = asyncio.run(
-        channel.scan(asset, _make_zip({"SKILL.md": b"x"}), _cfg(skillscan_url="http://scanner.local"))
-    )
-    assert outcome.source == "cli"
-    fields = classify_scan_outcome(asset, outcome, _cfg())
-    assert fields["status"] == "finding_present"
 
 
 # ── Publish artifact scanning ────────────────────────────────────────────────
@@ -718,7 +688,7 @@ def _clean_payload(scan_id: str = "scan-clean") -> dict:
     }
 
 
-def test_rest_and_cli_real_contract_clean_skill_is_passed(tmp_path: Path):
+def test_rest_real_contract_clean_skill_is_passed(tmp_path: Path):
     asset = _skill_asset(tmp_path)
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -726,27 +696,11 @@ def test_rest_and_cli_real_contract_clean_skill_is_passed(tmp_path: Path):
             return httpx.Response(202, json={"scan_id": "scan-real", "status": "running"})
         return httpx.Response(200, json=_clean_payload("scan-real"))
 
-    channel = SkillScanChannel(http_transport=httpx.MockTransport(handler), cli_probe=lambda: False)
+    channel = SkillScanChannel(http_transport=httpx.MockTransport(handler))
     outcome = asyncio.run(channel.scan(asset, _make_zip({"SKILL.md": b"x"}), _cfg(skillscan_url="http://scanner.local")))
     fields = classify_scan_outcome(asset, outcome, _cfg())
     assert fields["status"] == "passed"
     assert fields["flow_used"] == "skill_v1_clean_flow"
-
-    script = tmp_path / "clean_cli.py"
-    script.write_text(
-        "import json, sys\n"
-        "if '--version' in sys.argv: print('v'); raise SystemExit(0)\n"
-        "print(json.dumps({'scan_id':'cli-real','status':'completed','overall_risk_level':'none',"
-        "'risks':[],'audit_log':[{'stage':'regex_txt','level':'info','message':'ok'}],"
-        "'flow_used':'skill_cli_clean'}))\n",
-        encoding="utf-8",
-    )
-    cli_channel = SkillScanChannel(cli_probe=lambda: True, cli_command=[sys.executable, str(script)])
-    cli_outcome = asyncio.run(cli_channel.scan(asset, _make_zip({"SKILL.md": b"x"}), _cfg(skillscan_url="")))
-    cli_fields = classify_scan_outcome(asset, cli_outcome, _cfg())
-    assert cli_outcome.source == "cli"
-    assert cli_fields["status"] == "passed"
-    assert cli_fields["flow_used"] == "skill_cli_clean"
 
     package = _mcp_asset(tmp_path)
     pkg_outcome = asyncio.run(channel.scan(package, _make_zip({"manifest.json": b"{}"}), _cfg(skillscan_url="http://scanner.local")))
@@ -947,7 +901,7 @@ def test_degraded_and_unavailable_scans_are_retried(tmp_path: Path):
 
     unavailable_svc = AssetScanService(
         ledger=ScanLedger(tmp_path / "unavail"),
-        channel=SkillScanChannel(cli_probe=lambda: False),
+        channel=SkillScanChannel(),
         roots_provider=lambda: [RootSpec("agent_skills", asset.path.parent, "skill_dirs")],
         config_resolver=lambda: _cfg(retry_base_seconds=0.0, retry_max_attempts=3),
     )
@@ -1135,60 +1089,6 @@ def test_project_roots_include_registered_project_dirs(tmp_path: Path, monkeypat
     assert any(root.root_id.startswith("project_skills:project:p-test:1:") for root in roots)
 
 
-def test_cli_timeout_terminates_and_reaps_child_and_probe_timeout(tmp_path: Path):
-    asset = _skill_asset(tmp_path)
-    pid_file = tmp_path / "cli_scan.pid"
-    script = tmp_path / "hang_cli.py"
-    script.write_text(
-        "import os, sys, time\n"
-        "if '--version' in sys.argv:\n"
-        f"    open({str(tmp_path / 'probe.pid')!r}, 'w').write(str(os.getpid()))\n"
-        "    time.sleep(30)\n"
-        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
-        "time.sleep(30)\n",
-        encoding="utf-8",
-    )
-    channel = SkillScanChannel(
-        cli_probe=lambda: True,
-        cli_command=[sys.executable, str(script)],
-        cli_probe_timeout=0.2,
-    )
-    outcome = asyncio.run(channel.scan(asset, _make_zip({"SKILL.md": b"x"}), _cfg(skillscan_url="", timeout_seconds=0.25)))
-    assert outcome.source == "none"
-    assert outcome.error and "cli_timeout" in outcome.error
-    pid = int(pid_file.read_text(encoding="utf-8"))
-    deadline = time.monotonic() + 2.0
-    alive = True
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            alive = False
-            break
-        time.sleep(0.05)
-    assert not alive, "scanner child process survived CLI timeout"
-
-    # Probe timeout also reaps the hanging --version child.
-    probe_channel = SkillScanChannel(
-        cli_command=[sys.executable, str(script)],
-        cli_probe_timeout=0.2,
-    )
-    assert asyncio.run(probe_channel.probe_cli()) is None
-    probe_pid_path = tmp_path / "probe.pid"
-    if probe_pid_path.exists():
-        probe_pid = int(probe_pid_path.read_text(encoding="utf-8"))
-        deadline = time.monotonic() + 2.0
-        alive = True
-        while time.monotonic() < deadline:
-            try:
-                os.kill(probe_pid, 0)
-            except ProcessLookupError:
-                alive = False
-                break
-            time.sleep(0.05)
-        assert not alive, "probe child process survived --version timeout"
-
-
 def test_crash_residual_snapshots_cleaned_on_startup(tmp_path: Path):
     asset = _skill_asset(tmp_path)
     root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
@@ -1367,23 +1267,6 @@ def test_any_stage_warning_is_fail_closed_degraded(tmp_path: Path):
         assert fields["status"] == "degraded" and fields["coverage_level"] == "partial"
 
 
-def test_cli_without_audit_log_is_capped_and_warning_with_findings_degrades_coverage(tmp_path: Path):
-    asset = _skill_asset(tmp_path)
-    payload = {"status": "completed", "overall_risk_level": "none", "risks": []}
-    fields = classify_scan_outcome(asset, ScannerOutcome(source="cli", payload=payload), _cfg())
-    assert fields["status"] == "generic_observed"
-    assert fields["scan_reason"] == "cli_missing_audit_log"
-    assert fields["coverage_level"] == "partial"
-    warning_payload = {
-        "status": "completed",
-        "overall_risk_level": "medium",
-        "risks": [{"rule_id": "R", "severity": "medium"}],
-        "audit_log": [{"event_type": "stage_warning", "stage_name": "semgrep", "payload": {"warning": "opengrep error"}}],
-    }
-    found = classify_scan_outcome(asset, ScannerOutcome(source="rest", payload=warning_payload), _cfg())
-    assert found["status"] == "finding_present" and found["coverage_level"] == "partial"
-
-
 
 
 
@@ -1395,7 +1278,7 @@ def test_unavailable_scanner_short_circuits_without_building_zip_and_resets_on_c
     root = RootSpec("agent_skills", asset.path.parent, "skill_dirs")
     zip_calls: list[int] = []
     monkeypatch.setattr(mod, "build_scan_zip_from_dir", lambda *a, **k: zip_calls.append(1) or b"zip")
-    channel = SkillScanChannel(cli_probe=lambda: False)
+    channel = SkillScanChannel()
     svc = AssetScanService(
         ledger=ScanLedger(tmp_path / "ledger"),
         channel=channel,
@@ -1459,51 +1342,6 @@ def test_max_inflight_config_env_and_queue_drains_beyond_cap(tmp_path: Path, mon
     assert active["peak"] <= 2
 
 
-def test_cli_timeout_kills_process_group_grandchild(tmp_path: Path):
-    asset = _skill_asset(tmp_path)
-    pid_file = tmp_path / "cli_pid.txt"
-    grand_pid_file = tmp_path / "grand_pid.txt"
-    script = tmp_path / "hang_tree.py"
-    script.write_text(
-        "import os, subprocess, sys, time\n"
-        "if '--version' in sys.argv:\n"
-        "    raise SystemExit(0)\n"
-        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
-        f"open({str(grand_pid_file)!r}, 'w').write(str(child.pid))\n"
-        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
-        "time.sleep(30)\n",
-        encoding="utf-8",
-    )
-    channel = SkillScanChannel(cli_probe=lambda: True, cli_command=[sys.executable, str(script)])
-    outcome = asyncio.run(channel.scan(asset, _make_zip({"SKILL.md": b"x"}), _cfg(skillscan_url="", timeout_seconds=0.4)))
-    assert outcome.source == "none" and outcome.error and "cli_timeout" in outcome.error
-    pids = [int(pid_file.read_text()), int(grand_pid_file.read_text())]
-    deadline = time.monotonic() + 3.0
-    alive = set(pids)
-    while time.monotonic() < deadline and alive:
-        for pid in list(alive):
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                alive.discard(pid)
-            else:
-                # A zombie is already dead; check /proc state when available.
-                try:
-                    stat = Path(f"/proc/{pid}/stat").read_text()
-                    if ") Z " in stat:
-                        alive.discard(pid)
-                except OSError:
-                    alive.discard(pid)
-        if alive:
-            time.sleep(0.05)
-    for pid in alive:
-        try:
-            os.kill(pid, 9)
-        except OSError:
-            pass
-    assert not alive, f"descendant processes survived CLI timeout: {alive}"
-
-
 def test_nested_dependency_limit_is_actionable_and_not_retried(tmp_path: Path):
     root = RootSpec("agent_skills", tmp_path / "skills", "skill_dirs")
     (tmp_path / "skills").mkdir()
@@ -1551,7 +1389,7 @@ def test_unavailable_retry_exhausted_resets_after_process_restart(tmp_path: Path
     cfg = _cfg(retry_base_seconds=0.0, retry_max_attempts=1, retry_unavailable_base_seconds=60.0)
     first = AssetScanService(
         ledger=ScanLedger(tmp_path / "ledger"),
-        channel=SkillScanChannel(cli_probe=lambda: False),
+        channel=SkillScanChannel(),
         roots_provider=lambda: [root],
         config_resolver=lambda: cfg,
     )
@@ -1570,7 +1408,7 @@ def test_unavailable_retry_exhausted_resets_after_process_restart(tmp_path: Path
     # A restarted service (new boot id) gets one fresh retry chance.
     second = AssetScanService(
         ledger=ScanLedger(tmp_path / "ledger"),
-        channel=SkillScanChannel(cli_probe=lambda: True, cli_command=[sys.executable, "-c", "import sys"]),
+        channel=SkillScanChannel(),
         roots_provider=lambda: [root],
         config_resolver=lambda: _cfg(retry_base_seconds=0.0, retry_max_attempts=1),
         scanner=lambda *_a: _clean_payload("after-restart"),
@@ -1617,55 +1455,6 @@ def test_prepared_snapshots_are_removed_when_ledger_apply_fails(tmp_path: Path):
 
 
 
-
-
-def test_cli_timeout_kills_sigterm_ignoring_grandchild(tmp_path: Path):
-    asset = _skill_asset(tmp_path)
-    grand_pid_file = tmp_path / "grand_ignore_pid.txt"
-    script = tmp_path / "leader_hang.py"
-    script.write_text(
-        "import subprocess, sys, time\n"
-        "if '--version' in sys.argv:\n"
-        "    raise SystemExit(0)\n"
-        "code = \"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); \"\n"
-        f"code += \"open({str(grand_pid_file)!r}, 'w').write(str(__import__('os').getpid())); time.sleep(30)\"\n"
-        "subprocess.Popen([sys.executable, '-c', code])\n"
-        "time.sleep(30)\n",
-        encoding="utf-8",
-    )
-    channel = SkillScanChannel(cli_probe=lambda: True, cli_command=[sys.executable, str(script)])
-    outcome = asyncio.run(channel.scan(asset, _make_zip({"SKILL.md": b"x"}), _cfg(skillscan_url="", timeout_seconds=0.4)))
-    assert outcome.source == "none" and outcome.error and "cli_timeout" in outcome.error
-    deadline = time.monotonic() + 3.0
-    grand_pid = None
-    while time.monotonic() < deadline:
-        if grand_pid_file.exists() and grand_pid_file.read_text().strip():
-            grand_pid = int(grand_pid_file.read_text().strip())
-            break
-        time.sleep(0.05)
-    assert grand_pid is not None
-    alive = True
-    while time.monotonic() < deadline:
-        try:
-            os.kill(grand_pid, 0)
-        except ProcessLookupError:
-            alive = False
-            break
-        try:
-            stat_text = Path(f"/proc/{grand_pid}/stat").read_text()
-            if ") Z " in stat_text:
-                alive = False
-                break
-        except OSError:
-            alive = False
-            break
-        time.sleep(0.05)
-    if alive:
-        try:
-            os.kill(grand_pid, 9)
-        except OSError:
-            pass
-    assert not alive, "SIGTERM-ignoring grandchild survived CLI timeout"
 
 
 def test_hash_failed_exhausted_reprobes_after_interval_in_same_process(tmp_path: Path, monkeypatch):
@@ -1744,56 +1533,6 @@ def test_flush_failure_keeps_batch_and_persists_later(tmp_path: Path):
 
 
 
-
-
-def test_cli_timeout_kills_grandchild_after_leader_exits(tmp_path: Path):
-    asset = _skill_asset(tmp_path)
-    grand_pid_file = tmp_path / "leader_exited_grand_pid.txt"
-    script = tmp_path / "leader_exits.py"
-    script.write_text(
-        "import subprocess, sys, time\n"
-        "if '--version' in sys.argv:\n"
-        "    raise SystemExit(0)\n"
-        "code = \"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); \"\n"
-        f"code += \"open({str(grand_pid_file)!r}, 'w').write(str(__import__('os').getpid())); time.sleep(30)\"\n"
-        "subprocess.Popen([sys.executable, '-c', code])\n"
-        "time.sleep(0.1)\n"
-        "raise SystemExit(0)\n",
-        encoding="utf-8",
-    )
-    channel = SkillScanChannel(cli_probe=lambda: True, cli_command=[sys.executable, str(script)])
-    outcome = asyncio.run(channel.scan(asset, _make_zip({"SKILL.md": b"x"}), _cfg(skillscan_url="", timeout_seconds=0.6)))
-    assert outcome.source == "none" and outcome.error and "cli_timeout" in outcome.error
-    deadline = time.monotonic() + 3.0
-    grand_pid = None
-    while time.monotonic() < deadline:
-        if grand_pid_file.exists() and grand_pid_file.read_text().strip():
-            grand_pid = int(grand_pid_file.read_text().strip())
-            break
-        time.sleep(0.05)
-    assert grand_pid is not None
-    alive = True
-    while time.monotonic() < deadline:
-        try:
-            os.kill(grand_pid, 0)
-        except ProcessLookupError:
-            alive = False
-            break
-        try:
-            stat_text = Path(f"/proc/{grand_pid}/stat").read_text()
-            if ") Z " in stat_text:
-                alive = False
-                break
-        except OSError:
-            alive = False
-            break
-        time.sleep(0.05)
-    if alive:
-        try:
-            os.kill(grand_pid, 9)
-        except OSError:
-            pass
-    assert not alive, "grandchild survived after leader exited and CLI timed out"
 
 
 
