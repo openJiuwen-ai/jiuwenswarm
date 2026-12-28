@@ -7306,10 +7306,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
       }),
       webClient.on('chat.usage_summary', ({ payload }) => {
-        console.log('[usage_summary] received:', payload);
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) {
-          console.log('[usage_summary] filtered by session check');
           return;
         }
         if (payload.session_usage) {
@@ -7317,7 +7315,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         const usage = payload.usage as UsageSummary | undefined;
         if (!usage) {
-          console.log('[usage_summary] no usage field in payload');
           return;
         }
         const runtime = useChatStore.getState().getRuntime(sessionId);
@@ -7332,7 +7329,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             }
           }
         }
-        console.log('[usage_summary] targetId:', targetId, 'usage:', usage);
         if (targetId) {
           useChatStore.getState().setUsageSummary(sessionId, targetId, usage);
         }
