@@ -49,8 +49,10 @@ USER Handler 调用 `next_handler(event)` 后，继续执行其余匹配的 USER
 {"completed": true}
 ```
 
-回执不控制 Worker 就绪状态。直接返回回执可能跳过后续 Handler。整条链共享 3 秒异步超时，失败或超时不重试，Worker 停机时取消未完成的任务。
+回执不控制 Worker 就绪状态。直接返回回执可能跳过后续 Handler。平台不为通知链设置统一超时，通知失败不重试，Worker 停机时取消未完成的任务。
 
 ## 并发边界
 
 首条请求可能早于通知完成。需要在插件首次参与输入前准备的资源可用 `session.start`，或在实际使用时等待就绪。同步阻塞操作仍会占用 Worker 的事件循环。
+
+如果一个 Handler 在调用 `next_handler(event)` 前一直等待，后续 Handler 也会等待。需要限时的插件可以在 USER Handler 中单独为自己的初始化设置超时，处理超时后再调用 `next_handler(event)`。将该调用放在超时范围之外，避免取消其他插件的处理。

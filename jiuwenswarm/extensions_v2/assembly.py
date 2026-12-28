@@ -301,11 +301,7 @@ async def notify_server_start() -> None:
     bus = get_extension_bus()
     if bus is None:
         return
-    try:
-        async with asyncio.timeout(3):
-            await bus.trigger(Event(SERVER_START, ServerStartInput()))
-    except TimeoutError:
-        logger.warning("[ExtensionsV2] server.start notification timed out")
+    await bus.trigger(Event(SERVER_START, ServerStartInput()))
 
 
 def get_webui_runtime() -> WebUIRuntime | None:

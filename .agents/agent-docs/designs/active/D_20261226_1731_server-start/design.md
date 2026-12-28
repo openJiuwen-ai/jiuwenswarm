@@ -10,7 +10,7 @@ author: 刘瑜
 author_email: liuyu524@huawei.com
 reviewers: []
 created: 2026-12-26
-updated: 2026-12-26
+updated: 2026-12-28
 domain: core
 modules: [extension-runtime, worker-dispatch]
 files:
@@ -31,7 +31,7 @@ related: []
 
 IPC 开始监听时插件还未激活。等扩展装配结束、调度器首次完成 `mark_ready()` 后，由 Worker 托管后台任务，向现有总线发送一次 `server.start`。沿用插件注册方式，不提供主动触发的 Ops。
 
-通知不阻塞准入，插件不能假定自己先于第一条请求执行完毕。整条通知链共享三秒异步超时，正常退出时随 Worker 的后台任务取消。插件需要为阻塞操作自行安排线程。
+通知不阻塞准入，插件不能假定自己先于第一条请求执行完毕。平台不为整条通知链设置超时。插件可按需限制自身初始化的耗时，避免占用其他插件的执行时间。Worker 正常退出时取消尚未完成的通知任务。
 
 ## 验收
 
