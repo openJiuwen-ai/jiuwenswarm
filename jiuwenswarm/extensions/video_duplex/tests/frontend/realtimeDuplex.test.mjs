@@ -601,7 +601,7 @@ test('legacy tools reject malformed JSON without requesting a replacement call',
 });
 
 for (const [name, transcript, parameters, outcomes] of [
-  ['jiuwen_delegate', 'prepare slides', {task:'prepare slides'}, ['corrected','invalid','silent','sibling','interrupted','source-cancelled','changed-target']],
+  ['jiuwen_delegate', 'prepare slides', {task:'prepare slides'}, ['corrected','invalid','silent','double-invalid','before-retry','during-retry','sibling','interrupted','source-cancelled','changed-target']],
   ['jiuwen_queue_manage', 'move the introduction first', {instruction:'move the introduction first'}, ['corrected','switched','invalid','changed-target','cancelled','rejected','preempted']],
   ['jiuwen_form_answer', 'two people', {answers:['two people']}, ['corrected','closed']],
   ['jiuwen_task_answer', 'Allow once', {answers:['Allow once']}, ['corrected','escalated','wrong-card']],
@@ -645,6 +645,15 @@ for (const [name, transcript, parameters, outcomes] of [
       assert.equal(session.correction.input, 'next');
       return;
     }
+    if (outcome === 'double-invalid') {
+      call('first', 'also-bad', '{');
+      end('first');
+      assert.deepEqual(sent.map(e => e.item.call_id), ['bad', 'also-bad']);
+      assert.ok(sent.every(e => JSON.parse(e.item.output).retryable === false));
+      assert.equal(errors.length, 2);
+      assert.equal(functionCalls.length, 0);
+      return;
+    }
     if(outcome==='sibling') call('first','ok',valid);
     if(outcome==='interrupted') session.interruptResponse('next',256,1000,80);
     end('first');
@@ -674,6 +683,29 @@ for (const [name, transcript, parameters, outcomes] of [
       assert.notEqual(session.correction?.replyId, 'notice');
       assert.equal(functionCalls.length, 0);
       end('notice');
+      return;
+    }
+    if (outcome === 'before-retry' || outcome === 'during-retry') {
+      if (outcome === 'during-retry') start('retry');
+      session.handleEvent({kind:'transcript_started', inputId:'next'});
+      session.handleEvent({kind:'transcript_completed', inputId:'next', text:'next task'});
+      if (outcome === 'before-retry') start('retry');
+      if (outcome === 'before-retry') call('retry', 'stale-invalid', '{');
+      call('retry', 'stale', valid);
+      if (outcome === 'during-retry') call('retry', 'stale-invalid', '{');
+      end('retry');
+      assert.equal(functionCalls.length, 0);
+      assert.equal(count(), 1);
+      for (const id of ['stale', 'stale-invalid']) {
+        const output = sent.find(e => e.item?.call_id === id)?.item.output;
+        assert.ok(output, id);
+        assert.equal(JSON.parse(output).retryable, false);
+      }
+      assert.equal(errors.length, 0);
+      start('fresh');
+      call('fresh', 'new-call', '{"task":"next task"}');
+      assert.equal(functionCalls.length, 1);
+      assert.equal(functionCalls[0].callId, 'new-call');
       return;
     }
     start('retry');

@@ -157,7 +157,7 @@ export class RealtimeDuplexSession {
   private inputEpoch = 0;
   private toolAttempts = 0;
   private correction?: { name: string; card: Record<string, unknown> | null; source: string; input: string; callId: string; detail: string; reason: string;
-    phase: 'pending' | 'requested' | 'finished'; replyId?: string };
+    phase: 'pending' | 'requested' | 'finished'; replyId?: string; superseded?: boolean };
   private toolFailures = new Map<string, number>();
   private toolCalls = new Map<string, { epoch: number; signature: string; target: string; responseId?: string }>();
   private rejectedToolCalls = new Set<string>();
@@ -431,6 +431,7 @@ export class RealtimeDuplexSession {
     this.inputTexts.clear();
     this.pendingInputToolCalls.clear();
     this.toolCalls.clear();
+    this.correction = undefined;
     this.resetToolBudget();
     this.activeUserTurnId = null;
     this.userSpeechMs = 0;
@@ -708,7 +709,9 @@ export class RealtimeDuplexSession {
     this.cardAnswers.clear();
     this.cardAnswerKeys.clear();
     this.toolAttempts = 0;
-    this.correction = undefined;
+    // The retry may not have a response ID yet. Keep its guard until the reply ends.
+    if (this.correction?.phase === 'requested') this.correction.superseded = true;
+    else this.correction = undefined;
     this.toolFailures.clear();
     this.rejectedToolCalls.clear();
   }
@@ -784,12 +787,19 @@ export class RealtimeDuplexSession {
       this.correction = { name, card, source: responseId, input, callId, detail, reason, phase: 'pending' };
       return;
     }
-    if (this.correction?.callId === callId) return;
-    if (this.correction && (this.correction.phase === 'requested' || this.correction.source === responseId)) {
-      this.correction.phase = 'finished';
+    const fix = this.correction;
+    if (fix?.callId === callId) return;
+    if (fix && !fix.superseded && (fix.phase === 'requested' || fix.source === responseId)) {
+      const pending = fix.phase === 'pending';
+      fix.phase = 'finished';
+      if (pending) this.rejectInvalidCall(fix.callId, fix.reason, fix.detail, fix.source);
     }
+    this.rejectInvalidCall(callId, reason, fix?.superseded ? '' : detail, responseId);
+  }
+
+  private rejectInvalidCall(callId: string, reason: string, detail: string, responseId: string | null): void {
     if (callId) this.sendToolOutput(callId, { state: 'rejected', retryable: false, error: reason });
-    this.reportError(detail, 'task', 'execute_task', undefined, responseId || undefined);
+    if (detail) this.reportError(detail, 'task', 'execute_task', undefined, responseId || undefined);
   }
 
   private finishCorrection(responseId: string, status: string): void {
@@ -797,6 +807,10 @@ export class RealtimeDuplexSession {
     if (!fix || fix.phase === 'finished') return;
     if (fix.phase === 'requested') {
       if (responseId === fix.source || (fix.replyId && responseId !== fix.replyId)) return;
+      if (fix.superseded) {
+        this.correction = undefined;
+        return;
+      }
       fix.phase = 'finished';
       if (!this.toolAttempts && status === 'completed') this.reportError(fix.detail, 'task', 'execute_task');
       return;
@@ -1169,7 +1183,7 @@ export class RealtimeDuplexSession {
         if (fix) {
           const lateSource = fix.phase !== 'pending' && eventResponseId === fix.source;
           const correcting = fix.phase === 'requested' || (fix.replyId && eventResponseId === fix.replyId);
-          const allowed = fix.phase === 'requested' && eventResponseId === fix.replyId
+          const allowed = fix.phase === 'requested' && !fix.superseded && eventResponseId === fix.replyId
             && !this.toolAttempts && this.matchesCorrection(functionCall)
             && this.latestInputId === fix.input && !this.providerSpeechActive && !this.userActivityActive;
           if (lateSource || functionCall.callId === fix.callId || (correcting && !allowed)) {
