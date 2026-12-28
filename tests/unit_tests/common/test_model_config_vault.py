@@ -392,7 +392,7 @@ def test_cli_error_is_structured_and_secret_free(tmp_path, monkeypatch, capfd) -
     }
     monkeypatch.setattr(
         "sys.stdin",
-        type("In", (), {"buffer": __import__("io").BytesIO(json.dumps(request).encode())})(),
+        type("In", (), {"buffer": io.BytesIO(json.dumps(request).encode())})(),
     )
     rc = sg.main(
         [
@@ -514,9 +514,10 @@ def test_explicit_vault_dir_does_not_touch_env_or_global_cache(tmp_path, monkeyp
     assert result["ok"] is True
     assert "JIUWENSWARM_SECURITY_GATEWAY_ENABLED" not in os.environ
     assert "JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR" not in os.environ
-    assert sg._VAULT is None
-    assert sg._VAULT_DIR == ""
-    with sg._open_vault_at(tmp_path / "vault") as vault:
+    state = sg.vault_state_for_tests()
+    assert state["handle"] is None
+    assert state["dir"] == ""
+    with sg.open_vault_at(tmp_path / "vault") as vault:
         assert (
             sg.get_secret(
                 _ref("mdl_a"),
@@ -563,12 +564,13 @@ def test_concurrent_different_vault_dirs_stay_isolated(tmp_path) -> None:
         thread.join(timeout=15)
     assert not errors
     assert results["a"]["ok"] is True and results["b"]["ok"] is True
-    assert sg._VAULT is None and sg._VAULT_DIR == ""
-    with sg._open_vault_at(tmp_path / "vault_a") as vault_a:
+    state = sg.vault_state_for_tests()
+    assert state["handle"] is None and state["dir"] == ""
+    with sg.open_vault_at(tmp_path / "vault_a") as vault_a:
         assert sg.get_secret(_ref("mdl_a"), vault=vault_a) == "sk-a"
         with pytest.raises(sg.SecretNotFoundError):
             sg.get_secret(_ref("mdl_b"), vault=vault_a)
-    with sg._open_vault_at(tmp_path / "vault_b") as vault_b:
+    with sg.open_vault_at(tmp_path / "vault_b") as vault_b:
         assert sg.get_secret(_ref("mdl_b"), vault=vault_b) == "sk-b"
 
 
@@ -769,7 +771,7 @@ def test_explicit_vault_keeps_other_directory_global_handle_open(tmp_path) -> No
         "sk-global",
         meta={"model_id": "mdl_global", "api_base_hash": sg.api_base_hash("http://g/v1")},
     )
-    global_handle = sg._VAULT
+    global_handle = sg.vault_state_for_tests()["handle"]
     assert global_handle is not None
     other_config = tmp_path / "other" / "config" / "config.yaml"
     other_config.parent.mkdir(parents=True)
@@ -785,7 +787,7 @@ def test_explicit_vault_keeps_other_directory_global_handle_open(tmp_path) -> No
         vault_dir=tmp_path / "other" / "vault",
     )
     assert result["ok"] is True
-    assert sg._VAULT is global_handle
+    assert sg.vault_state_for_tests()["handle"] is global_handle
     assert (
         sg.get_secret(
             global_ref,
@@ -813,22 +815,24 @@ def test_pinned_cached_handle_survives_global_directory_switch(
             "api_base_hash": sg.api_base_hash("http://pin/v1"),
         },
     )
-    old_handle = sg._VAULT
+    old_handle = sg.vault_state_for_tests()["handle"]
     assert old_handle is not None
-    with sg._open_vault_at(tmp_path / "vault") as pinned:
+    with sg.open_vault_at(tmp_path / "vault") as pinned:
         assert pinned is old_handle
-        assert sg._VAULT_PINS[id(pinned)] == 1
+        assert sg.vault_state_for_tests()["pins"][id(pinned)] == 1
         monkeypatch.setenv(
             "JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", str(tmp_path / "vault2")
         )
-        new_handle = sg._open_vault(force=True)
+        new_handle = sg.open_vault(force=True)
         assert new_handle is not None and new_handle is not pinned
-        assert sg._VAULT is new_handle
-        assert id(pinned) in sg._VAULT_RETIRED
+        state = sg.vault_state_for_tests()
+        assert state["handle"] is new_handle
+        assert id(pinned) in state["retired"]
         assert sg.get_secret(reference, vault=pinned) == "sk-pin"
         assert (
-            sg._secret_reference_meta(reference, vault=pinned).get("model_id")
+            sg.secret_reference_meta(reference, vault=pinned).get("model_id")
             == "mdl_pin"
         )
-    assert id(pinned) not in sg._VAULT_RETIRED
-    assert sg._VAULT_PINS == {}
+    state = sg.vault_state_for_tests()
+    assert id(pinned) not in state["retired"]
+    assert state["pins"] == {}
