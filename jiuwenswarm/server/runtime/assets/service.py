@@ -253,6 +253,9 @@ def _normalize_export_alias_params(kind: str, params: Any) -> dict[str, Any]:
 
     别名已锁定 kind，入参里的 ``kind`` 若与别名不一致则拒绝；``id`` 是包管理
     目录 RPC 的惯用键，兼容为统一契约的 ``local_id``。
+
+    ``kind: null``（显式传 null）等同未传：客户端把可选字段无脑序列化时会带
+    出 null，按缺省处理不拒绝；只有显式传了**不同**的 kind 才报 mismatch。
     """
     if not isinstance(params, dict):
         raise ValueError(f"kind={kind} export params must be an object")
