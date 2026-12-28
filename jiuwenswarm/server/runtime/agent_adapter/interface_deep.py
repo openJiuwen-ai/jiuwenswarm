@@ -27330,12 +27330,10 @@ class JiuWenSwarmDeepAdapter:
             name in by_name for name in MULTIMODAL_TOOL_GROUPS["generate_video tools"]
         )
         self._visual_gen_tool_registered = "generate_visual" in by_name
-        self._shared_generation_tools = [
-            by_name[name]
-            for group in ("generate_video tools", "generate_visual tool")
-            for name in MULTIMODAL_TOOL_GROUPS[group]
-            if name in by_name
-        ]
+        generation_names = (
+            MULTIMODAL_TOOL_GROUPS["generate_video tools"] + MULTIMODAL_TOOL_GROUPS["generate_visual tool"]
+        )
+        self._shared_generation_tools = [by_name[name] for name in generation_names if name in by_name]
 
     async def _sync_tool_retrieval_prompt_rail_for_runtime(
         self,
