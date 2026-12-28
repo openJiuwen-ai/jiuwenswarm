@@ -14,6 +14,7 @@ from openjiuwen.agent_teams.rails.team_tool_rail import declare_team_tool_direct
 from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.schema.deep_agent_spec import BuiltinToolSpec, RailSpec
 
+from jiuwenswarm.agents.swarm.group_turn import ToolBinding
 from jiuwenswarm.server.runtime.group_execution import GroupExecutions
 from jiuwenswarm.server.runtime.group_service import GroupError, read_group
 
@@ -21,12 +22,13 @@ START_TASK = "swarm.group_start_task"
 TASK_POLICY = "swarm.group_task_policy"
 _CONTROL_EPOCH = "swarm_group_control_epoch"
 # Bind the validated round only for the duration of the tool call.
-_ROUND: ContextVar[tuple[str, str, int] | None] = ContextVar("swarm_group_round", default=None)
+_ROUND: ContextVar[ToolBinding[tuple[str, str, int]] | None] = ContextVar("swarm_group_round", default=None)
 _ROUND_TOKEN = "swarm_group_round_token"
 
 
 def _invocation_epoch(session_id: str, execution_id: str) -> int:
-    snapshot = _ROUND.get()
+    binding = _ROUND.get()
+    snapshot = binding.value if binding is not None else None
     if snapshot is None or snapshot[:2] != (session_id, execution_id):
         return 0
     return snapshot[2]
@@ -690,7 +692,8 @@ class GroupTaskPolicyRail(DeepAgentRail):
                 if active.get("control_epoch", 0) != epoch:
                     _reject_tool(ctx, "This execution has moved to another round. Do not publish the previous result.")
                 elif epoch:
-                    ctx.extra[_ROUND_TOKEN] = _ROUND.set((self.context.session_id, active["execution_id"], epoch))
+                    snapshot = (self.context.session_id, active["execution_id"], epoch)
+                    ctx.extra[_ROUND_TOKEN] = ToolBinding(_ROUND, snapshot)
                 return
         if active.get("presentation", "card") != "card":
             return
@@ -760,7 +763,7 @@ class GroupTaskPolicyRail(DeepAgentRail):
 
         token = getattr(ctx, "extra", {}).pop(_ROUND_TOKEN, None)
         if token is not None:
-            _ROUND.reset(token)
+            token.close()
         token = getattr(ctx, "extra", {}).pop(TOKEN_KEY, None)
         if token is not None:
             reset_group_turn(token)

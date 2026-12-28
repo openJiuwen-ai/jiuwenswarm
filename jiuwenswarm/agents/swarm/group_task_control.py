@@ -163,7 +163,12 @@ async def _control_member_round(store: GroupExecutions, record: dict, backend: T
     failure = "failed to pause member" if paused else "failed to resume member"
     can_resume = callable(getattr(backend, "resume_member", None))
     can_pause = callable(getattr(backend, "pause_member", None))
-    if not can_resume or (paused and not can_pause):
+    legacy_retry = action == "retry" and not can_resume
+    if legacy_retry:
+        send = getattr(getattr(backend, "message_manager", None), "send_message", None)
+        if not callable(send):
+            raise GroupError("UNSUPPORTED_RUNTIME", "cannot deliver retry instruction")
+    elif not can_resume or (paused and not can_pause):
         raise GroupError("UNSUPPORTED_RUNTIME", failure)
     if paused:
         updated = await store.update(
@@ -180,6 +185,14 @@ async def _control_member_round(store: GroupExecutions, record: dict, backend: T
 
     token = set_session_id(store.group_id)
     try:
+        if legacy_retry:
+            try:
+                sent = await send(content=_member_query(record, action), to_member_name=member_name)
+            except Exception as exc:
+                raise GroupError("GROUP_BUSY", "could not deliver retry instruction") from exc
+            if not sent:
+                raise GroupError("GROUP_BUSY", "could not deliver retry instruction")
+            return public_execution(store.get(execution_id))
         if paused:
             result = await backend.pause_member(member_name, reason="user_paused")
         else:
@@ -197,6 +210,9 @@ async def _control_member_round(store: GroupExecutions, record: dict, backend: T
             phase=record["phase"],
             result=record["result"],
             attachments=record["attachments"],
+            owner=record["owner"],
+            error_code=record.get("error_code"),
+            cancellation_reason=record.get("cancellation_reason"),
         )
         raise
     finally:
