@@ -9,7 +9,7 @@ import pytest
 from openjiuwen.core.runner.callback import AbortError
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 
-from jiuwenswarm.agents.harness.common.rails.permissions import persistent_audit
+from jiuwenswarm.agents.harness.common.rails.permissions import _audit_files, persistent_audit
 from jiuwenswarm.agents.harness.common.rails.permissions.generated_artifact_delivery import (
     clear_send_file_execution_grant,
     current_send_file_execution_grant,
@@ -61,8 +61,13 @@ def send_arguments(policy, tmp_path, count):
 
 
 @pytest.mark.parametrize("tool_name", ["bash", "send_file_to_user"])
-async def test_fixed_review_and_terminal_share_invocation_id(audited_rail, tmp_path, caplog, tool_name):
+@pytest.mark.parametrize("rotate", [False, True])
+async def test_fixed_review_and_terminal_share_invocation_id(
+    audited_rail, tmp_path, caplog, tool_name, rotate, monkeypatch,
+):
     rail, policy, reviewer = audited_rail
+    if rotate:
+        monkeypatch.setattr(_audit_files, "_LOG_FILE_MAX_BYTES", 1024)
     args = (
         {"command": "cd sub && printf output > output.txt", "workdir": str(tmp_path)}
         if tool_name == "bash" else send_arguments(policy, tmp_path, 1)
@@ -86,7 +91,12 @@ async def test_fixed_review_and_terminal_share_invocation_id(audited_rail, tmp_p
         TOOL_PERMISSION_REQUEST_ID.reset(request)
         TOOL_PERMISSION_CHANNEL_ID.reset(channel)
         reset_root_permission_request(token)
-    assessment, terminal = map(json.loads, rail.persistent_audit_writer.audit_path.read_text().splitlines())
+    path = rail.persistent_audit_writer.audit_path
+    if rotate:
+        assessment = json.loads(path.with_suffix(".jsonl.1").read_text())
+        terminal = json.loads(path.read_text())
+    else:
+        assessment, terminal = map(json.loads, path.read_text().splitlines())
     assert assessment["invocation_id"] == terminal["invocation_id"] == key.invocation_id
     assert assessment["model_recommendation"] == {
         "outcome": "allow_once", "reason_code": reviewer.reason_code, "rationale": reviewer.rationale,
@@ -94,6 +104,55 @@ async def test_fixed_review_and_terminal_share_invocation_id(audited_rail, tmp_p
     assert terminal["record_kind"] == "permission_terminal"
     assert terminal["authorization_outcome"] == "allow"
     assert "model_recommendation" not in terminal
+
+
+@pytest.mark.parametrize("count, expected", [(1, "allow"), (4, "manual")])
+async def test_failed_rotation_and_warning_do_not_change_approval(
+    audited_rail, tmp_path, count, expected, monkeypatch,
+):
+    rail, policy, _ = audited_rail
+    path = rail.persistent_audit_writer.audit_path
+    path.parent.mkdir(mode=0o700, parents=True)
+    path.touch(mode=0o600)
+    old = b'{"pad":"' + b"x" * 1013 + b'"}\n'
+    path.write_bytes(old)
+    monkeypatch.setattr(_audit_files, "_LOG_FILE_MAX_BYTES", len(old))
+    attempts = []
+
+    def fail(*args):
+        attempts.append("rotation")
+        raise OSError("simulated failure")
+
+    def broken_warning(*args):
+        attempts.append("warning")
+        raise RuntimeError("simulated logging failure")
+
+    monkeypatch.setattr(_audit_files, "_rotate_jsonl", fail)
+    monkeypatch.setattr(persistent_audit.logger, "warning", broken_warning)
+    args = send_arguments(policy, tmp_path, count)
+    ctx = _runtime_ctx(_Session(), tool_name="send_file_to_user", tool_args=args)
+    queue = RootPermissionQueue()
+    token = bind_root_permission_request(
+        root_session_id="session-a", request_id="request-a", enabled=True, queue=queue,
+    )
+    channel = TOOL_PERMISSION_CHANNEL_ID.set("web")
+    request = TOOL_PERMISSION_REQUEST_ID.set("request-a")
+    try:
+        await RootPermissionQueueRail(queue).before_tool_call(ctx)
+        if expected == "manual":
+            with pytest.raises(AbortError):
+                await rail.before_tool_call(ctx)
+            assert current_send_file_execution_grant() is None
+        else:
+            assert classify_permission_result(await rail.before_tool_call(ctx)) == "allow"
+            assert current_send_file_execution_grant() is not None
+        assert "rotation" in attempts and attempts.count("warning") == 1
+        assert path.read_bytes() == old
+    finally:
+        clear_send_file_execution_grant()
+        TOOL_PERMISSION_REQUEST_ID.reset(request)
+        TOOL_PERMISSION_CHANNEL_ID.reset(channel)
+        reset_root_permission_request(token)
 
 
 @pytest.mark.parametrize("approved", [True, False])
