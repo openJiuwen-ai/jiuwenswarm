@@ -19,6 +19,8 @@ from typing import Any
 from weakref import WeakValueDictionary
 
 from e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
+
+from jiuwenswarm.common.log_context import log_request_scope
 from jiuwenswarm.server.gateway_push.wire import is_cron_command
 from jiuwenswarm.server.ipc.protocol import IpcSendBusy, KIND_WIRE
 from jiuwenswarm.server.ipc.stream import IpcConnection
@@ -91,9 +93,14 @@ class WorkerGatewayBridge:
         self.remote_address = ("runtime-worker", 0)
         self.events = WorkerEventStore()
         self._publication_locks: WeakValueDictionary[tuple[str, ...], asyncio.Lock] = WeakValueDictionary()
-        self._acks: dict[str, tuple[asyncio.Future[bool] | None, DeliveryFlag | None, int]] = {}
+        # wire id -> (future, delivery flag, owning generation, ids of the request: session id, request id)
+        self._acks: dict[
+            str, tuple[asyncio.Future[bool] | None, DeliveryFlag | None, int, tuple[str | None, str | None]]
+        ] = {}
         self._ack_lock = threading.Lock()
-        self._ack_diagnostics: deque[tuple[int, str, tuple[Any, ...]]] = deque(maxlen=128)
+        self._ack_diagnostics: deque[
+            tuple[int, str, tuple[Any, ...], tuple[str | None, str | None] | None]
+        ] = deque(maxlen=128)
         self._ack_diagnostics_dropped = 0
         self._ack_diagnostics_scheduled = False
         self._diagnostic_loop: asyncio.AbstractEventLoop | None = None
@@ -170,7 +177,9 @@ class WorkerGatewayBridge:
                     set_handler(self.acknowledge)
                 evicted = []
                 with self._ack_lock:
-                    self._acks[wire_id] = (future, _DELIVERED.get(), generation)
+                    self._acks[wire_id] = (
+                        future, _DELIVERED.get(), generation, (payload.get("session_id"), request_id or None),
+                    )
                     while len(self._acks) > 4096:
                         discard = next((key for key, value in self._acks.items() if value[0] is None), None)
                         if discard is None:
@@ -216,7 +225,7 @@ class WorkerGatewayBridge:
                 pending = None
             else:
                 self._acks.pop(wire_id, None)
-                future, flag, _ = pending
+                future, flag, _, ids = pending
                 delivered = message.get("delivered") is True
                 if delivered and flag is not None:
                     flag.mark()
@@ -228,17 +237,20 @@ class WorkerGatewayBridge:
         if future is not None or not delivered:
             self._queue_ack_diagnostic(logging.INFO if delivered else logging.WARNING,
                 "[Worker] delivery_ack_received wire_id=%s generation=%s delivered=%s requires_ack=%s",
-                (wire_id, message.get("generation"), delivered, future is not None))
+                (wire_id, message.get("generation"), delivered, future is not None), ids)
         self._complete_ack(future, delivered)
 
-    def _queue_ack_diagnostic(self, level: int, message: str, args: tuple[Any, ...]) -> None:
+    def _queue_ack_diagnostic(
+        self, level: int, message: str, args: tuple[Any, ...],
+        ids: tuple[str | None, str | None] | None = None,
+    ) -> None:
         loop = self._diagnostic_loop
         if loop is None or loop.is_closed():
             return
         with self._ack_lock:
             if len(self._ack_diagnostics) == self._ack_diagnostics.maxlen:
                 self._ack_diagnostics_dropped += 1
-            self._ack_diagnostics.append((level, message, args))
+            self._ack_diagnostics.append((level, message, args, ids))
             if self._ack_diagnostics_scheduled:
                 return
             self._ack_diagnostics_scheduled = True
@@ -257,8 +269,14 @@ class WorkerGatewayBridge:
             dropped = self._ack_diagnostics_dropped
             self._ack_diagnostics_dropped = 0
             self._ack_diagnostics_scheduled = False
-        for level, message, args in notes:
-            logger.log(level, message, *args)
+        for level, message, args, ids in notes:
+            if ids:
+                # The diagnostics are written outside the task that sent the frame, so the
+                # ids of its request travel with the note.
+                with log_request_scope(*ids):
+                    logger.log(level, message, *args)
+            else:
+                logger.log(level, message, *args)
         if dropped:
             logger.warning("[Worker] delivery_ack_diagnostics_dropped count=%s", dropped)
 
@@ -280,7 +298,7 @@ class WorkerGatewayBridge:
 
     def detach(self, generation: int) -> None:
         with self._ack_lock:
-            pending = [wire_id for wire_id, (_future, _flag, owner) in self._acks.items() if owner == generation]
+            pending = [wire_id for wire_id, (_future, _flag, owner, _ids) in self._acks.items() if owner == generation]
             futures = [self._acks.pop(wire_id)[0] for wire_id in pending]
         for future in futures:
             self._complete_ack(future, False)

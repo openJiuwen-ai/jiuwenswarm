@@ -30,6 +30,8 @@ A2UI 是 JiuwenSwarm 的可选生成式界面能力，目前仅 Web channel 原�
 6. 用户点击按钮或提交表单时，前端把 A2UI client event 包装为结构化 chat content。
 7. 后端在 Web channel 把该事件转换为模型可读 prompt，进入下一轮对话。
 
+Web 端提交后，当前按钮显示“提交中…”，请求受理后显示“处理中…”。同一会话内，同一界面、按钮和动作的重复提交会被忽略，直到前台任务结束、确认停止或发送失败。此后可以修改内容并重新提交。打开表单和关闭弹窗等本地操作不受影响。刷新时，当前标签页只保留待处理动作的标识，不保存表单值，按钮状态随会话恢复。
+
 非 Web channel 不进入上述 A2UI 链路：不注入 A2UI prompt，不把结构化 A2UI client event 转换为模型 prompt，不执行 A2UI response finalizer，也不做 A2UI 文本 fallback。它们继续走普通文本/Markdown 对话流程。
 
 ## 配置

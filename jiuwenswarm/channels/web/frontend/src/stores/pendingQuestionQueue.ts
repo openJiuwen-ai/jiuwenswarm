@@ -11,6 +11,14 @@ function boundedIdentity(value: unknown, limit: number): string | undefined {
   return normalized && normalized.length <= limit ? normalized : undefined;
 }
 
+function teamApprovalIdentity(payload: AskUserQuestionPayload): string | undefined {
+  const scope = payload.skill_approval_card?.agent_scope_id
+    ?? (payload.teamApprovalOwner ? `team:tool:${payload.teamApprovalOwner}` : undefined);
+  if (payload.source !== 'permission_interrupt' || typeof scope !== 'string' || !scope.startsWith('team:')
+    || !boundedIdentity(payload.interruptId, 512) || !boundedIdentity(payload.request_id, 512)) return undefined;
+  return JSON.stringify([scope, payload.interruptId, payload.request_id]);
+}
+
 export function pendingQuestionIdentity(payload: AskUserQuestionPayload): string | undefined {
   if (PERMISSION_SOURCES.has(payload.source ?? '')) {
     const kind = permissionQuestionKind(payload.questions);
@@ -19,6 +27,8 @@ export function pendingQuestionIdentity(payload: AskUserQuestionPayload): string
       return `permission\u0000${boundedIdentity(payload.questions[0].card_id, 512)}`;
     }
   }
+  const team = teamApprovalIdentity(payload);
+  if (team) return team;
   const requestId = boundedIdentity(payload.request_id, 512);
   if (!requestId) return undefined;
   return `interaction\u0000${payload.source ?? ''}\u0000${requestId}`;
@@ -85,18 +95,26 @@ function answeredQuestionKey(sessionId: string, requestId: string): string {
   return `${sessionId}\u0000${requestId}`;
 }
 
+// A team snapshot requested before delivery can still arrive after the answer.
+export function markTeamApprovalAnswered(sessionId: string, payload: AskUserQuestionPayload): void {
+  const team = teamApprovalIdentity(payload);
+  if (team && sessionId) rememberAnsweredKey(JSON.stringify([sessionId, team]));
+}
+
+function rememberAnsweredKey(key: string): void {
+  answeredQuestionKeys.delete(key);
+  answeredQuestionKeys.add(key);
+  if (answeredQuestionKeys.size > ANSWERED_QUESTION_LIMIT) {
+    const oldest = answeredQuestionKeys.values().next().value;
+    if (oldest !== undefined) answeredQuestionKeys.delete(oldest);
+  }
+}
+
 export function markQuestionsAnswered(sessionId: string, requestIds: Iterable<string>): void {
   for (const raw of requestIds) {
     const requestId = boundedIdentity(raw, 512);
     if (!sessionId || !requestId) continue;
-    const key = answeredQuestionKey(sessionId, requestId);
-    answeredQuestionKeys.delete(key);
-    answeredQuestionKeys.add(key);
-  }
-  while (answeredQuestionKeys.size > ANSWERED_QUESTION_LIMIT) {
-    const oldest = answeredQuestionKeys.values().next().value;
-    if (oldest === undefined) break;
-    answeredQuestionKeys.delete(oldest);
+    rememberAnsweredKey(answeredQuestionKey(sessionId, requestId));
   }
 }
 
@@ -110,6 +128,8 @@ export function isAnsweredAskUserQuestion(
   sessionId: string,
   payload: AskUserQuestionPayload,
 ): boolean {
+  const team = teamApprovalIdentity(payload);
+  if (team) return answeredQuestionKeys.has(JSON.stringify([sessionId, team]));
   if (payload.source !== ASK_USER_SOURCE) return false;
   return isQuestionAnswered(sessionId, payload.request_id);
 }

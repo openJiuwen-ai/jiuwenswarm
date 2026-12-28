@@ -4,13 +4,14 @@ import { Select, Tag, type TagVariant } from '../../../../components/ui';
 import { SettingRow } from '../../components';
 import { useSettingsServices } from '../../services/SettingsServicesProvider';
 import { isEnterprise } from '../../../../edition';
+import { getProductVersion } from '../../../../utils/env';
 
 export function VersionSetting() {
   const { t } = useTranslation();
   const { appVersion } = useSettingsServices();
   return (
     <SettingRow title={<span data-testid="settings-version-label">{t('updatePanel.currentVersion')}</span>}>
-      <span data-testid="settings-version-value">{appVersion || '-'}</span>
+      <span data-testid="settings-version-value">{getProductVersion() || appVersion || '-'}</span>
     </SettingRow>
   );
 }

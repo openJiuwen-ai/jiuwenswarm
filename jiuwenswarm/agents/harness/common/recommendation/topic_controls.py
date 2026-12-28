@@ -155,13 +155,16 @@ def recommendation_language() -> str:
     """The language user-visible recommendation copy must use."""
 
     from jiuwenswarm.enterprise.config.preferred_language import (
+        configured_preferred_language,
         resolve_preferred_language,
     )
     from jiuwenswarm.enterprise.edition import is_enterprise
 
-    # Enterprise is per-request memo; do not reuse a process-wide cache across users.
+    # Welcome-page cards are UI copy. Enterprise turns overwrite the request
+    # memo with the conversation language, so read the interface preference.
+    # Do not reuse a process-wide cache across users.
     if is_enterprise():
-        return resolve_preferred_language()
+        return configured_preferred_language()
 
     global _LANGUAGE_CACHE
     now = time.monotonic()

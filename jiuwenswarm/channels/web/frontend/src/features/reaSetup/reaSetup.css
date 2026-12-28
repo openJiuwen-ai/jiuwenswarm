@@ -8,6 +8,9 @@
   --rea-secondary: #7b7e87;
   --rea-border: #e5e7eb;
   --rea-soft: #f7f8f9;
+  /* Panel surface under a 2% highlight tint: #fafafa in the default theme, translucent together with the panel.
+     A gradient layer instead of color-mix(), which Chrome 107 does not support; use it with `background`. */
+  --rea-group-surface: linear-gradient(rgba(var(--color-surface-highlight-rgb), 0.02) 0 0), var(--color-surface-panel);
 }
 
 .rea-page {
@@ -16,7 +19,7 @@
   height: 100%;
   min-height: 0;
   overflow: auto;
-  background: #fff;
+  background: var(--color-surface-workspace);
   color: var(--color-text-primary, var(--rea-text));
   font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
   letter-spacing: 0;
@@ -165,7 +168,7 @@ button.rea-step-card:hover img {
   margin-top: 0;
   border: 1px solid #dbdbdb;
   border-radius: 16px;
-  background: #fafafa;
+  background: var(--rea-group-surface);
 }
 
 .rea-progress-card__head {
@@ -301,7 +304,7 @@ button.rea-step-card:hover img {
   width: 100%;
   height: 14px;
   overflow: hidden;
-  background-color: #fafafa;
+  background-color: transparent;
   background-image: radial-gradient(circle, #1476ff 0.8px, transparent 1px);
   background-size: 5px 5px;
 }
@@ -350,7 +353,7 @@ button.rea-step-card:hover img {
 .rea-group {
   overflow: hidden;
   border-radius: 16px;
-  background: #fafafa;
+  background: var(--rea-group-surface);
 }
 
 .rea-group__header {
@@ -537,7 +540,7 @@ button.rea-step-card:hover img {
   padding: 15px;
   border: 1px solid #f0f0f0;
   border-radius: 12px;
-  background: #fff;
+  background: var(--color-surface-card);
   transition: border-color 0.15s ease;
 }
 
@@ -751,7 +754,7 @@ button.rea-step-card:hover img {
   padding: 23px 24px;
   border: 1px solid #dbdbdb;
   border-radius: 16px;
-  background: #fff;
+  background: var(--color-surface-card);
   color: inherit;
   cursor: pointer;
   font: inherit;
@@ -805,7 +808,7 @@ button.rea-step-card:hover img {
   padding: 16px;
   border: 0;
   border-radius: 0;
-  background: #fafafa;
+  background: var(--rea-group-surface);
   color: #191919;
   cursor: pointer;
   font: inherit;
@@ -868,7 +871,7 @@ button.rea-step-card:hover img {
 
 .rea-button--outline {
   border: 1px solid #c7c9ce;
-  background: #fff;
+  background: var(--color-surface-card);
   color: var(--rea-text);
 }
 
@@ -966,7 +969,7 @@ button.rea-step-card:hover img {
 .rea-explanation-modal {
   position: relative;
   border-radius: 9px;
-  background: #fff;
+  background: var(--color-surface-popover);
   box-shadow: 0 24px 70px rgb(0 0 0 / 18%);
   color: var(--rea-text);
 }
@@ -1258,7 +1261,7 @@ button.rea-step-card:hover img {
   border: 1px solid #d7dae0;
   border-radius: 6px;
   padding: 4px 10px;
-  background: #fff;
+  background: var(--color-surface-card);
   color: var(--rea-text);
   font: inherit;
   font-size: 12px;
@@ -1295,7 +1298,7 @@ button.rea-step-card:hover img {
   flex: 0 0 auto;
   border: 1px solid #d7dae0;
   border-radius: 6px;
-  background: #fff;
+  background: var(--color-surface-card);
   color: #686b72;
   cursor: pointer;
 }

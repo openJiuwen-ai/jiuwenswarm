@@ -58,6 +58,15 @@ TREE_OPTION = obj({
     "selectable": BOOL, "checkable": BOOL, "children": array({"kind": "tree-option"}),
 }, "value", "title")
 
+_JSON_VALUE: dict[str, Any] = union(
+    NIL,
+    BOOL,
+    NUMBER,
+    TEXT,
+    array({"kind": "lazy", "get": lambda: _JSON_VALUE}),
+    {"kind": "record", "value": {"kind": "lazy", "get": lambda: _JSON_VALUE}},
+)
+
 _FILE_NODE: dict[str, Any] = obj({
     "key": TEXT, "title": TEXT, "path": TEXT, "kind": token("file", "directory"),
     "children": array({"kind": "lazy", "get": lambda: _FILE_NODE}),
@@ -255,6 +264,31 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
             "disabled": BOOL,
         },
         "required": ("title",),
+        "events": {"ui.click": NO_DATA},
+    },
+    "MenuItem": {
+        "props": {
+            "title": LOCALIZED_TEXT,
+            "icon": token(*WEBUI_ICON_NAMES),
+            "order": {"kind": "number", "integer": True, "min": -10000, "max": 10000},
+            "disabled": BOOL,
+            "opensMainPage": BOOL,
+            "menuPolicy": obj({
+                "enableOverflow": BOOL,
+                "maxVisible": {"kind": "number", "integer": True, "min": 1, "max": 20},
+                "orderOverrides": array(obj(
+                    {
+                        "builtin": {"kind": "string", "maxBytes": 200},
+                        "order": {"kind": "number", "integer": True, "min": -10000, "max": 10000},
+                    },
+                    "builtin",
+                    "order",
+                )),
+                "priority": {"kind": "number", "integer": True, "min": -10000, "max": 10000},
+            }),
+            "extra": {"kind": "record", "value": _JSON_VALUE},
+        },
+        "required": ("title", "icon"),
         "events": {"ui.click": NO_DATA},
     },
 }
@@ -617,6 +651,25 @@ def validate_props(component: str, props: Mapping[str, Any]) -> str | None:
             return "invalid preview URL"
     if component == "Panel" and not props["title"].strip():
         return "title is required"
+    if component == "MenuItem":
+        title = props["title"]
+        titles = [title] if isinstance(title, str) else list(title.values())
+        if any(not value.strip() or len(value.encode("utf-8")) > 200 for value in titles):
+            return "invalid menu item title"
+        menu_policy = props.get("menuPolicy")
+        overrides = menu_policy.get("orderOverrides") if isinstance(menu_policy, Mapping) else None
+        if overrides is not None:
+            builtins = [entry["builtin"] for entry in overrides]
+            if (
+                any(
+                    not name.strip()
+                    or name.strip() != name
+                    or name in ("__proto__", "constructor", "prototype")
+                    for name in builtins
+                )
+                or not _unique(builtins)
+            ):
+                return "invalid menu item menuPolicy.orderOverrides"
     if component == "ModeItem":
         title = props["title"]
         titles = [title] if isinstance(title, str) else list(title.values())

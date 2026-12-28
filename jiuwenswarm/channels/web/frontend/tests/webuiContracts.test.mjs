@@ -50,6 +50,7 @@ test('catalog contains the supported components', () => {
       'Input',
       'Input.Password',
       'MediaSurface',
+      'MenuItem',
       'Modal',
       'ModeItem',
       'Panel',
@@ -117,6 +118,8 @@ test('catalog contains the supported components', () => {
     id: 'application.menu',
     display: 'list',
     scopes: ['application'],
+    rootComponents: ['MenuItem'],
+    strictRoot: true,
   });
   assert.deepEqual(componentCatalog.getSlot('application.menu.main'), {
     id: 'application.menu.main',

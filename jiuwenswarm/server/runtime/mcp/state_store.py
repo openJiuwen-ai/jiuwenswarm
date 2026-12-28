@@ -33,6 +33,8 @@ Layout::
       "mounts": {}
     }
 
+Regular token values are never stored here — only ``${VAR}`` placeholders.
+CredentialStore resolves protected records at ``McpServerConfig`` build time.
 Access and refresh tokens live in the encrypted CredentialStore; connection
 headers keep placeholders. Deployment may temporarily write a one-time
 enrollment secret into the private state file. Keep it out of config views
@@ -50,6 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.common.paths import get_workspace_dir  # re-export for test patches
+from jiuwenswarm.server.runtime.mcp.paths import resolve_mcp_workspace_dir
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +64,7 @@ _MCP_ROOT = "mcp"
 
 def _mcp_root() -> Path:
     """<workspace>/mcp/ — unified MCP data root."""
-    return get_workspace_dir() / _MCP_ROOT
+    return resolve_mcp_workspace_dir(get_workspace_dir) / _MCP_ROOT
 
 # Serialize all state.json mutations; reload reads are concurrent-safe (a
 # stale snapshot at worst yields a "not yet connected" result, which a retry
@@ -438,7 +441,7 @@ def record_to_mcp_entry(name: str, record: dict[str, Any]) -> dict[str, Any] | N
     for k in (
         "url", "headers", "command", "args", "env",
         "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
-        "cwd",
+        "cwd", "description",
     ):
         if k in record and record[k] is not None:
             entry[k] = record[k]

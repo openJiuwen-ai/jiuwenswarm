@@ -26,7 +26,7 @@ from jiuwenswarm.common.team_mcp_auth import (
     TeamGateway, current_team_mcp_turn, team_mcp_turn_source, team_mcp_worker,
 )
 
-# jiuwenswarm logging 体系（→ full.log），与 mcp_tool_list_refresh_patch 一致；
+# jiuwenswarm logging 体系（→ agent_server.log），与 mcp_tool_list_refresh_patch 一致；
 # 不用 openjiuwen.core.common.logging（其输出走 openjiuwen 自己的 sink/server.log）。
 logger = logging.getLogger(__name__)
 

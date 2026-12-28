@@ -16,6 +16,16 @@ _ACCESS_KEY = "jiuwenswarm.memory_access.v1"
 _ACCESS: ContextVar[tuple[bool, bool] | None] = ContextVar("jiuwenswarm_memory_access", default=None)
 
 
+@contextmanager
+def memory_access_scope(access: tuple[bool, bool]):
+    """Apply a host-captured request snapshot inside a reused execution task."""
+    token = _ACCESS.set(access)
+    try:
+        yield
+    finally:
+        _ACCESS.reset(token)
+
+
 def with_memory_access(inputs: dict[str, Any], metadata: Mapping[str, Any]) -> dict[str, Any]:
     """Carry Host-authenticated memory access into the persistent execution task."""
     group = bool(metadata.get("group_digital_avatar") and metadata.get("avatar_mode"))

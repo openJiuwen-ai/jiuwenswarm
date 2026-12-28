@@ -66,6 +66,16 @@ def test_absent_method_stays_available_for_internal_requests() -> None:
     assert request.req_method is None
 
 
+@pytest.mark.parametrize("raw", ["[]", "123", '"x"', "null"])
+def test_non_object_payload_returns_parse_error_wire(raw: str) -> None:
+    """顶层非对象没有可路由字段，须回解析错误帧，而非抛 AttributeError / UnboundLocalError。"""
+    wire = parse_raw_message(raw)
+
+    assert isinstance(wire, dict)
+    assert wire["status"] == "failed"
+    assert wire["response_kind"] == "e2a.error"
+
+
 def test_enterprise_only_methods_are_declared_in_the_enum() -> None:
     assert ENTERPRISE_ONLY_METHODS <= {method.value for method in ReqMethod}
 

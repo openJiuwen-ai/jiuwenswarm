@@ -44,3 +44,7 @@ Regression coverage includes both forms of manual rerun, enabled and disabled fa
 契约：warning 的产生方目前只有 BGM 静音回退；生命周期以 trigger 为界（run_coordinator 在 trigger start 清理），节点成功后保留；前端只在 run 未 failed 时展示，failed 由 runError 单独报出。为保持兼容，`run.warning`/`warnings` 与 `NodeResult.warning` 都是可选字段，未产生 warning 的节点行为不变。
 
 验证：`tests/unit_tests/design/{test_music_generation,test_event_bridge,test_media_guarantee,test_node_agent,test_handler_execution_dispatch}.py` 全部通过（新增「截断后去重」「member 告警传递」「failed/新 run 清空横幅」用例）；前端 `npm run test:designer-run-warning` 8/8、`npm run build` 通过。同一条画布 A/B：后端不可达时出现 `BGM generation failed: vllm-omni music request failed: ConnectError: All connection attempts failed - using a silent track` 横幅且节点回到 8s 占位，后端恢复后 12s 音轨生成、无横幅；未打补丁的版本在同样失败下画布无任何提示。
+
+## Review follow-up
+
+The gateway checks the registered music handler and shares the upload reuse rule with execution. The canvas translates disabled and fallback feedback while retaining provider details. The workflow fallback keeps the warning from the current trigger. Coverage includes file paths, file URIs, handler overrides and warning propagation.

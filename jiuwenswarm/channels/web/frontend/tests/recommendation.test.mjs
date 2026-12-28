@@ -830,12 +830,39 @@ test('enterprise welcome does not link to General when topic recommendation is d
         new window.MouseEvent('mouseover', { bubbles: true }),
       ));
     }
+    assert.equal(visibleSuggestionTitles().length, 0);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-heading"]'), null);
     assert.equal(document.querySelector('[data-testid="chat-panel-topic-disabled-hint"]'), null);
     assert.equal(document.querySelector('[data-testid="chat-panel-topic-general-settings"]'), null);
   } finally {
     if (previousEdition === undefined) delete dom.window.__JIUWENSWARM_EDITION__;
     else dom.window.__JIUWENSWARM_EDITION__ = previousEdition;
     await panel.unmount();
+  }
+});
+
+test('enterprise welcome hides cards when topic_starters.get reports disabled', async () => {
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  const panel = await mountWelcome('sess-enterprise-topic-get-off', {
+    holdResponses: true,
+    topicRecommendationEnabled: true,
+  });
+  try {
+    await react.act(async () => liveSocket.reply(starterRequests().at(-1).id, {
+      available: false,
+      preparation_state: 'disabled',
+      reason: 'disabled',
+    }));
+    await react.act(settle);
+    assert.equal(visibleSuggestionTitles().length, 0);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-heading"]'), null);
+    assert.equal(document.querySelector('[data-testid="chat-panel-topic-configuration-hint"]'), null);
+    assert.equal(document.querySelector('[data-testid="chat-panel-recommendation-preparation-state"]'), null);
+  } finally {
+    await panel.unmount();
+    if (previousEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+    else window.__JIUWENSWARM_EDITION__ = previousEdition;
   }
 });
 

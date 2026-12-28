@@ -16,9 +16,12 @@ generated: true
 |---|
 | [E:/project/workswarm/agent-security/agent_shield/tool_permission/runtime](#module-E-project-workswarm-agent-security-agent_shield-tool_permission-runtime) |
 | [agent-gateway/agent_gateway/channel_manager/web](#module-agent-gateway-agent_gateway-channel_manager-web) |
+| [agent-harness](#module-agent-harness) |
 | [agent-runtime](#module-agent-runtime) |
 | [agent-server](#module-agent-server) |
+| [enterprise](#module-enterprise) |
 | [extension-runtime](#module-extension-runtime) |
+| [extension-webui](#module-extension-webui) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm/agents/harness/code](#module-jiuwenswarm-agents-harness-code) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
@@ -31,6 +34,7 @@ generated: true
 | [jiuwenswarm/agents/harness/common/tools](#module-jiuwenswarm-agents-harness-common-tools) |
 | [jiuwenswarm/agents/harness/ptc](#module-jiuwenswarm-agents-harness-ptc) |
 | [jiuwenswarm/agents/harness/team](#module-jiuwenswarm-agents-harness-team) |
+| [jiuwenswarm/agents/harness/team/handlers](#module-jiuwenswarm-agents-harness-team-handlers) |
 | [jiuwenswarm/agents/swarm](#module-jiuwenswarm-agents-swarm) |
 | [jiuwenswarm/channels/desktop/electron](#module-jiuwenswarm-channels-desktop-electron) |
 | [jiuwenswarm/channels/web](#module-jiuwenswarm-channels-web) |
@@ -70,6 +74,7 @@ generated: true
 | [jiuwenswarm/server/runtime/agent_adapter](#module-jiuwenswarm-server-runtime-agent_adapter) |
 | [jiuwenswarm/server/runtime/designer](#module-jiuwenswarm-server-runtime-designer) |
 | [jiuwenswarm/server/runtime/marketplace](#module-jiuwenswarm-server-runtime-marketplace) |
+| [jiuwenswarm/server/runtime/mcp](#module-jiuwenswarm-server-runtime-mcp) |
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
@@ -77,7 +82,10 @@ generated: true
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [scripts](#module-scripts) |
 | [team-agent](#module-team-agent) |
+| [skill-management](#module-skill-management) |
 | [symphony-integration](#module-symphony-integration) |
+| [web-channel](#module-web-channel) |
+| [web-ui](#module-web-ui) |
 | [未分类](#module-unclassified) |
 
 <a id="module-E-project-workswarm-agent-security-agent_shield-tool_permission-runtime"></a>
@@ -96,6 +104,14 @@ generated: true
 |---|---|---|---|---|
 | [S_03_memory-portal](jiuwenswarm/server/runtime/S_03_memory-portal.md) | S | 记忆 Portal 页面开关契约 | Wang Tao | — |
 
+<a id="module-agent-harness"></a>
+
+## agent-harness
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_01_trusted-intent-limits](jiuwenswarm/agents/harness/common/rails/permissions/S_01_trusted-intent-limits.md) | S | 智能审批可信指令上限 | nypdmax | — |
+
 <a id="module-agent-runtime"></a>
 
 ## agent-runtime
@@ -112,6 +128,15 @@ generated: true
 |---|---|---|---|---|
 | [S_02_clip-order-video-references](jiuwenswarm/server/runtime/designer/S_02_clip-order-video-references.md) | S | 镜头顺序与视频参考的边界 | Huang, Zeyu | — |
 | [S_03_media-worker-timeouts](jiuwenswarm/server/runtime/designer/S_03_media-worker-timeouts.md) | S | Design 媒体节点的单轮执行时限 | Huang, Zeyu | — |
+| [S_07_skill-publish-mariadb](jiuwenswarm/server/runtime/S_07_skill-publish-mariadb.md) | S | 企业版普通 Skill 发布存储契约 | waunlee | — |
+
+<a id="module-enterprise"></a>
+
+## enterprise
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_07_skill-publish-mariadb](jiuwenswarm/server/runtime/S_07_skill-publish-mariadb.md) | S | 企业版普通 Skill 发布存储契约 | waunlee | — |
 
 <a id="module-extension-runtime"></a>
 
@@ -121,6 +146,14 @@ generated: true
 |---|---|---|---|---|
 | [S_24_chat-params](jiuwenswarm/extensions_v2/S_24_chat-params.md) | S | chat.params 聊天自定义参数契约 | 刘瑜 | — |
 | [S_26_session-measure](jiuwenswarm/extensions_v2/S_26_session-measure.md) | S | session.measure / ops.session.measure 会话用量变化通知契约 | 刘瑜 | — |
+
+<a id="module-extension-webui"></a>
+
+## extension-webui
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_01_webui_plugin_host](jiuwenswarm/channels/web/S_01_webui_plugin_host.md) | S | WebUI 插件宿主契约 | xiaoyao42 | — |
 
 <a id="module-gateway-channel_manager-web"></a>
 
@@ -228,6 +261,14 @@ generated: true
 | [S_02_app-role-npc-team](jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 | [S_04_team-automatic-recovery](jiuwenswarm/server/runtime/S_04_team-automatic-recovery.md) | S | 普通持久 Team 的 Worker 换代自动续跑 | MengHan18 | — |
 
+<a id="module-jiuwenswarm-agents-harness-team-handlers"></a>
+
+## jiuwenswarm/agents/harness/team/handlers
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_07_team-session-model-switch](jiuwenswarm/server/runtime/agent_adapter/S_07_team-session-model-switch.md) | S | 集群模式切换会话模型 | hh | — |
+
 <a id="module-jiuwenswarm-agents-swarm"></a>
 
 ## jiuwenswarm/agents/swarm
@@ -273,6 +314,7 @@ generated: true
 | [S_03_skill-list-page](jiuwenswarm/server/runtime/skill/S_03_skill-list-page.md) | S | 技能列表分页查询规约 | william9200000 | — |
 | [S_06_web-background-notification](jiuwenswarm/server/runtime/agent_adapter/S_06_web-background-notification.md) | S | Web 空闲后台结果接流规约 | dingchi | — |
 | [S_05_agent-group-connector-install](jiuwenswarm/server/runtime/S_05_agent-group-connector-install.md) | S | 专家团导入与连接器安装校验规约 | weichenhao | — |
+| [S_07_team-session-model-switch](jiuwenswarm/server/runtime/agent_adapter/S_07_team-session-model-switch.md) | S | 集群模式切换会话模型 | hh | — |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-applicationPlugins"></a>
 
@@ -335,6 +377,8 @@ generated: true
 | [S_01_rea-macos-hopper-configuration](jiuwenswarm/common/S_01_rea-macos-hopper-configuration.md) | S | macOS Hopper 手动配置规约 | xiaotian077 | — |
 | [S_01_vllm-omni-duplex](jiuwenswarm/extensions/video_duplex/S_01_vllm-omni-duplex.md) | S | vLLM-Omni 受管双工会话与工具调用契约 | chickeyton | — |
 | [S_06_tool-call-timeouts](jiuwenswarm/server/runtime/agent_adapter/S_06_tool-call-timeouts.md) | S | 单工具与子任务超时配置 | lizhiyuan | — |
+| [S_04_workspace-secrets](jiuwenswarm/server/runtime/S_04_workspace-secrets.md) | S | 发布密钥与 MCP 凭据存储契约 | kdgmpw | — |
+| [S_06_normal-evaluation](jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 
@@ -574,6 +618,7 @@ generated: true
 | [S_05_managed-chat-browser](jiuwenswarm/server/runtime/agent_adapter/S_05_managed-chat-browser.md) | S | 单 Agent 会话的托管 Chrome | ShowHsiang | — |
 | [S_06_web-background-notification](jiuwenswarm/server/runtime/agent_adapter/S_06_web-background-notification.md) | S | Web 空闲后台结果接流规约 | dingchi | — |
 | [S_06_tool-call-timeouts](jiuwenswarm/server/runtime/agent_adapter/S_06_tool-call-timeouts.md) | S | 单工具与子任务超时配置 | lizhiyuan | — |
+| [S_07_team-session-model-switch](jiuwenswarm/server/runtime/agent_adapter/S_07_team-session-model-switch.md) | S | 集群模式切换会话模型 | hh | — |
 | [S_22_session-state](jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-server-runtime-designer"></a>
@@ -592,6 +637,15 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_03_app-hub-distribution](jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md) | S | Hub 应用分发与本地安装契约 | kdgmpw | — |
+| [S_04_workspace-secrets](jiuwenswarm/server/runtime/S_04_workspace-secrets.md) | S | 发布密钥与 MCP 凭据存储契约 | kdgmpw | — |
+
+<a id="module-jiuwenswarm-server-runtime-mcp"></a>
+
+## jiuwenswarm/server/runtime/mcp
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_04_workspace-secrets](jiuwenswarm/server/runtime/S_04_workspace-secrets.md) | S | 发布密钥与 MCP 凭据存储契约 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-server-runtime-session"></a>
 
@@ -663,14 +717,40 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_02_clip-order-video-references](jiuwenswarm/server/runtime/designer/S_02_clip-order-video-references.md) | S | 镜头顺序与视频参考的边界 | Huang, Zeyu | — |
+<a id="module-skill-management"></a>
+
+## skill-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_05_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_05_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
+
 <a id="module-symphony-integration"></a>
 
 ## symphony-integration
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [S_01_compose-experience](jiuwenswarm/agents/harness/common/rails/symphony/S_01_compose-experience.md) | S | 单智能体编排经验发现与执行保护 | lin-xiaoyu | — |
 | [S_04_skill-retrieval-initialization](jiuwenswarm/server/runtime/skill/S_04_skill-retrieval-initialization.md) | S | Skill 检索初始化与索引任务 | lin-xiaoyu | — |
 | [S_03_media-worker-timeouts](jiuwenswarm/server/runtime/designer/S_03_media-worker-timeouts.md) | S | Design 媒体节点的单轮执行时限 | Huang, Zeyu | — |
+
+<a id="module-web-channel"></a>
+
+## web-channel
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_01_webui_plugin_host](jiuwenswarm/channels/web/S_01_webui_plugin_host.md) | S | WebUI 插件宿主契约 | xiaoyao42 | — |
+
+<a id="module-web-ui"></a>
+
+## web-ui
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_01_webui_plugin_host](jiuwenswarm/channels/web/S_01_webui_plugin_host.md) | S | WebUI 插件宿主契约 | xiaoyao42 | — |
+| [S_05_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_05_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
 
 <a id="module-unclassified"></a>
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.common.paths import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_video_logs_dir
 from jiuwenswarm.common.utils import append_jsonl_log
 from jiuwenswarm.extensions.video_duplex.backend.error_details import duplex_failure
 from jiuwenswarm.common.multimodal_models import MultimodalError
@@ -121,7 +121,7 @@ def _append_realtime_log(source: str, event: dict[str, Any]) -> None:
         "component": source,
         "event": name,
     }
-    _append_jsonl(get_user_workspace_dir() / "logs" / "duplex-realtime.jsonl", record)
+    _append_jsonl(get_video_logs_dir() / "duplex-realtime.jsonl", record)
 
 
 def _append_realtime_telemetry(event: dict[str, Any]) -> None:

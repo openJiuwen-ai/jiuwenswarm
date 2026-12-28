@@ -4,7 +4,7 @@ import { yieldBrowserTask } from '../../utils/yieldBrowserTask';
 import { LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Message, ToolExecution } from '../../types';
-import { MessageItem } from './MessageItem';
+import { ContentAfterSlotHost, MessageItem } from './MessageItem';
 import { ToolGroupDisplay } from './ToolGroupDisplay';
 import { useNow, formatDurationPrecise } from './chatTimelineClock';
 import { useAppearancePart, useBrandImage } from '../../features/webui/react/appearanceBrand';
@@ -12,7 +12,8 @@ import { TeamLeaderAvatar, TimelineAvatar, type ReplyState } from '../TeamMember
 import WaitingStatusIcon from '../../assets/work-mode/status-waiting.svg?react';
 import FrameTimeIcon from '../../assets/work-mode/frame-time.svg?react';
 import { AgentAvatar } from '../AgentAvatar';
-import { useChatStore, useSessionStore } from '../../stores';
+import { parseConversationKey, useChatStore, useSessionStore } from '../../stores';
+import { WebUIHost } from '../../features/webui/react/WebUIHost';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { useConversationLeaderIdentity } from '../../features/teamOrganization/leaderIdentity';
 import type { AgentGroupIdentity } from '../../features/agentManagement';
@@ -696,6 +697,64 @@ export function ChatTimelineList({
     }
     return names;
   }, [renderItems]);
+  const contentAfterSessionId =
+    staticTimeline || workItems
+      ? ''
+      : conversationId
+        ? parseConversationKey(conversationId).sessionId
+        : (sessionId ?? activeSessionId ?? '');
+  const contentAfterRequestIdByTurn = useMemo(() => {
+    const requestIdByTurn = new Map<number, string>();
+    if (!contentAfterSessionId) {
+      return requestIdByTurn;
+    }
+    for (const item of renderItems) {
+      if (
+        item.turnId < 0 ||
+        item.type === 'turnSummary' ||
+        (item.type === 'message' && item.message.isCommandOutput)
+      ) {
+        continue;
+      }
+      let requestId: string | undefined;
+      if (item.type === 'reasoning') {
+        requestId = item.segment.outputOrder?.requestId;
+      } else if (item.type === 'toolGroup') {
+        for (let i = item.executions.length - 1; i >= 0; i -= 1) {
+          const execRequestId = item.executions[i].outputOrder?.requestId;
+          if (execRequestId) {
+            requestId = execRequestId;
+            break;
+          }
+        }
+      } else if (
+        item.type === 'message' &&
+        (item.message.role === 'assistant' || item.message.role === 'system')
+      ) {
+        requestId = item.message.outputOrder?.requestId ?? item.message.teamStream?.requestId;
+      }
+      if (requestId) {
+        requestIdByTurn.set(item.turnId, requestId);
+      }
+    }
+    return requestIdByTurn;
+  }, [contentAfterSessionId, renderItems]);
+  // Keep only the latest turn's mountOnly owner outside VirtualTimeline (at most 1) so an active turn
+  // and its trailing chat.usage_summary survive viewport scrolling without mounting all historical turns.
+  const latestContentAfterRequestId = useMemo(() => {
+    if (!contentAfterSessionId || contentAfterRequestIdByTurn.size === 0) {
+      return undefined;
+    }
+    let latestTurnId = -1;
+    let latestRequestId: string | undefined;
+    for (const [turnId, requestId] of contentAfterRequestIdByTurn) {
+      if (turnId >= latestTurnId) {
+        latestTurnId = turnId;
+        latestRequestId = requestId;
+      }
+    }
+    return latestRequestId;
+  }, [contentAfterSessionId, contentAfterRequestIdByTurn]);
   const timelineScope = staticTimeline ? 'static' : (sessionId ?? 'interactive');
   const persistViewport = !staticTimeline && Boolean(sessionId);
   const resetSessionId = workItems ? timelineScope : activeSessionId;
@@ -763,6 +822,17 @@ export function ChatTimelineList({
       ),
     [renderItems, turnWorkMeta, turnFoldAnchorKeys, streaksForRender, expandedTurns, expandedStreaks],
   );
+  const lastVisibleKeyByTurn = useMemo(() => {
+    const lastKeys = new Map<number, string>();
+    for (const row of displayItems) {
+      if (row.item.turnId < 0) continue;
+      // Slash command outputs (including hidden isCompactTaskStatus records) are standalone
+      // timeline entries and must not steal a turn's trailing content.after slot.
+      if (row.item.type === 'message' && row.item.message.isCommandOutput) continue;
+      lastKeys.set(row.item.turnId, row.item.key);
+    }
+    return lastKeys;
+  }, [displayItems]);
   const incrementallyRenderItems = staticTimeline && incrementalStaticRendering;
   const [staticRenderItemCount, setStaticRenderItemCount] = useState(1);
   const visibleRenderItemCount = incrementallyRenderItems
@@ -868,6 +938,10 @@ export function ChatTimelineList({
     if (item.type === 'message') {
       const state = emptyReplyStates.get(item.key);
       const src = state && (defaultReply?.[state] ?? defaultReply?.default);
+      const messageContentAfterRequestId =
+        contentAfterSessionId && lastVisibleKeyByTurn.get(item.turnId) === item.key
+          ? contentAfterRequestIdByTurn.get(item.turnId)
+          : undefined;
       // 正文始终展示；hideMeta 只控制时间与操作栏，不参与思考/工具折叠。
       return (
         <Fragment key={`${timelineScope}/${item.key}`}>
@@ -875,6 +949,10 @@ export function ChatTimelineList({
             message={item.message}
             showAvatar={item.showAvatar}
             hideMeta={item.hideMeta}
+            contentAfterRequestId={messageContentAfterRequestId}
+            contentAfterOwnedExternally={
+              Boolean(messageContentAfterRequestId) && messageContentAfterRequestId === latestContentAfterRequestId
+            }
             disableA2UIInteraction={disableA2UIInteraction}
             disableCollapse={disableCollapse}
             enableAssistantAvatar={!isTeamMode}
@@ -1019,42 +1097,70 @@ export function ChatTimelineList({
 
   const renderWithAvatar = (row: TimelineDisplayItem) => {
     const state = replyStates.get(row.item.turnId) ?? 'done';
+    const turnId = row.item.turnId;
+    const turnRequestId = contentAfterSessionId ? contentAfterRequestIdByTurn.get(turnId) : undefined;
+    const isBottomDisplay =
+      Boolean(turnRequestId) &&
+      row.item.type !== 'message' &&
+      lastVisibleKeyByTurn.get(turnId) === row.item.key;
     return (
       <TimelineAvatar.Provider value={{ team: isTeamMode, state, conversationId }}>
         {renderDisplayItem(row)}
+        {isBottomDisplay && turnRequestId ? (
+          <ContentAfterSlotHost
+            key={`${contentAfterSessionId}/${turnRequestId}`}
+            sessionId={contentAfterSessionId}
+            requestId={turnRequestId}
+            ownedExternally={turnRequestId === latestContentAfterRequestId}
+          />
+        ) : null}
       </TimelineAvatar.Provider>
     );
   };
 
+  const contentAfterMountOwner =
+    latestContentAfterRequestId && contentAfterSessionId ? (
+      <WebUIHost
+        key={`content-after-owner/${contentAfterSessionId}/${latestContentAfterRequestId}`}
+        slotId="conversation.session.content.after"
+        sessionId={contentAfterSessionId}
+        instanceKey={latestContentAfterRequestId}
+        mountOnly
+      />
+    ) : null;
+
   if (virtualized) {
     return (
-      <VirtualTimeline
-        key={timelineScope}
-        items={displayItems}
-        renderItem={(item) => (
-          <TimelineRowStateProvider values={rowStateRef.current} prefix={`${timelineScope}/${item.item.key}`}>
-            {renderWithAvatar(item)}
-          </TimelineRowStateProvider>
-        )}
-        viewportSessionId={persistViewport ? timelineScope : null}
-        initialState={
-          persistViewport
-            ? getSessionTimelineViewport(timelineScope)
-            : viewportByScopeRef.current.get(timelineScope)
-        }
-        onSaveState={(state, token) => {
-          if (persistViewport) {
-            // This cleanup still sees the old session DOM; ChatPanel's shared ref may already show the next one.
-            saveSessionScrollTop(token, state.offset, state.atBottom ?? false);
-            saveSessionTimelineViewport(token, state);
-          } else {
-            viewportByScopeRef.current.set(timelineScope, state);
+      <>
+        {contentAfterMountOwner}
+        <VirtualTimeline
+          key={timelineScope}
+          items={displayItems}
+          renderItem={(item) => (
+            <TimelineRowStateProvider values={rowStateRef.current} prefix={`${timelineScope}/${item.item.key}`}>
+              {renderWithAvatar(item)}
+            </TimelineRowStateProvider>
+          )}
+          viewportSessionId={persistViewport ? timelineScope : null}
+          initialState={
+            persistViewport
+              ? getSessionTimelineViewport(timelineScope)
+              : viewportByScopeRef.current.get(timelineScope)
           }
-        }}
-        canLoadOlderHistory={canLoadOlderHistory}
-        onLoadOlderHistory={onLoadOlderHistory}
-        historyRequestKey={`${timelineScope}:${historyPagerMeta?.loadedBatchSeq ?? 0}:${historyPagerMeta?.publishedBatchSeq ?? 0}:${historyPagerMeta?.hasMore ? 1 : 0}`}
-      />
+          onSaveState={(state, token) => {
+            if (persistViewport) {
+              // This cleanup still sees the old session DOM; ChatPanel's shared ref may already show the next one.
+              saveSessionScrollTop(token, state.offset, state.atBottom ?? false);
+              saveSessionTimelineViewport(token, state);
+            } else {
+              viewportByScopeRef.current.set(timelineScope, state);
+            }
+          }}
+          canLoadOlderHistory={canLoadOlderHistory}
+          onLoadOlderHistory={onLoadOlderHistory}
+          historyRequestKey={`${timelineScope}:${historyPagerMeta?.loadedBatchSeq ?? 0}:${historyPagerMeta?.publishedBatchSeq ?? 0}:${historyPagerMeta?.hasMore ? 1 : 0}`}
+        />
+      </>
     );
   }
   return (
@@ -1065,6 +1171,7 @@ export function ChatTimelineList({
         incrementallyRenderItems ? (staticRenderComplete ? 'complete' : 'pending') : undefined
       }
     >
+      {contentAfterMountOwner}
       {visibleRenderItems.map((item) => (
         <Fragment key={`${timelineScope}/${item.key}`}>{renderWithAvatar(item)}</Fragment>
       ))}

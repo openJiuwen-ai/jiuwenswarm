@@ -45,6 +45,8 @@ def test_adx_tool_card_uses_shared_agentos_workspace(monkeypatch, tmp_path, runt
     assert launch.extra_params['user'] == '1000'
     assert launch.extra_params['group'] == '1000'
     assert launch.extra_params['mounts'] == [
+        {'host_path': '/home/agentos/users/alice/.tool-home',
+         'target': str(home), 'options': ['rw']},
         {'host_path': '/home/agentos/users/alice/.jiuwenswarm/agent/workspace',
          'target': str(workspace), 'options': ['rw']},
         {'host_path': '/home/agentos/users/alice/.jiuwenswarm/profile/.agent_teams',

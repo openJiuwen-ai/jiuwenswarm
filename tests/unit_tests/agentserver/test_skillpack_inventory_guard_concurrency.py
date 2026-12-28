@@ -64,7 +64,7 @@ async def installed_route(tmp_path):
     committed = await installer.commit(plan["plan_id"], on_committed=manager._register_skillpack_install)
     assert committed["success"]
     router = SkillPackRouter(manager=lambda: manager, toolkit=lambda: None, model=lambda: None)
-    route = await router.choose("Run both members", ["release-pack"], mode="confirm")
+    route = await router.choose("Run both members", ["release-pack"], mode="auto")
     assert route is not None and route.token is not None and not route.blocked
     return SimpleNamespace(
         manager=manager, router=router, route=route, skills=manager._skills_dir,
@@ -234,7 +234,7 @@ async def test_guard_cancellation_distinguishes_scanning_from_waiting_for_reques
     assert await asyncio.to_thread(_file_lock_available, context.skills)
     # Cancelling an unstarted validation must not poison the still-live route.
     assert await context.router.is_current(context.route) == (cancel_target == "queued_guard")
-    replacement = await context.router.choose("Run both members", ["release-pack"], mode="confirm")
+    replacement = await context.router.choose("Run both members", ["release-pack"], mode="auto")
     assert replacement is not None and replacement.token is not None
     assert await context.router.is_current(replacement)
 

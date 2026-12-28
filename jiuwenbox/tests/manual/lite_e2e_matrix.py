@@ -930,7 +930,7 @@ def case_concurrency():
     delete(sa)
     delete(sb)
 
-    # CON-2 same-sandbox serialized
+    # CON-2 same-sandbox overlap
     sid = sid_for("con2")
     c = create(sid, policy())
     holder = {}
@@ -945,9 +945,9 @@ def case_concurrency():
     ta.join(20)
     tb.join(20)
     ia, ib = interval_of(holder.get("a")), interval_of(holder.get("b"))
-    serial = bool(ia and ib) and (ia[1] <= ib[0] + 0.05 or ib[1] <= ia[0] + 0.05)
-    ok = c[0] == 201 and ia and ib and serial
-    check("CON-2", ok, f"a={ia} b={ib} serial={serial} "
+    overlap = bool(ia and ib) and min(ia[1], ib[1]) > max(ia[0], ib[0]) + 0.05
+    ok = c[0] == 201 and overlap
+    check("CON-2", ok, f"a={ia} b={ib} overlap={overlap} "
                        f"codes=({holder.get('a',(-1,))[0]},{holder.get('b',(-1,))[0]})")
     delete(sid)
 

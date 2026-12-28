@@ -263,6 +263,25 @@ function validateCronExpr(expr: string): string | null {
   return null; // valid
 }
 
+// 「单次」排班：7 段式，且秒/分/时/日/月/年都是固定值、dow 为 ? 或 *。
+// 调度器只认 delete_after_run 决定「执行后标记过期、不再排下一次」；不带的话
+// 点「立即执行」后原计划不被消费、到点还会再跑一次（#7919）。
+function isOneShotCronExpr(expr: string): boolean {
+  const fields = String(expr ?? "").trim().split(/\s+/);
+  if (fields.length !== 7) return false;
+  const [second, minute, hour, day, month, dow, year] = fields;
+  const isFixed = (value: string) => /^\d+$/.test(value);
+  return (
+    isFixed(second) &&
+    isFixed(minute) &&
+    isFixed(hour) &&
+    isFixed(day) &&
+    isFixed(month) &&
+    (dow === "?" || dow === "*") &&
+    isFixed(year)
+  );
+}
+
 // ── end cron validation ──
 
 export function createCronCommand(): SlashCommand {
@@ -596,7 +615,7 @@ async function _handleAdd(ctx: CommandContext, raw: string): Promise<void> {
       timezone: kvPairs.timezone,
       mode: kvPairs.mode,
       wake_offset_seconds: parseInt(kvPairs.wake_offset_seconds || "0", 10),
-      delete_after_run: kvPairs.delete_after_run === "true",
+      delete_after_run: isOneShotCronExpr(kvPairs.cron_expr) || kvPairs.delete_after_run === "true",
       ...(kvPairs.timeout_seconds
         ? { timeout_seconds: parseInt(kvPairs.timeout_seconds, 10) }
         : {}),
@@ -752,6 +771,11 @@ async function _handleUpdate(ctx: CommandContext, raw: string, parts: string[]):
       return;
     }
     patch.delete_after_run = raw === "true";
+  }
+  // 改排程为「单次」时必须带上 delete_after_run，否则后端会把它重置为 false，
+  // 编辑过的单次任务又退回「立即执行后到点再跑一次」（#7919）。
+  if ("cron_expr" in patch && isOneShotCronExpr(String(patch.cron_expr))) {
+    patch.delete_after_run = true;
   }
   if ("wake_offset_seconds" in patch) {
     const wos = parseInt(String(patch.wake_offset_seconds), 10);

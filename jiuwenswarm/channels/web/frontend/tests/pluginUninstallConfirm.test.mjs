@@ -57,10 +57,30 @@ const DETAIL = {
 
 let uninstallCalls = 0;
 let uninstallGate = null;
+let showCalls = 0;
+let showGate = null;
+let failNextShow = false;
+let installCalls = 0;
 
 function makeImpl() {
   return async (method) => {
-    if (method === 'plugin_packages.show') return { package: DETAIL };
+    if (method === 'plugin_packages.show') {
+      showCalls += 1;
+      if (showGate) {
+        const gate = showGate;
+        showGate = null;
+        await gate.promise;
+      }
+      if (failNextShow) {
+        failNextShow = false;
+        throw new Error('network failed');
+      }
+      return { package: DETAIL };
+    }
+    if (method === 'plugin_packages.install') {
+      installCalls += 1;
+      return { success: true };
+    }
     if (method === 'plugin_packages.uninstall') {
       uninstallCalls += 1;
       return uninstallGate ? uninstallGate.promise.then(() => ({ success: true })) : { success: true };
@@ -69,14 +89,18 @@ function makeImpl() {
   };
 }
 
-async function renderDetail() {
+async function flush() {
+  await act(async () => { await new Promise((r) => setImmediate(r)); });
+  await act(async () => {});
+}
+
+async function renderDetail(props = {}) {
   await act(async () => {
-    rootEl.render(React.createElement(PluginDetailPage, { id: PLUGIN_ID, onBack: () => {} }));
+    rootEl.render(React.createElement(PluginDetailPage, { id: PLUGIN_ID, onBack: () => {}, ...props }));
   });
   // Let the load-detail promise chain (webRequest stub -> store -> setState)
   // settle before act flushes, or the state update lands outside act.
-  await act(async () => { await new Promise((r) => setImmediate(r)); });
-  await act(async () => {});
+  await flush();
 }
 
 const q = (testid) => document.querySelector(`[data-testid="${testid}"]`);
@@ -84,6 +108,10 @@ const q = (testid) => document.querySelector(`[data-testid="${testid}"]`);
 beforeEach(() => {
   uninstallCalls = 0;
   uninstallGate = null;
+  showCalls = 0;
+  showGate = null;
+  failNextShow = false;
+  installCalls = 0;
   globalThis.__webRequestImpl = makeImpl();
   usePluginPackageStore.setState({
     packages: [],
@@ -148,4 +176,145 @@ test('插件卸载确认弹窗：整个卸载流程只发一次请求', async ()
   await act(async () => {});
   assert.equal(uninstallCalls, 1, '卸载全流程应恰好发起一次请求');
   assert.ok(!q('connector-market-confirm-dialog'), '完成后弹窗应关闭');
+});
+
+test('插件详情页先卸载再安装后自动重新加载详情，不报加载失败', async () => {
+  await renderDetail();
+  assert.equal(showCalls, 1);
+  assert.ok(q('connector-market-plugin-detail'));
+
+  await act(async () => { q('connector-market-plugin-detail-uninstall').click(); });
+  await act(async () => { q('connector-market-confirm-ok').click(); });
+  await flush();
+  assert.ok(q('connector-market-plugin-detail-install'), '卸载后应显示安装按钮');
+
+  const reloadGate = deferred();
+  showGate = reloadGate;
+  await act(async () => { q('connector-market-plugin-detail-install').click(); });
+  await flush();
+  assert.equal(installCalls, 1, '应发起安装请求');
+  assert.equal(showCalls, 2, '安装清空 detailCache 后应自动重新拉取详情');
+  const stateBody = q('connector-market-plugin-detail-state-body');
+  assert.ok(stateBody, '重载飞行中应处于加载态而非报错态');
+  assert.equal(stateBody.querySelector('p')?.textContent, i18next.t('common.loading'));
+  assert.equal(stateBody.querySelector('[role="alert"]'), null);
+
+  await act(async () => { reloadGate.resolve(); });
+  await flush();
+  assert.ok(q('connector-market-plugin-detail'), '重载完成后应恢复展示插件详情');
+  assert.equal(q('connector-market-plugin-detail-state'), null);
+  assert.ok(q('connector-market-plugin-detail-uninstall'), '重装后应恢复已安装状态操作');
+});
+
+test('详情页打开期间经由外部安装清空 detailCache 后自动重载详情', async () => {
+  await renderDetail();
+  assert.equal(showCalls, 1);
+
+  await act(async () => {
+    await usePluginPackageStore.getState().install(PLUGIN_ID, { replace_local: true });
+  });
+  await flush();
+
+  assert.equal(installCalls, 1);
+  assert.equal(showCalls, 2, '外部触发 install 清空缓存后也应自动重载当前详情页');
+  assert.ok(q('connector-market-plugin-detail'));
+  assert.equal(q('connector-market-plugin-detail-state'), null);
+});
+
+test('重装后拉取详情失败时展示失败提示与重试按钮，点击重试可恢复', async () => {
+  await renderDetail();
+  await act(async () => { q('connector-market-plugin-detail-uninstall').click(); });
+  await act(async () => { q('connector-market-confirm-ok').click(); });
+  await flush();
+
+  failNextShow = true;
+  await act(async () => { q('connector-market-plugin-detail-install').click(); });
+  await flush();
+
+  assert.equal(showCalls, 2);
+  const stateBody = q('connector-market-plugin-detail-state-body');
+  assert.ok(stateBody);
+  assert.equal(
+    stateBody.querySelector('[role="alert"]')?.textContent,
+    i18next.t('connectorMarket.common.loadFailed'),
+  );
+  const retryButton = stateBody.querySelector('button');
+  assert.ok(retryButton, '加载失败时应提供可点击的重试按钮');
+
+  await act(async () => { retryButton.click(); });
+  await flush();
+  assert.equal(showCalls, 3);
+  assert.ok(q('connector-market-plugin-detail'), '重试成功后应恢复详情页');
+});
+
+test('从我的扩展卸载成功后不再对已删除插件重拉详情', async () => {
+  let deleted = 0;
+  await renderDetail({ fromMy: true, onDeleted: () => { deleted += 1; } });
+  assert.equal(showCalls, 1);
+
+  await act(async () => { q('connector-market-plugin-detail-uninstall').click(); });
+  await act(async () => { q('connector-market-confirm-ok').click(); });
+  await flush();
+
+  assert.equal(deleted, 1);
+  assert.equal(showCalls, 1, '我的扩展卸载删除缓存后不应触发多余的 show 请求');
+});
+
+test('切换插件 id 时丢弃旧的在飞 show 失败回调，不误覆盖新详情页状态', async () => {
+  const firstGate = deferred();
+  let nextRejectFirst = true;
+  globalThis.__webRequestImpl = async (method, params) => {
+    if (method === 'plugin_packages.show') {
+      showCalls += 1;
+      if (params?.id === PLUGIN_ID) {
+        await firstGate.promise;
+        if (nextRejectFirst) {
+          nextRejectFirst = false;
+          throw new Error('stale failure');
+        }
+        return { package: DETAIL };
+      }
+      return { package: { ...DETAIL, id: params?.id, displayName: 'Plugin B' } };
+    }
+    return { success: true };
+  };
+
+  await act(async () => {
+    rootEl.render(React.createElement(PluginDetailPage, { id: PLUGIN_ID, onBack: () => {} }));
+  });
+  await act(async () => {
+    rootEl.render(React.createElement(PluginDetailPage, { id: 'plug-b', onBack: () => {} }));
+  });
+  await flush();
+  assert.equal(q('connector-market-plugin-detail-name')?.textContent, 'Plugin B');
+
+  await act(async () => { firstGate.resolve(); });
+  await flush();
+  assert.equal(q('connector-market-plugin-detail-state'), null, '陈旧请求的失败回调不得污染当前详情页');
+  assert.equal(q('connector-market-plugin-detail-name')?.textContent, 'Plugin B');
+});
+
+test('loadDetail 返回 true 但未写入 detailCache[id] 时落入失败态而不循环重发 show', async () => {
+  const originalLoadDetail = usePluginPackageStore.getState().loadDetail;
+  let customLoadCalls = 0;
+  usePluginPackageStore.setState({
+    loadDetail: async () => {
+      customLoadCalls += 1;
+      return true;
+    },
+  });
+  try {
+    await renderDetail();
+    await flush();
+    assert.equal(customLoadCalls, 1, '不得因 detailCache[id] 仍为空而陷入自激重发循环');
+    const stateBody = q('connector-market-plugin-detail-state-body');
+    assert.ok(stateBody);
+    assert.equal(
+      stateBody.querySelector('[role="alert"]')?.textContent,
+      i18next.t('connectorMarket.common.loadFailed'),
+    );
+    assert.ok(stateBody.querySelector('button'), '应展示可点击的重试按钮');
+  } finally {
+    usePluginPackageStore.setState({ loadDetail: originalLoadDetail });
+  }
 });

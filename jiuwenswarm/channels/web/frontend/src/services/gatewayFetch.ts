@@ -1,12 +1,19 @@
 import { isPluginResourceURL } from '../features/webui/resources/urls.ts';
 import { browserClientCapabilities } from '../features/webui/client/browserClient.ts';
 import type { ClientCapabilityHost } from '../features/webui/client/createClientCapabilityHost.ts';
+import { userPlaneFetch } from './userPlaneAccess';
 
 /** Explicit Gateway transport; external URLs retain native fetch behavior. */
 export function createGatewayFetch(host: ClientCapabilityHost, fetcher: typeof fetch = (...args) => fetch(...args)): typeof fetch {
   return async (input, init) => {
     const resource = isPluginResourceURL(input, host.getGatewayUrl());
-    if (!resource && (!host.hasDeclarations() || !host.isGateway(input))) return fetcher(input, init);
+    if (!resource && (!host.hasDeclarations() || !host.isGateway(input))) {
+      // Enterprise /file-api resources pass the user-plane gate, not the Gateway
+      // base-path check: send them through the user-plane credential channel
+      // (Authorization attached, one refresh with retry on 401); other URLs
+      // (external links, no credentials) keep native fetch behavior.
+      return userPlaneFetch(input, init, fetcher);
+    }
     if (!resource) host.refresh();
     if (!resource && host.isChanging()) throw new DOMException('Request context changed', 'AbortError');
     const epoch = host.getEpoch();

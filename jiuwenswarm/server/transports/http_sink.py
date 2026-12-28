@@ -47,21 +47,12 @@ def chunk_to_dict(chunk: AgentResponseChunk, *, sequence: int) -> dict[str, Any]
 
 
 def _annotate_model_error(payload: dict[str, Any], session_id: str | None) -> None:
-    if payload.get("code"):
-        return
     try:
-        from jiuwenswarm.common.auth.apig import classify_model_error
-        from jiuwenswarm.common.auth.login_credentials import session_uses_login_model
+        from jiuwenswarm.common.auth.chat_model_errors import annotate_chat_model_error
 
-        code = classify_model_error(
-            str(payload.get("error") or ""),
-            login_model=session_uses_login_model(session_id),
-        )
+        annotate_chat_model_error(payload, session_id)
     except Exception:  # noqa: BLE001 — 分类失败不该影响错误本身的上报
         return
-    if code:
-        payload["code"] = code
-        payload["upstream"] = True
 
 
 class _QuietKeepalive:

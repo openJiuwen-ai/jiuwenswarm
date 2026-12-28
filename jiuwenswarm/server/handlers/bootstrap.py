@@ -278,6 +278,8 @@ async def handle_session_create(ctx: RequestContext) -> None:
                 role_instructions=params.get("role_instructions", ""),
                 npc_team=params.get("npc_team"),
                 role_tools=params.get("tools"),
+                role_mcp=params.get("mcp") if params.get("execution_profile") == "app_role" else None,
+                role_app_instance=params.get("app_instance") if params.get("execution_profile") == "app_role" else None,
                 npc_session=params.get("npc_session", False),
             )
         )
@@ -346,6 +348,8 @@ async def handle_session_create(ctx: RequestContext) -> None:
         if response_delivered:
             return
         payload = {"error": str(error)}
+        if error.detail_key:
+            payload["detail_key"] = error.detail_key
         if error.code is not None:
             payload["code"] = error.code
         response = AgentResponse(

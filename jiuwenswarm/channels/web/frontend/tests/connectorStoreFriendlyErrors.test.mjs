@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { before } from 'node:test';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
@@ -11,6 +11,7 @@ let useConnectorStore;
 before(async () => {
   const cacheDir = fileURLToPath(new URL('node_modules/.cache/connector-store-friendly-errors/', root));
   await mkdir(cacheDir, { recursive: true });
+  await writeFile(join(cacheDir, 'package.json'), '{"type":"module"}\n');
   const stubApi = {
     name: 'stub-connector-api',
     setup(pluginBuild) {
@@ -249,6 +250,47 @@ test('install failure maps the backend message instead of leaking raw text', asy
   const state = useConnectorStore.getState();
   assert.equal(state.error, '连接器在本机不存在或已被移除');
   assert.equal(state.errorCode, 'MCP_NOT_FOUND');
+});
+
+test('personal edition keeps the raw MCP_NAME_CONFLICT backend text', async () => {
+  resetStore();
+  const raw = "MCP name 'feishu' conflicts with a builtin marketplace package; choose a different name";
+  globalThis.__connectorApiStub.connect = async () => {
+    const error = new Error(raw);
+    error.code = 'MCP_NAME_CONFLICT';
+    error.payload = { code: 'MCP_NAME_CONFLICT', error: raw, name: 'feishu' };
+    throw error;
+  };
+
+  await useConnectorStore.getState().connect('feishu');
+
+  assert.equal(useConnectorStore.getState().error, raw);
+  assert.equal(useConnectorStore.getState().errorCode, 'MCP_NAME_CONFLICT');
+});
+
+test('enterprise edition maps MCP_NAME_CONFLICT to the localized prompt', async () => {
+  resetStore();
+  const previousEdition = globalThis.window.__JIUWENSWARM_EDITION__;
+  globalThis.window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  const raw = "MCP name 'amap' conflicts with an enterprise preset connector; choose a different name";
+  globalThis.__connectorApiStub.connect = async () => {
+    const error = new Error(raw);
+    error.code = 'MCP_NAME_CONFLICT';
+    error.payload = { code: 'MCP_NAME_CONFLICT', error: raw, name: 'amap' };
+    throw error;
+  };
+
+  try {
+    await useConnectorStore.getState().connect('amap');
+    assert.equal(
+      useConnectorStore.getState().error,
+      '连接器「amap」与已有预置或本地连接器重名，请换一个名称后重试',
+    );
+    assert.equal(useConnectorStore.getState().errorCode, 'MCP_NAME_CONFLICT');
+  } finally {
+    if (previousEdition === undefined) delete globalThis.window.__JIUWENSWARM_EDITION__;
+    else globalThis.window.__JIUWENSWARM_EDITION__ = previousEdition;
+  }
 });
 
 test('disconnect and delete failures keep their wire code for settle hygiene', async () => {

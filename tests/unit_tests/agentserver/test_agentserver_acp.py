@@ -4680,10 +4680,43 @@ def test_build_context_processor_rail_uses_summary_offloader_config(monkeypatch)
                 "keep_last_round": False,
             },
         ),
-        ("DialogueCompressor", {"tokens_threshold": 100000}),
+        ("DialogueCompressor", {"tokens_threshold": 100000, "use_streaming": True}),
     ]
     assert rail.processors[-1][0] == "SymphonyRetrievalCompactProcessor"
     assert isinstance(rail.processors[-1][1], SymphonyRetrievalCompactProcessorConfig)
+
+
+def test_build_context_processor_rail_defaults_compressor_streaming(monkeypatch):
+    monkeypatch.setattr(
+        interface_deep_module,
+        "ContextProcessorRail",
+        FakeContextProcessorRail,
+    )
+    adapter = DeepAdapterHarness()
+    context_engine_config = {
+        "dialogue_compressor_config": {"tokens_threshold": 100000},
+        "current_round_compressor_config": {
+            "keep_recent_messages": 4,
+            "use_streaming": False,
+        },
+        "round_level_compressor_config": {"keep_recent_messages": 0},
+    }
+
+    rail = adapter.build_context_processor_rail_for_test(
+        {"context_engine_config": context_engine_config}
+    )
+
+    assert isinstance(rail, FakeContextProcessorRail)
+    assert rail.processors[:-1] == [
+        ("DialogueCompressor", {"tokens_threshold": 100000, "use_streaming": True}),
+        (
+            "CurrentRoundCompressor",
+            {"keep_recent_messages": 4, "use_streaming": False},
+        ),
+        ("RoundLevelCompressor", {"keep_recent_messages": 0, "use_streaming": True}),
+    ]
+    assert "use_streaming" not in context_engine_config["dialogue_compressor_config"]
+    assert "use_streaming" not in context_engine_config["round_level_compressor_config"]
 
 
 def test_build_context_processor_rail_prefers_summary_offloader_config(monkeypatch):

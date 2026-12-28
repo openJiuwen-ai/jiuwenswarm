@@ -410,7 +410,7 @@ def test_saved_discovery_setting_controls_all_product_gates(temp_config_file, mo
         saved = config_module.get_config()
         assert get_symphony_evolution_enabled(saved) is enabled
         assert skillpack_productization_enabled() is enabled
-        assert direct_route_mode(saved) == ("confirm" if enabled else "off")
+        assert direct_route_mode(saved) == ("auto" if enabled else "off")
         if enabled:
             assert skillpack_publish_profile() == "legacy_skill_v1"
         else:

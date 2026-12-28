@@ -216,24 +216,6 @@
   text-align: left;
 }
 
-/* Plugin entries that did not fit are rendered here, below the built-in ones. */
-.icon-rail-overflow-webui {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
-.icon-rail-overflow-webui:empty {
-  display: none;
-}
-
-.icon-rail-nav-item + .icon-rail-overflow-webui:not(:empty) {
-  margin-top: 4px;
-  padding-top: 4px;
-  border-top: 1px solid var(--color-border-default);
-}
-
 .icon-rail-overflow-menu .webui-host-instance {
   width: 100%;
   flex-shrink: 0;

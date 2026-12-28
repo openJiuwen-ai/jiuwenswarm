@@ -35,7 +35,7 @@ import { toggleSessionPin } from './useSidebarMenu';
 import {
   isLikelyAbsolutePath,
 } from '../../features/workspace/projectDirectoryPicker';
-import { ProjectDirectoryList, ProjectNameField } from './ProjectDirectoryList';
+import { ProjectDirectoryList, ProjectNameField, useProjectDirectories } from './ProjectDirectoryList';
 import { toDisplaySessionTitle } from '../../utils/documentMessage';
 import './ConversationSidebar.css';
 import '../dialogs/dialogs.css';
@@ -592,10 +592,9 @@ function ProjectCreateDialog({
 }) {
   const { t } = useTranslation();
   const [name, setName] = useState('');
-  const [projectDir, setProjectDir] = useState('');
-  const [additionalDirs, setAdditionalDirs] = useState<string[]>([]);
+  const folders = useProjectDirectories();
   const projectName = name.trim();
-  const canSubmit = Boolean(projectName);
+  const canSubmit = Boolean(projectName) && !folders.busy;
 
   return (
     <div
@@ -606,10 +605,11 @@ function ProjectCreateDialog({
       <form
         className="conversation-path-dialog project-editor"
         data-testid="multi-session-project-create-dialog"
-        onSubmit={(event) => {
+        onSubmit={async (event) => {
           event.preventDefault();
           if (canSubmit) {
-            onSubmit(projectName, projectDir.trim(), additionalDirs.filter((path) => path.trim()));
+            const next = await folders.resolve();
+            if (next) onSubmit(projectName, next.primary, next.directories);
           }
         }}
       >
@@ -631,14 +631,13 @@ function ProjectCreateDialog({
         <ProjectNameField id="multi-session-project-create-dialog-name"
           className="conversation-path-dialog__input"
           data-testid="multi-session-project-create-dialog-name"
+          readOnly={folders.checking}
           value={name}
           onChange={(event) => setName(event.target.value)}
           placeholder={t('multiSession.project.namePlaceholder')}
           autoFocus
         />
-        <ProjectDirectoryList primary={projectDir} onPrimaryChange={setProjectDir}
-          primaryTestId="multi-session-project-create-dialog-path"
-          directories={additionalDirs} onChange={setAdditionalDirs} />
+        <ProjectDirectoryList draft={folders} primaryTestId="multi-session-project-create-dialog-path" />
         {error ? (
           <div className="conversation-path-dialog__error" data-testid="multi-session-project-create-dialog-error">
             {error}

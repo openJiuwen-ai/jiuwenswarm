@@ -19,7 +19,7 @@ from agent_gateway.health_check import (
     HealthCheckConfig,
 )
 from agent_gateway.message_handler import MessageHandler
-from agent_gateway.routing.agent_client import WebSocketAgentServerClient
+from agent_gateway.southbound.data.websocket import WebSocketConnection
 
 from jiuwenswarm.agents.harness.code.rails.heartbeat.tools import (
     HeartbeatRuntimeBridge,
@@ -144,7 +144,7 @@ async def test_gateway_proxy_roundtrips_over_real_agentserver_websocket() -> Non
         0,
         ping_interval=None,
     )
-    client = WebSocketAgentServerClient(ping_interval=None, ping_timeout=None)
+    client = WebSocketConnection(ping_interval=None, ping_timeout=None)
     try:
         port = listener.sockets[0].getsockname()[1]
         await client.connect(f"ws://127.0.0.1:{port}")

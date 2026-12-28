@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import logging
@@ -15,10 +16,12 @@ import shutil
 import stat
 import tarfile
 import tempfile
+import threading
 import time
 import zipfile
 from collections import OrderedDict
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -383,19 +386,24 @@ def _i18n(value: Any, fallback: str = "") -> dict[str, str]:
     return {"zh": fallback, "en": fallback}
 
 
-def _instruction_as_persona_text(instruction: Any) -> str:
-    """Card ``persona`` stays a plain string; pick zh/cn then en from a map."""
+def _persona_face(instruction: Any) -> tuple[str, str]:
+    """(text, source key) of the face cards show; key is "" for plain strings."""
     if isinstance(instruction, str):
-        return instruction
+        return instruction, ""
     if isinstance(instruction, dict):
         for key in ("zh", "cn", "en"):
             value = instruction.get(key)
             if isinstance(value, str) and value.strip():
-                return value
-        for value in instruction.values():
+                return value, key
+        for key, value in instruction.items():
             if isinstance(value, str) and value.strip():
-                return value
-    return ""
+                return value, str(key)
+    return "", ""
+
+
+def _instruction_as_persona_text(instruction: Any) -> str:
+    """Card ``persona`` stays a plain string; pick zh/cn then en from a map."""
+    return _persona_face(instruction)[0]
 
 
 _AGENT_RULE_LANG_SLOTS = frozenset({"zh", "en", "cn"})
@@ -1045,7 +1053,7 @@ async def _build_agent_template_list_card(
         "category": manifest_card.category,
         "tags": list(manifest_card.tags),
         "source": source,
-        "avatar": _resolve_package_avatar(pkg_dir, {"avatar": manifest_card.avatar}),
+        "avatar": resolve_package_avatar_url(manifest_card.avatar, package_dir=pkg_dir),
     }
     card["installed"] = bool(marketplace.get("installed", False)) if marketplace is not None else False
     card["connection_state"] = _connection_state(manifest_card.connectors, installed=bool(card["installed"]))
@@ -1113,7 +1121,9 @@ def _build_show_card(
         "source": public_source,
         "editable": public_source == "local",
         "update_time": _plugin_update_time(pkg_dir, manifest, marketplace),
-        "avatar": _resolve_plugin_card_avatar(pkg_dir, manifest, source=resolved_source),
+        "avatar": resolve_package_avatar_url(manifest.get("avatar"), package_dir=pkg_dir)
+        if package_type == "agent_template"
+        else _resolve_plugin_card_avatar(pkg_dir, manifest, source=resolved_source),
         "version": version if isinstance(version, str) else "",
         "details": details,
         "tags": tags if isinstance(tags, list) else [],
@@ -2041,13 +2051,12 @@ def _resolve_agent_template_definition_dir(name: Any) -> tuple[Path, str] | None
     )
 
 
-def _shipped_memory_plugin_dir(name: str) -> Path | None:
-    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
+_RETIRED_AGENT_PLUGINS = frozenset({"agent-memory-plugin"})
 
-    if name != MEMORY_PLUGIN_ID:
-        return None
-    root = get_equipment_resources_plugin_packages_dir()
-    return _package_dir_if_present(root, name) if root is not None else None
+
+def is_retired_agent_plugin(name: str) -> bool:
+    """Return whether a legacy plugin selection has been retired."""
+    return name in _RETIRED_AGENT_PLUGINS
 
 
 def resolve_plugin_dir(name: Any) -> Path:
@@ -2061,14 +2070,10 @@ def resolve_plugin_dir(name: Any) -> Path:
 
 
 def resolve_plugin_runtime_dir(name: str) -> Path:
-    """Use shipped memory code for an installed built-in copy, even after upgrade."""
-    installed = resolve_plugin_dir(name)
-    shipped = _shipped_memory_plugin_dir(name)
-    if shipped is None:
-        return installed
-    if installed.parent.name != "built_in":
-        raise ValueError(f"plugin package conflict: {name} exists in both local and resources")
-    return _validate_package_manifest(shipped, "plugin", "plugin")
+    """Reject old installed copies even if a client still requests them."""
+    if name in _RETIRED_AGENT_PLUGINS:
+        raise ValueError(f"Retired plugin: {name}")
+    return resolve_plugin_dir(name)
 
 
 def plugin_package_exists(name: Any) -> bool:
@@ -2195,19 +2200,25 @@ def _require_nonempty_str(params: dict, key: str) -> str:
     return value.strip()
 
 
-def _require_skill_names(params: dict) -> list[str]:
-    """Validate params.skills is a list of existing workspace skill directory names."""
+def _parse_skill_names(params: dict) -> list[str]:
+    """Validate params.skills shape only; existence is up to the caller's roots."""
     skills = params.get("skills")
     if not isinstance(skills, list):
         raise ValueError("missing or invalid skills")
     names: list[str] = []
-    skills_root = Path(extended_path(get_agent_skills_dir()))
     for item in skills:
         if not isinstance(item, str) or not item.strip():
             raise ValueError("invalid skill name: empty")
-        skill_name = reject_package_name(item.strip(), "skill")
-        skill_dir = skills_root / skill_name
-        if not skill_dir.is_dir():
+        names.append(reject_package_name(item.strip(), "skill"))
+    return names
+
+
+def _require_skill_names(params: dict) -> list[str]:
+    """Validate params.skills is a list of existing workspace skill directory names."""
+    skills_root = Path(extended_path(get_agent_skills_dir()))
+    names: list[str] = []
+    for skill_name in _parse_skill_names(params):
+        if not (skills_root / skill_name).is_dir():
             raise ValueError(f"skill not found: {skill_name}")
         names.append(skill_name)
     return names
@@ -2387,8 +2398,10 @@ def _discard_orphaned_built_in_copy(kind: str, package_id: str) -> None:
     _remove_marketplace_entry(kind, package_id)
 
 
-def _assert_agent_group_name_available(name: str) -> None:
-    """Reject create/import when an AgentGroup has the same display name."""
+def _assert_agent_group_name_available(
+    name: str, *, exclude_package_id: str = ""
+) -> None:
+    """Reject create/import/rename when an AgentGroup has the same display name."""
     normalized_name = name.casefold()
     package_dirs = [
         *_iter_resource_package_dirs(_AGENT_GROUP_KIND),
@@ -2396,6 +2409,8 @@ def _assert_agent_group_name_available(name: str) -> None:
         *_iter_local_package_dirs(get_local_root(_AGENT_GROUP_KIND)),
     ]
     for package_dir in package_dirs:
+        if exclude_package_id and package_dir.name == exclude_package_id:
+            continue
         manifest = read_package_manifest(package_dir)
         if manifest is None:
             continue
@@ -3001,7 +3016,11 @@ async def list_agent_templates_with_hub(
     cards = await _list_equipment_with_hub(
         _AGENT_TEMPLATE_KIND, params, hub_port=hub_port, downloader=downloader
     )
-    return _omit_enterprise_hidden_cards(_filter_allowed_cards("agent_template", cards))
+    for card in cards:
+        avatar = card.get("avatar")
+        if isinstance(avatar, str) and avatar.lower().startswith("data:image/"):
+            card["avatar"] = resolve_package_avatar_url(avatar)
+    return _filter_allowed_cards("agent_template", cards)
 
 
 async def list_plugin_packages_with_hub(
@@ -3098,11 +3117,9 @@ async def list_agent_groups_with_hub(
         by_id[card["id"]] = card
     source_filter = params.get("filter") if isinstance(params, dict) else None
     if source_filter in {"local", "mine"}:
-        return _omit_enterprise_hidden_cards(
-            _filter_allowed_cards(
-                "agent_group",
-                _apply_list_source_filter(list(by_id.values()), params),
-            )
+        return _filter_allowed_cards(
+            "agent_group",
+            _apply_list_source_filter(list(by_id.values()), params),
         )
 
     query = str((params or {}).get("query") or "").strip()
@@ -3179,26 +3196,7 @@ async def list_agent_groups_with_hub(
     if cache_state is not None:
         from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import CatalogCards
         result = CatalogCards(result, cache_state)
-    return _omit_enterprise_hidden_cards(_filter_allowed_cards("agent_group", result))
-
-
-def _omit_enterprise_hidden_cards(cards: list[dict]) -> list[dict]:
-    """企业版不展示依赖外部连接器的 Hub 包。保留 Hub 缓存标记。"""
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
-        hidden_from_enterprise,
-    )
-
-    filtered = [
-        card
-        for card in cards
-        if not hidden_from_enterprise(str(card.get("id") or ""))
-    ]
-    cache = getattr(cards, "cache", None)
-    if cache is None:
-        return filtered
-    from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import CatalogCards
-
-    return CatalogCards(filtered, cache)
+    return _filter_allowed_cards("agent_group", result)
 
 
 def _filter_allowed_cards(kind: str, cards: list[dict]) -> list[dict]:
@@ -3334,15 +3332,25 @@ def _build_agent_group_card(
             ).isoformat().replace("+00:00", "Z")
         except OSError:
             updated_at = ""
+        persona_text, persona_language = _persona_face(instruction)
         card.update(
             {
                 "version": version if isinstance(version, str) else "",
                 "updatedAt": updated_at,
                 "details": _read_readme_details(package_dir)
                 or str(manifest.get("description") or ""),
-                "persona": _instruction_as_persona_text(instruction),
+                "persona": persona_text,
+                # Face the persona text came from; the editor sends it back as
+                # update's language so an EN UI never writes the backfilled zh
+                # text into the en face (CR-004).
+                "personaLanguage": persona_language,
                 "leaderId": "leader",
                 "quickInputs": quick_inputs if isinstance(quick_inputs, list) else [],
+                # "skills" is the display union (group-level + member-owned);
+                # the editor must echo only the manifest's own group-level
+                # skills, or saving sends member-private names that update
+                # validation rejects.
+                "groupSkills": _map_skills(package_dir, manifest),
             }
         )
     return card
@@ -3397,12 +3405,6 @@ async def show_agent_group_with_hub(
     name: str, *, hub_port: HubAssetPort | None = None
 ) -> dict | None:
     """Return local group details or public Hub metadata before installation."""
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
-        hidden_from_enterprise,
-    )
-
-    if hidden_from_enterprise(name):
-        return None
     if not _package_allowed("agent_group", name):
         return None
     store = hub_install_state_store(_AGENT_GROUP_KIND)
@@ -3448,14 +3450,7 @@ def list_plugin_packages(params: dict | None = None) -> list[dict]:
         built_in_root=_built_in_root(_PLUGIN_PACKAGE_KIND),
         marketplace_by_id=market,
     )
-    from jiuwenswarm.agents.harness.common.memory.plugin import (
-        MEMORY_PLUGIN_ID,
-        memory_plugin_default_enabled,
-    )
-
-    for card in cards:
-        if card["id"] == MEMORY_PLUGIN_ID and card["installed"]:
-            card["default_enabled"] = memory_plugin_default_enabled()
+    cards = [card for card in cards if card["id"] not in _RETIRED_AGENT_PLUGINS]
     return _apply_list_source_filter(cards, params, package_kind=_PLUGIN_PACKAGE_KIND)
 
 
@@ -3489,18 +3484,8 @@ def _resolve_plugin_show_dir(name: str) -> tuple[Path, str] | None:
         built_in_root=_built_in_root(_PLUGIN_PACKAGE_KIND),
         resources_root=_resources_root(_PLUGIN_PACKAGE_KIND),
     )
-    if resolved is not None and resolved[1] == "builtin":
-        return _shipped_memory_plugin_dir(name) or resolved[0], resolved[1]
-    return resolved
+    return None if name in _RETIRED_AGENT_PLUGINS else resolved
 
-
-def bundled_memory_plugin_dir() -> Path:
-    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
-
-    resolved = _resolve_plugin_show_dir(MEMORY_PLUGIN_ID)
-    if resolved is None or resolved[1] != "builtin":
-        raise ValueError("Bundled memory plugin is unavailable")
-    return resolved[0]
 
 
 def show_plugin_package(name: str) -> dict | None:
@@ -3517,13 +3502,6 @@ def show_plugin_package(name: str) -> dict | None:
         marketplace=marketplace,
         source=source,
     )
-    if card is not None and source == "builtin":
-        from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
-
-        if pkg_dir.name == MEMORY_PLUGIN_ID:
-            from jiuwenswarm.server.runtime.managed_memory_http import public_memory_plugin_settings
-
-            card["memory_access"] = public_memory_plugin_settings()
     return card
 
 
@@ -3747,17 +3725,16 @@ async def _show_equipment_with_hub(
 async def show_agent_template_with_hub(
     name: str, *, hub_port: HubAssetPort | None = None, downloader: Any = None
 ) -> dict | None:
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
-        hidden_from_enterprise,
-    )
-
-    if hidden_from_enterprise(name):
-        return None
     if not _package_allowed("agent_template", name):
         return None
-    return await _show_equipment_with_hub(
+    card = await _show_equipment_with_hub(
         _AGENT_TEMPLATE_KIND, name, hub_port=hub_port, downloader=downloader
     )
+    if card is not None:
+        avatar = card.get("avatar")
+        if isinstance(avatar, str) and avatar.lower().startswith("data:image/"):
+            card["avatar"] = resolve_package_avatar_url(avatar)
+    return card
 
 
 async def show_plugin_package_with_hub(
@@ -4016,12 +3993,6 @@ async def install_equipment_from_hub_gated(
 ) -> tuple[bool, dict[str, Any]]:
     kind_label = _hub_asset_kind(kind)
     requested_id = lifecycle_package_id(params, kind_label)
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
-        hidden_from_enterprise,
-    )
-
-    if hidden_from_enterprise(requested_id):
-        return False, {"error": f"package not available: {requested_id}"}
     if kind == _AGENT_TEMPLATE_KIND and not _package_allowed(kind_label, requested_id):
         return False, {"error": f"package not allowed: {kind_label} {requested_id}"}
     state_store = hub_install_state_store(kind)
@@ -4913,6 +4884,417 @@ def create_agent_group(params: dict) -> dict:
     return {"id": package_id}
 
 
+# ---------------------------------------------------------------------------
+# Atomic swap / startup reconcile / per-id lock (introduced by group editing;
+# expert-edit hardening reuses the same machinery).
+# ---------------------------------------------------------------------------
+
+_PACKAGE_SWAP_SUFFIX = ".swapbak"
+
+# Startup sweep only touches staging containers older than this, so a live
+# operation in another writer process is never pulled out from under it.
+_STAGING_SWEEP_MAX_AGE_S = 3600
+
+_PACKAGE_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+_PACKAGE_LOCKS_GUARD = threading.Lock()
+
+
+@contextmanager
+def package_lock(kind: str, package_id: str):
+    """Serialize concurrent updates of one (kind, package_id).
+
+    Only the group update flow takes this lock; delete/install/uninstall stay
+    lock-free because the two-step rename swap gives readers a consistent
+    whole-old-or-whole-new package view and startup reconciliation heals a
+    crash-left backup. Keys differ per kind, so cross-kind races (e.g.
+    editing an expert while a group snapshots it) are NOT ordered here; each
+    flow's own atomic swap bounds what a reader can observe. Process-local
+    by design: the WS handler calls package_manager synchronously on the
+    event-loop thread pool boundary, so a threading lock is the right tool.
+    """
+    key = (kind, str(package_id))
+    with _PACKAGE_LOCKS_GUARD:
+        lock = _PACKAGE_LOCKS.setdefault(key, threading.Lock())
+    with lock:
+        yield
+
+
+def _package_swap_backup(local_root: Path, package_id: str) -> Path:
+    """Dot-prefixed so listers/enumerations ignore it (see reconcile)."""
+    return local_root / f".{package_id}{_PACKAGE_SWAP_SUFFIX}"
+
+
+def _swap_package_dir(stage: Path, destination: Path, backup: Path) -> None:
+    """Two-step rename swap: target→backup, stage→target, then clear backup.
+
+    A crash between the two renames leaves backup present with target missing
+    or stale; ``reconcile_interrupted_package_swaps`` resolves that at next
+    startup. In-process failures roll back immediately so callers never see a
+    missing target.
+    """
+    if backup.exists():
+        _rmtree(backup)
+    destination.rename(backup)
+    try:
+        stage.replace(destination)
+    except OSError:
+        if not destination.exists() and backup.exists():
+            backup.rename(destination)
+        raise
+    try:
+        _rmtree(backup)
+    except Exception:  # noqa: BLE001 - the swap has already committed
+        logger.warning(
+            "swap backup %s left behind after a successful edit; "
+            "startup reconcile will clear it",
+            backup,
+        )
+
+
+def _package_validator(kind: str) -> Callable[[Path], Any]:
+    if kind == _AGENT_GROUP_KIND:
+        from openjiuwen.agent_teams.experts import load_agent_group_package
+
+        return lambda pkg_dir: load_agent_group_package(pkg_dir)
+    from openjiuwen.harness.resources import load_agent_template_package
+
+    return lambda pkg_dir: load_agent_template_package(pkg_dir / "manifest.json")
+
+
+def reconcile_interrupted_package_swaps(kind: str) -> list[str]:
+    """Heal swap backups left by an interrupted edit (crash / power loss).
+
+    Rule: backup present and target missing or failing whole-package
+    validation → roll back from backup; target validates → the swap had
+    completed, clear the backup. Stale staging containers are swept. Runs at
+    service start; never raises so one bad package cannot block startup.
+    """
+    local_root = Path(extended_path(get_local_root(kind)))
+    if not local_root.is_dir():
+        return []
+    validate = _package_validator(kind)
+    handled: list[str] = []
+    suffix_len = len(_PACKAGE_SWAP_SUFFIX)
+    for backup in sorted(local_root.glob(f".*{_PACKAGE_SWAP_SUFFIX}")):
+        package_id = backup.name[1:-suffix_len]
+        destination = local_root / package_id
+        target_ok = False
+        if destination.is_dir():
+            try:
+                validate(destination)
+                target_ok = True
+            except Exception:  # noqa: BLE001 - invalid target means roll back
+                target_ok = False
+        try:
+            if target_ok:
+                _rmtree(backup)
+            else:
+                if destination.exists():
+                    _rmtree(destination)
+                backup.rename(destination)
+            handled.append(package_id)
+            logger.info(
+                "reconciled interrupted %s swap for %s (rolled_back=%s)",
+                kind,
+                package_id,
+                not target_ok,
+            )
+        except OSError as exc:
+            logger.warning(
+                "failed to reconcile interrupted %s swap for %s: %s",
+                kind,
+                package_id,
+                exc,
+            )
+    # .ag_/.at_ = create/update staging containers; .{id}.staging-* =
+    # interrupted import scratch dirs (see import_local_package). Only stale
+    # ones are swept: another writer (e.g. pods on a shared profile volume)
+    # may hold a live container, and its own mtime tells the two apart.
+    staging_prefix = ".ag_" if kind == _AGENT_GROUP_KIND else ".at_"
+    cutoff = time.time() - _STAGING_SWEEP_MAX_AGE_S
+    for pattern in (f"{staging_prefix}*", ".*.staging-*"):
+        for leftover in local_root.glob(pattern):
+            try:
+                if leftover.lstat().st_mtime > cutoff:
+                    continue
+            except OSError:
+                pass  # raced away; rmtree below is a no-op then
+            shutil.rmtree(leftover, ignore_errors=True)
+    return handled
+
+
+def _dir_content_hash(path: Path, skip_names: frozenset[str] = frozenset()) -> str:
+    """Content hash of a package subtree for snapshot-drift detection.
+
+    skip_names matches ROOT-level entries only: a deep file that happens to
+    share a seeded rule name (e.g. skills/AGENT.zh.md) is real content.
+    """
+    digest = hashlib.sha256()
+    for entry in sorted(path.rglob("*"), key=lambda p: p.as_posix()):
+        rel = entry.relative_to(path).as_posix()
+        if rel in skip_names:
+            continue
+        digest.update(rel.encode("utf-8"))
+        if entry.is_symlink() or not entry.is_file():
+            digest.update(b"<nonfile>")
+            continue
+        digest.update(entry.read_bytes())
+    return digest.hexdigest()
+
+
+def _merge_bilingual_instruction(old: Any, persona: str, language: str) -> Any:
+    """Keep a bilingual instruction map's other language face intact."""
+    if isinstance(old, dict):
+        merged = {key: value for key, value in old.items() if isinstance(value, str)}
+        merged[language] = persona
+        return merged
+    return persona
+
+
+def _bump_patch_version(version: str) -> str:
+    """Increment the last numeric segment: "1.2.3"→"1.2.4", "1.0"→"1.1".
+
+    Non-numeric versions pass through unchanged.
+    """
+    parts = version.strip().split(".")
+    try:
+        numbers = [int(part) for part in parts]
+    except ValueError:
+        return version
+    if not numbers:
+        return version
+    numbers[-1] += 1
+    return ".".join(str(part) for part in numbers)
+
+
+_SEEDED_LEADER_RULE_NAMES = frozenset({"AGENT.zh.md", "AGENT.en.md"})
+
+
+def update_agent_group(params: dict) -> dict:
+    """Update a user-created (local) AgentGroup package in place.
+
+    Reuses create's stage→validate→commit pipeline with a two-step rename
+    swap so an interrupted edit never leaves a half package (§3.3). Only
+    ``local`` packages are editable. Marketplace installed/source are
+    preserved. Member snapshots are always refreshed from source experts
+    (decision-1 A); without ``forceMemberSync`` a detected source drift makes
+    this return ``{"needsMemberSync": [...]}`` without writing anything so the
+    frontend can confirm first.
+    """
+    from openjiuwen.agent_teams.experts import load_agent_group_package
+
+    if not isinstance(params, dict):
+        raise ValueError("invalid params")
+    for forbidden in ("model", "mcps", "pluginNames", "apiKey", "apiBase", "path"):
+        if forbidden in params:
+            raise ValueError(f"unsupported agent_group field: {forbidden}")
+
+    package_id = reject_package_name(params.get("id"), "agent_group")
+    name = _require_nonempty_str(params, "name")
+    description = _require_nonempty_str(params, "description")
+    persona = _require_nonempty_str(params, "persona")
+    language = params.get("language") or "zh"
+    if language not in ("zh", "en"):
+        raise ValueError("invalid language")
+    force_sync = bool(params.get("forceMemberSync"))
+    leader_id, member_ids = _require_agent_group_members(params)
+    # Existence is checked under the lock against BOTH roots: an imported group
+    # may carry skills only inside its own package (CR-005).
+    skill_names = list(dict.fromkeys(_parse_skill_names(params)))
+    quick_inputs = _require_quick_inputs(params)
+    tags = _require_agent_group_tags(params)
+    category = params.get("category", "")
+    if not isinstance(category, str):
+        raise ValueError("invalid category")
+    category = category.strip()
+
+    local_root = Path(extended_path(get_local_root(_AGENT_GROUP_KIND)))
+    pkg_dir = local_root / package_id
+    # Whole read-modify-write under one lock: the manifest read, guards and
+    # drift check must see the same package state the staged build commits
+    # from, or two concurrent edits of one group silently overwrite.
+    with package_lock(_AGENT_GROUP_KIND, package_id):
+        if not pkg_dir.is_dir():
+            raise AgentGroupPackageError(
+                f"agent_group not found: {package_id}", "AGENT_GROUP_NOT_FOUND"
+            )
+        old_manifest = read_package_manifest(pkg_dir)
+        if old_manifest is None or old_manifest.get("package_type") != "agent_group":
+            raise AgentGroupPackageError(
+                f"agent_group package invalid: {package_id}", "AGENT_GROUP_NOT_FOUND"
+            )
+        existing_entry = next(
+            (
+                entry
+                for entry in read_agent_group_marketplace_entries()
+                if entry.get("id") == package_id
+            ),
+            None,
+        )
+        if existing_entry is not None and existing_entry.get("source") != "local":
+            raise AgentGroupPackageError(
+                f"only local agent_group packages can be edited: {package_id} "
+                f"(source={existing_entry.get('source')!r})",
+                "AGENT_GROUP_NOT_EDITABLE",
+            )
+
+        own_names = {
+            value.strip().casefold()
+            for value in _i18n(old_manifest.get("display_name"), package_id).values()
+        }
+        if name.strip().casefold() not in own_names:
+            _assert_agent_group_name_available(name, exclude_package_id=package_id)
+
+        # Package-first skills (CR-005): reuse skills already inside the
+        # edited package; a same-named workspace skill must not replace
+        # packaged content. Only additions come from the workspace.
+        skills_root = Path(extended_path(get_agent_skills_dir()))
+        pkg_skills_dir = pkg_dir / "skills"
+        for skill_name in skill_names:
+            if not (
+                (pkg_skills_dir / skill_name).is_dir()
+                or (skills_root / skill_name).is_dir()
+            ):
+                raise ValueError(f"skill not found: {skill_name}")
+
+        sources: dict[str, Path] = {"leader": _agent_template_source(leader_id, role="leader")}
+        for member_id in member_ids:
+            sources[member_id] = _agent_template_source(member_id, role="member")
+
+        # Drift detection for the member-sync confirmation: a retained member whose
+        # source expert content differs from the stored snapshot means the source
+        # changed since the last save. Leader rule files seeded by create/update
+        # (source brought none) are excluded on both sides to avoid false positives.
+        if not force_sync:
+            old_templates = old_manifest.get("member_templates")
+            old_templates = old_templates if isinstance(old_templates, dict) else {}
+            changed: list[str] = []
+            for member_name, source in sources.items():
+                expected_source = leader_id if member_name == "leader" else member_name
+                if old_templates.get(member_name) != expected_source:
+                    continue  # new member or re-role: fresh snapshot, nothing to confirm
+                member_dir = pkg_dir / "agents" / member_name
+                if not member_dir.is_dir():
+                    continue
+                skip = (
+                    _SEEDED_LEADER_RULE_NAMES
+                    if member_name == "leader" and not _agent_rule_markdown_paths(source)
+                    else frozenset()
+                )
+                if _dir_content_hash(member_dir, skip) != _dir_content_hash(source, skip):
+                    changed.append(member_name)
+            if changed:
+                return {"needsMemberSync": changed}
+
+        container = Path(tempfile.mkdtemp(prefix=".ag_", dir=local_root))
+        stage = container / package_id
+        destination = local_root / package_id
+        backup = _package_swap_backup(local_root, package_id)
+        try:
+            stage.mkdir()
+            agents_dir = stage / "agents"
+            agents_dir.mkdir()
+            for member_name, source in sources.items():
+                _copytree_without_symlinks(source, agents_dir / member_name)
+
+            leader_rules_zh = (
+                f"# {name}\n\n"
+                "你是专家团 Leader。负责理解目标、拆解任务、协调成员、核验结论，"
+                "并向用户提交完整的综合结果。\n"
+            )
+            leader_rules_en = (
+                f"# {name}\n\n"
+                "You are the expert-group Leader. Clarify goals, break down work, "
+                "coordinate members, verify conclusions, and deliver the combined result.\n"
+            )
+            leader_dir = agents_dir / "leader"
+            if not _agent_rule_markdown_paths(leader_dir):
+                (leader_dir / "AGENT.zh.md").write_text(leader_rules_zh, encoding="utf-8")
+                (leader_dir / "AGENT.en.md").write_text(leader_rules_en, encoding="utf-8")
+            if skill_names:
+                (stage / "skills").mkdir()
+                for skill_name in skill_names:
+                    packaged = pkg_skills_dir / skill_name
+                    _copytree_without_symlinks(
+                        packaged if packaged.is_dir() else skills_root / skill_name,
+                        stage / "skills" / skill_name,
+                    )
+
+            member_templates = {"leader": leader_id}
+            member_templates.update({member_id: member_id for member_id in member_ids})
+            # Preserving merge: unknown/extra keys of the existing manifest
+            # (imported packages may carry version/tools/etc.) survive; form
+            # owned fields are overwritten.
+            manifest: dict[str, Any] = dict(old_manifest)
+            manifest.update(
+                {
+                    "name": package_id,
+                    "package_type": "agent_group",
+                    "description": description,
+                    "display_name": {"zh": name, "en": name},
+                    "display_description": {"zh": description, "en": description},
+                    "instruction": _merge_bilingual_instruction(
+                        old_manifest.get("instruction"), persona, language
+                    ),
+                    "agents": ["leader", *member_ids],
+                    "member_templates": member_templates,
+                    "skills": skill_names,
+                }
+            )
+            # create only writes tags/quick_inputs when non-empty; an edit
+            # that clears them must drop the keys from the preserved-merge
+            # manifest so both entry points produce the same shape.
+            if tags:
+                manifest["tags"] = tags
+            else:
+                manifest.pop("tags", None)
+            if quick_inputs:
+                manifest["quick_inputs"] = quick_inputs
+            else:
+                manifest.pop("quick_inputs", None)
+            if category:
+                manifest["category"] = category
+            else:
+                manifest.pop("category", None)
+            old_version = old_manifest.get("version")
+            if isinstance(old_version, str) and old_version.strip():
+                manifest["version"] = _bump_patch_version(old_version)
+            _write_json(stage / "manifest.json", manifest)
+            (stage / "README.md").write_text(
+                f"# {name}\n\n{description}\n",
+                encoding="utf-8",
+            )
+
+            try:
+                load_agent_group_package(stage)
+            except (OSError, TypeError, ValueError) as exc:
+                # Stable error code for the frontend (§3.1); the staged copy
+                # dies in finally, the old package stays untouched.
+                raise AgentGroupPackageError(
+                    f"updated agent_group package invalid: {package_id}: {exc}",
+                    "AGENT_GROUP_INVALID_PACKAGE",
+                ) from exc
+            _swap_package_dir(stage, destination, backup)
+            installed = bool(existing_entry.get("installed", False)) if existing_entry else False
+            try:
+                upsert_agent_group_marketplace_entry(
+                    package_id,
+                    installed=installed,
+                    source="local",
+                )
+            except Exception as exc:  # noqa: BLE001 - package already swapped
+                # installed/source are preserved values; only update_time can
+                # lag. Warn and keep the edit instead of failing post-swap.
+                logger.warning(
+                    "agent_group %s edited but marketplace record refresh failed: %s",
+                    package_id,
+                    exc,
+                )
+        finally:
+            shutil.rmtree(container, ignore_errors=True)
+    return {"id": package_id}
+
+
 class PluginNotEditableError(ValueError):
     """Raised when a plugin package is not a user-editable local package."""
 
@@ -5593,10 +5975,6 @@ def _commit_imported_package(
     if kind == _AGENT_GROUP_KIND:
         from openjiuwen.agent_teams.experts import load_agent_group_package
 
-        for display_name in dict.fromkeys(
-            _i18n(manifest.get("display_name"), package_id).values()
-        ):
-            _assert_agent_group_name_available(display_name.strip())
         if pkg_root.name != package_id:
             raise ValueError(
                 "agent_group manifest name must match its package directory"
@@ -5612,6 +5990,14 @@ def _commit_imported_package(
         kind=kind_label,
         resources_root=_resources_root(kind),
     )
+    if kind == _AGENT_GROUP_KIND:
+        # Display-name check runs after the id check, matching the expert path:
+        # re-importing a built-in group by its id reports BUILTIN_READ_ONLY
+        # instead of a misleading display-name conflict.
+        for display_name in dict.fromkeys(
+            _i18n(manifest.get("display_name"), package_id).values()
+        ):
+            _assert_agent_group_name_available(display_name.strip())
     if kind == _AGENT_TEMPLATE_KIND:
         # 显示名判重放在 id 判重之后：同 id 重导入应报 id 冲突，而不是
         # 「显示名与自己冲突」；同名不同 id 的导出副本仍在此拦截。
@@ -6003,12 +6389,6 @@ async def install_agent_group_with_hub(
 ) -> None:
     """Acquire a Hub group by its asset ID, then install its local runtime package."""
     requested_id = lifecycle_package_id(params, "agent_group")
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
-        hidden_from_enterprise,
-    )
-
-    if hidden_from_enterprise(requested_id):
-        raise ValueError(f"package not available: {requested_id}")
     from openjiuwen.agent_teams.experts import load_agent_group_package
 
     _require_package_allowed("agent_group", requested_id)
@@ -6154,19 +6534,6 @@ def uninstall_plugin_package(params: dict) -> None:
     _rmtree(pkg_dir)
     remove_plugin_marketplace_entry(package_id)
     store.remove(record.asset_id if record is not None else requested_id)
-    # The bundled memory plugin is seeded once per home; recording the id here
-    # keeps a later start from reinstalling what the user just uninstalled.
-    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
-
-    if package_id == MEMORY_PLUGIN_ID:
-        try:
-            mark_builtin_package_seeded(_PLUGIN_PACKAGE_KIND, package_id)
-        except OSError as exc:
-            logger.warning(
-                "Uninstalled builtin memory plugin %s, but could not record the seed marker: %s. "
-                "The next start may reinstall it.",
-                package_id, exc,
-            )
 
 
 def is_agent_template_installed(package_id: str) -> bool:
@@ -6187,6 +6554,8 @@ def is_agent_group_installed(package_id: str) -> bool:
 
 def is_plugin_allowed(package_id: str) -> bool:
     """Return whether a plugin package is installed (legacy ``enabled`` ignored)."""
+    if package_id in _RETIRED_AGENT_PLUGINS:
+        return False
     for entry in read_plugin_marketplace_entries():
         if entry.get("id") == package_id:
             return bool(entry.get("installed", False))

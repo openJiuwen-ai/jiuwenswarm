@@ -114,16 +114,18 @@ async def _check_view(runtime: WebUIRuntime, push: RecordingPush, output: Render
             push.frames.clear()
         await _dispatch(runtime, push, request)
 
-    roots = [
-        frame["root"] for target, frame in _current_frames(runtime, push, output)
+    roots = {
+        target.instance_key: frame["root"] for target, frame in _current_frames(runtime, push, output)
         if not instance_key or target.instance_key == instance_key
-    ]
+    }
     assert roots, f"No active render for {output.slot_id}, instance={instance_key!r}"
+    assert len(roots) == 1, f"Ambiguous render for {output.slot_id}: multiple instances {sorted(roots)}"
+    (root,) = roots.values()
     text = os.environ.get("JIUWEN_SYSTEM_PLUGIN_UI_TEXT")
     expected = "Text" if text else os.environ["JIUWEN_SYSTEM_PLUGIN_UI_ROOT"]
-    assert roots[0]["component"] == expected
+    assert root["component"] == expected
     if text:
-        value = roots[0]["props"]["value"]
+        value = root["props"]["value"]
         assert (value["zh"] if isinstance(value, dict) else value) == text
 
 

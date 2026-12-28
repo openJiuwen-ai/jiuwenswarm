@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from multiprocessing import Pipe
 import socket
 import threading
@@ -25,6 +26,9 @@ from jiuwenswarm.server.worker import dispatcher as dispatcher_module
 from jiuwenswarm.server.worker.dispatcher import WorkerDispatcher
 from jiuwenswarm.server.worker.gateway_bridge import ConnHolder, WorkerGatewayBridge
 from jiuwenswarm.server.worker.service import _read_session
+
+
+test_logger = logging.getLogger(__name__)
 
 
 async def _until(predicate):
@@ -239,8 +243,9 @@ async def _tcp_pair():
                                         "127.0.0.1", 0)
     front_reader, front_writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
     worker_reader, worker_writer = await accepted
+    # A paused reader and bounded send buffer establish real backpressure.
+    # Keep the receive window autotuned so resume does not retain tiny-window stalls.
     worker_writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 0)
-    front_writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
     worker_writer.transport.set_write_buffer_limits(high=4096, low=2048)
     worker = StreamConnection(worker_reader, worker_writer)
     front = StreamConnection(front_reader, front_writer)
@@ -269,7 +274,8 @@ def test_tcp_pair_cleanup_accepts_already_closed_selector_transports():
 
 
 @pytest.mark.asyncio
-async def test_tcp_reply_backpressure_keeps_delivery_ack_cancel_and_shutdown_consumable():
+async def test_tcp_reply_backpressure_keeps_delivery_ack_cancel_and_shutdown_consumable() -> None:
+    """Keep inbound control responsive while a real TCP send is blocked."""
     async with _tcp_pair() as (conn, front, worker_writer, front_writer):
         holder = ConnHolder()
         holder.open_session(conn)
@@ -316,8 +322,9 @@ async def test_tcp_reply_backpressure_keeps_delivery_ack_cancel_and_shutdown_con
             await front.send({"kind": KIND_SHUTDOWN, "generation": 1})
             await _until(lambda: dispatcher.shutdown_requested)
             assert worker_writer.transport.get_write_buffer_size() > 4096
-            # Restore the kernel window before draining: a 4-KiB receive buffer
-            # can take seconds per MiB on Linux despite a healthy IPC consumer.
+            # Release the artificial send cap after asserting blocked output
+            # and inbound control consumption, then drain with a healthy window.
+            worker_writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024 * 1024)
             front_writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
             front_writer.transport.resume_reading()
 
@@ -330,6 +337,7 @@ async def test_tcp_reply_backpressure_keeps_delivery_ack_cancel_and_shutdown_con
             assert await asyncio.wait_for(receiver, deadline) is False
             await asyncio.wait_for(front_pump, deadline)
             assert dispatcher._completion_reply_sender is None
+            test_logger.info("Consumed inbound control under TCP backpressure and drained completion replies")
         finally:
             if front_pump is not None:
                 front_pump.cancel()

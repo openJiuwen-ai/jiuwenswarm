@@ -66,7 +66,7 @@ async def execute_mcp_method(
         )
     if method == ReqMethod.MCP_INSTALL:
         return await marketplace_ops.execute_install(
-            services, params, metadata=metadata, manager=manager
+            services, params, metadata=metadata, manager=manager, request=request
         )
     if method == ReqMethod.MCP_UNINSTALL:
         return await marketplace_ops.execute_uninstall(
@@ -86,9 +86,12 @@ async def execute_mcp_method(
         ReqMethod.MCP_CONNECT: connection_ops.execute_connect,
         ReqMethod.MCP_WAIT_AUTH: connection_ops.execute_wait_auth,
         ReqMethod.MCP_DISCONNECT: connection_ops.execute_disconnect,
-        ReqMethod.MCP_REGISTER_CUSTOM: connection_ops.execute_register_custom,
         ReqMethod.MCP_DELETE_CUSTOM: connection_ops.execute_delete_custom,
     }
+    if method == ReqMethod.MCP_REGISTER_CUSTOM:
+        return await connection_ops.execute_register_custom(
+            services, params, request=request
+        )
     return await with_services[method](services, params)
 
 

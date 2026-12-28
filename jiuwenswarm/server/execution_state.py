@@ -270,6 +270,21 @@ class SessionExecutionStateStore:
             return self._commit_interruption_locked(
                 session_id, resource, stored, changed, "worker_exited", tenant_key=tenant_key)
 
+    def commit_web_approval_claim_locked(
+        self, session_id: str, resource: dict, card: dict, *, live: bool,
+    ) -> None:
+        """Fence duplicate answers and retire the old wait under the caller's session lock."""
+        stored = resource["execution_state"]
+        fact = stored["executions"][card["execution_id"]]
+        stored["web_approval"] = {
+            "claimed": True,
+            "claimed_for": [card["execution_id"], card["request_id"], card["interrupt_id"]],
+        }
+        if not live and fact["state"] == "waiting_for_control":
+            self._commit_interruption_locked(session_id, resource, stored, [fact], "worker_exited")
+        else:
+            lifecycle.save_locked("session", session_id, resource)
+
     def settle_unclaimed(self, session_id: str, request_id: str) -> SessionStateProjection | None:
         """Close an admission when dispatch returned before Runtime registered work."""
         with lifecycle.resource_lock("session", session_id):

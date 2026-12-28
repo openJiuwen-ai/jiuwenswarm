@@ -203,7 +203,16 @@ async def test_application_menu_compatibility_and_session_scope_rejection() -> N
         await ops.ui.render(
             UiRenderInput(
                 target=RenderTarget("", "application.menu", "probe.slot-app-menu", "menu"),
-                root=RenderNode("Button", {"value": "菜单探针"}),
+                root=RenderNode(
+                    "MenuItem",
+                    {
+                        "title": {"zh": "菜单探针", "en": "Menu Probe"},
+                        "icon": "git-branch",
+                        "order": 150,
+                        "extra": {"badge": 2},
+                    },
+                    events={"ui.click": {"id": "menu.open"}},
+                ),
             )
         )
         return await next_handler(event)
@@ -220,6 +229,119 @@ async def test_application_menu_compatibility_and_session_scope_rejection() -> N
     assert observed_contexts == [None]
     assert push.messages[-1]["metadata"] == {"ws_id": "sock-1"}
     assert "session_id" not in push.messages[-1]
+
+
+def test_application_menu_enforces_strict_menu_item_contract() -> None:
+    from jiuwenswarm.extensions_v2.webui.schema import validate_request
+
+    target = RenderTarget("", "application.menu", "pkg.review", "review", connection_id="sock-1")
+    valid = UiRenderInput(
+        target=target,
+        root=RenderNode(
+            "MenuItem",
+            {
+                "title": {"zh": "代码评审", "en": "Review"},
+                "icon": "git-branch",
+                "order": -10000,
+                "disabled": False,
+                "opensMainPage": True,
+                "menuPolicy": {
+                    "enableOverflow": False,
+                    "maxVisible": 1,
+                    "priority": 100,
+                    "orderOverrides": [
+                        {"builtin": "settings", "order": 125},
+                        {"builtin": "chat", "order": 500},
+                    ],
+                },
+                "extra": {"meta": {"tags": ["a", "b"], "count": 3, "ok": True, "empty": None}},
+            },
+            events={"ui.click": {"id": "review.open"}},
+        ),
+    )
+    assert validate_request(valid).ok is True
+
+    valid_upper = UiRenderInput(
+        target=target,
+        root=RenderNode(
+            "MenuItem",
+            {
+                "title": "Review",
+                "icon": "code",
+                "order": 10000,
+                "menuPolicy": {"enableOverflow": True, "maxVisible": 20},
+            },
+        ),
+    )
+    assert validate_request(valid_upper).ok is True
+
+    invalid_cases = [
+        # Old Button root rejected on application.menu
+        UiRenderInput(target=target, root=RenderNode("Button", {"value": "菜单探针"})),
+        # MenuItem rejected on other slots
+        UiRenderInput(
+            target=RenderTarget("", "task.function", "pkg.review", "review", connection_id="sock-1"),
+            root=RenderNode("MenuItem", {"title": "Review", "icon": "code"}),
+        ),
+        UiRenderInput(
+            target=RenderTarget("chat-1", "conversation.input.above", "pkg.review", "review"),
+            root=RenderNode("MenuItem", {"title": "Review", "icon": "code"}),
+        ),
+        # MenuItem rejected as a child node
+        UiRenderInput(
+            target=RenderTarget("", "task.function", "pkg.review", "review", connection_id="sock-1"),
+            root=RenderNode("Box", children=[RenderNode("MenuItem", {"title": "Review", "icon": "code"})]),
+        ),
+        # Out-of-range / non-integer / boolean order
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "order": 10001})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "order": -10001})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "order": 1.5})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "order": True})),
+        # Unknown icon
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "not-in-whitelist"})),
+        # Children forbidden
+        UiRenderInput(
+            target=target,
+            root=RenderNode(
+                "MenuItem",
+                {"title": "Review", "icon": "code"},
+                children=[RenderNode("Text", {"value": "child"})],
+            ),
+        ),
+        # Blank and over-limit titles
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": {"zh": "   ", "en": "Review"}, "icon": "code"})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "x" * 201, "icon": "code"})),
+        # Non-string key in extra
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "extra": {1: "a"}})),  # type: ignore[dict-item]
+        # Old flat policy fields rejected on MenuItem.props
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "enableOverflow": True})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "maxVisible": 5})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "priority": 10})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "orderOverrides": {"chat": 100}})),
+        # Invalid menuPolicy fields
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"enableOverflow": "false"}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"maxVisible": 0}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"maxVisible": 21}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"maxVisible": 1.5}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"maxVisible": True}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"priority": 10001}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"priority": -10001}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"priority": 1.5}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"priority": True}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"orderOverrides": [{"builtin": "chat", "order": 10001}]}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"orderOverrides": [{"builtin": "", "order": 100}]}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"orderOverrides": [{"builtin": " chat ", "order": 100}]}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"orderOverrides": [{"builtin": "chat ", "order": 100}]}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"orderOverrides": [{"builtin": "__proto__", "order": 100}]}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"orderOverrides": [{"builtin": "chat", "order": 1.5}]}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"orderOverrides": [{"builtin": "chat", "order": 100}, {"builtin": "chat", "order": 200}]}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"orderOverrides": [{"builtin": "chat"}]}})),
+        UiRenderInput(target=target, root=RenderNode("MenuItem", {"title": "Review", "icon": "code", "menuPolicy": {"orderOverrides": {"chat": 100}}})),
+    ]
+    for case in invalid_cases:
+        report = validate_request(case)
+        assert report.ok is False, f"expected rejection for {case.target.slot_id} / {case.root}"
+        assert report.code == CODE_SCHEMA_ERROR
 
 
 def test_application_slot_rejects_a_chat_id_and_a_missing_connection() -> None:

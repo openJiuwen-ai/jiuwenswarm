@@ -51,7 +51,7 @@ history_note: 本篇为既有专题原稿补整理，保留原 stage/status 作�
 
 本文按当前 Web／Agent 消费链及历史 F 补建草案，集中维护 App 消息确认与实例上下文投递，不把两种交互拆为独立设计。登记时间不是原需求或实现时间。
 
-[历史 F](../../../features/F_20261029_1757_mcp-app-agent-stack-refresh.md)保留原需求、PR 迁移、提交、版本和验证记录，是唯一直接实施归属；本文不将合入基础 PR、内存传输测试或组件测试提升为真实浏览器／模型验收。
+[历史 F](../../../feature-impl/F_20261029_1757_mcp-app-agent-stack-refresh.md)保留原需求、PR 迁移、提交、版本和验证记录，是唯一直接实施归属；本文不将合入基础 PR、内存传输测试或组件测试提升为真实浏览器／模型验收。
 
 ## 2. 背景、目标与范围
 
@@ -176,6 +176,6 @@ App 状态本身不可信，后端校验与策略提示不能消除模型提示�
 
 ## 11. 参考与交接
 
-- 唯一直接实施：[F_20261029_1757_mcp-app-agent-stack-refresh](../../../features/F_20261029_1757_mcp-app-agent-stack-refresh.md)。
+- 唯一直接实施：[F_20261029_1757_mcp-app-agent-stack-refresh](../../../feature-impl/F_20261029_1757_mcp-app-agent-stack-refresh.md)。
 - 当前契约：[MCP App 到 Agent 交互 S](../../../specs/mcpApps/S_01_app-agent-interaction.md)。
 - 本轮止于文档补建、双链与索引验证，不执行部署、合并原 PR、模型调用或新增开发。

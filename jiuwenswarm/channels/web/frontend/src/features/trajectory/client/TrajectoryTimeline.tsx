@@ -28,6 +28,7 @@ import {
   type TrajectoryTimelineSegment,
   type TrajectoryTimelineSpan,
   type TrajectoryTimeRange,
+  trajectoryAffinityLaneVisibility,
   withSharedWallClockDomain,
   zoomTrajectoryTimelineViewport,
 } from '../trajectory/timeline.ts'
@@ -138,13 +139,14 @@ function timelineRecordDetail(
   }
 }
 
-function timelineKindLabel(kind: TrajectoryCellKind): string {
+function timelineKindLabel(kind: TrajectoryCellKind, management = false): string {
   switch (kind) {
     case 'system': return 'SYSTEM'
     case 'user': return 'USER'
     case 'context': return 'CONTEXT'
     case 'compacted': return 'COMPACTED'
     case 'message': return 'ASSISTANT'
+    case 'agent_hint': return management ? 'KVC' : 'PROVIDER'
     case 'tool': return 'TOOL'
     case 'subtool': return 'SUBTOOL'
   }
@@ -199,9 +201,10 @@ function timelineTooltipLabel(
   kind: TrajectoryCellKind,
   detail: TimelineRecordDetail | undefined,
   segment: TrajectoryTimelineSegment | undefined,
+  management = false,
 ): string {
   if (segment !== undefined) return tokenTooltipLabel(segment, detail)
-  const heading = timelineKindLabel(kind)
+  const heading = timelineKindLabel(kind, management)
   if (detail === undefined) return heading
   const duration = detail.durationMs === undefined
     ? null
@@ -381,20 +384,29 @@ function applyProjectedDomain(
   })
 }
 
-function LaneLabels({ mode }: { mode: TrajectoryTimelineMode }) {
+function LaneLabels({ mode, providerDispatch, kvcLifecycle }: {
+  mode: TrajectoryTimelineMode
+  providerDispatch: boolean
+  kvcLifecycle: boolean
+}) {
   if (mode === 'tokens') {
     return (
-      <div className={css.labels} aria-hidden="true">
+      <div className={css.labels} data-lane-count="2" aria-hidden="true">
         <span>Input</span>
         <span>Output</span>
       </div>
     )
   }
+  const labels = [
+    'Input',
+    'Model',
+    'Tools',
+    ...(providerDispatch ? ['Provider dispatch'] : []),
+    ...(kvcLifecycle ? ['KVC Lifecycle'] : []),
+  ]
   return (
-    <div className={css.labels} aria-hidden="true">
-      <span>Input</span>
-      <span>Model</span>
-      <span>Tools</span>
+    <div className={css.labels} data-lane-count={labels.length} aria-hidden="true">
+      {labels.map(label => <span key={label}>{label}</span>)}
     </div>
   )
 }
@@ -422,6 +434,13 @@ export const TrajectoryTimeline = memo(function TrajectoryTimeline({
   sharedViewportRef,
   rangeAppearance = 'focus',
 }: TrajectoryTimelineProps) {
+  const affinityLanes = useMemo(
+    () => trajectoryAffinityLaneVisibility(turns),
+    [turns],
+  )
+  const laneCount = mode === 'tokens'
+    ? 2
+    : 3 + Number(affinityLanes.providerDispatch) + Number(affinityLanes.kvcLifecycle)
   // Always slide late prep before the model reply so Input/CONTEXT never paint
   // over ASSISTANT — including diagnosis selection. Brush and Input-click both
   // use these display coordinates; toWall maps them back for the diagnosis scope.
@@ -600,6 +619,20 @@ export const TrajectoryTimeline = memo(function TrajectoryTimeline({
     ? { domainDuration: 1, domainStart: 0, fullDuration: 1 }
     : viewportGeometry(model, viewport)
   const { domainDuration, domainStart, fullDuration } = geometry
+  const timelinePieces = useMemo(() => model?.spans.flatMap(span => {
+    // KVC management is the useful work *inside* an inter-turn gap. Keep it at
+    // its mapped timestamp instead of moving it onto a model span's shoulder.
+    const pieces = span.kind === 'agent_hint' && span.management === true
+      ? [{ startMs: span.start, endMs: span.end }]
+      : clipIntervalAgainstGaps(span.start, span.end, userTurnGaps)
+    return pieces.map((piece, pieceIndex) => ({
+      key: `${spanKey(span)}#${pieceIndex}`,
+      piece,
+      pieceCount: pieces.length,
+      pieceIndex,
+      span,
+    }))
+  }) ?? [], [model, userTurnGaps])
   const domainStyle = model === null
     ? undefined
     : projectedDomainStyle(model, viewport)
@@ -681,8 +714,12 @@ export const TrajectoryTimeline = memo(function TrajectoryTimeline({
   if (model === null) {
     return (
       <section ref={rootRef} className={css.root} aria-label="Trajectory timeline">
-        <div className={css.plot}>
-          <LaneLabels mode={mode} />
+        <div className={css.plot} data-lane-count={laneCount}>
+          <LaneLabels
+            mode={mode}
+            providerDispatch={affinityLanes.providerDispatch}
+            kvcLifecycle={affinityLanes.kvcLifecycle}
+          />
           <div className={css.track}>
             <span className={css.empty}>No timing data</span>
           </div>
@@ -1014,8 +1051,12 @@ export const TrajectoryTimeline = memo(function TrajectoryTimeline({
       aria-label="Trajectory timeline"
       data-range-appearance={rangeAppearance === 'region' ? 'region' : undefined}
     >
-      <div className={css.plot}>
-        <LaneLabels mode={mode} />
+      <div className={css.plot} data-lane-count={laneCount}>
+        <LaneLabels
+          mode={mode}
+          providerDispatch={affinityLanes.providerDispatch}
+          kvcLifecycle={affinityLanes.kvcLifecycle}
+        />
         <div
           ref={trackRef}
           className={css.track}
@@ -1109,8 +1150,7 @@ export const TrajectoryTimeline = memo(function TrajectoryTimeline({
             data-animate-viewport={animateViewport || undefined}
             data-timeline-domain
           >
-            {model.spans.flatMap((span) => {
-                const pieces = clipIntervalAgainstGaps(span.start, span.end, userTurnGaps)
+            {timelinePieces.map(({ key, piece, pieceCount, pieceIndex, span }) => {
                 const detail = detailByIndex.get(span.index)
                 const ttftMs = detail?.ttftMs
                 const decodingMs = detail?.decodingMs
@@ -1119,23 +1159,27 @@ export const TrajectoryTimeline = memo(function TrajectoryTimeline({
                   || ttftMs + decodingMs <= 0
                   ? null
                   : ttftMs / (ttftMs + decodingMs)
-                const keepSplit = pieces.length === 1
-                  && pieces[0] !== undefined
-                  && pieces[0].startMs === span.start
-                  && pieces[0].endMs === span.end
+                const keepSplit = pieceIndex === 0
+                  && pieceCount === 1
+                  && piece.startMs === span.start
+                  && piece.endMs === span.end
                 const splitFraction = !keepSplit
                   ? null
                   : mode === 'tokens'
                     ? span.splitFraction ?? null
                     : ttftFraction
-                return pieces.map((piece, pieceIndex) => {
                   const left = (piece.startMs - model.start) / fullDuration
                   const width = (piece.endMs - piece.startMs) / fullDuration
                   const widthPercent = width * 100
                   return (
                     <Tooltip
-                      key={`${spanKey(span)}#${pieceIndex}`}
-                      label={() => timelineTooltipLabel(span.kind, detail, span.segment)}
+                      key={key}
+                      label={() => timelineTooltipLabel(
+                        span.kind,
+                        detail,
+                        span.segment,
+                        span.management === true,
+                      )}
                       side="bottom"
                       delayMs={TIMELINE_TOOLTIP_DELAY_MS}
                     >
@@ -1143,6 +1187,9 @@ export const TrajectoryTimeline = memo(function TrajectoryTimeline({
                         aria-hidden="true"
                         className={css.span}
                         data-timeline-span={span.kind}
+                        data-agent-hint-management={span.kind === 'agent_hint'
+                          ? span.management ? 'true' : 'false'
+                          : undefined}
                         data-timeline-record-index={span.index}
                         data-timeline-span-key={spanKey(span)}
                         data-timeline-segment={span.segment}
@@ -1176,7 +1223,6 @@ export const TrajectoryTimeline = memo(function TrajectoryTimeline({
                       />
                     </Tooltip>
                   )
-                })
               })}
           </div>
         </div>

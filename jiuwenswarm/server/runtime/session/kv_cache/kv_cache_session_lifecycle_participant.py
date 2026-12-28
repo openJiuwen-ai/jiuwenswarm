@@ -38,12 +38,15 @@ class KVCacheSessionLifecycleParticipant:
     def __init__(self, runtime: object) -> None:
         self._runtime = runtime
         self._tasks: set[asyncio.Task[None]] = set()
+        self._activity_enabled = True
 
     @property
     def name(self) -> str:
         return "kv_cache"
 
     async def before_delete(self, target: SessionLifecycleTarget) -> None:
+        if not self._target_supports_affinity(target):
+            return
         # Install a local tombstone before the destructive boundary so a late
         # foreground/task event cannot schedule a new prefetch or offload.
         # The actual terminal eviction belongs to release_resources(), where
@@ -54,6 +57,8 @@ class KVCacheSessionLifecycleParticipant:
         )
 
     async def release_resources(self, target: SessionLifecycleTarget) -> None:
+        if not self._target_supports_affinity(target):
+            return
         # Keep Session construction lazy: when KVC is disabled this participant
         # is never installed, so the OFF path does not load Agent Core's KVC
         # session implementation or perform KVC-derived work.
@@ -93,6 +98,8 @@ class KVCacheSessionLifecycleParticipant:
         self,
         event: SessionInputIntentEvent,
     ) -> SessionInputIntentDisposition:
+        if not self._activity_enabled or not self._target_supports_affinity(event.target):
+            return SessionInputIntentDisposition.NOT_NEEDED
         guard = self._guard()
         target = event.target
         guard.set_foreground(
@@ -116,6 +123,8 @@ class KVCacheSessionLifecycleParticipant:
         )
 
     async def foreground_changed(self, event: SessionForegroundEvent) -> None:
+        if not self._activity_enabled or not self._target_supports_affinity(event.target):
+            return
         target = event.target
         action = self._guard().set_foreground(
             session_id=target.descriptor.session_id,
@@ -127,6 +136,8 @@ class KVCacheSessionLifecycleParticipant:
         self._schedule(action)
 
     async def execution_started(self, event: SessionExecutionEvent) -> None:
+        if not self._activity_enabled or not self._target_supports_affinity(event.target):
+            return
         target = event.target
         action = self._guard().task_started(
             session_id=target.descriptor.session_id,
@@ -136,6 +147,8 @@ class KVCacheSessionLifecycleParticipant:
         self._schedule(action)
 
     def execution_finished(self, event: SessionExecutionFinishedEvent) -> None:
+        if not self._activity_enabled or not self._target_supports_affinity(event.target):
+            return
         action = self._guard().task_finished(
             session_id=event.target.descriptor.session_id,
             succeeded=event.succeeded,
@@ -143,6 +156,8 @@ class KVCacheSessionLifecycleParticipant:
         self._schedule(action)
 
     async def session_inactive(self, event: SessionInactiveEvent) -> None:
+        if not self._activity_enabled or not self._target_supports_affinity(event.target):
+            return
         target = event.target
         action = self._guard().set_foreground(
             session_id=target.descriptor.session_id,
@@ -157,11 +172,30 @@ class KVCacheSessionLifecycleParticipant:
     def _guard() -> kv_cache_task_guard.SessionKVCacheTaskGuard:
         return kv_cache_task_guard.get_session_kv_cache_task_guard()
 
+    @staticmethod
+    def _target_supports_affinity(target: SessionLifecycleTarget) -> bool:
+        from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider import (
+            session_has_kv_cache_affinity_capability,
+        )
+
+        try:
+            return session_has_kv_cache_affinity_capability(
+                target.descriptor.session_id
+            )
+        except Exception:
+            _LOGGER.warning(
+                "KVC Session capability resolution failed; skip lifecycle action: "
+                "session_id=%s",
+                target.descriptor.session_id,
+                exc_info=True,
+            )
+            return False
+
     def _schedule(
         self,
         action: kv_cache_task_guard.KVCGuardActionRequest | None,
     ) -> None:
-        if action is None:
+        if action is None or not self._activity_enabled:
             return
 
         # Activity hints are latency optimizations. Schedule them independently
@@ -178,6 +212,8 @@ class KVCacheSessionLifecycleParticipant:
         self,
         action: kv_cache_task_guard.KVCGuardActionRequest,
     ) -> None:
+        if not self._activity_enabled:
+            return
         from openjiuwen.core.session.agent import create_agent_session
         from openjiuwen.core.session.agent_team import create_agent_team_session
 
@@ -200,7 +236,12 @@ class KVCacheSessionLifecycleParticipant:
         except Exception:
             _LOGGER.warning("KVC activity action failed", exc_info=True)
 
-    async def close(self) -> None:
+    async def set_activity_enabled(self, enabled: bool) -> None:
+        """Gate activity hints and cancel queued work when affinity turns off."""
+
+        self._activity_enabled = bool(enabled)
+        if self._activity_enabled:
+            return
         # Cancelling these JiuwenSwarm-owned hint tasks is local-only. It does
         # not close KVCacheRuntime and therefore cannot send root eviction.
         tasks = tuple(self._tasks)
@@ -213,6 +254,9 @@ class KVCacheSessionLifecycleParticipant:
             )
             for task in pending:
                 task.cancel()
+
+    async def close(self) -> None:
+        await self.set_activity_enabled(False)
 
 
 __all__ = ["KVCacheSessionLifecycleParticipant"]

@@ -29,7 +29,7 @@ design_note: null
 ## 关联设计与当前契约
 
 - 撤销设计见 agent-core 的 D-20261129-1937-tool-undo。
-- Swarm 侧 `revert.*` 的入口、开关和错误码见 [F_20261130_1549](../../../../features/F_20261130_1549_tool-undo-drawer.md) 和用户文档《项目与会话管理》的撤销一节。
+- Swarm 侧 `revert.*` 的入口、开关和错误码见 [F_20261130_1549](../../../../feature-impl/F_20261130_1549_tool-undo-drawer.md) 和用户文档《项目与会话管理》的撤销一节。
 - 专家团队插件（`jiuwenswarm/extensions/expert_teams/extension.py`）是同类插件的现成写法：用一个 `StrEnum` 装方法名，交给 `proxy_unary_request` 转发。
 
 ## 根因与修复决策

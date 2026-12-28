@@ -316,6 +316,26 @@ def test_runtime_events_are_adapted_without_leaking_runtime_objects() -> None:
     }
 
 
+@pytest.mark.parametrize("diagnostic_field", ["error", "message"])
+def test_free_model_error_is_classified_before_the_display_summary(monkeypatch, diagnostic_field):
+    from jiuwenswarm.common.auth import chat_model_errors
+
+    monkeypatch.setattr(chat_model_errors, "session_uses_login_model", lambda sid: sid == "free-session")
+    error = "[181001] model call failed, reason: Error code: 429 - {'error_code': 'APIG.0305'}"
+    failed = JiuWenSwarmDeepAdapter._parse_stream_chunk(
+        OutputSchema(
+            type=InteractionEventType.EXECUTION_ERROR.value, index=0,
+            payload={"code": "round_execution_error", diagnostic_field: error},
+        ),
+        _parent_session_id="free-session",
+    )
+
+    assert failed["code"] == "login_required"
+    assert failed["upstream"] is True
+    if diagnostic_field == "error":
+        assert "APIG.0305" not in failed["message"]
+
+
 def test_empty_answer_chunk_is_dropped_not_emitted_as_chat_final() -> None:
     """Empty answer is not a UI closer — discard for both Goal and normal chat."""
     assert (

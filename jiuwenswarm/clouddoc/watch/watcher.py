@@ -147,7 +147,17 @@ class WatcherConfig:
     workmode_file: str = ""
 
     def clamped_turn_timeout(self) -> float:
-        return min(self.turn_timeout_seconds, TRANSPORT_TIMEOUT_CEILING * 0.9)
+        """Below the transport's ceiling, and positive: a zero or negative value would
+        time every turn out at once, and the cancel after it would have no time either.
+        """
+        ceiling = TRANSPORT_TIMEOUT_CEILING * 0.9
+        try:
+            seconds = float(self.turn_timeout_seconds)
+        except (TypeError, ValueError):
+            return ceiling
+        if math.isnan(seconds) or seconds <= 0:
+            return ceiling
+        return min(seconds, ceiling)
 
 
 _NARRATION_MARKS = (

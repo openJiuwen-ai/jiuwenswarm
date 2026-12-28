@@ -15,6 +15,7 @@ import {
   upsertExecutionEventStore,
   type ExecutionEventStore,
 } from '../features/teamMemberExecutionMerge';
+import type { TeamAgentState } from '../features/teamAgentActivity';
 import i18n from '../i18n';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
 import { findModelBySelectionName } from '../features/free-models/loginModelName';
@@ -818,6 +819,8 @@ export interface SessionRuntime {
   teamTaskTimeline: TeamTaskTimelineEntry[];
   teamTasks: TeamTask[];
   teamMembers: TeamMember[];
+  /** leader 自身的状态。名册不含 leader，判断团队是否仍在执行时需要它。 */
+  teamLeader: TeamAgentState | null;
   /** 已离队（shut_down）成员目录：不在名册上，只供任务卡片等按 member_id 查名字 / 头像。 */
   teamDepartedMembers: TeamMember[];
   teamConnectionPresentation: TeamConnectionPresentation | null;
@@ -949,6 +952,7 @@ function createEmptyRuntime(
     teamTaskTimeline: [],
     teamTasks: [],
     teamMembers: [],
+    teamLeader: null,
     teamDepartedMembers: [],
     teamConnectionPresentation: sessionId ? loadTeamConnectionPresentation(sessionId) : null,
     teamLeaderMemberIds: [],
@@ -1060,6 +1064,7 @@ interface SessionState {
   /** Team resume / 新一轮 processing：解冻此前因 pause 冻结的任务板行。 */
   thawRunningTeamTasks: (sessionId: string) => void;
   setTeamMembers: (sessionId: string, members: TeamMember[]) => void;
+  setTeamLeader: (sessionId: string, leader: TeamAgentState | null) => void;
   setTeamDepartedMembers: (sessionId: string, members: TeamMember[]) => void;
   /** 成员离队时把它的身份记进离队目录（同 member_id 覆盖）。 */
   rememberDepartedTeamMember: (sessionId: string, member: TeamMember) => void;
@@ -1860,6 +1865,19 @@ export const useSessionStore = create<SessionState>((rawSet, get) => {
             teamMembers: members,
             teamMemberContextCompression: nextCompression,
           },
+        },
+      };
+    });
+  },
+
+  setTeamLeader: (sessionId, leader) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime || runtime.teamLeader === leader) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, teamLeader: leader },
         },
       };
     });

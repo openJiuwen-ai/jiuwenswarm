@@ -7,11 +7,13 @@
   min-height: 0;
   /* 窄屏悬浮实验栏（.rsi-rail.is-floating）与蒙层的定位上下文 */
   position: relative;
-  background: var(--color-rsi-page-bg);
+  /* Shared surface role: translucent when a theme shows a background. Full-size layers inside the page
+     (.rsi-intro, .rsi-canvas-area) use --color-surface-workspace-layer so that they do not stack over it. */
+  background: var(--color-surface-workspace);
   overflow: hidden;
   /* 详情区背景图上移到页面容器铺满整个内容区：详情 margin 收进后空隙不再露出页面底色。
-     实验栏自带不透明底色遮住自己那一条（内联/收起/悬浮三态自动适配）；
-     介绍页 --intro 用 shorthand 白底重置掉图片 */
+     实验栏自带侧栏底色遮住自己那一条（内联/收起/悬浮三态自动适配）；
+     介绍页 --intro 用 shorthand 底色重置掉图片 */
   background-image: url('../../../assets/rsi/rsi-background.svg');
   background-repeat: no-repeat;
   background-position: center;
@@ -19,7 +21,7 @@
 }
 
 .rsi-page--intro {
-  background: #ffffff;
+  background: var(--color-surface-workspace);
 }
 
 /* ── 左侧：实验管理栏 ── */
@@ -32,7 +34,7 @@
   flex: 0 0 var(--rsi-rail-width);
   display: flex;
   flex-direction: column;
-  background: #f5f5f5;
+  background: var(--color-sidebar-surface);
   min-height: 0;
   min-width: 0;
   overflow: hidden;
@@ -83,6 +85,9 @@
   z-index: 30;
   flex-basis: auto;
   width: var(--rsi-rail-width);
+  background: var(--color-surface-floating);
+  -webkit-backdrop-filter: var(--effect-surface-floating-backdrop);
+  backdrop-filter: var(--effect-surface-floating-backdrop);
   box-shadow: var(--color-sidebar-shadow);
 }
 
@@ -183,11 +188,16 @@
 }
 
 .rsi-rail__item:hover {
-  background: var(--color-rsi-rail-selected);
+  background: var(--color-sidebar-action-hover);
 }
 
 .rsi-rail__item--active {
-  background: var(--color-rsi-rail-selected);
+  background: var(--color-conversation-active-surface);
+}
+
+/* Same as the conversation list: a theme may keep the selected tint while the row is hovered. */
+.rsi-rail__item--active:hover {
+  background: var(--color-conversation-active-hover-surface);
 }
 
 .rsi-rail__item-name {
@@ -421,7 +431,7 @@
 }
 
 .rsi-detail__actions .rsi-btn--ghost {
-  background: #ffffff;
+  background: var(--color-surface-card);
 }
 
 .rsi-detail__actions .rsi-btn--primary {
@@ -668,7 +678,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--color-rsi-page-bg);
+  background: var(--color-surface-workspace-layer);
   overflow: hidden;
 }
 
@@ -914,7 +924,8 @@
   position: absolute;
   border: 1px solid var(--color-rsi-node-border);
   border-radius: 9px;
-  background: var(--color-rsi-page-bg);
+  /* Edges run under the nodes; the popover surface keeps them from showing through in translucent themes. */
+  background: var(--color-surface-popover);
   cursor: pointer;
   transition:
     box-shadow 0.12s ease,
@@ -941,7 +952,7 @@
   height: 20px;
   border-radius: 50%;
   border: none;
-  background: var(--color-rsi-page-bg);
+  background: var(--color-surface-popover);
   box-shadow:
     0 0 0 1px var(--color-rsi-border),
     0 1px 3px rgba(0, 0, 0, 0.12);
@@ -1237,7 +1248,7 @@
   display: flex;
   flex-direction: column;
   border-radius: 8px;
-  background: var(--color-rsi-page-bg);
+  background: var(--color-surface-popover);
   border: 1px solid var(--color-rsi-canvas-border);
   overflow: hidden;
 }
@@ -1591,7 +1602,7 @@
   display: flex;
   flex-direction: column;
   border-radius: 16px;
-  background: #ffffff;
+  background: var(--color-surface-popover);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.16);
   color: #191919;
 }
@@ -1636,7 +1647,7 @@
   min-height: 0;
   border: 1px solid #c9c9c9;
   border-radius: 16px;
-  background: #ffffff;
+  background: var(--color-surface-popover);
   overflow: hidden;
 }
 
@@ -1858,7 +1869,7 @@
   min-height: 0;
   width: 100%;
   overflow-y: auto;
-  background: var(--color-rsi-page-bg);
+  background: var(--color-surface-workspace-layer);
   color: var(--color-text-primary);
 }
 
@@ -1986,7 +1997,7 @@
   min-height: 220px;
   border: 1px solid var(--color-text-divider);
   border-radius: 16px;
-  background: var(--color-rsi-page-bg);
+  background: var(--color-surface-card);
   box-sizing: border-box;
   padding: 24px;
   display: flex;
@@ -2121,7 +2132,7 @@ select.rsi-input {
 }
 
 /* 弹窗内 ui/Select 下拉对齐旧版 chat-mode-select 菜单观感：
-   面板 10px 圆角、全向 8px 内边距、240px 最大高（--color-surface-card 底）；
+   面板 10px 圆角、全向 8px 内边距、240px 最大高（--color-surface-popover 底）；
    选项为内缩 7px 圆角行、悬停淡主色底、选中浅灰底常规字重、禁用不降透明度。
    下拉面板 portal 在 dialog 根下（不在 __inner 内），故作用域挂 dialog；
    各选择器特异性均高于共享规则，不依赖样式表加载顺序 */
@@ -2129,7 +2140,7 @@ dialog.rsi-config-dialog.rsi-create-drawer .ui-dropdown-menu.ui-select__panel {
   padding: 8px;
   border-radius: 10px;
   max-height: 240px;
-  background: var(--color-surface-card);
+  background: var(--color-surface-popover);
 }
 
 dialog.rsi-config-dialog.rsi-create-drawer .ui-dropdown-menu__item.ui-select__option {
@@ -2306,7 +2317,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   height: 100%;
   min-height: 0;
   overflow-y: auto;
-  background: var(--color-rsi-page-bg);
+  background: var(--color-surface-popover);
   border-radius: 0;
   padding: 24px 24px 88px;
   box-sizing: border-box;
@@ -2388,7 +2399,8 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   padding: 0;
   border: none;
   border-radius: 0;
-  background-color: var(--color-rsi-page-bg);
+  /* Fully opaque: it replaces the page, whose nodes would show through the 97% popover surface. */
+  background-color: var(--color-surface-panel-strong);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.2);
 }
 
@@ -2802,7 +2814,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   width: 360px;
   padding: 24px;
   border-radius: 16px;
-  background: #ffffff;
+  background: var(--color-surface-popover);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.16);
 }
 

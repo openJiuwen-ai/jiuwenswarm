@@ -29,26 +29,33 @@ class RecommendationsManagement:
         # 否则 is_topic_recommendation_enabled 仍读进程 yaml 的 null 默认值。
         recommendation_turn = None
         try:
-            from jiuwenswarm.enterprise import is_enterprise
-            if is_enterprise():
-                from jiuwenswarm.common.config import get_config
-                from jiuwenswarm.common.recommendation_config_source import (
-                    begin_recommendation_snapshot,
-                )
-                from jiuwenswarm.enterprise.config.config_provider import (
-                    resolve_agent_config,
-                )
-
-                resolved = await resolve_agent_config(get_config() or {}, request=request)
-                recommendation_turn = begin_recommendation_snapshot(
-                    resolved.config if isinstance(resolved.config, dict) else None
-                )
-            result = await host._recommendation_host_instance().handle(
-                action=action,
-                params=params,
-                session_id=str(request.session_id or ""),
-                request_id=str(request.request_id or ""),
+            from jiuwenswarm.enterprise.config.preferred_language import (
+                bind_preferred_language,
             )
+
+            # Welcome-page cards follow the caller's UI language, which
+            # enterprise resolves from the request memo rather than yaml.
+            async with bind_preferred_language(request):
+                from jiuwenswarm.enterprise import is_enterprise
+                if is_enterprise():
+                    from jiuwenswarm.common.config import get_config
+                    from jiuwenswarm.common.recommendation_config_source import (
+                        begin_recommendation_snapshot,
+                    )
+                    from jiuwenswarm.enterprise.config.config_provider import (
+                        resolve_agent_config,
+                    )
+
+                    resolved = await resolve_agent_config(get_config() or {}, request=request)
+                    recommendation_turn = begin_recommendation_snapshot(
+                        resolved.config if isinstance(resolved.config, dict) else None
+                    )
+                result = await host._recommendation_host_instance().handle(
+                    action=action,
+                    params=params,
+                    session_id=str(request.session_id or ""),
+                    request_id=str(request.request_id or ""),
+                )
         finally:
             if recommendation_turn is not None:
                 from jiuwenswarm.common.recommendation_config_source import (

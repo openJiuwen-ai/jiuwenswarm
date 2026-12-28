@@ -22,7 +22,7 @@ from openjiuwen.core.extension.errors import ExtensionFailure
 from openjiuwen.core.extension.versions import parse_version
 
 from agent_gateway.common.extension_packages import STATE_VERSION, collision_message, masked_packages
-from jiuwenswarm.extensions_v2.management.containers import bundle_overall_status
+from jiuwenswarm.extensions_v2.management.containers import bundle_overall_status, is_active_record
 from jiuwenswarm.extensions_v2.manifest_io import (
     DOMAIN_AGENT_SERVER,
     DOMAIN_GATEWAY,
@@ -660,7 +660,9 @@ def _summary(
             recorded = candidate
     if recorded is not None:
         installed = True
-        if entry.domain != DOMAIN_AGENT_SERVER:
+        if entry.domain == DOMAIN_WEBUI:
+            active = is_active_record(recorded)
+        elif entry.domain != DOMAIN_AGENT_SERVER:
             # Gateway members are activated by the Gateway runtime, not this one.
             active = bool(recorded.active)
         if entry.domain == DOMAIN_GATEWAY or recorded.active or not installed_version_value:

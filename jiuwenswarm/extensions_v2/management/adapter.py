@@ -35,6 +35,7 @@ from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions_v2.assembly import get_extension_manager
 from jiuwenswarm.extensions_v2.builtin_packages import stage_package
+from jiuwenswarm.extensions_v2.management.readiness import wait_for_ready
 from jiuwenswarm.extensions_v2.config import resolve_examples_dir, resolve_install_dir
 from jiuwenswarm.extensions_v2.management import containers
 from jiuwenswarm.extensions_v2.management.catalog import (
@@ -67,6 +68,7 @@ from jiuwenswarm.extensions_v2.manifest_io import (
     package_domain,
     read_manifest_document,
 )
+from jiuwenswarm.extensions_v2.webui_loading import selected_webui_versions
 from jiuwenswarm.server.runtime.extension_package_manager import (
     list_package_files,
     read_package_file,
@@ -127,6 +129,8 @@ class _Request:
     order: str = "desc"
     installed: bool | None = None
     conflicts_only: bool = False
+    grouped: bool = False
+    uninstall_ids: tuple[str, ...] = ()
     issue_id: str = ""
     locale: str = "zh"
     conflict_action: str = "disable"
@@ -156,6 +160,23 @@ def _changed_packages(payload: Any) -> bool:
         (report.get("status") if isinstance(report, dict) else getattr(report, "status", None)) == "SUCCESS"
         for report in reports
     )
+
+
+#: Upper bound for a request that arrives while the assembly is activating.
+_MANAGER_READY_TIMEOUT_SECONDS = 10.0
+
+
+def _activated_manager() -> ExtensionManager | None:
+    """The manager only once its package activation finished."""
+    manager = get_extension_manager()
+    return manager if manager is not None and manager.initialized else None
+
+
+def _manager_wait_seconds() -> float:
+    """Wait only while an assembly is actually starting (#8411)."""
+    from jiuwenswarm.extensions_v2.assembly import assembly_starting
+
+    return _MANAGER_READY_TIMEOUT_SECONDS if assembly_starting() else 0.0
 
 
 class PackageManagementAdapter(GatewayAdapter):
@@ -188,8 +209,8 @@ class PackageManagementAdapter(GatewayAdapter):
         except ValueError as exc:
             return _error_response(request, str(exc), code="INVALID_PARAMS")
 
-        manager = get_extension_manager()
-        if manager is None or not manager.initialized:
+        manager = await wait_for_ready(_activated_manager, timeout=_manager_wait_seconds())
+        if manager is None:
             if parsed.conflicts_only or parsed.issue_id:
                 message = conflict_failure_message(parsed.locale, query=parsed.conflicts_only)
                 return _error_response(request, message, code=None)
@@ -310,6 +331,8 @@ async def _dispatch(
     require_all_members: bool = False,
 ) -> dict[str, Any]:
     if parsed.conflicts_only:
+        if parsed.grouped:
+            return {"conflicts": await manager.grouped_conflicts(parsed.locale)}
         return {
             "conflicts": await manager.conflict_snapshot(parsed.locale),
             "cancelled_operations": manager.cancelled_conflict_operations(),
@@ -328,6 +351,8 @@ async def _dispatch(
         elif parsed.package_id in policy.reserved and method != ReqMethod.EXTENSIONS_V2_QUERY.value:
             raise PackageNotFound(parsed.package_id)
     if parsed.issue_id:
+        if parsed.grouped:
+            return await manager.resolve_cycle(parsed.issue_id, parsed.uninstall_ids, parsed.locale)
         return await manager.resolve_conflict(
             parsed.issue_id, parsed.package_id, parsed.locale, action=parsed.conflict_action,
         )
@@ -588,12 +613,7 @@ async def _dispatch(
                 parsed.package_id, version=parsed.version, active=False, enabled=False,
                 status="uninstalling",
             )
-            if record.version:
-                await containers.promote_same_version_standby(
-                    manager, store, parsed.package_id, record.version,
-                )
-            if store.active_instance(parsed.package_id) is None:
-                _disable_other_versions(store, parsed.package_id, record.version)
+            await containers.reconcile_standalone_removal(manager, store, parsed.package_id, record.version)
             return {"reports": [_success_report(parsed.package_id, "uninstall")]}
         report = await (
             manager.uninstall(parsed.package_id, parsed.version)
@@ -602,12 +622,9 @@ async def _dispatch(
         )
         if report.status == "SUCCESS":
             store.remove(parsed.package_id, parsed.version)
-            if record is not None and record.version:
-                await containers.promote_same_version_standby(
-                    manager, store, parsed.package_id, record.version,
-                )
-            if store.active_instance(parsed.package_id) is None:
-                _disable_other_versions(store, parsed.package_id, record.version if record else "")
+            await containers.reconcile_standalone_removal(
+                manager, store, parsed.package_id, record.version if record else "",
+            )
         elif record is not None and record.domain != DOMAIN_GATEWAY:
             report = _reconcile_failed_uninstall(
                 store, record, report, parsed.package_id, resolve_install_dir(),
@@ -811,7 +828,9 @@ def _encode_query_state(
     read is reported as ``requires: null`` in the response, while ``{}`` means
     the selected copy declares no dependency.
     """
-    blocked = masked_packages(store.shared.read())
+    store = containers.webui_snapshot(store)
+    data = store.shared.read()
+    blocked = masked_packages(data)
     records = []
     for record in store.packages():
         if package_id and record.package_id != package_id:
@@ -819,10 +838,13 @@ def _encode_query_state(
         if record.package_id in blocked or containers.matches_webui_copy(record, None):
             records.append(record)
     selected_ids = dict.fromkeys(record.package_id for record in records)
+    versions = {}
+    if records and data.get("schema_version") == STATE_VERSION:
+        versions = selected_webui_versions(resolve_install_dir(), data)
     packages = list(state.packages)
     unreadable: set[str] = set()
     for selected_id in selected_ids:
-        record = store.get(selected_id)
+        record = store.get(selected_id, versions.get(selected_id, ""))
         if record is None:
             continue
         if selected_id in blocked:
@@ -842,10 +864,11 @@ def _encode_query_state(
             requires = {}
             unreadable.add(selected_id)
             reason = {"message": f"{record.error}. {exc.message}" if record.error else exc.message}
+        active = containers.is_active_record(record)
         packages.append(PackageInstallState(
             package_id=record.package_id, domain=DOMAIN_WEBUI, process_id=None,
-            active_version=record.version if record.active else None, requires=requires,
-            status="success" if record.active else record.status, reason=reason,
+            active_version=record.version if active else None, requires=requires,
+            status="success" if active else record.status, reason=reason,
             pending={"version": record.version} if record.status == "pending" else None,
         ))
     # Derived fields must see the merged set, so encode once before replacing any value.
@@ -1563,6 +1586,21 @@ def _parse_request(method: object, params: object) -> _Request:
         )
 
     if method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value:
+        if "cycle_id" in params:
+            if set(params) - {"cycle_id", "uninstall_ids", "enable", "locale"} or params.get("enable") is not False:
+                raise ValueError("cycle resolution requires enable=false and a cycle_id")
+            identifier = params["cycle_id"]
+            if not isinstance(identifier, str) or not identifier:
+                raise ValueError("cycle_id must be a nonempty string")
+            requested = params.get("uninstall_ids", [])
+            if not isinstance(requested, list):
+                raise ValueError("uninstall_ids must be an array of package ids")
+            uninstall = tuple(_package_id(item) for item in requested)
+            if len(set(uninstall)) != len(uninstall):
+                raise ValueError("duplicate uninstall ids")
+            return _Request(
+                grouped=True, issue_id=identifier, enable=False, uninstall_ids=uninstall, locale=_locale(params),
+            )
         if "package_ids" in params:
             if (set(params) - {"locale"}) != {"package_ids", "enable"}:
                 raise ValueError("batch set enabled requires package_ids and enable")
@@ -1615,6 +1653,10 @@ def _parse_request(method: object, params: object) -> _Request:
             locale=_locale(params),
         )
 
+    if method == ReqMethod.EXTENSIONS_V2_QUERY.value and params.get("conflict_groups") is True:
+        if set(params) - {"conflict_groups", "locale"}:
+            raise ValueError("grouped query accepts conflict_groups and locale only")
+        return _Request(conflicts_only=True, grouped=True, locale=_locale(params))
     if method == ReqMethod.EXTENSIONS_V2_QUERY.value and params.get("conflicts") is True:
         if set(params) - {"conflicts", "locale"}:
             raise ValueError("conflict query accepts conflicts and locale only")
@@ -1823,26 +1865,6 @@ def _encode(value: object) -> Any:
     if value is None or isinstance(value, (str, bool, int, float)):
         return value
     raise TypeError(f"unsupported management result type: {type(value).__name__}")
-
-
-def _disable_other_versions(
-    store: ExtensionInstallState, package_id: str, version: str,
-) -> None:
-    """Keep every remaining copy off when the active version leaves without a fallback.
-
-    The Gateway promotes an orphaned enabled standby on its next sync, so leaving
-    the other versions enabled would silently resurrect one after an uninstall.
-    """
-
-    for other in store.packages():
-        if other.package_id != package_id or other.version == version:
-            continue
-        if other.status in {"pending", "uninstalling", "failed"}:
-            # Keep a failed copy for the retry path, its error and disabled state.
-            continue
-        store.mark(
-            package_id, version=other.version, active=False, enabled=False, status="disabled",
-        )
 
 
 async def _reconcile_missing_copies(manager: ExtensionManager) -> None:

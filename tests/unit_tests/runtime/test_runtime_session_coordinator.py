@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import logging
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 
@@ -1736,6 +1737,311 @@ async def test_team_round_park_commits_waiting_for_input_fact() -> None:
 
     release.set()
     await stream.aclose()
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_persistent_team_short_stream_defers_terminal_while_team_work_active() -> None:
+    """A deferred short stream must not publish idle while its Team round runs."""
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    observed: list[SessionExecutionState] = []
+    coordinator._registry.set_before_change(
+        lambda snapshot: observed.append(snapshot.state)
+    )
+    team_work_active = True
+
+    async def operation(_context: TeamExecutionContext):
+        yield "chat.processing_status_deferred"
+
+    stream = coordinator.run_team_stream(
+        "session-a",
+        "team-request",
+        SessionWorkKind.TEAM_REQUEST,
+        operation,
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+        team_work_active=lambda session_id, generation: (
+            team_work_active and session_id == "session-a" and generation == 1
+        ),
+    )
+    async with aclosing(stream):
+        assert [item async for item in stream] == ["chat.processing_status_deferred"]
+
+    execution = _team_request_execution(coordinator)
+    assert execution.state is SessionExecutionState.RUNNING
+    assert SessionExecutionState.SUCCEEDED not in observed
+
+    # Round release parks the same persistent owner and commits a durable
+    # waiting_for_input fact; the next round's start commits running again.
+    coordinator.mark_session_waiting_for_input("session-a", 1)
+    assert _team_request_execution(coordinator).state is SessionExecutionState.WAITING_FOR_INPUT
+    observed.clear()
+    coordinator.resume_waiting_for_input("session-a", 1)
+    assert _team_request_execution(coordinator).state is SessionExecutionState.RUNNING
+    assert [snapshot_state for snapshot_state in observed] == [SessionExecutionState.RUNNING]
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("details", "team_work_active", "expected"),
+    [
+        (
+            TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+            True,
+            SessionExecutionState.RUNNING,
+        ),
+        (
+            TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+            False,
+            SessionExecutionState.SUCCEEDED,
+        ),
+        (
+            TeamExecutionDetails(waiter_kind=TeamWaiterKind.NONE),
+            True,
+            SessionExecutionState.SUCCEEDED,
+        ),
+        (
+            TeamExecutionDetails(
+                waiter_kind=TeamWaiterKind.PERSISTENT, observation_only=True,
+            ),
+            True,
+            SessionExecutionState.SUCCEEDED,
+        ),
+    ],
+)
+async def test_team_stream_terminal_deferral_scope(details, team_work_active, expected) -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+
+    async def operation(_context: TeamExecutionContext):
+        yield "chat.processing_status_deferred"
+
+    stream = coordinator.run_team_stream(
+        "session-a",
+        "team-request",
+        SessionWorkKind.TEAM_REQUEST,
+        operation,
+        details=details,
+        team_work_active=lambda _session_id, _generation: team_work_active,
+    )
+    async with aclosing(stream):
+        async for _item in stream:
+            pass
+
+    assert _team_request_execution(coordinator).state is expected
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_team_work_active_probe_failure_falls_back_to_terminal(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failing active-work probe must not strand the persistent owner."""
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+
+    async def operation(_context: TeamExecutionContext):
+        yield "chat.processing_status_deferred"
+
+    def failing_probe(_session_id: str, _generation: int) -> bool:
+        raise RuntimeError("probe unavailable")
+
+    stream = coordinator.run_team_stream(
+        "session-a",
+        "team-request",
+        SessionWorkKind.TEAM_REQUEST,
+        operation,
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+        team_work_active=failing_probe,
+    )
+    with caplog.at_level(logging.WARNING, logger="jiuwenswarm.runtime.session.coordinator"):
+        async with aclosing(stream):
+            assert [item async for item in stream] == ["chat.processing_status_deferred"]
+
+    assert _team_request_execution(coordinator).state is SessionExecutionState.SUCCEEDED
+    assert "team_work_active probe failed" in caplog.text
+    assert "session_id=session-a" in caplog.text
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_persistent_team_short_stream_parks_owner_without_active_round(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A stale stream task must park the persistent owner without losing it."""
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    observed: list[SessionExecutionState] = []
+    coordinator._registry.set_before_change(
+        lambda snapshot: observed.append(snapshot.state)
+    )
+
+    async def operation(_context: TeamExecutionContext):
+        yield "chat.processing_status_deferred"
+
+    stream = coordinator.run_team_stream(
+        "session-a",
+        "team-request",
+        SessionWorkKind.TEAM_REQUEST,
+        operation,
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+        team_work_active=lambda _session_id, _generation: True,
+        team_round_active=lambda _session_id, _generation: False,
+    )
+    with caplog.at_level(logging.WARNING, logger="jiuwenswarm.runtime.session.coordinator"):
+        async with aclosing(stream):
+            assert [item async for item in stream] == ["chat.processing_status_deferred"]
+
+    execution = _team_request_execution(coordinator)
+    assert execution.state is SessionExecutionState.WAITING_FOR_INPUT
+    assert observed[-1] is SessionExecutionState.WAITING_FOR_INPUT
+    assert SessionExecutionState.SUCCEEDED not in observed
+    assert "team_stream_deferral_parked" in caplog.text
+    assert "reason=no_active_round" in caplog.text
+
+    # The next round resumes the same persistent owner instead of needing to
+    # manufacture a replacement execution from the NONE-waiter follow-up.
+    owner_execution_id = execution.execution_id
+    coordinator.resume_waiting_for_input("session-a", 1)
+    resumed = _team_request_execution(coordinator)
+    assert resumed.execution_id == owner_execution_id
+    assert resumed.state is SessionExecutionState.RUNNING
+    assert observed[-1] is SessionExecutionState.RUNNING
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_persistent_team_short_stream_preserves_parked_owner_without_active_round() -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    observed: list[SessionExecutionState] = []
+    coordinator._registry.set_before_change(
+        lambda snapshot: observed.append(snapshot.state)
+    )
+
+    async def operation(_context: TeamExecutionContext):
+        yield "accepted"
+        coordinator.mark_session_waiting_for_input("session-a", 1)
+
+    stream = coordinator.run_team_stream(
+        "session-a",
+        "team-request",
+        SessionWorkKind.TEAM_REQUEST,
+        operation,
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+        team_work_active=lambda _session_id, _generation: True,
+        team_round_active=lambda _session_id, _generation: False,
+    )
+    async with aclosing(stream):
+        assert [item async for item in stream] == ["accepted"]
+
+    execution = _team_request_execution(coordinator)
+    assert execution.state is SessionExecutionState.WAITING_FOR_INPUT
+    assert SessionExecutionState.SUCCEEDED not in observed
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_persistent_team_round_probe_failure_keeps_deferral(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+
+    async def operation(_context: TeamExecutionContext):
+        yield "chat.processing_status_deferred"
+
+    def failing_probe(_session_id: str, _generation: int) -> bool:
+        raise RuntimeError("round probe unavailable")
+
+    stream = coordinator.run_team_stream(
+        "session-a",
+        "team-request",
+        SessionWorkKind.TEAM_REQUEST,
+        operation,
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+        team_work_active=lambda _session_id, _generation: True,
+        team_round_active=failing_probe,
+    )
+    with caplog.at_level(logging.WARNING, logger="jiuwenswarm.runtime.session.coordinator"):
+        async with aclosing(stream):
+            assert [item async for item in stream] == ["chat.processing_status_deferred"]
+
+    assert _team_request_execution(coordinator).state is SessionExecutionState.RUNNING
+    assert "team_round_active probe failed" in caplog.text
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_persistent_team_short_stream_defers_with_active_round() -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+
+    async def operation(_context: TeamExecutionContext):
+        yield "chat.processing_status_deferred"
+
+    stream = coordinator.run_team_stream(
+        "session-a",
+        "team-request",
+        SessionWorkKind.TEAM_REQUEST,
+        operation,
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+        team_work_active=lambda _session_id, _generation: True,
+        team_round_active=lambda _session_id, _generation: True,
+    )
+    async with aclosing(stream):
+        assert [item async for item in stream] == ["chat.processing_status_deferred"]
+
+    assert _team_request_execution(coordinator).state is SessionExecutionState.RUNNING
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_team_resume_commits_only_persistent_business_owner() -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    observed: list[SessionExecutionState] = []
+    coordinator._registry.set_before_change(
+        lambda snapshot: observed.append(snapshot.state)
+    )
+    for execution_id, details in [
+        (
+            "owner",
+            TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+        ),
+        (
+            "observer",
+            TeamExecutionDetails(
+                waiter_kind=TeamWaiterKind.PERSISTENT, observation_only=True,
+            ),
+        ),
+        (
+            "followup",
+            TeamExecutionDetails(waiter_kind=TeamWaiterKind.NONE),
+        ),
+    ]:
+        coordinator._registry.register(SessionExecutionHandle(
+            execution_id=execution_id,
+            session_id="session-a",
+            request_id=execution_id,
+            generation=1,
+            work_kind=SessionWorkKind.TEAM_REQUEST,
+            team=details,
+            state=SessionExecutionState.WAITING_FOR_INPUT,
+        ))
+    observed.clear()
+
+    coordinator.resume_waiting_for_input("session-a", 1)
+
+    executions = {
+        item.execution_id: item
+        for item in coordinator.snapshot_session("session-a").executions
+    }
+    assert executions["owner"].state is SessionExecutionState.RUNNING
+    assert executions["observer"].state is SessionExecutionState.WAITING_FOR_INPUT
+    assert executions["followup"].state is SessionExecutionState.WAITING_FOR_INPUT
+    assert observed == [SessionExecutionState.RUNNING]
     await coordinator.close()
 
 

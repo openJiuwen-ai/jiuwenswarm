@@ -69,6 +69,13 @@ def build_observability_config(
             "select the transport with 'exporter' (e.g. exporter: langfuse)"
         )
 
+    kwargs: dict[str, Any] = {}
+    telemetry_logs = _build_telemetry_logs_config(
+        config,
+        fallback_endpoint=config.get("endpoint", default_endpoint),
+    )
+    if telemetry_logs is not None:
+        kwargs["telemetry_logs"] = telemetry_logs
     return ObservabilityConfig(
         enabled=True,
         service_name=config.get("service_name", service_name),
@@ -83,4 +90,84 @@ def build_observability_config(
         langfuse_secret_key=config.get("langfuse_secret_key", ""),
         traces_dir=config.get("traces_dir") or traces_dir,
         file_retention_days=config.get("file_retention_days", 7),
+        **kwargs,
     )
+
+
+def _build_telemetry_logs_config(config: Mapping[str, Any], *, fallback_endpoint: str) -> Any:
+    """Map the host ``telemetry_logs`` section to the SDK telemetry logs config.
+
+    ``enabled`` defaults to False (the shipped template enables it
+    explicitly); every other knob treats an empty string as unset — the
+    host convention ``空 = 继承`` — so ``endpoint: ""`` falls back to the
+    trace ``endpoint`` and one collector serves both signals unless the
+    logs signal overrides it. ``exporter`` accepts ``otlp_grpc``,
+    ``otlp_http``, ``file`` or ``console`` (local debug; writes to
+    stderr).
+
+    ``logs_dir`` resolves like the host trace dir: the default is
+    ``<user workspace>/.telemetry-logs``, a relative path is resolved
+    against the user workspace root (``~/.jiuwenswarm`` or
+    ``JIUWENSWARM_DATA_DIR``), and an absolute path is used as-is. The
+    SDK's own CWD-relative default never applies to this host.
+
+    Soft-gated: an agent-core without the telemetry logs surface (older
+    checkouts) keeps the rest of observability alive; the section is then
+    ignored with a warning.
+    """
+    section = config.get("telemetry_logs") or {}
+    if not isinstance(section, Mapping):
+        logger.warning("observability config key 'telemetry_logs' is not a mapping and is ignored")
+        return None
+    try:
+        from openjiuwen.extensions.observability.config import TelemetryLogsConfig
+    except ImportError:
+        logger.warning(
+            "observability config key 'telemetry_logs' is ignored: "
+            "agent-core has no telemetry logs support"
+        )
+        return None
+    return TelemetryLogsConfig(
+        enabled=section.get("enabled", False),
+        exporter=section.get("exporter") or "otlp_grpc",
+        endpoint=section.get("endpoint") or fallback_endpoint,
+        logs_dir=_resolve_telemetry_logs_dir(section.get("logs_dir")),
+        file_retention_days=_retention_days(section.get("file_retention_days")),
+    )
+
+
+def _retention_days(value: Any) -> int:
+    """Resolve ``file_retention_days`` keeping an explicit ``0`` intact.
+
+    The SDK treats ``retention_days <= 0`` as "pruning disabled", so 0 is a
+    meaningful configuration; only a missing key, ``None`` or an empty
+    string falls back to the 7-day default (the host ``空 = 继承``
+    convention - an ``or`` chain would swallow the explicit 0 into 7).
+    """
+    if value is None or value == "":
+        return 7
+    return int(value)
+
+
+def _resolve_telemetry_logs_dir(logs_dir: Any) -> str:
+    """Resolve the telemetry logs dir against the host trace directory.
+
+    Telemetry records are observability data next to the trace store, so
+    the default nests under ``get_trace_dir()`` — ``.trace/.telemetry-logs``.
+    Like ``.trace`` itself, the nested dir lives on the data root and
+    stays there on purpose (``.trace`` is deliberately kept out of the
+    profile migration; see ``migrate_profile_data_root_layout`` — SQLite
+    WAL does not ride the shared profile volume). ``None``/empty
+    defaults to that nested location; a relative path joins the user
+    workspace root; an absolute path is returned unchanged.
+    """
+    from pathlib import Path
+
+    from jiuwenswarm.common.paths import get_trace_dir, get_user_workspace_dir
+
+    if not logs_dir:
+        return str(get_trace_dir() / ".telemetry-logs")
+    candidate = Path(str(logs_dir))
+    if candidate.is_absolute():
+        return str(candidate)
+    return str(get_user_workspace_dir() / candidate)

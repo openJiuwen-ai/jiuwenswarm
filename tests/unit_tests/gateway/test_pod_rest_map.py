@@ -246,6 +246,22 @@ def test_personal_agent_templates_list_has_no_dedicated_url(
         )
 
 
+def test_personal_agent_templates_create_and_delete_have_no_dedicated_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    with pytest.raises(HttpMethodNotHandled, match="还没有 HTTP 处理"):
+        assemble_rest_request(
+            _envelope("agent_templates.create"),
+            base_url="http://10.0.0.8:8766",
+        )
+    with pytest.raises(HttpMethodNotHandled, match="还没有 HTTP 处理"):
+        assemble_rest_request(
+            _envelope("agent_templates.delete"),
+            base_url="http://10.0.0.8:8766",
+        )
+
+
 def test_agent_templates_list_uses_the_dedicated_url(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
     sent = assemble_rest_request(
@@ -257,6 +273,32 @@ def test_agent_templates_list_uses_the_dedicated_url(monkeypatch: pytest.MonkeyP
     assert sent.used_rpc_fallback is False
     assert sent.query is not None
     assert sent.query["session_id"] == "sess-1"
+
+
+def test_agent_templates_create_and_delete_use_action_urls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    created = assemble_rest_request(
+        _envelope("agent_templates.create"),
+        base_url="http://10.0.0.8:8766",
+    )
+    deleted = assemble_rest_request(
+        E2AEnvelope(
+            request_id="req-1",
+            channel="web",
+            method="agent_templates.delete",
+            session_id="sess-1",
+            params={"id": "expert-1"},
+        ),
+        base_url="http://10.0.0.8:8766",
+    )
+    assert created.verb == "POST"
+    assert created.url == "http://10.0.0.8:8766/api/v1/agent-templates/actions/create"
+    assert created.used_rpc_fallback is False
+    assert deleted.verb == "POST"
+    assert deleted.url == "http://10.0.0.8:8766/api/v1/agent-templates/expert-1/actions/delete"
+    assert deleted.used_rpc_fallback is False
 
 
 def test_personal_agent_groups_list_has_no_dedicated_url(

@@ -210,9 +210,13 @@
   --effect-chat-composer-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
   --color-animation-breath-peak: #e4e4e7;
   --color-chat-bubble-default: var(--color-surface-page);
-  --color-chat-bubble-user: var(--color-surface-page);
-  --color-chat-bubble-assistant: var(--color-surface-card);
+  --color-chat-bubble-user: #f3f3f3;
+  /* 助手回复默认无气泡；外观设置底色时由 derive.ts 补内边距与圆角 */
+  --color-chat-bubble-assistant: transparent;
   --color-chat-bubble-assistant-border: var(--color-border-default);
+  /* 对话时间线内的主文字与次要文字（见 index.css 的 .chat-timeline） */
+  --color-chat-message-text: var(--color-text-primary);
+  --color-chat-message-meta: var(--color-text-meta);
   --color-chat-task-queue-border: rgba(25, 25, 25, 0.12);
   --color-chat-task-queue-divider: rgba(25, 25, 25, 0.08);
   --effect-chat-task-queue-highlight: 0 -1px 0 rgba(255, 255, 255, 0.78);
@@ -237,6 +241,7 @@
   --color-sidebar-nav-active: #e6e6e6;
   --color-sidebar-nav-active-hover: #dedee0;
   --color-sidebar-action-hover: #e6e6e6;
+  --color-conversation-active-hover-surface: var(--color-sidebar-action-hover);
   --color-sidebar-surface: #f5f5f5;
   --color-settings-nav-surface: #f5f5f5;
   --color-settings-card-subtle: #fafafa;

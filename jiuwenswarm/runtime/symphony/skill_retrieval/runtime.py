@@ -22,6 +22,7 @@ class _BuildJob:
     force: bool = False
     cancel_requested: bool = False
     building: bool = False
+    shared: bool = False
     cancellation: asyncio.Task | None = None
     job_id: str = field(default_factory=lambda: uuid4().hex)
     task: asyncio.Task | None = None
@@ -93,10 +94,12 @@ class SkillTaxonomyRuntime:
             return cls._generation
 
     def __init__(self, *, config: SymphonyConfig, model: Any = None,
-                 disabled_capability_ids=None, source_by_id=None) -> None:
+                 disabled_capability_ids=None, source_by_id=None,
+                 model_provider: Callable[[bool], Any] | None = None) -> None:
         self.config = config.model_copy(deep=True)
         self._runtime = SymphonyRuntime(model, self.config)
         self._model = model
+        self._model_provider = model_provider
         self._disabled = disabled_capability_ids
         self._sources = source_by_id
 
@@ -106,6 +109,7 @@ class SkillTaxonomyRuntime:
 
     def start_build(
         self, *, force: bool = False, only_if_stale: bool = False, generation: int | None = None,
+        pending_id: str | None = None,
     ) -> dict[str, Any]:
         """Start only on an existing host loop; no model or loop is created here."""
         loop = asyncio.get_running_loop()
@@ -117,9 +121,13 @@ class SkillTaxonomyRuntime:
                 return {"success": False, "result": "Skill discovery was invalidated.",
                         "data": {"state": "cancelled"}, "error": {"code": "build_invalidated"}}
             current = _JOBS.get(self.index_root)
+            active = current is not None and current.task is not None and not current.task.done()
+            if pending_id is not None and (not active or current.job_id != pending_id):
+                return {"success": False, "result": "The pending taxonomy check ended. Retry the build.",
+                        "data": {"state": "cancelled"}, "error": {"code": "build_invalidated"}}
             if current is not None and current.cancellation is not None and not current.cancellation.done():
                 return self._busy(current, "build_cancelling", "Skill taxonomy cancellation is pending.")
-            if current is not None and current.task is not None and not current.task.done():
+            if active:
                 if current.cancel_requested or current.task.cancelling():
                     return self._busy(current, "build_cancelling", "Skill taxonomy cancellation is pending.")
                 if current.building and force and not current.force:
@@ -127,6 +135,7 @@ class SkillTaxonomyRuntime:
                 if not current.building:
                     # Before Core starts, manual wins over automatic and force wins over both.
                     # Later automatic requests can join but never downgrade the job.
+                    current.shared = True
                     current.only_if_stale = current.only_if_stale and only_if_stale and not force
                     current.force = current.force or force
                 return self._started_result(current, "Skill taxonomy build is already running.")
@@ -163,6 +172,21 @@ class SkillTaxonomyRuntime:
             raise asyncio.CancelledError
         return state
 
+    async def _check_catalog(self, job: _BuildJob) -> dict[str, Any]:
+        """Check the shared budget before resolving the host model."""
+        state = await self._read_status(job, "checking")
+        if self._model_provider is None or not state.get("build_supported"):
+            return state
+        model = self._model_provider(job.shared)
+        if model is not None:
+            previous = job.runtime
+            job.runtime = SymphonyRuntime(model, self.config)
+            await previous.aclose()
+            # A model-free status cannot detect a change of build model.
+            if state.get("fresh"):
+                state = await self._read_status(job, "checking")
+        return state
+
     async def _build(self, job: _BuildJob, previous: _BuildJob | None) -> dict[str, Any]:
         def progress(state):
             job.state = dict(state)
@@ -174,10 +198,12 @@ class SkillTaxonomyRuntime:
                 await previous.runtime.aclose()
             if job.cancel_requested:
                 raise asyncio.CancelledError
-            if job.only_if_stale:
-                state = await self._read_status(job, "checking")
+            if job.only_if_stale or self._model_provider is not None:
+                state = await self._check_catalog(job)
                 with _JOBS_LOCK:
-                    if job.only_if_stale and state.get("fresh"):
+                    if not state.get("build_supported", self._model_provider is None) or (
+                        job.only_if_stale and state.get("fresh")
+                    ):
                         job.state = state
                         job.result = {"success": True, "data": state}
                         return job.result
@@ -197,7 +223,7 @@ class SkillTaxonomyRuntime:
                 raise asyncio.CancelledError
             if result.get("success"):
                 job.state = {**job.state, "status": "running", "stage": "capability_fingerprints"}
-                await build_catalog_fingerprints(self.config, self._model, force=job.force)
+                await build_catalog_fingerprints(self.config, job.runtime.model, force=job.force)
             job.result = result
             job.state = await self._read_status(job, "finalizing")
             return result

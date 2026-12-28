@@ -43,6 +43,12 @@ const desktopApi = Object.freeze({
     },
   }),
   launchId,
+  startup: request => ipcRenderer.sendSync('desktop:startup', request),
+  onStartupResult: listener => {
+    const notify = () => listener();
+    ipcRenderer.on('desktop:startup-result', notify);
+    return () => ipcRenderer.removeListener('desktop:startup-result', notify);
+  },
   apiBase: frontendOnly ? 'http://127.0.0.1:19000' : '',
   wsBase: frontendOnly ? 'ws://127.0.0.1:19000' : '',
   minimizeWindow: () => invoke('desktop:minimize-window'),

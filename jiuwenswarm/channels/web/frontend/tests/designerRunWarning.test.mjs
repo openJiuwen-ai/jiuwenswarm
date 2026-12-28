@@ -7,6 +7,8 @@ import {
   nextRunWarning,
 } from '../node_modules/.cache/designer-run-warning/designerRunView.js';
 
+import { musicFeedback } from '../node_modules/.cache/designer-run-warning/designerMusicFeedback.js';
+
 const bgmFallback = 'BGM generation failed: HTTP 429 rate limited - using a silent track';
 
 test('a completed run reports the fallback a node recorded', () => {
@@ -81,4 +83,20 @@ test('a fresh warning replaces the one on screen', () => {
     }),
     next,
   );
+});
+
+
+test('music feedback translates the banner while retaining provider detail and unrelated errors', () => {
+  const translate = (key, args) => args ? key + '/' + args.reason : key;
+  assert.equal(musicFeedback('BAD_REQUEST: Music generation is switched off. Enable Music Generation in Settings and try again.', translate), 'designer.run.musicDisabled');
+  assert.equal(musicFeedback(bgmFallback, translate), 'designer.run.musicFallback/HTTP 429 rate limited');
+  assert.equal(musicFeedback('No image', translate), 'No image');
+});
+
+test('music feedback preserves repeated suffixes and disabled text inside provider diagnostics', () => {
+  const reason = 'Music generation is switched off.\nProvider - using a silent track';
+  const message = 'BGM generation failed: ' + reason + ' - using a silent track';
+  assert.equal(musicFeedback(message, (key, args) => key + '/' + args?.reason), 'designer.run.musicFallback/' + reason);
+  const incomplete = 'BGM generation failed:  - using a silent track';
+  assert.equal(musicFeedback(incomplete, () => 'unexpected'), incomplete);
 });

@@ -7,6 +7,9 @@
     "invalidResult": "聊天自定义参数扩展返回了无效结果。"
   },
   "webuiExtensions": {
+    "entryCleared": "入口页面已关闭，请重新加载。",
+    "entryTimeout": "入口页面未响应，请重试。",
+    "entryUnavailable": "无法确认当前入口，请重新加载。",
     "startupFailed": "无法加载本次部署的工作台扩展。",
     "packageInUse": "有工作台扩展正在使用，变更尚未在此页面生效。",
     "retry": "重试"
@@ -33,6 +36,7 @@
     "back": "返回登录"
   },
   "enterpriseEntry": {
+    "chooseAgent": "请选择此会话所属的 Agent",
     "invalidIdentity": "Identity 未返回用户标识。",
     "emptyTitle": "暂无可用 Agent",
     "backToLogin": "返回登录页",
@@ -154,8 +158,9 @@
     }
   },
   "a2ui": {
+    "submitting": "提交中…",
+    "processing": "处理中…",
     "generating": "A2UI 界面生成中...",
-    "unavailable": "界面内容暂时无法显示，请稍后重试或重新生成结果。",
     "unavailableTitle": "界面内容暂时无法显示",
     "retry": "请稍后重试或重新生成结果",
     "unsupportedProtocol": "不支持的 A2UI 协议版本：{{version}}",
@@ -195,6 +200,33 @@
     "memory": "记忆"
   },
   "appMarket": {
+    "accessFailed": "未能确认权限已保存，请刷新后核对。",
+    "serviceAccess": "MCP 访问权限",
+    "discoverMcp": "允许应用自行查询服务列表",
+    "allowAppList": "开启后，此应用可查询其他应用共享的 MCP 服务。关闭后，你仍可在下方手动选择服务。",
+    "shareMcp": "共享此应用的 MCP",
+    "allowMcpAccess": "允许其他应用和聊天会话调用此应用的 MCP 服务。",
+    "noMcpService": "此应用尚未提供 MCP 服务。",
+    "mcpSelection": "角色会话使用的 MCP",
+    "mcpSelectionHint": "新建角色会话默认使用所选服务。调用其他应用的服务时，请先启动对应应用。",
+    "mcpSelected": "已选 {{count}} 项",
+    "localMcp": "本机 MCP",
+    "mcpUnavailable": "不可用",
+    "noMcpOptions": "暂无可选服务。请先连接 MCP 或开启其他应用的共享。",
+    "roleSelectionInvalid": "请在创建单角色会话时选择有效的工具或 MCP 服务。",
+    "roleToolPermission": "当前权限策略未允许角色直接执行此工具。",
+    "roleToolFailed": "无法使用所选工具，请检查工具参数、文件路径或服务状态。",
+    "checkEnv": "运行前检测",
+    "envCheckHint": "含安装说明，需检测",
+    "envCheckTitle": "环境检测 · {{name}}",
+    "envCheckRequired": "请先在应用市场完成运行前检测。",
+    "envCheckFailed": "无法创建环境检测会话，请刷新后重试。",
+    "envCheckSendFailed": "检测消息未发出，请在会话中重新发送。",
+    "installInstructionsInvalid": "无法读取 INSTALL.md。请检查文件是否为非空的 UTF-8 文本。",
+    "instructionApprovalRequired": "操作需要额外授权，已停止。请检查说明和访问权限。",
+    "instructionInterrupted": "操作已中断或需要人工输入。请检查说明后重试。",
+    "instructionWorkspaceFailed": "无法绑定暂存目录。请检查目录访问权限后重试。",
+    "instructionTimeout": "打包会话超时。请检查打包步骤后重试。",
     "resourceMemory": "内存",
     "cardMemory": "内存 {{size}}",
     "localMachineResources": "本机总资源",
@@ -249,7 +281,8 @@
     "installed": "已安装",
     "installedBadge": "已安装",
     "installConfirm": "安装 {{name}} v{{version}}{{size}}？",
-    "updateConfirm": "更新 {{name}} 到 v{{version}}{{size}}？将停止正在运行的实例，备份当前完整工作目录（含本地编辑），并将 data/ 和 Git 仓库复制到新版本。",
+    "updateConfirm": "更新 {{name}} 到 v{{version}}{{size}}？",
+    "updateNotice": "更新将停止运行中的实例，保留 data/ 和 .git，并替换其他文件。未提交的本地修改和未跟踪文件可能丢失，请先备份。",
     "installServerWarning": "该应用包含 scripts/app_server.py，将在本机启动服务进程。",
     "installPermissions": "声明权限：{{list}}",
     "installProjectNote": "安装时会为应用创建或绑定项目，供运行和编辑会话使用。",
@@ -264,7 +297,6 @@
     "installTimeout": "安装超时，请稍后在应用列表中确认状态",
     "installSuccess": "已安装 {{name}}",
     "updateSuccess": "已更新 {{name}}",
-    "updateBackupSuccess": "已更新 {{name}}。旧工作目录备份在 {{path}}",
     "runDisabled": "当前部署禁止运行 Hub 应用随包携带的服务器脚本。",
     "projectUnavailable": "无法为应用绑定可用项目，请检查项目后重试。",
     "alreadyInstalled": "该版本已安装",
@@ -272,7 +304,9 @@
     "installCancelling": "正在取消安装…",
     "installPhase": "安装进度：{{phase}}",
     "cancel": "取消",
+    "mcpShared": "MCP 已共享",
     "installPhases": {
+      "reconnecting": "暂时无法获取进度，正在重试",
       "resolving": "解析版本",
       "downloading": "下载并校验",
       "verifying": "校验摘要",
@@ -295,7 +329,6 @@
     "reinstall": "重新安装",
     "reinstallConfirm": "{{name}} 的安装目录已缺失。删除现有登记并从市场重新安装？",
     "reinstallHint": "已移除失效登记，请在市场页签重新安装。",
-    "uninstallRemoveFiles": "同时删除应用程序文件？（确定=删除程序文件并归档 data/ 与 .git；取消=保留文件）",
     "gitHint": "建议使用 Git 进行细粒度版本管理；市场不会自动提交。",
     "gitUnavailableHint": "当前未检测到可用的 Git；编辑不受影响，但无法做细粒度版本管理。",
     "start": "启动",
@@ -335,11 +368,9 @@
     "deleteCleanFiles": "删除并清理文件",
     "removeKeepSuccess": "已下架，本地文件已保留",
     "deleteCleanSuccess": "应用已删除并清理本地文件",
-    "deleteCleanArchived": "应用已删除并清理本地文件，data 和 .git 已归档到 {{directory}}。",
-    "deleteCleanConfirm": "删除应用“{{name}}”并清理其应用目录？除 data 和 .git 会先归档外，目录内文件将被永久删除，无法恢复。",
+    "deleteCleanConfirm": "确定删除应用“{{name}}”及目录 {{directory}} 中的全部文件（包括 data/ 和 .git）？文件将永久删除，无法恢复。",
     "cleanupFailed": "应用已下架，目录 {{directory}} 未能完全清理：{{error}}",
     "cleanupFilesystemBusy": "应用已下架，目录 {{directory}} 被占用，未能完全清理，请确认。",
-    "cleanupWithArchive": "{{message}} 归档位置：{{directory}}",
     "cleanupKeptUnverified": "本地文件未删除：应用目录无法核验，已保留：{{directory}}",
     "cleanupKeptProtected": "本地文件未删除：该目录受保护，已保留：{{directory}}",
     "cleanupKeptInUse": "本地文件未删除：该目录仍被其他应用使用，已保留：{{directory}}",
@@ -502,6 +533,7 @@
       "updating": "正在根据你的要求改图…",
       "updateError": "改图失败，请稍后重试。",
       "bootstrapError": "搭建工作流失败，请稍后重试。",
+      "sendInterrupted": "消息发送前切换了画布，草稿已保留。",
       "notImplemented": "未实现",
       "send": "发送",
       "running": "设计团长正在执行…",
@@ -512,7 +544,6 @@
       "removeAttachment": "移除参考素材",
       "attachHint": "支持图片、视频、音频。最多 5 张图、1 个视频、1 段音频。",
       "limitImages": "最多只能附 5 张参考图。",
-      "multipleMentions": "暂不支持在一条消息中 @ 多个节点，请每次只引用一个节点。",
       "limitVideo": "最多只能附 1 个参考视频。",
       "limitAudio": "最多只能附 1 段参考音频。",
       "tooLarge": "文件超过 6MB，请改用更小的文件，或从本机路径添加。",
@@ -523,9 +554,12 @@
       "controlLabel": "执行控制",
       "execute": "执行",
       "continue": "继续",
+      "musicDisabled": "音乐生成已关闭。请在设置中启用音乐生成后重试。",
+      "musicFallback": "音乐生成失败（{{reason}}），已使用静音音轨。",
       "retryFailed": "重试失败节点",
       "running": "执行中…",
       "moreActions": "更多执行动作",
+      "referenceConflict": "其他会话已更改上传的素材。请复制未保存的修改，然后重新加载画布以继续保存。",
       "restart": "重跑工作流",
       "cancel": "取消"
     },
@@ -1215,6 +1249,31 @@
         "unknown": "操作失败，请重试。"
       }
     },
+    "vector": {
+      "tab": "向量模型",
+      "tabHelp": "配置用于记忆检索、知识库等场景的向量模型，最多添加一个。",
+      "configTitle": "向量模型配置",
+      "add": "添加向量模型",
+      "edit": "编辑向量模型",
+      "empty": "尚未配置向量模型",
+      "emptyDescription": "添加一个向量模型，填写服务地址、模型名称或部署 ID 以及 API Key。",
+      "maxReached": "最多只能添加一个向量模型",
+      "limitHint": "最多可添加 {{count}} 个向量模型。",
+      "deleteTitle": "删除向量模型？",
+      "deleteMessage": "删除后将清除当前向量模型配置，依赖向量模型的功能将不可用。",
+      "enabled": "启用向量模型",
+      "enabledDescription": "关闭后，依赖向量模型的功能将不可用。",
+      "enabledStatus": "已启用",
+      "disabledStatus": "已停用",
+      "baseUrl": "Base URL",
+      "baseUrlPlaceholder": "例如：https://api.example.com/v1",
+      "baseUrlInvalid": "请输入有效的 HTTP 或 HTTPS 地址，且不含账号信息",
+      "model": "模型",
+      "modelPlaceholder": "模型名或部署 ID",
+      "apiKey": "API Key",
+      "apiKeyPlaceholder": "请输入 API Key",
+      "apiKeyKeepPlaceholder": "已配置，留空保持不变"
+    },
     "affinity": {
       "noSupportingModel": "目前没有支持算力亲和的模型，请先在“模型”中配置。"
     },
@@ -1504,12 +1563,17 @@
       "fetchModelsFailedUsingPreset": "模型列表拉取失败：{{error}}。当前展示提供商预设模型",
       "fetchModelsInvalidResponse": "提供商模型列表响应格式不正确",
       "fetchModelsUnrecognizedResult": "提供商返回了未识别的模型列表来源或原因",
+      "customModelsUnavailable": "未能获取模型列表，请手动填写模型 ID",
+      "customModelsUnavailableWithReason": "未能获取模型列表（{{reason}}），请手动填写模型 ID",
       "fetchReasons": {
         "noEndpoint": "该提供商未提供模型列表接口",
         "apiKeyRequired": "填写 API Key 后可拉取最新模型",
         "remoteFailed": "远端拉取失败或返回为空",
         "remoteAuthFailed": "API Key 无效或鉴权方式不符（HTTP 401/403）",
-        "remoteRateLimited": "远端限流（HTTP 429），请稍后重试"
+        "remoteRateLimited": "远端限流（HTTP 429），请稍后重试",
+        "remoteHttpError": "远端返回 HTTP {{status}}",
+        "unexpectedBody": "提供商返回的内容不是模型列表",
+        "empty": "提供商未返回任何模型"
       },
       "vendorGroups": {
         "token_plan": "Token Plan",
@@ -1772,11 +1836,29 @@
         "description": "未在单次发送中指定语言时，模型按此偏好回复。自动表示跟随本轮内容。",
         "auto": "自动"
       },
+      "agent_use_enabled": {
+        "title": "在会话中使用个人上下文",
+        "description": "允许会话中的 Agent 使用已入库的个人上下文知识，不影响资料采集。"
+      },
       "max_context_size_mb": {
         "title": "知识容量上限（MB）",
         "description": "采集后超限时，回收至上限的60%。",
         "placeholder": "10 至 10000，默认 50",
         "invalid": "请输入 10 至 10000 之间的整数 MB。"
+      },
+      "maintenance_enabled": {
+        "title": "自动知识维护",
+        "description": "有待办时自动安排定期维护和 Agent 采集后的局部维护。关闭后仍可手动维护。"
+      },
+      "maintenance_max_directories": {
+        "title": "每轮维护目录上限",
+        "description": "定期和手动维护每轮处理的目标目录数。局部维护单独最多处理 2 个目录。",
+        "placeholder": "1 至 50，默认 5"
+      },
+      "maintenance_max_documents": {
+        "title": "每轮维护文档上限",
+        "description": "定期和手动维护每轮审核或处理的文档数。局部维护单独最多处理 10 篇。",
+        "placeholder": "1 至 500，默认 50"
       },
       "chrome_path": {
         "title": "浏览器路径",
@@ -2471,9 +2553,10 @@
     "subtitle": "查看已有团队，或停止、删除团队",
     "teamList": "已有团队",
     "count": "当前 {{count}} 个团队",
-    "quota": "已用 {{used}} / 上限 {{limit}}（默认 {{default}}）",
+    "quota": "已用 {{used}} / 上限 {{limit}}",
     "orgQuota": "组织已用 {{used}} / 上限 {{limit}}",
     "quotaUnavailable": "配额状态不可用",
+    "unlimited": "不限制",
     "createUserFull": "创建失败，一个用户最多有{{limit}}个团队",
     "createOrgFull": "创建失败，一个组织最多有{{limit}}个团队",
     "sessionCount": "{{count}} 个会话",
@@ -2513,7 +2596,9 @@
         "humanAgentNotEnabled": "团队未启用人类成员，无法使用 $ 指定成员。联系 AI 成员请使用 @成员名。",
         "noTeamBackend": "团队后端尚未就绪，请稍后再试",
         "agentUnavailable": "目标成员不可用，请检查成员名称",
-        "sendFailed": "消息发送失败，请稍后再试"
+        "sendFailed": "消息发送失败，请稍后再试",
+        "modelSwitchBusy": "团队有成员正在执行，暂不能切换模型，请等团队停下后重新发送",
+        "modelSwitchFailed": "切换模型失败，团队未做改动，请先暂停团队，再重新发送"
       }
     }
   },
@@ -2539,6 +2624,7 @@
     "members": "团队成员",
     "quotaUsage": "团队 {{used}}/{{limit}}",
     "orgQuotaUsage": "组织 {{used}}/{{limit}}",
+    "unlimited": "不限制",
     "membersTab": "团队",
     "statusTab": "状态",
     "filesTab": "文件",
@@ -2845,6 +2931,12 @@
       "alreadyExistsAgent": "同 id 专家已存在，请先删除或改名",
       "alreadyExistsGroup": "同 id 专家团已存在，请先删除或改名",
       "builtinReadOnly": "与系统内置资产冲突，不可覆盖",
+      "uploadDisabled": "当前 Agent 模板未开启专家包上传",
+      "uploadUnauthorized": "登录已失效，请重新登录后再上传",
+      "uploadForbidden": "无权访问该 Agent 上下文",
+      "uploadPolicyUnavailable": "无法校验上传开关，请稍后重试",
+      "kindRequired": "企业版导入必须指定资产类型",
+      "kindNotAllowed": "企业版仅允许导入专家或专家团，且类型须与包内容一致",
       "uploadFailed": "文件上传失败，请重试",
       "downloadFailed": "导出包下载失败，请重新导出或稍后重试",
       "checksumMismatch": "导出文件完整性校验失败，内容可能已损坏，请重新导出",
@@ -2958,10 +3050,19 @@
       "noMatchingSkills": "没有匹配的技能",
       "noMatchingCommandsOrSkills": "没有匹配的指令或技能"
     },
+    "slashArgs": {
+      "section": "参数 · {{command}}",
+      "mcp": {
+        "list": "查看 MCP 列表（含未启用）",
+        "show": "查看已启用的 MCP，指定名称查看详情与工具"
+      }
+    },
     "placeholder": "需要帮你做些什么？输入“/”快速引用技能及指令",
     "placeholderCompacting": "压缩进行中，暂时无法发送消息",
     "modelNotConfigured": "还没有配置可用的模型。请在「设置 → 模型」里配置一个模型，或登录获取限时免费模型。",
     "modelOutputLimit": "模型输出达到单次上限，回答未能完成。请在「设置 → 模型」中检查并适当调大该模型的「单次最大输出」，然后重试。",
+    "modelEndpointMethodNotAllowed": "模型地址返回了网页（HTTP 405）。请在「设置 → 模型」中核对 API 地址，或切换到其他模型。",
+    "sseOutboundOverflow": "回复内容推送过快，当前显示可能不完整。请刷新页面查看已保存的完整结果。",
     "modelApiKeyRejected": "模型服务商拒绝了 API Key。请在「设置 → 模型」中检查密钥后重试。",
     "modelNameAmbiguousHint": "模型目录中存在多条同名配置，无法确定要使用哪一条。聊天会话：在模型选择器中重新选择具体模型即可恢复；定时任务：请编辑该任务并重新选择模型，或删除后重新创建（在执行会话里换模型不会更新任务配置）。",
     "sessionArchived": "该会话已归档，无法继续对话。请恢复会话或新建会话。",
@@ -3348,6 +3449,9 @@
       "compactDoneWithoutStats": "✓ 上下文已压缩",
       "compactIncomplete": "压缩未完成，请稍后再试。",
       "compactFailed": "压缩失败：网络异常或请求超时。",
+      "compactFailedDetail": "压缩失败：{{reason}}",
+      "compactForbidden": "不支持当前操作",
+      "compactLost": "压缩任务已丢失，请重试。",
       "planTeamUnsupported": "计划模式仅对单 agent 开放，集群会话不支持。",
       "goalNone": "当前会话没有持续目标。",
       "goalCurrent": "当前目标（{{status}}）：{{objective}}",
@@ -3364,7 +3468,41 @@
       "goalClearBusy": "目标正在执行中，暂时无法清除，请先暂停或等待执行结束。",
       "goalFailed": "目标命令执行失败，请稍后再试。",
       "persistExistingSession": "Persist Session 只能在创建新会话时开启，并且创建后不可更改。请点击“新建任务”后再使用 /persist <任务>。",
-      "persistUsage": "用法：/persist <任务>"
+      "persistUsage": "用法：/persist <任务>",
+      "mcpBadRequest": "参数不对，请检查 `/mcp` 用法",
+      "mcpNotFound": "没有找到这个可用的 MCP，请检查是否已启用或安装",
+      "mcpForbiddenAction": "不支持当前操作",
+      "mcpConfigUnavailable": "暂时取不到 MCP 配置，请稍后重试",
+      "mcpInternal": "MCP 查询失败，请稍后重试",
+      "mcpMethodNotFound": "当前版本不支持该命令，请刷新页面",
+      "mcpTimeout": "请求超时，请稍后重试",
+      "mcpUnavailable": "服务暂时不可用，请稍后重试",
+      "mcpFailed": "操作失败，请稍后重试",
+      "mcpUsage": "用法：/mcp [list|show [名称]]",
+      "mcpEmpty": "没有可用的 MCP",
+      "mcpEmptySub": "在扩展面板中开启连接器后，再执行 /mcp show 查看",
+      "mcpListTitle": "MCP ({{total}})",
+      "mcpServicesTitle": "MCP 服务",
+      "mcpEnabledCount": "{{count}} 个已启用",
+      "mcpDisabledCount": "{{count}} 个未启用",
+      "mcpEnabled": "已启用",
+      "mcpDisabled": "未启用",
+      "mcpFieldDescription": "服务描述",
+      "mcpFieldTransport": "接入方式",
+      "mcpFieldTools": "工具数量",
+      "mcpFieldUrl": "服务地址",
+      "mcpTransportSse": "SSE 远程服务",
+      "mcpTransportHttp": "HTTP 远程服务",
+      "mcpTransportStdio": "本地进程 (stdio)",
+      "mcpToolsCountAvailable": "{{count}} 个可用工具",
+      "mcpLocalProcessMeta": "本地进程 · 未显示地址",
+      "mcpToolsCardTitle": "工具列表",
+      "mcpTransport": "transport",
+      "mcpTools": "tools",
+      "mcpToolsUnavailable": "暂不可用",
+      "mcpLoading": "正在加载 MCP 信息…",
+      "mcpViewDetail": "查看详情",
+      "mcpToolsEmpty": "没有可显示的工具"
     },
     "sessionTaskCompleted": "会话任务：【{{description}}】已完成",
     "receiving": "正在接收中...",
@@ -4335,9 +4473,6 @@
       "feature3Title": "任务联动·唤醒图谱上下文",
       "feature3Desc": "在执行复杂的 AI 任务或对话时，支持直接挂载与调取图谱知识，让输出更精准、上下文更丰富。"
     },
-    "chat": {
-      "toggleLabel": "个人上下文"
-    },
     "settings": {
       "subtitle": "选择个人上下文采用哪种方式采集、整理和生成。",
       "masterEnable": "启用个人上下文知识",
@@ -4475,7 +4610,8 @@
       "failureStage": {
         "scan": "失败阶段：目录扫描",
         "fetch": "失败阶段：数据抓取",
-        "pipeline": "失败阶段：内容处理（切分与向量化）",
+        "pipeline": "失败阶段：内容处理",
+        "validation": "失败阶段：内容校验",
         "publish": "失败阶段：写入索引",
         "config": "失败阶段：配置校验",
         "state": "失败阶段：状态检查",
@@ -4484,7 +4620,11 @@
       },
       "failureCode": "错误码 {{code}}",
       "failureCounts": "扫描 {{total}} 项 · 成功 {{completed}} 项 · 失败 {{failed}} 项",
-      "failureFileUnknown": "本次内容处理失败，采集记录未指出具体文件。",
+      "validationFailureCounts": "扫描 {{total}} 项 · 成功 {{completed}} 项 · 已确认错误 {{failed}} 项",
+      "failureFileUnknown": "导致本轮中止的问题未定位到具体文件。请重试；若仍失败，请查看运行日志。",
+      "failureCauseSeparateFromFile": "下列文件有读取或转换问题，但没有证据表明是这些问题导致了本轮中止。",
+      "currentFileFailures": "本轮确认的文件问题",
+      "failureUnpublished": "另有 {{count}} 项因本轮中止未发布",
       "quarantinedFiles": "待重试文件（含此前采集记录）",
       "failureOmitted": "服务端未返回另外 {{count}} 个失败项的明细",
       "stateWaiting": "等待采集",
@@ -4514,7 +4654,13 @@
       "statCollecting": "进行中的采集任务",
       "knowledgeSource": "上下文来源",
       "lastRun": "上次采集",
-      "fetchTaskRunning": "当前有采集任务正在运行或停止中，请等待结束后再修改配置"
+      "fetchTaskRunning": "当前有采集任务正在运行或停止中，请等待结束后再修改配置",
+      "phases": {
+        "reviewing": "正在审核本批资料",
+        "correcting": "正在修正审核意见",
+        "queued": "等待执行名额"
+      },
+      "auditIncomplete": "审核未完成，已按本轮验收结果保存"
     },
     "addContent": {
       "title": "添加内容",
@@ -4652,6 +4798,97 @@
       "STOPPING": "停止中",
       "STOPPED": "已停止",
       "FAILED": "失败"
+    },
+    "maintenance": {
+      "title": "知识维护",
+      "start": "立即维护",
+      "stop": "停止维护",
+      "directories": "整理目录 {{count}} 个",
+      "documents": "审核/处理文档 {{count}} 篇",
+      "remaining": "剩余 {{directories}} 个目录、{{documents}} 篇文档，留待后续。",
+      "limitReached": "已达本轮工作量上限。",
+      "unpublished": "本批未发布的文档",
+      "capacity": {
+        "pages": "直属文档 {{before}} → {{after}}（上限 {{limit}}）",
+        "subdirectories": "直属子目录 {{before}} → {{after}}（上限 {{limit}}）"
+      },
+      "tokensEstimated": "用量约 {{count}} Token",
+      "tokensIncomplete": "（部分请求未返回用量）",
+      "tokens": "使用 {{count}} Token",
+      "unconfirmedAction": "未收到操作回执，请以当前维护状态为准。",
+      "requestError": "操作未完成，请稍后重试。",
+      "invalidSettings": "请检查维护工作量设置。",
+      "validationDetails": "具体校验意见",
+      "issues": {
+        "capacity": "目录中的文档或子目录数量仍超出允许范围。",
+        "sources": "原有知识的来源信息未完整保留。",
+        "meaning": "原有事实或适用条件尚未确认完整保留。",
+        "length": "长文尚未安全拆分，也没有有效的长度例外。",
+        "checklist": "本批审核清单尚未完整填写。",
+        "scope": "改动或档位升级超出了本批已审核的范围。",
+        "integrity": "文件、引用或移动关系未通过完整性校验。"
+      },
+      "reasons": {
+        "maintenance_state_read_failed": "维护记录读不出，本轮没有开始处理。",
+        "maintenance_state_save_failed": "维护记录未保存。未开始的批次留待下轮，已发布的内容保持不变。",
+        "maintenance_runtime_error": "维护中断。已发布内容保持不变。",
+        "maintenance_yielded": "本批给采集或对话让行，留待下一轮。",
+        "maintenance_snapshot_changed": "正式知识在处理期间有更新。为避免覆盖新版本，本批未发布。",
+        "maintenance_model_request_failed": "整理模型没有完成本批请求，原文保留。",
+        "collection_has_priority": "正常采集优先，本批未保存",
+        "published_dependencies_changed": "正式知识已更新，本批未保存",
+        "snapshot_changed": "正式知识在准备期间更新，本批未保存",
+        "model_request_failed": "模型请求重试后仍未完成，本轮已结束",
+        "service_restarted": "服务重启，本轮已结束",
+        "validation_failed": "本批验收未通过，原内容和档位保留"
+      },
+      "root": "知识库根目录",
+      "changed": "更新",
+      "approved": "审核通过",
+      "skipped": "本批保留原样",
+      "moved": "从 {{original}} 移到 {{destination}}",
+      "states": {
+        "idle": "待维护",
+        "waiting": "等待空闲",
+        "checking": "正在检查整理模型",
+        "running": "正在维护",
+        "stopping": "正在停止，等待当前任务完成",
+        "stopped": "已停止",
+        "completed": "维护完成",
+        "partial": "部分完成",
+        "failed": "维护失败",
+        "no_work": "没有待维护内容",
+        "model_unavailable": "维护模型不可用",
+        "daily_limit": "今天已自动维护",
+        "rejected": "验收未通过",
+        "prepare_error": "准备候选失败",
+        "model_error": "整理模型处理失败",
+        "publish_error": "本批未发布",
+        "deferred": "与采集冲突，留待后续",
+        "queued": "排队中",
+        "not_saved": "本轮未保存",
+        "conflict": "本批未保存",
+        "interrupted": "维护已中断",
+        "automatic_unknown": "自动维护状态未知",
+        "disabled": "自动维护已关闭"
+      },
+      "unavailable": "当前版本暂不支持知识维护",
+      "statusLoading": "正在读取维护状态…",
+      "statusUnreadable": "暂时无法读取维护状态。连接恢复后会自动刷新。",
+      "showingLastStatus": "暂时无法刷新，以下为上次读取的维护状态。",
+      "recent": "最近记录",
+      "automaticLabel": "自动维护",
+      "enableAutomatic": "开启自动知识维护",
+      "disableAutomatic": "关闭自动知识维护",
+      "registeredAt": "登记",
+      "timeUnrecorded": "时间未记录",
+      "contextRebuilt": "上下文已重建",
+      "currentDirectory": "正在处理 {{path}}",
+      "kinds": {
+        "periodic": "定期维护",
+        "local": "局部维护",
+        "manual": "手动维护"
+      }
     }
   },
   "skills": {
@@ -5788,9 +6025,11 @@
         "definitionUnavailable": "该专家团定义不完整，暂时无法使用。",
         "membersInvalid": "专家团成员信息无效，请选择唯一的负责人和成员。",
         "memberUnavailable": "所选专家不可用或不兼容团队。",
+        "memberDeleted": "专家「{{name}}」已被删除，请将其移除后重试。",
         "packageValidationError": "专家团包校验失败：{{reason}}",
         "createSuccess": "专家团「{{name}}」已创建。",
         "createdPending": "专家团「{{name}}」已创建，尚未安装。请在「扩展」中连接 {{connectors}}，再到专家团详情页安装。",
+        "updateSuccess": "保存成功，变更将在团队下次启动时生效。",
         "installSuccess": "专家团「{{name}}」已安装。",
         "uploadSuccess": "专家团包 {{id}} 已导入，请在我的专家团中查看。",
         "connectorsPending": "安装失败。请在「扩展」中连接 {{connectors}}，再到专家团详情页重试。",
@@ -5816,6 +6055,7 @@
       },
       "form": {
         "title": "手动创建",
+        "editTitle": "编辑专家团",
         "createAgentTab": "创建专家",
         "createGroupTab": "创建专家团",
         "basic": "基本信息",
@@ -5834,6 +6074,8 @@
         "changeLeader": "更换负责人",
         "membersFieldLabel": "成员",
         "addMember": "添加成员",
+        "leaderUnavailableHint": "负责人专家已被删除或不可用，请重新选择负责人",
+        "memberUnavailableHint": "该专家已被删除或不可用，请移除后再保存",
         "removeMember": "移除成员 {{name}}",
         "skillsLabel": "专家团技能配置（可选）",
         "chooseSkills": "选择技能",
@@ -5869,6 +6111,13 @@
         "install": "安装",
         "installing": "安装中…",
         "loading": "专家信息加载中…"
+      },
+      "memberSync": {
+        "title": "成员内容将同步为源专家最新版本",
+        "message": "检测到以下源专家在本团创建后有更新：",
+        "leaderItem": "{{name}}（负责人）",
+        "hint": "继续保存后，这些成员的人设与配置将同步为源专家的当前版本；未变更的成员不受影响。",
+        "confirm": "确认并保存"
       }
     }
   },
@@ -5887,6 +6136,8 @@
     "toggleOverview": "缩略栏",
     "expandDetails": "详情面板",
     "skillApproval": {
+      "leader": "队长 · {{name}}",
+      "teammate": "成员 · {{name}}",
       "title": "Skill 加载审批",
       "trustBuiltin": "内置",
       "trustPrebuilt": "企业预置",
@@ -6217,6 +6468,7 @@
     "supplementFailed": "补充失败",
     "supplementAttachmentsUnsupported": "带附件的消息无法插队发送，请先点击“编辑”移除附件后再发送。",
     "resumeFailed": "恢复失败",
+    "approvalTimeout": "审批请求超时。若仍显示待确认，请重试。",
     "submitAnswerFailed": "提交回答失败",
     "unknownError": "未知错误",
     "errorPrefix": "错误: {{message}}"
@@ -6307,10 +6559,8 @@
     "errorTitle": "应用加载出错",
     "unknownError": "未知错误",
     "reload": "刷新页面",
-    "configError": "无法通过 WebSocket 获取后端配置，已使用默认配置",
-    "configErrorHint": "请先启动 E2E 后端（如",
-    "configErrorDefault": "，默认监听 19000）。若后端不在本机或端口不同，可在",
-    "configErrorEnv": "设置",
+    "configError": "无法连接后端服务，正在重试…",
+    "configErrorHint": "请稍候；应用会自动重连。若长时间无响应，请重启 WorkSwarm 或查看日志。",
     "securityAlertTitle": "安全警告",
     "noContent": "无详细内容",
     "restarting": "正在重启服务",
@@ -6569,7 +6819,15 @@
       "sourceFolders": "源文件夹",
       "addDirectory": "添加文件夹",
       "waitingForFolder": "请在系统窗口中选择文件夹…",
-      "browseDirectory": "选择目录",
+      "browseDirectory": "选择文件夹",
+      "enterPath": "手动输入路径",
+      "addPath": "添加",
+      "checkingDirectory": "检查中…",
+      "directoryUnavailable": "目录不存在或无法访问，请检查服务所在机器上的路径。",
+      "directoryCheckFailed": "暂时无法检查目录，请稍后重试。",
+      "collapsePath": "收起路径输入框",
+      "pathHint": "请输入服务所在机器上的绝对路径，按回车可连续添加。",
+      "duplicateDirectory": "该目录已添加，请输入其他路径。",
       "removeDirectory": "移除目录",
       "chooseProjectDirectory": "选择项目目录",
       "directoryPickerUnsupported": "当前环境无法打开系统目录选择器，请手动填写项目名和路径",
@@ -6657,7 +6915,9 @@
       "create": "创建对话失败",
       "send": "发送消息失败",
       "quotaExceededTitle": "工作空间已满",
-      "quotaExceeded": "无法创建新对话。请先到「<space>空间</space>」清理可删除文件，或<expand>申请扩容</expand>后再试。"
+      "quotaExceeded": "无法创建新对话。请先到「<space>空间</space>」清理可删除文件，或<expand>申请扩容</expand>后再试。",
+      "capacityTitle": "并发已满",
+      "capacity": "无法创建新对话。当前 Agent 的并发已满，或暂时没有可用的运行实例，请稍后再试；如持续出现，请联系管理员调整并发配置。"
     }
   },
   "subagent": {
@@ -6925,7 +7185,13 @@
       "notFound": "连接器在本机不存在或已被移除",
       "handshakeFailed": "服务握手失败，请检查连接器配置后重试",
       "invalidConfig": "连接器配置有误，请检查地址与必填参数",
-      "connectFailed": "连接失败，请检查配置后重试"
+      "connectFailed": "连接失败，请检查配置后重试",
+      "nameConflict": "该名称已被占用，请换一个名称后重试",
+      "nameConflictNamed": "连接器「{{name}}」与已有预置或本地连接器重名，请换一个名称后重试"
+    },
+    "presetConflict": {
+      "tag": "已停用",
+      "notice": "管理员已下发同名预置连接器，当前使用预置。请卸载或删除本地同名项后再使用其他来源。"
     },
     "card": {
       "connect": "连接",
@@ -7021,6 +7287,7 @@
       "mcp": "暂无可用的连接器",
       "plugin": "暂无可用的插件",
       "searchNoResult": "没有找到匹配的结果",
+      "sourceUnavailable": "该来源暂时无法加载",
       "loadingPlugin": "加载插件中...",
       "loadingMcp": "加载连接器中...",
       "loadingMyPlugin": "加载我的插件中...",
@@ -7135,6 +7402,30 @@
       "builtinId": "插件 ID “{{id}}” 已被内置系统插件使用，请修改 manifest.json 中的 package.id 后重新安装。",
       "installIdentityMismatch": "插件“{{id}}”的安装包与所选 ID 或版本不一致，本次未安装任何插件。",
       "conflictTitle": "检测到系统插件冲突",
+      "cycleTitle": "检测到系统插件循环依赖",
+      "cycleAffected": "同时受影响的插件",
+      "cycleDepends": " · 依赖{{names}}",
+      "cycleSeparator": "、",
+      "cycleRetained": "继续使用当前版本 {{version}}",
+      "cycleState": {
+        "enabled": "已开启，未加载",
+        "disabled": "已关闭",
+        "running": "运行中，保持不变",
+        "builtin": "内置插件",
+        "enabling": "本次尝试开启",
+        "installing": "待安装"
+      },
+      "cycleWillRemove": "将卸载",
+      "cycleKeepOff": "保持关闭",
+      "cycleDisableAll": "关闭这 {{total}} 个插件",
+      "cycleChoose": "选择卸载",
+      "cycleUninstallOne": "卸载该插件",
+      "cycleBack": "返回",
+      "cycleSelect": "卸载{{name}}",
+      "cycleSelectHint": "勾选要卸载的插件。其余受影响的插件将关闭，已关闭或正在运行的版本保持不变。",
+      "cycleRemoveSome": "卸载 {{total}} 个插件并关闭其余 {{remaining}} 个",
+      "cycleRemoveWithBundle": "确认卸载并关闭其余 {{remaining}} 个插件",
+      "cycleRemoveSelected": "确认卸载所选项",
       "conflictInvolved": "涉及插件",
       "conflictChoose": "选择要处理的插件",
       "conflictDisableHint": "关闭会保留插件，卸载会移除冲突版本。",
@@ -7275,7 +7566,8 @@
       "modelError": {
         "loginRequired": "免费模型的登录已失效，请重新登录华为账号后重试。",
         "rateLimited": "免费模型请求太频繁，请稍后再试。",
-        "unavailable": "免费模型服务暂时不可用，请稍后重试，或改用已配置的模型。"
+        "unavailable": "免费模型服务暂时不可用，请稍后重试，或改用已配置的模型。",
+        "endpointError": "免费模型的调用地址有误，请改用已配置的模型，或联系支持人员。"
       },
       "quota": {
         "loading": "查询中…",
@@ -7288,11 +7580,15 @@
         "fetchFailedHint": "暂时查询不到额度",
         "meteringHint": "按模型实际用量扣减积分",
         "exhaustedHint": "免费积分已用完，请改用已配置的模型。",
-        "exhaustedUntil": "免费积分已用完，将于 {{date}} 刷新",
+        "exhaustedUntil": "免费积分已用完，将于 {{date}} 刷新。请改用已配置的模型，或在刷新后重试。",
         "lowBalanceHint": "积分所剩不多",
         "resetDaily": "每天 {{time}} 刷新积分",
+        "resetDailyPlain": "每天刷新一次积分",
         "resetWeekly": "每{{weekday}} {{time}} 刷新积分",
+        "resetWeeklyPlain": "每周刷新一次积分",
         "resetMonthly": "每月 {{day}} {{time}} 刷新积分",
+        "resetMonthlyPlain": "每月刷新一次积分",
+        "resetHourlyPlain": "每小时刷新一次积分",
         "resetEveryDays": "每 {{count}} 天刷新一次积分，下次刷新：{{date}}",
         "resetEveryDaysPlain": "每 {{count}} 天刷新一次积分",
         "resetEveryHours": "每 {{count}} 小时刷新一次积分，下次刷新：{{date}}",
@@ -9188,6 +9484,11 @@
     }
   },
   "assetPublish": {
+    "packFailed": "打包未完成。请检查 PACK.md 和应用入口，返回编辑后重新检查。",
+    "packRunning": "正在打包，关闭可取消",
+    "packRun": "确认并执行打包",
+    "packNotice": "确认后，Agent 将在新会话中按以下说明执行操作。请先检查说明和可能的文件改动。打包后仍需确认发布。",
+    "packTitle": "确认打包说明（PACK.md）",
     "hubErrors": {
       "validation_error": "上传参数校验失败，请检查文件及发布表单中的必填项。",
       "missingConfig": "发布包缺少 plugin.yaml，请补齐后重新打包。",

@@ -81,6 +81,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("command.session", "POST", "/sessions/{session_id}/commands"),
     ("command.compact", "POST", "/sessions/{session_id}/commands/compact"),
     ("command.compact_partial", "POST", "/sessions/{session_id}/commands/compact-partial"),
+    ("command.compact.status", "GET", "/sessions/{session_id}/commands/compact/{operation_id}"),
     ("command.model", "POST", "/sessions/{session_id}/commands/model"),
     ("command.mcp", "POST", "/sessions/{session_id}/commands/mcp"),
     ("mcp.server.add", "POST", "/mcp/servers"),
@@ -221,6 +222,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     # 传输直接按 ASSET_UPLOAD_FAILED 契约码拒绝（见 features/assetTransfer）。
     ("assets.export", "POST", "/assets/export"),
     ("assets.import", "POST", "/assets/import"),
+    ("assets.stage_url", "POST", "/assets/actions/stage-url"),
     ("schedule.check_config", "GET", "/schedule/config"),
     ("schedule.update_config", "PATCH", "/schedule/config"),
     ("schedule.list", "GET", "/schedule/tasks"),
