@@ -19,7 +19,7 @@
   width: 550px;
   max-width: 90vw;
   max-height: 88vh;
-  background: #ffffff;
+  background: var(--color-surface-popover);
   border-radius: 16px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12);
   animation: pc-drawer-pop-in 0.2s ease;
@@ -883,7 +883,7 @@
 .pc-drawer__calendar-modal {
   width: 600px;
   max-width: 90vw;
-  background: #fff;
+  background: var(--color-surface-popover);
   border-radius: 12px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.18);
   padding: 16px;

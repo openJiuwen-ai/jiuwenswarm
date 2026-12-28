@@ -2,7 +2,7 @@
 .ui-dialog.login-dialog {
   width: min(24rem, calc(100vw - 2rem));
   border-radius: 0.75rem;
-  background: var(--color-surface-card);
+  background: var(--color-surface-popover);
 }
 
 .ui-dialog.login-dialog::backdrop {

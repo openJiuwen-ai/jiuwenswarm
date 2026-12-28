@@ -225,7 +225,7 @@
   top: 12px;
   bottom: 12px;
   width: 296px;
-  background: #ffffff;
+  background: var(--color-surface-popover);
   border-radius: 16px;
   overflow: hidden;
   padding: 12px 0 0;
@@ -506,7 +506,7 @@
   top: 12px;
   bottom: 12px;
   width: 420px;
-  background: #ffffff;
+  background: var(--color-surface-popover);
   border-radius: 16px;
   overflow: hidden;
   padding: 16px 0;

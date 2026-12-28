@@ -167,7 +167,7 @@ body .a2ui-surface .a2ui-list[data-direction="horizontal"] > section::-webkit-sc
    Use !important because the library injects styles at runtime via JS
    which can override static CSS imports. */
 body .a2ui-surface .a2ui-modal dialog {
-  background: var(--color-surface-card, #ffffff) !important;
+  background: var(--color-surface-popover, #ffffff) !important;
   border: 1px solid var(--color-border-default, #e0e0e0) !important;
   border-radius: 12px !important;
   padding: 24px !important;
