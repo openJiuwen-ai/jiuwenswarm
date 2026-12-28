@@ -31,6 +31,11 @@ _WRITE_TOOLS = {"write_file", "edit_file"}
 _RECURSIVE_PATH = "recursivePath"
 
 
+def _is_fixed_recursive_root(root: Path) -> bool:
+    """Require a literal absolute directory below the filesystem root."""
+    return root.is_absolute() and root != root.parent and _GLOB_CHARS.isdisjoint(str(root))
+
+
 def _recursive_parts(action: str, raw: str) -> tuple[Path, str]:
     """Parse a fixed absolute root followed by ** and an optional filename."""
     path = Path(raw)
@@ -40,16 +45,10 @@ def _recursive_parts(action: str, raw: str) -> tuple[Path, str]:
         root, filename = path.parent.parent, path.name
     else:
         raise ValueError(f"Invalid recursive path for {action}")
-    if (
-        action in {"glob", "grep"}
-        or not root.is_absolute()
-        or root == root.parent
-        or ".." in path.parts
-        or raw.endswith(("/", "\\", "/.", "\\."))
-        or (os.name != "nt" and "\\" in raw)
-        or any(char in str(root) for char in _GLOB_CHARS)
-        or "**" in filename
-    ):
+    invalid_pattern = action in {"glob", "grep"} or "**" in filename
+    invalid_separator = os.name != "nt" and "\\" in raw
+    invalid_path = invalid_separator or ".." in path.parts or raw.endswith(("/", "\\", "/.", "\\."))
+    if invalid_pattern or invalid_path or not _is_fixed_recursive_root(root):
         raise ValueError(f"{action} requires a fixed absolute directory before **")
     return root, filename
 
@@ -57,11 +56,7 @@ def _recursive_parts(action: str, raw: str) -> tuple[Path, str]:
 def _recursive_constraint(action: str, raw: str) -> dict[str, str]:
     root, filename = _recursive_parts(action, raw)
     root = root.resolve()
-    if (
-        root == root.parent
-        or (root.exists() and not root.is_dir())
-        or any(c in str(root) for c in _GLOB_CHARS)
-    ):
+    if not _is_fixed_recursive_root(root) or (root.exists() and not root.is_dir()):
         raise ValueError(f"Invalid recursive root for {action}")
     # The SDK matches nested objects exactly. An old string ending in /** was
     # a filename glob and must never acquire recursive rights after an upgrade.
@@ -98,7 +93,8 @@ def normalize_path_params(
     if action in _WRITE_TOOLS:
         directory, separator, filename = raw.strip().replace("\\", "/").rpartition("/")
         pattern = any(c in filename for c in _GLOB_CHARS)
-        if not filename or any(c in directory for c in _GLOB_CHARS) or (pattern and (not scope or not separator)):
+        invalid_pattern = pattern and (not scope or not separator)
+        if not filename or any(c in directory for c in _GLOB_CHARS) or invalid_pattern:
             raise ValueError(f"{action}.file_path requires a filename under a fixed directory")
         if pattern and path.is_absolute():
             return {**params, field: str(path.parent.resolve() / path.name)}
