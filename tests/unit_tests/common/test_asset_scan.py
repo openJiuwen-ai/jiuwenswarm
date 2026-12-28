@@ -569,7 +569,7 @@ def test_concurrent_reconcile_is_single_flight_and_ledger_atomic(tmp_path: Path)
     assert len(raw["records"]) == 5
 
 
-# ── REST / CLI channel ───────────────────────────────────────────────────────
+# ── REST channel ─────────────────────────────────────────────────────────────
 
 
 def test_rest_channel_uploads_polls_and_maps_none_to_generic_observed(tmp_path: Path):
@@ -628,7 +628,7 @@ def test_rest_package_endpoint_and_fatal_http_status(tmp_path: Path):
     assert fields["status"] == "failed"
 
 
-def test_rest_connection_error_without_cli_is_unavailable(tmp_path: Path):
+def test_rest_connection_error_is_unavailable(tmp_path: Path):
     asset = _skill_asset(tmp_path)
 
     def handler(request: httpx.Request) -> httpx.Response:
