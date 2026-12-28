@@ -33,7 +33,7 @@ from openjiuwen.core.extension.versions import parse_version
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.extensions_v2.assembly import get_extension_manager
+from jiuwenswarm.extensions_v2.assembly import get_extension_bus, get_extension_manager
 from jiuwenswarm.extensions_v2.builtin_packages import stage_package
 from jiuwenswarm.extensions_v2.management.readiness import wait_for_ready
 from jiuwenswarm.extensions_v2.config import resolve_examples_dir, resolve_install_dir
@@ -48,6 +48,7 @@ from jiuwenswarm.extensions_v2.management.catalog import (
     list_builtin_packages,
     list_catalog,
     list_mine,
+    list_slash_commands,
     merge_versions,
     project_detail,
     resolve_install_source,
@@ -130,6 +131,7 @@ class _Request:
     order: str = "desc"
     installed: bool | None = None
     conflicts_only: bool = False
+    commands_only: bool = False
     grouped: bool = False
     uninstall_ids: tuple[str, ...] = ()
     issue_id: str = ""
@@ -331,6 +333,13 @@ async def _dispatch(
     *,
     require_all_members: bool = False,
 ) -> dict[str, Any]:
+    if parsed.commands_only:
+        bus = get_extension_bus()
+        subscriptions = bus.command_subscriptions() if bus is not None else ()
+        if not subscriptions:
+            return {"commands": []}
+        commands = await asyncio.to_thread(list_slash_commands, manager.active_packages(), subscriptions)
+        return {"commands": commands}
     if parsed.conflicts_only:
         if parsed.grouped:
             return {"conflicts": await manager.grouped_conflicts(parsed.locale)}
@@ -1670,6 +1679,10 @@ def _parse_request(method: object, params: object) -> _Request:
             locale=_locale(params),
         )
 
+    if method == ReqMethod.EXTENSIONS_V2_QUERY.value and params.get("commands_only") is True:
+        if set(params) != {"commands_only"}:
+            raise ValueError("commands_only cannot be combined with other query parameters")
+        return _Request(commands_only=True)
     if method == ReqMethod.EXTENSIONS_V2_QUERY.value and params.get("conflict_groups") is True:
         if set(params) - {"conflict_groups", "locale"}:
             raise ValueError("grouped query accepts conflict_groups and locale only")

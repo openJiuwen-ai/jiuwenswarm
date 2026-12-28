@@ -347,6 +347,7 @@ type ComposerSuggestionState =
   | {
       kind: Exclude<ComposerSuggestionKind, 'skill' | 'slashArg'>;
       query: string;
+      atStart?: boolean;
     }
   | SkillSuggestion
   | SlashArgSuggestion;
@@ -1028,11 +1029,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   );
 
   const [composerSuggestion, setComposerSuggestion] = useState<ComposerSuggestionState | null>(null);
-  const [composerSuggestionIndex, setComposerSuggestionIndex] = useState(0);
+  const [highlightedSuggestion, setHighlightedSuggestion] = useState<ComposerSuggestionItem | null>(null);
   const [composerSuggestionNavigationMode, setComposerSuggestionNavigationMode] = useState<'keyboard' | 'pointer'>(
     'pointer',
   );
   const [slashCommands, setSlashCommands] = useState<SlashCommandMeta[]>([]);
+  const [pluginCommands, setPluginCommands] = useState<SlashCommandMeta[] | null>(null);
   const [slashSkills, setSlashSkills] = useState<InputAreaSkillItem[]>([]);
   const [slashCatalogLoading, setSlashCatalogLoading] = useState(false);
   const [slashCatalogLoaded, setSlashCatalogLoaded] = useState(false);
@@ -1755,6 +1757,27 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       });
   }, [activeSessionId, attachments, canPersistAttachments, sessionArtifacts]);
 
+  // Worker commands match the beginning of a chat message. Refresh once per menu opening.
+  const showPluginCommands = composerSuggestion?.kind === 'slash' && composerSuggestion.atStart === true &&
+    !enterprise && !isTeamMode && transport === 'websocket';
+  useEffect(() => {
+    setPluginCommands(null);
+    if (!showPluginCommands) return;
+    const controller = new AbortController();
+    void webRequest<{ commands?: SlashCommandMeta[] }>(
+      'extensions.v2.query',
+      { commands_only: true },
+      { signal: controller.signal },
+    ).then(({ commands }) => {
+      if (controller.signal.aborted) return;
+      setPluginCommands((commands ?? []).filter((command) => !findSlashCommand(command.name)));
+    }).catch(() => {
+      // Older servers reject commands_only. Built-ins and skills stay available.
+      if (!controller.signal.aborted) setPluginCommands([]);
+    });
+    return () => controller.abort();
+  }, [activeSessionId, selectedAgentId, showPluginCommands]);
+
   const composerSuggestionItems = useMemo(() => {
     const items = getComposerSuggestionItems(
       composerSuggestion,
@@ -1766,6 +1789,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
             Boolean(activeSessionId && activeSessionId !== NEW_CONVERSATION_ID),
           ),
         )
+        .concat(showPluginCommands && pluginCommands ? pluginCommands : [])
         .map((command) => ({
           ...command,
           description: resolveSlashCommandDescription(command, commandDescriptionLanguage),
@@ -1790,6 +1814,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     isTeamMode,
     mentionCandidates,
     mode,
+    pluginCommands,
+    showPluginCommands,
     slashCommands,
     slashSkills,
     teamGroupSelectionActive,
@@ -1893,9 +1919,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     });
   }, [activeSession?.work_mode, composerSuggestion?.kind, selectedAgentId, slashCatalogLoaded, workMode]);
 
+  // A late command reply can insert items above the skill the user already picked.
+  const composerSuggestionIndex = (highlightedSuggestion && selectableComposerSuggestionIndices.find((index) => {
+    const item = composerSuggestionItems[index];
+    return item.id === highlightedSuggestion.id && item.itemKind === highlightedSuggestion.itemKind;
+  })) ?? selectableComposerSuggestionIndices[0] ?? -1;
+
   useEffect(() => {
-    setComposerSuggestionIndex(selectableComposerSuggestionIndices[0] ?? -1);
-  }, [composerSuggestion?.kind, composerSuggestion?.query, selectableComposerSuggestionIndices]);
+    setHighlightedSuggestion(null);
+  }, [composerSuggestion?.kind, composerSuggestion?.query]);
 
   useEffect(() => {
     setComposerSuggestionNavigationMode('pointer');
@@ -1903,20 +1935,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
 
   const moveComposerSuggestionHighlight = useCallback(
     (delta: 1 | -1) => {
-      if (selectableComposerSuggestionIndices.length === 0) return;
-      setComposerSuggestionIndex((current) => {
-        const position = selectableComposerSuggestionIndices.indexOf(current);
-        if (position === -1) {
-          return delta > 0
-            ? selectableComposerSuggestionIndices[0]
-            : selectableComposerSuggestionIndices[selectableComposerSuggestionIndices.length - 1];
-        }
-        const nextPosition =
-          (position + delta + selectableComposerSuggestionIndices.length) % selectableComposerSuggestionIndices.length;
-        return selectableComposerSuggestionIndices[nextPosition];
-      });
+      const count = selectableComposerSuggestionIndices.length;
+      if (!count) return;
+      const position = selectableComposerSuggestionIndices.indexOf(composerSuggestionIndex);
+      const nextIndex = selectableComposerSuggestionIndices[(position + delta + count) % count];
+      setHighlightedSuggestion(composerSuggestionItems[nextIndex]);
     },
-    [selectableComposerSuggestionIndices],
+    [composerSuggestionIndex, composerSuggestionItems, selectableComposerSuggestionIndices],
   );
 
   const inputProjectOptions = useMemo(() => getInputProjectOptions(projects, projectSearch), [projectSearch, projects]);
@@ -3507,7 +3532,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     if (slashArgSuggestion) return slashArgSuggestion;
     const slashMatch = beforeText.match(/(?:^|\s)(\/)([a-zA-Z][\w-]*)?$/);
     if (slashMatch) {
-      return { kind: 'slash', query: slashMatch[2] ?? '' };
+      return { kind: 'slash', query: slashMatch[2] ?? '', atStart: !beforeText.slice(0, slashMatch.index).trim() };
     }
     const match = beforeText.match(/([@$])([\p{L}\p{N}_\-\u4e00-\u9fa5]*)$/u);
     if (!match) return null;
@@ -3634,11 +3659,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         const slashSid = useChatStore.getState().activeSessionId;
         const slashMode = useSessionStore.getState().getRuntime(slashSid)?.mode ?? mode;
         const slashCmd = findSlashCommand(value);
-        if (!slashCmd || !shouldExecuteRegisteredSlashCommand(value, '', slashMode, slashExecutionOptions(value))) {
+        // A plugin selection only completes the input. The normal chat submission invokes the Worker.
+        const canSelect = slashCmd
+          ? shouldExecuteRegisteredSlashCommand(value, '', slashMode, slashExecutionOptions(value))
+          : showPluginCommands && pluginCommands?.some((item) => item.name === value);
+        if (!canSelect) {
           setComposerSuggestion(null);
           return;
         }
-        if (!canUseSlashCommand(slashCmd, Boolean(slashSid && slashSid !== NEW_CONVERSATION_ID))) {
+        if (slashCmd && !canUseSlashCommand(slashCmd, Boolean(slashSid && slashSid !== NEW_CONVERSATION_ID))) {
           pushAttachmentAlert(t('chat.commandRequiresSession'));
           return;
         }
@@ -3803,6 +3832,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     [
       executeSlashCommand,
       slashExecutionOptions,
+      pluginCommands,
+      showPluginCommands,
       extractPlainText,
       getCurrentComposerTrigger,
       releaseUnsentUploads,
@@ -4870,10 +4901,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 containerRef={composerSuggestionMenuRef}
                 onPointerHighlight={(index) => {
                   setComposerSuggestionNavigationMode('pointer');
-                  setComposerSuggestionIndex(index);
+                  setHighlightedSuggestion(composerSuggestionItems[index]);
                 }}
                 onPick={insertComposerToken}
-                loading={slashCatalogLoading}
+                loading={slashCatalogLoading || (showPluginCommands && !pluginCommands)}
                 slashSkillsOnly={(isTeamMode && !enterprise) || composerSuggestion.kind === 'skill'}
               />
             )}
@@ -6303,10 +6334,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   containerRef={composerSuggestionMenuRef}
                   onPointerHighlight={(index) => {
                     setComposerSuggestionNavigationMode('pointer');
-                    setComposerSuggestionIndex(index);
+                    setHighlightedSuggestion(composerSuggestionItems[index]);
                   }}
                   onPick={insertComposerToken}
-                  loading={slashCatalogLoading}
+                  loading={slashCatalogLoading || (showPluginCommands && !pluginCommands)}
                   slashSkillsOnly={(isTeamMode && !enterprise) || composerSuggestion.kind === 'skill'}
                   placement="below"
                 />

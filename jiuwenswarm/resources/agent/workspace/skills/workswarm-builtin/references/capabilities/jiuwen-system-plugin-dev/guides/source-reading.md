@@ -33,7 +33,7 @@ print(get_runtime_version())
 | 会话、工具与插件管理 | [jiuwenswarm](https://gitcode.com/openJiuwen/jiuwenswarm/tree/develop) 的 `jiuwenswarm/extensions_v2/`。`event_types/` 定义输入输出和匹配字段，`handler_ops/` 提供可调用接口，`management/containers.py` 处理独立包和组合包 |
 | 请求、连接与应用外观 | [agent-gateway](https://gitcode.com/openJiuwen/agent-gateway/tree/develop) 的 `agent_gateway/extensions_v2/` 下的 `event_types/`、`models.py` 和 `handler_ops/` |
 | 团队与任务 | Core 的 `openjiuwen/agent_teams/extensions/` 和 `openjiuwen/extensions/ops_build_handlers/` |
-| 斜杠命令 | Web 候选和提交行为查前端 `src/components/ChatPanel/InputArea.tsx` 和 `slashCommands/registry.ts`。到达服务端的命令文本可由 `server.run_command` 处理，见 `jiuwenswarm/server/runtime/commands/adapter_commands.py`。命令能执行不代表会出现在候选列表 |
+| 斜杠命令 | 个人版 Web 单 Agent 的插件候选来自 `extensions.v2.query` 的 `commands_only` 查询，查 `jiuwenswarm/extensions_v2/assembly.py` 和 `management/catalog.py`。候选和提交查前端 `src/components/ChatPanel/InputArea.tsx`，文本执行查 `jiuwenswarm/server/runtime/commands/adapter_commands.py` |
 | 页面运行环境、槽位和组件 | [界面开发](frontend-development.md)中列出的前端目录和包校验入口 |
 
 ## 核对实际可用的接口

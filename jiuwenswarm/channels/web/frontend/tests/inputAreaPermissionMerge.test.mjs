@@ -14,6 +14,9 @@ const dom = new JSDOM('<!doctype html><div class="chat-panel-shell"><div id="roo
   pretendToBeVisual: true,
 });
 const slashRequests = [];
+const pluginQueries = [];
+let pluginCommands = [];
+let deferPluginReply;
 const assetRegisterRequests = [];
 const selectionSetRequests = [];
 let completeCompact;
@@ -37,7 +40,7 @@ class MockWebSocket extends dom.window.EventTarget {
   send(rawMessage) {
     const request = JSON.parse(rawMessage);
     if (![
-      'agent_groups.list', 'commands.list', 'skills.list', 'command.compact',
+      'agent_groups.list', 'commands.list', 'skills.list', 'command.compact', 'extensions.v2.query',
       'session.assets.list', 'session.assets.register', 'session.assets.rename', 'session.assets.remove',
       'session.selection.set',
     ].includes(request.method)) {
@@ -63,6 +66,15 @@ class MockWebSocket extends dom.window.EventTarget {
           takesArgs: ['goal', 'persist'].includes(name),
         })),
       };
+    } else if (request.method === 'extensions.v2.query') {
+      pluginQueries.push(request.params);
+      if (!pluginCommands) {
+        queueMicrotask(() => this.onmessage?.({
+          data: JSON.stringify({ type: 'res', id: request.id, ok: false, code: 'INVALID_PARAMS' }),
+        }));
+        return;
+      }
+      payload = { commands: pluginCommands };
     } else if (request.method === 'skills.list') {
       payload = {
         skills: [
@@ -119,6 +131,7 @@ class MockWebSocket extends dom.window.EventTarget {
       });
     };
     if (request.method === 'command.compact') completeCompact = respond;
+    else if (request.method === 'extensions.v2.query' && deferPluginReply) deferPluginReply(respond);
     else queueMicrotask(respond);
   }
 
@@ -1227,6 +1240,116 @@ for (const edition of ['enterprise', 'personal']) {
     }
   });
 }
+
+for (const [language, pick] of [['zh', 'click'], ['en', 'Tab'], ['zh', 'Enter']]) {
+  test(`plugin slash command shows localized help, completes with ${pick} and submits once`, async () => {
+    const description = { zh: '预览本次周报配置', en: 'Preview the settings for this report' };
+    pluginCommands = [
+      { name: 'report_preview', description: description.zh, description_i18n: description },
+      { name: 'fork', description: 'Must not override a built-in' },
+    ];
+    try {
+      await mount({ language }, async ({ props, render }) => {
+        const sent = [];
+        props.onSubmit = (text) => sent.push(text);
+        await render();
+        const before = pluginQueries.length;
+        await typeSlash('see /rep');
+        assert.deepEqual(suggestionIds(), []);
+        await typeSlash('/');
+        assert.deepEqual(suggestionIds(), ['fork', 'compact', 'plan', 'goal', 'persist', 'report_preview', 'test-skill']);
+        await typeSlash('/report_');
+        assert.deepEqual(pluginQueries.slice(before), [{ commands_only: true }]);
+        assert.deepEqual(suggestionIds(), ['report_preview']);
+        const row = byId('chat-panel-composer-suggestion-item');
+        assert.equal(row.querySelector('.chat-composer-suggestion__label').textContent, '/report_preview');
+        assert.equal(byId('chat-panel-composer-suggestion-description').textContent, description[language]);
+        if (pick === 'click') await click(row);
+        else await pressKey(pick);
+        assert.deepEqual(sent, []);
+        assert.deepEqual(suggestionIds(), []);
+        await pressKey('Enter');
+        assert.deepEqual(sent, ['/report_preview']);
+        pluginCommands = [];
+        await typeSlash('/report_');
+        assert.deepEqual(suggestionIds(), []);
+      });
+    } finally {
+      pluginCommands = [];
+    }
+  });
+}
+
+test('a late plugin command reply preserves the selected skill even when its position changes', async () => {
+  let reply;
+  deferPluginReply = (respond) => { reply = respond; };
+  pluginCommands = [{ name: 'report_preview', description: 'Preview' }];
+  try {
+    await mount({}, async ({ sessionId }) => {
+      await typeSlash('/');
+      await pressKey('ArrowUp');
+      const active = () => document.querySelector('[role="option"][aria-selected="true"]')?.dataset.variant;
+      assert.equal(active(), 'test-skill');
+      await act(async () => reply());
+      assert.ok(suggestionIds().includes('report_preview'));
+      assert.equal(active(), 'test-skill');
+      await pressKey('Enter');
+      assert.deepEqual(useSessionStore.getState().getRuntime(sessionId).selectedSkills, ['test-skill']);
+    });
+  } finally {
+    deferPluginReply = undefined;
+    pluginCommands = [];
+  }
+});
+
+test('closing and reopening the slash menu ignores a stale plugin command reply', async () => {
+  let reply;
+  deferPluginReply = (respond) => { reply = respond; };
+  pluginCommands = [{ name: 'report_old', description: 'Old' }];
+  try {
+    await mount({}, async () => {
+      await typeSlash('/rep');
+      await pressKey('Escape');
+      deferPluginReply = undefined;
+      pluginCommands = [{ name: 'report_new', description: 'New' }];
+      await typeSlash('/rep');
+      assert.deepEqual(suggestionIds(), ['report_new']);
+      await act(async () => reply());
+      assert.deepEqual(suggestionIds(), ['report_new']);
+    });
+  } finally {
+    deferPluginReply = undefined;
+    pluginCommands = [];
+  }
+});
+
+test('team, enterprise and HTTP composers do not query plugin slash commands', async () => {
+  const before = pluginQueries.length;
+  try {
+    await mount({ mode: 'team' }, () => typeSlash('/'));
+    window.__JIUWENSWARM_EDITION__ = 'enterprise';
+    await mount({}, () => typeSlash('/'));
+    window.__JIUWENSWARM_EDITION__ = 'personal';
+    window.__JIUWEN_WEB_TRANSPORT__ = 'http';
+    await mount({}, () => typeSlash('/'));
+    assert.equal(pluginQueries.length, before);
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+    delete window.__JIUWEN_WEB_TRANSPORT__;
+  }
+});
+
+test('a server without plugin command queries keeps built-ins and skills usable', async () => {
+  pluginCommands = null;
+  try {
+    await mount({}, async () => {
+      await typeSlash('/');
+      assert.deepEqual(suggestionIds(), ['fork', 'compact', 'plan', 'goal', 'persist', 'test-skill']);
+    });
+  } finally {
+    pluginCommands = [];
+  }
+});
 
 test('welcome command menu updates on session and mode changes without hiding skills', async () => {
   await mount({ sessionId: 'new' }, async () => {

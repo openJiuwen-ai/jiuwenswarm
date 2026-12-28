@@ -5,7 +5,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 类型 / 编号 | spec / S_02 |
-| 最近修订 | 2026-12-21 |
+| 最近修订 | 2026-12-28 |
 | 所属模块 | `extensions_v2/management/adapter.py` |
 | 特性依据 | [F_09](../features/F_09_backend-management-requests.md)、[F_10](../features/F_10_management-failure-recovery.md)、[F_35](../features/F_35_system-plugin-recovery.md) |
 
@@ -18,6 +18,7 @@
 | 方法 | params | 行为 |
 | --- | --- | --- |
 | `extensions.v2.query` | 可选 `package_id: str`。冲突查询传 `conflicts: true` 或 `conflict_groups: true`，可带 `locale` | 查询全部、单包、待处理冲突快照或供弹窗使用的分组结果 |
+| `extensions.v2.query` | 单独传 `{"commands_only":true}` | 查询当前 Worker 已激活插件的 [Web 斜杠命令候选](S_17_server-run-command.md#3-生效与生命周期) |
 | `extensions.v2.catalog` | `scope: "catalog" \| "mine"`；接口 2.0 的过滤、搜索、排序与分页参数见 [S_21](S_21_system-plugin-list-api.md) | 列出预设包、Hub 包或已安装包 |
 | `extensions.v2.show` | `package_id: str`，可选 `version: str` | 返回一个包的详情投影；指定版本时优先返回该版本的 Hub 详情 |
 | `extensions.v2.install` | `paths: list[str]`，非空，每项为现有 ZIP 文件的绝对路径 | 安装 ZIP 扩展包，拒绝目录；同标识的新版本保留旧版本并切换生效，已存在的同版本（含组合包）以 FAILED Report 返回 `PACKAGE_EXISTS` |
@@ -144,6 +145,7 @@ Core 解析并校验 `package.domain`；`expose`、`display`、`ui`、`client` �
 | `avatar` | 否 | 包内相对路径，不超过 1 MB |
 | `details` | 否 | `{zh, en}` Markdown，详情页“内容详情” |
 | `events` | 否 | `[{name, description}]`，详情页“依赖事件” |
+| `commands` | 否 | `[{name, description}]`，`name` 填注册的命令名，不含 `/`。说明缺省时依次使用插件简介和包 ID。仅填写清单不会注册命令 |
 | `category` | 否 | 分类标签；列表分类过滤与 facet 使用，缺省为空并归入“其他” |
 
 界面文案统一使用 `{zh, en}` 对象，单语字符串按双语同值处理；声明与消费不再有其它文案来源。
@@ -154,7 +156,8 @@ Core 解析并校验 `package.domain`；`expose`、`display`、`ui`、`client` �
 
 | 场景 | ok | payload |
 | --- | --- | --- |
-| 查询完成 | true | `state`：active、installed、installed_packages、inflight、published、packages、package_ids |
+| 普通查询完成 | true | `state`：active、installed、installed_packages、inflight、published、packages、package_ids |
+| 命令查询完成 | true | `commands` 数组，每项含 `name`、`package_id`、`description` 和 `description_i18n: {zh, en}`，无候选时为空数组 |
 | 列表完成 | true | `packages`：卡片数组 |
 | 详情完成 | true | `package`：卡片字段加 `details`、`readme`、`preview`、`events` |
 | 文件树 | true | `tree`：`{path, type, size?, previewable?, children?}` |

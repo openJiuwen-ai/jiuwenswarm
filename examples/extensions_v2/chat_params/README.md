@@ -32,7 +32,11 @@ HTTP 使用 `/api/v1/chat/completions`，上述对象为请求体；保留原有
 
 ### 用 `/report_preview` 验证 `ops.request.params()`
 
-使用已提供 `ops.request.params()` 的 Server，安装本目录的 1.1.0 版。把上面请求的
+在支持 `ops.request.params()` 的 Server 上安装本目录的 1.1.1 版。个人版 Web 单 Agent 输入框中，
+输入 `/rep` 可看到 `/report_preview` 和“预览本次周报配置”。点选后确认发送即可查看配置。
+命令由 `extension.py` 注册，说明取自 `manifest.json` 的 `display.commands`。
+
+要验证自定义参数，把上面请求的
 `query` 改为 `/report_preview`，保留同一条请求里的 `extension_params`。
 `server.run_command` 的 USER Handler 在模型执行前调用 `await ops.request.params()`，
 只展示周报明确使用的三个字段。上述输入得到以下命令文本。

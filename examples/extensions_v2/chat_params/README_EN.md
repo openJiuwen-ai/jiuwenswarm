@@ -31,7 +31,12 @@ uses the defaults above for missing fields. A removed or empty namespace adds no
 
 ### Try `ops.request.params()` with `/report_preview`
 
-Install version 1.1.0 on a Server that provides the new Ops method. Change `query` in
+Install version 1.1.1 on a server that supports `ops.request.params()`. In a single-agent chat
+in the personal Web edition, type `/rep` to see `/report_preview` with “Preview the settings for this report”.
+Select the command and send it to see the settings. The handler in `extension.py` registers the command.
+The optional `display.commands` entry in `manifest.json` supplies its description.
+
+To verify custom parameters, change `query` in
 the example above to `/report_preview` and keep `extension_params` in that request.
 The `server.run_command` handler calls `await ops.request.params()` before model execution
 and prints only the three supported report options.

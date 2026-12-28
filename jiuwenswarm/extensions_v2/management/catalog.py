@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from openjiuwen.core.extension import ActivePackageRecord
 from openjiuwen.core.extension.bundle import (
     BundleMember,
     bundle_version_dir,
@@ -1087,8 +1088,43 @@ def _preview_image(root: Path) -> str | None:
     return _data_url(root, root / _PREVIEW_IMAGE, _PREVIEW_IMAGE_LIMIT)
 
 
-def _events(display: Mapping[str, Any]) -> list[dict[str, Any]]:
-    raw = display.get("events")
+def list_slash_commands(
+    active: Sequence[ActivePackageRecord], subscriptions: Sequence[tuple[str, str]],
+) -> list[dict[str, Any]]:
+    """Use live handlers for discovery and their active manifests only for presentation."""
+    roots = {record.package_id: record.root for record in active}
+    names: dict[str, list[str]] = {}
+    for package_id, name in subscriptions:
+        names.setdefault(package_id, []).append(name)
+    commands: dict[str, dict[str, Any]] = {}
+    described: set[str] = set()
+    for package_id, registered in names.items():
+        if package_id not in roots:
+            continue
+        try:
+            display = _display(read_manifest_document(roots[package_id]))
+        except (OSError, ValueError):
+            display = {}
+        fallback = _localized(display.get("description"), package_id)
+        labels = {
+            item["name"]: item["description"] for item in _named_descriptions(display.get("commands"))
+            if item["description"]["zh"]
+        }
+        for name in registered:
+            # A policy listener can register before the package that supplies command help.
+            if name in described or (name in commands and name not in labels):
+                continue
+            if name in labels:
+                described.add(name)
+            label = labels.get(name, fallback)
+            commands[name] = {
+                "name": name, "package_id": package_id,
+                "description": label["zh"], "description_i18n": label,
+            }
+    return list(commands.values())
+
+
+def _named_descriptions(raw: object) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         return []
     result: list[dict[str, Any]] = []
@@ -1105,7 +1141,7 @@ def _events(display: Mapping[str, Any]) -> list[dict[str, Any]]:
 def _entry_events(entry: MarketEntry, display: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Root events, plus each bundle member's events in member order."""
 
-    events = _events(display)
+    events = _named_descriptions(display.get("events"))
     if not entry.is_bundle:
         return events
     seen = {item["name"] for item in events}
@@ -1114,7 +1150,7 @@ def _entry_events(entry: MarketEntry, display: Mapping[str, Any]) -> list[dict[s
             member_display = _display(read_manifest_document(member.root))
         except (OSError, ValueError):
             continue
-        for item in _events(member_display):
+        for item in _named_descriptions(member_display.get("events")):
             if item["name"] in seen:
                 continue
             seen.add(item["name"])
