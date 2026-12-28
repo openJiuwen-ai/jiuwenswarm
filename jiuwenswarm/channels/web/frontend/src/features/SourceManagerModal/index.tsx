@@ -101,8 +101,8 @@ export function SourceManagerModal({
         onClick={onClose}
         aria-label={t("sourceManager.closeAria")}
       />
-      <div data-testid="source-manager-modal-dialog" className="relative w-full max-w-xl overflow-hidden rounded-[8px] border border-border bg-card shadow-2xl animate-rise">
-        <div data-testid="source-manager-modal-header" className="flex items-center justify-between gap-3 px-5 py-3 border-b border-border bg-panel">
+      <div data-testid="source-manager-modal-dialog" className="relative w-full max-w-xl overflow-hidden rounded-[8px] border border-border bg-popover shadow-2xl animate-rise">
+        <div data-testid="source-manager-modal-header" className="flex items-center justify-between gap-3 px-5 py-3 border-b border-border">
           <div>
             <h3 data-testid="source-manager-modal-title" className="text-base font-semibold text-text">{t("sourceManager.title")}</h3>
             <p data-testid="source-manager-modal-subtitle" className="text-xs text-text-muted">{t("sourceManager.subtitle")}</p>

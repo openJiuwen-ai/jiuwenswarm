@@ -1421,7 +1421,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
                   createPortal(
                     <div
                       ref={rowMenuPortalRef}
-                      className="cron-popover-menu w-28 rounded-lg border border-border bg-card py-1.5 shadow-lg"
+                      className="cron-popover-menu w-28 rounded-lg border border-border bg-popover py-1.5 shadow-lg"
                       style={
                         rowMenuDirection === 'up'
                           ? {
@@ -1495,7 +1495,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
               createPortal(
                 <div
                   ref={sessionsPopoverPortalRef}
-                  className="cron-popover-menu w-64 rounded-lg border border-border bg-card py-1.5 shadow-lg"
+                  className="cron-popover-menu w-64 rounded-lg border border-border bg-popover py-1.5 shadow-lg"
                   style={
                     sessionsPopoverDirection === 'up'
                       ? {
@@ -1598,7 +1598,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
               createPortal(
                 <div
                   ref={previewPopoverPortalRef}
-                  className="cron-popover-menu w-64 rounded-lg border border-border bg-card py-1.5 shadow-lg"
+                  className="cron-popover-menu w-64 rounded-lg border border-border bg-popover py-1.5 shadow-lg"
                   style={
                     previewPopoverDirection === 'up'
                       ? {

@@ -1836,6 +1836,11 @@ body.workspace-resize-active iframe {
     --color-text-meta: var(--color-chat-message-meta);
   }
 
+  /* 时间线里的弹出层有自己的底色，文字用回全局颜色，不跟随对话文字 */
+  .chat-timeline :is(.chat-msg-file-more__menu, .diagram-menu, .mcp-app-view__approval) {
+    --color-text-primary: var(--color-text-popover);
+  }
+
   .chat-timeline>*,
   .chat-timeline-row>* {
     margin-top: 0;

@@ -34,11 +34,11 @@ export function DocToSkillModal({ onCreateFromKnowledge, onClose }: DocToSkillMo
           aria-label={t('skills.docToSkillModal.cancel')}
         />
         <div
-          className="relative overflow-hidden rounded-[8px] border border-border bg-card shadow-2xl animate-rise flex flex-col"
+          className="relative overflow-hidden rounded-[8px] border border-border bg-popover shadow-2xl animate-rise flex flex-col"
           style={{ width: '550px' }}
         >
           {/* 头部 */}
-          <div className="flex items-center justify-between gap-3 px-6 pt-6 bg-panel">
+          <div className="flex items-center justify-between gap-3 px-6 pt-6">
             <span className="text-lg font-semibold text-text-strong">{t('skills.docToSkillModal.title')}</span>
             <CloseButton onClick={onClose} />
           </div>
@@ -147,7 +147,7 @@ export function DocToSkillModal({ onCreateFromKnowledge, onClose }: DocToSkillMo
             />
           </div>
           {/* 底部按钮 */}
-          <div className="flex items-center justify-end gap-3 px-6 pt-4 pb-4 bg-panel">
+          <div className="flex items-center justify-end gap-3 px-6 pt-4 pb-4">
             <button
               type="button"
               onClick={onClose}
