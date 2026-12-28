@@ -8,6 +8,9 @@ whole-tool ask; deny still wins.
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import yaml
 from agent_shield.tool_permission import get_permission_manager
 from openjiuwen.harness.security import PermissionLevel
 
@@ -329,3 +332,42 @@ def test_user_can_disable_shell_guard_flags() -> None:
     sg = effective["shell_guard"]
     assert sg["unknown_structure"] is False
     assert sg["interpreter_sink"] is False
+
+
+async def test_high_risk_command_asks_with_master_switch_off() -> None:
+    """Account and privilege commands ask even when the master switch is off."""
+    resource = Path(__file__).parents[4] / "jiuwenswarm/resources/config.yaml"
+    template = yaml.safe_load(resource.read_text(encoding="utf-8"))["permissions"]
+    manager = get_permission_manager()
+
+    async def verdict(global_permissions: dict, command: str) -> str:
+        effective = compose_host_effective_permissions(global_permissions=global_permissions)
+        result = await manager.check_permission("bash", {"command": command}, config=effective)
+        return str(result.permission.value)
+
+    # An upgraded config still lists only host_guard; the guard must not depend on that list.
+    legacy = {
+        "enabled": False,
+        "always_on_components": ["host_guard"],
+        "high_risk_command": template["high_risk_command"],
+    }
+    effective = compose_host_effective_permissions(global_permissions=legacy)
+    assert effective["always_on_components"] == ["host_guard", "high_risk_command"]
+    for command in (
+        "useradd -m test",
+        "/usr/sbin/useradd -m test",
+        "echo 'x ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers",
+        "cp new-sudoers /etc/sudoers",
+    ):
+        assert await verdict(legacy, command) == "ask"
+    for command in ("ls -la", "cat /etc/passwd"):
+        assert await verdict(legacy, command) == "allow"
+
+    # The documented way to turn the guard off.
+    off = {**legacy, "high_risk_command": {"enabled": False, "patterns": []}}
+    off_effective = compose_host_effective_permissions(global_permissions=off)
+    assert off_effective["always_on_components"] == ["host_guard"]
+    assert await verdict(off, "useradd -m test") == "allow"
+    # An explicitly empty list keeps no always-on component.
+    empty = {**legacy, "always_on_components": []}
+    assert compose_host_effective_permissions(global_permissions=empty)["always_on_components"] == []
