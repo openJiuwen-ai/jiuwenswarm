@@ -4,7 +4,7 @@
 | --- | --- |
 | 编号 | F_30 / server-run-command |
 | 归档日期 | 2026-11-04 |
-| 后续修订 | 2026-11-04：补充字段及命令接管规则；2026-12-02：聊天文本入口恢复 0.2.8 的原文与未命中回退语义 |
+| 后续修订 | 2026-11-04 补充字段及命令接管规则，2026-12-02 聊天文本入口恢复 0.2.8 的原文与未命中回退语义，2026-12-28 增加个人版 Web 的插件命令提示 |
 | 交付 PR | [!119](https://gitcode.com/huenrui_/jiuwenswarm/pull/119) |
 | 关联计划 | [EXTV2-29](../designs/extensions-v2-development-plan.md#extv2-29-server-斜杠命令执行扩展) |
 | 主责规约 | [S_17](../specs/S_17_server-run-command.md) |
@@ -31,7 +31,7 @@
 | 可观察效果 | 打印文字，context 为模型可见的隐藏用户消息 | 文字复用现有 unary/stream 返回；备注写入 ContextEngine 并保存 Session，不进入 ui.render。短路响应沿用本项目 source=extension，不新增 Claude 的插件署名布局 |
 | 视口事实 | 宿主提供 isFullscreen/columns | Worker 没有本机终端测量时使用 false / 80；有测量结果的宿主可显式传入 |
 | 触发覆盖 | Claude 引擎自己的斜杠命令路径 | 本次接 Worker DeepAdapter 文本命令；Gateway 消费的命令和单独 command.* RPC 不会自动经过此事件 |
-| 方法与命令目录 | 另有 $.command.run/register/list | 本次范围为 Event，没有新增这些 Ops，也没有增加前端补全菜单 |
+| 方法与命令目录 | 另有 $.command.run/register/list | 命令执行沿用 Event。个人版 Web 通过 [包管理查询](../specs/S_02_backend-package-management.md) 获取候选，没有新增 Ops |
 
 ## 3. 事件契约
 
@@ -285,6 +285,14 @@ async def on_list(event, ops, next_handler):
 独立验收使用 Core 默认 in-memory checkpointer，不把同进程重建恢复扩大成磁盘持久化或进程重启验证。未执行真实模型调用、前端渲染、Gateway 网络往返或未接入的 command.* RPC；ui.render 调用为 0。后续接入其它入口时，需要为该入口补充可信来源、参数适配和结果消费验证。
 
 2026-11-04 文档复核以仓库现有 [F_16 session.append](F_16_session-append.md) 为格式基准，七个主章节保持一致；输入输出表分别写明类型、含义、填写方式/示例和权限。编号对照最新目标 `0c6263bc1`：目标已有 F_01～F_29、S_01～S_16，本 PR 继续使用 F_30 / S_17，文件名、正文、规约、计划和示例引用一致。此轮仅补充文档说明，业务验证仍为本节记录的 a439a6c54 / 31fee3a86，不将文档检查记为重新执行业务测试。
+
+### 6.1 2026-12-28 个人版 Web 命令提示
+
+单 Agent 输入框在 WebSocket 模式下打开消息开头的 `/` 菜单时，查询当前 Worker 中仅按命令名注册的有效订阅。`manifest.json` 的 `display.commands` 可为每个命令提供中英文说明。只填写说明不会注册命令，缺少说明时依次使用插件简介和包 ID。选中只补全，发送仍走 `chat.send`。
+
+![输入 /r 后，指令区在内置命令下方展示 /report_preview 和插件提供的说明](assets/server-run-command-web.png)
+
+在同一会话用改动前后的 Web 构建连接实际 Gateway 和 Worker，安装 [chat_params 示例](../../../../examples/extensions_v2/chat_params/README.md) 后验证 `/rep` 从无匹配变为显示 `/report_preview 预览本次周报配置`。禁用、重新启用后重开菜单，候选随之消失、恢复。Tab 补全后按回车只发送一次，`chat.final` 来源为 `extension`，未调用模型。未配置命令说明的旧包显示插件简介，卸载后候选消失。
 
 ## 7. 参考资料
 

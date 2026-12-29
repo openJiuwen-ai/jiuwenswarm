@@ -23,6 +23,7 @@
 | `package.domain` | 代码运行的位置。`agentserver` 处理会话和工具，`gateway` 处理请求和连接，`webui` 在浏览器中运行 |
 | `display.name`、`display.description` | 用户看到的名称和用途，分别提供 `zh` 和 `en` |
 | `display.events[].name`、`display.events[].description` | 事件名和中英文用途说明。这里只用于展示，实际监听在代码中登记 |
+| `display.commands[].name`、`display.commands[].description` | 可选。为已用 `{"command":"report_preview"}` 注册的 `server.run_command` 提供提示，如 `{"name":"report_preview","description":{"zh":"预览本次周报配置","en":"Preview report settings"}}`。名称不带斜杠，省略说明时显示插件简介或包 ID |
 | `extensions[].id` | 包内唯一的代码入口标识。同一个包可以有多个入口 |
 | `extensions[].runtime`、`extensions[].module` | Python 入口用 `"backend"`。模块写相对包根的文件路径，如 `plugin/extension.py` |
 | `ui.apiVersion`、`ui.items[]` | 界面协议版本用数字 `1`，每项声明一处界面贡献。没有界面时移除整个 `ui` |

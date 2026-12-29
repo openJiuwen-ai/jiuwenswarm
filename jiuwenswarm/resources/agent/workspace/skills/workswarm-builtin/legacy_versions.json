@@ -159,6 +159,10 @@
   ],
   "jiuwen-system-plugin-dev": [
     {
+      "digest": "95fd4a0b20ff19f418b167b993db34f0586b0415a7be7c4b4d5e010f697f634f",
+      "revision": "fddb298045a38deadea715645f7c236a89db5d9d"
+    },
+    {
       "digest": "bf7ff0d169bb2b137b0da0d8272e3f0bf1f60f1d75a55f15d71ecf78b8598c53",
       "revision": "119b0296a1854f6a3e9e945705b323489c134f31"
     },

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,7 @@ from jiuwenswarm.extensions_v2.session_compaction.service import SessionCompacti
 from jiuwenswarm.extensions_v2.session_measure.service import SessionMeasurementService
 from jiuwenswarm.extensions_v2.session_tags.dispatch import SessionTagService
 from jiuwenswarm.extensions_v2.event_types.matching import match_pattern_subset
+from jiuwenswarm.extensions_v2.event_types.server_run_command import SERVER_RUN_COMMAND_EVENT
 from jiuwenswarm.extensions_v2.event_types.server_start import SERVER_START, ServerStartInput
 from jiuwenswarm.extensions_v2.event_types.session_create import SESSION_CREATE_EVENT, creation_handler
 from jiuwenswarm.extensions_v2.event_types.session_measure import SESSION_MEASURE_EVENT
@@ -50,6 +52,7 @@ class _AgentServerEventBus(SessionStartEventBus):
     def __init__(self) -> None:
         self._measure_handlers: set[HandlerId] = set()
         self._create_handlers: dict[HandlerId, MatchPattern] = {}
+        self._command_handlers: dict[HandlerId, tuple[str, str]] = {}
         super().__init__()
 
     def register_event_handler(
@@ -72,12 +75,18 @@ class _AgentServerEventBus(SessionStartEventBus):
             self._measure_handlers.add(handler_id)
         elif event_type == SESSION_CREATE_EVENT:
             self._create_handlers[handler_id] = dict(match_pattern)
+        elif event_type == SERVER_RUN_COMMAND_EVENT and package_metadata and set(match_pattern) == {"command"}:
+            # Only unconditional, explicitly named subscriptions are Web suggestions.
+            name = match_pattern["command"]
+            if isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9_-]*", name):
+                self._command_handlers[handler_id] = (package_metadata.package_id, name)
         return handler_id
 
     def unregister_event_handler(self, handler_id: HandlerId) -> None:
         super().unregister_event_handler(handler_id)
         self._measure_handlers.discard(handler_id)
         self._create_handlers.pop(handler_id, None)
+        self._command_handlers.pop(handler_id, None)
 
     def unregister_event_type(self, event_type: EventType) -> None:
         super().unregister_event_type(event_type)
@@ -85,6 +94,12 @@ class _AgentServerEventBus(SessionStartEventBus):
             self._measure_handlers.clear()
         elif event_type == SESSION_CREATE_EVENT:
             self._create_handlers.clear()
+        elif event_type == SERVER_RUN_COMMAND_EVENT:
+            self._command_handlers.clear()
+
+    def command_subscriptions(self) -> tuple[tuple[str, str], ...]:
+        """Snapshot the package and command names without invoking any handlers."""
+        return tuple(self._command_handlers.values())
 
     def has_create_subscribers(self, mode: str, work_mode: str) -> bool:
         """Check for matching creation hooks before serializing requests with the same token."""

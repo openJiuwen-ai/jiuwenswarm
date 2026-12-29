@@ -3,6 +3,8 @@
 """Exercise command policies through real installed USER packages and CORE."""
 
 import asyncio
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -10,11 +12,14 @@ import pytest
 from openjiuwen.core.common.exception.errors import ValidationError
 from openjiuwen.core.events import Event, HandlerLevel, SessionContext
 
+from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions_v2 import assembly
 from jiuwenswarm.extensions_v2.event_types.server_run_command import (
     SERVER_RUN_COMMAND_EVENT, CommandOrigin, CommandPresentation, ServerCommandError,
     ServerRunCommandInput, ServerRunCommandResult,
 )
+from jiuwenswarm.extensions_v2.management.adapter import PackageManagementAdapter
 from jiuwenswarm.server.runtime.commands.run_command_events import (
     NativeCommandResult, current_command, dispatch_server_run_command,
 )
@@ -73,6 +78,51 @@ async def _run(host, *, command="status", args="", origin=None, presentation=Non
         origin=origin or CommandOrigin("bridge"), presentation=presentation or CommandPresentation(),
         execute=execute or native, record_context=record,
     )
+
+
+async def _command_query(**params):
+    return await PackageManagementAdapter().handle(AgentRequest(
+        request_id="slash-menu", channel_id="web", req_method=ReqMethod.EXTENSIONS_V2_QUERY,
+        params={"commands_only": True, **params},
+    ))
+
+
+@pytest.mark.asyncio
+async def test_command_menu_follows_installed_handlers_and_localized_descriptions(host):
+    manager = host.instance.manager
+    sample = Path(__file__).resolve().parents[3] / "examples/extensions_v2/chat_params"
+    # A listener registered first must not hide the real command's localized help.
+    await _policy(host, "return await next_handler(event)", pattern={"command": "report_preview"})
+    assert (await manager.install([sample]))[0].status == "SUCCESS"
+    await _policy(host, "return await next_handler(event)", package_id="catch.all")
+    await _policy(host, "return await next_handler(event)", package_id="filtered",
+                  pattern={"command": "other", "origin.kind": "bridge"})
+    response = await _command_query()
+    assert response.ok and response.payload["commands"] == [{
+        "name": "report_preview", "package_id": "example.chat-params", "description": "预览本次周报配置",
+        "description_i18n": {"zh": "预览本次周报配置", "en": "Preview the settings for this report"},
+    }]
+    assert not (await _command_query(package_id="example.chat-params")).ok
+    assert (await manager.uninstall("example.chat-params")).status == "SUCCESS"
+    assert (await _command_query()).payload["commands"][0]["description"] == "command.policy"
+    assert (await manager.uninstall("command.policy")).status == "SUCCESS"
+    assert (await _command_query()).payload == {"commands": []}
+
+
+@pytest.mark.asyncio
+async def test_command_menu_reload_uses_only_registered_names_and_falls_back_to_package_description(host):
+    await _policy(host, "return await next_handler(event)", pattern={"command": "before_reload"})
+    manager = host.instance.manager
+    root = next(p.root for p in manager.active_packages() if p.package_id == "command.policy")
+    manifest = root / "manifest.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["display"].update(description="Package help", commands=[{"name": "unregistered", "description": "Unused"}])
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    module = root / "extension.py"
+    module.write_text(module.read_text(encoding="utf-8").replace("before_reload", "after-reload"), encoding="utf-8")
+    assert (await manager.reload("command.policy")).status == "SUCCESS"
+    commands = (await _command_query()).payload["commands"]
+    assert [(item["name"], item["description"]) for item in commands] == [("after-reload", "Package help")]
 
 
 @pytest.mark.asyncio
