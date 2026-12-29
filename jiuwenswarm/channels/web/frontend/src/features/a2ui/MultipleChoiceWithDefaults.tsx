@@ -165,7 +165,7 @@ export function MultipleChoiceWithDefaults({
               placeholder={t('a2ui.multipleChoice.searchPlaceholder')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="mb-2 px-3 py-1 border border-gray-300 rounded text-sm w-full"
+              className="mb-2 px-3 py-1 border border-border-strong rounded text-sm w-full"
               data-testid="a2ui-multiplechoice-search"
             />
           )}
@@ -180,8 +180,8 @@ export function MultipleChoiceWithDefaults({
                   type="button"
                   className={`px-3 py-1 rounded-full border ${
                     isSelected
-                      ? 'bg-blue-500 text-white border-blue-500'
-                      : 'bg-white text-gray-700 border-gray-300 hover:border-blue-300'
+                      ? 'bg-accent text-text-inverse border-accent'
+                      : 'bg-card text-text-weak border-border-strong hover:border-accent/50'
                   }`}
                   aria-pressed={isSelected}
                   data-testid="a2ui-multiplechoice-option"
@@ -221,7 +221,7 @@ export function MultipleChoiceWithDefaults({
               placeholder={t('a2ui.multipleChoice.searchPlaceholder')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="mb-2 px-3 py-1 border border-gray-300 rounded text-sm w-full"
+              className="mb-2 px-3 py-1 border border-border-strong rounded text-sm w-full"
               data-testid="a2ui-multiplechoice-search"
             />
           )}

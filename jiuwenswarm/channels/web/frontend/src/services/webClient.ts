@@ -23,7 +23,10 @@ import { createSessionEventGate } from './sessionEventGate';
 import { RuntimeResume } from './runtimeResume';
 import { useChatStore } from '../stores/chatStore';
 import { browserClientCapabilities } from '../features/webui/client/browserClient.ts';
-import { shouldReportWorkerInterruption } from '../features/interruptSettleGuard';
+import {
+  classifyWorkerInterruption,
+  workerRecoveryStatusMessageId,
+} from '../features/interruptSettleGuard';
 import { connectionRetryDelay } from './connectionRetry';
 import { createRequestIdGenerator } from './requestId';
 
@@ -819,21 +822,49 @@ class WebClient {
         const localRuntime = useChatStore.getState().getRuntime(sessionId);
         const dispatches = Array.isArray(runtime.dispatches) ? runtime.dispatches : [];
         // A worker-instance mismatch invalidates the resume cursor and requires
-        // a history reload, but an idle session was not interrupted. Treat the
-        // snapshot as an execution failure only while work is still active.
-        if (shouldReportWorkerInterruption(
+        // a history reload, but an idle session was not interrupted and an
+        // auto-recovering or already-recovered Team must not ask the user to
+        // re-submit the whole task.
+        const interruptionOutcome = classifyWorkerInterruption(
           runtime.interrupted === true,
           runtime.is_processing === true,
           localRuntime?.foregroundIsProcessing === true,
-        )) {
+          runtime.team_recovery,
+        );
+        if (interruptionOutcome === 'interrupted') {
           this.dispatchEvent({
             type: 'event',
             event: 'chat.error',
             payload: {
               session_id: query.session_id,
               code: 'WORKER_EXECUTION_INTERRUPTED',
+              message_id: workerRecoveryStatusMessageId(query.session_id),
               error: i18n.t('network.workerExecutionInterrupted'),
               recoverable: false,
+            },
+          });
+        } else if (interruptionOutcome === 'checking') {
+          this.dispatchEvent({
+            type: 'event',
+            event: 'chat.notice',
+            payload: {
+              session_id: query.session_id,
+              notice_type: 'worker_recovery',
+              message_id: workerRecoveryStatusMessageId(query.session_id),
+              recovery_status: 'checking',
+              content: i18n.t('network.workerRecoveryChecking'),
+            },
+          });
+        } else if (interruptionOutcome === 'recovered') {
+          this.dispatchEvent({
+            type: 'event',
+            event: 'chat.notice',
+            payload: {
+              session_id: query.session_id,
+              notice_type: 'worker_recovery',
+              message_id: workerRecoveryStatusMessageId(query.session_id),
+              recovery_status: 'recovered',
+              content: i18n.t('network.workerRecoveryContinued'),
             },
           });
         }
@@ -860,6 +891,9 @@ class WebClient {
             event: 'runtime.history_required',
             payload: { session_id: sessionId },
           });
+        }
+        if (interruptionOutcome === 'checking') {
+          retry(true);
         }
         return metadata;
       } catch (error) {

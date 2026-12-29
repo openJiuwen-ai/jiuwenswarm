@@ -40,17 +40,22 @@ export { WebUINavigationHost, WebUIPageHost } from './react/WebUINavigation.tsx'
 export { useWebUISlotContext } from './react/WebUISlotContext.ts';
 export { AnchoredMenu } from './react/AnchoredMenu.tsx';
 export type { AnchoredMenuProps } from './react/AnchoredMenu.tsx';
-export type { WebUIPageTarget } from './react/WebUISlotContext.ts';
+export type { WebUIModeSelection, WebUIPageTarget } from './react/WebUISlotContext.ts';
 export { useWebUISlot } from './react/useWebUISlot.tsx';
 export type { UseWebUISlotOptions, UseWebUISlotResult, WebUISlotEntry } from './react/useWebUISlot.tsx';
 export {
   APPLICATION_MENU_MAIN_SLOT,
   APPLICATION_MENU_SLOT,
+  ApplicationMenuProvider,
   useApplicationMenu,
 } from './react/useApplicationMenu.tsx';
-export type { UseApplicationMenuOptions, UseApplicationMenuResult } from './react/useApplicationMenu.tsx';
+export type {
+  ApplicationMenuProviderProps,
+  UseApplicationMenuOptions,
+  UseApplicationMenuResult,
+} from './react/useApplicationMenu.tsx';
 export { DEFAULT_MENU_MAX_VISIBLE, computeMenuLayout } from './react/menuLayout.ts';
-export type { MenuLayoutResult, MenuPolicy, UnifiedMenuItem } from './react/menuLayout.ts';
+export type { ApplicationMenuMode, MenuLayoutResult, MenuPolicy, UnifiedMenuItem } from './react/menuLayout.ts';
 export {
   TASK_MODE_MAIN_SLOT,
   TASK_MODE_MENU_SLOT,

@@ -327,6 +327,20 @@ class MethodRouter:
                         if not isinstance(snapshot.get("is_processing"), bool):
                             snapshot = {**snapshot, "recovery_pending": True,
                                         "recovery_reason": snapshot.get("recovery_reason") or "state_unavailable"}
+                        if session_id:
+                            from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
+                            from jiuwenswarm.server.runtime.team_recovery import snapshot as recovery_snapshot
+
+                            try:
+                                team_recovery = await asyncio.to_thread(recovery_snapshot, session_id)
+                            except (LifecycleError, OSError, ValueError):
+                                logger.warning(
+                                    "[Front] metadata team recovery state unavailable session_id=%s",
+                                    session_id, exc_info=True,
+                                )
+                            else:
+                                if team_recovery:
+                                    snapshot = {**snapshot, "team_recovery": team_recovery}
                         response.payload = {**response.payload, "runtime": snapshot}
                         if snapshot.get("recovery_pending") is True:
                             # Metadata contains session facts, not a

@@ -11,6 +11,7 @@ import {
   isQuestionAnswered,
   isStaleSwarmflowHumanReply,
   markQuestionsAnswered,
+  markTeamApprovalAnswered,
   pendingQuestionIdentity,
   shouldClearPermissionQuestionsForLifecycleEvent,
   swarmflowHumanQuestions,
@@ -250,4 +251,38 @@ test('a stale swarmflow reply clears only swarmflow human cards', () => {
 
   assert.deepEqual(swarmflowHumanQuestions([human, ask, card]), [human]);
   assert.deepEqual(swarmflowHumanQuestions([ask, card]), []);
+});
+
+test('late team snapshots cannot reopen a consumed skill card or suppress a different pause', () => {
+  const question = {
+    source: 'permission_interrupt', request_id: 'load', interruptId: 'pause-1',
+    questions: [{ question: 'Load skill?' }],
+    skill_approval_card: { kind: 'skill_approval', agent_scope_id: 'team:alice' },
+  };
+  const sibling = { ...question, skill_approval_card: { ...question.skill_approval_card, agent_scope_id: 'team:bob' } };
+  const next = { ...question, interruptId: 'pause-2' };
+  const ordinary = { ...question, skill_approval_card: undefined };
+  const queue = [question, sibling, next, ordinary].reduce(enqueuePendingQuestions, []);
+  assert.equal(queue.length, 4);
+  markTeamApprovalAnswered('team-session', question);
+  assert.equal(isAnsweredAskUserQuestion('team-session', { ...question }), true);
+  assert.equal(isAnsweredAskUserQuestion('another-session', question), false);
+  assert.deepEqual(dropAnsweredAskUserQuestions('team-session', queue), [sibling, next, ordinary]);
+  markTeamApprovalAnswered('team-session', ordinary);
+  assert.equal(isAnsweredAskUserQuestion('team-session', ordinary), false);
+});
+
+test('manual team tool approvals keep separate member and interrupt identities across replay', () => {
+  const card = {
+    source: 'permission_interrupt', request_id: 'write', interruptId: 'one',
+    questions: [{ question: 'Write?' }], teamApprovalOwner: 'alice',
+  };
+  const second = { ...card, interruptId: 'two', teamApprovalOwner: 'bob' };
+  const next = { ...card, interruptId: 'three' };
+  const queue = [card, second, next, { ...card }].reduce(enqueuePendingQuestions, []);
+  assert.deepEqual(queue, [card, second, next]);
+  markTeamApprovalAnswered('manual-team', card);
+  assert.deepEqual(dropAnsweredAskUserQuestions('manual-team', queue), [second, next]);
+  assert.equal(isAnsweredAskUserQuestion('manual-other', card), false);
+  assert.equal(isAnsweredAskUserQuestion('manual-team', { ...card, teamApprovalOwner: undefined }), false);
 });

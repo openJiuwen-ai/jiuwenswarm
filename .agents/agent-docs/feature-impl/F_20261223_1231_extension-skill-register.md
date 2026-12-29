@@ -32,6 +32,7 @@ design_note: 关联设计方案位于仓外 Obsidian（D:\wiki\extension\Term-2-
 
 ## 关联依据
 
+- skill.register 的事件契约与目录组合见 [agent-core 实施记录](https://gitcode.com/openJiuwen/agent-core/blob/d9b35d900264495db0c601b8b82a5255ada13c99/.agents/agent-docs/feature-impl/F_20261223_1318_extension-skill-register.md)。
 - 设计：`D-20261223-1055-extension-skill-register`（仓外 Obsidian：`D:\wiki\extension\Term-2-feature-skill-and-rail\D-20261223-1055-extension-skill-register.md`）。
 - 关联 `agent-core` 提交：`56537777d`（分支 `feat/extension-core-rail-register`，包含 `openjiuwen/core/events/builtins/event_types/skill_register.py`、`openjiuwen/harness/skill_compose.py`、`tests/unit_tests/harness/test_skill_compose.py`）。
 - 日期：2026-12-23。

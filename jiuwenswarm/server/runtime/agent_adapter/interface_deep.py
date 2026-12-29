@@ -203,6 +203,9 @@ from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
     is_jiuwen_builtin_memory,
     jiuwen_builtin_config_fingerprint,
 )
+from jiuwenswarm.agents.harness.common.rails.custom_subagent_tools_hook import (
+    set_custom_subagent_disallowed_tools,
+)
 from jiuwenswarm.agents.harness.common.rails.subagent_tool_activity_rail import (
     SubagentToolActivityRail,
 )
@@ -219,6 +222,7 @@ from jiuwenswarm.agents.harness.common.subagent_roster import (
     compose_roster,
     supports_subagent_events,
 )
+from jiuwenswarm.agents.harness.common.tools import extra_tools_env
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
     MULTIMODAL_TOOL_GROUPS,
 )
@@ -1156,6 +1160,15 @@ def _permission_user_text_for_request(request: AgentRequest) -> str:
         return ""
     query = params.get("query")
     return query.strip() if isinstance(query, str) else ""
+
+
+def _user_query_preview(request: AgentRequest, inputs: dict[str, Any]) -> str:
+    """Preview the user's own query text instead of the rendered prompt envelope."""
+    params = request.params if isinstance(request.params, dict) else {}
+    query = params.get("query")
+    if isinstance(query, str) and query.strip():
+        return preview_text(query.strip())
+    return preview_text(inputs.get("query", ""))
 
 
 logger = logging.getLogger(__name__)
@@ -2838,8 +2851,8 @@ class JiuWenSwarmDeepAdapter:
     # (see _load_extra_tools_from_env): session-scoped adapters rebuild per
     # session, and extra tools register process-shared under their card id,
     # so the same module must resolve to the same instances on every build.
-    _EXTRA_TOOLS_CACHE: dict[str, list[Any]] = {}
-    _EXTRA_TOOLS_CACHE_LOCK = threading.Lock()
+    _EXTRA_TOOLS_CACHE: dict[str, list[Any]] = extra_tools_env.EXTRA_TOOLS_CACHE
+    _EXTRA_TOOLS_CACHE_LOCK = extra_tools_env.EXTRA_TOOLS_CACHE_LOCK
     # Goal stream bookkeeping (see __init__ for what each one tracks). Declared
     # on the class as well so the goal helpers stay safe to call on an instance
     # that has not run through __init__.
@@ -8538,6 +8551,7 @@ class JiuWenSwarmDeepAdapter:
         Only cards AbilityManager resolved as ``ToolExposure.DEFERRED``
         participate; the ``cards`` argument is ignored once the agent exists.
         """
+        from jiuwenswarm.common.tool_ownership import resolve_tool_exposure
 
         infos: list[ToolInfo] = []
         source_cards: list[Any]
@@ -8562,21 +8576,29 @@ class JiuWenSwarmDeepAdapter:
             # Pre-init (toolkit built inside _get_tool_cards): the agent does
             # not exist yet, so fall back to the cards passed in.
             source_cards = list(cards) if cards is not None else list(self._tool_cards or [])
+        resolved_cards = [
+            (card, resolve_tool_exposure(ability_manager, card))
+            for card in source_cards
+        ]
         logger.debug(
             "[JiuWenSwarmDeepAdapter] _collect_deferred_tool_infos "
             "| source=ability_manager=%s | total_cards=%d | deferred=%s",
             ability_manager is not None,
             len(source_cards),
-            sorted(c.name for c in source_cards if getattr(c, "exposure", None) is ToolExposure.DEFERRED),
+            sorted(
+                c.name
+                for c, exposure in resolved_cards
+                if exposure is ToolExposure.DEFERRED
+            ),
         )
-        for card in source_cards:
+        for card, exposure in resolved_cards:
             name = str(getattr(card, "name", "") or "").strip()
             if not name or name == "tool_search":
                 continue
             card_id = str(getattr(card, "id", "") or "")
             if card_id.startswith(mcp_prefixes) and card_id not in live_mcp_ids:
                 continue
-            if getattr(card, "exposure", None) is not ToolExposure.DEFERRED:
+            if exposure is not ToolExposure.DEFERRED:
                 continue
             try:
                 apply_discovery_metadata(card)
@@ -12535,63 +12557,11 @@ class JiuWenSwarmDeepAdapter:
     def _load_extra_tools_from_env() -> list[Any]:
         """Load extra tools from AGENT_EXTRA_TOOLS env var.
 
-        Env format (semicolon-separated module paths):
-            AGENT_EXTRA_TOOLS=path.to.module1;path.to.module2
-
-        Each module must expose a ``register_tools()`` function that returns
-        a list of Tool instances. Only honored under enterprise edition.
-
-        Results are cached per module for the process lifetime: session-scoped
-        adapters rebuild per session, and extra tools register process-shared
-        under their card id — without the cache, a factory returning fresh
-        instances would register a new id on every build (registry leak,
-        since stateless registrations are never torn down). Failures are not
-        cached, so a transient failure retries on the next build.
+        Delegates to the shared ``extra_tools_env`` loader (process-level cache
+        keyed by module path) so single-agent adapters and the team-mode
+        ``swarm.agent_extra_tools`` provider resolve the same tool instances.
         """
-        from jiuwenswarm.enterprise import is_enterprise
-
-        if not is_enterprise():
-            return []
-        env_value = os.getenv("AGENT_EXTRA_TOOLS", "").strip()
-        if not env_value:
-            return []
-
-        extra_tools: list[Any] = []
-        for module_path in [p.strip() for p in env_value.split(";") if p.strip()]:
-            try:
-                # The lock spans cache lookup + import + factory call: concurrent
-                # session builds must not race past a not-yet-written cache entry
-                # and invoke register_tools() twice (double-checked locking cannot
-                # close that gap when the factory runs between the checks).
-                with JiuWenSwarmDeepAdapter._EXTRA_TOOLS_CACHE_LOCK:
-                    cached = JiuWenSwarmDeepAdapter._EXTRA_TOOLS_CACHE.get(module_path)
-                    if cached is None:
-                        mod = importlib.import_module(module_path)
-                        register_fn = getattr(mod, "register_tools", None)
-                        if register_fn is None:
-                            logger.warning(
-                                "[JiuWenSwarmDeepAdapter] Extra tool module '%s' has no register_tools(), skipping",
-                                module_path,
-                            )
-                            continue
-                        tools = register_fn()
-                        if tools and not isinstance(tools, list):
-                            tools = [tools]
-                        cached = tools or []
-                        JiuWenSwarmDeepAdapter._EXTRA_TOOLS_CACHE[module_path] = cached
-                        logger.info(
-                            "[JiuWenSwarmDeepAdapter] Loaded %d tool(s) from '%s'",
-                            len(cached),
-                            module_path,
-                        )
-                extra_tools.extend(cached)
-            except Exception as exc:
-                logger.warning(
-                    "[JiuWenSwarmDeepAdapter] Failed to load extra tools from '%s': %s",
-                    module_path,
-                    exc,
-                )
-        return extra_tools
+        return extra_tools_env.load_extra_tools_from_env()
 
     @staticmethod
     def _load_extra_rails_from_env() -> list[Any]:
@@ -13572,6 +13542,9 @@ class JiuWenSwarmDeepAdapter:
                 log_prefix,
                 [type(r).__name__ for r in extra_rails],
             )
+        debug_rail = self._build_extension_config_debug_rail()
+        if debug_rail is not None:
+            rails_list.append(debug_rail)
         stage_timer.mark("extra_rails")
 
         # Keeps each turn's last main model call, which the next-input suggestion forks. It is
@@ -14756,18 +14729,17 @@ class JiuWenSwarmDeepAdapter:
         from openjiuwen.harness.rails.skills.skill_authorization_rail import (
             build_skill_registry_resolver,
         )
-        from openjiuwen.harness.security.skill_authorization import SkillTrustLevel
 
         from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.file_store import (
             configure_shared_skill_authorization,
         )
+        from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.registry import (
+            skill_resolvers,
+        )
         from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import (
             SkillAuthorizationRail,
         )
-        from jiuwenswarm.common.paths import (
-            get_agent_sessions_dir,
-            get_builtin_skills_dir,
-        )
+        from jiuwenswarm.common.paths import get_agent_sessions_dir
         from jiuwenswarm.runtime.run_permissions import overlay_run_permissions
 
         store = configure_shared_skill_authorization({})
@@ -14776,31 +14748,9 @@ class JiuWenSwarmDeepAdapter:
             skill_dirs_provider=self._skill_scan_dirs,
         )
 
-        def installation(name):
-            return next((row for row in self._skill_manager.list_skill_installations()
-                         if row.get("name") == name or row.get("entity_dir") == name), {})
-
-        def resolve_skill(name):
-            location = registry(name)
-            if location is None:
-                return None
-            directory, source, version = location
-            row = installation(name)
-            source = row.get("source_id") or row.get("origin") or source
-            version = row.get("version_id") or row.get("version") or version
-            return directory, str(source), str(version or "") or None
-
-        def resolve_trust(directory):
-            directory = directory.resolve()
-            builtin = get_builtin_skills_dir().resolve()
-            if directory == builtin or builtin in directory.parents:
-                return SkillTrustLevel.BUILTIN
-            row = installation(directory.name)
-            in_tenant_skills = directory.parent == get_agent_skills_dir().resolve()
-            if in_tenant_skills and row.get("source_type") in {"builtin", "prebuilt"}:
-                return SkillTrustLevel.BUILTIN
-            return SkillTrustLevel.OTHER
-
+        resolve_skill, resolve_trust = skill_resolvers(
+            registry, lambda: self._skill_manager.list_skill_installations(), get_agent_skills_dir,
+        )
         rail = SkillAuthorizationRail(
             permission_key=base.permission_key,
             grant_store=store,
@@ -21822,6 +21772,7 @@ class JiuWenSwarmDeepAdapter:
             if self._kv_cache_affinity_enabled:
                 inputs["_turn_number"] = _turn.turn_number
             inputs = await self._prepare_root_input_dispatch(request, inputs)
+            self._inject_extension_config_into_inputs(inputs)
             attach_goal = self._wants_attach_goal(request.params)
             if attach_goal:
                 gm = self._get_goal_manager()
@@ -23432,6 +23383,7 @@ class JiuWenSwarmDeepAdapter:
 
             try:
                 inputs = await self._prepare_root_input_dispatch(request, inputs)
+                self._inject_extension_config_into_inputs(inputs)
             except RootPermissionQueueError:
                 permission_prepare_rejected = (
                     self._enable_auto_permission
@@ -23594,7 +23546,7 @@ class JiuWenSwarmDeepAdapter:
                     rid,
                     cid,
                     mode,
-                    preview_text(inputs.get("query", "")),
+                    _user_query_preview(request, inputs),
                 )
                 if permission_dispatched:
                     yield AgentResponseChunk(
@@ -23643,7 +23595,7 @@ class JiuWenSwarmDeepAdapter:
                     cid,
                     mode,
                     (time.monotonic() - stream_impl_started_at) * 1000,
-                    preview_text(inputs.get("query", "")),
+                    _user_query_preview(request, inputs),
                 )
                 if permission_dispatched:
                     yield AgentResponseChunk(
@@ -28162,6 +28114,68 @@ class JiuWenSwarmDeepAdapter:
         return self._resolve_runtime_language()
 
 
+    @staticmethod
+    def _build_extension_config_debug_rail() -> Any | None:
+        """Mount ExtensionConfigDebugRail only when explicitly enabled.
+
+        Off by default. Enterprise only; set ``AGENT_EXTENSION_CONFIG_DEBUG_RAIL``
+        to ``1`` / ``true`` / ``yes`` / ``on``.
+        """
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise():
+            return None
+        from jiuwenswarm.agents.harness.common.rails.extension_config_util import (
+            is_extension_config_debug_rail_enabled,
+        )
+
+        if not is_extension_config_debug_rail_enabled():
+            return None
+        try:
+            from jiuwenswarm.agents.harness.common.rails.extension_config_debug_rail import (
+                ExtensionConfigDebugRail,
+            )
+
+            rail = ExtensionConfigDebugRail()
+            logger.info("[JiuWenSwarmDeepAdapter] ExtensionConfigDebugRail create success")
+        except Exception as exc:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] ExtensionConfigDebugRail create failed: %s",
+                exc,
+            )
+            rail = None
+        return rail
+
+    def _inject_extension_config_into_inputs(self, inputs: dict[str, Any]) -> None:
+        """Inject enterprise extension_config into this turn's inputs.
+
+        The cached enterprise snapshot is the only authority. Request
+        ``metadata`` / ``params`` copies are dropped first so they cannot
+        override Manager-issued policy. After filtering, write the same list
+        to ``inputs["extension_config"]`` and
+        ``inputs["run"]["context"]["extra"]["extension_config"]``.
+        """
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise():
+            return
+        from jiuwenswarm.agents.harness.common.rails.extension_config_util import (
+            apply_enterprise_snapshot_to_inputs,
+        )
+
+        enterprise_raw = None
+        if self._enterprise_config is not None:
+            candidate = getattr(self._enterprise_config, "extension_config", None)
+            if isinstance(candidate, list):
+                enterprise_raw = candidate
+
+        ext_config = apply_enterprise_snapshot_to_inputs(inputs, enterprise_raw)
+        if ext_config:
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] extension_config injected: count=%s",
+                len(ext_config),
+            )
+
     async def _load_enterprise_config(
         self, request: AgentRequest | None, *, base: dict | None = None,
     ):
@@ -28537,7 +28551,7 @@ def _agent_def_to_subagent_config(
         description=agent_def.description,
     )
 
-    return SubAgentConfig(
+    config = SubAgentConfig(
         agent_card=card,
         system_prompt=agent_def.prompt,
         tools=tools,
@@ -28547,7 +28561,13 @@ def _agent_def_to_subagent_config(
         skills=agent_def.skills,
         max_iterations=agent_def.max_iterations,
         enable_task_loop=True,
+        # Feeds the Web subagent panel's tool activity for custom agents (issue #8971).
+        rails=[SubagentToolActivityRail()],
     )
+    # Wildcard tools are expanded after the parent's ability manager is ready;
+    # carry the definition's exclusions so both resolvers can apply them.
+    set_custom_subagent_disallowed_tools(config, agent_def.disallowed_tools)
+    return config
 
 
 def _load_custom_subagents(

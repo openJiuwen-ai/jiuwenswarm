@@ -343,7 +343,7 @@ function WorksheetGrid({ sheet, styles }: { sheet: SpreadsheetSheetData; styles:
         key={column}
         role="columnheader"
         aria-colindex={column}
-        className="absolute flex h-full items-center justify-center overflow-hidden border-r border-border bg-panel text-[11px] font-medium text-text-muted"
+        className="absolute flex h-full items-center justify-center overflow-hidden border-r border-border bg-popover text-[11px] font-medium text-text-muted"
         style={{ left: ROW_HEADER_WIDTH + columnMetrics.offsets[column - 1] - viewport.scrollLeft, width }}
       >
         {columnLabel(column)}
@@ -360,7 +360,7 @@ function WorksheetGrid({ sheet, styles }: { sheet: SpreadsheetSheetData; styles:
         key={row}
         role="rowheader"
         aria-rowindex={row}
-        className="absolute flex w-full items-center justify-center overflow-hidden border-b border-border bg-panel text-[11px] tabular-nums text-text-muted"
+        className="absolute flex w-full items-center justify-center overflow-hidden border-b border-border bg-popover text-[11px] tabular-nums text-text-muted"
         style={{ top: COLUMN_HEADER_HEIGHT + rowMetrics.offsets[row - 1] - viewport.scrollTop, height }}
       >
         {row}
@@ -402,9 +402,9 @@ function WorksheetGrid({ sheet, styles }: { sheet: SpreadsheetSheetData; styles:
           ))}
         </div>
       </div>
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-30 h-7 overflow-hidden border-b border-border bg-panel">{columnHeaders}</div>
-      <div className="pointer-events-none absolute inset-y-0 left-0 z-30 w-12 overflow-hidden border-r border-border bg-panel">{rowHeaders}</div>
-      <div className="pointer-events-none absolute left-0 top-0 z-40 h-7 w-12 border-b border-r border-border bg-panel" />
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-30 h-7 overflow-hidden border-b border-border bg-popover">{columnHeaders}</div>
+      <div className="pointer-events-none absolute inset-y-0 left-0 z-30 w-12 overflow-hidden border-r border-border bg-popover">{rowHeaders}</div>
+      <div className="pointer-events-none absolute left-0 top-0 z-40 h-7 w-12 border-b border-r border-border bg-popover" />
     </div>
   );
 }

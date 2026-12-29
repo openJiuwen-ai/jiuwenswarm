@@ -1,0 +1,13 @@
+{
+  "package_type": "extension",
+  "schemaVersion": 1,
+  "package": {"id": "example.review", "domain": "agentserver", "version": "1.6.0"},
+  "display": {
+    "name": {"zh": "会话评审标记", "en": "Session review marker"},
+    "description": {
+      "zh": "为所有模式的新会话写入待评审标记，并记录会话 ID 和模式。",
+      "en": "Mark new sessions in any mode as pending review and log their IDs and modes."
+    }
+  },
+  "extensions": [{"id": "main", "runtime": "backend", "module": "extension.py"}]
+}

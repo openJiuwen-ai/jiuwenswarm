@@ -3,9 +3,50 @@ import test from 'node:test';
 
 import {
   buildExtensionSendPayload,
+  prepareEnterpriseNewSessionExtensions,
+  pruneEnabledExtensions,
   restoreSessionEquipment,
   shouldApplyEquipmentSnapshot,
-} from '../node_modules/.cache/enabled-extensions/enabledExtensions.mjs';
+} from '../node_modules/.cache/enabled-extensions/utils/enabledExtensions.mjs';
+import { useConnectorStore } from '../node_modules/.cache/enabled-extensions/stores/connectorStore.mjs';
+import { useSessionStore } from '../node_modules/.cache/enabled-extensions/stores/sessionStore.mjs';
+
+function connector(name, extras = {}) {
+  return {
+    id: name,
+    name,
+    runtimePackageName: name,
+    displayName: name,
+    description: name,
+    category: '',
+    integrationType: 'remote-mcp',
+    connectionState: 'connected',
+    hasBundledSkills: false,
+    source: 'preset',
+    installed: true,
+    ...extras,
+  };
+}
+
+function resetConnectorList() {
+  useConnectorStore.setState({
+    myConnectors: [],
+    mineConnectorsFull: [],
+    connectors: [],
+    mineListLoaded: false,
+  });
+}
+
+function withEnterpriseEdition(run) {
+  const previousWindow = globalThis.window;
+  globalThis.window = { __JIUWENSWARM_EDITION__: 'enterprise' };
+  try {
+    return run();
+  } finally {
+    globalThis.window = previousWindow;
+    resetConnectorList();
+  }
+}
 
 test('unhydrated restored session omits extension fields', () => {
   assert.deepEqual(buildExtensionSendPayload('restored-session'), {});
@@ -134,4 +175,92 @@ test('restoring equipment selects the mounted Agent without replacing a local ch
   } finally {
     globalThis.localStorage = previousStorage;
   }
+});
+
+test('unloaded connector list keeps enabled MCP names', () => {
+  resetConnectorList();
+  restoreSessionEquipment('draft-unloaded', { plugin_names: [], mcp: ['orders', 'stock', 'delivery'] });
+  useConnectorStore.setState({
+    connectors: [connector('orders'), connector('stock'), connector('delivery')],
+    myConnectors: [connector('orders'), connector('stock'), connector('delivery')],
+    mineConnectorsFull: [connector('orders'), connector('stock'), connector('delivery')],
+    mineListLoaded: false,
+  });
+  assert.deepEqual(pruneEnabledExtensions('draft-unloaded').mcps, ['orders', 'stock', 'delivery']);
+  resetConnectorList();
+});
+
+test('loaded mine list drops a revoked preset from a new session and send payload', () => {
+  withEnterpriseEdition(() => {
+    restoreSessionEquipment('new', { plugin_names: [], mcp: ['orders', 'stock', 'delivery'] });
+    const remaining = [connector('orders'), connector('delivery')];
+    useConnectorStore.setState({
+      myConnectors: remaining,
+      mineConnectorsFull: remaining,
+      connectors: [...remaining, connector('stock')],
+      mineListLoaded: true,
+    });
+    assert.deepEqual(pruneEnabledExtensions('new').mcps, ['orders', 'delivery']);
+    assert.deepEqual(buildExtensionSendPayload('new').mcp, ['orders', 'delivery']);
+    assert.deepEqual(useSessionStore.getState().runtimes.new.enabledMcps, ['orders', 'delivery']);
+  });
+});
+
+test('loaded mine list still prunes a disconnected custom connector', () => {
+  restoreSessionEquipment('custom-session', { plugin_names: [], mcp: ['files'] });
+  useConnectorStore.setState({
+    myConnectors: [connector('files', { source: 'customize', connectionState: 'disconnected' })],
+    mineConnectorsFull: [connector('files', { source: 'customize', connectionState: 'disconnected' })],
+    connectors: [connector('files', { source: 'customize', connectionState: 'disconnected' })],
+    mineListLoaded: true,
+  });
+  assert.deepEqual(pruneEnabledExtensions('custom-session').mcps, []);
+  resetConnectorList();
+});
+
+test('personal edition keeps the previous merged-list MCP prune behavior', async () => {
+  restoreSessionEquipment('personal-session', { plugin_names: [], mcp: ['filesystem'] });
+  useConnectorStore.setState({
+    myConnectors: [],
+    mineConnectorsFull: [],
+    connectors: [connector('filesystem', { source: 'customize', connectionState: 'connected' })],
+    mineListLoaded: true,
+  });
+  await prepareEnterpriseNewSessionExtensions('new');
+  assert.deepEqual(pruneEnabledExtensions('personal-session').mcps, ['filesystem']);
+  assert.deepEqual(buildExtensionSendPayload('personal-session').mcp, ['filesystem']);
+  resetConnectorList();
+});
+
+test('existing session keeps restored MCP names after the live list drops one', () => {
+  withEnterpriseEdition(() => {
+    restoreSessionEquipment(
+      'active-session',
+      { plugin_names: [], mcp: ['orders', 'stock', 'delivery'] },
+      { retainMcps: true },
+    );
+    const remaining = [connector('orders'), connector('delivery')];
+    useConnectorStore.setState({
+      myConnectors: remaining,
+      mineConnectorsFull: remaining,
+      connectors: [...remaining, connector('stock')],
+      mineListLoaded: true,
+    });
+    assert.deepEqual(pruneEnabledExtensions('active-session').mcps, ['orders', 'stock', 'delivery']);
+    assert.deepEqual(buildExtensionSendPayload('active-session').mcp, ['orders', 'stock', 'delivery']);
+  });
+});
+
+test('marketplace page or search results do not prune connectors still in the full mine snapshot', () => {
+  withEnterpriseEdition(() => {
+    restoreSessionEquipment('new', { plugin_names: [], mcp: ['orders', 'delivery'] });
+    useConnectorStore.setState({
+      myConnectors: [connector('orders')],
+      mineConnectorsFull: [connector('orders'), connector('delivery')],
+      connectors: [connector('orders'), connector('delivery')],
+      mineListLoaded: true,
+    });
+    assert.deepEqual(pruneEnabledExtensions('new').mcps, ['orders', 'delivery']);
+    assert.deepEqual(buildExtensionSendPayload('new').mcp, ['orders', 'delivery']);
+  });
 });

@@ -145,7 +145,10 @@ globalThis.window = { setTimeout, clearTimeout };
 
 test('send waits for persisted acceptance and ignores other groups and messages', async () => {
   const transport = globalThis.groupChatTransport;
-  const input = { query: '评审', mentions: ['review'], client_message_id: 'stable-id', intent: 'task' };
+  const input = {
+    query: '评审', mentions: ['review'], client_message_id: 'stable-id', intent: 'task',
+    model_selection: { type: 'model_group', id: 'grp-fast', route_id: 'route-main' },
+  };
   let accepted = false;
   const pending = groupChatClient.send('group-one', input).then(() => { accepted = true; });
   const sent = transport.calls.at(-1);
@@ -212,6 +215,15 @@ test('management uses group APIs and keeps pagination and member request IDs', a
   const memberRemoved = await groupChatClient.removeMember('group-one', 'review', 'stable-remove');
   assert.equal(memberRemoved.method, 'group.member.remove');
   assert.deepEqual(memberRemoved.params, { group_id: 'group-one', member_name: 'review', client_request_id: 'stable-remove' });
+});
+
+test('stop and retry target only the selected group execution', async () => {
+  for (const action of ['stop', 'retry']) {
+    const control = { execution_id: 'task-one', action };
+    const result = await groupChatClient.controlTask('group-one', control);
+    assert.equal(result.method, 'group.update');
+    assert.deepEqual(result.params, { group_id: 'group-one', execution_control: control });
+  }
 });
 
 test('task results match exact execution or message IDs and the actual member', () => {
@@ -333,24 +345,9 @@ const executionBuild = {
   } }],
 };
 
-async function loadExecutionCard(taskControls) {
-  const outfile = `node_modules/.cache/group-chat/ExecutionCard-${taskControls}.mjs`;
-  await build({
-    ...executionBuild,
-    outfile,
-    plugins: [...executionBuild.plugins, {
-      name: 'task-controls',
-      setup(plugin) {
-        plugin.onLoad({ filter: /featureFlags\.ts$/ }, () => ({
-          contents: `export const FEATURE_GROUP_CHAT_TASK_CONTROLS_UI = ${taskControls};`,
-        }));
-      },
-    }],
-  });
-  return (await import(pathToFileURL(resolve(outfile)).href)).ExecutionCard;
-}
-
-const ExecutionCard = await loadExecutionCard(false);
+const cardFile = 'node_modules/.cache/group-chat/ExecutionCard.mjs';
+await build({ ...executionBuild, outfile: cardFile });
+const { ExecutionCard } = await import(pathToFileURL(resolve(cardFile)).href);
 
 test('organization stages are isolated from ordinary cards and terminal states', () => {
   const render = (record) => renderToStaticMarkup(createElement(ExecutionCard, { execution: record }));
@@ -826,20 +823,12 @@ test('removed member stops pending mention placeholders and detects active work 
   assert.equal(memberHasActiveWork('lab', [], [{ plan_id: 'p1', owner_member: 'studio', members: ['studio', 'lab'], status: 'completed' }]), false);
 });
 
-test('group chat workspace enables model groups in selector and forwards model_group selection on send', async () => {
-  const { readFileSync } = await import('node:fs');
-  const workspaceSource = readFileSync('src/features/groupChat/GroupChatWorkspace.tsx', 'utf8');
-  assert.match(workspaceSource, /<ChatModelSelector\s+sessionId=\{groupId\}\s+includeModelGroups=\{true\}/);
-  assert.doesNotMatch(workspaceSource, /<ChatModelSelector[^>]*includeModelGroups=\{false\}/);
-});
-
-test('disabling task controls hides actions without hiding execution status or results', () => {
+test('omitting the control handler hides actions without hiding execution status or results', () => {
   for (const kind of ['agent', 'team']) {
     for (const status of ['running', 'pausing', 'paused', 'failed', 'completed']) {
       const html = renderToStaticMarkup(createElement(ExecutionCard, {
         execution: { ...execution('card', 1, status), execution_kind: kind },
         result: status === 'completed' ? { message_id: 'result' } : undefined,
-        onControlTask: () => {},
         pendingControls: status === 'paused' ? new Map([['card', 'resume']]) : undefined,
       }));
       assert.doesNotMatch(html, /data-testid="group-chat-task-action"/);
@@ -849,8 +838,7 @@ test('disabling task controls hides actions without hiding execution status or r
   }
 });
 
-test('enabled task controls render one action and exclude organization and uncontrollable cards', async () => {
-  const ExecutionCard = await loadExecutionCard(true);
+test('task controls render one action and exclude organization and uncontrollable cards', async () => {
   const { executionTaskAction, taskCounts } = await import('../node_modules/.cache/group-chat/features/groupChat/state.js');
   assert.equal(executionTaskAction('in_progress'), 'stop');
   assert.equal(executionTaskAction('running'), 'stop');
@@ -1090,10 +1078,12 @@ test('GroupChatWorkspace skips attachTeamSession, metadata fetch and polling whe
         plugin.onResolve({ filter: /\/i18n(\/index)?$/ }, () => ({ path: 'i18nMod', namespace: 'ws-mock' }));
         plugin.onResolve({ filter: /services\/webClient$/ }, () => ({ path: 'webClient', namespace: 'ws-mock' }));
         plugin.onResolve({ filter: /services\/teamAttach$/ }, () => ({ path: 'teamAttach', namespace: 'ws-mock' }));
-        plugin.onResolve({ filter: /stores\/sessionStore$/ }, () => ({ path: 'sessionStore', namespace: 'ws-mock' }));
+        plugin.onResolve({ filter: /sessionStore$/ }, () => ({ path: 'sessionStore', namespace: 'ws-mock' }));
         plugin.onResolve({ filter: /stores\/workspaceStore$/ }, () => ({ path: 'workspaceStore', namespace: 'ws-mock' }));
-        plugin.onResolve({ filter: /features\/webui$/ }, () => ({ path: 'webui', namespace: 'ws-mock' }));
-        plugin.onResolve({ filter: /features\/webui\/react\/webuiPanelIcon$/ }, () => ({ path: 'webuiIcon', namespace: 'ws-mock' }));
+        plugin.onResolve({ filter: /webui$/ }, () => ({ path: 'webui', namespace: 'ws-mock' }));
+        plugin.onResolve({ filter: /webui\/react\/webuiPanelIcon$/ }, () => ({
+          path: 'webuiIcon', namespace: 'ws-mock',
+        }));
         // Keep agentManagement/groupClient unmocked so listGroups() exercises the real RPC mapping into mocked webRequest.
         plugin.onResolve({ filter: /components\/ChatPanel\/ChatModelSelector$/ }, () => ({ path: 'stub', namespace: 'ws-mock' }));
         plugin.onResolve({ filter: /components\/ChatPanel\/MessageItem$/ }, () => ({ path: 'msgItem', namespace: 'ws-mock' }));
@@ -1103,7 +1093,7 @@ test('GroupChatWorkspace skips attachTeamSession, metadata fetch and polling whe
         plugin.onResolve({ filter: /jiuwenmate\/colleaguePortraits$/ }, () => ({ path: 'portraits', namespace: 'ws-mock' }));
         plugin.onResolve({ filter: /modelGroupAdapters$/ }, () => ({ path: 'modelAdapters', namespace: 'ws-mock' }));
         plugin.onResolve({ filter: /\.\/MemberPicker$/ }, () => ({ path: 'picker', namespace: 'ws-mock' }));
-        plugin.onResolve({ filter: /\.\/AutoReplySettings$/ }, () => ({ path: 'autoReply', namespace: 'ws-mock' }));
+        plugin.onResolve({ filter: /components\/ui$/ }, () => ({ path: 'autoReply', namespace: 'ws-mock' }));
         plugin.onResolve({ filter: /\.\/GroupFileRow$/ }, () => ({ path: 'fileRow', namespace: 'ws-mock' }));
         plugin.onResolve({ filter: /\.\/GroupMessageContent$/ }, () => ({ path: 'msgContent', namespace: 'ws-mock' }));
         plugin.onResolve({ filter: /\.\/ExecutionCard$/ }, () => ({ path: 'execCard', namespace: 'ws-mock' }));
@@ -1140,7 +1130,8 @@ test('GroupChatWorkspace skips attachTeamSession, metadata fetch and polling whe
           contents: `
             const runtimes = new Map();
             const state = {
-              availableModelGroups: [],
+              chatAvailableModels: [],
+              availableModelGroups: [{ model_group_id: 'fast', is_default: true }],
               ensureRuntime: (id) => {
                 globalThis.__wsEnsureRuntimeCalls.push(id);
                 if (!runtimes.has(id)) runtimes.set(id, { mode: 'team' });
@@ -1148,12 +1139,12 @@ test('GroupChatWorkspace skips attachTeamSession, metadata fetch and polling whe
               },
               getRuntime: (id) => runtimes.get(id),
               setMode: () => {},
-              setSelectedModelSelection: () => {},
+              setSelectedModelSelection: (id, value) => { runtimes.get(id).selectedModelSelection = value; },
               setSelectedModelName: () => {},
               initializeDefaultModel: () => {},
               getOutgoingModelParams: () => ({}),
             };
-            export const useSessionStore = { getState: () => state };
+            export const useSessionStore = Object.assign((selector) => selector(state), { getState: () => state });
           `,
         }));
         plugin.onLoad({ filter: /^workspaceStore$/, namespace: 'ws-mock' }, () => ({
@@ -1165,19 +1156,32 @@ test('GroupChatWorkspace skips attachTeamSession, metadata fetch and polling whe
         plugin.onLoad({ filter: /^webuiIcon$/, namespace: 'ws-mock' }, () => ({
           contents: 'export const webUIPluginPanelIcon = () => null;',
         }));
-        plugin.onLoad({ filter: /^stub$/, namespace: 'ws-mock' }, () => ({ contents: 'export default () => null;' }));
+        plugin.onLoad({ filter: /^stub$/, namespace: 'ws-mock' }, () => ({
+          contents: `
+            import { useSessionStore } from 'sessionStore';
+            export default ({ sessionId, includeModelGroups }) => {
+              const selection = useSessionStore.getState().getRuntime(sessionId).selectedModelSelection;
+              return includeModelGroups && selection?.type === 'model_group' ? 'Selected group: ' + selection.id : null;
+            };
+          `,
+        }));
         plugin.onLoad({ filter: /^msgItem$/, namespace: 'ws-mock' }, () => ({ contents: 'export const FileDownloadList = () => null;' }));
         plugin.onLoad({ filter: /^teamAvatar$/, namespace: 'ws-mock' }, () => ({ contents: 'export const TeamMemberAvatar = () => null;' }));
-        plugin.onLoad({ filter: /^dialog$/, namespace: 'ws-mock' }, () => ({ contents: 'export const Dialog = () => null;' }));
+        plugin.onLoad({ filter: /^dialog$/, namespace: 'ws-mock' }, () => ({
+          contents: 'export const Dialog = ({ open, children }) => open ? children : null;',
+        }));
         plugin.onLoad({ filter: /^prompt$/, namespace: 'ws-mock' }, () => ({ contents: 'export const InteractionPrompt = () => null;' }));
         plugin.onLoad({ filter: /^portraits$/, namespace: 'ws-mock' }, () => ({
           contents: 'export const colleaguePortrait = () => null; export const customAvatarHue = () => 0;',
         }));
         plugin.onLoad({ filter: /^modelAdapters$/, namespace: 'ws-mock' }, () => ({
-          contents: 'export const parseModelSelection = () => null;',
+          contents: 'export const parseModelSelection = () => null; export const selectionFromModel = () => null;',
         }));
         plugin.onLoad({ filter: /^picker$/, namespace: 'ws-mock' }, () => ({ contents: 'export const MemberPicker = () => null;' }));
-        plugin.onLoad({ filter: /^autoReply$/, namespace: 'ws-mock' }, () => ({ contents: 'export const AutoReplySettings = () => null;' }));
+        plugin.onLoad({ filter: /^autoReply$/, namespace: 'ws-mock' }, () => ({
+          resolveDir: resolve('src/components/ui'),
+          contents: "export { Switch } from './Switch/Switch'; export const Select = () => null;",
+        }));
         plugin.onLoad({ filter: /^fileRow$/, namespace: 'ws-mock' }, () => ({
           contents: 'export const GroupFilePreviewPanel = () => null; export const GroupFileRow = () => null; export const groupFileTarget = () => ({ path: "", name: "", url: "" });',
         }));
@@ -1186,12 +1190,22 @@ test('GroupChatWorkspace skips attachTeamSession, metadata fetch and polling whe
         plugin.onLoad({ filter: /^client$/, namespace: 'ws-mock' }, () => ({
           contents: `
             export const groupChatClient = {
+              removeMember: async (id, name) => {
+                globalThis.__wsRequests.push({ method: 'group.member.remove', id, name });
+              },
+              update: async (id, patch) => {
+                globalThis.__wsRequests.push({ method: "group.update", id, patch });
+                return { group_id: id, members: [], ...patch };
+              },
               get: async (groupId) => {
                 globalThis.__wsGroupGetCalls.push(groupId);
                 if (groupId === 'g-deleted' || globalThis.__wsMissingIds?.has(groupId)) {
                   throw Object.assign(new Error('group not found'), { code: 'NOT_FOUND' });
                 }
-                const members = groupId === 'g-with-team'
+                const removed = globalThis.__wsRequests.some(
+                  (r) => r.method === 'group.member.remove' && r.id === groupId,
+                );
+                const members = groupId === 'g-with-team' && !removed
                   ? [{ kind: 'agent_group', id: 'team-1', member_name: 'member-1', display_name: 'Team One' }]
                   : [];
                 return {
@@ -1284,6 +1298,18 @@ test('GroupChatWorkspace skips attachTeamSession, metadata fetch and polling whe
   assert.deepEqual(globalThis.__wsAttachCalls, [{ sessionId: 'g-valid', mode: 'team' }]);
   assert.equal(globalThis.__wsRequests.some((r) => r.method === 'session.get_metadata' && r.params.session_id === 'g-valid'), true);
 
+  assert.match(document.body.textContent, /Selected group: fast/);
+  const autoReply = document.querySelector('[data-testid="group-chat-auto-reply-enabled"]');
+  assert.equal(autoReply.getAttribute('aria-checked'), 'false');
+  await act(async () => autoReply.click());
+  assert.deepEqual(globalThis.__wsRequests.at(-1), {
+    method: 'group.update', id: 'g-valid', patch: { auto_reply: { enabled: true } },
+  });
+  assert.equal(autoReply.getAttribute('aria-checked'), 'true');
+  await act(async () => autoReply.click());
+  assert.deepEqual(globalThis.__wsRequests.at(-1).patch, { auto_reply: { enabled: false } });
+  assert.equal(autoReply.getAttribute('aria-checked'), 'false');
+
   // Reconnect on valid group triggers refresh and re-attaches after confirming the group still exists.
   await act(async () => {
     globalThis.__wsEmitState('ready');
@@ -1364,11 +1390,18 @@ test('GroupChatWorkspace skips attachTeamSession, metadata fetch and polling whe
     await Promise.resolve();
     await Promise.resolve();
   });
+  const remove = '[data-testid="group-chat-remove-member"][data-variant="member-1"]';
+  await act(async () => document.querySelector(remove).click());
+  await act(async () => document.querySelector('[data-testid="group-chat-member-remove-confirm"]').click());
+  assert.deepEqual(globalThis.__wsRequests.find((r) => r.method === 'group.member.remove'), {
+    method: 'group.member.remove', id: 'g-with-team', name: 'member-1',
+  });
+  assert.equal(document.querySelector(remove), null);
   const groupListRequests = globalThis.__wsRequests.filter((r) => r.method === 'agent_groups.list');
   assert.deepEqual(groupListRequests, [{ method: 'agent_groups.list', params: { filter: 'local' } }]);
 });
 
-test('MemberPicker loads only local agent groups and never fetches remote Hub catalog', async (t) => {
+test('MemberPicker uses local groups and supports colleagues in new and existing chats', async (t) => {
   const { build } = await import('esbuild');
   const { JSDOM } = await import('jsdom');
   const React = await import('react');
@@ -1426,7 +1459,11 @@ test('MemberPicker loads only local agent groups and never fetches remote Hub ca
           contents: 'export const colleaguePortrait = () => null;',
         }));
         plugin.onLoad({ filter: /^jmApi$/, namespace: 'mp-mock' }, () => ({
-          contents: 'export const createJiuwenMateApi = () => ({ loadColleagues: async () => [] });',
+          contents: `
+            export const createJiuwenMateApi = () => ({
+              loadColleagues: async () => [{ id: "mate", name: "Test Mate" }],
+            });
+          `,
         }));
         plugin.onLoad({ filter: /^dialog$/, namespace: 'mp-mock' }, () => ({
           contents: `
@@ -1435,7 +1472,13 @@ test('MemberPicker loads only local agent groups and never fetches remote Hub ca
           `,
         }));
         plugin.onLoad({ filter: /^groupChatClient$/, namespace: 'mp-mock' }, () => ({
-          contents: 'export const groupChatClient = {};',
+          contents: `
+            export const groupChatClient = {
+              create: async (group) => group,
+              addMember: async (id, member) => globalThis.__mpAdded.push({ id, member }),
+              get: async (group_id) => ({ group_id, members: [] }),
+            };
+          `,
         }));
       },
     }],
@@ -1447,12 +1490,17 @@ test('MemberPicker loads only local agent groups and never fetches remote Hub ca
     window: dom.window,
     document: dom.window.document,
     IS_REACT_ACT_ENVIRONMENT: true,
+    __mpAdded: [],
     __mpRequests: [],
     __mpAgentCalls: [],
   })) {
     previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   }
+  // React loads before JSDOM and uses the legacy input event path on autofocus.
+  dom.window.HTMLInputElement.prototype.attachEvent = () => {};
+  dom.window.HTMLInputElement.prototype.detachEvent = () => {};
+  let created;
   const { MemberPicker } = await import(pathToFileURL(resolve(outfile)).href);
   const root = createRoot(dom.window.document.getElementById('root'));
   t.after(async () => {
@@ -1465,11 +1513,33 @@ test('MemberPicker loads only local agent groups and never fetches remote Hub ca
   });
 
   await act(async () => {
-    root.render(React.createElement(MemberPicker, { onClose: () => {}, onSaved: () => {} }));
+    root.render(React.createElement(MemberPicker, { onClose: () => {}, onSaved: (group) => { created = group; } }));
     await Promise.resolve();
     await Promise.resolve();
   });
 
+  const tab = document.querySelector('[role="tab"][data-variant="colleague"]');
+  assert.ok(tab);
+  await act(async () => tab.click());
+  assert.match(document.querySelector('[data-testid="group-chat-candidate-list"]').textContent, /Test Mate/);
+  const click = async (id) => act(async () => document.querySelector('[data-testid="' + id + '"]').click());
+  await click('group-chat-candidate-select');
+  await click('group-chat-picker-save');
+  assert.equal(created.members[0].kind, 'colleague');
+  assert.equal(created.members[0].id, 'mate');
   assert.deepEqual(globalThis.__mpAgentCalls, [{ filter: 'mine', includeTeamCompatibility: true }]);
   assert.deepEqual(globalThis.__mpRequests, [{ method: 'agent_groups.list', params: { filter: 'local' } }]);
+
+  await act(async () => {
+    root.render(React.createElement(MemberPicker, {
+      key: 'existing', group: { group_id: 'existing', members: [] }, onClose: () => {}, onSaved: () => {},
+    }));
+  });
+  await act(async () => document.querySelector('[role="tab"][data-variant="colleague"]').click());
+  await click('group-chat-candidate-select');
+  await click('group-chat-picker-save');
+  assert.equal(globalThis.__mpAdded.length, 1);
+  assert.equal(globalThis.__mpAdded[0].id, 'existing');
+  assert.equal(globalThis.__mpAdded[0].member.kind, 'colleague');
+  assert.equal(globalThis.__mpAdded[0].member.id, 'mate');
 });

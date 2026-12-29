@@ -1611,3 +1611,176 @@ for (const scenario of [
     }
   });
 }
+
+test('worker replacement with already-recovered Team emits recovery notice instead of WORKER_EXECUTION_INTERRUPTED', async () => {
+  const previousSocket = FakeWebSocket.instance;
+  const client = new webClient.constructor();
+  const sessionId = 'team-recovered-no-false-interrupt';
+  const store = useChatStore.getState();
+  store.ensureRuntime(sessionId);
+  const errors = [];
+  const notices = [];
+  const offError = client.on('chat.error', ({ payload }) => errors.push(payload));
+  const offNotice = client.on('chat.notice', ({ payload }) => notices.push(payload));
+  try {
+    await client.connect();
+    const socket = FakeWebSocket.instance;
+    // Seed cursor on old worker instance.
+    socket.receive({
+      type: 'event',
+      event: 'chat.processing_status',
+      payload: {
+        session_id: sessionId,
+        is_processing: true,
+        runtime_event: { worker_instance: 'worker-old', sequence: 3 },
+      },
+    });
+    const pending = client.request('session.get_metadata', { session_id: sessionId });
+    await new Promise((resolve) => setImmediate(resolve));
+    const initialReq = socket.lastRequest;
+    socket.receive({
+      type: 'res',
+      id: initialReq.id,
+      ok: true,
+      payload: {
+        session_id: sessionId,
+        status: 'processing',
+        is_processing: true,
+        runtime: {
+          worker_instance: 'worker-new',
+          is_processing: true,
+          revision: 4,
+          interrupted: true,
+          history_required: true,
+          team_recovery: { state: 'running', attempts: 1 },
+        },
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    const resumeReq = socket.lastRequest;
+    assert.ok(resumeReq.params.runtime_resume);
+    socket.receive({
+      type: 'res',
+      id: resumeReq.id,
+      ok: true,
+      payload: {
+        session_id: sessionId,
+        status: 'processing',
+        is_processing: true,
+        runtime: {
+          worker_instance: 'worker-new',
+          is_processing: true,
+          revision: 4,
+          interrupted: true,
+          history_required: true,
+          team_recovery: { state: 'running', attempts: 1 },
+        },
+      },
+    });
+    await pending;
+    assert.deepEqual(errors, []);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].notice_type, 'worker_recovery');
+    assert.equal(notices[0].recovery_status, 'recovered');
+    assert.equal(notices[0].message_id, `worker-recovery-status-${sessionId}`);
+  } finally {
+    offError();
+    offNotice();
+    await client.disconnect();
+    store.removeRuntime(sessionId);
+    FakeWebSocket.instance = previousSocket;
+  }
+});
+
+test('worker replacement with failed Team recovery still emits WORKER_EXECUTION_INTERRUPTED', async () => {
+  const previousSocket = FakeWebSocket.instance;
+  const client = new webClient.constructor();
+  const sessionId = 'team-recovery-failed-reports-interrupt';
+  const store = useChatStore.getState();
+  store.ensureRuntime(sessionId);
+  const errors = [];
+  const notices = [];
+  const offError = client.on('chat.error', ({ payload }) => errors.push(payload));
+  const offNotice = client.on('chat.notice', ({ payload }) => notices.push(payload));
+  try {
+    await client.connect();
+    const socket = FakeWebSocket.instance;
+    socket.receive({
+      type: 'event',
+      event: 'chat.processing_status',
+      payload: {
+        session_id: sessionId,
+        is_processing: true,
+        runtime_event: { worker_instance: 'worker-old', sequence: 1 },
+      },
+    });
+    // Trigger cursor recovery directly via reconnect path.
+    socket.close(1006, 'worker restart');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const pending = client.resumeExecution({
+      session_id: sessionId,
+      runtime_resume: { worker_instance: 'worker-old', after: 1 },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    const req = socket.lastRequest;
+    // If reconnect didn't open yet, open a fresh client directly.
+    if (!req || req.method !== 'session.get_metadata') {
+      await client.connect();
+      const s2 = FakeWebSocket.instance;
+      const p2 = client.resumeExecution({
+        session_id: sessionId,
+        runtime_resume: { worker_instance: 'worker-old', after: 1 },
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      s2.receive({
+        type: 'res',
+        id: s2.lastRequest.id,
+        ok: true,
+        payload: {
+          session_id: sessionId,
+          status: 'idle',
+          is_processing: false,
+          runtime: {
+            worker_instance: 'worker-new',
+            is_processing: false,
+            revision: 5,
+            interrupted: true,
+            history_required: true,
+            team_recovery: { state: 'recovery_failed', attempts: 3 },
+          },
+        },
+      });
+      await p2;
+    } else {
+      socket.receive({
+        type: 'res',
+        id: req.id,
+        ok: true,
+        payload: {
+          session_id: sessionId,
+          status: 'idle',
+          is_processing: false,
+          runtime: {
+            worker_instance: 'worker-new',
+            is_processing: false,
+            revision: 5,
+            interrupted: true,
+            history_required: true,
+            team_recovery: { state: 'recovery_failed', attempts: 3 },
+          },
+        },
+      });
+      await pending;
+    }
+    assert.deepEqual(notices, []);
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].code, 'WORKER_EXECUTION_INTERRUPTED');
+    assert.equal(errors[0].message_id, `worker-recovery-status-${sessionId}`);
+  } finally {
+    offError();
+    offNotice();
+    await client.disconnect();
+    store.removeRuntime(sessionId);
+    FakeWebSocket.instance = previousSocket;
+  }
+});

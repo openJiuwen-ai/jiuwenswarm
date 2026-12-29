@@ -11,7 +11,7 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import AsyncExitStack, aclosing
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -1008,6 +1008,54 @@ class _FirstTeamRequestPreparation:
     debug: bool
     interrupt_input: Any | None = None
     error_chunks: list[AgentResponseChunk] | None = None
+
+
+@asynccontextmanager
+async def _team_storage_context():
+    """Keep spawned members and recovered checkpoints under the request tenant."""
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not is_enterprise():
+        yield
+        return
+    from openjiuwen.agent_teams.paths import (
+        reset_task_openjiuwen_home,
+        set_task_openjiuwen_home,
+    )
+
+    from jiuwenswarm.common.paths import get_workspace_root_dir
+
+    token = set_task_openjiuwen_home(get_workspace_root_dir())
+    try:
+        yield
+    finally:
+        reset_task_openjiuwen_home(token)
+
+
+def _pending_team_answer(session_id: str, params: dict) -> bool:
+    """Only the SDK can match the interrupt and consume its member-bound checkpoint."""
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not is_enterprise() or params.get("source") != "permission_interrupt":
+        return False
+    call_id = params.get("request_id")
+    if not isinstance(call_id, str) or not call_id:
+        return False
+    if not params.get("interrupt_id") or not params.get("answers"):
+        return False
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.adapter import (
+        existing_session_store,
+    )
+    from jiuwenswarm.server.runtime.team_recovery import pending_tool_cards
+
+    store = existing_session_store(session_id)
+    cards = pending_tool_cards(session_id)
+    if store is not None:
+        cards.extend(store.pending_team_cards(session_id))
+    for card in cards:
+        if card["request_id"] == call_id and card["interrupt_id"] == params["interrupt_id"]:
+            return True
+    return False
 
 
 async def _prepare_first_team_request(
@@ -5291,7 +5339,7 @@ async def process_team_message_stream(
         if state.runtime is None and isinstance(execution, TeamExecutionContext):
             state.runtime = get_current_runtime()
 
-    async with bind_design_voice_task(request, inputs):
+    async with _team_storage_context(), bind_design_voice_task(request, inputs):
         async with aclosing(_process_team_message_stream_with_design(request, inputs, deep_agent)) as stream:
             async for chunk in stream:
                 if isinstance(chunk.payload, dict) and chunk.payload.get("event_type") == "chat.processing_status":
@@ -5882,6 +5930,10 @@ async def _process_team_message_stream(
         from .interface import _is_ask_user_answer_resume
 
         allow_cold_ask_user_resume = _is_ask_user_answer_resume(request_params)
+        if is_first_request and isinstance(query, InteractiveInput) and not allow_cold_ask_user_resume:
+            allow_cold_ask_user_resume = await asyncio.to_thread(
+                _pending_team_answer, session_id, request_params,
+            )
     else:
         allow_cold_ask_user_resume = False
     if is_first_request:
@@ -7629,6 +7681,35 @@ class _TeamLeaderRoundUsage:
         )
 
 
+async def _wait_for_approval_owner(team_name: str, session_id: str, answer: Any, deadline: float) -> bool:
+    """A recovered leader can report ready before the teammate restores its interrupt."""
+    params = getattr(_TEAM_STREAM_REQUEST.get(), "params", None) or {}
+    if not await asyncio.to_thread(_pending_team_answer, session_id, params):
+        return True
+    from openjiuwen.core.runner.runner import GLOBAL_RUNNER
+
+    from jiuwenswarm.agents.harness.team.team_manager import (
+        _runner_team_runtime_manager,
+    )
+
+    pool = _runner_team_runtime_manager(GLOBAL_RUNNER).pool
+    while time.monotonic() < deadline:
+        team = await pool.get(team_name)
+        if team is None or team.current_session_id != session_id:
+            return False
+        leader = team.agent
+        if leader.owns_pending_interrupt_answer(answer):
+            return True
+        # A restored checkpoint can already match while the teammate is still
+        # RESTARTING. Dispatch only after the member has published READY.
+        for handle in leader.spawn_manager.spawned_handles.values():
+            agent = handle.agent_ref
+            if agent and agent.coordination.is_running and agent.owns_pending_interrupt_answer(answer):
+                return True
+        await asyncio.sleep(0.1)
+    return False
+
+
 async def _consume_stream_with_query(
     channel_id: str | None,
     session_id: str,
@@ -7729,6 +7810,17 @@ async def _consume_stream_with_query(
             if event.get("is_processing") is False:
                 event["npc_missing_members"] = sorted(npc_expected_speakers - npc_spoken)
         kind = event.get("event_type")
+        web_question = channel_id == "web" and kind == "chat.ask_user_question"
+        if (web_question and event.get("source") == "permission_interrupt"
+                and event.get("kind") == "skill_authorization"):
+            from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.adapter import (
+                publish_team_skill_card,
+            )
+
+            try:
+                await asyncio.to_thread(publish_team_skill_card, session_id, event)
+            except Exception:
+                logger.warning("[TeamHelpers] skill approval snapshot unavailable", exc_info=True)
         activity = kind == "chat.tool_call" or (kind == "chat.delta" and not recovery_busy)
         boundary = kind in {"chat.ask_user_question", "chat.error"}
         host_event = (
@@ -7985,12 +8077,17 @@ async def _consume_stream_with_query(
                 # frontend but the stream keeps running -- the runtime is
                 # recovered either way and may re-ask on its own.
                 resume_pending = False
-                result = await Runner.interact_agent_team(
-                    interrupt_input,
-                    team_name=team_spec.team_name,
-                    session_id=session_id,
-                    run_context=run_context,
+                ready = await _wait_for_approval_owner(
+                    team_spec.team_name, session_id, interrupt_input, resume_deadline,
                 )
+                result = None
+                if ready:
+                    result = await Runner.interact_agent_team(
+                        interrupt_input,
+                        team_name=team_spec.team_name,
+                        session_id=session_id,
+                        run_context=run_context,
+                    )
                 if not result:
                     # Busy and unavailable mean this answer was not admitted.
                     # The runtime does not re-ask, so the frontend must see a
@@ -8394,6 +8491,14 @@ async def _consume_stream_with_query(
                         )
                         continue
                     tm.pop_held_idle(session_id)
+                    _capture_idle_release = getattr(
+                        tm, "capture_idle_release_candidate", None
+                    )
+                    idle_release_candidate = (
+                        _capture_idle_release(session_id)
+                        if callable(_capture_idle_release)
+                        else None
+                    )
                     recovery_busy = False
                     if recovery_token is not None:
                         await _observe_recovery(parsed)
@@ -8467,8 +8572,46 @@ async def _consume_stream_with_query(
                         ),
                     )
                     terminal_broadcasted = True
-                    # Do not finalize here: the leader stream stays open after
-                    # idle. The open stream still owns the team.
+                    # Do not finalize the team here: the leader stream stays open
+                    # after idle and still owns the team. The round itself is
+                    # finished though (#9035): release it so the persistent
+                    # response owner parks and the versioned projection goes idle
+                    # (page shows "done") instead of staying RUNNING until the
+                    # stream eventually ends. The next input begins a fresh round,
+                    # which resumes the parked owner.
+                    from jiuwenswarm.enterprise.edition import is_enterprise
+
+                    if is_enterprise() and idle_release_candidate is not None:
+                        if callable(is_stale_idle) and is_stale_idle(
+                            session_id,
+                            idle_stream_id,
+                            idle_epoch,
+                        ):
+                            logger.info(
+                                "[TeamHelpers] idle round release skipped "
+                                "(stale activity epoch): channel_id=%s session_id=%s "
+                                "stream_id=%s idle_epoch=%s",
+                                _resolve_channel_id(channel_id),
+                                session_id,
+                                idle_stream_id,
+                                idle_epoch,
+                            )
+                            continue
+                        _release_idle_round = getattr(tm, "release_idle_round", None)
+                        if callable(_release_idle_round):
+                            try:
+                                await _release_idle_round(
+                                    session_id,
+                                    expected_request_id=idle_release_candidate,
+                                )
+                            except Exception:
+                                logger.warning(
+                                    "[TeamHelpers] idle round release failed: "
+                                    "channel_id=%s session_id=%s",
+                                    _resolve_channel_id(channel_id),
+                                    session_id,
+                                    exc_info=True,
+                                )
                     continue
                 elif (
                     is_leader

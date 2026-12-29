@@ -14,12 +14,7 @@ import { groupMemberCandidates, newMember, type GroupMemberCandidate } from './s
 
 type Candidate = GroupMemberCandidate;
 
-// Feature gate for this release: hide AI colleagues from group creation and member addition.
-// Flip back to true when re-enabling the feature.
-const SHOW_COLLEAGUE_PICKER = false;
-const CATALOG_TABS = SHOW_COLLEAGUE_PICKER
-  ? (['agent_template', 'agent_group', 'colleague'] as const)
-  : (['agent_template', 'agent_group'] as const);
+const CATALOG_TABS = ['agent_template', 'agent_group', 'colleague'] as const;
 
 export function MemberPicker({ group, onClose, onSaved }: {
   group?: GroupInfo; onClose: () => void; onSaved: (group: GroupInfo) => void;
@@ -46,15 +41,13 @@ export function MemberPicker({ group, onClose, onSaved }: {
       const results = await Promise.allSettled([
         createAgentManagementClient().listCatalog({ filter: 'mine', includeTeamCompatibility: true }),
         createAgentGroupManagementClient().listGroups({ filter: 'local' }),
-        ...(SHOW_COLLEAGUE_PICKER
-          ? [createJiuwenMateApi((method, params) => webRequest(method, params)).loadColleagues()]
-          : []),
+        createJiuwenMateApi((method, params) => webRequest(method, params)).loadColleagues(),
       ]);
       if (!active) return;
       const agents: AgentCatalogItem[] = results[0].status === 'fulfilled' ? results[0].value : [];
       const teams: AgentGroupCatalogItem[] = results[1].status === 'fulfilled' ? results[1].value : [];
       setGroups(teams);
-      const colleagues = SHOW_COLLEAGUE_PICKER && results[2]?.status === 'fulfilled' ? results[2].value : [];
+      const colleagues = results[2].status === 'fulfilled' ? results[2].value : [];
       setCandidates([
         ...groupMemberCandidates(agents, teams),
         ...colleagues.filter((item) => !item.disabled).map((item): Candidate => ({

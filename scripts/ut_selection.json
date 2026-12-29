@@ -381,7 +381,8 @@
       "tests": [
         "tests/unit_tests/common/test_rea_setup.py",
         "tests/unit_tests/extensions/test_rea_setup_extension.py",
-        "tests/unit_tests/gateway/test_rea_setup_handlers.py"
+        "tests/unit_tests/extensions/test_rea_setup_handlers.py",
+        "tests/unit_tests/extensions/test_rea_setup_handlers_job_dedupe.py"
       ]
     },
     "builtin-skill-catalog": {

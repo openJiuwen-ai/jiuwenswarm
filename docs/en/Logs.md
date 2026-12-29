@@ -100,7 +100,7 @@ The default data directory is `~/.jiuwenswarm`. If `JIUWENSWARM_DATA_DIR` is set
       └─ web_<PID>_<time>.txt
 ```
 
-`gateway/gateway.log` records JiuwenSwarm gateway activity. `gateway/agent_gateway/` holds the Gateway package's component logs. Its `full.log` aggregates records from the package's other components.
+`gateway/gateway.log` only records messages from `gateway`, `agent_gateway`, and their child loggers. Apart from channel and permission routing, `jiuwenswarm` and its child loggers (including the launcher and shared modules) default to `server/agent_server.log`. `gateway/agent_gateway/` holds the Gateway package's component logs. Its `full.log` aggregates records from the package's other components.
 
 `.jsonl` files store one structured record per line. Startup reports, thread stacks, and diagnostic snapshots help investigate startup failures, crashes, and stalls. See Section 1.5 for Worker stderr and Supervisor diagnostic snapshots.
 

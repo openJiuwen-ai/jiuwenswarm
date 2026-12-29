@@ -188,7 +188,7 @@ export function SkillEvolutionModal({
       <button
         type="button"
         data-testid="skill-evolution-modal-backdrop"
-        className="absolute inset-0 bg-black/60"
+        className="absolute inset-0 bg-backdrop-strong"
         onClick={onClose}
         aria-label={t("skills.evolution.closeAria")}
       />
@@ -332,7 +332,7 @@ export function SkillEvolutionModal({
               data-testid="skill-evolution-modal-save-button"
               className={`w-[72px] h-[28px] rounded-[16px] text-sm  ${
                 saving || !!formatError
-                  ? "bg-gray-400 text-text-muted cursor-not-allowed"
+                  ? "bg-text-disabled text-text-muted cursor-not-allowed"
                   : "bg-control-emphasis text-control-emphasis-foreground hover:bg-control-emphasis-hover-strong"
               }`}
               disabled={saving || !!formatError}

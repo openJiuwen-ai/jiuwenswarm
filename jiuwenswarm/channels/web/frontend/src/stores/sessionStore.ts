@@ -860,6 +860,11 @@ export interface SessionRuntime {
   appliedPresetMcps: string[];
   /** 是否已从后端快照恢复，或已由用户在本地明确修改。 */
   extensionsHydrated: boolean;
+  /**
+   * Existing sessions keep the MCP names restored from their own snapshot even
+   * after the current Agent template list no longer includes those names.
+   */
+  retainEnabledMcps: boolean;
   /** 本会话是否启用 swarmflow（会话级，随 chat.send 下发） */
   enableSwarmflow: boolean;
   /** 本会话 swarmflow token 上限（留空=不限） */
@@ -974,6 +979,7 @@ function createEmptyRuntime(
     enabledMcps: [],
     appliedPresetMcps: [],
     extensionsHydrated: false,
+    retainEnabledMcps: false,
     enableSwarmflow: false,
     swarmflowBudget: null,
     swarmflowBudgetCap: null,
@@ -1120,6 +1126,8 @@ interface SessionState {
     sessionId: string,
     equipment: { plugin_names?: string[]; mcp?: string[]; preset_mcp_applied?: string[] },
   ) => void;
+  /** Keep this session's restored MCP names after the live connector list changes. */
+  setRetainEnabledMcps: (sessionId: string, retain: boolean) => void;
   addTeamMember: (sessionId: string, member: TeamMember) => void;
   updateTeamMemberStatus: (sessionId: string, memberId: string, newStatus: string, timestamp?: number) => void;
   setTeamHumanShareCommands: (sessionId: string, commands: HumanShareCommand[]) => void;
@@ -2480,6 +2488,19 @@ export const useSessionStore = create<SessionState>((rawSet, get) => {
         runtimes: {
           ...state.runtimes,
           [sessionId]: next,
+        },
+      };
+    });
+  },
+
+  setRetainEnabledMcps: (sessionId, retain) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      if (runtime.retainEnabledMcps === retain) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, retainEnabledMcps: retain },
         },
       };
     });

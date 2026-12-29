@@ -5,6 +5,8 @@
 
 import type { ReactNode } from 'react';
 
+export type ApplicationMenuMode = 'personal' | 'team';
+
 export interface UnifiedMenuItem {
   readonly id: string;
   readonly source: 'builtin' | 'plugin';
@@ -21,6 +23,7 @@ export interface UnifiedMenuItem {
     readonly testId?: string;
     readonly multilineLabel?: boolean;
     readonly guideTarget?: string;
+    readonly legacyPlugin?: boolean;
     readonly onPointerDownCapture?: () => void;
     readonly onMouseEnter?: () => void;
     readonly onMouseLeave?: () => void;
@@ -31,6 +34,7 @@ export interface MenuPolicy {
   readonly maxVisible: number;
   readonly enableOverflow: boolean;
   readonly orderOverrides?: Readonly<Record<string, number>>;
+  readonly visibilityOverrides?: Readonly<Record<string, boolean>>;
 }
 
 export interface MenuLayoutResult {
@@ -78,6 +82,16 @@ function compareMenuItems(left: UnifiedMenuItem, right: UnifiedMenuItem): number
   return 0;
 }
 
+export function isHiddenByVisibilityOverride(
+  item: UnifiedMenuItem,
+  visibilityOverrides?: Readonly<Record<string, boolean>>,
+): boolean {
+  if (!visibilityOverrides) return false;
+  if (item.source !== 'builtin' || item.meta?.legacyPlugin) return false;
+  if (!Object.prototype.hasOwnProperty.call(visibilityOverrides, item.id)) return false;
+  return visibilityOverrides[item.id] === false;
+}
+
 /**
  * Merge and stably sort builtin and plugin menu items by `(order, source, id)`, then partition
  * them into visible and overflow slices according to the resolved `MenuPolicy`
@@ -88,9 +102,13 @@ export function computeMenuLayout(
   items: readonly UnifiedMenuItem[],
   policy: MenuPolicy,
 ): MenuLayoutResult {
+  const visibilityOverrides = policy.visibilityOverrides;
+  const visibleCandidates = visibilityOverrides
+    ? items.filter((item) => !isHiddenByVisibilityOverride(item, visibilityOverrides))
+    : items;
   const overrides = policy.orderOverrides;
   const effectiveItems = overrides
-    ? items.map((item) => {
+    ? visibleCandidates.map((item) => {
       if (item.source !== 'builtin') return item;
       if (!Object.prototype.hasOwnProperty.call(overrides, item.id)) return item;
       const overrideOrder = overrides[item.id];
@@ -98,7 +116,7 @@ export function computeMenuLayout(
         ? { ...item, order: overrideOrder }
         : item;
     })
-    : items;
+    : visibleCandidates;
   const sorted = [...effectiveItems].sort(compareMenuItems);
   if (!policy.enableOverflow) {
     return {

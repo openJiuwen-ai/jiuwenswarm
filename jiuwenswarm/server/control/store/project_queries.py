@@ -281,25 +281,25 @@ def resolve_cron_binding(
     }, None, None
 
 
+def _page_integer(raw: Any) -> int | None:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    if isinstance(raw, float) and raw.is_integer():
+        return int(raw)
+    if isinstance(raw, str) and raw.strip().isdecimal():
+        try:
+            return int(raw.strip())
+        except ValueError:
+            # Decimal strings may exceed Python's integer conversion limit.
+            return None
+    return None
+
+
 def _parse_page(params: dict[str, Any]) -> tuple[int | None, int]:
     """Preserve the Web handler's permissive pagination parsing."""
-    raw_limit = params.get("limit")
-    limit: int | None = None
-    if isinstance(raw_limit, int) and not isinstance(raw_limit, bool):
-        limit = raw_limit
-    elif isinstance(raw_limit, float) and raw_limit.is_integer():
-        limit = int(raw_limit)
-    elif isinstance(raw_limit, str) and raw_limit.strip().isdigit():
-        limit = int(raw_limit.strip())
-    raw_offset = params.get("offset")
-    offset = 0
-    if isinstance(raw_offset, int) and not isinstance(raw_offset, bool):
-        offset = raw_offset
-    elif isinstance(raw_offset, float) and raw_offset.is_integer():
-        offset = int(raw_offset)
-    elif isinstance(raw_offset, str) and raw_offset.strip().isdigit():
-        offset = int(raw_offset.strip())
-    return (max(1, limit) if limit is not None else None), max(0, offset)
+    limit = _page_integer(params.get("limit"))
+    offset = _page_integer(params.get("offset"))
+    return (max(1, limit) if limit is not None else None), max(0, offset or 0)
 
 
 def _last_user_message_ts(session: dict[str, Any]) -> float:

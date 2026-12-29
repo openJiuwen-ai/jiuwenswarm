@@ -946,6 +946,24 @@ class TeamsManagement:
             "runtime_available": runtime_available,
             "recovery_required": recovery_required,
         }
+        if channel_id == "web" and session_id and not params.get("message_ids"):
+            from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.adapter import (
+                pending_team_skill_cards,
+            )
+            from jiuwenswarm.server.runtime.team_recovery import pending_tool_cards
+
+            try:
+                tools = await asyncio.to_thread(pending_tool_cards, session_id)
+                if tools:
+                    payload["pending_tool_approvals"] = tools
+            except Exception:
+                logger.warning("Team tool approval snapshot unavailable", exc_info=True)
+            try:
+                cards = await asyncio.to_thread(pending_team_skill_cards, session_id)
+                if cards:
+                    payload["pending_skill_approvals"] = cards
+            except Exception:
+                logger.warning("Team skill approval snapshot unavailable", exc_info=True)
         if session_id:
             from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
             from jiuwenswarm.server.runtime.team_recovery import snapshot as recovery_snapshot

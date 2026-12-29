@@ -14,7 +14,7 @@ if importlib.util.find_spec("jiuwenswarm.common.rea_setup") is None:
         allow_module_level=True,
     )
 
-from jiuwenswarm.gateway.channel_manager.web import rea_setup_handlers
+from jiuwenswarm.extensions.rea_setup import handlers as rea_setup_handlers
 
 # Module default captured at import time, before any handler has run: the
 # boot-fresh sentinel this module pins its first-probe test to.
