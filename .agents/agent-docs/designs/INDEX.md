@@ -138,6 +138,12 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261123-1040-plugin-runtime-lifecycle](proposals/D_20261123_1040_plugin-runtime-lifecycle/design.md) | 原生插件服务注入与装备生命周期 | draft | henry hu | harness | 2026-11-23 |
 
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261228-1456-audit-jsonl-rotation](active/D_20261228_1456_audit-jsonl-rotation/design.md) | 智能审批持久审计日志的安全轮转 | in-development | nypdmax | security | 2026-12-28 |
+
 <a id="module-agent-plugin-runtime"></a>
 
 ## agent-plugin-runtime
