@@ -145,6 +145,10 @@ from jiuwenswarm.agents.harness.common.browser_defaults import (
     DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
 )
 from jiuwenswarm.server.runtime import chat_startup
+from jiuwenswarm.telemetry.enrichment.compaction_heartbeat import (
+    MODEL_HEARTBEAT_EVENT_TYPE,
+    MODEL_HEARTBEAT_STREAM_TYPE,
+)
 from jiuwenswarm.server.runtime.agent_adapter.statusline_setup_agent import (
     DEFAULT_STATUSLINE_SETUP_MAX_ITERATIONS,
     STATUSLINE_SETUP_AGENT_TYPE,
@@ -20629,8 +20633,12 @@ class JiuWenSwarmDeepAdapter:
                 # and are written before the model streams, so they must not
                 # count as the first token.
                 chunk_type_name = str(getattr(chunk, "type", "") or "")
-                internal_hold = is_todo_close_control(chunk_type_name) or is_refusal_scrub_control(
-                    chunk_type_name
+                # 压缩心跳块与 hold/drop 控制块同类：发生在模型流期间，
+                # 不得计入 first_token / t_first_out 时延指标。
+                internal_hold = (
+                    is_todo_close_control(chunk_type_name)
+                    or is_refusal_scrub_control(chunk_type_name)
+                    or chunk_type_name == MODEL_HEARTBEAT_STREAM_TYPE
                 )
                 if not first_chunk_seen and not internal_hold:
                     first_chunk_seen = True
@@ -20648,7 +20656,10 @@ class JiuWenSwarmDeepAdapter:
                     # Chunks mirrored from a child stream are captured under
                     # their own source; feeding them here would duplicate them
                     # in the parent run's "main" section.
-                    if not _is_foreign_stream_source(getattr(chunk, "payload", None)):
+                    if (
+                        not _is_foreign_stream_source(getattr(chunk, "payload", None))
+                        and chunk_type_name != MODEL_HEARTBEAT_STREAM_TYPE
+                    ):
                         _debug_logger.feed(chunk)
                     # Surface run-level terminal failures (model/task_failed,
                     # error answer) on the /debug run-end status instead of a
@@ -20735,6 +20746,20 @@ class JiuWenSwarmDeepAdapter:
                 foreign_output = False
                 if chunk_type == "llm_output":
                     foreign_output = _is_foreign_stream_source(chunk.payload)
+                if chunk_type == MODEL_HEARTBEAT_STREAM_TYPE:
+                    # 压缩作用域模型流心跳（telemetry 层 write_stream 发射）：
+                    # 转为轻量出站帧，relay 端据其重置 stall 看门狗并丢弃
+                    # （无 content → transform 返回 null，不灌 UI）。帧名不以
+                    # "chat." 开头 → interface.should_record 不命中，不落历史。
+                    # 置于 hold/scrub 决策之前：心跳不得被 todo_close_hold /
+                    # refusal_scrub 缓冲或跳过，必须实时到达 relay。
+                    yield AgentResponseChunk(
+                        request_id=rid,
+                        channel_id=cid,
+                        payload={"event_type": MODEL_HEARTBEAT_EVENT_TYPE},
+                        is_complete=False,
+                    )
+                    continue
                 if chunk_type in ("todo_close_drop", "flash_todo_hold_check") and isinstance(chunk.payload, dict):
                     ticket = chunk.payload.get("flash_drop")
                     if ticket:

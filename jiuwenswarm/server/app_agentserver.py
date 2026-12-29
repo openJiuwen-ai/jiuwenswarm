@@ -470,6 +470,20 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
 
     # ---------- 扩展系统初始化 ----------
     callback_framework = Runner.callback_framework
+    # 压缩作用域模型流心跳（best-effort）：community/dev 与 enterprise 两条启动路径
+    # 都会经过这里，不依赖 TelemetryRuntime——本地 dev / 社区版 sidecar 不启动
+    # telemetry，TelemetryRuntime.start 在该路径下不会被调用，心跳回调将永远
+    # 无法注册（E-1227-1447-e1fc 本地验证实录）。幂等注册：与 TelemetryRuntime
+    # 路径共享单例 + framework 去重，不会重复注册。失败仅告警，降级为「无心跳」。
+    from jiuwenswarm.telemetry.enrichment.compaction_heartbeat import ensure_registered
+
+    try:
+        await ensure_registered(callback_framework)
+        logger.info("[AgentServer] compaction heartbeat callbacks registered")
+    except Exception as error:
+        logger.warning(
+            "[AgentServer] compaction heartbeat callbacks registration failed: %s", error
+        )
     extension_registry = ExtensionRegistry.create_instance(
         callback_framework=callback_framework,
         config={},
