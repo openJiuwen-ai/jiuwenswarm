@@ -81,6 +81,8 @@ class Deployment:
     startup_seconds: float = 15.0
     cleanup_seconds: float = 5.0
     backing_root: str | None = None
+    max_resident_instances: int = 8
+    file_operation_timeout_seconds: float = 60.0
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,22 @@ class CommandRequest:
     cwd: str | None = None
     env: Mapping[str, str] = field(default_factory=dict)
     stdin: bytes = b""
+    timeout_seconds: float | None = None
+
+
+@dataclass(frozen=True)
+class FileOpRequest:
+    operation: Literal["read_file", "write_file", "list_dir", "search_files"]
+    path: str
+    content: bytes = b""
+    mkdir_parents: bool = True
+    mode: int | None = None
+    recursive: bool = False
+    max_depth: int | None = None
+    include_files: bool = True
+    include_dirs: bool = True
+    patterns: tuple[str, ...] = ()
+    exclude_patterns: tuple[str, ...] = ()
     timeout_seconds: float | None = None
 
 
@@ -199,6 +217,7 @@ def snapshot_deployment(config: Deployment, package_root: str) -> dict:
         raise ValueError("invalid_deployment_budget")
     for value, minimum, maximum in (
         (config.max_concurrent, 1, 256),
+        (config.max_resident_instances, 1, 256),
         (config.max_input_bytes, 0, MAX_STDIN_BYTES),
         (config.max_output_bytes, 0, 256 * 1024 * 1024),
     ):
@@ -208,7 +227,8 @@ def snapshot_deployment(config: Deployment, package_root: str) -> dict:
             raise ValueError("invalid_deployment_budget")
     startup = _bounded_seconds(config.startup_seconds)
     cleanup = _bounded_seconds(config.cleanup_seconds)
-    if startup > 300 or cleanup > 60:
+    file_op_timeout = _bounded_seconds(config.file_operation_timeout_seconds)
+    if startup > 300 or cleanup > 60 or file_op_timeout > 3600:
         raise ValueError("invalid_deployment_window")
     return {
         "runtime": runtime, "package_root": package_root,
@@ -216,8 +236,11 @@ def snapshot_deployment(config: Deployment, package_root: str) -> dict:
         "uid": resolve_posix_id(str(config.service_uid), kind="user"),
         "gid": resolve_posix_id(str(config.service_gid), kind="group"),
         "allow_host_network": config.allow_host_network,
-        "max_concurrent": config.max_concurrent, "max_input": config.max_input_bytes,
+        "max_concurrent": config.max_concurrent,
+        "max_resident_instances": config.max_resident_instances,
+        "max_input": config.max_input_bytes,
         "max_output": config.max_output_bytes, "startup": startup, "cleanup": cleanup,
+        "file_op_timeout": file_op_timeout,
         "backing_root": config.backing_root,
     }
 
@@ -702,3 +725,111 @@ def snapshot_command(command: CommandRequest, plan: Plan, max_input: int) -> dic
     if len(json.dumps(request).encode()) > MAX_HEADER_BYTES:
         raise ValueError("request_budget")
     return request
+
+
+def _is_strict_int_in_range(value: object, low: int, high: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def snapshot_file_op(op: FileOpRequest, max_input: int, max_output: int) -> dict:
+    """Validate and freeze a native in-sandbox file operation request."""
+    if not isinstance(op, FileOpRequest):
+        raise ValueError("invalid_file_op")
+    if op.operation not in ("read_file", "write_file", "list_dir", "search_files"):
+        raise ValueError("invalid_file_op")
+    if not _is_strict_int_in_range(max_input, 0, 256 * 1024 * 1024):
+        raise ValueError("invalid_file_op")
+    if not _is_strict_int_in_range(max_output, 0, 256 * 1024 * 1024):
+        raise ValueError("invalid_file_op")
+    path = absolute(op.path)
+    if op.timeout_seconds is not None:
+        _bounded_seconds(op.timeout_seconds)
+    if op.operation == "write_file":
+        if not isinstance(op.content, bytes) or len(op.content) > max_input:
+            raise ValueError("stdin_budget")
+        if not isinstance(op.mkdir_parents, bool):
+            raise ValueError("invalid_file_op")
+        if op.mode is not None and not _is_strict_int_in_range(op.mode, 0, 0o777):
+            raise ValueError("invalid_file_mode")
+        payload = {
+            "operation": "write_file",
+            "path": path,
+            "mkdir_parents": op.mkdir_parents,
+            "mode": op.mode,
+            "content_length": len(op.content),
+            "max_input_bytes": max_input,
+        }
+    elif op.operation == "read_file":
+        payload = {
+            "operation": "read_file",
+            "path": path,
+            "max_read_bytes": min(64 * 1024 * 1024, max_output),
+        }
+    elif op.operation == "list_dir":
+        if not all(isinstance(flag, bool) for flag in (op.recursive, op.include_files, op.include_dirs)):
+            raise ValueError("invalid_file_op")
+        if op.max_depth is not None and not _is_strict_int_in_range(op.max_depth, 0, 4096):
+            raise ValueError("invalid_file_op")
+        payload = {
+            "operation": "list_dir",
+            "path": path,
+            "recursive": op.recursive,
+            "max_depth": op.max_depth,
+            "include_files": op.include_files,
+            "include_dirs": op.include_dirs,
+            "max_output_bytes": max_output,
+        }
+    else:
+        if not isinstance(op.patterns, (tuple, list)) or not isinstance(op.exclude_patterns, (tuple, list)):
+            raise ValueError("invalid_file_op")
+        if len(op.patterns) > 256 or len(op.exclude_patterns) > 256:
+            raise ValueError("request_budget")
+        patterns = list(op.patterns)
+        excludes = list(op.exclude_patterns)
+        for item in (*patterns, *excludes):
+            if not isinstance(item, str) or "\x00" in item or len(item) > 4096:
+                raise ValueError("invalid_file_op")
+        payload = {
+            "operation": "search_files",
+            "path": path,
+            "patterns": patterns,
+            "exclude_patterns": excludes,
+            "max_output_bytes": max_output,
+        }
+    if len(json.dumps(payload).encode()) > MAX_HEADER_BYTES:
+        raise ValueError("request_budget")
+    return payload
+
+
+def validate_persistent_policy(policy: SandboxPolicy, plan: CompiledPlan, *, machine: str | None = None) -> None:
+    """Fail-fast validation of persistent-mode preconditions (no silent fallback)."""
+    if not plan.limits.is_empty():
+        raise ValueError(
+            "persistent mode does not support non-empty cgroup limits yet; "
+            "use lite.execution_mode=one_shot"
+        )
+    if _contains_dynamic_path_markers(policy.mounts):
+        raise ValueError(
+            "persistent mode does not support dynamic mount paths with '$' or '~'; "
+            "use lite.execution_mode=one_shot"
+        )
+    fs = policy.filesystem_policy
+    if fs is not None:
+        if fs.bind_root_entries:
+            raise ValueError(
+                "persistent mode does not support bind_root_entries; "
+                "use lite.execution_mode=one_shot"
+            )
+        if _contains_dynamic_path_markers(fs.model_dump()):
+            raise ValueError(
+                "persistent mode does not support dynamic filesystem paths with '$' or '~'; "
+                "use lite.execution_mode=one_shot"
+            )
+    raw_machine = (machine or os.uname().machine).lower() if hasattr(os, "uname") else "x86_64"
+    arch_policy = policy.syscall.arm64 if raw_machine in ("aarch64", "arm64") else policy.syscall.x86_64
+    blocked = set(arch_policy.blocked)
+    if "prctl" in blocked:
+        raise ValueError(
+            "persistent mode requires prctl (for PR_SET_DUMPABLE and worker seccomp); "
+            "use lite.execution_mode=one_shot"
+        )
