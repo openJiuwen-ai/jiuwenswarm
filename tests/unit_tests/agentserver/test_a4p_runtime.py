@@ -201,6 +201,9 @@ def test_a4p_tool_schema_exposes_only_security_critical_params() -> None:
     actions_schema = tool_card.input_params["properties"]["actions"]
     action_schema = actions_schema["items"]
     properties = action_schema["properties"]
+    assert properties["name"]["enum"] == list(a4p_tools_module.get_a4p_supported_action_names())
+    assert len(properties["name"]["enum"]) == 10
+    assert "cron_toggle_job" not in properties["name"]["enum"]
 
     for guidance in (
         "Before reading, listing, searching, writing or running Shell commands",
@@ -1163,8 +1166,9 @@ async def test_a4p_tool_rejects_enabled_cron_job(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [False, True])
 async def test_a4p_cron_authorization_success_requires_explicit_enable(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, partial: bool,
 ) -> None:
     async def _disabled_target(cron_job_id: str, **kwargs):
         return {
@@ -1179,10 +1183,11 @@ async def test_a4p_cron_authorization_success_requires_explicit_enable(
             return {
                 "requestId": "request-1",
                 "approved": True,
+                "partial": partial,
                 "intentToken": {
                     "tokenId": "token-1",
                     "subject": {"type": "agent", "id": "agent:agent-1"},
-                    "intent": {"actions": kwargs["actions"]},
+                    "intent": {"actions": kwargs["actions"][:1]},
                     "expireAt": "2099-01-01T00:00:00Z",
                 },
             }
@@ -1195,8 +1200,11 @@ async def test_a4p_cron_authorization_success_requires_explicit_enable(
     )
     monkeypatch.setattr(a4p_tools_module, "get_a4p_runtime", lambda: _Runtime())
     _activate_execution_context()
+    actions = [{"name": "bash", "params": {"command": "pwd"}}]
+    if partial:
+        actions.append({"name": "write_file", "params": {"file_path": "1.txt"}})
     result = await request_a4p_intent_authorization(
-        actions=[{"name": "bash", "params": {"command": "pwd"}}],
+        actions=actions,
         cron_job_id="disabled-job",
         _session_id="session-1",
     )
@@ -1206,6 +1214,10 @@ async def test_a4p_cron_authorization_success_requires_explicit_enable(
         {"name": "bash", "params": {"command": "pwd"}}
     ]
     assert result["cronJobEnabled"] is False
+    if partial:
+        assert result["unapprovedActions"] == actions[1:]
+        assert "nextAction" not in result
+        return
     assert result["nextAction"] == {
         "tool": "cron_toggle_job",
         "arguments": {"job_id": "disabled-job", "enabled": True},
