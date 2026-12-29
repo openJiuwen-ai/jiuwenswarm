@@ -18,7 +18,6 @@ from openjiuwen.core.common.logging import logger
 from openjiuwen.core.foundation.tool import McpServerConfig
 from openjiuwen.core.foundation.tool.mcp.tls import resolve_mcp_tls_verify
 
-from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.config import get_mcp_server_config
 from jiuwenswarm.common.external_providers import provider
 from jiuwenswarm.common.mcp_dynamic_token_patch import SSL_VERIFY_ENTRY_KEY
@@ -134,16 +133,14 @@ def resolve_node_package_runner(
 
 
 def build_remote_mcp_transport(transport: str, entry: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """Select the Core client and TLS policy from the trusted runtime profile."""
+    """Normalize the transport and default to the system trust store."""
     # HTTP is a Swarm alias, not a registered Core client type.
     transport = transport.strip().lower()
     if transport == "http":
         transport = "streamable-http"
     if entry.get("server_tls_verify") is False:
         return transport, {"server_tls_verify": False}
-    if is_agentos_runtime():
-        return transport, {"use_system_truststore": True}
-    return transport, {}
+    return transport, {"use_system_truststore": True}
 
 
 def build_mcp_server_config(

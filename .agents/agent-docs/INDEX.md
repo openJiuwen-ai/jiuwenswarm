@@ -813,7 +813,7 @@ generated: true
 | [S_01_builtin-catalog](specs/jiuwenswarm/server/runtime/skill/builtin-catalog.md) | S | 内置能力目录规约 | kdgmpw | — |
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
 | [S_01_rea-macos-hopper-configuration](specs/jiuwenswarm/common/S_01_rea-macos-hopper-configuration.md) | S | macOS Hopper 手动配置规约 | xiaotian077 | — |
-| [S_02_mcp-agentos-tls](specs/jiuwenswarm/common/S_02_mcp-agentos-tls.md) | S | AgentOS 远程 MCP 证书策略 | kdgmpw | — |
+| [S_02_mcp-agentos-tls](specs/jiuwenswarm/common/S_02_mcp-agentos-tls.md) | S | 个人版与 AgentOS 远程 MCP 证书策略 | kdgmpw | — |
 | [S_04_workspace-secrets](specs/jiuwenswarm/server/runtime/S_04_workspace-secrets.md) | S | 发布密钥与 MCP 凭据存储契约 | kdgmpw | — |
 | [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
 
@@ -1131,7 +1131,7 @@ generated: true
 | [B_20261130_1225_team-worker-interruption](bugfix/jiuwenswarm/runtime/B_20261130_1225_team-worker-interruption.md) | B | Worker 退出后 Team 运行展示与停止确认收尾 | 刘瑜 | 无独立 D：修正既有中断、停止确认与快照可用性契约，不新增自动任务重放设计。 |
 | [B_20261207_0902_swarm-request-latency](bugfix/jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 | [B_20261227_1114_mcp-http-transport](bugfix/jiuwenswarm/common/B_20261227_1114_mcp-http-transport.md) | B | 统一 MCP 的 HTTP 传输别名并记录探活证书策略 | kdgmpw | 无独立 D：根据合入后的检视结果修复远程 MCP 传输别名，沿用既有证书策略。 |
-| [S_02_mcp-agentos-tls](specs/jiuwenswarm/common/S_02_mcp-agentos-tls.md) | S | AgentOS 远程 MCP 证书策略 | kdgmpw | — |
+| [S_02_mcp-agentos-tls](specs/jiuwenswarm/common/S_02_mcp-agentos-tls.md) | S | 个人版与 AgentOS 远程 MCP 证书策略 | kdgmpw | — |
 | [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-server-control"></a>

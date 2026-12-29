@@ -91,15 +91,15 @@ def test_transport_tls_is_independent_from_token_tls(monkeypatch, transport):
         return build_mcp_server_config({**entry, **options}, server_id_scope="test")
 
     default = build()
-    assert default.params == {}
-    assert build(use_system_truststore=True).server_id == default.server_id
+    assert default.params == {"use_system_truststore": True}
+    assert build(use_system_truststore=False).server_id == default.server_id
     for value in (True, "false", 0, None):
         assert build(server_tls_verify=value).server_id == default.server_id
     insecure = build(server_tls_verify=False)
     assert insecure.params == {"server_tls_verify": False}
     assert insecure.server_id != default.server_id
     token_only = build(dynamic_token_url="https://auth.example/token", ssl_verify=False)
-    assert token_only.params == {"ssl_verify": False}
+    assert token_only.params == {"use_system_truststore": True, "ssl_verify": False}
 
 
 @pytest.mark.parametrize("profile", ["", "agentos"])
@@ -113,11 +113,11 @@ def test_http_alias_creates_streamable_client(monkeypatch, profile):
     canonical = build_mcp_server_config({**entry, "transport": "streamable-http"}, server_id_scope="test")
     assert cfg.server_id == canonical.server_id
     assert cfg.server_path == entry["url"]
-    assert cfg.use_system_truststore is (profile == "agentos")
+    assert cfg.server_tls_verify and cfg.use_system_truststore
     assert isinstance(ToolMgr._create_client(cfg), StreamableHttpClient)
 
 
-def test_agentos_tls_policy_is_runtime_only(monkeypatch):
+def test_tls_policy_is_runtime_only_and_shared_across_profiles(monkeypatch):
     entry = {"name": "demo", "transport": "sse", "url": "https://example.test/sse",
              "dynamic_token_url": "https://auth.example/token", "ssl_verify": False}
     monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
@@ -132,8 +132,8 @@ def test_agentos_tls_policy_is_runtime_only(monkeypatch):
 
     monkeypatch.delenv("JIUWENSWARM_RUNTIME_PROFILE")
     personal = build_mcp_server_config(entry, server_id_scope="test")
-    assert personal.server_id != cfg.server_id
-    assert personal.params == {"ssl_verify": False}
+    assert personal.server_id == cfg.server_id
+    assert personal.params == cfg.params
 
 
 def test_registry_carries_ssl_verify():
