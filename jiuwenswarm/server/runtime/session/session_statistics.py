@@ -58,6 +58,8 @@ def _count_session_turns(records: Iterable[dict]) -> int:
         automation = metadata.get("automation") if isinstance(metadata, dict) else None
         if record.get("subagent_id") or record.get("extension_message_id"):
             continue
+        if record.get("depth", 0) != 0 or record.get("parent_invocation_id"):
+            continue
         if record.get("message_origin") == SESSION_MESSAGE_ORIGIN or record.get("feedback_only"):
             continue
         if record.get("is_compact_summary") or record.get("mode") == "subagent":
