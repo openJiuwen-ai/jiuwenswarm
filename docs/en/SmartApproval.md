@@ -189,9 +189,11 @@ If a request exceeds the file limit or includes any excluded path, the entire ba
 
 For Web file delivery, the Reviewer receives the requested recipient scope. An omitted target or Web-only target means the current session user. Explicit alternate targets remain subject to authorization checks. A delivery request does not establish that the file was sent.
 
-The persistent audit file is separate from the standard `permissions.log`. It is append-only and does not rotate automatically. Plan for archival and cleanup if you leave it enabled. Disabling persistent audit leaves standard permission logging unchanged.
+Persistent auditing is off by default and uses a separate file from `permissions.log`. If the next complete line, including its newline, would exceed 20 MiB, the writer rotates the file before appending. It keeps up to 20 backups, from `auto_permission.jsonl.1` (newest) to `.20` (oldest). The active file and backups total at most 420 MiB. Avoid external rotation and leave the shared `.lock` file in place.
 
-On Linux, an audit file that passes the privacy checks can keep the redacted model recommendation alongside the Host decision. Both records use the same invocation ID. Other platforms and existing shared files keep the standard audit fields. The additional recommendation stays in local audit.
+On Linux, new logs and lock files are owner-only (`0600`). Backups retain the original private permissions. Only private Linux files can associate a redacted model recommendation with the Host decision using the same invocation ID. The recommendation stays in the local audit. Other platforms record only standard fields. Existing shared files receive only standard fields until rotation would be required, at which point writing stops.
+
+Oversized files, incomplete final lines, unsafe permissions and write failures trigger rate-limited warnings. Missed records are not backfilled. Approval decisions and standard permission logging are unaffected. To recover, stop all writers, check ownership and permissions on the data root and audit directory, move affected files to a separate restricted directory, then restart the writers and verify that new records appear.
 
 JSON mode constrains response syntax, not the correctness of the approval decision. An unsupported format or invalid response uses the existing manual-review fallback without retrying. The Reviewer must supply a valid outcome, reason code, and rationale. Host discards fields outside the Reviewer contract and still applies the allowed-outcome and approval checks.
 

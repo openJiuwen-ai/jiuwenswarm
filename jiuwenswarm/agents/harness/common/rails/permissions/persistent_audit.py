@@ -1,32 +1,37 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Append-only persistent audit for auto-permission decisions."""
+"""Bounded, redacted local audit for auto-permission decisions."""
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import stat
 import sys
+import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from portalocker.exceptions import LockException
 
+from jiuwenswarm.agents.harness.common.rails.permissions._audit_files import append_audit_record
 from jiuwenswarm.agents.harness.common.rails.permissions.reviewer_redaction import (
     redact_reviewable_payload_text,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import (
     ToolDecisionFacts,
 )
+from jiuwenswarm.common.utils import get_user_workspace_dir
 
 if TYPE_CHECKING:
     from jiuwenswarm.agents.harness.common.rails.permissions.auto_reviewer import ReviewerRecommendation
 
+logger = logging.getLogger(__name__)
 AUDIT_SCHEMA_VERSION = "auto_permission_audit_v1"
 AUDIT_SUBDIRECTORY = "permission_audit"
 AUDIT_FILENAME = "auto_permission.jsonl"
@@ -105,6 +110,29 @@ class PersistentAuditWriter:
         data_root: Path | str | None,
     ) -> None:
         self.data_root = Path(data_root) if data_root is not None else None
+        self._alert_lock = threading.Lock()
+        self._alerts: dict[str, float] = {}
+
+    def _report_health(self, failure: str = "") -> None:
+        """Never forward exception text, file names or local details to logging."""
+        try:
+            with self._alert_lock:
+                if failure:
+                    now = time.monotonic()
+                    if failure in self._alerts and now - self._alerts[failure] < 60:
+                        return
+                    self._alerts[failure] = now
+                elif self._alerts:
+                    self._alerts.clear()
+                else:
+                    return
+            if failure:
+                logger.warning("Persistent permission audit unavailable (%s)", failure)
+            else:
+                logger.warning("Persistent permission audit recovered")
+        except Exception:
+            # A broken logging handler must not change the approval result.
+            pass
 
     @property
     def audit_path(self) -> Path:
@@ -127,6 +155,7 @@ class PersistentAuditWriter:
     ) -> PersistentAuditWriteResult:
         """Append one sanitized audit record without changing permission outcome."""
         if self.data_root is None:
+            self._report_health("root")
             return PersistentAuditWriteResult(
                 persisted=False,
                 degraded=True,
@@ -145,28 +174,33 @@ class PersistentAuditWriter:
                 grant_reason=grant_reason,
                 extra=extra,
             )
-            audit_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(audit_path, "a", encoding="utf-8", opener=_open_audit_file) as file_obj:
-                if local_details is not None and _is_private_audit_file(file_obj.fileno()):
-                    _add_local_details(record, local_details)
-                file_obj.write(
-                    json.dumps(
-                        record,
-                        sort_keys=True,
-                        separators=(",", ":"),
-                        ensure_ascii=True,
-                    )
-                    + "\n"
-                )
-        except Exception:
+
+            def encode(fd: int) -> bytes:
+                output = record.copy()
+                if local_details is not None and _is_private_audit_file(fd):
+                    _add_local_details(output, local_details)
+                line = json.dumps(output, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+                return (line + "\n").encode("utf-8")
+
+            append_audit_record(audit_path, encode)
+        except Exception as exc:
             # Audit is observe-only. Bad values, encoders, or storage adapters
             # must never change the permission decision being observed.
+            if isinstance(exc, (LockException, TimeoutError)):
+                self._report_health("lock")
+            elif isinstance(exc, PermissionError):
+                self._report_health("permissions")
+            elif isinstance(exc, OSError):
+                self._report_health("storage")
+            else:
+                self._report_health("record")
             return PersistentAuditWriteResult(
                 persisted=False,
                 degraded=True,
                 reason="audit_write_failed",
                 path=audit_path,
             )
+        self._report_health()
         return PersistentAuditWriteResult(
             persisted=True,
             degraded=False,
@@ -197,10 +231,6 @@ class PersistentAuditWriter:
         record["schema_version"] = AUDIT_SCHEMA_VERSION
         record["timestamp"] = time.time()
         return record
-
-
-def _open_audit_file(path: str, flags: int) -> int:
-    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
 
 
 def _is_private_audit_file(fd: int) -> bool:

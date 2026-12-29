@@ -256,6 +256,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261223_2008_trusted-intent-limits](F_20261223_2008_trusted-intent-limits.md) | F | 扩大智能审批单轮可信指令窗口 | nypdmax | 无独立 D：沿用根上下文和已安装的自动审批策略，直接落实已确认的容量调整。 |
+| [F_20261228_1512_audit-jsonl-rotation](F_20261228_1512_audit-jsonl-rotation.md) | F | 智能审批持久审计日志轮转 | nypdmax | [D-20261228-1456-audit-jsonl-rotation](../designs/active/D-20261228-1456-audit-jsonl-rotation/design.md) |
 
 <a id="module-jiuwenswarm-agents-harness-common-rails-project_memory"></a>
 
@@ -421,6 +422,7 @@ generated: true
 | [F_20261213_1744_first-turn-attribution](F_20261213_1744_first-turn-attribution.md) | F | 首轮配置复用、无项目目录扫描和性能归因 | kdgmpw | 无独立 D：按用户提供的分段归因方案直接实施，延续 F_20261212_1411_first-turn-performance，保留权限、检查点和框架装配顺序。 |
 | [F_20261214_2023_normal-evaluation](F_20261214_2023_normal-evaluation.md) | F | Normal 一次性评测与并发开销优化 | kdgmpw | 无独立 D：用户明确要求在现有评测开关下实现一次性 Normal 会话，沿用已实测的优化方案。 |
 | [F_20261226_2215_agentos-mcp-truststore](F_20261226_2215_agentos-mcp-truststore.md) | F | AgentOS 使用系统信任库校验远程 MCP 服务 | kdgmpw | 无独立 D：按用户确认的方案接入 agent-core 的系统信任库能力。 |
+| [F_20261228_1512_audit-jsonl-rotation](F_20261228_1512_audit-jsonl-rotation.md) | F | 智能审批持久审计日志轮转 | nypdmax | [D-20261228-1456-audit-jsonl-rotation](../designs/active/D-20261228-1456-audit-jsonl-rotation/design.md) |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 

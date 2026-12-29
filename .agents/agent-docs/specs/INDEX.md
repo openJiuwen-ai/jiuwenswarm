@@ -130,6 +130,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_trusted-intent-limits](jiuwenswarm/agents/harness/common/rails/permissions/S_01_trusted-intent-limits.md) | S | 智能审批可信指令上限 | nypdmax | — |
+| [S_02_persistent-audit-rotation](jiuwenswarm/agents/harness/common/rails/permissions/S_02_persistent-audit-rotation.md) | S | 智能审批持久审计的轮转与隐私 | nypdmax | — |
 
 <a id="module-jiuwenswarm-agents-harness-common-recommendation"></a>
 
@@ -251,6 +252,7 @@ generated: true
 | [S_01_process-identity](jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
 | [S_01_rea-macos-hopper-configuration](jiuwenswarm/common/S_01_rea-macos-hopper-configuration.md) | S | macOS Hopper 手动配置规约 | xiaotian077 | — |
 | [S_02_mcp-agentos-tls](jiuwenswarm/common/S_02_mcp-agentos-tls.md) | S | AgentOS 远程 MCP 证书策略 | kdgmpw | — |
+| [S_02_persistent-audit-rotation](jiuwenswarm/agents/harness/common/rails/permissions/S_02_persistent-audit-rotation.md) | S | 智能审批持久审计的轮转与隐私 | nypdmax | — |
 | [S_04_workspace-secrets](jiuwenswarm/server/runtime/S_04_workspace-secrets.md) | S | 发布密钥与 MCP 凭据存储契约 | kdgmpw | — |
 | [S_06_normal-evaluation](jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
 
