@@ -1,6 +1,8 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
+import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -217,6 +219,60 @@ def test_parse_fenced_blocks_ignores_empty_json_array_fence():
 
     assert parse_fenced_blocks(content) is None
     assert may_contain_a2ui_content(content) is False
+
+
+@pytest.mark.asyncio
+async def test_concurrent_repairs_use_only_live_session_models():
+    from jiuwenswarm.server.runtime.a2ui.runtime.finalizer import A2UIResponseFinalizer
+    from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import make_a2ui_repair_call
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    router = JiuWenSwarmDeepAdapter.__new__(JiuWenSwarmDeepAdapter)
+    router._is_session_scoped_adapter = False
+    router._session_adapters = {}
+    router._active_request_model = SimpleNamespace(invoke=AsyncMock())
+    callbacks = {}
+    for sid in ("alpha", "beta", "closed"):
+        reply = VALID_A2UI_RESPONSE.replace("Valid repaired UI", sid)
+        child = SimpleNamespace(repair_model_response=AsyncMock(return_value=reply))
+        router._session_adapters[sid] = child
+        callbacks[sid] = make_a2ui_repair_call(router, sid)
+    closed = router._session_adapters.pop("closed")
+
+    async def finalize(sid):
+        return await A2UIResponseFinalizer().finalize(
+            INVALID_A2UI_RESPONSE,
+            user_query="render",
+            request_id=sid,
+            repair_call=callbacks[sid],
+        )
+
+    alpha, beta, expired = await asyncio.gather(*(finalize(sid) for sid in callbacks))
+    assert alpha == VALID_A2UI_RESPONSE.replace("Valid repaired UI", "alpha")
+    assert beta == VALID_A2UI_RESPONSE.replace("Valid repaired UI", "beta")
+    assert "<a2ui-json>" not in expired
+    closed.repair_model_response.assert_not_awaited()
+    router._active_request_model.invoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a2ui_direct_session_repair_preserves_cancellation():
+    from jiuwenswarm.server.runtime.a2ui.runtime.finalizer import A2UIResponseFinalizer
+    from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import make_a2ui_repair_call
+
+    session = SimpleNamespace(
+        _is_session_scoped_adapter=True,
+        _get_cached_session_adapter=lambda _sid: pytest.fail("already session scoped"),
+        repair_model_response=AsyncMock(side_effect=asyncio.CancelledError),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await A2UIResponseFinalizer().finalize(
+            INVALID_A2UI_RESPONSE,
+            user_query="render",
+            request_id="cancelled",
+            repair_call=make_a2ui_repair_call(session, "session"),
+        )
+    session.repair_model_response.assert_awaited_once()
 
 
 @pytest.mark.asyncio
