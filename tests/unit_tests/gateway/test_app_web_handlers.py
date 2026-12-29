@@ -3306,6 +3306,48 @@ def test_config_panel_flatten_reads_team_enable_permissions(enabled: bool, expec
     assert flat["team_0_enable_permissions"] == expected
 
 
+def test_config_panel_flatten_string_false_reads_closed() -> None:
+    """String "false" from yaml/env must flatten to a closed switch."""
+    raw = {
+        "symphony": {"retrieval": {"enabled": "false"}},
+        "modes": {
+            "team": {
+                "alpha_team": {"team_name": "alpha_team", "enable_permissions": "false"},
+                "jiuwen_team": {
+                    "enable_swarmflow": "false",
+                    "worktree": {"enabled": "false"},
+                },
+            },
+        },
+    }
+
+    symphony = _flatten_symphony_for_config_panel(raw)
+    swarmflow = config_set_handlers.flatten_swarmflow_for_config_panel(raw)
+    team = _flatten_modes_team_for_config_panel(raw)
+
+    assert symphony["skill_retrieval_enabled"] == "false"
+    assert swarmflow["swarmflow_enabled"] == "false"
+    assert swarmflow["swarmflow_worktree"] == "false"
+    assert team["team_0_enable_permissions"] == "false"
+
+
+def test_config_panel_flatten_string_true_reads_open() -> None:
+    raw = {
+        "symphony": {"retrieval": {"enabled": "true"}},
+        "modes": {
+            "team": {
+                "alpha_team": {"team_name": "alpha_team", "enable_permissions": "true"},
+            },
+        },
+    }
+
+    symphony = _flatten_symphony_for_config_panel(raw)
+    team = _flatten_modes_team_for_config_panel(raw)
+
+    assert symphony["skill_retrieval_enabled"] == "true"
+    assert team["team_0_enable_permissions"] == "true"
+
+
 def test_config_panel_flatten_reads_external_cli_agents() -> None:
     raw = {
         "modes": {
