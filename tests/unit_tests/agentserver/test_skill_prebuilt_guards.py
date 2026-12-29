@@ -12,6 +12,9 @@ from jiuwenswarm.common.paths import (
 )
 from jiuwenswarm.server.runtime.skill.skill_prebuilt import is_skill_prebuilt_tenant
 
+# 企业版启动时跳过自动安装内置技能的开关：取肯定值才跳过，未设置时照旧安装。
+_SKIP_BUILTIN_AUTO_INSTALL_ENV = "JIUWENSWARM_SKIP_BUILTIN_SKILLS_AUTO_INSTALL"
+
 
 @pytest.fixture
 def agent_runtime_env(monkeypatch: pytest.MonkeyPatch):
@@ -623,11 +626,89 @@ def test_enterprise_startup_removes_only_builtin_installations(
     )
 
 
+def test_enterprise_startup_installs_whitelist_builtins(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """企业启动时将自动安装名单内置复制进租户工作区，且不覆盖 prebuilt 同名技能。"""
+    from jiuwenswarm.server.runtime.skill import skill_manager as sm
+    from jiuwenswarm.server.runtime.skill.skill_manager import (
+        SkillManager,
+        _ENTERPRISE_BUILTIN_AUTO_INSTALL,
+        _ENTERPRISE_CREATOR_BUILTIN_SKILLS,
+        _ENTERPRISE_KNOWLEDGE_BUILTIN_SKILLS,
+        _ENTERPRISE_OFFICE_BUILTIN_SKILLS,
+    )
+
+    creator_name = next(iter(_ENTERPRISE_CREATOR_BUILTIN_SKILLS))
+    office_name = next(iter(_ENTERPRISE_OFFICE_BUILTIN_SKILLS))
+    knowledge_name = next(iter(_ENTERPRISE_KNOWLEDGE_BUILTIN_SKILLS))
+    other_auto = next(
+        name
+        for name in _ENTERPRISE_BUILTIN_AUTO_INSTALL
+        if name not in {creator_name, office_name, knowledge_name}
+    )
+    builtin_root = tmp_path / "builtin_repo"
+    for name in (
+        creator_name,
+        office_name,
+        knowledge_name,
+        other_auto,
+        "not-whitelisted",
+    ):
+        skill_dir = builtin_root / name
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: builtin copy\n---\n# {name}\n",
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(sm, "get_builtin_skills_dir", lambda: builtin_root)
+
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    workspace = tmp_path / "tenant_ws"
+    manager = SkillManager(workspace_dir=str(workspace))
+    _write_managed_skill(workspace, creator_name)
+    manager.record_skill_installation(
+        name=creator_name,
+        source_type="prebuilt",
+        origin="https://example.com/prebuilt.zip",
+        source="customer-skillhub",
+    )
+
+    # 未设置开关：保持默认的自动安装。
+    monkeypatch.delenv(_SKIP_BUILTIN_AUTO_INSTALL_ENV, raising=False)
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    reloaded = SkillManager(workspace_dir=str(workspace))
+
+    records = {
+        row["name"]: row["source_type"]
+        for row in reloaded.list_skill_installations()
+    }
+    assert records[creator_name] == "prebuilt"
+    assert records[office_name] == "builtin"
+    assert records[knowledge_name] == "builtin"
+    assert records[other_auto] == "builtin"
+    assert "not-whitelisted" not in records
+    assert (workspace / "skills" / office_name / "SKILL.md").is_file()
+    assert "builtin copy" in (
+        workspace / "skills" / office_name / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    assert "description: managed" in (
+        workspace / "skills" / creator_name / "SKILL.md"
+    ).read_text(encoding="utf-8")
+
+    payload = asyncio.run(reloaded.handle_skills_list({}))
+    by_name = {item["name"]: item for item in payload["skills"]}
+    assert by_name[office_name]["source_type"] == "builtin"
+    assert by_name[knowledge_name]["source_type"] == "builtin"
+    assert by_name[creator_name]["source_type"] == "prebuilt"
+
+
 def test_enterprise_startup_keeps_installed_whitelist_builtins(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """企业启动时不再自动安装名单内置；已装的保留，且不覆盖 prebuilt 同名技能。"""
+    """设置开关后企业启动时不再自动安装名单内置；已装的保留，且不覆盖 prebuilt 同名技能。"""
     from jiuwenswarm.server.runtime.skill import skill_manager as sm
     from jiuwenswarm.server.runtime.skill.skill_manager import (
         SkillManager,
@@ -681,6 +762,7 @@ def test_enterprise_startup_keeps_installed_whitelist_builtins(
             origin=f"builtin:{name}",
         )
 
+    monkeypatch.setenv(_SKIP_BUILTIN_AUTO_INSTALL_ENV, "1")
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
     reloaded = SkillManager(workspace_dir=str(workspace))
 
@@ -706,11 +788,98 @@ def test_enterprise_startup_keeps_installed_whitelist_builtins(
     assert by_name[creator_name]["source_type"] == "prebuilt"
 
 
-def test_enterprise_startup_does_not_copy_builtin_skills(
+def test_enterprise_startup_installs_whitelist_from_catalog_capabilities(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """真实包布局：企业版启动时不把 workswarm-builtin/references/capabilities/ 下的内置拷进工作区。"""
+    """真实包布局：内置技能在 workswarm-builtin/references/capabilities/ 下。"""
+    from jiuwenswarm.server.runtime.skill import skill_manager as sm
+    from jiuwenswarm.server.runtime.skill.skill_manager import (
+        SkillManager,
+        _BUILTIN_CATALOG_CAPABILITIES,
+        _BUILTIN_CATALOG_NAME,
+        _ENTERPRISE_BUILTIN_AUTO_INSTALL,
+        _ENTERPRISE_CREATOR_BUILTIN_SKILLS,
+        _ENTERPRISE_KNOWLEDGE_BUILTIN_SKILLS,
+        _ENTERPRISE_OFFICE_BUILTIN_SKILLS,
+    )
+
+    # 固定抽样，避免 frozenset 迭代顺序导致断言名不稳定。
+    creator_name = "skill-creator"
+    office_name = "docx-pro"
+    knowledge_name = "llm-wiki"
+    assert creator_name in _ENTERPRISE_CREATOR_BUILTIN_SKILLS
+    assert office_name in _ENTERPRISE_OFFICE_BUILTIN_SKILLS
+    assert knowledge_name in _ENTERPRISE_KNOWLEDGE_BUILTIN_SKILLS
+    caps_root = (
+        tmp_path / "builtin_repo" / _BUILTIN_CATALOG_NAME
+    ).joinpath(*_BUILTIN_CATALOG_CAPABILITIES)
+    # 写入完整自动安装名单，覆盖 sync 循环；另加非白名单对照。
+    for name in sorted(_ENTERPRISE_BUILTIN_AUTO_INSTALL | {"not-whitelisted"}):
+        skill_dir = caps_root / name
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: catalog capability\n---\n# {name}\n",
+            encoding="utf-8",
+        )
+    # 目录 Skill 本体也要有 SKILL.md，模拟真实 catalog。
+    catalog = tmp_path / "builtin_repo" / _BUILTIN_CATALOG_NAME
+    (catalog / "SKILL.md").write_text(
+        "---\nname: workswarm-builtin\ndescription: catalog\n---\n# catalog\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sm, "get_builtin_skills_dir", lambda: tmp_path / "builtin_repo")
+    # 未设置开关：保持默认的自动安装。
+    monkeypatch.delenv(_SKIP_BUILTIN_AUTO_INSTALL_ENV, raising=False)
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+
+    workspace = tmp_path / "tenant_ws"
+    manager = SkillManager(workspace_dir=str(workspace))
+
+    records = {
+        row["name"]: row["source_type"]
+        for row in manager.list_skill_installations()
+    }
+    assert records[creator_name] == "builtin"
+    assert records[office_name] == "builtin"
+    assert records[knowledge_name] == "builtin"
+    assert "not-whitelisted" not in records
+    assert _BUILTIN_CATALOG_NAME not in records
+    assert (workspace / "skills" / office_name / "SKILL.md").is_file()
+    assert "catalog capability" in (
+        workspace / "skills" / office_name / "SKILL.md"
+    ).read_text(encoding="utf-8")
+
+    payload = asyncio.run(manager.handle_skills_list({}))
+    by_name = {item["name"]: item for item in payload["skills"]}
+    assert by_name[office_name]["source_type"] == "builtin"
+    assert by_name[creator_name]["source_type"] == "builtin"
+
+
+@pytest.mark.parametrize(
+    ("switch_value", "auto_install"),
+    [
+        (None, True),
+        ("", True),
+        ("0", True),
+        ("false", True),
+        ("no", True),
+        ("off", True),
+        ("1", False),
+        ("true", False),
+        ("yes", False),
+        ("on", False),
+        ("enabled", False),
+    ],
+    ids=["unset", "empty", "0", "false", "no", "off", "1", "true", "yes", "on", "enabled"],
+)
+def test_enterprise_startup_builtin_auto_install_switch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    switch_value: str | None,
+    auto_install: bool,
+) -> None:
+    """真实包布局：开关取肯定值时启动不拷内置；未设置或其他取值与默认一致，照旧拷进工作区。"""
     from jiuwenswarm.server.runtime.skill import skill_manager as sm
     from jiuwenswarm.server.runtime.skill.skill_manager import (
         SkillManager,
@@ -720,10 +889,8 @@ def test_enterprise_startup_does_not_copy_builtin_skills(
     )
 
     # 固定抽样，避免 frozenset 迭代顺序导致断言名不稳定。
-    creator_name = "skill-creator"
-    office_name = "docx-pro"
-    knowledge_name = "llm-wiki"
-    assert {creator_name, office_name, knowledge_name} <= _ENTERPRISE_BUILTIN_AUTO_INSTALL
+    sampled = ("skill-creator", "docx-pro", "llm-wiki")
+    assert set(sampled) <= _ENTERPRISE_BUILTIN_AUTO_INSTALL
     caps_root = (
         tmp_path / "builtin_repo" / _BUILTIN_CATALOG_NAME
     ).joinpath(*_BUILTIN_CATALOG_CAPABILITIES)
@@ -742,16 +909,20 @@ def test_enterprise_startup_does_not_copy_builtin_skills(
         encoding="utf-8",
     )
     monkeypatch.setattr(sm, "get_builtin_skills_dir", lambda: tmp_path / "builtin_repo")
+    if switch_value is None:
+        monkeypatch.delenv(_SKIP_BUILTIN_AUTO_INSTALL_ENV, raising=False)
+    else:
+        monkeypatch.setenv(_SKIP_BUILTIN_AUTO_INSTALL_ENV, switch_value)
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
 
     workspace = tmp_path / "tenant_ws"
     manager = SkillManager(workspace_dir=str(workspace))
 
-    assert manager.list_skill_installations() == []
-    assert not (workspace / "skills" / creator_name).exists()
-    assert not (workspace / "skills" / office_name).exists()
-    assert not (workspace / "skills" / knowledge_name).exists()
-    assert asyncio.run(manager.handle_skills_list({}))["skills"] == []
+    assert bool(manager.list_skill_installations()) is auto_install
+    for name in sampled:
+        assert (workspace / "skills" / name).exists() is auto_install, name
+    assert not (workspace / "skills" / "not-whitelisted").exists()
+    assert bool(asyncio.run(manager.handle_skills_list({}))["skills"]) is auto_install
 
 
 def test_workspace_state_cleanup_removes_only_prebuilt(tmp_path: Path) -> None:
