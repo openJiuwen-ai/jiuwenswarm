@@ -1273,13 +1273,23 @@ def load_yaml_round_trip(config_path: Path):
     return rt.load(config_path.read_text(encoding="utf-8"))
 
 
-def dump_yaml_round_trip(config_path: Path, data: Any) -> None:
-    """ruamel 写回 config，保留注释与格式（原子写入：临时文件 + os.replace）。"""
+def serialize_yaml_round_trip(data: Any) -> str:
+    """Serialize config data with the exact ruamel formatting used on disk."""
+    import io
+
     rt = YAML()
     rt.preserve_quotes = True
     rt.default_flow_style = False
     rt.indent(mapping=2, sequence=4, offset=2)
     rt.width = 4096
+    stream = io.StringIO()
+    rt.dump(data, stream)
+    return stream.getvalue()
+
+
+def dump_yaml_round_trip(config_path: Path, data: Any) -> None:
+    """ruamel 写回 config，保留注释与格式（原子写入：临时文件 + os.replace）。"""
+    content = serialize_yaml_round_trip(data)
     tmp = config_path.with_name(f"{config_path.stem}.{uuid.uuid4().hex}.yaml.tmp")
     from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
     mode = config_path.stat().st_mode & 0o777 if is_agentos_runtime() and config_path.exists() else None
@@ -1288,7 +1298,7 @@ def dump_yaml_round_trip(config_path: Path, data: Any) -> None:
             if mode is not None:
                 # Prepared AgentOS configuration can contain private business credentials.
                 os.fchmod(f.fileno(), mode)
-            rt.dump(data, f)
+            f.write(content)
         _atomic_replace(tmp, config_path)
     except BaseException:
         try:

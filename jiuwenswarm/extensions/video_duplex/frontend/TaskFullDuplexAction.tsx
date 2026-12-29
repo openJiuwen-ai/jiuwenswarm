@@ -44,7 +44,6 @@ function parseEnabled(value: unknown): boolean {
 
 export function TaskFullDuplexAction({
   fallback,
-  onVoiceActivityChange,
   eligible,
   sessionId,
   ensureSession,
@@ -54,10 +53,6 @@ export function TaskFullDuplexAction({
   const enabled = useTaskFullDuplexEnabled();
   const { state: runtimeState, sessionId: runtimeSessionId, error } = useTaskFullDuplexRuntime();
   const state = runtimeSessionId === sessionId ? runtimeState : 'idle';
-  useEffect(() => {
-    onVoiceActivityChange?.(runtimeState !== 'idle');
-    return () => onVoiceActivityChange?.(false);
-  }, [onVoiceActivityChange, runtimeState]);
   useEffect(() => {
     let cancelled = false;
     let retryTimer: number | undefined;

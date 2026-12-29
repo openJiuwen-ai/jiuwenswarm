@@ -3178,35 +3178,6 @@
     "placeholderAgentGroupDeleted": "This Expert Team has been deleted",
     "stop": "Stop",
     "taskFullDuplexStart": "Start full-duplex voice",
-    "jiuwendive": {
-      "open": "Open jiuwendive",
-      "stop": "Stop jiuwendive voice control (Esc)",
-      "starting": "Connecting to jiuwendive",
-      "listening": "jiuwendive is listening",
-      "hearing": "Listening to you",
-      "partial": "Hearing · {{command}}",
-      "transcribing": "Transcribing command",
-      "running": "Working · {{command}}",
-      "question": "Waiting for you · {{command}}",
-      "stopping": "Stopping",
-      "errors": {
-        "setup": "Configure and enable transcription in Settings > Voice before opening jiuwendive.",
-        "microphone": "Microphone unavailable. Check your device and microphone permission.",
-        "detection": "Local speech detection was interrupted. Listening stopped. Open jiuwendive again to retry.",
-        "transcription": "Could not transcribe the command. Listening stopped. Check your transcription settings.",
-        "backlog": "Commands queued up or expired. Listening stopped. Check your screen before restarting.",
-        "tooLong": "Listening stopped because the command was too long. Restart and use shorter sentences.",
-        "offline": "jiuwendive could not start. Follow the desktop automation guide to install the Python worker dependencies and check the interpreter path.",
-        "model": "Check the vision model and credentials in ~/.config/openskydive/config.toml or the worker environment.",
-        "speechModel": "Local speech recognition could not start. Check the model files in ~/.jiuwendive/asr or JIUWENDIVE_ASR_DIR and the sherpa-onnx installation.",
-        "permissions": "Desktop control unavailable. Check screen recording, accessibility and input monitoring permissions.",
-        "blocked": "This step needs manual review. jiuwendive stopped and cancelled the remaining commands.",
-        "busy": "jiuwendive is busy. Wait for the other task to finish before trying again.",
-        "rejected": "Start jiuwendive from the main desktop window and use shorter commands.",
-        "interrupted": "Desktop control interrupted. Remaining commands were cancelled. Check the active window.",
-        "uncertain": "Could not confirm completion. Listening stopped. Check the result before retrying to avoid duplicate actions."
-      }
-    },
     "taskFullDuplexStarting": "Starting Full-duplex conversation",
     "taskFullDuplexStop": "Stop Full-duplex conversation and screen sharing",
     "modelSelector": {
@@ -9680,8 +9651,11 @@
       "cancelled": "Cancelled"
     },
     "business": {
-      "workspace_quota_expand": "Workspace expansion"
+      "workspace_quota_expand": "Workspace expansion",
+      "skill_upload": "Skill upload"
     },
+    "workspaceExpandTitle": "Workspace expansion",
+    "skillUploadTitle": "Upload skill {{name}}",
     "summary": {
       "quotaExpand": "Requested quota {{size}}"
     }

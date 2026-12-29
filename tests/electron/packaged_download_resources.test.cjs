@@ -8,7 +8,6 @@ const { createRequire } = require('node:module');
 
 const ROOT = path.resolve(__dirname, '../..');
 const DOWNLOAD_RESOURCES = ['browser_downloads.cjs', 'browser_download_bubble.cjs', 'dist/bubble.html'];
-const JIUWENDIVE_RESOURCES = ['jiuwendive.cjs', 'jiuwendive_worker.py', 'jiuwendive_hud_preload.cjs'];
 const bash = process.platform === 'win32'
   ? path.join(process.env.ProgramFiles || 'C:/Program Files', 'Git/bin/bash.exe')
   : 'bash';
@@ -16,7 +15,7 @@ const bash = process.platform === 'win32'
 for (const platform of ['windows', 'macos']) {
   const shell = platform === 'windows' ? (process.platform === 'win32' ? 'powershell.exe' : 'pwsh') : bash;
   const available = spawnSync(shell, ['--version'], { windowsHide: true }).error === undefined;
-  for (const missing of [null, ...DOWNLOAD_RESOURCES, ...JIUWENDIVE_RESOURCES]) {
+  for (const missing of [null, ...DOWNLOAD_RESOURCES]) {
     test(`${platform} assembled downloads: ${missing ? `reject missing ${missing}` : 'complete bundle loads'}`, {
       skip: !available && `${shell} is unavailable`,
     }, (t) => {
@@ -74,10 +73,9 @@ for (const platform of ['windows', 'macos']) {
       } else {
         assert.equal(result.status, 0, output);
         const requireFromBundle = createRequire(path.join(app, 'main.cjs'));
-        assert.equal(typeof requireFromBundle('./jiuwendive.cjs').registerJiuwenDive, 'function');
         assert.equal(typeof requireFromBundle('./browser_downloads.cjs').createBrowserDownloadService, 'function');
         assert.equal(typeof requireFromBundle('./browser_download_bubble.cjs').createDownloadBubbleController, 'function');
-        for (const name of [...DOWNLOAD_RESOURCES.slice(0, 2), ...JIUWENDIVE_RESOURCES]) {
+        for (const name of DOWNLOAD_RESOURCES.slice(0, 2)) {
           assert.deepEqual(fs.readFileSync(path.join(app, name)), fs.readFileSync(path.join(desktop, name)));
         }
       }

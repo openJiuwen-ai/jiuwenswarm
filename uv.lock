@@ -19,11 +19,11 @@ resolution-markers = [
 
 [manifest]
 overrides = [
-    { name = "openjiuwen", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=ad1c9e006dae8f110560a40085d0779376e9bd85" },
-    { name = "openjiuwen", extras = ["claude"], marker = "extra == 'claude'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=ad1c9e006dae8f110560a40085d0779376e9bd85" },
-    { name = "openjiuwen", extras = ["codex"], marker = "extra == 'codex'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=ad1c9e006dae8f110560a40085d0779376e9bd85" },
-    { name = "openjiuwen", extras = ["cua"], marker = "extra == 'cua'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=ad1c9e006dae8f110560a40085d0779376e9bd85" },
-    { name = "openjiuwen", extras = ["postgres", "zmq"], marker = "extra == 'distribute'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=ad1c9e006dae8f110560a40085d0779376e9bd85" },
+    { name = "openjiuwen", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=386ec4188e08914db6f901d71ebcfd879ad20ac2" },
+    { name = "openjiuwen", extras = ["claude"], marker = "extra == 'claude'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=386ec4188e08914db6f901d71ebcfd879ad20ac2" },
+    { name = "openjiuwen", extras = ["codex"], marker = "extra == 'codex'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=386ec4188e08914db6f901d71ebcfd879ad20ac2" },
+    { name = "openjiuwen", extras = ["cua"], marker = "extra == 'cua'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=386ec4188e08914db6f901d71ebcfd879ad20ac2" },
+    { name = "openjiuwen", extras = ["postgres", "zmq"], marker = "extra == 'distribute'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=386ec4188e08914db6f901d71ebcfd879ad20ac2" },
     { name = "openjiuwen-e2a", git = "https://gitcode.com/openJiuwen/agent-protocol.git?subdirectory=e2a-python-sdk&rev=3d70ab8a9c77b8fde193c2a3bed1345a8b36bf0d" },
     { name = "openjiuwen-runtime-foundation", git = "https://gitcode.com/openJiuwen/agent-runtime.git?subdirectory=foundation&rev=a359e1eacacd7de75f229040c43ddc59d006e266" },
 ]
@@ -98,7 +98,7 @@ wheels = [
 [[package]]
 name = "agent-gateway"
 version = "0.0.1"
-source = { git = "https://gitcode.com/openJiuwen/agent-gateway.git?rev=7c541de9b79e33a3bdb210d0b4a1f335f5fa5db9#7c541de9b79e33a3bdb210d0b4a1f335f5fa5db9" }
+source = { git = "https://gitcode.com/openJiuwen/agent-gateway.git?rev=acbf95e75f1c37ddfa4b2d94a9227d8783c5d455#acbf95e75f1c37ddfa4b2d94a9227d8783c5d455" }
 dependencies = [
     { name = "ag-ui-protocol" },
     { name = "aiohttp" },
@@ -139,6 +139,18 @@ dependencies = [
     { name = "websocket-client" },
     { name = "websockets" },
     { name = "wecom-aibot-sdk" },
+]
+
+[[package]]
+name = "agent-shield"
+version = "0.1.0"
+source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_shield&rev=40cc6de264246ff320e911e78f20ff7d321ee2f3#40cc6de264246ff320e911e78f20ff7d321ee2f3" }
+dependencies = [
+    { name = "pyyaml" },
+    { name = "tree-sitter" },
+    { name = "tree-sitter-bash" },
+    { name = "tree-sitter-batch" },
+    { name = "tree-sitter-pwsh" },
 ]
 
 [[package]]
@@ -4139,8 +4151,9 @@ wheels = [
 [[package]]
 name = "openjiuwen"
 version = "0.1.23"
-source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=ad1c9e006dae8f110560a40085d0779376e9bd85#ad1c9e006dae8f110560a40085d0779376e9bd85" }
+source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=386ec4188e08914db6f901d71ebcfd879ad20ac2#386ec4188e08914db6f901d71ebcfd879ad20ac2" }
 dependencies = [
+    { name = "agent-shield" },
     { name = "agentdescent" },
     { name = "aiofiles" },
     { name = "aiohttp" },
@@ -4167,7 +4180,6 @@ dependencies = [
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "oauthlib" },
     { name = "openai" },
-    { name = "openjiuwen-security" },
     { name = "openpyxl" },
     { name = "opentelemetry-instrumentation-aiohttp-client" },
     { name = "opentelemetry-instrumentation-fastapi" },
@@ -4256,7 +4268,7 @@ dependencies = [
 [[package]]
 name = "openjiuwen-security"
 version = "0.1.0"
-source = { git = "https://gitcode.com/openJiuwen/agent-security.git?rev=e6a70fbf7fd56bd9b72d400271ce34d97201389d#e6a70fbf7fd56bd9b72d400271ce34d97201389d" }
+source = { git = "https://gitcode.com/openJiuwen/agent-security.git?rev=40cc6de264246ff320e911e78f20ff7d321ee2f3#40cc6de264246ff320e911e78f20ff7d321ee2f3" }
 dependencies = [
     { name = "cryptography" },
     { name = "fastapi" },
@@ -4265,6 +4277,7 @@ dependencies = [
     { name = "pydantic" },
     { name = "python-multipart" },
     { name = "pyyaml" },
+    { name = "regex" },
     { name = "sse-starlette" },
     { name = "structlog" },
     { name = "tenacity" },
@@ -6520,7 +6533,10 @@ wheels = [
 [[package]]
 name = "security-mask"
 version = "0.1.0"
-source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=foundation%2Fsecurity-mask&rev=ea2aea1b268912b26c1a0d2761ba049e2747a894#ea2aea1b268912b26c1a0d2761ba049e2747a894" }
+source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=foundation%2Fsecurity-mask&rev=40cc6de264246ff320e911e78f20ff7d321ee2f3#40cc6de264246ff320e911e78f20ff7d321ee2f3" }
+dependencies = [
+    { name = "regex" },
+]
 
 [[package]]
 name = "setuptools"
@@ -7688,8 +7704,8 @@ requires-dist = [
     { name = "a2ui-agent-sdk", marker = "extra == 'harmony'", specifier = "==0.2.1" },
     { name = "a4p", specifier = "==0.1.0" },
     { name = "a4p", marker = "extra == 'harmony'", specifier = "==0.1.0" },
-    { name = "agent-gateway", git = "https://gitcode.com/openJiuwen/agent-gateway.git?rev=7c541de9b79e33a3bdb210d0b4a1f335f5fa5db9" },
-    { name = "agent-gateway", marker = "extra == 'harmony'", git = "https://gitcode.com/openJiuwen/agent-gateway.git?rev=7c541de9b79e33a3bdb210d0b4a1f335f5fa5db9" },
+    { name = "agent-gateway", git = "https://gitcode.com/openJiuwen/agent-gateway.git?rev=acbf95e75f1c37ddfa4b2d94a9227d8783c5d455" },
+    { name = "agent-gateway", marker = "extra == 'harmony'", git = "https://gitcode.com/openJiuwen/agent-gateway.git?rev=acbf95e75f1c37ddfa4b2d94a9227d8783c5d455" },
     { name = "aiosqlite", specifier = ">=0.22.1,<0.23" },
     { name = "aiosqlite", marker = "extra == 'harmony'", specifier = ">=0.22.1" },
     { name = "anthropic", specifier = ">=0.40.0,<1.0.0" },
@@ -7741,17 +7757,17 @@ requires-dist = [
     { name = "mutagen", marker = "extra == 'harmony'", specifier = ">=1.47.0" },
     { name = "numpy", specifier = ">=1.24.0,<3" },
     { name = "onnxruntime", specifier = ">=1.19,<2" },
-    { name = "openjiuwen", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=ad1c9e006dae8f110560a40085d0779376e9bd85" },
-    { name = "openjiuwen", marker = "extra == 'harmony'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=ad1c9e006dae8f110560a40085d0779376e9bd85" },
-    { name = "openjiuwen", extras = ["claude"], marker = "extra == 'claude'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=ad1c9e006dae8f110560a40085d0779376e9bd85" },
-    { name = "openjiuwen", extras = ["codex"], marker = "extra == 'codex'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=ad1c9e006dae8f110560a40085d0779376e9bd85" },
-    { name = "openjiuwen", extras = ["cua"], marker = "extra == 'cua'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=ad1c9e006dae8f110560a40085d0779376e9bd85" },
-    { name = "openjiuwen", extras = ["postgres", "zmq"], marker = "extra == 'distribute'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=ad1c9e006dae8f110560a40085d0779376e9bd85" },
+    { name = "openjiuwen", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=386ec4188e08914db6f901d71ebcfd879ad20ac2" },
+    { name = "openjiuwen", marker = "extra == 'harmony'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=386ec4188e08914db6f901d71ebcfd879ad20ac2" },
+    { name = "openjiuwen", extras = ["claude"], marker = "extra == 'claude'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=386ec4188e08914db6f901d71ebcfd879ad20ac2" },
+    { name = "openjiuwen", extras = ["codex"], marker = "extra == 'codex'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=386ec4188e08914db6f901d71ebcfd879ad20ac2" },
+    { name = "openjiuwen", extras = ["cua"], marker = "extra == 'cua'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=386ec4188e08914db6f901d71ebcfd879ad20ac2" },
+    { name = "openjiuwen", extras = ["postgres", "zmq"], marker = "extra == 'distribute'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=386ec4188e08914db6f901d71ebcfd879ad20ac2" },
     { name = "openjiuwen-computeruse", git = "https://gitcode.com/openJiuwen/computer-use.git?rev=c0e29a0fa0e1026934589b68564ac67c38a4c4e3" },
     { name = "openjiuwen-e2a", git = "https://gitcode.com/openJiuwen/agent-protocol.git?subdirectory=e2a-python-sdk&rev=3d70ab8a9c77b8fde193c2a3bed1345a8b36bf0d" },
     { name = "openjiuwen-e2a", marker = "extra == 'harmony'", git = "https://gitcode.com/openJiuwen/agent-protocol.git?subdirectory=e2a-python-sdk&rev=3d70ab8a9c77b8fde193c2a3bed1345a8b36bf0d" },
     { name = "openjiuwen-runtime-foundation", git = "https://gitcode.com/openJiuwen/agent-runtime.git?subdirectory=foundation&rev=a359e1eacacd7de75f229040c43ddc59d006e266" },
-    { name = "openjiuwen-security", git = "https://gitcode.com/openJiuwen/agent-security.git?rev=e6a70fbf7fd56bd9b72d400271ce34d97201389d" },
+    { name = "openjiuwen-security", git = "https://gitcode.com/openJiuwen/agent-security.git?rev=40cc6de264246ff320e911e78f20ff7d321ee2f3" },
     { name = "opentelemetry-api", specifier = ">=1.45.1,<2" },
     { name = "opentelemetry-api", marker = "extra == 'harmony'", specifier = ">=1.28.0" },
     { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.45.1,<2" },

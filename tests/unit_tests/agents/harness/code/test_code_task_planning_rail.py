@@ -629,7 +629,8 @@ async def test_code_task_planning_rail_does_not_write_cadence_to_session_checkpo
     await rail.before_model_call(ctx)
     await rail.after_invoke(ctx)
 
-    assert session_state == {}
+    # Core 可以缓存空的待办快照，但提醒计数不能写入会话检查点。
+    assert session_state == {"task_planning_todo_snapshot": {"cached": True, "snapshot": None}}
 
 
 @pytest.mark.asyncio

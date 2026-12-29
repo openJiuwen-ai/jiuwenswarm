@@ -38,20 +38,6 @@ function blobBase64(blob: Blob): Promise<string> {
   });
 }
 
-export async function transcribeTaskAudio(blob: Blob, signal?: AbortSignal): Promise<string> {
-  const audio = await blobBase64(blob);
-  signal?.throwIfAborted();
-  const response = await webRequest<TaskAsrResponse>(
-    'task.asr.transcribe',
-    { audio_base64: audio, mime_type: blob.type || 'audio/webm' },
-    { timeoutMs: 130_000, signal },
-  );
-  if (response.skipped) return '';
-  const text = response.text?.trim();
-  if (!text) throw new Error('ASR did not return any text');
-  return text;
-}
-
 export function useTaskAsr({ onTranscript, onError }: TaskAsrOptions) {
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
@@ -97,8 +83,18 @@ export function useTaskAsr({ onTranscript, onError }: TaskAsrOptions) {
     if (!blob.size || !mountedRef.current) return;
     setIsTranscribing(true);
     try {
-      const text = await transcribeTaskAudio(blob);
-      if (text && mountedRef.current) onTranscriptRef.current(text);
+      const response = await webRequest<TaskAsrResponse>(
+        'task.asr.transcribe',
+        {
+          audio_base64: await blobBase64(blob),
+          mime_type: blob.type || 'audio/webm',
+        },
+        { timeoutMs: 130_000 },
+      );
+      if (response.skipped) return;
+      const text = response.text?.trim();
+      if (!text) throw new Error('ASR did not return any text');
+      if (mountedRef.current) onTranscriptRef.current(text);
     } catch (error) {
       if (mountedRef.current) {
         onErrorRef.current(error instanceof Error ? error.message : String(error));

@@ -285,7 +285,6 @@ import { isImeCompositionKey } from './imeComposition';
 import { useTaskAsr } from '../../features/taskAsr/useTaskAsr';
 import { RecordingWaveform } from '../../features/taskAsr/RecordingWaveform';
 import { useTaskAsrEnabled } from '../../features/taskAsr/featureFlag';
-import { JiuwenDiveButton } from '../../features/jiuwendive/JiuwenDiveButton';
 import { allowsInPlaceModeSwitch } from '../../features/sessionMode/inPlaceModeSwitch';
 import { isPromptSubmitInFlight, promptWaitsForModeSwitch } from '../../features/sessionMode/modeSwitchGate';
 import { getWebTransport } from '../../utils/env';
@@ -2000,9 +1999,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onError: setSpeechError,
   });
   const taskAsrEnabled = useTaskAsrEnabled();
-  const [jiuwendiveActive, setJiuwenDiveActive] = useState(false);
-  const [duplexActive, setDuplexActive] = useState(false);
-  const jiuwendive = !enterprise && window.jiuwenDesktop?.jiuwendive;
 
   const imageInputDisabled =
     landingSubmitting ||
@@ -3489,7 +3485,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   }, [landingSubmitting, handleSubmit, showStop, onCancel]);
 
   const fullDuplexActionEligible =
-    !jiuwendiveActive &&
     !showStop &&
     !composerDisabled &&
     attachments.length === 0 &&
@@ -6211,17 +6206,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   includeModelGroups={!isDesignLanding && !switchingSingleTeamModel}
                 />}
 
-                {jiuwendive && !duplexActive && !isListening && !isTranscribing && !composerDisabled && !showStop && (
-                  <JiuwenDiveButton
-                    key={conversationId}
-                    bridge={jiuwendive}
-                    configured={taskAsrEnabled || jiuwendive.localSpeech}
-                    onActive={setJiuwenDiveActive}
-                    onError={setSpeechError}
-                  />
-                )}
-
-                {taskAsrEnabled && !jiuwendiveActive && <button
+                {taskAsrEnabled && <button
                   type="button"
                   onClick={toggleRecording}
                   disabled={composerDisabled || isTranscribing || !taskAsrSupported}
@@ -6259,7 +6244,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 {micTooltipNode}
 
                 <ApplicationPluginTaskInputActions
-                  onVoiceActivityChange={setDuplexActive}
                   eligible={fullDuplexActionEligible && (!isTeamMode || isDesignLanding)}
                   hasTextDraft={hasTextDraft}
                   sessionId={activeSessionId}

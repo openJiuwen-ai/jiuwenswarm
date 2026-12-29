@@ -67,7 +67,7 @@ for (const failure of ['exit', 'spawn', 'timeout', 'service', 'survivor']) {
       setTimeout, clearTimeout, console: { log() {}, error() {} }, process: { env: {} },
       updateShutdownReceipt: receipt, recordShutdownOutcome,
       saveSessionLastUrls: () => { saves += 1; }, saveStoredDownloads() {}, destroyTray() {},
-      abortAllBlobSaves: async () => {}, stopJiuwenDive: undefined,
+      abortAllBlobSaves: async () => {},
       app: { on: (_, callback) => { listener = callback; }, exit: code => { exitCode = code; } },
     });
     vm.runInContext(stop + '\n' + beforeQuit, context);

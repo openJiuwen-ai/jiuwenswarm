@@ -153,19 +153,9 @@ export class SileroVad {
 
   private dispatch(): void {
     if (this.busy || !this.worker || this.rejectStartup || !this.enabled) return;
-    const queued = this.queue.length;
     while (this.queue.length && performance.now() - this.queue[0].capturedAt > 500) {
       this.queue.shift();
       this.resetPending = true;
-    }
-    if (this.queue.length < queued) {
-      // Consumers matching decisions to a separate PCM buffer must invalidate it too.
-      this.onDiagnostic('qwen_vad_resync', {
-        reason: 'stale_audio',
-        dropped_chunks: queued - this.queue.length,
-        queued_count: this.queue.length,
-      });
-      if (!this.enabled || !this.worker) return;
     }
     const item = this.queue.shift();
     if (!item) return;

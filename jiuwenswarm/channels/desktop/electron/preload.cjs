@@ -19,40 +19,8 @@ const launchId = (() => {
   }
 })();
 
-// User activation also covers unrelated clicks and lasts several seconds.
-// Bind start to the actual composer button, once, in this document only.
-const voiceControl = !frontendOnly && typeof process !== 'undefined' && process.isMainFrame &&
-  ['darwin', 'win32'].includes(process.platform) &&
-  /^\/(?:(?:chat|groups)(?:\/[^/]+)?|design\/[^/]+(?:\/[^/]+)?)?\/?$/.test(location.pathname);
-let startGesture = false;
-if (voiceControl) {
-  window.addEventListener('click', event => {
-    startGesture = event.isTrusted && event.composedPath().some(node =>
-      node instanceof HTMLButtonElement && node.matches('button[data-testid="chat-panel-input-jiuwendive"][aria-pressed="false"]'));
-    if (startGesture) setTimeout(() => { startGesture = false; }, 0);
-  }, true);
-}
-
 const desktopApi = Object.freeze({
   isElectron: true,
-  jiuwendive: voiceControl ? Object.freeze({
-    localSpeech: Boolean(process.env?.JIUWENDIVE_ASR_DIR || process.argv?.includes('--jiuwendive-local-speech')),
-    start: id => {
-      if (!startGesture || !navigator.userActivation.isActive) return Promise.resolve('rejected');
-      startGesture = false;
-      return invoke('desktop:jiuwendive:start', id);
-    },
-    pause: id => invoke('desktop:jiuwendive:pause', id),
-    audio: (id, pcm, final) => invoke('desktop:jiuwendive:audio', id, pcm, final),
-    run: (id, text, stopOnly) => invoke('desktop:jiuwendive:run', id, text, stopOnly),
-    status: (id, state, detail) => ipcRenderer.send('desktop:jiuwendive:status', id, state, detail),
-    stop: id => invoke('desktop:jiuwendive:stop', id),
-    onInterrupted: callback => {
-      const listener = (_event, id) => callback(id);
-      ipcRenderer.on('desktop:jiuwendive:interrupted', listener);
-      return () => ipcRenderer.removeListener('desktop:jiuwendive:interrupted', listener);
-    },
-  }) : undefined,
   presentation: Object.freeze({
     open: config => invoke('desktop:presentation:open', config),
     update: (key, payload) => invoke('desktop:presentation:update', key, payload),

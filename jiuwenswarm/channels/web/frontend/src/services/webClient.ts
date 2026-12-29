@@ -111,9 +111,7 @@ function logDevWsTraffic(entry: DevWsLogEntry): void {
     else if (typeof data.event === 'string' && data.event.startsWith('webui.')) {
       entry = { ...entry, data: { type: data.type, event: data.event } };
     }
-    else if (data.method === 'webui.dispatch' || data.method === 'task.asr.transcribe') {
-      entry = { ...entry, data: { type: data.type, id: data.id, method: data.method } };
-    }
+    else if (data.method === 'webui.dispatch') entry = { ...entry, data: { type: data.type, id: data.id, method: data.method } };
     else if ('request_context' in data) {
       const { request_context: _context, ...safe } = data;
       entry = { ...entry, data: safe };
@@ -451,9 +449,7 @@ class WebClient {
           onAbort();
           return;
         }
-        const signal = options.signal;
-        signal.addEventListener('abort', onAbort, { once: true });
-        pending.settled.add(() => signal.removeEventListener('abort', onAbort));
+        options.signal.addEventListener('abort', onAbort, { once: true });
       }
 
       logDevWsTraffic({

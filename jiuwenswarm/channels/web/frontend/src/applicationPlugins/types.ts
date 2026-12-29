@@ -31,7 +31,6 @@ export interface ApplicationPluginSettingsProps {
 
 export interface ApplicationPluginTaskInputActionProps {
   fallback: ReactNode;
-  onVoiceActivityChange?: (active: boolean) => void;
   eligible: boolean;
   hasTextDraft?: boolean;
   sessionId: string | null;
