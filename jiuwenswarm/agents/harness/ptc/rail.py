@@ -40,6 +40,7 @@ from jiuwenswarm.agents.harness.common.prompt.priority_registry import (
 from jiuwenswarm.agents.harness.ptc.config import PTCConfig, load_ptc_config
 from jiuwenswarm.agents.harness.ptc.declarations import (
     PTC_ENTRY_TOOLS,
+    PTC_OUTER_DIRECT_TOOLS,
     PTCToolPartition,
     PTCTypeDeclarationGenerator,
     is_outer_direct_tool,
@@ -125,6 +126,13 @@ class PTCRail(DeepAgentRail):
     def _expose_outer_tools(agent: Any) -> None:
         """Keep registered outer-only tools directly visible on this PTC agent."""
         manager = getattr(agent, "ability_manager", None)
+        # The memory plugin and dynamic capability providers register tools
+        # after before_invoke. Extend this manager's registration-time policy
+        # before those callbacks so the bundled ProgressiveToolRail never
+        # observes a transient deferred registration for an outer-only tool.
+        direct_names = getattr(manager, "_direct_tool_names", None)
+        if isinstance(direct_names, set):
+            direct_names.update(PTC_OUTER_DIRECT_TOOLS)
         # openjiuwen restores stateless cards from a per-manager exposure cache
         # on get/list. Keep that cache in sync without changing other agents'
         # policies for the shared card.

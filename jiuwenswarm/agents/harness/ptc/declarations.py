@@ -6,7 +6,7 @@ Implements Section 5.11.1 of D-20261202-1105-ptc-mode:
 - Class A (outer direct tools kept top-level, excluded from JS `tools.*` & `ALL_TOOLS`):
   PTC entry tools (`run_code`, `wait_code`), user interaction & delivery
   (`ask_user`, `send_file_to_user`, client tools, Plan transition tools),
-  subagent & delegation family, and multimodal tool family.
+  subagent & delegation family, multimodal tools, and selected memory tools.
 - Class B (high-frequency `DIRECT` tools embedded as TS signatures in `run_code.description`):
   Selected tools intersected with active `AbilityManager` registrations.
 - Class C (deferred / long-tail tools discovered via `ALL_TOOLS` + `tools.tool_search`
@@ -73,12 +73,24 @@ PTC_CODING_MEMORY_TOOLS: frozenset[str] = frozenset(
     }
 )
 
+PTC_AGENT_MEMORY_TOOLS: frozenset[str] = frozenset(
+    {
+        "agent_memory_conclude",
+        "agent_memory_search",
+        "agent_memory_read_md_file",
+        "agent_memory_edit_md_file",
+        "agent_memory_delete_md_file",
+        "agent_memory_continuity_task",
+    }
+)
+
 PTC_OUTER_DIRECT_TOOLS: frozenset[str] = (
     PTC_ENTRY_TOOLS
     | PTC_USER_INTERACTION_TOOLS
     | PTC_SUBAGENT_DELEGATION_TOOLS
     | PTC_MULTIMODAL_TOOLS
     | PTC_CODING_MEMORY_TOOLS
+    | PTC_AGENT_MEMORY_TOOLS
 )
 
 # Script-direct tools ordered for deterministic output.
@@ -453,6 +465,7 @@ class PTCTypeDeclarationGenerator:
 
 
 __all__ = [
+    "PTC_AGENT_MEMORY_TOOLS",
     "PTC_ENTRY_TOOLS",
     "PTC_HIGH_FREQ_DIRECT_SET",
     "PTC_HIGH_FREQ_DIRECT_TOOLS",
