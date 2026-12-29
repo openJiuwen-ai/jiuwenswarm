@@ -322,6 +322,8 @@ cp "$DESKTOP_DIR/browser_download_bubble.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/share_image_export.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/display_media_picker.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/media_device_permissions.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/jiuwendive.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/jiuwendive_hud_preload.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/preload.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/application_presentation.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/application_presentation_children.cjs" "$APP_DIR/"
@@ -408,7 +410,7 @@ fi
 
 REQUIRED_FILES=(main.cjs ptc_runtime.cjs update_shutdown.cjs cdp_port.cjs logging_dir.cjs preload.cjs application_presentation.cjs application_presentation_children.cjs application_transition.cjs presentation_preload.cjs browser_panels.cjs
     app_market_windows.cjs app_market_resources.cjs share_image_export.cjs display_media_picker.cjs target_mcp_wrapper.cjs
-    media_device_permissions.cjs browser_downloads.cjs browser_download_bubble.cjs dist/bubble.html
+    media_device_permissions.cjs jiuwendive.cjs jiuwendive_hud_preload.cjs browser_downloads.cjs browser_download_bubble.cjs dist/bubble.html
     macos_update.cjs install_macos_update.sh package.json dist/index.html
     node_modules/@playwright/mcp/package.json node_modules/@playwright/mcp/cli.js)
 for required in "${REQUIRED_FILES[@]}"; do
