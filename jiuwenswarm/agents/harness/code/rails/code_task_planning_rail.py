@@ -95,6 +95,16 @@ class CodeTaskPlanningRail(TaskPlanningRail):
         avoiding a follow-up removal delta.
         """
 
+        # 中断处理直接调用 cancel_pending，绕过 after_tool_call 的快照失效通知。
+        session_id = self._session_id(ctx)
+        if session_id and self._find_todo_tool() is not None:
+            snapshot = self._todo_snapshots.get(session_id)
+            if session_id not in self._todo_snapshots:
+                snapshot = self._read_persisted_snapshot(ctx.session)
+            if isinstance(snapshot, dict) and any(
+                item.get("status") in ("pending", "in_progress") for item in snapshot.get("todos", [])
+            ):
+                self._mark_todo_snapshot_dirty(ctx.session, session_id)
         await self._publish_todo_snapshot(ctx)
         await self._switch_model_if_needed(ctx)
         if not self.enable_task_reminders:

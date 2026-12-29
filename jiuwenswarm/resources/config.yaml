@@ -136,6 +136,30 @@ symphony:
 # 启用 jiuwen 不跳过此任务；它仍写旧主题文件，与新文档记忆的 sync_turn 独立。
 auto_memory_enabled: false
 
+# Web 出站展示脱敏，不修改模型上下文或历史原文。默认关闭。
+# 企业管理端下发配置优先，否则只读共享 config.yaml。无引号密码建议单独成行。
+sensitive_mask:
+  enabled: false
+  # 可选，省略时沿用内置密码规则；自定义列表替换内置规则，[] 只关闭上下文脱敏。
+  # 关键词与分隔符按字面量匹配，不是正则。每条规则独立配对。
+  context_rules:
+    - title: 密码
+      keywords: [password, passsword, passwd, pwd, passphrase, 密码, 口令]
+      separators: [":", "：", "=", "是", "为", "is"]
+  rules:
+    - title: 手机号
+      pattern: '(?<!\d)(?:\+?86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}(?!\d)'
+    - title: 身份证号
+      pattern: '(?<!\d)\d{17}[\dXx](?!\d)'
+    - title: 邮箱
+      pattern: '[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}'
+    - title: API Key
+      pattern: '(?<![A-Za-z0-9])(?:sk|rk|pk|ak)-[A-Za-z0-9]{8,}'
+    - title: Token
+      pattern: 'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'
+    - title: URL 密码
+      pattern: '(?<=://)[^@/\s]+:[^@/\s]+(?=@)'
+
 # 日志配置。修改后重启服务。文件级别按 files > 服务 level > 全局 level 解析。
 # 每个服务都可以设置 dir、level、max_bytes 和 backup_count。共写文件使用落盘目录所属服务的配置。
 # Runtime SDK 的 runtime.log 由各自的 gateway、server、worker 段配置。
