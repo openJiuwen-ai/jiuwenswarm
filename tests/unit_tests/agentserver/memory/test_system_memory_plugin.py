@@ -120,6 +120,82 @@ async def test_turn_recall_prompt_capture_and_uninstall(mounted):
 
 
 @pytest.mark.asyncio
+async def test_ptc_memory_switch_controls_outer_tools(mounted, monkeypatch):
+    from openjiuwen.core.foundation.tool import ToolExposure
+    from openjiuwen.core.runner import Runner
+    from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
+    from jiuwenswarm.agents.harness.ptc.bridge import PTCSubCallBridge
+    from jiuwenswarm.agents.harness.ptc.rail import PTCRail
+    from jiuwenswarm.agents.harness.ptc.runtime.base import PTCSubCallError
+
+    names = {
+        "agent_memory_conclude",
+        "agent_memory_search",
+        "agent_memory_read_md_file",
+        "agent_memory_edit_md_file",
+        "agent_memory_delete_md_file",
+        "agent_memory_continuity_task",
+    }
+    env = mounted
+    env.request.params = {"mode": "ptc"}
+    env.provider.get_tool_schemas = lambda: [
+        {"name": name, "parameters": {"type": "object", "properties": {}}}
+        for name in sorted(names)
+    ]
+    enabled = False
+    monkeypatch.setattr(plugin, "session_memory_enabled", lambda *_: enabled)
+    manager = env.agent.ability_manager
+    manager.set_tool_exposure_policy(True)
+    agent = SimpleNamespace(ability_manager=manager)
+    ctx = SimpleNamespace(agent=agent, session=None, inputs=SimpleNamespace(tools=[]))
+    rail = PTCRail()
+    async with memory.bind_memory_request(env.request, env.adapter):
+        await env.bus.trigger(Event("turn.start", TurnStartInput("turn-1", "hello")), env.session)
+        await rail.before_invoke(ctx)
+        await rail.before_model_call(ctx)
+        assert not names.intersection(tool.name for tool in ctx.inputs.tools)
+        assert all(manager.get(name) is None for name in names)
+
+        enabled = True
+        await env.bus.trigger(Event("turn.start", TurnStartInput("turn-2", "remember apples")), env.session)
+        # The bundled ProgressiveToolRail runs before PTCRail.before_model_call.
+        # Newly registered memory tools must already be direct at this point.
+        assert all(manager.get(name).exposure == ToolExposure.DIRECT for name in names)
+        assert not names.intersection(
+            doc.tool_info.name for doc in ProgressiveToolRail(config=None)._list_registered_deferred_tool_documents(agent)
+        )
+        ctx.inputs.tools = []
+        await rail.before_model_call(ctx)
+        assert names <= {tool.name for tool in ctx.inputs.tools}
+        assert all(manager.get(name).exposure == ToolExposure.DIRECT for name in names)
+        assert not names.intersection(rail.frozen_partition.all_script_tool_names)
+        assert not names.intersection(
+            doc.tool_info.name for doc in ProgressiveToolRail(config=None)._list_registered_deferred_tool_documents(agent)
+        )
+
+        async def execute(name, args):
+            pytest.fail("Outer memory tools must not be dispatched from PTC scripts")
+
+        bridge = PTCSubCallBridge(
+            run_id="test", description="test", parent_tool_call_id="test",
+            allowed_tool_names=rail.frozen_partition.all_script_tool_names, executor=execute,
+        )
+        for name in sorted(names):
+            tool = Runner.resource_mgr.get_tool(manager.get(name).id)
+            assert await tool.invoke({}) == {"items": []}
+            assert env.provider.handle_tool_call.await_args.args[0] == name
+            with pytest.raises(PTCSubCallError, match="not callable inside PTC scripts"):
+                await bridge.invoke_tool("tool_call", {"name": name, "args": {}})
+
+        enabled = False
+        await env.bus.trigger(Event("turn.start", TurnStartInput("turn-3", "hello")), env.session)
+        ctx.inputs.tools = []
+        await rail.before_model_call(ctx)
+        assert not names.intersection(tool.name for tool in ctx.inputs.tools)
+        assert all(manager.get(name) is None for name in names)
+
+
+@pytest.mark.asyncio
 async def test_code_tools_keep_host_project_and_routing_identity(mounted):
     env = mounted
     env.host.profile = "code"
@@ -280,7 +356,7 @@ async def test_real_deep_agent_invoke_emits_memory_events(mounted, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("profile", ["work", "code", "team"])
+@pytest.mark.parametrize("profile", ["work", "code", "team", "ptc"])
 async def test_native_harness_delivers_memory_prompt_and_tools_to_model(mounted, tmp_path, monkeypatch, profile):
     from openjiuwen.core.foundation.llm import AssistantMessage, Model, ModelClientConfig, ModelRequestConfig
     from openjiuwen.core.runner import Runner
@@ -288,11 +364,12 @@ async def test_native_harness_delivers_memory_prompt_and_tools_to_model(mounted,
     from openjiuwen.core.single_agent import agent_runtime
 
     env = mounted
-    seen, tools = [], []
+    seen, tools, top_level_names = [], [], []
 
     async def answer(self, messages, **kwargs):
         seen.append("\n".join(str(message.content) for message in messages))
         tools.append(str(kwargs.get("tools")))
+        top_level_names.append({tool.name for tool in (kwargs.get("tools") or [])})
         return AssistantMessage(content="A deterministic answer.")
 
     monkeypatch.setattr(Model, "invoke", answer)
@@ -304,8 +381,19 @@ async def test_native_harness_delivers_memory_prompt_and_tools_to_model(mounted,
     agent = create_deep_agent(
         model=model, workspace=str(tmp_path), auto_create_workspace=False,
         enable_task_loop=False, add_general_purpose_agent=False, enable_read_image_multimodal=False,
+        progressive_tool_enabled=profile == "ptc",
     )
-    env.host.instance, env.host.profile = agent, profile
+    env.host.instance, env.host.profile = agent, "work" if profile == "ptc" else profile
+    if profile == "ptc":
+        from jiuwenswarm.agents.harness.ptc.declarations import PTC_AGENT_MEMORY_TOOLS
+        from jiuwenswarm.agents.harness.ptc.rail import PTCRail
+
+        env.request.params = {"mode": "ptc"}
+        env.provider.get_tool_schemas = lambda: [
+            {"name": name, "parameters": {"type": "object", "properties": {}}}
+            for name in sorted(PTC_AGENT_MEMORY_TOOLS)
+        ]
+        await agent.register_rail(PTCRail())
     monkeypatch.setattr(agent_runtime, "get_agent_runtime", lambda: SimpleNamespace(get=lambda *a, **k: agent))
     previous = Runner.get_extension_bus()
     Runner.set_extension_bus(env.bus)
@@ -316,6 +404,13 @@ async def test_native_harness_delivers_memory_prompt_and_tools_to_model(mounted,
         assert result["output"] == "A deterministic answer."
         assert any("likes apples" in content for content in seen), seen
         assert any("agent_memory_search" in value for value in tools), tools
+        if profile == "ptc":
+            assert any(PTC_AGENT_MEMORY_TOOLS | {"run_code", "wait_code"} <= names for names in top_level_names)
+            from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
+            assert not PTC_AGENT_MEMORY_TOOLS.intersection(
+                doc.tool_info.name
+                for doc in ProgressiveToolRail(config=None)._list_registered_deferred_tool_documents(agent)
+            )
         env.provider.prefetch.assert_awaited_once()
         env.provider.sync_turn.assert_awaited_once()
     finally:

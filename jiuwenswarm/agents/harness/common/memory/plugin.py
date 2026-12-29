@@ -27,7 +27,7 @@ from jiuwenswarm.runtime.request import resolve_agent_request_mode
 def supported_memory_session(params: dict[str, Any]) -> bool:
     mode = resolve_request_mode(params, resolve_agent_request_mode)
     return (
-        mode.manager_mode in {"agent", "code"}
+        mode.manager_mode in {"agent", "code", "ptc"}
         and not mode.is_team
         and not params.get("team")
         and params.get("sub_mode") != "team"
