@@ -1,3 +1,15 @@
+---
+title: Release 团队配额修复引用
+author: null
+author_note: 历史作者待确认；缺少原 owner 和可靠创建署名
+id: team-quota-release
+type: B
+modules: []
+files: []
+designs: null
+design_note: 历史设计关联待核实，不等同于没有关联设计
+---
+
 # Release 团队配额修复引用
 
 主记录：agent-gateway 仓 `.agents/agent-docs/bugfix/enterprise/B_20261225_1743_team-quota-int32max.md`。
