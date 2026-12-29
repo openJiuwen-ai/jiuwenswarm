@@ -123,3 +123,27 @@ def test_invalid_path(tmp_path: Path, path: str) -> None:
 if swarm_install_systemd_unit local "$service" base runtime; then exit 1; fi
 [[ ! -e "$trace" ]]
 """)
+
+
+@pytest.mark.parametrize("slot", [False, True])
+def test_web_repeated_up_skips_running_service(tmp_path: Path, slot: bool) -> None:
+    setup = "" if slot else "unset SWARM_UNIT_INSTALL_PATH\n"
+    run(tmp_path, setup + r"""
+JIUWENSWARM_INSTANCE_NAME=0
+DEPLOY_VARS=("")
+web_resolve_host() { echo localhost; }
+web_has_systemd() { return 0; }
+gateway_check_jiuwenswarm_home() { return 0; }
+exec_on_host() {
+    [[ "$2" == "systemctl is-active --quiet jiuwenswarm-web" && -f "$target/active" ]]
+}
+web_start_systemd() {
+    echo start >> "$trace"
+    touch "$target/active"
+}
+web_deploy_process
+web_deploy_process
+rm "$target/active"
+web_deploy_process
+""", "web")
+    assert (tmp_path / "trace").read_text().splitlines() == ["start", "start"]
