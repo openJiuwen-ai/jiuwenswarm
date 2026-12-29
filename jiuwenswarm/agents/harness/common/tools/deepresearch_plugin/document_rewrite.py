@@ -515,8 +515,24 @@ def _load_final_result_snapshot(
 
 def _load_final_result_citations(report_path: Path, provenance: dict, root: Path) -> list[dict]:
     snapshot = _load_final_result_snapshot(report_path, provenance, root)
-    citation_messages = snapshot.get("citation_messages") if isinstance(snapshot, dict) else None
-    citations = citation_messages.get("data") if isinstance(citation_messages, dict) else None
+    if not isinstance(snapshot, dict):
+        raise RewriteError("DOCUMENT_NOT_FOUND", "report citation data is invalid")
+    # Tolerate a no-citation report the same way report_bundle._extract_citations
+    # does: a missing/empty ``citation_messages`` or a missing ``data`` field is
+    # normalized to zero citations instead of failing. The SDK's SourceTracerNode
+    # emits ``citation_messages: {}`` when a brief has no inline citations (e.g.
+    # search returned 500 / no results); rejecting it here surfaced as a misleading
+    # DOCUMENT_NOT_FOUND -> chat.error -> front-end OA.05000090 on polish/expand/
+    # shorten. Malformed shapes (non-dict citation_messages, non-list data, bad
+    # items) are still rejected so the safety contract is not relaxed.
+    citation_messages = snapshot.get("citation_messages")
+    if citation_messages is None:
+        citation_messages = {}
+    if not isinstance(citation_messages, dict):
+        raise RewriteError("DOCUMENT_NOT_FOUND", "report citation data is invalid")
+    citations = citation_messages.get("data")
+    if citations is None:
+        citations = []
     if (
         not isinstance(citations, list)
         or len(citations) > CITATION_COUNT_MAX
@@ -597,6 +613,11 @@ def prepare_html_export(
         raise RewriteError("REVISION_CONFLICT", "rewrite export source changed") from exc
 
     style_input = dict(snapshot)
+    citation_messages = style_input.get("citation_messages")
+    if citation_messages is None:
+        style_input["citation_messages"] = {"data": []}
+    elif isinstance(citation_messages, dict) and citation_messages.get("data") is None:
+        style_input["citation_messages"] = {**citation_messages, "data": []}
     style_input["response_content"] = markdown
     return {"report_path": str(report), "final_result": style_input}
 

@@ -566,3 +566,60 @@ def test_serialize_final_result_snapshot_enforces_exact_utf8_bound(monkeypatch):
     monkeypatch.setattr(bundle_module, "FINAL_RESULT_MAX_BYTES", exact - 1)
     with pytest.raises(ValueError, match="snapshot"):
         serialize_final_result_snapshot(snapshot)
+
+
+_MISSING_CITATIONS = object()
+
+
+@pytest.mark.parametrize(
+    ("raw_citation_messages", "expected_citation_messages"),
+    [
+        pytest.param({}, {"data": []}, id="empty_object"),
+        pytest.param(None, {"data": []}, id="none"),
+        pytest.param(_MISSING_CITATIONS, {"data": []}, id="missing_key"),
+        pytest.param({"data": None}, {"data": []}, id="data_none"),
+        pytest.param(
+            {"code": 0, "msg": "ok"},
+            {"code": 0, "msg": "ok", "data": []},
+            id="metadata_without_data",
+        ),
+    ],
+)
+def test_build_report_bundle_normalizes_missing_citation_data_in_snapshot(
+    tmp_path, raw_citation_messages, expected_citation_messages
+):
+    payload = _payload()
+    if raw_citation_messages is _MISSING_CITATIONS:
+        payload.pop("citation_messages", None)
+    else:
+        payload["citation_messages"] = raw_citation_messages
+
+    bundle = build_report_bundle(payload, tmp_path / "report-v1")
+
+    assert bundle.final_result_snapshot["citation_messages"] == expected_citation_messages
+    serialized = json.loads(serialize_final_result_snapshot(bundle.final_result_snapshot))
+    assert serialized["citation_messages"] == expected_citation_messages
+
+
+@pytest.mark.parametrize(
+    "malformed_citation_messages",
+    [
+        pytest.param("bad", id="str"),
+        pytest.param("", id="empty_str"),
+        pytest.param([], id="empty_list"),
+        pytest.param(0, id="zero"),
+        pytest.param(False, id="false"),
+        pytest.param({"data": "bad"}, id="data_str"),
+        pytest.param({"data": ""}, id="data_empty_str"),
+        pytest.param({"data": {}}, id="data_empty_dict"),
+        pytest.param({"data": 0}, id="data_zero"),
+    ],
+)
+def test_build_report_bundle_rejects_malformed_citation_messages_including_falsy(
+    tmp_path, malformed_citation_messages
+):
+    payload = _payload()
+    payload["citation_messages"] = malformed_citation_messages
+
+    with pytest.raises(ValueError, match="citation_messages"):
+        build_report_bundle(payload, tmp_path / "report-v1")

@@ -147,10 +147,14 @@ def _validate_final_result(final_result: dict) -> tuple[str, list[dict], list[di
 
 
 def _extract_citations(final_result: dict) -> list[dict]:
-    citation_messages = final_result.get("citation_messages") or {}
+    citation_messages = final_result.get("citation_messages")
+    if citation_messages is None:
+        citation_messages = {}
     if not isinstance(citation_messages, dict):
         raise ValueError("citation_messages must be a dictionary")
-    citations = citation_messages.get("data") or []
+    citations = citation_messages.get("data")
+    if citations is None:
+        citations = []
     if (
         not isinstance(citations, list)
         or len(citations) > CITATION_COUNT_MAX
@@ -643,6 +647,15 @@ def build_report_bundle(
         planned_inference_manifest,
         planned_chart_manifest,
     )
+    # Normalize missing/None citation_messages or data so persisted snapshots
+    # always carry a list ``data`` field, matching _load_final_result_citations.
+    # Malformed shapes have already been rejected by _extract_citations above.
+    citation_messages = final_result_snapshot.get("citation_messages")
+    if citation_messages is None:
+        citation_messages = {"data": []}
+    elif isinstance(citation_messages, dict) and citation_messages.get("data") is None:
+        citation_messages = {**citation_messages, "data": []}
+    final_result_snapshot["citation_messages"] = citation_messages
     serialize_final_result_snapshot(final_result_snapshot)
     groups: list[_PublishedGroup] = []
     try:
