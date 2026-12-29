@@ -1476,7 +1476,7 @@ documents:
         - web-gateway
         reason: 缺少仓库/包前缀或采用旧短路径；原登记已有同一职责的完整路径。可结合本文明确的范围补兼容写法，保留原字符串，不改变仓库归属。
   feature-impl/F_20261103_1124_sdk-web-retrieval.md:
-    source_sha256: 56cb13f8c8132af070774fc983c2694bc6bc097237f9a64ded7e73998e151eb9
+    source_sha256: ffbb6e021325b48ba8be61db2b86ef63fbb9edb3cb0e8504f3beca2a808f2026
     references:
       jiuwenswarm/resources:
         disposition: not-applicable
