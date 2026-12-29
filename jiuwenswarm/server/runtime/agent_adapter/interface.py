@@ -2195,24 +2195,9 @@ class JiuWenSwarm:
         runtime_agent_snapshot = None
         if agent_definition is not None or is_normal_mode(mode):
             runtime_agent_snapshot = (deepcopy(config), mode, sub_mode, deepcopy(agent_definition))
-        elif (
-            mode == "code"
-            and sub_mode in (None, "", "normal", "plan")
-            and self._sdk_name == "harness"
-            and not is_enterprise()
-        ):
-            # A partial creation may inherit the channel, never the project.
-            channel = (config or {}).get("channel_id")
-            channel = str(channel).strip() if channel is not None else ""
-            previous = getattr(self, "_runtime_agent_create_snapshot", None)
-            if not channel and previous and previous[1] == "code" and previous[3] is None:
-                channel = (previous[0] or {}).get("channel_id")
-            if channel == "web":
-                # AgentManager's cache key folds case and cannot recover the original path.
-                routing = {"channel_id": channel}
-                project_dir = (config or {}).get("project_dir")
-                if isinstance(project_dir, str) and Path(project_dir).is_absolute():
-                    routing["project_dir"] = project_dir
+        elif mode == "code" and sub_mode in (None, "", "normal", "plan"):
+            routing = self._web_code_rebuild_config(config)
+            if routing is not None:
                 runtime_agent_snapshot = (routing, mode, sub_mode, None)
         create_kwargs: dict[str, Any] = {"mode": mode, "sub_mode": sub_mode}
         if agent_definition is not None:
@@ -2228,6 +2213,30 @@ class JiuWenSwarm:
         if hasattr(adapter, "try_start_dreaming"):
             asyncio.create_task(adapter.try_start_dreaming(
                 busy_checker=lambda: sm.has_active_tasks(),))
+
+    def _web_code_rebuild_config(self, config: dict[str, Any] | None) -> dict[str, str] | None:
+        """Keep only the routing fields needed to rebuild a personal Web Code root."""
+        if self._sdk_name != "harness" or is_enterprise():
+            return None
+
+        config = config or {}
+        channel = config.get("channel_id")
+        channel = str(channel).strip() if channel is not None else ""
+        if not channel:
+            # A partial creation may inherit the channel, never the project.
+            previous = getattr(self, "_runtime_agent_create_snapshot", None)
+            if not previous or previous[1] != "code" or previous[3] is not None:
+                return None
+            channel = (previous[0] or {}).get("channel_id")
+        if channel != "web":
+            return None
+
+        # AgentManager's cache key folds case and cannot recover the original path.
+        routing = {"channel_id": channel}
+        project_dir = config.get("project_dir")
+        if isinstance(project_dir, str) and Path(project_dir).is_absolute():
+            routing["project_dir"] = project_dir
+        return routing
 
     async def _rebuild_root_after_change(self, *, skillnet_complete: bool = False) -> None:
         """Rebuild this root without replaying session settings or refreshing other roots."""
