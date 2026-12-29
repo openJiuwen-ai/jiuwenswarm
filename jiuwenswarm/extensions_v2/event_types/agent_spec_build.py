@@ -37,7 +37,10 @@ async def agent_spec_build_core(event: Event, ops: EventHandlerOps, next_handler
     ctx = ops.trigger_context
     if ctx is None or ctx is not _current.get() or ctx.output is not None:
         raise ValueError("Invalid or repeated agent.spec.build")
-    ctx.output = AgentSpecBuildOutput(ctx.spec_builder(ctx))
+    spec = ctx.spec_builder(ctx)
+    await ctx.compose_subagents(spec)
+    # prepare_build compares the final edits with the composed declaration.
+    ctx.output = AgentSpecBuildOutput(spec.model_copy(deep=True))
     return ctx.output
 
 

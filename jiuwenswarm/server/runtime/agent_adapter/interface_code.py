@@ -967,7 +967,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             names = code_agent_spec.extension_tool_names(spec)
             if names:
                 agent_spec.validate_tool_ownership(self._instance, names)
-        composed = await self._compose_code_spec_subagents(spec, context)
+        composed = spec
+        if not getattr(context, "subagents_composed", False) and not getattr(context, "subagents_disabled", False):
+            composed = await self._compose_code_spec_subagents(spec, context)
         await self._prepare_extension_skill_dirs(mode="code")
         await self._prepare_skill_retrieval_toolkit(config_base)
         return composed
@@ -987,6 +989,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             channel_id=self._channel_id, tool_owner_id=self._tool_owner_id(),
             language=self._resolve_runtime_language(), project_dir=self._project_dir,
             extension_bus=bus, spec_builder=build_code_spec,
+            subagents_disabled=definition is not None and definition.get("tools") != "*",
         )
 
     def _build_code_spec_snapshot(

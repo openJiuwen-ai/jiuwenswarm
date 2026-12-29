@@ -937,7 +937,10 @@ async def _reload_deep_adapter_config_for_test(
     async def _async_noop(*args, **kwargs):
         return None
 
-    def _make_config(self, *, model, config, config_base, agent_card, tool_cards, rails):
+    def _make_config(
+        self, *, model, config, config_base, agent_card, tool_cards, rails,
+        composed_subagents=None, defer_subagents=False, rail_registration_meta=None,
+    ):
         return deep_config_factory(model, agent_card, tool_cards, rails)
 
     configured_fields = []

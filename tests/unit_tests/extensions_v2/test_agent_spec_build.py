@@ -16,6 +16,8 @@ from openjiuwen.harness.schema.deep_agent_spec import DeepAgentSpec
 
 from jiuwenswarm.agents.harness.code.spec import CodeBuildContext
 from jiuwenswarm.agents.harness.common import spec as agent_spec
+from jiuwenswarm.agents.harness.common.prompt.priority_registry import SYSTEM_PROMPT_PRIORITY_REGISTRY
+from jiuwenswarm.agents.harness.common.subagent_roster import supports_subagent_output
 from jiuwenswarm.agents.harness.work.spec import (
     WORK_RAIL_BUNDLE, WORK_RAILS, WORK_TOOL_BUNDLE, WORK_TOOLS, WorkBuildContext, apply_work_reload,
 )
@@ -58,6 +60,16 @@ class Extension:
 def create_extension():
     return Extension()
 '''
+
+
+@pytest.fixture(autouse=True)
+def isolate_prompt_priorities():
+    """Work builds may register extra prompt sections in the process-wide registry."""
+    registry = SYSTEM_PROMPT_PRIORITY_REGISTRY
+    previous = registry.priorities()
+    yield
+    for name in registry.priorities().keys() - previous.keys():
+        registry.unregister_section(name)
 
 
 @pytest.fixture
@@ -1025,7 +1037,12 @@ async def test_work_spec_build_reuses_session_and_registration_plan(cold, host, 
     assert runtime_ctx.adapter is runtime_ctx.event_loop is runtime_ctx.build_subagents is None
     assert not runtime_ctx.config_base and not runtime_ctx.react_config
     assert ctx.artifacts.effective_spec.sys_operation is None
-    assert ctx.artifacts.effective_spec.subagents is None
+    if supports_subagent_output():
+        assert [item.agent_card.name for item in ctx.artifacts.effective_spec.subagents] == [
+            "general-purpose", "statusline-setup",
+        ]
+    else:
+        assert ctx.artifacts.effective_spec.subagents is None
     cfg = instance.deep_config
     assert cfg.max_iterations == 73
     assert cfg.model is cold.model and cfg.workspace is ctx.workspace and cfg.sys_operation is cold.sysop
@@ -1227,11 +1244,14 @@ async def test_work_build_creates_base_components_once_inside_sdk(cold, host, mo
     monkeypatch.setattr(DeepAgentSpec, "build", build_once)
     monkeypatch.setattr(adapter, "_build_agent_rails", build_rails)
     monkeypatch.setattr(adapter, "_get_tool_cards_sync", build_tools)
-    monkeypatch.setattr(adapter, "_compose_configured_subagents", AsyncMock(return_value=([], add_general)))
+    cold.raw["react"]["subagents"] = {"general_agent": {"enabled": add_general}}
     monkeypatch.setattr(adapter, "_build_subagents_with_general_purpose", delegates)
     await cold.create()
     order = ["tools", "composed"] if add_general else ["composed", "tools"]
-    assert stages == ["event", "build", "rails", "delegates", *order, "return"]
+    if supports_subagent_output() and not add_general:
+        assert stages == ["event", "build", "rails", "tools", "return"]
+    else:
+        assert stages == ["event", "build", "rails", "delegates", *order, "return"]
     (rail_names, tool_names), = declarations
     assert rail_names == list(WORK_RAILS)
     assert tool_names == list(WORK_TOOLS)
@@ -1628,7 +1648,7 @@ async def test_work_providers_build_from_declared_keys_only(real_work, host, mon
 
     monkeypatch.setattr(work_spec, "build_work_spec", declare_different_keys)
     monkeypatch.setattr(adapter, "_get_tool_cards_sync", discover)
-    monkeypatch.setattr(adapter, "_compose_configured_subagents", AsyncMock(return_value=([], add_general)))
+    real_work.raw["react"]["subagents"] = {"general_agent": {"enabled": add_general}}
     monkeypatch.setattr(
         adapter, "_build_subagents_with_general_purpose",
         type(adapter)._build_subagents_with_general_purpose.__get__(adapter),
@@ -1737,7 +1757,7 @@ async def test_work_partial_base_tool_registration_rolls_back(real_work, host, m
 async def test_work_general_purpose_never_inherits_parent_extensions(cold, host, tmp_path, monkeypatch):
     await _install(host, tmp_path)
     adapter = cold.adapter
-    monkeypatch.setattr(adapter, "_compose_configured_subagents", AsyncMock(return_value=([], True)))
+    cold.raw["react"]["subagents"] = {"general_agent": {"enabled": True}}
     monkeypatch.setattr(
         adapter, "_build_subagents_with_general_purpose",
         type(adapter)._build_subagents_with_general_purpose.__get__(adapter),
@@ -1760,7 +1780,7 @@ async def test_work_empty_tool_list_is_cached_for_general_purpose(cold, host, mo
     tools = Mock(return_value=[])
     monkeypatch.setattr(adapter, "_get_tool_cards_sync", tools)
     cold.raw["modes"] = {"agent": {"tools": []}}
-    monkeypatch.setattr(adapter, "_compose_configured_subagents", AsyncMock(return_value=([], True)))
+    cold.raw["react"]["subagents"] = {"general_agent": {"enabled": True}}
     monkeypatch.setattr(
         adapter, "_build_subagents_with_general_purpose",
         type(adapter)._build_subagents_with_general_purpose.__get__(adapter),
@@ -1945,6 +1965,59 @@ async def test_work_reload_keeps_adapter_managed_media_and_tool_cards(real_work,
     assert any(card.name == "image_ocr" for card in cfg.tools)
 
 
+async def test_work_reload_respects_disabled_rail_registration_until_handler_removed(real_work, host):
+    phases = []
+
+    async def disable(event, ops, next_handler):
+        output = await next_handler(event)
+        output.spec.rail_registration_mode = "legacy"
+        return output
+
+    async def observe(event, ops, next_handler):
+        phases.append(event.event_input.phase)
+        return await next_handler(event)
+
+    handler = host.bus.register_event_handler(AGENT_SPEC_BUILD, disable, {"mode": "work"})
+    host.bus.register_event_handler("rail.register", observe, {"profile": "work"})
+    await real_work.create()
+    adapter = real_work.adapter
+    agent = adapter._instance
+    assert agent.deep_config.rail_registration_mode == "legacy"
+    await adapter.reload_agent_config(real_work.raw, {}, reload_scopes={"packages"})
+    assert agent.deep_config.rail_registration_mode == "legacy"
+    assert phases == []
+
+    host.bus.unregister_event_handler(handler)
+    await adapter.reload_agent_config(real_work.raw, {}, reload_scopes={"packages"})
+    assert adapter._instance is agent
+    assert agent.deep_config.rail_registration_mode == "event"
+    assert phases == ["reload"]
+
+
+@pytest.mark.parametrize("subagent_events", [True, False])
+async def test_work_reload_passes_spec_rail_metadata_to_registration(real_work, host, monkeypatch, subagent_events):
+    from jiuwenswarm.agents.swarm import registry
+
+    monkeypatch.setattr(registry, "supports_subagent_registration_event", lambda: subagent_events)
+    calls = []
+
+    async def configure(event, ops, next_handler):
+        output = await next_handler(event)
+        output.spec.rail_registration_meta["role"] = "reviewer"
+        return output
+
+    async def observe(event, ops, next_handler):
+        data = event.event_input
+        calls.append((data.phase, data.profile, data.role))
+        return await next_handler(event)
+
+    host.bus.register_event_handler(AGENT_SPEC_BUILD, configure, {"mode": "work"})
+    host.bus.register_event_handler("rail.register", observe, {})
+    await real_work.create()
+    await real_work.adapter.reload_agent_config(real_work.raw, {}, reload_scopes={"packages"})
+    assert calls == [("init", "work", "reviewer"), ("reload", "work", "reviewer")]
+
+
 async def test_work_reload_without_bus_resolves_empty_tools_on_existing_agent(real_work, monkeypatch):
     monkeypatch.setattr(agent_spec, "spec_event_bus", lambda: None)
     real_work.raw["modes"] = {"agent": {"tools": ["web_fetch_webpage"]}}
@@ -2032,3 +2105,152 @@ async def test_work_rejected_reload_can_retry_same_tool_selection(real_work, hos
     assert search.id == qualify_tool_id(search, adapter._tool_owner_id())
     assert Runner.resource_mgr.get_tool(search.id) is not None
     assert Runner.resource_mgr.get_tool(fetch.id) is None
+
+
+def test_roster_support_depends_on_sdk_output_type(monkeypatch):
+    from openjiuwen.harness import subagent_compose
+
+    if hasattr(subagent_compose, "SubagentOutput"):
+        assert supports_subagent_output()
+        monkeypatch.delattr(subagent_compose, "SubagentOutput")
+    assert not supports_subagent_output()
+
+
+ROSTER_PACKAGE = """
+from openjiuwen.core.single_agent import AgentCard
+from openjiuwen.harness.schema.deep_agent_spec import SubAgentSpec
+
+
+class Extension:
+    def register(self, registrar):
+        registrar.register_event_handler("subagent.dispose", self.remove, {}, "user")
+        registrar.register_event_handler("subagent.register", self.add, {}, "user")
+
+    async def remove(self, event, ops, next_handler):
+        output = await next_handler(event)
+        for spec in output.subagents:
+            if spec.agent_card.name == "statusline-setup":
+                output.subagents.remove(spec)
+                break
+        return output
+
+    async def add(self, event, ops, next_handler):
+        output = await next_handler(event)
+        output.subagents.append(SubAgentSpec(
+            agent_card=AgentCard(id="review_agent", name="review_agent"),
+            system_prompt="first review", max_iterations=20,
+        ))
+        return output
+
+
+def create_extension():
+    return Extension()
+"""
+
+
+@pytest.mark.skipif(not supports_subagent_output(), reason="requires the new SDK roster protocol")
+async def test_subagent_roster_visible_once_on_build_reload_and_uninstall(spec_session, host, tmp_path):
+    mode, h = spec_session
+    h.raw["permissions"]["mode"] = "manual"
+    snapshots = []
+    calls = []
+
+    async def observe(event, ops, next_handler):
+        result = await next_handler(event)
+        calls.append(event.event_type)
+        if event.event_type == AGENT_SPEC_BUILD:
+            snapshots.append([child.agent_card.name for child in result.spec.subagents])
+        return result
+
+    for key in ("subagent.dispose", "subagent.register", AGENT_SPEC_BUILD):
+        host.bus.register_event_handler(key, observe, {})
+    await _install(host, tmp_path, source=ROSTER_PACKAGE)
+    if mode == "work":
+        await h.create()
+    else:
+        await _create(h)
+    agent = h.adapter._instance
+
+    def check(expected=None):
+        ctx = h.adapter._work_build_context if mode == "work" else h.adapter._code_build_context
+        children = ctx.artifacts.effective_spec.subagents or []
+        assert calls == ["subagent.dispose", "subagent.register", AGENT_SPEC_BUILD]
+        calls.clear()
+        assert h.adapter._instance is agent
+        names = [item.agent_card.name for item in children]
+        assert names == snapshots[-1]
+        live = agent.deep_config.subagents or []
+        assert sorted(item.agent_card.name for item in live) == sorted(names)
+        assert all(item.agent_card.name in names for item in agent.deep_config.event_subagent_configs or ())
+        if expected:
+            assert names.count("review_agent") == 1 and "statusline-setup" not in names
+            review, = [item for item in live if item.agent_card.name == "review_agent"]
+            assert review.system_prompt == expected and review.max_iterations == 20
+            assert review.origin == "package:test.spec"
+        else:
+            assert "review_agent" not in names and "statusline-setup" in names
+
+    check("first review")
+    await _install(host, tmp_path, source=ROSTER_PACKAGE.replace("first review", "new review"), version="2.0.0")
+    await h.adapter.reload_agent_config(h.raw, {}, reload_scopes={"packages"})
+    check("new review")
+
+    async def clear(event, ops, next_handler):
+        output = await next_handler(event)
+        output.spec.subagents.clear()
+        return output
+
+    clear_id = host.bus.register_event_handler(AGENT_SPEC_BUILD, clear, {})
+    await h.adapter.reload_agent_config(h.raw, {}, reload_scopes={"packages"})
+    assert snapshots[-1] == []
+    assert not agent.deep_config.subagents and not agent.deep_config.event_subagent_configs
+    assert calls == ["subagent.dispose", "subagent.register", AGENT_SPEC_BUILD]
+    calls.clear()
+    host.bus.unregister_event_handler(clear_id)
+    await host.manager.uninstall("test.spec")
+    await h.adapter.reload_agent_config(h.raw, {}, reload_scopes={"packages"})
+    check()
+
+
+@pytest.mark.skipif(not supports_subagent_output(), reason="requires the new SDK roster protocol")
+async def test_work_enable_general_purpose_after_cold_start(cold, host, monkeypatch):
+    monkeypatch.setattr(cold.adapter, "_build_skill_rail", lambda *args, **kwargs: None)
+    adapter = cold.adapter
+    monkeypatch.setattr(
+        adapter, "_build_subagents_with_general_purpose",
+        type(adapter)._build_subagents_with_general_purpose.__get__(adapter),
+    )
+    observed = []
+
+    async def observe(event, ops, next_handler):
+        output = await next_handler(event)
+        if event.event_type == "subagent.register":
+            names = event.event_input.names
+        else:
+            roster = output.spec if event.event_type == AGENT_SPEC_BUILD else output
+            names = [child.agent_card.name for child in roster.subagents]
+        observed.append((event.event_type, names.count("general-purpose")))
+        return output
+
+    for key in ("subagent.dispose", "subagent.register", AGENT_SPEC_BUILD):
+        host.bus.register_event_handler(key, observe, {})
+
+    def check(enabled):
+        assert observed == [
+            ("subagent.dispose", 0),
+            ("subagent.register", int(enabled)),
+            (AGENT_SPEC_BUILD, int(enabled)),
+        ]
+        observed.clear()
+        live = adapter._instance.deep_config.subagents or []
+        assert [item.agent_card.name for item in live].count("general-purpose") == int(enabled)
+
+    cold.raw["react"]["subagents"] = {"general_agent": {"enabled": False}}
+    await cold.create()
+    instance = adapter._instance
+    check(False)
+    for enabled in (True, False, True):
+        cold.raw["react"]["subagents"]["general_agent"]["enabled"] = enabled
+        await adapter.reload_agent_config(cold.raw, {}, reload_scopes={"packages"})
+        assert adapter._instance is instance
+        check(enabled)

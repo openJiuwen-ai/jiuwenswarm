@@ -222,8 +222,12 @@ from jiuwenswarm.agents.harness.common.rsi.errors import (
 from jiuwenswarm.agents.harness.common import spec as agent_spec
 from jiuwenswarm.agents.harness.work import spec as work_agent_spec
 from jiuwenswarm.agents.harness.common.subagent_roster import (
+    ROSTER_EXTRAS_KEY,
     SubagentRoster,
     build_composed_roster,
+    register_preset_subagent_provider,
+    roster_to_specs,
+    supports_subagent_output,
     compose_roster,
     supports_subagent_events,
 )
@@ -6566,11 +6570,7 @@ class JiuWenSwarmDeepAdapter:
         allow_general: bool,
         composed: tuple[list[Any] | None, bool] | None = None,
     ) -> list[Any] | None:
-        """Use develop's Core injector while keeping root permission owners out of children.
-
-        ``composed`` is the result of ``_compose_configured_subagents``; when
-        given, the preset subagents are not built again.
-        """
+        """Reuse composed presets and add general-purpose when enabled for this session."""
 
         if is_eval_mode() or self._leaves_out(Capability.SUBAGENTS):
             # Any subagent would make the SDK add its own SubagentRail.
@@ -6583,19 +6583,7 @@ class JiuWenSwarmDeepAdapter:
             )
         if reload and not self._general_purpose_rail_snapshot and not add_general:
             return subagents
-        smart = self._auto_permission_enabled_for_config(
-            config_base.get("permissions"), composition_scope="single_agent",
-        )
-        candidates = list(rails or [])
-        if reload and smart:
-            if not self._general_purpose_rail_snapshot:
-                raise RuntimeError("general_purpose_rail_snapshot_unavailable")
-            replacements = {type(rail): rail for rail in candidates}
-            candidates = [
-                replacements.get(type(rail), rail)
-                for rail in self._general_purpose_rail_snapshot
-            ]
-        self._general_purpose_rail_snapshot = tuple(self._general_purpose_rails(candidates, smart=smart))
+        self._update_general_purpose_rail_snapshot(rails, config_base, reload=reload)
         effective_subagents = list(subagents or [])
         has_general_purpose = any(
             (
@@ -6634,6 +6622,24 @@ class JiuWenSwarmDeepAdapter:
             effective_subagents or None,
             config,
         )
+
+    def _update_general_purpose_rail_snapshot(
+        self, rails: list[Any] | None, config_base: dict[str, Any], *, reload: bool,
+    ) -> None:
+        """Smart-permission reloads supply only changed rails, so retain the other startup rails."""
+        smart = self._auto_permission_enabled_for_config(
+            config_base.get("permissions"), composition_scope="single_agent",
+        )
+        candidates = list(rails or [])
+        if reload and smart:
+            if not self._general_purpose_rail_snapshot:
+                raise RuntimeError("general_purpose_rail_snapshot_unavailable")
+            replacements = {type(rail): rail for rail in candidates}
+            candidates = [
+                replacements.get(type(rail), rail)
+                for rail in self._general_purpose_rail_snapshot
+            ]
+        self._general_purpose_rail_snapshot = tuple(self._general_purpose_rails(candidates, smart=smart))
 
     def _general_purpose_rails(self, rails: list[Any], *, smart: bool) -> list[Any]:
         """Select child rails without copying root permission ownership."""
@@ -14093,6 +14099,40 @@ class JiuWenSwarmDeepAdapter:
             return False
         return is_subagent_runtime_enabled(config_base or get_config())
 
+    def _defer_work_subagents(
+        self,
+        ctx: work_agent_spec.WorkBuildContext,
+        config: dict[str, Any],
+        *,
+        reload: bool,
+        definition: dict[str, Any] | None,
+    ) -> None:
+        """Expose declarations to the main spec event before any child is built."""
+        ctx.subagents_disabled = self._leaves_out(Capability.SUBAGENTS) or (
+            definition is not None and definition.get("tools") != "*"
+        )
+        ctx.channel_id = self._channel_id
+
+        async def declare() -> list[Any]:
+            args = (ctx.model, config, ctx.config_base)
+            if reload:
+                roster, general = self._declare_configured_subagents(*args)
+            else:
+                roster, general = await run_history_io(self._declare_configured_subagents, *args)
+            register_preset_subagent_provider()
+            ctx.extras[ROSTER_EXTRAS_KEY] = roster
+            if general and self._allows_general_purpose():
+                # The existing lazy provider now builds just the reserved child.
+                ctx.build_subagents = partial(
+                    self._build_subagents_with_general_purpose, composed=([], True),
+                    model=ctx.model, config=config, config_base=ctx.config_base,
+                    workspace=ctx.workspace, sys_operation=ctx.sys_operation,
+                    reload=reload, allow_general=True,
+                )
+            return roster_to_specs(roster)
+
+        ctx.declare_subagents = declare
+
     def _create_work_build_context(
         self,
         *,
@@ -14121,6 +14161,8 @@ class JiuWenSwarmDeepAdapter:
         tool_cards: list[Any],
         rails: list[Any] | None = None,
         composed_subagents: tuple[list[Any] | None, bool] | None = None,
+        defer_subagents: bool = False,
+        rail_registration_meta: dict[str, str] | None = None,
     ) -> DeepAgentConfig | work_agent_spec.WorkBuildContext:
         """Prepare a new declaration for Work or a direct config for other profiles."""
         resolved_language = self._resolve_runtime_language()
@@ -14130,7 +14172,7 @@ class JiuWenSwarmDeepAdapter:
             apply_discovery_metadata(getattr(tool, "card", tool)) for tool in (tool_cards or [])
         ]
         eval_mode = is_eval_mode()
-        configured_subagents = [] if eval_mode else self._build_subagents_with_general_purpose(
+        configured_subagents = [] if eval_mode or defer_subagents else self._build_subagents_with_general_purpose(
             model=model,
             config=config,
             config_base=config_base,
@@ -14195,12 +14237,18 @@ class JiuWenSwarmDeepAdapter:
         )
         bus = agent_spec.spec_event_bus() if use_work_spec else None
         if use_work_spec and (self._work_build_context is not None or bus is not None):
-            return self._create_work_build_context(
+            settings["rail_registration_meta"] = rail_registration_meta
+            ctx = self._create_work_build_context(
                 settings=settings, prompt_sections=prompt_sections,
                 **runtime, config_base=config_base, extension_bus=bus,
                 base_rails=rails or [], tool_cards=normalized_tool_cards,
                 subagent_plan=subagent_registration_plan,
             )
+            if defer_subagents:
+                self._defer_work_subagents(
+                    ctx, config, reload=True, definition=self._session_instance_agent_definition,
+                )
+            return ctx
 
         return DeepAgentConfig(
             **runtime, **settings, system_prompt_sections=prompt_sections, rails=rails, tools=normalized_tool_cards,
@@ -16080,7 +16128,9 @@ class JiuWenSwarmDeepAdapter:
             # Keep asynchronous roster events on the owning loop. Only the
             # synchronous parent bindings depend on the providers' results.
             build_subagents = None
-            if not eval_mode and (agent_definition is None or agent_definition.get("tools") == "*"):
+            spec_bus = agent_spec.spec_event_bus() if use_work_spec else None
+            defer_subagents = spec_bus is not None and supports_subagent_output()
+            if not defer_subagents and not eval_mode and (agent_definition is None or agent_definition.get("tools") == "*"):
                 composed_subagents = await self._compose_configured_subagents(
                     model, config, config_base, offload=True,
                 )
@@ -16123,13 +16173,16 @@ class JiuWenSwarmDeepAdapter:
                 )
                 work_ctx = self._create_work_build_context(
                     settings=settings, prompt_sections=prompt_sections or None,
-                    language=resolved_language, tool_owner_id=owner_id, extension_bus=agent_spec.spec_event_bus(),
+                    language=resolved_language, tool_owner_id=owner_id, extension_bus=spec_bus,
                     model=model, workspace=workspace_obj, sys_operation=sys_operation, moa=moa,
                     vision_model_config=self._vision_model_config, audio_model_config=self._audio_model_config,
                     adapter=self, config_base=config_base, react_config=config, mode=mode,
                     composition_scope=composition_scope, event_loop=build_loop, build_subagents=build_subagents,
                     subagent_plan=subagent_registration_plan, subagent_timeouts=timeouts["subagent_timeouts"],
                 )
+
+                if defer_subagents:
+                    self._defer_work_subagents(work_ctx, config, reload=False, definition=agent_definition)
 
                 def publish(instance: DeepAgent) -> None:
                     # Publish before cancellation propagates so cleanup can reach the agent.
@@ -16668,10 +16721,27 @@ class JiuWenSwarmDeepAdapter:
             self._model_request_config = model.model_config
             self._selected_model_context_window_tokens = getattr(model.model_config, "context_window", None)
 
-        composed_subagents = await self._compose_configured_subagents(model, config, config_base)
+        defer_subagents = (
+            deprecate_mode(self._session_instance_mode) in (NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN)
+            and agent_spec.spec_event_bus() is not None
+            and supports_subagent_output()
+        )
+        composed_subagents = None
+        if not defer_subagents:
+            composed_subagents = await self._compose_configured_subagents(model, config, config_base)
         cards, pending, obsolete = self._tool_cards or [], [], []
         if self._work_tool_keys != selected_tools:
             cards, pending, obsolete = self._work_reload_tools(self._work_tool_keys, selected_tools)
+
+        from jiuwenswarm.server.runtime.agent_adapter.rail_registration import (
+            build_rail_registration_meta,
+            resolve_rail_registration_bus,
+        )
+        rail_bus = resolve_rail_registration_bus(eval_mode=is_eval_mode())
+        rail_meta = (
+            build_rail_registration_meta(self._last_mode or config.get("mode") or "agent")
+            if rail_bus is not None else None
+        )
         candidate = self._prepare_reload_candidate(
             model=model,
             config=config,
@@ -16679,12 +16749,14 @@ class JiuWenSwarmDeepAdapter:
             agent_card=agent_card,
             tool_cards=cards,
             rails=rails_list,
-            # Passed only when extension packages took part, so the call is
-            # unchanged for hosts without the roster events.
-            **({"composed_subagents": composed_subagents} if composed_subagents is not None else {}),
+            defer_subagents=defer_subagents,
+            composed_subagents=composed_subagents,
+            rail_registration_meta=rail_meta,
         )
         if isinstance(candidate, work_agent_spec.WorkBuildContext):
             work_ctx = candidate
+            if rail_bus is not None and work_ctx.subagent_plan.extension_bus is None:
+                work_ctx.subagent_plan = replace(work_ctx.subagent_plan, extension_bus=rail_bus)
 
             async def apply_selection(spec: DeepAgentSpec) -> DeepAgentSpec:
                 # Only restage components if a handler changed the lists read from config.
@@ -16731,20 +16803,13 @@ class JiuWenSwarmDeepAdapter:
         if preserve_active_model:
             omitted_fields["model"] = model
             deep_cfg.model = None
-        from jiuwenswarm.server.runtime.agent_adapter.rail_registration import (
-            build_rail_registration_meta,
-            resolve_rail_registration_bus,
-        )
-        rail_bus = resolve_rail_registration_bus(eval_mode=is_eval_mode())
         if rail_bus is not None:
             set_bus = getattr(self._instance, "set_extension_bus", None)
             if callable(set_bus):
                 set_bus(rail_bus)
-            if hasattr(deep_cfg, "rail_registration_mode"):
+            if work_ctx is None and hasattr(deep_cfg, "rail_registration_mode"):
                 deep_cfg.rail_registration_mode = "event"
-                deep_cfg.rail_registration_meta = build_rail_registration_meta(
-                    self._last_mode or config.get("mode") or "agent"
-                )
+                deep_cfg.rail_registration_meta = rail_meta
         try:
             if work_ctx is None and self._work_build_context is None and not pending and not obsolete:
                 self._instance.configure(deep_cfg)

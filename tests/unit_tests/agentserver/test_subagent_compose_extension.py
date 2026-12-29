@@ -28,11 +28,7 @@ from openjiuwen.core.sys_operation.base import OperationMode
 from openjiuwen.core.sys_operation.config import LocalWorkConfig
 from openjiuwen.core.sys_operation.sys_operation import SysOperationCard
 from openjiuwen.harness.schema.deep_agent_spec import SubAgentSpec
-from openjiuwen.harness.subagent_compose import (
-    build_composed_subagents,
-    subagent_dispose_handler,
-    subagent_register_handler,
-)
+from openjiuwen.harness.subagent_compose import build_composed_subagents
 from openjiuwen.harness.workspace.workspace import Workspace
 
 from jiuwenswarm.agents.harness.code import spec as code_spec_module
@@ -68,16 +64,28 @@ def _install(
     bus: ExtensionEventBus,
     package_id: str,
     *,
-    add: Sequence[SubAgentSpec | str] = (),
+    add: Sequence[SubAgentSpec] = (),
     remove: Collection[str] = (),
 ) -> list[str]:
     """Publish each of the package's handlers independently."""
+    async def dispose(event, ops, next_handler):
+        output = await next_handler(event)
+        for spec in output.subagents.copy():
+            if spec.agent_card.name in remove:
+                output.subagents.remove(spec)
+        return output
+
+    async def register(event, ops, next_handler):
+        output = await next_handler(event)
+        output.subagents.extend(add)
+        return output
+
     metadata = PackageMetadata(package_id=package_id, root=None)
     handlers = []
     if remove:
-        handlers.append((SUBAGENT_DISPOSE, subagent_dispose_handler(remove=remove)))
+        handlers.append((SUBAGENT_DISPOSE, dispose))
     if add:
-        handlers.append((SUBAGENT_REGISTER, subagent_register_handler(add=add)))
+        handlers.append((SUBAGENT_REGISTER, register))
     return [
         bus.register_event_handler(name, handler, {}, HandlerLevel.USER, package_metadata=metadata)
         for name, handler in handlers
@@ -231,7 +239,7 @@ async def test_deep_mode_registration_and_disposal_can_be_toggled_separately(bus
     assert await names() == initial
 
 
-@pytest.mark.parametrize("missing", ["subagent_register_handler", "subagent_dispose_handler"])
+@pytest.mark.parametrize("missing", ["compose_deep_agent_spec", "compose_subagent_specs", "build_composed_subagents"])
 async def test_partial_core_support_uses_legacy_build_paths(
     missing, bus, deep_adapter, code_adapter, monkeypatch,
 ) -> None:

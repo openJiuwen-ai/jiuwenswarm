@@ -16,6 +16,7 @@ from pydantic import Field
 
 from openjiuwen.core.foundation.tool.timeout import SubagentTimeouts, ToolCallTimeouts
 from openjiuwen.core.runner import Runner
+from openjiuwen.core.single_agent import AgentCard
 from openjiuwen.core.single_agent.rail.base import AgentRail
 from openjiuwen.harness.schema.build_context import SYSTEM_PROMPT_SECTIONS_EXTRAS_KEY
 from openjiuwen.harness.schema.deep_agent_spec import (
@@ -28,13 +29,13 @@ from jiuwenswarm.agents.harness.common.spec import (
     AgentBuildArtifacts, AgentBuildContext, check_rail_tool_names, extension_components, model_spec,
     refresh_extension_tool_cards, validate_tool_ownership,
 )
+from jiuwenswarm.agents.harness.common.subagent_roster import ROSTER_EXTRAS_KEY
 from jiuwenswarm.common.tool_ownership import register_tool, unregister_tool
 
 if TYPE_CHECKING:
     from asyncio import AbstractEventLoop
 
     from openjiuwen.core.foundation.llm import Model
-    from openjiuwen.core.single_agent import AgentCard
     from openjiuwen.core.sys_operation import SysOperation
     from openjiuwen.harness import AudioModelConfig, DeepAgent, VisionModelConfig, Workspace
 
@@ -97,14 +98,35 @@ class WorkBuildContext(AgentBuildContext):
     # Track startup registrations for rollback. Reloads register tools in apply_work_reload.
     registered_tools: list[Any] | None = None
 
+    def late_subagents(self) -> list[SubAgentSpec]:
+        if self.build_subagents is None:
+            return []
+        return [SubAgentSpec(
+            agent_card=AgentCard(id="general-purpose", name="general-purpose"),
+            system_prompt="", factory_name=WORK_SUBAGENT_BUNDLE, origin="preset",
+        )]
+
+    def finalize_subagent_configs(self, configs: list[Any]) -> None:
+        if self.subagents_composed and self.channel_id == "ag-ui":
+            from jiuwenswarm.runtime.client_tools import ApplicationInteractionRail
+
+            for child in configs:
+                if child.agent_card.name != "general-purpose":
+                    child.rails = [*(child.rails or []), ApplicationInteractionRail()]
+
     def bind_runtime(self, spec: DeepAgentSpec) -> tuple[DeepAgentSpec, WorkBuildContext]:
         """Keep the SDK registration bus separate from the AgentServer declaration bus."""
+        roster = self.extras.get(ROSTER_EXTRAS_KEY)
+        if roster is not None:
+            roster.prepare()
         runtime = self.derive(extension_bus=self.subagent_plan.extension_bus, run_build=None)
         return bind_work_runtime(spec, runtime), runtime
 
     def release_build_inputs(self) -> None:
         """Drop the adapter and its config references once the SDK has consumed them."""
         self.adapter = self.event_loop = self.build_subagents = None
+        self.declare_subagents = None
+        self.extras.pop(ROSTER_EXTRAS_KEY, None)
         self.config_base = {}
         self.react_config = {}
 
@@ -278,11 +300,11 @@ def bind_work_runtime(spec: DeepAgentSpec, ctx: WorkBuildContext) -> DeepAgentSp
         "subagent_timeouts": ctx.subagent_timeouts,
         "subagent_registration_mode": plan.mode,
         # The SDK splits the resolved configs by name after calling our provider.
-        "event_subagent_types": sorted(WORK_EVENT_SUBAGENTS) if ctx.adapter is not None else [
+        "event_subagent_types": sorted(WORK_EVENT_SUBAGENTS) if ctx.adapter is not None or ctx.subagents_composed else [
             sub.agent_card.name for sub in plan.event_subagents
         ],
     }
-    if ctx.build_subagents is not None or plan.static_subagents or plan.event_subagents:
+    if not ctx.subagents_composed and (ctx.build_subagents is not None or plan.static_subagents or plan.event_subagents):
         updates["subagents"] = [
             SubAgentSpec(agent_card=spec.card, system_prompt="", factory_name=WORK_SUBAGENT_BUNDLE)
         ]
@@ -305,7 +327,17 @@ def build_work_agent(ctx: WorkBuildContext) -> DeepAgent:
     try:
         spec, runtime = ctx.bind_runtime(ctx.artifacts.effective_spec)
         runtime.registered_tools = registered
-        return spec.build(runtime)
+        instance = spec.build(runtime)
+        # general-purpose may first be enabled on reload.
+        adapter = runtime.adapter
+        if (
+            runtime.subagents_composed
+            and not runtime.subagents_disabled
+            and adapter is not None
+            and not adapter._general_purpose_rail_snapshot
+        ):
+            adapter._update_general_purpose_rail_snapshot(runtime.base_rails, runtime.config_base, reload=False)
+        return instance
     except BaseException:
         for tool in reversed(registered):
             unregister_tool(tool)
