@@ -6,7 +6,7 @@
 |---|---|
 | 类型 / 编号 | spec / S_13 |
 | 关联模块 | batch.py、segment_execution.py、segment_inputs.py、skill_turbo_tools.py |
-| 最近一次修订日期 | 2026-12-23 |
+| 最近一次修订日期 | 2026-12-28 |
 | 关联 feature | F_10_batch-execution-and-resume.md；F_11_declaration-driven-auto-batch.md |
 
 ## 公开入口与范围
@@ -89,7 +89,9 @@ force=true只存在步骤内，绕过完成复用但不绕过权限、前提、�
 在段执行期间收到 CancelledError 时，清理 HITL 断点，向原 SkillRunLedger 写入 interrupted。
 记录包含取消段、批次 ID、剩余步骤、原批次签名、执行契约、台账版本和任务指纹，不新增成功 run，不推进业务 revision。
 仅在用户明确继续同一批次且需求未变时，模型沿用原入口传 resume_interrupted=true。
-此时可省略 query 和起始参数，运行时使用记录中的原始需求。仅传 skill 查询候选阶段时也可省略 query，普通执行仍须提供 query。
+恢复须传原 skill。自动组批传原 accelerator（批次起始阶段 ID），显式组批传原 accelerators（保留顺序和各段参数）。
+此时可省略 query 和顶层 params，运行时使用记录中的原始需求。仅传 skill 查询候选阶段时也可省略 query，普通执行仍须提供 query。
+恢复模式合法但缺少上述入口时，返回 invalid_interrupted_resume，continue_hint 和模型可见的 display 提示如何补齐入口。
 无有效记录、批次不匹配、含 force 或交付待确认时停止恢复，不自动重跑。
 同一任务重新发起批次时仍执行正常的权限与输入检查。按后置条件核验已完成段和文件，
 可选输出未声明验证条件时不要求其具备 verified，不能因此将它提升为已验证事实。
