@@ -1,4 +1,6 @@
-# jiuwendive voice control
+# jiuwendive desktop voice control · First iteration
+
+This first iteration targets the full macOS and Windows desktop apps. It supports continuous speech, cross-app actions and manual takeover without a window picker. The initial test scenarios cover web search, text entry and copying between apps. Results depend on the target app, operating system permissions and vision model. Future iterations can extend application coverage and testing on physical devices.
 
 In the full JiuwenSwarm desktop app, click **Open jiuwendive** next to the microphone. Review the desktop access prompt before starting. After accepting, you can stop and restart from that button in the same document. Reloading the window requires a new confirmation.
 
