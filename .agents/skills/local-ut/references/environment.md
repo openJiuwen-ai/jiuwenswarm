@@ -2,21 +2,25 @@
 
 框架要求以 [`scripts/local_ut/README.md`](../../../../scripts/local_ut/README.md) 为准，这里只写循环中常遇到的问题。
 
-## 认可镜像缺失
+## 测试镜像
 
-门禁只认 `policy.json` 中登记的 image ID。用 `docker build` 重新构建会得到不同的 ID，**不能**替代认可镜像。处理方式二选一，都需要用户参与：
+镜像由 [`assets/Dockerfile`](../assets/Dockerfile) 在本机构建，不需要下载或申请。首次 `run` 自动构建，之后一直复用；标签 `swarm-ut-runner:<摘要>` 取自 Dockerfile 内容，文件变化后自动构建新镜像。
 
-1. 从已有该镜像的机器执行 `docker save`，在本机 `docker load`。
-2. 由维护者重新构建、更新 `policy.json`，经 PR 评审合入，并同步更新 CI 的受保护策略。
+证明记录 Dockerfile 摘要，CI 核对它与 `policy.json` 一致。手工 `docker build` 的镜像没有写入摘要，无法签发证明，请让脚本构建。
 
-不得为了通过而自行重新生成策略。等待期间可构建诊断镜像继续定位和修复：
+构建失败多为网络问题：基础镜像来自 Docker Hub，系统包来自 deb.debian.org，uv 来自 PyPI。可为 Docker 配置镜像加速或代理后重试；不要为此修改 Dockerfile，否则与策略不一致。
+
+需要重建时删除该标签后重新运行：`docker image rm swarm-ut-runner:<摘要>`。
+
+## 修改 Dockerfile
+
+环境确实需要调整时，更新策略并随同一个 PR 提交评审，合入后生效。该 PR 由 CI 运行全量 UT，不能用证明放行：
 
 ```bash
-docker build -t swarm-ut-runner:diagnostic scripts/local_ut
-python "$UT" run --scope affected --image swarm-ut-runner:diagnostic
+python scripts/local_ut/proof.py policy \
+  --dockerfile .agents/skills/local-ut/assets/Dockerfile \
+  --output scripts/local_ut/policy.json
 ```
-
-`--image` 适用于所有范围，包括 `full`，但永远不会生成证明。拿到认可镜像后，仍须用它完整跑一遍。
 
 ## 内存不足
 

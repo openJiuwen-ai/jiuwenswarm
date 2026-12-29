@@ -18,7 +18,7 @@ description: 在 JiuwenSwarm 当前提交上用标准 Docker 环境跑单元测�
 
 调用本 skill 即授权：运行测试；在 feature 分支上提交修复未通过用例的改动；向 origin 的 `ut-evidence` 追加证明；把已测提交普通推送到 origin 的同名 feature 分支。`--no-publish` 时两项推送都不做。
 
-不授权：创建 PR、合入、强推、删除分支、改动 `policy.json`、停止或清理别人的容器和镜像。
+不授权：创建 PR、合入、强推、删除分支、改动 `policy.json` 或 `assets/Dockerfile`、停止或清理别人的容器和镜像。
 
 ## 流程
 
@@ -36,7 +36,7 @@ export PYTHONPATH=.:$PYTHONPATH
 python "$UT" check --target develop
 ```
 
-一次列出全部障碍。`full` 要求 `gate_ready` 为 true，否则先解决再跑，别等 25 分钟后才发现无法签发。镜像和内存问题见 [运行环境](references/environment.md)。工作区有与任务无关的改动时停下来说明，不擅自提交或 stash。`affected` 只要求工作区干净、有提交、有可用镜像。
+一次列出全部障碍。`full` 要求 `gate_ready` 为 true，否则先解决再跑，别等 25 分钟后才发现无法签发。镜像和内存问题见 [运行环境](references/environment.md)。工作区有与任务无关的改动时停下来说明，不擅自提交或 stash。`affected` 只要求工作区干净、有提交。测试镜像在首次运行时由 `assets/Dockerfile` 自动构建，之后复用。
 
 ### 2. 首轮完整运行，收集全部失败
 
@@ -103,4 +103,4 @@ python "$UT" publish <末轮结果目录>
 
 逐项给出：范围、source / base 提交；首轮失败数及根因分组；修复提交；回归结果；末轮的通过、失败、跳过数；证明目录；是否已推送证明和代码。区分“本次引入”和“基线已有”。
 
-没有 `manifest.json` 就不能说已生成门禁证明。`affected`、`files` 或使用 `--image` 的结果都只是诊断结果。源提交变化后，旧证明失效；目标分支更新后，证明在策略时限内仍有效。
+没有 `manifest.json` 就不能说已生成门禁证明。`affected`、`files` 的结果都只是诊断结果。源提交变化后，旧证明失效；目标分支更新后，证明在策略时限内仍有效。

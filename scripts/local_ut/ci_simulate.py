@@ -91,7 +91,7 @@ def main() -> None:
     else:
         raise ValueError("Gate incorrectly accepted a PR without evidence")
     scenarios = (
-        "source", "base", "identity", "image", "scope", "expired",
+        "source", "base", "identity", "runner", "scope", "expired",
         "checksum", "failed_report", "missing_report", "empty_collection",
     )
     for scenario in scenarios:
@@ -106,8 +106,8 @@ def main() -> None:
                 manifest["inputs"]["base"] = source
             elif scenario == "identity":
                 manifest["inputs"]["identity"]["committer_email"] = "different@example.com"
-            elif scenario == "image":
-                manifest["image"] = "sha256:unapproved"
+            elif scenario == "runner":
+                manifest["dockerfile"] = "unapproved"
             elif scenario == "scope":
                 manifest["scope"] = "tests/unit_tests/subset"
             elif scenario == "expired":

@@ -18,6 +18,7 @@ UNIT_ROOT = "tests/unit_tests"
 FULL_RUN_BYTES = 7 * 1024**3
 PROTECTED = {"main", "master", "develop", "dev-stable", "ut-evidence"}
 CONTAINER_SCRIPT = Path(__file__).resolve().parent / "container_targeted.sh"
+DOCKERFILE = CONTAINER_SCRIPT.parents[1] / "assets/Dockerfile"
 # Characters pytest replaces when it writes test names to JUnit XML.
 ILLEGAL_XML = re.compile("[^\t\n\r -~\x80-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
@@ -64,13 +65,17 @@ def native_platform() -> str:
     return f"linux/{names[arch]}"
 
 
-def approved_image(repo: Path) -> str:
-    """Return the runner image the committed policy accepts for this machine."""
-    base = framework(repo)
-    return output([
-        product_python(repo), str(base / "proof.py"), "image",
-        "--policy", str(base / "policy.json"), "--platform", native_platform(),
-    ])
+def runner(repo: Path, function: str, *args: str) -> str:
+    """Call a function of the framework's runner.sh, showing its progress on stderr."""
+    script = 'PATH="$1:$PATH"; source "$2"; shift 2; "$@"'
+    done = subprocess.run(
+        ["bash", "-c", script, "_", str(Path(product_python(repo)).parent), str(framework(repo) / "runner.sh"),
+         function, str(DOCKERFILE), *args],
+        text=True, stdout=subprocess.PIPE, check=False,
+    )
+    if done.returncode:
+        raise LoopError(f"{function} failed; see the output above")
+    return done.stdout.strip()
 
 
 def image_present(image: str) -> bool:
@@ -101,7 +106,7 @@ def check(repo: Path, target: str) -> int:
     """Report every precondition at once and return 1 if gate evidence is impossible."""
     git(repo, "fetch", "--no-tags", "upstream", f"refs/heads/{target}:refs/remotes/upstream/{target}")
     branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
-    image = approved_image(repo)
+    image = runner(repo, "ut_runner_tag")
     total = int(output(["docker", "info", "--format", "{{.MemTotal}}"]))
     free = total - other_container_bytes()
     ahead = git(repo, "rev-list", "--count", f"upstream/{target}..HEAD")
@@ -112,14 +117,12 @@ def check(repo: Path, target: str) -> int:
         problems.append(f"{branch} cannot be published; use a feature branch")
     if ahead == "0":
         problems.append(f"no commits on top of upstream/{target}")
-    if not image_present(image):
-        problems.append(f"approved runner image {image} is not loaded; docker load it (see references/environment.md)")
     if free < FULL_RUN_BYTES:
         problems.append(f"only {free / 1024**3:.1f} GiB Docker memory is free of other containers; a full run needs 7")
     print(json.dumps({
         "repo": str(repo), "branch": branch, "source": git(repo, "rev-parse", "HEAD"),
         "base": git(repo, "rev-parse", f"upstream/{target}"), "commits_ahead": int(ahead),
-        "approved_image": image, "gate_ready": not problems, "problems": problems,
+        "runner_image": image, "runner_image_built": image_present(image), "gate_ready": not problems, "problems": problems,
     }, indent=2, ensure_ascii=False))
     return 1 if problems else 0
 
@@ -213,9 +216,6 @@ def report(directory: Path) -> int:
 
 def run_full(repo: Path, target: str) -> int:
     """Run the official entry point, whose success issues the evidence."""
-    image = approved_image(repo)
-    if not image_present(image):
-        raise LoopError(f"Approved runner image {image} is not loaded; see references/environment.md")
     process = subprocess.Popen(
         ["bash", str(framework(repo) / "local.sh"), "run", target],
         cwd=repo, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -234,14 +234,12 @@ def run_full(repo: Path, target: str) -> int:
     return 0 if status == 0 and passed and (directory / "manifest.json").is_file() else 1
 
 
-def run_targeted(repo: Path, target: str, scope: str, files: list[str], image: str | None, at_base: bool) -> int:
+def run_targeted(repo: Path, target: str, scope: str, files: list[str], at_base: bool) -> int:
     """Run selected files in the same container setup; this never issues evidence."""
     git(repo, "fetch", "--no-tags", "upstream", f"refs/heads/{target}:refs/remotes/upstream/{target}")
     base = git(repo, "rev-parse", f"upstream/{target}")
     source = base if at_base else git(repo, "rev-parse", "HEAD")
-    image = image or approved_image(repo)
-    if not image_present(image):
-        raise LoopError(f"Runner image {image} is not loaded; see references/environment.md")
+    image = runner(repo, "ut_runner_image", native_platform())
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     directory = repo / "outputs/local-ut-loop" / source[:12] / f"{stamp}-{os.getpid()}-{scope}"
     directory.mkdir(parents=True)
@@ -309,7 +307,6 @@ def main() -> int:
     run.add_argument("--scope", choices=("full", "affected", "files"), required=True)
     run.add_argument("--files-from", type=Path, help="failed-files.txt from an earlier run")
     run.add_argument("--at-base", action="store_true", help="Test the untouched baseline to spot existing failures")
-    run.add_argument("--image", help="Unapproved image for diagnosis; the result is never gate evidence")
     run.add_argument("files", nargs="*")
     for child in (steps.add_parser("check", help="Report all preconditions"), run):
         child.add_argument("--target", choices=("develop", "dev-stable"), default="develop")
@@ -331,11 +328,9 @@ def main() -> int:
         raise LoopError("--scope files needs test files, and only that scope accepts them")
     if args.at_base and args.scope != "files":
         raise LoopError("--at-base applies to --scope files only")
-    if args.scope == "full" and not args.image:
-        return run_full(repo, args.target)
     if args.scope == "full":
-        return run_targeted(repo, args.target, "full", [UNIT_ROOT], args.image, False)
-    return run_targeted(repo, args.target, args.scope, files, args.image, args.at_base)
+        return run_full(repo, args.target)
+    return run_targeted(repo, args.target, args.scope, files, args.at_base)
 
 
 if __name__ == "__main__":
