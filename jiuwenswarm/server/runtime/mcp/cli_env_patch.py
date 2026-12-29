@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 _SHELL_KEY = "shell"
 _PATCHED = False
 
+
 # The sandbox runs commands with a non-interactive, non-login ``/bin/sh -c``
 # (ADX execd), which never reads ``~/.profile`` or ``~/.bashrc``. Source both
 # explicitly so exports written by earlier tool calls remain visible, but do so
@@ -44,9 +45,11 @@ _PATCHED = False
 # ``set``, so it is started as ``bash --norc -i`` to give ``$-`` an ``i``;
 # POSIX sh uses ``sh -i`` (``ENV=`` avoids an unrelated startup file). A
 # non-empty ``PS1`` handles ``[ -z "$PS1" ] && return`` guards, while an EXIT
-# trap emits ``export -p`` even when a profile calls ``exit``. Only the
-# exported variables are evaluated in the command shell, so cwd and shell
-# options never leak; noise and failures are suppressed.
+# trap emits ``export -p`` on a dedicated fd (3) even when a profile calls
+# ``exit`` and redirects stdout. Both rc files are read from the original HOME
+# before connector overrides. Only the exported variables are evaluated in the
+# command shell, so cwd and shell options never leak; noise/failures are
+# suppressed.
 def _profile_source_snippet(filename: str) -> str:
     script = (
         'exec 3>&1; PS1=1; '
@@ -83,11 +86,10 @@ _ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 def _prefix() -> str:
     """Connector environment prefix (exports), or ``""`` when there is none.
 
-    Credentials are exported here rather than through ``execute_cmd``'s
-    ``environment`` argument: the sandbox provider renders that argument as
-    ``export … &&`` in front of the command, so a failing ``cd <workdir>``
-    short-circuits it and the token silently disappears. Everything in this
-    prefix runs after a ``;`` and therefore always applies.
+    Credentials are also exported here so the wrapper does not depend on how
+    the sandbox provider renders ``execute_cmd``'s ``environment`` argument.
+    The wrapper applies this prefix after sourcing rc files so connector
+    HOME/PATH/credentials override profile values.
     """
     parts: list[str] = []
     try:
