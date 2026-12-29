@@ -46,6 +46,21 @@ class _ControlledRootAgent(_FakeRootAgent):
         self.prepared.append(session_id)
 
 
+class _SlowCleanupAgent(_ControlledRootAgent):
+    def __init__(self, *, cleanup_fails: bool = False) -> None:
+        super().__init__()
+        self.cleanup_started = asyncio.Event()
+        self.allow_cleanup = asyncio.Event()
+        self.cleanup_fails = cleanup_fails
+
+    async def cleanup_session_runtime(self, session_id: str) -> bool:
+        self.cleanup_started.set()
+        await self.allow_cleanup.wait()
+        if self.cleanup_fails:
+            raise RuntimeError("late cleanup failure")
+        return await super().cleanup_session_runtime(session_id)
+
+
 class _FakeManager:
     def __init__(self, agent: _FakeRootAgent) -> None:
         self.agent = agent
@@ -127,10 +142,10 @@ def isolated_pool(monkeypatch, tmp_path: Path):
         lambda **_kwargs: [],
     )
 
-    def factory(agent: _FakeRootAgent) -> AgentWarmPool:
+    def factory(agent: _FakeRootAgent, *, max_ready_slots: int = 1) -> AgentWarmPool:
         # Prewarming is off by default; stay explicit so a developer environment
         # that opts in cannot silently turn these cases into no-ops.
-        return AgentWarmPool(_FakeManager(agent), max_concurrency=4, enabled=True)
+        return AgentWarmPool(_FakeManager(agent), max_concurrency=4, enabled=True, max_ready_slots=max_ready_slots)
 
     yield factory
 
@@ -210,19 +225,10 @@ async def test_default_web_work_slot_prepares_the_claimed_session(monkeypatch, t
 
 
 @pytest.mark.asyncio
-async def test_bypassed_foreground_waits_for_preparation_cleanup(monkeypatch, tmp_path):
+async def test_bypassed_foreground_waits_for_cleanup_within_timeout(monkeypatch, tmp_path):
     monkeypatch.delenv("JIUWENSWARM_AGENT_PREWARM", raising=False)
     monkeypatch.setattr("jiuwenswarm.server.runtime.agent_warm_pool.get_agent_sessions_dir", lambda: tmp_path)
-    cleanup_started = asyncio.Event()
-    allow_cleanup = asyncio.Event()
-
-    class CleanupAgent(_ControlledRootAgent):
-        async def cleanup_session_runtime(self, session_id):
-            cleanup_started.set()
-            await allow_cleanup.wait()
-            return await super().cleanup_session_runtime(session_id)
-
-    agent = CleanupAgent()
+    agent = _SlowCleanupAgent()
     pool = AgentWarmPool(_FakeManager(agent), default_web_work=True)
     try:
         await pool.sync(["web"], config={})
@@ -231,21 +237,77 @@ async def test_bypassed_foreground_waits_for_preparation_cleanup(monkeypatch, tm
                                  project_dir=str(tmp_path), work_mode="code")
         assert (await pool.claim(code_key)).prewarm_status == "bypassed"
         first = asyncio.create_task(pool.begin_foreground())
-        await asyncio.wait_for(cleanup_started.wait(), timeout=1)
+        await asyncio.wait_for(agent.cleanup_started.wait(), timeout=1)
         second = asyncio.create_task(pool.begin_foreground())
         await asyncio.sleep(0)
         assert not first.done() and not second.done()
         first.cancel()
         with pytest.raises(asyncio.CancelledError):
             await first
-        allow_cleanup.set()
+        agent.allow_cleanup.set()
         await asyncio.wait_for(second, timeout=1)
         assert agent.cleaned == agent.started
         assert pool._foreground_count == 1
         await pool.end_foreground()
         assert pool._foreground_count == 0
     finally:
-        allow_cleanup.set()
+        agent.allow_cleanup.set()
+        await pool.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_foreground_can_proceed_while_cancelled_prewarm_cleanup_is_stuck(
+    isolated_pool, monkeypatch, caplog, cleanup_fails: bool,
+):
+    monkeypatch.setattr("jiuwenswarm.server.runtime.agent_warm_pool._PREWARM_DRAIN_TIMEOUT_SECONDS", 0.01)
+    agent = _SlowCleanupAgent(cleanup_fails=cleanup_fails)
+    pool = isolated_pool(agent)
+    try:
+        await pool.sync(["web"], config={})
+        await _wait_until(lambda: bool(agent.started))
+        await asyncio.wait_for(pool.begin_foreground(), timeout=1)
+        assert agent.cancelled and not agent.cleaned
+        assert "Agent prewarm cleanup still pending" in caplog.text
+        agent.allow_cleanup.set()
+        await _wait_until(lambda: not pool._draining_preparations)
+        failures = [record for record in caplog.records if "Agent prewarm cleanup failed" in record.message]
+        if cleanup_fails:
+            assert len(failures) == 1
+            assert "RuntimeError: late cleanup failure" in caplog.text
+        else:
+            assert not failures
+            assert sorted(agent.cleaned) == sorted(agent.cancelled)
+        await pool.end_foreground()
+    finally:
+        agent.allow_cleanup.set()
+        await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_drain_timeout_still_waits_for_promoted_build(isolated_pool, monkeypatch, caplog):
+    from agent_gateway.common.work_mode import DEFAULT_PROJECT_ID_CODE
+
+    monkeypatch.setattr("jiuwenswarm.server.runtime.agent_warm_pool._PREWARM_DRAIN_TIMEOUT_SECONDS", 0.01)
+    agent = _SlowCleanupAgent()
+    pool = isolated_pool(agent, max_ready_slots=2)
+    try:
+        await pool.sync(["web"], config={})
+        await _wait_until(lambda: bool(agent.started))
+        key = pool.make_key(channel_id="web", project_id=DEFAULT_PROJECT_ID_CODE, project_dir=None, work_mode="code")
+        claim = await pool.claim(key)
+        assert claim.prewarm_status == "warming"
+        foreground = asyncio.create_task(pool.begin_foreground())
+        await _wait_until(lambda: "Agent prewarm cleanup still pending" in caplog.text)
+        assert not foreground.done()
+        await _wait_until(lambda: claim.session_id in agent.gates)
+        agent.gates[claim.session_id].set()
+        await asyncio.wait_for(foreground, timeout=1)
+        assert agent.prepared == [claim.session_id]
+        assert not agent.cleaned
+        await pool.end_foreground()
+    finally:
+        agent.allow_cleanup.set()
         await pool.close()
 
 
