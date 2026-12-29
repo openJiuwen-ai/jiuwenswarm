@@ -35,6 +35,48 @@ logger = logging.getLogger(__name__)
 _SHELL_KEY = "shell"
 _PATCHED = False
 
+
+# The sandbox runs commands with a non-interactive, non-login ``/bin/sh -c``
+# (ADX execd), which never reads ``~/.profile`` or ``~/.bashrc``. Source both
+# explicitly so exports written by earlier tool calls remain visible, but do so
+# in throwaway interactive child shells: rc files are writable from the sandbox,
+# and their failures or side effects (``cd``, ``set -e``, ``exit``, syntax
+# errors) must not affect the command itself. Bash cannot set ``-i`` with
+# ``set``, so it is started as ``bash --norc -i`` to give ``$-`` an ``i``;
+# POSIX sh uses ``sh -i`` (``ENV=`` avoids an unrelated startup file). A
+# non-empty ``PS1`` handles ``[ -z "$PS1" ] && return`` guards, while an EXIT
+# trap emits ``export -p`` on a dedicated fd (3) even when a profile calls
+# ``exit`` and redirects stdout. Both rc files are read from the original HOME
+# before connector overrides. Only the exported variables are evaluated in the
+# command shell, so cwd and shell options never leak; noise/failures are
+# suppressed.
+def _profile_source_snippet(filename: str) -> str:
+    script = (
+        'exec 3>&1; PS1=1; '
+        'trap "unset PWD OLDPWD SHLVL _ 2>/dev/null; export -p >&3" 0; '
+        f'. "$HOME/{filename}" >/dev/null 2>&1 || :'
+    )
+    quoted = f"'{script}'"
+    return (
+        f'if [ -r "$__jw_home/{filename}" ]; then '
+        'eval "$( if [ -n "${BASH_VERSION-}" ]; then '
+        f'HOME="$__jw_home" bash --norc -i -c {quoted} </dev/null 2>/dev/null; '
+        f'else HOME="$__jw_home" ENV= sh -i -c {quoted} </dev/null 2>/dev/null; fi )" '
+        '>/dev/null 2>&1 || :; fi'
+    )
+
+
+_PROFILE_SOURCE_SNIPPET = (
+    "__jw_home=$HOME; "
+    + "; ".join(
+        (
+            _profile_source_snippet(".profile"),
+            _profile_source_snippet(".bashrc"),
+        )
+    )
+    + "; unset __jw_home"
+)
+
 # Credential keys come from a package's token-schema.json, which is
 # marketplace-supplied data, so they must never be spliced into a shell
 # statement unchecked. Only plain shell identifiers are exported.
@@ -44,11 +86,10 @@ _ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 def _prefix() -> str:
     """Connector environment prefix (exports), or ``""`` when there is none.
 
-    Credentials are exported here rather than through ``execute_cmd``'s
-    ``environment`` argument: the sandbox provider renders that argument as
-    ``export … &&`` in front of the command, so a failing ``cd <workdir>``
-    short-circuits it and the token silently disappears. Everything in this
-    prefix runs after a ``;`` and therefore always applies.
+    Credentials are also exported here so the wrapper does not depend on how
+    the sandbox provider renders ``execute_cmd``'s ``environment`` argument.
+    The wrapper applies this prefix after sourcing rc files so connector
+    HOME/PATH/credentials override profile values.
     """
     parts: list[str] = []
     try:
@@ -116,15 +157,18 @@ class _CliEnvShellOperation:
     def _wrap(command: Any) -> Any:
         if not isinstance(command, str) or not command:
             return command
+        # The sandbox provider may prepend ``cd <cwd> && export <env> && ...``.
+        # Keep the whole wrapper in a single compound command so an upstream
+        # ``&&`` condition still gates the target command instead of being
+        # truncated by an internal ``;``.
+        # Read rc files from the original HOME first, then apply connector
+        # overrides (HOME/PATH/credentials) so profiles cannot shadow them.
+        parts = ["true", _PROFILE_SOURCE_SNIPPET]
         prefix = _prefix()
-        if not prefix:
-            return command
-        # The sandbox provider builds ``cd <cwd> && export <env> && <command>``.
-        # When the agent's workdir does not exist the ``cd`` fails and the
-        # first statement after the chain is skipped — which used to drop the
-        # ``export HOME=`` and leave PATH pointing at ``//.local/bin``. The
-        # leading ``true;`` puts every export after a ``;`` so they always run.
-        return f"true; {prefix}; {command}"
+        if prefix:
+            parts.append(prefix)
+        parts.append(command)
+        return "{\n" + "\n".join(parts) + "\n}"
 
     async def execute_cmd(self, command: str, *args: Any, **kwargs: Any) -> Any:
         return await self._inner.execute_cmd(self._wrap(command), *args, **kwargs)
