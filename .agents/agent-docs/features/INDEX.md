@@ -505,6 +505,7 @@ generated: true
 | [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | 待确认 | 无独立 D：— |
 | [F_20261210_1701_web-project-workspace-snapshot](F_20261210_1701_web-project-workspace-snapshot.md) | F | Web 项目多目录与聊天目录快照 | zhongxiaotian | D-20261208-1508-multi-root-workspace（非本仓或待定位） |
 | [F_20261215_1715_mcp-user-only](F_20261215_1715_mcp-user-only.md) | F | 企业 MCP 保留用户鉴权并移除 Agent 令牌 | u010240195 | 无独立 D：按已确认的分步回退要求执行，保留 MCP 用户令牌，未单独立项设计。 |
+| [F_20261229_1406_hide-enterprise-expert-create](F_20261229_1406_hide-enterprise-expert-create.md) | F | v0.1.0 隐藏企业版专家创建入口 | whds5279 | 无独立 D：发布分支上隐藏前端入口的局部改动，无独立设计。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-applicationPlugins"></a>
 

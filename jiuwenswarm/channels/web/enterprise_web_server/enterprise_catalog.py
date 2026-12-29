@@ -18,6 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from e2a.match_expressions import matches
 
 _SCOPE_SAFE = re.compile(r"[^0-9A-Za-z._-]+")
+# Local expert package upload is disabled in v0.1.0.
+_LOCAL_EXPERT_UPLOAD_ENABLED = False
 
 
 def _decode_match_expr(raw: Any) -> Any:
@@ -182,7 +184,9 @@ class Catalog:
                     "allow_custom_connector": bool(
                         getattr(row, "allow_custom_connector", False)
                     ),
-                    "allow_local_expert_upload": bool(row.upload_local_expert),
+                    "allow_local_expert_upload": (
+                        _LOCAL_EXPERT_UPLOAD_ENABLED and bool(row.upload_local_expert)
+                    ),
                     "group_name": name, "cluster_name": row.cluster_name or row.cluster_id,
                 }
                 result.append(context)

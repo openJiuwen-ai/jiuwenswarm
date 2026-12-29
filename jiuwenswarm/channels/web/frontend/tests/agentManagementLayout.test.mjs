@@ -1735,6 +1735,55 @@ test('expert upload installs route queued settles back to the dialog (#8103)', (
   assert.match(settleSlice, /setUploadDialogOpen\(false\);\s*\n\s*setGroupUploadDialogOpen\(false\);\s*\n\s*await loadCatalog\(\);/);
 });
 
+test('expert creation entries are hidden in enterprise edition', async () => {
+  const { AgentManagementPanel, webClient } =
+    await import('../node_modules/.cache/agent-management-layout/AgentManagementPanel.mjs');
+  const { createRoot } = await import('react-dom/client');
+  const { act } = React;
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const originalRequest = webClient.request;
+  const originalEdition = window.__JIUWENSWARM_EDITION__;
+  const originalActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  const originalResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  webClient.request = async method => {
+    if (method === 'agent_templates.list') return { templates: [] };
+    if (method === 'agent_groups.list') return { groups: [] };
+    return {};
+  };
+  const find = id => container.querySelector(`[data-testid="${id}"]`);
+  try {
+    for (const [edition, visible] of [['personal', true], ['enterprise', false]]) {
+      window.__JIUWENSWARM_EDITION__ = edition;
+      await act(async () => root.render(React.createElement(AgentManagementPanel, {
+        key: `${edition}-agent`, navigationRequest: { requestId: 1, target: 'agent' },
+      })));
+      assert.equal(find('agent-management-create-menu') !== null, visible, edition);
+      const empty = find('agent-management-empty-state') ?? container.querySelector('#agent-management-empty-state');
+      assert.ok(empty, `${edition} empty state`);
+      assert.equal(empty.querySelector('button') !== null, visible, edition);
+
+      await act(async () => root.render(React.createElement(AgentManagementPanel, {
+        key: `${edition}-group`, navigationRequest: { requestId: 2, target: 'group' },
+      })));
+      assert.equal(find('agent-management-create-menu') !== null, visible, edition);
+      assert.ok(find('agent-management-empty-state'), `${edition} group empty state`);
+      assert.equal(find('agent-group-catalog-create-first') !== null, visible, edition);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    webClient.request = originalRequest;
+    if (originalEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+    else window.__JIUWENSWARM_EDITION__ = originalEdition;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = originalActEnvironment;
+    globalThis.ResizeObserver = originalResizeObserver;
+  }
+});
+
 test('agent editor hides third-party harness option in enterprise edition', () => {
   assert.match(agentEditorSource, /import \{ isEnterprise \} from '\.\.\/\.\.\/edition';/);
   assert.match(

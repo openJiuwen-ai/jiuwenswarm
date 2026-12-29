@@ -307,6 +307,7 @@ async def test_agent_catalog_reports_skill_publish_flag(stored_flag, expected_fl
                 "cluster_id": "X", "resource_id": "bot", "ref_template_id": "cfg",
                 "match_expr": "group_id in('A',)", "enabled": True,
                 "upload_local_skill": not expected_flag, "allow_skill_publish": stored_flag,
+                "upload_local_expert": True,
             }])
 
         async with engine.connect() as db:
@@ -315,6 +316,7 @@ async def test_agent_catalog_reports_skill_publish_flag(stored_flag, expected_fl
         assert matched == 1
         assert contexts[0]["allow_local_skill_upload"] is (not expected_flag)
         assert contexts[0]["allow_skill_publish"] is expected_flag
+        # v0.1.0 keeps expert upload off even when the view column is set.
         assert contexts[0]["allow_local_expert_upload"] is False
     finally:
         await engine.dispose()

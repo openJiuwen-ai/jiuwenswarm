@@ -3,7 +3,7 @@ import { LoaderCircle } from 'lucide-react';
 
 import { useTranslation } from 'react-i18next';
 import { type AgentCatalogItem, type RequestStatus } from '../../features/agentManagement';
-import { getAgentAvatarUrl } from '../../features/agentManagement';
+import { canCreateExpert, getAgentAvatarUrl } from '../../features/agentManagement';
 import { CategoryTabs, EmptyState, PageCard } from '../ui';
 // 深引入而非 ../ui barrel：本组件被 agent-management-layout 测试以 esbuild 独立打包
 import { LoadingSpinner } from '../ui/LoadingSpinner/LoadingSpinner';
@@ -175,7 +175,7 @@ export function CatalogPage({
                 : t(isMine ? 'agentManagement.states.mineEmpty' : 'agentManagement.states.catalogEmpty')
             }
           >
-            {isMine && !hasQuery ? (
+            {isMine && !hasQuery && canCreateExpert() ? (
               <button
                 type="button"
                 className="h-[28px] w-[96px] rounded-full border border-[var(--color-button-border)] bg-card text-[12px] text-text"

@@ -17,6 +17,7 @@ import type {
 } from './types';
 import { resolveAgentGroupTagPayload } from './tagOptions';
 import { generateUuidV4 } from '../../utils/uuid';
+import { isEnterprise } from '../../edition';
 
 export type AgentInstallResult =
   | { kind: 'ok' }
@@ -187,6 +188,14 @@ export function resolveSelectedSkillsForRequest(
   pendingGroupId?: string | null,
 ): string[] {
   return isAgentGroupSelected(mode, intent, boundGroupId, pendingGroupId) ? [] : selectedSkills;
+}
+
+// Creation entries are withheld on the enterprise edition in this release.
+const ENTERPRISE_EXPERT_CREATE_ENABLED = false;
+
+/** Whether the expert and expert team creation entries are shown. */
+export function canCreateExpert(): boolean {
+  return !isEnterprise() || ENTERPRISE_EXPERT_CREATE_ENABLED;
 }
 
 /** Enterprise uses standalone creator skills; personal edition uses the builtin catalog. */
