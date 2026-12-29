@@ -1673,7 +1673,9 @@ async def skill_turbo(
     """执行 SkillAccelerationExec 任务。
 
     Args:
-        resume_interrupted: 仅用户明确继续原中断批次且需求不变时传 true。必须传原 skill，并按原组批方式传 accelerator 或 accelerators。可省略 query 和顶层 params。禁止与 fresh_start、force 或 auto_batch=false 合用。
+        resume_interrupted: 仅用户明确继续原中断批次且需求不变时传 true。必须传原 skill，\
+并按原组批方式传 accelerator 或 accelerators。可省略 query 和顶层 params。\
+禁止与 fresh_start、force 或 auto_batch=false 合用。
         query: 仅传 skill 查询候选阶段或显式恢复中断批次时可省略，其他调用必填。\
 对单个任务的忠实总结，须严格基于用户原话与历史上下文中已有的信息，不得自行扩写、脑补或补充用户未提及的内容细节（如擅自罗列章节大纲、技术要点、子主题等）。\
 仅在用户表达零散时做必要的凝练与指代消解，确保任务目标、产物与约束完整可执行，但不新增任何信息。\
