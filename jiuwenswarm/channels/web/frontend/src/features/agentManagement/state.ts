@@ -67,7 +67,6 @@ export type AgentManagementAction =
   | { type: 'files.loaded'; files: DefinitionFileEntry[] }
   | { type: 'files.error'; message: string }
   | { type: 'file.loading'; relativePath: string }
-  | { type: 'file.unsupported'; relativePath: string }
   | { type: 'file.loaded'; content: AgentFileContent }
   | { type: 'file.error'; message: string }
   | { type: 'skills.loading' }
@@ -127,14 +126,6 @@ export function agentManagementReducer(
         selectedFilePath: action.relativePath,
         fileContent: null,
         fileStatus: 'loading',
-        fileError: null,
-      };
-    case 'file.unsupported':
-      return {
-        ...state,
-        selectedFilePath: action.relativePath,
-        fileContent: null,
-        fileStatus: 'success',
         fileError: null,
       };
     case 'file.loaded':
