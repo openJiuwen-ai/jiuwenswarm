@@ -75,18 +75,20 @@ class SubagentRoster:
 def supports_subagent_events() -> bool:
     """Check that agent-core implements both roster events and their build path."""
     try:
+        from openjiuwen.core.events.builtins.event_types import subagent_events
         from openjiuwen.harness import subagent_compose
         from openjiuwen.harness.schema.deep_agent_spec import SubAgentSpec
     except ImportError:
         return False
-    return (
-        "origin" in getattr(SubAgentSpec, "model_fields", {})
-        and callable(getattr(subagent_compose, "subagent_dispose_handler", None))
-        and callable(getattr(subagent_compose, "subagent_register_handler", None))
-        and callable(getattr(subagent_compose, "compose_deep_agent_spec", None))
-        and callable(getattr(subagent_compose, "compose_subagent_specs", None))
-        and callable(getattr(subagent_compose, "build_composed_subagents", None))
-    )
+    if "origin" not in getattr(SubAgentSpec, "model_fields", {}):
+        return False
+    if not getattr(subagent_compose, "PRESET_ORIGIN", None):
+        return False
+    # Packages can implement the roster events directly without Core's former handler factories.
+    if not all(getattr(subagent_events, name, None) for name in ("SUBAGENT_DISPOSE", "SUBAGENT_REGISTER")):
+        return False
+    required = ("compose_deep_agent_spec", "compose_subagent_specs", "build_composed_subagents")
+    return all(callable(getattr(subagent_compose, name, None)) for name in required)
 
 
 def _build_preset_subagent(factory_kwargs: dict[str, Any], context: Any) -> Any:

@@ -1457,6 +1457,7 @@
       }
     },
     "models": {
+      "reasoningProfileInvalid": "当前推理配置无效，请检查推理参数和 API 参数值。",
       "affinityCapability": "此服务支持 Ascend KV-Cache 算力亲和",
       "affinityCapabilityDescription": "仅适用于已适配 agent_hint 协议的自定义服务。此项是人工声明，普通连通性测试不验证亲和能力。",
       "affinityAutoDisabled": "模型配置已保存；控制模型不再支持算力亲和，已自动关闭。若提示需要重启，请重启后使用。",
@@ -1613,6 +1614,29 @@
       },
       "reasoning": {
         "auto": "使用默认值",
+        "template": "推理参数",
+        "apiValue": "API 参数值",
+        "preview": "推理参数预览",
+        "loading": "正在生成预览…",
+        "previewFailed": "暂时无法预览，请重新展开重试。",
+        "templateHint": "厂商名称仅代表参数格式。可用档位以当前模型和服务接口为准。",
+        "templates": {
+          "openai": "OpenAI",
+          "deepseek": "DeepSeek",
+          "zai": "智谱 GLM",
+          "qwen": "阿里云百炼",
+          "openrouter": "OpenRouter",
+          "together": "Together AI",
+          "vllm": "vLLM",
+          "thinking-budget": "阿里云百炼（Token 预算）",
+          "string-thinking": "兼容格式（thinking）",
+          "anthropic": "Anthropic",
+          "anthropic-deepseek": "DeepSeek",
+          "anthropic-zai": "智谱 GLM",
+          "anthropic-budget": "Anthropic（Token 预算）",
+          "anthropic-qwen": "阿里云百炼（兼容）",
+          "anthropic-qwen-budget": "阿里云百炼（Token 预算）"
+        },
         "options": {
           "off": "关闭",
           "on": "开启",
@@ -1662,6 +1686,10 @@
         "vendorSelectionRequired": "请选择模型提供商；历史配置缺少套餐信息时需要重新选择提供商套餐",
         "vendorSelectionInvalid": "当前提供商套餐不在服务端目录中，请重新选择",
         "anthropicUnavailable": "当前提供商套餐不支持 Anthropic 协议，请切换为 OpenAI 协议或重新选择提供商",
+        "anthropicBudgetInvalid": "请输入 1024 到 999999999 的整数。",
+        "reasoningBudgetTooLarge": "推理预算必须小于最大输出 Token 数。",
+        "reasoningBudgetInvalid": "请输入 1 到 999999999 的整数。",
+        "reasoningValueInvalid": "请输入 1 到 64 个字符，仅支持英文字母、数字、点、下划线和连字符。",
         "reasoningUnsupported": "当前推理选项“{{value}}”不受支持，请重新选择或使用默认值",
         "reasoningUnavailable": "推理选项尚未加载，请重试后保存",
         "contextWindowInvalid": "请输入有效的正整数上下文窗口，例如 256K、1M 或 1310720",

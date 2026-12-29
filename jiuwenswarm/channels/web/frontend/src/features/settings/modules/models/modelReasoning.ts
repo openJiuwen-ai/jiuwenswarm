@@ -1,11 +1,75 @@
 import type {
   ModelReasoningCapability,
   ModelReasoningCatalog,
+  ModelReasoningProfile,
   ModelReasoningProtocols,
   ModelReasoningRule,
   VendorPreset,
   VendorPresetMap,
 } from '../../../../types';
+
+export const CUSTOM_REASONING_LEVELS = ['off', 'low', 'medium', 'high'];
+
+const OPENAI_TEMPLATES = [
+  'openai', 'deepseek', 'zai', 'qwen', 'openrouter', 'together', 'thinking-budget',
+];
+const ANTHROPIC_TEMPLATES = [
+  'anthropic', 'anthropic-deepseek', 'anthropic-zai', 'anthropic-budget', 'anthropic-qwen-budget',
+];
+const QWEN_BUDGETS = { low: '1024', medium: '4096', high: '8192' };
+const BUDGETS: Record<string, Record<string, string>> = {
+  'thinking-budget': QWEN_BUDGETS,
+  'anthropic-qwen-budget': QWEN_BUDGETS,
+  'anthropic-budget': { low: '2048', medium: '8192', high: '16384' },
+};
+
+export function customReasoningTemplates(
+  protocol: keyof ModelReasoningProtocols,
+  level: string,
+  selected = '',
+): readonly string[] {
+  if (protocol === 'anthropic') return level === 'off' ? ['anthropic', 'anthropic-qwen'] : ANTHROPIC_TEMPLATES;
+  // Z.ai and DeepSeek have the same disabled request. A token budget cannot disable reasoning.
+  const options = level === 'off'
+    ? ['openai', 'deepseek', 'qwen', 'openrouter', 'together', 'vllm']
+    : OPENAI_TEMPLATES;
+  return selected === 'string-thinking' ? [...options, selected] : options;
+}
+
+function canonicalTemplate(level: string, template: string): string {
+  return level === 'off' && template === 'zai' ? 'deepseek' : template;
+}
+
+/** Older drafts used more labels. Preserve the API value so editing an alias cannot change the request. */
+export function savedReasoningFields(profile?: ModelReasoningProfile | null) {
+  let level = typeof profile?.level === 'string' ? profile.level : '';
+  if (level === 'minimal') level = 'low';
+  else if (level === 'xhigh' || level === 'max') level = 'high';
+  return {
+    custom_reasoning_level: level,
+    reasoning_template: canonicalTemplate(level, typeof profile?.template === 'string' ? profile.template : ''),
+    reasoning_value: typeof profile?.value === 'string' ? profile.value : '',
+  };
+}
+
+export function fixedReasoningValue(level: string, template: string): string | undefined {
+  if (level !== 'off') return undefined;
+  if (template === 'deepseek' || template === 'anthropic') return 'disabled';
+  if (['qwen', 'together', 'vllm', 'anthropic-qwen'].includes(template)) return 'false';
+  return undefined;
+}
+
+export function reasoningDefaults(level: string, protocol: keyof ModelReasoningProtocols = 'openai', selected = '') {
+  const options = customReasoningTemplates(protocol, level, selected);
+  const current = canonicalTemplate(level, selected);
+  const template = options.includes(current) ? current : options[0];
+  const value = level === 'off' ? fixedReasoningValue(level, template) ?? 'none' : BUDGETS[template]?.[level] ?? level;
+  return {
+    custom_reasoning_level: level,
+    reasoning_template: level ? template : '',
+    reasoning_value: value,
+  };
+}
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {

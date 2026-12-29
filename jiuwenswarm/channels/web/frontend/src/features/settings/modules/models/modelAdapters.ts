@@ -1,4 +1,4 @@
-import type { ModelEntry, ModelPlan, VendorPreset, VendorPresetMap } from '../../../../types';
+import type { ModelEntry, ModelPlan, ModelReasoningProfile, VendorPreset, VendorPresetMap } from '../../../../types';
 import {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   normalizeContextWindowTokens,
@@ -14,7 +14,9 @@ import {
   parseReasoningCapabilities,
   parseReasoningCatalog,
   parseReasoningRules,
+  reasoningDefaults,
   resolveModelReasoning,
+  savedReasoningFields,
 } from './modelReasoning';
 
 export type ModelProtocol = 'openai' | 'anthropic';
@@ -34,6 +36,9 @@ export type ModelDraft = {
   api_key: string;
   api_base: string;
   reasoning_level: string;
+  reasoning_template: string;
+  custom_reasoning_level: string;
+  reasoning_value: string;
   context_window_tokens: string;
   max_tokens: string;
   max_tokens_is_default: boolean;
@@ -50,6 +55,9 @@ const MODEL_DRAFT_FIELDS: readonly (keyof ModelDraft)[] = [
   'api_key',
   'api_base',
   'reasoning_level',
+  'reasoning_template',
+  'custom_reasoning_level',
+  'reasoning_value',
   'context_window_tokens',
   'max_tokens',
   'max_tokens_is_default',
@@ -207,6 +215,7 @@ export function createModelDraft(model: ModelEntry | undefined, catalog: VendorP
   if (!model) {
     return {
       kv_cache_affinity: false,
+      ...reasoningDefaults(''),
       alias: '',
       protocol: 'openai',
       vendor_selection: '',
@@ -229,6 +238,7 @@ export function createModelDraft(model: ModelEntry | undefined, catalog: VendorP
   if (model.model_provider === 'OpenAIAccount') {
     return {
       kv_cache_affinity: false,
+      ...reasoningDefaults(''),
       alias,
       protocol: 'openai',
       vendor_selection: OPENAI_ACCOUNT_SELECTION,
@@ -251,6 +261,7 @@ export function createModelDraft(model: ModelEntry | undefined, catalog: VendorP
     : model.vendor_key
       ? ''
       : CUSTOM_VENDOR_SELECTION;
+  const profile = vendorSelection === CUSTOM_VENDOR_SELECTION ? model.extensions?.reasoning_profile : undefined;
   return {
     kv_cache_affinity: model.extensions?.kv_cache?.mode === 'affinity' || model.model_provider === 'AscendAffinity',
     alias,
@@ -261,6 +272,7 @@ export function createModelDraft(model: ModelEntry | undefined, catalog: VendorP
     api_key: model.api_key,
     api_base: model.api_base,
     reasoning_level: vendorSelection === CUSTOM_VENDOR_SELECTION ? '' : (model.reasoning_level ?? ''),
+    ...savedReasoningFields(profile),
     context_window_tokens: contextWindowTokens,
     max_tokens: model.max_tokens === undefined
       ? defaultOutputTokens(protocol, model.model_name)
@@ -271,9 +283,10 @@ export function createModelDraft(model: ModelEntry | undefined, catalog: VendorP
 }
 
 export function applyVendorSelection(draft: ModelDraft, selection: string, catalog: VendorPresetMap): ModelDraft {
+  const reset = { ...draft, ...reasoningDefaults(''), kv_cache_affinity: false };
   if (selection === OPENAI_ACCOUNT_SELECTION) {
     return {
-      ...draft, kv_cache_affinity: false,
+      ...reset,
       protocol: 'openai',
       vendor_selection: selection,
       model_name: '',
@@ -285,7 +298,7 @@ export function applyVendorSelection(draft: ModelDraft, selection: string, catal
 
   if (selection === CUSTOM_VENDOR_SELECTION) {
     return {
-      ...draft, kv_cache_affinity: false,
+      ...reset,
       vendor_selection: selection,
       model_name: '',
       model_input_mode: 'manual',
@@ -296,10 +309,10 @@ export function applyVendorSelection(draft: ModelDraft, selection: string, catal
   }
 
   const preset = findVendorPreset(catalog, selection);
-  if (!preset) return { ...draft, kv_cache_affinity: false, vendor_selection: selection };
+  if (!preset) return { ...reset, vendor_selection: selection };
   const anthropic = draft.protocol === 'anthropic' && preset.supports_anthropic;
   return {
-    ...draft, kv_cache_affinity: false,
+    ...reset,
     protocol: anthropic ? 'anthropic' : 'openai',
     vendor_selection: selection,
     model_name: preset.default_model,
@@ -312,7 +325,9 @@ export function applyVendorSelection(draft: ModelDraft, selection: string, catal
 export function applyModelProtocol(draft: ModelDraft, protocol: ModelProtocol, catalog: VendorPresetMap): ModelDraft {
   const preset = findVendorPreset(catalog, draft.vendor_selection);
   return reconcileModelOutputTokens({
-    ...draft, kv_cache_affinity: false,
+    ...draft,
+    ...reasoningDefaults(draft.vendor_selection === CUSTOM_VENDOR_SELECTION ? draft.custom_reasoning_level : '', protocol),
+    kv_cache_affinity: false,
     protocol,
     api_base: preset ? (protocol === 'anthropic' ? (preset.anthropic_base ?? '') : preset.api_base) : draft.api_base,
   });
@@ -345,6 +360,16 @@ function resolvePresetApiBase(
   return inherited ? '' : draftApiBase;
 }
 
+export function customReasoningProfile(draft: ModelDraft): ModelReasoningProfile | null {
+  if (draft.vendor_selection !== CUSTOM_VENDOR_SELECTION) return null;
+  if (!draft.custom_reasoning_level) return null;
+  return {
+    template: draft.reasoning_template,
+    level: draft.custom_reasoning_level,
+    value: draft.reasoning_value.trim(),
+  };
+}
+
 export function modelDraftToEntry(
   draft: ModelDraft,
   existing: ModelEntry | undefined,
@@ -364,6 +389,11 @@ export function modelDraftToEntry(
     max_tokens: resolveModelMaxTokens(draft, existing),
     is_default: draft.is_default,
   };
+
+  const profile = customReasoningProfile(draft);
+  if (profile || existing?.extensions?.reasoning_profile) {
+    next.extensions = { ...next.extensions, reasoning_profile: profile };
+  }
 
   const affinityEditable = draft.vendor_selection === CUSTOM_VENDOR_SELECTION && draft.protocol === 'openai';
   const wasAffinity = existing?.extensions?.kv_cache?.mode === 'affinity' || existing?.model_provider === 'AscendAffinity';

@@ -127,6 +127,7 @@ from jiuwenswarm.common.config_panel.models_handlers import (
 )
 from jiuwenswarm.common.context_window import parse_positive_int
 from jiuwenswarm.common.cua_config import cua_backend_settings, is_cua_agent_enabled
+from jiuwenswarm.common.model_errors import ModelSelectionError
 from jiuwenswarm.common.moa_config import (
     MOA_CONFIG_KEYS,
     build_moa_config_from_frontend,
@@ -2538,6 +2539,8 @@ async def config_save_all_handler(
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST")
     except ConfigPanelInternalError as exc:
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="INTERNAL_ERROR")
+    except ModelSelectionError as exc:
+        await channel.send_response(ws, req_id, ok=False, error=str(exc), code=exc.code, payload=exc.to_payload())
     except Exception as exc:  # noqa: BLE001
         logger.warning("[config.save_all] %s", exc)
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="INTERNAL_ERROR")
