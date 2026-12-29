@@ -35,4 +35,4 @@ async def test_edit_preserves_or_restores_tls_through_sdk_precheck(monkeypatch, 
     create.assert_called_once()
     cfg = create.call_args.args[0]
     assert cfg.server_tls_verify is expected
-    assert cfg.use_system_truststore is (profile == "agentos" and expected)
+    assert cfg.use_system_truststore is expected

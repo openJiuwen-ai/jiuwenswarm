@@ -79,8 +79,9 @@ async def test_preflight_uses_endpoint_tls_policy(transport, params, expected):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", ["sse", "streamable-http", "streamable_http", "http"])
-async def test_agentos_preflight_uses_system_truststore(monkeypatch, transport: str) -> None:
-    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+@pytest.mark.parametrize("profile", ["", "agentos"])
+async def test_preflight_uses_system_truststore(monkeypatch, transport: str, profile: str) -> None:
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", profile)
     cfg = build_mcp_server_config({
         "name": "demo", "transport": transport, "url": "https://example.test/mcp",
     })
