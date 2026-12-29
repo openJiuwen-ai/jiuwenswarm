@@ -55,7 +55,6 @@ before(async () => {
     '../features/catalogCache': 'export const withCatalogCache = value => value;',
     '../features/webui/client/browserClient': 'export const browserClientCapabilities = { isChanging: () => false, isUnavailable: () => false };',
     '../features/settings/registry/pluginSettingsCatalog': 'export const notifyPluginPackagesChanged = () => {};',
-    '../features/agentManagement': 'export const normalizeAgentFileContent = value => value; export const normalizeAgentFileTree = value => value;',
   }));
   globalThis.realPluginApi = api;
   ({ useSystemPluginStore: pluginStore } = await compile('src/stores/systemPluginStore.ts', {

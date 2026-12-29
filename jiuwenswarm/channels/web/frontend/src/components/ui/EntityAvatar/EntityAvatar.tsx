@@ -34,6 +34,7 @@ export function EntityAvatar({ name, iconUrl, testId }: EntityAvatarProps) {
   return (
     <img
       src={iconUrl}
+      loading="lazy"
       alt=""
       data-testid={testId}
       data-variant="img"
