@@ -49,25 +49,29 @@ _PATCHED = False
 # options never leak; noise and failures are suppressed.
 def _profile_source_snippet(filename: str) -> str:
     script = (
-        'PS1=1; '
-        'trap "unset PWD OLDPWD SHLVL _ 2>/dev/null; export -p" 0; '
+        'exec 3>&1; PS1=1; '
+        'trap "unset PWD OLDPWD SHLVL _ 2>/dev/null; export -p >&3" 0; '
         f'. "$HOME/{filename}" >/dev/null 2>&1 || :'
     )
     quoted = f"'{script}'"
     return (
-        f'if [ -r "$HOME/{filename}" ]; then '
+        f'if [ -r "$__jw_home/{filename}" ]; then '
         'eval "$( if [ -n "${BASH_VERSION-}" ]; then '
-        f'bash --norc -i -c {quoted} </dev/null 2>/dev/null; '
-        f'else ENV= sh -i -c {quoted} </dev/null 2>/dev/null; fi )" '
+        f'HOME="$__jw_home" bash --norc -i -c {quoted} </dev/null 2>/dev/null; '
+        f'else HOME="$__jw_home" ENV= sh -i -c {quoted} </dev/null 2>/dev/null; fi )" '
         '>/dev/null 2>&1 || :; fi'
     )
 
 
-_PROFILE_SOURCE_SNIPPET = "; ".join(
-    (
-        _profile_source_snippet(".profile"),
-        _profile_source_snippet(".bashrc"),
+_PROFILE_SOURCE_SNIPPET = (
+    "__jw_home=$HOME; "
+    + "; ".join(
+        (
+            _profile_source_snippet(".profile"),
+            _profile_source_snippet(".bashrc"),
+        )
     )
+    + "; unset __jw_home"
 )
 
 # Credential keys come from a package's token-schema.json, which is
@@ -151,20 +155,18 @@ class _CliEnvShellOperation:
     def _wrap(command: Any) -> Any:
         if not isinstance(command, str) or not command:
             return command
-        # The sandbox provider builds ``cd <cwd> && export <env> && <command>``.
-        # When the agent's workdir does not exist the ``cd`` fails and the
-        # first statement after the chain is skipped — which used to drop the
-        # ``export HOME=`` and leave PATH pointing at ``//.local/bin``. The
-        # leading ``true;`` puts every export after a ``;`` so they always run.
-        # Source profiles in isolated subshells after the prefix because the
-        # prefix may override HOME (connector CLI runtime home).
-        parts = ["true"]
+        # The sandbox provider may prepend ``cd <cwd> && export <env> && ...``.
+        # Keep the whole wrapper in a single compound command so an upstream
+        # ``&&`` condition still gates the target command instead of being
+        # truncated by an internal ``;``.
+        # Read rc files from the original HOME first, then apply connector
+        # overrides (HOME/PATH/credentials) so profiles cannot shadow them.
+        parts = ["true", _PROFILE_SOURCE_SNIPPET]
         prefix = _prefix()
         if prefix:
             parts.append(prefix)
-        parts.append(_PROFILE_SOURCE_SNIPPET)
         parts.append(command)
-        return "; ".join(parts)
+        return "{\n" + "\n".join(parts) + "\n}"
 
     async def execute_cmd(self, command: str, *args: Any, **kwargs: Any) -> Any:
         return await self._inner.execute_cmd(self._wrap(command), *args, **kwargs)
