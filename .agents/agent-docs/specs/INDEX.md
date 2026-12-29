@@ -113,6 +113,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_trusted-intent-limits](jiuwenswarm/agents/harness/common/rails/permissions/S_01_trusted-intent-limits.md) | S | 智能审批可信指令上限 | nypdmax | — |
+| [S_02_persistent-audit-rotation](jiuwenswarm/agents/harness/common/rails/permissions/S_02_persistent-audit-rotation.md) | S | 智能审批持久审计的轮转与隐私 | nypdmax | — |
 
 <a id="module-agent-runtime"></a>
 

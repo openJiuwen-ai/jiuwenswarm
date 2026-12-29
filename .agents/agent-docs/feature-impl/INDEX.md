@@ -162,6 +162,7 @@ generated: true
 | [F_20261223_1231_extension-skill-register](F_20261223_1231_extension-skill-register.md) | F | 扩展事件 skill.register 跨仓实现与验证归档 | yangzequ | D-20261223-1055-extension-skill-register（非本仓或待定位） |
 | [F_20261223_2008_trusted-intent-limits](F_20261223_2008_trusted-intent-limits.md) | F | 扩大智能审批单轮可信指令窗口 | nypdmax | 无独立 D：沿用根上下文和已安装的自动审批策略，直接落实已确认的容量调整。 |
 | [F_20261223_2119_extension-rail-register](F_20261223_2119_extension-rail-register.md) | F | 扩展事件 rail.register 宿主接入与文档同步归档 | yangzequ | D-20261222-1956-extension-rail-register（非本仓或待定位） |
+| [F_20261228_1512_audit-jsonl-rotation](F_20261228_1512_audit-jsonl-rotation.md) | F | 智能审批持久审计日志轮转 | nypdmax | [D-20261228-1456-audit-jsonl-rotation](../designs/active/D_20261228_1456_audit-jsonl-rotation/design.md) |
 
 <a id="module-agent-plugin-runtime"></a>
 

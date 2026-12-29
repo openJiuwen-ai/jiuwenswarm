@@ -1,6 +1,7 @@
 """Diagnostics preserve correlation without leaking complete task results."""
 
 import json
+import os
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -26,6 +27,21 @@ def test_jsonl_rotation_bounds_backups_and_preserves_unicode(tmp_path):
     assert [record["index"] for record in records] == [3, 4, 5]
     assert all(record["text"] == "测试" * 10 for record in records)
     assert all(file.stat().st_size <= 100 for file in files)
+
+
+def test_jsonl_exact_fit_oversized_line_and_disabled_rotation(tmp_path):
+    path = tmp_path / "edge.jsonl"
+    value = {"text": "测试"}
+    line = '{"text":"测试"}\n'
+    limit = 2 * len(line.replace("\n", os.linesep).encode("utf-8"))
+    for _ in range(2):
+        append_jsonl_log(path, value, max_bytes=limit, backup_count=1)
+    assert path.stat().st_size == limit
+    larger = {"text": "大" * 100}
+    append_jsonl_log(path, larger, max_bytes=limit, backup_count=1)
+    assert path.with_suffix(".jsonl.1").read_text(encoding="utf-8") == line * 2
+    append_jsonl_log(path, value, max_bytes=limit, backup_count=0)
+    assert [json.loads(row) for row in path.read_text(encoding="utf-8").splitlines()] == [larger, value]
 
 
 def test_jsonl_rotation_is_serialized_across_processes(tmp_path):
