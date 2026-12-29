@@ -167,6 +167,12 @@ class TestSweeperExcludesInternalDirs:
         internal_ids = {"diagnosis_x1", "__prewarm___session", ".prewarm"}
         for sid in internal_ids:
             _make_session(sessions_root, sid, mode="code.normal")
+        # plain-name dir on the prewarm channel — only the metadata channel
+        # check in _match_session_mode excludes it (review CR-13572-1/3);
+        # legacy shape written by pre-8312fbf562 stage 3 ({channel}_session)
+        ch_internal = _make_session(
+            sessions_root, "sess_prewarm_ch", mode="code.normal", channel_id="__prewarm__"
+        )
 
         sweeper = Sweeper(
             sessions_dir=str(sessions_root),
@@ -179,6 +185,7 @@ class TestSweeperExcludesInternalDirs:
         ids = {r["session_id"] for r in result}
         assert ids == valid_ids
         assert not (ids & internal_ids)
+        assert ch_internal.name not in ids
 
 
 # ===========================================================================

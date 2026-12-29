@@ -137,9 +137,19 @@ round_id 等运行侧字段；remote 模式下 `channels/web/history_store/db_ac
   metadata.json 的旧会话在批量入口以目录 `ctime/mtime` 构造最小兜底信息
   （get_all :1923-1951，ctime/mtime :1931-1932；collect :1996-2026），归入
   默认项目统计，不推断写盘。
-- **N12 内部会话目录前缀四类**：`heartbeat_` / `__prewarm__` / `.prewarm` /
-  `diagnosis_`（:62-68，`_is_internal_session_dir` :74）。所有目录扫描
-  （iterdir）与 pin 收集必须跳过，否则心跳会话会出现在用户会话列表与置顶区。
+- **N12 内部会话判定：目录名前缀四类 + 预热 channel 维度**：目录名
+  `heartbeat_` / `__prewarm__` / `.prewarm` / `diagnosis_`（:63-68，
+  `_is_internal_session_dir` :76-84）为磁盘目录形态判定；
+  `_is_internal_session_metadata`（:86-95）按 `channel_id` 精确匹配
+  `_PREWARM_CHANNEL_ID`（:68）为预热 channel 维度判定——与目录名判定
+  互补，兜历史遗留的普通目录名预热会话（早期 stage 3 曾按
+  `{channel_id}_session` 落盘，如 `prewarm_session`）；按 channel 而非
+  `prewarm_` 前缀判定，用户自建 `prewarm_notes` 类会话不受影响。所有
+  目录扫描（iterdir）与 pin 收集必须跳过目录名内部会话；用户可见扫描
+  入口（dreaming sweeper / situation report）必须同时应用两个维度——
+  sweeper 在 `_match_session_mode` 读 metadata 处判定 channel，
+  situation report 在读 metadata 后判定，否则心跳会话会出现在用户
+  会话列表与置顶区，预热/诊断会话会进入记忆提取与主动推荐。
   与 [[S_01]] 的一次性 session 判定（`heartbeat`/`cron`/`diagnosis` 前缀）是
   **两组不同清单**——前者是磁盘目录形态，后者是运行时队列语义。
 - **N13 时间回退链禁用 `or`**：`last_user_message_at` 缺失回退 `created_at`

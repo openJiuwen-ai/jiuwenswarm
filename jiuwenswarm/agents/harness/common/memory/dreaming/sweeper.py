@@ -299,6 +299,14 @@ class Sweeper:
             return False
         if not isinstance(data, dict):
             return False
+        # 预热专用 channel 的会话不进入记忆提取——目录名判定兜不住历史遗留的
+        # 普通目录名 + __prewarm__ channel 会话（早期 stage 3 按
+        # {channel_id}_session 落盘的形态），与 situation report 口径一致。
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            _is_internal_session_metadata,
+        )
+        if _is_internal_session_metadata(data):
+            return False
         session_mode = str(data.get("mode", "")).strip()
         if not session_mode:
             return False
