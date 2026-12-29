@@ -1298,6 +1298,11 @@
   background: var(--color-action-secondary);
 }
 
+/* 主题的弹出层颜色可能与高亮底色相同，键盘活动项另有内描边 */
+.chat-composer-suggestion--slash .chat-composer-suggestion__item--active {
+  box-shadow: inset 0 0 0 1px var(--color-border-focus);
+}
+
 .chat-composer-suggestion--slash .chat-composer-suggestion__item:disabled,
 .chat-composer-suggestion--slash .chat-composer-suggestion__item--disabled,
 .chat-composer-suggestion--slash .chat-composer-suggestion__item:disabled:hover,

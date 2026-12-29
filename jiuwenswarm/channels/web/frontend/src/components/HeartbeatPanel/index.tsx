@@ -445,7 +445,7 @@ export default function HeartbeatPanel({ sessionId, onClose }: HeartbeatPanelPro
                 <ChevronDown size={14} />
               </button>
               {createMenuOpen && (
-                <div className="absolute right-0 top-[calc(100%+6px)] z-20 w-44 rounded-lg border border-border bg-card py-1.5 shadow-lg" data-testid="heartbeat-panel-create-menu">
+                <div className="absolute right-0 top-[calc(100%+6px)] z-20 w-44 rounded-lg border border-border bg-popover py-1.5 shadow-lg" data-testid="heartbeat-panel-create-menu">
                   <button
                     type="button"
                     onClick={() => {

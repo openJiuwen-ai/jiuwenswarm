@@ -74,12 +74,12 @@ export function UploadSkillModal({
         aria-label={t('skills.uploadSkillModal.cancel')}
       />
       <div
-        className="relative overflow-hidden rounded-[8px] border border-border bg-card shadow-2xl animate-rise flex flex-col"
+        className="relative overflow-hidden rounded-[8px] border border-border bg-popover shadow-2xl animate-rise flex flex-col"
         style={{ width: '550px' }}
         data-testid="skill-panel-upload-skill-modal"
       >
         {/* 头部 */}
-        <div className="flex items-center justify-between gap-3 px-6 pt-6 bg-panel">
+        <div className="flex items-center justify-between gap-3 px-6 pt-6">
           <span data-testid="skill-panel-upload-skill-modal-title" className="text-lg font-semibold text-text-strong">
             {t('skills.uploadSkillModal.title')}
           </span>
@@ -143,7 +143,7 @@ export function UploadSkillModal({
           </label>
         </div>
         {/* 底部按钮 */}
-        <div className="flex items-center justify-end gap-3 px-5 pb-6 bg-panel">
+        <div className="flex items-center justify-end gap-3 px-5 pb-6">
           <button
             type="button"
             onClick={onClose}

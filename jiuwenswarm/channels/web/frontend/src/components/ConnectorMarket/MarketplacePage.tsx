@@ -1487,7 +1487,7 @@ export function MarketplacePage({
           className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center"
           data-testid="connector-market-batch-bar"
         >
-          <div className="pointer-events-auto flex items-center gap-2 rounded-[20px] border border-border bg-card px-4 py-2 shadow-lg">
+          <div className="pointer-events-auto flex items-center gap-2 rounded-[20px] border border-border bg-popover px-4 py-2 shadow-lg">
             <span className="text-xs text-text-muted" data-testid="connector-market-batch-count">
               {t('connectorMarket.batch.selected', { count: selectedIds.size })}
             </span>
