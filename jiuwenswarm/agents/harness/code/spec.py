@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any
 
 from openjiuwen.core.foundation.llm import Model
@@ -43,6 +43,7 @@ from jiuwenswarm.agents.harness.common.subagent_roster import (
     SubagentRoster,
     roster_to_specs,
     supports_subagent_events,
+    supports_subagent_output,
 )
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
     MULTIMODAL_TOOL_NAMES,
@@ -305,12 +306,7 @@ def _declare_code_subagents(
     factory_kwargs: dict[str, Any],
     card_id: str,
 ) -> list[SubAgentSpec] | None:
-    """Declare one spec per preset sub-agent; ``None`` keeps the bundle spec.
-
-    One spec per sub-agent is what lets an extension package remove a preset
-    by name before it is built. It needs both sub-agent events and
-    an adapter that can declare its presets without building them.
-    """
+    """Expose each preset by name, or return None if the adapter needs the bundle provider."""
     declare = getattr(context.adapter, "_declare_configured_subagents", None)
     if (
         context.extension_bus is None
@@ -425,6 +421,12 @@ def convert_code_config_to_deep_agent_spec(
     rail_event_kwargs: dict[str, Any] = {}
     subagent_specs = None
     if not eval_mode:
+        # Only agent.spec.build can defer presets. Runner may supply a separate registration bus below.
+        defer_roster = (
+            context.spec_builder is not None
+            and context.extension_bus is not None
+            and supports_subagent_output()
+        )
         try:
             from openjiuwen.core.runner import Runner
 
@@ -461,19 +463,23 @@ def convert_code_config_to_deep_agent_spec(
             # An older local agent-core keeps the existing static subagent/rail paths.
             subagent_event_kwargs = {}
             rail_event_kwargs = {}
-        subagent_specs = _declare_code_subagents(context, model, subagent_factory_kwargs, str(card.id))
-        if subagent_specs is None:
-            subagent_specs = [
-                SubAgentSpec(
-                    agent_card=AgentCard(
-                        id=f"{card.id}.code-subagents",
-                        name="code-subagents",
-                    ),
-                    system_prompt="",
-                    factory_name=CODE_SUBAGENT_BUNDLE,
-                    factory_kwargs=subagent_factory_kwargs,
-                )
-            ]
+        declare = partial(_declare_code_subagents, context, model, subagent_factory_kwargs, str(card.id))
+        if defer_roster:
+            async def declare_presets() -> list[SubAgentSpec]:
+                return declare() or []
+
+            context.declare_subagents = declare_presets
+        else:
+            subagent_specs = declare()
+            if subagent_specs is None:
+                subagent_specs = [
+                    SubAgentSpec(
+                        agent_card=AgentCard(id=f"{card.id}.code-subagents", name="code-subagents"),
+                        system_prompt="",
+                        factory_name=CODE_SUBAGENT_BUNDLE,
+                        factory_kwargs=subagent_factory_kwargs,
+                    )
+                ]
     spec = DeepAgentSpec(
         model=model_spec(model),
         card=card,

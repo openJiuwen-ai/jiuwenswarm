@@ -16,7 +16,7 @@ from openjiuwen.core.foundation.tool import Tool
 from openjiuwen.core.single_agent.rail.base import AgentRail
 from openjiuwen.harness.rails import SkillUseRail, TaskPlanningRail
 from openjiuwen.harness.schema.build_context import BuildContext, SYSTEM_PROMPT_SECTIONS_EXTRAS_KEY
-from openjiuwen.harness.schema.deep_agent_spec import BuiltinToolSpec, DeepAgentSpec, ModelSpec, RailSpec
+from openjiuwen.harness.schema.deep_agent_spec import BuiltinToolSpec, DeepAgentSpec, ModelSpec, RailSpec, SubAgentSpec
 
 from jiuwenswarm.extensions_v2.event_types.agent_spec_build import (
     AgentSpecBuildOutput, dispatch_agent_spec_build,
@@ -57,6 +57,40 @@ class AgentBuildContext(BuildContext):
     spec_builder: Callable[[Any], DeepAgentSpec] | None = None
     run_build: Callable[[Any], Awaitable[DeepAgent]] | None = None
     output: AgentSpecBuildOutput | None = None
+    declare_subagents: Callable[[], Awaitable[list[SubAgentSpec]]] | None = field(default=None, repr=False)
+    subagents_disabled: bool = False
+    subagents_composed: bool = False
+
+    async def compose_subagents(self, spec: DeepAgentSpec) -> None:
+        """Run the roster events inside agent.spec.build, before exposing the default spec."""
+        if self.subagents_disabled:
+            spec.subagents = []
+            self.subagents_composed = True
+            return
+        if self.declare_subagents is None:
+            return
+        from openjiuwen.harness.prompts import resolve_language
+        from openjiuwen.harness.subagent_compose import compose_subagent_specs
+
+        late: list[SubAgentSpec] = []
+        reserved: list[str] = []
+
+        async def load_initial() -> list[SubAgentSpec]:
+            items = await self.declare_subagents()
+            late.extend(self.late_subagents())
+            reserved.extend(item.agent_card.name for item in late)
+            return items
+
+        items = await compose_subagent_specs(
+            spec.subagents, bus=self.extension_bus, language=resolve_language(spec.language or self.language),
+            load_initial=load_initial, reserved_names=reserved,
+        )
+        spec.subagents = [*late, *items]
+        self.subagents_composed = True
+
+    def late_subagents(self) -> list[SubAgentSpec]:
+        """Names reserved during registration for children requiring parent components."""
+        return []
 
     def rail_bundle(self, names: Iterable[str]) -> RailSpec:
         """Copy the configured rail names into the spec."""
@@ -102,6 +136,11 @@ def validate_and_bind(
         checked = DeepAgentSpec.model_validate({**defaults, **values}, strict=True)
     except (ValueError, TypeError):
         raise ValueError("Invalid agent.spec.build declaration") from None
+    if ctx.subagents_disabled and checked.subagents:
+        raise ValueError("Subagents are disabled for this agent")
+    names = [child.agent_card.name for child in checked.subagents or ()]
+    if len(set(names)) != len(names) or any(not name.strip() for name in names):
+        raise ValueError("Invalid or duplicate subagent name")
     if checked.max_iterations is not None and checked.max_iterations <= 0:
         raise ValueError("max_iterations must be positive")
     timeout = checked.completion_timeout
@@ -205,7 +244,7 @@ async def prepare_build(ctx: AgentBuildContext) -> DeepAgentSpec:
         def declare(context: Any) -> DeepAgentSpec:
             nonlocal original
             original = builder(context)
-            return original.model_copy(deep=True)
+            return original
 
         ctx.spec_builder = declare
         try:
@@ -218,6 +257,7 @@ async def prepare_build(ctx: AgentBuildContext) -> DeepAgentSpec:
             raise
         finally:
             ctx.spec_builder = None
+            ctx.declare_subagents = None
     ctx.artifacts.effective_spec = spec
     return spec
 

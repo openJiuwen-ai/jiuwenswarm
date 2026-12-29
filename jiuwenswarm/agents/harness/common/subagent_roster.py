@@ -91,6 +91,15 @@ def supports_subagent_events() -> bool:
     return all(callable(getattr(subagent_compose, name, None)) for name in required)
 
 
+def supports_subagent_output() -> bool:
+    """Older SDKs still collect changes instead of handing out the complete roster."""
+    try:
+        from openjiuwen.harness import subagent_compose
+    except ImportError:
+        return False
+    return hasattr(subagent_compose, "SubagentOutput")
+
+
 def _build_preset_subagent(factory_kwargs: dict[str, Any], context: Any) -> Any:
     """Build the one preset a ``PRESET_SUBAGENT_PROVIDER`` spec names."""
     extras = getattr(context, "extras", None) or {}
@@ -182,4 +191,5 @@ __all__ = [
     "register_preset_subagent_provider",
     "roster_to_specs",
     "supports_subagent_events",
+    "supports_subagent_output",
 ]
