@@ -944,7 +944,7 @@ export class WebHttpClient {
     const timeoutMs = options.timeoutMs ?? getDefaultRequestTimeoutMs();
     const awaitRuntimeAccepted =
       options.awaitRuntimeAccepted === true && assembled.kind === 'sse';
-    const timeoutId = window.setTimeout(() => {
+    const timeoutId = timeoutMs === 0 ? undefined : window.setTimeout(() => {
       if (awaitRuntimeAccepted) {
         this.rejectRuntimeAckPending(
           requestId,
@@ -1778,7 +1778,7 @@ export class WebHttpClient {
     }
   }
 
-  private createRuntimeAckPromise<T>(requestId: string, timeoutId: number): Promise<T> {
+  private createRuntimeAckPromise<T>(requestId: string, timeoutId: number | undefined): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       this.runtimeAckPending.set(requestId, {
         resolve: (value) => {
