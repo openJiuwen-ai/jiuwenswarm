@@ -81,6 +81,7 @@ generated: true
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [mcp-management](#module-mcp-management) |
+| [observability](#module-observability) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [protocol-contracts](#module-protocol-contracts) |
 | [scripts](#module-scripts) |
@@ -481,6 +482,7 @@ generated: true
 | [S_22_session-state](jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
 | [S_23_session-tags](jiuwenswarm/extensions_v2/S_23_session-tags.md) | S | 当前会话标签 Ops 与事件规约 | 刘瑜 | — |
 | [S_27_session-metadata](jiuwenswarm/extensions_v2/S_27_session-metadata.md) | S | 会话属性查询契约（session.metadata、id、surfaces、version） | 刘瑜 | — |
+| [S_28_session-turn-failed](jiuwenswarm/extensions_v2/S_28_session-turn-failed.md) | S | session.turn_failed 会话执行失败通知契约 | Ziliang_Zhou | — |
 
 <a id="module-jiuwenswarm-instance_manager"></a>
 
@@ -497,7 +499,6 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_goal-assessment-trajectory](jiuwenswarm/observability/S_01_goal-assessment-trajectory.md) | S | Goal 评估轨迹的宿主投影契约 | alan_cheng | — |
-| [S_02_trajectory-recording-gate](jiuwenswarm/observability/S_02_trajectory-recording-gate.md) | S | 轨迹数据面恒记录与导出分轨契约 | zhanglongmin | — |
 
 <a id="module-jiuwenswarm-resources"></a>
 
@@ -688,6 +689,7 @@ generated: true
 | [S_22_session-state](jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
 | [S_23_session-tags](jiuwenswarm/extensions_v2/S_23_session-tags.md) | S | 当前会话标签 Ops 与事件规约 | 刘瑜 | — |
 | [S_27_session-metadata](jiuwenswarm/extensions_v2/S_27_session-metadata.md) | S | 会话属性查询契约（session.metadata、id、surfaces、version） | 刘瑜 | — |
+| [S_28_session-turn-failed](jiuwenswarm/extensions_v2/S_28_session-turn-failed.md) | S | session.turn_failed 会话执行失败通知契约 | Ziliang_Zhou | — |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
 
@@ -730,6 +732,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [host-oauth-lifecycle](mcpApps/host-oauth-lifecycle.md) | S | 声明式远程 MCP OAuth 与令牌生命周期 | DuHu | — |
+
+<a id="module-observability"></a>
+
+## observability
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_02_trajectory-recording-gate](jiuwenswarm/observability/S_02_trajectory-recording-gate.md) | S | 轨迹数据面恒记录与导出分轨契约 | zhanglongmin | — |
 
 <a id="module-packages-ptc-v8-native"></a>
 
@@ -807,7 +817,7 @@ generated: true
 |---|---|---|---|---|
 | [S_01_webui_plugin_host](jiuwenswarm/channels/web/S_01_webui_plugin_host.md) | S | WebUI 插件宿主契约 | xiaoyao42 | — |
 | [S_02_recursive-directory-scopes](jiuwenswarm/agents/harness/common/a4p/S_02_recursive-directory-scopes.md) | S | A4P 文件工具递归目录授权 | yukuanj | — |
-| [S_05_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_05_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
+| [S_02_trajectory-recording-gate](jiuwenswarm/observability/S_02_trajectory-recording-gate.md) | S | 轨迹数据面恒记录与导出分轨契约 | zhanglongmin | — |
 
 <a id="module-worker-dispatch"></a>
 

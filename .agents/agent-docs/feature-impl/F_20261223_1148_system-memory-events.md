@@ -34,7 +34,10 @@ Provider schema 映射为自有 ToolCard / LocalFunction，注入可信身份、
 
 验证覆盖真实 V2 安装、DeepAgent 外层回合、提示词缓存、工具转发、成功/失败回合、禁用
 等待、宿主失败清理及 Local 独立进程启停。使用离线推理和临时目录，不代表真实模型语义抽取
-或 Web UI 验收；具体执行结果以本次交付说明为准。
+或 Web UI 验收。首轮交付说明的具体位置及受测提交尚未核实。
+
+[!13292](https://gitcode.com/openJiuwen/jiuwenswarm/pull/13292/discuss) 的合入提交 `c59607317` 已记录下文的 17 项系统插件回归。
+[!13329](https://gitcode.com/openJiuwen/jiuwenswarm/pull/13329/discuss) 在 `14e8932d9` 补记 19 项停机测试和独立 LocalServer 复测。可分别用 `git show c59607317` 和 `git show 14e8932d9` 查看对应实现与记录，两个数字的覆盖范围不同。
 
 2026-12-24 将关闭事件 的触发移入宿主关闭入口 `shutdown_extensions()`，由该入口显式传入
 关闭原因。事件定义模块继续负责类型登记和默认 CORE。Windows 本地运行关闭通知、扩展装配和扩展管理
