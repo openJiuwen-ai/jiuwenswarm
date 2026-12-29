@@ -265,6 +265,38 @@ async def test_full_access_preserves_rejection_of_pending_evolution_approval(lif
     assert isinstance(fresh, ApproveResult)
 
 
+@pytest.mark.parametrize("mode", ["agent", "code"])
+@pytest.mark.parametrize(("inherited", "config", "expected"), [
+    ("web", None, "web"),
+    ("web", {}, "web"),
+    ("web", {"channel_id": None}, "web"),
+    ("web", {"channel_id": "  "}, "web"),
+    ("web", {"channel_id": " tui "}, "tui"),
+    ("tui", {"channel_id": ""}, "tui"),
+    ("tui", {"channel_id": "web"}, "web"),
+    (None, {}, None),
+])
+async def test_child_assembly_preserves_channel_before_permission_selection(
+    monkeypatch, mode, inherited, config, expected,
+):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
+
+    root = JiuwenSwarmCodeAdapter() if mode == "code" else interface_deep.JiuWenSwarmDeepAdapter()
+    root._channel_id = inherited
+    child = root._new_session_scoped_adapter("lifecycle")
+    # Stop at the first checkpoint, after production routing and before model setup.
+    monkeypatch.setattr(child, "set_checkpoint", AsyncMock(side_effect=RuntimeError("checkpoint")))
+    monkeypatch.setattr(session_lifecycle, "raw_metadata", lambda sid: {
+        "channel_id": "web", "permission_selection": {"profile": "default", "revision": 1},
+    })
+    with pytest.raises(RuntimeError, match="checkpoint"):
+        await child._create_instance(config, mode=mode, sub_mode="normal")
+    assert child._channel_id == expected
+    assert child._allows_session_permission_selection() is (expected == "web")
+    effective = child._session_permission_config({"permissions": {"enabled": False}})
+    assert effective["permissions"]["enabled"] is (expected == "web")
+
+
 async def test_pending_manual_owner_does_not_allocate_smart_binding(lifecycle, monkeypatch):
     h = lifecycle
     resolver = Mock(side_effect=AssertionError("must not prepare Smart paths yet"))
